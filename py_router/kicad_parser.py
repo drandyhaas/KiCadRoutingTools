@@ -507,6 +507,10 @@ class Pad:
     # filled discs and a hairline ring per unfilled circle. None = `polygons`.
     # Read through `pad_on_layer`. Set by BOTH parse paths.
     join_polygons: Optional[List[List[Tuple[float, float]]]] = None
+    # The pad's OWN solder-mask margin (`(solder_mask_margin mm)`), raw; None =
+    # not set, so the footprint's and then the board's apply
+    # (paste_apertures.resolve_mask_margin). Set by BOTH parse paths.
+    mask_margin: Optional[float] = None
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -1045,6 +1049,9 @@ class Footprint:
     # Pad.zone_connection, which already carries it for every pad without one
     # of its own). None = not set. Appended.
     zone_connection: Optional[str] = None
+    # Footprint-level solder-mask margin, raw (None = not set); see
+    # Pad.mask_margin.
+    mask_margin: Optional[float] = None
 
 
 #: The (attr ...) flags `Footprint.attrs` keeps -- the ones the text form and
@@ -1137,6 +1144,9 @@ class BoardInfo:
     # A via with no spec of its own inherits this. check_drc's via-in-paste
     # grade reads it per token.
     via_protection_setup: Dict[str, str] = field(default_factory=dict)
+    # The board's `(setup (pad_to_mask_clearance X))`, the last rung of a pad's
+    # solder-mask margin (0 = not set, KiCad's default).
+    pad_to_mask_clearance: float = 0.0
 
 
 @dataclass
@@ -5441,6 +5451,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
         # clearance above, so a PAD's own token cannot be mistaken for one.
         fp_paste_margin, fp_paste_ratio = _paste_overrides(fp_text[:_clr_end],
                                                            _file_version)
+        fp_mask_margin = _mask_override(fp_text[:_clr_end], _file_version)
         # Footprint-level zone connection override. KiCad writes it right
         # after the header (clearance ...); its own bound, because the one
         # above stops at '(zone', which is a prefix of '(zone_connect'.
@@ -5513,6 +5524,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
             ref_label=ref_label,
             paste_margin=fp_paste_margin,
             paste_margin_ratio=fp_paste_ratio,
+            mask_margin=fp_mask_margin,
             zone_connection=fp_zone_connection,
             parsed_pose=(fp_x, fp_y, fp_rotation, fp_layer),
             attrs=fp_attrs,
@@ -5788,6 +5800,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                     if re.search(r'\(' + token + r'\s', pad_text)),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
+                mask_margin=_mask_override(pad_text, _file_version),
                 anchor_size=_anchor_size,
                 unconnected_layer_mode=unconnected_layer_mode_from_text(pad_text),
                 die_length=_pad_die[0],
@@ -6661,6 +6674,17 @@ def _paste_overrides(text: str, version: int = 0):
         mv = mv if mv else None
         rv = rv if rv else None
     return mv, rv
+
+
+def _mask_override(text: str, version: int = 0) -> Optional[float]:
+    """The `(solder_mask_margin mm)` written directly in `text`, as
+    `_paste_overrides` reads the paste one: None where unset, and an explicit 0
+    is unset up to the same file version."""
+    m = re.search(r'\(solder_mask_margin\s+(-?[\d.]+)\)', text)
+    v = float(m.group(1)) if m else None
+    if version and version <= PASTE_ZERO_IS_UNSET_MAX_VERSION:
+        v = v or None
+    return v
 
 
 def _shape_layer_names(blk: str) -> List[str]:
@@ -8669,6 +8693,10 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
     # the shared builder, fed this path's graphics.
     (board_info.pad_to_paste_clearance, board_info.pad_to_paste_clearance_ratio,
      board_info.via_protection_setup) = extract_board_setup_paste_and_protection(content)
+    _mask_setup = re.search(r'\(pad_to_mask_clearance\s+(-?[\d.]+)\)',
+                            _balanced_token_text(content, 'setup') or '')
+    board_info.pad_to_mask_clearance = (
+        float(_mask_setup.group(1)) if _mask_setup else 0.0)
     paste_apertures = build_paste_apertures(
         footprints, board_info, extract_paste_graphics(content))
     graphic_copper_unmeasured = extract_unmodelled_footprint_copper(content)
@@ -9000,6 +9028,16 @@ def _pcbnew_paste_overrides(obj, to_mm):
         r = None
     return (to_mm(m) if m is not None else None,
             float(r) if r is not None else None)
+
+
+def _pcbnew_mask_override(obj, to_mm):
+    """The solder-mask margin (mm) a live pcbnew PAD or FOOTPRINT sets for
+    itself; None where unset."""
+    try:
+        m = obj.GetLocalSolderMaskMargin()
+    except Exception:
+        m = None
+    return to_mm(m) if m is not None else None
 
 
 def _pcbnew_paste_graphics(board, live_fps, live_keys, get_layer_name, to_mm):
@@ -9999,6 +10037,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         # header read. pcbnew 10 returns None when unset (probed), else IU / a
         # ratio.
         fp_paste_margin, fp_paste_ratio = _pcbnew_paste_overrides(fp, to_mm)
+        fp_mask_margin = _pcbnew_mask_override(fp, to_mm)
         # Footprint-level zone connection override, parity with the text read.
         fp_zone_connection = zone_connect_from_pcbnew(fp)
 
@@ -10132,6 +10171,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             ref_label=fp_ref_label,
             paste_margin=fp_paste_margin,
             paste_margin_ratio=fp_paste_ratio,
+            mask_margin=fp_mask_margin,
             zone_connection=fp_zone_connection,
             parsed_pose=(fp_x, fp_y, fp_rotation, fp_layer),
             attrs=fp_attrs,
@@ -10435,6 +10475,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 geometry_approximations=tuple(geometry_approximations),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
+                mask_margin=_pcbnew_mask_override(pad, to_mm),
                 anchor_size=_anchor_size_b if shape == 'custom' else None,
                 unconnected_layer_mode=unconnected_layer_mode_from_pcbnew(pad),
                 die_length=_pad_die[0],
@@ -10871,6 +10912,7 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
     `board_info` (#962), KiCad's defaults when pcbnew cannot say."""
     try:
         _ds962 = board.GetDesignSettings()
+        board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -12097,6 +12139,9 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
             f"Board paste setup: board=({bi_b.pad_to_paste_clearance}, "
             f"{bi_b.pad_to_paste_clearance_ratio}) file=("
             f"{bi_f.pad_to_paste_clearance}, {bi_f.pad_to_paste_clearance_ratio})")
+    if not close(bi_b.pad_to_mask_clearance, bi_f.pad_to_mask_clearance):
+        diffs.append(f"Board mask margin: board={bi_b.pad_to_mask_clearance} "
+                     f"file={bi_f.pad_to_mask_clearance}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")

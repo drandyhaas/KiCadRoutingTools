@@ -845,6 +845,27 @@ def leave_frame(ch, board):
     return out
 
 
+def finish_rails(ch, board, grade):
+    """THE FINISHING STEP (route.py --rails-only): the power nets' tracks of BOARD, the board to ship, as wide as they
+    fit. Once, after every route pass: what it draws wide is room a later pass would not have, and no pass knows that it
+    is the last. (the board to ship, its grade): the finished one, graded again -- or BOARD as it was, where the step
+    failed or its board grades worse"""
+    ch.cur = board
+    out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only'], 'rails', hold=True)
+    if not out:
+        ch.end_step()
+        return board, grade
+    got = ch.grade(out)
+    said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
+    if grade and (not got or got['open'] > grade['open'] or got['drc'] > grade['drc']):
+        ch.end_step(result=said + ': not kept', grade=got, kept=False)
+        print(f"AUTOROUTE: the finished board grades worse than the routed one "
+              f"({said}): the routed one ships", flush=True)
+        return board, grade
+    ch.end_step(result=said + ': kept', grade=got, kept=True)
+    return out, got
+
+
 def bus_clearance(board, pcb, clearance, board_rules, parts):
     """(the clearance the bus step routes at, why) -- the chain's CLEARANCE,
     a ceiling every net class is clamped to in the project the step ships;
@@ -1860,6 +1881,10 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 f'effort stays within --effort-factor {effort_factor:g} x the first '
                 f"pass's at these sizes; may cross the planes at "
                 f"{PLANE_FALLBACK_COST:g}", optional=True)
+    if a['power_nets']:
+        row('rails', 'route', 'draw the power tracks as wide as they fit on the board to ship',
+            'the finishing step (route.py --rails-only): after every step that lays copper, '
+            'so that no pass finds less room for it')
     rules = {k: a[k] for k in ('clearance', 'track', 'via', 'drill', 'fine_via',
                                'fine_drill', 'grid', 'pair_gap', 'pair_width')}
     rules['size_rungs'] = rungs
@@ -3380,7 +3405,8 @@ def main():
               f"{os.path.basename(final)}", flush=True)
     # Every planned step that never started, with why.
     for r in plan['steps']:
-        if r['tag'] not in ch.started:
+        # (the finishing step comes below, on the board to ship)
+        if r['tag'] not in ch.started and not (r['tag'] == 'rails' and final):
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
@@ -3416,6 +3442,10 @@ def main():
         summary['error'] = 'no route pass produced a board'
         print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
         return 1
+    if a['power_nets']:
+        final, grade = finish_rails(ch, final, grade)
+        if grade:
+            summary.update({k: grade[k] for k in ('open', 'open_nets', 'drc', 'drc_items')})
     if getattr(ch, 'frame', None):
         # (the chain routed in the frame of its ball arrays: the board ships in its own)
         summary['frame'] = [ch.frame['dx'], ch.frame['dy']]

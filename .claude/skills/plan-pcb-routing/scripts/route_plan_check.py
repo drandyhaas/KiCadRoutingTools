@@ -148,6 +148,13 @@ def is_kept_join(argv):
     return tool_of(argv) == 'check_join.py' and '--keep-staged' in argv
 
 
+def is_finishing(argv):
+    """`route.py --rails-only`: the finishing step. It routes no net and
+    finalizes no plane, it draws the power tracks wide on the finished
+    board, so no rule about route.py steps reads it as one."""
+    return tool_of(argv) == 'route.py' and '--rails-only' in argv
+
+
 def is_check(argv):
     """A read-only grader, by the repo's own convention (`check_*`) -- not
     a kept join, which writes a board."""
@@ -195,7 +202,7 @@ class Plan:
         return [split_env_prefix(argv)[1] for _cwd, argv in self.cmds]
 
     def by_tool(self, *names):
-        return [a for a in self.argvs if tool_of(a) in names]
+        return [a for a in self.argvs if tool_of(a) in names and not is_finishing(a)]
 
     @property
     def mutating(self):
@@ -366,8 +373,11 @@ def r_ends_on_route(p):
 
     The one exception: hand joins (`check_join.py --keep-staged`) FOLLOW the
     final route.py, since a route step after a join may rip its net (#1360,
-    #1646). They are the only commands that may come after it."""
+    #1646). They and the finishing step (`route.py --rails-only`,
+    r_finishing_step_is_last) are the only commands that may come after it."""
     muts = list(p.mutating)
+    if muts and is_finishing(muts[-1]):
+        muts.pop()
     if not muts:
         return ['the plan has no board-mutating command at all']
     while muts and is_kept_join(muts[-1]):
@@ -384,6 +394,20 @@ def r_ends_on_route(p):
                 f'welds and taps nothing verified. Only a hand join '
                 f'(check_join.py --keep-staged) may follow the final route.py.']
     return []
+
+
+def r_finishing_step_is_last(p):
+    """`route.py --rails-only` draws the power tracks as wide as they fit on
+    the finished board. A step after it that lays copper finds less room than
+    it would have had, and may leave a net open for it, so the finishing step
+    is the last command that writes a board, hand joins included."""
+    muts = list(p.mutating)
+    early = [k for k, a in enumerate(muts, 1) if is_finishing(a) and k < len(muts)]
+    if not early:
+        return []
+    return [f'route.py --rails-only is board-mutating command {early[0]} of {len(muts)}: '
+            f'every command after it lays copper beside power tracks already drawn '
+            f'wide. Run it once, as the last one.']
 
 
 def r_checkers_are_present(p):
@@ -1097,6 +1121,8 @@ RULES = (
      r_last_route_step_runs_its_audits),
     ('R21', 'a board with a bus runs the bus step [needs --board, --bus-step]', 'Step 1a',
      r_buses_routed_by_the_bus_step),
+    ('R22', 'the finishing step is the last command that writes a board', 'Finish the power tracks',
+     r_finishing_step_is_last),
 )
 
 

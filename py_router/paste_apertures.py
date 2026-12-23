@@ -168,6 +168,59 @@ def resolve_paste_margin(pad, fp, board_info) -> Tuple[float, float]:
     return mx, my
 
 
+def resolve_mask_margin(pad, fp, board_info) -> float:
+    """The solder-mask margin (mm) of `pad`: its own, else its footprint's,
+    else the board's `pad_to_mask_clearance`, as PAD::GetSolderMaskExpansion
+    resolves it (its custom rule apart). Foreign copper nearer to the pad than
+    this lies in the pad's opening: KiCad's solder_mask_bridge."""
+    for v in (getattr(pad, 'mask_margin', None), getattr(fp, 'mask_margin', None),
+              getattr(board_info, 'pad_to_mask_clearance', None)):
+        if v is not None:
+            return max(float(v), -min(pad.size_x, pad.size_y) / 2.0)
+    return 0.0
+
+
+@dataclass
+class MaskOpening:
+    """An opening of the solder mask. A reader asks only `centre`, `reach` and
+    `track_distance`, whatever the opening comes from."""
+    layer: str              # 'F.Mask' | 'B.Mask'
+    owner_ref: str
+    net_id: int
+    margin: float           # mm it reaches past the pad's copper
+    pad: object
+
+    @property
+    def centre(self) -> Tuple[float, float]:
+        return self.pad.global_x, self.pad.global_y
+
+    @property
+    def reach(self) -> float:
+        """No point of it is farther than this from `centre`."""
+        return math.hypot(self.pad.size_x, self.pad.size_y) / 2.0 + self.margin
+
+    def track_distance(self, x1: float, y1: float, x2: float, y2: float) -> float:
+        """From the line (x1, y1)-(x2, y2) to its edge, negative inside."""
+        from check_drc import segment_to_pad_copper_distance
+        return segment_to_pad_copper_distance(x1, y1, x2, y2, self.pad) - self.margin
+
+
+def mask_openings(pcb_data) -> List[MaskOpening]:
+    """The openings of the board's solder mask over its pads, each grown by its
+    resolved margin. Openings DRAWN on a mask layer (a footprint's or the
+    board's own graphics) are not among them yet."""
+    out = []
+    for ref, fp in pcb_data.footprints.items():
+        for pad in fp.pads:
+            if not pad_has_copper(pad):
+                continue
+            margin = resolve_mask_margin(pad, fp, pcb_data.board_info)
+            out += [MaskOpening(side + '.Mask', ref, pad.net_id, margin, pad) for side in 'FB'
+                    if any(n in pad.layers for n in (side + '.Mask', '*.Mask', 'F&B.Mask'))
+                    and any(n in pad.layers for n in (side + '.Cu', '*.Cu', 'F&B.Cu'))]
+    return out
+
+
 def _inflated_pad(pad, mx: float, my: float):
     """A COPY of `pad` whose copper IS the paste opening.
 

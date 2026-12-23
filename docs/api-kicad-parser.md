@@ -400,6 +400,7 @@ layers only.
 | `board_thickness` | Optional[float] | The board thickness in mm a through via is drilled through (`board_thickness_mm`, both parse paths): the stackup entries summed (copper and dielectric; the masks are not entries, so a stock 1.6 mm board reads 1.58), else the declared `(general (thickness ...))`, else `None`. Never a 1.6 default: `None` leaves the drill aspect-ratio floor inert (#502) |
 | `keepouts` | List[dict] | KiCad keepout rule areas (board-level AND footprint-owned): `{'polygon': [...], 'holes': [...], 'layers': set, 'tracks_allowed': bool, 'vias_allowed': bool, 'copper_pour_allowed': bool, 'pads_allowed': bool, 'footprints_allowed': bool, 'in_footprint': bool, 'owner': str, 'name': str}` (`name` is the area's `(name ...)`, `''` without one: a `.kicad_dru` area predicate names it; `owner` is the key of the footprint a footprint-owned area sits in, `''` for a board-level one; a pad or footprint inside an area that forbids it is KiCad's `items_not_allowed`, graded by `legality.rule_area_item_findings`, #1451) |
 | `pad_to_paste_clearance`, `pad_to_paste_clearance_ratio` | float | The board-level paste margin and ratio from `(setup ...)`, the last term of a pad's paste-margin resolution (#962) |
+| `pad_to_mask_clearance` | float | The board-level solder-mask margin from `(setup ...)`, the last term of a pad's mask-margin resolution |
 | `via_protection_setup` | Dict[str, str] | The board's via protection policy, `{token: inner}` for all five tokens (`tenting`, `covering`, `plugging`, `capping`, `filling`), canonicalised from KiCad 10's per-token form and the legacy `(tenting front back)` form; a token the board does not declare takes KiCad's factory value (#962) |
 
 **Paste overrides** (#962). `Pad.paste_margin` / `paste_margin_ratio` and
@@ -407,7 +408,12 @@ layers only.
 `(solder_paste_margin ...)` / `(solder_paste_margin_ratio ...)` overrides
 (`None` = unset; an explicit 0 counts as unset only up to file version
 20240201, as KiCad reads it). `Pad.anchor_size` is a custom pad's anchor size,
-which is what KiCad sizes a paste RATIO from. `Footprint.parsed_pose` is the
+which is what KiCad sizes a paste RATIO from. `Pad.mask_margin` and
+`Footprint.mask_margin` hold the raw `(solder_mask_margin ...)` the same way;
+`paste_apertures.resolve_mask_margin(pad, footprint, board_info)` is the margin
+KiCad opens the solder mask by, and `paste_apertures.mask_openings(pcb_data)`
+the openings over the pads (those drawn on a mask layer are not among them).
+`Footprint.parsed_pose` is the
 `(x, y, rotation, layer)` the footprint had at parse, so a consumer that moves
 parts in memory can re-pose their graphic copper.
 
