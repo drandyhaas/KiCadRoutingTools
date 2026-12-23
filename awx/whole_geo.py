@@ -1700,13 +1700,7 @@ def static_sides(sol):
     # lane's first pass is on across the row's middle
     for f, bl in boxes.items():
         sv_ = [ii for ii in range(len(bl)) if STATIC[ii][5].startswith(('svia ', 'strk ')) and bl[ii][1] >= 0]
-        par_ = {ii: ii for ii in sv_}
-
-        def root_(x):
-            while par_[x] != x:
-                par_[x] = par_[par_[x]]
-                x = par_[x]
-            return x
+        near_ = collections.defaultdict(list)
         # (in order along the frame, each against those within WIN after it: every pair within WIN, as all pairs
         # tested, at a field's thousands of track pieces)
         sv_s = sorted(sv_, key=lambda ii: bl[ii][0])
@@ -1714,22 +1708,40 @@ def static_sides(sol):
             for b in sv_s[i_a + 1:]:
                 if bl[b][0] - bl[a][0] > WIN:
                     break
-                if not (set(bl[a][4]) & set(bl[b][4])):
+                both_ = set(bl[a][4]) & set(bl[b][4])
+                if both_ and shape_gap(board_shape(a), board_shape(b)) < 2 * LANE_ST:
+                    near_[a].append((b, both_))
+                    near_[b].append((a, both_))
+
+        def off_by(n, row):
+            """{side: how far lane n has to move, at the most, from where the first pass runs it to pass all of `row` on that side}"""
+            g_, v_, far = LANE_ST + hw[n], PIECE[(f, n)], {-1: 0.0, 1: 0.0}
+            for ii in row:
+                sa_, sb_, oa_, ob_, Ls_, _lab, _own = bl[ii]
+                for k_ in range(max(v_['k0'], int(math.ceil((sa_ - g_) / G))), min(v_['k1'], int(math.floor((sb_ + g_) / G))) + 1):
+                    o_ = sol['o'].get((f, n, k_))
+                    if o_ is None or not set(Ls_) & set(layers_at(n, lay_u(f, n, FR[f]['u'](k_ * G)))):
+                        continue
+                    ext_ = _cor.line_extent(FR[f]['sp'], k_ * G, RECTS[ii], g_)
+                    if ext_ is not None:
+                        lo_, hi_ = max(ext_[0], oa_ - g_), min(ext_[1], ob_ + g_)
+                        far[-1], far[1] = max(far[-1], o_ - lo_), max(far[1], hi_ - o_)
+            return far
+
+        isv_, met_ = set(sv_), collections.defaultdict(dict)
+        for (f_, n, ii) in mean_o:
+            on_ = set(layers_at(n, lay_u(f, n, FR[f]['u']((bl[ii][0] + bl[ii][1]) / 2)))) if f_ == f and ii in isv_ else set()
+            if on_ & set(bl[ii][4]):
+                met_[n][ii] = on_
+        for n in sorted(met_):
+            # (the row as THIS lane meets it: the members it passes on a layer of its own, joined through those alone. A row
+            # joins a track's pieces on two layers through its via -- an earlier bus's lane along the array's face on F.Cu,
+            # its via, its In2 run away south -- and a lane on In2, held to the side the F track left room on, was
+            # sent below the whole row, across the In2 run)
+            for row_ in _cor.rows_met(met_[n], near_):
+                mine_ = [ii for ii in row_ if (f, n, ii) in SIDE]
+                if not mine_ or any(bl[ii][6] == n for ii in row_):
                     continue
-                if shape_gap(board_shape(a), board_shape(b)) < 2 * LANE_ST:
-                    par_[root_(a)] = root_(b)
-        rows_ = collections.defaultdict(list)
-        for ii in sv_:
-            rows_[root_(ii)].append(ii)
-        for comp in (c_ for c_ in rows_.values() if len(c_) > 1):
-            owners_ = {bl[ii][6] for ii in comp}
-            for n in sorted({n_ for (f_, n_, ii) in SIDE if f_ == f and ii in comp and n_ not in owners_}):
-                # (the row as THIS lane meets it: the members it passes on a layer of its own. A row joins a track's
-                # pieces on two layers through its via -- an earlier bus's lane along the array's face on F.Cu, its
-                # via, its In2 run away south -- and a lane on In2, held to the side the F track left room on, was
-                # sent below the whole row, across the In2 run)
-                mine_ = [ii for ii in comp if (f, n, ii) in SIDE]
-                o_mid = float(np.mean([(bl[ii][2] + bl[ii][3]) / 2 for ii in mine_]))
                 sides_ = {SIDE[(f, n, ii)] for ii in mine_}
                 # (a member with no room on one side on a layer this lane passes it on -- a track along the array's
                 # face -- holds the lane to the row's other side)
@@ -1742,13 +1754,13 @@ def static_sides(sol):
                 else:
                     if len(sides_) < 2:
                         continue
-                    ms_ = [o_ for ii in mine_ for o_ in mean_o.get((f, n, ii), ())]
-                    sd = -1 if (float(np.mean(ms_)) if ms_ else o_mid) < o_mid else 1
-                for ii in comp:
-                    if (f, n, ii) in SIDE:
-                        SIDE[(f, n, ii)] = sd
-                nets_ = ", ".join(sorted({bl[ii][5][5:] for ii in comp}))
-                log(f'  a row of {len(comp)} vias/tracks ({nets_[:120]}) no lane passes through: {n} '
+                    # (the side that moves the lane less from where the first pass runs it)
+                    far_ = off_by(n, row_)
+                    sd = -1 if far_[-1] <= far_[1] else 1
+                for ii in mine_:
+                    SIDE[(f, n, ii)] = sd
+                nets_ = ", ".join(sorted({bl[ii][5][5:] for ii in row_}))
+                log(f'  a row of {len(row_)} vias/tracks ({nets_[:120]}) no lane passes through: {n} '
                     f'{"below" if sd < 0 else "above"} the whole row')
 
     def extent(f, s_, ii, g):
