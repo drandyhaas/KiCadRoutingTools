@@ -1852,7 +1852,7 @@ def ring_over(ctx, F, C=None, items=None, rows=None):
     prs = getattr(ctx, 'pairs', None) or {}
     C = ring_room(ctx, F) if C is None else C
     C._cache = {}                                   # (columns keyed by the frame's name: another cut's rings)
-    G_ = bd.LANE_MIN / 5                            # (the solve's grid: whole_solve.G)
+    G_ = bd.LANE_MIN / 5                            # (the solve's grid: whole_solve.GRID)
     Hn, rs, entry, end, tend, u_ring = wp.route_coords(F, G_)
     QW = lambda v_: int(round(v_ * 1000))           # noqa: E731  (microns, as the solve's rows)
     PM = QW(C.PMIN)

@@ -209,7 +209,7 @@ def main():
             # (the bus's own reading of its bench, brought with its request: save_plan -- else planned here)
             ctx, _cs = brought(r.get('plan')) or whole_ctx.plan()
             p = ws.solve(ctx, env['DEST'], files(env, 'CUTS'), files(env, 'HIST'), None,
-                         soft_cuts=files(env, 'SOFT_CUTS'), joint=types.SimpleNamespace(m=m))
+                         soft_cuts=files(env, 'SOFT_CUTS'), joint=types.SimpleNamespace(m=m), fine=json.load(open(r['solve'])).get('fine') or 1)
         for ln in said.getvalue().splitlines():
             if ln.strip().startswith('held:'):
                 print(f'  {bus}: {ln.strip()[:200]}')         # (a loop's repair: the lanes it held, held here too)

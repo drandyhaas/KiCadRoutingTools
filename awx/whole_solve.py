@@ -51,7 +51,8 @@ LEGROOM = PITCH                        # a peeling leg crosses, then still runs 
 VR_STAY = 1.1                          # a change's room from a stayer's crossing: its via is passed at an angle
 KMAX = 3                               # layer changes per lane at most (every proved plan K15-K51 has 2 at most: a
                                        # fourth only widened the model -- K51 proved in 37 s at 3 with SUBSOLVERS)
-G = PITCH / 5                          # the solve's time grid: a fifth of the lane pitch
+GRID = PITCH / 5                       # the solve's time grid: a fifth of the lane pitch
+FINER = 2                              # ...and that many times finer for a model with no plan on it (main)
 MARG = CLR                             # a crossing starts a clearance past both lanes' terminals (a lane leaving its tooth may cross at once)
 # a crossing's room along each lane: a STAYER's crossings a pitch apart, a MOVER's (a sweep crossing a bundle nearly
 # across the spine, its slope up to K_SWEEP) PITCH / sqrt(1 + K^2) apart along s; the geometry keeps the real pitch
@@ -447,7 +448,7 @@ def as_laid(vban, vsep, on, whole):
 
 
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
-          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False, folds=()):
+          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False, folds=(), fine=1):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
     whole_geo reads (crossings, changes, each lane's route coordinate), or None when CP-SAT finds no plan or none it
     proves optimal in its vias. `cuts`
@@ -460,7 +461,11 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     `folds`: the pairs whose zigzag rule is left to the geometry (main), those of the plan `hint` with them.
     `measure`: no model at all -- each lane's ROOM as this solve reads it and the KEEP-OUTS on its way (measured_rooms'
     dict), an end read with NO via of its own at its stub's end (no tooth via, no berth via): group_ends' rules held
-    before the search"""
+    before the search. `fine`: the time grid that many times finer (its plan's own 'fine', which a re-solve from it reads)"""
+    if hint:
+        with open(hint) as fh_:
+            fine = max(fine, json.load(fh_).get('fine') or 1)
+    G = GRID / fine
     Fr = whole_frame.build(ctx, dest)          # the whole route's own frame (whole_frame.py)
     short_ = whole_frame.short_rings(ctx, Fr) if front is None and not measure else ''
     if short_:
@@ -673,7 +678,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     Hn = {n: Hk[bname[n]] for n in bname}         # where each ring lane leaves the trunk: its ring's start
     # a ring's route coordinate starts where the geometry starts it: ahead of every class lane's handoff point, on a
     # geometry column (two solve steps) -- ONE origin for the solve and the layout
-    GG = 2 * G
+    GG = 2 * GRID
     rs = {}
     for k_, b_ in ring_of.items():
         sbs = [b_.project_pt(spine.xy(Hk[k_], Fr.o_h[n]))[0] for n in M if bname.get(n) == k_]
@@ -2563,7 +2568,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # the warm start's, and taken only for the same model: its lanes, their orders, end layers, stub vias, KMAX and the
     # built-in cuts (the bench's own), by a signature
     sig = hashlib.sha1(json.dumps([sorted(M), list(Ln), list(Fn), [(n, tl[n], dl[n], SV[n]) for n in sorted(M)], KMAX,
-                                   VIA_PREF, [(c_['lane'], round(c_['u'], 4), round(c_['w'], 4)) for c_ in VCUTS[NVC0:]]]
+                                   VIA_PREF, [(c_['lane'], round(c_['u'], 4), round(c_['w'], 4)) for c_ in VCUTS[NVC0:]]] + [fine] * (fine > 1)
                                   + ([list(LAYN), [(n, tli[n], dli[n]) for n in sorted(M)],
                                       # (the via ends' model: which ends, their banned layers, the runs kept apart, the
                                       # tooth vias -- a floor proved on another is none here)
@@ -2608,7 +2613,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         # never ends with nothing -- the round lays it, and the nets it leaves over two go back to the ends, which had
         # counted on keeping them at two: K51's ends promised 0 over two, the search held 1 over and 51 vias against a
         # bound of 0 and 45, and the round stopped with nothing). It is marked so, and no later solve takes it as a floor
-        STATUS['plan'] = st in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+        STATUS['plan'], STATUS['none'] = st in (cp_model.OPTIMAL, cp_model.FEASIBLE), st == cp_model.INFEASIBLE
         keep = not proved and st == cp_model.FEASIBLE and (awx_settings.get('SOLVE_UNPROVED') == '1' or bool(CROWD))
         bus_events.emit('solve', 'end', status=sv.StatusName(st), secs=round(solve_secs), crossings=len(t),
                         proved=bool(proved), plan=bool(STATUS['plan'] and (proved or keep)),
@@ -2659,6 +2664,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
               'obj': int(math.floor(sv.ObjectiveValue() / W_V + 1e-9)), 'sig': sig}
              if not CUTS and not SOFT and NVC0 == 0 and proved and not CROWD and joint is None else None)
         J['proved'] = bool(proved)
+        if fine > 1:
+            J['fine'] = fine
         if folds:
             J['folds'] = sorted(folds)
         if CROWD:
@@ -3464,8 +3471,16 @@ def main():
     files = lambda var: [x for x in awx_settings.get(var, '').split(',') if x]
     out = sys.argv[1] if len(sys.argv) > 1 else '/dev/null'
     ctx, _cs = whole_ctx.plan()
+    fine = 1
     J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), awx_settings.get('HINT') or None,
               soft_cuts=files('SOFT_CUTS'))
+    if J is None and STATUS.get('none'):
+        # (NO PLAN ON THIS GRID, PROVED: asked again on a finer one. Two crossings of a lane stand a step apart at least, on whatever layers, and a crossing with
+        # its own layer's a whole number of steps: a lane over eighteen others in three pitches of the trunk had room for all of them and one step too few)
+        fine = FINER
+        ctx, _cs = whole_ctx.plan()
+        print(f'   no plan on a grid of {GRID:.3f} mm: solved again on one {FINER} times finer')
+        J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), awx_settings.get('HINT') or None, soft_cuts=files('SOFT_CUTS'), fine=fine)
     if J is None:
         # (SOLVE_CROWD=1, a round's first solve in whole_route: a model with NO plan is solved again as its CROWD
         # diagnosis, and the lanes it names, whose crossings the ends leave no room for, go to OUT.crowded.json: the
@@ -3474,12 +3489,12 @@ def main():
         if awx_settings.get('SOLVE_CROWD') == '1' and STATUS.get('plan') is False and out.endswith('.json'):
             ctx, _cs = whole_ctx.plan()
             Jc = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None,
-                       soft_cuts=files('SOFT_CUTS'), crowd=True)
+                       soft_cuts=files('SOFT_CUTS'), crowd=True, fine=fine)
             # ...and its RULES core (solve's check, rules=True): each lane with the rule families it could not hold --
             # a tooth's fixed layer ('toothlay') the round repairs there and then (whole_route.repair_layers)
             ctx, _cs = whole_ctx.plan()
             Jr = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None,
-                       soft_cuts=files('SOFT_CUTS'), check=True, core=True, rules=True)
+                       soft_cuts=files('SOFT_CUTS'), check=True, core=True, rules=True, fine=fine)
             rules_ = [list(r_) for r_ in (Jr or {}).get('rules') or []]
             if rules_:
                 print(f'   rules core: {rules_}')
@@ -3499,7 +3514,7 @@ def main():
                 pairs_ = sorted({r_[0] for r_ in rules_})
                 print(f'   the zigzag of {", ".join(pairs_)} left to the geometry: solved again')
                 ctx, _cs = whole_ctx.plan()
-                J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None, soft_cuts=files('SOFT_CUTS'), folds=pairs_)
+                J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None, soft_cuts=files('SOFT_CUTS'), folds=pairs_, fine=fine)
         if J is None:
             sys.exit(1)
         if os.path.isfile(out[:-len('.json')] + '.crowded.json'):

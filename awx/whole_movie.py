@@ -389,7 +389,7 @@ def _trace_solve(round_dir, out):
     ctx, _cs = whole_ctx.plan()
     sys.setprofile(hook)
     try:
-        J = whole_solve.solve(ctx, os.environ['DEST'])
+        J = whole_solve.solve(ctx, os.environ['DEST'], fine=json.load(open(solo_ref(round_dir))).get('fine') or 1)
     finally:
         sys.setprofile(None)
     if J is None:
@@ -397,7 +397,7 @@ def _trace_solve(round_dir, out):
     J = json.loads(json.dumps(J))
     ref = json.load(open(solo_ref(round_dir)))
     L = got
-    Gs = whole_solve.G
+    Gs = L['G']
     LAYN = list(L.get('LAYN') or ('F.Cu', 'B.Cu'))
     YL = L.get('YL') or {}
 
