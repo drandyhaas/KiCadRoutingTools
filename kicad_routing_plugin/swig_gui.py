@@ -1755,6 +1755,15 @@ class RoutingDialog(wx.Dialog):
             "default: a 147-board corpus A/B measured smoothing ON at 129 incomplete "
             "nets and OFF at 149, so disabling it costs ~20 nets. Uncheck only to A/B.")
         options_inner.Add(self.smoothing, 0, wx.ALL, 3)
+        # Nets above 400 segments are skipped by smoothing unless this is on
+        # (route.py --smooth-large-nets), OFF by default. Named after the param.
+        self.smooth_large_nets = wx.CheckBox(options_scroll, label="Smooth large nets")
+        self.smooth_large_nets.SetValue(False)
+        self.smooth_large_nets.SetToolTip(
+            "Also smooth nets above 400 segments, with one connectivity check for the "
+            "whole net (route.py --smooth-large-nets). Off by default: such a net is "
+            "skipped. Needs 'Smooth routes'.")
+        options_inner.Add(self.smooth_large_nets, 0, wx.ALL, 3)
 
         # Layer costs
         layer_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -3298,6 +3307,7 @@ class RoutingDialog(wx.Dialog):
         self.defer_audits.SetValue(False)
         self.class_track_widths.SetValue(False)
         self.smoothing.SetValue(True)
+        self.smooth_large_nets.SetValue(False)
         self.mps_segment_intersection.SetValue(False)
         self.bus_enabled.SetValue(False)
         self.bus_detection_radius.SetValue(defaults.BUS_DETECTION_RADIUS)
@@ -3721,6 +3731,7 @@ class RoutingDialog(wx.Dialog):
             'defer_audits': self.defer_audits.GetValue(),
             'class_track_widths': self.class_track_widths.GetValue(),
             'smoothing': self.smoothing.GetValue(),
+            'smooth_large_nets': self.smooth_large_nets.GetValue(),
             'force_reroute': self.force_reroute.GetValue(),
             'mps_segment_intersection': self.mps_segment_intersection.GetValue(),
             # Bus routing options
@@ -4282,6 +4293,7 @@ class RoutingDialog(wx.Dialog):
                     defer_audits=config.get('defer_audits', False),
                     class_track_widths=config.get('class_track_widths', False),
                     smoothing=config.get('smoothing', True),
+                    smooth_large_nets=config.get('smooth_large_nets', False),
                     mps_segment_intersection=config.get('mps_segment_intersection', False),
                     bus_enabled=config.get('bus_enabled', False),
                     bus_detection_radius=config.get('bus_detection_radius', 5.0),

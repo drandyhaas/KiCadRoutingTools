@@ -139,6 +139,7 @@ def get_dialog_settings(dialog):
         'keep_input_copper': dialog.keep_input_copper.GetValue(),
         'class_track_widths': dialog.class_track_widths.GetValue(),
         'smoothing': dialog.smoothing.GetValue(),
+        'smooth_large_nets': dialog.smooth_large_nets.GetValue(),
         'force_reroute': dialog.force_reroute.GetValue(),
         'mps_segment_intersection': dialog.mps_segment_intersection.GetValue(),
         'no_crossing_layer_check': dialog.no_crossing_layer_check.GetValue(),
@@ -551,6 +552,8 @@ def restore_dialog_settings(dialog, settings):
         dialog.class_track_widths.SetValue(settings['class_track_widths'])
     if 'smoothing' in settings:
         dialog.smoothing.SetValue(settings['smoothing'])
+    if 'smooth_large_nets' in settings:   # absent before the checkbox: stays off
+        dialog.smooth_large_nets.SetValue(settings['smooth_large_nets'])
     if 'force_reroute' in settings:
         dialog.force_reroute.SetValue(settings['force_reroute'])
     if 'mps_segment_intersection' in settings:
