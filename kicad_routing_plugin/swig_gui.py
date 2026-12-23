@@ -3054,6 +3054,7 @@ class RoutingDialog(wx.Dialog):
             _po.via_places = ()
             _po.keep_copper = False
             _po.local_layers = ()
+            _po.sheet_yields = ()
         except Exception:
             pass
         # #581: the via-in-pad policy controls live on the Basic tab now

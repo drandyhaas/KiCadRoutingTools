@@ -562,12 +562,17 @@ class CreatePlanesOptionsPanel(wx.Panel):
     #: own pads, vias and spines (autoroute's spare-layer pours). Set by the plan executor alone, as via_places is.
     local_layers = ()
 
+    #: route_planes.py --sheet-yields: the nets poured in one piece though they cut the background's sheet in two
+    #: (autoroute's supplies that would else be cut off from their source). Set by the plan executor alone.
+    sheet_yields = ()
+
     def get_config(self):
         """Get the configuration values."""
         return {
             'via_places': list(self.via_places),
             'keep_copper': bool(self.keep_copper),
             'local_layers': list(self.local_layers),
+            'sheet_yields': list(self.sheet_yields),
             'zone_clearance': (self.zone_clearance.GetValue()
                                if self.zone_clearance_check.GetValue() else None),
             'add_gnd_vias': self.add_gnd_vias_check.GetValue(),
@@ -849,6 +854,7 @@ class PlanesTab(wx.Panel):
         self.create_options.via_places = ()
         self.create_options.keep_copper = False
         self.create_options.local_layers = ()
+        self.create_options.sheet_yields = ()
         # A Net Clearances File route_planes.py would fail to read is refused
         # before the run, as on the Route and Differential tabs.
         from .swig_gui import net_clearances_file_error
@@ -1138,6 +1144,7 @@ class PlanesTab(wx.Panel):
                 via_places=config.get('via_places') or None,
                 keep_copper=bool(config.get('keep_copper')),
                 local_layers=list(config.get('local_layers') or ()) or None,
+                sheet_yields=list(config.get('sheet_yields') or ()) or None,
                 grid_step=config.get('grid_step', defaults.GRID_STEP),
                 hole_to_hole_clearance=config.get('hole_to_hole_clearance', defaults.HOLE_TO_HOLE_CLEARANCE),
                 # #424: route_planes.py passes --ripup-blocker-select to

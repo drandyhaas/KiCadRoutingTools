@@ -1854,17 +1854,26 @@ def spread_pours(ch, a, out, pour):
     got = rail_search(ch, dict(
         rails=own + fresh, background=dominant, rail_layer=rail, planes=[layers[i] for i in at],
         spares=[layers[i] for i in spares], grounds=[p for p in base if p[0] in grounds],
-        track=a['track'], clearance=a['clearance'], via=a['via'],
+        track=a['track'], clearance=a['clearance'], via=a['via'], drill=a['drill'],
+        fixed=own, widths={n: rail_width(a, n) for n in own + fresh},
         array_vias=field_vias([], None, a['parts'], a['via'], a['fine_via']), arguments=pour_args(a)))
-    on, whole = (got['on'], list(got['whole'])) if got else ({}, [])
+    whole = list(got['whole']) if got else []
+    on = {n: l for n, l in got['on'].items() if l} if got else {}
+    left = [n for n in fresh if got and n not in on]
+    fresh = [n for n in fresh if n not in left]
     local = sorted({l for l in on.values() if l != rail and l not in whole})
     if local:
         a['local_layers'] = local
+    if got and got.get('yields'):
+        a['sheet_yields'] = list(got['yields'])
     planes = [(n, on[n] if l == rail and n in on else l) for n, l in base] + [(n, on[n]) for n in fresh if n in on]
-    board = pour(planes, 'planes_rails', parent='planes') if got else None
+    # (no rail but the plan's own poured, each where the plan has it: the board stands)
+    same = bool(got) and not fresh and planes == base and not a.get('sheet_yields')
+    board = out if same else pour(planes, 'planes_rails', parent='planes') if got else None
     if board is None:
         a.pop('local_layers', None)
-        ch.decide('planes', False, f"the supplies {', '.join(fresh)} left unpoured: "
+        a.pop('sheet_yields', None)
+        ch.decide('planes', False, f"the supplies {', '.join(fresh + left)} left unpoured: "
                   + ("no pour of them came out" if got else 'the search for their layers gave none'), board=out)
         return out
     a['planes'] = [list(p) for p in planes]
@@ -1877,13 +1886,17 @@ def spread_pours(ch, a, out, pour):
                             for l, c in zip(layers, a['layer_costs'])]
     price = got['price']
     apart = [f'{n} {off} of {of} ({pays:.1f})' for n, (off, of, pays) in price['apart'].items()]
+    untold = [n for n in own + fresh + left if n not in (got.get('sources') or {})]
     ch.decide('planes', True,
               f"the supplies of {(a.get('supplies_said') or {}).get('bar')} pad(s) or more poured, each rail where the "
               f"whole costs least: {rail} but for {got['named']} -- " + '; '.join(got['said'])
-              + (f"; pads off their rail's body (what they pay, in vias): {', '.join(apart)}" if apart else ''),
+              + (f"; left to tracks, no pour of them being worth its price: {', '.join(left)}" if left else '')
+              + (f"; pads off their rail's body (what they pay, in vias): {', '.join(apart)}" if apart else '')
+              + (f"; no source to be read off the board, the largest piece taken for the body: {', '.join(untold)}"
+                 if untold else ''),
               board=board, planes=[list(p) for p in a['planes']], price=round(price['total'], 1),
-              joins=round(price['joins'], 1), lanes=round(price['lanes'], 1), walls=round(price['walls'], 1),
-              cut=price['cut'], given_over=whole, tried=got['tried'])
+              **{k: round(price.get(k, 0.0), 1) for k in ('joins', 'taps', 'tracks', 'lanes', 'walls')},
+              cut=price['cut'], given_over=whole, tried=got['tried'], left=left, sources=got.get('sources') or {})
     return board
 
 
@@ -3091,6 +3104,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             *pour_args(a),
             *[v for n, l, (x, y) in seeds for v in ('--via-place', f'{n}:{l}:{x:.4f},{y:.4f}')],
             *(['--local-layers', *a['local_layers']] if a.get('local_layers') else []),
+            *(['--sheet-yields', *a['sheet_yields']] if a.get('sheet_yields') else []),
             *(['--keep-copper'] if keep_copper else [])],
             tag, parent=parent)[0]
     if a['planes']:

@@ -1255,7 +1255,7 @@ def _shape_grid_cells(kind, shp, coord):
 
 
 def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_thickness, name_of, geom,
-                     must_hold=True, local=False):
+                     must_hold=True, local=False, through=frozenset()):
     """The background rail (_background_net: board-wide reach x consumers) becomes the whole layer's sheet; every
     other net keeps its Voronoi share only within its REACH -- islands round its anchors (vias, virtual vias, pads:
     clusters SPLIT_LINK_MM apart, each the chamfered octagon round them grown SPLIT_INFLATE_MM) joined by its spines
@@ -1270,7 +1270,10 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
 
     LOCAL (a layer of local pours, create_plane's local_layers): no net is the layer's sheet -- the background too keeps
     its share only within its reach, as every other net does, and the rest of the layer is left bare for the tracks;
-    with no sheet to keep whole, no piece is refused for cutting one"""
+    with no sheet to keep whole, no piece is refused for cutting one.
+
+    THROUGH (net ids, create_plane's sheet_yields): nets whose pieces are laid down first and never refused, though they
+    cut the sheet; the sheet is then held to as many regions as they leave it"""
     from shapely.geometry import LineString, Point as _Pt, Polygon as _P
     from shapely.ops import unary_union
     from shapely.prepared import prep
@@ -1299,10 +1302,10 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     _tot = sum(h.area for h in base) or 1.0
     base = [h for h in base if h.area >= 0.25 * _tot or holds(h, dom_pts)] or base
     sheet = unary_union(base)
-    base_held = len(base)
+    base_held = [len(base)]
     carved = [None]          # the pieces accepted so far, filled (a pocket is local cover, not the sheet) and widened
 
-    def admit(piece):
+    def admit(piece, nid=None):
         """False when the sheet less `piece` splits into more than one region that matters -- one holding a
         background anchor, or a quarter of what is left. (A background with a plane on another layer too feeds a
         cut-off piece through its anchors' own connections there: it never refuses, `must_hold` False.) What it
@@ -1313,11 +1316,14 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
             rest = parts(sheet.difference(u))
             if len(rest) > 1:
                 total = sum(h.area for h in rest)
-                if sum(1 for h in rest if h.area >= 0.25 * total or holds(h, dom_pts)) > max(1, base_held):
-                    return False
+                held = sum(1 for h in rest if h.area >= 0.25 * total or holds(h, dom_pts))
+                if held > max(1, base_held[0]):
+                    if nid not in through:
+                        return False
+                    base_held[0] = held
         carved[0] = u
         return True
-    others = [nid for nid in share if nid != dom]
+    others = sorted((nid for nid in share if nid != dom), key=lambda nid: nid not in through)
     # (LOCAL: the background's reach too, as the others' -- what of the layer it may keep)
     reaching = others + ([dom] if local and dom in share else [])
     region = {nid: [] for nid in reaching}
@@ -1330,7 +1336,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
                 # thinner than a minimum-width neck either side)
                 isl = _psr.octagon(cl, max(r, min_thickness))
                 piece = share[nid].intersection(isl)
-                if piece.is_empty or admit(piece):
+                if piece.is_empty or admit(piece, nid):
                     region[nid].append(piece)
                     shrunk += r != SPLIT_INFLATE_MM
                     break
@@ -1339,12 +1345,12 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     half = 1.5 * SPLIT_INFLATE_MM / 2.0
     bands = {nid: [] for nid in reaching}
     for nid, path in sorted(((n, p) for n, p in routes if n in region and len(p) >= 2),
-                            key=lambda t: LineString(t[1]).length):
+                            key=lambda t: (t[0] not in through, LineString(t[1]).length)):
         tube = _psr.mitred_band(path, half)
         have = unary_union(region[nid]) if region[nid] else None
         piece = share[nid].intersection(tube)
         new = piece.difference(have) if have is not None else piece
-        if new.area < 0.05 or admit(piece):
+        if new.area < 0.05 or admit(piece, nid):
             region[nid].append(piece)
             bands[nid].append(piece)
         else:
@@ -1359,7 +1365,7 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
         closed = unary_union(bands[nid]).buffer(half, join_style=2, mitre_limit=2.0) \
             .buffer(-half, join_style=2, mitre_limit=2.0)
         gap = closed.difference(unary_union(region[nid])).intersection(share[nid])
-        if gap.area > 0.05 and admit(gap):
+        if gap.area > 0.05 and admit(gap, nid):
             region[nid].append(gap)
             merged += 1
     # The raster finishing (plane_split_raster.finish): the regions on one label grid -- the background everywhere
@@ -1457,7 +1463,8 @@ def _generate_multinet_layer_zones(
     served_elsewhere: frozenset = frozenset(),
     background_from: frozenset = frozenset(),
     via_places: Optional[Dict[str, List[Tuple[float, float]]]] = None,
-    local: bool = False
+    local: bool = False,
+    sheet_yields: frozenset = frozenset()
 ) -> Tuple[List[str], List[str], List[Dict]]:
     """
     Split a plane layer several nets share: the SPINE SPLIT. Every net's vias, virtual vias (the pads
@@ -1495,6 +1502,9 @@ def _generate_multinet_layer_zones(
             its groups of seeds and the corridors of its spines -- and the
             rest of the layer stays bare (_reach_and_sheet); a net alone on
             the layer too.
+        sheet_yields: names of nets whose islands and corridors are kept
+            though they cut the layer's background sheet in two
+            (create_plane's sheet_yields).
 
     Returns:
         Tuple of (zone_sexprs, debug_line_sexprs, zone_data_list)
@@ -1898,7 +1908,9 @@ def _generate_multinet_layer_zones(
         [(nid, path) for nid, lyr, path in connection_routes if lyr == layer],
         zone_polygon, min_thickness,
         {nid: (pcb_data.nets[nid].name if nid in pcb_data.nets else str(nid)) for nid in augmented_vias_by_net},
-        _geom, must_hold=not _bg_elsewhere, local=local)
+        _geom, must_hold=not _bg_elsewhere, local=local,
+        through=frozenset(nid for nid in augmented_vias_by_net
+                          if nid in pcb_data.nets and pcb_data.nets[nid].name in sheet_yields))
 
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
@@ -3409,6 +3421,7 @@ def create_plane(
     via_places: Optional[List[Tuple[str, str, float, float]]] = None,
     keep_copper: bool = False,
     local_layers: Optional[List[str]] = None,
+    sheet_yields: Optional[List[str]] = None,
 ) -> Union[Tuple[int, int, int],
            Tuple[int, int, int, list, list, list, int, list]]:
     """
@@ -4297,7 +4310,8 @@ def create_plane(
                         or any(z.net_name == n and z.layer != layer for z in (pcb_data.zones or []))),
                     background_from=frozenset(_kept_here),
                     via_places=_via_places_on(via_places, layer),
-                    local=layer in (local_layers or ())
+                    local=layer in (local_layers or ()),
+                    sheet_yields=frozenset(sheet_yields or ())
                 )
                 if _kept_here:
                     # zone_sexprs and zone_data are parallel, one entry per pour
@@ -4775,6 +4789,11 @@ Examples:
     parser.add_argument("--local-layers", nargs="+", default=[], metavar="LAYER",
                         help="Layers of LOCAL pours: no net is the layer's sheet; each net is poured only round its "
                              "own pads, vias and spines (its reach), and the rest of the layer is left bare")
+    parser.add_argument("--sheet-yields", nargs="+", default=[], metavar="NET",
+                        help="Nets poured in one piece at the cost of the background's sheet, on a layer several nets "
+                             "share: their islands and corridors are laid down first and kept though they cut the sheet "
+                             "in two (by default a piece that would is left out). autoroute names the supplies that "
+                             "would else be cut off from their source")
     parser.add_argument("--keep-copper", action="store_true",
         help="The board's copper is another step's: pour round it and lay, "
              "bridge, clean or move none -- no thermal via array, stitch via, "
@@ -5008,6 +5027,7 @@ Examples:
         via_places=[parse_via_place(v) for v in args.via_place],
         keep_copper=args.keep_copper,
         local_layers=args.local_layers,
+        sheet_yields=args.sheet_yields,
         grid_step=args.grid_step,
         hole_to_hole_clearance=args.hole_to_hole_clearance,
         all_layers=args.layers,

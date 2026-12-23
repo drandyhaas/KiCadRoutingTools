@@ -151,7 +151,7 @@ def test_spare_layers():
         expect(not lone or kept[0] in lone, f"...the one kept a free layer with none free beside it ({kept}, {lone})")
 
 
-def _spread_case(tmp, layers, on, supplies=('A', 'B'), fails=False, regions=(), given=(), answer=True):
+def _spread_case(tmp, layers, on, supplies=('A', 'B'), fails=False, regions=(), given=(), answer=True, yields=()):
     """spread_pours with the plan's planes G (ground), R (the dominant rail) and REGIONS of its layer, the search
     answered by a stand-in: ON ({rail: layer}, the rest on the rail layer), GIVEN over to the rails; ANSWER False: it
     gives none; FAILS: no pour comes out. -> (the board it returns, the plan a, the pours asked with their local layers,
@@ -161,7 +161,7 @@ def _spread_case(tmp, layers, on, supplies=('A', 'B'), fails=False, regions=(), 
     a = dict(layers=list(layers), kept_pours=False, layer_costs=[-1.0 if i in at else 1.0 for i in range(len(layers))],
              planes=[('G', layers[at[0]]), ('R', rail)] + [('G', layers[i]) for i in at[2:]] + [(n, rail) for n in regions],
              regions=[(n, rail) for n in regions], plane_nets=['G', 'R', *regions], power_nets=['G', 'R', *regions],
-             grounds=['G'], supplies=list(supplies), supplies_said=dict(bar=10), track=0.1, clearance=0.1, via=0.45,
+             grounds=['G'], supplies=list(supplies), supplies_said=dict(bar=10), track=0.1, clearance=0.1, via=0.45, drill=0.2,
              fine_via=0.3, parts=[('U1', 'bga', 0.5), ('U2', 'bga', 0.8), ('U3', 'qfn', 0.5)])
     asked, decided, question = [], [], {}
 
@@ -172,6 +172,7 @@ def _spread_case(tmp, layers, on, supplies=('A', 'B'), fails=False, regions=(), 
     def search(ch, ask):
         question.update(ask)
         return dict(on={n: on.get(n, rail) for n in ask['rails']}, whole=list(given), said=['tried'], named='some', tried=3,
+                    yields=list(yields), sources={'A': 'coil L1'},
                     price=dict(total=5.0, joins=4.0, lanes=1.0, walls=0.0, cut={}, apart={'A': [1, 7, 4.0]})) if answer else None
     ch = SimpleNamespace(cur='board', decide=lambda tag, kept, why, **kw: decided.append(dict(kw, tag=tag, kept=kept,
                                                                                              why=why)))
@@ -225,6 +226,20 @@ def test_spread(tmp):
         expect(out == 'start' and [tuple(p) for p in a['planes']] == [g[0], ('R', rail), *g[1:]] and len(asked) == pours
                and not a.get('local_layers') and not decided[-1]['kept'] and 'left unpoured' in decided[-1]['why'],
                f"{what}: the plan's own stand, and it says so ({decided[-1]['why'][:90]})")
+
+    # 4'. a rail left to tracks is no plane of the plan's, and said; the nets the sheet gives way to are the pour's; no
+    # source told, said; with every supply left to tracks the plan's own board stands, not poured again
+    out, a, asked, decided, rail, q = _spread_case(tmp, ten, {'B': None}, yields=('A',))
+    expect(q['fixed'] == ['R'] and q['drill'] == 0.2 and set(q['widths']) == {'R', 'A', 'B'},
+           f"the search is told the plan's own rails, the drill and the rails' widths ({q['fixed']}, {q['widths']})")
+    expect('B' not in [n for n, _l in a['planes']] and 'B' not in a['plane_nets'] and ('A', rail) in map(tuple, a['planes'])
+           and 'left to tracks, no pour of them being worth its price: B' in decided[-1]['why'] and decided[-1]['left'] == ['B'],
+           f"a rail left to tracks: no plane, and named ({a['planes']})")
+    expect(a.get('sheet_yields') == ['A'] and 'no source to be read off the board' in decided[-1]['why']
+           and decided[-1]['why'].endswith('R, B'), f"the sheet's yielding kept in the plan, the rails with no source named ({a.get('sheet_yields')})")
+    out, a, asked, decided, rail, q = _spread_case(tmp, ten, {'A': None, 'B': None})
+    expect(out == 'start' and not asked and decided[-1]['kept'] and [tuple(p) for p in a['planes']] == [g[0], ('R', rail), *g[1:]],
+           f"every supply left to tracks: the plan's board as it stands ({out}, {asked})")
 
     # 5. no spare layer; no supply
     for stack in [('F.Cu', *('In%d.Cu' % i for i in range(1, n - 1)), 'B.Cu') for n in (5, 6, 8)]:
