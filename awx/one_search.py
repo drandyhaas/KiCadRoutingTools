@@ -469,8 +469,8 @@ class Goal:
         not clear; `at` ([edge point], [edge point]) the way's place in the bus's order at the source and at the parts, as a lane's: a lane out of order
         with it has to cross it; `gap` the bus's; `points(edge point)` the way's own points in mm.
     By a via at its ball it needs one at the pad too: `end` ([(x, y)] the track from the pad on, the via's place), and between the two it runs on another
-    layer, in the bus's order there as on its own: `low` {layer: (run, at) as above, to that via}. `far` what that via and the way between cost where no
-    straight way is known; `sides` [(side, bars, X, Y)] where that copper has a shadow. `theirs`: the pad stands on the lattice of a part of the search, a
+    layer, in the bus's order there as on its own: `low` {layer: (run, at) as above, to that via}. `far` what that via and the way between cost where it
+    takes none of them: found by a later step, two vias more than straight, round what stands there; `sides` [(side, bars, X, Y)] where that copper has a shadow. `theirs`: the pad stands on the lattice of a part of the search, a
     party there itself (Pad), and that via is its to find. `out`: how far (mm) the pad stands out of the bus's front. `room` [point of the side]: may a via
     stand there beside the one at the pad (None: anywhere).
     A way there (an agent's sixth): (its place at the source, the edge point[, the layer it runs on by a via])"""
@@ -1588,7 +1588,7 @@ class Search(Parties, Pairs, Buses):
             T[0][(a.side.whose != 0) & (a.side.whose != a.num)] = SHUT
             D = a.side.reach(a.start, T, None, one=True)[0]
             by = float(D[a.walk].min()) + self.VIA if a.walk is not None and a.walk.any() else SHUT
-            return min(float((D[a.side.edge] + a.goal.run).min()), by + (min(self.VIA + float(run.min()) for run, _at in a.goal.low.values()) if a.goal.low else a.goal.far))
+            return min(float((D[a.side.edge] + a.goal.run).min()), by + min([a.goal.far] + [self.VIA + float(run.min()) for run, _at in a.goal.low.values()]))
         L, g = self.lanes[k], self.gap_of[k]
         if L.legs == 2:
             w = self.pair(k, bare=True)

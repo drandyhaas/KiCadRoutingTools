@@ -1739,7 +1739,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             # via at the rim stood in the one at the pad)
             room = None if end is None else np.hypot(*np.meshgrid(*[np.array([s.xy(c)[k] for c in cs]) - end[1][k] for k, cs in ((0, range(0, s.n, s.nj)), (1, range(s.nj)))],
                                                                   indexing='ij')).ravel() >= RE.via_pitch(x.rules['via_size'], x.rules['clearance'], x.rules) - 1e-6
-            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, FL.STEP_MM * _d + (0.0 if theirs else FL.VIA), sides, x.along(t) - x.GP.face, theirs, low, room)
+            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, FL.STEP_MM * _d + (2 if theirs else 3) * FL.VIA, sides, x.along(t) - x.GP.face, theirs, low, room)
     return out
 
 

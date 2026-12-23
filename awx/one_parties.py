@@ -202,7 +202,7 @@ class Parties:
                 its = [q for q in s.at_via if any(s.joins or isinstance(self.others[o], Pad) for o in self.vias(s, q, a.net))]
                 if a.goal is not None and a.goal.low:
                     best = self.by_layer(k, best, T, V, E, its)
-                elif a.tie is None:
+                if a.tie is None:
                     e = np.where(a.walk, D[0] + V + self.VIA + a.more + (self.owed(k, a.goal) + self.past(k, None) if a.goal is not None else 0.0), SHUT)
                     e[its] = SHUT
                     c = int(e.argmin())

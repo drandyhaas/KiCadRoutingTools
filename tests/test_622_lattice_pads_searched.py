@@ -372,7 +372,7 @@ check('8. ...it stands in no order: whether a lane crosses it is read off their 
 # (by a via and on along the other layer to a via at the pad, where its own layer is walled or dearer: a lane on that layer across the way is put off at its
 # count, one on its own layer costs it nothing; its copper beyond the edge is the track there, the via and the track at the pad)
 got = {}
-for name, own in (('walled', False), ('open', True)):
+for name, own in (('walled', False), ('open', True), ('left', False)):
     for on in ('F', 'B'):
         S, T, U = side(), side('T', 5, 11, x0=16.0), side('U', y0=-20.0)
         ls, gap, g = lanes(S, T, [('L', (2, 1), (2, 3))], more=0.0)
@@ -380,18 +380,20 @@ for name, own in (('walled', False), ('open', True)):
         pts = [S.xy(int(c)) for c in S.edge]
         to = lambda t: np.array([0.5 * float(np.hypot(p[0] - t[0], p[1] - t[1])) if p[1] == 0 else OS.SHUT for p in pts])         # noqa: E731,B023
         end, zero = ([(5.0, -2.0), (6.0, -2.0)], (6.0, -2.0)), (np.zeros(len(pts)), np.zeros(len(pts)))
-        goal = OS.Goal('F', to((5.0, -2.0)) if own else np.full(len(pts), OS.SHUT), zero, g, lambda e, t=(5.0, -2.0), pts=pts: [pts[e], t], end, 2.0, cast(U),
-                       low={'B': (to(end[1]), zero)})
+        goal = OS.Goal('F', to((5.0, -2.0)) if own else np.full(len(pts), OS.SHUT), zero, g, lambda e, t=(5.0, -2.0), pts=pts: [pts[e], t], end,
+                       float(to(end[1]).min()) + (3.0 if name == 'left' else 20.0), cast(U), low={'B': (to(end[1]), zero)})
         S.agents = [OS.Agent('H', 7, S, [], flat=True, start=[(5 * 11 + 1, 0.0, [], [])], serves=('H',), goal=goal, walk=S.place(7))]
         s = OS.Search([S, T, U], ls, gap, ['L'], log=mute)
         s.pen, s.cu = True, {}
-        s.p['L'] = 3.0
+        s.p['L'] = 3.0 if name != 'left' else 6.0
         bare = s.other('H')
         s.set_('L', s.lane('L'))
         w = s.other('H')
-        got[name, on] = s.way['L'][1][0], w[5][2:], w[2] is not None, round(w[0] - bare[0], 6), sorted(s.in_way('H', w)), [L for L, *_r in s.loose('H', w)]
+        got[name, on] = s.way['L'][1][0], w[5] and w[5][2:], w[2] is not None, round(w[0] - bare[0], 6), sorted(s.in_way('H', w)), [L for L, *_r in s.loose('H', w)]
 check('8. a ball whose own layer is walled goes by a via and on another layer to a via at the pad; the lane across it on that layer is put off, one on its own is not',
       got['walled', 'F'] == ('F', ('B',), True, 0.0, [], ['B', 'F']) and got['walled', 'B'] == ('B', ('B',), True, 3.0, ['L'], ['B', 'F']), got)
+check('8. ...unless putting it off costs more than the two vias a way round it takes: a via here, one at the pad, the rest a later step\'s to find',
+      got['left', 'F'][:3] == ('F', ('B',), True) and (got['left', 'B'][1:3], got['left', 'B'][4:]) == ((None, True), ([], ['F'])) and 0.0 < got['left', 'B'][3] <= 2.0, got)
 check('8. ...and with its own layer open it goes flat, for nothing where the lane runs on the other', got['open', 'B'] == ('B', (), False, 0.0, [], ['F'])
       and 0.0 < got['open', 'F'][3] < 3.0 and got['open', 'F'][4] == [], got)
 
