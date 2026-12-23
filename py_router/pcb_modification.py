@@ -6470,84 +6470,30 @@ def _seg_cross_point(ax, ay, bx, by, cx, cy, dx, dy):
     return (ax + t * rx, ay + t * ry)
 
 
-def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
-                             clearance: float = 0.1,
-                             keep_input_copper: bool = False,
-                             net_clearances=None,
-                             board_edge_clearance: float = 0.0,
-                             config=None,
-                             skip_net_ids=None,
-                             dry_run: bool = False,
-                             min_gain: float = 0.01,
-                             max_net_segs: int = 400,
-                             max_chain_segs: int = 100):
-    """Collapse grid-A* staircase micro-jogs into octolinear shortcuts (#536).
+def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
+                    net_clearances=None, board_edge_clearance: float = 0.0):
+    """(clears, pair_base): may a track lie here? -- the ONE answer for the
+    passes that redraw copper after the router (the octolinear smoothing, the
+    last width pass, rail_widths).
 
-    Walks each net's simple track chains (split at junctions, same-net vias,
-    pad landings, width changes, layer changes) and greedily replaces the
-    farthest reachable sub-path with an octolinear connector -- the direct
-    segment when the span is already on a 45-degree bearing, else a single
-    diagonal+axis elbow (_octolinear_bends). Output stays STRICTLY octolinear;
-    no arbitrary-angle chords. A span is only replaced when the connector
-
-      * keeps clearance from all foreign copper (pads / segments / vias),
-        NPTH holes at their higher floor, and the board edge -- with a
-        .kicad_dru layer rule replacing the base clearance on ruled layers
-        (#498, which the older graze passes never honored) and a .kicad_dru
-        TRACK rule raising the seg-vs-seg term on top of it (#735);
-      * is shorter than the copper it replaces by at least min_gain, or
-        (#958, in a second greedy phase over the shortened chain, which
-        also takes the strictly shorter connectors the first phase's new
-        bends expose) equal in length to floating-point roundoff with
-        strictly fewer emitted legs -- a jog that is already a shortest
-        octolinear path loses its needless corner at the same length;
-        min_gain is never an allowance to get longer;
-      * strands no same-net copper: mid-span via taps, pad touches, and
-        T/X-touching sibling tracks hold their span un-collapsed unless the
-        touch sits at a kept endpoint;
-      * on a net a --keep-away rule prices, puts no more track inside the
-        band than the copper it replaces, measured as keep_away_report
-        measures the shipped board (#2006). The router bent the staircase
-        away from the other side's copper; a shortcut through the band
-        would hand that space back.
-
-    Per net, the result is committed only if check_net_connectivity does not
-    grade it worse than the original. The guard runs WITHOUT pour credit:
-    endpoints are preserved by construction, so the track/via/pad graph
-    alone must not degrade -- raw zone-outline credit would mask a real
-    track loss behind fill the refill may not produce.
-
-    A chain is also kept as routed when its straightened copper would SPLIT
-    another net's pour on its layer so that pads the pour joined are joined
-    no longer (pour_guard.PourSplitCheck, read on KiCad's own fill of the
-    board the run started from, the copper now standing in a window round
-    the chain knocked out of it). The plane finalize repairs such a cut only
-    where a tap to the cut-off piece still finds room, and the smoothing has
-    no reason to make one: measured on a memory part's array, a shortcut on
-    one net's staircase cut the pour neck a ground ball's via hung on, the
-    finalize's tap for that ball needed another net ripped, its re-route
-    failed, and the ground net shipped open. dry_run=True measures without
-    mutating anything -- the #536 "is it worth it on OUR output" instrument
-    (the pour check refuses there as it would for real). Other soft costs are
-    deliberately not consulted (the router's corridors are a routing-time
-    concept); the keep-away is the exception because it is graded on the
-    copper after routing (JSON_SUMMARY['keep_away']). Callers gate this to
-    the final chain step -- see cleanup_pipeline.
-
-    Returns (changed_count, nets_changed, original_segments_to_remove,
-    added_segments, stats)."""
-    from collections import defaultdict
-    from check_connected import check_net_connectivity
-    from geometry_utils import segment_to_segment_closest_points, segments_intersect
+    ``clears(x1, y1, x2, y2, layer, net_id, width)`` holds the track to
+    everything the router holds it to while its net routes: foreign copper at
+    the pair's clearance (class, pad override, .kicad_dru layer, class/type,
+    track-to-track and rule-area rules), NPTH holes at their higher floor, the
+    board edge and milled slots, rule areas, mask-artwork and user-drawn
+    keep-outs, the NET-BOUND keep-outs (net_keepouts: a disallow rule on a
+    named area, a part's own clearance rule, an edge connector's contact
+    fingers and the bands between them) and the guarded pours. A kind of
+    keep-out the router learns belongs here, and binds every such pass.
+    ``pair_base(net_id, layer)``: the net's own clearance on the layer.
+    Foreign copper is read from ``pcb_data`` as it stands at each call."""
     from single_ended_routing import (_seg_foreign_pad_dist, _seg_foreign_seg_dist,
                                       _seg_foreign_via_dist, _seg_foreign_hole_dist)
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
     from check_drc import (board_edge_geometry, _point_on_board,
-                           _segment_to_rings_distance, point_to_pad_distance,
+                           _segment_to_rings_distance,
                            npth_slot_capsules, segment_to_npth_slots_distance)
-    from connectivity import COINCIDENCE_TOL
     from obstacle_map import resolve_hole_clearance
-    from keep_away import band_meter
 
     # #1038: the board's DECLARED copper-to-hole floor, not the flat 0.20. The
     # smoother CHOOSES where new copper goes (a shortcut replacing a staircase
@@ -6612,63 +6558,6 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
             return all(min(x - min_x, max_x - x, y - min_y, max_y - y) >= required
                        for x, y in ((x1, y1), (x2, y2)))
         return True
-
-    # FINE-PITCH PAD FIELDS, from the board's OWN helpers -- `detect_bga_pitch`
-    # and `get_footprint_bounds`, the two `auto_detect_bga_exclusion_zones` is
-    # itself built from. A dense field's inter-pad space is escape corridor: the
-    # only way out for a pad that still needs one.
-    #
-    # Keyed on PITCH, not on the package name. `find_components_by_type('BGA')`
-    # is the obvious reuse and it is the wrong set here: ft2232h_jtag's U4 --
-    # the part whose corridor this fix exists for -- is
-    # `Package_QFP:LQFP-64_10x10mm_P0.5mm`, so `detect_package_type` calls it
-    # QFP and the BGA filter returns nothing. (Its log line "BGA Grid Analysis
-    # for U4" is the FANOUT's grid analyser, which runs on any candidate and
-    # finds a pitch in a QFP's peripheral rows.) What makes the space a corridor
-    # is the pitch, not the ball/lead distinction, so a 0.5mm QFP and a 0.65mm
-    # BGA both qualify and ottercast's 0.2mm QFN does too.
-    #
-    # A static REGION deliberately, not "pads that currently lack copper": that
-    # set changes on every route pass, so a guard keyed on it fires differently
-    # each lap. Measured -- an earlier cut keyed on waiting pads and
-    # destabilised ottercast_audio's five-pass chain (2 -> 4 nets incomplete)
-    # while fixing ft2232h_jtag. A package does not move between passes.
-    _dense_boxes = []
-    try:
-        from kicad_parser import detect_bga_pitch, get_footprint_bounds
-        for _fp in pcb_data.footprints.values():
-            if not pad_field_is_corridor(
-                    _fp, getattr(config, 'track_width', None) or 0.15,
-                    clearance):
-                continue
-            _dense_boxes.append(get_footprint_bounds(_fp, margin=0.0))
-    except Exception:
-        _dense_boxes = []
-
-    def _in_dense_field(x1, y1, x2, y2):
-        for (bx0, by0, bx1, by1) in _dense_boxes:
-            if (min(x1, x2) <= bx1 and max(x1, x2) >= bx0
-                    and min(y1, y2) <= by1 and max(y1, y2) >= by0):
-                return True
-        return False
-
-    # Foreign-net POURS: a shortcut inside one is DRC-legal -- the refill
-    # carves around it -- but can sever the pour's corridor to a pad.
-    # Routing leaves such a cut to the
-    # in-run plane finalize / kicad-oracle recheck (cleanup -> write ->
-    # finalize, both fronts), which welds what the refill broke where a tap
-    # still finds room. A shortcut gains a fraction of a millimetre and has
-    # no reason to hand the finalize that work: a chain whose straightened
-    # copper splits another net's pour so that pads it joined fall apart is
-    # kept as routed (_pour_split below; the docstring has the measured
-    # case). Its view is the fill the run started from, the copper since
-    # knocked out locally. The fill-model caches are still invalidated
-    # below so the oracle's zone credit sees the smoothed copper, never a
-    # stale pre-smoothing fill.
-    from pour_guard import PourSplitCheck
-    _pour_split = PourSplitCheck(pcb_data, pair_base)
-    if not _pour_split.zones:
-        _pour_split = None
 
     # KEEP-OUTS are different: the route detoured around them BY DESIGN, and
     # a shortcut through one is a hard DRC violation no later stage repairs
@@ -6807,6 +6696,142 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                       f"({x1:.2f},{y1:.2f})-({x2:.2f},{y2:.2f}) {layer} "
                       f"w={w} cached_d={pd:.3f} fresh_d={pd_fresh:.3f}")
         return ok
+    return clears, pair_base
+
+
+def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
+                             clearance: float = 0.1,
+                             keep_input_copper: bool = False,
+                             net_clearances=None,
+                             board_edge_clearance: float = 0.0,
+                             config=None,
+                             skip_net_ids=None,
+                             dry_run: bool = False,
+                             min_gain: float = 0.01,
+                             max_net_segs: int = 400,
+                             max_chain_segs: int = 100):
+    """Collapse grid-A* staircase micro-jogs into octolinear shortcuts (#536).
+
+    Walks each net's simple track chains (split at junctions, same-net vias,
+    pad landings, width changes, layer changes) and greedily replaces the
+    farthest reachable sub-path with an octolinear connector -- the direct
+    segment when the span is already on a 45-degree bearing, else a single
+    diagonal+axis elbow (_octolinear_bends). Output stays STRICTLY octolinear;
+    no arbitrary-angle chords. A span is only replaced when the connector
+
+      * keeps clearance from all foreign copper (pads / segments / vias),
+        NPTH holes at their higher floor, and the board edge -- with a
+        .kicad_dru layer rule replacing the base clearance on ruled layers
+        (#498, which the older graze passes never honored) and a .kicad_dru
+        TRACK rule raising the seg-vs-seg term on top of it (#735);
+      * is shorter than the copper it replaces by at least min_gain, or
+        (#958, in a second greedy phase over the shortened chain, which
+        also takes the strictly shorter connectors the first phase's new
+        bends expose) equal in length to floating-point roundoff with
+        strictly fewer emitted legs -- a jog that is already a shortest
+        octolinear path loses its needless corner at the same length;
+        min_gain is never an allowance to get longer;
+      * strands no same-net copper: mid-span via taps, pad touches, and
+        T/X-touching sibling tracks hold their span un-collapsed unless the
+        touch sits at a kept endpoint;
+      * on a net a --keep-away rule prices, puts no more track inside the
+        band than the copper it replaces, measured as keep_away_report
+        measures the shipped board (#2006). The router bent the staircase
+        away from the other side's copper; a shortcut through the band
+        would hand that space back.
+
+    Per net, the result is committed only if check_net_connectivity does not
+    grade it worse than the original. The guard runs WITHOUT pour credit:
+    endpoints are preserved by construction, so the track/via/pad graph
+    alone must not degrade -- raw zone-outline credit would mask a real
+    track loss behind fill the refill may not produce.
+
+    A chain is also kept as routed when its straightened copper would SPLIT
+    another net's pour on its layer so that pads the pour joined are joined
+    no longer (pour_guard.PourSplitCheck, read on KiCad's own fill of the
+    board the run started from, the copper now standing in a window round
+    the chain knocked out of it). The plane finalize repairs such a cut only
+    where a tap to the cut-off piece still finds room, and the smoothing has
+    no reason to make one: measured on a memory part's array, a shortcut on
+    one net's staircase cut the pour neck a ground ball's via hung on, the
+    finalize's tap for that ball needed another net ripped, its re-route
+    failed, and the ground net shipped open. dry_run=True measures without
+    mutating anything -- the #536 "is it worth it on OUR output" instrument
+    (the pour check refuses there as it would for real). Other soft costs are
+    deliberately not consulted (the router's corridors are a routing-time
+    concept); the keep-away is the exception because it is graded on the
+    copper after routing (JSON_SUMMARY['keep_away']). Callers gate this to
+    the final chain step -- see cleanup_pipeline.
+
+    Returns (changed_count, nets_changed, original_segments_to_remove,
+    added_segments, stats)."""
+    from collections import defaultdict
+    from check_connected import check_net_connectivity
+    from geometry_utils import segment_to_segment_closest_points, segments_intersect
+    from check_drc import point_to_pad_distance
+    from connectivity import COINCIDENCE_TOL
+    from keep_away import band_meter
+
+    clears, pair_base = track_clears_fn(pcb_data, config, clearance,
+                                        net_clearances, board_edge_clearance)
+
+    # FINE-PITCH PAD FIELDS, from the board's OWN helpers -- `detect_bga_pitch`
+    # and `get_footprint_bounds`, the two `auto_detect_bga_exclusion_zones` is
+    # itself built from. A dense field's inter-pad space is escape corridor: the
+    # only way out for a pad that still needs one.
+    #
+    # Keyed on PITCH, not on the package name. `find_components_by_type('BGA')`
+    # is the obvious reuse and it is the wrong set here: ft2232h_jtag's U4 --
+    # the part whose corridor this fix exists for -- is
+    # `Package_QFP:LQFP-64_10x10mm_P0.5mm`, so `detect_package_type` calls it
+    # QFP and the BGA filter returns nothing. (Its log line "BGA Grid Analysis
+    # for U4" is the FANOUT's grid analyser, which runs on any candidate and
+    # finds a pitch in a QFP's peripheral rows.) What makes the space a corridor
+    # is the pitch, not the ball/lead distinction, so a 0.5mm QFP and a 0.65mm
+    # BGA both qualify and ottercast's 0.2mm QFN does too.
+    #
+    # A static REGION deliberately, not "pads that currently lack copper": that
+    # set changes on every route pass, so a guard keyed on it fires differently
+    # each lap. Measured -- an earlier cut keyed on waiting pads and
+    # destabilised ottercast_audio's five-pass chain (2 -> 4 nets incomplete)
+    # while fixing ft2232h_jtag. A package does not move between passes.
+    _dense_boxes = []
+    try:
+        from kicad_parser import detect_bga_pitch, get_footprint_bounds
+        for _fp in pcb_data.footprints.values():
+            if not pad_field_is_corridor(
+                    _fp, getattr(config, 'track_width', None) or 0.15,
+                    clearance):
+                continue
+            _dense_boxes.append(get_footprint_bounds(_fp, margin=0.0))
+    except Exception:
+        _dense_boxes = []
+
+    def _in_dense_field(x1, y1, x2, y2):
+        for (bx0, by0, bx1, by1) in _dense_boxes:
+            if (min(x1, x2) <= bx1 and max(x1, x2) >= bx0
+                    and min(y1, y2) <= by1 and max(y1, y2) >= by0):
+                return True
+        return False
+
+    # Foreign-net POURS: a shortcut inside one is DRC-legal -- the refill
+    # carves around it -- but can sever the pour's corridor to a pad.
+    # Routing leaves such a cut to the
+    # in-run plane finalize / kicad-oracle recheck (cleanup -> write ->
+    # finalize, both fronts), which welds what the refill broke where a tap
+    # still finds room. A shortcut gains a fraction of a millimetre and has
+    # no reason to hand the finalize that work: a chain whose straightened
+    # copper splits another net's pour so that pads it joined fall apart is
+    # kept as routed (_pour_split below; the docstring has the measured
+    # case). Its view is the fill the run started from, the copper since
+    # knocked out locally. The fill-model caches are still invalidated
+    # below so the oracle's zone credit sees the smoothed copper, never a
+    # stale pre-smoothing fill.
+    from pour_guard import PourSplitCheck
+    _pour_split = PourSplitCheck(pcb_data, pair_base)
+    if not _pour_split.zones:
+        _pour_split = None
+
 
     def vk(x, y):
         return (round(x, 3), round(y, 3))

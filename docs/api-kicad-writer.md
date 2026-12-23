@@ -159,7 +159,8 @@ UUIDs, coordinates to 6 decimals). Use them if you're assembling file content
 yourself:
 
 ```python
-generate_segment_sexpr(start, end, width, layer, net_id, net_name=None) -> str
+generate_segment_sexpr(start, end, width, layer, net_id, net_name=None,
+                       mask_exposed=False, mask_margin=None) -> str
 generate_via_sexpr(x, y, size, drill, layers, net_id,
                    free=False, net_name=None, tenting_attrs=None,
                    inherit_when_unspecified=False, via_type=None,
@@ -436,6 +437,18 @@ Swaps the `(net ...)` declarations of two pads (located by
 in-memory counterpart is
 [`pcb_modification.swap_pad_nets_in_pcb_data`](api-pcb-modification.md#swap_pad_nets_in_pcb_data) —
 apply both if you keep routing afterwards.
+
+### Changing a track's width
+
+```python
+set_track_widths(content, widths) -> Tuple[str, set]   # {uuid: mm}
+```
+
+Gives the `(segment ...)` and `(arc ...)` blocks named by uuid that width where
+they stand and leaves the rest of each as it is: its uuid, and with it its
+group, its arc, lock and solder-mask opening. Returns the uuids changed; one
+that is on no block, or on more than one, is not among them. Prefer it to
+removing a track and laying it again wider.
 
 ### Removing copper
 

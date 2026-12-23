@@ -2055,6 +2055,109 @@ def ways_on(before, after, refs, bus, prot, rows=()):
     return [k for k in now if k not in was]
 
 
+def _via_places(f, pad, rung, gone=()):
+    """THE PLACES FOR A VIA in or beside `pad` on the board `f` (parsed), its own net's copper no wall and every other
+    net's one (`gone`: ids of copper taken away): the points of the route step's tap grid within
+    route_bus._site_reach of its copper where a via of `rung` stands clear on every layer and off the other vias'
+    drills, reached from the pad by a straight track of `rung` on its layer. [(x, y)], the nearest first. Measured, not
+    read off the cage's raster, which keeps a cell to spare: an array's own site between four balls, 0.024 mm to spare
+    beside each, read closed to a capacitor's pad over it that then took its via there"""
+    import check_drc
+    import copper_gates
+    import rules as _rules
+    import route_bus as rb
+    from field_ties import _seg_gap
+    from geometry_utils import via_on_layer
+    from net_queries import pad_on_layer
+    from routing_defaults import FINE_TAP_GRID_STEP as g
+    track, via, cl = rung
+    layers = list(f.board_info.copper_layers)
+    home = next((L for L in layers if pad_on_layer(pad, L)), layers[0])
+    c = (pad.global_x, pad.global_y)
+    far = math.hypot(pad.size_x, pad.size_y) / 2.0 + rb._site_reach(rung)
+    near = lambda x, y, m: math.hypot(x - c[0], y - c[1]) <= far + via + cl + m                    # noqa: E731
+    pads = [q for fp in f.footprints.values() for q in fp.pads if q.net_id != pad.net_id
+            and near(q.global_x, q.global_y, math.hypot(q.size_x, q.size_y))]
+    segs = [s for s in f.segments if s.net_id != pad.net_id and id(s) not in gone
+            and _seg_gap(c, c, (s.start_x, s.start_y), (s.end_x, s.end_y)) <= far + via + cl + s.width]
+    vias = [v for v in f.vias if id(v) not in gone and near(v.x, v.y, 1.0)]
+    gates = copper_gates.Gates(f)
+    r = _rules.active()
+    hth, drill = getattr(r, 'hole_to_hole', None) or 0.0, getattr(r, 'via_drill', None) or 0.0
+    eps = 1e-6
+    out = []
+    for i in range(int(math.floor((c[0] - far) / g)), int(math.ceil((c[0] + far) / g)) + 1):
+        for j in range(int(math.floor((c[1] - far) / g)), int(math.ceil((c[1] + far) / g)) + 1):
+            q = (round(i * g, 6), round(j * g, 6))
+            if check_drc.point_to_pad_distance(q[0], q[1], pad) > rb._site_reach(rung) + 1e-9:
+                continue
+            room = via / 2.0 + cl - eps
+            if any(check_drc.point_to_pad_distance(q[0], q[1], p) < room for p in pads
+                   if any(pad_on_layer(p, L) for L in layers)) \
+                    or any(_seg_gap(q, q, (s.start_x, s.start_y), (s.end_x, s.end_y)) - s.width / 2.0 < room
+                           for s in segs) \
+                    or any(math.hypot(v.x - q[0], v.y - q[1]) < max(
+                        (v.size / 2.0 + room) if v.net_id != pad.net_id else 0.0,
+                        (v.drill + drill) / 2.0 + hth - eps) for v in vias) \
+                    or not gates.via_ok(q, via, pad.net_id, cl):
+                continue
+            room = track / 2.0 + cl - eps
+            n = max(1, int(math.ceil(math.dist(c, q) / 0.01)))
+            leg = [(c[0] + (q[0] - c[0]) * k / n, c[1] + (q[1] - c[1]) * k / n) for k in range(n + 1)]
+            if any(check_drc.point_to_pad_distance(x, y, p) < room for p in pads if pad_on_layer(p, home)
+                   for x, y in leg) \
+                    or any(_seg_gap(c, q, (s.start_x, s.start_y), (s.end_x, s.end_y)) - s.width / 2.0 < room
+                           for s in segs if s.layer == home) \
+                    or any(_seg_gap(c, q, (v.x, v.y), (v.x, v.y)) - v.size / 2.0 < room for v in vias
+                           if v.net_id != pad.net_id and via_on_layer(v, home)):
+                continue
+            out.append(q)
+    return sorted(out, key=lambda q: (math.dist(c, q), q))
+
+
+def _left_to_route(f, pad, sites, refs, held, walls, rung, reach):
+    """whether THE ROUTE STEP CAN FREE `pad` by moving the vias at `sites` (a lesson's; the pad free with them gone): each
+    is a ball's of an array of `refs`, on a net no later step holds (none of `held`), and that ball has another place
+    for its via (_via_places) from which the pad stays free. Beneath an array a ball's via has its own few sites, and
+    where the balls round it hold the others it is laid again where it stood: such a pad was left to the route, the
+    route took the escape up, found no other place for it, and one of the two nets shipped open"""
+    import copy
+    import route_bus as rb
+    gone = [v for v in f.vias if any(abs(v.x - x) < 1e-3 and abs(v.y - y) < 1e-3 for x, y in sites)]
+    if any(v.net_id in held for v in gone):
+        return False
+    ids = {id(v) for v in gone}
+    for v in gone:
+        balls = [p for r in refs if r in f.footprints for p in f.footprints[r].pads if p.net_id == v.net_id]
+        ball = min(balls, key=lambda p: math.hypot(p.global_x - v.x, p.global_y - v.y), default=None)
+        if ball is None or math.hypot(ball.global_x - v.x, ball.global_y - v.y) > rb.WALL_NEAR:
+            continue                        # (no ball's escape: a track's own via, the route's to lay elsewhere)
+        for q in _via_places(f, ball, rung, ids | {id(s) for s in f.segments if s.net_id == v.net_id}):
+            if math.dist(q, (v.x, v.y)) < 1e-3:
+                continue
+            g = copy.copy(f)
+            w = copy.copy(v)
+            w.x, w.y = q
+            g.vias = [o for o in f.vias if id(o) not in ids] + [w]
+            if not rb._caged_on(g, {pad.component_ref: [pad.pad_number]}, walls, rung, reach=reach):
+                break
+        else:
+            return False
+    return True
+
+
+def shut_by_escapes(f, pad, sets, refs, held, walls, rung, reach):
+    """whether `pad` -- walled in on `f` (parsed) by all the copper that stands (`walls`, its nets), free of it with
+    each of the vias `sets` ([[(x, y)]]) gone -- STAYS SO for the route step: a supply pad, whose way is one via, with
+    no place for it (_via_places), and none of the sets the route's to move (_left_to_route). A signal's way is a
+    route, which no such place decides: left to the route step. Asked by the field (field_walls), which then has a
+    lesson for it, and by the step's grade (route_bus.walled_grade), which names it"""
+    import route_bus as rb
+    if not rb._supply_pad(f, pad, rb._poured_layers(f)) or _via_places(f, pad, rung):
+        return False
+    return not any(_left_to_route(f, pad, at, refs, held, walls, rung, reach) for at in sets)
+
+
 def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
@@ -2160,7 +2263,9 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
     # past another ball's escape via, and its only via site, between four balls of its net, under a lane on the
     # array's face; the route step's tap found no site and would not rip the escape, and the net shipped open. Such a
     # pad keeps a place for its own via, as one the bus's copper alone walls in. One that moving a via or two of
-    # other nets frees is left to the route: its net's own copper is laid again round them)
+    # other nets frees is left to the route, their nets' own copper laid again -- but for a supply pad with no place
+    # for a via of its own whose walls the route cannot move: it has the lesson of any the field walls in,
+    # shut_by_escapes)
     allc = {o.net_id for o in list(f.segments) + list(f.vias) if o.net_id}
     names = {f.nets[i].name for i in allc if i in f.nets and f.nets[i].name}
     fa, _r, walled_a = walled_on(bare, f, refs, bus, prot | names)
@@ -2171,6 +2276,8 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
         if hit is None:
             out.append((k, pad.net_name, None, f'the field\'s copper, all of it, walls it in, and no {WALL_VIAS} of the '
                                                f'{nc} vias of other nets round it free it'))
+        elif shut_by_escapes(f, pad, (h_ for _p, h_, _n in lessons(k, fa) if h_), refs, ff, fa, rung, reach):
+            out.append((k, pad.net_name, 'sites', hit))
     # (...AND A SUPPLY PAD THE FIELD LEAVES NO WAY -- no via site its layer reaches, no via of its net: ways_on. Its pour
     # is on another layer and its way to it a via, and the cage test reads the view's edge as a way out: a capacitor's
     # rail pad under an array, the field's inner teeth of three lanes across its one free site, passed every test of

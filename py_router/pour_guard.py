@@ -821,10 +821,13 @@ class PourSplitCheck:
     WINDOW_MM = 1.0
     WINDOW_GROWTH = 4.0
 
-    def __init__(self, pcb_data, clearance_of):
+    def __init__(self, pcb_data, clearance_of, web: float = 0.0):
         """`clearance_of(net_id, layer)` -> mm: the clearance the caller holds
-        between that net's copper and another's on the layer."""
+        between that net's copper and another's on the layer. `web`: the
+        narrowest copper web the board is graded at
+        (fix_kicad_drc_settings.connection_width_floor), for `squeezed`."""
         self.pcb = pcb_data
+        self.web = float(web or 0.0)
         self.clearance_of = clearance_of
         layers = set(pcb_data.board_info.copper_layers or ())
         self.zones = []
@@ -839,6 +842,8 @@ class PourSplitCheck:
         self.why = ''
         self._index = None
         self._copper: Dict[int, _NetCopper] = {}
+        self._around = None         # (the tracks asked about, {..: [(window, copper)]})
+        self._asking = False
         self._clr: Dict[tuple, float] = {}
         self._outline: Dict[tuple, object] = {}
         self._shapes: Dict[bytes, object] = {}
@@ -905,6 +910,7 @@ class PourSplitCheck:
     def commit(self, net_id, removed, added):
         """The chain was straightened: `removed` left the board, `added` is on
         it."""
+        self._around = None
         if self._index is not None:
             for s in removed:
                 row = self._index.get(s.layer)
@@ -917,20 +923,34 @@ class PourSplitCheck:
                     self._index[s.layer]['extra'].append(s)
         self._copper.pop(net_id, None)
 
-    #: _seg_shape results kept at most, then the cache starts over
+    #: shapes kept at most, then the cache starts over
     SHAPE_CACHE = 200000
 
-    def _seg_shape(self, s, grow):
-        """`_seg_shape(s, grow)`, kept by the exact bits of every value it
-        reads (a track moved or widened in place is a new key)."""
-        key = struct.pack('<6d', s.start_x, s.start_y, s.end_x, s.end_y,
-                          s.width, grow)
+    def _kept(self, key, make):
+        """`make()`, kept by the exact bits of every value it reads (copper
+        moved or widened in place is a new key)."""
         g = self._shapes.get(key)
         if g is None:
             if len(self._shapes) >= self.SHAPE_CACHE:
                 self._shapes.clear()
-            g = self._shapes[key] = _seg_shape(s, grow)
+            g = self._shapes[key] = make()
         return g
+
+    def _seg_shape(self, s, grow):
+        return self._kept(struct.pack('<6d', s.start_x, s.start_y, s.end_x, s.end_y, s.width, grow),
+                          lambda: _seg_shape(s, grow))
+
+    def _pad_shape(self, p, grow):
+        return self._kept(
+            struct.pack('<6d?', p.global_x, p.global_y, p.size_x, p.size_y,
+                        getattr(p, 'rect_rotation', 0.0) or 0.0, grow,
+                        getattr(p, 'shape', '') == 'circle'),
+            lambda: _pad_shape(p, grow))
+
+    def _via_shape(self, v, r):
+        from shapely.geometry import Point
+        return self._kept(struct.pack('<3d', v.x, v.y, r),
+                          lambda: Point(v.x, v.y).buffer(r, quad_segs=4))
 
     def _clearance(self, net_id, layer):
         key = (net_id, layer)
@@ -964,7 +984,6 @@ class PourSplitCheck:
                         or max(s.start_y, s.end_y) + s.width / 2 + c < y0):
                     continue
                 out.append(self._seg_shape(s, c))
-        from shapely.geometry import Point
         if row is not None:
             pad = 2.0
             for key, items in (('vxy', row['vias']), ('pxy', row['pads'])):
@@ -981,15 +1000,77 @@ class PourSplitCheck:
                     r = a[i, 2] + c
                     if a[i, 0] - r > x1 or a[i, 0] + r < x0 or a[i, 1] - r > y1 or a[i, 1] + r < y0:
                         continue
-                    out.append(Point(it.x, it.y).buffer(r, quad_segs=4) if key == 'vxy'
-                               else _pad_shape(it, c))
+                    out.append(self._via_shape(it, r) if key == 'vxy'
+                               else self._pad_shape(it, c))
         return shapely.union_all(out) if out else None
 
     # -- the check ----------------------------------------------------------
-    def cut(self, net_id, layer, width, removed, added) -> Optional[str]:
+    #: a neck already thinner than `squeezed` asks for is held to steps of
+    #: this share of the spare
+    SQUEEZE_STEPS = 3
+
+    def squeezed(self, net_id, layer, width, removed, added) -> Optional[str]:
+        """`cut`, for a change that has no need of the room: None only where
+        the pour's necks that pads hang on stay so far above its least width
+        that the router's own fill model is sure to see them -- or, where one
+        is thinner already, get no thinner by a step of that. A change `cut`
+        lets through may leave a pad on a thread of fill: measured, a bridge
+        between two vias of 0.16 mm left at 0.09, which KiCad still poured and
+        the model did not.
+
+        The spare is the model's: from `plane_fill_model._PINCH_BAND` above the
+        least width on, a neck holds samples of its fill grid's core of its
+        own; below it the model has to reconstruct a pinch, and for one that is
+        not between two round knock-outs it cannot.
+
+        A board graded at a wider web than the pour's own least width (`web`)
+        gets no new one below it either, whether a pad hangs on it or the pour
+        goes round: KiCad's connection_width names every one."""
+        # The same track is asked about at several widths and spares, always
+        # with the same copper round it: kept until another one is asked about.
+        skip = frozenset(id(s) for s in removed)
+        if self._around is None or self._around[0] != skip:
+            self._around = (skip, {})
+        self._asking = True
+        try:
+            for k in range(self.SQUEEZE_STEPS + 1):
+                hit = self.cut(net_id, layer, width, removed, added,
+                               spare=k / self.SQUEEZE_STEPS,
+                               web=0.0 if k else self.web)
+                if hit:
+                    return hit
+            return None
+        finally:
+            self._asking = False
+
+    #: mm by which the copper round a track is read wider than asked, so that
+    #: the next width or spare finds it there
+    AROUND_MM = 0.2
+
+    def _knockouts_kept(self, zn, layer, win, zclr, skip):
+        """`_knockouts`, for `squeezed` from a window it has read already. The
+        fill is clipped to `win`, so copper beyond it changes nothing."""
+        if not self._asking:
+            return self._knockouts(zn, layer, win, zclr, skip)
+        seen = self._around[1].setdefault((zn, layer, zclr), [])
+        for w, ko in seen:                  # (the narrowest first)
+            if w[0] <= win[0] and w[1] <= win[1] and w[2] >= win[2] and w[3] >= win[3]:
+                return ko
+        m = self.AROUND_MM
+        w = (win[0] - m, win[1] - m, win[2] + m, win[3] + m)
+        ko = self._knockouts(zn, layer, w, zclr, skip)
+        seen.append((w, ko))
+        return ko
+
+    def cut(self, net_id, layer, width, removed, added,
+            spare: float = 0.0, web: float = 0.0) -> Optional[str]:
         """None, or '<net> (<pad>)': the pour `removed` -> `added` (one net's
-        chain on one layer) splits, and a pad it leaves apart from the rest."""
+        chain on one layer) splits, and a pad it leaves apart from the rest.
+        `spare`: the share of `squeezed`'s spare by which the pour's least
+        width is read wider. `web`: also '<net> (a web)' for a new web of the
+        pour narrower than that."""
         import time
+        import plane_fill_model
         t0 = time.time()
         try:
             pts = ([(s.start_x, s.start_y) for s in removed + added]
@@ -1015,8 +1096,9 @@ class PourSplitCheck:
                 zclr = max(float(z.clearance or 0.0) for z in zs)
                 # (a neck of exactly the least width stays, as a thermal
                 # spoke of that width does in KiCad's fill)
-                half = max((z.min_thickness if z.min_thickness is not None
-                            else PLANE_MIN_THICKNESS) for z in zs) / 2.0 - 0.005
+                least = max((z.min_thickness if z.min_thickness is not None
+                             else PLANE_MIN_THICKNESS) for z in zs)
+                half = (least + spare * plane_fill_model._PINCH_BAND) / 2.0 - 0.005
                 reach = (max(zclr, self._clearance(net_id, layer),
                              self._clearance(zn, layer)) + width / 2.0)
                 for k, P in enumerate(pieces.get((zn, layer), [])):
@@ -1026,15 +1108,32 @@ class PourSplitCheck:
                             or py0 > bx[3] + m or py1 < bx[1] - m):
                         continue
                     hit = self._split(zn, layer, k, P, net_id, removed, added,
-                                      bx, reach, half, zclr)
+                                      bx, reach, half, zclr,
+                                      web / 2.0 if web > least + 1e-6 else None)
                     if hit:
                         return hit
             return None
         finally:
             self.secs += time.time() - t0
 
+    @staticmethod
+    def _new_web(before, after, least, web):
+        """Does the fill `after` hold two parts joined by a web narrower than
+        2 * `web` alone, that were one part `before`?"""
+        import shapely
+        was, now, joined = (
+            [g for g in shapely.get_parts(f.buffer(-r)) if not g.is_empty]
+            for f, r in ((before, web), (after, web), (after, least)))
+        tree = shapely.STRtree(now) if len(now) > 1 else None
+        for b in was if tree is not None else ():
+            parts = tree.query(b, predicate='intersects').tolist()
+            for j in joined if len(parts) > 1 else ():
+                if sum(j.intersects(now[i]) for i in parts) > 1:
+                    return True
+        return False
+
     def _split(self, zn, layer, k, P, net_id, removed, added, bx, reach, half,
-               zclr):
+               zclr, web=None):
         import shapely
         from shapely.geometry import box, Polygon
         clr = reach - (max(s.width for s in removed + added) / 2.0)
@@ -1080,7 +1179,7 @@ class PourSplitCheck:
             base = shapely.clip_by_rect(P, *wx)
             if base.is_empty:
                 return None
-            ko = self._knockouts(zn, layer, wx, zclr, skip)
+            ko = self._knockouts_kept(zn, layer, wx, zclr, skip)
             before = base.difference(legs_b)
             after = shapely.clip_by_rect(shapely.union(base, regrow), *wx)
             if ko is not None:
@@ -1091,6 +1190,10 @@ class PourSplitCheck:
             qa = shapely.intersection(after.difference(legs_a).buffer(-half), W)
             cb = [c for c in shapely.get_parts(qb) if not c.is_empty]
             ca = [c for c in shapely.get_parts(qa) if not c.is_empty]
+            if web is not None:
+                if self._new_web(before, after.difference(legs_a), half, web):
+                    return f"{getattr(self.pcb.nets.get(zn), 'name', '') or zn} (a web)"
+                web = None
             if full or self._settled(cu, layer, cb, ca, W, half):
                 break
             m *= self.WINDOW_GROWTH

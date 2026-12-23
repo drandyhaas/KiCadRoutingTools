@@ -109,8 +109,10 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
     layer, width and net, and for a via the same size, drill, layer pair and
     type -- is KEPT rather than removed and recreated (#1279): recreating gave
     every item a new uuid, which took it out of any KiCad group (a `sense:`
-    group lost its members) and brought an unchanged arc back as chords. A
-    kept via takes the result's protection spec. A created item takes its
+    group lost its members) and brought an unchanged arc back as chords. One
+    whose WIDTH alone the result changed (the finishing step's, route.py
+    --rails-only), told by its uuid, takes that width and is kept the same way.
+    A kept via takes the result's protection spec. A created item takes its
     KiCad lock from the result's `locked` (#521); a sense hold is `held_by`,
     never a lock. RemoveNative, never Remove (see the SWIG-registry warning
     in swig_gui).
@@ -124,7 +126,8 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
     items go on in (its own); without it they keep the parse's order."""
     from kicad_parser import mm_to_iu, pcbnew_track_copper
     from .swig_gui import _build_layer_mappings
-    from .gui_utils import apply_via_protection, apply_via_free, set_via_layers
+    from .gui_utils import (apply_track_mask, apply_via_free,
+                            apply_via_protection, set_via_layers)
     name_to_id, _ = _build_layer_mappings()
 
     # Result-board net ids can differ from live net codes; map by name.
@@ -153,11 +156,14 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
 
     # The result's copper, by key. Copper GRAPHICS parse into segments too
     # (#337 board gr_*, #908 footprint fp_*): they are drawings, not tracks.
-    want_segs, want_vias = {}, {}
+    want_segs, want_vias, by_uuid = {}, {}, {}
     for seg in result_pcb.segments:
         if getattr(seg, "graphic", False):
             continue
-        want_segs.setdefault(seg_key(seg, result_net_name(seg.net_id)), []).append(seg)
+        key = seg_key(seg, result_net_name(seg.net_id))
+        want_segs.setdefault(key, []).append(seg)
+        if seg.uuid:
+            by_uuid.setdefault(seg.uuid, []).append(key)
     for via in result_pcb.vias:
         want_vias.setdefault(via_key(via, result_net_name(via.net_id)), []).append(via)
 
@@ -174,8 +180,16 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
         it = owners[id(v)]
         items[id(it)] = (it, 'via', [via_key(v, it.GetNetname())])
 
-    kept, removed = [], []
+    def lies(keys):
+        return sorted((*k[:2], *k[3:]) for k in keys)       # (all but the width)
+
+    kept, removed, widths = [], [], []
     for it, kind, keys in items.values():
+        if kind == 'seg':
+            theirs = by_uuid.get(it.m_Uuid.AsString())
+            if theirs and sorted(theirs) != sorted(keys) and lies(theirs) == lies(keys):
+                keys = theirs
+                widths.append((it, theirs[0][2]))
         pool = want_segs if kind == 'seg' else want_vias
         need = {}
         for k in keys:
@@ -192,6 +206,8 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
     if dry_run:
         return out
 
+    for it, w in widths:
+        it.SetWidth(w)
     for it in removed:
         board.RemoveNative(it)
     for it, kind, taken in kept:
@@ -211,6 +227,7 @@ def apply_copper(board, result_pcb, pcbnew, dry_run=False, order_board=None):
         track.SetNetCode(live_net_code(seg.net_id))
         # #521: user-pinned copper must come back pinned.
         track.SetLocked(bool(getattr(seg, "locked", False)))
+        apply_track_mask(track, seg)
         return track
 
     def make_via(via):

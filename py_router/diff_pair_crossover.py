@@ -267,8 +267,11 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     no-swap route recorded (diff_pair_routing: 'xo_natural'): its simplified
     centreline in mm with layer indices, in ROUTE order, the endpoint tuples it
     ran between in that order, the physical-end directions forced at those ends
-    (or None), and P's side at its start. Returns a success result for the
-    whole pair (both spans and the crossover), or None."""
+    (or None), and P's side at its start. `base_obstacles` is the single-track
+    map; a caller that has none (route_diff_pair_with_obstacles takes None) has
+    the crossover's copper checked against `obstacles`, the pair's own map,
+    which is the stricter one -- as its connectors are. Returns a success result
+    for the whole pair (both spans and the crossover), or None."""
     from routing_utils import build_layer_map
     from routing_config import GridCoord
     from obstacle_map import add_segments_list_as_obstacles, add_vias_list_as_obstacles, check_line_clearance
@@ -283,6 +286,7 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     coord = GridCoord(config.grid_step)
     layer_map = build_layer_map(config.layers)
     names = list(config.layers)
+    single = base_obstacles if base_obstacles is not None else obstacles
     half = (config.track_width + config.diff_pair_gap) / 2
     via_half = max(_pair_via_offset(config, half, p_id, n_id),
                    (config.via_size + config.clearance) / 2.0,
@@ -341,10 +345,10 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
                 # the crossover's own copper against the board: the single-track
                 # map first (cheap; it holds the static obstacles, rule areas
                 # and edge), then every other net's copper exactly
-                if not all(check_line_clearance(base_obstacles, s.start_x, s.start_y, s.end_x, s.end_y,
+                if not all(check_line_clearance(single, s.start_x, s.start_y, s.end_x, s.end_y,
                                                 layer_map[s.layer], config) for s in segs):
                     continue
-                if any(base_obstacles.is_via_blocked(*coord.to_grid(v.x, v.y)) for v in vias):
+                if any(single.is_via_blocked(*coord.to_grid(v.x, v.y)) for v in vias):
                     continue
                 if _board_clear(segs, vias, pcb_data, config):
                     continue
