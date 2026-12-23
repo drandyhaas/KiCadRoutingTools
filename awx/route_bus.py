@@ -59,7 +59,7 @@ A board with inner copper layers is taken as it is: the lanes run on the ROUTING
 ROUTE_LAYERS, every copper layer of the board unless the environment names them), and every via is a through via. A routing layer
 that carries a POUR (a plane: zynq's In1 GND and In2 VCC_1V8) is crossed by the lanes: the pour's nets are graded on
 the board as it came and as routed, each refilled (kicad_exact_fill), and a split the bus made is named. The caches are off. Everything the step writes goes in OUT's work directory,
-<OUT stem>.bus/, beside OUT.
+<OUT stem>.bus/, beside OUT; once every bus is routed its logs, events and summaries stay and the rest goes (tidy; --keep-work keeps it).
 
 PROGRESS (bus_events.py): the step appends one JSON event a line to <OUT stem>.bus/events.jsonl (or to the file the
 BUS_EVENTS setting names) as it goes -- the buses found, each capture, each solve of the group's model and its checks,
@@ -1279,7 +1279,7 @@ def _lay_taught(lay, work, name, env, log):
 
 
 def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=print, json_out=None, feedback_rounds=0,
-                pack=False, **sizes):
+                pack=False, keep_work=False, **sizes):
     """Every bus on `board` routed, `out` the board handed on: `buses` [(src, dest)] (parse_bus), else bus_plan's.
     Returns (status, grade lines): 0 when every bus was handed on routed, 1 when one or more left as it came (or none
     was found), 2 on a usage error -- the step's status, which the summary keeps; the process exits 0 whenever OUT is
@@ -1291,7 +1291,9 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     same time -- a bus alone on its array a group of one. The groups in turn, each on the board the one before handed
     on; the lanes on every copper layer (all_layers). The step's progress goes to its events file (bus_events:
     BUS_EVENTS, else <OUT stem>.bus/events.jsonl), which every stage's process writes to as well. `pack` (--pack):
-    every bus's whole route packs each round's laid lanes -- the setting BUS_PACK, given to every bus's process."""
+    every bus's whole route packs each round's laid lanes -- the setting BUS_PACK, given to every bus's process.
+    A step that routed every bus leaves ONE board, OUT; of its work directory the records stay (tidy). `keep_work` (--keep-work), or a step that did not:
+    everything stays, for whoever looks into it."""
     board, out = os.path.abspath(board), os.path.abspath(out)
     if not out.endswith('.kicad_pcb'):
         out += '.kicad_pcb'
@@ -1300,7 +1302,29 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     import awx_settings
     import pairs as _pairs_d
     with unrecorded(), bus_events.run(work), awx_settings.given({**awx_settings.environ(), _pairs_d.DECLARED: class_pairs_setting(board, log)}):
-        return _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack, **sizes)
+        got = _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack, **sizes)
+    if got[0] == 0 and not keep_work:
+        tidy(work)
+    return got
+
+
+KEPT = ('.log', '.jsonl', 'summary.json')          # (what of the work directory is read once the step has ended, by the names' ends)
+
+
+def tidy(work):
+    """the step's work directory `work` with its records alone: each stage's log, the events, the summaries, the step's and each bus's (autoroute and
+    chain_after_bus read them). The boards the stages handed one another are none of them, nor are the models and captures: gigabytes on a large
+    board, and a reader who looks for the result found a hundred boards beside it"""
+    for d, dirs, files in os.walk(work, topdown=False):
+        for f in files:
+            if not f.endswith(KEPT):
+                os.remove(os.path.join(d, f))
+        for s in dirs:
+            p = os.path.join(d, s)
+            if os.path.islink(p):
+                os.remove(p)
+            elif not os.listdir(p):
+                os.rmdir(p)
 
 
 def class_pairs_setting(board, log=None):
@@ -9082,6 +9106,9 @@ def main():
                          'pack.py); the packed board is graded as the lay is and kept only where it has no more nets '
                          'open and no more violations, else the lay stands. A pair, and a lane the lay necked, stay '
                          'as laid')
+    ap.add_argument('--keep-work', action='store_true',
+                    help='keep the board and the models of every stage in <OUT>.bus/ (default: once every bus is routed '
+                         'only its logs, events and summaries stay; a step that left one unrouted keeps all)')
     ap.add_argument('--inproc', action='store_true', help='every stage in this process rather than each in its own')
     ap.add_argument('--json-out', help='the summary: the nets routed and refused (and why), the rules, the grade '
                                      '(default: <OUT>.bus/summary.json). With --find: the buses found and not, as '
@@ -9170,7 +9197,7 @@ def main():
         sys.exit(2)
     if a.src is None:
         sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.rounds, a.inproc, json_out=a.json_out,
-                                      feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
+                                      feedback_rounds=a.feedback_rounds, pack=a.pack, keep_work=a.keep_work, **sizes)[0], a.out))
     sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.rounds, a.inproc, json_out=a.json_out,
                                 feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
 

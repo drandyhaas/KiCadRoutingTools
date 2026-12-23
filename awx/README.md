@@ -1395,8 +1395,10 @@ alone on its array a group of one:
 
 The groups go in turn, each on the board the one before handed on. Each bus
 is its own routing step, with its own process and its own pool of threads,
-so N buses take N runs at the same time. Everything is written in
-`OUT.bus/`: the step's `summary.json` (each bus's own, and the plan), and a
+so N buses take N runs at the same time. Once every bus is routed, one board
+is left, OUT, and of the work directory `OUT.bus/` the logs, the events and
+the summaries; `--keep-work` keeps it all, as a step that left a bus unrouted
+does. Everything is written there: the step's `summary.json` (each bus's own, and the plan), and a
 directory a group (`SRC-DEST_DEST.bus/`, the group's board and summary
 beside it) holding `caps/`, `capture/DEST/`, `group/` (the model's output,
 `shared_field.kicad_pcb` among it), `solo/DEST/` or `neg/DEST/`,

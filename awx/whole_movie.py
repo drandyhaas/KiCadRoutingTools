@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """whole_movie.py RUNDIR OUT.mp4 -- a film of one whole-route run (#622), from the ends to the final copper.
 
-RUNDIR is whole_route.py's OUTDIR, or a bus step's (route_bus.py's BUS.bus/run: the settings of its run are read from
+RUNDIR is whole_route.py's OUTDIR, or a bus step's run with --keep-work (route_bus.py's BUS.bus/run: the settings of its run are read from
 the step's run.json, and what the step gave its chain over them from the chain's own chain.json); the round that
 routed (rN/seq.kicad_pcb) is filmed. It draws a run on any number of layers, and COLOUR IS FOR LAYERS ONLY: each
 copper layer a colour of its own on the board, in the braid and in the 2-D geometry, the eight apart by lightness as

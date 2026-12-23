@@ -2069,7 +2069,8 @@ engineer marks up a first pass. The file is part of the recorded step, so a
 replay of the plan (a stress test, an A/B) runs the same later rounds with
 no one looking.
 
-1. **Read round 1** in `OUT.bus/SRC-DEST.bus/run/r1/`: the step's log
+1. **Read round 1** in `OUT.bus/SRC-DEST.bus/run/r1/` (kept where a bus was
+   left unrouted, else with `--keep-work`): the step's log
    (`crowded ends: LANE at the teeth: ...`, `whole_feedback: ... the lanes
    named: ...`), `loop.log` (each loop round's audit counts and the cuts it
    made, `firm cuts broken`), `loop/pN.audit` (every finding: lane, layer,
