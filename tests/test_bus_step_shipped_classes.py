@@ -17,6 +17,7 @@ It passes on main too, by design: shipped_rules is not changed here. It pins the
 relies on (test_autoroute_bus_step tests that change), so a change to the clamp that broke it fails here.
 """
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -28,6 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
+import field_ties  # noqa: E402
 import route_bus as rb                                         # noqa: E402
 from run_utils import evidence                               # noqa: E402
 
@@ -68,6 +70,27 @@ def main():
         check(got == {'Default': 0.2, 'Wide': 0.2}, f'2: --clearance 0.2, below Wide: Wide clamped: {got}')
         got = shipped(td, dict(clearance=0.4))
         check(got == {'Default': 0.2, 'Wide': 0.4}, f'3: --clearance 0.4, every class kept: {got}')
+        # 4: a pad joined where it stood, by a via below the size asked for (_router_step's asked_alone), is in the
+        # design rules' ledger with the join's own copper -- not with the vias the board came with on that net
+        out = os.path.join(td, 'joined.kicad_pcb')
+        shutil.copy(BOARD, out)
+        shutil.copy(BOARD[:-len('.kicad_pcb')] + '.kicad_pro', out[:-len('.kicad_pcb')] + '.kicad_pro')
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rr = rb.resolve_rules(BOARD, log=lambda *a, **k: None, clearance_ceiling=0.2, via_size=5.0, via_drill=2.0)
+            pcb = rb.parse_kicad_pcb_quiet(BOARD)
+            nid, net = next((i, n.name) for i, n in sorted(pcb.nets.items()) if n.name == 'GND')
+            field_ties.relay(out, [], [dict(x=x, y=100.0, size=1.0, drill=0.5, layers=['F.Cu', 'B.Cu'], net_id=nid)
+                                       for x in (100.0, 104.0)])        # (the board's own, below 5.0 too)
+            join = dict(pad='X1.1', net=net, length=0.0, tracks=[], vias=[[0.25, 0.15]])
+            told = {'joins': [join]} if 'joins' in inspect.signature(rb.shipped_rules).parameters else {}
+            said = rb.shipped_rules(out, BOARD, [], rr, lambda *a, **k: None, **told)
+        now = rb.parse_kicad_pcb_quiet(out)
+        own = [v for v in now.vias if v.net_id in now.nets and now.nets[v.net_id].name == net]
+        if len(own) != 2:
+            raise SystemExit(f'BROKEN TEST: the net should have two vias of its own, not {len(own)}')
+        rows = sorted((r['net_name'], r['kind'], r['delivered'], r['count']) for r in (said or {}).get('narrowed') or ())
+        check(rows == [(net, 'hole_size', 0.15, 1), (net, 'via_diameter', 0.25, 1)],
+              f'4: a join by a finer via in the ledger, its own one via: {rows}')
     print('bus step shipped classes: ' + ('FAIL' if fails else 'PASS'))
     return 1 if fails else 0
 

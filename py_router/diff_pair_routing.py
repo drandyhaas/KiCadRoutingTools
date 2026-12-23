@@ -19,7 +19,7 @@ from connectivity import (
     find_connected_groups, find_stub_free_ends, get_stub_direction, get_net_endpoints,
     get_stub_segments, get_stub_vias, calculate_stub_via_barrel_length
 )
-from obstacle_map import check_line_clearance
+from obstacle_map import check_line_clearance, shipped_hole_rule
 from geometry_utils import simplify_path, segments_intersect_tuple
 from net_queries import resolve_gnd_net_id, resolve_return_net_id
 from net_keepouts import stamping as _nk_stamping
@@ -3762,9 +3762,9 @@ def _via_item_shortfall(x, y, via, kind, obj, config, routing_layers, own=()):
         pc += config.via_hole_extra(pc, pad=pad)
         dp = point_to_pad_distance(x, y, pad)
         short = max(short, r + pc - dp)
-        if hc > 0:
-            short = max(short, dr + hc - dp)
-        return short
+        # (a pad's own clearance override lets the copper nearer than the
+        # hole may stand: the shipped board's hole rule, as the maps hold it)
+        return max(short, dr + max(hc, shipped_hole_rule(config)) - dp)
     # a track (or graphic stroke) on a layer the via spans
     from check_drc import copper_width
     if (obj.net_id == net_id or not obj.layer.endswith('.Cu')
@@ -3795,7 +3795,7 @@ def _pair_via_landing_conflicts(new_vias, pcb_data, p_net_id, n_net_id, config):
     routing_layers = _routing_copper_layers(pcb_data, config)
     reach = config.max_pair_clearance() + max(
         getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0,
-        getattr(config, 'via_hole_clearance', 0.0) or 0.0,
+        shipped_hole_rule(config),
         getattr(config, 'hole_clearance', 0.0) or 0.0, 0.0)
     pads = [p for ps in (getattr(pcb_data, 'pads_by_net', None) or {}).values()
             for p in ps]
