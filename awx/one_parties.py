@@ -370,7 +370,10 @@ class Parties:
                 best = x, None, start[0][0], None, ()
         elif t.whole:
             # (A BALL WHOSE JOIN IS LEFT TO THE LATER STEPS HAS A VIA, whence they can go on: a bare one, shut in by what stands round it, was left open for good)
-            e = D[1:s.nl] + self.join_later(t, near, np.array([s.xy(c) for c in range(s.n)], float))
+            # (...one on the side's edge too: no step leads in there, so `reach` has it on no other layer)
+            e = np.concatenate((D[1:s.nl], np.full((1, s.n), SHUT)))
+            e[-1, s.edge] = np.minimum(D[0][s.edge] + V[s.edge], SHUT)
+            e += self.join_later(t, near, np.array([s.xy(c) for c in range(s.n)], float))
             r, c = divmod(int(e.argmin()), s.n)
             x = float(e[r, c])
             if x < (NONE if best is None else best[0] - 1e-12) and x + self.to_put_off(self.waits_bare(k, hung)) < (NONE if best is None else best[0] - 1e-12):
@@ -388,7 +391,8 @@ class Parties:
             return None
         x, r, c, o, tail = best
         # (it stands there already: a net with all its pads here, a via on the rim)
-        pts, via = ([(r or 0, c)], None) if r is None or at is not None and c == at[1] else s.trace(start, D, T, V, r, c, E)
+        pts, via = ([(r or 0, c)], None) if r is None or at is not None and c == at[1] else s.trace(start, D, T, V, r, c, E) if r < s.nl \
+            else (s.trace(start, D, T, V, 0, c, E)[0] + [(1, c)], c)
         way = pts + [(0, q) for q in tail]
         if at is not None:
             return x, pts[1:], None, None, way, None, (of,) + ((o,) if o is not None else ()), at, o, way[-1], tail

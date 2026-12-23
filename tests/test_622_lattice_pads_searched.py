@@ -828,9 +828,9 @@ for free in ([(5, 9)], [(5, 9), (2, 2)]):
 
 
 # ---- 15: a net no pour joins, tied together
-def tied(at, to=None, shut=(), whole=False, pads=(), others=()):
+def tied(at, to=None, shut=(), whole=False, pads=(), others=(), places=None):
     """balls of net 7 at `at`, its next pad at `to` (mm), laid as one Tie; `pads` [(name, (x, y), its places)] of other parts, their ways on by it"""
-    S = side(shut=shut)
+    S = side(shut=shut, places=places)
     t = OS.Tie(S, np.array([0.0 if to is None else 0.2 * float(np.hypot(S.xy(int(c))[0] - to[0], S.xy(int(c))[1] - to[1])) for c in S.edge]), whole, 0.2)
     for name, q in zip('ABDEG', at):
         S.agents.append(ball(S, name, 7, q, flat=True))
@@ -865,6 +865,8 @@ check('15. ...no pad elsewhere and no way to each other: the join is left to the
       and all(s.way[k][2] is not None for k in 'AB'), s.way)
 s, ok = tied([(3, 5)], whole=True, shut=mid, pads=[('C', (7.0, 7.0), [(7, 7), (8, 8)])])
 check('15. ...nor a ball bare whose net\'s one pad stands beyond', ok and apart(s) and s.way['C'][2] is not None and s.way['onC'][4] is not None and s.way['A'][3] is None and s.way['A'][2] is not None, s.way)
+s, ok = tied([(3, 5)], whole=True, shut=mid, pads=[('C', (7.0, 7.0), [(7, 7), (8, 8)])], places=[7 * 11 + 7, 8 * 11 + 8, 3 * 11])
+check('15. ...on the edge of its side where none fits further in', ok and apart(s) and s.way['A'][2] == 3 * 11 and s.way['A'][4][-1] == (1, 3 * 11) and abs(s.own('A') - 5 * 0.2 - s.VIA) < 1e-9, s.way)
 s, ok = tied([(3, 5)], whole=True, pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
 check('15. ...and with a way between them the ball has none: the pad\'s one', ok and apart(s) and s.way['A'][2] is None and s.way['C'][2] is not None and (s.way['onC'][8] == 'A') != (s.way['A'][3] in ('C', 'onC')), s.way)
 s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
