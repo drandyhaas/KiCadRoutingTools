@@ -368,7 +368,7 @@ def _net_has_pourable_anchor(pcb_data, net_id: int, plane_layer: str) -> bool:
 
 def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
                            coord, analysis_grid_step: float,
-                           own_copper=None) -> bool:
+                           own_copper=None, touched=None) -> bool:
     """Would KiCad's filler KEEP the fill at this modeled orphan patch? (#350)
 
     island_removal_mode deletes only ISOLATED fragments -- a fragment touching
@@ -387,6 +387,11 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
     ``own_copper`` = (vias, segments): the net's own, in board order, from a
     caller that asks about many patches of one board (`_net_copper`); the
     board's whole lists otherwise. Only the net's items are read either way.
+
+    ``touched``: whether a same-net item stands on the patch, from a caller
+    that has the fill itself to ask (`own_copper_components`). The probe
+    below reads the coarse grid, two cells round: a via beyond a foreign
+    track is "on" the island this side of it.
     """
     from check_connected import point_in_polygon
 
@@ -401,12 +406,15 @@ def _island_kept_by_filler(pcb_data, net_id: int, plane_layer: str, patch,
                     return True
         return False
 
-    _vias, _segs = (own_copper if own_copper is not None
+    if touched:
+        return True
+    _vias, _segs = (((), ()) if touched is not None else own_copper
+                    if own_copper is not None
                     else (pcb_data.vias, pcb_data.segments))
     for v in _vias:
         if v.net_id == net_id and _near_patch(v.x, v.y):
             return True
-    for p in pcb_data.pads_by_net.get(net_id, []):
+    for p in (pcb_data.pads_by_net.get(net_id, []) if touched is None else ()):
         if (p.drill > 0 or plane_layer in (p.layers or [])
                 or '*.Cu' in (p.layers or [])) and _near_patch(p.global_x, p.global_y):
             return True
@@ -458,6 +466,68 @@ def _net_copper(pcb_data, net_id):
     many patches one region discovery asks about (it lays no copper)."""
     return ([v for v in pcb_data.vias if v.net_id == net_id],
             [s for s in pcb_data.segments if s.net_id == net_id])
+
+
+def _anchor_key(x, y):
+    return round(x, POSITION_DECIMALS), round(y, POSITION_DECIMALS)
+
+
+def _anchor_layers(pcb_data, net_id, layers):
+    """{_anchor_key: the ones of `layers`, in their order, on which the net's
+    vias and pads at that place have copper}."""
+    from geometry_utils import via_on_layer
+    from kicad_parser import pad_is_plated_through
+    on: Dict[Tuple[float, float], Set[str]] = {}
+    for v in pcb_data.vias:
+        if v.net_id == net_id:
+            on.setdefault(_anchor_key(v.x, v.y), set()).update(
+                l for l in layers if via_on_layer(v, l))
+    for p in pcb_data.pads_by_net.get(net_id, []):
+        whole = pad_is_plated_through(p) or '*.Cu' in (p.layers or ())
+        on.setdefault(_anchor_key(p.global_x, p.global_y), set()).update(
+            l for l in layers if whole or l in (p.layers or ()))
+    return {k: [l for l in layers if l in s] for k, s in on.items()}
+
+
+def _conductors(pcb_data, net_id):
+    """The net's own copper by what touches what, the pour aside, as the
+    connectivity check reads it: ({_anchor_key of a via or pad: conductor},
+    [(segment, conductor)]), copper art left out."""
+    from check_connected import check_net_connectivity
+    segs = [s for s in pcb_data.segments if s.net_id == net_id]
+    vias = [v for v in pcb_data.vias if v.net_id == net_id]
+    pads = list(pcb_data.pads_by_net.get(net_id, []))
+    graph = check_net_connectivity(net_id, segs, vias, pads, [], return_graph=True,
+                                   pcb_data=pcb_data).get('graph') or {}
+    uf = UnionFind()
+    for a, b in graph.get('edges') or ():
+        uf.union(a, b)
+    at = {}
+    for items, repr_, where in (
+            (pads, graph.get('pad_index_repr') or {}, lambda p: (p.global_x, p.global_y)),
+            (vias, graph.get('via_index_repr') or {}, lambda v: (v.x, v.y))):
+        for i in sorted(repr_):
+            k = _anchor_key(*where(items[i]))
+            if k in at:             # (two at one place: one conductor)
+                uf.union(at[k], repr_[i])
+            at[k] = repr_[i]
+    return ({k: uf.find(r) for k, r in at.items()},
+            [(s, uf.find(2 * i)) for i, s in enumerate(segs)
+             if not getattr(s, 'graphic', False)])
+
+
+def _labels_along(m, seg):
+    """The fill components of model `m` on the way of `seg`'s centre line,
+    read a cell apart."""
+    n = max(1, int(math.ceil(math.hypot(seg.end_x - seg.start_x,
+                                        seg.end_y - seg.start_y) / m.cell)))
+    t = np.arange(n + 1) / n
+    i = np.floor((seg.start_x + (seg.end_x - seg.start_x) * t - m.x0)
+                 / m.cell).astype(np.int64)
+    j = np.floor((seg.start_y + (seg.end_y - seg.start_y) * t - m.y0)
+                 / m.cell).astype(np.int64)
+    ok = (i >= 0) & (i < m.nx) & (j >= 0) & (j < m.ny)
+    return [int(k) for k in np.unique(m.labels[i[ok], j[ok]]) if k > 0]
 
 
 def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
@@ -545,17 +615,14 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
     if not cells_by_comp:
         return None
 
-    # Union islands through same-net copper. #513 item 8: the old per-segment
-    # test (both endpoints on fill) could never credit a MULTI-segment join
-    # strap -- its middle endpoints sit in the gap on no fill -- so a rerun on
-    # an already-repaired plane re-detected the same regions and laid the
-    # same straps again, every time (peaksat +154 segments per pass;
-    # din41612 even re-introduced a fixed pinch). Build point-connectivity
-    # CHAINS over the net's segments (all layers -- a strap may jog through a
-    # non-zone layer) with vias joining layers at their position, then union
-    # every island any single chain touches.
+    # Union islands through same-net copper: every island one CONDUCTOR of the
+    # net touches is one with the others it touches. The conductors are the
+    # connectivity check's (_conductors), so two vias on one pad, a track that
+    # ends in the side of another and a strap of many segments over a gap
+    # (#513 item 8) join what they join on the board. Read off end points that
+    # coincide they did not, and a net joined through a part's pad was
+    # "split": a strap laid over it, and again at the next pass.
     uf = UnionFind()
-    _pt_uf = UnionFind()
 
     # CO-LOCATED islands are ONE piece of copper. A ZoneFillModel is built per
     # ZONE and labels that zone's fill in isolation, but KiCad merges the fills
@@ -584,71 +651,79 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
         _colo_uf.union(_ka, _kb)
     n_islands = len({_colo_uf.find(_ck) for _ck in cells_by_comp})
 
-    def _pk(layer, x, y):
-        return (layer, round(x, 3), round(y, 3))
+    _layer_order = [plane_layer] + [l for l in zone_layers if l != plane_layer]
+    _on = _anchor_layers(pcb_data, net_id, _layer_order)
+    _conductor_of, _net_segs = _conductors(pcb_data, net_id)
+    _islands_of: Dict[int, Set[tuple]] = {}
 
-    _net_segs = [s for s in pcb_data.segments
-                 if s.net_id == net_id and not getattr(s, 'graphic', False)]
-    _chain_layers = {s.layer for s in _net_segs} | set(zone_layers)
-    for s in _net_segs:
-        _pt_uf.union(_pk(s.layer, s.start_x, s.start_y),
-                     _pk(s.layer, s.end_x, s.end_y))
-    for v in pcb_data.vias:
-        if v.net_id != net_id:
-            continue
-        _ks = [_pk(l, v.x, v.y) for l in _chain_layers]
-        for _k2 in _ks[1:]:
-            _pt_uf.union(_ks[0], _k2)
-    _islands_by_chain: Dict[tuple, Set[tuple]] = {}
-    for s in _net_segs:
+    def _touch(conductor, key):
+        if key is not None:
+            _islands_of.setdefault(conductor, set()).add(key)
+
+    for s, _c in _net_segs:
         if s.layer not in zone_layers:
             continue  # island-touch tests only make sense on zone layers
-        _chain = _pt_uf.find(_pk(s.layer, s.start_x, s.start_y))
         for (ex, ey) in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
-            k = _comp_key_at(s.layer, ex, ey, size=s.width)
-            if k is not None:
-                _islands_by_chain.setdefault(_chain, set()).add(k)
-    for _ik in _islands_by_chain.values():
+            _touch(_c, _comp_key_at(s.layer, ex, ey, size=s.width))
+        # (and what it crosses between its ends: own copper is no gap in the
+        # pour, so the track lies in every island on its way)
+        for m in models_by_layer.get(s.layer, []):
+            for lb in _labels_along(m, s):
+                _touch(_c, (id(m), lb))
+    for v in pcb_data.vias:
+        if v.net_id == net_id:
+            _k = _anchor_key(v.x, v.y)
+            for layer in _on.get(_k, ()):
+                _touch(_conductor_of.get(_k), _comp_key_at(
+                    layer, v.x, v.y, size=v.size))
+    for p in pcb_data.pads_by_net.get(net_id, []):
+        _k = _anchor_key(p.global_x, p.global_y)
+        for layer in _on.get(_k, ()):
+            _touch(_conductor_of.get(_k), _comp_key_at(
+                layer, p.global_x, p.global_y,
+                size=0.7 if pad_is_plated_through(p) else 0.15))
+    _islands_of.pop(None, None)
+    for _ik in _islands_of.values():
         _il = sorted(_ik)
         for _k2 in _il[1:]:
             uf.union(_il[0], _k2)
-    _th_pts = [(v.x, v.y) for v in pcb_data.vias if v.net_id == net_id]
-    for p in pcb_data.pads_by_net.get(net_id, []):
-        if pad_is_plated_through(p):
-            _th_pts.append((p.global_x, p.global_y))
-    for (tx, ty) in _th_pts:
-        touched = []
-        for layer in zone_layers:
-            k = _comp_key_at(layer, tx, ty)
-            if k is not None:
-                touched.append(k)
-        for i in range(1, len(touched)):
-            uf.union(touched[0], touched[i])
 
-    # Group anchors by island; anchors on no island stay singleton regions
-    # (an off-fill pad the join pass must still reach). NEAR-EXACT query
-    # (size 0.15, not the 0.7 gate halo): a wide halo credits an anchor
-    # sitting ON one island to a NEIGHBOR island whose fill lies within
-    # reach, and the poisoned point set then makes the closest-pair scan
-    # find phantom sub-mm "gaps" inside a single island -- quickfeather's
-    # joins routed 0.28mm straps that started and ended on the same island
-    # (correctly rejected by endpoint verification, so the region never
-    # got its real join).
+    # Group anchors by the island their conductor touches. An anchor stands on
+    # the layers its via or pad has copper on: a pad of one face says nothing
+    # about the fill of another under it, and a bare island there is KiCad's
+    # to delete, not to join. A conductor no fill of its own layers reaches is
+    # credited to what lies on another layer at its place only where something
+    # does stand on that (whether such a pad is joined at all is the pad
+    # repair's question); else it is a region of its own, which the join pass
+    # must still reach.
     groups: Dict[tuple, Dict] = {}
-    singletons = []
+    singletons: Dict[object, List[Tuple[float, float]]] = {}
+    _off_fill = []
     for (ax, ay) in anchor_points:
-        k = None
-        for layer in ([plane_layer] + [l for l in zone_layers
-                                       if l != plane_layer]):
-            k = _comp_key_at(layer, ax, ay, size=0.15)
-            if k is not None:
-                break
-        if k is None:
-            singletons.append((ax, ay))
+        _k = _anchor_key(ax, ay)
+        if _k in _conductor_of:
+            _ik = _islands_of.get(_conductor_of[_k])
+        else:       # (a point with no copper known: what fill lies there)
+            _ik = {k for k in (_comp_key_at(layer, ax, ay, size=0.15)
+                               for layer in _on.get(_k, _layer_order))
+                   if k is not None}
+        if not _ik:
+            _off_fill.append((ax, ay))
             continue
-        root = uf.find(k)
-        groups.setdefault(root, {'anchors': [], 'cells': set()})
-        groups[root]['anchors'].append((ax, ay))
+        g = groups.setdefault(uf.find(min(_ik)), {'anchors': [], 'cells': set()})
+        # (a join is seeded on the primary layer: at a point with copper there)
+        if plane_layer in _on.get(_k, _layer_order):
+            g['anchors'].append((ax, ay))
+    for (ax, ay) in _off_fill:
+        for layer in _layer_order:
+            k = _comp_key_at(layer, ax, ay, size=0.15)
+            if k is not None and uf.find(k) in groups:
+                if layer == plane_layer:
+                    groups[uf.find(k)]['anchors'].append((ax, ay))
+                break
+        else:
+            singletons.setdefault(_conductor_of.get(_anchor_key(ax, ay), (ax, ay)),
+                                  []).append((ax, ay))
     # Attach coarse cells to their group (plane layer only, as before).
     for ck, cset in cells_by_comp.items():
         root = uf.find(ck)
@@ -667,12 +742,17 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
     for ck in cells_by_comp:
         islands_by_root.setdefault(uf.find(ck), set()).add(ck)
     for root, g in groups.items():
+        # (a region with nothing on the primary layer, no fill and no
+        # anchor's copper, is its own layer's to join: the follow-up flagged
+        # below. A join seeded from here would lie on the wrong layer)
+        if not g['cells'] and not g['anchors']:
+            continue
         region_anchors.append(g['anchors'])
         region_cells.append(g['cells'])
         region_islands.append(islands_by_root.get(root, set()))
-    for (ax, ay) in singletons:
-        region_anchors.append([(ax, ay)])
-        region_cells.append({coord.to_grid(ax, ay)})
+    for pts in singletons.values():
+        region_anchors.append(list(pts))
+        region_cells.append({coord.to_grid(ax, ay) for ax, ay in pts})
         region_islands.append(set())
 
     # Orphan policy follows the ZONE's island-removal mode: mode 0 (the
@@ -767,8 +847,14 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
                     return True
         return False
 
-    # (the net's copper, read once for every patch below)
+    # (the net's copper, read once for every patch below, and the islands it
+    # stands on, asked of the fill)
     _own_copper = _net_copper(pcb_data, net_id)
+    from plane_fill_model import own_copper_components
+    _touched_roots = {
+        uf.find((id(m), lb)) for _layer in zone_layers
+        for m in models_by_layer.get(_layer) or []
+        for lb in own_copper_components(pcb_data, net_id, _layer, m)}
     for root, cset in orphan_cells.items():
         if len(cset) < min_patch_cells:
             # Below the JOIN bar. A bare sliver is noise (the filler deletes
@@ -782,7 +868,8 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
             if (len(cset) >= kept_floor_cells
                     and _island_kept_by_filler(pcb_data, net_id, plane_layer,
                                                cset, coord, analysis_grid_step,
-                                               own_copper=_own_copper)
+                                               own_copper=_own_copper,
+                                               touched=root in _touched_roots)
                     and not _connected_through_a_via(plane_layer, cset)):
                 region_anchors.append([])
                 region_cells.append(cset)
@@ -790,7 +877,8 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
             continue
         if _island_kept_by_filler(pcb_data, net_id, plane_layer, cset,
                                   coord, analysis_grid_step,
-                                  own_copper=_own_copper):
+                                  own_copper=_own_copper,
+                                  touched=root in _touched_roots):
             region_anchors.append([])
             region_cells.append(cset)
             region_islands.append(islands_by_root.get(root, set()))
@@ -847,7 +935,8 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
             continue
         kept = any(_island_kept_by_filler(pcb_data, net_id, l, c, coord,
                                           analysis_grid_step,
-                                          own_copper=_own_copper)
+                                          own_copper=_own_copper,
+                                          touched=root in _touched_roots)
                    and not _connected_through_a_via(l, c)
                    for l, c in bylayer.items())
         if kept:
