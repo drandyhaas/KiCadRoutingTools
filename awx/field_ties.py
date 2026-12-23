@@ -279,6 +279,17 @@ def _pad_key(q):
     return q.component_ref, round(q.global_x, 4), round(q.global_y, 4)
 
 
+def one_piece(pcb, nid, pads, segs, vias, zones):
+    """WHETHER THE PADS `pads` OF THE NET `nid` ARE ONE PIECE OF COPPER on `pcb` (its tracks `segs`, vias and zones):
+    EVERY PAD OF THE NET IS COPPER, whoever's part it is on, and only `pads` are judged -- the net's other pads need be
+    joined to nothing. Asked with the judged pads alone, a way that runs through a pad of a third part read as two
+    pieces: a via stood in a connector's pad and in the pull-up's beneath it, the track to the array left from the
+    pull-up's, and a router round that had joined every net was thrown away for that one. (A mounting hole's pad has
+    no copper: _joins)"""
+    comp = _joins(pcb, nid, segs, vias, zones)
+    return len({c for q in pads if q.pad_type != 'np_thru_hole' for c in comp.get(_pad_key(q), {id(q)})}) <= 1
+
+
 def tied_by_copper(board, pads, bare_nets=()):
     """THE PADS OF `pads` [Pad] THAT COPPER TIES TO THEIR NET on the board file `board`: {(ref, pad number)} -- those
     one piece (check_connected's test, zones credited, as the grade's open_on reads a net) with a pad of their net that
