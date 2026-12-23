@@ -24,7 +24,8 @@ before it was drawn at the run's track, with room for the whole width beside it,
 8. no wider than its pad's short side within the neck-down length of it. CONTROL: a wider pad;
 9. route.py --rails-only, end to end: the width from the board's own records, the rail wide, a routed pair left, the
    project carried through as it was; an ordinary route step draws nothing wide and says how many mm have room;
-10. on the GUI's side (no file written) the same widths, an input track leaving by the removal channel;
+10. on the GUI's side (no file written) the same width, for the live track by its uuid (what a dialog makes of it:
+   tests/gui_parity/test_rails_only_gui.py; arcs, exposed copper and groups: tests/test_rail_width_items.py);
 11. pour_cost.narrowest_strap: of two pieces of a pour, the loads on the smaller and the track it hangs by;
 12. two free ends of the net a hair apart are not made to touch by width. CONTROL: farther apart, both are wide;
 13. nor is a track made to graze copper of its own net beside it. CONTROLS: a hair clear of it, and well into it;
@@ -328,9 +329,10 @@ with contextlib.redirect_stdout(io.StringIO()):
     _a, _b, _t, rd = rt.batch_route(src, '', ['RAIL', 'PAIR_P', 'NEW'], pcb_data=p, return_results=True, clearance=GAP,
                                     track_width=THIN, rails_only=True)
 new = [s for r in rd['results'] for s in r['new_segments']]
-ok([(s.net_id, s.width) for s in new] == [(ids['RAIL'], WANT)] and len(rd['segments_to_remove']) == 1
-   and rd['segments_to_remove'][0].width == THIN and rd['rail_widths']['nets'] == ['RAIL'],
-   f'10. with no file written: one track out, the wide one in -- {[(s.start_x, s.end_x, s.width) for s in new]}')
+own = [s for s in p.segments if s.net_id == ids['RAIL']]
+ok(rd['track_widths'] == {own[0].uuid: WANT} and [s.width for s in own] == [WANT] and not new
+   and not rd['segments_to_remove'] and rd['rail_widths']['nets'] == ['RAIL'],
+   f"10. with no file written: the track's new width, by its uuid, and nothing out or in -- {rd['track_widths']}")
 
 # ---- 11
 from kicad_parser import BoardInfo  # noqa: E402

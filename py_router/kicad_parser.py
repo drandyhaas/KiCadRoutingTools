@@ -862,6 +862,15 @@ class Segment:
     # and it does not make the net never-rippable (only the net's pre-existing
     # copper is spared from whole-net strips, protected_nets.protection_map).
     held_by: str = ""
+    # A chord of an (arc ...) track: the arc's number on the board as read, 0
+    # for a straight track. The chords of one arc are ONE item of the board,
+    # with one width and one uuid; no chord of it can leave or change alone.
+    # Set by BOTH parse paths.
+    arc: int = 0
+    # A track with exposed copper, (layers "F.Cu" "F.Mask"), and its own raw
+    # (solder_mask_margin mm), None = the board's. Set by BOTH parse paths.
+    mask_exposed: bool = False
+    mask_margin: Optional[float] = None
 
 
 def is_immutable_copper(item) -> bool:
@@ -7161,7 +7170,9 @@ def _track_from_tokens(kind, block, name_to_id):
         missing.insert(1, 'mid')
     if missing:
         return None, f"{kind} without {'/'.join(missing)}"
-    return dict(start=start, mid=mid, end=end, width=width[0], layer=layer,
+    exposed = any(x.startswith('"') and x[1:-1].endswith('.Mask') for a in ch.get('layers', ()) for x in a)
+    margin = _child_floats(ch, 'solder_mask_margin', 1) if exposed else None
+    return dict(mask=(exposed, margin[0] if margin else None), start=start, mid=mid, end=end, width=width[0], layer=layer,
                 net_id=net[0], named=net[1], uuid=_child_uuid(ch),
                 locked=_track_locked(block)), None
 
@@ -7188,7 +7199,10 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
     arc_named: List[Segment] = []
     unparsed = []
 
-    def _seg(sx, sy, ex, ey, width, layer, net_id, uuid, locked, strs=None):
+    n_arcs = [0]
+
+    def _seg(sx, sy, ex, ey, width, layer, net_id, uuid, locked, strs=None,
+             arc=0, mask=(False, None)):
         if strs is None:
             strs = (repr(sx), repr(sy), repr(ex), repr(ey))
         return Segment(
@@ -7196,16 +7210,19 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
             layer=layer, net_id=net_id, uuid=uuid,
             # Store original strings for exact file matching
             start_x_str=strs[0], start_y_str=strs[1],
-            end_x_str=strs[2], end_y_str=strs[3], locked=locked)
+            end_x_str=strs[2], end_y_str=strs[3], locked=locked,
+            arc=arc, mask_exposed=mask[0], mask_margin=mask[1])
 
-    def _arc(out, sx, sy, mx, my, ex, ey, width, layer, net_id, uuid, locked):
+    def _arc(out, sx, sy, mx, my, ex, ey, width, layer, net_id, uuid, locked,
+             mask=(False, None)):
         # Arc tracks: KiCad routes rounded corners as (arc (start)(mid)(end)...).
         # Linearize each into straight Segments so the copper graph is complete
         # -- dropped, they fragmented arc-routed (human) boards into false gaps.
         # (The router never emits arcs; this only matters for ingested boards.)
+        n_arcs[0] += 1
         for (p0, p1) in _arc_to_segments((sx, sy), (mx, my), (ex, ey)):
             out.append(_seg(p0[0], p0[1], p1[0], p1[1], width, layer, net_id,
-                            uuid, locked))
+                            uuid, locked, arc=n_arcs[0], mask=mask))
 
     blocks, unbalanced = _track_blocks(content)
     for off in unbalanced:
@@ -7251,12 +7268,13 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
         if kind == 'segment':
             (seg_named if f['named'] else seg_num).append(_seg(
                 f['start'][0], f['start'][1], f['end'][0], f['end'][1],
-                f['width'], f['layer'], f['net_id'], f['uuid'], f['locked']))
+                f['width'], f['layer'], f['net_id'], f['uuid'], f['locked'],
+                mask=f['mask']))
         else:
             _arc(arc_named if f['named'] else arc_num,
                  f['start'][0], f['start'][1], f['mid'][0], f['mid'][1],
                  f['end'][0], f['end'][1], f['width'], f['layer'],
-                 f['net_id'], f['uuid'], f['locked'])
+                 f['net_id'], f['uuid'], f['locked'], mask=f['mask'])
     _report_unparsed_copper(content, 'track', unparsed)
     segments = seg_num + seg_named + arc_num + arc_named
 
@@ -9332,11 +9350,23 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 else via_protection_attrs_from_board_file(board))
         return _text_specs_memo[0]
 
+    def _exposed(track):
+        """(is its copper exposed, its own solder-mask margin): KiCad 9+"""
+        try:
+            if not track.HasSolderMask():
+                return False, None
+            m = track.GetLocalSolderMaskMargin()
+        except Exception:
+            return False, None
+        return True, to_mm(m) if m is not None else None
+
     segments = []
     vias = []
+    n_arcs = 0
     for track in board.GetTracks():
         track_class = track.GetClass()
         if track_class == "PCB_TRACK":
+            _mask = _exposed(track)
             seg = Segment(
                 start_x=to_mm(track.GetStart().x),
                 start_y=to_mm(track.GetStart().y),
@@ -9347,6 +9377,7 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 net_id=track.GetNetCode(),
                 uuid=_item_uuid(track),
                 locked=bool(track.IsLocked()),
+                mask_exposed=_mask[0], mask_margin=_mask[1],
             )
             segments.append(seg)
             if owners is not None:
@@ -9363,6 +9394,8 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 e = (to_mm(track.GetEnd().x), to_mm(track.GetEnd().y))
             except Exception:
                 continue
+            n_arcs += 1
+            _mask = _exposed(track)
             for p0, p1 in _arc_to_segments(s, a_mid, e):
                 segments.append(Segment(
                     start_x=p0[0], start_y=p0[1], end_x=p1[0], end_y=p1[1],
@@ -9371,6 +9404,7 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                     net_id=track.GetNetCode(),
                     uuid=_item_uuid(track),
                     locked=bool(track.IsLocked()),
+                    arc=n_arcs, mask_exposed=_mask[0], mask_margin=_mask[1],
                 ))
                 if owners is not None:
                     owners[id(segments[-1])] = track

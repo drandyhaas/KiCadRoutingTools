@@ -35,7 +35,11 @@ WHAT STAYS AS IT IS: locked and held copper; what the caller skips (a branch to 
 rule region with a track_width rule of its own (area_clearance's pass drew it by that rule); and within `neckdown_length`
 of a pad no track is wider than that pad's short side (#1318), as the search enters one.
 
-A NECK IS ONE TIGHT SPOT, so a track is widened piece by piece, and three rules keep it from becoming a saw:
+ONE ITEM, ONE WIDTH: an arc is read as many chords and is one track of the board, and a track with exposed copper cannot
+be cut without its solder-mask opening being drawn anew. Each is widened whole, as far as its tightest spot allows, and an
+exposed one keeps other nets' copper out of its opening.
+
+A NECK IS ONE TIGHT SPOT, so every other track is widened piece by piece, and three rules keep it from becoming a saw:
   - no track is cut finer than the width asked for: what is shorter lies under the round ends of its neighbours;
   - a piece takes one of `RUNGS` widths, evenly spaced from the run's track to the width asked for;
   - a wide piece no longer than twice the search's taper (`neckdown_taper_length`) with a narrower one beside it is drawn
@@ -143,6 +147,46 @@ def _no_islands(pieces, stops, floor):
         todo += lowered
 
 
+def _items(tracks):
+    """{id(track): the tracks that are one item of the board with it}, of the arcs and the tracks with exposed copper"""
+    arcs = collections.defaultdict(list)
+    for s in tracks:
+        if getattr(s, 'arc', 0):
+            arcs[s.arc].append(s)
+    out = {id(s): item for item in arcs.values() for s in item}
+    out.update({id(s): [s] for s in tracks if getattr(s, 'mask_exposed', False) and id(s) not in out})
+    return out
+
+
+def _bulge(item):
+    """the mm an arc reaches past its chords `item`, which every clearance is measured on"""
+    s = item[0]
+    a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+    c = max(((p.end_x, p.end_y) for p in item), key=lambda q: math.dist(a, q) + math.dist(b, q))
+    twice = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+    if len(item) < 2 or twice < 1e-12:
+        return 0.0
+    ab = math.dist(a, b)
+    r = ab * math.dist(b, c) * math.dist(c, a) / (2.0 * twice)
+    return r - math.sqrt(max(0.0, r * r - ab * ab / 4.0))
+
+
+def _one_width(drawn, items, at_width):
+    """draw each of `items` at the least width of its pieces in `drawn`; False where nothing changed"""
+    changed = False
+    for item in items:
+        got = [q for m in item for q in drawn.get(id(m), [[m, m.width]])]
+        w = min(q[0].width for q in got)
+        if len(got) == len(item) and all(abs(q[0].width - w) < 1e-9 for q in got):
+            continue
+        changed = True
+        for m in item:
+            drawn.pop(id(m), None)
+            if w > m.width + 1e-9:
+                drawn[id(m)] = [[at_width(m, w), m.width]]
+    return changed
+
+
 def _touching_ends(board, segments, net_id, config):
     """{(the two nodes)}: the pairs of free ends of the net that only touch (pcb_modification.close_soft_joints)"""
     import contextlib
@@ -236,6 +280,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
     from keep_away import band_meter
     from kicad_parser import is_immutable_copper
     from obstacle_map import resolve_hole_clearance
+    from paste_apertures import track_mask_margin
     from pcb_modification import track_clears_fn
     from pour_guard import PourSplitCheck
     from single_ended_routing import _keepout_gate, _terminal_room, fixed_copper
@@ -254,8 +299,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
     for nid in sorted(net_ids, key=lambda n: board.nets[n].name):
         own = sorted((s for s in board.segments if s.net_id == nid and not getattr(s, 'graphic', False)),
                      key=lambda s: (s.layer, *sorted((_node(s.start_x, s.start_y), _node(s.end_x, s.end_y))), s.width))
-        thin = [s for s in own if s.width < config.get_net_track_width(nid, s.layer) - 1e-6 and _length(s) > 1e-6
-                and not is_immutable_copper(s) and not (skip is not None and skip(s))]
+        one = _items(own)
+        may = {id(s) for s in own if s.width < config.get_net_track_width(nid, s.layer) - 1e-6
+               and not is_immutable_copper(s) and not (skip is not None and skip(s))}
+        thin = [s for s in own if id(s) in may and _length(s) > 1e-6 and all(id(m) in may for m in one.get(id(s), ()))]
         if not thin:
             continue
         pad_at = _pad_nodes(board, nid, own)
@@ -275,13 +322,18 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
             if top <= piece.width + 1e-9 or (area is not None
                                              and room_width_of(area, at_width(piece, want)) is not None):
                 return piece.width
+            # what a wide item needs beside it more than its width: an arc reaches past its chords, and the opening of
+            # a track with exposed copper may reach farther than the clearance
+            more = 2.0 * (_bulge(one[id(piece)]) if getattr(piece, 'arc', 0) else 0.0)
+            if getattr(piece, 'mask_exposed', False):
+                more += 2.0 * max(0.0, track_mask_margin(piece, board.board_info) - config.clearance)
             q = at_width(piece, top)
             need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
             room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
-                              _mask_room(openings, nid, piece, top)) - WIDEN_SPARE)
+                              _mask_room(openings, nid, piece, top)) - WIDEN_SPARE) - more
             line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
             for w in sorted({top, *_widths(want, config.track_width)}, reverse=True):
-                if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w)
+                if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
                         and (keepout is None or not keepout(segments=[at_width(piece, w)], vias=[]))
                         and (band is None or band(piece.layer, *line, w) <= band(piece.layer, *line, piece.width) + 1e-6)):
                     return w
@@ -303,8 +355,9 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
                     return min([c for got, off in zip(ends, (t0 * ln, (1.0 - t1) * ln)) for d, c in got
                                 if d + off < reach], default=math.inf)
                 w = widest(s, cap_of(0.0, 1.0))
-                if w >= want - 1e-9:
-                    drawn[id(s)] = [[at_width(s, w), s.width]]
+                if w >= want - 1e-9 or id(s) in one:
+                    if w > s.width + 1e-9:
+                        drawn[id(s)] = [[at_width(s, w), s.width]]
                     continue
                 n = max(1, int(ln / want))
                 ts = [j / n for j in range(1, n)]
@@ -313,19 +366,41 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
                     got.append([at_width(p, widest(p, cap_of(t0, t1))), s.width])
                 if any(p.width > w0 + 1e-9 for p, w0 in got):
                     drawn[id(s)] = got
+        items = list({id(item): item for item in one.values()}.values())
+        _one_width(drawn, items, at_width)
         if not drawn:
             continue
         stops = {(L, n) for L, n in pad_at}
         vias = {_node(v.x, v.y) for v in board.vias if v.net_id == nid}
-        for L in {s.layer for s in own}:
-            _no_islands([q for s in own if s.layer == L for q in drawn.get(id(s), [[s, s.width]])],
-                        {n for l_, n in stops if l_ == L} | vias, floor)
-        swap = {}
+        while True:
+            for L in {s.layer for s in own}:
+                _no_islands([q for s in own if s.layer == L for q in drawn.get(id(s), [[s, s.width]])],
+                            {n for l_, n in stops if l_ == L} | vias, floor)
+            if not _one_width(drawn, items, at_width):
+                break
+        swap, seen = {}, set()
         for s in thin:
             got = [p for p, _w0 in drawn.get(id(s), ())]
-            if not any(p.width > s.width + 1e-9 for p in got):
+            if id(s) in seen or not any(p.width > s.width + 1e-9 for p in got):
                 continue
             want = config.get_net_track_width(nid, s.layer)
+            item = one.get(id(s))
+            if item is not None:
+                seen.update(id(m) for m in item)
+                fit, new = got[0].width, [at_width(m, got[0].width) for m in item]
+                if pours is not None and pours.zones and pours.squeezed(nid, s.layer, fit, item, new):
+                    held += 1
+                    new = next((n for w in _widths(want, config.track_width) if s.width + 1e-9 < w < fit - 1e-9
+                                for n in ([at_width(m, w) for m in item],)
+                                if not pours.squeezed(nid, s.layer, w, item, n)), None)
+                    if new is None:
+                        continue
+                if pours is not None:
+                    pours.commit(nid, item, new)
+                for m, p in zip(item, new):
+                    swap[id(m)] = [p]
+                    pairs.append((m, [p]))
+                continue
             cut_by = (pours is not None and pours.zones
                       and (lambda new, t=s: pours.squeezed(nid, t.layer, max(p.width for p in new), [t], new)))
             ws = [p.width for p in got]
@@ -356,6 +431,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
             made = {n for j in _touching_ends(board, drawn_on, nid, config) - was for n in j}
             back = {k for k, ps in swap.items() if any(_node(p.start_x, p.start_y) in made or _node(p.end_x, p.end_y)
                                                        in made for p in ps)} | _grazing(board, nid, swap, web)
+            back |= {id(m) for k in back for m in one.get(k, ())}
             if not back:
                 break
             swap = {k: ps for k, ps in swap.items() if k not in back}

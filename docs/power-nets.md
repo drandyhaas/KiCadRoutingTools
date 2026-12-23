@@ -131,7 +131,12 @@ Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_onl
   width; and a track in a rule area with a track width of its own. Unlocked tracks drawn by
   hand are widened too: lock a track to keep its width. Within `--neckdown-length` of a pad no
   track is wider than the pad's short side.
-- **No saw of tiny pieces.** No track is cut into pieces shorter than the width asked for, a
+- **One item, one width.** A track that takes one width whole gets it where it lies: it keeps
+  its uuid, its group and everything else about it. An arc is widened as an arc, and a track
+  with exposed copper keeps its solder-mask opening, which stays clear of other nets' copper;
+  neither is cut, so a tight spot sets the width of the whole of it. Only a track cut into
+  pieces is replaced by them (and leaves its group).
+- **No saw of tiny pieces.** No other track is cut into pieces shorter than the width asked for, a
   piece takes one of eight widths between the narrowest track and that width, and a wide run no
   longer than twice `--neckdown-taper-length` with a narrower one beside it stays narrow.
 

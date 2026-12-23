@@ -2503,7 +2503,12 @@ def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
     """Ship ``pairs`` ([(track, the pieces it becomes)]) of an end-of-run
     pass: in the written file on the CLI (``rd`` None), in the write model
     ``rd`` on the GUI. ``cleanup`` names the pass on the GUI's record,
-    ``what`` on the console. Returns the number of tracks replaced."""
+    ``what`` on the console. A chord of an arc is no track of the board: it
+    cannot leave alone, and pieces laid for it would lie over the arc, so it
+    is left out. Returns the pairs shipped."""
+    pairs = [(h, ps) for h, ps in pairs if not getattr(h, 'arc', 0)]
+    if not pairs:
+        return []
     if rd is not None:
         pieces = {id(h): ps for h, ps in pairs}
 
@@ -2529,7 +2534,7 @@ def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
                 'new_vias': [], 'cleanup': cleanup})
         pcb_data.segments = _swap(pcb_data.segments)
         bump_copper_epoch(pcb_data)
-        n = len(pairs)
+        return pairs
     else:
         from kicad_parser import board_uses_name_nets
         from kicad_writer import generate_segment_sexpr
@@ -2544,18 +2549,62 @@ def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
         v10 = board_uses_name_nets(content)
         sexprs = [generate_segment_sexpr(
             (p.start_x, p.start_y), (p.end_x, p.end_y), p.width, p.layer,
-            p.net_id, name_of.get(p.net_id) if v10 else None)
+            p.net_id, name_of.get(p.net_id) if v10 else None,
+            mask_exposed=p.mask_exposed, mask_margin=p.mask_margin)
             for h, ps in pairs if id(h) not in missed for p in ps]
         if sexprs:
             lp = content.rfind(')')
             content = content[:lp] + '\n'.join(sexprs) + '\n' + content[lp:]
             with open(output_file, 'w', encoding='utf-8') as _f:
                 _f.write(content)
-        n = len(pairs) - len(missed)
         if missed:
             print(f"  WARNING: {what}: chose "
-                  f"{len(pairs)} track(s), found {n} in the written file")
-    return n
+                  f"{len(pairs)} track(s), found {len(pairs) - len(missed)} "
+                  f"in the written file")
+        return [(h, ps) for h, ps in pairs if id(h) not in missed]
+
+
+def _ship_widths(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
+    """_ship_pieces for a pass that changes widths. A track that takes ONE
+    width whole keeps its place on the board and gets that width there (the
+    file's width token; on the GUI ``rd['track_widths']``, {uuid: mm}, which the
+    dialog sets on the live items), so its uuid and with it its group, its arc
+    and its solder-mask opening stay. Only a track cut into pieces is replaced.
+    An arc or a track with exposed copper that cannot be named by its uuid is
+    left as it is. Returns the pairs shipped."""
+    from collections import Counter
+    whole = [(h, ps) for h, ps in pairs if len(ps) == 1 and h.uuid]
+    # (the chords of an arc share its uuid: one item, one width)
+    items = Counter(u for u, _a in {(h.uuid, getattr(h, 'arc', 0) or id(h))
+                                    for h, _ps in whole})
+    widths = {h.uuid: ps[0].width for h, ps in whole if items[h.uuid] == 1}
+    if rd is not None:
+        done = set(widths)
+        rd.setdefault('track_widths', {}).update(widths)
+        for h, ps in whole:
+            if h.uuid in done:
+                h.width = ps[0].width
+        bump_copper_epoch(pcb_data)
+    else:
+        from kicad_writer import set_track_widths
+        with open(output_file, 'r', encoding='utf-8') as _f:
+            content = _f.read()
+        content, done = set_track_widths(content, widths)
+        if done:
+            with open(output_file, 'w', encoding='utf-8') as _f:
+                _f.write(content)
+    shipped = [(h, ps) for h, ps in whole if h.uuid in done]
+    kept = {id(h) for h, _ps in shipped}
+    rest = [(h, ps) for h, ps in pairs if id(h) not in kept]
+    fixed = [h for h, _ps in rest if getattr(h, 'arc', 0) or h.mask_exposed]
+    if fixed:
+        print(f"  WARNING: {what}: {len(fixed)} piece(s) of arcs and tracks "
+              f"with exposed copper have no uuid of their own to name them by; "
+              f"left as drawn")
+    return shipped + _ship_pieces(
+        pcb_data, output_file, rd,
+        [(h, ps) for h, ps in rest if not h.mask_exposed], name_of, cleanup,
+        what)
 
 
 def _late_kicad_dangling_split1217(pcb_data, output_file, return_results,
@@ -2627,8 +2676,9 @@ def _late_kicad_dangling_split1217(pcb_data, output_file, return_results,
                                            stats=_stats)
         if not pairs:
             return 0
-        n = _ship_pieces(pcb_data, output_file, rd, pairs, name_of,
-                         'kicad_dangling_split', 'KiCad-dangling split (#1217)')
+        n = len(_ship_pieces(
+            pcb_data, output_file, rd, pairs, name_of, 'kicad_dangling_split',
+            'KiCad-dangling split (#1217)'))
         print(f"  KiCad-dangling joints (#1217, end of run): split {n} "
               f"track(s) at the joint landing on them, on "
               f"{_stats.get('nets', 0)} net(s); copper unchanged"
@@ -2838,7 +2888,8 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     ``dry_run``: nothing is changed, and no pour is filled for it: how many mm
     have room, for a route step to say.
 
-    Returns {'under_mm_before', 'under_mm': the mm of those nets' tracks
+    What it returns is counted on the tracks really changed (_ship_widths):
+    {'under_mm_before', 'under_mm': the mm of those nets' tracks
     under the width asked for, the no-current branches apart, 'tracks':
     changed, 'pieces': drawn from them, 'mm': of them wider than before,
     'nets': [...], 'shortest_mm': the shortest piece a track was cut into,
@@ -2917,17 +2968,21 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                'tracks': 0, 'pieces': 0, 'mm': 0.0, 'nets': [], 'shortest_mm': None}
         pairs = widen_rails(board, config, _ids, skip=lambda s: id(s) in skip,
                             stats=rec, pours=not dry_run)
+        # (what each is worth, before its width may change where it stands)
+        less = {id(h): _under(h) - sum(_under(p) for p in ps) for h, ps in pairs}
+        wider = {id(h): sum(_len(p) for p in ps if p.width > h.width + 1e-9)
+                 for h, ps in pairs}
+        if pairs and not dry_run:
+            pairs = _ship_widths(pcb_data, output_file, rd, pairs, name_of,
+                                 'rail_widths', 'rail widths')
         if not pairs:
             return rec
         rec.update(
-            under_mm=round(under + sum(sum(_under(p) for p in ps) - _under(h)
-                                       for h, ps in pairs), 2),
-            tracks=len(pairs) if dry_run else _ship_pieces(
-                pcb_data, output_file, rd, pairs, name_of, 'rail_widths',
-                'rail widths'),
-            pieces=sum(len(ps) for _h, ps in pairs),
-            mm=round(sum(_len(p) for h, ps in pairs for p in ps
-                         if p.width > h.width + 1e-9), 2),
+            under_mm=round(under - sum(less[id(h)] for h, _ps in pairs), 2),
+            tracks=len({('arc', h.arc) if h.arc else id(h) for h, _ps in pairs}),
+            pieces=(sum(len(ps) for h, ps in pairs if not h.arc)
+                    + len({h.arc for h, _ps in pairs if h.arc})),
+            mm=round(sum(wider[id(h)] for h, _ps in pairs), 2),
             nets=sorted({name_of[h.net_id] for h, _ps in pairs}),
             shortest_mm=(round(min(_len(p) for _h, ps in pairs
                                    if len(ps) > 1 for p in ps), 3)

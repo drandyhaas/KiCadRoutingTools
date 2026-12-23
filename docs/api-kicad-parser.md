@@ -266,6 +266,8 @@ grown box. Its paste opening follows the chamfered rule above.
 | `graphic_ring` | Optional[Tuple] | For a FILLED closed graphic, its outline vertices as one tuple shared by every segment of the shape; `None` otherwise (#1181). The obstacle map stamps the interior it encloses, check_drc grades copper inside it (`check_drc.filled_graphic_shapes`), and for board-level copper the connectivity graph joins whatever lies inside it. Both parse paths set it |
 | `sense` | str | The protected `sense:<REF>.<PAD>` group this track is a member of (#1279), `''` otherwise. Drives the routing rule: for its own net the copper is foreign except on the join pad, and never a place to attach |
 | `held_by` | str | The `sense:` group holding this track immutable (#1279), `''` otherwise: set whenever the group's members resolve on the join pad's net, protected or refused. `kicad_parser.is_immutable_copper(item)` (`locked or held_by`) is what the move/rewrite/remove guards read. Not a KiCad lock: never written, and the net's routes of the run stay rippable; only a whole-net strip of the net's pre-existing copper is refused (`protected_nets.protection_map` reason `sense:<REF>.<PAD>`) |
+| `arc` | int | The number of the `(arc ...)` track this segment is a chord of, as read; 0 for a straight track. The chords of one arc are ONE item of the board, with one width and one uuid: no chord leaves or changes alone |
+| `mask_exposed`, `mask_margin` | bool, Optional[float] | A track with exposed copper, `(layers "F.Cu" "F.Mask")`, and its raw `(solder_mask_margin ...)` (`None` = the board's; `paste_apertures.track_mask_margin` resolves it) |
 
 ### `Via`
 

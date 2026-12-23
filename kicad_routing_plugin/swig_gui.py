@@ -45,7 +45,8 @@ except ImportError:  # pragma: no cover - stale checkout
 
 
 from .fanout_gui import NetSelectionPanel
-from .gui_utils import StdoutRedirector, board_minima_from_live, note_for_the_log
+from .gui_utils import (StdoutRedirector, apply_track_mask,
+                        board_minima_from_live, note_for_the_log)
 from .settings_persistence import get_dialog_settings, restore_dialog_settings
 from .tab_names import AUTO_PAGE, AUTO_SUBTABS, page_index
 
@@ -4539,6 +4540,13 @@ class RoutingDialog(wx.Dialog):
         # parity gates) it killed the apply as soon as a run ripped copper --
         # the segments came off, then the vias' GetTracks() call blew up and
         # the board kept HALF the change. Found via the rp2350 live-chain gate.
+        # A track that takes another width where it lies (route.py
+        # _ship_widths), before anything is matched by width: the live item
+        # stays, with its uuid, group, arc and solder-mask opening.
+        if results_data.get('track_widths'):
+            from .gui_utils import set_live_track_widths
+            set_live_track_widths(board, results_data['track_widths'])
+
         tracks_removed = 0
         segs_to_remove = results_data.get('segments_to_remove') or []
         if segs_to_remove:
@@ -4571,6 +4579,7 @@ class RoutingDialog(wx.Dialog):
                 # round(w,3) drops a 0.0762 fab-floor width to 0.076
                 track.SetLayer(get_layer_id(seg.layer))
                 track.SetNetCode(seg.net_id)
+                apply_track_mask(track, seg)
                 board.Add(track)
                 tracks_added += 1
 

@@ -180,6 +180,13 @@ def resolve_mask_margin(pad, fp, board_info) -> float:
     return 0.0
 
 
+def track_mask_margin(track, board_info) -> float:
+    """The mm the solder-mask opening of a track with exposed copper
+    (`Segment.mask_exposed`) reaches past it: its own margin, else the board's."""
+    m = getattr(track, 'mask_margin', None)
+    return float((getattr(board_info, 'pad_to_mask_clearance', 0.0) if m is None else m) or 0.0)
+
+
 @dataclass
 class MaskOpening:
     """An opening of the solder mask. A reader asks only `centre`, `reach` and

@@ -113,6 +113,46 @@ def main():
         ok(away and min(away) == WANT, f"and {away} mm away from it")
         ok(c == g, f"the GUI draws the same: {g}")
         ok([t for t in c if t[0] != 'RAIL'] == [t for t in was if t[0] != 'RAIL'], "no other net's copper is touched")
+
+        print("an arc, a track with exposed copper, a grouped one and a plain one, each beside a tight spot")
+        import test_rail_width_items as kinds
+        from kicad_parser import build_pcb_data_from_board, parse_kicad_pcb
+        kinds.write_board(src, tight=True)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            text, live = parse_kicad_pcb(src), build_pcb_data_from_board(pcbnew.LoadBoard(src))
+        read = [sorted((p.nets[s.net_id].name, bool(s.arc), s.mask_exposed, s.mask_margin) for s in p.segments)
+                for p in (text, live)]
+        ok(read[0] == read[1] and any(r[1] for r in read[0]) and any(r[2] for r in read[0]),
+           "both parse paths name the arc's chords and the exposed copper alike")
+        run(py + [os.path.join(REPO, 'py_router', 'route.py'), src, cli, '--rails-only'], 'route.py')
+        run(py + [os.path.join(REPO, 'py_router', 'run_plan.py'), src, plan, '-o', gui, '--timeout', '1500'],
+            'run_plan.py')
+        ours = [t for t in kinds.items(src) if t[-1].startswith(kinds.UID)]
+        # (a piece laid anew has a uuid of its own on each front, and KiCad renames what is no uuid)
+        def named(path):
+            return sorted(((*t[:-1], t[-1] if t[-1].startswith(kinds.UID) else '') for t in kinds.items(path)), key=str)
+        c, g = named(cli), named(gui)
+        ok(c == g and len(c) > len(ours), "the GUI ships what the CLI ships, item by item")
+        if c != g:
+            print('    CLI', [t for t in c if t not in g], '\n    GUI', [t for t in g if t not in c])
+        still = {t[-1]: t for t in g}
+        ok(all(t[-1] in still and still[t[-1]][1:4] == t[1:4] and still[t[-1]][5:7] == t[5:7] for t in ours
+               if t[0] != 'GROUPED') and [t[1] for t in g if t[0] == 'ARC'].count('arc') == 1,
+           "the arc is the arc and the exposed track is exposed")
+        ok(set(kinds.members(gui)) == set(kinds.members(cli)) == {kinds.UID + 'a', kinds.UID + 'b'},
+           f"the group holds what it held: {kinds.members(gui)}")
+
+        # The Autorouter tab brings a chain's result onto the open board: an item whose width alone changed stays there
+        from kicad_routing_plugin.result_apply import apply_copper
+        board_, put = pcbnew.LoadBoard(src), os.path.join(td, 'put.kicad_pcb')
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            result = parse_kicad_pcb(cli)
+            apply_copper(board_, result, pcbnew, order_board=pcbnew.LoadBoard(cli))
+        pcbnew.SaveBoard(put, board_)
+        ok(named(put) == c and set(kinds.members(put)) == set(kinds.members(cli)),
+           "and so does Apply Result, which brings the same board onto the open one")
+        if named(put) != c:
+            print('    result', [t for t in c if t not in named(put)], '\n    applied', [t for t in named(put) if t not in c])
     if FAILS:
         print(f"\nFAILED: {len(FAILS)}")
         return 1
