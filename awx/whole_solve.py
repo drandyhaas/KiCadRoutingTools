@@ -447,7 +447,7 @@ def as_laid(vban, vsep, on, whole):
 
 
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
-          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False):
+          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False, folds=()):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
     whole_geo reads (crossings, changes, each lane's route coordinate), or None when CP-SAT finds no plan or none it
     proves optimal in its vias. `cuts`
@@ -457,6 +457,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     plan's only price the lanes that do, so it breaks it on the fewest lanes there can be, named in the JSON's
     'crowded': the lanes whose crossings the ends leave no room for. Its plan is no plan to lay. `joint` (a namespace
     with `m`, a shared CpModel): the model built into it and not solved -- a part of a JOINT solve, whole_joint.py.
+    `folds`: the pairs whose zigzag rule is left to the geometry (main), those of the plan `hint` with them.
     `measure`: no model at all -- each lane's ROOM as this solve reads it and the KEEP-OUTS on its way (measured_rooms'
     dict), an end read with NO via of its own at its stub's end (no tooth via, no berth via): group_ends' rules held
     before the search"""
@@ -1331,8 +1332,12 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # cross others, a V in half a millimetre)
     zq = QU(2 * _pairs.turn_straight_steps(ctx.cfg) * ctx.cfg.grid_step + _pairs.pitch(TRK))
     n_zz = 0
+    folds = set(folds)
+    if hint and prs:
+        with open(hint) as fh_:
+            folds |= set(json.load(fh_).get('folds') or ())
     for n in M:
-        if n not in prs:
+        if n not in prs or n in folds:
             continue
         ks = [k for k in t if n in k]
         way = {k: (1 if li[n] > li[k[1] if k[0] == n else k[0]] else -1) for k in ks}
@@ -2654,6 +2659,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
               'obj': int(math.floor(sv.ObjectiveValue() / W_V + 1e-9)), 'sig': sig}
              if not CUTS and not SOFT and NVC0 == 0 and proved and not CROWD and joint is None else None)
         J['proved'] = bool(proved)
+        if folds:
+            J['folds'] = sorted(folds)
         if CROWD:
             J['crowded'] = [n for n in M if sv.Value(CROWD[n])]
             print(f"   crowded: {len(J['crowded'])} lane(s) whose crossings break their room -- {', '.join(J['crowded'])}")
@@ -3485,7 +3492,18 @@ def main():
             if (Jc is not None and Jc.get('crowded')) or rules_:
                 with open(out[:-len('.json')] + '.crowded.json', 'w') as fh_w_:
                     json.dump({'crowded': (Jc or {}).get('crowded') or [], 'rules': rules_}, fh_w_, indent=0)
-        sys.exit(1)
+            if rules_ and all(set(r_[1:]) == {'zigzag'} for r_ in rules_):
+                # (NO RULE BUT A PAIR'S ZIGZAG STANDS IN THE WAY OF A PLAN: left to the geometry, as where two of its crossings' windows hold no turn between them.
+                # Two arrays a millimetre and a half apart: the pair, crossed by four lanes one way and one the other, each on a layer of its own, runs
+                # straight between its ends whatever they do, and was the one lane of the bus with no plan)
+                pairs_ = sorted({r_[0] for r_ in rules_})
+                print(f'   the zigzag of {", ".join(pairs_)} left to the geometry: solved again')
+                ctx, _cs = whole_ctx.plan()
+                J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None, soft_cuts=files('SOFT_CUTS'), folds=pairs_)
+        if J is None:
+            sys.exit(1)
+        if os.path.isfile(out[:-len('.json')] + '.crowded.json'):
+            os.remove(out[:-len('.json')] + '.crowded.json')
     with open(out, 'w') as fh_w_:
         json.dump(J, fh_w_, indent=0)
     if STATUS.get('vals') is not None and out.endswith('.json'):
