@@ -21,6 +21,8 @@
 12. a way that goes round a thing stands also in the thing's passage on whose side its straight line passes the middle;
 13. the gap between two parts is a passage at every pitch along it, where it does not hold all that is laid;
 14. a sight line is asked once, and what several processes read of one board is worked out by whoever comes to it first.
+15. where two things stand nearest each other is found without a table of all their points with all: the same two points to the digit, on tracks side by
+   side the first of the many that are as near.
 """
 import heapq
 import os
@@ -237,6 +239,34 @@ with tempfile.TemporaryDirectory() as folder:
     check('14. ...and when the ends are found the folder goes', not os.path.exists(folder) and LW.KEPT == [None, 0, 1])
     os.makedirs(folder)
 LW.Ways.march = real
+
+# ---- 15
+ring = np.stack([np.cos(np.arange(24) * np.pi / 12), np.sin(np.arange(24) * np.pi / 12)], 1)
+
+
+def outline(x0, y0, x1, y1, h=0.05):
+    n = int(np.ceil(np.hypot(x1 - x0, y1 - y0) / 0.1 - 1e-9))
+    return np.concatenate([np.array((x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)) + h * ring for i in range(n + 1)])
+
+
+def table(P, Q):
+    d = np.hypot(P[:, None, 0] - Q[None, :, 0], P[:, None, 1] - Q[None, :, 1])
+    a, b = divmod(int(d.argmin()), d.shape[1])
+    return float(d[a, b]), a, b
+
+
+rng = np.random.default_rng(1)
+two = {'side by side': (outline(0, 0, 9, 0), outline(0.3, 0.3, 7, 0.3)), 'on the slant': (outline(0, 0, 6, 6), outline(0.4, 0, 6.4, 6)), 'apart in one place': (outline(0, 0, 9, 0), outline(2, 0.7, 9, 3)),
+       'short': (outline(0, 0, 0.3, 0), outline(0, 0.4, 0.2, 0.9)), 'clouds': (rng.uniform(0, 3, (900, 2)), rng.uniform(0, 3, (900, 2)) + (3.2, 0))}
+got = {k: (LW.nearest(*v, 2.0), table(*v)) for k, v in two.items()}
+check('15. the nearest two points as a table of them all has them, to the digit', all(a == b for a, b in got.values()), got)
+check('15. ...none where the two stand farther apart than was asked', LW.nearest(outline(0, 0, 9, 0), outline(0, 2.2, 9, 2.2), 2.0)[0] == np.inf)
+import tracemalloc  # noqa: E402
+tracemalloc.start()
+far = LW.nearest(outline(0, 0, 40, 0), outline(0, 0.3, 60, 0.3), 2.0)
+held = tracemalloc.get_traced_memory()[1] / 1e6
+tracemalloc.stop()
+check('15. ...and two long lanes side by side take no table of theirs (1100 megabytes)', abs(far[0] - 0.2) < 1e-9 and held < 60, (far, held))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

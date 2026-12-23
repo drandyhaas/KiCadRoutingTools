@@ -52,6 +52,31 @@ def forget():
     KEPT[:] = None, 0, 1
 
 
+def nearest(P, Q, reach):
+    """(how far the nearest two of the points `P` and `Q` stand apart, the place of each: of several so near the first of P, and its first of Q); (inf, 0, 0)
+    where none come within `reach`. Every point with every other is a table of both their numbers: two finished lanes of a neighbouring bus, outlined a tenth
+    of a millimetre at a time, were a hundred million pairs. Only what lies within reach of the other's box is asked, and of a large rest each point's nearest"""
+    def by(U, V):
+        return np.flatnonzero(np.hypot(*np.maximum(np.maximum(V.min(0) - U, U - V.max(0)), 0.0).T) <= reach + 1e-9)
+    p, q = by(P, Q), by(Q, P)
+    if not len(p) or not len(q):
+        return math.inf, 0, 0
+    U, V = P[p], Q[q]
+    if len(U) * len(V) <= 1 << 18:
+        d = np.hypot(U[:, None, 0] - V[None, :, 0], U[:, None, 1] - V[None, :, 1])
+        a, b = divmod(int(d.argmin()), d.shape[1])
+        return float(d[a, b]), int(p[a]), int(q[b])
+    from scipy.spatial import cKDTree
+    tree = cKDTree(V)
+    d = tree.query(U)[0]
+    at = np.flatnonzero(d <= d.min() + 1e-9)
+    its = tree.query_ball_point(U[at], d.min() + 2e-9, return_sorted=True)
+    a, b = np.repeat(at, [len(t) for t in its]), np.concatenate([np.asarray(t, np.int64) for t in its])
+    e = np.hypot(U[a, 0] - V[b, 0], U[a, 1] - V[b, 1])
+    k = int(e.argmin())
+    return float(e[k]), int(p[a[k]]), int(q[b[k]])
+
+
 class Ways:
     """`beside` everything that stands but the bus's own parts and nets; `boxes` {part: its lattice's box (x0, y0, x1, y1)}, `body` {part:
     the box of its pads}, `own` {part: the layers those stand on}, `shut` the
@@ -241,12 +266,12 @@ class Ways:
             B, things = self.beside, self.outlines(k)
             mid = np.array([(p.min(0) + p.max(0)) / 2 for p in things]).reshape(-1, 2)
             size = np.array([np.hypot(*(p.max(0) - p.min(0))) / 2 for p in things])
+            box = np.array([np.concatenate([p.min(0), p.max(0)]) for p in things]).reshape(-1, 4)
             most, seg, fit, at, wide = 2 * B.bar + self.MOST * B.pitch, [], [], {}, []
             for i in range(len(things)):
-                for j in np.nonzero(np.hypot(*(mid[i + 1:] - mid[i]).T) < size[i + 1:] + size[i] + most)[0] + i + 1:
-                    d = np.hypot(things[i][:, None, 0] - things[j][None, :, 0], things[i][:, None, 1] - things[j][None, :, 1])
-                    a, b = divmod(int(d.argmin()), d.shape[1])
-                    w = float(d[a, b])
+                off = np.hypot(*np.maximum(np.maximum(box[i, :2] - box[i + 1:, 2:], box[i + 1:, :2] - box[i, 2:]), 0.0).T)
+                for j in np.nonzero((np.hypot(*(mid[i + 1:] - mid[i]).T) < size[i + 1:] + size[i] + most) & (off < most))[0] + i + 1:
+                    w, a, b = nearest(things[i], things[j], most)
                     if not 2 * B.bar - 1e-6 <= w < most:
                         continue
                     u, v = things[i][a], things[j][b]
