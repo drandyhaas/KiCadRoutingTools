@@ -10,6 +10,7 @@ at a dive and nowhere else: it owes one.
 Its copper is one piece of two nets: whoever stands in one leg's way puts the pair off, once, and a lane that crosses both owes that
 once. Its own two legs are found each by itself; where they meet in the array, one of them is asked again with the other's copper there,
 the cheaper way about."""
+import collections
 import math
 
 import numpy as np
@@ -49,6 +50,45 @@ class Wide:
     def at(self, di, dj):
         p, (ni, nj) = self.p, self.A.shape[-2:]
         return self.A[..., p + di:ni - p + di, p + dj:nj - p + dj]
+
+
+class Kept:
+    """THE ANSWERS OF ONE PAIR'S QUESTIONS AT ONE END (Pairs.together) as long as it is asked: what each says of the rim, `rim` {question: ..}, small, for
+    good -- by that alone the most are ruled out --, and the whole of it, by which a way is traced back, tens of megabytes on a long row, of the last ones asked
+    as far as HELD bytes go. One dropped is asked again and says the same"""
+    HELD = 1 << 27
+
+    def __init__(self):
+        self.rim, self._whole, self._held = {}, collections.OrderedDict(), 0
+
+    def whole(self, key, ask):
+        if key in self._whole:
+            self._whole.move_to_end(key)
+            return self._whole[key][0]
+        got = ask()
+        self._whole[key] = got, bytes_of(got)
+        self._held += self._whole[key][1]
+        while self._held > self.HELD and len(self._whole) > 1:
+            self._held -= self._whole.popitem(last=False)[1][1]
+        return got
+
+
+def bytes_of(got):
+    """the bytes of the arrays in `got`, lists and dictionaries of them, each once"""
+    seen, todo, n = set(), [got], 0
+    while todo:
+        o = todo.pop()
+        if isinstance(o, np.ndarray):
+            while isinstance(o.base, np.ndarray):
+                o = o.base
+            if id(o) not in seen:
+                seen.add(id(o))
+                n += o.nbytes
+        elif isinstance(o, (list, tuple)):
+            todo += o
+        elif isinstance(o, dict):
+            todo += o.values()
+    return n
 
 
 class Walk:
@@ -91,7 +131,9 @@ class Walk:
         self.by = [single * self.step if x else 0.0 for x in self.loose]            # (a step of one leg beside the other so)
         # (a step to a point by way k, by the point it comes to; the farthest one turn looks: two offsets)
         self.wide = 2 * max(k) + 1
-        self.go = [Wide(1, s.go[w].shape, s.go[w]).at(-a, -b).copy() for w, (a, b) in enumerate(WAYS)]
+        if s.into is None:
+            s.into = [Wide(1, s.go[w].shape, s.go[w]).at(-a, -b).copy() for w, (a, b) in enumerate(WAYS)]      # (every pair's of this side the same)
+        self.go = s.into
         at = {int(c): i for i, c in enumerate(edge)}
         self.rim = {g: (np.full(len(edge), -1), np.full(len(edge), -1)) for g in (1, -1)}          # hand -> ([edge point] offset, N's edge point)
         for i, c in enumerate(edge):
@@ -288,7 +330,7 @@ class Pairs:
             F.append(at)
         C = g.choice(P, st, under, passes)
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
-        got_, done, kept = {}, {}, ({}, {})
+        got_, done, kept = {}, {}, (Kept(), Kept())
         while True:             # (every question makes one place at one end dearer or answers: there are so many and no more)
             best = None
             for hs, h in hands.items():
@@ -351,8 +393,8 @@ class Pairs:
 
     def together(self, s, W, one, two, told, r, i, h, kept):
         """(what it costs more than found, P's end, N's end, what their single stretches cost) for the pair to come out so: as found where its
-        legs do not meet; else one of them stands, as far as it runs alone, and the other is asked again round it, the cheaper way about. `kept`: what
-        was asked so for one place to come out answers for every other on that row, as long as the leg that stands is the same"""
+        legs do not meet; else one of them stands, as far as it runs alone, and the other is asked again round it, the cheaper way about. `kept` (Kept):
+        what was asked so for one place to come out answers for every other on that row, as long as the leg that stands is the same"""
         def meet(ends):
             st, sv = (set(x.tolist()) for x in s.shadow(self.bare(s, ends[0][0], one[0]), ends[0][1]))
             pts, v = ends[1]
@@ -369,7 +411,8 @@ class Pairs:
             pts, v = ends[k][0][:n[k]], ends[k][1]
             while True:
                 key = k, r, tuple(pts), v
-                if key not in kept:
+
+                def ask(k=k, L=L, o=o, pts=pts, v=v):
                     st, sv = s.shadow(self.bare(s, pts, L[0]), v)
                     T, V = o[1].copy(), o[2].copy()
                     T.reshape(-1)[st[st < s.nl * s.n]] += SHUT
@@ -377,11 +420,15 @@ class Pairs:
                     pair = self.held_to(s, L, pts, v, r), self.led(s, W, [o[0], T, V, o[3]], [r])
                     pair = pair if k == 0 else pair[::-1]
                     W.settle(*((x[4], x[1], x[3]) for x in pair), rows=[r])
-                    kept[key] = pair, W.told
-                pair, told2 = kept[key]
-                x = float(told2[h][0][q][0, at[0], at[1]])
+                    return pair, W.told
+                if key not in kept.rim:
+                    _pair, told2 = kept.whole(key, ask)
+                    a, b = W.edge // s.nj, W.edge % s.nj
+                    kept.rim[key] = {g: [d[0, a, b] for d in told2[g][0]] for g in told2}
+                x = float(kept.rim[key][h][q][i])
                 if x >= NONE or x - was >= best[0]:
                     break
+                pair, told2 = kept.whole(key, ask)
                 e2, n2, far = self.both(s, W, *pair, told2, r, i, h)
                 if not meet(e2):
                     best = max(0.0, x - was), *e2, alone(e2, n2, far)

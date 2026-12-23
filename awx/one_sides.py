@@ -171,7 +171,7 @@ def whose(S, at):
     shut = getattr(S.R, 'shut', None)
     if not shut:
         return
-    every = set().union(*shut.values())
+    every = shut.shut()
     for b, num in at.items():
         for i, j in every - shut[b]:
             S.whose[i * S.nj + j] = num

@@ -165,6 +165,9 @@ class Firsts:
         return np.where(shut[:, 0] | shut[np.arange(len(k)), k + 1], np.inf, self.s[k])
 
 
+HELD = 1 << 25        # bytes of a Table's steps read at once
+
+
 class Table:
     """EVERY WAY OUT OF THE SOURCE AGAINST EVERY WAY INTO THE PART AT ONCE: the places a lane by exit p and entry q has for
     a change of layer. `A`, `B` [(along, across)] the edge points, along the trunk and across it; `face` the source's
@@ -173,31 +176,36 @@ class Table:
 
     def __init__(self, A, B, face, pads, sz, start):
         self.sz, self.start, self.band = sz, start, face + sz.past
-        A, B = np.asarray(A, float).reshape(-1, 2), np.asarray(B, float).reshape(-1, 2)
-        self.a, self.b = A[:, 0], B[:, 0]
+        self.A, self.B = np.asarray(A, float).reshape(-1, 2), np.asarray(B, float).reshape(-1, 2)
+        self.a, self.b = self.A[:, 0], self.B[:, 0]
         self.k0 = int(np.floor((self.a.min() - start) / sz.step)) - 1
-        n = int(np.ceil((self.b.max() - start) / sz.step)) + 3 - self.k0
-        shut = np.zeros((len(A), len(B), n + 1), np.int16)
-        run = np.where(self.b[None] > self.a[:, None], self.b[None] - self.a[:, None], np.inf)
+        self.n = int(np.ceil((self.b.max() - start) / sz.step)) + 3 - self.k0
         # (the pads that can stand beside some way at all: between the first end and the last, and no farther to a side)
-        pads, side = np.asarray(pads, float).reshape(-1, 3), np.concatenate([A[:, 1], B[:, 1]])
+        pads, side = np.asarray(pads, float).reshape(-1, 3), np.concatenate([self.A[:, 1], self.B[:, 1]])
         w = pads[:, 2] + sz.need
-        for at, off, reach in pads[(self.a.min() < pads[:, 0] + w) & (pads[:, 0] - w < self.b.max())
-                                   & (side.min() < pads[:, 1] + w + sz.pitch) & (pads[:, 1] - w - sz.pitch < side.max())]:
-            t = np.clip((at - self.a[:, None]) / run, 0.0, 1.0)
+        self.pads = pads[(self.a.min() < pads[:, 0] + w) & (pads[:, 0] - w < self.b.max())
+                         & (side.min() < pads[:, 1] + w + sz.pitch) & (pads[:, 1] - w - sz.pitch < side.max())]
+        self.far = self.places()[2] > 0                 # (a lane with a via at both its ends)
+
+    def open(self, ps):
+        """[p, q, step]: how many open steps stand before each, of the source's points `ps` (a slice). Every way with every step of it is
+        gigabytes on a large part: it is read a few points at a time, and never kept"""
+        sz, n, A, a, B, b = self.sz, self.n, self.A[ps], self.a[ps], self.B, self.b
+        shut = np.zeros((len(A), len(B), n + 1), np.int16)
+        run = np.where(b[None] > a[:, None], b[None] - a[:, None], np.inf)
+        for at, off, reach in self.pads:
+            t = np.clip((at - a[:, None]) / run, 0.0, 1.0)
             line = A[:, 1][:, None] + t * (B[:, 1][None] - A[:, 1][:, None])
-            yes, w = beside(at, off, reach, line, self.a[:, None], self.b[None], sz)
-            lo, hi = (int(np.rint((at + e * w - start) / sz.step)) - self.k0 for e in (-1, 1))
+            yes, w = beside(at, off, reach, line, a[:, None], b[None], sz)
+            lo, hi = (int(np.rint((at + e * w - self.start) / sz.step)) - self.k0 for e in (-1, 1))
             lo, hi = max(lo + 1, 0), min(hi, n)             # (the steps strictly between: a change may stand on either rim)
             if lo < hi and yes.any():
                 shut[..., lo] += yes
                 shut[..., hi] -= yes
-        # (how many open steps stand before each)
         np.cumsum(shut, 2, out=shut)
-        self.open = np.zeros(shut.shape, np.int16)
-        np.cumsum(shut[..., :-1] == 0, 2, out=self.open[..., 1:])
-        self.p, self.q = np.ogrid[:len(A), :len(B)]
-        self.far = self.places()[2] > 0                 # (a lane with a via at both its ends)
+        out = np.zeros(shut.shape, np.int16)
+        np.cumsum(shut[..., :-1] == 0, 2, dtype=np.int16, out=out[..., 1:])
+        return out
 
     def has(self, room0=None, room1=None):
         """[p, q]: is there a place at all -- places() > 0, for less: off a first place its own window is open"""
@@ -224,9 +232,14 @@ class Table:
         w1 = np.where(f1, np.rint((self.b - r1 - sz.need - self.start) / sz.step), hi + 1)
         lo, hi, w0, w1 = lo[:, None].astype(int), hi[None].astype(int), w0[:, None].astype(int), w1[None].astype(int)
         m0, m1 = np.maximum(lo, w0 + 1), np.minimum(hi, w1 - 1)
-        top = self.open.shape[2] - 1
-        at = lambda k: self.open[self.p, self.q, np.clip(k - self.k0, 0, top)]          # noqa: E731
-        mid = np.where(m0 <= m1, at(m1 + 1) - at(m0), 0)
+        mid = np.zeros((len(self.a), len(self.b)), np.int16)
+        some = max(1, HELD // (2 * len(self.b) * (self.n + 1)))
+        q = np.arange(len(self.b))[None]
+        for i in range(0, len(self.a), some):
+            ps = slice(i, i + some)
+            had, m0_, m1_ = self.open(ps), np.clip(m0[ps] - self.k0, 0, self.n), np.clip(m1 + 1 - self.k0, 0, self.n)
+            p = np.arange(len(had))[:, None]
+            mid[ps] = np.where(m0[ps] <= m1, had[p, q, m1_] - had[p, q, m0_], 0)
         n = np.where(m0 <= m1, mid + (m0 - lo) + (hi - m1), hi - lo + 1)
         return lo, hi, np.where(lo <= hi, n, 0)
 

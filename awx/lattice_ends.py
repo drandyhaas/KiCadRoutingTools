@@ -897,11 +897,15 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     fill_ = {}
 
     def in_fill(s_, net):
-        key = (s_, net)
-        if key not in fill_:
-            q_ = R.xy(s_)
-            fill_[key] = bool(gate_) and gate_.via_hit(q_[0], q_[1], via, net, clr) is not None
-        return fill_[key]
+        # (asked of every point for every net, and few points stand by a drawing at all: those alone are kept by the net)
+        if not gate_:
+            return False
+        for key, n_ in ((s_, None), ((s_, net), net)):
+            if key not in fill_:
+                fill_[key] = gate_.via_hit(*R.xy(s_), via, n_, clr) is not None
+            if not fill_[key]:
+                return False
+        return True
     R.occ = {L: {} for L in layers}
     R.vias = {}
     R.routes = {}

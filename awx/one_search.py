@@ -44,6 +44,7 @@ class Side:
         self.lay, self.rows, self.nl, self.na = list(lay), list(rows), len(lay), len(rows)
         self.row = {L: i for i, L in enumerate(self.rows)}
         self.go, self.edge, self.cls, self._place, self._pl, self.back_go = go, np.asarray(edge), cls, place, {}, None
+        self.into = None            # (a step's price by the point it comes to: one_pairs.Walk)
         self.whose = np.zeros(self.n, np.int32)
         self.agents = []
         self.vias_of = {}

@@ -550,6 +550,8 @@ class Array:
                 self.site_nets[(f_ // nj, f_ % nj)] = next(iter(ns_))
         return own_by
 
+    READ = 1 << 16          # (steps read at once)
+
     def _rb_cuts(self, layers, near, on, rch, more, thr, balls_, steps_):
         """_read_board's steps no track may take (self.cut): on each layer, for each pad on it in the layer's order,
         every step -- along a row, a column, a site's diagonal; a ball's m points on where the point beside it is no
@@ -705,10 +707,13 @@ class Array:
             bi, bj = I + da, J + dc
             ok = (bi >= 0) & (bi < ni) & (bj >= 0) & (bj < nj)
             ok[ok] = Eany[bi[ok], bj[ok]]
-            parts.append((Kp[ok], I[ok], J[ok], bi[ok], bj[ok], np.full(int(ok.sum()), s_, np.int64)))
+            q_ = Kp[ok], I[ok], J[ok], bi[ok], bj[ok]
+            # (a part of them at a time, those cut alone kept: every step near every pad with its samples was a gigabyte on a long row)
+            hit = np.zeros(len(q_[0]), bool)
+            for n_ in range(0, len(hit), self.READ):
+                hit[n_:n_ + self.READ] = read(*(v[n_:n_ + self.READ] for v in q_))
+            parts.append((*(v[hit] for v in q_), np.full(int(hit.sum()), s_, np.int64)))
         Kc, ai, aj, bi, bj, sk = (np.concatenate([q[k] for q in parts]) for k in range(6))
-        hit = read(Kc, ai, aj, bi, bj) if len(Kc) else np.zeros(0, bool)
-        Kc, ai, aj, bi, bj, sk = Kc[hit], ai[hit], aj[hit], bi[hit], bj[hit], sk[hit]
         for l_ in layers:
             cut, El = self.cut[l_], E[l_]
             ol = np.zeros(len(P), bool)
@@ -3095,6 +3100,24 @@ class QfnArray(Array):
         return max(a_, 0), min(b_, len(L_) - 1)
 
 
+class Others:
+    """{pin: every point of `all_` ([points]) but its `own`}, each made where it is asked for: kept for every pin of a long row beside its own few, the
+    others' points were two hundred megabytes"""
+
+    def __init__(self, own, all_):
+        self.own, self.every = own, frozenset().union(*all_)
+
+    def __bool__(self):
+        return bool(self.own)
+
+    def __getitem__(self, pin):
+        return self.every - self.own[pin]
+
+    def shut(self):
+        """the points that are another's to some pin"""
+        return self.every - frozenset.intersection(*map(frozenset, self.own.values()))
+
+
 class RowArray(QfnArray):
     """A ROW PART AS A BUS'S OTHER ARRAY: a two-row connector, a QFN, on QfnArray's lattice, asked by the search what a
     ball array is asked (Array), so the bus's two ends are searched together (lattice_ends.solve_pair,
@@ -3141,9 +3164,8 @@ class RowArray(QfnArray):
             most = self.grain * (max(rules['fan_track'], rules['track']) + rules['clearance'])
             kw['geo'] = dict(geo, pitch=tuple(p_ / max(1, int(p_ / most + 1e-6)) for p_ in geo['pitch']), apart=geo['pitch'])
         super().__init__(pcb, ref, layers, rules, other_c, pairs=pairs, rails=rails, **kw)
-        every = set().union(*self.corridor.values()) if self.corridor else set()
         # (ball -> the points of other pins' ways straight out, shut to its lane)
-        self.shut = {self._balls[p.pad_number]: frozenset(every - self.corridor.get(p.pad_number, set())) for p in self.pads}
+        self.shut = Others({self._balls[p.pad_number]: self.corridor.get(p.pad_number, set()) for p in self.pads}, self.corridor.values())
 
     def pad_line(self, pin):
         """the points of pin `pin`'s axis inside its pad, from its ball on: copper of its own already, a way out of either end of
