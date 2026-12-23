@@ -1358,7 +1358,7 @@ def search_group(xs, told=None):
         for b, g in goals[R.ref].items():
             w = search[0].way.get((R.ref, b))
             print(f'  ONE SEARCH: {x.pcb.nets[nm[b].net_id].name} ({R.ref}.{nm[b].pad_number}) to its pad close by: '
-                  + ('NO WAY' if w is None else 'by a via, and one at that pad' if w[5] is None else f'on {g.layer} all the way' if len(w[5]) < 3 else f'by a via and on {w[5][2]} to one at that pad'), flush=True)
+                  + ('NO WAY' if w is None else 'by a via and out, the rest left to a later step' if w[5] is None else f'on {g.layer} all the way' if len(w[5]) < 3 else f'by a via and on {w[5][2]} to one at that pad'), flush=True)
     print(f'  ONE SEARCH: NO PLACE FOR A CHANGE OF LAYER ON ITS WAY: {[l for x_ in xs for l, r in between(x_, x.nid).items() if not r[1]]}', flush=True)
     for x_ in xs:
         x_.Bs[0].loose = [a.key[1] for a in hangs if a.lane in x_.legs and search[0].way.get(a.key) is None] \
@@ -1758,7 +1758,8 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             # via at the rim stood in the one at the pad)
             room = None if end is None else np.hypot(*np.meshgrid(*[np.array([s.xy(c)[k] for c in cs]) - end[1][k] for k, cs in ((0, range(0, s.n, s.nj)), (1, range(s.nj)))],
                                                                   indexing='ij')).ravel() >= RE.via_pitch(x.rules['via_size'], x.rules['clearance'], x.rules) - 1e-6
-            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, FL.STEP_MM * _d + (2 if theirs else 3) * FL.VIA, sides, x.along(t) - x.GP.face, theirs, low, room)
+            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, (2 if theirs else 3) * FL.VIA, sides, x.along(t) - x.GP.face, theirs, low, room,
+                                                         np.minimum(FL.STEP_MM * np.hypot(*(np.array(pts) - t).T) + rim_of(x, s), OS.SHUT)[:s.nl])
     return out
 
 

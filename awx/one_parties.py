@@ -210,10 +210,10 @@ class Parties:
                 # (a place where a via of its net stands is no new one: to end on that is to hang on it, below -- on a side that does not join, a
                 # pad's of another part alone)
                 its = [q for q in s.at_via if any(s.joins or isinstance(self.others[o], Pad) for o in self.vias(s, q, a.net))]
-                if a.goal is not None and a.goal.low:
+                if a.goal is not None:
                     best = self.by_layer(k, best, T, V, E, its)
-                if a.tie is None:
-                    e = np.where(a.walk, D[0] + V + self.VIA + a.more + (self.owed(k, a.goal) + self.past(k, None) if a.goal is not None else 0.0), SHUT)
+                elif a.tie is None:
+                    e = np.where(a.walk, D[0] + V + self.VIA + a.more, SHUT)
                     e[its] = SHUT
                     c = int(e.argmin())
                     ways.append((float(e[c]), c, c, None))
@@ -400,29 +400,37 @@ class Parties:
         return [(S2, c + (none if v is None else c[3][1] if S2 is not s else np.setdiff1d(s._off([v], s.vv), [v]),)) for S2, c in s.shadows(w[1], v, self.others[k].net)]
 
     def by_layer(self, k, best, T, V, E, not_at=()):
-        """the cheapest way of party k by a via (none on the places `not_at`) and on along another layer out of its side to the via at its pad close by
-        (Goal.low), where it costs less than `best`; what its copper past the edge puts off is asked where the choice falls"""
+        """the cheapest way of party k by a via (none on the places `not_at`) and on along another layer out of its side, to the via at its pad close by
+        (Goal.low) or from the edge on left to a later step (Goal.left; one that is tied leaves its net's others that: Tie), where it costs less than `best`; what its
+        copper past the edge puts off is asked where the choice falls"""
         a = self.others[k]
         s, g = a.side, a.goal
         V = np.where(a.walk, V + self.VIA + a.more, SHUT)
         V[list(not_at)] = SHUT
         on = [L for L in g.low if L in s.row and 0 < s.row[L] < s.nl]
-        if not on:
+        left = list(range(1, s.nl)) if a.tie is None else []
+        if not on and not left:
             return best
-        D, standing, owed = s.reach(a.start, T, V, E=E, rows=[s.row[L] for L in on]), self.standing(k), self.owed(k, g, low=True)
+        D, standing, n = s.reach(a.start, T, V, E=E, rows=sorted({s.row[L] for L in on} | set(left))), self.standing(k), len(on)
         self.asked += 1
-        e = np.array([D[s.row[L]][s.edge] + g.low[L][0] + g.crossings(standing, L) + (self.meets_from(k, L) if self.several else 0.0) for L in on]) + owed
+        e = [D[s.row[L]][s.edge] + g.low[L][0] + g.crossings(standing, L) + (self.meets_from(k, L) if self.several else 0.0) + self.owed(k, g, low=True) for L in on]
+        # (a via on the edge itself is out at once, on every layer: no step leads in there)
+        rim, run = D[0][s.edge] + V[s.edge], np.broadcast_to(g.left, (s.nl, len(s.edge)))
+        e = np.array(e + [np.minimum(D[r][s.edge], rim) + run[r] + self.owed(k, g) for r in left])
         asked = set()
         while True:
-            r, i = divmod(int(e.argmin()), e.shape[1])
-            if e[r, i] >= NONE or best is not None and e[r, i] >= best[0] - 1e-12:
+            m, i = divmod(int(e.argmin()), e.shape[1])
+            if e[m, i] >= NONE or best is not None and e[m, i] >= best[0] - 1e-12:
                 return best
-            at = float(g.low[on[r]][1][0][i]), i, on[r]
-            if (r, i) in asked:
-                pts, v = s.trace(a.start, D, T, V, s.row[on[r]], int(s.edge[i]), E)
-                return float(e[r, i]), self.bare(s, pts, a.start), v, None, pts, at
-            asked.add((r, i))
-            e[r, i] += self.past(k, at)
+            r, c, at = s.row[on[m]] if m < n else left[m - n], int(s.edge[i]), (float(g.low[on[m]][1][0][i]), i, on[m]) if m < n else None
+            if (at and (m, i)) in asked:
+                pts, v = s.trace(a.start, D, T, V, r, c, E) if m < n or D[r, c] <= rim[i] else (s.trace(a.start, D, T, V, 0, c, E)[0] + [(r, c)], c)
+                return float(e[m, i]), self.bare(s, pts, a.start), v, None, pts, at
+            asked.add(at and (m, i))
+            if m < n:
+                e[m, i] += self.past(k, at)
+            else:
+                e[n:] += self.past(k, None)             # (its via at the pad alone: the same whichever way it leaves)
 
     def struck(self, k, cu):
         """the parties whose copper stands in the shadow of pad k's: a track, a via of another net's; a via of its own net's nearer than two holes

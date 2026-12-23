@@ -13,7 +13,8 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
 5. two pads of a net tied to each other have one via; the one that hangs on the other is put off with it;
 6. two pads of two nets whose straight tracks cross do not stand together so;
 7. a via of a net no pour joins is not the end: from it a way goes on out of the part -- where lanes stand on every side of it, one
-   of them is put off --; the pieces of a net that hang together need one way out between them, and none where they are the whole net;
+   of them is put off --; the pieces of a net that hang together need one way out between them, and none where they are the whole net; a ball left to a
+   later step to join to its pad close by has its way out as part of its own;
 8. a ball with a pad of its net close outside a side face runs there: a lane that leaves by that face farther from the front is put
    off, one nearer the front is not;
 9. a pad with many ways weighs little while all share, and is laid when no lane, ball or pin waits; a way on when no pad does either;
@@ -263,6 +264,31 @@ for n, k in enumerate(('L0', 'L1')):          # (two lanes round it, one on each
 w = s.onward('on')
 f = s.foes('on', w, s.copper('on', w))
 check('7. ...walled in on every layer it puts off the lane that costs least', f == {'L1'} and abs(w[0] - (4.0 + 0.2 * (len(w[4]) - 2))) < 1e-9, (f, w[0], len(w[4])))
+# (a ball with a pad of its net close by, left to a later step: its via's way out of the part is its own, asked and paid for with it. Ringed by lanes it puts off
+# the one that costs least -- and goes flat instead where its own layer is open and that costs less)
+got = {}
+for name, flat, dear in (('left', None, 0.0), ('ringed', None, 4.0), ('ringed, flat dearer', 9.0, 4.0), ('ringed, flat cheaper', 5.0, 4.0)):
+    S = side()
+    none, zero = np.full(len(S.edge), OS.SHUT), (np.zeros(len(S.edge)), np.zeros(len(S.edge)))
+    goal = OS.Goal('F', none if flat is None else np.full(len(S.edge), flat), zero, types.SimpleNamespace(under=0.0), lambda e: [(0.0, 0.0), (0.0, -1.0)], None, 2.0, [], left=np.full((2, len(S.edge)), 0.25))
+    S.agents = [OS.Agent('H', 7, S, [], flat=True, start=[(5 * 11 + 5, 0.0, [], [])], serves=('H',), goal=goal, walk=np.arange(S.n) == 5 * 11 + 5)]
+    T = side('T', 5, 11, x0=16.0)
+    ls, gap, _g = lanes(S, T, ring)
+    s = OS.Search([S, T], ls, gap, [l_.key for l_ in ls], log=mute)
+    s.pen, s.cu = True, {}
+    if dear:
+        s.p['L0'], s.p['L1'] = 9.0, dear
+        tr = [(1, i * 11 + j) for i, j in box]
+        s.set_('L1', (0.0, ('B', 'B'), [([(0, 0)] + tr, None), ([(0, 0)], None)], (0.0, 0.0), (0, 0), {'on': ('B',), 'dive': 2.0, 'via': {}, 'thru': None}))
+    w = s.other('H')
+    # (0.2 a step, five steps to the edge, a via, two for the way round, a quarter from the edge on)
+    got[name] = w[2], w[4][-1][0], bool(w[4][-1][1] in S.edge), w[5] is None, round(w[0], 6), sorted(s.foes('H', w, s.copper('H', w)))
+    s.set_('H', w)
+    got[name] += (abs(s.own('H') - (w[0] - (dear if got[name][5] else 0.0))) < 1e-9,)
+on = 5 * 0.2 + 0.25 + 1.0 + 2.0
+check('7. a ball left to a later step to join to its pad close by has its way out of the part from its via, and pays for who stands across it; dearer than flat, it goes flat',
+      got == {'left': (5 * 11 + 5, 1, True, True, on, [], True), 'ringed': (5 * 11 + 5, 1, True, True, on + 4.0, ['L1'], True),
+              'ringed, flat dearer': (5 * 11 + 5, 1, True, True, on + 4.0, ['L1'], True), 'ringed, flat cheaper': (None, 0, True, False, 6.0, [], True)}, got)
 got = {}
 for whole in (False, True):
     S = side(ni=21, nj=21)

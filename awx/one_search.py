@@ -469,14 +469,16 @@ class Goal:
         not clear; `at` ([edge point], [edge point]) the way's place in the bus's order at the source and at the parts, as a lane's: a lane out of order
         with it has to cross it; `gap` the bus's; `points(edge point)` the way's own points in mm.
     By a via at its ball it needs one at the pad too: `end` ([(x, y)] the track from the pad on, the via's place), and between the two it runs on another
-    layer, in the bus's order there as on its own: `low` {layer: (run, at) as above, to that via}. `far` what that via and the way between cost where it
-    takes none of them: found by a later step, two vias more than straight, round what stands there; `sides` [(side, bars, X, Y)] where that copper has a shadow. `theirs`: the pad stands on the lattice of a part of the search, a
-    party there itself (Pad), and that via is its to find. `out`: how far (mm) the pad stands out of the bus's front. `room` [point of the side]: may a via
+    layer, in the bus's order there as on its own: `low` {layer: (run, at) as above, to that via}. Or it is LEFT TO A LATER STEP from the edge on, on any layer: `left`
+    [row, edge point] what is left from there to the pad, and `far` the vias of it -- the one at the pad, and two for a way round what stands between. ITS WAY OUT OF THE SIDE IS ITS OWN
+    ALL THE SAME: a via shut in where it stands serves no later step, and what leads out from it is what leaving it costs. `sides` [(side, bars, X, Y)] where that copper has a shadow.
+    `theirs`: the pad stands on the lattice of a part of the search, a party there itself (Pad), and that via is its to find. `out`: how far (mm) the pad stands out of the bus's front. `room` [point of the side]: may a via
     stand there beside the one at the pad (None: anywhere).
     A way there (an agent's sixth): (its place at the source, the edge point[, the layer it runs on by a via])"""
 
-    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None, room=None):
+    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None, room=None, left=None):
         self.out, self.theirs, self.low, self.room = out, theirs, low or {}, room
+        self.left = np.zeros((1, len(run))) if left is None else left
         self.layer, self.run, self.at, self.gap, self.points, self.end, self.far, self.sides = layer, run, at, gap, points, end, far, sides
         self._cast = Held(CASTS, CAST)
 
@@ -1471,7 +1473,12 @@ class Search(Parties, Pairs, Buses):
         if w[4] is None:
             return min(x for x, tr, v, needs in a.choices if (tuple(tr), v, needs) == (tuple(w[1]), w[2], w[3]))
         low = w[5] is not None and len(w[5]) > 2
-        return (self.owes(k) if a.tie is not None else 0.0) + self.walked(a.side, w[4], a.start) + (float((a.goal.low[w[5][2]][0] if low else a.goal.run)[w[5][1]]) if w[5] is not None else 0.0) \
+        if a.goal is not None and w[5] is None:
+            (r, c), at = w[4][-1], np.broadcast_to(a.goal.left, (a.side.nl, len(a.side.edge)))
+            on = float(at[r, int(np.flatnonzero(a.side.edge == c)[0])])
+        else:
+            on = float((a.goal.low[w[5][2]][0] if low else a.goal.run)[w[5][1]]) if w[5] is not None else 0.0
+        return (self.owes(k) if a.tie is not None else 0.0) + self.walked(a.side, w[4], a.start) + on \
             + (self.VIA + (0.0 if np.isscalar(a.more) else float(a.more[w[2]])) + (self.owed(k, a.goal, True, low) if a.goal is not None else 0.0) if w[2] is not None else 0.0)
 
     @staticmethod
@@ -1590,7 +1597,7 @@ class Search(Parties, Pairs, Buses):
             T[0][(a.side.whose != 0) & (a.side.whose != a.num)] = SHUT
             D = a.side.reach(a.start, T, None, one=True)[0]
             by = float(D[a.walk].min()) + self.VIA if a.walk is not None and a.walk.any() else SHUT
-            return min(float((D[a.side.edge] + a.goal.run).min()), by + min([a.goal.far] + [self.VIA + float(run.min()) for run, _at in a.goal.low.values()]))
+            return min(float((D[a.side.edge] + a.goal.run).min()), by + min([a.goal.far + float(np.min(a.goal.left))] + [self.VIA + float(run.min()) for run, _at in a.goal.low.values()]))
         L, g = self.lanes[k], self.gap_of[k]
         if L.legs == 2:
             w = self.pair(k, bare=True)
