@@ -381,6 +381,30 @@ check('12. ...each laid flat, written out to the pad\'s middle, and the rail\'s 
       ok and ends == {'HOPA': (None, [tuple(round(v, 3) for v in FRONT['H1'][:2])]), 'HOPJ': (None, [tuple(round(v, 3) for v in FRONT['H3'][:2])])}
       and (rail[2] is not None or rail[3] is not None), (ok, ends, rail and rail[2:4]))
 
+# (what stands on the board beside the straight way to that pad: a via of another net's, a track, a via of its own net's)
+import types as _t  # noqa: E402
+e_ = [S['U1'].xy(int(c)) for c in S['U1'].edge]
+g_ = goals['U1'][of(3, 0)]
+k_ = int(np.argmin(g_.run))
+mid_ = tuple((e_[k_][i] + FRONT['H1'][i]) / 2 for i in (0, 1))
+free_, vias_, segs_, runs_ = g_.run < OS.NONE, pcb.vias, pcb.segments, {}
+for what_, net_, add_ in (('a via', 999, 'via'), ('a track across it', 999, 'track'), ('a via of its own net', pcb.footprints['H1'].pads[0].net_id, 'via')):
+    if add_ == 'via':
+        pcb.vias = [*vias_, _t.SimpleNamespace(x=mid_[0], y=mid_[1], size=0.45, drill=0.2, net_id=net_, layers=['F.Cu', 'B.Cu'])]
+    else:
+        pcb.segments = [*segs_, _t.SimpleNamespace(start_x=mid_[0] - 0.2, start_y=mid_[1], end_x=mid_[0] + 0.2, end_y=mid_[1], width=0.1, net_id=net_, layer='F.Cu')]
+    y = copy.copy(x)
+    y.A, y.Bs = array('U1'), [J]
+    y.Rs = [y.A, J]
+    S_ = {q.ref: SI.read_array(q, LAYERS) for q in y.Rs}
+    got_ = SI.targets(y, S_, {'J1': gap}, rim, [(S_[r.ref], bars, *map(np.asarray, lines[r.ref])) for r in y.Rs])['U1'].get(of(3, 0))
+    runs_[what_] = None if got_ is None else got_.run < OS.NONE
+    pcb.vias, pcb.segments = vias_, segs_
+shut = lambda w: runs_[w] is None or not runs_[w][k_] and not (runs_[w] & ~free_).any()          # noqa: E731
+check('12. ...by no way that passes too near a via or a track that stands there; one of its own net is none to it',
+      free_[k_] and shut('a via') and shut('a track across it') and runs_['a via of its own net'] is not None and np.array_equal(runs_['a via of its own net'], free_),
+      {w: None if v is None else int(v.sum()) for w, v in runs_.items()})
+
 # (the ball's pad moved onto the lattice of the other part, between its pins: a party there itself, whose via is its own to find)
 pad_ = pcb.footprints['H1'].pads[0]
 was_ = pad_.global_x, pad_.global_y

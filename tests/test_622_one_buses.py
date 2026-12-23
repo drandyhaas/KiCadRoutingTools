@@ -158,6 +158,21 @@ for what, net, layer, at, want in (('across it', 9, 'F', mid, {'a'}), ('of its o
     p_ = {pad.key} if want else set()
     check(f'5. a pad\'s track {what}: ' + ('each is in the other\'s way, at its count' if want else 'neither is'), got == (want, p_, p_, 3.0 if want else 0), got)
 
+# (a pad on one leg of a pair: the other leg is no way across either)
+lane, was = Q.lanes['a'], Q.second
+Q.lanes['a'] = types.SimpleNamespace(legs=2, net=1, leg=types.SimpleNamespace(net=2, key='a2'), key='a')
+Q.second = lambda k, w: [pts + (0.0, 0.3)]
+got = {}
+for leg, net in ((0, 1), (1, 2)):
+    for what, a_, b_ in (('from its own side', mid + (0.0, -0.6 if not leg else 0.9), mid + (0.0, 0.0 if not leg else 0.3)), ('across the other', mid + (0.0, 0.9 if not leg else -0.6), mid + (0.0, -0.1 if not leg else 0.4))):
+        h = OS.Hang(('pad', what), net, [], 'F', tuple(a_), [], 0.2, 'a', leg, 0, {})
+        Q.others[h.key] = h
+        got[leg, what] = Q.ways_over(h.key, 'F', [(tuple(a_), tuple(b_))])
+        del Q.others[h.key]
+Q.lanes['a'], Q.second = lane, was
+check('5. ...a pad that hangs on one leg of a pair comes to it from its own side, not across the pair\'s other leg', got == {(0, 'from its own side'): set(), (0, 'across the other'): {'a'},
+      (1, 'from its own side'): set(), (1, 'across the other'): {'a'}}, got)
+
 # ---- 6
 u, n_ = (pts[1] - pts[0]) / np.hypot(*(pts[1] - pts[0])), np.array([-(pts[1] - pts[0])[1], (pts[1] - pts[0])[0]]) / np.hypot(*(pts[1] - pts[0]))
 BARS = (0.2, 0.3, 0.35, 0.6)

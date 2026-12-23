@@ -584,6 +584,7 @@ class Gap:
         self.thru, self.passing = list(thru), passing
         self.behind, self.under = behind, under             # (`front_b` {layer: [b]}: b ends at a front, set with it)
         self.front_b = None
+        self.slot = 0.0         # (what two lanes out of order that run on DIFFERENT layers cost each other: in the lanes' route each crossing takes a slot of both their lengths)
         self.ground, self.shut, self.may = frozenset(ground), False, set()
         self.blocked, self.must_be, self.bus = blocked, set(), bus
         self.A, self.B, self.run, self.front, self.oa, self.ob, self.dive, self.must, self.short = A, B, run, front, oa, ob, dive, must, short
@@ -653,14 +654,17 @@ class Gap:
         """[a, b]: what the lanes that a lane by (a, b) on layers `on` stands out of order with cost it, its place at the part `at` [b], its
         own dive `dive`"""
         got = [o for L in on for o in others.get(L, ())]
-        if not got:
+        apart = [o for L, its in others.items() if L not in on for o in its] if self.slot else []
+        if not got and not apart:
             return None
-        sa, sb = sorted(o[0] for o in got), sorted(o[1] for o in got)
-        n = len(got)
+        sa, sb = sorted(o[0] for o in got + apart), sorted(o[1] for o in got + apart)
+        n = len(got) + len(apart)
         H = np.zeros((n + 1, n + 1))
         me = (None, None, dive, self.short if short is None else short)
         for *its, pay in got:
             H[np.searchsorted(sa, its[0]) + 1, np.searchsorted(sb, its[1]) + 1] += self.weight(me, its, pay)
+        for its in apart:
+            H[np.searchsorted(sa, its[0]) + 1, np.searchsorted(sb, its[1]) + 1] += self.slot
         H = H.cumsum(0).cumsum(1)       # (the weight of those that stand before both)
         # (before it at the one end and past it at the other: one in the very same place is neither)
         a0, a1, b0, b1 = (np.searchsorted(v, w, side) for v, w in ((sa, self.oa), (sb, at)) for side in ('left', 'right'))
@@ -1446,6 +1450,8 @@ class Search(Parties, Pairs, Buses):
                     for M, b in B:
                         if L == M and (a[0] - b[0]) * (a[1] - b[1]) < 0:
                             x += g.weight(a, b)
+                if g.slot and k in one and A and B and not {L for L, _a in A} & {M for M, _b in B} and (A[0][1][0] - B[0][1][0]) * (A[0][1][1] - B[0][1][1]) < 0:
+                    x += g.slot
         if self.several:
             x += sum(g.weight(a, b) for k, _A in got for a, b in self.meetings(k, self.way[k]).values()) / 2
         return x
@@ -1551,6 +1557,9 @@ class Search(Parties, Pairs, Buses):
             for b in st.get(L, ()):
                 if (a[0] - b[0]) * (a[1] - b[1]) < 0:
                     x += g.weight(a, b, 0.0)
+        if g.slot:
+            on = {L: a for L, a in self.stands(k, self.way[k])}
+            x += g.slot * sum((a[0] - b[0]) * (a[1] - b[1]) < 0 for a in list(on.values())[:1] for M, its in st.items() if M not in on for b in its)
         if self.several:
             x += sum(g.weight(a, b, 0.0) for a, b in self.meetings(k, self.way[k]).values())
         return x

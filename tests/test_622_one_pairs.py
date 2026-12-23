@@ -4,7 +4,8 @@
   python3 tests/test_622_one_pairs.py
 
 1. where the other leg stands beside a place on the rim: on its face, the fewest steps that keep the legs apart; and the hand: the side of
-   the way P has N on, leaving and arriving alike for a pair that runs straight through;
+   the way P has N on, leaving and arriving alike for a pair that runs straight through; on a lattice whose lines do not stand evenly too the
+   legs are as near each other as its lines let them be;
 2. with nobody there the pair leaves either part by two neighbouring places on one face and one layer, its hand the same at both, and what
    it says it pays is what its way costs;
 3. its two legs do not stand in one another's shadow: where each by itself would take the one way there is, one goes round;
@@ -17,6 +18,9 @@
 9. deep in an array its two legs walk side by side to the rim, round a corner too: every step one of the lattice's, never nearer than they
    may stand, the price what the steps cost; by itself a leg runs only from its ball to the other's side, and that has its price;
 10. a pad of its second leg's net is served by that leg's via, and its copper is in the way of the first leg alone.
+11. side by side the two keep their hand: every way they are given, to every place and by either hand, crosses itself nowhere past
+   the balls it starts from;
+12. a leg that stands while the other is asked again keeps its very way, its via with it, whatever else would cost the same.
 """
 import os
 import sys
@@ -76,7 +80,7 @@ def hand(d, p, n, arriving):
 
 def walk(s, e, apart=0.23, most=0.59, single=0.01):
     xy, f = [s.xy(int(c)) for c in s.edge], [face(s, c) for c in s.edge]
-    return OP.Walk(s, apart, most, single, lambda i, j: hand(OUT[f[i]], xy[i], xy[j], e == 1) if f[i] == f[j] else 0)
+    return OP.Walk(s, apart, most, single, lambda i, j: hand(OUT[f[i]], xy[i], xy[j], e == 1) if f[i] == f[j] else 0, arriving=e == 1)
 
 
 def bus(pins, ni=12, nj=16, names=('F', 'B', 'I1'), shutA=(), shutB=(), short=False, singles=(), single=0.01):
@@ -106,6 +110,15 @@ check('1. one neighbour on either side of it, a step off, on its own face', all(
 # (leaving east with N below P, arriving at a west face with N below P: straight through, the same hand)
 check('1. the hand is the same for a pair that runs straight through, the other for one that does not', hand((1, 0), (0, 1), (0, 0), False) == hand((-1, 0), (9, 1), (9, 0), True) == 1
       and hand((1, 0), (0, 1), (0, 0), False) == -hand((-1, 0), (9, 0), (9, 1), True))
+# (a line a hair either side of every line of balls, 0.5 mm apart: the first step of the lattice is a hair)
+at = np.array(sorted(x for k in range(6) for x in (0.5 * k - 0.02, 0.5 * k, 0.5 * k + 0.02, 0.5 * k + 0.25)))
+U = side('U', len(at), len(at), ('F', 'B'))
+U.xy = lambda c: (at[c // U.nj], at[c % U.nj])       # noqa: E731
+nb = walk(U, 0)
+legs = [(U.xy(int(U.edge[k])), U.xy(int(U.edge[j]))) for q, js in nb.rim.values() for k, j in enumerate(js) if j >= 0]
+far = sorted({round(float(np.hypot(p[0] - q[0], p[1] - q[1])), 3) for p, q in legs})
+check('1. lines that do not stand evenly: beside each other the legs are 0.23 mm apart or a hair more, never five times that', far and far[0] >= 0.23 - 1e-9 and far[-1] <= 0.27 + 1e-9, far)
+check('1. ...and where the lines beside it stand too near for the two they do not walk so', all(nb.fit[q].any() and not nb.fit[q].all() for q in range(4)), [f.mean() for f in nb.fit])
 
 
 def ends(Q, w):
@@ -269,6 +282,32 @@ check('10. the via of either leg is known by that leg\'s own net', vP is not Non
 at = lambda v, n: [(A, ([], v, n, None))]       # noqa: E731
 sh = lambda v: [(A, ({(0, v)}, v, 0, (np.array([v]), np.array([v]))))]          # noqa: E731
 check('10. ...a pad of the second leg\'s net on that leg\'s copper is no foe of the pair, on the first leg\'s it is', not Q.other_leg('D_N', 2, sh(vN)) and Q.other_leg('D_N', 2, sh(vP)) and Q.other_leg('D_N', 1, sh(vN)))
+
+# ---- 11: an empty part, the balls one step apart: N on P's left, and every way out by either hand
+Q, A, B = bus((((7, 7), (7, 8)), ((5, 7), (5, 8))), ni=15, nj=15, single=1.0)
+P, W = Q.lanes['D_N'], Q.lanes['D_N'].walk[0]
+one, two = (Q.asked_end(L.ends[0], L, L.net, W) for L in (P, P.leg))
+D, near, n = W.settle((one[4], one[1], one[3]), (two[4], two[1], two[3])), [], 0
+for h, (q, js) in W.rim.items():
+    for i, c in enumerate(W.edge):
+        if q[i] < 0 or D[h][q[i]][0][divmod(int(c), A.nj)] >= OS.NONE:
+            continue
+        p1, p2 = W.back(W.told, h, int(q[i]), 0, int(c))
+        n += 1
+        near.append((min(float(np.hypot(*np.subtract(A.xy(a), A.xy(b)))) for a in p1[1:] for b in p2[1:]), h, A.xy(int(c))))         # (over the very ball a leg starts from: `together` sees that)
+check(f'11. of {n} ways out, by either hand, none that comes nearer itself than the two may stand', n > 60 and min(near)[0] > 0.4 - 1e-9, min(near))
+check('11. ...both hands among them, to the same places', len({h for _d, h, _c in near}) == 2 and len({c for _d, h, c in near if h > 0} & {c for _d, h, c in near if h < 0}) > 20, len(near))
+
+# ---- 12: P by a via one, two or three steps from its ball, as cheap each
+got = []
+for k in range(4):
+    pts = [(0, (7 + t) * 15 + 7) for t in range(k + 1)] + [(1, (7 + t) * 15 + 7) for t in range(k, 5)]
+    held = Q.held_to(A, one, pts, pts[k][1], 1)
+    W.settle((held[4], held[1], held[3]), (two[4], two[1], two[3]), rows=[1])
+    e = min((float(W.told[1][0][q][0][divmod(int(c), 15)]), i) for i, (c, q) in enumerate(zip(W.edge, W.rim[1][0])) if q >= 0)[1]
+    (way, via), _n = Q.both(A, W, held, two, W.told, 1, e, 1)[0]
+    got.append((via, way[:k + 2] == pts[:k + 2]))
+check('12. the leg that stands goes on from its own via', got == [((7 + k) * 15 + 7, True) for k in range(4)], got)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

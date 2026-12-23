@@ -19,7 +19,7 @@ import collections
 import numpy as np
 
 from lane_ways import across
-from one_parties import Pad
+from one_parties import Hang, Pad
 
 
 def to_line(at, pts):
@@ -88,12 +88,15 @@ class Buses:
         return {who[i] for i in np.nonzero(hit)[0]}
 
     def ways_over(self, k, L, lines):
-        """the lanes of other nets whose way between the parts the track `lines` [(a, b)] of pad k on layer L lies across"""
+        """the lanes of other nets whose way between the parts the track `lines` [(a, b)] of pad k on layer L lies across; its own, where that is the pair's other leg"""
         if L not in self.laid():
             return set()
         seg, who, ks = self._laid[L]
         A = np.array(lines, float)
-        return {ks[i] for i in np.unique(who[across(A[:, 0], A[:, 1], seg).any(0)]).tolist() if ks[i] in self.lanes and self.net(k) not in self.nets(ks[i])}
+        hangs = self.others.get(k)
+        mate = self.leg_ways(hangs.lane, 1 - hangs.leg, L) if isinstance(hangs, Hang) and self.lanes[hangs.lane].legs == 2 else []
+        own = {hangs.lane} if any(across(A[:, 0], A[:, 1], np.concatenate([pts[:-1], pts[1:]], 1)).any() for pts in mate) else set()
+        return own | {ks[i] for i in np.unique(who[across(A[:, 0], A[:, 1], seg).any(0)]).tolist() if ks[i] in self.lanes and self.net(k) not in self.nets(ks[i])}
 
     def alone_at(self, k, w):
         """[((x, y), how near a lane's middle may come to it)] of the vias of party k's way w that stand on no lattice"""
@@ -134,6 +137,13 @@ class Buses:
             return []
         mid = its.get('mid')
         return [pts for L in its['on'] for pts in (self.gap_of[k].passing.way(L, *its['leg'][1], mid is not None and mid[1]),) if pts is not None]
+
+    def leg_ways(self, k, leg, L):
+        """[[n, 2]] the lines on layer L between the parts of leg `leg` (1: the second) of pair k as it stands"""
+        w = self.way[k]
+        if w is None or not leg:
+            return [] if w is None else [np.asarray(pts, float) for at, pts in self.between(k, w) if at == L]
+        return [np.asarray(pts, float) for pts in self.second(k, w)] if L in w[5]['on'] else []
 
     def nets(self, k):
         """the nets of agent k: a pair has two"""

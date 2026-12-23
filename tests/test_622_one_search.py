@@ -166,6 +166,15 @@ ok = Q.run()
 W = {k: (w_[3], w_[1]) for k, w_ in Q.way.items()}
 x = [(a, b) for a in W for b in W if a < b and W[a][1] == W[b][1] and (W[a][0][0] - W[b][0][0]) * (W[a][0][1] - W[b][0][1]) < 0]
 check('4. lanes whose pins stand in another order at the second part: every one laid, no two out of order on one layer', ok and not x, (ok, x, W))
+# (all five the other way round at the second part, on two layers in turn)
+for k in range(5):
+    w = Q.way[f'L{k}']
+    Q.way[f'L{k}'] = (*w[:3], (float(k), float(-k), *w[3][2:]), w[4], {**w[5], 'on': (('F', 'B')[k % 2],)})
+free, was = Q.total(), [Q.crossed_cost(k) for k in Q.way]
+Q.gap_of['L0'].slot = 0.25
+each = [Q.crossed_cost(k) - x for k, x in zip(Q.way, was)]
+check('4. ...a crossing on two layers is a slot of the whole\'s length, once, and each of the two is said to pay it', np.isclose(Q.total() - free, 0.25 * 6)
+      and np.allclose(each, [0.5, 0.75, 0.5, 0.75, 0.5]), (Q.total() - free, each))
 
 Q, A, B = bus(2, [0, 1])
 Q.lanes['L1'].ends = [(s, [(st[0][0] - 1, 0.0, [], [])], m) for s, st, m in Q.lanes['L1'].ends]      # (the point beside the other's)
@@ -247,6 +256,18 @@ for a in range(len(xa)):
         n = sum(g.weight((0, 0, 1.0, False), its, pay) for *its, pay in others['F'] if (g.oa[a] - its[0]) * (g.ob['F'][b] - its[1]) < 0)
         bad += abs(n - X[a, b]) > 1e-9
 check('8. ...lanes out of order: the same, ties and all', not bad and X.max() > 0, bad)
+others = {**others, 'B': [(float(rnd.randrange(24)), float(rnd.randrange(24)), None, False, 9.0) for _ in range(12)]}
+g.slot = 0.25
+X, bad = g.crossings(('F',), g.ob['F'], 1.0, others), 0
+for a in range(len(xa)):
+    for b in range(len(xb)):
+        out = lambda its: (g.oa[a] - its[0]) * (g.ob['F'][b] - its[1]) < 0       # noqa: E731
+        n = sum(g.weight((0, 0, 1.0, False), its, pay) for *its, pay in others['F'] if out(its)) + g.slot * sum(out(its) for its in others['B'])
+        bad += abs(n - X[a, b]) > 1e-9
+check('8. ...and those that run on another layer: a slot of its length for each it crosses, whatever they weigh', not bad, bad)
+check('8. ...also where nobody runs on its own', np.allclose(g.crossings(('F',), g.ob['F'], 1.0, {'B': others['B']}) / 0.25 % 1.0, 0.0)
+      and g.crossings(('F',), g.ob['F'], 1.0, {'B': others['B']}).max() > 0)
+g.slot = 0.0
 
 # ---- 9. under a part in front, through its lattice
 A, C, B = (side(n, 12, 24, ('F', 'B', 'I1'), x0=x, tt=off, tv=(wide, off), vv=wide) for n, x in (('A', 0.0), ('C', 14.0), ('B', 27.0)))

@@ -160,7 +160,7 @@ def as_pair(x, P, N, gap=None):
         xy = [R.xy(q) for q in qs]
         out = [FL.NRMV[R.face(q)] for q in qs] if gap is None else [tuple(v if e == 0 else -v for v in gap.ways)] * len(qs)
         walk.append(one_pairs.Walk(s, apart, most, single, lambda i, j, xy=xy, out=out, e=e:
-                                   FL.hand_sign(out[i], xy[i], xy[j], arriving=e == 1) if out[i] == out[j] else 0, edge))
+                                   FL.hand_sign(out[i], xy[i], xy[j], arriving=e == 1) if out[i] == out[j] else 0, edge, arriving=e == 1))
     leg = one_pairs.Leg(N.key, N.net, N.ends, N.num)
     # (two tracks as far apart as its legs run, in lanes of the pitch a passage is counted by: round_room.Beside)
     return one_pairs.Pair(P.key, P.net, P.ends, P.num, leg, walk, 1.0 + apart / pitch)
@@ -1198,6 +1198,7 @@ def search_group(xs, told=None):
                               thru=under(x, S, B, qb, front_of, over_all),
                               passing=Passing(W, [over[R.ref] for R in every(x) if R not in (x.A, B)]), ground=x.ground, blocked=blocked if x.front else None,
                               bus=xs.index(x))
+        gaps[B.ref].slot = 2 * planned(x.rules)[3] * FL.STEP_MM
         gaps[B.ref].front_b = {L: np.array([p[1] == 0 for p in ps]) for L, ps in part.items()}
         for t in [gaps[B.ref], *gaps[B.ref].thru]:
             if t.passing is not None:
@@ -1627,6 +1628,8 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             if not (R is A and past and inside(t, hull)) and FL.STEP_MM * _d > 2 * FL.VIA:
                 continue
             near = [(o, rr) for o, rr in pads if o.net_id != n]
+            stand = [(v.x, v.y, v.size / 2 + need) for v in x.pcb.vias if v.net_id != n]
+            lines_ = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == pl]
 
             def clear(u):
                 k = max(2, int(math.hypot(t[0] - u[0], t[1] - u[1]) / 0.05))
@@ -1638,7 +1641,8 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                         continue
                     if any(RE.pad_gap(o, (u[0] + (t[0] - u[0]) * i / k, u[1] + (t[1] - u[1]) * i / k)) < need - 1e-6 for i in range(k + 1)):
                         return False
-                return True
+                # (...and of what stands on the board before the search: a pack's via laid beside its pad, a track of another part's)
+                return all(FL.seg_dist((a, b), u, t) >= r - 1e-6 for a, b, r in stand) and all(FL.seg_gap(a, b, u, t) >= r - 1e-6 for a, b, r in lines_)
             run = np.array([FL.STEP_MM * math.hypot(t[0] - u[0], t[1] - u[1]) if clear(u) else OS.SHUT for u in pts])
             run = np.minimum(run + rim_of(x, s)[0], OS.SHUT)
             if run.min() >= OS.NONE:

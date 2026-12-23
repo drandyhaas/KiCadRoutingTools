@@ -3013,18 +3013,19 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     near_ = frozenset(L_ for L_, v_ in pbn_.items() if v_.get(pt_, 0) >> b_ & 1)
                     pushes.setdefault((round(q[0], 4), round(q[1], 4)), []).append(((round(vq[0], 4), round(vq[1], 4)), (a_, c_), max(dl, 0.0), max(dl2, 0.0), near_))
 
-            def off_(q_, own, L_=None):
+            def off_(q_, own, L_=None, lane=True):
                 """point q_ drawn a hair off each via beside it but its lane's own -- on a layer other than the pads', by
                 what the lanes' route's audit asks of a lane beside a via (FL.via_off), but where that would draw it into a
-                pad (R.pb_near): there by the pads' layer's hair"""
+                pad (R.pb_near): there by the pads' layer's hair. What is no bus's `lane` asks that audit nothing: as far off as the copper has to
+                stand, no more -- moved for the one via it stood as near again to the next"""
                 ps_ = [(d_[0][0] * d_[i_], d_[0][1] * d_[i_])
                        for vk_, *d_ in pushes.get((round(q_[0], 4), round(q_[1], 4)), ()) if vk_ != own
-                       for i_ in (1 if (L_ is None or L_ == R.pad_layer or L_ in d_[3]) else 2,)]
+                       for i_ in (1 if (not lane or L_ is None or L_ == R.pad_layer or L_ in d_[3]) else 2,)]
                 return (q_[0] + sum(d_[0] for d_ in ps_), q_[1] + sum(d_[1] for d_ in ps_))
 
-            def draw(r, net_, pad=None, leg=None):
+            def draw(r, net_, pad=None, leg=None, lane=False):
                 """route r drawn as net_'s copper: its tracks, a hair off each via beside them but its own, and its via;
-                the points as drawn. `leg`: whose, a pair's leg's to be drawn nearer its mate (legs_closed)"""
+                the points as drawn. `leg`: whose, a pair's leg's to be drawn nearer its mate (legs_closed); `lane`: a bus's"""
                 vq = R.xy(r['via']) if r['via'] is not None else None
                 own = (round(vq[0], 4), round(vq[1], 4)) if vq is not None else None
                 pts = []
@@ -3036,7 +3037,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                     r = dict(r, pts=straight_runs(r['pts']))
                 for i_, (L, p) in enumerate(r['pts']):
                     q = R.xy(p)
-                    pts.append((L, tuple(q) if (i_ == 0 or (round(q[0], 4), round(q[1], 4)) == own) else off_(q, own, L)))
+                    pts.append((L, tuple(q) if (i_ == 0 or (round(q[0], 4), round(q[1], 4)) == own) else off_(q, own, L, lane)))
                 for (L1, p1), (L2, p2) in zip(pts, pts[1:]):
                     if L1 == L2 and math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-6:
                         tracks.append({'start': tuple(p1), 'end': tuple(p2), 'width': trk, 'layer': L1, 'net_id': net_, **({'leg': leg} if leg else {})})
@@ -3064,7 +3065,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                             q0_, q1_ = R.xy(r['exit'][1]), R.xy(tp_[-1][1])
                             nearer[(k, e)] = math.hypot(q0_[0] - q1_[0], q0_[1] - q1_[1])
                             r = dict(r, pts=tp_)
-                    pts = draw(r, nid[k], pads[k][e], (k, e) if k in mate and r.get('under') is None else None)
+                    pts = draw(r, nid[k], pads[k][e], (k, e) if k in mate and r.get('under') is None else None, lane=True)
                     if k in mate and r.get('under') is None:
                         legs_[(k, e)] = pts
                     ends.setdefault(k, [None, None])[e] = (pts[-1][1], r['exit'][0], vec_frame(k[0], NRM[R.face(r['exit'][1])]))
