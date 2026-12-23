@@ -59,7 +59,8 @@ Here every net's whole route is found with all the others' before any is laid:
 
 A route kept is routed by its plan: the run takes it at the net's turn in place of a search (single_ended_loop), so
 it is committed, tidied, checked and written as any route the run found itself. The planned nets go first and are not
-ripped for a net searched after them. A net with a pour, a width or a clearance of its own is not planned (a rail:
+ripped for a net searched after them. A net with a plane (kicad_parser.plane_net_ids: a pour on an inner layer), a
+width or a clearance of its own is not planned (a rail:
 the router lays it at its own sizes); nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers)
 or a keep-away rule prices (keep_away): the router's search holds the first by the net's own layer costs and prices
 the second on its own cost map, and the plan has neither. Whatever is kept is asked the keep-outs once more AS DRAWN
@@ -90,7 +91,8 @@ found no way back, three of its pieces shipped apart. So:
   was kept on one. KICAD_PLAN_MAX_PADS, for a step that runs the plan for its own ends, sets the pad count in
   MAX_PADS' place and no such pass is run.
 
-THE SUPPLY PADS (KICAD_PLAN_TAPS, with the plan). A pad of a poured net that no via joins to a pour of its net needs
+THE SUPPLY PADS (KICAD_PLAN_TAPS, with the plan; the poured nets the call names, those its pours join already among
+them: the plan's own routes may part those again). A pad of a poured net that no via joins to a pour of its net needs
 one, and laid after the signals it stands where a signal ran: one of the two is given up. So such a pad's via is a
 route of the plan too (plan_routes' `taps`), from the pad to a layer its net pours on within TAP_REACH, and a via and
 a signal give way to one another before either is laid. 1: the pads on no layer their net pours on. 2: of a net poured
@@ -2430,13 +2432,15 @@ def plan_base(pcb_data, config, planned, net_clearances=None):
 
 def plannable_ids(pcb_data, config, nids, net_clearances):
     """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order: its routes are found at the run's own track and clearance
-    and drawn at the net's own width (route_results), so a net with a pour, a width or a clearance of its own is the
+    and drawn at the net's own width (route_results), so a net with a plane (a pour on an inner layer: one poured round
+    its own parts on the outer layers alone is a net of tracks), a width or a clearance of its own is the
     router's -- as is a net with a rule of its own the plan's search does not hold: a layer the board's rules close to
     its tracks (the router forbids the layer in the net's own layer costs), a keep-away rule that prices ground near
     another net's copper for it (on the router's own cost map). plan_run plans these and no other net; a re-plan
     (net_rescue.plan_gives_way) takes up these and no other. Measured: a supply net whose way the plan was asked to
     find again was drawn at its own 0.3 mm on room found for the run's 0.1 mm track -- 20 clearance violations."""
-    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
+    from kicad_parser import plane_net_ids
+    poured = plane_net_ids(pcb_data)
     own_w = set(getattr(config, 'power_net_widths', None) or ()) | set(getattr(config, 'net_layer_widths', None) or ())
     ids = [nid for nid in nids
            if nid in pcb_data.nets and nid not in poured and nid not in own_w
@@ -2464,7 +2468,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     # asked (KICAD_PLAN_ONLY: the first passes' answer)
     ncl = net_clearances if net_clearances is not None else (config.net_clearances or {})
     ids = plannable_ids(pcb_data, config, [nid for _name, nid in net_ids], ncl)
-    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
+    from kicad_parser import plane_net_ids
+    poured = plane_net_ids(pcb_data)
     late = [] if env_knobs.PLAN_MAX_PADS or env_knobs.PLAN_ONLY else \
         [nid for nid in ids if len(pcb_data.nets[nid].pads) > MAX_PADS]
     ids = [nid for nid in ids if len(pcb_data.nets[nid].pads) <= (env_knobs.PLAN_MAX_PADS or MAX_PADS)]
@@ -2481,7 +2486,7 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     # taps it at its own width)
     held = {n for n in tap_ids if hasattr(config, 'custom_track_min')
             and (config.custom_track_min(n)[0] or 0.0) > config.track_width + 1e-9}
-    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in held], env_knobs.PLAN_TAPS,
+    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in late and n not in held], env_knobs.PLAN_TAPS,
                     pieces=env_knobs.PLAN_TAPS_CUT >= 3) if env_knobs.PLAN_TAPS else {}
     base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
     late_base = plan_base(pcb_data, config, ids + late + sorted(taps), ncl) if late else None

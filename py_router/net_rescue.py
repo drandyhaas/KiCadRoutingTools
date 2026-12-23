@@ -2647,12 +2647,12 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
     """THE PLAN GIVES WAY TO A NET ITS ROUTES WALL IN (KICAD_PLAN_TOGETHER).
 
     The routes the run's plan kept are laid first and no lap of the run rips one (plan_together.KEPT): the plan is one
-    consistent set. A net searched after them -- a supply net above all, since a net with a pour, a width or a
+    consistent set. A net searched after them -- a supply net above all, since a net with a plane, a width or a
     clearance of its own is never planned -- whose way they take then has none, and ships open where the run without
     the plan joined it. Measured: a USB connector's supply pad walled in by one planned track of the data pair.
 
     So, once the run's loop is done, each net still open -- but a net with a
-    pour, which the plane finalize joins by its pour after this pass -- is asked with the planned routes near each of
+    plane, which the plane finalize joins by its pour after this pass -- is asked with the planned routes near each of
     its gaps taken off the board (_give_way_net): where every gap has a way at the run's own grid and sizes, the
     planned nets those ways cross are taken up whole, the ways laid, and the nets taken up planned again together
     round them, once, as the run's plan made them. A NET IS JOINED WHOLE OR NOT AT ALL: moved for a net that stays
@@ -2705,10 +2705,11 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
 
     t0 = time.time()
     summary = {'asked': 0, 'recovered': [], 'left': [], 'moved': {}, 'not_asked': {}}
-    # (a net with a pour is the plane finalize's, which joins its pads by the pour after this pass: moved for it here,
+    # (a net with a plane is the plane finalize's, which joins its pads by the pour after this pass: moved for it here,
     # the planned routes took ground that finalize then needed -- measured, a supply net and the ground pour "improved"
     # here, both shipped open where the run without this pass joined them)
-    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
+    from kicad_parser import plane_net_ids
+    poured = plane_net_ids(pcb_data)
     # (the planned nets with a route of this run to take up: none in a later lap, whose planned routes are copper it was
     # handed. A net's own route is none of them: a net the plan laid in part is one of its own planned nets)
     routes = {n for n in _planned() if any(_plan_copper(state, n))}

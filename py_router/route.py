@@ -4691,6 +4691,12 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     net_ids, _already_routed = filter_already_routed(
         pcb_data, net_ids, config, assume_open=_assume_open572,
         fragment_gate=True)
+    # (the poured nets of the call its pours join already: nothing of theirs to route, and the run's own routes may part
+    # them again -- the plan judges them with the rest, plan_together's `cut`)
+    _poured_ids = {z.net_id for z in pour_zones(pcb_data.zones) if z.net_id}
+    _joined_pours = [nid for _n, nid in resolve_net_ids(pcb_data, [n for n, why in _already_routed
+                                                                   if not why.startswith('Only')])
+                     if nid in _poured_ids]
     # #515: --rip-existing-nets only rips copper that BLOCKS a net being
     # routed; a net dropped here as already-connected never routes, so naming
     # it in both --nets and --rip-existing-nets is a no-op. Warn instead of
@@ -5184,7 +5190,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         to_route_set = set(all_net_ids_to_route)
         # A TEARDROP zone is routing output on a signal net, not a pour: a
         # teardropped net stays rip-eligible (`pour_zones`, #1164).
-        zone_net_ids = {z.net_id for z in pour_zones(pcb_data.zones)}
+        from kicad_parser import plane_net_ids
+        zone_net_ids = plane_net_ids(pcb_data)
         seg_net_ids = {s.net_id for s in pcb_data.segments}
         for nid in sorted(seg_net_ids):
             if nid == 0 or nid in to_route_set:
@@ -5357,7 +5364,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         from net_queries import split_net_patterns, net_pattern_matches, board_net_names
         _pe_names = board_net_names(pcb_data)   # (a literal names the net it is: named_net)
         _pe_to_route = set(all_net_ids_to_route)
-        _pe_zone_nids = {z.net_id for z in pour_zones(pcb_data.zones)}
+        from kicad_parser import plane_net_ids
+        _pe_zone_nids = plane_net_ids(pcb_data)
         _pe_seen = set(existing_rippable)
         _pe_seg_count: Dict[int, int] = {}
         for _s in pcb_data.segments:
@@ -5487,7 +5495,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if final_reconcile and env_knobs.PLAN_TOGETHER:
         from plan_together import plan_run
         plan_run(pcb_data, config, single_ended_nets, net_clearances=net_clearances,
-                 tap_ids=list(all_net_ids_to_route))
+                 tap_ids=list(all_net_ids_to_route) + _joined_pours)
         # The supply pads' vias the plan found with the routes (KICAD_PLAN_TAPS) are this run's copper outside any
         # net's result, as a stub's layer-swap via is: laid on the board now -- before the run's maps and its record
         # of the input's copper, so every map holds them and no sync takes them off -- and shipped through the same
