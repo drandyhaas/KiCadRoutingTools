@@ -876,6 +876,55 @@ def points_in_poly(xs, ys, poly: List[Tuple[float, float]]):
     return out
 
 
+#: Two fills of one net this near each other (mm) touch: the filler ends one
+#: on the other's edge, to its own rounding.
+_ABUT_MM = 0.002
+
+
+def abutting_islands(islands):
+    """[(a, b)]: the pairs of `islands` ([(layer, polygon)], one net's) whose
+    outlines touch on one layer. Where two pours of a net meet, KiCad ends
+    the one's fill on the edge of the other's and joins them; no island holds
+    a point of the other. Outlines that touch have a corner of one on an edge
+    of the other, so the corners near the other's box are measured."""
+    import numpy as _np
+    P = [_np.asarray([q[:2] for q in poly], dtype=float) for _l, poly in islands]
+    lo = [p.min(axis=0) - _ABUT_MM for p in P]
+    hi = [p.max(axis=0) + _ABUT_MM for p in P]
+
+    def corner_on_edge(c, p, l, h):
+        c = c[((c >= l) & (c <= h)).all(axis=1)]
+        if not len(c):
+            return False
+        a, b = p, _np.roll(p, -1, axis=0)
+        cl, ch = c.min(axis=0) - _ABUT_MM, c.max(axis=0) + _ABUT_MM
+        k = ((_np.maximum(a, b) >= cl) & (_np.minimum(a, b) <= ch)).all(axis=1)
+        a, d = a[k], b[k] - a[k]
+        l2 = (d ** 2).sum(axis=1)
+        for i in range(0, len(c), 256):
+            v = c[i:i + 256, None, :] - a[None, :, :]
+            s = _np.clip((v * d).sum(axis=2) / _np.where(l2 > 0, l2, 1.0), 0.0, 1.0)
+            if (((v - s[:, :, None] * d) ** 2).sum(axis=2) <= _ABUT_MM ** 2).any():
+                return True
+        return False
+
+    by_layer: dict = {}
+    for i, (layer, _p) in enumerate(islands):
+        by_layer.setdefault(layer, []).append(i)
+    out = []
+    for idx in by_layer.values():
+        L, H = _np.array([lo[i] for i in idx]), _np.array([hi[i] for i in idx])
+        for k, i in enumerate(idx):
+            for m in _np.flatnonzero(((L[k + 1:] <= H[k]) & (H[k + 1:] >= L[k])
+                                      ).all(axis=1)).tolist():
+                j = idx[k + 1 + m]
+                l, h = _np.maximum(lo[i], lo[j]), _np.minimum(hi[i], hi[j])
+                if corner_on_edge(P[i], P[j], l, h) \
+                        or corner_on_edge(P[j], P[i], l, h):
+                    out.append((i, j))
+    return out
+
+
 def exact_clusters(pcb_data, net_id: int, islands,
                    tolerance: float = 0.06):
     """Deterministic KiCad-truth connectivity clusters for one net.
@@ -891,12 +940,13 @@ def exact_clusters(pcb_data, net_id: int, islands,
     strapping instead of ratsnest anchor names.
 
     `islands` = the net's exact filled_polygon list as [(layer, poly), ...]
-    (from refill_islands). Copper components come from kicad_oracle's
+    (from refill_islands); two that touch on a layer are one
+    (abutting_islands). Copper components come from kicad_oracle's
     authoritative _net_track_components (no fill credit); an island joins a
     component when any of its segments (on the island's layer) or vias
     (any layer -- barrels pierce every fill) touches the island polygon;
-    pads join via _cluster_points at their center, and directly join
-    islands whose polygon contains them on a shared layer.
+    pads join every component that touches their copper on a shared layer,
+    and directly join islands whose polygon contains them on one.
 
     Returns clusters largest-first, each
       {'islands': [idx...], 'pads': [Pad...], 'points': [(x, y, layer)...],
@@ -906,7 +956,8 @@ def exact_clusters(pcb_data, net_id: int, islands,
     is not a legal start for a track, a copper point is.
     len(clusters) > 1 => KiCad demands links.
     """
-    from kicad_oracle import _net_track_components, _cluster_points
+    import math as _m
+    from kicad_oracle import _net_track_components
     from kicad_parser import pad_is_plated_through
 
     comps = _net_track_components(pcb_data, net_id)
@@ -993,28 +1044,63 @@ def exact_clusters(pcb_data, net_id: int, islands,
         for j in range(len(via_xy)):
             if ins[2 * n + j]:
                 union(inode, ('c', comp_of_via[j]))
+    for ia, ib in abutting_islands(islands):
+        union(('i', ia), ('i', ib))
 
-    # Pads <-> copper (position lookup through the authoritative comps) and
-    # pads <-> islands (containment on a shared layer / plated barrel).
+    # EVERY copper component a pad touches is joined to it. The lookup this
+    # was (_cluster_points at the pad's centre) names the first one found, so
+    # a through pad with a track on each of two layers held one of them, and
+    # which one followed the order the tracks were listed in.
+    from check_drc import point_to_pad_distance
+    from geometry_utils import point_to_segment_distance
+    _sx, _sy, _ex, _ey, _sw = (
+        _np.array([getattr(s, a) for s in segs], dtype=float)
+        for a in ('start_x', 'start_y', 'end_x', 'end_y', 'width'))
+    _vx, _vy, _vs = (_np.array([getattr(v, a) for v in vias], dtype=float)
+                     for a in ('x', 'y', 'size'))
+
+    def _pad_roots(p, every_layer):
+        # Touch: the pad's centre on a track or in a via, or a track's end or
+        # a via reaching the pad's COPPER, each within `tolerance`. Never
+        # within the pad's half-size: that circle reached copper that does
+        # not touch the pad, a long finger a via 1.40 mm off its copper, and
+        # the net read whole where KiCad grades it open.
+        px, py = p.global_x, p.global_y
+        reach = _m.hypot(p.size_x, p.size_y) / 2.0 + tolerance
+        roots = []
+        far = reach + _sw / 2.0
+        for i in _np.nonzero(
+                (_np.minimum(_sx, _ex) - far <= px)
+                & (_np.maximum(_sx, _ex) + far >= px)
+                & (_np.minimum(_sy, _ey) - far <= py)
+                & (_np.maximum(_sy, _ey) + far >= py))[0].tolist():
+            s, lim = segs[i], segs[i].width / 2.0 + tolerance
+            if not every_layer and s.layer not in p.layers:
+                continue
+            ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
+            if point_to_segment_distance(px, py, *ends[0], *ends[1]) <= lim \
+                    or any(point_to_pad_distance(x, y, p) <= lim
+                           for x, y in ends):
+                roots.append(comp_of_seg[i])
+        for j in _np.nonzero(_np.hypot(_vx - px, _vy - py)
+                             <= reach + _vs / 2.0)[0].tolist():
+            v, lim = vias[j], vias[j].size / 2.0 + tolerance
+            if _m.hypot(v.x - px, v.y - py) <= lim \
+                    or point_to_pad_distance(v.x, v.y, p) <= lim:
+                roots.append(comp_of_via[j])
+        # An unplated hole has no copper to join two of them with.
+        return roots[:1] if getattr(p, 'pad_type', '') == 'np_thru_hole' \
+            else roots
+
+    # Pads <-> copper (`_pad_roots`) and pads <-> islands (containment on a
+    # shared layer / plated barrel).
     for p in pads:
         pnode = ('p', id(p))
         parent.setdefault(pnode, pnode)
-        cu = [l for l in p.layers if l.endswith('.Cu')]
         _th = pad_is_plated_through(p)
-        lookup_layers = (None,) if _th or '*.Cu' in p.layers else tuple(cu)
-        for lyr in lookup_layers:
-            # The plain tolerance: _cluster_points' pad rung measures from
-            # the pad's COPPER, shape-accurately. Inflating it by the pad's
-            # half-size (the circle this lookup used before the rung
-            # existed) reached copper that does not touch the pad: ddr5
-            # GND's 0.35x2.5 J1.177 finger joined a via 1.40 mm off its
-            # copper, so the exact source reported no link for a pad KiCad
-            # grades open, and the oracle saw it only through kicad-cli.
-            _, root = _cluster_points(pcb_data, net_id, p.global_x,
-                                      p.global_y, lyr, comps, tol=tolerance)
+        for root in _pad_roots(p, _th or '*.Cu' in p.layers):
             if root is not None:
                 union(pnode, ('c', root))
-                break
         # Pad <-> island: NEVER by center containment alone -- a
         # thermal-relief connection excludes the pad area from the filled
         # polygon (the spokes land on the pad ring), so the center tests
@@ -1152,16 +1238,23 @@ def nearest_pair(pa_pts, pb_pts, same_layer_within: float = 3.0):
 
 
 def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
-                      verbose: bool = False, project_from: str = None):
+                      verbose: bool = False, project_from: str = None,
+                      clusters_out: Dict[str, list] = None,
+                      islands_out: Dict[str, list] = None):
     """Drop-in DETERMINISTIC replacement for kicad_oracle.kicad_unconnected:
     [(net, (x, y, layer|None, kind), (x, y, layer|None, kind)), ...] --
     one link per secondary cluster, anchored at the true nearest-approach
     pair between that cluster and the net's primary cluster (real strap
-    geometry, not ratsnest item names). None when pcbnew is unavailable.
+    geometry, not ratsnest item names). A cluster of fill alone, no pad, via
+    or track on it, is no link. None when pcbnew is unavailable.
 
     Scope: nets in `net_names` get full island+copper clustering; every
     OTHER net with copper gets a cheap pad-less-component sweep so the
     debris pass keeps seeing stranded-fragment links (XTAL_O class).
+
+    `clusters_out`, `islands_out`: dicts of the caller's, filled by net name
+    with each scoped net's clusters (exact_clusters' list, the primary one
+    first) and with the fill they were read from, [(layer, polygon), ...].
     """
     import math as _m
     # LIVE board first (#424 provider): the GUI applies each step's copper to
@@ -1199,6 +1292,8 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
     by_net: Dict[str, list] = {}
     for (net, layer), polys in m.items():
         by_net.setdefault(net, []).extend((layer, p) for p in polys)
+    if islands_out is not None:
+        islands_out.update(by_net)
 
     links = []
 
@@ -1210,11 +1305,16 @@ def exact_unconnected(board_file: str, net_names=None, pcb_data=None,
         if nid is None:
             continue
         cl = exact_clusters(pcb_data, nid, by_net.get(name, []))
+        if clusters_out is not None:
+            clusters_out[name] = cl
         if len(cl) <= 1:
             continue
         primary = cl[0]
         ppts = primary['points']
         for c in cl[1:]:
+            if not c['copper_points']:
+                continue    # bare fill: nothing on it to be joined, and
+                #             KiCad asks for no link to it
             a, b = _nearest(c['points'], ppts)
             if a is None:
                 continue

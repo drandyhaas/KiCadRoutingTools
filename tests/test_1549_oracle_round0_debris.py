@@ -82,7 +82,7 @@ def run(by_name):
     from routing_config import GridRouteConfig
 
     def fake_exact(board_file, net_names=None, pcb_data=None,
-                   verbose=False, project_from=None):
+                   verbose=False, project_from=None, **_kw):
         return [('C', (32.0, 32.0, 'F.Cu', 'pad'),
                  (26.0, 25.0, 'F.Cu', 'track'))]
 

@@ -117,6 +117,7 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 | `history_congestion.py` | PathFinder-style history cost: cells repeatedly contested get dearer (#590) |
 | `net_rescue.py` | Scoped retry of still-failed nets at a finer grid / narrower floor, then a whole-net retry with width and via stepping down to the fab floor |
 | `finer_grid_rung.py` | The final reconciliation's last lap: nets still boxed in at the run's grid re-routed at half of it, with rip authority over their blockers, under a whole-board cell budget (#1763) |
+| `reconcile_laps.py` | The board the final reconciliation hands on: the best of the one before its laps and those after each, with the run's records as they stood then |
 
 #### Planes, Post-Route and Output
 
