@@ -1123,7 +1123,8 @@ def search_group(xs, told=None):
         print(f'  ONE SEARCH: the first joins are not read: {err!r}', flush=True)
     S = {R.ref: read_array(R, x.layers) for R in x.Rs}
     for s in S.values():
-        s.abreast(planned(x.rules)[3])
+        w_, clr_, _grid, pitch_ = planned(x.rules)
+        s.abreast(pitch_, x.rules['via_size'] / 2 + clr_ + w_ / 2)
     for s in S.values():
         s.outline = lambda net: [q[:2] for z in x.pcb.zones or () if z.net_id == net for q in z.polygon]
     lines = {R.ref: ([R.xy((i, 0))[0] for i in range(R.ni)], [R.xy((0, j))[1] for j in range(R.nj)]) for R in x.Rs}

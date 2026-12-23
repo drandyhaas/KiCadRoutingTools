@@ -414,6 +414,12 @@ st = [S.shadow([(1, c_)], None)[0].tolist() for c_ in (e_, in_)]
 check('18. a track that ends on the edge keeps the points beside it there, on its layer, and none inside', {270 + e_ - 30, 270 + e_ + 30} <= set(st[0]) and 270 + e_ - 60 not in st[0] and st[1] == [270 + in_], st)
 S.abreast(0.2)
 check('18. ...where the lattice\'s own step is the pitch and more, nothing', not S.rim)
+S.abreast(0.2, 0.205)                                              # (a via clears a track of the lattice at a step's 0.2, not the lane that goes on, wider)
+(st, sv), (_, sv_in), (tv_, _) = S.shadow([(1, e_)], None), S.shadow([(1, in_)], None), S.shadow([], e_ - 30)
+check('18. a via stands off a track that leaves by the edge at the lane\'s own width, any point round it', sv.tolist() == [e_ - 30, e_, e_ + 1, e_ + 30] and sv_in.tolist() == [in_], (sv, sv_in))
+check('18. ...and one that leaves off a via, on every layer', all({r_ * 270 + e_ - 60, r_ * 270 + e_ - 30, r_ * 270 + e_} <= set(tv_.tolist()) for r_ in (0, 1)) and in_ - 30 not in tv_ % 270, tv_)
+S.abreast(0.2, 0.2)
+check('18. ...where the lattice holds that by itself, nothing', not S.rim_v and not S.v_rim)
 
 # ---- 19. every place at the part costs 50 but three, a hair dearer to come to than any; and what hangs on both ends besides
 got = {}

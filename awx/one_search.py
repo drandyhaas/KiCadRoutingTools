@@ -70,6 +70,7 @@ class Side:
         self.at_via = collections.defaultdict(dict)         # place -> {agent: its net}
         self.out = set()            # the pins' own points at which a track sticks out of its pad: copper of its way's, not the pad's (bare)
         self.rim = {}               # {a point of the edge: those nearer to it than the lanes' pitch}: abreast
+        self.rim_v, self.v_rim = {}, {}         # {a point of the edge: the points a via stands too near to a lane that leaves there}, the other way round
         self.over = []              # the sides whose box lies over this one's (lie_over): copper here has its shadow there too
         self.joins = False
         self.pour = {}              # {a poured net: [c] what is left from a via of it there to its pour: nothing where it stands on it}
@@ -82,13 +83,23 @@ class Side:
         # (who has a track on a point, and how many; how many a via: what a party that stands on no point asks, Search.struck)
         self.on, self.Nt, self.Nv = collections.defaultdict(set), np.zeros(self.na * self.n, np.int32), np.zeros(self.n, np.int32)
 
-    def abreast(self, bar):
+    def abreast(self, bar, via_bar=0.0):
         """TWO THAT LEAVE BY THE EDGE ON ONE LAYER STAND `bar` mm APART THERE, the pitch the lanes between the parts are drawn at: inside, a fine
         lattice's next line is as near as copper may stand; past the edge no drawing puts the two right, their places being fixed"""
         P = np.array([self.xy(int(c)) for c in self.edge], float)
         near = np.hypot(P[:, None, 0] - P[None, :, 0], P[:, None, 1] - P[None, :, 1]) < bar - 1e-6
         np.fill_diagonal(near, False)
         self.rim = {int(c): self.edge[near[i]].astype(np.int64) for i, c in enumerate(self.edge) if near[i].any()}
+        # A VIA STANDS `via_bar` mm OFF ONE THAT LEAVES THERE: the lane goes on from that point at its own width, more perhaps than the track
+        # inside, by which the lattice says what clears what
+        self.rim_v, self.v_rim = {}, collections.defaultdict(list)
+        at = np.array([self.xy(c) for c in range(self.n)], float) if via_bar else None
+        for c in self.edge.tolist() if via_bar else ():
+            near = np.flatnonzero(np.hypot(*(at - at[c]).T) < via_bar - 1e-6)
+            if len(near) > 1:
+                self.rim_v[c] = near
+                for v in near.tolist():
+                    self.v_rim[v].append(c)
 
     def place(self, net):
         got = self._pl.get(net)
@@ -138,12 +149,14 @@ class Side:
             st.append(r * self.n + self._off(cs, self.tt[r]))
             if self.rim:
                 st.extend(r * self.n + self.rim[c] for c in cs if c in self.rim)
+            sv.extend(self.rim_v[c] for c in cs if c in self.rim_v)
             sv.append(self._off(cs, self.tv[r]))
             if r in self.push:
                 bits = self.push[r]
                 sv.append(np.array([q - WAYS[b][0] * self.nj - WAYS[b][1] for q in cs for b in range(4) if bits[q] >> b & 1], np.int64))
         if via is not None:
             st.extend(r * self.n + self._off([via], self.tv[r]) for r in range(self.na))
+            st.extend(r * self.n + np.array(self.v_rim[via], np.int64) for r in range(self.na) if via in self.v_rim)
             for r, bits in self.push.items():
                 qs = [(b, via + WAYS[b][0] * self.nj + WAYS[b][1]) for b in range(4)]
                 st.append(r * self.n + np.array([q for b, q in qs if 0 <= q < self.n and bits[q] >> b & 1], np.int64))
