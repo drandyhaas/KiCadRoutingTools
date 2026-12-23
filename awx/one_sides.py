@@ -1767,18 +1767,30 @@ def worth_of(xs):
         got = []
         own.append(worth(x_, x.nid, x_.Rs if n == 0 else x_.Bs, got))
         lines.append(got)
-    bad, vias, out = sum(w[0] for w in own), sum(w[1] for w in own), sum(w[2] for w in own)
+    bad, vias, out, es = sum(w[0] for w in own), sum(w[1] for w in own), sum(w[2] for w in own), []
     for n, A in enumerate(lines):
-        for _l, at, x_ in A:
+        for l, at, x_ in A:
             for B in lines[n + 1:]:
-                for _m, at2, y_ in B:
+                for m, at2, y_ in B:
                     if any(lane_ways.across(at[L][:-1], at[L][1:], np.concatenate([at2[L][:-1], at2[L][1:]], 1)).any() for L in at.keys() & at2.keys()):
                         out += 1
                         if OS.Gap.clash(x_, y_):
                             bad += 1
                         else:
-                            vias += min(z[2] for z in (x_, y_) if z[2] is not None)
-    return (bad, vias, out, round(sum(w[3] for w in own), 3)), own
+                            es.append(((l, x_[2]), (m, y_[2])))
+    return (bad, vias + dives(es), out, round(sum(w[3] for w in own), 3)), own
+
+
+def dives(es):
+    """what the pairs of lanes `es` [((lane, what a dive costs it, None: it has none), the other's)] cost that stand out of order on one layer or meet there: a
+    lane that dives does it once for all it lies across, the one that dives for the most of them at the least a pair first, then the rest"""
+    x = 0.0
+    while es:
+        n = collections.Counter(p for e in es for p in e if p[1] is not None)
+        top = min(n, key=lambda t: (t[1] / n[t], t[0]))
+        es = [e for e in es if top[0] not in (e[0][0], e[1][0])]
+        x += top[1]
+    return x
 
 
 def worth(x, nid=None, count=None, lines=None):
@@ -1839,13 +1851,7 @@ def worth(x, nid=None, count=None, lines=None):
     bad += sum(clash)
     none, dive = WR.short_of(rides)
     bad += none
-    # (the lane that dives for the most of what is out of order at the least a pair, then the rest)
-    dive, es = float(sum(cost_of[l] for l in dive)), [o for o, c in zip(out, clash) if not c]
-    while es:
-        n = collections.Counter((p[0], p[4]) for e in es for p in e if p[4] is not None)
-        top = min(n, key=lambda t: (t[1] / n[t], t[0]))
-        es = [e for e in es if top[0] not in (e[0][0], e[1][0])]
-        dive += top[1]
+    dive = float(sum(cost_of[l] for l in dive)) + dives([((p[0], p[4]), (q[0], q[4])) for (p, q), c in zip(out, clash) if not c])
     # (...and a change of layer each for those that cross by the straight way under a part in front, `behind`)
     es = [(p[0], q[0]) for i, p in enumerate(U) for q in U[i + 1:] if p[4] != q[4] and p[3] & q[3] and (p[1] - q[1]) * (p[2] - q[2]) < 0]
     while es:
