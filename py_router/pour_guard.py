@@ -842,6 +842,8 @@ class PourSplitCheck:
         self.why = ''
         self._index = None
         self._copper: Dict[int, _NetCopper] = {}
+        self._around = None         # (the tracks asked about, {..: [(window, copper)]})
+        self._asking = False
         self._clr: Dict[tuple, float] = {}
         self._outline: Dict[tuple, object] = {}
         self._shapes: Dict[bytes, object] = {}
@@ -908,6 +910,7 @@ class PourSplitCheck:
     def commit(self, net_id, removed, added):
         """The chain was straightened: `removed` left the board, `added` is on
         it."""
+        self._around = None
         if self._index is not None:
             for s in removed:
                 row = self._index.get(s.layer)
@@ -1023,13 +1026,41 @@ class PourSplitCheck:
         A board graded at a wider web than the pour's own least width (`web`)
         gets no new one below it either, whether a pad hangs on it or the pour
         goes round: KiCad's connection_width names every one."""
-        for k in range(self.SQUEEZE_STEPS + 1):
-            hit = self.cut(net_id, layer, width, removed, added,
-                           spare=k / self.SQUEEZE_STEPS,
-                           web=0.0 if k else self.web)
-            if hit:
-                return hit
-        return None
+        # The same track is asked about at several widths and spares, always
+        # with the same copper round it: kept until another one is asked about.
+        skip = frozenset(id(s) for s in removed)
+        if self._around is None or self._around[0] != skip:
+            self._around = (skip, {})
+        self._asking = True
+        try:
+            for k in range(self.SQUEEZE_STEPS + 1):
+                hit = self.cut(net_id, layer, width, removed, added,
+                               spare=k / self.SQUEEZE_STEPS,
+                               web=0.0 if k else self.web)
+                if hit:
+                    return hit
+            return None
+        finally:
+            self._asking = False
+
+    #: mm by which the copper round a track is read wider than asked, so that
+    #: the next width or spare finds it there
+    AROUND_MM = 0.2
+
+    def _knockouts_kept(self, zn, layer, win, zclr, skip):
+        """`_knockouts`, for `squeezed` from a window it has read already. The
+        fill is clipped to `win`, so copper beyond it changes nothing."""
+        if not self._asking:
+            return self._knockouts(zn, layer, win, zclr, skip)
+        seen = self._around[1].setdefault((zn, layer, zclr), [])
+        for w, ko in seen:                  # (the narrowest first)
+            if w[0] <= win[0] and w[1] <= win[1] and w[2] >= win[2] and w[3] >= win[3]:
+                return ko
+        m = self.AROUND_MM
+        w = (win[0] - m, win[1] - m, win[2] + m, win[3] + m)
+        ko = self._knockouts(zn, layer, w, zclr, skip)
+        seen.append((w, ko))
+        return ko
 
     def cut(self, net_id, layer, width, removed, added,
             spare: float = 0.0, web: float = 0.0) -> Optional[str]:
@@ -1148,7 +1179,7 @@ class PourSplitCheck:
             base = shapely.clip_by_rect(P, *wx)
             if base.is_empty:
                 return None
-            ko = self._knockouts(zn, layer, wx, zclr, skip)
+            ko = self._knockouts_kept(zn, layer, wx, zclr, skip)
             before = base.difference(legs_b)
             after = shapely.clip_by_rect(shapely.union(base, regrow), *wx)
             if ko is not None:

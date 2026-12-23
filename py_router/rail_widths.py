@@ -231,6 +231,7 @@ def _mask_room(openings, net_id, track, top):
 def _grazing(board, net_id, swap, web):
     """The keys of `swap` ({id(track): its pieces}, not yet on `board`) with a piece that touches copper of its own net the
     track did not touch, over less than `web` mm, and no other copper of the net lies on the spot"""
+    import numpy as np
     import shapely
     from geometry_utils import via_copper_layers
     from net_queries import expand_pad_layers
@@ -247,23 +248,47 @@ def _grazing(board, net_id, swap, web):
                                                             else expand_pad_layers(p.layers or [], layers))]
         items += [(None, Point(v.x, v.y).buffer(v.size / 2.0), None) for v in board.vias
                   if v.net_id == net_id and L in via_copper_layers(v, layers)]
-        tree = shapely.STRtree([g for _k, g, _s in items])
+        shape = np.array([g for _k, g, _s in items], dtype=object)
+        before = np.array([g if t is None else _seg_shape(t) for _k, g, t in items], dtype=object)
+        whose = np.array([k or 0 for k, _g, _s in items], dtype=object)
+        shapely.prepare(shape)
+        tree = shapely.STRtree(shape)
         for s in tracks:
             if id(s) not in swap:
                 continue
             was = _seg_shape(s)
+            shapely.prepare(was)
             for p in swap[id(s)]:
                 g = _seg_shape(p)
-                near = [items[i] for i in tree.query(g, predicate='intersects').tolist() if items[i][0] != id(s)]
-                for item in near:
-                    _k, o, track = item
-                    if was.intersects(o if track is None else _seg_shape(track)):
-                        continue
-                    lens = shapely.intersection(g, o)
+                near = tree.query(g, predicate='intersects')
+                near = near[whose[near] != id(s)]
+                fresh = np.flatnonzero(~shapely.intersects(was, before[near]))
+                lenses = shapely.intersection(g, shape[near[fresh]])
+                # (how long a spot is: its box settles nearly every one, and the farthest two corners the rest)
+                x0, y0, x1, y1 = shapely.bounds(lenses).reshape(-1, 4).T
+                small = ~(np.maximum(x1 - x0, y1 - y0) >= web - 1e-6)
+                lenses, own_of = lenses[small], fresh[small]
+                # (one neighbour over all of a spot settles it. Each is asked about all the spots still open, those the
+                # track was joined to first: where many short tracks lie in a heap, uniting them all for every spot was
+                # most of the pass's time)
+                old = np.ones(len(near), dtype=bool)
+                old[fresh] = False
+                open_ = np.arange(len(lenses))
+                for k in (*np.flatnonzero(old).tolist(), *fresh.tolist()):
+                    if not len(open_):
+                        break
+                    open_ = open_[~(shapely.covers(shape[near[k]], lenses[open_]) & (own_of[open_] != k))]
+                for lens, j in zip(lenses[open_], own_of[open_]):
                     at = shapely.get_coordinates(lens)
-                    if (max((math.dist(a, b) for a in at for b in at), default=0.0) < web - 1e-6
-                            and not shapely.union_all([h[1] for h in near if h is not item]).covers(lens)):
+                    if len(at) and np.hypot(*(at[:, None] - at[None]).transpose(2, 0, 1)).max() >= web - 1e-6:
+                        continue
+                    there = near[np.arange(len(near)) != j]
+                    there = there[shapely.intersects(shape[there], lens)]       # (nothing else can cover it)
+                    if not shapely.union_all(shape[there]).covers(lens):
                         out.add(id(s))
+                        break
+                if id(s) in out:
+                    break
     return out
 
 
@@ -272,8 +297,8 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
     [(track, its pieces)], the tracks that change. `board.segments` is left holding the pieces (pass a view), in the net
     ids `config` reads. `skip(track)`: leave it as it is. `stats` (a dict): 'pour_held', the tracks drawn narrower than
     fits, or as they were, for another net's pour. The nets go by name and their tracks by place, so that a board read
-    from KiCad and the same board read from its file are drawn alike. `pours` False: other nets' pours are not asked, for a
-    count of the room"""
+    from KiCad and the same board read from its file are drawn alike. `pours` False: for a
+    count of the room, which asks neither other nets' pours nor whether a joint would only touch"""
     import numpy as np
     from area_clearance import WIDEN_SPARE, _hole_room, foreign_holes, room_width_of, split_segment
     from fix_kicad_drc_settings import connection_width_floor
@@ -425,8 +450,9 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
                 pours.commit(nid, [s], new)
             swap[id(s)] = new
             pairs.append((s, new))
-        was = _touching_ends(board, board.segments, nid, config) if swap else ()
-        while swap:
+        # (a count of the room does not ask which joints only touch: that is a few tracks, and slow to ask)
+        was = _touching_ends(board, board.segments, nid, config) if swap and pours is not None else ()
+        while swap and pours is not None:
             drawn_on = [p for s in board.segments for p in swap.get(id(s), (s,))]
             made = {n for j in _touching_ends(board, drawn_on, nid, config) - was for n in j}
             back = {k for k, ps in swap.items() if any(_node(p.start_x, p.start_y) in made or _node(p.end_x, p.end_y)

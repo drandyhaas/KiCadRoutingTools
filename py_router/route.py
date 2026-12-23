@@ -1683,13 +1683,21 @@ def _shipped_skew_rows1798(in_run_rows, at_input, shipped):
     return rows
 
 
-def _power_branch_ids(board, segments, power_names, input_file=None):
+def _power_branch_ids(board, segments, power_names, input_file=None,
+                      memo=None):
     """id()s of the power nets' segments that run only to pads carrying no
     current (routing_common.branch_segment_ids over power_paths.
     pads_without_current, read from ``board``'s parts and its records:
     ``input_file``'s on the CLI, the live board's on the GUI). Measured on the
     board the run ships, so it is the same on both fronts; set() when the
-    analysis cannot run."""
+    analysis cannot run.
+
+    ``memo`` (a dict): what a net's copper gave, kept by all of that copper as
+    it lies, for a second reading of the same board later in the run (a file
+    parsed again has new objects)."""
+    def _lies(x):
+        return (x.layer, x.start_x, x.start_y, x.end_x, x.end_y, x.width,
+                bool(getattr(x, 'graphic', False)))
     try:
         from power_paths import pads_without_current
         from routing_common import branch_segment_ids
@@ -1710,10 +1718,20 @@ def _power_branch_ids(board, segments, power_names, input_file=None):
             nid = by_name.get(name)
             if nid is None or not segs_by.get(nid):
                 continue
-            out |= branch_segment_ids(
+            key = None if memo is None else (
+                name, frozenset(nc), tuple(sorted(map(_lies, segs_by[nid]))),
+                tuple(sorted((v.x, v.y, v.size, tuple(v.layers or ()))
+                             for v in vias_by.get(nid, ()))))
+            if key is not None and key in memo:
+                out |= {id(s) for s in segs_by[nid] if _lies(s) in memo[key]}
+                continue
+            got = branch_segment_ids(
                 nid, segs_by[nid], vias_by.get(nid, ()),
                 board.nets[nid].pads, zones_by.get(nid, ()), set(nc),
                 copper_layers=board.board_info.copper_layers)
+            if key is not None:
+                memo[key] = {_lies(s) for s in segs_by[nid] if id(s) in got}
+            out |= got
         return out
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (power branch measurement skipped: {type(_e).__name__}: {_e})")
@@ -2874,7 +2892,7 @@ def _unfinished_net_ids(routed_results, single_ended_nets, terminal_restores=Non
 
 def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                       write_model, rails, config, input_file=None,
-                      dry_run=False):
+                      dry_run=False, branch_memo=None):
     """The finishing step's pass (`rail_widths.widen_rails`, its text): the
     tracks of ``rails`` ({net name: the power width asked for}), each as wide
     as it fits where it lies, on the written file (CLI) or the write model
@@ -2885,8 +2903,9 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     geometry (a matched group, a routed pair: protected_nets.GEOMETRY_REASONS)
     or drawn at an impedance width.
 
-    ``dry_run``: nothing is changed, and no pour is filled for it: how many mm
-    have room, for a route step to say.
+    ``dry_run``: nothing is changed: how many mm have room, for a route step
+    to say. An estimate: no pour is filled for it, and joints that would only
+    touch are not looked for. ``branch_memo``: _power_branch_ids' memo.
 
     What it returns is counted on the tracks really changed (_ship_widths):
     {'under_mm_before', 'under_mm': the mm of those nets' tracks
@@ -2955,7 +2974,8 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
             **config.power_net_widths, **{n: rails[nm] for nm, n in asked.items()}},
             track_width=min([config.track_width, *rails.values(),
                              *(s.width for s in _own)]))
-        skip = _power_branch_ids(board, board.segments, sorted(asked), input_file)
+        skip = _power_branch_ids(board, board.segments, sorted(asked),
+                                 input_file, memo=branch_memo)
 
         def _len(s):
             return _math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
@@ -10680,6 +10700,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # them read the collapsed board. Outermost run only, both fronts.
     _finished1525 = set()
     _rail_widths = None
+    _branch_memo = {}
     if final_reconcile and not skip_routing and not _ckpt_stop and quick < 2:
         # #1217: split the tracks KiCad-dangling joints land on FIRST, so the
         # collapse grades each piece: a host's stretch past its joint can be
@@ -10765,7 +10786,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _rail_widths = _rail_widths_pass(
                 pcb_data, output_file, return_results,
                 locals().get('results_data'), _gui_write_model, _rails, config,
-                input_file, dry_run=True)
+                input_file, dry_run=True, branch_memo=_branch_memo)
             if _rail_widths:
                 _rail_widths = {'under_mm': _rail_widths['under_mm_before'],
                                 'room_mm': round(_rail_widths['under_mm_before']
@@ -10865,7 +10886,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 # judgement the route step routed by) is measured apart and
                 # is never under width.
                 _branch1033 = _power_branch_ids(
-                    _board1033, _segs1033, list(_req1033), input_file)
+                    _board1033, _segs1033, list(_req1033), input_file,
+                    memo=_branch_memo)
                 _pw1033 = power_width_report(
                     _segs1033,
                     {_ids1033[_nm]: _w for _nm, _w in _req1033.items()
