@@ -13,7 +13,9 @@ before them -- crossings nobody had counted, in a plan that was whole.
 1. three parts, the board as it is and turned over top to bottom, and the same with every x and y a little moved: each end beside a corner has one place in all;
 2. ...and an end beside a corner stands at that corner, or nearer to it than any end along the part's wall;
 3. an end on the side of an array turned from the source stands behind those of its other sides, whichever way round is nearer (lattice_ends.RoundWays.part): read
-   as come to straight under the array, from the front, it stood among the front's, and the lanes' route, which lays it round, had it cross them.
+   as come to straight under the array, from the front, it stood among the front's, and the lanes' route, which lays it round, had it cross them;
+4. the order behind one array is cut where the lanes' frame cuts it (RoundWays.cut_of), however the array stands to the source: a lane that ends on the side
+   turned away, at its middle to the hair or beside it, goes round the same way in both.
 """
 import math
 import os
@@ -79,5 +81,23 @@ up = 1 if side_[0] > near[0] else -1
 check('3. an end on an array\'s far side: behind its side\'s and its front\'s on the way round it', near[1] == 0 and side_[1] and all(f[1] for f in far)
       and up * far[0][0] > up * side_[0] and (far[0][0] - near[0]) * (far[1][0] - near[0]) < 0, (near, side_, far))
 
+# 4. one array straight across from the source and on the slant, its ends along the far side; the frame's reading: whole_frame.ring_side at the plan's dest_cut
+import lattice_ends as FL  # noqa: E402
+import whole_ends as we  # noqa: E402
+off = []
+for dy in (0.0, 3.0, 9.0, -9.0, 14.0):
+    def pad_(ref, x, y):
+        return types.SimpleNamespace(component_ref=ref, global_x=x, global_y=y, size_x=0.3, size_y=0.3, pad_type='smd', drill=0, layers=['F.Cu'], net_id=0)
+    fps = {'S': types.SimpleNamespace(pads=[pad_('S', 0.8 * i, 0.8 * j) for i in range(8) for j in range(8)]),
+           'D': types.SimpleNamespace(pads=[pad_('D', 14.0 + 0.8 * i, dy + 0.8 * j) for i in range(6) for j in range(8)])}
+    pcb = types.SimpleNamespace(footprints=fps)
+    G = wf.Group(pcb, ['D'], (2.8, 2.8))
+    db = wf.box_of(pcb, 'D')
+    told = (db[1] + db[3]) / 2 + we.SRC_TIE
+    c = FL.RoundWays.cut_of(G, pcb, 'S')
+    for q in [(db[2] + 0.4, db[1] + 0.2 * k) for k in range(29)] + [(db[2] + 0.4, (db[1] + db[3]) / 2)]:
+        if G.side(G.s(q), c) != wf.ring_side(q, db, told):
+            off.append((dy, q, G.side(G.s(q), c), wf.ring_side(q, db, told)))
+check('4. behind one array the order is cut where the lanes\' frame cuts it, at any slant', not off, off[:4])
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

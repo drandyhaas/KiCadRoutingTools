@@ -3214,7 +3214,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                         # was counted there (lattice_ends.RoundWays). Not told, the frame took a cut of its own by the
                         # room round the parts, past a lane that comes in by the other end -- that lane then went round
                         # across every other, and a field with no crossing had no plan)
-                        plan['dest_cut'] = ['P'] + [float(v) for v in G_.pt((G_.f1 + ((G_.f0 - G_.f1) % G_.L) / 2) % G_.L)]
+                        plan['dest_cut'] = ['P'] + [float(v) for v in G_.pt(FL.RoundWays.middle(G_))]
 
                     def way_in(nm):
                         # (A BERTH ON THE SIDE TURNED FROM THE SOURCE -- a far row's pad, its via beyond the row -- IS COME AT UNDER ITS OWN PART, straight back along its stub to the

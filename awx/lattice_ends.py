@@ -2851,7 +2851,7 @@ class RoundWays:
         sb = wf.box_of(fpcb, A.ref)
         self.G = wf.Group(fpcb, self.refs, ((sb[0] + sb[2]) / 2, (sb[1] + sb[3]) / 2))
         G = self.G
-        self.cut = (G.f1 + ((G.f0 - G.f1) % G.L) / 2) % G.L         # (the middle of the walk's stretch turned from the source)
+        self.cut = self.cut_of(G, fpcb, A.ref)
         rim = [self.frame(A.xy(q)) for q in ((0, 0), (0, A.nj - 1), (A.ni - 1, 0), (A.ni - 1, A.nj - 1))]
         self.SB = (min(q[0] for q in rim), min(q[1] for q in rim), max(q[0] for q in rim), max(q[1] for q in rim))
         self.scut = float((sb[1] + sb[3]) / 2 + we.SRC_TIE)
@@ -2862,6 +2862,24 @@ class RoundWays:
         self.src, self.dst, self.asked = {}, {}, {}
         self.box = {r_: wf.box_of(fpcb, r_) for r_ in self.refs}
         self.half = rules['track'] / 2
+
+    @staticmethod
+    def middle(G):
+        """the middle of walk G's stretch turned from the source, a hair before it: an end that stands there is the first round the north for every reader"""
+        from whole_ends import SRC_TIE
+        return (G.f1 + ((G.f0 - G.f1) % G.L) / 2 - SRC_TIE) % G.L
+
+    @classmethod
+    def cut_of(cls, G, pcb, src):
+        """WHERE THE ORDER ROUND THE PARTS IS CUT, the one place the lanes' frame has it (the plan's dest_cut, lattice_group): behind one array the middle of
+        the face turned from the source `src`, a hair on -- the walk's own middle is another place where that array stands on the slant, and a lane that ended
+        between the two was in order here and across the whole bus there --, behind several the walk's middle"""
+        import whole_ends as we
+        import whole_frame as wf
+        if len(G.refs) > 1 or wf.group_of_one(pcb, G.refs, src):
+            return cls.middle(G)
+        db = wf.box_of(pcb, G.refs[0])
+        return G.s((db[2], (db[1] + db[3]) / 2 + we.SRC_TIE))
 
     def boxes(self, lanes):
         """{part: its pads' box grown to its lanes' ends, half a track more} of `lanes` (unheld's)"""
