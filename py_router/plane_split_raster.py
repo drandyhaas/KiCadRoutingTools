@@ -147,13 +147,37 @@ class RasterGrid:
         return [p for p in getattr(u, 'geoms', [u]) if p.geom_type == 'Polygon' and not p.is_empty]
 
 
+def _wider(m, plus):
+    """M dilated by one cell, by the 4-neighbour cross (PLUS) or the 3 x 3 square, nothing beyond the border:
+    ndimage.binary_dilation's answer, by whole rows and columns, a tenth of its time on a grid of millions of cells"""
+    out = m.copy()
+    out[1:] |= m[:-1]
+    out[:-1] |= m[1:]
+    side = m if plus else out.copy()
+    out[:, 1:] |= side[:, :-1]
+    out[:, :-1] |= side[:, 1:]
+    return out
+
+
+def opened(mask, r_cells):
+    """MASK opened by a square of R_CELLS: what ndimage.binary_opening gives with the 3 x 3 square as many times"""
+    out = np.pad(~mask, 1, constant_values=True)
+    for _ in range(r_cells):
+        out = _wider(out, False)
+        out[[0, -1]] = out[:, [0, -1]] = True
+    out = ~out[1:-1, 1:-1]
+    for _ in range(r_cells):
+        out = _wider(out, False)
+    return out
+
+
 def grow(mask, r_cells, octagonal=True):
     """Dilate by r cells: an octagon (alternating 8- and 4-neighbour steps) or a square"""
     if r_cells <= 0:
         return mask.copy()
-    out = mask
+    out = np.asarray(mask, dtype=bool)
     for k in range(r_cells):
-        out = ndimage.binary_dilation(out, structure=(_PLUS if (octagonal and k % 2) else _SQ))
+        out = _wider(out, bool(octagonal and k % 2))
     return out
 
 
@@ -298,7 +322,7 @@ def finish(labels_geom: Dict[int, object], dom: int, outline, grid: RasterGrid,
             f |= piece & ~grow(foreign & (area < a), zc)
         f &= edge_ok & ~blocked
         if half > 0:
-            f = ndimage.binary_opening(f, structure=_SQ, iterations=half)
+            f = opened(f, half)
         return f
 
     for _ in range(rounds):
@@ -325,7 +349,7 @@ def finish(labels_geom: Dict[int, object], dom: int, outline, grid: RasterGrid,
                 win = tuple(slice(max(0, s.start - 1), s.stop + 1) for s in sl)
                 cells = nearest[win] == d
                 stats['dead_pieces'] += 1
-                ring = ndimage.binary_dilation(cells, structure=_PLUS) & ~cells
+                ring = _wider(cells, True) & ~cells
                 labs, counts = np.unique(lab[win][ring], return_counts=True)
                 cand = [(c, m) for m, c in zip(labs.tolist(), counts.tolist()) if m not in (n, NONE)]
                 m = max(cand)[1] if cand else dom
