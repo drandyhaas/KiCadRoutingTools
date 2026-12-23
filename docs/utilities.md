@@ -2878,6 +2878,44 @@ still replay.
 Exit 0 written (unresolved caps are reported, not failed); 2 unreadable input,
 or two intent blocks declaring one part at different angles.
 
+## Strips Between a Pour's Pieces (`pour_strips.py`)
+
+```bash
+python3 py_router/pour_strips.py routed.kicad_pcb joined.kicad_pcb [--open-layers F.Cu In2.Cu B.Cu] [--track MM]
+```
+
+Joins the pieces a finished board's tracks have cut its pours into. It adds
+zones and nothing else: every track, via, pad and pour stays as it is.
+`autoroute.py` runs it as its last step; it can be run on any routed board with
+pours.
+
+A net's PIECES are what its fills, vias and pads make one without counting a
+track; a piece's LOADS are the pads on it and those its tracks lead to from it
+alone. A piece held by a track as wide as its loads ask -- the narrowest track
+on the board for each, `--track` names another width -- is served. Every other
+one gets a strip of its net's pour, of a priority above every pour there, from
+the middle of one of its vias or pads to the middle of one of the rest's:
+
+- on the layer where that way has the least resistance, its length over its
+  width counted along it, through whatever ground the tracks, vias, pads and
+  board edges leave; it is as wide as the loads ask and takes what the necks on
+  its way leave;
+- never over ground another net needs: where two things of that net (vias,
+  pads) that its pours held together would come apart, the strip keeps clear of
+  that net's ground on that layer and another way is looked for. The fills
+  beside it are read with the strip on the board, so a sliver it leaves that
+  is too narrow to fill holds nothing. Ground that joins nothing is free to
+  take;
+- never on a solid plane: a layer whose pours are ground alone, unless
+  `--open-layers` names it. A chain that pours ground as the background of its
+  signal layers knows which those are.
+
+It prints a line a piece (its area and loads, what holds it, the strip or that
+there is no way on any layer) and one `POUR_STRIPS: {...}` line with the same.
+The pours are read from the fill models, so at a neck of just the zone's minimum
+width KiCad's own fill may still decide otherwise; refill the zones and check
+the board as after any step. It needs `scipy` and `shapely`.
+
 ## Deterministic Plan Router (`autoroute.py`)
 
 One of the two ways to route a whole board (the other is the `/plan-pcb-routing`
@@ -2923,26 +2961,22 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    of the dominant rail's layer (`autoroute.shared_rails`; route_planes'
    split, the dominant rail the layer's sheet): a via under each ball joins
    it, where tracks would need ways out of both arrays and across the field
-   between them, the room the signals between the arrays need. Any other net
-   that is not a ground with 5 balls or more on the board's ball arrays, on
-   one array or several (`autoroute.clustered_nets`, `CLUSTER_BALLS`) -- a
-   core's second rail, an I/O bank's supply, a supply no name or pin type
-   reads -- is poured, on a stack that keeps an inner layer no plane takes
-   (`spare_pour_layers`: all of them but one, kept for signals, so a 4-layer
-   board has none and its planes stay as above), in two stages
-   (`autoroute.spread_pours`): first as a REGION of the dominant rail's
-   layer, beside it, so the inner signal layers stay clean; then the nets of
-   the balls that layer leaves unserved -- all of them, where the rail layer
-   is not taken -- as LOCAL pours on the inner layers no plane takes
-   (route_planes `--local-layers`: each round its own pads, vias and spines,
-   the rest of the layer bare for the tracks, the layer still priced as a
-   signal layer): on one such layer, then on two, those that interleave least
-   under the arrays together (`pour_layering`), then one net moved at a time
-   while the balls served rise. Each stage, and each spare layer, is taken
-   only when it serves 5 balls more than what came before. Each layering is
-   judged by the pours' outlines as drawn, a rule area that forbids pours
-   read as no pour (`autoroute.pour_coverage`), and the decision names the
-   layering kept, or why none, and the balls still unserved. Signals are kept off
+   between them, the room the signals between the arrays need. The board's
+   other SUPPLIES are poured as designers pour them (`poured_supplies`): a net
+   with a capacitor to a ground, no reference (a divider's, or one whose chip
+   pins are reference pins), with as many pads as the stack asks (17 on 4
+   layers, 10 on 6, 6 on 8) in more than two groups that straight tracks on
+   the pads' own layer join. Each goes on the layer where the whole costs least
+   (`autoroute.spread_pours`, a search in a process of its own; the price is
+   `rail_layers`'): the dominant rail's layer, or on a stack that keeps an
+   inner layer no plane takes a spare one, as a LOCAL pour or the whole layer
+   given over to the rails. A rail's BODY is the piece of its pour its source
+   stands on (`rail_sources`: the coil, the regulator's output, the
+   connector's pin); what stands apart from it pays for a join as wide as the
+   current of the pads beyond it asks, with the vias that carries, and a neck
+   one via would close joins nothing. A rail no layer holds in one piece at a
+   price better than its tracks' is left to them (a `planes` decision names the
+   layers, the rails left and the price). Signals are kept off
    them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
@@ -3093,6 +3127,21 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    `place_fanout_clearance.py` runs again. The board with fewer shorts, then
    fewer dropped escapes, is kept; a dropped ball is routed from the bare ball
    by the route step (#1521).
+4'. **Every other layer** (`autoroute.pour_other_layers`): each layer no plane
+   takes is poured too, outer and inner, once the arrays' balls have their
+   vias and before anything else is routed (after a kept bus step round its
+   copper, none of it moved). Ground is each layer's background. A rail has
+   ground of its own on an outer layer where two of its surface pads or more
+   stand, which the fill then joins with no via, and on an inner one where the
+   rail layer leaves some of its pads off the piece its source stands on. Such
+   a pour takes nothing from the signals: they route as over a bare layer, the
+   fill gives way to them, and what a track cuts off is joined through the
+   net's vias on another layer. So the rails' own layer is opened to the
+   signals from here on as well; the ground planes keep the price they have
+   (closed until the route step's later passes, or after a kept bus step
+   `PLANE_FALLBACK_COST`). While the arrays are fanned out it is still
+   closed: a fanout all in channels that loses one ball gives way whole to one
+   of vias.
 5. **Diff pairs**: name-detected pairs routed first with `route_diff.py`, but
    for a pair the bus step handed on routed. A
    pair net the step leaves in a track or via DRC violation (by `check_drc`,
@@ -3134,6 +3183,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
    budget and the pass graded and kept as one.
+
+7. **Strips** (`pour_strips.py`, below): the tracks cut the pours up, and which
+   pieces there are is known once they are laid. A piece of a pour held by less
+   than its loads ask gets a strip of ground to the rest of its net, on any
+   layer but the ground planes. No copper moves. The board with the strips is
+   kept where neither its open nets nor its violations grow.
 
 A step that fails is skipped and the chain continues from the last good board.
 
