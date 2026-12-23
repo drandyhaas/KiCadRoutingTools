@@ -719,8 +719,12 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
     # Honor a per-pad local clearance override (fiducial keep-clear rings etc.)
     # unless an explicit same-net override was supplied.
     if clearance_override is None:
-        # A pad override REPLACES the resolved value (KiCad, measured).
-        clearance = config.pad_override_clearance(clearance, pad)
+        # A pad override REPLACES the resolved value (KiCad, measured); the
+        # via's DRILL keeps the board's copper-to-hole floor off the pad all
+        # the same, as the signal maps hold it.
+        from obstacle_map import _via_hole_copper_floor
+        clearance = max(config.pad_override_clearance(clearance, pad),
+                        _via_hole_copper_floor(config))
     margin = config.via_size / 2 + clearance + config.grid_step / 2
     if getattr(pad, 'polygons', None):
         _block_custom_pad_polys(obstacles, pad, coord, margin, via_mode=True)

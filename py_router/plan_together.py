@@ -1514,13 +1514,22 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     # The present price grows a round at a time and a shared cell's history a step a round: two routes that each
     # need the other's ground give way through the history, not through a price too high to cross.
+    # A LATER PASS GOES ON AT THE PRICE THE ROUTES SETTLED AT: that price is what holds them apart. Begun again at the
+    # first price, a route asked again for a supply via beside it leant on its neighbours, those on theirs, and the
+    # settled plan came undone: 2 routes on shared ground, then 45, 146, 190 in three rounds of the pass after, which
+    # had eight to rebuild what forty had made.
+    price = [0.5]
+
     def negotiate(first, floor=None):
         """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time.
         `floor`: the routes the pass before left on shared ground -- a later pass is held to STALL_LATE rounds with no
         fewer than that. Measured on a board whose routes could not all be settled: each of three later passes ran
         its 25 rounds or more about the same 31-38 routes the first pass had left, 130 s a pass, while the few new
         supply vias it was for gave way in the first rounds"""
-        pf = 0.5
+        pf = price[0]
+        best = None                 # (A PASS HANDS ON ITS BEST ROUND, not its last -- the routes on shared ground, the
+                                    # price and the routes then, the latest of equals: two routes no price could part
+                                    # pushed eighteen others onto shared ground in the twelve rounds after it)
         low, low_at = None, 0       # (the fewest routes on shared ground a round has left, and when)
         if floor is not None:
             low = floor
@@ -1561,10 +1570,20 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             n_on = sum(1 for s in starts if s['path'] and shared(s))
             if low is None or n_on < low:
                 low, low_at = n_on, it
+            if best is None or n_on <= best[0]:
+                best = (n_on, pf, [(s, s['path'], s['full']) for s in starts])
             log(f"  plan round {rep['rounds']}: {len(todo)} route(s) found, {n_sh} shared cell(s), {n_x} of them on "
                 f"another route's line, {sum(1 for s in starts if s['path'] and shared(s))} route(s) on shared "
                 f'ground, {time.time() - t0:.1f} s')
             pf *= 1.3
+        if best is not None:
+            price[0] = best[1]
+            for s, path, full in best[2]:
+                if s['path'] is not path:
+                    stamp(s, -1)
+                    s['path'], s['full'] = path, full
+                    if path:
+                        stamp(s, +1)
 
     def legs_of(s, path):
         """a route's legs as ways on the router's grid, each with the points of the net's copper it begins at and
