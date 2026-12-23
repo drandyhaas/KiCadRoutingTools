@@ -15,6 +15,7 @@ import math
 
 import numpy as np
 
+from held import Held
 from one_parties import NONE, SHUT
 
 
@@ -55,40 +56,11 @@ class Wide:
 class Kept:
     """THE ANSWERS OF ONE PAIR'S QUESTIONS AT ONE END (Pairs.together) as long as it is asked: what each says of the rim, `rim` {question: ..}, small, for
     good -- by that alone the most are ruled out --, and the whole of it, by which a way is traced back, tens of megabytes on a long row, of the last ones asked
-    as far as HELD bytes go. One dropped is asked again and says the same"""
+    as far as HELD bytes go"""
     HELD = 1 << 27
 
     def __init__(self):
-        self.rim, self._whole, self._held = {}, collections.OrderedDict(), 0
-
-    def whole(self, key, ask):
-        if key in self._whole:
-            self._whole.move_to_end(key)
-            return self._whole[key][0]
-        got = ask()
-        self._whole[key] = got, bytes_of(got)
-        self._held += self._whole[key][1]
-        while self._held > self.HELD and len(self._whole) > 1:
-            self._held -= self._whole.popitem(last=False)[1][1]
-        return got
-
-
-def bytes_of(got):
-    """the bytes of the arrays in `got`, lists and dictionaries of them, each once"""
-    seen, todo, n = set(), [got], 0
-    while todo:
-        o = todo.pop()
-        if isinstance(o, np.ndarray):
-            while isinstance(o.base, np.ndarray):
-                o = o.base
-            if id(o) not in seen:
-                seen.add(id(o))
-                n += o.nbytes
-        elif isinstance(o, (list, tuple)):
-            todo += o
-        elif isinstance(o, dict):
-            todo += o.values()
-    return n
+        self.rim, self.whole = {}, Held(self.HELD)
 
 
 class Walk:

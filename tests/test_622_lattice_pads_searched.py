@@ -27,6 +27,9 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
 13. a way asked for with the pads that are to hang on it costs what the cheapest tree of the two does, found one step at a time, and traces back to it.
 14. a pad that sees no via's place by a straight line walks to one along the lattice, on its own layer, round what stands in between: its copper is in the way of others and theirs
     in its; where the straight track is the shorter it takes that; what the walk puts off it pays for, or goes round where that costs less.
+15. the pads of a net no pour joins (OS.Tie) hang on each other: one goes out toward the net's pads elsewhere, the others end on what stands of it, a bare pad with no
+    via among it; none goes out where the net has no pad elsewhere; one that finds no way to the rest goes out itself and pays for the join left to the later steps;
+    a pad of another part has its one via and its way on hangs like a ball.
 """
 import os
 import sys
@@ -794,6 +797,43 @@ for free in ([(5, 9)], [(5, 9), (2, 2)]):
         check('14. the gap held by a via with no other place: it does not stand there', not ok or apart(s), (ok, s.way))
     else:
         check('14. ...by one that has another: both are laid, neither in the other\'s way', ok and apart(s) and s.way['b'][2] == 2 * 11 + 2 and s.way['C'][2] == 8 * 11 + 4, (ok, s.way))
+
+
+# ---- 15: a net no pour joins, tied together
+def tied(at, to=None, shut=(), whole=False, pads=(), others=()):
+    """balls of net 7 at `at`, its next pad at `to` (mm), laid as one Tie; `pads` [(name, (x, y), its places)] of other parts, their ways on by it"""
+    S = side(shut=shut)
+    t = OS.Tie(S, np.array([0.0 if to is None else 0.2 * float(np.hypot(S.xy(int(c))[0] - to[0], S.xy(int(c))[1] - to[1])) for c in S.edge]), whole, 0.2)
+    for name, q in zip('ABDEG', at):
+        S.agents.append(ball(S, name, 7, q, flat=True))
+        S.agents[-1].tie = t
+    S.agents += [o(S) for o in others]
+    its = [pad(S, name, 7, q, places) for name, q, places in pads]
+    for name, _q, _places in pads:
+        its.append(way_on(S, 'on' + name, name, whole=whole, to=to))
+        its[-1].tie = {S: t}
+    s = OS.Search([S], [], {}, [], log=mute, pads=its)
+    s.pen, s.cu = True, {}
+    return s, s.turns(lim=100)
+
+
+roots = lambda s: {k for k, w in s.way.items() if k[:2] != 'on' and s.others[k].side.name == 'S' and w[3] is None}      # noqa: E731
+even = lambda s: all(abs(s.own(k) - s.way[k][0]) < 1e-9 for k in s.way)         # noqa: E731
+s, ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+check('15. two balls: one goes out, the other ends on its bare pad, no via between them', ok and apart(s) and roots(s) == {'A'} and s.way['B'][2] is None and s.way['B'][4][-1] == (0, 3 * 11 + 5), s.way)
+check('15. ...the first pays the way on, the second its steps', abs(s.own('A') - 5 * 0.2 - 0.2 * float(np.hypot(2, 6))) < 1e-9 and abs(s.own('B') - 4 * 0.2) < 1e-9 and even(s), (s.own('A'), s.own('B')))
+s.off('A')
+check('15. ...with the first gone the other hangs on nothing', s.adrift('B'), s.way)
+s, ok = tied([(3, 5), (5, 5), (7, 5)], to=(5.0, -6.0))
+check('15. three in a line: each to the next', ok and apart(s) and [s.way[k][3] for k in 'ABD'] == [None, 'A', 'B'] and s.way['D'][0] < 0.4 + 1e-9, s.way)
+s, ok = tied([(3, 5), (7, 5)], whole=True)
+check('15. no pad elsewhere: none goes out, one stands for nothing', ok and s.way['A'][0] == 0.0 and s.way['A'][4] == [(0, 3 * 11 + 5)] and s.way['B'][3] == 'A' and even(s), s.way)
+s, ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0), shut={(r, 5 * 11 + j) for r in (0, 1) for j in range(11)})
+check('15. no way to each other: the second goes out too, and pays the join it leaves, two vias and its length', ok and roots(s) == {'A', 'B'} and even(s)
+      and abs(s.own('B') - (5 * 0.2 + 0.2 * float(np.hypot(2, 6)) + 2 * s.VIA + 0.2 * float(np.hypot(4, 0 + 5)))) < 1e-9, (s.own('B'), s.way))
+s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
+check('15. a pad of another part: its via, and from there on to the ball', ok and apart(s) and s.way['C'][2] is not None and s.way['A'][2] is None and even(s)
+      and (s.way['onC'][8] == 'A') != (s.way['A'][3] in ('C', 'onC')), s.way)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

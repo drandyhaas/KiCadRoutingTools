@@ -119,11 +119,22 @@ class On:
     """THE WAY ON of party `of`, a ball's, a pin's or a pad's whose net no pour joins, or none where its via stands: from its via, on any layer, out of the side or to other copper
     of its net that has one -- a via shut in on every layer serves nobody. `whole`: every pad of its net is a party of
     the search: hanging together they are all there is. `run` {side: [row, edge point]} what is left from there to the net's next pad elsewhere, in vias"""
-    __slots__ = ('key', 'net', 'of', 'run', 'whole', 'depth', 'num')
+    __slots__ = ('key', 'net', 'of', 'run', 'whole', 'depth', 'num', 'tie')
 
     def __init__(self, key, net, of, run, whole=False, depth=-1.0):
-        self.key, self.net, self.of, self.whole, self.depth, self.num = key, net, of, whole, depth, 0
+        self.key, self.net, self.of, self.whole, self.depth, self.num, self.tie = key, net, of, whole, depth, 0, None
         self.run = {s: np.broadcast_to(v, (s.nl, len(s.edge))) for s, v in run.items()}
+
+
+class Tie:
+    """THE PADS OF ONE NET NO POUR JOINS THAT STAND ON SIDE `side`, balls and pads of other parts, ARE TIED TOGETHER THERE, a tree: each has one way, over all layers, to
+    copper of its net that does not hang on it -- a ball's bare pad is such copper --, or out of the side, on toward the net's pads elsewhere: `run` [row, edge
+    point] what is left from there to the nearest, in vias. One goes out (`whole`: none has to, the net has no pad elsewhere); every further one leaves the later
+    steps one more join to find: its length at `mm` a millimetre, and the two vias of a track laid when the lanes stand (Parties.tied)"""
+    __slots__ = ('side', 'run', 'whole', 'mm')
+
+    def __init__(self, side, run, whole, mm):
+        self.side, self.run, self.whole, self.mm = side, np.broadcast_to(run, (side.nl, len(side.edge))), whole, mm
 
 
 class Parties:
@@ -153,11 +164,13 @@ class Parties:
         """the cheapest choice of agent k: (price, tracks, via, needs, the points of a way out or None); `hangs` False: none that ends
         on another's copper"""
         a = self.others[k]
+        if a.tie is not None and hangs:
+            return self.tied(k)
         s = a.side
         T, V, E = self.maps(s, a.num, a.net)
         best = None
         ok = s.place(a.net)
-        for x, tr, v, needs in a.choices:
+        for x, tr, v, needs in a.choices if a.tie is None else ():
             if needs is not None and not self.bears(needs, a.goal is not None):
                 continue
             c = x + sum(T[r, q] if r < s.nl else 0.0 for r, q in tr) + (max(float(E[1][q]) for _r, q in tr) if tr and self.pen else 0.0)
@@ -189,7 +202,7 @@ class Parties:
                 its = [q for q in s.at_via if any(s.joins or isinstance(self.others[o], Pad) for o in self.vias(s, q, a.net))]
                 if a.goal is not None and a.goal.low:
                     best = self.by_layer(k, best, T, V, E, its)
-                else:
+                elif a.tie is None:
                     e = np.where(a.walk, D[0] + V + self.VIA + a.more + (self.owed(k, a.goal) + self.past(k, None) if a.goal is not None else 0.0), SHUT)
                     e[its] = SHUT
                     c = int(e.argmin())
@@ -216,6 +229,143 @@ class Parties:
                     lean = at if v is None and at is not None and a.goal is None else None
                     best = (x, self.bare(s, pts, a.start), v, lean, pts, None if lean is not None else at)
         return best
+
+    def tie_of(self, k):
+        """the Tie party k is laid by, None where it is by none: a ball's own; a way on's, by the side its piece stands on"""
+        a = self.others.get(k)
+        if not isinstance(a, On):
+            return getattr(a, 'tie', None)
+        at = self.piece(a.of) if a.tie else None
+        return a.tie.get(at[0]) if at is not None and at != OUT else None
+
+    @staticmethod
+    def pad_ways(s, b):
+        """[(point of row 0, price, points)]: how a track of its own net comes on to ball b's bare pad on side s: from that point back over the pad's own to the ball"""
+        out = []
+        for c, x, before, _open in b.start:
+            if before:
+                out.append((c, x, tuple(before[::-1])))
+                continue
+            i, j = divmod(c, s.nj)
+            out += [(c + d, float(s.go[w, 0, i, j]), (c,)) for w, (d, ok) in enumerate(((s.nj, i + 1 < s.ni), (-s.nj, i > 0), (1, j + 1 < s.nj), (-1, j > 0))) if ok and s.go[w, 0, i, j] < NONE]
+        return out
+
+    def tied_near(self, t, net, but):
+        """[n, 2] mm: where the parties of `net` in Tie t stand that are laid and not among `but`"""
+        s, got = t.side, []
+        for o in self.parties[net]:
+            if o not in but and self.way.get(o) is not None:
+                b = self.others[o]
+                if getattr(b, 'tie', None) is t:
+                    got.append(s.xy(b.start[0][0]))
+                got += [s.xy(cu[1]) for s2, cu in self.cu[o][0] if s2 is s and cu[1] is not None]
+        return np.array(got, float).reshape(-1, 2)
+
+    def join_later(self, t, near, q):
+        """what the join left to the later steps costs between a way out that ends at the points `q` [n, 2] and what stands of its net (tied_near)"""
+        return 2 * self.VIA + t.mm * np.hypot(q[:, None, 0] - near[None, :, 0], q[:, None, 1] - near[None, :, 1]).min(1) if len(near) else np.zeros(len(q))
+
+    def owes(self, k):
+        """join_later of party k as it is laid: none of the first of its Tie that goes out, whoever hangs on another"""
+        t, a = self.tie_of(k), self.others[k]
+        roots = lambda o: self.way.get(o) is not None and self.tie_of(o) is t and self.way[o][8 if isinstance(self.others[o], On) else 3] is None \
+            and (not isinstance(self.others[o], On) or self.way[o][4] is not None)         # noqa: E731
+        if t is None or not roots(k) or k == min((o for o in self.parties[a.net] + self.ons[a.net] if roots(o)), key=str):
+            return 0.0
+        of = a.of if isinstance(a, On) else k
+        return float(self.join_later(t, self.tied_near(t, a.net, {of, *self.hang(of)}), np.array([t.side.xy(self.way[k][4][-1][1])], float))[0])
+
+    def tied_own(self, k, w):
+        """what way w of party k of a Tie costs by itself (Search.own): its steps, its via, what is left past the edge or to find later"""
+        t = self.tie_of(k)
+        s, pts, o = t.side, list(w[4]), w[8] if isinstance(self.others[k], On) else w[3]
+        x, tail = 0.0, w[10] if isinstance(self.others[k], On) else w[6]
+        if tail:
+            pts = pts[:-len(tail)]
+            x = min(x_ for c, x_, q in self.pad_ways(s, self.others[o]) if (0, c) == pts[-1] and q == tail)
+        if len(pts) > 1:
+            x += self.walked(s, pts, getattr(self.others[k], 'start', ()))
+        if o is None and not t.whole:
+            x += float(t.run[pts[-1][0], int(np.flatnonzero(s.edge == pts[-1][1])[0])])
+        return x + (self.VIA if w[2] is not None else 0.0) + self.owes(k)
+
+    def tied_alone(self, k):
+        """the least party k of a Tie could pay, with nobody in its way: to the nearest pad of its net on that side, or out"""
+        a, t = self.others[k], self.tie_of(k)
+        s, on = t.side, isinstance(a, On)
+        T, c = np.zeros((s.nl, s.n)), self.piece(a.of)[1] if on else None
+        T[0][(s.whose != 0) & (s.whose != a.num)] = SHUT
+        D = s.reach([(c, 0.0, [], [])] if on else a.start, T, np.where(np.arange(s.n) == c, 0.0, SHUT) if on else np.where(s.place(a.net), self.VIA, SHUT))
+        its = [b for o, b in ((o, self.others[o]) for o in self.parties[a.net] if o != (a.of if on else k)) if getattr(b, 'tie', None) is t]
+        if t.whole:
+            out = 0.0 if not its else SHUT
+        else:
+            out = float((D[:, s.edge] + t.run).min()) if on or a.goal is None else float((D[0, s.edge] + a.goal.run).min())
+        return min([out] + [float(D[0, q]) + x for b in its for q, x, _tail in self.pad_ways(s, b)])
+
+    def tied(self, k, at=None):
+        """the cheapest way of party k of a Tie, as Parties.other has them -- (price, tracks, via, whom it hangs on, points, None or its way to a pad close by, the points of
+        that one's bare pad it ends in) -- or, `at` (side, place): of the way on from the via there, as Parties.onward, those points with it"""
+        a, t = self.others[k], self.tie_of(k)
+        s, of = t.side, a.of if at is not None else k
+        T, V, E = self.maps(s, a.num, a.net, True)
+        if at is None:
+            start = a.start
+            V = np.where(s.place(a.net), V + self.VIA, SHUT)
+            V[[q for q in s.at_via if self.vias(s, q, a.net)]] = SHUT           # (a via of its net there: it hangs on that, below)
+        else:
+            start, V = [(at[1], 0.0, [], [])], np.full(s.n, SHUT)
+            V[at[1]] = 0.0
+        D = s.reach(start, T, V, E=E)
+        self.asked += 1
+        if at is not None and (s.edge == at[1]).any():
+            D[:, at[1]] = np.minimum(D[:, at[1]], 0.0)          # (its via on the rim itself: no step leads in there)
+        hung, best = {k, of, *self.hang(of)}, None
+        for o in self.parties[a.net] + self.ons[a.net]:
+            if o in hung or self.way.get(o) is None:
+                continue
+            on = [(float(D[r, c]), r, c, ()) for s2, cu in self.cu[o][0] if s2 is s
+                  for r, c in [q for q in cu[0] if q[0] < s.nl] + ([(r, cu[1]) for r in range(s.nl)] if cu[1] is not None else [])]
+            if getattr(self.others[o], 'tie', None) is t:
+                on += [(float(D[0, c]) + x, 0, c, tail) for c, x, tail in self.pad_ways(s, self.others[o])]
+            x, r, c, tail = min(on, default=(SHUT, 0, 0, ()))
+            if x < (NONE if best is None else best[0] - 1e-12):
+                best = x, r, c, o, tail
+        # (out: the one way the net has from here -- or one more, and a join left to the steps after)
+        near = self.tied_near(t, a.net, hung)
+        if at is None and a.goal is not None:
+            w = self.other(k, hangs=False)
+            if w is not None:
+                x = w[0] + float(self.join_later(t, near, np.array([s.xy(w[4][-1][1])], float))[0])
+                if best is None or x < best[0] - 1e-12:
+                    return (x, *w[1:3], None, *w[4:6], ())
+        elif t.whole:
+            x = float(self.join_later(t, near, np.array([s.xy(start[0][0])], float))[0])
+            if best is None or x < best[0] - 1e-12:
+                best = x, None, start[0][0], None, ()
+        else:
+            e = D[:, s.edge] + t.run
+            if at is None and not a.flat:
+                e[0] = SHUT
+            if best is None or float(e.min()) < best[0]:
+                e = e + self.join_later(t, near, np.array([s.xy(int(c)) for c in s.edge], float))
+                r, i = divmod(int(e.argmin()), e.shape[1])
+                if e[r, i] < (NONE if best is None else best[0] - 1e-12):
+                    best = float(e[r, i]), r, int(s.edge[i]), None, ()
+        if best is None:
+            return None
+        x, r, c, o, tail = best
+        # (it stands there already: a net with all its pads here, a via on the rim)
+        pts, via = ([(r or 0, c)], None) if r is None or at is not None and c == at[1] else s.trace(start, D, T, V, r, c, E)
+        way = pts + [(0, q) for q in tail]
+        if at is not None:
+            return x, pts[1:], None, None, way, None, (of,) + ((o,) if o is not None else ()), at, o, way[-1], tail
+        return x, self.bare(s, pts, start) if len(pts) > 1 else [], via, o, way, None, tail
+
+    def tie_copper(self, k, w):
+        """[(side, copper)] of way w of a ball that is tied: no obstacle to its own net but by its via's hole"""
+        s, v, none = self.others[k].side, w[2], np.zeros(0, np.int64)
+        return [(S2, c + (none if v is None else c[3][1] if S2 is not s else np.setdiff1d(s._off([v], s.vv), [v]),)) for S2, c in s.shadows(w[1], v, self.others[k].net)]
 
     def by_layer(self, k, best, T, V, E, not_at=()):
         """the cheapest way of party k by a via (none on the places `not_at`) and on along another layer out of its side to the via at its pad close by
@@ -501,6 +651,8 @@ class Parties:
                 k = w[3]
             elif w[2] is None:
                 return OUT
+            elif getattr(a, 'tie', None) is not None:
+                return a.side, a.start[0][0]
             else:
                 s = a.ways[w[6]][1] if isinstance(a, Pad) else a.side
                 left = s.pour.get(a.net)
@@ -535,6 +687,9 @@ class Parties:
         at = self.piece(a.of)
         if at is None:
             return None
+        if self.tie_of(k) is not None:
+            # (a pad that hangs on another has its way by that)
+            return self.tied(k, at) if self.way[a.of][3] is None else (0.0, (), None, None, None, None, (a.of,), at, None, None, ())
         got = self.hangs(a.net, at, k)
         if self.goes_on(a, got):
             # (it hangs on the ways on that lead out, all of them -- or, where they are the whole net, on every one that holds them together)
@@ -639,10 +794,20 @@ class Parties:
             a = self.others[k]
             if any(self.way.get(o) is None for o in w[6]) or self.piece(a.of) != w[7]:
                 return True
+            if self.tie_of(k) is not None:
+                return w[8] is not None and not self.meets_at(w[7][0], w[8], w[9])
             if w[8] is not None and not any(s2 is w[7][0] and (w[9] in cu[0] or cu[1] == w[9][1]) for s2, cu in self.cu[w[8]][0]):
                 return True
             return not self.goes_on(a, self.hangs(a.net, w[7]))
+        if self.others[k].tie is not None:
+            return w[3] is not None and not self.meets_at(self.others[k].side, w[3], w[4][-1])
         return w[3] is not None and w[4] is not None and (w[4][-1][1] not in self.trunk(w[3]) or self.side_of(w[3]) is not self.others[k].side)
+
+    def meets_at(self, s, o, p):
+        """whether point `p` (row, place) of side s is on party o's copper: its track, its via, its bare pad"""
+        b = self.others[o]
+        return self.way.get(o) is not None and (getattr(b, 'tie', None) is not None and b.side is s and p == (0, b.start[0][0])
+                                                or any(s2 is s and (p in cu[0] or cu[1] == p[1]) for s2, cu in self.cu[o][0]))
 
     def apart(self):
         """A VIA OF ITS OWN FOR EACH PARTY THAT HANGS ON ANOTHER'S COPPER, where one stands in nobody's way: a supply pin shares while the
@@ -651,7 +816,7 @@ class Parties:
         for k in sorted((k_ for k_, w in self.way.items() if k_ in self.others and w is not None and w[3] is not None and w[4] is not None),
                         key=lambda k_: (-self.chain(k_), str(k_))):
             w0, cu0 = self.way[k], self.cu[k][0]
-            if self.others[k].side.joins and not self.leans.get(k):
+            if self.others[k].side.joins and self.others[k].tie is None and not self.leans.get(k):
                 self.off(k)
                 w = self.other(k, hangs=False)
                 cu = None if w is None or w[2] is None else self.copper(k, w)

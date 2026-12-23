@@ -15,12 +15,14 @@ import time
 
 import numpy as np
 
+from held import Held
 from one_buses import Buses
 from one_pairs import Pairs
-from one_parties import NONE, OUT, SHUT, Hang, On, Out, Pad, Parties, seg_near  # noqa: F401
+from one_parties import NONE, OUT, SHUT, Hang, On, Out, Pad, Parties, Tie, seg_near  # noqa: F401
 
 WAYS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 DIAG = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+CASTS, CAST = 1 << 25, 800            # (the bytes the shadows of the ways past one edge are kept in, and what one takes beside its points: held.Held)
 
 
 class Side:
@@ -230,10 +232,12 @@ class Side:
                 hole = w[4] if len(w) > 4 else np.setdiff1d(self._off([v], self.vv), [v]) if v is not None else np.zeros(0, np.int64) if len(tr) else sv
                 self.of_net[mine][a] = (st, np.setdiff1d(sv, hole), set(hole.tolist()), p, len(w) > 4)
         else:
-            for x in st.tolist():
-                self.Ot[x].discard(a)
-            for x in sv.tolist():
-                self.Ov[x].discard(a)
+            for of, at in ((self.Ot, st), (self.Ov, sv)):
+                for x in at.tolist():
+                    its = of[x]
+                    its.discard(a)
+                    if not its:
+                        del of[x]           # (a point nobody casts a shadow on any more is a set in the memory all the same)
             if v is not None:
                 self.at_via[v].pop(a, None)
             self.of_net[self.own(a) if self.own is not None else net].pop(a, None)
@@ -451,12 +455,13 @@ class Agent:
     None)], `flat`: it may also run out on its own layer from `start`; `walk` (bool [c]): or on its own layer to a via on any of these
     places, `more` ([c]) what one costs there above a via's price; `serves`: the balls it serves (told on); `goal` (a Goal): it is served when it gets THERE, on its own layer all the way,
     not when it gets out"""
-    __slots__ = ('key', 'net', 'side', 'choices', 'flat', 'start', 'serves', 'depth', 'goal', 'num', 'walk', 'more')
+    __slots__ = ('key', 'net', 'side', 'choices', 'flat', 'start', 'serves', 'depth', 'goal', 'num', 'walk', 'more', 'tie')
 
     def __init__(self, key, net, side, choices, flat=False, start=(), serves=(), depth=0.0, goal=None, walk=None, more=0.0):
         self.key, self.net, self.side, self.choices, self.flat, self.start, self.serves, self.depth = key, net, side, choices, flat, start, serves, depth
         self.walk, self.more = walk, more
         self.goal, self.num = goal, 0           # (num: whose points it may stand on that are one party's alone, Side.whose)
+        self.tie = None             # (a Tie: it is laid with the others of its net on its side)
 
 
 class Goal:
@@ -473,7 +478,7 @@ class Goal:
     def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None, room=None):
         self.out, self.theirs, self.low, self.room = out, theirs, low or {}, room
         self.layer, self.run, self.at, self.gap, self.points, self.end, self.far, self.sides = layer, run, at, gap, points, end, far, sides
-        self._cast = {}
+        self._cast = Held(CASTS, CAST)
 
     def goes(self, way):
         """([(layer, its points in mm)], the via at the pad or None) of the copper beyond the edge by `way`; None: the via at the pad alone"""
@@ -485,12 +490,12 @@ class Goal:
 
     def casts(self, way):
         """[(side, its shadow there)] of that copper"""
-        if way not in self._cast:
+        def ask():
             its, via = self.goes(way)
             xy, on = [q for _L, pts in its for q in pts], [L for L, pts in its for _q in pts]
             got = [(S2, S2.cast(S2, bars, X2, Y2, xy, on, via, 0.1, True)) for S2, bars, X2, Y2 in self.sides]
-            self._cast[way] = [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
-        return self._cast[way]
+            return [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
+        return self._cast(way, ask)
 
     def stands(self, way):
         """(layer, its place in the bus's order at the source, at the parts) by `way`"""
@@ -537,7 +542,7 @@ class Through:
 
     def __init__(self, side, into, at, run, out, link, line=None, sides=(), passing=None):
         self.passing = passing              # (one_sides.Passing: the way from the source to this part's near face)
-        self.line, self.sides, self._cast = line, sides, {}
+        self.line, self.sides, self._cast = line, sides, Held(CASTS, CAST)
         self.side, self.into, self.at = side, np.asarray(into), np.asarray(at, float)
         self.run, self.out, self.link = run, np.asarray(out), link
         # (the first step in from the near face: which way, and the point it comes to)
@@ -555,11 +560,12 @@ class Through:
         """[(side, its shadow there)] of the copper between the two parts, from the place out `o` to the end `b` on layer L"""
         if self.line is None:
             return []
-        if (L, o, b) not in self._cast:
+
+        def ask():
             xy = self.line(o, b)
             got = [(S2, S2.cast(S2, bars, X2, Y2, xy, [L] * len(xy), None, 0.1, True)) for S2, bars, X2, Y2 in self.sides]
-            self._cast[(L, o, b)] = [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
-        return self._cast[(L, o, b)]
+            return [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
+        return self._cast((L, o, b), ask)
 
     def walked(self, pts):
         s, x = self.side, self.step
@@ -918,7 +924,6 @@ class Search(Parties, Pairs, Buses):
         for s in sides:
             s.own = lambda a: self.others[a].net if a in self.others else None
         self.off_grid = {}                              # agent -> its copper on no lattice (loose)
-        self._sets = {}
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
         self.bar = min((a.cast[0][1][0] for a in pads if isinstance(a, Pad)), default=0.0)        # (mm between two such lines)
@@ -1104,6 +1109,8 @@ class Search(Parties, Pairs, Buses):
         if isinstance(a, On):
             none = np.zeros(0, np.int64)
             return [(s, c + (none,)) for s, c in (w[7][0].shadows(w[1], None, a.net) if w[1] else ())]
+        if a.tie is not None:
+            return self.tie_copper(k, w) + [(S2, ([], None, a.net, sh, np.zeros(0, np.int64))) for S2, sh in self.beyond(k, w)]
         # (a via a party walked to is its own alone, no neighbour's of its net)
         out = a.side.shadows(w[1], w[2], a.net if w[4] is None or a.side.joins else (k,))
         return out + [(S2, ([], None, None, sh)) for S2, sh in self.beyond(k, w)]
@@ -1174,15 +1181,12 @@ class Search(Parties, Pairs, Buses):
         """the agents whose own copper stands in the shadows `casts`: copper past the edge is on no lattice's points, so whoever stands
         beside it does not find it there; it asks them"""
         got = set()
-        for S2, sh in casts:
-            if id(sh) not in self._sets:
-                self._sets[id(sh)] = sh, set(sh[0].tolist()), set(sh[1].tolist())       # (the shadow with them: its id stays its own)
-            _sh, tr, vi = self._sets[id(sh)]
-            for o in {o for x in tr if x in S2.Ot for o in S2.Ot[x]} | {o for x in vi if x in S2.Ov for o in S2.Ov[x]}:
-                if o != but and o not in got and self.net(o) != self.net(but) and any(s is S2 and (any(r * s.n + c in tr for r, c in t) or v is not None and v in vi)
-                                                     for s, (t, v, *_w) in self.cu[o][0]):
-                    got.add(o)
-        return got
+        for S2, (st, sv) in casts:
+            for x in st[S2.Nt[st] > 0].tolist():
+                got |= S2.on[x]
+            for x in sv[S2.Nv[sv] > 0].tolist():
+                got |= S2.at_via[x].keys()
+        return {o for o in got if o != but and self.net(o) != self.net(but)}
 
     def set_(self, k, w, cu=None):
         cu = cu or self.copper(k, w)
@@ -1232,7 +1236,7 @@ class Search(Parties, Pairs, Buses):
             return f
         f = self.crosses(k, w)
         for s, (tr, v, net, *_sh) in cu:
-            f |= s.foes(tr, v, net, (k,), isinstance(a, On), None if a is None else a.net)
+            f |= s.foes(tr, v, net, (k,), isinstance(a, On) or a is not None and a.tie is not None, None if a is None else a.net)
         return f
 
     # ---- first: everybody takes the cheapest, sharing priced up round by round
@@ -1267,9 +1271,9 @@ class Search(Parties, Pairs, Buses):
                     self.others[k].H[self.way[k][6]] += 1.0 / (1 + len(self.foes(k, self.way[k], self.cu[k][0])))
                 for s, (tr, v, net, *_sh) in self.cu[k][0]:
                     for x in {r_ * s.n + c for r_, c in tr}:
-                        if len(s.Ot[x]) > 1:
+                        if len(s.Ot.get(x, ())) > 1:
                             s.Ht[x] += 1.0 / len(s.Ot[x])
-                    if v is not None and len(s.Ov[v]) > 1:
+                    if v is not None and len(s.Ov.get(v, ())) > 1:
                         s.Hv[v] += 1.0 / len(s.Ov[v])
             nl = sum(k in self.lanes for k in hot)
             self.log(f'  ONE SEARCH round {r}: sharing {nl} lanes, {len(hot) - nl} others; with no way {len(none)}; {self.told()}; {time.time() - self.t0:.0f} s', flush=True)
@@ -1457,11 +1461,15 @@ class Search(Parties, Pairs, Buses):
                 x += self.walked(s, w[7][1], ()) + float(a.on[s][1][v])
             return x + (self.VIA if v is not None and min(self.vias(s, v, a.net), key=str) == k else 0.0)
         if isinstance(a, On):
+            if w[4] is not None and self.tie_of(k) is not None:
+                return self.tied_own(k, w)
             return 0.0 if w[4] is None else self.walked(w[7][0], w[4], ()) + (float(a.run[w[7][0]][w[9][0], int(np.flatnonzero(w[7][0].edge == w[9][1])[0])]) if w[8] is None else 0.0)
+        if a.tie is not None and w[5] is None:
+            return self.tied_own(k, w)
         if w[4] is None:
             return min(x for x, tr, v, needs in a.choices if (tuple(tr), v, needs) == (tuple(w[1]), w[2], w[3]))
         low = w[5] is not None and len(w[5]) > 2
-        return self.walked(a.side, w[4], a.start) + (float((a.goal.low[w[5][2]][0] if low else a.goal.run)[w[5][1]]) if w[5] is not None else 0.0) \
+        return (self.owes(k) if a.tie is not None else 0.0) + self.walked(a.side, w[4], a.start) + (float((a.goal.low[w[5][2]][0] if low else a.goal.run)[w[5][1]]) if w[5] is not None else 0.0) \
             + (self.VIA + (0.0 if np.isscalar(a.more) else float(a.more[w[2]])) + (self.owed(k, a.goal, True, low) if a.goal is not None else 0.0) if w[2] is not None else 0.0)
 
     @staticmethod
@@ -1515,7 +1523,8 @@ class Search(Parties, Pairs, Buses):
         again at most: of 31 tries that were kept 30 took no more. `only`: those moved since the whole was last made so; the rest have had their turn"""
         best, kept, n = self.total(), 0, 0
         x0 = best
-        mine = list(self.lanes) + [k for k, a in self.others.items() if isinstance(a, Agent) and a.goal is not None and self.way.get(k) is not None]
+        mine = list(self.lanes) + [k for k, a in self.others.items() if self.way.get(k) is not None
+                                   and (isinstance(a, Agent) and a.goal is not None or self.tie_of(k) is not None and self.way[k][4] is not None)]
         alone = {k: self.alone(k) for k in mine}
         tried, moved, pays = {}, {}, None
         # {lane: (gains so far, what it paid, whom its try touched)}, {who: the gain that moved it last}
@@ -1573,6 +1582,8 @@ class Search(Parties, Pairs, Buses):
         """what lane k, or party k on its way to a pad, would pay with nobody there"""
         if k in self.others:
             a = self.others[k]
+            if self.tie_of(k) is not None:
+                return self.tied_alone(k)
             T = np.zeros((1, a.side.n))
             T[0][(a.side.whose != 0) & (a.side.whose != a.num)] = SHUT
             D = a.side.reach(a.start, T, None, one=True)[0]
@@ -1591,6 +1602,8 @@ class Search(Parties, Pairs, Buses):
         return SHUT if w is None else w[0]
 
     def crossed_cost(self, k):
+        if k not in self.lanes and getattr(self.others[k], 'goal', None) is None:
+            return 0.0
         st = self.standing(k)
         g = self.gap_of[k] if k in self.lanes else self.others[k].goal.gap
         x = g.under * self.crossed_under(k) if k in self.lanes else 0.0

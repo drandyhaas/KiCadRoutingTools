@@ -303,6 +303,26 @@ def walks(x, S, a, copper):
     return got
 
 
+def tie_net(x, S, n, pads):
+    """{side: OS.Tie} of net `n`, which no pour joins: on every side of an array where two of its parties stand, balls and pads of other parts (`pads`) -- or a ball
+    alone with no pad close by to go to --, its balls told so"""
+    out = {}
+    for s in S.values():
+        balls = [a for a in s.agents if a.net == n]
+        its = {a.key[1] for a in pads if isinstance(a, OS.Pad) and a.net == n and any(w[1] is s for w in a.ways)}
+        if s.joins or not balls or len(balls) + len(its) < 2 and balls[0].goal is not None:
+            continue
+        R, at = s.R, {a.key[1] for a in balls}
+        q = np.array([(p.global_x, p.global_y) for p in x.pcb.nets[n].pads if not (p.component_ref == R.ref and R.ball.get(p.pad_number) in at)
+                      and f'{p.component_ref}.{p.pad_number}' not in its]).reshape(-1, 2)
+        e = np.array([s.xy(int(c)) for c in s.edge])
+        run = FL.STEP_MM * np.hypot(e[:, None, 0] - q[None, :, 0], e[:, None, 1] - q[None, :, 1]).min(axis=1) if len(q) else np.zeros(len(e))
+        out[s] = OS.Tie(s, run + rim_of(x, s), not len(q), FL.STEP_MM)
+        for a in balls:
+            a.tie, a.flat = out[s], True
+    return out
+
+
 def pads_of(x, S, bars, lines):
     """THE PADS OF OTHER PARTS in the sides' areas (`S` {ref: Side}) whose net is no lane's, as parties (OS.Pad), each with its ways at every
     side it stands in (pad_agents) -- and, where their net has no pour, or one that a via here may stand beside, of each of its pieces the way on (OS.On). [party], those the board as it stands
@@ -355,6 +375,7 @@ def pads_of(x, S, bars, lines):
            and a.net not in s.R.plane_nets and len(x.pcb.nets[a.net].pads) > 1}
     for n in sorted({got[k].net for k in live if not got[k].poured} | on_ | beside):
         whole, run = len(here[n]) == len(x.pcb.nets[n].pads), {}
+        ties = {} if n in beside else tie_net(x, S, n, out)
         for R in x.Rs:
             # (as a lane's end it is priced by the way that is left: it leaves by the side its net goes on to)
             s = S[R.ref]
@@ -368,7 +389,11 @@ def pads_of(x, S, bars, lines):
                 continue
             run[s] = FL.STEP_MM * np.hypot(e[:, None, 0] - q[None, :, 0], e[:, None, 1] - q[None, :, 1]).min(axis=1) if len(q) else np.zeros(len(e))
             run[s] = run[s] + rim_of(x, s)
-        out += [OS.On(('on', k), n, k, run, whole) for k in here[n]]
+        # (a ball that is tied has its way on in its own: Tie)
+        ons = [OS.On(('on', k), n, k, run, whole) for k in here[n] if not (k[0] in S and S[k[0]] in ties)]
+        for o in ons:
+            o.tie = ties
+        out += ons
     if dead:
         print('  ONE SEARCH: pads of other parts with no way to a via of their net on the board as it stands -- left to the steps after: '
               + ', '.join(f'{k} ({x.pcb.nets[got[k].net].name})' for k in dead), flush=True)
@@ -533,7 +558,7 @@ def shut_outside(x, S, search, stands, reach=2.0):
     more, lines = (x.rules['via_size'] - trk) / 2, [(*q, trk, L) for L, (seg, _who, _ks) in search.laid().items() for q in seg.tolist()]
     for R in x.Rs:
         s, box = S[R.ref], FL.box_of(R)
-        its = [(a, search.way[a.key]) for a in s.agents if a.flat and a.goal is None and search.way.get(a.key) is not None]
+        its = [(a, search.way[a.key]) for a in s.agents if a.flat and a.goal is None and search.way.get(a.key) is not None and not (a.tie is not None and a.tie.whole)]
         its = [(a, w) for a, w in its if w[4] is not None and w[2] is None and w[3] is None and w[5] is None]
         if not its:
             continue
@@ -633,6 +658,16 @@ def write_back(S, search, names, across={}):
             via = None if w[2] is None or n_ < len(ps) else pt(w[2])
             FL.put(R, '#%d.%s' % (net, num[b].pad_number), {'cost': w[0], 'pts': ps, 'via': via, 'exit': ps[-1], 'on': on_,
                                                             'end': a.goal.end if a.goal is not None and via is not None else None})
+            out.append(num[b].pad_number)
+            continue
+        if a.tie is not None and w[5] is None:
+            # (as far as nobody else's of its net has been, today's arrays keeping one owner a point: the step on to that copper, or on to a bare pad, is drawn)
+            tail = len(w[6])
+            n_ = next((i for i, p in enumerate(ps) if i and had.get(p) == net), len(ps) - tail if tail or w[3] is None or len(ps) < 2 else len(ps) - 1)
+            on_ = [R.xy(ps[n_ + tail - 1 if tail and n_ == len(ps) - tail else n_][1])] if n_ < len(ps) else []
+            had.update((p, net) for p in ps[:n_])
+            v_ = None if w[2] is None or pt(w[2]) not in {p for _L, p in ps[:n_]} else pt(w[2])
+            FL.put(R, '#%d.%s' % (net, num[b].pad_number), {'cost': w[0], 'pts': ps[:n_], 'via': v_, 'exit': ps[n_ - 1], 'on': on_, 'end': None})
             out.append(num[b].pad_number)
             continue
         FL.put(R, '#%d.%s' % (net, num[b].pad_number), {'cost': w[0], 'pts': ps, 'via': None if w[2] is None else pt(w[2]), 'exit': ps[-1],
@@ -789,25 +824,25 @@ class Passing:
     def __init__(self, W, sides, cols=None):
         # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's)
         self.cols = cols
-        self.W, self.sides, self._cast, self._at, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], {}, {}, {}
+        self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], {}
+        self._cast, self._at = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST)
 
     def casts(self, L, p, q):
-        if (L, p, q) not in self._cast:
+        def ask():
             xy = self.W.drawn(L, p, q)
             got = [(S2, S2.cast(S2, bars, X2, Y2, xy, [L] * len(xy), None, 0.1)) for S2, bars, X2, Y2 in self.sides] if xy is not None else []
-            self._cast[(L, p, q)] = [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
-        return self._cast[(L, p, q)]
+            return [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
+        return self._cast((L, p, q), ask)
 
     def crosses(self, L, p, q, round_):
         """{(layer, passage): how many lanes wide it is} on that way"""
-        key = L, p, q, round_
-        if key not in self._at:
+        def ask():
             if L not in self._named:
                 # (every passage of the layer under its one name: named again at every way that goes through it they were a hundred megabytes)
                 seg, _f, _t, wide = self.W.W.passages(self.W.W.like[L])
                 self._named[L] = [((L, tuple(s_) if self.many else g), w_) for g, (s_, w_) in enumerate(zip(np.round(seg, 2).tolist(), wide.tolist()))]
-            self._at[key] = dict(self._named[L][g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
-        return self._at[key]
+            return dict(self._named[L][g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
+        return self._at((L, p, q, round_), ask)
 
     def way(self, L, p, q, round_=False):
         """[n, 2] its turns, both ends with them"""
@@ -1669,7 +1704,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             end = taken[t]
             # (...or by a via, on along another layer to that one: as straight, clear of what stands on that)
             low = {}
-            for L in s.rows[1:s.nl] if end is not None and sum(o.net_id == n for o in R.pads) < 3 else ():
+            for L in s.rows[1:s.nl] if end is not None else ():
                 its = [(o, rr) for o, rr in every_pad if o.net_id != n and (L in o.layers or o.drill or '*.Cu' in o.layers)]
                 over = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == L]
                 on = np.array([FL.STEP_MM * math.hypot(end[1][0] - u[0], end[1][1] - u[1]) if clear(u, end[1], its, over) else OS.SHUT for u in pts])
