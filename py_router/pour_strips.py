@@ -174,13 +174,15 @@ class Board:
             self._room[n, layer] = self._on_raster(m, m.labels > 0) if m.ok else np.zeros(self.shape, bool)
         return self._room[n, layer]
 
-    def groups(self, n, own):
+    def groups(self, n, own, last=None):
         """({thing: its group}, {(layer, label): its group}, {layer: labels}): what net N's fills on OWN, its barrels and
-        its vias on pads make one, no track counted"""
+        its vias on pads make one, no track counted. LAST: what this said of the board as it is: a layer of OWN that is
+        the board's still is not read again"""
         from scipy import ndimage
         from geometry_utils import UnionFind
         uf = UnionFind()
-        labels = {l: ndimage.label(own[l] == n, structure=np.ones((3, 3)))[0] for l in self.layers if n in self.on[l]}
+        labels = {l: last[2][l] if last and own[l] is self.own[l] and l in last[2]
+                  else ndimage.label(own[l] == n, structure=np.ones((3, 3)))[0] for l in self.layers if n in self.on[l]}
         things = self.nets[n].things
         for key, shape, layers, _all in things:
             uf.find(key)
@@ -382,6 +384,12 @@ def _way_in(board, n, layer, ends, shut, width, win):
             [float(max(reach[c], net.min_thickness / 2)) for c in path], float(min(wide[c] for c in path))), rim
 
 
+def _opened(mask, width):
+    """The cells of MASK in a part of it at least WIDTH mm wide"""
+    r = width / 2 / CELL_MM + 0.5           # (from cell middle to cell middle: half a cell more than to the edge)
+    return _off(~(_off(mask) >= r)) < r
+
+
 def _off(mask):
     """How far each cell of MASK is from the nearest that is not, in cells; without end where every one is"""
     from scipy import ndimage
@@ -406,46 +414,44 @@ def outline(path):
 
 def lay(board, n, layer, polygon, base):
     """(net N's strip POLYGON on LAYER as a zone above every other, the raster of the layer with it, the nets it would
-    part): two things of a net that were one in BASE and would no longer be. What the strip and its clearance alone take
-    off the raster is asked first; where that parts none, the fills beside it are read off their models with the zone on
-    the board: what it leaves of a pour in a gap may be too narrow for KiCad to fill"""
-    import copy
-    from scipy import ndimage
+    part): two things of a net that were one in BASE and would no longer be. What the strip and its clearance leave of a
+    pour beside it holds only where it is still as wide as a fill may be, and _PINCH_BAND to spare: within that of the
+    least width the model and KiCad may read a neck differently, and no strip is worth a net left hanging on one"""
     net = board.nets[n]
     strip = Zone(net_id=n, net_name=net.name, layer=layer, polygon=polygon, clearance=net.clearance,
                  min_thickness=net.min_thickness, pad_connection=net.connection, priority=board.top + 1)
-    # (asked with room to spare: a neck it leaves within _PINCH_BAND of the least width is one the model and KiCad may
-    # read differently, and no strip is worth a net left hanging on that)
-    asked = copy.copy(strip)
-    asked.clearance = (strip.clearance or 0.0) + PFM._PINCH_BAND
-    trial = copy.copy(board.pcb)
-    trial.zones = [*board.pcb.zones, asked]
-    trial.__dict__.pop(PFM._CACHE_ATTR, None)
-    inside = PFM._rings_inside_rows(board.X, board.Y, [polygon]).T
-    was = board.own[layer]
-    off = CELL_MM * ndimage.distance_transform_edt(~(inside & board.room(n, layer)))
-    beside = {m for m in np.unique(was[off <= net.clearance + CELL_MM]).tolist() if m} | {n}
-
-    def parts(raster):
-        own, out = dict(board.own, **{layer: raster}), set()
-        for m in sorted(beside - {n}):
-            of, after = base[m][0], defaultdict(set)
-            got = board.groups(m, own)[0]
-            for key, g in of.items():
-                after[g].add(got[key])
-            if any(len(s) > 1 for s in after.values()):
-                out.add(m)
-        return out
-    quick = np.where((off < net.clearance) & (was != n), 0, was)
-    parted = parts(quick)
-    if parted:
-        return strip, quick, parted
+    wide = max(m.min_thickness for m in board.nets.values()) + PFM._PINCH_BAND
+    past = int(math.ceil((net.clearance + 2 * wide) / CELL_MM)) + 3
+    xs, ys = [x for x, _y in polygon], [y for _x, y in polygon]
+    i0, i1 = (max(0, int((min(xs) - board.box[0]) / CELL_MM) - past),
+              min(board.shape[0], int((max(xs) - board.box[0]) / CELL_MM) + past))
+    j0, j1 = (max(0, int((min(ys) - board.box[1]) / CELL_MM) - past),
+              min(board.shape[1], int((max(ys) - board.box[1]) / CELL_MM) + past))
+    win = (slice(i0, i1), slice(j0, j1))
+    was = board.own[layer][win]
+    inside = PFM._rings_inside_rows(board.X[i0:i1], board.Y[j0:j1], [polygon]).T & board.room(n, layer)[win]
+    off = CELL_MM * _off(~inside)
     now = was.copy()
-    now[np.isin(was, sorted(beside))] = 0
-    for z in sorted((z for z in trial.zones if z.net_id in beside and z.layer == layer and board.pours(z)),
-                    key=lambda z: z.priority or 0):
-        board.stamp(now, trial, z)
-    return strip, now, parts(now)
+    beside = {m for m in np.unique(was[off <= net.clearance + CELL_MM]).tolist() if m} | {n}
+    for m in sorted(beside - {n}):
+        had = was == m
+        left = had & (off >= net.clearance)
+        least = board.nets[m].min_thickness + PFM._PINCH_BAND
+        # (what is no longer wide enough goes, where it was before or the strip took something beside it; what was narrow
+        # before and away from the strip stays as it was read)
+        thin = left & ~_opened(left, least) & (_opened(had, least) | (CELL_MM * _off(~(had & ~left)) <= least))
+        now[had & (thin | ~left)] = 0
+    now[inside] = n
+    raster = board.own[layer].copy()
+    raster[win] = now
+    own, parted = dict(board.own, **{layer: raster}), set()
+    for m in sorted(beside - {n}):
+        got, after = board.groups(m, own, base[m])[0], defaultdict(set)
+        for key, g in base[m][0].items():
+            after[g].add(got[key])
+        if any(len(q) > 1 for q in after.values()):
+            parted.add(m)
+    return strip, raster, parted
 
 
 def join(pcb, track=None, open_layers=(), say=print):
@@ -492,12 +498,12 @@ def join(pcb, track=None, open_layers=(), say=print):
                     open_[l] = Way(board, n, l, q['things'], others, shut[l], width)
                     continue
                 touched = {m for m in np.unique(board.own[l][raster != board.own[l]]).tolist() if m} | {n}
+                board.on[l].add(n)
+                for m in touched:
+                    base[m] = board.groups(m, dict(board.own, **{l: raster}), base[m])
                 board.own[l] = raster
                 board.pcb.zones.append(strip)
                 board.top += 1
-                board.on[l].add(n)
-                for m in touched:
-                    base[m] = board.groups(m, board.own)
                 strips.append((n, l, polygon, strip.priority))
                 mm = sum(math.hypot(a[0] - b[0], a[1] - b[1]) for (a, _r), (b, _s) in zip(path, path[1:]))
                 row['strip'] = {'layer': l, 'mm': round(mm, 2), 'width': round(width, 3),
