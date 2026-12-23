@@ -186,6 +186,9 @@ def finders_split(layers):
 
 
 FACE_ROOM = 2 * VNEED                 # the band along the source's near face: a change's room along its lane
+W_BETWEEN = W_V // 10                 # a change BETWEEN the ends, over the via it is: it needs a place among the lanes that the plan only
+#                                       assumes, where an end's via has its own. Unpriced, an end's via was dropped for one between
+#                                       wherever a crossing's place gained by it: the same vias, one more thing to lay
 NEAR_X_MM = 8.0                       # a crossing this far past the source's near face or more is free of the face's price
 SOLVE_STALL = 3                        # the search's model reductions in a row with no progress: stalled
 WARM_WORK = 30.0                       # deterministic work to lay a re-solve's warm start out whole (one worker)
@@ -2575,6 +2578,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                                       sorted(VEND), sorted((list(k_), sorted(v_)) for k_, v_ in VBAN.items()),
                                       sorted(list(map(list, p_)) for p_ in VSEP), sorted(TVIA), sorted(BVIA)] if NL > 2 else []),
                                   sort_keys=True).encode()).hexdigest()
+    if DROP:
+        cost.append(W_BETWEEN * sum(tot.values()))
     OBJ = W_OVER * sum(over.values()) + W_V * VIAS + W_SOFT * sum(soft_broken.values()) + sum(cost) \
         + W_FIRM * sum(firm_broken.values()) + W_FIRM * sum(v_ for _k, v_ in GATE_OVER) \
         + W_FIRM * sum(v_ for _k, v_ in PASS_OVER)
