@@ -513,7 +513,7 @@ def test_run_plan():
         fed = []
         saved_fed = (AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends, AP.pour_other_layers)
         others = []
-        AP.pour_other_layers = lambda ch_, a_, pour_, tag: others.append((tag, ch_.cur)) and None
+        AP.pour_other_layers = lambda ch_, a_, pour_, tag, keep_copper=False: others.append((ch_.cur, keep_copper)) and None
         AP.spread_pours = lambda ch_, a_, out_, pour_: (fed.append(('spread', out_)), out_)[1]
         AP.seed_pours = lambda ch_, a_, out_, pour_, supply=None: (fed.append(('reshape', out_)), out_)[1]
         AP.repour_after_bus = lambda ch_, a_, pour_, pre_: fed.append(('again', pre_))
@@ -534,11 +534,12 @@ def test_run_plan():
             expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb'),
                            ('ends', 'planes.kicad_pcb', 'in')],
                    f"...and after a failed bus step nothing poured again ({fed})")
-            # the layers no plane takes: poured after the fanouts and the caps, before the pairs; not beside a bus step
+            # the layers no plane takes: poured after the fanouts and the caps, before the pairs -- round the bus step's
+            # copper where there is some, none of it moved
             tags = [t_ for _k, t_, _a in made[-1].calls]
-            expect([t_ for t_, _b in others] == ['planes_others'] and others[0][1] == 'decap.kicad_pcb'
+            expect([k for _b, k in others] == [True, False] and others[1][0] == 'decap.kicad_pcb'
                    and tags.index('decap') < tags.index('diffpairs'),
-                   f"every other layer poured once the caps stand, without a kept bus step alone ({others})")
+                   f"every other layer poured once the caps stand, a kept bus step's copper as it is ({others})")
             # a layer the planes step gives over to the rails is a plane to every step after it
             free = next(i for i, c in enumerate(plan) if float(c) > 0 and 0 < i < len(plan) - 1)
 
@@ -553,6 +554,18 @@ def test_run_plan():
             expect(float(plane_costs(fan)[free]) < 0 and float(handed[-1][free]) < 0,
                    f"...and a layer given over to the rails is a plane to the fanout and the route step "
                    f"({plane_costs(fan)}, {handed[-1]})")
+            # every layer poured after a kept bus step: the rails' layer opens, the grounds' keep the price the bus step's
+            # chain gave them -- closed again, a ball whose only way out crosses one had none in the first pass
+            AP.spread_pours = lambda ch_, a_, out_, pour_: out_
+            AP.pour_other_layers = lambda ch_, a_, pour_, tag, keep_copper=False: 'others.kicad_pcb'
+            made_fail, grounds = set(), {l for n, l in a['planes'] if n in a['grounds']}
+            _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+            want = [AP.PLANE_FALLBACK_COST if l in grounds else 1.0 for l in a['layers']]
+            expect([float(c) for c in handed[-1]] == want and grounds, f"every layer poured after the bus step: {handed[-1]}")
+            made_fail = {'bus'}
+            _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+            want = [-1.0 if l in grounds else 1.0 for l in a['layers']]
+            expect([float(c) for c in handed[-1]] == want, f"...and without one: {handed[-1]}")
         finally:
             (AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends, AP.pour_other_layers) = saved_fed
             a['planes'] = []

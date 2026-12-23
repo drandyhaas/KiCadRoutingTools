@@ -57,6 +57,8 @@ def t_which(tmp):
            f'inside, a rail cut off from its source; one left to tracks where its pads stand ({got})')
     expect(AP.other_layer_pours(pcb, plan(grounds=[])) == [] and AP.other_layer_pours(pcb, plan(planes=[])) == [],
            'no ground, or no plane: nothing')
+    expect(AP.other_layer_pours(pcb, plan(planes=[], poured=plan()['planes'])) == AP.other_layer_pours(pcb, plan()),
+           'a board that came poured (the chain after a bus step): its pours stand for the planes')
 
 
 def t_pour(tmp):
@@ -73,13 +75,14 @@ def t_pour(tmp):
     a = plan()
     expect(AP.pour_other_layers(ch, a, pour, 'one') == 'one' and asked == [([tuple(p) for p in a['other_pours']], 'one', False)],
            f'the nets and layers of 1 asked for ({asked})')
-    expect(a['layer_costs'] == [1.0, -1.0, 1.0, 1.0, 1.0, 1.0], f"the rails' layer open, the ground's closed ({a['layer_costs']})")
+    got = AP.costs_all_poured(a, ['1.0', '-1.0', '1.0', '1.0', '-1.0', '1.0'])
+    expect(got == ['1.0', '-1.0', '1.0', '1.0', '1.0', '1.0'], f"the rails' layer open, the ground's closed ({got})")
+    got = AP.costs_all_poured(a, ['1.0', '3.0', '1.0', '1.0', '3.0', '1.0'])
+    expect(got == ['1.0', '3.0', '1.0', '1.0', '1.0', '1.0'],
+           f"after a bus step: the ground's at the price it has there, not closed again ({got})")
     b, n = plan(grounds=[]), len(asked)
-    expect(AP.pour_other_layers(ch, b, pour, 'two') is None and len(asked) == n and b['layer_costs'] == plan()['layer_costs'],
-           'nothing to pour: nothing asked, no layer opened')
-    b = plan()
-    expect(AP.pour_other_layers(ch, b, pour, 'none') is None and b['layer_costs'] == plan()['layer_costs'],
-           'no board from the pour: no layer opened')
+    expect(AP.pour_other_layers(ch, b, pour, 'two') is None and len(asked) == n, 'nothing to pour: nothing asked')
+    expect(AP.pour_other_layers(ch, plan(), pour, 'none') is None, 'no board from the pour: none')
 
 
 def t_strips(tmp):

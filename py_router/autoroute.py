@@ -1915,18 +1915,25 @@ def spread_pours(ch, a, out, pour):
 OTHER_LAYERS = True
 
 
+def _pours_of(a):
+    """[(net, layer)] of the pours the steps after the planes step stand on: the ones it laid, or on a board that came to
+    the chain poured (A's 'poured') those"""
+    return [tuple(p) for p in a['planes'] or a.get('poured') or ()]
+
+
 def other_layer_pours(pcb, a):
     """[(net, layer)] for every layer of plan A no plane takes, outer and inner. A pour there takes nothing from the
     signals: the fill gives way to every track, and what a track cuts off is joined through the net's vias on another
     layer. GROUND is each layer's background. A rail takes ground where that joins something: on an outer layer where
     two of its pads or more stand on it, which the fill then joins with no via; on an inner one where the rail layer
     leaves some of its pads off the piece its source stands on, or left it to tracks"""
-    taken = {l for _n, l in a['planes']}
+    planes = _pours_of(a)
+    taken = {l for _n, l in planes}
     grounds = list(a.get('grounds') or ())
-    if not grounds or not a['planes']:
+    if not grounds or not planes:
         return []
     L = a['layers']
-    rails = [n for n in dict.fromkeys([n for n, _l in a['planes'] if n not in grounds] + list(a.get('rails_left') or ()))]
+    rails = [n for n in dict.fromkeys([n for n, _l in planes if n not in grounds] + list(a.get('rails_left') or ()))]
     pads = {n.name: n.pads for n in pcb.nets.values() if n.name in rails}
     out = []
     for l in L:
@@ -1938,23 +1945,26 @@ def other_layer_pours(pcb, a):
     return out
 
 
-def pour_other_layers(ch, a, pour, tag):
-    """The layers no plane takes poured from the chain's board (other_layer_pours, POUR). The rails' own layer is then as
-    open to signals as those are: what a track cuts off there is joined on another layer. (Kept off it is before that,
-    while the arrays are fanned out: a fan-out all in channels that loses one ball gives way whole to one of vias.)
-    The board, or None"""
+def costs_all_poured(a, costs):
+    """COSTS, those the steps so far ran with, once every layer is poured (pour_other_layers): the rails' own layer is as
+    open to signals as the others are, since what a track cuts off there is joined on another layer; a ground plane keeps
+    the price it has -- forbidden, or after a bus step costs_after_bus's. (Kept off the rails' layer is before that, while
+    the arrays are fanned out: a fan-out all in channels that loses one ball gives way whole to one of vias.)"""
+    solid = {l for n, l in _pours_of(a) if n in (a.get('grounds') or ())}
+    return [c if l in solid else '1.0' for l, c in zip(a['layers'], costs)]
+
+
+def pour_other_layers(ch, a, pour, tag, keep_copper=False):
+    """The layers no plane takes poured from the chain's board (other_layer_pours, POUR). KEEP_COPPER: the copper there is another step's, none of it moved. The board, or None"""
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(sys.stderr):
         a['other_pours'] = [list(p) for p in other_layer_pours(parse_kicad_pcb(ch.cur), a)]
     if not a['other_pours']:
         return None
-    out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes')
+    out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes', keep_copper=keep_copper)
     by = {}
     for n, l in a['other_pours']:
         by.setdefault(l, []).append(n)
-    if out is not None:
-        solid = {l for n, l in a['planes'] if n in (a.get('grounds') or ())}
-        a['layer_costs'] = [c if l in solid else 1.0 for l, c in zip(a['layers'], a['layer_costs'])]
     ch.decide('planes', out is not None, 'every other layer poured: '
               + '; '.join(f"{l}: {', '.join(ns)}" for l, ns in by.items()), board=out)
     return out
@@ -1964,9 +1974,9 @@ def join_pours(ch, a, ch_, best, grade):
     """7. A strip of ground for each piece of a pour that the finished copper left hanging by too little (pour_strips), on
     the layers that are no solid plane of ground. No copper moves. The routed board BEST with them, where neither its
     open nets nor its violations grow: route_passes' (chain, board, grade)"""
-    if not best or not a['planes']:
+    if not best or not _pours_of(a):
         return ch_, best, grade
-    solid = {l for n, l in a['planes'] if n in (a.get('grounds') or ())}
+    solid = {l for n, l in _pours_of(a) if n in (a.get('grounds') or ())}
     was, ch.cur = ch.cur, best
     out, _, _ = ch.run('strips', ['{IN}', '{OUT}', '--open-layers', *[l for l in a['layers'] if l not in solid]],
                        'pour_strips', hold=True)
@@ -3357,11 +3367,14 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 if served else 'no fanout escaped a ball, so there is no fanout '
                                'copper to clear the caps off')
 
-    # 4'. every other layer poured, once the arrays' balls have their vias and before anything is routed: the pairs and
-    # the route step find the rails' and the ground's pads joined where they stand
-    if OTHER_LAYERS and poured and not h:
-        ch.accept(pour_other_layers(ch, a, pour, 'planes_others'))
-        costs = [str(c) for c in a['layer_costs']]
+    # 4'. every other layer poured, once the arrays' balls have their vias -- round the bus step's copper, where there was
+    # one -- and before anything else is routed: the pairs and the route step find the rails' and the ground's pads joined
+    # where they stand
+    if OTHER_LAYERS and (poured or a.get('poured')):
+        out = pour_other_layers(ch, a, pour, 'planes_others', keep_copper=bool(h))
+        if out:
+            ch.accept(out)
+            costs = costs_all_poured(a, costs)
 
     # 5. diff pairs first, but for a pair the bus step handed on routed
     rip, reroute = [], []

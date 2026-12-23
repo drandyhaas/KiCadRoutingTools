@@ -207,7 +207,15 @@ def main(argv=None):
         a = _analyze(board, True, plane_cost, **kw)
         print('CHAIN_AFTER_BUS: pours read off the board: ' + ', '.join(f'{n} on {l}' for n, l in a['planes']),
               flush=True)
-        a['planes'] = []
+        # (poured already: the planes step lays none; the pour of the other layers after the bus step stands on them, and
+        # on the supplies they leave to tracks)
+        a['poured'], a['planes'] = a['planes'], []
+        from kicad_parser import parse_kicad_pcb
+        from poured_supplies import poured_supplies
+        with contextlib.redirect_stdout(sys.stderr):
+            pcb = parse_kicad_pcb(board)
+            a['rails_left'] = poured_supplies(pcb, len(a['layers']), a['track'], a['clearance'],
+                                              skip={n for n, _l in a['poured']})[0]
         if sizes:
             a['clearance'], a['track'], a['via'], a['drill'] = sizes
             a['size_rungs'] = [dict(name='given', clearance=sizes[0], track=sizes[1])]
@@ -216,9 +224,8 @@ def main(argv=None):
                   f"escapes)", flush=True)
         # (the frame of the arrays the bus step served, which the chain after it routes in: autoroute.field_frame,
         # at the chain's sizes and the field's own via)
-        from kicad_parser import parse_kicad_pcb
         with contextlib.redirect_stdout(sys.stderr):
-            fr = ar.field_frame(parse_kicad_pcb(board),
+            fr = ar.field_frame(pcb,
                                 ar.field_vias(h['served'], a['via'], a['parts'], a['via'], a['fine_via']),
                                 a['track'], a['clearance'])
         if fr:
