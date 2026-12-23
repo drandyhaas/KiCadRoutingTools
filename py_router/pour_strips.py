@@ -34,6 +34,8 @@ import numpy as np
 
 import plane_fill_model as PFM
 
+KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
+
 #: The raster the ways are looked for on (mm): the fill models' finest cell is of its size, the narrowest neck a fill
 #: runs through twice it.
 CELL_MM = 0.05
