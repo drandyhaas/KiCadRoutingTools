@@ -41,6 +41,9 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 #: runs through twice it.
 CELL_MM = 0.05
 
+#: How far round a piece its way is first looked for (mm); twice as far each time it might lie further out
+WINDOW_MM = 4.0
+
 
 class Net:
     """One poured net: its things (vias and pads), what each covers, and the runs of its tracks."""
@@ -262,41 +265,96 @@ def held(board, n, state, piece, others):
     return None
 
 
-def way(board, n, layer, piece, others, shut, width):
-    """(its resistance, [((x, y), the half width it may have there)], its narrowest) of the least-resistance way on LAYER
-    from the middle of a via or pad of PIECE to the middle of one of the OTHERS (sets of things), WIDTH wide where there
-    is room; None where there is none. SHUT: nets whose ground there it keeps clear of, with its whole width"""
-    from scipy import ndimage
+class Way:
+    """The least-resistance way on LAYER from the middle of a via or pad of PIECE to the middle of one of the OTHERS (sets
+    of things), WIDTH wide where there is room. SHUT: nets whose ground there it keeps clear of, with its whole width.
+
+    Looked for in a window round the piece, twice as far each time: a way that leaves the window has cost at its rim
+    already what the cheapest cell of the rim does. `least`: no way costs less, inf where there is none; `found`: (its
+    resistance, [((x, y), the half width it may have there)], its narrowest), None while it is not known."""
+
+    def __init__(self, board, n, layer, piece, others, shut, width):
+        self.ask = (board, n, layer, piece, others, shut, width)
+        self.least, self.found, self.box = 0.0, None, None
+        self.grow = int(math.ceil(WINDOW_MM / CELL_MM))
+        self.ends = []
+        for key, shape, layers, _all in board.nets[n].things:
+            w = 1 if key in piece else 2 if key in others else 0
+            c = board.cover(shape) if w and layer in layers else None
+            if c is not None:
+                self.ends.append((w, c))
+        src = [c for w, c in self.ends if w == 1]
+        if not src or len(src) == len(self.ends):
+            self.least = math.inf
+        else:
+            self.box = (min(c[0] for c in src), max(c[1] for c in src), min(c[2] for c in src), max(c[3] for c in src))
+
+    def look(self):
+        """One window further"""
+        board, n, layer, piece, others, shut, width = self.ask
+        (a0, a1, b0, b1), g, (nx, ny) = self.box, self.grow, board.shape
+        win = (max(0, a0 - g), min(nx, a1 + g), max(0, b0 - g), min(ny, b1 + g))
+        got, rim = _way_in(board, n, layer, self.ends, shut, width, win)
+        if win == (0, nx, 0, ny):
+            rim = math.inf
+        self.grow *= 2
+        self.least = min(rim, got[0] if got else math.inf)
+        if got and got[0] <= rim:
+            self.found = _line(board, n, layer, piece, others, *got)
+
+
+def _line(board, n, layer, piece, others, dist, path, reach, narrowest):
+    """(resistance, [((x, y), half width)], narrowest) of the cells PATH, from the middle of its first thing to that of
+    its last"""
+    net = board.nets[n]
+
+    def middle(cell, side):
+        """the middle of the via or pad of SIDE that CELL lies on, a via first"""
+        x, y = board.X[cell[0]], board.Y[cell[1]]
+        on = [(key[0] != 'v', math.hypot(x - s[0], y - s[1]), (s[0], s[1])) for key, s, layers, _all in net.things
+              if key in side and layer in layers and abs(x - s[0]) <= s[2] + CELL_MM and abs(y - s[1]) <= s[3] + CELL_MM]
+        return min(on)[2]
+    line = [((float(board.X[i]), float(board.Y[j])), h) for (i, j), h in zip(path, reach)]
+    line = [(middle(path[0], piece), line[0][1]), *line, (middle(path[-1], others), line[-1][1])]
+    return dist, line, narrowest
+
+
+def _way_in(board, n, layer, ends, shut, width, win):
+    """((the resistance, the cells of the way, the half width it may have at each, its narrowest) or None, the least any
+    way costs to the rim of the window) of the way of `Way` inside WIN (i0, i1, j0, j1)"""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import dijkstra
-    net, own = board.nets[n], board.own[layer]
-    free = board.room(n, layer).copy()
-    reach = np.full(board.shape, width / 2)
+    net = board.nets[n]
+    # (the distances are read this much past the window: further than any the way's width asks about)
+    past = int(math.ceil((width / 2 + net.clearance) / CELL_MM)) + 3
+    i0, i1 = max(0, win[0] - past), min(board.shape[0], win[1] + past)
+    j0, j1 = max(0, win[2] - past), min(board.shape[1], win[3] + past)
+    own = board.own[layer][i0:i1, j0:j1]
+    free = board.room(n, layer)[i0:i1, j0:j1].copy()
+    reach = np.full(free.shape, width / 2)
     if shut:
-        reach = np.minimum(reach, CELL_MM * ndimage.distance_transform_edt(~np.isin(own, sorted(shut)))
-                           - net.clearance - CELL_MM)
+        reach = np.minimum(reach, CELL_MM * _off(~np.isin(own, sorted(shut))) - net.clearance - CELL_MM)
         free &= reach >= net.min_thickness / 2
-    land = np.zeros(board.shape, np.int8)
-    for key, shape, layers, _all in net.things:
-        w = 1 if key in piece else 2 if key in others else 0
-        c = board.cover(shape) if w and layer in layers else None
-        if c is not None:
-            i0, i1, j0, j1, k = c
-            land[i0:i1, j0:j1][k] = w
-            free[i0:i1, j0:j1] |= k
-    if not (land == 1).any() or not (land == 2).any():
-        return None
-    wide = np.minimum(2 * CELL_MM * ndimage.distance_transform_edt(free), 2 * np.maximum(reach, CELL_MM / 2))
+    land = np.zeros(free.shape, np.int8)
+    for w, (a0, a1, b0, b1, k) in ends:
+        p0, p1, q0, q1 = max(a0, i0), min(a1, i1), max(b0, j0), min(b1, j1)
+        if p0 < p1 and q0 < q1:
+            k = k[p0 - a0:p1 - a0, q0 - b0:q1 - b0]
+            land[p0 - i0:p1 - i0, q0 - j0:q1 - j0][k] = w
+            free[p0 - i0:p1 - i0, q0 - j0:q1 - j0] |= k
+    wide = np.minimum(2 * CELL_MM * _off(free), 2 * np.maximum(reach, CELL_MM / 2))
+    cut = (slice(win[0] - i0, win[1] - i0), slice(win[2] - j0, win[3] - j0))
+    own, free, reach, land, wide = own[cut], free[cut], reach[cut], land[cut], wide[cut]
     ok = free & (wide >= net.min_thickness - CELL_MM)
     # (its own fill is there already: next to nothing, so that the way still ends)
     cost = np.where(own == n, 1e-4, CELL_MM / np.clip(wide, CELL_MM, width))
-    ids = np.full(board.shape, -1, np.int64)
+    ids = np.full(ok.shape, -1, np.int64)
     ids[ok] = np.arange(int(ok.sum()))
     src, dst = ids[ok & (land == 1)], ids[ok & (land == 2)]
-    if not len(src) or not len(dst):
-        return None
+    if not len(src):
+        return None, math.inf
     A, B, D = [], [], []
-    nx, ny = board.shape
+    nx, ny = ok.shape
     for di, dj, f in ((1, 0, 1.0), (0, 1, 1.0), (1, 1, math.sqrt(2)), (1, -1, math.sqrt(2))):
         a = (slice(0, nx - di), slice(max(0, -dj), ny - max(0, dj)))
         b = (slice(di, nx), slice(max(0, dj), ny - max(0, -dj)))
@@ -307,25 +365,27 @@ def way(board, n, layer, piece, others, shut, width):
     size = int(ok.sum())
     graph = csr_matrix((np.concatenate(D + D), (np.concatenate(A + B), np.concatenate(B + A))), shape=(size, size))
     dist, prev, _src = dijkstra(graph, indices=src, min_only=True, return_predecessors=True)
-    end = int(dst[np.argmin(dist[dst])])
-    if not np.isfinite(dist[end]):
-        return None
+    at = np.full(ok.shape, math.inf)
+    at[ok] = dist
+    rim = min((float(at[side].min()) for side, open_ in (
+        ((0, slice(None)), win[0] > 0), ((-1, slice(None)), win[1] < board.shape[0]),
+        ((slice(None), 0), win[2] > 0), ((slice(None), -1), win[3] < board.shape[1])) if open_), default=math.inf)
+    end = int(dst[np.argmin(dist[dst])]) if len(dst) else None
+    if end is None or not np.isfinite(dist[end]):
+        return None, rim
     ii, jj = np.nonzero(ok)
     path = [end]
     while prev[path[-1]] >= 0:
         path.append(int(prev[path[-1]]))
     path = [(int(ii[k]), int(jj[k])) for k in reversed(path)]
+    return (float(dist[end]), [(i + win[0], j + win[2]) for i, j in path],
+            [float(max(reach[c], net.min_thickness / 2)) for c in path], float(min(wide[c] for c in path))), rim
 
 
-    def middle(cell, side):
-        """the middle of the via or pad of SIDE that CELL lies on, a via first"""
-        x, y = board.X[cell[0]], board.Y[cell[1]]
-        on = [(key[0] != 'v', math.hypot(x - s[0], y - s[1]), (s[0], s[1])) for key, s, layers, _all in net.things
-              if key in side and layer in layers and abs(x - s[0]) <= s[2] + CELL_MM and abs(y - s[1]) <= s[3] + CELL_MM]
-        return min(on)[2]
-    line = [((float(board.X[i]), float(board.Y[j])), float(max(reach[i, j], net.min_thickness / 2))) for i, j in path]
-    line = [(middle(path[0], piece), line[0][1]), *line, (middle(path[-1], others), line[-1][1])]
-    return float(dist[end]), line, float(min(wide[p] for p in path))
+def _off(mask):
+    """How far each cell of MASK is from the nearest that is not, in cells; without end where every one is"""
+    from scipy import ndimage
+    return np.full(mask.shape, np.inf) if mask.all() else ndimage.distance_transform_edt(mask)
 
 
 def outline(path):
@@ -414,18 +474,22 @@ def join(pcb, track=None, open_layers=(), say=print):
             width = max(need, board.nets[n].min_thickness)
             others = set().union(*(p['things'] for p in rest))
             shut = {l: set() for l in board.layers if l not in board.solid}
-            open_ = {l: way(board, n, l, q['things'], others, (), width) for l in shut}
+            open_ = {l: Way(board, n, l, q['things'], others, (), width) for l in shut}
             row = {'net': board.nets[n].name, 'loads': len(q['loads']), 'area': round(q['area'], 2), 'held_by': now,
                    'needs': round(need, 3), 'strip': None, 'kept_off': []}
-            while any(open_.values()):
-                l = min((l for l in open_ if open_[l]), key=lambda l: open_[l][0])
-                squares, path, neck = open_[l]
+            while any(w.least < math.inf for w in open_.values()):
+                # (the layer that may still have the least; asked further until it has)
+                l = min(open_, key=lambda l: open_[l].least)
+                if open_[l].found is None:
+                    open_[l].look()
+                    continue
+                squares, path, neck = open_[l].found
                 polygon = outline(path)
                 strip, raster, parted = lay(board, n, l, polygon, base)
                 if parted - shut[l]:            # (one it keeps clear of loses nothing: not asked again)
                     shut[l] |= parted
                     row['kept_off'].append([l, sorted(board.nets[m].name for m in parted)])
-                    open_[l] = way(board, n, l, q['things'], others, shut[l], width)
+                    open_[l] = Way(board, n, l, q['things'], others, shut[l], width)
                     continue
                 touched = {m for m in np.unique(board.own[l][raster != board.own[l]]).tolist() if m} | {n}
                 board.own[l] = raster
