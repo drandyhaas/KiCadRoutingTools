@@ -557,68 +557,6 @@
    "uniques": 33
   }
  ],
- "2026-11-21": [
-  {
-   "count": 2238,
-   "path": "/drandyhaas/KiCadRoutingTools",
-   "title": "Overview",
-   "uniques": 1229
-  },
-  {
-   "count": 667,
-   "path": "/drandyhaas/KiCadRoutingTools/issues",
-   "title": "/issues",
-   "uniques": 59
-  },
-  {
-   "count": 335,
-   "path": "/drandyhaas/KiCadRoutingTools/discussions/1364",
-   "title": "/discussions/1364",
-   "uniques": 196
-  },
-  {
-   "count": 327,
-   "path": "/drandyhaas/KiCadRoutingTools/pulls",
-   "title": "/pulls",
-   "uniques": 31
-  },
-  {
-   "count": 127,
-   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_all.png",
-   "title": "/blob/main/docs/routed_all.png",
-   "uniques": 106
-  },
-  {
-   "count": 98,
-   "path": "/drandyhaas/KiCadRoutingTools/releases",
-   "title": "/releases",
-   "uniques": 68
-  },
-  {
-   "count": 96,
-   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_kit.png",
-   "title": "/blob/main/docs/routed_kit.png",
-   "uniques": 84
-  },
-  {
-   "count": 87,
-   "path": "/drandyhaas/KiCadRoutingTools/tree/main",
-   "title": "/tree/main",
-   "uniques": 53
-  },
-  {
-   "count": 63,
-   "path": "/drandyhaas/kicadroutingtools",
-   "title": "Overview",
-   "uniques": 27
-  },
-  {
-   "count": 53,
-   "path": "/drandyhaas/KiCadRoutingTools/discussions",
-   "title": "/discussions",
-   "uniques": 8
-  }
- ],
  "2026-11-22": [
   {
    "count": 2291,
@@ -2415,6 +2353,68 @@
    "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/claude-skills.md",
    "title": "/blob/main/docs/claude-skills.md",
    "uniques": 30
+  }
+ ],
+ "2026-12-23": [
+  {
+   "count": 2008,
+   "path": "/drandyhaas/KiCadRoutingTools",
+   "title": "Overview",
+   "uniques": 1159
+  },
+  {
+   "count": 283,
+   "path": "/drandyhaas/KiCadRoutingTools/issues",
+   "title": "/issues",
+   "uniques": 55
+  },
+  {
+   "count": 227,
+   "path": "/drandyhaas/KiCadRoutingTools/pulls",
+   "title": "/pulls",
+   "uniques": 28
+  },
+  {
+   "count": 133,
+   "path": "/drandyhaas/KiCadRoutingTools/releases",
+   "title": "/releases",
+   "uniques": 73
+  },
+  {
+   "count": 119,
+   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_all.png",
+   "title": "/blob/main/docs/routed_all.png",
+   "uniques": 111
+  },
+  {
+   "count": 89,
+   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/routed_kit.png",
+   "title": "/blob/main/docs/routed_kit.png",
+   "uniques": 84
+  },
+  {
+   "count": 81,
+   "path": "/drandyhaas/KiCadRoutingTools/tree/main",
+   "title": "/tree/main",
+   "uniques": 52
+  },
+  {
+   "count": 73,
+   "path": "/drandyhaas/KiCadRoutingTools/releases/tag/v0.24.18",
+   "title": "/releases/tag/v0.24.18",
+   "uniques": 67
+  },
+  {
+   "count": 65,
+   "path": "/drandyhaas/KiCadRoutingTools/discussions/1364",
+   "title": "/discussions/1364",
+   "uniques": 33
+  },
+  {
+   "count": 39,
+   "path": "/drandyhaas/KiCadRoutingTools/blob/main/docs/claude-skills.md",
+   "title": "/blob/main/docs/claude-skills.md",
+   "uniques": 33
   }
  ]
 }
