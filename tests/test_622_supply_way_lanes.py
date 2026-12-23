@@ -24,6 +24,8 @@ one corridor over row 1 to the strip between the rows:
 4. THE REMEDY (route_lanes.lift_walls): ball 1 of U1 walled in by L0 as laid (a cage test's wall); L0 lifted and
    routed again free (a stand-in route_lane) with its via just behind pin 2's inner end -- refused, naming J1.2
    (walls_made asks a supply pin for a way: walls_elsewhere); the next site's route, clear of pin 2, kept.
+5. ...AND NEVER FOUR VIAS ON A TRACK: laid again in no band a lane is asked on its own layers first, then on any; one that comes back with more vias on its way
+   than a lane may have is not kept, and the next site is tried.
 """
 import contextlib
 import io
@@ -306,7 +308,7 @@ try:
         def virtual_vias_of(self, later):
             return []
 
-        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
             calls.append((nm, free))
             if not free:
                 return None
@@ -334,6 +336,30 @@ try:
     closed = getattr(rb, '_ways_closed', None)
     check('4. pin 2 keeps its way at the end', rb.ball_way(ctx.pcb, pin2(ctx.pcb), walls4, rung) is not None
           and (closed is None or closed(ctx.pcb, {'J1': ['2']}, walls4, rung) == []))
+
+    # 5. never four vias on a track: the same wall, a lane laid again on its own layers refused by the router, on any with more vias than it may have
+    pcb = load(path)
+    asked = []
+
+    class Weaver(Lanes):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
+            asked.append((free, layers))
+            if not free or layers is not None:
+                return None
+            many = sum(1 for f_, L_ in asked if f_ and L_ is None) == 1
+            vs = [Via(x=JX + 1.5 * k, y=JY + 6.0, size=VIA, drill=0.15, layers=['F.Cu', 'B.Cu'], net_id=l0) for k in range(4 if many else 3)]
+            segs = [Segment(start_x=JX, start_y=JY + 6.0, end_x=JX, end_y=JY + 9.0, width=0.09, layer='In1.Cu', net_id=l0)]
+            ctx.pcb.segments.extend(segs)
+            ctx.pcb.vias.extend(vs)
+            return segs, vs
+    ctx = types.SimpleNamespace(pcb=pcb, src_ref={'L0': 'U1'})
+    lane0 = [s for s in pcb.segments if s.net_id == l0 and s.start_x == 11]
+    laid, ends_ = {'L0': (Weaver(), list(lane0), [])}, sum(v.net_id == l0 for v in pcb.vias)
+    with contextlib.redirect_stdout(out):
+        rl.lift_walls(ctx, laid, {'L0'}, path, ['L0', 'W0'], 'U1+J1', [s for s in pcb.segments if s not in lane0], list(pcb.vias))
+    check('5. a lane is asked on the layers it was laid on before it is asked on any', asked[:3] == [(False, None), (True, {s.layer for s in lane0}), (True, None)], asked[:4])
+    check('5. four vias on its way are refused, none of that copper left on the board; the next site with three is kept',
+          ends_ == 0 and len(laid['L0'][2]) == 3 == sum(v.net_id == l0 for v in ctx.pcb.vias), (ends_, len(laid['L0'][2]), sum(v.net_id == l0 for v in ctx.pcb.vias), asked))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
