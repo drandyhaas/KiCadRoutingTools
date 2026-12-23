@@ -293,8 +293,10 @@ def test_default_ladder():
 
 def main():
     test_analyze()
-    # (the recording chain writes no boards: the pours of the other layers, read off one, are not its matter)
+    # (the recording chain writes no boards: the pours of the other layers, read off one, are not its matter; nor the
+    # strips, which lay no copper at a size of the chain's -- each is its net's pour, at that pour's rules)
     AP.pour_other_layers = lambda *_a, **_k: None
+    AP.join_pours = lambda _ch, _a, *got: got
     test_run_plan()
     test_default_ladder()
     test_board_rules_and_keep_placement()

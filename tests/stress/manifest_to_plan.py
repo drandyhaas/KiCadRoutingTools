@@ -181,6 +181,10 @@ REFUSED_TOOLS = {
         'ball arrays, and the chain\'s board is shifted back after its last '
         'step (autoroute\'s frame step); the plan format has no step that moves '
         'the board and moves it back. Run it on the CLI'),
+    'pour_strips.py': (
+        'lays strips of ground on the finished board for pieces of its pours '
+        'that hang by too little (autoroute\'s last step); the plan format has '
+        'no step for it. Run it on the CLI over the board the plan leaves'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.

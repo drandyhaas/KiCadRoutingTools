@@ -9,6 +9,9 @@ layer prices no track (plane_fragility).
    it was; nothing to pour, or no board from the pour: nothing changed.
 3. The fragility field: on a run that closes or prices a layer, only the pours on such layers; on one that prices none,
    every pour.
+4. join_pours, the strips laid on the finished board (pour_strips), its step and grades answered by stand-ins: every layer
+   but the ground's own open to them; kept where neither the open nets nor the violations grow; no strip laid, a worse
+   board or a failed step: the routed board as it was; no planes: not asked.
 """
 import contextlib
 import io
@@ -79,6 +82,35 @@ def t_pour(tmp):
            'no board from the pour: no layer opened')
 
 
+def t_strips(tmp):
+    print('4. the strips on the finished board')
+    asked, ended = [], []
+
+    def chain(strips=2, ok=True, g=None):
+        ch = SimpleNamespace(cur='in', held=None)
+
+        def run(kind, args, tag, hold=False):
+            asked.append((kind, ch.cur, args))
+            ch.held = {'summary': {'strips': strips}} if ok else None
+            return ('out' if ok else None), None, None
+        ch.run, ch.grade = run, lambda b: g
+        ch.end_step = lambda result=None, **kw: ended.append(kw)
+        return ch
+    was = {'open': 1, 'drc': 0}
+    ch = chain(g={'open': 1, 'drc': 0})
+    got = AP.join_pours(ch, plan(), ch, 'best', was)
+    expect(got == (ch, 'out', {'open': 1, 'drc': 0}) and ch.cur == 'out' and asked[0][:2] == ('strips', 'best')
+           and asked[0][2][-5:] == ['F.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu'] and ended[-1]['kept'] is True,
+           f'run from the routed board, all but the ground\'s layer open, kept ({asked[0]})')
+    for why, kw in (('a net more open', dict(g={'open': 2, 'drc': 0})), ('a violation more', dict(g={'open': 1, 'drc': 1})),
+                    ('no strip laid', dict(strips=0, g=was)), ('the step failed', dict(ok=False))):
+        ch = chain(**kw)
+        expect(AP.join_pours(ch, plan(), ch, 'best', was) == (ch, 'best', was) and ch.cur == 'in', f'{why}: the routed board as it was')
+    n = len(asked)
+    expect(AP.join_pours(ch, plan(planes=[]), ch, 'best', was)[1] == 'best' and AP.join_pours(ch, plan(), ch, None, None)[1] is None
+           and len(asked) == n, 'no planes, or no routed board: not asked')
+
+
 def t_field(tmp):
     print('3. the fragility field')
     import plane_fragility as PF
@@ -101,7 +133,7 @@ def t_field(tmp):
 
 def main():
     with tempfile.TemporaryDirectory(prefix='other_layers_') as tmp:
-        for t in (t_which, t_pour, t_field):
+        for t in (t_which, t_pour, t_field, t_strips):
             t(tmp)
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0

@@ -213,6 +213,7 @@ TOOLS = {
     'diff': os.path.join(HERE, 'route_diff.py'),
     'route': os.path.join(HERE, 'route.py'),
     'frame': os.path.join(HERE, 'board_frame.py'),
+    'strips': os.path.join(HERE, 'pour_strips.py'),
 }
 
 GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
@@ -1517,6 +1518,15 @@ def step_summary(kind, text, summary, summary_min):
     if kind == 'frame':
         said = [ln for ln in (text or '').splitlines() if ln.startswith('board_frame: ')]
         return {}, said[-1][len('board_frame: '):] if said else 'no line printed'
+    if kind == 'strips':
+        m = re.search(r'^POUR_STRIPS: (\{.*\})$', text or '', re.M)
+        if not m:
+            return {}, 'no line printed'
+        d = json.loads(m.group(1))
+        n = len(d['pieces'])
+        return {'strips': d['strips'], 'pieces': n}, (
+            f"{d['strips']} strip(s) of ground laid for {n} piece(s) of pours that hang by too little" if n
+            else 'no piece of a pour hangs by too little')
     if kind == 'route':
         m = summary_min or {}
         d = {k: m[k] for k in ('routed', 'failed', 'vias', 'failed_single',
@@ -1948,6 +1958,28 @@ def pour_other_layers(ch, a, pour, tag):
     ch.decide('planes', out is not None, 'every other layer poured: '
               + '; '.join(f"{l}: {', '.join(ns)}" for l, ns in by.items()), board=out)
     return out
+
+
+def join_pours(ch, a, ch_, best, grade):
+    """7. A strip of ground for each piece of a pour that the finished copper left hanging by too little (pour_strips), on
+    the layers that are no solid plane of ground. No copper moves. The routed board BEST with them, where neither its
+    open nets nor its violations grow: route_passes' (chain, board, grade)"""
+    if not best or not a['planes']:
+        return ch_, best, grade
+    solid = {l for n, l in a['planes'] if n in (a.get('grounds') or ())}
+    was, ch.cur = ch.cur, best
+    out, _, _ = ch.run('strips', ['{IN}', '{OUT}', '--open-layers', *[l for l in a['layers'] if l not in solid]],
+                       'pour_strips', hold=True)
+    laid = ((ch.held or {}).get('summary') or {}).get('strips') if out else 0
+    g = ch.grade(out) if laid else None
+    kept = bool(g) and g['open'] <= grade['open'] and g['drc'] <= grade['drc']
+    if out:
+        ch.end_step(grade=g, kept=kept)
+    if kept:
+        best, grade, ch.cur = out, g, out
+    else:
+        ch.cur = was
+    return ch_, best, grade
 
 
 #: The planes poured again round the bus step's ends at most this many times (repour_after_ends)
@@ -3353,7 +3385,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         if out:
             rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
 
-    return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
+    return join_pours(ch, a, *route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute))
 
 
 def fanout_tips_off_grid(before, after, refs, grid):

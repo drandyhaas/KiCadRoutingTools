@@ -1,0 +1,427 @@
+"""A finished board's pours joined up: a strip of ground for each piece of a pour that hangs by too little.
+
+    python3 py_router/pour_strips.py IN.kicad_pcb OUT.kicad_pcb [--track MM]
+
+The pours of a board are drawn before its tracks, and the tracks cut them up: a rail's pour ends in pieces, a small one
+hanging on the rest of the net by a signal-width track or by nothing. Which pieces there are is known once the copper
+is: so this step runs last, moves no copper, and gives such a piece the ground it needs.
+
+THE RULE. Ground on a layer is worth something to a net where it JOINS: a piece to the rest of its net, a pad to its
+net. Where it joins nothing it lies idle and any net may have it. So:
+- a net's PIECES are what its fills, vias and pads make one without a track; a piece's LOADS are the pads on it and the
+  ones its tracks lead to from it alone;
+- a piece is served where what holds it is as wide as its loads ask: a track's width a load, the narrowest track the
+  board draws (--track names another);
+- one that is not gets a strip of its net's pour, over the pours that are there, from one of its vias or pads to one of
+  the rest's, on the layer where that way has the least RESISTANCE, its length over its width counted along it, through
+  whatever ground the tracks, vias, pads and edges of the finished board leave. It asks for a width of a track a load
+  and takes what the necks on its way leave;
+- it takes no ground another net NEEDS: where two things of that net (vias, pads) that its pours held together would
+  come apart, that net's ground on that layer is closed to it, over its whole width, and the way is looked for again.
+A layer whose pours are ground alone is a solid plane and is left as it is, unless --open-layers names it (a chain that
+poured ground as the background of its signal layers knows which those are).
+
+The strips are zones of their own above every other in priority; KiCad's filler cuts them round the copper and the other
+pours round them.
+"""
+import json
+import math
+import os
+import sys
+from collections import defaultdict
+
+import numpy as np
+
+import plane_fill_model as PFM
+
+#: The raster the ways are looked for on (mm): the fill models' finest cell is of its size, the narrowest neck a fill
+#: runs through twice it.
+CELL_MM = 0.05
+
+
+class Net:
+    """One poured net: its things (vias and pads), what each covers, and the runs of its tracks."""
+
+    def __init__(self, net_id, name, zones):
+        self.id, self.name = net_id, name
+        self.clearance = max(z.clearance if z.clearance is not None else PFM.defaults.PLANE_ZONE_CLEARANCE for z in zones)
+        self.min_thickness = max(z.min_thickness if z.min_thickness is not None else PFM.defaults.PLANE_MIN_THICKNESS
+                                 for z in zones)
+        self.connection = zones[0].pad_connection
+        # (key, shape, the poured layers it is on, all its layers): shape (x, y, half x, half y, round)
+        self.things = []
+        self.widths = []
+
+
+class Board:
+    """The board's pours on one raster: `own`, which net's fill covers a point of a layer, and who stands where."""
+
+    def __init__(self, pcb, open_layers=()):
+        from geometry_utils import via_on_layer
+        from kicad_parser import pad_is_plated_through
+        from list_nets import power_name_kind
+        self.pcb = pcb
+        copper = pcb.board_info.copper_layers
+        x0, y0, x1, y1 = pcb.board_info.board_bounds
+        self.box = (x0, y0, x1, y1)
+        self.shape = (int((x1 - x0) / CELL_MM) + 1, int((y1 - y0) / CELL_MM) + 1)
+        self.X = x0 + (np.arange(self.shape[0]) + 0.5) * CELL_MM
+        self.Y = y0 + (np.arange(self.shape[1]) + 0.5) * CELL_MM
+        zones = [z for z in pcb.zones if z.net_id and len(z.polygon) > 2 and not z.teardrop and not z.in_footprint]
+        self.layers = [l for l in pcb.board_info.copper_layers if any(z.layer == l for z in zones)]
+        self.top = max((z.priority or 0 for z in zones), default=0)
+        self.nets = {}
+        for n in sorted({z.net_id for z in zones}):
+            self.nets[n] = Net(n, pcb.nets[n].name, [z for z in zones if z.net_id == n])
+        self.own = {l: np.zeros(self.shape, np.int32) for l in self.layers}
+        self.on = {l: {z.net_id for z in zones if z.layer == l} for l in self.layers}
+        for z in sorted(zones, key=lambda z: z.priority or 0):
+            m = PFM.get_zone_model(pcb, z)
+            if m is not None:
+                self.own[z.layer][self._on_raster(m)] = z.net_id
+        self.solid = {l for l in self.layers if l not in open_layers
+                      and all(power_name_kind(self.nets[n].name) == 'gnd' for n in self.on[l])}
+        for v in pcb.vias:
+            if v.net_id in self.nets and not getattr(v, 'sense', ''):
+                self.nets[v.net_id].things.append(
+                    (('v', round(v.x, 3), round(v.y, 3)), (v.x, v.y, v.size / 2, v.size / 2, True),
+                     [l for l in self.layers if via_on_layer(v, l)], {l for l in copper if via_on_layer(v, l)}))
+        for n, net in self.nets.items():
+            for p in pcb.pads_by_net.get(n, ()):
+                if getattr(p, 'sense', '') or p.pad_type == 'np_thru_hole':
+                    continue
+
+                def on(l, whole=pad_is_plated_through(p) or '*.Cu' in p.layers, its=p.layers):
+                    return whole or l in its
+                a = math.radians(p.rect_rotation or 0.0)
+                hx, hy = p.size_x / 2, p.size_y / 2
+                # (a turned pad: the square inside it, so nothing beside it is taken for it)
+                if p.rect_rotation:
+                    hx = hy = min(hx, hy) / (abs(math.cos(a)) + abs(math.sin(a)))
+                net.things.append(
+                    (('p', p.component_ref, p.pad_number, round(p.global_x, 3), round(p.global_y, 3)),
+                     (p.global_x, p.global_y, hx, hy, p.shape == 'circle'),
+                     [l for l in self.layers if on(l)], {l for l in copper if on(l)}))
+            net.widths = sorted({round(s.width, 4) for s in pcb.segments if s.net_id == n}, reverse=True)
+        self._room, self._runs = {}, {}
+
+    def _on_raster(self, m):
+        """fill model M's fill, read at this raster's points"""
+        i = np.floor((self.X - m.x0) / m.cell).astype(int)
+        j = np.floor((self.Y - m.y0) / m.cell).astype(int)
+        a, b = (i >= 0) & (i < m.nx), (j >= 0) & (j < m.ny)
+        out = np.zeros(self.shape, bool)
+        out[np.ix_(a, b)] = m.labels[np.ix_(i[a], j[b])] > 0
+        return out
+
+    def cover(self, shape):
+        """(i0, i1, j0, j1, mask): the points a thing covers, or None off the raster"""
+        x, y, hx, hy, rnd = shape
+        x0, y0 = self.box[:2]
+        i0, i1 = max(0, int((x - hx - x0) / CELL_MM)), min(self.shape[0], int((x + hx - x0) / CELL_MM) + 1)
+        j0, j1 = max(0, int((y - hy - y0) / CELL_MM)), min(self.shape[1], int((y + hy - y0) / CELL_MM) + 1)
+        if i0 >= i1 or j0 >= j1:
+            return None
+        k = ((self.X[i0:i1, None] - x) ** 2 + (self.Y[None, j0:j1] - y) ** 2 <= (hx + CELL_MM / 2) ** 2) if rnd \
+            else np.ones((i1 - i0, j1 - j0), bool)
+        return i0, i1, j0, j1, k
+
+    def room(self, n, layer):
+        """The ground net N could have on LAYER had it all of it: the fill a pour of it alone, over the whole board,
+        would keep there."""
+        import copy
+        from kicad_parser import Zone
+        if (n, layer) not in self._room:
+            net = self.nets[n]
+            x0, y0, x1, y1 = self.box
+            alone = copy.copy(self.pcb)
+            alone.zones = []
+            alone.__dict__.pop(PFM._CACHE_ATTR, None)
+            m = PFM.ZoneFillModel(alone, Zone(
+                net_id=n, net_name=net.name, layer=layer, polygon=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
+                clearance=net.clearance, min_thickness=net.min_thickness))
+            self._room[n, layer] = self._on_raster(m) if m.ok else np.zeros(self.shape, bool)
+        return self._room[n, layer]
+
+    def groups(self, n, own):
+        """({thing: its group}, {(layer, label): its group}, {layer: labels}): what net N's fills on OWN, its barrels and
+        its vias on pads make one, no track counted"""
+        from scipy import ndimage
+        from geometry_utils import UnionFind
+        uf = UnionFind()
+        labels = {l: ndimage.label(own[l] == n, structure=np.ones((3, 3)))[0] for l in self.layers if n in self.on[l]}
+        things = self.nets[n].things
+        for key, shape, layers, _all in things:
+            uf.find(key)
+            c = self.cover(shape)
+            if c is None:
+                continue
+            i0, i1, j0, j1, k = c
+            for l in layers:
+                if l in labels:
+                    for q in np.unique(labels[l][i0:i1, j0:j1][k]).tolist():
+                        if q:
+                            uf.union(key, (l, q))
+        pads = [t for t in things if t[0][0] == 'p']
+        for key, (x, y, r, _r, _c), _poured, layers in things:
+            if key[0] != 'v':
+                continue
+            for k2, (px, py, hx, hy, _rnd), _poured2, l2 in pads:
+                if abs(px - x) < hx + r and abs(py - y) < hy + r and layers & l2 and \
+                        max(abs(px - x) - hx, 0.0) ** 2 + max(abs(py - y) - hy, 0.0) ** 2 < r * r:
+                    uf.union(key, k2)
+        return ({t[0]: uf.find(t[0]) for t in things},
+                {(l, q): uf.find((l, q)) for l, a in labels.items() for q in range(1, int(a.max()) + 1)}, labels)
+
+    def runs(self, n, width=0.0):
+        """[[thing]]: the vias and pads each run of net N's tracks of WIDTH and more joins, the pours aside"""
+        from check_connected import check_net_connectivity
+        from geometry_utils import UnionFind
+        if (n, width) not in self._runs:
+            segs = [s for s in self.pcb.segments if s.net_id == n and s.width >= width - 1e-6]
+            vias = [v for v in self.pcb.vias if v.net_id == n]
+            pads = list(self.pcb.pads_by_net.get(n, ()))
+            g = check_net_connectivity(n, segs, vias, pads, [], return_graph=True, pcb_data=self.pcb).get('graph') or {}
+            uf = UnionFind()
+            for a, b in g.get('edges') or ():
+                uf.union(a, b)
+            out = defaultdict(list)
+            for i, r in sorted((g.get('via_index_repr') or {}).items()):
+                out[uf.find(r)].append(('v', round(vias[i].x, 3), round(vias[i].y, 3)))
+            for i, r in sorted((g.get('pad_index_repr') or {}).items()):
+                p = pads[i]
+                out[uf.find(r)].append(('p', p.component_ref, p.pad_number, round(p.global_x, 3), round(p.global_y, 3)))
+            self._runs[n, width] = [r for r in out.values() if len(r) > 1]
+        return self._runs[n, width]
+
+
+def pieces(board, n, state):
+    """[{'group', 'things', 'loads', 'area'}]: the pieces of net N's pours that a via or pad stands on, the largest
+    first"""
+    of, fills, labels = state
+    out = defaultdict(lambda: {'things': set(), 'loads': set(), 'area': 0.0})
+    for l, a in labels.items():
+        cells = np.bincount(a.ravel())
+        for q in range(1, len(cells)):
+            out[fills[l, q]]['area'] += float(cells[q]) * CELL_MM ** 2
+    poured = set(out)
+    for key, g in of.items():
+        if g in poured:
+            out[g]['things'].add(key)
+            if key[0] == 'p':
+                out[g]['loads'].add(key)
+    for run in board.runs(n):
+        at = {of[k] for k in run if k in of} & poured
+        if len(at) == 1:
+            out[at.pop()]['loads'] |= {k for k in run if k[0] == 'p'}
+    rows = [dict(v, group=g) for g, v in out.items() if v['things']]
+    return sorted(rows, key=lambda r: (-r['area'], min(r['things'])))
+
+
+def held(board, n, state, piece, others):
+    """The width of the narrowest track on the widest way from PIECE to one of the pieces OTHERS; None: nothing holds
+    it"""
+    from geometry_utils import UnionFind
+    of = state[0]
+    for w in board.nets[n].widths:
+        uf = UnionFind()
+        for run in board.runs(n, w):
+            g = [of[k] for k in run if k in of]
+            for a in g[1:]:
+                uf.union(g[0], a)
+        if any(uf.find(o['group']) == uf.find(piece['group']) for o in others):
+            return w
+    return None
+
+
+def way(board, n, layer, piece, others, shut, width):
+    """(its resistance, [(point, the half width it may have there)], its narrowest) of the least-resistance way on LAYER
+    from a via or pad of PIECE to one of the OTHERS (sets of things), WIDTH wide where there is room; None where there
+    is none. SHUT: nets whose ground there it keeps clear of, with its whole width"""
+    from scipy import ndimage
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra
+    net, own = board.nets[n], board.own[layer]
+    free = board.room(n, layer).copy()
+    reach = np.full(board.shape, width / 2)
+    if shut:
+        reach = np.minimum(reach, CELL_MM * ndimage.distance_transform_edt(~np.isin(own, sorted(shut)))
+                           - net.clearance - CELL_MM)
+        free &= reach >= net.min_thickness / 2
+    land = np.zeros(board.shape, np.int8)
+    for key, shape, layers, _all in net.things:
+        w = 1 if key in piece else 2 if key in others else 0
+        c = board.cover(shape) if w and layer in layers else None
+        if c is not None:
+            i0, i1, j0, j1, k = c
+            land[i0:i1, j0:j1][k] = w
+            free[i0:i1, j0:j1] |= k
+    if not (land == 1).any() or not (land == 2).any():
+        return None
+    wide = np.minimum(2 * CELL_MM * ndimage.distance_transform_edt(free), 2 * np.maximum(reach, CELL_MM / 2))
+    ok = free & (wide >= net.min_thickness - CELL_MM)
+    # (its own fill is there already: next to nothing, so that the way still ends)
+    cost = np.where(own == n, 1e-4, CELL_MM / np.clip(wide, CELL_MM, width))
+    ids = np.full(board.shape, -1, np.int64)
+    ids[ok] = np.arange(int(ok.sum()))
+    src, dst = ids[ok & (land == 1)], ids[ok & (land == 2)]
+    if not len(src) or not len(dst):
+        return None
+    A, B, D = [], [], []
+    nx, ny = board.shape
+    for di, dj, f in ((1, 0, 1.0), (0, 1, 1.0), (1, 1, math.sqrt(2)), (1, -1, math.sqrt(2))):
+        a = (slice(0, nx - di), slice(max(0, -dj), ny - max(0, dj)))
+        b = (slice(di, nx), slice(max(0, dj), ny - max(0, -dj)))
+        k = (ids[a] >= 0) & (ids[b] >= 0)
+        A.append(ids[a][k])
+        B.append(ids[b][k])
+        D.append((cost[a][k] + cost[b][k]) / 2 * f)
+    size = int(ok.sum())
+    graph = csr_matrix((np.concatenate(D + D), (np.concatenate(A + B), np.concatenate(B + A))), shape=(size, size))
+    dist, prev, _src = dijkstra(graph, indices=src, min_only=True, return_predecessors=True)
+    end = int(dst[np.argmin(dist[dst])])
+    if not np.isfinite(dist[end]):
+        return None
+    ii, jj = np.nonzero(ok)
+    path = [end]
+    while prev[path[-1]] >= 0:
+        path.append(int(prev[path[-1]]))
+    path = [(int(ii[k]), int(jj[k])) for k in reversed(path)]
+    return (float(dist[end]), [(p, float(max(reach[p], net.min_thickness / 2))) for p in path],
+            float(min(wide[p] for p in path)))
+
+
+def outline(board, path):
+    """The polygon [(x, y)] of a strip along PATH ([(point, half width)])"""
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+    pts = [((float(board.X[i]), float(board.Y[j])), r) for (i, j), r in path]
+    parts, k = [Point(pts[0][0]).buffer(pts[0][1])], 0
+    while k < len(pts) - 1:             # (runs of one width, each a line of its own)
+        e = k + 1
+        while e < len(pts) - 1 and pts[e][1] == pts[k][1]:
+            e += 1
+        r = min(pts[k][1], pts[e][1]) if e == k + 1 else pts[k][1]
+        parts.append(LineString([q for q, _r in pts[k:e + 1]]).simplify(CELL_MM / 2).buffer(r))
+        k = e
+    return list(unary_union(parts).simplify(CELL_MM / 10).exterior.coords)[:-1]
+
+
+def lay(board, n, layer, polygon, base):
+    """(the raster of LAYER with net N's strip POLYGON laid; the nets it would part): two things of a net that were one
+    in BASE and would no longer be"""
+    from scipy import ndimage
+    strip = PFM._rings_inside_rows(board.X, board.Y, [polygon]).T & board.room(n, layer)
+    near = CELL_MM * ndimage.distance_transform_edt(~strip) < board.nets[n].clearance
+    was = board.own[layer]
+    now = was.copy()
+    now[near & (was != n)] = 0
+    now[strip] = n
+    own = dict(board.own, **{layer: now})
+    parted = set()
+    for m in np.unique(was[near]).tolist():
+        if m and m != n:
+            of, after = base[m][0], defaultdict(set)
+            got = board.groups(m, own)[0]
+            for key, g in of.items():
+                after[g].add(got[key])
+            if any(len(s) > 1 for s in after.values()):
+                parted.add(m)
+    return now, parted
+
+
+def join(pcb, track=None, open_layers=(), say=print):
+    """[(net id, layer, polygon)], [what was done, a row a piece]: the strips of the finished board PCB (see the module);
+    TRACK: the width a load is worth (mm), None: the narrowest track on the board; OPEN_LAYERS: see the module"""
+    if track is None:
+        track = min((s.width for s in pcb.segments if s.width > 0 and not getattr(s, 'graphic', False)),
+                    default=PFM.defaults.TRACK_WIDTH)
+    board = Board(pcb, open_layers)
+    base = {n: board.groups(n, board.own) for n in board.nets}
+    strips, rows = [], []
+    behind = {n: sum(len(p['loads']) for p in pieces(board, n, base[n])[1:]) for n in board.nets}
+    for n in sorted(board.nets, key=lambda n: (-behind[n], n)):
+        asked = set()
+        while True:
+            P = pieces(board, n, base[n])
+            Q = [p for p in P[1:] if p['loads'] and frozenset(p['things']) not in asked]
+            if not Q:
+                break
+            q = max(Q, key=lambda p: (len(p['loads']), p['area']))
+            asked.add(frozenset(q['things']))
+            rest = [p for p in P if p is not q]
+            now, need = held(board, n, base[n], q, rest), len(q['loads']) * track
+            if now is not None and now >= need - 1e-6:
+                continue
+            width = max(need, board.nets[n].min_thickness)
+            others = set().union(*(p['things'] for p in rest))
+            shut = {l: set() for l in board.layers if l not in board.solid}
+            open_ = {l: way(board, n, l, q['things'], others, (), width) for l in shut}
+            row = {'net': board.nets[n].name, 'loads': len(q['loads']), 'area': round(q['area'], 2), 'held_by': now,
+                   'needs': round(need, 3), 'strip': None, 'kept_off': []}
+            while any(open_.values()):
+                l = min((l for l in open_ if open_[l]), key=lambda l: open_[l][0])
+                squares, path, neck = open_[l]
+                polygon = outline(board, path)
+                raster, parted = lay(board, n, l, polygon, base)
+                # (a net its ground was closed to it for keeps every point: not asked again)
+                if parted - shut[l]:
+                    shut[l] |= parted
+                    row['kept_off'].append([l, sorted(board.nets[m].name for m in parted)])
+                    open_[l] = way(board, n, l, q['things'], others, shut[l], width)
+                    continue
+                touched = {m for m in np.unique(board.own[l][raster != board.own[l]]).tolist() if m} | {n}
+                board.own[l] = raster
+                board.on[l].add(n)
+                for m in touched:
+                    base[m] = board.groups(m, board.own)
+                strips.append((n, l, polygon))
+                mm = sum(math.hypot(a[0] - b[0], a[1] - b[1]) for (a, _r), (b, _s) in zip(path, path[1:])) * CELL_MM
+                row['strip'] = {'layer': l, 'mm': round(mm, 2), 'width': round(width, 3),
+                                'neck': round(neck, 2), 'squares': round(squares, 2)}
+                break
+            rows.append(row)
+            say(f"  {row['net']}: a piece of {row['area']} mm2 with {row['loads']} loads, held by "
+                + (f"a track of {now} mm" if now is not None else 'nothing') + ': '
+                + (f"a strip on {row['strip']['layer']}, {row['strip']['mm']} mm long, {row['strip']['width']} wide, "
+                   f"{row['strip']['neck']} at its narrowest" if row['strip'] else 'no way on any layer'))
+    return [(n, l, poly, board.top + 1 + k) for k, (n, l, poly) in enumerate(strips)], rows, board
+
+
+def main():
+    try:
+        from redo_record import record_invocation
+        record_invocation()
+    except Exception:                   # noqa: BLE001 -- outside a recorded run
+        pass
+    import argparse
+    from kicad_parser import parse_kicad_pcb, pcb_uses_name_nets
+    from copy_board import copy_siblings
+    from kicad_writer import generate_zone_sexpr
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('input')
+    p.add_argument('output')
+    p.add_argument('--track', type=float, default=None,
+                   help='the width of track a load is worth, in mm (default: the narrowest track on the board)')
+    p.add_argument('--open-layers', nargs='+', default=[], metavar='LAYER',
+                   help='layers whose pour of ground alone is the background of tracks, not a solid plane')
+    args = p.parse_args()
+    pcb = parse_kicad_pcb(args.input)
+    strips, rows, board = join(pcb, args.track, args.open_layers)
+    text = open(args.input, encoding='utf-8').read()
+    add = ''.join('\n' + generate_zone_sexpr(
+        n, board.nets[n].name, l, poly, clearance=board.nets[n].clearance, min_thickness=board.nets[n].min_thickness,
+        direct_connect=board.nets[n].connection == 'solid', use_net_name=pcb_uses_name_nets(pcb), priority=prio)
+        for n, l, poly, prio in strips)
+    end = text.rstrip().rindex(')')
+    with open(args.output, 'w', encoding='utf-8', newline='') as f:
+        f.write(text[:end].rstrip() + add + '\n' + text[end:])
+    if os.path.abspath(args.output) != os.path.abspath(args.input):
+        copy_siblings(args.input, args.output)
+    print('POUR_STRIPS: ' + json.dumps({'strips': len(strips), 'pieces': rows}), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.exit(main())
