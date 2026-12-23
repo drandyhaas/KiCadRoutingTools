@@ -1567,13 +1567,21 @@ def _shipped_skew_rows1798(in_run_rows, at_input, shipped):
     return rows
 
 
-def _power_branch_ids(board, segments, power_names, input_file=None):
+def _power_branch_ids(board, segments, power_names, input_file=None,
+                      memo=None):
     """id()s of the power nets' segments that run only to pads carrying no
     current (routing_common.branch_segment_ids over power_paths.
     pads_without_current, read from ``board``'s parts and its records:
     ``input_file``'s on the CLI, the live board's on the GUI). Measured on the
     board the run ships, so it is the same on both fronts; set() when the
-    analysis cannot run."""
+    analysis cannot run.
+
+    ``memo`` (a dict): what a net's copper gave, kept by all of that copper as
+    it lies, for a second reading of the same board later in the run (a file
+    parsed again has new objects)."""
+    def _lies(x):
+        return (x.layer, x.start_x, x.start_y, x.end_x, x.end_y, x.width,
+                bool(getattr(x, 'graphic', False)))
     try:
         from power_paths import pads_without_current
         from routing_common import branch_segment_ids
@@ -1594,10 +1602,20 @@ def _power_branch_ids(board, segments, power_names, input_file=None):
             nid = by_name.get(name)
             if nid is None or not segs_by.get(nid):
                 continue
-            out |= branch_segment_ids(
+            key = None if memo is None else (
+                name, frozenset(nc), tuple(sorted(map(_lies, segs_by[nid]))),
+                tuple(sorted((v.x, v.y, v.size, tuple(v.layers or ()))
+                             for v in vias_by.get(nid, ()))))
+            if key is not None and key in memo:
+                out |= {id(s) for s in segs_by[nid] if _lies(s) in memo[key]}
+                continue
+            got = branch_segment_ids(
                 nid, segs_by[nid], vias_by.get(nid, ()),
                 board.nets[nid].pads, zones_by.get(nid, ()), set(nc),
                 copper_layers=board.board_info.copper_layers)
+            if key is not None:
+                memo[key] = {_lies(s) for s in segs_by[nid] if id(s) in got}
+            out |= got
         return out
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (power branch measurement skipped: {type(_e).__name__}: {_e})")
@@ -2383,6 +2401,114 @@ def _late_stacked_dedup162(pcb_data, output_file, return_results, results_data,
         return 0
 
 
+def _ship_pieces(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
+    """Ship ``pairs`` ([(track, the pieces it becomes)]) of an end-of-run
+    pass: in the written file on the CLI (``rd`` None), in the write model
+    ``rd`` on the GUI. ``cleanup`` names the pass on the GUI's record,
+    ``what`` on the console. A chord of an arc is no track of the board: it
+    cannot leave alone, and pieces laid for it would lie over the arc, so it
+    is left out. Returns the pairs shipped."""
+    pairs = [(h, ps) for h, ps in pairs if not getattr(h, 'arc', 0)]
+    if not pairs:
+        return []
+    if rd is not None:
+        pieces = {id(h): ps for h, ps in pairs}
+
+        def _swap(lst):
+            return [p for x in lst for p in pieces.get(id(x), [x])]
+        owned = set()
+        for r in rd.get('results') or []:
+            if r.get('new_segments'):
+                owned.update(id(x) for x in r['new_segments']
+                             if id(x) in pieces)
+                r['new_segments'] = _swap(r['new_segments'])
+        if rd.get('all_swap_segments'):
+            owned.update(id(x) for x in rd['all_swap_segments']
+                         if id(x) in pieces)
+            rd['all_swap_segments'] = _swap(rd['all_swap_segments'])
+        # A split INPUT track leaves through the removal channel and its
+        # pieces arrive as this run's copper.
+        inputs = [h for h, _ps in pairs if id(h) not in owned]
+        if inputs:
+            rd.setdefault('segments_to_remove', []).extend(inputs)
+            rd.setdefault('results', []).append({
+                'new_segments': [p for h in inputs for p in pieces[id(h)]],
+                'new_vias': [], 'cleanup': cleanup})
+        pcb_data.segments = _swap(pcb_data.segments)
+        bump_copper_epoch(pcb_data)
+        return pairs
+    else:
+        from kicad_parser import board_uses_name_nets
+        from kicad_writer import generate_segment_sexpr
+        unmatched = []
+        _strip_written_copper(output_file, [h for h, _ps in pairs], [],
+                              name_of, match_width=True,
+                              unmatched_out=unmatched)
+        # Only a host whose block left the file gets its pieces.
+        missed = {id(h) for h in unmatched}
+        with open(output_file, 'r', encoding='utf-8') as _f:
+            content = _f.read()
+        v10 = board_uses_name_nets(content)
+        sexprs = [generate_segment_sexpr(
+            (p.start_x, p.start_y), (p.end_x, p.end_y), p.width, p.layer,
+            p.net_id, name_of.get(p.net_id) if v10 else None,
+            mask_exposed=p.mask_exposed, mask_margin=p.mask_margin)
+            for h, ps in pairs if id(h) not in missed for p in ps]
+        if sexprs:
+            lp = content.rfind(')')
+            content = content[:lp] + '\n'.join(sexprs) + '\n' + content[lp:]
+            with open(output_file, 'w', encoding='utf-8') as _f:
+                _f.write(content)
+        if missed:
+            print(f"  WARNING: {what}: chose "
+                  f"{len(pairs)} track(s), found {len(pairs) - len(missed)} "
+                  f"in the written file")
+        return [(h, ps) for h, ps in pairs if id(h) not in missed]
+
+
+def _ship_widths(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
+    """_ship_pieces for a pass that changes widths. A track that takes ONE
+    width whole keeps its place on the board and gets that width there (the
+    file's width token; on the GUI ``rd['track_widths']``, {uuid: mm}, which the
+    dialog sets on the live items), so its uuid and with it its group, its arc
+    and its solder-mask opening stay. Only a track cut into pieces is replaced.
+    An arc or a track with exposed copper that cannot be named by its uuid is
+    left as it is. Returns the pairs shipped."""
+    from collections import Counter
+    whole = [(h, ps) for h, ps in pairs if len(ps) == 1 and h.uuid]
+    # (the chords of an arc share its uuid: one item, one width)
+    items = Counter(u for u, _a in {(h.uuid, getattr(h, 'arc', 0) or id(h))
+                                    for h, _ps in whole})
+    widths = {h.uuid: ps[0].width for h, ps in whole if items[h.uuid] == 1}
+    if rd is not None:
+        done = set(widths)
+        rd.setdefault('track_widths', {}).update(widths)
+        for h, ps in whole:
+            if h.uuid in done:
+                h.width = ps[0].width
+        bump_copper_epoch(pcb_data)
+    else:
+        from kicad_writer import set_track_widths
+        with open(output_file, 'r', encoding='utf-8') as _f:
+            content = _f.read()
+        content, done = set_track_widths(content, widths)
+        if done:
+            with open(output_file, 'w', encoding='utf-8') as _f:
+                _f.write(content)
+    shipped = [(h, ps) for h, ps in whole if h.uuid in done]
+    kept = {id(h) for h, _ps in shipped}
+    rest = [(h, ps) for h, ps in pairs if id(h) not in kept]
+    fixed = [h for h, _ps in rest if getattr(h, 'arc', 0) or h.mask_exposed]
+    if fixed:
+        print(f"  WARNING: {what}: {len(fixed)} piece(s) of arcs and tracks "
+              f"with exposed copper have no uuid of their own to name them by; "
+              f"left as drawn")
+    return shipped + _ship_pieces(
+        pcb_data, output_file, rd,
+        [(h, ps) for h, ps in rest if not h.mask_exposed], name_of, cleanup,
+        what)
+
+
 def _late_kicad_dangling_split1217(pcb_data, output_file, return_results,
                                    results_data, write_model, input_signature,
                                    scope_names, keep_input_copper):
@@ -2452,57 +2578,9 @@ def _late_kicad_dangling_split1217(pcb_data, output_file, return_results,
                                            stats=_stats)
         if not pairs:
             return 0
-        if return_results:
-            pieces = {id(h): ps for h, ps in pairs}
-
-            def _swap(lst):
-                return [p for x in lst for p in pieces.get(id(x), [x])]
-            owned = set()
-            for r in rd.get('results') or []:
-                if r.get('new_segments'):
-                    owned.update(id(x) for x in r['new_segments']
-                                 if id(x) in pieces)
-                    r['new_segments'] = _swap(r['new_segments'])
-            if rd.get('all_swap_segments'):
-                owned.update(id(x) for x in rd['all_swap_segments']
-                             if id(x) in pieces)
-                rd['all_swap_segments'] = _swap(rd['all_swap_segments'])
-            # A split INPUT track leaves through the removal channel and its
-            # pieces arrive as this run's copper.
-            inputs = [h for h, _ps in pairs if id(h) not in owned]
-            if inputs:
-                rd.setdefault('segments_to_remove', []).extend(inputs)
-                rd.setdefault('results', []).append({
-                    'new_segments': [p for h in inputs for p in pieces[id(h)]],
-                    'new_vias': [], 'cleanup': 'kicad_dangling_split'})
-            pcb_data.segments = _swap(pcb_data.segments)
-            bump_copper_epoch(pcb_data)
-            n = len(pairs)
-        else:
-            from kicad_parser import board_uses_name_nets
-            from kicad_writer import generate_segment_sexpr
-            unmatched = []
-            _strip_written_copper(output_file, [h for h, _ps in pairs], [],
-                                  name_of, match_width=True,
-                                  unmatched_out=unmatched)
-            # Only a host whose block left the file gets its pieces.
-            missed = {id(h) for h in unmatched}
-            with open(output_file, 'r', encoding='utf-8') as _f:
-                content = _f.read()
-            v10 = board_uses_name_nets(content)
-            sexprs = [generate_segment_sexpr(
-                (p.start_x, p.start_y), (p.end_x, p.end_y), p.width, p.layer,
-                p.net_id, name_of.get(p.net_id) if v10 else None)
-                for h, ps in pairs if id(h) not in missed for p in ps]
-            if sexprs:
-                lp = content.rfind(')')
-                content = content[:lp] + '\n'.join(sexprs) + '\n' + content[lp:]
-                with open(output_file, 'w', encoding='utf-8') as _f:
-                    _f.write(content)
-            n = len(pairs) - len(missed)
-            if missed:
-                print(f"  WARNING: KiCad-dangling split (#1217): chose "
-                      f"{len(pairs)} track(s), found {n} in the written file")
+        n = len(_ship_pieces(
+            pcb_data, output_file, rd, pairs, name_of, 'kicad_dangling_split',
+            'KiCad-dangling split (#1217)'))
         print(f"  KiCad-dangling joints (#1217, end of run): split {n} "
               f"track(s) at the joint landing on them, on "
               f"{_stats.get('nets', 0)} net(s); copper unchanged"
@@ -2513,6 +2591,37 @@ def _late_kicad_dangling_split1217(pcb_data, output_file, return_results,
         print(f"  (end-of-run KiCad-dangling split skipped: "
               f"{type(_e).__name__}: {_e})")
         return 0
+
+
+def _rail_strap(output_file, input_file, names):
+    """pour_cost.narrowest_strap of the written board over the poured nets
+    ``names``: its row, None when no piece of pour with loads of its own hangs
+    by a track, or {'skipped': why} with no written board or no KiCad to pour
+    it with."""
+    if not (output_file and os.path.isfile(output_file)):
+        return {'skipped': 'no written board'}
+    try:
+        from kicad_exact_fill import refill_islands_ex
+        from kicad_parser import parse_kicad_pcb
+        from pour_cost import narrowest_strap
+        board = parse_kicad_pcb(output_file)
+        poured = {board.nets[z.net_id].name for z in board.zones or ()
+                  if z.net_id in board.nets} & set(names)
+        if not poured:
+            return None
+        fill, why = refill_islands_ex(output_file, project_from=input_file)
+        if fill is None:
+            return {'skipped': str(getattr(why, 'reason', why))}
+        row = narrowest_strap(board, fill, poured)
+        if row:
+            print(f"  Pour pieces with loads of their own: {row['pieces']}; the "
+                  f"narrowest hold: {row['net']}, {row['loads']} loads on "
+                  f"{row['area_mm2']:g} mm2 by "
+                  + (f"a {row['width_mm']:g} mm track" if row['width_mm']
+                     else 'no track'))
+        return row
+    except Exception as _e:                                     # noqa: BLE001
+        return {'skipped': f'{type(_e).__name__}: {_e}'}
 
 
 def _late_area_edge_split1843(pcb_data, output_file, return_results,
@@ -2663,6 +2772,200 @@ def _unfinished_net_ids(routed_results, single_ended_nets, terminal_restores=Non
     out |= {nid for nid, how in (terminal_restores or {}).items()
             if how in ('full_open', 'stub')}
     return out
+
+
+def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
+                      write_model, rails, config, input_file=None,
+                      dry_run=False, branch_memo=None):
+    """The finishing step's pass (`rail_widths.widen_rails`, its text): the
+    tracks of ``rails`` ({net name: the power width asked for}), each as wide
+    as it fits where it lies, on the written file (CLI) or the write model
+    (GUI). No track moves; one is cut where its width changes.
+
+    Left as they are: locked and sense-held copper, the branches to pads that
+    carry no current (_power_branch_ids), and every net recorded for its
+    geometry (a matched group, a routed pair: protected_nets.GEOMETRY_REASONS)
+    or drawn at an impedance width.
+
+    ``dry_run``: nothing is changed: how many mm have room, for a route step
+    to say. An estimate: no pour is filled for it, and joints that would only
+    touch are not looked for. ``branch_memo``: _power_branch_ids' memo.
+
+    What it returns is counted on the tracks really changed (_ship_widths):
+    {'under_mm_before', 'under_mm': the mm of those nets' tracks
+    under the width asked for, the no-current branches apart, 'tracks':
+    changed, 'pieces': drawn from them, 'mm': of them wider than before,
+    'nets': [...], 'shortest_mm': the shortest piece a track was cut into,
+    'pour_held': tracks drawn narrower than fits, or left, for another net's
+    pour}, or None where it did not run."""
+    import copy as _copy
+    import math as _math
+    from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
+    from rail_widths import widen_rails
+    _held = (set(getattr(config, 'net_layer_widths', None) or ())
+             | set(getattr(config, 'coplanar_net_ids', None) or ()))
+    try:
+        _prot = {n for n, why in read_for_pcb_data(pcb_data, input_file).items()
+                 if why in GEOMETRY_REASONS}
+        asked = {net.name: n for n, net in pcb_data.nets.items()
+                 if net.name in rails and n not in _held
+                 and net.name not in _prot}
+        if not asked:
+            return None
+        from dataclasses import replace as _replace
+        rd = None
+        if return_results:
+            rd = results_data if results_data is not None else {}
+            board = _copy.copy(pcb_data)
+            if write_model is not None:
+                segs_by_net, vias_by_net = write_model(rd)
+                board.segments = [x for _l in segs_by_net.values() for x in _l]
+                board.vias = [x for _l in vias_by_net.values() for x in _l]
+            else:
+                board.segments = list(pcb_data.segments)
+                board.vias = list(pcb_data.vias)
+        elif output_file and os.path.isfile(output_file):
+            from kicad_exact_fill import refill_islands_ex
+            from kicad_parser import parse_kicad_pcb as _pkrw
+            board = _pkrw(output_file)
+            # The run's own facts, which a parse of the written file does not
+            # carry: the net-bound keep-outs, the project and rules the run
+            # reads (the file has no project of its own yet), user keep-outs.
+            # The GUI's copy of pcb_data has them.
+            if getattr(pcb_data, '_net_keepouts', None):
+                board._net_keepouts = list(pcb_data._net_keepouts)
+            board.source_path = getattr(pcb_data, 'source_path', None) or input_file
+            board.keepout_zones = list(getattr(pcb_data, 'keepout_zones', None) or ())
+            board.exact_fill_provider = lambda: refill_islands_ex(
+                output_file, project_from=input_file)[0]
+        else:
+            return None
+        board._foreign_seg_arr_cache = None
+        name_of = {nid: n.name for nid, n in board.nets.items()}
+        if any(pcb_data.nets[i].name != nm for i, nm in name_of.items()
+               if nm and i in pcb_data.nets) or any(
+                   name_of.get(i) != nm for nm, i in asked.items()):
+            # (every width and clearance is priced by net id)
+            print("  WARNING: rail widths: the written board numbers its nets "
+                  "apart from the run; its rails are left as drawn")
+            return None
+        # A track may be narrower than this run's own track width: the pass
+        # steps up from what is drawn, and the width asked for is the net's.
+        _ids = set(asked.values())
+        _own = [s for s in board.segments if s.net_id in _ids
+                and not getattr(s, 'graphic', False)]
+        config = _replace(config, power_net_widths={
+            **config.power_net_widths, **{n: rails[nm] for nm, n in asked.items()}},
+            track_width=min([config.track_width, *rails.values(),
+                             *(s.width for s in _own)]))
+        skip = _power_branch_ids(board, board.segments, sorted(asked),
+                                 input_file, memo=branch_memo)
+
+        def _len(s):
+            return _math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+
+        def _under(s):
+            return (_len(s) if s.width < config.power_net_widths[s.net_id] - 1e-3
+                    else 0.0)
+        under = sum(_under(s) for s in _own if id(s) not in skip)
+        rec = {'under_mm_before': round(under, 2), 'under_mm': round(under, 2),
+               'tracks': 0, 'pieces': 0, 'mm': 0.0, 'nets': [], 'shortest_mm': None}
+        pairs = widen_rails(board, config, _ids, skip=lambda s: id(s) in skip,
+                            stats=rec, pours=not dry_run)
+        # (what each is worth, before its width may change where it stands)
+        less = {id(h): _under(h) - sum(_under(p) for p in ps) for h, ps in pairs}
+        wider = {id(h): sum(_len(p) for p in ps if p.width > h.width + 1e-9)
+                 for h, ps in pairs}
+        if pairs and not dry_run:
+            pairs = _ship_widths(pcb_data, output_file, rd, pairs, name_of,
+                                 'rail_widths', 'rail widths')
+        if not pairs:
+            return rec
+        rec.update(
+            under_mm=round(under - sum(less[id(h)] for h, _ps in pairs), 2),
+            tracks=len({('arc', h.arc) if h.arc else id(h) for h, _ps in pairs}),
+            pieces=(sum(len(ps) for h, ps in pairs if not h.arc)
+                    + len({h.arc for h, _ps in pairs if h.arc})),
+            mm=round(sum(wider[id(h)] for h, _ps in pairs), 2),
+            nets=sorted({name_of[h.net_id] for h, _ps in pairs}),
+            shortest_mm=(round(min(_len(p) for _h, ps in pairs
+                                   if len(ps) > 1 for p in ps), 3)
+                         if any(len(ps) > 1 for _h, ps in pairs) else None))
+        if not dry_run:
+            print(f"  Rail widths: {rec['tracks']} track(s), {rec['mm']:.1f} mm "
+                  f"on {len(rec['nets'])} net(s) drawn wider, each as wide as it "
+                  f"fits: {rec['under_mm_before']:.1f} -> {rec['under_mm']:.1f} mm "
+                  f"under the width asked for"
+                  + (f"; {rec['pour_held']} held narrower for another net's pour"
+                     if rec['pour_held'] else ''))
+        return rec
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (rail widths skipped: {type(_e).__name__}: {_e})")
+        return None
+
+
+def _finish_rails(pcb_data, config, net_ids, input_file, output_file,
+                  return_results, json_out, input_signature, layer_clearances,
+                  track_clearances, scoped_rules):
+    """--rails-only: THE FINISHING STEP of a chain, on a routed board: its
+    power nets' tracks as wide as they fit, and nothing else -- no net is
+    routed and no track moves. It comes after every step that lays copper:
+    what it draws wide is room a later step would no longer have, so no
+    ordinary route step widens anything.
+
+    The widths: --power-nets / --power-nets-widths, and for every other net
+    the width its route step was given, as the board's records hold it
+    (protected_nets.POWER_WIDTHS_KEY). Returns batch_route's return value."""
+    from kicad_dru import install_layer_clearances, install_track_clearances
+    from net_keepouts import attach as _nk_attach
+    from protected_nets import read_power_widths_for_pcb_data
+    ids = {n for _name, n in net_ids}
+    # what binds a track while its net routes binds the pass too
+    install_layer_clearances(config, layer_clearances, input_file, pcb_data,
+                             net_keepouts=True)
+    install_track_clearances(config, track_clearances, input_file, pcb_data,
+                             routed_net_ids=sorted(ids),
+                             scoped_rules=scoped_rules)
+    _nk_attach(pcb_data, getattr(getattr(config, 'rules', None),
+                                 'net_keepouts', None))
+    rails = {n: float(w) for n, w in
+             read_power_widths_for_pcb_data(pcb_data, input_file).items()}
+    rails.update({pcb_data.nets[n].name: float(w) for n, w in
+                  (config.power_net_widths or {}).items() if n in pcb_data.nets})
+    rails = {n: w for n, w in rails.items()
+             if any(pcb_data.nets[i].name == n for i in ids)}
+    rd = _empty_results_data() if return_results else None
+    if not return_results:
+        _write_passthrough_output(input_file, output_file)
+    rec = None
+    if not rails:
+        print("Rails only: no net with a power width: none in the board's "
+              "records and none given with --power-nets-widths")
+    else:
+        rec = _rail_widths_pass(pcb_data, output_file, return_results, rd,
+                                None, rails, config, input_file)
+        if rec and rec['nets']:
+            # (both judge by the width of the tracks there)
+            scope = set(rec['nets'])
+            _late_kicad_dangling_split1217(
+                pcb_data, output_file, return_results, rd, None,
+                input_signature, scope, False)
+            _late_area_edge_split1843(
+                pcb_data, output_file, return_results, rd, None,
+                input_signature, scope, config)
+    if rec is None:
+        rec = {'under_mm_before': 0.0, 'under_mm': 0.0, 'tracks': 0,
+               'pieces': 0, 'mm': 0.0, 'nets': [], 'shortest_mm': None,
+               'pour_held': 0}
+    if rails:
+        rec['narrowest_strap'] = _rail_strap(
+            None if return_results else output_file, input_file, set(rails))
+    print('JSON_SUMMARY: ' + json.dumps({'rails_only': True, 'rail_widths': rec}))
+    _write_summary_min_file(json_out, 'rails_only', {'rail_widths': rec})
+    if return_results:
+        rd['rail_widths'] = rec
+        return 0, 0, 0.0, rd
+    return 0, 0, 0.0
 
 
 def _late_orphan_sweep659(pcb_data, output_file, return_results, results_data,
@@ -3174,6 +3477,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 # to the next route step that runs without it. Outermost run
                 # only; both fronts (the Route tab's "Defer audits" box).
                 defer_audits: bool = False,
+                # --rails-only: the finishing step (_finish_rails): the power
+                # nets' tracks as wide as they fit, nothing routed. Both
+                # fronts (the Route tab's "Only widen the power tracks" box).
+                rails_only: bool = False,
                 # --class-track-widths: with an explicit --track-width (the
                 # Default class's width this run), a net of another class
                 # still routes at its OWN class width, as it does when
@@ -4276,6 +4583,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     sweep_scope_ids = ({nid for nid, net in pcb_data.nets.items()
                         if net.name in _scope_names}
                        | {nid for _name, nid in net_ids})
+    if rails_only and net_ids:
+        return _finish_rails(
+            pcb_data, config, net_ids, input_file, output_file, return_results,
+            json_out, _input_sig1069, layer_clearances, track_clearances,
+            scoped_clearance_rules)
     if not net_ids:
         # The caller named nets and NOT ONE of them exists on this board. That
         # is an input error, not a no-op: the old soft return wrote an
@@ -10344,6 +10656,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # before the sweep, the #962 via stamp and the #1069 re-grade, so all of
     # them read the collapsed board. Outermost run only, both fronts.
     _finished1525 = set()
+    _rail_widths = None
+    _branch_memo = {}
     if final_reconcile and not skip_routing and not _ckpt_stop and quick < 2:
         # #1217: split the tracks KiCad-dangling joints land on FIRST, so the
         # collapse grades each piece: a host's stretch past its joint can be
@@ -10420,6 +10734,20 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             {pcb_data.nets[_n].name for _n in sweep_scope_ids
              if _n in pcb_data.nets},
             config)
+        # The power tracks with room to be wider: said here, drawn by the
+        # finishing step (--rails-only) once nothing is left to route.
+        _rails = {pcb_data.nets[_n].name: max(float(_w), config.track_width)
+                  for _n, _w in (config.power_net_widths or {}).items()
+                  if _n in pcb_data.nets and _n in sweep_scope_ids}
+        if _rails:
+            _rail_widths = _rail_widths_pass(
+                pcb_data, output_file, return_results,
+                locals().get('results_data'), _gui_write_model, _rails, config,
+                input_file, dry_run=True, branch_memo=_branch_memo)
+            if _rail_widths:
+                _rail_widths = {'under_mm': _rail_widths['under_mm_before'],
+                                'room_mm': round(_rail_widths['under_mm_before']
+                                                 - _rail_widths['under_mm'], 2)}
 
     if quick < 2:
         _late_orphan_sweep659(
@@ -10515,7 +10843,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 # judgement the route step routed by) is measured apart and
                 # is never under width.
                 _branch1033 = _power_branch_ids(
-                    _board1033, _segs1033, list(_req1033), input_file)
+                    _board1033, _segs1033, list(_req1033), input_file,
+                    memo=_branch_memo)
                 _pw1033 = power_width_report(
                     _segs1033,
                     {_ids1033[_nm]: _w for _nm, _w in _req1033.items()
@@ -10592,6 +10921,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     results_data['power_widths'] = _pw1033
                     results_data['power_widths_measured_on'] = _stage1033
                     results_data['power_widths_run_scope'] = sorted(_insc1033)
+                    if _rail_widths:
+                        results_data['rail_widths'] = _rail_widths
                 _short1033 = [(_nm, _r) for _nm, _r in _pw1033.items()
                               if _r['under_mm'] > 0]
                 if _short1033:
@@ -10608,6 +10939,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     print("Power widths: branches to pads that carry no current "
                           "(not counted under width): "
                           + ", ".join(f"{_nm} {_b:.1f} mm" for _nm, _b in _br1033))
+                if (_rail_widths or {}).get('room_mm', 0) >= 0.1:
+                    print(f"Power widths: {_rail_widths['room_mm']:.1f} mm of "
+                          f"what is under width has room to be wider where it "
+                          f"lies. When nothing is left to route: route.py "
+                          f"{os.path.basename(output_file or 'BOARD')} OUT "
+                          f"--rails-only (the GUI's \"Only widen the power "
+                          f"tracks\")")
         except Exception as _pwe:                               # noqa: BLE001
             print(f"  (power-width disclosure skipped: {_pwe})")
 
@@ -11250,6 +11588,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # #1260: likewise the pour-cut audit of the shipped board.
             if _merged is not None and _pour_cuts:
                 _merged['pour_cuts'] = _pour_cuts
+            if _merged is not None and _rail_widths:
+                _merged['rail_widths'] = _rail_widths
             # #1842: the step's via span, whatever summary came last
             _vs1842 = via_span_summary(config, pcb_data)
             if _merged is not None and _vs1842:
@@ -12141,6 +12481,15 @@ For differential pair routing, use route_diff.py:
                              "re-grade), about half the time of level 1. The "
                              "board is a diagnosis, not one to ship "
                              "(JSON_SUMMARY quick)")
+    parser.add_argument("--rails-only", action="store_true",
+                        help="The finishing step of a chain: route nothing, "
+                             "draw the power nets' tracks as wide as they fit "
+                             "where they lie, up to the width asked for. No "
+                             "track moves. Run it once, after every step that "
+                             "lays copper: a later step would find less room. "
+                             "The widths are the ones the route steps were "
+                             "given, as the board's records hold them; "
+                             "--power-nets/--power-nets-widths add to them")
     parser.add_argument("--defer-audits", action="store_true",
                         help="For an INTERMEDIATE route step of a chain: "
                              "leave the end-of-run passes that only disclose "
@@ -12878,6 +13227,7 @@ For differential pair routing, use route_diff.py:
                 collect_stats=args.stats,
                 fix_drc_settings=not args.no_fix_drc_settings,
                 defer_audits=args.defer_audits,
+                rails_only=args.rails_only,
                 class_track_widths=args.class_track_widths,
                 net_priority=args.net_priority)
 
@@ -12927,7 +13277,9 @@ For differential pair routing, use route_diff.py:
     # Castellated landings (run-6 fix 1.7): pull track ends that landed inside
     # a castellated pad's edge-clearance zone back to the pad's inner reach.
     # No-op on boards without pad_prop_castellated pads or an edge rule.
-    if not args.skip_routing and args.output_file and not _gate_reverted \
+    # (nor in the finishing step, which moves no track: --rails-only)
+    if not args.skip_routing and not args.rails_only and args.output_file \
+            and not _gate_reverted \
             and args.quick < 2 and os.path.isfile(args.output_file):
         try:
             from fix_kicad_drc_settings import effective_board_edge_clearance
@@ -12945,7 +13297,12 @@ For differential pair routing, use route_diff.py:
     # .kicad_pro, never the .kicad_pcb, so the board's KiCad version is preserved.
     _wrote_output = (not args.skip_routing and not _gate_reverted
                      and args.output_file and os.path.isfile(args.output_file))
-    if not args.no_fix_drc_settings and _wrote_output:
+    # The finishing step routes nothing, so it states no floor: the input's
+    # project and rules are carried through as they are.
+    if args.rails_only and _wrote_output:
+        from copy_board import copy_siblings
+        copy_siblings(args.input_file, args.output_file)
+    elif not args.no_fix_drc_settings and _wrote_output:
         try:
             import clearance_ledger
             eff_clearance = clearance_ledger.effective(args.clearance)

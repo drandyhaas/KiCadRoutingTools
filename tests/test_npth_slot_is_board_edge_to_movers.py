@@ -150,13 +150,25 @@ def t_the_movers_ask_about_slots_at_the_edge_floor():
     lines = src.splitlines()
     want = {'smooth_octolinear_chains', 'nudge_grazing_octolinear',
             'nudge_grazing_microshift'}
-    seen = {}
+    seen, shared = {}, False
+
+    def body(fn):
+        return "\n".join(lines[fn.lineno - 1:getattr(fn, 'end_lineno', fn.lineno)])
+
+    def asks(text):
+        return ('segment_to_npth_slots_distance' in text and 'npth_slot_capsules' in text
+                and '_edge_clr' in text)
     for fn in ast.walk(tree):
         if isinstance(fn, ast.FunctionDef) and fn.name in want:
-            body = "\n".join(lines[fn.lineno - 1:getattr(fn, 'end_lineno', fn.lineno)])
-            seen[fn.name] = ('segment_to_npth_slots_distance' in body
-                             and 'npth_slot_capsules' in body
-                             and '_edge_clr' in body)
+            seen[fn.name] = asks(body(fn))
+        elif isinstance(fn, ast.FunctionDef) and fn.name == 'track_clears_fn':
+            shared = asks(body(fn))
+    # (the smoother asks the question track_clears_fn asks for every pass that
+    # redraws tracks: it must call it, and the question must be there)
+    seen['smooth_octolinear_chains'] = seen.get('smooth_octolinear_chains') or (
+        shared and any(isinstance(c, ast.Call) and getattr(c.func, 'id', None) == 'track_clears_fn'
+                       for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+                       and fn.name == 'smooth_octolinear_chains' for c in ast.walk(fn)))
     for name in sorted(want):
         check(f't_{name}_grades_slots_as_edge',
               seen.get(name) is True,
