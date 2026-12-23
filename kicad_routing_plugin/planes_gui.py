@@ -96,6 +96,21 @@ def parse_plane_mappings_result(value, copper_layers, net_names):
     return assignments, notes
 
 
+def raise_live_pours(board, by):
+    """Every pour of the live BOARD up BY levels in fill priority, footprints' own too, their order as it was: what
+    plane_io.raise_pour_priorities does to a file. A keep-out has none, and a teardrop area keeps its own"""
+    zones = list(board.Zones())
+    for fp in board.GetFootprints():
+        zones += list(fp.Zones())
+    for zone in zones:
+        if zone.GetIsRuleArea() or zone.IsTeardropArea():
+            continue
+        if hasattr(zone, 'SetAssignedPriority'):    # KiCad 7+
+            zone.SetAssignedPriority(zone.GetAssignedPriority() + by)
+        else:
+            zone.SetPriority(zone.GetPriority() + by)
+
+
 class PlaneAssignmentPanel(wx.Panel):
     """Panel for managing net-to-layer assignments for plane creation.
 
@@ -566,6 +581,10 @@ class CreatePlanesOptionsPanel(wx.Panel):
     #: (autoroute's supplies that would else be cut off from their source). Set by the plan executor alone.
     sheet_yields = ()
 
+    #: route_planes.py --beneath: the layers whose new pours go under the pours already there (autoroute's ground under
+    #: the supplies' own sheets). Set by the plan executor alone.
+    beneath = ()
+
     def get_config(self):
         """Get the configuration values."""
         return {
@@ -573,6 +592,7 @@ class CreatePlanesOptionsPanel(wx.Panel):
             'keep_copper': bool(self.keep_copper),
             'local_layers': list(self.local_layers),
             'sheet_yields': list(self.sheet_yields),
+            'beneath': list(self.beneath),
             'zone_clearance': (self.zone_clearance.GetValue()
                                if self.zone_clearance_check.GetValue() else None),
             'add_gnd_vias': self.add_gnd_vias_check.GetValue(),
@@ -855,6 +875,7 @@ class PlanesTab(wx.Panel):
         self.create_options.keep_copper = False
         self.create_options.local_layers = ()
         self.create_options.sheet_yields = ()
+        self.create_options.beneath = ()
         # A Net Clearances File route_planes.py would fail to read is refused
         # before the run, as on the Route and Differential tabs.
         from .swig_gui import net_clearances_file_error
@@ -1145,6 +1166,7 @@ class PlanesTab(wx.Panel):
                 keep_copper=bool(config.get('keep_copper')),
                 local_layers=list(config.get('local_layers') or ()) or None,
                 sheet_yields=list(config.get('sheet_yields') or ()) or None,
+                beneath=list(config.get('beneath') or ()) or None,
                 grid_step=config.get('grid_step', defaults.GRID_STEP),
                 hole_to_hole_clearance=config.get('hole_to_hole_clearance', defaults.HOLE_TO_HOLE_CLEARANCE),
                 # #424: route_planes.py passes --ripup-blocker-select to
@@ -1783,6 +1805,13 @@ class PlanesTab(wx.Panel):
                         pass
             except Exception:
                 pass
+
+            # --beneath: the board's pours up by the levels the new ones take
+            # under them, as the CLI's writer raises them in the file.
+            _raise = max((int(zd.get('raise_pours', 0) or 0)
+                          for zd in self._new_zones), default=0)
+            if _raise:
+                raise_live_pours(board, _raise)
 
             for zone_data in self._new_zones:
                 if zone_data.get('keepout'):

@@ -729,10 +729,12 @@ TOOL_REFUSED_FLAGS = {
 # optional-list flag with a True for bare.
 TOOL_LIST_FLAGS = {
     # route_planes' layers of LOCAL pours (no sheet; each net round its own
-    # reach), and the nets the background's sheet gives way to: set on the
-    # planes options by the plan executor, no control.
+    # reach), the nets the background's sheet gives way to, and the layers
+    # whose new pours go beneath those already there: set on the planes
+    # options by the plan executor, no control.
     'route_planes.py': {'--local-layers': 'local_layers',
-                        '--sheet-yields': 'sheet_yields'},
+                        '--sheet-yields': 'sheet_yields',
+                        '--beneath': 'beneath'},
     'bga_fanout.py': {'--diff-pairs': 'diff_pair_patterns_ctrl',
                       # #1521: the parts held immovable -> the BGA panel's
                       # Hold parts field, space-joined.

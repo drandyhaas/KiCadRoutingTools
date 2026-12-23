@@ -105,7 +105,8 @@ def extract_zones(pcb_file: str) -> List[ZoneInfo]:
 
 def check_existing_zones(zones: List[ZoneInfo], target_layer: str, target_net_name: str,
                           target_net_id: int, verbose: bool = False,
-                          call_layers: Optional[Iterable[str]] = None
+                          call_layers: Optional[Iterable[str]] = None,
+                          beneath: bool = False
                           ) -> Tuple[bool, bool, Optional[ZoneInfo], List[ZoneInfo]]:
     """Check for existing zones on the target layer.
 
@@ -117,7 +118,8 @@ def check_existing_zones(zones: List[ZoneInfo], target_layer: str, target_net_na
     did not: "in KiCad, zones with different nets may coexist on a layer").
 
     So the foreign pour is kept, ours is created alongside, and the caller gives
-    ours a fill priority ABOVE the incumbent -- see `shared_layer_zone_priority`.
+    ours a fill priority ABOVE the incumbent -- see `shared_layer_zone_priority` --
+    or, `beneath`, raises the incumbents above ours (raise_pour_priorities).
     That picks a definite winner for the overlap (the plane the user just asked
     for) instead of leaving KiCad to tie-break on UUIDs. Both nets still keep
     clearance from each other, so coexisting is not a short.
@@ -198,7 +200,9 @@ def check_existing_zones(zones: List[ZoneInfo], target_layer: str, target_net_na
     foreign = [z for z in coexist if z not in keep_span]
     if foreign:
         names = ", ".join(sorted({f"'{z.net_name}'" for z in foreign}))
-        print(f"WARNING: {target_layer} already carries {len(foreign)} pour(s) for "
+        print(f"Note: the '{target_net_name}' plane goes on {target_layer} beneath the "
+              f"pour(s) of {names}: it fills what they leave bare" if beneath else
+              f"WARNING: {target_layer} already carries {len(foreign)} pour(s) for "
               f"other net(s) {names}; creating the '{target_net_name}' plane "
               f"alongside them (KiCad allows it and holds clearance between nets). "
               f"The new plane takes the HIGHER fill priority, so where they "
@@ -358,6 +362,42 @@ def shared_layer_zone_priority(foreign_zones: List[ZoneInfo]) -> int:
     if not foreign_zones:
         return 0
     return max(int(getattr(z, 'priority', 0) or 0) for z in foreign_zones) + 1
+
+
+def raise_pour_priorities(content: str, by: int) -> str:
+    """The board's text with the fill priority of every pour raised BY: the order
+    among them as it was, and the levels below it free for a pour laid beneath
+    them all (route_planes --beneath; KiCad knows no priority below 0). A
+    keep-out has none, and a teardrop area keeps its own, above every pour's."""
+    out = []
+    lines = content.split('\n')
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped != '(zone' and not stripped.startswith('(zone '):
+            out.append(lines[i])
+            i += 1
+            continue
+        block = [lines[i]]
+        depth = lines[i].count('(') - lines[i].count(')')
+        while depth > 0 and i + 1 < len(lines):
+            i += 1
+            block.append(lines[i])
+            depth += lines[i].count('(') - lines[i].count(')')
+        i += 1
+        text = '\n'.join(block)
+        head = re.split(r'\((?:polygon|filled_polygon)\b', text, maxsplit=1)[0]
+        if '(keepout' not in head and not re.search(r'\(attr\s*\(teardrop[\s)]', head):
+            m = re.search(r'\(priority\s+(\d+)\)', head)
+            if m:
+                text = f"{text[:m.start()]}(priority {int(m.group(1)) + by}){text[m.end():]}"
+            else:
+                m = re.search(r'\(connect_pads\b', head)
+                at = m.start() if m else len(head)
+                pad = re.search(r'\s*$', head[:at]).group()
+                text = f"{text[:at]}(priority {by}){pad or ' '}{text[at:]}"
+        out.append(text)
+    return '\n'.join(out)
 
 
 def resolve_net_id(pcb_data: PCBData, net_name: str) -> Optional[int]:
@@ -664,7 +704,8 @@ def write_plane_output(
     zones_to_replace: List[Tuple[int, str]] = None,
     add_teardrops: bool = False,
     net_id_to_name: Dict[int, str] = None,
-    removed_segments: List = None
+    removed_segments: List = None,
+    raise_pours: int = 0
 ) -> bool:
     """Write the complete output file with zone (optional), vias, and traces.
 
@@ -683,6 +724,8 @@ def write_plane_output(
                           finding 2 / #484 class: an in-memory pass removed a
                           non-excluded net's input copper from pcb_data; the
                           writer must strip its text or board != file)
+        raise_pours: Levels every pour the input has is raised by, so that a
+                     new one lies beneath them (raise_pour_priorities)
 
     Returns:
         True if successful, False otherwise
@@ -734,6 +777,9 @@ def write_plane_output(
                           if nid in net_id_to_name]
         content = filter_zones_from_content(content, zones_to_replace,
                                             zone_names_to_remove=zone_names)
+
+    if raise_pours:
+        content = raise_pour_priorities(content, raise_pours)
 
     # Filter out excluded nets if specified.
     # Issue #88.1: on KiCad 10 boards, segments/vias reference nets by NAME

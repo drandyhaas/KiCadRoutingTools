@@ -17,9 +17,14 @@ Two defects, both reproduced on megadesk and hackrf_one:
    real error message under a traceback. The post-passes are now gated on this
    run having actually written the board.
 
+3. `--beneath LAYER`: the new plane goes under the pours there instead. KiCad
+   knows no priority below 0, so every pour the board has is raised, their order
+   as it was; a keep-out and a teardrop area are left as they are.
+
 Run with:  python3 tests/test_plane_zone_conflict.py
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -31,7 +36,8 @@ sys.path.insert(0, os.path.join(ROOT_DIR, 'py_tools'))  # #522
 sys.path.insert(0, os.path.join(ROOT_DIR, "rust_router"))
 
 from plane_io import (ZoneInfo, check_existing_zones,  # noqa: E402
-                      shared_layer_zone_priority, filter_zones_from_content)
+                      shared_layer_zone_priority, filter_zones_from_content,
+                      raise_pour_priorities)
 
 BOARD = os.path.join(ROOT_DIR, "kicad_files", "cap_chain.kicad_pcb")
 
@@ -163,6 +169,38 @@ def run():
     _c, _k, replace, coexist = check_existing_zones([single], 'B.Cu', 'GND', 1)
     check(replace is single and coexist == [],
           "a same-net SINGLE-layer pour is still replaced outright")
+
+    # ------------------------------------------------ beneath the pours already there
+    def zone(name, layers, prio='', extra=''):
+        return (f'\t(zone\n\t\t(net "{name}")\n\t\t({layers})\n\t\t(uuid "z-{name}")\n\t\t(hatch edge 0.5)\n{prio}{extra}'
+                '\t\t(connect_pads (clearance 0.2))\n\t\t(min_thickness 0.25)\n'
+                '\t\t(polygon\n\t\t\t(pts\n\t\t\t\t(xy 0 0) (xy 5 0) (xy 5 5)\n\t\t\t)\n\t\t)\n\t)\n')
+    text = ('(kicad_pcb\n' + zone('A', 'layer "In1.Cu"') + zone('B', 'layer "In1.Cu"', '\t\t(priority 1)\n')
+            + zone('C', 'layers "F.Cu" "B.Cu"', '\t\t(priority 7)\n')
+            + zone('K', 'layer "In1.Cu"', '', '\t\t(keepout (tracks allowed) (copperpour not_allowed))\n')
+            + zone('T', 'layer "F.Cu"', '\t\t(priority 30001)\n', '\t\t(attr (teardrop (type padvia)))\n') + ')\n')
+    up = raise_pour_priorities(text, 2)
+    prio = {n: re.findall(r'\(priority (\d+)\)', up.split(f'"z-{n}"')[1].split('(polygon')[0]) for n in 'ABCKT'}
+    check(prio == {'A': ['2'], 'B': ['3'], 'C': ['9'], 'K': [], 'T': ['30001']},
+          f"every pour up by two, a keep-out and a teardrop area as they were ({prio})")
+    check(re.sub(r'\(priority \d+\)\s*', '', up) == re.sub(r'\(priority \d+\)\s*', '', text)
+          and up.count('(') == up.count(')'), "nothing else of the text changes")
+    if os.path.isfile(BOARD):
+        import tempfile
+        from kicad_parser import parse_kicad_pcb
+        with tempfile.TemporaryDirectory() as d:
+            nets = [n for n, _c in sorted(((n.name, len(n.pads)) for n in parse_kicad_pcb(BOARD).nets.values() if n.name),
+                                          key=lambda q: -q[1])][:2]
+            step = [sys.executable, os.path.join(ROOT_DIR, 'py_router', 'route_planes.py')]
+            one, two, three = (os.path.join(d, f'{k}.kicad_pcb') for k in ('one', 'two', 'three'))
+            subprocess.run([*step, BOARD, one, '--nets', nets[0], '--plane-layers', 'B.Cu'], capture_output=True, cwd=ROOT_DIR)
+            for out, extra in ((two, ['--beneath', 'B.Cu']), (three, [])):
+                r = subprocess.run([*step, one, out, '--nets', nets[1], '--plane-layers', 'B.Cu', *extra],
+                                   capture_output=True, text=True, cwd=ROOT_DIR)
+                check(r.returncode == 0, f"the second plane is poured: {(r.stdout + r.stderr)[-600:]}")
+            got = [{z.net_name: z.priority for z in parse_kicad_pcb(f).zones} for f in (two, three)]
+            check(got == [{nets[0]: 1, nets[1]: 0}, {nets[0]: 0, nets[1]: 1}],
+                  f"asked beneath, the new plane at 0 and the other above it; not asked, the new one above ({got})")
 
     # -------------------------- main() must not run post-passes with no output file
     if not os.path.isfile(BOARD):

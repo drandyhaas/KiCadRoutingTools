@@ -497,7 +497,7 @@ def apply_step_params(step, dialog):
         # a bare "no control, ignored".
         "route_planes": {"add_gnd_vias", "gnd_via_distance", "gnd_via_net",
                          "rip_blocker_nets", "keep_copper", "local_layers",
-                         "sheet_yields"},
+                         "sheet_yields", "beneath"},
         "repair_planes": {"rip_blocker_nets"},
         # #381 D7: QFN width/clearance are set by the fanout action block onto
         # the QFN panel's own controls; skip them in the generic loop (which has
@@ -935,6 +935,8 @@ def apply_step_params(step, dialog):
         opts.local_layers = tuple(params.get("local_layers") or ())
         # ...and --sheet-yields: the nets the background's sheet gives way to
         opts.sheet_yields = tuple(params.get("sheet_yields") or ())
+        # ...and --beneath: the layers whose new pours go under the pours already there
+        opts.beneath = tuple(params.get("beneath") or ())
         if hasattr(opts, "thermal_relief"):
             opts.thermal_relief.SetValue(bool(params.get("thermal_relief")))
         if hasattr(opts, "thermal_vias"):

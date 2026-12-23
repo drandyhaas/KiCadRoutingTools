@@ -3130,7 +3130,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
 4'. **Every other layer** (`autoroute.pour_other_layers`): each layer no plane
    takes is poured too, outer and inner, once the arrays' balls have their
    vias and before anything else is routed (after a kept bus step round its
-   copper, none of it moved). Ground is each layer's background. A rail has
+   copper, none of it moved). Ground is each layer's background, the rails' own
+   layer included: there it lies beneath their pours (`route_planes.py
+   --beneath`, every pour the board has raised by one in fill priority) and
+   fills what the tracks cut off them. A rail has
    ground of its own on an outer layer where two of its surface pads or more
    stand, which the fill then joins with no via, and on an inner one where the
    rail layer leaves some of its pads off the piece its source stands on. Such

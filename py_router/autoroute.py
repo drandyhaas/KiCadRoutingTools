@@ -1922,11 +1922,12 @@ def _pours_of(a):
 
 
 def other_layer_pours(pcb, a):
-    """[(net, layer)] for every layer of plan A no plane takes, outer and inner. A pour there takes nothing from the
-    signals: the fill gives way to every track, and what a track cuts off is joined through the net's vias on another
-    layer. GROUND is each layer's background. A rail takes ground where that joins something: on an outer layer where
-    two of its pads or more stand on it, which the fill then joins with no via; on an inner one where the rail layer
-    leaves some of its pads off the piece its source stands on, or left it to tracks"""
+    """[(net, layer)] for every layer of plan A that is no plane of ground, outer and inner. A pour there takes nothing
+    from the signals: the fill gives way to every track, and what a track cuts off is joined through the net's vias on
+    another layer. GROUND is each layer's background, the rails' own layer's too: beneath their pours it fills what the
+    tracks cut off them. A rail takes ground where that joins something: on an outer layer where two of its pads or more
+    stand on it, which the fill then joins with no via; on an inner one where the rail layer leaves some of its pads off
+    the piece its source stands on, or left it to tracks"""
     planes = _pours_of(a)
     taken = {l for _n, l in planes}
     grounds = list(a.get('grounds') or ())
@@ -1938,6 +1939,8 @@ def other_layer_pours(pcb, a):
     out = []
     for l in L:
         if l in taken:
+            if not any(n in grounds for n, m in planes if m == l):
+                out.append((grounds[0], l))
             continue
         here = [n for n in rails if sum(1 for p in pads.get(n, ()) if not p.drill and l in p.layers) > 1] \
             if l in (L[0], L[-1]) else [n for n in rails if n in (a.get('rails_apart') or ())]
@@ -1955,13 +1958,16 @@ def costs_all_poured(a, costs):
 
 
 def pour_other_layers(ch, a, pour, tag, keep_copper=False):
-    """The layers no plane takes poured from the chain's board (other_layer_pours, POUR). KEEP_COPPER: the copper there is another step's, none of it moved. The board, or None"""
+    """What the planes leave of the layers poured from the chain's board (other_layer_pours, POUR), on a layer of theirs
+    beneath their pours. KEEP_COPPER: the copper there is another step's, none of it moved. The board, or None"""
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(sys.stderr):
         a['other_pours'] = [list(p) for p in other_layer_pours(parse_kicad_pcb(ch.cur), a)]
     if not a['other_pours']:
         return None
-    out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes', keep_copper=keep_copper)
+    taken = {l for _n, l in _pours_of(a)}
+    out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes', keep_copper=keep_copper,
+               beneath=list(dict.fromkeys(l for _n, l in a['other_pours'] if l in taken)))
     by = {}
     for n, l in a['other_pours']:
         by.setdefault(l, []).append(n)
@@ -3188,15 +3194,17 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 ch.skip('frame', 'the align step left the board in its own frame')
 
     # 2. planes, first
-    def pour(planes, tag, parent=None, seeds=(), keep_copper=False):
+    def pour(planes, tag, parent=None, seeds=(), keep_copper=False, beneath=()):
+        local = [l for l in a.get('local_layers') or () if l not in beneath]
         return ch.run('planes', [
             '{IN}', '{OUT}', '--nets', *[n for n, _ in planes],
             '--plane-layers', *[l for _, l in planes],
             *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             *pour_args(a),
             *[v for n, l, (x, y) in seeds for v in ('--via-place', f'{n}:{l}:{x:.4f},{y:.4f}')],
-            *(['--local-layers', *a['local_layers']] if a.get('local_layers') else []),
+            *(['--local-layers', *local] if local else []),
             *(['--sheet-yields', *a['sheet_yields']] if a.get('sheet_yields') else []),
+            *(['--beneath', *beneath] if beneath else []),
             *(['--keep-copper'] if keep_copper else [])],
             tag, parent=parent)[0]
     poured = False

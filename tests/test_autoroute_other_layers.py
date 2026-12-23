@@ -2,10 +2,10 @@
 """Every layer no plane takes is poured too (autoroute.other_layer_pours, pour_other_layers), and a pour on a plain
 layer prices no track (plane_fragility).
 
-1. other_layer_pours: the ground on every layer but the plan's own; a rail on an outer layer where two of its surface
+1. other_layer_pours: the ground on every layer but its own planes', the rails' own too; a rail on an outer layer where two of its surface
    pads or more stand, not where one does; on an inner layer only a rail with pads off its source's piece, or one left to
    tracks; nothing without a ground or a plane.
-2. pour_other_layers: poured with those, and the rails' own layer open to signals from then on, the ground's closed as
+2. pour_other_layers: poured with those, on the rails' own layer beneath their pours, and the rails' own layer open to signals from then on, the ground's closed as
    it was; nothing to pour, or no board from the pour: nothing changed.
 3. The fragility field: on a run that closes or prices a layer, only the pours on such layers; on one that prices none,
    every pour.
@@ -50,8 +50,9 @@ def t_which(tmp):
     row(b, 'T', [(60, 20), (64, 20)])
     pcb = b.parse(tmp)
     got = AP.other_layer_pours(pcb, plan())
-    expect(got == [('GND', 'F.Cu'), ('R', 'F.Cu'), ('GND', 'In2.Cu'), ('GND', 'In3.Cu'), ('GND', 'B.Cu'), ('A', 'B.Cu')],
-           f'ground on every other layer, a rail where two of its pads stand ({got})')
+    expect(got == [('GND', 'F.Cu'), ('R', 'F.Cu'), ('GND', 'In2.Cu'), ('GND', 'In3.Cu'), ('GND', 'In4.Cu'),
+                   ('GND', 'B.Cu'), ('A', 'B.Cu')],
+           f'ground on every layer but its own, a rail where two of its pads stand ({got})')
     got = AP.other_layer_pours(pcb, plan(rails_apart=['A'], rails_left=['T']))
     expect([n for n, l in got if l == 'In2.Cu'] == ['GND', 'A'] and ('T', 'F.Cu') in got,
            f'inside, a rail cut off from its source; one left to tracks where its pads stand ({got})')
@@ -68,13 +69,13 @@ def t_pour(tmp):
     b.parse(tmp)
     asked, said = [], []
 
-    def pour(planes, tag, parent=None, seeds=(), keep_copper=False):
-        asked.append((planes, tag, keep_copper))
+    def pour(planes, tag, parent=None, seeds=(), keep_copper=False, beneath=()):
+        asked.append((planes, tag, keep_copper, beneath))
         return None if tag == 'none' else tag
     ch = SimpleNamespace(cur=os.path.join(tmp, 'b.kicad_pcb'), decide=lambda tag, kept, why, **kw: said.append(why))
     a = plan()
-    expect(AP.pour_other_layers(ch, a, pour, 'one') == 'one' and asked == [([tuple(p) for p in a['other_pours']], 'one', False)],
-           f'the nets and layers of 1 asked for ({asked})')
+    expect(AP.pour_other_layers(ch, a, pour, 'one') == 'one' and asked == [([tuple(p) for p in a['other_pours']], 'one', False, ['In4.Cu'])],
+           f"the nets and layers of 1 asked for, beneath the pours of the rails' layer ({asked})")
     got = AP.costs_all_poured(a, ['1.0', '-1.0', '1.0', '1.0', '-1.0', '1.0'])
     expect(got == ['1.0', '-1.0', '1.0', '1.0', '1.0', '1.0'], f"the rails' layer open, the ground's closed ({got})")
     got = AP.costs_all_poured(a, ['1.0', '3.0', '1.0', '1.0', '3.0', '1.0'])

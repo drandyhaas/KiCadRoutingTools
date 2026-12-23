@@ -95,8 +95,8 @@ Engine parameters and defaults:
 
 Planes tab: `test_plane_all_layers_parity.py`, `test_plane_layer_costs_gui.py`,
 `test_gnd_vias_gui.py`, `test_skip_existing_zones_gui.py`,
-`test_1056_renamed_layers_gui.py`, `test_1698_plane_step_leaves.py` (all
-described below).
+`test_1056_renamed_layers_gui.py`, `test_1698_plane_step_leaves.py`,
+`test_beneath_pour_gui.py` (all described below).
 
 Fanout tab and cap placement:
 - `test_qfn_lattice_method_gui.py` — the QFN fanout's default method (`auto`)
@@ -682,6 +682,10 @@ pass. Run any directly:
   too; and the class map the step published to the fill model is gone, as it
   is on the CLI, where the next step is a fresh process. On the code before
   that fix it fails 6 checks.
+- `test_beneath_pour_gui.py` -- a plane poured beneath the pours already there
+  (`route_planes.py --beneath`): the same net, layer and fill priority of every
+  pour from the CLI's file and the Planes tab's live board, the new one at 0,
+  the others raised in their order, a teardrop area as it was.
 - `test_gnd_vias_gui.py` -- the Planes tab's **Add GND vias** step, run for
   real (nothing mocked) against `route_planes.py --add-gnd-vias` on the same
   files: return vias keep a net-class clearance (#1030), a `.kicad_dru` layer

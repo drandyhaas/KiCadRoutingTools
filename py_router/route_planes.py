@@ -2299,6 +2299,20 @@ def _finalize_plane_copper(all_new_segments, all_new_vias, pcb_data, clearance,
     return all_new_segments
 
 
+def _levels_beneath(existing_zones, zone_data, beneath) -> int:
+    """How far the board's pours have to rise in fill priority for this run's on the layers BENEATH to lie under them:
+    0 where none is there, or where they stand high enough"""
+    need = 0
+    for layer in beneath or ():
+        here = [zd for zd in zone_data if zd.get('layer') == layer]
+        new = [int(zd.get('priority', 0) or 0) for zd in here]
+        nets = {zd['net_name'] for zd in here}
+        old = [int(getattr(z, 'priority', 0) or 0) for z in existing_zones if z.layer == layer and z.net_name not in nets]
+        if new and old:
+            need = max(need, max(new) + 1 - min(old))
+    return need
+
+
 def _write_plane_output(
     input_file: str,
     output_file: str,
@@ -2310,7 +2324,8 @@ def _write_plane_output(
     zones_to_replace: List[Tuple[int, str]],
     pcb_data: PCBData,
     add_teardrops: bool = False,
-    removed_input_segments: Optional[List] = None
+    removed_input_segments: Optional[List] = None,
+    raise_pours: int = 0
 ) -> bool:
     """
     Write the plane output file. (Renamed from _write_output_and_reroute
@@ -2335,7 +2350,7 @@ def _write_plane_output(
     if not write_plane_output(input_file, output_file, combined_zone_sexpr, all_new_vias, all_new_segments,
                               exclude_net_ids=all_ripped_net_ids, zones_to_replace=zones_to_replace,
                               add_teardrops=add_teardrops, net_id_to_name=kicad_v10_names,
-                              removed_segments=removed_input_segments):
+                              removed_segments=removed_input_segments, raise_pours=raise_pours):
         print("Error writing output file")
         return False
 
@@ -3422,6 +3437,7 @@ def create_plane(
     keep_copper: bool = False,
     local_layers: Optional[List[str]] = None,
     sheet_yields: Optional[List[str]] = None,
+    beneath: Optional[List[str]] = None,
 ) -> Union[Tuple[int, int, int],
            Tuple[int, int, int, list, list, list, int, list]]:
     """
@@ -3670,7 +3686,7 @@ def create_plane(
                         and not getattr(z, 'in_footprint', False)
                         and z.net_name != net_name
                         and not (z.net_id and z.net_id == net_id)]
-            if _foreign:
+            if _foreign and plane_layer not in (beneath or ()):
                 shared_layer_priority[net_name] = shared_layer_zone_priority(_foreign)
             continue
 
@@ -3683,13 +3699,13 @@ def create_plane(
         _call_layers = [l for n, l in zip(net_names, plane_layers) if n == net_name]
         should_create, should_continue, zone_to_replace, foreign_zones = check_existing_zones(
             existing_zones, plane_layer, net_name, net_id, verbose,
-            call_layers=_call_layers
+            call_layers=_call_layers, beneath=plane_layer in (beneath or ())
         )
         if not should_continue:
             print(f"Error: Zone conflict for net '{net_name}' on layer {plane_layer}")
             return _empty_plane_results(return_results)
         should_create_zones.append(should_create)
-        if foreign_zones:
+        if foreign_zones and plane_layer not in (beneath or ()):
             shared_layer_priority[net_name] = shared_layer_zone_priority(foreign_zones)
         if zone_to_replace:
             zones_to_replace.append((zone_to_replace.net_id, zone_to_replace.layer))
@@ -3700,7 +3716,7 @@ def create_plane(
             # Writing only the shared-layer computed value silently reset e.g.
             # a priority-2 pour to 0, flipping which overlapping zone pulls back.
             _zp = int(getattr(zone_to_replace, 'priority', 0) or 0)
-            if _zp > shared_layer_priority.get(net_name, 0):
+            if plane_layer not in (beneath or ()) and _zp > shared_layer_priority.get(net_name, 0):
                 shared_layer_priority[net_name] = _zp
 
     # The resolved pour clearance reaches the clearance ledger only when this
@@ -4323,6 +4339,18 @@ def create_plane(
                 all_debug_lines.extend(debug_line_sexprs)
                 all_zone_data.extend(zone_data)
 
+    # A layer whose new pours go BENEATH those already there: KiCad knows no
+    # priority below 0, so every pour the board has goes up by the levels the
+    # new ones take, their order as it was.
+    _raise_pours = _levels_beneath(existing_zones, all_zone_data, beneath)
+    if _raise_pours:
+        for z in pour_zones(pcb_data.zones):
+            z.priority = int(getattr(z, 'priority', 0) or 0) + _raise_pours
+        for zd in all_zone_data:
+            zd['raise_pours'] = _raise_pours
+        print(f"\nPours beneath those on {', '.join(beneath)}: every pour the board has raised by "
+              f"{_raise_pours} in fill priority")
+
     # #1329: say what each replaced pour's replacement changes, setting by
     # setting, now that every new pour exists. In the engine, so the Planes
     # tab's log carries it too; main() folds the records into JSON_SUMMARY.
@@ -4527,7 +4555,8 @@ def create_plane(
             zones_to_replace=zones_to_replace,
             pcb_data=pcb_data,
             add_teardrops=add_teardrops,
-            removed_input_segments=_finalize_strips
+            removed_input_segments=_finalize_strips,
+            raise_pours=_raise_pours
         )
 
         # Geometric truth check (issues #89 and #107): the via-placement
@@ -4794,6 +4823,10 @@ Examples:
                              "share: their islands and corridors are laid down first and kept though they cut the sheet "
                              "in two (by default a piece that would is left out). autoroute names the supplies that "
                              "would else be cut off from their source")
+    parser.add_argument("--beneath", nargs="+", default=[], metavar="LAYER",
+                        help="Layers whose new pours go BENEATH the pours already there (by default above them): they "
+                             "fill what those leave bare. Every pour the board has is raised in fill priority by the "
+                             "levels the new ones take")
     parser.add_argument("--keep-copper", action="store_true",
         help="The board's copper is another step's: pour round it and lay, "
              "bridge, clean or move none -- no thermal via array, stitch via, "
@@ -5028,6 +5061,7 @@ Examples:
         keep_copper=args.keep_copper,
         local_layers=args.local_layers,
         sheet_yields=args.sheet_yields,
+        beneath=args.beneath,
         grid_step=args.grid_step,
         hole_to_hole_clearance=args.hole_to_hole_clearance,
         all_layers=args.layers,
