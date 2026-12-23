@@ -920,6 +920,10 @@ def exact_clusters(pcb_data, net_id: int, islands,
         comp_of_via = ['v%d' % j for j in range(len(vias))]
     comp_of_via = [r if r is not None else 'v%d' % j
                    for j, r in enumerate(comp_of_via)]
+    # The pad lookups below read these labels too: on a net without a track
+    # they were asked of the unlabelled lists, so a pad on its own via read
+    # as apart from it.
+    comps = (comp_of_seg, comp_of_via, segs, vias, comps[4])
     pads = list(pcb_data.pads_by_net.get(net_id, []))
 
     parent: dict = {}
