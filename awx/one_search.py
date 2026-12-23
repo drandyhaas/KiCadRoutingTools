@@ -926,6 +926,7 @@ class Search(Parties, Pairs, Buses):
         for s in sides:
             s.own = lambda a: self.others[a].net if a in self.others else None
         self.off_grid = {}                              # agent -> its copper on no lattice (loose)
+        self.stuck = False                              # (the queue went back to its best state: as many placings as parties with never fewer waiting)
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
         self.bar = min((a.cast[0][1][0] for a in pads if isinstance(a, Pad)), default=0.0)        # (mm between two such lines)
@@ -1419,7 +1420,7 @@ class Search(Parties, Pairs, Buses):
                 for h, w_ in best[0].items():
                     if self.on_whom(h, w_):
                         self.set_(h, w_)
-                qs, since, back = [collections.deque(d) for d in best[1]], n, back + 1
+                qs, since, back, self.stuck = [collections.deque(d) for d in best[1]], n, back + 1, True
             if n % 100 == 0:
                 self.hist.append((n, sum(m)))
             if n % say == 0:

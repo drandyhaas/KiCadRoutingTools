@@ -544,12 +544,20 @@ for what, v in (('flat', None), ('by a via', line_[2][1])):
 h.round = near14
 s14.set_('a', (0.0, ('F.Cu', 'F.Cu'), ((line_, None), ([(0, S['J1'].nj * 3 + 3)], None)), None, (0, 0), {'thru': None, 'via': {}, 'on': ('F.Cu',)}))
 h.H[:h.later] += 90.0                 # (every track of its own fought over)
+early = s14.ask(h.key)
+s14.stuck = True
 w = s14.ask(h.key)
 s14.set_(h.key, w)
 gap_ = min(math.dist(h.at, S['U1'].xy(c)) for s_, q in s14.cu['a'][0] if s_ is S['U1'] for _r, c in q[0]) - FL.RE.pad_reach(num_of['C7', '1'])
 R.told = SI.told(S['U1'], s14)
 check('17. a pad all of whose tracks are fought over is left to the later steps: two vias more than straight from the lane\'s nearest copper', w[6] == h.later and w[2] is None
       and abs(w[0] - 2 * FL.VIA - FL.STEP_MM * gap_) < 1e-6 and abs(s14.own(h.key) - w[0]) < 1e-9, (w, gap_))
+check('17. ...once the queue is stuck: till then it fights on for a track, and one no track leads to is left at once', early[6] != h.later and early[0] > 90.0, early)
+s14.stuck, seen_ = False, h.reach
+h.reach = {s: np.full(s.n, OS.SHUT) for s in seen_}
+bare_ = s14.ask(h.key)
+h.reach, s14.stuck = seen_, True
+check('17. ...(no track)', bare_[6] == h.later and abs(bare_[0] - w[0]) < 1e-9, bare_)
 check('17. ...no copper of it in the search, none drawn, no place kept for it', s14.cu[h.key][0] == [] and s14.drawn(h.key, w) == [] and not [q for q in R.told[1] if q[0] == 'C7.1']
       and not SI.held(S['U1'], s14)[0], (s14.cu[h.key], R.told[1]))
 s14.off('a')

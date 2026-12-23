@@ -582,7 +582,8 @@ class Parties:
     def hung(self, k):
         """the cheapest way pad k hangs on its lane as that stands: (price, (), its own via's place or None, the lane, None, None, which straight track, (side, [(row, c)..] from that
         track's end on to the lane) or None, (side, row, c) where it touches the lane). None: the lane is not laid (`after`), or nothing leads to it.
-        Left to the later steps where that is cheapest (Hang.later): from the lane's copper nearest to it"""
+        Left to the later steps (Hang.later), from the lane's copper nearest to it, where no track leads to it -- and where that is cheapest, once the queue is STUCK
+        (turns). Offered from the start it was taken by whoever's track was fought over first, in fights that settle by themselves, and nobody comes back from it"""
         a, best, cands = self.others[k], None, []
         self.after.pop(k, None)
         if self.way.get(a.lane) is None:
@@ -640,7 +641,7 @@ class Parties:
                   for r, c in [q for q in tr if q[0] < s.nl] + ([(0, v)] if v is not None else [])]
             late = min(on, key=lambda t: t[:4], default=late)
         for x, _n, c, mine, s in sorted(cands, key=lambda t: t[:4]):
-            if x >= late[0] or best is not None and x >= best[0]:
+            if self.stuck and x >= late[0] or best is not None and x >= best[0]:
                 break
             i = int(a.index[s][c])
             x += float(a.H[i])
@@ -653,7 +654,7 @@ class Parties:
             x += self.to_put_off(f)
             if best is None or x < best[0] - 1e-12:
                 best = x, s, c, mine, i
-        if late[0] < (NONE if best is None else best[0]):
+        if late[0] < (NONE if best is None else best[0] if self.stuck else 0.0):
             x, _n, r, c, s = late
             return x, (), None, a.lane, None, None, a.later, None, (s, r, c)
         if best is None:
