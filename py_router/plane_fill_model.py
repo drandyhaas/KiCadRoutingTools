@@ -69,7 +69,14 @@ _NC_ATTR = '_plane_fill_net_clearances'
 # pcb_data) still get component-aware credit once any primary consumer
 # (grader, oracle, skip gate, repair) has built the model for that board.
 # Bounded: cleared when it grows past 64 zones (a board has ~10).
+# Each entry holds its zone, so that no other zone can be made at its address
+# while the entry stands: a board that is gone left its entries, and a zone of
+# the next one read, at a freed zone's address, was handed that one's model.
 _MODELS_BY_ZONE_ID = {}
+
+
+def _publish_model(zone, m):
+    _MODELS_BY_ZONE_ID[id(zone)] = (zone, m)
 
 
 def _label_components(free, eight=False):
@@ -2522,7 +2529,7 @@ def _cached_model(pcb_data, zone):
     # model there too, whichever reader rebuilt it.
     if (id(zone) in _MODELS_BY_ZONE_ID
             and not getattr(pcb_data, '_isolated_fill', False)):
-        _MODELS_BY_ZONE_ID[id(zone)] = m
+        _publish_model(zone, m)
     return m, True
 
 
@@ -2572,7 +2579,7 @@ def get_zone_model(pcb_data, zone):
         if not getattr(pcb_data, '_isolated_fill', False):
             if len(_MODELS_BY_ZONE_ID) > 64:
                 _MODELS_BY_ZONE_ID.clear()
-            _MODELS_BY_ZONE_ID[id(zone)] = m
+            _publish_model(zone, m)
     return m if m.ok else None
 
 
@@ -2686,5 +2693,5 @@ def channel_fill_model(pcb_data, zone, margin):
 def lookup_zone_model(zone):
     """Prebuilt model for this zone OBJECT, or None. No pcb_data needed --
     for call sites that only carry the zone (build happens elsewhere)."""
-    m = _MODELS_BY_ZONE_ID.get(id(zone))
-    return m if (m is not None and m.ok) else None
+    of, m = _MODELS_BY_ZONE_ID.get(id(zone)) or (None, None)
+    return m if (m is not None and of is zone and m.ok) else None
