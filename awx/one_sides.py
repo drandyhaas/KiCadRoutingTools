@@ -784,7 +784,7 @@ class Passing:
     def __init__(self, W, sides, cols=None):
         # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's)
         self.cols = cols
-        self.W, self.sides, self._cast, self._at = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], {}, {}
+        self.W, self.sides, self._cast, self._at, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], {}, {}, {}
 
     def casts(self, L, p, q):
         if (L, p, q) not in self._cast:
@@ -797,8 +797,11 @@ class Passing:
         """{(layer, passage): how many lanes wide it is} on that way"""
         key = L, p, q, round_
         if key not in self._at:
-            seg, _f, _t, wide = self.W.W.passages(self.W.W.like[L])
-            self._at[key] = {(L, tuple(np.round(seg[g], 2).tolist()) if self.many else g): float(wide[g]) for g in self.W.crosses(L, self.W.points(L, p, q, round_))}
+            if L not in self._named:
+                # (every passage of the layer under its one name: named again at every way that goes through it they were a hundred megabytes)
+                seg, _f, _t, wide = self.W.W.passages(self.W.W.like[L])
+                self._named[L] = [((L, tuple(s_) if self.many else g), w_) for g, (s_, w_) in enumerate(zip(np.round(seg, 2).tolist(), wide.tolist()))]
+            self._at[key] = dict(self._named[L][g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
         return self._at[key]
 
     def way(self, L, p, q, round_=False):

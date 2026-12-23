@@ -208,6 +208,11 @@ class Walk:
             self.told[g] = out[g], init, side[h], turns[h], {r: n for n, r in enumerate(rows)}
         return out
 
+    def take(self):
+        """`told`, no longer kept here: tens of megabytes a pair and end, long after it was laid"""
+        told, self.told = self.told, None
+        return told
+
     def walked(self, shape, init, side, turns, rows):
         """[offset][row, i, j] the least from `init` on, along `side` and round `turns` (settle)"""
         wide = [Wide(self.wide, shape, d) for d in init]
@@ -320,7 +325,7 @@ class Pairs:
         F, told = [], []
         for e, (s, W) in enumerate(zip(sides, P.walk)):
             walked = W.settle(*((q[4], q[1], q[3]) for q in (got[0][e], got[1][e])), rows=rows[e])
-            told.append(W.told)
+            told.append(W.take())
             at, f = {}, np.stack([fN[e][L] for L in s.lay])
             for h, (q, j) in W.rim.items():
                 D = np.full((4, s.nl, s.ni, s.nj), SHUT)
@@ -420,7 +425,7 @@ class Pairs:
                     pair = self.held_to(s, L, pts, v, r), self.led(s, W, [o[0], T, V, o[3]], [r])
                     pair = pair if k == 0 else pair[::-1]
                     W.settle(*((x[4], x[1], x[3]) for x in pair), rows=[r])
-                    return pair, W.told
+                    return pair, W.take()
                 if key not in kept.rim:
                     _pair, told2 = kept.whole(key, ask)
                     a, b = W.edge // s.nj, W.edge % s.nj

@@ -330,5 +330,25 @@ for what, pins in (('by the rims', near_), ('deep in both parts', deep)):
               (more, rim))
         check(f'13. {what}: farther apart is dearer', farther[5]['leg'][3] > far[5]['leg'][3], (farther[5]['leg'][3], far[5]['leg'][3]))
 
+# ---- 14: the answers held for one end of a pair are bounded: one dropped is asked again, and says the same
+import one_pairs  # noqa: E402
+got, whole = [], one_pairs.Kept.whole
+for anew in (False, True):
+    n = []
+    one_pairs.Kept.whole = lambda self, key, ask, n=n, anew=anew: (n.append(key) or ask()) if anew else whole(self, key, lambda: n.append(key) or ask())
+    for pins, kw in (((((5, 8), (5, 6)), ((6, 8), (6, 6))), dict(shutA={(0, c) for c in range(12 * 16)} - {(0, 5 * 16 + 8), (0, 5 * 16 + 6)})),
+                     ((((5, 8), (5, 6)), ((6, 6), (6, 8))), dict(short=True))):
+        Q, A, B = bus(pins, **kw)
+        w = Q.ask('D_N')
+        got.append((w[0], w[1], w[2], w[4], w[5]['leg']))
+    got.append(len(n))
+one_pairs.Kept.whole = whole
+check('14. a pair\'s answers all asked again each time: the same way at the same price', got[:2] == got[3:5] and got[5] > got[2] > 0, got[2::3])
+K, made = one_pairs.Kept(), []
+K.HELD = 5 * 800
+for k in (0, 1, 2, 3, 4, 0, 5, 0, 1):
+    K.whole(k, lambda k=k: made.append(k) or [np.full(100, float(k))])
+check('14. ...the last ones asked stay, as far as the bytes go', made == [0, 1, 2, 3, 4, 5, 1] and K._held == 4000 and [float(v[0][0][0]) for v in K._whole.values()] == [3, 4, 5, 0, 1], (made, K._held))
+
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -29,7 +29,13 @@ class Outline:
         self.d = np.concatenate([np.roll(r, -1, 0) for r in rings]) - self.a
         self.lo, self.hi = self.a.min(0), self.a.max(0)
 
+    HELD = 1 << 19          # (points by edges read at once)
+
     def off(self, q):
+        some = max(1, self.HELD // len(self.a))
+        return np.concatenate([self._off(q[i:i + some]) for i in range(0, max(1, len(q)), some)])
+
+    def _off(self, q):
         w = q[:, None] - self.a
         t = np.clip((w * self.d).sum(2) / np.maximum((self.d ** 2).sum(1), 1e-18), 0.0, 1.0)
         far = np.sqrt(((w - t[..., None] * self.d) ** 2).sum(2).min(1))

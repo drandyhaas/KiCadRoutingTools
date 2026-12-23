@@ -299,6 +299,14 @@ def table(gap, asked):
             one = t.places(None if r0 is None else r0[i:i + 1], None if r1 is None else r1[j:j + 1])
             if [int(v[0, 0]) for v in one] != [int(np.broadcast_to(v, k.shape)[i, j]) for v in (lo, hi, k)]:
                 bad.append((i, j))
+    all_ = [T.places(), T.places(rooms[:, 0], rooms[:, 1])]
+    held, change_places.HELD = change_places.HELD, 1            # (its steps read for one way out at a time)
+    try:
+        for r, had in zip(((None, None), (rooms[:, 0], rooms[:, 1])), all_):
+            if not all((np.asarray(u) == v).all() for u, v in zip(had, gap.table(P, Q).places(*r))):
+                bad.append('a part at a time it says otherwise')
+    finally:
+        change_places.HELD = held
     check(f'4. every way out against every way in at once ({len(P)} x {len(Q)}): the same as each two alone', not bad, bad[:5])
     bad, moved = [], 0
     for ends, w in ((P, ways[0]), (Q, ways[1])):

@@ -132,6 +132,7 @@ class Ways:
     TILE = 4.0          # (mm a side: the points whose neighbours are looked for together)
     LINES = 15000       # (sight lines asked for at once: what they are read from stays near the processor)
     NEAR = 20000        # (...and points of Beside itself)
+    ONCE = 24           # (such askings kept at once)
 
     def clear(self, U, V, k, ask):
         """[u, v]: the straight between them keeps a lane's bar off everything on layer k -- of those that `ask` [u, v] says, no other"""
@@ -140,19 +141,22 @@ class Ways:
         if not len(i):
             return ok
         key = b' %d' % k + self.key + U.tobytes() + b'to' + V.tobytes() + np.packbits(ask).tobytes()
-        at = range(0, len(i), self.LINES)
-        got = np.concatenate([p + (c, 0, 0) for c, p in zip(at, pieces(b'lines' + key, len(at), lambda n: self.march(
-            U[i[at[n]:at[n] + self.LINES]], V[j[at[n]:at[n] + self.LINES]] - U[i[at[n]:at[n] + self.LINES]], k)))])
-        good, off = np.ones(len(i), bool), np.isnan(got[:, 1])
-        good[got[off, 0].astype(int)] = False
-        # (where the field may read wrong by as much as is left, Beside itself, tile by tile: a call of it costs by the call)
-        near = got[~off]
-        near = near[good[near[:, 0].astype(int)]]
-        near = near[np.argsort(np.floor((near[:, 1:] - self.lo) / self.TILE).astype(int) @ (1, 100000), kind='stable')]
-        at = range(0, len(near), self.NEAR)
-        spare = pieces(b'near' + key, len(at), lambda n: self.exact(near[at[n]:at[n] + self.NEAR, 1:], k))
-        if spare:
-            good[near[np.concatenate(spare) < -HAIR, 0].astype(int)] = False
+        good = np.ones(len(i), bool)
+        for first in range(0, len(i), self.LINES * self.ONCE):
+            # (so many lines at a time: every point of every line that has to be looked at more closely is a gigabyte on a large board)
+            here, at = key + b' %d' % first, range(first, min(len(i), first + self.LINES * self.ONCE), self.LINES)
+            got = np.concatenate([p + (c, 0, 0) for c, p in zip(at, pieces(b'lines' + here, len(at), lambda n, at=at: self.march(
+                U[i[at[n]:at[n] + self.LINES]], V[j[at[n]:at[n] + self.LINES]] - U[i[at[n]:at[n] + self.LINES]], k)))])
+            off = np.isnan(got[:, 1])
+            good[got[off, 0].astype(int)] = False
+            # (where the field may read wrong by as much as is left, Beside itself, tile by tile: a call of it costs by the call)
+            near = got[~off]
+            near = near[good[near[:, 0].astype(int)]]
+            near = near[np.argsort(np.floor((near[:, 1:] - self.lo) / self.TILE).astype(int) @ (1, 100000), kind='stable')]
+            at = range(0, len(near), self.NEAR)
+            spare = pieces(b'near' + here, len(at), lambda n, at=at, near=near: self.exact(near[at[n]:at[n] + self.NEAR, 1:], k))
+            if spare:
+                good[near[np.concatenate(spare) < -HAIR, 0].astype(int)] = False
         ok[i[good], j[good]] = True
         return ok
 
@@ -280,11 +284,13 @@ class Ways:
         """clear, kept: the source's edge and the corners are asked of every part, each time the lines not asked yet alone"""
         if not keep:
             return self.clear(U, V, k, ask)
-        ok, known = self._seen.setdefault((k, U.tobytes(), V.tobytes()), (np.zeros(ask.shape, bool), np.zeros(ask.shape, bool)))
+        key = k, U.tobytes(), V.tobytes()
+        ok, known = map(bits, self._seen[key]) if key in self._seen else (np.zeros(ask.shape, bool), np.zeros(ask.shape, bool))
         new = ask & ~known
         if new.any():
             ok |= self.clear(U, V, k, new)
             known |= new
+            self._seen[key] = packed(ok), packed(known)
         return ok
 
     def boxed(self, U, V, b, k):
@@ -293,11 +299,20 @@ class Ways:
             return through_box(U, V, b)
         key = (k, U.tobytes() if U is not V else None, b)
         if key not in self._boxed:
-            self._boxed[key] = through_box(U, V, b)
-        return self._boxed[key]
+            self._boxed[key] = packed(through_box(U, V, b))
+        return bits(self._boxed[key])
 
     def between(self, src, P, to, Q, marks=()):
         return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks)
+
+
+def packed(yes):
+    """an array of yes and no kept a bit each: bits() gives it back"""
+    return np.packbits(yes), yes.shape
+
+
+def bits(kept):
+    return np.unpackbits(kept[0], count=int(np.prod(kept[1]))).reshape(kept[1]).astype(bool)
 
 
 def across(A, B, S):
@@ -311,6 +326,11 @@ def across(A, B, S):
 
 def through_box(U, V, b, e=1e-6):
     """[u, v]: the straight between them passes an inner point of box b"""
+    some = max(1, (1 << 18) // max(1, len(V)))          # (a few of U at a time: what it takes to say it is twenty times what is said)
+    return np.concatenate([_through_box(U[i:i + some], V, b, e) for i in range(0, max(1, len(U)), some)])
+
+
+def _through_box(U, V, b, e):
     x0, y0, x1, y1 = b
     d = V[None] - U[:, None]
     t0, t1, miss = np.zeros(d.shape[:2]), np.ones(d.shape[:2]), np.zeros(d.shape[:2], bool)
