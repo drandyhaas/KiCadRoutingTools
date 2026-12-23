@@ -533,6 +533,26 @@ check('15. ...drawn as copper of its net from the lane to the rim, not as a pad\
 check('14. one on the lane\'s own layer hangs on its track, and is drawn with no via', same == (None, [None]), same)
 check('14. on the other face it has a via of its own to a lane that has none, and none to one that has; drawn it is joined to the lane\'s pin; without its track, '
       'or without the lane\'s, it is said to be lost', got == {'flat': (True, [[], [('C7', '1')], [('C7', '1')]], [True], 1), 'by a via': (False, [[], [('C7', '1')], [('C7', '1')]], [False], 0)}, got)
+# ---- 18: a pad's track, and a via of another net on no lattice, come to on another layer: each is in the other's way
+i_ = max(range(len(h.ways)), key=lambda i: math.dist(h.at, h.ways[i][4]))
+to_ = h.ways[i_][4]
+mid_ = tuple((u + v) / 2 for u, v in zip(h.at, to_))
+side_ = (-(to_[1] - h.at[1]) / math.dist(h.at, to_), (to_[0] - h.at[0]) / math.dist(h.at, to_))
+bar_, far_layer = h.cast[0][1][2], 'F.Cu' if h.layer != 'F.Cu' else 'B.Cu'
+seen_ = {}
+for what, off in (('on it', 0.0), ('a hair too near', bar_ - 0.01), ('clear of it', bar_ + 0.01)):
+    at_ = (mid_[0] + off * side_[0], mid_[1] + off * side_[1])
+    z = OS.Pad(('pad', 'ZZ.1'), nid['B0_8'], [(1.0, None, None, None, at_, ())], far_layer, (at_[0] + 3.0, at_[1] + 3.0), h.cast, h.step)
+    s18 = OS.Search(list(S.values()), [lane], {'a': types.SimpleNamespace(bus=0, room=None, passing=None)}, ['a'], log=lambda *a, **k: None, pads=[h, z])
+    s18.cu = {}
+    wh, wz = (0.0, (), None, 'a', None, None, i_, None, None), (1.0, (), None, None, None, None, 0)
+    s18.set_(z.key, wz, [(S['U1'], ([], None, None, (np.zeros(0, int), np.zeros(0, int)), np.zeros(0, int)))])
+    one_ = s18.crosses(h.key, wh)
+    s18.off(z.key)
+    s18.lines[h.layer][h.key] = (h.net, [(h.at, to_)])
+    seen_[what] = one_ == {z.key}, s18.crosses(z.key, wz) == {h.key}
+check('18. a pad\'s track keeps off another net\'s via that stands on no lattice, on whatever layer it is come to, and such a via off the track',
+      seen_ == {'on it': (True, True), 'a hair too near': (True, True), 'clear of it': (False, False)}, seen_)
 line2 = [{'start': (0.0, 0.0), 'end': (2.0, 0.0), 'layer': 'F.Cu', 'net_id': 1, 'width': 0.1}, {'start': (1.0, 1.0), 'end': (1.0, 0.0), 'layer': 'F.Cu', 'net_id': 1, 'width': 0.1}]
 one_ = [('A', '1', 1.0, 1.0, 0.1, 'F.Cu', 1)]
 at2 = lambda **k: [dict({'x': 2.0, 'y': 0.0, 'size': 0.4, 'net_id': 1}, **k)]          # noqa: E731

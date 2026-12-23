@@ -451,9 +451,15 @@ class Parties:
         return [(L, ls) for L, ls in got if ls]
 
     def crosses(self, k, w):
-        """the parties of other nets with such a line too near one of way w's, one of the two a pad's (the rest: Search.meets)"""
-        pad, out = isinstance(self.others.get(k), Pad), set()
+        """the parties of other nets with such a line too near one of way w's, one of the two a pad's (the rest: Search.meets) -- or with a via on no lattice too near
+        it, on whatever layer the line runs: a via at a pad close by is come to on another layer, and stood on the track of a pad that crossed there"""
+        pad, out, net = isinstance(self.others.get(k), Pad), set(), self.net(k)
+        for at, r in self.alone_at(k, w):
+            out |= {o for its in self.lines.values() for o, (n, ls) in its.items() if o != k and n != net and isinstance(self.others.get(o), Pad)
+                    and any(seg_near(at, at, *v, r) for v in ls)}
         for L, mine in self.drawn(k, w):
+            if pad:
+                out |= {o for o, vs in self.off_vias.items() if o != k and self.net(o) != net and any(seg_near(at, at, *u, r) for at, r in vs for u in mine)}
             out |= {o for o, (n, ls) in self.lines[L].items() if o != k and n != self.net(k) and (pad or isinstance(self.others.get(o), Pad))
                     and any(seg_near(*u, *v, self.bar) for u in mine for v in ls)} | (self.ways_over(k, L, mine) if pad else set())
         return out
