@@ -78,10 +78,12 @@ found no way back, three of its pieces shipped apart. So:
   net's copper before the run routes anything, the net then finished from it by the run's search at its turn -- first
   among the nets searched -- and held as the planned routes are (plan_run's `_planned_parts`).
 - THE SIGNALS OF MANY PADS ARE ASKED ONCE THE OTHERS' ROUTES STAND, THOSE ROUTES WALLS TO THEM (plan_routes'
-  `late`): each is searched once with every standing route's ground at the price of a wall, in turn, a net asked
-  before it a wall to the next. It takes free ground alone, so no route that stands is moved or lost and no round
-  is run for it; a leg with no way but across a route ends the net's route there -- kept as far as the legs before
-  it reach, the rest the search's -- and a net with no free leg is the search's whole, as before. A net's tree of
+  `late`): the ground of every route that stands is closed to them (wall_off), and they give way to one another in
+  rounds of their own, begun at the first price. They take free ground alone, so no route that stands is moved or
+  lost; a net is kept for the pieces it has a free way to, the rest the search's, and one with no free leg is the
+  search's whole, as before. Asked in turn, a net asked before it a wall to the next, the first of three nets with a
+  pad each in every part of a row took the row on the pads' own layer with one via and shut every pad of the other
+  two in. Those the rounds leave on one another's ground are asked in turn still. A net's tree of
   many legs negotiated with the rest costs rounds and settled routes: on one board the plan of 111 nets took 494 s
   for 167 s with two such nets in it from the first round, kept neither, and lost six routes it had; asked in a
   pass where the routes give way and put back when one is lost, the pass cost 14 to 35 s of four boards' plans and
@@ -1506,12 +1508,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # had eight to rebuild what forty had made.
     price = [0.5]
 
-    def negotiate(first, floor=None):
+    def negotiate(first, floor=None, pool=None, price=price):
         """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time.
         `floor`: the routes the pass before left on shared ground -- a later pass is held to STALL_LATE rounds with no
         fewer than that. Measured on a board whose routes could not all be settled: each of three later passes ran
         its 25 rounds or more about the same 31-38 routes the first pass had left, 130 s a pass, while the few new
-        supply vias it was for gave way in the first rounds"""
+        supply vias it was for gave way in the first rounds. `pool`: the routes the rounds are over (every one, unless
+        given), `price` the price they go on at"""
+        pool = starts if pool is None else pool
         pf = price[0]
         best = None                 # (A PASS HANDS ON ITS BEST ROUND, not its last -- the routes on shared ground, the
                                     # price and the routes then, the latest of equals: two routes no price could part
@@ -1520,7 +1524,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         if floor is not None:
             low = floor
         for it in range(rounds):
-            todo = list(first) if it == 0 else [s for s in starts if s['path'] and shared(s)]
+            todo = list(first) if it == 0 else [s for s in pool if s['path'] and shared(s)]
             if not todo:
                 break
             if it - low_at >= (STALL if floor is None else STALL_LATE):
@@ -1540,7 +1544,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 if s['path']:
                     stamp(s, +1)
             n_sh = n_x = 0
-            for s in starts:
+            for s in pool:
                 if s['path'] and shared(s):
                     s['contested'] = s.get('contested', 0) + 1      # (its window the wider: window)
                 if s['path']:
@@ -1553,13 +1557,13 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                         else:
                             HIST_A[u] = hist[u]
                     n_sh += 1
-            n_on = sum(1 for s in starts if s['path'] and shared(s))
+            n_on = sum(1 for s in pool if s['path'] and shared(s))
             if low is None or n_on < low:
                 low, low_at = n_on, it
             if best is None or n_on <= best[0]:
-                best = (n_on, pf, [(s, s['path'], s['full']) for s in starts])
+                best = (n_on, pf, [(s, s['path'], s['full']) for s in pool])
             log(f"  plan round {rep['rounds']}: {len(todo)} route(s) found, {n_sh} shared cell(s), {n_x} of them on "
-                f"another route's line, {sum(1 for s in starts if s['path'] and shared(s))} route(s) on shared "
+                f"another route's line, {sum(1 for s in pool if s['path'] and shared(s))} route(s) on shared "
                 f'ground, {time.time() - t0:.1f} s')
             pf *= 1.3
         if best is not None:
@@ -1752,7 +1756,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         board the tables were read off (`base`) was made without them planned, so their own pads, tracks and vias
         are walls in it, each with its keep-out; `late_base` is the same board made with them planned too. A cell
         the first closes and the second does not is closed by such a net's own copper alone: it is that net's (two
-        such nets' reaches on it: nobody's), as a planned net's own copper is from the start. A via site so opened
+        such nets' copper in reach of it: nobody's), as a planned net's own copper is from the start. A via site so opened
         on one of its own SMD pads stays closed until the net is boxed (search), as every planned net's.
         NO CELL AND NO VIA SITE ANOTHER PLANNED NET'S COPPER REACHES IS OPENED (`own_any`, `vown_any`: the first
         tables, read before the board's walls were drawn over them). The board's map holds no planned net's
@@ -1760,7 +1764,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         place inside its own pad and a tenth of a millimetre from the next pin's took its via, a short on the
         board."""
         grown = clearance + 3 * h          # (past the reach: the base map's keep-out stands a cell or two further)
+        # (whose a cell is the plain reach says, as for every planned net; the wider one only past every plain one: two
+        # such nets' pads side by side, each in the other's wider reach, were nobody's to their centres)
         own_l = _paint(pcb, lset, layers, track, grown, h, I0, J0, W, H, rg=RG)
+        near_l = _paint(pcb, lset, layers, track, clearance, h, I0, J0, W, H, axis_steps=True, rg=RG)
+        own_l = np.where(near_l != 0, near_l, own_l)
         for li in routable:
             jj, ii = np.nonzero(own_l[li])
             for j, i in zip(jj.tolist(), ii.tolist()):
@@ -1771,10 +1779,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     if fast is not None:
                         OWN_A[u] = OWN[u]
         p_v = _paint(pcb, lset, layers, via, grown, h, I0, J0, W, H, rg=RG, via_mover=True)
-        vo = np.zeros((H, W), dtype=np.int32)
+        near_v = _paint(pcb, lset, layers, via, clearance, h, I0, J0, W, H, rg=RG, via_mover=True)
+        vo, vo_near = np.zeros((H, W), dtype=np.int32), np.zeros((H, W), dtype=np.int32)
         for li in range(nL):
             a_ = p_v[li]
             vo = np.where(a_ == 0, vo, np.where(vo == 0, a_, np.where(vo == a_, vo, -1)))
+            a_ = near_v[li]
+            vo_near = np.where(a_ == 0, vo_near, np.where(vo_near == 0, a_, np.where(vo_near == a_, vo_near, -1)))
+        vo = np.where(vo_near != 0, vo_near, vo)
         pads_l = (_paint(pcb, lset, layers, via, h, h, I0, J0, W, H, pads_only=True) != 0).any(axis=0)
         holes = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads
                                                                             if (q.drill or 0) > 0])
@@ -1794,6 +1806,47 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     VOWN_A[idx] = o
         price_joins(late_joins, -1)
 
+    def wall_off():
+        """THE GROUND OF THE ROUTES THAT STAND CLOSED to the nets of `late`: every cell and via site `shared` would
+        read as a standing route's (or a lane's) is off the board to them -- but for their own copper's -- so what
+        they share in their rounds they share with one another. -> the call that opens it again"""
+        arr = lambda t: np.asarray(t, dtype=np.int64)                                      # noqa: E731
+        cl, cv = arr(REACH) > 0, (arr(VNEAR) > 0) | (arr(TNEAR) > 0)
+        if soft:
+            cl, cv = cl | (arr(LREACH) > 0), cv | (arr(LTN) > 0) | (arr(LVN) > 0)
+        for s in late_starts:
+            mine_l = lane_of.get(s['nid']) or {}
+            for tab_, us in ((cl, s['mine']), (cl, mine_l.get('l_st')), (cv, mine_l.get('l_tn')),
+                             (cv, mine_l.get('l_vst'))):
+                if us:
+                    tab_[np.fromiter(us, dtype=np.int64, count=len(us))] = False
+        held_ = []
+        for tab_, arr_, shut_ in ((OWN, OWN_A if fast is not None else None, cl),
+                                  (VOWN, VOWN_A if fast is not None else None, cv)):
+            us = [u for u in np.flatnonzero(shut_).tolist() if tab_[u] >= 0]
+            held_.append((tab_, arr_, us, [tab_[u] for u in us]))
+            for u in us:
+                tab_[u] = -1
+            if arr_ is not None:
+                arr_[us] = -1
+        # (a site in a pad of its own that a standing route closes is not opened to a net boxed in either)
+        pads_ = {n_: [u for u in pad_vias[n_] if cv[u]] for n_ in lset if pad_vias.get(n_)}
+        for n_, us in pads_.items():
+            gone = set(us)
+            pad_vias[n_] = [u for u in pad_vias[n_] if u not in gone]
+
+        def open_():
+            for tab_, arr_, us, old in held_:
+                for u, o in zip(us, old):
+                    tab_[u] = o
+                if arr_ is not None:
+                    arr_[us] = old
+            for n_, us in pads_.items():
+                if us:
+                    pad_vias[n_] = pad_vias.get(n_, []) + us
+            # (no way over closed ground is not no way: later passes price it)
+            no_way.difference_update([k for k in no_way if k[0] in lset])
+        return open_
 
     if verdict:
         # THE NETS WITH NO WAY ALONE (`verdict`): a net has no way where its first leg -- from its own copper to the
@@ -1813,34 +1866,48 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         rep['seconds'] = round(time.time() - t0, 1)
         return {}, rep
     negotiate(starts)
-    # THE SIGNALS OF MANY PADS (`late`, the module's text): each asked once, the routes that stand walls to it.
+    # THE SIGNALS OF MANY PADS (`late`, the module's text): asked with one another, the routes that stand walls to them.
     rep['late'] = dict(asked=[s['name'] for s in late_starts], whole=[], part=[], none=[])
     if late_starts:
         t_late = time.time()
         late_ground()
         for s in late_starts:
             ready(s)
-            s['path'] = search(s, WALL)
-            if s['path']:
-                stamp(s, +1)
-                on = shared(s)
-                if on:
-                    # (a leg with no way but over a route's ground: the route as far as the legs before it reach)
-                    stamp(s, -1)
-                    cells, at = {u for u in on if not isinstance(u, tuple)}, {u[1] for u in on if isinstance(u, tuple)}
-                    keep_, out = [], []
-                    for leg in _legs(s['path']):
-                        if cells & set(leg) or any(u % N == v % N and u % N in at for u, v in zip(leg, leg[1:])):
-                            break
-                        keep_.append(leg)
-                    for leg in keep_:
-                        out += ([None] if out else []) + leg
-                    s['path'], s['full'] = out or None, False
-                    if s['path']:
-                        stamp(s, +1)
-                        if shared(s):
-                            stamp(s, -1)
-                            s['path'] = None
+        # They give way to one another first, in rounds of their own, every other route a wall to them...
+        open_, r0 = wall_off(), rep['rounds']
+        negotiate(late_starts, pool=late_starts, price=[0.5])
+        open_()
+        rep['late']['rounds'] = rep['rounds'] - r0
+        # ...and those the rounds left on one another's ground are asked in turn, one asked before a wall to the next
+        tied = [s for s in late_starts if s['path'] and shared(s)]
+        rep['late']['tied'] = [s['name'] for s in tied]
+        for s in tied:
+            stamp(s, -1)
+            s['path'] = None
+        for s in late_starts:
+            if any(s is t for t in tied):
+                s['path'] = search(s, WALL)
+                if s['path']:
+                    stamp(s, +1)
+                    on = shared(s)
+                    if on:
+                        # (a leg with no way but over a route's ground: the route as far as the legs before it reach)
+                        stamp(s, -1)
+                        cells = {u for u in on if not isinstance(u, tuple)}
+                        at = {u[1] for u in on if isinstance(u, tuple)}
+                        keep_, out = [], []
+                        for leg in _legs(s['path']):
+                            if cells & set(leg) or any(u % N == v % N and u % N in at for u, v in zip(leg, leg[1:])):
+                                break
+                            keep_.append(leg)
+                        for leg in keep_:
+                            out += ([None] if out else []) + leg
+                        s['path'], s['full'] = out or None, False
+                        if s['path']:
+                            stamp(s, +1)
+                            if shared(s):
+                                stamp(s, -1)
+                                s['path'] = None
             if s['path']:
                 starts.append(s)
                 rep['nets'] += 1
