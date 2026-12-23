@@ -275,6 +275,21 @@ class Parties:
         of = a.of if isinstance(a, On) else k
         return float(self.join_later(t, self.tied_near(t, a.net, {of, *self.hang(of)}), np.array([t.side.xy(self.way[k][4][-1][1])], float))[0])
 
+    def waits_bare(self, k, but=()):
+        """the balls of party k's net that stand for the net's one piece with no copper at all, waiting for the rest (none of `but`: they hang on k): one that leaves its own join to
+        the later steps puts them off, and they come on to it or lay a via of their own"""
+        t = self.tie_of(k)
+        return set() if t is None or not t.whole else {o for o in self.parties[self.net(k)] if o != k and o not in but and getattr(self.others[o], 'tie', None) is t
+                                                       and self.way.get(o) is not None and self.way[o][2] is None and self.way[o][3] is None and len(self.way[o][4]) == 1}
+
+    def leaves(self, k, w):
+        """waits_bare, where party k by way w leaves the join with what stands of its net to the later steps"""
+        t, a = self.tie_of(k), self.others[k]
+        if t is None or not t.whole or w[8 if isinstance(a, On) else 3] is not None or w[4] is None or not isinstance(a, On) and w[2] is None and len(w[4]) == 1:
+            return set()
+        of = a.of if isinstance(a, On) else k
+        return self.waits_bare(k, {of, *self.hang(of)})
+
     def tied_own(self, k, w):
         """what way w of party k of a Tie costs by itself (Search.own): its steps, its via, what is left past the edge or to find later"""
         t = self.tie_of(k)
@@ -339,10 +354,17 @@ class Parties:
                 x = w[0] + float(self.join_later(t, near, np.array([s.xy(w[4][-1][1])], float))[0])
                 if best is None or x < best[0] - 1e-12:
                     return (x, *w[1:3], None, *w[4:6], ())
-        elif t.whole:
-            x = float(self.join_later(t, near, np.array([s.xy(start[0][0])], float))[0])
+        elif t.whole and (at is not None or not len(near)):
+            x = float(self.join_later(t, near, np.array([s.xy(start[0][0])], float))[0]) + self.to_put_off(self.waits_bare(k, hung) if len(near) else ())
             if best is None or x < best[0] - 1e-12:
                 best = x, None, start[0][0], None, ()
+        elif t.whole:
+            # (A BALL WHOSE JOIN IS LEFT TO THE LATER STEPS HAS A VIA, whence they can go on: a bare one, shut in by what stands round it, was left open for good)
+            e = D[1:s.nl] + self.join_later(t, near, np.array([s.xy(c) for c in range(s.n)], float))
+            r, c = divmod(int(e.argmin()), s.n)
+            x = float(e[r, c])
+            if x < (NONE if best is None else best[0] - 1e-12) and x + self.to_put_off(self.waits_bare(k, hung)) < (NONE if best is None else best[0] - 1e-12):
+                best = x + self.to_put_off(self.waits_bare(k, hung)), r + 1, c, None, ()
         else:
             e = D[:, s.edge] + t.run
             if at is None and not a.flat:

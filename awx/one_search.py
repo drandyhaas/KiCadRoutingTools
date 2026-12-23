@@ -1234,7 +1234,7 @@ class Search(Parties, Pairs, Buses):
             if len(w) > 7 and w[7] is not None:
                 f |= w[7][0].foes(w[7][1], None, a.net, (k, getattr(a, 'lane', None)), True, a.net)
             return f
-        f = self.crosses(k, w)
+        f = self.crosses(k, w) | (self.leaves(k, w) if a is not None else set())
         for s, (tr, v, net, *_sh) in cu:
             f |= s.foes(tr, v, net, (k,), isinstance(a, On) or a is not None and a.tie is not None, None if a is None else a.net)
         return f

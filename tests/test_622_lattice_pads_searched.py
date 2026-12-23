@@ -833,6 +833,14 @@ check('15. no pad elsewhere: none goes out, one stands for nothing', ok and s.wa
 s, ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0), shut={(r, 5 * 11 + j) for r in (0, 1) for j in range(11)})
 check('15. no way to each other: the second goes out too, and pays the join it leaves, two vias and its length', ok and roots(s) == {'A', 'B'} and even(s)
       and abs(s.own('B') - (5 * 0.2 + 0.2 * float(np.hypot(2, 6)) + 2 * s.VIA + 0.2 * float(np.hypot(4, 0 + 5)))) < 1e-9, (s.own('B'), s.way))
+mid = {(r, 5 * 11 + j) for r in (0, 1) for j in range(11)}
+s, ok = tied([(3, 5), (7, 5)], whole=True, shut=mid)
+check('15. ...no pad elsewhere and no way to each other: the join is left to the later steps, and each ball has a via they can go on from', ok and apart(s) and roots(s) == {'A', 'B'}
+      and all(s.way[k][2] is not None for k in 'AB'), s.way)
+s, ok = tied([(3, 5)], whole=True, shut=mid, pads=[('C', (7.0, 7.0), [(7, 7), (8, 8)])])
+check('15. ...nor a ball bare whose net\'s one pad stands beyond', ok and apart(s) and s.way['C'][2] is not None and s.way['onC'][4] is not None and s.way['A'][3] is None and s.way['A'][2] is not None, s.way)
+s, ok = tied([(3, 5)], whole=True, pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
+check('15. ...and with a way between them the ball has none: the pad\'s one', ok and apart(s) and s.way['A'][2] is None and s.way['C'][2] is not None and (s.way['onC'][8] == 'A') != (s.way['A'][3] in ('C', 'onC')), s.way)
 s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
 check('15. a pad of another part: its via, and from there on to the ball', ok and apart(s) and s.way['C'][2] is not None and s.way['A'][2] is None and even(s)
       and (s.way['onC'][8] == 'A') != (s.way['A'][3] in ('C', 'onC')), s.way)
