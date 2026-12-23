@@ -2201,8 +2201,9 @@ def island_cuts(bare, f, bus):
     a neck of the island's outline no fill of its minimum width is left between them, the island pours in two, the
     loads tied to one piece are cut off the balls of the other, and the net shipped open (the step's grade,
     route_bus.supply_cuts, reads it once the field is braided and tied; the drops, each laid where its own plane is,
-    never asked it). A piece holding one pad alone is that pad cut off its pour -- a plane ball's drop in a pocket of
-    vias, which the plane balls' grade names and the route step taps -- not the island cut in two.
+    never asked it). AND EVERY OTHER POUR ON AN INNER LAYER, a layer's background too, and a piece of one pad: a ball whose drop
+    stands in a bay another pour's outline leaves it, vias of other nets across the bay's mouth, is joined to a scrap of
+    fill and to nothing else; no tap finds it a second way out, and it shipped open.
     Each one's lesson is a pad's: the sites of the fewest of those vias (no bus net's, no locked one; among those whose
     clearance meets two pieces of its fill, one, else WALL_VIAS of the WALL_CANDS meeting the most) whose moving joins
     it again, left to no other net's via; an island none joins is named ('island').
@@ -2216,7 +2217,16 @@ def island_cuts(bare, f, bus):
     ids = {n.name: i for i, n in f.nets.items() if n.name}
     bus = set(bus)
     out = []
-    for L, nid0, poly, box in rb.supply_islands(bare):
+    asked, cu = [(L, nid0, [poly], box) for L, nid0, poly, box in rb.supply_islands(bare)], list(bare.board_info.copper_layers or ())
+    had_ = {(L, nid0) for L, nid0, _p, _b in asked}
+    other = collections.defaultdict(list)
+    for z in bare.zones or ():
+        if z.net_id and z.layer in cu[1:-1] and (z.layer, z.net_id) not in had_:
+            other[z.layer, z.net_id].append(z.polygon)
+    for (L, nid0), polys in sorted(other.items(), key=lambda t: (cu.index(t[0][0]), t[0][1])):
+        xs, ys = zip(*[q for poly in polys for q in poly])
+        asked.append((L, nid0, polys, (min(xs), min(ys), max(xs), max(ys))))
+    for L, nid0, polys, box in asked:
         nm = bare.nets[nid0].name
         nid = ids.get(nm)
         zs = [z for z in (f.zones or ()) if z.net_id == nid]
@@ -2224,15 +2234,14 @@ def island_cuts(bare, f, bus):
         if nid is None or not zl:
             continue
         segs = [s for s in f.segments if s.net_id == nid]
-        pads = [p for p in f.nets[nid].pads if rb._in_poly_((p.global_x, p.global_y), poly)]
+        pads = [p for p in f.nets[nid].pads if any(rb._in_poly_((p.global_x, p.global_y), poly) for poly in polys)]
 
         def pieces(gone):
-            """(the island's pieces of two pads or more with the vias `gone` (ids) taken off, the board so seen)"""
+            """(the pour's pieces, by its pads, with the vias `gone` (ids) taken off, the board so seen)"""
             vs = [v for v in f.vias if id(v) not in gone]
             view = pfm.CopperView(f, f.segments, vs)
             got = check_net_connectivity(nid, segs, [v for v in vs if v.net_id == nid], pads, zs, pcb_data=view)
-            n_ = collections.Counter(got['pad_components'].values())
-            return sum(1 for c_ in n_.values() if c_ >= 2), view
+            return len(set(got['pad_components'].values())), view
         grow = max((z.clearance or 0.0) + (z.min_thickness or 0.0) for z in zl)
         laid = [v for v in f.vias if v.net_id != nid and (round(v.x, 3), round(v.y, 3)) not in had
                 and via_on_layer(v, L) and box[0] - grow - v.size <= v.x <= box[2] + grow + v.size

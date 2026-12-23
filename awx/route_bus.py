@@ -4863,7 +4863,7 @@ def _pieces(path, kf):
         by_net[nm] += [(layer, p_) for p_ in polys]
     area = lambda P: abs(sum(P[i][0] * P[(i + 1) % len(P)][1] - P[(i + 1) % len(P)][0] * P[i][1]   # noqa: E731
                              for i in range(len(P)))) / 2
-    out = {}
+    out, pcb.piece_fill = {}, {}            # (piece_fill: each piece's own islands, in the same order: {net name: [[(layer, polygon)]]})
     ids = {n_.name: i for i, n_ in pcb.nets.items() if n_.name}
     for nm, il in by_net.items():
         if nm not in ids:
@@ -4872,7 +4872,19 @@ def _pieces(path, kf):
             cl = kf.exact_clusters(pcb, ids[nm], il)
         out[nm] = [({f'{p_.component_ref}.{p_.pad_number}' for p_ in c.get('pads') or ()},
                     sum(area(il[k_][1]) for k_ in c.get('islands') or ())) for c in cl]
+        pcb.piece_fill[nm] = [[il[k_] for k_ in c.get('islands') or ()] for c in cl]
     return pcb, out
+
+
+def parted(now, areas, was):
+    """which of a net's pieces of pour were parted from a larger one: {its number} of `now` [[(layer, polygon)]], `areas` [mm2] theirs, by the fill `was`
+    [(layer, polygon)] before: two pieces that stand where one island stood. It asks nothing of who stands between them -- another rail's drops, or
+    a track"""
+    on = []
+    for fill in now:
+        on.append({k for L, poly in fill for k, (L0, poly0) in enumerate(was) if L0 == L
+                   and sum(_in_poly_(q, poly0) for q in poly[::max(1, len(poly) // 24)]) * 2 > len(poly[::max(1, len(poly) // 24)])})
+    return {i for i in range(len(now)) if any(on[i] & on[j] and (areas[j], -j) > (areas[i], -i) for j in range(len(now)))}
 
 
 def _in_poly_(p, poly):
@@ -5273,7 +5285,8 @@ def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
     a drop whose via stands in a part of a split layer its net does not pour, a pour a bus's run cut the ball off
     from. And each such net's islands, a pour cut to pieces by runs across it. "No ball walled in" is not "connected":
     a board with none walled had a quarter of its plane balls on no pour.
-    ...and, with the step's input `board`, CUT OFF by the step: the same board poured again without the signal copper
+    ...and, with the step's input `board`, CUT OFF by the step: joined to a piece that stands where a larger one of its net did on that board (parted),
+    or the same board poured again without the signal copper
     the step laid (_bare_board), each net's piece there split by that copper into pieces here -- a ball in any but
     the largest of them (its pour's area, then its pads) was joined to the rest of its net before the step and is not
     after. Joined to SOME island is not joined to its net: on a two-layer board a memory bus's runs across its array
@@ -5328,13 +5341,21 @@ def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
                 cut += [f'{k_} ({net.name})' for k_ in keys_ if k_ in ps0_ and k_ in joined
                         and k_ not in cl[keep_][0]]
         islands[net.name] = len(cl)
+    # (...and those whose own drop stands on a scrap of a pour that was whole as the board came, whoever's copper parted it: the vias of other
+    # rails stand on the board without the step's runs too, and a ball in a bay of theirs was counted as joined)
+    was_ = kf.refill_islands_ex(board)[0] if board else None
+    for nm_, cl in pieces.items() if was_ is not None else ():
+        fill0 = [(L_, p_) for (n_, L_), ps_ in was_.items() if n_ == nm_ for p_ in ps_]
+        gone_ = parted(pcb.piece_fill[nm_], [a_ for _ps, a_ in cl], fill0)
+        cut += [f'{p_.component_ref}.{p_.pad_number} ({nm_})' for i_ in gone_ for r in refs if r in pcb.footprints for p_ in pcb.footprints[r].pads
+                if f'{p_.component_ref}.{p_.pad_number}' in cl[i_][0]]
     cut = sorted(set(cut))
     on_ = {k_ for cl_ in pieces.values() for ps_, a_ in cl_ if a_ > 0 for k_ in ps_}
     out = dict(balls=n, joined=n - len(off) - len(cut), off=sorted(off), cut=cut, islands=islands,
                on_pour=sorted(k_ for k_ in set(ask) if k_ in on_), secs=round(time.time() - t0, 1))
     log(f'  plane balls, poured for real: {n - len(off) - len(cut)} of {n} joined to their net\'s pour'
         + (f' -- ON NO POUR: {", ".join(sorted(off)[:12])}{" ..." if len(off) > 12 else ""}' if off else '')
-        + (f' -- CUT OFF by the step\'s runs: {", ".join(cut[:12])}{" ..." if len(cut) > 12 else ""}' if cut else '')
+        + (f' -- CUT OFF by the step\'s copper: {", ".join(cut[:12])}{" ..." if len(cut) > 12 else ""}' if cut else '')
         + f' ({out["secs"]} s)')
     return out
 
