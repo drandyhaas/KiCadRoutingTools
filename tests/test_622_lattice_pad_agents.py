@@ -475,6 +475,16 @@ with contextlib.redirect_stdout(said):
     hangs = {a.key[1]: a for a in SI.lane_pads(x14, S, SI.side_bars(RULES), lines, {'a': ('a', 0), 'j': ('j', 0), 'u': ('u', 0)})}
 check('14. the capacitor on the lane\'s net under the array hangs on its lane; the one its copper joins is none, nor the one beneath its own ball',
       'C7.1' in hangs and 'C9.1' not in hangs and 'CC.1' not in hangs and all(a.lane == 'a' and a.end == 0 for a in hangs.values() if a.net == nid['B0_0']), (sorted(hangs), said.getvalue()))
+was_ = OS.Side.place
+OS.Side.place = lambda self, net: np.zeros(self.n, bool)          # (beside another net's pad on that face: no via may stand in any ball)
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        shut_ = {a.key[1]: a for a in SI.lane_pads(x14, S, SI.side_bars(RULES), lines, {'a': ('a', 0), 'j': ('j', 0), 'u': ('u', 0)})}
+    _st, more_ = SI.lane_end(S['U1'], num_of['U1', 'I1'], pcb.nets[nid['B0_8']], RULES['via_size'])
+finally:
+    OS.Side.place = was_
+check('14. ...and where no via may stand in that ball the pad beneath it hangs on its lane like any other, the lane asked for none there',
+      'CC.1' in shut_ and shut_['CC.1'].lane == 'u' and float(more_.min()) < OS.SHUT and int((more_ < OS.SHUT).sum()) > 1, (sorted(shut_), float(more_.min())))
 h = hangs['C7.1']
 ball_ = S['U1'].R.ball['A1']
 c0 = ball_[0] * S['U1'].nj + ball_[1]

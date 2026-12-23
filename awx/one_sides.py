@@ -126,11 +126,18 @@ def starts(S, b, net_dear=0.0):
     return out
 
 
+def via_in_ball(S, ball, pad, net_id, via):
+    """whether `pad` of another part, beneath the lane's own `ball` at side S, is joined by the via (of size `via`) in that ball: it lies under it, and a via may stand
+    there. Beside another net's pad on that face none may, and the pad is one like any other of the lane's net"""
+    import pairs
+    i, j = S.R.ball[ball.pad_number]
+    return pairs.under_pad(ball, pad, via) and bool(S.place(net_id)[i * S.nj + j])
+
+
 def lane_end(S, pad, net, via):
     """(start, what a via costs a lane of `pad` above a via's price, by place) at side S. A BALL WITH A PAD OF ITS OWN `net` UNDER IT, on
     another part (a termination's): its via (of size `via`) stands in the ball, where it joins the two -- the drawing lays one there whatever way the lane
     takes (fanout_from_plan.tie_vias_under), and a second beside it was no nearer than its hole may stand"""
-    import pairs
     R = S.R
     b = R.ball[pad.pad_number]
     more = np.full(S.n, FL.PAT)
@@ -139,7 +146,7 @@ def lane_end(S, pad, net, via):
         more[ps[0] * S.nj + ps[1]] = 0.0
     at = b[0] * S.nj + b[1]
     more[at] += FL.INPAD
-    if any(pairs.under_pad(pad, q, via) for q in net.pads if q is not pad) and S.place(net.net_id)[at]:
+    if any(via_in_ball(S, pad, q, net.net_id, via) for q in net.pads if q is not pad):
         more[:] = OS.SHUT
         more[at] = 0.0
     return starts(S, b), more
@@ -223,17 +230,16 @@ def lane_pads(x, S, bars, lines, legs):
     sides by a straight track hangs on its lane (OS.Hang), however far on ground the search knows (pad_agents.ground); off it the track is laid blind, and what laying it saves is the
     via the steps after would need to come back to that lane: no farther there than that via is worth (select_moves.VIA_MM). Any other pad -- a drilled one too -- is a net that goes
     on elsewhere: for all of them the lane keeps ONE way out to a rim (OS.Out), and pays for that alone: what its end costs there, and how much farther off the pad that point is than
-    the best. Not one under a lane's own ball (lane_end: the via in the ball is on it), or one its own copper joins already"""
+    the best. Not one under a lane's own ball that the via in it joins (via_in_ball), or one its own copper joins already"""
     import field_ties
     import lattice_array as RE
-    import pairs
     got, cu = [], set(x.pcb.board_info.copper_layers or ())
     for l in x.legs:
         net = x.pcb.nets[x.nid[l]]
         for p in net.pads:
             on = [q for q in p.layers if q in cu]
             if p.component_ref in S or not on or field_ties.joined(x.pcb, p) \
-                    or any(pairs.under_pad(b, p, x.rules['via_size']) for b in x.pads[l]):
+                    or any(via_in_ball(S[b.component_ref], b, p, p.net_id, x.rules['via_size']) for b in x.pads[l]):
                 continue
             got.append((l, p, on[0] if len(on) == 1 and not p.drill else None))
     if not got:
