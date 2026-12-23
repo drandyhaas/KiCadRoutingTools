@@ -44,9 +44,10 @@ Patterns are matched in order - first matching pattern determines the width. Obs
 
 **Fanout stubs come first.** `qfn_fanout.py` takes `--power-nets`/`--power-nets-widths` too, and lays a
 power net's SURFACE stub at that width where it fits (#1318); its via-drop stub (the under-pad escape, and
-the interior pads a stub run's `--nets` selects) is always drawn at `--width`. `route.py` keeps fanout copper
-as it finds it, so a stub drawn narrow ships narrow. The fanout names each such stub on a net that reads as
-power or ground in its `JSON_SUMMARY` `power_stubs_at_width` (#1743; see `py_router/qfn_fanout/README.md`).
+the interior pads a stub run's `--nets` selects) is always drawn at `--width`. `route.py` keeps the course
+of fanout copper as it finds it. The fanout names each such stub on a net that reads as
+power or ground in its `JSON_SUMMARY` `power_stubs_at_width` (#1743; see `py_router/qfn_fanout/README.md`). Its tracks are widened where they lie, as
+every step's are, by the last width pass below.
 
 ## Neck-Down for Failed Power Routes
 
@@ -85,6 +86,38 @@ its taper together stay within 2 mm at each pad. The trunk keeps the power width
 the pin entry narrows. When no such route exists the edge fails at the power width rather
 than shipping a thin trunk, and the log says so: `Neck-down refused (--escalation off)`
 with the edge's span, and a hint naming the allowance instead of advising a smaller track.
+
+## The Last Width Pass
+
+The search asks for a power net's width and necks where it does not fit. Other copper of the
+net does not come from the search: a plan's tap, a fanout's escape, a bus step's tie. It is
+drawn at the run's track width, often with room for the whole width beside it. So the last
+route step of a chain ends with one more pass (`rail_widths.widen_rails`, both fronts): every
+track of a net asked for a width, whichever step laid it, is drawn as wide as it fits where it
+lies, up to the width asked for. No track moves.
+
+- **What fits** is judged by the readers the neck-down uses: each pair's clearance (net class,
+  pad override, `.kicad_dru` rule), the copper-to-hole floor, the board edge, the keep-outs.
+  Nets are taken one at a time, each on the board as it then stands.
+- **Another net's pour is not parted.** A wide track takes more of the fill it lies in; a track
+  whose widening would leave a pad off its pour is drawn narrower, or stays.
+- **It stays as it is:** locked and sense-held copper; a branch to pads that carry no current
+  (next section); a net recorded as a coupled pair or a matched group, or drawn at an impedance
+  width; a track in a rule area with a track width of its own; input copper under
+  `--keep-input-copper`. Within `--neckdown-length` of a pad no track is wider than the pad's
+  short side.
+- **No saw of tiny pieces.** No track is cut into pieces shorter than the width asked for, a
+  piece takes one of eight widths between the run's track and that width, and a wide run no
+  longer than twice `--neckdown-taper-length` with a narrower one beside it stays narrow.
+
+A step with `--defer-audits` is not the last and leaves its power nets to the one that is
+([deferred-audits.md](deferred-audits.md)). `--json-out` (and the GUI's results) carry
+`rail_widths`: `under_mm_before` and `under_mm`, the mm of those tracks under the width asked
+for; `tracks`, `pieces`, `mm` widened, `shortest_mm`; `pour_held`, the tracks drawn narrower for
+another net's pour; and `narrowest_strap`, the piece of a cut pour with three loads or more that
+hangs by the narrowest track (`net`, `width_mm`, `loads`, `area_mm2`), read on KiCad's own fill
+of the written board. That one is a track with one tight spot, or a pour that wants a second
+layer: widening in place does not cure it.
 
 ## Trunk First: Pads That Carry No Current
 

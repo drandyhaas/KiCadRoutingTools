@@ -23,8 +23,12 @@ What is deferred, and what the last step reads for it:
   keep-out audits. They read the whole board, so the last step's covers all.
 * tap_vias -- the tap-via census (#1896), over every step's plane nets
   (`tap_nets`).
+* rail_widths -- the one pass here that changes copper: the tracks of the nets
+  asked for a power width drawn as wide as they fit (route._late_rail_widths).
+  What it widens is room a later step no longer has. `rails` holds those nets
+  and their widths, so the last step draws the rails of every step.
 
-Not deferred: every pass that changes copper, the improvement gate (it can
+Not deferred: every other pass that changes copper, the improvement gate (it can
 revert the step), the size and rule ledgers `--strict-sizes` exits on, and
 the readings that compare with this step's own pre-cleanup snapshot.
 """
@@ -39,6 +43,7 @@ AUDITS = {
     'pad_contacts': 'pad contact and graze audit',
     'keepouts': 'keep-out audits',
     'tap_vias': 'tap-via census',
+    'rail_widths': 'rail widths',
 }
 
 
@@ -56,12 +61,15 @@ def pending(ns) -> Optional[Dict]:
         'pour_before': ({str(k): int(v) for k, v in pb.items()}
                         if isinstance(pb, dict) else {}),
         'tap_nets': sorted({str(n) for n in (rec.get('tap_nets') or [])}),
+        **({'rails': {str(k): float(v) for k, v in rec['rails'].items()}}
+           if rec.get('rails') else {}),
     }
 
 
 def merged(prior: Optional[Dict], audits: Iterable[str], nets: Iterable[str],
            pour_before: Optional[Dict[str, int]] = None,
-           tap_nets: Iterable[str] = ()) -> Dict:
+           tap_nets: Iterable[str] = (),
+           rails: Optional[Dict[str, float]] = None) -> Dict:
     """The record after one more deferring step: `prior` (pending()'s, or
     None) plus this step's. A pour net's first recorded reading stands."""
     p = prior or {}
@@ -75,6 +83,10 @@ def merged(prior: Optional[Dict], audits: Iterable[str], nets: Iterable[str],
         'nets': sorted(set(p.get('nets') or ()) | set(nets)),
         'pour_before': {k: int(pb[k]) for k in sorted(pb)},
         'tap_nets': sorted(set(p.get('tap_nets') or ()) | set(tap_nets)),
+        # (the width asked for last stands, as it is what the net is routed at)
+        **({'rails': dict(sorted({**(p.get('rails') or {}),
+                                  **(rails or {})}.items()))}
+           if p.get('rails') or rails else {}),
     }
 
 

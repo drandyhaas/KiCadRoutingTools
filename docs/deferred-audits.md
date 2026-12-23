@@ -17,7 +17,10 @@ python3 py_router/route.py s5a.kicad_pcb s5b.kicad_pcb --nets <group 2> ... --de
 python3 py_router/route.py s5b.kicad_pcb s5c.kicad_pcb --nets '*' '!...' ...
 ```
 
-The copper each step lays is the same with or without the flag.
+The routes each step lays are the same with or without the flag. One pass that
+changes copper is left to the last step as well: the [last width
+pass](power-nets.md#the-last-width-pass), which draws the power nets' tracks as
+wide as they fit. What it widens is room a later step no longer has.
 
 ## What a step runs at its end
 
@@ -35,6 +38,7 @@ The copper each step lays is the same with or without the flag.
 | Pad contact and graze audit (#1680) | reporting | **deferred** |
 | Net keep-out and rule-area keep-out audits | reporting | **deferred** |
 | Tap-via census (#1896) | reporting | **deferred** |
+| Last width pass of the power nets | widens tracks | **deferred** |
 
 The final re-grade stays in a deferring step that owns a pour net (one in its
 `--nets`, or one whose copper it changed): the improvement gate reads the
@@ -56,6 +60,8 @@ flag.
 - **Pad contact, graze and keep-out audits:** they read the whole board, so
   the last step's reading covers every step.
 - **Tap-via census:** over the plane nets of every step.
+- **Last width pass:** each deferring step records its power nets and the width
+  asked for; the last step widens them with its own.
 
 ## How a reader knows
 
