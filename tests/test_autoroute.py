@@ -652,7 +652,7 @@ def test_run():
         expect(skipped and all(p.get('reason') for p in skipped),
                f"a skipped row says why ({skipped})")
         summ = ev[-1][1]
-        expect(summ['final_tag'] in ('route', 'planes_others_again') and summ['output'] == out,
+        expect(summ['final_tag'] == 'route' and summ['output'] == out,
                f"the summary names the shipped step and the output ({summ})")
         plan = json.load(open(out + '.autoroute/plan.json'))
         tags = [s['tag'] for s in plan['steps']]

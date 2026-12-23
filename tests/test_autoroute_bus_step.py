@@ -513,7 +513,7 @@ def test_run_plan():
         fed = []
         saved_fed = (AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends, AP.pour_other_layers)
         others = []
-        AP.pour_other_layers = lambda ch_, a_, pour_, tag, again=False: others.append((tag, ch_.cur)) and None
+        AP.pour_other_layers = lambda ch_, a_, pour_, tag: others.append((tag, ch_.cur)) and None
         AP.spread_pours = lambda ch_, a_, out_, pour_: (fed.append(('spread', out_)), out_)[1]
         AP.seed_pours = lambda ch_, a_, out_, pour_, supply=None: (fed.append(('reshape', out_)), out_)[1]
         AP.repour_after_bus = lambda ch_, a_, pour_, pre_: fed.append(('again', pre_))

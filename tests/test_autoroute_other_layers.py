@@ -5,8 +5,8 @@ layer prices no track (plane_fragility).
 1. other_layer_pours: the ground on every layer but the plan's own; a rail on an outer layer where two of its surface
    pads or more stand, not where one does; on an inner layer only a rail with pads off its source's piece, or one left to
    tracks; nothing without a ground or a plane.
-2. pour_other_layers: poured with those once, then again with the same, round the copper as it is; nothing to pour,
-   nothing asked.
+2. pour_other_layers: poured with those, and the rails' own layer open to signals from then on, the ground's closed as
+   it was; nothing to pour, or no board from the pour: nothing changed.
 3. The fragility field: on a run that closes or prices a layer, only the pours on such layers; on one that prices none,
    every pour.
 """
@@ -34,7 +34,7 @@ def expect(cond, what):
 
 
 def plan(**kw):
-    return dict(dict(layers=SIX, grounds=['GND'], planes=[['GND', 'In1.Cu'], ['R', 'In4.Cu'], ['A', 'In4.Cu']]), **kw)
+    return dict(dict(layers=SIX, layer_costs=[1.0, -1.0, 1.0, 1.0, -1.0, 1.0], grounds=['GND'], planes=[['GND', 'In1.Cu'], ['R', 'In4.Cu'], ['A', 'In4.Cu']]), **kw)
 
 
 def t_which(tmp):
@@ -57,7 +57,7 @@ def t_which(tmp):
 
 
 def t_pour(tmp):
-    print('2. poured, and again')
+    print('2. poured, and the layers open')
     b = Board()
     row(b, 'R', [(20, 20), (24, 20)])
     b.parse(tmp)
@@ -65,14 +65,18 @@ def t_pour(tmp):
 
     def pour(planes, tag, parent=None, seeds=(), keep_copper=False):
         asked.append((planes, tag, keep_copper))
-        return tag
+        return None if tag == 'none' else tag
     ch = SimpleNamespace(cur=os.path.join(tmp, 'b.kicad_pcb'), decide=lambda tag, kept, why, **kw: said.append(why))
     a = plan()
-    first = AP.pour_other_layers(ch, a, pour, 'one')
-    again = AP.pour_other_layers(ch, a, pour, 'two', again=True)
-    expect((first, again) == ('one', 'two') and asked[0][0] == asked[1][0] and [q[2] for q in asked] == [False, True],
-           f'the same nets and layers, the second round the copper as it is ({asked})')
-    expect(AP.pour_other_layers(ch, plan(grounds=[]), pour, 'three') is None and len(asked) == 2, 'nothing to pour, nothing asked')
+    expect(AP.pour_other_layers(ch, a, pour, 'one') == 'one' and asked == [([tuple(p) for p in a['other_pours']], 'one', False)],
+           f'the nets and layers of 1 asked for ({asked})')
+    expect(a['layer_costs'] == [1.0, -1.0, 1.0, 1.0, 1.0, 1.0], f"the rails' layer open, the ground's closed ({a['layer_costs']})")
+    b, n = plan(grounds=[]), len(asked)
+    expect(AP.pour_other_layers(ch, b, pour, 'two') is None and len(asked) == n and b['layer_costs'] == plan()['layer_costs'],
+           'nothing to pour: nothing asked, no layer opened')
+    b = plan()
+    expect(AP.pour_other_layers(ch, b, pour, 'none') is None and b['layer_costs'] == plan()['layer_costs'],
+           'no board from the pour: no layer opened')
 
 
 def t_field(tmp):
