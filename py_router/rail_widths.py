@@ -8,8 +8,11 @@ fits by a few hundredths. Measured on eleven finished boards: 5158 mm of supply 
 for the whole of it beside 3337 mm; 115 mm had none.
 
 `widen_rails` runs once, on the finished copper, and moves nothing: a track is drawn wider where the wider track keeps the
-clearance KiCad holds it to, judged by the readers the route's own neck passes use (single_ended_routing._terminal_room,
-area_clearance._hole_room, the keep-out gate) and never by one of its own. ONE NET AT A TIME, each on the board as it then
+clearance KiCad holds it to AND everything the router holds the net to while it routes: the one question every pass that
+redraws copper asks (pcb_modification.track_clears_fn: rules of every scope, holes, the edge, every kind of keep-out, the
+net-bound ones too, guarded pours), the room round a terminal (single_ended_routing._terminal_room, the net's own sense
+copper with it), the copper-to-hole floor (area_clearance._hole_room), and no more track in another net's keep-away band
+than before. It has no reader of its own. ONE NET AT A TIME, each on the board as it then
 stands, so of two rails side by side the second takes what room the first has left, and no pair is widened into the other.
 
 ANOTHER NET'S POUR IS NOT PARTED for it: a wide track takes more of the fill it lies in, and by a ball's via that can be
@@ -137,8 +140,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None):
     from KiCad and the same board read from its file are drawn alike"""
     import numpy as np
     from area_clearance import WIDEN_SPARE, _hole_room, foreign_holes, room_width_of, split_segment
+    from keep_away import band_meter
     from kicad_parser import is_immutable_copper
     from obstacle_map import resolve_hole_clearance
+    from pcb_modification import track_clears_fn
     from pour_guard import PourSplitCheck
     from single_ended_routing import _keepout_gate, _terminal_room, fixed_copper
     hole = float(resolve_hole_clearance(board, config) or 0.0)
@@ -146,6 +151,8 @@ def widen_rails(board, config, net_ids, skip=None, stats=None):
     keepout = _keepout_gate(board)
     reach = float(getattr(config, 'neckdown_length', 0.0) or 0.0)
     floor = 2.0 * float(getattr(config, 'neckdown_taper_length', 0.0) or 0.0)
+    clears, _base = track_clears_fn(board, config, config.clearance, getattr(config, 'net_clearances', None),
+                                    float(getattr(config, 'board_edge_clearance', 0.0) or 0.0))
     pours = PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)))
     pairs, held = [], 0
     for nid in sorted(net_ids, key=lambda n: board.nets[n].name):
@@ -157,6 +164,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None):
             continue
         pad_at = _pad_nodes(board, nid, own)
         caps = _pad_reach(own, pad_at, reach)
+        band = band_meter(board, config, nid)
         holes = np.asarray(foreign_holes(board, nid), dtype=float).reshape(-1, 3) if hole > 0.0 else None
 
         def at_width(piece, w):
@@ -174,10 +182,12 @@ def widen_rails(board, config, net_ids, skip=None, stats=None):
             q = at_width(piece, top)
             need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
             room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0) - WIDEN_SPARE)
+            line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
             for w in sorted({top, *_widths(want, config.track_width)}, reverse=True):
-                if piece.width + 1e-9 < w <= min(top, room) + 1e-9:
-                    if keepout is None or not keepout(segments=[at_width(piece, w)], vias=[]):
-                        return w
+                if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w)
+                        and (keepout is None or not keepout(segments=[at_width(piece, w)], vias=[]))
+                        and (band is None or band(piece.layer, *line, w) <= band(piece.layer, *line, piece.width) + 1e-6)):
+                    return w
             return piece.width
 
         drawn = {}                      # id(track) -> [[piece, its width before]]

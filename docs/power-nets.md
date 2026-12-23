@@ -96,8 +96,11 @@ route step of a chain ends with one more pass (`rail_widths.widen_rails`, both f
 track of a net asked for a width, whichever step laid it, is drawn as wide as it fits where it
 lies, up to the width asked for. No track moves.
 
-- **What fits** is judged by the readers the neck-down uses: each pair's clearance (net class,
-  pad override, `.kicad_dru` rule), the copper-to-hole floor, the board edge, the keep-outs.
+- **What fits** is everything that binds the net's tracks while it routes, asked by the one
+  question the smoothing pass asks too (`pcb_modification.track_clears_fn`): each pair's
+  clearance (net class, pad override, every `.kicad_dru` scope), holes, the board edge and
+  milled slots, every keep-out -- the net-bound ones as well, such as the bands between an edge
+  connector's fingers -- guarded pours, and no more track in a `--keep-away` band than before.
   Nets are taken one at a time, each on the board as it then stands.
 - **Another net's pour is not parted.** A wide track takes more of the fill it lies in; a track
   whose widening would leave a pad off its pour is drawn narrower, or stays.

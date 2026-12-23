@@ -2759,7 +2759,14 @@ def _late_rail_widths(pcb_data, output_file, return_results, results_data,
             from kicad_exact_fill import refill_islands_ex
             from kicad_parser import parse_kicad_pcb as _pkrw
             board = _pkrw(output_file)
-            # (the written file has no project of its own yet)
+            # The run's own facts, which a parse of the written file does not
+            # carry: the net-bound keep-outs, the project and rules the run
+            # reads (the file has no project of its own yet), user keep-outs.
+            # The GUI's copy of pcb_data has them.
+            if getattr(pcb_data, '_net_keepouts', None):
+                board._net_keepouts = list(pcb_data._net_keepouts)
+            board.source_path = getattr(pcb_data, 'source_path', None) or input_file
+            board.keepout_zones = list(getattr(pcb_data, 'keepout_zones', None) or ())
             board.exact_fill_provider = lambda: refill_islands_ex(
                 output_file, project_from=input_file)[0]
         else:
@@ -4671,6 +4678,31 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                       f"{_pcr['at'][1]:.2f}): removed {_pcr['removed_vias']} "
                       f"via(s), {_pcr['removed_tracks']} track(s)")
 
+    def _install_board_rules(routed_ids):
+        """The board's own rules on `config` and `pcb_data`: the .kicad_dru
+        table, layer, track and scoped clearances, the net-bound keep-outs
+        and the per-net edge floors. Before anything is routed -- and before
+        the last width pass of a run with nothing left to route, which returns
+        before that point."""
+        from kicad_dru import install_layer_clearances, install_track_clearances
+        install_layer_clearances(config, layer_clearances, input_file, pcb_data,
+                                 net_keepouts=True)
+        install_track_clearances(config, track_clearances, input_file, pcb_data,
+                                 routed_net_ids=list(routed_ids),
+                                 scoped_rules=scoped_clearance_rules)
+        # Net-filtered keep-outs: the board's .kicad_dru `disallow` rules on a
+        # named rule area, derived with config.rules just above (net_keepouts.
+        # derive_area_keepouts) and stamped per net while a bound net routes.
+        # Set on EVERY run -- the GUI hands each run the same PCBData, so a board
+        # whose rule is gone must not keep the last run's regions. A nested
+        # sub-run takes its parent's resolved list, as it takes the #498 map: the
+        # output's .kicad_dru does not exist yet mid-run.
+        from net_keepouts import attach as _nk_attach
+        _nk_attach(pcb_data, net_keepouts if net_keepouts is not None
+                   else getattr(getattr(config, 'rules', None), 'net_keepouts', None))
+        if edge_floors is not None:
+            config.edge_floors = edge_floors
+
     # #572: custody nets carry an exact-fill OPEN verdict from the outer
     # run's oracle -- the model-credit skip below must not clear them.
     # ANY net with links present bypasses: the punt measured OPEN on this
@@ -4822,7 +4854,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         print(f"{YELLOW}  "
                               f"{_da.format_deferred(['rail_widths'])}{RESET}")
                     return
+                if not _own:
+                    return
                 # (its own rails: what earlier steps deferred stays owed)
+                _install_board_rules([n for n, net in pcb_data.nets.items()
+                                      if net.name in _own])
                 _rw = _late_rail_widths(
                     *_a[:6], _own, keep_input_copper, config, input_file)
                 if _rw:
@@ -4892,32 +4928,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # here for the swap passes over the nets this call routes, and again over
     # the full routed set once it is known (below).
     from kicad_dru import install_layer_clearances, install_track_clearances
-    install_layer_clearances(config, layer_clearances, input_file, pcb_data,
-                             net_keepouts=True)
-    install_track_clearances(config, track_clearances, input_file, pcb_data,
-                             routed_net_ids=[nid for _, nid in net_ids],
-                             scoped_rules=scoped_clearance_rules)
+    _install_board_rules([nid for _, nid in net_ids])
     if final_reconcile and getattr(config, 'scoped_clearance', None) is not None:
         # A pairwise scoped rule prices each obstacle at the widest clearance
         # ANY routed net needs against it, so one call routing both groups it
         # keeps apart walls in nets the rule does not bind. Said once, at the
         # top-level call (its nested sub-runs route a subset it chose).
         _warn_mixed_route_groups(pcb_data, input_file, [nid for _, nid in net_ids])
-    # Net-filtered keep-outs: the board's .kicad_dru `disallow` rules on a
-    # named rule area, derived with config.rules just above (net_keepouts.
-    # derive_area_keepouts) and stamped per net while a bound net routes.
-    # Set on EVERY run -- the GUI hands each run the same PCBData, so a board
-    # whose rule is gone must not keep the last run's regions. A nested
-    # sub-run takes its parent's resolved list, as it takes the #498 map: the
-    # output's .kicad_dru does not exist yet mid-run.
-    from net_keepouts import attach as _nk_attach
-    _nk_attach(pcb_data, net_keepouts if net_keepouts is not None
-               else getattr(getattr(config, 'rules', None), 'net_keepouts', None))
     _reconcile_kwargs['net_keepouts'] = list(getattr(pcb_data, '_net_keepouts', None) or [])
     # #1678 / #1676: a nested run reads the output, whose .kicad_dru sibling
-    # does not exist yet, so it carries what this run resolved.
-    if edge_floors is not None:
-        config.edge_floors = edge_floors
+    # does not exist yet, so it carries what this run resolved
+    # (_install_board_rules sets the edge floors it was handed).
     if rule_via_floors is not None:
         from fab_tiers import set_rule_via_floors as _srvf
         _srvf(rule_via_floors)
