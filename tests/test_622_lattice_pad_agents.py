@@ -12,8 +12,8 @@ with small parts beneath it on the other face, and a two-row connector with a ra
 3. a ground pad with no ground ball near it: a via of its own, at a via more than its track;
 4. two pads of one rail side by side, no ball of it near: tied to each other;
 5. a pad a hand's track cannot reach past another net's pad: no place beyond that pad is among its ways;
-6. the pads left out: a bus net's, a joined one, one on a pour of its own layer, one of a net with no other pad; how far a pad looks is no
-   limit but a price;
+6. the pads left out: a bus net's, a joined one, one of a net with no other pad; one on a pour of its own layer is asked like any other (the
+   lanes cut that pour); how far a pad looks is no limit but a price;
 7. behind a connector the same: a rail's pad with no pin of the rail near it a via of its own, a ground pad a pin's to share.
 AS PARTIES OF THE SEARCH, no lane about (awx/one_sides.py: pads_of, told, held; awx/lattice_ends.py: serve, pads_copper):
 8. every pad with a way at either part is one, the one no way of the board's leads to is named and is none; the pieces of each net
@@ -214,8 +214,8 @@ wall = PADS['W1'][0]
 check('5. no way of a pad passes another net\'s pad: none beyond it, though the ball of its net stands there',
       A['C6'].places and all(q[0] > wall for _p, _s, q, _b in A['C6'].places)
       and math.dist(ball_xy(1, 6), PADS['C6'][:2]) < FL.VIA / FL.STEP_MM + 0.2, [q for _p, _s, q, _b in A['C6'].places][:4])
-check('6. a lane\'s pad, a joined one, one on its own layer\'s pour, one of a net with no other pad: none of them a party',
-      not {'C7', 'C8', 'C9', 'CA'} & set(A) and {'C1', 'C2', 'C3', 'C4', 'C5', 'C6'} <= set(A), sorted(A))
+check('6. a lane\'s pad, a joined one, one of a net with no other pad: none of them a party; one on its own layer\'s pour is',
+      not {'C7', 'C8', 'C9'} & set(A) and 'CA' in A and {'C1', 'C2', 'C3', 'C4', 'C5', 'C6'} <= set(A), sorted(A))
 check('6. ...the ways of a pad cheapest first', all(a.places == sorted(a.places, key=lambda c: (c[0], c[1])) for a in A.values()))
 cop = PA._Copper(pcb, RULES, (X0 - 1, Y0 - 1, X0 + N * P, Y0 + N * P))
 cop.segs = [(types.SimpleNamespace(net_id=nid['WALL'], layer='B.Cu', start_x=X0 + 1.1, start_y=Y0 + 2.3, end_x=X0 + 3.4, end_y=Y0 + 3.1), 0.06)]

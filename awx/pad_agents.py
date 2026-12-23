@@ -216,7 +216,7 @@ class _Copper:
 
 def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
     """[PadAgent] of the pads in array R's area on `pcb`, but R's own part's, the lanes' nets' (`lanes`) and those the board's
-    copper or a pour of their own layer serves. `valid(point, net)`: a via of the net may stand there; `balls` {net: [(ball, its
+    copper serves. `valid(point, net)`: a via of the net may stand there; `balls` {net: [(ball, its
     places)]}: R's own parties that will have a via; `step_mm` vias a millimetre of track, `via` a via's"""
     import field_ties
     from kicad_parser import pad_is_plated_through
@@ -224,8 +224,7 @@ def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
     x0, x1, y0, y1 = min(xa, xb), max(xa, xb), min(ya, yb), max(ya, yb)
     cu = set(pcb.board_info.copper_layers or ())
     count = collections.Counter(p.net_id for fp in pcb.footprints.values() for p in fp.pads)
-    joined = route_layers.poured_nets(pcb)         # (a net poured on the signal layers alone: the lanes cut that pour, and serve nobody by it)
-    pours = {(z.net_id, z.layer) for z in (pcb.zones or ()) if z.net_id in joined}
+    poured = route_layers.poured_nets(pcb)
     mine, barrels = [], collections.defaultdict(list)
     for ref, fp in pcb.footprints.items():
         for p in fp.pads:
@@ -234,7 +233,7 @@ def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
             on = [l_ for l_ in p.layers if l_ in cu]
             if ref != R.ref and p.net_id and p.net_id not in lanes and not p.drill and len(on) == 1 and count[p.net_id] > 1 \
                     and x0 <= p.global_x <= x1 and y0 <= p.global_y <= y1 \
-                    and (p.net_id, on[0]) not in pours and not field_ties.joined(pcb, p):
+                    and not field_ties.joined(pcb, p):         # (a pour of its own layer serves no pad: the lanes cut it)
                 mine.append((f'{ref}.{p.pad_number}', p, on[0]))
     if not mine:
         return []
@@ -265,5 +264,5 @@ def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
         # (none beyond the copper that is read: on the way there nothing would be seen)
         there = [q for q in barrels.get(net, []) if copper.reads(q)]
         bars = sorted((round(step_mm * gap(p, q), 6), q) for q, ok in zip(there, copper.seen(at, there, net, layer)) if ok)
-        out.append(PadAgent(key, net, any(n_ == net for n_, _L in pours), layer, at, places, ties, bars))
+        out.append(PadAgent(key, net, net in poured, layer, at, places, ties, bars))
     return out
