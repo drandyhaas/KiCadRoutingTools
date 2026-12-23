@@ -57,11 +57,47 @@ class Wide:
 class Kept:
     """THE ANSWERS OF ONE PAIR'S QUESTIONS AT ONE END (Pairs.together) as long as it is asked: what each says of the rim, `rim` {question: ..}, small, for
     good -- by that alone the most are ruled out --, and the whole of it, by which a way is traced back, tens of megabytes on a long row, of the last ones asked
-    as far as HELD bytes go"""
+    as far as HELD bytes go. WHAT GOES IS PACKED, a twentieth of it, and kept as far again: one question goes round among more answers than a few, the one that
+    stood longest is the next one wanted, and nine in ten were worked out anew"""
     HELD = 1 << 27
 
     def __init__(self):
-        self.rim, self.whole = {}, Held(self.HELD)
+        self.rim, self.small = {}, Held(self.HELD)
+        # (told of the one store alone: a store that knows itself is freed when somebody looks for such, hundreds of megabytes a question later)
+        self.whole = Held(self.HELD, gone=lambda key, got, small=self.small: small(key, lambda: packed(key[1], *got)))
+
+    def __call__(self, key, ask):
+        """the answer to `key` whole (its legs, `told`, what it was asked with), or packed (packed), or asked now"""
+        return self.whole(key, ask) if key in self.whole.its or key not in self.small.its else self.small(key, None)
+
+
+def packed(r, legs, told, shut):
+    """an answer (Pairs.together) on row r as little of it as a way is traced back by: of each leg what it cost to come to each point, on that row and the pads'; of
+    the two together ONE BYTE A POINT, how they came there (Walk.back's own questions, in its order): 1 they first stand beside one another here, 2 and 4 by the
+    first and the second way along, from 8 on by which turn. The rest is the question's own with `shut` (the points of what stands) shut"""
+    marks = {}
+    for h, (D, init, side, turns, _at) in told.items():
+        M = []
+        for q in range(4):
+            d = D[q][0]
+            m = (d >= init[q][0] - 1e-6).astype(np.uint8)
+
+            def by(q0, at, cost):
+                """[i, j] whether the two came from offset q0, P `at` off, at that cost"""
+                a, b = at
+                ni, nj = d.shape
+                P = np.full_like(d, SHUT)
+                P[max(0, -a):ni - max(0, a), max(0, -b):nj - max(0, b)] = D[q0][0][max(0, a):ni + min(0, a), max(0, b):nj + min(0, b)]
+                return (P < NONE) & (np.abs(P + cost[0] - d) < 1e-5)
+            for n, (k, cost) in enumerate(side[q]):
+                m |= by(q, (-WAYS[k][0], -WAYS[k][1]), cost).astype(np.uint8) << (1 + n)
+            turned = np.zeros_like(m)
+            for t, (q0, q2, at, cost, _p, _n) in enumerate(turns):
+                if q2 == q:
+                    turned[(turned == 0) & by(q0, at, cost)] = t + 1
+            M.append(m | turned << 3)
+        marks[h] = M, [[k for k, _c in ks] for ks in side], [(q0, at, p, n) for q0, _q2, at, _c, p, n in turns]
+    return {'marks': marks, 'shut': shut, 'legs': [(q[4][r].copy(), q[6], q[7]) if len(q) > 6 else (q[4][0].copy(), q[4][r].copy()) for q in legs]}
 
 
 class Walk:
@@ -230,7 +266,9 @@ class Walk:
 
     def back(self, told, h, q, r, c):
         """(P's points, N's) [c] of the stretch they walk together to P at c on row r, offset q, from the place they first stand beside one
-        another on, and what of its price is for walking it too far apart; `h` the hand they come out by"""
+        another on, and what of its price is for walking it too far apart; `h` the hand they come out by. `told` packed: by its marks"""
+        if 'marks' in told:
+            return self.back_by(*told['marks'][h], q, c)
         D, init, side, turns, at_ = told[h]
         r = at_[r]
         s, P, N, last = self.s, [], [], None
@@ -263,6 +301,30 @@ class Walk:
                     for _t in range(n):
                         L.append((L[-1][0] - WAYS[k][0], L[-1][1] - WAYS[k][1]))
         raise RuntimeError(f'one_pairs: {s.name}: the way of two never begins')
+
+    def back_by(self, marks, along, turns, q, c):
+        """`back` by the marks of a packed answer, step for step the same"""
+        nj, last, far = self.s.nj, None, float(self.far[q])
+        i, j = divmod(int(c), nj)
+        P, N = [(i, j)], [(i + self.off[q][0], j + self.off[q][1])]
+        while True:
+            m = int(marks[q][i, j])
+            if m & 1:
+                return [a * nj + b for a, b in P[::-1]], [a * nj + b for a, b in N[::-1]], far
+            k = next((k for n, k in sorted(enumerate(along[q]), key=lambda t: t[1] != last) if m & 2 << n), None)
+            if k is not None:
+                q0, at, stP, stN = q, (-WAYS[k][0], -WAYS[k][1]), [(k, 1)], [(k, 1)]
+            elif m >> 3:
+                q0, at, stP, stN = turns[(m >> 3) - 1]
+            else:
+                raise RuntimeError(f'one_pairs: {self.s.name}: the way of two to point {(i, j)} does not trace back')
+            last = k
+            far += max(self.by[q], self.by[q0]) * sum(n for _k, n in (*stP, *stN))
+            q, i, j = q0, i + at[0], j + at[1]
+            for L, steps in ((P, stP), (N, stN)):
+                for w, n in reversed(steps):
+                    for _t in range(n):
+                        L.append((L[-1][0] - WAYS[w][0], L[-1][1] - WAYS[w][1]))
 
 
 class Pairs:
@@ -359,6 +421,22 @@ class Pairs:
             n.append(len(pts))
         return ends, n, far
 
+    def unpacked(self, W, legs, got, r):
+        """(P's record, N's, `told`) of an answer whole or packed: a packed one's from the question's own `legs`"""
+        if len(got) == 3 and not isinstance(got, dict):
+            return *got[0], got[1]
+        out, (st, sv) = [], got['shut']
+        for L, it in zip(legs, got['legs']):
+            if len(it) == 3:
+                out.append([*L[:4], {r: it[0]}, L[5], *it[1:]])
+                continue
+            T, V, D = L[1].copy(), L[2].copy(), np.full_like(L[4], SHUT)
+            T.reshape(-1)[st[st < T.size]] += SHUT
+            V[sv] += SHUT
+            D[0], D[r] = it
+            out.append([L[0], T, V, L[3], D, W.alone(T, L[0])])
+        return *out, got
+
     def held_to(self, s, q, pts, v, r):
         """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself"""
         D = q[8] if len(q) > 6 else q[4]
@@ -398,16 +476,15 @@ class Pairs:
                     pair = self.held_to(s, L, pts, v, r), self.led(s, W, [o[0], T, V, o[3]], [r])
                     pair = pair if k == 0 else pair[::-1]
                     W.settle(*((x[4], x[1], x[3]) for x in pair), rows=[r])
-                    return pair, W.take()
+                    return pair, W.take(), (st, sv)
                 if key not in kept.rim:
-                    _pair, told2 = kept.whole(key, ask)
+                    told2 = kept(key, ask)[1]
                     a, b = W.edge // s.nj, W.edge % s.nj
                     kept.rim[key] = {g: [d[0, a, b] for d in told2[g][0]] for g in told2}
                 x = float(kept.rim[key][h][q][i])
                 if x >= NONE or x - was >= best[0]:
                     break
-                pair, told2 = kept.whole(key, ask)
-                e2, n2, far = self.both(s, W, *pair, told2, r, i, h)
+                e2, n2, far = self.both(s, W, *self.unpacked(W, (one, two), kept(key, ask), r), r, i, h)
                 if not meet(e2):
                     best = max(0.0, x - was), *e2, alone(e2, n2, far)
                     break

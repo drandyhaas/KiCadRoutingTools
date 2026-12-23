@@ -25,10 +25,10 @@ def bytes_of(got):
 
 
 class Held:
-    """{question: its answer} as far as `room` bytes go, `each` what one takes beside its arrays"""
+    """{question: its answer} as far as `room` bytes go, `each` what one takes beside its arrays; `gone(question, answer)` is told of each that goes"""
 
-    def __init__(self, room, each=0):
-        self.room, self.each, self.its, self.bytes = room, each, collections.OrderedDict(), 0
+    def __init__(self, room, each=0, gone=None):
+        self.room, self.each, self.its, self.bytes, self.gone = room, each, collections.OrderedDict(), 0, gone
 
     def __call__(self, key, ask):
         got = self.its.get(key)
@@ -40,5 +40,8 @@ class Held:
         self.its[key] = got, n
         self.bytes += n
         while self.bytes > self.room and len(self.its) > 1:
-            self.bytes -= self.its.popitem(last=False)[1][1]
+            old, (it, m) = self.its.popitem(last=False)
+            self.bytes -= m
+            if self.gone is not None:
+                self.gone(old, it)
         return got

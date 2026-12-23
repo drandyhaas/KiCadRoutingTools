@@ -23,7 +23,10 @@
 12. a leg that stands while the other is asked again keeps its very way, its via with it, whatever else would cost the same;
 13. a lattice whose steps are longer than two legs may stand and be a pair (balls a millimetre apart, fine tracks): the pair has its way there all
     the same, at a price: what it walks so is walked by each leg alone, and past the rim they come together over as much again; the farther apart,
-    the dearer; and where the steps are short enough it pays nothing.
+    the dearer; and where the steps are short enough it pays nothing;
+14. the answers held for one end of a pair are bounded: one dropped is asked again, and says the same;
+15. ...and one that makes room for others is kept packed, a small part of it: by it every way is traced back as by the whole, and nothing is worked out a
+    second time.
 """
 import os
 import sys
@@ -349,6 +352,49 @@ K, made = held.Held(5 * 800), []
 for k in (0, 1, 2, 3, 4, 0, 5, 0, 1):
     K(k, lambda k=k: made.append(k) or [np.full(100, float(k))])
 check('14. ...the last ones asked stay, as far as the bytes go', made == [0, 1, 2, 3, 4, 5, 1] and list(K.its) == [3, 4, 5, 0, 1] and K.bytes <= K.room, (made, K.bytes, list(K.its)))
+
+# ---- 15: on lattices with a third of their points shut at random: whole answers kept without end, packed at once, and none kept
+import held as HD  # noqa: E402
+
+
+def stores(whole, small):
+    def init(self):
+        self.rim, self.small = {}, HD.Held(small)
+        self.whole = HD.Held(whole, gone=lambda key, got: self.small(key, lambda: OP.packed(key[1], *got)))
+    return init
+
+
+kept_init, settle, sizes = OP.Kept.__init__, OP.Walk.settle, []
+packed_ = OP.packed
+OP.packed = lambda r, legs, told, shut: (lambda q: sizes.append((HD.bytes_of([legs, {h: list(t[:4]) for h, t in told.items()}]), HD.bytes_of([q['legs'], [m[0] for m in q['marks'].values()]]))) or q)(
+    packed_(r, legs, told, shut))
+said, worked = {}, {}
+for how, room in (('whole', (1 << 40, 1)), ('packed', (1, 1 << 40)), ('neither', (1, 1))):
+    OP.Kept.__init__ = stores(*room)
+    count = []
+    OP.Walk.settle = lambda self, *a, **k: count.append(1) or settle(self, *a, **k)
+    rng = np.random.default_rng(5)
+    for t in range(40):
+        shut = [{(int(L), int(c)) for L, c in zip(rng.integers(0, 3, 190), rng.integers(0, 192, 190))} - {(L, q) for L in range(3) for q in (5 * 16 + 8, 5 * 16 + 6, 6 * 16 + 8, 6 * 16 + 6)} for _ in 'AB']
+        flip = t % 2
+        Q, A, B = bus((((5, 8), (5, 6)), ((6, 6), (6, 8)) if flip else ((6, 8), (6, 6))), shutA=shut[0], shutB=shut[1])
+        w = Q.ask('D_N')
+        said.setdefault(how, []).append(None if w is None else (w[0], w[1], w[2], w[4], w[5]['leg']))
+    worked[how] = len(count)
+OP.Kept.__init__, OP.Walk.settle, OP.packed = kept_init, settle, packed_
+check('15. a way traced back by the packed answer is the way by the whole one', said['packed'] == said['whole'] == said['neither'] and sum(w is not None for w in said['whole']) > 20,
+      [(t, a, b) for t, (a, b) in enumerate(zip(said['whole'], said['packed'])) if a != b][:1])
+check('15. ...nothing is worked out twice, where without it the most is', worked['packed'] == worked['whole'] and worked['neither'] > worked['whole'], worked)
+import gc  # noqa: E402
+import weakref  # noqa: E402
+gc.disable()
+K = OP.Kept()
+K.whole((0, 1, (), None), lambda: ([], {}, (np.zeros(0, int), np.zeros(0, int))))
+gone_ = weakref.ref(K.small)
+del K
+check('15. ...and all of it goes with the question, no collector needed', gone_() is None)
+gc.enable()
+check('15. ...and packed an answer is a small part of the whole', len(sizes) > 50 and max(b / a for a, b in sizes) < 0.2, (len(sizes), max((b / a for a, b in sizes), default=0)))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
