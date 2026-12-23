@@ -848,6 +848,14 @@ def _compute_cells_and_states(pcb_data: PCBData, config: GridRouteConfig,
                   f"machine speed, not on the board; a faster machine "
                   f"routes against the exact fill here (#831).")
 
+    # A pour on a layer the run prices as plain is nobody's reference: a track
+    # may cut it, and what it cuts off is joined through the net's vias on
+    # another layer. Only the layers the run closes or prices are planes to
+    # keep whole -- a run that prices none keeps the field on every pour.
+    costs = dict(zip(config.layers, getattr(config, 'layer_costs', None) or ()))
+    if any(c != 1.0 for c in costs.values()):
+        polys = [p for p in polys if costs.get(p[1], 1.0) != 1.0]
+
     if os.environ.get('KICAD_FRAGILITY_DEBUG') == '1':
         # The field is a raster of the exact fill, so a GUI/CLI cell-count
         # difference is either the POLYGON or the GRID -- print both rather

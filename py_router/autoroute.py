@@ -1885,6 +1885,7 @@ def spread_pours(ch, a, out, pour):
         a['layer_costs'] = [a['layer_costs'][layers.index(rail)] if l in whole else c
                             for l, c in zip(layers, a['layer_costs'])]
     price = got['price']
+    a['rails_left'], a['rails_apart'] = left, sorted(price['apart'])
     apart = [f'{n} {off} of {of} ({pays:.1f})' for n, (off, of, pays) in price['apart'].items()]
     untold = [n for n in own + fresh + left if n not in (got.get('sources') or {})]
     ch.decide('planes', True,
@@ -1898,6 +1899,53 @@ def spread_pours(ch, a, out, pour):
               **{k: round(price.get(k, 0.0), 1) for k in ('joins', 'taps', 'tracks', 'lanes', 'walls')},
               cut=price['cut'], given_over=whole, tried=got['tried'], left=left, sources=got.get('sources') or {})
     return board
+
+
+#: Every layer no plane takes is poured too (pour_other_layers); the rail layer is open to signals as they are
+#: (RAIL_LAYER_OPEN), or kept off as a ground plane is.
+OTHER_LAYERS = True
+RAIL_LAYER_OPEN = False
+
+
+def other_layer_pours(pcb, a):
+    """[(net, layer)] for every layer of plan A no plane takes, outer and inner. A pour there takes nothing from the
+    signals: the fill gives way to every track, and what a track cuts off is joined through the net's vias on another
+    layer. GROUND is each layer's background. A rail takes ground where that joins something: on an outer layer where
+    two of its pads or more stand on it, which the fill then joins with no via; on an inner one where the rail layer
+    leaves some of its pads off the piece its source stands on, or left it to tracks"""
+    taken = {l for _n, l in a['planes']}
+    grounds = list(a.get('grounds') or ())
+    if not grounds or not a['planes']:
+        return []
+    L = a['layers']
+    rails = [n for n in dict.fromkeys([n for n, _l in a['planes'] if n not in grounds] + list(a.get('rails_left') or ()))]
+    pads = {n.name: n.pads for n in pcb.nets.values() if n.name in rails}
+    out = []
+    for l in L:
+        if l in taken:
+            continue
+        here = [n for n in rails if sum(1 for p in pads.get(n, ()) if not p.drill and l in p.layers) > 1] \
+            if l in (L[0], L[-1]) else [n for n in rails if n in (a.get('rails_apart') or ())]
+        out += [(grounds[0], l)] + [(n, l) for n in here]
+    return out
+
+
+def pour_other_layers(ch, a, pour, tag, again=False):
+    """The layers no plane takes poured from the chain's board (other_layer_pours, POUR); AGAIN: round the copper routed
+    since, in place of what stands there, no copper laid or moved. The board, or None"""
+    from kicad_parser import parse_kicad_pcb
+    if not again:
+        with contextlib.redirect_stdout(sys.stderr):
+            a['other_pours'] = [list(p) for p in other_layer_pours(parse_kicad_pcb(ch.cur), a)]
+    if not a.get('other_pours'):
+        return None
+    out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes', keep_copper=again)
+    by = {}
+    for n, l in a['other_pours']:
+        by.setdefault(l, []).append(n)
+    ch.decide('planes', out is not None, ('poured again round the routed copper: ' if again else 'every other layer poured: ')
+              + '; '.join(f"{l}: {', '.join(ns)}" for l, ns in by.items()), board=out)
+    return out
 
 
 #: The planes poured again round the bus step's ends at most this many times (repour_after_ends)
@@ -3116,6 +3164,9 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         # 2''. ...and poured again round the bus step's ends, its ends handed to it as found
         repour_after_ends(ch, a, pour, pre_planes)
         # (the layers as the planes step left them: one given over to the rails is a plane from here on)
+        if RAIL_LAYER_OPEN:
+            solid = {l for n, l in a['planes'] if n in (a.get('grounds') or ())}
+            a['layer_costs'] = [c if l in solid else 1.0 for l, c in zip(L, a['layer_costs'])]
         costs = [str(c) for c in a['layer_costs']]
 
     # 2a. the buses, whole, before any other fanout -- and the planes poured again round their copper
@@ -3273,6 +3324,11 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 if served else 'no fanout escaped a ball, so there is no fanout '
                                'copper to clear the caps off')
 
+    # 4'. every other layer poured, once the arrays' balls have their vias and before anything is routed: the pairs and
+    # the route step find the rails' and the ground's pads joined where they stand
+    if OTHER_LAYERS and a['planes'] and not h:
+        ch.accept(pour_other_layers(ch, a, pour, 'planes_others'))
+
     # 5. diff pairs first, but for a pair the bus step handed on routed
     rip, reroute = [], []
     bus_nets = set(h['nets']) if h else set()
@@ -3295,7 +3351,21 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         if out:
             rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
 
-    return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
+    ch, best, grade = route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
+    if best and a.get('other_pours'):
+        # 7. ...and poured again round what was routed: the ground each net keeps there read off its real vias
+        was, ch.cur = ch.cur, best
+        out = pour_other_layers(ch, a, pour, 'planes_others_again', again=True)
+        g = ch.grade(out) if out else None
+        kept = g is not None and (g['open'], g['drc']) <= (grade['open'], grade['drc'])
+        ch.decide('planes', kept, 'the pours round the routed copper: '
+                  + (f"{g['open']} open, {g['drc']} DRC" if g else 'no board, or none a checker could grade')
+                  + (', kept' if kept else f", not kept: {grade['open']} open, {grade['drc']} DRC before"), board=out)
+        if kept:
+            best, grade, ch.cur = out, g, out
+        else:
+            ch.cur = was
+    return ch, best, grade
 
 
 def fanout_tips_off_grid(before, after, refs, grid):
