@@ -2338,6 +2338,59 @@ def _kept_fill(pcb_data, zone, m):
     return kept if kept.any() else None
 
 
+def own_copper_components(pcb_data, net_id, layer, m):
+    """The fill components of `m`, a model of `net_id`'s pour on `layer`,
+    that a pad, via or track of the net stands on there: a set of labels. A
+    fill cell holds fill to its edge, half a cell from its centre. A pad is
+    the rectangle it is, whatever its corners; a custom one its own shape's
+    box."""
+    if m is None or not getattr(m, 'ok', False) or not m._n:
+        return set()
+    from geometry_utils import via_on_layer
+    ops = [(('s', v.x, v.y, v.x, v.y, True), v.size / 2.0)
+           for v in getattr(pcb_data, 'vias', None) or ()
+           if v.net_id == net_id and via_on_layer(v, layer)]
+    ops += [(('s', s.start_x, s.start_y, s.end_x, s.end_y, True), s.width / 2.0)
+            for s in getattr(pcb_data, 'segments', None) or ()
+            if s.net_id == net_id and s.layer == layer]
+    for p in (getattr(pcb_data, 'pads_by_net', None) or {}).get(net_id, ()) or ():
+        if getattr(p, 'pad_type', '') == 'np_thru_hole' or not (
+                (getattr(p, 'drill', 0) or 0) > 0 or layer in (p.layers or ())
+                or '*.Cu' in (p.layers or ())):
+            continue
+        if p.shape == 'circle':
+            ops.append((('s', p.global_x, p.global_y, p.global_x, p.global_y,
+                         True), max(p.size_x, p.size_y) / 2.0))
+            continue
+        a = math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0)
+        ops.append((('r', p.global_x, p.global_y, p.size_x / 2.0,
+                     p.size_y / 2.0, math.cos(a), math.sin(a)), 0.0))
+    out = set()
+    cell, x0, y0 = m.cell, m.x0, m.y0
+    for g, r in ops:
+        r += cell / 2.0
+        if g[0] == 's':
+            ex = (g[1], g[3])
+            ey = (g[2], g[4])
+        else:
+            h = math.hypot(g[3], g[4])
+            ex, ey = (g[1] - h, g[1] + h), (g[2] - h, g[2] + h)
+        i0 = max(0, int((min(ex) - r - x0) / cell))
+        i1 = min(m.nx, int((max(ex) + r - x0) / cell) + 1)
+        j0 = max(0, int((min(ey) - r - y0) / cell))
+        j1 = min(m.ny, int((max(ey) + r - y0) / cell) + 1)
+        if i0 >= i1 or j0 >= j1:
+            continue
+        lab = m.labels[i0:i1, j0:j1]
+        if lab.any():
+            X = x0 + (np.arange(i0, i1) + 0.5) * cell
+            Y = y0 + (np.arange(j0, j1) + 0.5) * cell
+            on = lab[_geom_d2(g, X[:, None], Y[None, :]) <= r * r]
+            out.update(np.unique(on).tolist())
+    out.discard(0)
+    return out
+
+
 def install_kicad_fill(pcb_data, islands):
     """Make every fill-model reader of `pcb_data` read KiCad's own fill.
 
