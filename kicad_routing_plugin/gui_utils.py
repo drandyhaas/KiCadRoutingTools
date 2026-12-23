@@ -324,6 +324,7 @@ def layer_costs_for_layers(costs, layers, selected_layers, copper_layers):
     return [by_name[l] for l in layers]
 
 
+import threading
 from contextlib import contextmanager
 
 
@@ -375,6 +376,13 @@ def note_for_the_log(text):
 class StdoutRedirector:
     """Redirects stdout to a callback function while preserving original output."""
 
+    #: Each thread's last redirector, so that it outlives the print() at work
+    #: on it. KiCad's Python holds only a borrowed reference to sys.stdout
+    #: during a print: a worker that puts the old stdout back while the UI
+    #: thread prints freed the redirector between two writes of one print, and
+    #: KiCad went down with it.
+    _printing = threading.local()
+
     def __init__(self, callback, original_stdout):
         self.callback = callback
         self.original = original_stdout
@@ -395,6 +403,8 @@ class StdoutRedirector:
                     self.original.write(text.encode(enc, errors='replace').decode(enc, errors='replace'))
             # Also send to callback (the wx log control handles Unicode fine)
             self.callback(text)
+        # (last: the redirector this one writes on to has noted itself)
+        self._printing.on = self
 
     def flush(self):
         if self.original:
