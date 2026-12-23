@@ -16,6 +16,8 @@ Rows:
      routes on both asks.
   5. hostile (coarse) rules: under 0.5 mm track / 0.4 mm clearance the same
      ask is skipped the same way -- the key is the search, never the rules.
+  6. the price of lifted routes (_price_lifted, the layer's region cost) is
+     part of the search: a map priced differently has another digest.
 
     python3 tests/test_rescue_exhausted_cache.py
 """
@@ -141,6 +143,20 @@ def main():
           'a found route is never recorded')
 
     rows(_cfg(track=0.5, clearance=0.4), '5. hostile: ')
+
+    import numpy as np
+    from grid_router import GridObstacleMap
+    priced = []
+    for cost in (0, 500, 900):
+        m = GridObstacleMap(2)
+        if cost:
+            m.set_layer_region_cost_batch(np.array([[1, 5, 6, cost]], dtype=np.int32))
+        priced.append(m.content_digest())
+    m = GridObstacleMap(2)
+    m.set_layer_region_cost_batch(np.array([[0, 5, 6, 500]], dtype=np.int32))
+    priced.append(m.content_digest())
+    print('6. the same map with a cell priced 0, 500, 900 and on the other layer')
+    check(len(set(priced)) == 4, 'each price and layer has its own digest')
 
     print('ALL PASS' if not FAILS else f'{len(FAILS)} FAIL(S)')
     return 1 if FAILS else 0

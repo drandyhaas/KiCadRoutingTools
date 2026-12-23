@@ -998,8 +998,9 @@ impl GridObstacleMap {
     /// Order-independent 64-bit digest of the obstacle content a route
     /// consults: refcounted cells/vias/rungs (key and count), the effective
     /// blocked set (refcount bitmap and static bitmaps), BGA zones and radius,
-    /// stub and layer proximity costs, allowed cells and free vias. Two maps
-    /// with equal digests are equal cell for cell (up to 64-bit collisions).
+    /// stub, layer proximity and layer region costs, allowed cells and free
+    /// vias. Two maps with equal digests are equal cell for cell (up to 64-bit
+    /// collisions).
     pub fn content_digest(&self) -> u64 {
         #[inline]
         fn mix(mut z: u64) -> u64 {
@@ -1058,6 +1059,9 @@ impl GridObstacleMap {
         for &k in self.allowed_cells.iter() { h = h.wrapping_add(item(11, k, 0)); }
         for &k in self.free_via_positions.iter() { h = h.wrapping_add(item(12, k, 0)); }
         for (&k, &v) in self.cross_layer_tracks.iter() { h = h.wrapping_add(item(13, k, v as u64)); }
+        for (layer, m) in self.layer_region_costs.iter().enumerate() {
+            m.for_each(|k, v| { h = h.wrapping_add(item(14 + (layer as u64) * 16, k, v as u32 as u64)); });
+        }
         h
     }
 
