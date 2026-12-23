@@ -199,8 +199,14 @@ with tempfile.TemporaryDirectory() as td:
             R.told = (R.told[0], [t for t in R.told[1] if not isinstance(t[6], tuple)], R.told[2], *R.told[3:])
     w0 = SI.worth_of(xs)[0]
     for x in xs:
-        x.loose = ['R1.1'] if 'A1' in x.legs else []
+        x.Bs[0].loose = ['R1.1'] if 'A1' in x.legs else []
     w1 = SI.worth_of(xs)[0]
+    held_ = [(R, FL.state(R)) for x in xs for R in x.Rs]
+    for x in xs:
+        x.Bs[0].loose = []
+    for R, s_ in held_:
+        FL.restore(R, s_)
+    check('5. ...told in the arrays\' state: put on them again it is worth the same (the best start\'s was searched a second time)', SI.worth_of(xs)[0] == w1, (SI.worth_of(xs)[0], w1))
     check('5. ...its via and its track count in the worth, one that hangs on nothing as what must not be', w[1] - w0[1] == own and mm - 0.02 < w[3] - w0[3] < mm + 0.71 and mm > 0.1
           and w1[0] == w0[0] + 1, (w, w0, w1, own, mm))
     # (the way each lane was laid is said at its end, and two lanes of two buses meet by those ways, not by the shortest there are)

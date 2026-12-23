@@ -1347,7 +1347,7 @@ def search_group(xs, told=None):
                   + ('NO WAY' if w is None else 'by a via, and one at that pad' if w[5] is None else f'on {g.layer} all the way' if len(w[5]) < 3 else f'by a via and on {w[5][2]} to one at that pad'), flush=True)
     print(f'  ONE SEARCH: NO PLACE FOR A CHANGE OF LAYER ON ITS WAY: {[l for x_ in xs for l, r in between(x_, x.nid).items() if not r[1]]}', flush=True)
     for x_ in xs:
-        x_.loose = [a.key[1] for a in hangs if a.lane in x_.legs and search[0].way.get(a.key) is None] \
+        x_.Bs[0].loose = [a.key[1] for a in hangs if a.lane in x_.legs and search[0].way.get(a.key) is None] \
             + [l for l in x.src_of if x_ is xs[0] and search[0].way.get(of[l]) is None]          # (a net between two parts with no way: nobody's lane)
     global LAST
     LAST = search[0]
@@ -1857,7 +1857,7 @@ def worth(x, nid=None, count=None, lines=None):
         hung = [t for t in (R.told[1] if getattr(R, 'told', None) is not None else ()) if isinstance(t[6], tuple)]
         vias += sum(t[5] is not None for t in hung)
         mm += sum(float(np.hypot(*np.subtract(t[3], t[4]))) for t in hung) + sum((len(pts) - 1) * R.h / R.m for net, pts in (R.told[2] if hung else ()) if net in {t[1] for t in hung})
-    bad += len(getattr(x, 'loose', ()))
+    bad += sum(len(getattr(B, 'loose', ())) for B in x.Bs)
     out = [(p, q) for i, p in enumerate(L) for q in L[i + 1:] if p[3] & q[3] and (p[1] - q[1]) * (p[2] - q[2]) < 0]
     clash = [OS.Gap.clash(p[2:], q[2:]) for p, q in out]
     bad += sum(clash)
