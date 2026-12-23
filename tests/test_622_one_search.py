@@ -30,9 +30,12 @@
 17. nor by a place with a blocked way ahead, then or after, but one that has no other;
 18. two that leave by the edge on one layer stand the lanes' pitch apart there, inside as near as copper may;
 19. what every way pays that ends at one place of the part is asked once a place and layer, not of every two edge points: the way found is
-   the one found by asking it of each, at the same price; what hangs on both ends is asked besides, and told what the place costs already.
+   the one found by asking it of each, at the same price; what hangs on both ends is asked besides, and told what the place costs already;
+20. a track that does not stand on a lattice's points shuts an end of every step it lies across, however coarse the lattice -- and a coarse
+   lattice's own track the points of a fine one that lie across the middle of its steps; a lattice as fine as the bar loses no point by it.
 """
 import heapq
+import math
 import os
 import random
 import sys
@@ -441,6 +444,50 @@ check('19. asked once a place, the way found is the one found by asking of every
 places = new[4]['place'][:-1]                                       # (the last: what the way costs as it stands, asked of its own place)
 check('19. ...no place asked twice, few of two points, each told what its place costs', len(places) == len(set(places)) and new[4]['told'] and old[4]['two'] > 20 * (new[4]['two'] + len(places)),
       (len(places), len(set(places)), new[4]['told'], new[4]['two'], old[4]['two']))
+
+# ---- 20. a track that crosses between two points
+def lattice_mm(name, n, step, x0=0.0):
+    s = side(name, n, n, ('F', 'B'), step=step)
+    s.xy = lambda c: (x0 + step * (c // n), x0 + step * (c % n))
+    s.pitch = step
+    return s, np.array([x0 + step * i for i in range(n)])
+
+
+BARS = (0.2, 0.325, 0.375, 0.55)
+coarse, C_ = lattice_mm('coarse', 13, 0.5)
+fine, F_ = lattice_mm('fine', 40, 0.125, 0.5)
+tight, T_ = lattice_mm('tight', 30, 0.2)
+
+
+def across(s, X, line):
+    """(how many steps of side s the track `line` lies across, how many of them have neither end in its shadow)"""
+    st = set(s.cast(s, BARS, X, X, line, ['B'] * len(line), None, 0.1, True)[0].tolist())
+    r, n_, seen, free = s.row['B'], s.nj, 0, 0
+    a, b = np.array(line[0]), np.array(line[-1])
+    side_ = lambda p, q, u: float((q[0] - p[0]) * (u[1] - p[1]) - (q[1] - p[1]) * (u[0] - p[0]))       # noqa: E731
+    for c in range(s.n):
+        for d in ([c + n_] if c + n_ < s.n else []) + ([c + 1] if (c + 1) % n_ else []):
+            p, q = np.array(s.xy(c)), np.array(s.xy(d))
+            if side_(a, b, p) * side_(a, b, q) < 0 and side_(p, q, a) * side_(p, q, b) < 0:
+                seen += 1
+                free += not ({r * s.n + c, r * s.n + d} & st)
+    return seen, free
+
+
+lines_ = [[(x + (u - x) * k / 80, y + (v - y) * k / 80) for k in range(81)] for (x, y), (u, v) in
+          (((1.1, 2.25), (4.9, 2.25)), ((1.2, 2.9), (5.1, 1.5)), ((2.75, 1.1), (2.75, 4.8)), ((1.1, 1.3), (4.7, 4.9)))]
+got = [across(coarse, C_, l_) for l_ in lines_]
+check('20. every step of a coarse lattice a track lies across has an end in its shadow, straight or slanting', all(a > 5 and not b for a, b in got), got)
+line = lines_[1]
+old = {c for c in range(tight.n) if min(math.dist(tight.xy(c), p) for p in line) < math.hypot(0.2, 0.05) - 1e-9}
+new = {c - tight.row['B'] * tight.n for c in tight.cast(tight, BARS, T_, T_, line, ['B'] * len(line), None, 0.1, True)[0].tolist()}
+check('20. ...one as fine as the bar loses no point more', old == new, len(new - old))
+coarse.over = []
+coarse.lie_over(fine, BARS, F_, F_)
+b_ = coarse.row['B']
+sh = dict((s.name, c) for s, c in coarse.shadows([(b_, 4 * 13 + 4), (b_, 4 * 13 + 5)], None, 1))['fine'][3][0]
+mid = [c for c in range(fine.n) if abs(fine.xy(c)[0] - 2.0) < 1e-9 and abs(fine.xy(c)[1] - 2.25) < 1e-9][0]
+check('20. ...and a coarse lattice\'s step shuts the fine one\'s points at its middle', fine.row['B'] * fine.n + mid in set(sh.tolist()), len(sh))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

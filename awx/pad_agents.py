@@ -117,10 +117,16 @@ def tracks_to_pad(a, Q, pad):
 
 
 class _Copper:
-    """what a straight track of the run's width must clear on the board as it stands: other nets' pads, tracks and vias"""
+    """what a straight track of the run's width must clear on the board as it stands: other nets' pads, tracks and vias, holes with no copper
+    (board_rules.pad_off: the bar the lanes and the router keep off their walls), and the strip of a card
+    edge (net_keepouts.derive_mating_keepouts): another finger's column, and what lies past its own finger's outer end"""
 
     def __init__(self, pcb, rules, box):
+        import shapely
+        import board_rules
         from check_drc import copper_width
+        from kicad_parser import pad_drill_circles
+        from net_keepouts import derive_mating_keepouts
         self.half, self.clr = rules['fan_track'] / 2, rules['clearance']
         x0, y0, x1, y1 = box
         inside = lambda x, y, r: x0 - r <= x <= x1 + r and y0 - r <= y <= y1 + r       # noqa: E731
@@ -131,10 +137,26 @@ class _Copper:
         self.segs = [(s, copper_width(s) / 2) for s in pcb.segments if s.layer in cu
                      and (inside(s.start_x, s.start_y, 2.0) or inside(s.end_x, s.end_y, 2.0))]
         self.vias = [v for v in pcb.vias if inside(v.x, v.y, 2.0)]
+        self.holes = [(x, y, d / 2, self.half + self.clr + board_rules.pad_off(pcb, p, self.clr) - 1e-6)
+                      for fp in pcb.footprints.values() for p in fp.pads if p.pad_type == 'np_thru_hole'
+                      for x, y, d in pad_drill_circles(p) if inside(x, y, 2.0 + d / 2)]
+        self.strip = [(shapely.Polygon(k['polygon']), k['layers'], {n.net_id for n in pcb.nets.values() if n.name in k['nets']})
+                      for k in derive_mating_keepouts(pcb) if not k['tracks_allowed'] and k.get('finger_band') in ('column', 'tail')]
         self.reads = lambda q: inside(q[0], q[1], 2.0)           # (a track between two points in here meets nothing this does not know)
+
+    def strips(self, a, Q, net, layer):
+        """[q]: a track a-q of `net` on `layer` keeps out of the strip's regions closed to it"""
+        import shapely
+        ok = np.ones(len(Q), bool)
+        for area, on, nets in self.strip:
+            if net in nets and layer in on:
+                ok &= shapely.distance(area, shapely.linestrings([[a, q] for q in Q])) >= self.half - 1e-6
+        return ok
 
     def clear(self, a, b, net, layer, more=0.0):
         """a track a-b of `net` on `layer` clears every other net's copper"""
+        if self.strip and not self.strips(a, [b], net, layer)[0]:
+            return False
         from check_drc import segment_to_pad_copper_distance
         from lattice_ends import seg_dist, seg_gap
         bar = self.half + self.clr + more - 1e-6
@@ -147,7 +169,8 @@ class _Copper:
                 return False
         return all(s.net_id == net or s.layer != layer or seg_gap(a, b, (s.start_x, s.start_y), (s.end_x, s.end_y)) >= bar + h
                    for s, h in self.segs) \
-            and all(v.net_id == net or seg_dist((v.x, v.y), a, b) >= bar + v.size / 2 for v in self.vias)
+            and all(v.net_id == net or seg_dist((v.x, v.y), a, b) >= bar + v.size / 2 for v in self.vias) \
+            and all(seg_dist((x, y), a, b) >= need + r for x, y, r, need in self.holes)
 
 
     def seen(self, a, Q, net, layer):
@@ -164,6 +187,7 @@ class _Copper:
         # (each: its centre, the circle its copper is within, the one surely within its copper, what a track's middle must keep off it, the pad:
         # between the two circles the check's own distance answers)
         discs = [(v.x, v.y, v.size / 2, v.size / 2, bar, None) for v in self.vias if v.net_id != net] \
+            + [(x, y, r, r, need, None) for x, y, r, need in self.holes] \
             + [(p.global_x, p.global_y, r, -1.0 if getattr(p, 'polygons', None) else min(p.size_x, p.size_y) / 2 - 0.005, max(bar, self.half + (p.local_clearance or 0.0) - 1e-6), p)
                for p, r, ls in self.pads if p.net_id != net and layer in ls]
         discs.sort(key=lambda d: math.hypot(d[0] - a[0], d[1] - a[1]) - d[2])
@@ -184,6 +208,8 @@ class _Copper:
             on = on[~gone]
         got = np.zeros(len(Q), bool)
         got[on] = True
+        if self.strip and got.any():
+            got[got] = self.strips(a, Q[got], net, layer)
         return got
 
 

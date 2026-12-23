@@ -33,7 +33,9 @@ AS PARTIES OF THE SEARCH, no lane about (awx/one_sides.py: pads_of, told, held; 
 14. (one_sides.lane_pads, told; lattice_ends.read_back) a pad of a lane's own net that is neither of its ends is a party that hangs on the lane, whatever part of the
     board it stands in; one beneath its own ball and one its own copper joins are none; drawn, it is joined to the lane's pin, and said to be lost where it is not;
 15. (pad_agents.ground, outside) the ground the search knows is its lattices and what lies between each two: a pad hangs however far on it, and off it no farther than a via's worth of
-    track; one farther out, and a drilled one, gets its lane one way out, drawn, as copper of its net.
+    track; one farther out, and a drilled one, gets its lane one way out, drawn, as copper of its net;
+16. (pad_agents._Copper) a straight track keeps off a hole with no copper, on every layer, as far as the board's own rule asks, or the fab's floor where it has none: a
+    connector's locating peg, and a slot by its true shape.
 """
 import contextlib
 import copy
@@ -423,6 +425,30 @@ there_, here_ = got_
 check('12. a ball whose pad close by stands on another part\'s lattice may go down by itself, and brings that pad no via: it finds its own', there_ == (True, True, None), there_)
 check('12. ...any other brings its pad the via, or has none to go down by', not here_[1] and here_[0] == (here_[2] is not None), here_)
 
+# (the ball's pad moved straight outside its own array: the via at that pad stands a step past the array's lattice)
+rim_ = FL.box_of(array('U1'))
+far_, near_, kept_ = RE.via_pitch(RULES['via_size'], RULES['clearance'], RULES), 0, []
+for down in (0.35, 0.6, 0.85):
+    pad_.global_x, pad_.global_y = (rim_[0] + rim_[2]) / 2, rim_[1] - down
+    y = copy.copy(x)
+    y.A, y.Bs = array('U1'), [J]
+    y.Rs = [y.A, J]
+    S_ = {q.ref: SI.read_array(q, LAYERS) for q in y.Rs}
+    y.rims = {k: np.zeros_like(v) for k, v in x.rims.items()}
+    goals_ = SI.targets(y, S_, {'J1': gap}, rim, [(S_[r.ref], bars, *map(np.asarray, lines[r.ref])) for r in y.Rs])['U1']
+    SI.agents_of(S_['U1'], (), goals_)
+    a = next((a for a in S_['U1'].agents if a.key == ('U1', of(3, 0)) and a.goal is not None and a.goal.end is not None and a.walk is not None), None)
+    if a is None:
+        continue
+    off_ = np.array([math.dist(S_['U1'].xy(c), a.goal.end[1]) for c in range(S_['U1'].n)])
+    near_ += int((S_['U1'].place(a.net) & (off_ < far_ - 1e-6)).sum())
+    kept_.append((bool(a.walk.any()), float(off_[a.walk].min()) if a.walk.any() else 9e9))
+pad_.global_x, pad_.global_y = was_
+if not near_:
+    raise SystemExit('BROKEN TEST: no place of the array\'s stands near the via at the pad')
+check('12. a ball that goes down by a via of its own on the way to its pad keeps it a via\'s pitch from the one at that pad: two holes of one net',
+      kept_ and all(any_ and v >= far_ - 1e-6 for any_, v in kept_), (kept_, near_, far_))
+
 # ---- 13: the pulls' rail pads: two parts given a second pad on a lane's net, one beneath the array, one far off
 far_gnd = next(r for r, fp in pcb.footprints.items() if r.startswith('TP') and fp.pads[0].net_name == 'GND')
 lane_ = next(p for p in pcb.footprints['U1'].pads if p.net_id in lanes)
@@ -524,6 +550,31 @@ a_, q_ = r_.uniform(-5, 35, (30, 2)), r_.uniform(-5, 45, (30, 2))
 inside = lambda p: any(all((v[0] - u[0]) * (p[1] - u[1]) - (v[1] - u[1]) * (p[0] - u[0]) >= -1e-9 for u, v in zip(P, P[1:] + P[:1])) for P in out)          # noqa: E731
 by_points = [math.dist(a, q) * np.mean([not inside(a + (q - a) * (k + 0.5) / 2000) for k in range(2000)]) for a, q in zip(a_, q_)]
 check('15. ...the same as counted point by point along it', all(abs(float(PA.outside(a, [q], out)[0]) - m) < 0.06 for a, q, m in zip(a_, q_, by_points)))
+
+
+
+def peg(rule):
+    """[how near a track's middle may pass the round peg (1.6 mm) on either layer, and the slot (3 x 1 mm) beside its long wall and past its end], asked both ways"""
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, 'peg.kicad_pcb')
+        with open(f, 'w') as h:
+            h.write('''(kicad_pcb (version 20241229) (generator "t") (general (thickness 1.6)) (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (net 0 "") (net 1 "A")
+  (footprint "t:C" (layer "F.Cu") (at 20 20) (property "Reference" "J9" (at 0 0) (layer "F.SilkS"))
+    (pad "" np_thru_hole circle (at 0 0) (size 1.6 1.6) (drill 1.6) (layers "*.Cu" "*.Mask"))
+    (pad "" np_thru_hole oval (at 0 10) (size 3 1) (drill oval 3 1) (layers "*.Cu" "*.Mask"))))''')
+        if rule:
+            with open(f[:-3] + 'pro', 'w') as h:
+                h.write('{"board": {"design_settings": {"rules": {"min_hole_clearance": %s}}}}' % rule)
+        with contextlib.redirect_stdout(io.StringIO()):
+            b = parse_kicad_pcb(f)
+            cu = PA._Copper(b, RULES, (10, 10, 30, 40))
+        near = lambda a, q, L: next(k / 100 for k in range(400) if cu.clear(*(got := [(u[0], u[1] - k / 100) for u in (a, q)]), 1, L) and cu.seen(got[0], [got[1]], 1, L)[0])     # noqa: E731
+        side = next(k / 100 for k in range(400) if cu.clear((20 + k / 100, 28), (20 + k / 100, 32), 1, 'F.Cu') and cu.seen((20 + k / 100, 28), [(20 + k / 100, 32)], 1, 'F.Cu')[0])
+        return [near((18, 20), (22, 20), 'F.Cu'), near((18, 20), (22, 20), 'B.Cu'), near((18, 30), (22, 30), 'F.Cu'), side]
+
+
+pegs = peg(None), peg(0.25)
+check('16. a straight track keeps off a peg and a slot by the fab\'s floor, by the board\'s own rule where that asks more', pegs == ([1.05, 1.05, 0.75, 1.75], [1.1, 1.1, 0.8, 1.8]), pegs)
 
 print(f'\n{NCHK[0] - len(BAD)} of {NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

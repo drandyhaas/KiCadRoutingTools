@@ -18,6 +18,7 @@ Writes OUT as the group's model writes its result: OUT/shared_field.kicad_pcb (t
 OUT/group.json (each bus's plan in its own frame, with the frame and the cuts)."""
 import bisect
 import collections
+import copy
 import json
 import math
 import os
@@ -758,6 +759,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
     from coherent_nets import by_key
     byk0 = by_key(Bp)
     board_vias = [(v.x, v.y, v.net_id) for v in Bp.vias]     # (the vias the board carries, before any is stood in)
+    carried = list(Bp.vias)
     ties_of = []
     for bus, cap in caps.items():
         if arr_bus[bus]:
@@ -3264,7 +3266,10 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         if len(vias_) < n_was:
             print(f'  vias the board already carries at their sites, not laid again: {n_was - len(vias_)}')
         add_tracks_and_vias_to_pcb(bare2, fld, tracks, vias_, [], net_id_to_name={i: n.name for i, n in Bp.nets.items()})
-        FL.declare_under_solder(fld, Bp)
+        # (against the vias the board carries: one laid on the site of a tie's stand-in is this step's, not the board's)
+        as_it_came = copy.copy(Bp)
+        as_it_came.vias = carried
+        FL.declare_under_solder(fld, as_it_came)
         said_t = []
         n_tie = len(ge.lay_ties(fld, ties_of, said_t))
         if n_tie or said_t:

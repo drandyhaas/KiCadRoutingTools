@@ -3167,6 +3167,42 @@ class RowArray(QfnArray):
         # (ball -> the points of other pins' ways straight out, shut to its lane)
         self.shut = Others({self._balls[p.pad_number]: self.corridor.get(p.pad_number, set()) for p in self.pads}, self.corridor.values())
 
+    def _keep_out(self, pcb, rules):
+        """Array's, and THE STRIP OF A CARD EDGE, which the board draws no area for (net_keepouts.derive_mating_keepouts, what the router keeps free and
+        the grade reads): no via in a finger nor beside one down to the board's edge; a finger is entered from its inner end alone, in its own
+        column, and nothing runs on past its outer end. (The regions before the fingers that are but the router's preference are the search's to
+        settle: whoever faces a finger is laid with it)"""
+        super()._keep_out(pcb, rules)
+        import shapely
+        from net_keepouts import derive_mating_keepouts
+        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+        sites, corridor = set(), getattr(self, 'corridor', None) or {}
+        for ko in derive_mating_keepouts(pcb):
+            band = ko.get('finger_band')
+            if band in ('exit', 'place'):
+                continue
+            area, no_v = shapely.Polygon(ko['polygon']), not ko['vias_allowed']
+            r = (rules['via_size'] if no_v else rules['fan_track']) / 2 + (ko.get('clearance') or 0.0) - 1e-6
+            x0, y0, x1, y1 = area.bounds
+            ii, jj = np.nonzero((X >= x0 - r) & (X <= x1 + r))[0], np.nonzero((Y >= y0 - r) & (Y <= y1 + r))[0]
+            if not len(ii) or not len(jj):
+                continue
+            gi, gj = (g.ravel() for g in np.meshgrid(ii, jj, indexing='ij'))
+            near = shapely.distance(area, shapely.points(X[gi], Y[gj])) < r
+            hit = {(int(i), int(j)) for i, j in zip(gi[near], gj[near])}
+            if no_v:
+                sites |= hit
+                continue
+            own = corridor.get(ko['pad'], set()) if ko['ref'] == self.ref else set()
+            if band == 'tail':
+                own -= hit
+            for l_ in set(ko['layers']) & set(self.free):
+                self.free[l_] -= hit - own
+        self.site_ok -= sites
+        for q in sites:
+            self.site_nets.pop(q, None)
+        self.ko_sites = frozenset(self.ko_sites | sites)
+
     def pad_line(self, pin):
         """the points of pin `pin`'s axis inside its pad, from its ball on: copper of its own already, a way out of either end of
         the pad starts on the last of them"""

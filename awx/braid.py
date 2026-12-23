@@ -699,6 +699,10 @@ def endpoints(pcb, names, byname, dest_ref=None):
         # lane looped the net onto its own source
         owner = _owner(src, segs, net.pads)
         far = [p for p in net.pads if p.component_ref != owner] or net.pads
+        # (...and one on a part the bus goes to, where the net has one there: a resistor on the back beneath a connector's long pin has less
+        # copper than the pin, and by the rule below the pin was the pad served under IT -- the lane was sent to the resistor)
+        if dset:
+            far = [p for p in far if p.component_ref in dset] or far
         tgt = max(far, key=lambda p: ts.d2((p.global_x, p.global_y), src))
         # ...and a pad served UNDER another (a termination resistor on the
         # back side under a DDR ball, 0.06 mm further from the source than

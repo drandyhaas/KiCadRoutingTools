@@ -421,6 +421,7 @@ def agents_of(S, first=(), goals=None, lanes=()):
         if goal is not None:
             # (or a strap to a neighbour of its net that runs there: all it costs is its track)
             ch, by = [(x - V, tr, v, nb) for x, tr, v, nb in ch if nb is not None], by if goal.end is not None or goal.theirs else None
+            by = by if by is None or goal.room is None else by & goal.room
         elif ch:
             by = by.copy()
             by[[v for _x, _t, v, _n in ch if v is not None]] = False           # (a place beside it: the choice above)
@@ -1690,7 +1691,11 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                 u = pts[i]
                 k = max(1, int(math.ceil(math.hypot(t[0] - u[0], t[1] - u[1]) / 0.1)))
                 return [(u[0] + (t[0] - u[0]) * j / k, u[1] + (t[1] - u[1]) * j / k) for j in range(1, k + 1)]
-            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, FL.STEP_MM * _d + (0.0 if theirs else FL.VIA), sides, x.along(t) - x.GP.face, theirs, low)
+            # (ITS OWN VIA AND THE ONE AT THE PAD are two holes of one net: a via's pitch apart like any two. Where the pad stands that near the part, a
+            # via at the rim stood in the one at the pad)
+            room = None if end is None else np.hypot(*np.meshgrid(*[np.array([s.xy(c)[k] for c in cs]) - end[1][k] for k, cs in ((0, range(0, s.n, s.nj)), (1, range(s.nj)))],
+                                                                  indexing='ij')).ravel() >= RE.via_pitch(x.rules['via_size'], x.rules['clearance'], x.rules) - 1e-6
+            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, FL.STEP_MM * _d + (0.0 if theirs else FL.VIA), sides, x.along(t) - x.GP.face, theirs, low, room)
     return out
 
 

@@ -36,6 +36,17 @@ A LANE'S END IN ANOTHER PART'S BOX (lattice_ends.RoundWays.shut_in) is shut in o
 
 12. a pad on the back beneath a part on the front is come to on the back and on an inner layer, not on the front; beneath one whose pins go
     through the board on no layer; outside the box it is shut in on none.
+
+THE STRIP OF A CARD EDGE, from the fingers' inner ends to the board's edge, is worn by the socket: on a card edge at the outline
+
+13. no via place stands in a finger or beside one, and no way out passes one's outer end or a neighbour's column; every finger still has its way
+    in, and past the strip there are places for vias; 14. the witness: the same fingers far from any edge keep their via places;
+15. the other face's fingers, pads of another part to the search, are left by a straight track down their own column, by none that slants into the next.
+
+A LANE ENDS ON A PART ITS BUS GOES TO (awx/braid.py: endpoints), where its net has a pad there:
+
+16. a resistor's pad on the back straight beneath a connector's long pin is not its end, though it has less copper than the pin;
+17. the witness: nor is a termination's pad beneath a ball, which has more; and with no part named, both are told by their copper alone, as before.
 """
 import contextlib
 import io
@@ -287,6 +298,76 @@ try:
 except TypeError as e:                      # (the tree before asked for no layer)
     got = repr(e)[:120]
 check('12. an end in another part\'s box is shut in on that part\'s own layers alone', got == (['F.Cu'], LAYERS, []), got)
+
+
+def card(dy):
+    """a card edge's front fingers, their outer ends `dy` mm past the part's middle at (20, 20) -- the board's edge at y 40 --, the bus above"""
+    def pads(num):
+        return '\n'.join(f'    (pad "{f}{i + 1}" connect rect (at {(i - (PINS - 1) / 2):.2f} {dy - 2.15:.2f}) (size 0.7 4.3) (layers "{L}.Cu" "{L}.Mask") (net {num[n]} "{n}"))'
+                         for i in range(PINS) for f, L, n in (('A', 'B', 'GND'), ('B', 'F', BUS[i])))
+    return pads
+
+
+seen = {}
+for what, dy in (('at the edge', 18.7), ('inland', 0.0)):
+    pcb = board(card(dy))
+    if any(p.component_ref != 'J1' and p.global_y > 30 for f in pcb.footprints.values() for p in f.pads) and dy > 10:
+        for f in list(pcb.footprints):                      # (the small parts' row stands where the fingers do: off the board of this check)
+            if f != 'J1':
+                del pcb.footprints[f]
+    front = [p for p in pcb.footprints['J1'].pads if p.pad_number[0] == 'B']
+    with contextlib.redirect_stdout(io.StringIO()):
+        view = LG.rows_shown(pcb, capture(pcb, front))[0]
+    R, got = bus_ways(view, (20.0, 5.0))
+    inner, outer = 20 + dy - 4.3, 20 + dy
+    far = RULES['via_size'] / 2 - 1e-3
+    vias = [R.xy(q)[1] for q in R.site_ok | set(R.site_nets)]
+    ends = [R.xy(q) for r in got.values() if r for _L, q in r['pts']]
+    astray = [n for n, r in got.items() if r for _L, q in r['pts'] for p in front if p.net_name == n
+              if R.xy(q)[1] > outer + 1e-6 or R.xy(q)[1] > inner and abs(R.xy(q)[0] - p.global_x) > 0.5]
+    beyond = [q for qs in R.corridor.values() for q in qs if R.xy(q)[1] > outer]
+    seen[what] = flat(got), sum(y > inner - far for y in vias), sum(y <= inner - far for y in vias), astray, len(beyond)
+check('13. at the board\'s edge no via place in the fingers\' strip, no way past a finger\'s outer end or in another\'s column; all have their way in',
+      seen['at the edge'][0] and not seen['at the edge'][1] and seen['at the edge'][2] > 0 and not seen['at the edge'][3] and not seen['at the edge'][4], seen['at the edge'])
+import pad_agents as PA  # noqa: E402
+asked = {}
+for what, dy in (('at the edge', 18.7), ('inland', 0.0)):
+    pcb = board(card(dy))
+    p = next(q for q in pcb.footprints['J1'].pads if q.pad_number == 'A8')
+    other = next(q for q in pcb.footprints['J1'].pads if q.pad_number == 'A9')
+    other.net_id = next(q.net_id for q in pcb.footprints['J1'].pads if q.pad_number == 'B9')      # (its neighbour on another net)
+    other.net_name = pcb.nets[other.net_id].name
+    a, top = (p.global_x, p.global_y), p.global_y - 2.15 - 0.4
+    cu = PA._Copper(pcb, RULES, (a[0] - 3, a[1] - 5, a[0] + 3, a[1] + 5))
+    to = [(a[0], top), (a[0] + 0.55, top)]
+    asked[what] = cu.seen(a, to, p.net_id, 'B.Cu').tolist(), [cu.clear(a, q, p.net_id, 'B.Cu') for q in to]
+check('15. a finger of the other face is left straight in, not slantwise through the next column; inland both ways are open',
+      asked == {'at the edge': ([True, False], [True, False]), 'inland': ([True, True], [True, True])}, asked)
+check('14. the witness: the same fingers inland keep via places among them', seen['inland'][0] and seen['inland'][1] > 0, seen['inland'])
+
+import braid  # noqa: E402
+
+
+def under(pin, there):
+    """the part a lane from S1 ends on: J1's pad `pin` (w, h, shape) at (20, 30), R9's pad `there` (w, h) beneath it on the back, 0.5 mm nearer; J1 named, or none"""
+    pcb = board(lambda num: f'    (pad "1" smd {pin[2]} (at 0 10) (size {pin[0]} {pin[1]}) (layers "F.Cu" "F.Mask") (net {num[BUS[0]]} "{BUS[0]}"))', more=f'''  (footprint "t:R" (layer "B.Cu") (at 20 29.5)
+    (property "Reference" "R9" (at 0 1) (layer "B.SilkS"))
+    (pad "1" smd rect (at 0 0) (size {there[0]} {there[1]}) (layers "B.Cu" "B.Mask") (net 2 "{BUS[0]}"))
+  )
+  (footprint "t:S" (layer "F.Cu") (at 20 5)
+    (property "Reference" "S1" (at 0 1) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.5 0.5) (layers "F.Cu" "F.Mask") (net 2 "{BUS[0]}"))
+  )
+  (segment (start 20 5) (end 20 6) (width 0.1) (layer "F.Cu") (net 2))''')
+    del pcb.footprints['TP0']
+    net = next(n for n in pcb.nets.values() if n.name == BUS[0])
+    net.pads = [p for p in net.pads if p.component_ref != 'TP0']
+    return [braid.endpoints(pcb, [BUS[0]], {BUS[0]: (net.net_id, net)}, dest_ref=d)[BUS[0]][2] for d in ('J1', None)]
+
+
+got = under((0.3, 1.8, 'rect'), (0.6, 0.6)), under((0.4, 0.4, 'circle'), (0.6, 0.6))
+check('16. a lane ends on the connector its bus goes to, not on the resistor beneath the pin', got[0][0] == 'J1', got)
+check('17. the witness: a termination beneath a ball is no end either; with no part named it is told by the copper, as before', got[1] == ['J1', 'J1'] and got[0][1] == 'R9', got)
 
 print(f'\n{NCHK[0] - len(BAD)} of {NCHK[0]} checks pass')
 sys.exit(1 if BAD else 0)

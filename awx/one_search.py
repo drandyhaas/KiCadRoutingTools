@@ -158,7 +158,9 @@ class Side:
         """the shadow on side S2 of copper that does not stand on its points: tracks through `xy` [(x, y)] on the layers `names`,
         `half` mm between two of them at most; `via` (x, y) or None. A track stands on its points alone, and comes nearest somewhere between two:
         by half its own step off a via, by half the lesser of the two steps off another track; and it is drawn as its own part's lattice has it on that layer, not as the
-        other's -- the same answer cast from there to here (`free`: it is of no part's lattice, a lane's between two parts, and takes the wider)"""
+        other's -- the same answer cast from there to here (`free`: it is of no part's lattice, a lane's between two parts, and takes the wider).
+        NO STEP OVER IT: where the points of either stand farther apart than twice the bar, a track that passes between two of them is far enough from
+        both, and the step from the one to the other lies across it: two tracks are held apart by half the longer step then, from either side alike"""
         st, sv = [], []
         n, nj = S2.n, S2.nj
 
@@ -171,7 +173,7 @@ class Side:
         for (x, y), L in zip(xy, names):
             r = S2.row[L]
             for bar, off, out, base in ((bars[0], min(half, S2.pitch), st, r * n), (bars[1] if self.row[L] == 0 and not free else bars[2], half, sv, 0)):
-                c = within(x, y, math.hypot(bar, off / 2))
+                c = within(x, y, math.hypot(max(bar, half / 2, S2.pitch / 2) if out is st else bar, off / 2))
                 if c is not None:
                     out.append(base + c)
         if via is not None:
@@ -464,11 +466,12 @@ class Goal:
     By a via at its ball it needs one at the pad too: `end` ([(x, y)] the track from the pad on, the via's place), and between the two it runs on another
     layer, in the bus's order there as on its own: `low` {layer: (run, at) as above, to that via}. `far` what that via and the way between cost where no
     straight way is known; `sides` [(side, bars, X, Y)] where that copper has a shadow. `theirs`: the pad stands on the lattice of a part of the search, a
-    party there itself (Pad), and that via is its to find. `out`: how far (mm) the pad stands out of the bus's front.
+    party there itself (Pad), and that via is its to find. `out`: how far (mm) the pad stands out of the bus's front. `room` [point of the side]: may a via
+    stand there beside the one at the pad (None: anywhere).
     A way there (an agent's sixth): (its place at the source, the edge point[, the layer it runs on by a via])"""
 
-    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None):
-        self.out, self.theirs, self.low = out, theirs, low or {}
+    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None, room=None):
+        self.out, self.theirs, self.low, self.room = out, theirs, low or {}, room
         self.layer, self.run, self.at, self.gap, self.points, self.end, self.far, self.sides = layer, run, at, gap, points, end, far, sides
         self._cast = {}
 
