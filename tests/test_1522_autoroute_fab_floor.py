@@ -293,6 +293,8 @@ def test_default_ladder():
 
 def main():
     test_analyze()
+    # (the recording chain writes no boards: the pours of the other layers, read off one, are not its matter)
+    AP.pour_other_layers = lambda *_a, **_k: None
     test_run_plan()
     test_default_ladder()
     test_board_rules_and_keep_placement()

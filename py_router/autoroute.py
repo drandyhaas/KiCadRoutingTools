@@ -3155,11 +3155,13 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             *(['--sheet-yields', *a['sheet_yields']] if a.get('sheet_yields') else []),
             *(['--keep-copper'] if keep_copper else [])],
             tag, parent=parent)[0]
+    poured = False
     if a['planes']:
         pre_planes = ch.cur
         out = pour(a['planes'], 'planes')
         out = spread_pours(ch, a, out, pour)
         out = seed_pours(ch, a, out, pour)
+        poured = out is not None
         ch.accept(out)
         # 2''. ...and poured again round the bus step's ends, its ends handed to it as found
         repour_after_ends(ch, a, pour, pre_planes)
@@ -3326,7 +3328,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
 
     # 4'. every other layer poured, once the arrays' balls have their vias and before anything is routed: the pairs and
     # the route step find the rails' and the ground's pads joined where they stand
-    if OTHER_LAYERS and a['planes'] and not h:
+    if OTHER_LAYERS and poured and not h:
         ch.accept(pour_other_layers(ch, a, pour, 'planes_others'))
 
     # 5. diff pairs first, but for a pair the bus step handed on routed
