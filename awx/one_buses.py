@@ -48,7 +48,7 @@ class Buses:
         """[(layer, [n, 2] its turns)] of agent k's way w between the parts"""
         if k in self.others:
             goal = getattr(self.others[k], 'goal', None)
-            return [(goal.layer, np.asarray(goal.points(w[5][1]), float))] if goal is not None and w[4] is not None and w[5] is not None else []
+            return [(L, np.asarray(pts, float)) for L, pts in goal.goes(w[5])[0][:1]] if goal is not None and w[4] is not None and w[5] is not None else []
         g, (a, b), its = self.gap_of[k], w[4], w[5]
         t, mid = its['thru'], its.get('mid')
         if (g if t is None else t[0]).passing is None:
@@ -174,16 +174,17 @@ class Buses:
         own = (None, None, w[5]['dive'], self.gap_of[k].short or w[5]['thru'] is not None) if k in self.lanes else (None, None, None, True)
         return {j: (own, self.leave(j)) for L, pts in self.between(k, w) for j in self.met(k, L, pts)}
 
-    def meets_from(self, k):
-        """[edge point]: what the lanes of other buses in party k's straight way to its pad close by cost: it cannot leave its layer, so each is put off"""
+    def meets_from(self, k, on=None):
+        """[edge point]: what the lanes of other buses in party k's straight way to its pad close by (`on`: by a via, on that layer) cost: it cannot leave its
+        layer, so each is put off"""
         a = self.others[k]
         g, s = a.goal, a.side
         x = np.zeros(len(g.run))
-        if not self.several or g.layer not in self.laid():
+        if not self.several or (g.layer if on is None else on) not in self.laid():
             return x
-        seg, who, ks = self._laid[g.layer]
+        seg, who, ks = self._laid[g.layer if on is None else on]
         U = np.array([s.xy(int(c)) for c in s.edge], float)
-        hit = across(U, np.broadcast_to(np.asarray(g.points(0)[-1], float), U.shape), seg)
+        hit = across(U, np.broadcast_to(np.asarray(g.points(0)[-1] if on is None else g.end[1], float), U.shape), seg)
         for i, j in enumerate(ks):
             if j != k and self.other_bus(j, k):
                 x += (self.p[j] if self.pen else self.pres) * hit[:, who == i].any(1)

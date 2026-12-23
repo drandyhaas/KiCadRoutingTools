@@ -11,7 +11,9 @@ board was turned: the search of the ends read seven lanes of one part behind thr
 before them -- crossings nobody had counted, in a plan that was whole.
 
 1. three parts, the board as it is and turned over top to bottom, and the same with every x and y a little moved: each end beside a corner has one place in all;
-2. ...and an end beside a corner stands at that corner, or nearer to it than any end along the part's wall.
+2. ...and an end beside a corner stands at that corner, or nearer to it than any end along the part's wall;
+3. an end on the side of an array turned from the source stands behind those of its other sides, whichever way round is nearer (lattice_ends.RoundWays.part): read
+   as come to straight under the array, from the front, it stood among the front's, and the lanes' route, which lays it round, had it cross them.
 """
 import math
 import os
@@ -64,6 +66,18 @@ for k in range(12):
                     off.append((ref, q, round(math.dist(pa, at((cx, cy))), 3)))
 check(f'1. {n} ends beside corners: each at one place, the board as it is and turned over', worst < 1e-3, f'{worst:.3f} mm apart')
 check('2. ...none farther along the walk from its corner than it stands off it', not off, off[:4])
+
+import lattice_ends as FL  # noqa: E402
+
+G, at, to = group({'A': (20.0, -5.0, 30.0, 5.0)}, 0.0, 0.0, False)
+RW = types.SimpleNamespace(dst={}, G=G, k=0, cut=(G.f1 + ((G.f0 - G.f1) % G.L) / 2) % G.L, frame=lambda q: q, turned=FL.RoundWays.turned)
+face = lambda v: next(f for f, n_ in FL.NRMV.items() if n_ == v)         # noqa: E731
+B = types.SimpleNamespace(ref='A', xy=lambda p: p[0], face=lambda p: face(p[1]))
+place = lambda q, v: FL.RoundWays.part(RW, B, (q, v), 'F.Cu', True)[:2]            # noqa: E731
+near, side_, far = place((19.0, -2.0), (-1, 0)), place((25.0, -6.0), (0, -1)), [place((31.0, y), (1, 0)) for y in (-3.0, 3.0)]
+up = 1 if side_[0] > near[0] else -1
+check('3. an end on an array\'s far side: behind its side\'s and its front\'s on the way round it', near[1] == 0 and side_[1] and all(f[1] for f in far)
+      and up * far[0][0] > up * side_[0] and (far[0][0] - near[0]) * (far[1][0] - near[0]) < 0, (near, side_, far))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

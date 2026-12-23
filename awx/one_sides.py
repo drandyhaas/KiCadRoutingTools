@@ -626,16 +626,16 @@ def write_back(S, search, names, across={}):
             # (a pin's way, as far as no other's of its net has been: today's arrays keep one owner a point. The last step on to that
             # copper is drawn)
             n_ = next((i for i, p in enumerate(ps) if i and had.get(p) == net), len(ps))
-            on_ = [R.xy(ps[n_][1])] if n_ < len(ps) else [] if w[5] is None else a.goal.points(w[5][1])[-1:]
+            on_ = [R.xy(ps[n_][1])] if n_ < len(ps) else [] if w[5] is None else a.goal.goes(w[5])[0][0][1][-1:]
             ps = ps[:n_]
             had.update((p, net) for p in ps)
-            via = None if w[2] is None or on_ else pt(w[2])
+            via = None if w[2] is None or n_ < len(ps) else pt(w[2])
             FL.put(R, '#%d.%s' % (net, num[b].pad_number), {'cost': w[0], 'pts': ps, 'via': via, 'exit': ps[-1], 'on': on_,
                                                             'end': a.goal.end if a.goal is not None and via is not None else None})
             out.append(num[b].pad_number)
             continue
         FL.put(R, '#%d.%s' % (net, num[b].pad_number), {'cost': w[0], 'pts': ps, 'via': None if w[2] is None else pt(w[2]), 'exit': ps[-1],
-                                                        'on': [] if w[5] is None else a.goal.points(w[5][1])[-1:],
+                                                        'on': [] if w[5] is None else a.goal.goes(w[5])[0][0][1][-1:],
                                                         'end': a.goal.end if a.goal is not None and w[2] is not None else None})
         out.append(num[b].pad_number)
     match = {}
@@ -1299,7 +1299,7 @@ def search_group(xs, told=None):
         for b, g in goals[R.ref].items():
             w = search[0].way.get((R.ref, b))
             print(f'  ONE SEARCH: {x.pcb.nets[nm[b].net_id].name} ({R.ref}.{nm[b].pad_number}) to its pad close by: '
-                  + ('NO WAY' if w is None else f'on {g.layer} all the way' if w[5] is not None else 'by a via, and one at that pad'), flush=True)
+                  + ('NO WAY' if w is None else 'by a via, and one at that pad' if w[5] is None else f'on {g.layer} all the way' if len(w[5]) < 3 else f'by a via and on {w[5][2]} to one at that pad'), flush=True)
     print(f'  ONE SEARCH: NO PLACE FOR A CHANGE OF LAYER ON ITS WAY: {[l for x_ in xs for l, r in between(x_, x.nid).items() if not r[1]]}', flush=True)
     for x_ in xs:
         x_.loose = [a.key[1] for a in hangs if a.lane in x_.legs and search[0].way.get(a.key) is None] \
@@ -1624,7 +1624,8 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     for R in x.Rs:
         s, pl = S[R.ref], R.pad_layer
         g = gaps[x.Bs[0].ref] if R is A else gaps[R.ref]
-        pads = [(p, RE.pad_reach(p)) for f in x.pcb.footprints.values() for p in f.pads if pl in p.layers or p.drill or '*.Cu' in p.layers]
+        every_pad = [(p, RE.pad_reach(p)) for f in x.pcb.footprints.values() for p in f.pads]
+        pads = [(p, rr) for p, rr in every_pad if pl in p.layers or p.drill or '*.Cu' in p.layers]
         pts = [s.xy(int(c)) for c in s.edge]
         (xa, ya), (xb, yb) = s.xy(0), s.xy(s.n - 1)
         rim = (min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb))
@@ -1640,13 +1641,13 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             if r in refs or pl not in p.layers or inside(t, boxes[R.ref]):
                 continue
             past = x.along(t) > x.GP.face
-            if not (R is A and past and inside(t, hull)) and FL.STEP_MM * _d > 2 * FL.VIA:
+            if not ((R is not A or past) and inside(t, hull)) and FL.STEP_MM * _d > 2 * FL.VIA:
                 continue
             near = [(o, rr) for o, rr in pads if o.net_id != n]
             stand = [(v.x, v.y, v.size / 2 + need) for v in x.pcb.vias if v.net_id != n]
             lines_ = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == pl]
 
-            def clear(u):
+            def clear(u, t=t, near=near, lines_=lines_):
                 k = max(2, int(math.hypot(t[0] - u[0], t[1] - u[1]) / 0.05))
                 # (out of the part's lattice at once: what stands on that is the search's)
                 if inside((u[0] + (t[0] - u[0]) / k, u[1] + (t[1] - u[1]) / k), rim, 1e-6):
@@ -1660,7 +1661,21 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                 return all(FL.seg_dist((a, b), u, t) >= r - 1e-6 for a, b, r in stand) and all(FL.seg_gap(a, b, u, t) >= r - 1e-6 for a, b, r in lines_)
             run = np.array([FL.STEP_MM * math.hypot(t[0] - u[0], t[1] - u[1]) if clear(u) else OS.SHUT for u in pts])
             run = np.minimum(run + rim_of(x, s)[0], OS.SHUT)
-            if run.min() >= OS.NONE:
+            # (one that stands on the lattice of another part is a party there: its via is its own to find)
+            theirs = any(inside(t, FL.box_of(R2)) for R2 in every(x) if R2 is not R)
+            if t not in taken:              # (one via at a pad, whoever comes)
+                taken[t] = None if theirs else pad_via(x, p, t, [v[1] for v in taken.values() if v is not None])
+            end = taken[t]
+            # (...or by a via, on along another layer to that one: as straight, clear of what stands on that)
+            low = {}
+            for L in s.rows[1:s.nl] if end is not None and sum(o.net_id == n for o in R.pads) < 3 else ():
+                its = [(o, rr) for o, rr in every_pad if o.net_id != n and (L in o.layers or o.drill or '*.Cu' in o.layers)]
+                over = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == L]
+                on = np.array([FL.STEP_MM * math.hypot(end[1][0] - u[0], end[1][1] - u[1]) if clear(u, end[1], its, over) else OS.SHUT for u in pts])
+                on = np.minimum(on + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
+                if on.min() < OS.NONE:
+                    low[L] = on
+            if run.min() >= OS.NONE and not low:
                 print(f'  ONE SEARCH: {x.pcb.nets[n].name} ({R.ref}.{q.pad_number}): no straight way clear to {r}.{p.pad_number} close by', flush=True)
                 continue
             ft = RW.frame(t)
@@ -1669,17 +1684,13 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                 at = (g.oa, np.full(len(pts), ob if past else -far_off if oa < front else far_off))
             else:
                 at = (np.full(len(pts), oa if ft[0] < RW.box[R.ref][0] else -far_off if ob < faced else far_off), g.ob[pl])
+            low = {L: (on, at if R is A else (at[0], g.ob[L])) for L, on in low.items() if R is A or L in g.ob}
 
             def points(i, t=t, pts=pts):
                 u = pts[i]
                 k = max(1, int(math.ceil(math.hypot(t[0] - u[0], t[1] - u[1]) / 0.1)))
                 return [(u[0] + (t[0] - u[0]) * j / k, u[1] + (t[1] - u[1]) * j / k) for j in range(1, k + 1)]
-            # (one that stands on the lattice of another part is a party there: its via is its own to find)
-            theirs = any(inside(t, FL.box_of(R2)) for R2 in every(x) if R2 is not R)
-            if t not in taken:              # (one via at a pad, whoever comes)
-                taken[t] = None if theirs else pad_via(x, p, t, [v[1] for v in taken.values() if v is not None])
-            end = taken[t]
-            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, FL.STEP_MM * _d + (0.0 if theirs else FL.VIA), sides, x.along(t) - x.GP.face, theirs)
+            out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, FL.STEP_MM * _d + (0.0 if theirs else FL.VIA), sides, x.along(t) - x.GP.face, theirs, low)
     return out
 
 

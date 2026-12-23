@@ -134,14 +134,15 @@ class Parties:
         or stand in two buses' orders, which say nothing of the two (one_buses)"""
         return self.several and self.other_bus(j, k) or j in self.others and k in self.others and getattr(self.others[j], 'side', None) is not getattr(self.others[k], 'side', None)
 
-    def owed(self, k, g, laid=False):
-        """what party k by a via owes beyond it for the way to its pad close by (Goal.far): the via at that pad is one for all of its net who come there -- it
-        stands already where another does; `laid`: of those laid, the first's"""
+    def owed(self, k, g, laid=False, low=False):
+        """what party k by a via owes beyond it for the way to its pad close by (Goal.far; `low`: the via there alone): the via at that pad is one for all of
+        its net who come there -- it stands already where another does; `laid`: of those laid, the first's"""
+        far = self.VIA if low else g.far
         if g.end is None:
-            return g.far
+            return far
         got = [j for j, b in self.others.items() if getattr(getattr(b, 'goal', None), 'end', None) is g.end and self.way.get(j) is not None
                and self.way[j][2] is not None and (laid or j != k)]
-        return g.far - self.VIA * (min(got, key=str) != k if laid and got else bool(got))
+        return far - self.VIA * (min(got, key=str) != k if laid and got else bool(got))
 
     def bears(self, o, out):
         """whether a strap may end on ball o: it has a via beside it -- or, `out`, a way of its own to a pad of its net"""
@@ -179,16 +180,20 @@ class Parties:
                 while a.goal is not None and e[i] < NONE and i not in asked:
                     # (what its way on past the edge would put off: asked where the choice falls)
                     asked.add(i)
-                    e[i] += self.past(k, i)
+                    e[i] += self.past(k, (float(a.goal.at[0][i]), i))
                     i = int(e.argmin())
                 ways.append((float(e[i]), int(s.edge[i]), None, None if a.goal is None else (float(a.goal.at[0][i]), i)))
             if a.walk is not None:
-                e = np.where(a.walk, D[0] + V + self.VIA + a.more + (self.owed(k, a.goal) + self.past(k, None) if a.goal is not None else 0.0), SHUT)
                 # (a place where a via of its net stands is no new one: to end on that is to hang on it, below -- on a side that does not join, a
                 # pad's of another part alone)
-                e[[q for q in s.at_via if any(s.joins or isinstance(self.others[o], Pad) for o in self.vias(s, q, a.net))]] = SHUT
-                c = int(e.argmin())
-                ways.append((float(e[c]), c, c, None))
+                its = [q for q in s.at_via if any(s.joins or isinstance(self.others[o], Pad) for o in self.vias(s, q, a.net))]
+                if a.goal is not None and a.goal.low:
+                    best = self.by_layer(k, best, T, V, E, its)
+                else:
+                    e = np.where(a.walk, D[0] + V + self.VIA + a.more + (self.owed(k, a.goal) + self.past(k, None) if a.goal is not None else 0.0), SHUT)
+                    e[its] = SHUT
+                    c = int(e.argmin())
+                    ways.append((float(e[c]), c, c, None))
                 # (...or on copper of its net that stands: a neighbour's via or its track, no via more -- it hangs on that party. As far
                 # from the via, all along that copper, as a via is worth and no farther: beyond, it wants one of its own)
                 hung = set(self.hang(k))
@@ -212,6 +217,31 @@ class Parties:
                     best = (x, self.bare(s, pts, a.start), v, lean, pts, None if lean is not None else at)
         return best
 
+    def by_layer(self, k, best, T, V, E, not_at=()):
+        """the cheapest way of party k by a via (none on the places `not_at`) and on along another layer out of its side to the via at its pad close by
+        (Goal.low), where it costs less than `best`; what its copper past the edge puts off is asked where the choice falls"""
+        a = self.others[k]
+        s, g = a.side, a.goal
+        V = np.where(a.walk, V + self.VIA + a.more, SHUT)
+        V[list(not_at)] = SHUT
+        on = [L for L in g.low if L in s.row and 0 < s.row[L] < s.nl]
+        if not on:
+            return best
+        D, standing, owed = s.reach(a.start, T, V, E=E, rows=[s.row[L] for L in on]), self.standing(k), self.owed(k, g, low=True)
+        self.asked += 1
+        e = np.array([D[s.row[L]][s.edge] + g.low[L][0] + g.crossings(standing, L) + (self.meets_from(k, L) if self.several else 0.0) for L in on]) + owed
+        asked = set()
+        while True:
+            r, i = divmod(int(e.argmin()), e.shape[1])
+            if e[r, i] >= NONE or best is not None and e[r, i] >= best[0] - 1e-12:
+                return best
+            at = float(g.low[on[r]][1][0][i]), i, on[r]
+            if (r, i) in asked:
+                pts, v = s.trace(a.start, D, T, V, s.row[on[r]], int(s.edge[i]), E)
+                return float(e[r, i]), self.bare(s, pts, a.start), v, None, pts, at
+            asked.add((r, i))
+            e[r, i] += self.past(k, at)
+
     def struck(self, k, cu):
         """the parties whose copper stands in the shadow of pad k's: a track, a via of another net's; a via of its own net's nearer than two holes
         may stand. Whose copper is on no point either -- another pad's -- by its line"""
@@ -230,9 +260,9 @@ class Parties:
             out.discard(a.lane)             # (its via stands on its own lane's track)
         return out
 
-    def past(self, k, i):
-        """what it costs to put off those who stand where party k's way from edge point i to its pad (None: its via there) has its copper"""
-        w = (0.0, (), None if i is not None else -1, None, (), None if i is None else (0.0, i))
+    def past(self, k, way):
+        """what it costs to put off those who stand where party k's copper past the edge by `way` (Goal.goes; None: its via at the pad alone) stands"""
+        w = (0.0, (), None if way is not None and len(way) < 3 else -1, None, (), way)
         f = self.crosses(k, w)
         return self.beside(self.beyond(k, w), self.loose(k, w), k) + (sum(self.p[o] for o in f) if self.pen else self.pres * len(f))
 
@@ -240,20 +270,21 @@ class Parties:
         return (self.lanes[k] if k in self.lanes else self.others[k]).net
 
     def drawn(self, k, w):
-        """(layer, [(a, b)]) the lines of way w that stand on no lattice: a pad's track; the way from an edge to a pad close by, a lane's between
+        """[(layer, [(a, b)])] the lines of way w that stand on no lattice: a pad's track; the way from an edge to a pad close by, a lane's between
         two parts (one_search.Search.loose)"""
         a = self.others.get(k)
         if isinstance(a, Pad) and a.at is not None:
-            return a.layer, [(a.at, a.ways[w[6]][4])]
-        got = self.loose(k, w)
-        return (got[0][0], [(tuple(p), tuple(q)) for p, q in zip(got[0][1], got[0][1][1:])]) if got else (None, ())
+            return [(a.layer, [(a.at, a.ways[w[6]][4])])]
+        got = [(L, [(tuple(p), tuple(q)) for p, q in zip(pts, pts[1:])]) for L, pts, *_its in self.loose(k, w)]
+        return [(L, ls) for L, ls in got if ls]
 
     def crosses(self, k, w):
         """the parties of other nets with such a line too near one of way w's, one of the two a pad's (the rest: Search.meets)"""
-        L, mine = self.drawn(k, w)
-        pad = isinstance(self.others.get(k), Pad)
-        return {o for o, (n, ls) in self.lines[L].items() if o != k and n != self.net(k) and (pad or isinstance(self.others.get(o), Pad))
-                and any(seg_near(*u, *v, self.bar) for u in mine for v in ls)} | (self.ways_over(k, L, mine) if pad else set()) if mine else set()
+        pad, out = isinstance(self.others.get(k), Pad), set()
+        for L, mine in self.drawn(k, w):
+            out |= {o for o, (n, ls) in self.lines[L].items() if o != k and n != self.net(k) and (pad or isinstance(self.others.get(o), Pad))
+                    and any(seg_near(*u, *v, self.bar) for u in mine for v in ls)} | (self.ways_over(k, L, mine) if pad else set())
+        return out
 
     def vias(self, s, v, net):
         """the parties of `net` with a via on place v of side s (a lane's by the net its copper is marked with: a pair has two)"""

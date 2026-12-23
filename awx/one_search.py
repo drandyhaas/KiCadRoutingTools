@@ -461,28 +461,45 @@ class Goal:
     """a pad beyond the side's edge that an agent runs to on layer `layer`: `run` [edge point] the way on from there in vias, SHUT where it is
         not clear; `at` ([edge point], [edge point]) the way's place in the bus's order at the source and at the parts, as a lane's: a lane out of order
         with it has to cross it; `gap` the bus's; `points(edge point)` the way's own points in mm.
-    By a via at its ball it needs one at the pad too: `end` ([(x, y)] the track from the pad on, the via's place), `far` what that and the way
-    between cost, `sides` [(side, bars, X, Y)] where that copper has a shadow. `theirs`: the pad stands on the lattice of a part of the search, a party there
-    itself (Pad), and that via is its to find. `out`: how far (mm) the pad stands out of the bus's front"""
+    By a via at its ball it needs one at the pad too: `end` ([(x, y)] the track from the pad on, the via's place), and between the two it runs on another
+    layer, in the bus's order there as on its own: `low` {layer: (run, at) as above, to that via}. `far` what that via and the way between cost where no
+    straight way is known; `sides` [(side, bars, X, Y)] where that copper has a shadow. `theirs`: the pad stands on the lattice of a part of the search, a
+    party there itself (Pad), and that via is its to find. `out`: how far (mm) the pad stands out of the bus's front.
+    A way there (an agent's sixth): (its place at the source, the edge point[, the layer it runs on by a via])"""
 
-    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False):
-        self.out, self.theirs = out, theirs
+    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None):
+        self.out, self.theirs, self.low = out, theirs, low or {}
         self.layer, self.run, self.at, self.gap, self.points, self.end, self.far, self.sides = layer, run, at, gap, points, end, far, sides
         self._cast = {}
 
-    def casts(self, i):
-        """[(side, its shadow there)] of the copper beyond the edge: the way on from edge point i, or (None) the via at the pad"""
-        if i not in self._cast:
-            xy, via = self.end if i is None else (self.points(i), None)
-            got = [(S2, S2.cast(S2, bars, X2, Y2, xy, [self.layer] * len(xy), via, 0.1, True)) for S2, bars, X2, Y2 in self.sides]
-            self._cast[i] = [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
-        return self._cast[i]
+    def goes(self, way):
+        """([(layer, its points in mm)], the via at the pad or None) of the copper beyond the edge by `way`; None: the via at the pad alone"""
+        if way is None:
+            return [(self.layer, self.end[0])], self.end[1]
+        if len(way) < 3:
+            return [(self.layer, self.points(way[1]))], None
+        return [(way[2], self.points(way[1], self.end[1])), (self.layer, self.end[0])], self.end[1]
 
-    def crossings(self, standing):
-        """[edge point]: what the lanes out of order with it cost: it stays on its layer all the way, so each is put off for it (Gap.clash)"""
-        x = np.zeros(len(self.run))
-        for a, b, *_its, pay in standing.get(self.layer, ()):
-            x += pay * ((self.at[0] - a) * (self.at[1] - b) < 0)
+    def casts(self, way):
+        """[(side, its shadow there)] of that copper"""
+        if way not in self._cast:
+            its, via = self.goes(way)
+            xy, on = [q for _L, pts in its for q in pts], [L for L, pts in its for _q in pts]
+            got = [(S2, S2.cast(S2, bars, X2, Y2, xy, on, via, 0.1, True)) for S2, bars, X2, Y2 in self.sides]
+            self._cast[way] = [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
+        return self._cast[way]
+
+    def stands(self, way):
+        """(layer, its place in the bus's order at the source, at the parts) by `way`"""
+        L, at = (self.layer, self.at) if len(way) < 3 else (way[2], self.low[way[2]][1])
+        return L, float(at[0][way[1]]), float(at[1][way[1]])
+
+    def crossings(self, standing, on=None):
+        """[edge point]: what the lanes out of order with it on its layer (`on`: by a via, on that) cost: it stays there all the way, so each is put off for
+        it (Gap.clash)"""
+        x, at = np.zeros(len(self.run)), self.at if on is None else self.low[on][1]
+        for a, b, *_its, pay in standing.get(self.layer if on is None else on, ()):
+            x += pay * ((at[0] - a) * (at[1] - b) < 0)
         return x
 
 
@@ -1030,8 +1047,8 @@ class Search(Parties, Pairs, Buses):
         if j in self.lanes:
             return self.gap_of[j].stand(w)
         if w[4] is not None and w[5] is not None:
-            g = self.others[j].goal
-            return [(g.layer, (float(g.at[0][w[5][1]]), float(g.at[1][w[5][1]]), None, True))]
+            L, a, b = self.others[j].goal.stands(w[5])
+            return [(L, (a, b, None, True))]
         return []
 
     def in_way(self, k, w):
@@ -1100,7 +1117,7 @@ class Search(Parties, Pairs, Buses):
             return got
         if not isinstance(a, Agent) or a.goal is None or w[5] is None and (w[2] is None or a.goal.end is None):
             return []
-        return a.goal.casts(None if w[5] is None else w[5][1])
+        return a.goal.casts(w[5])
 
     def loose(self, k, w):
         """[(layer, points in mm, via or None, the bars)] of the copper of party k's way w that lies on no lattice (beyond)"""
@@ -1113,9 +1130,8 @@ class Search(Parties, Pairs, Buses):
         g = getattr(a, 'goal', None)
         if g is None or not g.sides or w[5] is None and (w[2] is None or g.end is None):
             return []
-        if w[5] is not None:
-            return [(g.layer, np.array(g.points(w[5][1]), float), None, g.sides[0][1])]
-        return [(g.layer, np.array(g.end[0], float), np.array(g.end[1], float), g.sides[0][1])]
+        its, via = g.goes(w[5])
+        return [(L, np.array(pts, float), None if via is None or n < len(its) - 1 else np.array(via, float), g.sides[0][1]) for n, (L, pts) in enumerate(its)]
 
     @staticmethod
     def meet(p, q):
@@ -1173,9 +1189,8 @@ class Search(Parties, Pairs, Buses):
         self.cu[k] = (cu, self.p[k])
         for o in self.on_whom(k, w):
             self.leans[o].add(k)
-        L, ls = self.drawn(k, w)
-        if ls:
-            self.lines[L][k] = (self.net(k), ls)
+        for L, ls in self.drawn(k, w):
+            self.lines[L][k] = (self.net(k), self.lines[L][k][1] + ls if k in self.lines[L] else ls)
         got = self.loose(k, w)
         if got:
             self.off_grid[k] = got
@@ -1195,8 +1210,7 @@ class Search(Parties, Pairs, Buses):
         self.way[k], self._laid = None, None
         for o in self.on_whom(k, w):
             self.leans[o].discard(k)
-        L, ls = self.drawn(k, w)
-        if ls:
+        for L, _ls in self.drawn(k, w):
             self.lines[L].pop(k, None)
 
     def ask(self, k):
@@ -1443,8 +1457,9 @@ class Search(Parties, Pairs, Buses):
             return 0.0 if w[4] is None else self.walked(w[7][0], w[4], ()) + (float(a.run[w[7][0]][w[9][0], int(np.flatnonzero(w[7][0].edge == w[9][1])[0])]) if w[8] is None else 0.0)
         if w[4] is None:
             return min(x for x, tr, v, needs in a.choices if (tuple(tr), v, needs) == (tuple(w[1]), w[2], w[3]))
-        return self.walked(a.side, w[4], a.start) + (float(a.goal.run[w[5][1]]) if w[5] is not None else 0.0) \
-            + (self.VIA + (0.0 if np.isscalar(a.more) else float(a.more[w[2]])) + (self.owed(k, a.goal, True) if a.goal is not None else 0.0) if w[2] is not None else 0.0)
+        low = w[5] is not None and len(w[5]) > 2
+        return self.walked(a.side, w[4], a.start) + (float((a.goal.low[w[5][2]][0] if low else a.goal.run)[w[5][1]]) if w[5] is not None else 0.0) \
+            + (self.VIA + (0.0 if np.isscalar(a.more) else float(a.more[w[2]])) + (self.owed(k, a.goal, True, low) if a.goal is not None else 0.0) if w[2] is not None else 0.0)
 
     @staticmethod
     def walked(s, pts, start):
@@ -1558,7 +1573,8 @@ class Search(Parties, Pairs, Buses):
             T = np.zeros((1, a.side.n))
             T[0][(a.side.whose != 0) & (a.side.whose != a.num)] = SHUT
             D = a.side.reach(a.start, T, None, one=True)[0]
-            return min(float((D[a.side.edge] + a.goal.run).min()), float(D[a.walk].min()) + self.VIA + a.goal.far if a.walk is not None and a.walk.any() else SHUT)
+            by = float(D[a.walk].min()) + self.VIA if a.walk is not None and a.walk.any() else SHUT
+            return min(float((D[a.side.edge] + a.goal.run).min()), by + (min(self.VIA + float(run.min()) for run, _at in a.goal.low.values()) if a.goal.low else a.goal.far))
         L, g = self.lanes[k], self.gap_of[k]
         if L.legs == 2:
             w = self.pair(k, bare=True)

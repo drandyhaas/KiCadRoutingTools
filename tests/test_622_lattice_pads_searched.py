@@ -366,6 +366,32 @@ for name, at in (('says so', (g.oa, np.full(len(pts), 1e6))), ('hides it', (g.oa
     got[name] = s.in_way('H', s.other('H'))
 check('8. ...it stands in no order: whether a lane crosses it is read off their two ways', got == {'says so': set(), 'hides it': {'L'}}, got)
 
+# (by a via and on along the other layer to a via at the pad, where its own layer is walled or dearer: a lane on that layer across the way is put off at its
+# count, one on its own layer costs it nothing; its copper beyond the edge is the track there, the via and the track at the pad)
+got = {}
+for name, own in (('walled', False), ('open', True)):
+    for on in ('F', 'B'):
+        S, T, U = side(), side('T', 5, 11, x0=16.0), side('U', y0=-20.0)
+        ls, gap, g = lanes(S, T, [('L', (2, 1), (2, 3))], more=0.0)
+        g.passing, g.bus, g.front = Round(S, T), 0, lambda lane, on=on: [{L: np.full(len(z.edge), 9.0 * (L != on)) for L in z.lay} for z in (S, T)]         # noqa: B023
+        pts = [S.xy(int(c)) for c in S.edge]
+        to = lambda t: np.array([0.5 * float(np.hypot(p[0] - t[0], p[1] - t[1])) if p[1] == 0 else OS.SHUT for p in pts])         # noqa: E731,B023
+        end, zero = ([(5.0, -2.0), (6.0, -2.0)], (6.0, -2.0)), (np.zeros(len(pts)), np.zeros(len(pts)))
+        goal = OS.Goal('F', to((5.0, -2.0)) if own else np.full(len(pts), OS.SHUT), zero, g, lambda e, t=(5.0, -2.0), pts=pts: [pts[e], t], end, 2.0, cast(U),
+                       low={'B': (to(end[1]), zero)})
+        S.agents = [OS.Agent('H', 7, S, [], flat=True, start=[(5 * 11 + 1, 0.0, [], [])], serves=('H',), goal=goal, walk=S.place(7))]
+        s = OS.Search([S, T, U], ls, gap, ['L'], log=mute)
+        s.pen, s.cu = True, {}
+        s.p['L'] = 3.0
+        bare = s.other('H')
+        s.set_('L', s.lane('L'))
+        w = s.other('H')
+        got[name, on] = s.way['L'][1][0], w[5][2:], w[2] is not None, round(w[0] - bare[0], 6), sorted(s.in_way('H', w)), [L for L, *_r in s.loose('H', w)]
+check('8. a ball whose own layer is walled goes by a via and on another layer to a via at the pad; the lane across it on that layer is put off, one on its own is not',
+      got['walled', 'F'] == ('F', ('B',), True, 0.0, [], ['B', 'F']) and got['walled', 'B'] == ('B', ('B',), True, 3.0, ['L'], ['B', 'F']), got)
+check('8. ...and with its own layer open it goes flat, for nothing where the lane runs on the other', got['open', 'B'] == ('B', (), False, 0.0, [], ['F'])
+      and 0.0 < got['open', 'F'][3] < 3.0 and got['open', 'F'][4] == [], got)
+
 # (three balls of one net side by side whose nearest pad stands beyond the edge, each by a via and the one via at that pad: of one net, they are not in each
 # other's way; with a strap between neighbours on offer the third hangs on one that runs there)
 got = {}
@@ -654,7 +680,7 @@ for name, to, shut in (('across', (7.0, 40.0), ()), ('ahead', (13.0, 5.0), ()), 
     ls, gap, _g = lanes(S, T, (('L', (3, 5), (2, 5)),))
     s, ok = settle([S, T], ls, gap, [away(S, T, to)])
     w, x = s.way['O'], s.total() - s.own('L')
-    got[name] = ok and apart(s) and abs(s.way['L'][0] - s.total()) < 1e-6 and w[2] is None and s.drawn('O', w) == (None, ()) and x >= 0.0, round(x, 6)
+    got[name] = ok and apart(s) and abs(s.way['L'][0] - s.total()) < 1e-6 and w[2] is None and not s.drawn('O', w) and x >= 0.0, round(x, 6)
 check('12b. the lane is asked for with its way out, and the whole counts it once; past its own end it costs nothing',
       all(v[0] for v in got.values()) and got['ahead'][1] == 0.0, got)
 got = {}
