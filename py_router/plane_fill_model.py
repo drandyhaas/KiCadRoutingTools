@@ -605,6 +605,22 @@ class _OpIndex:
     def __init__(self, er):
         self.er = er
         self.tiles = {}
+        self.mine = None    # (the tiles whose lists are this index's alone;
+        #                     None: every one)
+
+    def lent(self):
+        """A copy that shares each tile's list until either index changes
+        it."""
+        got = _OpIndex(self.er)
+        got.tiles = dict(self.tiles)
+        got.mine, self.mine = set(), set()
+        return got
+
+    def _own(self, k):
+        if self.mine is not None and k not in self.mine:
+            self.mine.add(k)
+            self.tiles[k] = list(self.tiles.get(k, ()))
+        return self.tiles.setdefault(k, [])
 
     def _span(self, op):
         _g, bx0, by0, bx1, by1, R = op
@@ -614,16 +630,15 @@ class _OpIndex:
 
     def add(self, op):
         rx, ry = self._span(op)
-        tiles = self.tiles
         for ix in rx:
             for iy in ry:
-                tiles.setdefault((ix, iy), []).append(op)
+                self._own((ix, iy)).append(op)
 
     def remove(self, op):
         rx, ry = self._span(op)
         for ix in rx:
             for iy in ry:
-                self.tiles[(ix, iy)].remove(op)
+                self._own((ix, iy)).remove(op)
 
     def query(self, bx0, by0, bx1, by1):
         """Every knock-out that can reach the box (a superset)."""
@@ -643,6 +658,11 @@ class _Bits:
     def __init__(self, a):
         self.shape = a.shape
         self.p = np.packbits(a, axis=1)
+
+    def copy(self):
+        got = _Bits.__new__(_Bits)
+        got.shape, got.p = self.shape, self.p.copy()
+        return got
 
     def all(self):
         return np.unpackbits(self.p, axis=1, count=self.shape[1]).view(bool)
@@ -677,6 +697,15 @@ class _Inc:
     def __init__(self, **kw):
         for k, v in kw.items():
             setattr(self, k, v)
+
+    def lent(self):
+        """A copy an update may take while this one stays as it is: what an
+        update writes into is copied, what it replaces is shared."""
+        got = _Inc(**{k: getattr(self, k) for k in self.__slots__})
+        got.links, got.free = self.links.copy(), self.free.copy()
+        got.c = self.c.copy()
+        got.index = self.index.lent()
+        return got
 
 
 def _rings_inside_rows(sub_x, ys, rings):
@@ -816,9 +845,14 @@ class _PourAbove:
     def changed(self, was):
         """Boxes (x0, y0, x1, y1) that hold every difference between this
         pour's kept fill and `was`'s, the same pour at other copper: what is
-        given way to differs only within the reach of one of them. None when
-        the two are not on one grid. An edge of what it fills that moved is a
+        given way to differs only within the reach of one of them. `was` None:
+        a pour that was not there. None when the two are not on one grid. An
+        edge of what it fills that moved is a
         box too: a window ends there, all along it."""
+        if self.whole:
+            return [self.box] if was is None else []
+        if was is None:
+            was = _PourAbove(self.rings, self.gap)
         if self.kept is was.kept:
             return []
         if self.kept is None or was.kept is None:
@@ -1841,8 +1875,8 @@ class ZoneFillModel:
     def _update_applies(inc, pcb_data, zone):
         """Whether a model with update state `inc` can be brought to
         `pcb_data`'s copper at all: everything it was stamped from besides
-        the foreign vias and tracks, and what the pours above it fill, is
-        what `zone` on `pcb_data` reads now."""
+        the foreign vias and tracks and the pours above it is what `zone` on
+        `pcb_data` reads now."""
         nc = getattr(pcb_data, _NC_ATTR, None) or {}
         guard = max(zone.clearance if zone.clearance is not None
                     else defaults.PLANE_ZONE_CLEARANCE,
@@ -1850,8 +1884,6 @@ class ZoneFillModel:
         return not (float(kicad_fill_hole_clearance(pcb_data)) != inc.hc
                     or guard != inc.guard_base
                     or _classes_over(nc, guard) != inc.nc
-                    or _above_sig(pcb_data, zone, inc.guard_base,
-                                  inc.nc) != inc.above_sig
                     or _static_sig(pcb_data, zone) != inc.sig)
 
     def can_update(self, pcb_data, zone) -> bool:
@@ -1861,29 +1893,42 @@ class ZoneFillModel:
         inc = getattr(self, '_inc', None)
         return inc is not None and self._update_applies(inc, pcb_data, zone)
 
-    def updated(self, pcb_data, zone):
+    def updated(self, pcb_data, zone, lend=False, applies=None):
         """A model of `zone` for the copper `pcb_data` holds now, made from
         this one: the state a fresh build has, array for array, for the
         cost of the windows the changed vias and tracks reach. Returns a
         NEW model (this one keeps its labels and can no longer be
         updated), or None when this model cannot be brought up to the
-        board and the caller builds one."""
+        board and the caller builds one. `lend`: another board still reads
+        this model; the new one is made from a copy of its update state.
+        `applies`: what `can_update` said of this very board, just asked."""
         inc = getattr(self, '_inc', None)
         if inc is None:
             return None
-        self._inc = None
-        if not self._update_applies(inc, pcb_data, zone):
+        if not lend:
+            self._inc = None
+        if not (applies or self._update_applies(inc, pcb_data, zone)):
             return None
         sub, fc, er = self._sub, inc.fc, inc.er
         x0, y0 = self.x0, self.y0
         fnx, fny = self.nx * sub, self.ny * sub
+        # The pours above, each against itself as it was, by what it is
+        # (_above_sig); one that is new or gone counts with all it fills.
         above = _pours_above(pcb_data, zone, inc.guard_base, inc.nc)
+        above_sig = _above_sig(pcb_data, zone, inc.guard_base, inc.nc)
+        before = {}
+        for sig, a in zip(inc.above_sig, inc.above):
+            before.setdefault(sig, []).append(a)
+        pairs = [(a, before[sig].pop(0) if before.get(sig) else None)
+                 for sig, a in zip(above_sig, above)]
+        pairs += [(a, None) for rest in before.values() for a in rest]
         refilled = []       # (box, gap): where a pour above fills otherwise
-        for a, was in zip(above, inc.above):
+        for a, was in pairs:
             boxes = a.changed(was)
             if boxes is None:
                 return None
-            refilled.extend((b, a.gap + (a.grid or was.grid)[2])
+            grid = a.grid or (was.grid if was is not None else None)
+            refilled.extend((b, a.gap + (grid[2] if grid else self.cell))
                             for b in boxes)
         f_vias, f_segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
         now = f_vias + f_segs
@@ -1933,6 +1978,8 @@ class ZoneFillModel:
             for op in ops_of(old.values()):
                 inc.index.add(op)
             inc.static_ops = None
+        if lend:
+            inc = inc.lent()
         gone_ops, new_ops = ops_of(gone), ops_of(new)
         for op in new_ops:
             inc.index.add(op)
@@ -1986,7 +2033,7 @@ class ZoneFillModel:
         m._stamped_geo = geo
         m._copper_key = _copper_key(pcb_data)
         inc.geo = geo
-        inc.above = above
+        inc.above, inc.above_sig = above, above_sig
         # (their windows on the two grids, as the build cuts them)
         ways = []
         for a in above:
@@ -2618,8 +2665,9 @@ def _leave_behind(pcb_data, zone, m):
 
 def _left_behind(pcb_data, zone):
     """The `updated` of a model another reading of this zone left behind, or
-    None: only one whose board is gone (nobody else will update it) or is
-    this board, and only where `updated` would not refuse this board
+    None: one whose board is gone (nobody else will update it) or is this
+    board, else one a live board lends (a view of it, or the board a view was
+    taken of: most of their copper is the same), and only where `updated` would not refuse this board
     outright -- asking takes the model's update state. Of two, the one
     stamped from the nearer count of vias and tracks (the likelier to be
     this copper already); the answer is a fresh build's either way."""
@@ -2639,7 +2687,11 @@ def _left_behind(pcb_data, zone):
             ents.remove(e)
             if not ents:
                 del _LEFT_BEHIND[k]
-            return e[1].updated
+            return lambda b, z, m=e[1]: m.updated(b, z, applies=True)
+    for e in reversed(ents):
+        if getattr(e[1], '_inc', None) is not None and \
+                e[1].can_update(pcb_data, zone):
+            return lambda b, z, m=e[1]: m.updated(b, z, lend=True, applies=True)
     return None
 
 

@@ -13,7 +13,10 @@ every query.
      higher pour, one that cuts it in two, its own via ripped so that an
      island goes, and the higher pour emptied and filled again
   B. it was updated, not refused, and what the higher pour keeps did change
-  C. a higher pour whose outline moved is refused: the caller builds anew
+  C. a higher pour whose outline moved, one more pour above and one gone are
+     followed too, and each ends as a fresh build
+  F. a model lent to another board (`lend`): a sequence of changes on both
+     boards in turn, each model a fresh build's after each
   D. a teardrop above is given way to as its outline
   E. a class clearance no larger than the pour's own changes nothing it is
      stamped at, and does not refuse the update; a larger one does
@@ -128,7 +131,21 @@ check('B. what the higher pour keeps moved', moved >= 12, str(moved))
 high.polygon = [(x + .4, y) for x, y in high.polygon]
 pcb.segments.append(seg(.1, .8, .2, .8))
 bump_copper_epoch(pcb)
-check('C. a higher pour whose outline moved is refused', not model.can_update(pcb, low) and model.updated(pcb, low) is None)
+new = model.updated(pcb, low)
+d = ['refused'] if new is None else differences(new, pfm.ZoneFillModel(pcb, low))
+check('C. a higher pour whose outline moved: equals a fresh build', not d, '; '.join(d))
+model = new
+top = copy.copy(high)
+top.net_id, top.net_name, top.priority = other, pcb.nets[other].name, high.priority + 1
+top.polygon = [(x0 + .4 * W, y0 + .4 * H), (x0 + .55 * W, y0 + .4 * H), (x0 + .5 * W, y0 + .65 * H)]
+pcb.vias.append(via(.48, .46, other))
+for said, change in (('one more pour above', lambda: pcb.zones.append(top)), ('and gone again', lambda: pcb.zones.remove(top))):
+    change()
+    bump_copper_epoch(pcb)
+    new = model.updated(pcb, low)
+    d = ['refused'] if new is None else differences(new, pfm.ZoneFillModel(pcb, low))
+    check(f'C. {said}: equals a fresh build', not d, '; '.join(d))
+    model = new or pfm.ZoneFillModel(pcb, low)
 # D. a teardrop
 high.teardrop = True
 high.polygon = [(x0 + .2 * W, y0 + .2 * H), (x0 + .2 * W + 1.2, y0 + .2 * H), (x0 + .2 * W + .6, y0 + .2 * H + 1.4)]
@@ -148,6 +165,37 @@ model = pfm.ZoneFillModel(pcb, low)
 step('E. and updated from a model that has it', lambda: pcb.segments.append(seg(.6, .15, .7, .15)))
 setattr(pcb, pfm._NC_ATTR, {})
 check('E. the class gone is refused', not model.can_update(pcb, low))
+
+# F. a model lent
+high.teardrop = False
+high.polygon = [(x0 + .3 * W, y0 + .3 * H), (x0 + .7 * W, y0 + .32 * H), (x0 + .72 * W, y0 + .6 * H), (x0 + .28 * W, y0 + .62 * H)]
+setattr(pcb, pfm._NC_ATTR, {})
+twin = copy.copy(pcb)
+twin.segments, twin.vias, twin.zones = list(pcb.segments), list(pcb.vias), list(pcb.zones)
+for b in (pcb, twin):
+    b.__dict__.pop(pfm._CACHE_ATTR, None)
+bump_copper_epoch(pcb)
+mine_ = pfm.ZoneFillModel(pcb, low)
+twin.segments.append(seg(.45, .2, .55, .5, .3))
+theirs = mine_.updated(twin, low, lend=True)
+bad = []
+for k in range(12):
+    for b, m in ((pcb, mine_), (twin, theirs)):
+        bad += [f'{k}: {x}' for x in differences(m, pfm.ZoneFillModel(b, low))]
+    b = pcb if k % 2 else twin
+    if k % 3 == 2:
+        b.segments.pop(rng.randrange(len(b.segments)))
+    ax, ay = rng.uniform(.25, .75), rng.uniform(.25, .7)
+    b.segments.append(seg(ax, ay, ax + rng.uniform(-.1, .1), ay + rng.uniform(-.1, .1), .2))
+    bump_copper_epoch(b)
+    if b is pcb:
+        mine_ = mine_.updated(pcb, low)
+    else:
+        theirs = theirs.updated(twin, low)
+    if mine_ is None or theirs is None:
+        bad.append(f'{k}: refused')
+        break
+check('F. lent, both boards going on: each equals a fresh build', not bad, '; '.join(bad[:4]))
 
 print('\nALL PASS' if not FAILS else f'\n{len(FAILS)} FAILED: ' + '; '.join(FAILS))
 sys.exit(1 if FAILS else 0)

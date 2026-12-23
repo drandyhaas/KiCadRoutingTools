@@ -19,8 +19,10 @@ planes, a two-layer one):
      model without a build, and every array equals a fresh build's
   B. read again with copper added, removed and moved: likewise, stamped only
      where the copper differs
-  C. a board still alive keeps its model: a second reading beside it builds
-     its own, and both equal fresh builds; so do two views of one board, and
+  C. a board still alive keeps its model: a second reading beside it is
+     updated from a copy of that model's state, and both equal fresh builds,
+     the live board's after its own copper has moved too; so do two views of
+     one board, and
      once both are gone two more readings each take the model of their own
      copper
   D. a reading whose pads differ (one pad moved) is built, not updated, and
@@ -185,7 +187,7 @@ def run_board(name, layer):
     f = read(path, layer)
     with Builds() as b:
         mf = pfm.get_zone_model(f, zone_of(f, layer))
-    check('C. a reading beside a live board builds its own', b.builds == 1, f'{b.builds}')
+    check('C. a reading beside a live board is lent its model', b.builds == 0 and mf is not m, f'{b.builds}')
     d1, d2 = fresh_differences(f, layer, mf), fresh_differences(e, layer, m)
     check('C. both models equal fresh builds', not d1 and not d2, '; '.join(d1 + d2))
     check('C. the live board\'s model can still be updated', m._inc is not None)
