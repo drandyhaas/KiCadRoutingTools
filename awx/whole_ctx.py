@@ -192,6 +192,10 @@ def front_hits(P, fronts, own, reach):
     return hits
 
 
+REGION_W = 2                           # a lane priced on a passive region's layer, in whole vias (the solve, the ends)
+REGION_REACH = 3.0                     # ...a lane within this many lane pitches of the region
+
+
 def passive_regions(ctx, skip, boxes, pitch):
     """([(label, box, layer indices)], {(island label, layer indices): its box}): the PASSIVE REGIONS a bus's lanes
     pass. Every part's pads but `skip` (the arrays) that stand on some routing layers only -- no hole, not every layer
@@ -465,7 +469,9 @@ def candidate(pcb, names, dest, plan, tracks=(), cfg=None, board=None):
     ctx.end_layers = dict(plan.get('end_layers') or {})
     pe = plan['ends']
     # (each net's end at the destination part it reaches: DEST may name several, braid.net_dest)
-    ends = {nm: (tuple(pe[nm][0]), tuple(pe[nm][1]), bd.net_dest(byname[nm][1], dest)) for nm in names if nm in pe}
+    # (the part a lane ends at: its own, or the one its copper goes on under to its own, the ends' `ends_at`)
+    at_ = plan.get('ends_at') or {}
+    ends = {nm: (tuple(pe[nm][0]), tuple(pe[nm][1]), at_.get(nm) or bd.net_dest(byname[nm][1], dest)) for nm in names if nm in pe}
     for pr_ in prs.values():
         for leg in pr_:
             ends[leg] = (tuple(pe[leg][0]), tuple(pe[leg][1]), bd.net_dest(byname[leg][1], dest))
@@ -484,11 +490,7 @@ def candidate(pcb, names, dest, plan, tracks=(), cfg=None, board=None):
     ctx.tooth_dir = {nm: tuple(plan['tooth_dir'][leg(nm)]) for nm in names}
     ctx.stub_dir = {nm: tuple(plan['stub_dir'][leg(nm)]) for nm in names}
     ctx.pair_layers = {b_: (plan['tooth_layer'][nn_], plan['dest_layer'][nn_]) for b_, (_pn, nn_) in prs.items()}
-    ctx.src_ref = {}
-    for nm in names:
-        pads_ = [p for p in byname[nm][1].pads if p.component_ref != ends[nm][2]] or list(byname[nm][1].pads)
-        ctx.src_ref[nm] = min(pads_, key=lambda p: (p.global_x - ends[nm][0][0]) ** 2
-                              + (p.global_y - ends[nm][0][1]) ** 2).component_ref
+    ctx.src_ref = bd.sources(pcb2, names, byname, ends)
     ctx.cfg = cfg if cfg is not None else bd.run_config(pcb2, board)
     ctx.base_segments, ctx.base_vias = list(pcb2.segments), list(pcb2.vias)
     # each lane's TAUT path as setup draws it: round the copper on the bundle's layer, the run's own nets free. The

@@ -5025,9 +5025,11 @@ def bus_stage(out_path, base, log=print):
                 side['dest_of'][nm] = min(ps_, key=lambda p_: math.hypot(p_.global_x - e_[0],
                                                                          p_.global_y - e_[1])).component_ref
     # (the cuts the model read the ends at, and a group's ways in: the frame takes the ones it is given)
-    for k in ('dest_cut', 'src_cut', 'dest_entry'):
+    for k in ('dest_cut', 'src_cut', 'dest_entry', 'ends_at'):
         if plan.get(k) is not None:
             side[k] = plan[k]
+    if len(parts_) > 1:
+        side['dest_of'].update(plan.get('ends_at') or {})
     if plan.get('held_layers') is not None:     # (the lanes whose ends' layers stay the model's: layers_free)
         side['held_layers'] = [n for n in plan['held_layers'] if n in names]
     if plan.get('end_layers'):                  # (the layers each end has room on: bus_plan)
@@ -5133,7 +5135,12 @@ def main():
         # there, as every bus's own step does before its fanout (route_bus.clear_row_escapes: a pad of a row part has
         # one escape, straight out of its row, and a cap standing across it leaves its lane no end) -- once, for the
         # group, on a copy (OUT/prepared.kicad_pcb), which is then the board the menus are measured on and the field
-        # is laid on. Left where they stood, a three-part bus's berths' vias were laid onto a connector's decaps
+        # is laid on. Left where they stood, a three-part bus's berths' vias were laid onto a connector's decaps.
+        # NOT WHERE A LATTICE LAYS THE PART'S ENDS (lattice_group.on_lattices): there a pin has no one escape -- it
+        # leaves outward or into the strip inside the rows, on its layer or by a via beside, before or behind it --
+        # and a pad that stands in a way is a wall its lane goes round, as every other pad's. The escapes this step
+        # clears are none the lattice draws: a connector's two decaps were moved 1.0 and 0.8 mm for vias laid
+        # elsewhere, one of them onto a ground pin of the part, which then had no place for its own via
         import route_bus as rb
         with contextlib.redirect_stdout(io.StringIO()):
             pcb0 = parse_kicad_pcb(board)
@@ -5142,7 +5149,15 @@ def main():
         os.makedirs(os.path.join(out, 'prepare'), exist_ok=True)
         shutil.copyfile(board, prep)
         fp_.copy_pro(board, prep)
+        by_lat_ = {}
+        if awx_settings.group_ends_lattice():
+            import lattice_group as lg_
+            view_, caps_, _rows = lg_.rows_shown(pcb0, caps)
+            by_lat_ = lg_.on_lattices(view_, {nm: list(cap['st'].get('dests') or [cap['st']['dref']])
+                                              for nm, cap in caps_.items()})[0]
         for nm, cap in caps.items():
+            if by_lat_.get(nm):
+                continue
             st = cap['st']
             full = [st['byname'][n][1].name for n in st['launch'] if n in st['byname']]
             keep = {q_.component_ref for n_ in full if n_ in by0 for q_ in by0[n_].pads}
@@ -5179,20 +5194,29 @@ def main():
             with open(awx_settings.get('TIES_FIRST'), encoding='utf-8') as fh_t_:
                 first_ = list(json.load(fh_t_))
         with awx_settings.given(genv):
-            P_ = _ft.lay_rails(prep, {sref} | {d_ for cap in caps.values()
-                                               for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}, bus_, log,
-                               first=first_)
+            ends_ = {sref} | {d_ for cap in caps.values() for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}
+
+            def searched_(a_):
+                """the ground of the lattices: a rail pad there is the search's own (rails_before)"""
+                import lattice_array
+                r_ = _rules.active()
+                now_ = {'clearance': r_.clearance, 'via_size': r_.via_size, 'via_drill': r_.via_drill, 'track': r_.track, 'fan_track': r_.fan_track,
+                        'hole_to_hole': r_.hole_to_hole or 0.0}
+                return [lattice_array.sure_area(a_, e_, now_) for e_ in sorted(ends_) if e_ in a_.footprints]
+            P_ = _ft.lay_rails(prep, ends_, bus_, log, first=first_, searched=searched_ if awx_settings.group_ends_lattice() else ())
         if P_ and P_['tied']:
             board = prep
         # ---- THE ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1): on the board prepared above, every bus's ends found
         # by the lattice (lattice_group.solve) in place of the menus and the model below -- the same result written
         # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
         if awx_settings.group_ends_lattice():
+            import lane_ways
             import lattice_group
             # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
             # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
             rc_ = lattice_group.solve(cap_dir, board, out, below=any(
                 a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags))
+            lane_ways.forget()
             log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
             sys.exit(rc_)
         with contextlib.redirect_stdout(io.StringIO()):

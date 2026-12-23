@@ -1,0 +1,241 @@
+"""pad_agents.py -- THE PADS OF OTHER PARTS THAT STAND IN A LATTICE'S AREA, each a party that needs copper there: a capacitor's
+two beneath a ball array or behind a connector, a resistor's, a test point's -- on either face of the board.
+
+A pad is served as a hand serves it: by a straight track of its own layer to a via of its net. ONE LIST SAYS ALL ITS WAYS --
+every place of the lattice a via of its net may stand on that such a track reaches clear of the board's copper --, and one price
+ranks them: the track's length at the ends' exchange rate, and a via more only where the via would be the pad's alone. Where the
+place is also one of a ball or a pin of its net, that party has a via anyway: standing there it serves both, and the pad pays the
+track. So a pad shares before it asks for a place of its own, by the price and by no rule; a reference ball and its capacitors, a
+ground pad with no ball of its net near it, a rail's pad behind a connector whose rail pins stand at its far end are all the one
+case. HOW FAR IT LOOKS IS NOBODY'S LIMIT: its length is what a way costs, and the board ends the look -- a straight track sees no further than
+the next foreign pad. A pad beneath a part's thermal pad has its first place past the edge of that; one whose near places are taken goes to a far
+one where that costs less than putting somebody off.
+
+Beside the places: a pad of its net on its layer that such a track reaches (TIES: one of the two served, both are) and a plated barrel of its
+net (BARRELS: the track alone).
+
+What is static is here; what stands at the moment -- which places are taken, whether a via of the net is on one -- is the search's
+(one_sides.pads_of, one_search.Pad): it takes the via off a place's price where one of the net stands there already, and a pad whose
+via or whose track is in the way is put off like any other party. A pad in the areas of two arrays has its ways of both (one PadAgent
+an array, one key)."""
+import collections
+import math
+
+import numpy as np
+
+import lattice_array as RE
+
+
+def _off(c, a, Q):
+    """[c, q]: how far the points c stand from the segments a-q"""
+    d = Q - a
+    L2 = np.maximum((d ** 2).sum(1), 1e-12)
+    u = c - a
+    t = np.clip((u @ d.T) / L2, 0.0, 1.0)
+    return np.hypot(u[:, 0, None] - t * d[None, :, 0], u[:, 1, None] - t * d[None, :, 1])
+
+
+def ground(boxes):
+    """THE GROUND THE SEARCH KNOWS, as convex outlines: its lattices' `boxes` [(x0, y0, x1, y1)], and what lies between each two of them (the hull of the two: the lanes run there)"""
+    def hull(pts):
+        o = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])          # noqa: E731
+
+        def half(ps):
+            h = []
+            for p in ps:
+                while len(h) > 1 and o(h[-2], h[-1], p) <= 1e-12:
+                    h.pop()
+                h.append(p)
+            return h[:-1]
+        pts = sorted(set(pts))
+        return half(pts) + half(pts[::-1])
+    at = [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)] for x0, y0, x1, y1 in boxes]
+    return at + [hull(a + b) for i, a in enumerate(at) for b in at[i + 1:]]
+
+
+def outside(a, Q, outlines):
+    """[q]: how many mm of the straight track a-q lie off the ground the `outlines` (convex, counter-clockwise) cover between them"""
+    a, Q = np.asarray(a, float), np.asarray(Q, float).reshape(-1, 2)
+    d, spans = Q - a, []
+    for P in outlines:
+        t0, t1 = np.zeros(len(Q)), np.ones(len(Q))
+        for u, v in zip(P, P[1:] + P[:1]):
+            n = np.array([u[1] - v[1], v[0] - u[0]]) / math.dist(u, v)
+            s, k = float(n @ (a - u)) + 1e-6, d @ n         # (how far inside this side a stands, and what the track gains on it)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t = -s / k
+            t0, t1 = np.where(k > 1e-12, np.maximum(t0, t), t0), np.where(k < -1e-12, np.minimum(t1, t), t1)
+            t1 = np.where((np.abs(k) <= 1e-12) & (s < 0), 0.0, t1)
+        spans.append((t0, np.maximum(t0, t1)))
+    t0, t1 = (np.array([p[n] for p in spans]) for n in (0, 1))
+    by = np.argsort(t0, axis=0, kind='stable')
+    t0, t1 = np.take_along_axis(t0, by, 0), np.take_along_axis(t1, by, 0)
+    till, on = np.zeros(len(Q)), np.zeros(len(Q))
+    for u, v in zip(t0, t1):
+        on += np.maximum(0.0, v - np.maximum(u, till))
+        till = np.maximum(till, v)
+    return np.hypot(*d.T) * np.maximum(0.0, 1.0 - on)
+
+
+class PadAgent:
+    """a pad's ways: `key` 'REF.PAD'; `net`; `poured`: its net has a pour, so that a via on it ends the matter -- else the net is still to be
+    routed on from there, and a via shut in on every layer serves nobody; `layer` its copper's; `at` (x, y); `places` [(price, the lattice's
+    point, its (x, y), the balls of its net it is a place of)], cheapest first; `ties` [(price, the other pad's key)]; `barrels`
+    [(price, (x, y))]"""
+    __slots__ = ('key', 'net', 'poured', 'layer', 'at', 'places', 'ties', 'barrels')
+
+    def __init__(self, key, net, poured, layer, at, places, ties, barrels):
+        self.key, self.net, self.poured, self.layer, self.at = key, net, poured, layer, at
+        self.places, self.ties, self.barrels = places, ties, barrels
+
+
+def tracks_to_pad(a, Q, pad):
+    """[q]: check_drc.segment_to_pad_copper_distance from the straight a-q to the pad's copper, of all the points Q at once: the same samples along each, the same
+    sums (a pad drawn by polygons is asked there, one track after another)"""
+    from check_drc import _into_pad_frame, pad_corner_radius, segment_to_pad_copper_distance
+    if getattr(pad, 'polygons', None):
+        return np.array([segment_to_pad_copper_distance(a[0], a[1], q[0], q[1], pad) for q in Q])
+    (x1, y1), (x2, y2), rot = a, Q.T, getattr(pad, 'rect_rotation', 0.0) or 0.0
+    if rot:
+        cr, sr = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+        (x1, y1), (x2, y2) = _into_pad_frame(x1, y1, pad, cr, sr), _into_pad_frame(x2, y2, pad, cr, sr)
+    hx, hy, r = pad.size_x / 2, pad.size_y / 2, pad_corner_radius(pad)
+    dx, dy = x2 - x1, y2 - y1
+    n = np.maximum(10, (np.sqrt(dx ** 2 + dy ** 2) / 0.05).astype(int))
+    out = np.empty(len(Q))
+    for m in np.unique(n):
+        on = np.flatnonzero(n == m)
+        t = (np.arange(m + 1) / m)[:, None]
+        u, v = np.abs(x1 + t * dx[on] - pad.global_x), np.abs(y1 + t * dy[on] - pad.global_y)
+        ex, ey = np.maximum(0, u - hx), np.maximum(0, v - hy)
+        d = np.sqrt(ex * ex + ey * ey)
+        if r > 0:
+            ex, ey = u - (hx - r), v - (hy - r)
+            d = np.where((ex > 0) & (ey > 0), np.maximum(0, np.sqrt(ex * ex + ey * ey) - r), d)
+        out[on] = d.min(0)
+    return out
+
+
+class _Copper:
+    """what a straight track of the run's width must clear on the board as it stands: other nets' pads, tracks and vias"""
+
+    def __init__(self, pcb, rules, box):
+        from check_drc import copper_width
+        self.half, self.clr = rules['fan_track'] / 2, rules['clearance']
+        x0, y0, x1, y1 = box
+        inside = lambda x, y, r: x0 - r <= x <= x1 + r and y0 - r <= y <= y1 + r       # noqa: E731
+        cu = set(pcb.board_info.copper_layers or ())
+        self.pads = [(p, RE.pad_reach(p), cu if p.drill or '*.Cu' in p.layers else {l_ for l_ in p.layers if l_ in cu})
+                     for fp in pcb.footprints.values() for p in fp.pads
+                     if p.pad_type != 'np_thru_hole' and inside(p.global_x, p.global_y, 2.0 + RE.pad_reach(p))]
+        self.segs = [(s, copper_width(s) / 2) for s in pcb.segments if s.layer in cu
+                     and (inside(s.start_x, s.start_y, 2.0) or inside(s.end_x, s.end_y, 2.0))]
+        self.vias = [v for v in pcb.vias if inside(v.x, v.y, 2.0)]
+        self.reads = lambda q: inside(q[0], q[1], 2.0)           # (a track between two points in here meets nothing this does not know)
+
+    def clear(self, a, b, net, layer, more=0.0):
+        """a track a-b of `net` on `layer` clears every other net's copper"""
+        from check_drc import segment_to_pad_copper_distance
+        from lattice_ends import seg_dist, seg_gap
+        bar = self.half + self.clr + more - 1e-6
+        for p, r, on in self.pads:
+            if p.net_id == net or layer not in on:
+                continue
+            need = max(bar, self.half + (p.local_clearance or 0.0) - 1e-6)
+            if seg_dist((p.global_x, p.global_y), a, b) - r < need \
+                    and segment_to_pad_copper_distance(a[0], a[1], b[0], b[1], p) < need:
+                return False
+        return all(s.net_id == net or s.layer != layer or seg_gap(a, b, (s.start_x, s.start_y), (s.end_x, s.end_y)) >= bar + h
+                   for s, h in self.segs) \
+            and all(v.net_id == net or seg_dist((v.x, v.y), a, b) >= bar + v.size / 2 for v in self.vias)
+
+
+    def seen(self, a, Q, net, layer):
+        """[q]: `clear` of each track a-q, all at once: what stands nearest `a` first, a track it shuts asked no further"""
+        Q, a_ = np.asarray(Q, float).reshape(-1, 2), np.asarray(a, float)
+        on, bar = np.arange(len(Q)), self.half + self.clr - 1e-6
+        for s, h in self.segs:
+            if s.net_id != net and s.layer == layer and len(on):
+                p, q, ends = np.array([s.start_x, s.start_y]), np.array([s.end_x, s.end_y]), Q[on]
+                o = lambda u, v, w: (v[..., 0] - u[..., 0]) * (w[..., 1] - u[..., 1]) - (v[..., 1] - u[..., 1]) * (w[..., 0] - u[..., 0])        # noqa: E731
+                cross = (o(a_, ends, p) * o(a_, ends, q) < 0) & (o(p, q, a_) * o(p, q, ends) < 0)
+                gap = np.minimum(_off(np.array([p, q]), a_, ends).min(0), np.minimum(_off(a_[None], p, q[None])[0, 0], _off(ends, p, q[None])[:, 0]))
+                on = on[~cross & (gap >= bar + h)]
+        # (each: its centre, the circle its copper is within, the one surely within its copper, what a track's middle must keep off it, the pad:
+        # between the two circles the check's own distance answers)
+        discs = [(v.x, v.y, v.size / 2, v.size / 2, bar, None) for v in self.vias if v.net_id != net] \
+            + [(p.global_x, p.global_y, r, -1.0 if getattr(p, 'polygons', None) else min(p.size_x, p.size_y) / 2 - 0.005, max(bar, self.half + (p.local_clearance or 0.0) - 1e-6), p)
+               for p, r, ls in self.pads if p.net_id != net and layer in ls]
+        discs.sort(key=lambda d: math.hypot(d[0] - a[0], d[1] - a[1]) - d[2])
+        for k in range(0, len(discs), 24):
+            if not len(on):
+                break
+            some = discs[k:k + 24]
+            c, out, into, need = (np.array([d[i] for d in some], float) for i in (slice(0, 2), 2, 3, 4))
+            off = _off(c, a_, Q[on])
+            shut = off - np.where(into < 0, -1e9, into)[:, None] < need[:, None]
+            ask = ~shut & (off - out[:, None] < need[:, None])
+            ask[:, shut.any(0)] = False
+            gone = shut.any(0)
+            for i in np.flatnonzero(ask.any(1)):
+                j = np.flatnonzero(ask[i] & ~gone)
+                if len(j):
+                    gone[j] = tracks_to_pad(a, Q[on[j]], some[i][5]) < some[i][4]
+            on = on[~gone]
+        got = np.zeros(len(Q), bool)
+        got[on] = True
+        return got
+
+
+def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
+    """[PadAgent] of the pads in array R's area on `pcb`, but R's own part's, the lanes' nets' (`lanes`) and those the board's
+    copper or a pour of their own layer serves. `valid(point, net)`: a via of the net may stand there; `balls` {net: [(ball, its
+    places)]}: R's own parties that will have a via; `step_mm` vias a millimetre of track, `via` a via's"""
+    import field_ties
+    from kicad_parser import pad_is_plated_through
+    (xa, ya), (xb, yb) = R.xy((0, 0)), R.xy((R.ni - 1, R.nj - 1))
+    x0, x1, y0, y1 = min(xa, xb), max(xa, xb), min(ya, yb), max(ya, yb)
+    cu = set(pcb.board_info.copper_layers or ())
+    count = collections.Counter(p.net_id for fp in pcb.footprints.values() for p in fp.pads)
+    pours = {(z.net_id, z.layer) for z in (pcb.zones or ())}
+    mine, barrels = [], collections.defaultdict(list)
+    for ref, fp in pcb.footprints.items():
+        for p in fp.pads:
+            if p.net_id and pad_is_plated_through(p):
+                barrels[p.net_id].append((p.global_x, p.global_y))
+            on = [l_ for l_ in p.layers if l_ in cu]
+            if ref != R.ref and p.net_id and p.net_id not in lanes and not p.drill and len(on) == 1 and count[p.net_id] > 1 \
+                    and x0 <= p.global_x <= x1 and y0 <= p.global_y <= y1 \
+                    and (p.net_id, on[0]) not in pours and not field_ties.joined(pcb, p):
+                mine.append((f'{ref}.{p.pad_number}', p, on[0]))
+    if not mine:
+        return []
+    of = {net: collections.defaultdict(set) for net in balls}
+    for net, bs in balls.items():
+        for b, ss in bs:
+            for s in ss:
+                of[net][s].add(b)
+    for v in pcb.vias:
+        barrels[v.net_id].append((v.x, v.y))
+    copper, out, stands = _Copper(pcb, rules, (x0, y0, x1, y1)), [], {}
+    gap = lambda p, q: max(0.0, RE.pad_gap(p, q, far=math.inf))             # noqa: E731
+    for key, p, layer in mine:
+        at, net = (p.global_x, p.global_y), p.net_id
+        if net not in stands:
+            stands[net] = [(i, j) for i in range(R.ni) for j in range(R.nj) if valid((i, j), net)]
+        xy = [R.xy(s) for s in stands[net]]
+        places = []
+        for k in np.flatnonzero(copper.seen(at, xy, net, layer)):
+            s = stands[net][k]
+            bs = frozenset(of[net][s]) if net in of and s in of[net] else frozenset()
+            places.append((round(step_mm * gap(p, xy[k]) + (0.0 if bs else via), 6), s, xy[k], bs))
+        places.sort(key=lambda c: (c[0], c[1]))
+        near = [(k2, o) for k2, o, l2 in mine if k2 != key and o.net_id == net and l2 == layer]
+        may = copper.seen(at, [(o.global_x, o.global_y) for _k, o in near], net, layer)
+        ties = sorted((round(step_mm * max(0.0, math.dist(at, (o.global_x, o.global_y)) - min(o.size_x, o.size_y) / 2 - min(p.size_x, p.size_y) / 2), 6), k2)
+                      for (k2, o), ok in zip(near, may) if ok)
+        # (none beyond the copper that is read: on the way there nothing would be seen)
+        there = [q for q in barrels.get(net, []) if copper.reads(q)]
+        bars = sorted((round(step_mm * gap(p, q), 6), q) for q, ok in zip(there, copper.seen(at, there, net, layer)) if ok)
+        out.append(PadAgent(key, net, any(n_ == net for n_, _L in pours), layer, at, places, ties, bars))
+    return out

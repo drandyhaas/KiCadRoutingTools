@@ -1,0 +1,504 @@
+"""lane_ways.py -- THE WAY A LANE HAS BETWEEN TWO PARTS OF A BUS ON A LAYER, past what stands there on the board: the shortest one its
+middle may take by the one reading of that (round_room.Beside: each thing by its own shape, at a lane's bar), and how long it is;
+none where there is none. Held straight, a lane's way led across three resistors on the layer they stand on: the search laid it
+there for nothing more than the two vias it saved, and the lanes' route found no gap for it.
+
+  Ways      the board between the parts of a bus, layer by layer: once a bus
+  Between   the ways from every point of one row (a source's edge) to every point of another (a part's edge), on every layer:
+              free     past everything, and through another part's lattice where that part leaves the layer open: what the lanes' route
+                       draws. Its copper there is in the way of that part's own lanes and vias, and theirs in its: the caller's to ask
+              round    the same, round every other part's lattice
+  passages  where no more than a few lanes fit between two things that stand, and how many: whoever's way leads through one stands in it;
+            and the gap between two of the parts themselves, place by place along it
+
+A way turns only at the corners of what it goes round: a point every 30 or 45 degrees round each corner, a lane's bar off it."""
+import hashlib
+import math
+import os
+import shutil
+
+import numpy as np
+
+NONE = 1e8          # (longer: no way)
+FAR = 0.3           # (a thing farther off than this is not looked for at a point: Beside.spare)
+SLACK = 0.01        # (mm the field, a value every STEP, may read wrong beside a thing: nearer than that Beside itself is asked)
+HAIR = 0.001        # (mm short of its bar no lane is refused for)
+KEPT = [None, 0, 1]     # (a folder for `pieces`, or None: nothing kept; this process's place among how many that read the same board at once)
+
+
+def pieces(key, n, work):
+    """[work(i)] for i below n, arrays that depend on nothing but `key` (bytes) and i -- each worked out by whoever comes to it first. Several processes that need
+    them all at once begin each at another part of them, go once round, and find there what the others have done: nobody waits for anybody"""
+    folder, turn, many = KEPT
+    if folder is None:
+        return [work(i) for i in range(n)]
+    name = os.path.join(folder, hashlib.md5(key).hexdigest())
+    got = {}
+    for i in ((q + n * turn // many) % n for q in range(n)):
+        f = f'{name}.{i}.npy'
+        if not os.path.exists(f):
+            got[i] = work(i)
+            part = f'{f}.{os.getpid()}'
+            with open(part, 'wb') as h:
+                np.save(h, got[i])
+            os.replace(part, f)
+    return [got[i] if i in got else np.load(f'{name}.{i}.npy') for i in range(n)]
+
+
+def forget():
+    """nothing kept any more, and the folder gone"""
+    if KEPT[0] is not None:
+        shutil.rmtree(KEPT[0], ignore_errors=True)
+    KEPT[:] = None, 0, 1
+
+
+class Ways:
+    """`beside` everything that stands but the bus's own parts and nets; `boxes` {part: its lattice's box (x0, y0, x1, y1)}, `body` {part:
+    the box of its pads}, `own` {part: the layers those stand on}, `shut` the
+    parts no way ever passes through (the source), `lanes` how many lanes wide all that is laid is: a gap between two parts that holds them all
+    is no passage"""
+    STEP, MARGIN = 0.1, 3.0
+
+    def __init__(self, beside, boxes, body, own, shut=(), lanes=0.0):
+        self.shut, self.lanes = tuple(shut), lanes
+        self.beside, self.boxes, self.body, self.own, self.layers = beside, dict(boxes), dict(body), dict(own), beside.layers
+        b = np.array(list(self.boxes.values()))
+        self.lo, self.hi = b[:, :2].min(0) - self.MARGIN, b[:, 2:].max(0) + self.MARGIN
+        self.n = np.ceil((self.hi - self.lo) / self.STEP).astype(int) + 1
+        gx, gy = (self.lo[k] + self.STEP * np.arange(self.n[k]) for k in (0, 1))
+        self.key = beside.key() + np.concatenate([gx, gy]).tobytes()
+
+        def rows(i):
+            q = np.stack(np.meshgrid(gx[16 * i:16 * i + 16], gy, indexing='ij'), -1)
+            return np.minimum(beside.spare(q.reshape(-1, 2))[0], FAR).reshape(*q.shape[:2], -1).astype(np.float32)
+        self.F = np.concatenate(pieces(b'field' + self.key, (len(gx) + 15) // 16, rows))
+        # (the layers nothing tells apart are read once: the inner ones, as a rule)
+        self.like = {}
+        for i, L in enumerate(self.layers):
+            self.like[L] = next((k for k in self.like.values() if np.array_equal(self.F[..., k], self.F[..., i])), i)
+        self._nodes, self._seen, self._passages, self._boxed, self._flat = {}, {}, {}, {}, {}
+
+    # ---- what a way may turn at
+    def nodes(self, k):
+        """[(x, y)] on layer k: round the corners of everything that stands there, and of the parts' boxes"""
+        if k not in self._nodes:
+            B, pts = self.beside, []
+
+            def ring(at, r, n, turn=0.0):
+                a = turn + np.arange(n) * 2 * math.pi / n
+                pts.append((np.asarray(at, float).reshape(-1, 1, 2) + (r / math.cos(math.pi / n) + 1e-3) * np.stack([np.cos(a), np.sin(a)], -1)[None]).reshape(-1, 2))
+            a, need, on, _n = B.rect
+            for (x, y, hx, hy, c, s), r in zip(a[on[:, k]], need[on[:, k]]):
+                ring([(x + u * hx * c - v * hy * s, y + u * hx * s + v * hy * c) for u in (-1, 1) for v in (-1, 1)], r, 8, math.atan2(s, c))
+            a, need, on, _n = B.disc
+            for (x, y, d), r in zip(a[on[:, k]], need[on[:, k]]):
+                ring((x, y), d + r, 12)
+            a, need, on, _n = B.cap
+            for (x0, y0, x1, y1, h), r in zip(a[on[:, k]], need[on[:, k]]):
+                ring([(x0, y0), (x1, y1)], h + r, 8, math.atan2(y1 - y0, x1 - x0))
+            for area, off, on, _n in B.areas:
+                if on[k]:
+                    at = [area.a[0]]
+                    for p in area.a[1:]:
+                        if np.hypot(*(p - at[-1])) > 0.3:
+                            at.append(p)
+                    ring(at, off, 8)
+            for ref, b in list(self.boxes.items()) + list(self.body.items()):
+                for g in (0.0, B.bar):
+                    x0, y0, x1, y1 = self.grown(b, g + 1e-3)
+                    pts.append(np.array([(x0, y0), (x0, y1), (x1, y0), (x1, y1)]))
+            p = np.concatenate(pts)
+            p = p[((p > self.lo) & (p < self.hi)).all(1)]
+            for b in (self.body[r] for r in self.shut):       # (in there no way ever turns)
+                p = p[~((p > np.array(b[:2]) + 1e-6) & (p < np.array(b[2:]) - 1e-6)).all(1)]
+            _u, i = np.unique(np.round(p / 0.02).astype(int), axis=0, return_index=True)
+            p = p[np.sort(i)]
+            self._nodes[k] = p[self.at(p, k) >= -SLACK]
+            self._nodes[k] = self._nodes[k][self.beside.spare(self._nodes[k])[0][:, k] >= 0] if len(self._nodes[k]) else self._nodes[k]
+        return self._nodes[k]
+
+    @staticmethod
+    def grown(b, g):
+        return b[0] - g, b[1] - g, b[2] + g, b[3] + g
+
+    def at(self, q, k):
+        """[point] the spare of Beside at q on layer k, off the field"""
+        u = np.clip((q - self.lo) / self.STEP, 0, self.n - 1.001)
+        i = u.astype(int)
+        f, g = (u - i).T
+        F, (i, j) = self.F[..., k], i.T
+        return F[i, j] * (1 - f) * (1 - g) + F[i + 1, j] * f * (1 - g) + F[i, j + 1] * (1 - f) * g + F[i + 1, j + 1] * f * g
+
+    TILE = 4.0          # (mm a side: the points whose neighbours are looked for together)
+    LINES = 15000       # (sight lines asked for at once: what they are read from stays near the processor)
+    NEAR = 20000        # (...and points of Beside itself)
+
+    def clear(self, U, V, k, ask):
+        """[u, v]: the straight between them keeps a lane's bar off everything on layer k -- of those that `ask` [u, v] says, no other"""
+        ok = np.zeros((len(U), len(V)), bool)
+        i, j = np.nonzero(ask)
+        if not len(i):
+            return ok
+        key = b' %d' % k + self.key + U.tobytes() + b'to' + V.tobytes() + np.packbits(ask).tobytes()
+        at = range(0, len(i), self.LINES)
+        got = np.concatenate([p + (c, 0, 0) for c, p in zip(at, pieces(b'lines' + key, len(at), lambda n: self.march(
+            U[i[at[n]:at[n] + self.LINES]], V[j[at[n]:at[n] + self.LINES]] - U[i[at[n]:at[n] + self.LINES]], k)))])
+        good, off = np.ones(len(i), bool), np.isnan(got[:, 1])
+        good[got[off, 0].astype(int)] = False
+        # (where the field may read wrong by as much as is left, Beside itself, tile by tile: a call of it costs by the call)
+        near = got[~off]
+        near = near[good[near[:, 0].astype(int)]]
+        near = near[np.argsort(np.floor((near[:, 1:] - self.lo) / self.TILE).astype(int) @ (1, 100000), kind='stable')]
+        at = range(0, len(near), self.NEAR)
+        spare = pieces(b'near' + key, len(at), lambda n: self.exact(near[at[n]:at[n] + self.NEAR, 1:], k))
+        if spare:
+            good[near[np.concatenate(spare) < -HAIR, 0].astype(int)] = False
+        ok[i[good], j[good]] = True
+        return ok
+
+    def exact(self, q, k):
+        """[point] Beside's own spare on layer k, asked tile by tile"""
+        out = np.empty(len(q))
+        tile = np.floor((q - self.lo) / self.TILE).astype(int) @ (1, 100000)
+        by = np.argsort(tile, kind='stable')
+        for part in np.split(by, np.nonzero(np.diff(tile[by]))[0] + 1) if len(q) else []:
+            out[part] = self.beside.spare(q[part])[0][:, k]
+        return out
+
+    def march(self, a, d, k):
+        """[(line, x, y)] of those from a on by d, each walked by what the field says is free at its point: the points it comes to whose reading leaves the answer
+        open -- and (line, nan, nan) of one that something shuts"""
+        if k not in self._flat:
+            self._flat[k] = np.ascontiguousarray(self.F[..., k]).ravel()
+        F, w, most, lo = self._flat[k], int(self.n[1]), self.n - 1.001, self.lo
+        n = np.hypot(*d.T)
+        live, t, got = np.arange(len(a)), np.zeros(len(a)), []
+        ax, ay, dx, dy, m, long_ = *a.T, *d.T, n, np.maximum(n, 1e-12)
+        while len(live):
+            # (`at` of the points a + d * t / n)
+            u = t / long_
+            x, y = ax + dx * u, ay + dy * u
+            p, q = np.clip((x - lo[0]) / self.STEP, 0, most[0]), np.clip((y - lo[1]) / self.STEP, 0, most[1])
+            i, j = p.astype(np.int64), q.astype(np.int64)
+            f, g, o = p - i, q - j, i * w + j
+            f1, g1 = 1 - f, 1 - g
+            v = F.take(o) * f1 * g1 + F.take(o + w) * f * g1 + F.take(o + 1) * f1 * g + F.take(o + w + 1) * f * g
+            bad = v < -SLACK
+            close = ~bad & (v < SLACK)
+            if close.any():
+                got.append(np.stack([live[close], x[close], y[close]], 1))
+            if bad.any():
+                got.append(np.stack([live[bad], np.full(int(bad.sum()), np.nan), np.full(int(bad.sum()), np.nan)], 1))
+            on = np.flatnonzero(~(bad | (t >= m - 1e-9)))
+            if len(on) < len(live):
+                live, t, v, ax, ay, dx, dy, m, long_ = (z.take(on) for z in (live, t, v, ax, ay, dx, dy, m, long_))
+            t = np.minimum(t + np.maximum(v, 0.05), m)
+        return np.concatenate(got) if got else np.zeros((0, 3))
+
+    # ---- where it passes between two things
+    MOST = 6            # (a passage more lanes than this fit in is none)
+
+    def outlines(self, k):
+        """[points round it, a tenth of a millimetre apart] of each thing that stands on layer k; one inside a closed area is left out"""
+        B, out = self.beside, []
+        areas = [a.a for a, _off, on, _n in B.areas if on[k]]
+
+        def closed(p):
+            return any((p.min(0) >= a.min(0) - 1e-6).all() and (p.max(0) <= a.max(0) + 1e-6).all() for a in areas)
+
+        def round_(pts):
+            got = []
+            for a, b in zip(pts, np.roll(pts, -1, 0)):
+                n = max(1, int(math.ceil(np.hypot(*(b - a)) / 0.1)))
+                got.append(a + (b - a) * (np.arange(n) / n)[:, None])
+            return np.concatenate(got)
+        a, _need, on, _n = B.rect
+        for x, y, hx, hy, c, s in a[on[:, k]]:
+            out.append(round_(np.array([(x + u * hx * c - v * hy * s, y + u * hx * s + v * hy * c) for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))])))
+        t = np.arange(24) * math.pi / 12
+        ring = np.stack([np.cos(t), np.sin(t)], 1)
+        a, _need, on, _n = B.disc
+        out += [np.array((x, y)) + r * ring for x, y, r in a[on[:, k]]]
+        a, _need, on, _n = B.cap
+        for x0, y0, x1, y1, h in a[on[:, k]]:
+            n = max(1, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / 0.1)))
+            out.append(np.concatenate([np.array((x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)) + h * ring for i in range(n + 1)]))
+        out = [p for p in out if not closed(p)] + [round_(a) for a in areas]
+        return [p for p in out if (p.max(0) > self.lo).all() and (p.min(0) < self.hi).all()]
+
+    def passages(self, k):
+        """([passage, 4] the shortest straight across each, x0 y0 x1 y1, [passage] how many lanes fit) on layer k: every two things that stand so
+        near each other that no more than MOST lanes fit between them, and nothing else there: counted by Beside.runs and Beside.fit;
+        [(the points round a thing that stands at one, its middle, [(passage, the middle of what stands across it)])]; and [passage] how
+        many lanes wide it is, no whole number: for a pair, wider than a lane by its legs' distance. THE GAP BETWEEN TWO PARTS is one too, at
+        every lane's pitch along the sides that face each other, where nothing else stands in it: lanes that come out at one place and go in at
+        another run along it, side by side and past the ends of the others, a pitch off either part's edge"""
+        if k not in self._passages:
+            B, things = self.beside, self.outlines(k)
+            mid = np.array([(p.min(0) + p.max(0)) / 2 for p in things]).reshape(-1, 2)
+            size = np.array([np.hypot(*(p.max(0) - p.min(0))) / 2 for p in things])
+            most, seg, fit, at, wide = 2 * B.bar + self.MOST * B.pitch, [], [], {}, []
+            for i in range(len(things)):
+                for j in np.nonzero(np.hypot(*(mid[i + 1:] - mid[i]).T) < size[i + 1:] + size[i] + most)[0] + i + 1:
+                    d = np.hypot(things[i][:, None, 0] - things[j][None, :, 0], things[i][:, None, 1] - things[j][None, :, 1])
+                    a, b = divmod(int(d.argmin()), d.shape[1])
+                    w = float(d[a, b])
+                    if not 2 * B.bar - 1e-6 <= w < most:
+                        continue
+                    u, v = things[i][a], things[j][b]
+                    got = B.runs((u + v) / 2, (v - u) / w, -w / 2, w / 2, 0.02)[k]
+                    if len(got) == 1 and got[0][1] - got[0][0] > w - 2 * B.bar - 0.1:
+                        for m, o in ((i, j), (j, i)):
+                            at.setdefault(m, []).append((len(fit), mid[o]))
+                        seg.append((*u, *v))
+                        fit.append(B.fit(got[0]))
+                        wide.append((got[0][1] - got[0][0]) / B.pitch + 1.0)
+            for u, v in self.across_gaps():
+                w = float(np.hypot(*(v - u)))
+                got = B.runs((u + v) / 2, (v - u) / w, -w / 2, w / 2, 0.02)[k]
+                if len(got) == 1 and got[0][1] - got[0][0] > w - 1e-6:
+                    seg.append((*u, *v))
+                    fit.append(B.fit((B.pitch, w - B.pitch)))
+                    wide.append((w - 2 * B.pitch) / B.pitch + 1.0)
+            self._passages[k] = np.array(seg, float).reshape(-1, 4), np.array(fit, int), [(things[m], mid[m], v) for m, v in at.items()], np.array(wide, float)
+        return self._passages[k]
+
+    def across_gaps(self):
+        """[(from, to)] straight across the gap between every two parts, a lane's pitch from one to the next, where a lane fits and not all of them"""
+        out, b, at = [], [self.boxes[r] for r in self.boxes], self.beside.pitch
+        for i, p in enumerate(b):
+            for q in b[i + 1:]:
+                for x, y in ((0, 1), (1, 0)):                 # (across, along)
+                    lo, hi = max(p[y], q[y]), min(p[y + 2], q[y + 2])
+                    u, v = (p[x + 2], q[x]) if q[x] >= p[x + 2] else (q[x + 2], p[x])
+                    if hi - lo > at and 2 * at <= v - u < (self.lanes + 1.0) * at:
+                        for t in lo + at * (np.arange(int((hi - lo) / at)) + 0.5):
+                            out.append(tuple(np.array((c, t) if x == 0 else (t, c)) for c in (u, v)))
+        return out
+
+    def seen(self, U, V, k, ask, keep=True):
+        """clear, kept: the source's edge and the corners are asked of every part, each time the lines not asked yet alone"""
+        if not keep:
+            return self.clear(U, V, k, ask)
+        ok, known = self._seen.setdefault((k, U.tobytes(), V.tobytes()), (np.zeros(ask.shape, bool), np.zeros(ask.shape, bool)))
+        new = ask & ~known
+        if new.any():
+            ok |= self.clear(U, V, k, new)
+            known |= new
+        return ok
+
+    def boxed(self, U, V, b, k):
+        """through_box, kept for the corners among themselves and from the source's edge: every part asks them"""
+        if V is not self._nodes.get(k):
+            return through_box(U, V, b)
+        key = (k, U.tobytes() if U is not V else None, b)
+        if key not in self._boxed:
+            self._boxed[key] = through_box(U, V, b)
+        return self._boxed[key]
+
+    def between(self, src, P, to, Q, marks=()):
+        return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks)
+
+
+def across(A, B, S):
+    """[i, s]: does the straight from A[i] to B[i] cross segment S[s] (x0, y0, x1, y1): a point on the other's line is on its left, so that a
+    way that turns right on it crosses it once"""
+    c, d = S[None, :, :2], S[None, :, 2:]
+    a, b = A[:, None], B[:, None]
+    left = lambda p, q, r: (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0]) >= -1e-9       # noqa: E731
+    return (left(a, b, c) != left(a, b, d)) & (left(c, d, a) != left(c, d, b))
+
+
+def through_box(U, V, b, e=1e-6):
+    """[u, v]: the straight between them passes an inner point of box b"""
+    x0, y0, x1, y1 = b
+    d = V[None] - U[:, None]
+    t0, t1, miss = np.zeros(d.shape[:2]), np.ones(d.shape[:2]), np.zeros(d.shape[:2], bool)
+    for ax, lo, hi in ((0, x0 + e, x1 - e), (1, y0 + e, y1 - e)):
+        c, dd = np.broadcast_to(U[:, None, ax], miss.shape), d[..., ax]
+        flat = np.abs(dd) < 1e-12
+        miss |= flat & ~((c > lo) & (c < hi))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            ta, tb = (lo - c) / dd, (hi - c) / dd
+        t0 = np.where(flat, t0, np.maximum(t0, np.minimum(ta, tb)))
+        t1 = np.where(flat, t1, np.minimum(t1, np.maximum(ta, tb)))
+    return ~miss & (t1 - t0 > 1e-9)
+
+
+class Between:
+    """the ways from each point of P on the edge of part `src` to each of Q on that of part `to` (None: points of no part); `marks` [(box, layers)]: how many of them a way
+    passes"""
+
+    def __init__(self, W, src, P, to, Q, marks):
+        self.W, self.src, self.P, self.to, self.Q, self.marks, self._got = W, src, P, to, Q, list(marks), {}
+        self._key, self._pts = {}, {}
+
+    def own(self):
+        """[(part, box)] what is shut to a way of its own two parts: THEIR LATTICES -- it comes to an end from outside, as the lanes' route draws it; what
+        stands on the inside is asked of nobody. Where the two lie over each other, across a short gap, on the sides that face each other the pads alone"""
+        W = self.W
+        out = {r: tuple(W.boxes[r]) for r in (self.src, self.to) if r is not None}
+        if len(out) == 2:
+            (a, p), (b, q) = ((W.boxes[r], W.body[r]) for r in out)
+            if min(a[2], b[2]) - max(a[0], b[0]) > 1e-6 and min(a[3], b[3]) - max(a[1], b[1]) > 1e-6:
+                ax = max((0, 1), key=lambda k: max(p[k] - q[k + 2], q[k] - p[k + 2]))
+                for r, me, it in ((self.src, p, q), (self.to, q, p)):
+                    k = ax if me[ax] + me[ax + 2] > it[ax] + it[ax + 2] else ax + 2
+                    out[r] = tuple(me[k] if i == k else v for i, v in enumerate(out[r]))
+        return list(out.items())
+
+    def _ways(self, L, round_):
+        """(length [p, q], the last corner before q [p, q] or -1, the way to each corner: the corner before it [p, c], which marks it
+        passes [p, c, m]) on layer L"""
+        if (L, round_) in self._key:
+            self._last = self._key[L, round_]
+            return self._got[self._last]
+        W, k = self.W, self.W.like[L]
+        shut = self.own()
+        for r in W.boxes:
+            if r not in (self.src, self.to):
+                if round_:
+                    shut.append((r, W.grown(W.boxes[r], W.beside.bar)))
+                elif L in W.own[r]:
+                    shut.append((r, W.grown(W.body[r], W.beside.bar)))
+        # (a part whose own pads' boxes are the same shut or open is the same way: the layers alike share it)
+        key = (k, tuple(sorted(shut)))
+        self._last = self._key[L, round_] = key
+        if key in self._got:
+            return self._got[key]
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import dijkstra
+        P, Q, N = self.P, self.Q, W.nodes(k)
+
+        def leg(U, V, keep):
+            ok = np.ones((len(U), len(V)), bool)
+            for _r, b in shut:
+                ok &= ~W.boxed(U, V, b, k)
+            ok &= W.seen(U, V, k, ok, keep)
+            return np.where(ok, np.hypot(U[:, None, 0] - V[None, :, 0], U[:, None, 1] - V[None, :, 1]), np.inf)
+        many = len(P) > 1 or len(Q) > 1
+        pn, nn, nq, best = leg(P, N, many), leg(N, N, True), leg(N, Q, many), leg(P, Q, many)
+        np.fill_diagonal(nn, np.inf)
+        n = len(N)
+        G = np.full((n + len(P), n + len(P)), np.inf)
+        G[:n, :n], G[n:, :n] = nn, pn
+        i, j = np.nonzero(np.isfinite(G))
+        D, pre = dijkstra(csr_matrix((G[i, j], (i, j)), shape=G.shape), indices=np.arange(n, n + len(P)), return_predecessors=True)
+        D, pre = D[:, :n], pre[:, :n]
+        last = np.full(best.shape, -1, np.int32)
+        for p in range(len(P)):
+            x = D[p][:, None] + nq
+            c = x.argmin(0)
+            v = x[c, np.arange(len(Q))]
+            less = v < best[p] - 1e-9
+            best[p, less], last[p, less] = v[less], c[less]
+        self._got[key] = np.where(np.isfinite(best), best, NONE * 10), last, pre, N
+        return self._got[key]
+
+    def length(self, L, round_=False):
+        """[p, q] mm on layer L, NONE and more where there is no way"""
+        return self._ways(L, round_)[0]
+
+    def points(self, L, p, q, round_=False):
+        """[(x, y)] the turns of the way from p to q on layer L, both ends with it"""
+        x, last, pre, N = self._ways(L, round_)
+        if x[p, q] >= NONE:
+            return None
+        key = self._last, p, q
+        if key not in self._pts:
+            out, c = [self.Q[q]], int(last[p, q])
+            while 0 <= c < len(N):
+                out.append(N[c])
+                c = int(pre[p, c])
+            self._pts[key] = np.array([self.P[p], *out[::-1]])
+        return self._pts[key]
+
+    def crosses(self, L, pts):
+        """the passages on layer L a way by the turns `pts` goes through -- and, where it goes round a thing, that one of the thing's on whose
+        side its straight line there passes the thing's middle: by that the lanes' route takes the side, and with the thing right on
+        the line the two sides are the same length"""
+        S, _fit, things, _wide = self.W.passages(self.W.like[L])
+        if not len(S):
+            return frozenset()
+        got = set(np.nonzero(across(pts[:-1], pts[1:], S).any(0))[0].tolist())
+        if len(pts) > 2:
+            near = self.W.beside.bar / math.cos(math.pi / 8) + 0.05
+            for ring, mid, its in things:
+                on = [i for i in range(1, len(pts) - 1) if np.hypot(*(ring - pts[i]).T).min() < near]
+                if on:
+                    a, b = pts[on[0] - 1], pts[on[-1] + 1]
+                    got |= {g for g, o in its if across(a[None], b[None], np.array([[*mid, *o]]))[0, 0]}
+        return frozenset(got)
+
+    def drawn(self, L, p, q, round_=False, step=0.1):
+        """the same with a point every tenth of a millimetre"""
+        pts = self.points(L, p, q, round_)
+        if pts is None:
+            return None
+        out = [pts[:1]]
+        for a, b in zip(pts, pts[1:]):
+            n = max(1, int(math.ceil(np.hypot(*(b - a)) / step)))
+            out.append(a + (b - a) * (np.arange(1, n + 1) / n)[:, None])
+        return np.concatenate(out)
+
+    def passes(self, L):
+        """[p, q]: how many of the `marks` that stand on layer L the way there passes through"""
+        _x, last, pre, N = self._ways(L, False)
+        marks = [b for b, ls in self.marks if L in ls]
+        M = len(marks)
+        out = np.zeros(last.shape, np.int16)
+        if not M:
+            return out
+        n = len(N)
+        p, q = np.nonzero(last >= 0)
+        c = last[p, q]
+        # (the corners the ways there turn at, and each way's last leg, of all that end by the same one: no others are asked)
+        used, new = np.zeros(pre.shape, bool), np.zeros(pre.shape, bool)
+        new[p, c] = True
+        while new.any():
+            used |= new
+            p1, c1 = np.nonzero(new & (pre >= 0) & (pre < n))
+            new = np.zeros(pre.shape, bool)
+            new[p1, pre[p1, c1]] = True
+            new &= ~used
+        pc = np.nonzero(used & (pre >= 0))
+        back = pre[pc]
+        inner = back < n
+        at = np.where(inner[:, None], N[np.where(inner, back, 0)] if n else 0.0, self.P[pc[0]])
+        leg, of = np.unique(c.astype(np.int64) * last.shape[1] + q, return_inverse=True)
+        c2, q2 = np.divmod(leg, last.shape[1])
+        p0, q0 = np.nonzero(last < 0)
+        slot = np.full(pre.shape, -1)
+        slot[pc] = np.arange(len(back))
+        on = np.where(inner, slot[pc[0], np.where(inner, back, 0)], -1) if n else back
+        for m0 in range(0, M, 60):
+            # (a bit a mark: those on the leg that comes to a corner, then on the way there)
+            hop, tail = np.zeros(len(back) + 1, np.int64), np.zeros(len(leg), np.int64)
+            for m, b in enumerate(marks[m0:m0 + 60]):
+                hop[:-1] |= pairwise(at, N[pc[1]], b).astype(np.int64) << m
+                tail |= pairwise(N[c2], self.Q[q2], b, 1e-6).astype(np.int64) << m
+                out[p0, q0] += pairwise(self.P[p0], self.Q[q0], b, 1e-6)
+            for _ in range(256):
+                more = hop.copy()
+                more[:-1] |= hop[on]
+                if (more == hop).all():
+                    break
+                hop = more
+            v = hop[slot[p, c]] | tail[of]
+            for m in range(min(60, M - m0)):
+                out[p, q] += ((v >> m) & 1).astype(np.int16)
+        return out
+
+
+def pairwise(A, B, b, e=0.0):
+    """[i]: the straight from A[i] to B[i] passes an inner point of box b, `e` in from its sides"""
+    x0, y0, x1, y1 = b
+    d = B - A
+    t0, t1, miss = np.zeros(len(A)), np.ones(len(A)), np.zeros(len(A), bool)
+    for ax, lo, hi in ((0, x0 + e, x1 - e), (1, y0 + e, y1 - e)):
+        flat = np.abs(d[:, ax]) < 1e-12
+        miss |= flat & ~((A[:, ax] > lo) & (A[:, ax] < hi))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            u, v = (lo - A[:, ax]) / d[:, ax], (hi - A[:, ax]) / d[:, ax]
+        t0, t1 = np.where(flat, t0, np.maximum(t0, np.minimum(u, v))), np.where(flat, t1, np.minimum(t1, np.maximum(u, v)))
+    return ~miss & (t1 - t0 > 1e-9)

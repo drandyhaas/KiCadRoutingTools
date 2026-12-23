@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""The one search for a group's ends (awx/one_search.py): its ways, its shadows, its queue.
+
+  python3 tests/test_622_one_search.py
+
+1. the way search -- whole rows and columns settled at a time -- finds what a plain Dijkstra finds, to every point of
+   every layer, on lattices with shut points, shut steps, priced points and few via places; and each way traced back
+   costs what it was said to cost;
+2. what may not stand beside what is one rule read from both sides: where a's copper stands in b's shadow, b's stands in
+   a's -- tracks and vias, on a lattice whose offsets differ from row to row;
+3. a lane is ONE agent: whoever takes a point one of its ends needs puts the whole lane off, both ends, and every one
+   of its shadows goes with it;
+4. a lane between two others at both parts is given a place and a layer at which it crosses neither;
+5. two lanes that want one way come to an end: each put off costs more to put off again, and one takes another way;
+6. to put a party off is owed once: a way that runs beside it for a whole row pays its count once, as one that crosses it
+   does, and one whose pin already lies in its shadow pays it too;
+7. a lane flat at both ends on two layers changes between them, and holds the place of that via at one of its tips;
+8. what a lane crosses by the straight way under a part in front of its own, and by the order, is counted for every two edge
+   points at once as it is counted for one -- two in the very same place at an end cross nobody;
+9. a lane to a part behind another goes under that one through its own lattice, on a layer open there: past what stands in
+   it by the one gap there is, its copper in the way of others like any; and what it says it pays is what its way costs;
+10. where the lattice of the part in front lies over that of the part behind, the way passes from the one to the other at
+   the front row of the part behind;
+11. its end is drawn in from the rim no farther than a lane may still come to it past the via beside it;
+12. as many lanes go through a passage between things that stand as fit there: one more puts another off, the cheapest;
+13. what everybody's count and every place cost when the search settled comes back exactly after they were all set to one;
+14. no way under a part begins inside the box of the lane's own part;
+15. a ball with another part's pad of its own net under it has its via in the ball and nowhere else, where one fits there;
+16. no lane enters a layer of solid ground while the lanes settle, but one that has no other way; a rails' layer is none; after, it is open again;
+17. nor by a place with a blocked way ahead, then or after, but one that has no other;
+18. two that leave by the edge on one layer stand the lanes' pitch apart there, inside as near as copper may.
+"""
+import heapq
+import os
+import random
+import sys
+import types
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'awx'))
+import one_search as OS  # noqa: E402
+import lattice_ends as FL1  # noqa: E402
+import one_sides as OS1  # noqa: E402
+
+BAD, NCHK = [], [0]
+
+
+def check(what, ok, got=None):
+    NCHK[0] += 1
+    if not ok:
+        BAD.append(what)
+    print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def side(name, ni, nj, layers, x0=0.0, shut=(), cut=(), step=0.2, tt=((0, 0),), tv=(((0, 0),), ((0, 0),)), vv=((0, 0),), places=None):
+    """a lattice of unit steps: `shut` {(layer row, c)} no track there, `cut` {(layer row, c, way)} no step out of c that way"""
+    n, nl = ni * nj, len(layers)
+    go = np.full((4, nl, ni, nj), OS.SHUT)
+    for k, (a, b) in enumerate(OS.WAYS):
+        for r in range(nl):
+            for c in range(n):
+                i, j = divmod(c, nj)
+                if 0 < i < ni - 1 and 0 < j < nj - 1 and (r, (i + a) * nj + j + b) not in shut and (r, c, k) not in cut:
+                    go[k, r, i, j] = step
+    ok = np.zeros(n, bool)
+    for c in (places if places is not None else range(n)):
+        i, j = divmod(c, nj)
+        ok[c] = 0 < i < ni - 1 and 0 < j < nj - 1
+    edge = [i * nj + j for i in range(ni) for j in range(nj) if i in (0, ni - 1) or j in (0, nj - 1)]
+    return OS.Side(name, ni, nj, lambda c: (x0 + c // nj, c % nj), layers, layers, go, edge, np.zeros(n, np.int32),
+                   [[list(tt)]] * nl, [[list(tv[0 if r == 0 else 1])] for r in range(nl)], [list(vv)], lambda net: ok)
+
+
+# ---- 1. the ways
+rnd = random.Random(5)
+same = priced = True
+for _t in range(12):
+    ni, nj, L = rnd.randint(6, 14), rnd.randint(6, 14), ['P', 'Q', 'R'][:rnd.randint(2, 3)]
+    n = ni * nj
+    S = side('s', ni, nj, L, shut={(rnd.randrange(len(L)), rnd.randrange(n)) for _ in range(n // 3)},
+             cut={(rnd.randrange(len(L)), rnd.randrange(n), rnd.randrange(4)) for _ in range(n)})
+    T = np.array([[rnd.choice((0.0, 0.0, 0.3, 1.7)) for _ in range(n)] for _ in L])
+    V = np.array([rnd.choice((1.0, 1.4, OS.SHUT)) for _ in range(n)])
+    c0 = (ni // 2) * nj + nj // 2
+    start = [(c0, 0.0, [], [])]
+    D = S.reach(start, T, V)
+    # (the same by Dijkstra)
+    E = np.full((len(L), n), OS.SHUT)
+    E[0, c0] = 0.0
+    q = [(0.0, 0, c0)]
+    while q:
+        d, r, c = heapq.heappop(q)
+        if d > E[r, c] + 1e-12:
+            continue
+        i, j = divmod(c, nj)
+        for k, (a, b) in enumerate(OS.WAYS):
+            if S.go[k, r, i, j] < OS.NONE:
+                c2 = c + a * nj + b
+                x = d + S.go[k, r, i, j] + T[r, c2]
+                if x < E[r, c2] - 1e-12:
+                    E[r, c2] = x
+                    heapq.heappush(q, (x, r, c2))
+        if r == 0 and V[c] < OS.NONE and 0 < i < ni - 1 and 0 < j < nj - 1:
+            for r2 in range(1, len(L)):
+                if d + V[c] < E[r2, c] - 1e-12:
+                    E[r2, c] = d + V[c]
+                    heapq.heappush(q, (E[r2, c], r2, c))
+    same &= bool(np.abs(np.minimum(D, OS.NONE) - np.minimum(E, OS.NONE)).max() < 1e-5)
+    for r in range(len(L)):
+        for c in S.edge:
+            if D[r, c] < OS.NONE:
+                pts, v = S.trace(start, D, T, V, r, int(c))
+                x = sum(0.2 + T[r2, c2] if r1 == r2 else V[c1] for (r1, c1), (r2, c2) in zip(pts, pts[1:]))
+                priced &= pts[0] == (0, c0) and pts[-1] == (r, c) and abs(x - D[r, c]) < 1e-5
+check('1. every price is a plain Dijkstra\'s, on twelve made lattices', same)
+check('1. every way traced back to the edge starts at its ball and costs what it was said to cost', priced)
+
+# ---- 2. the shadows
+off = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))
+wide = tuple((a, b) for a in range(-2, 3) for b in range(-2, 3) if a * a + b * b <= 5)
+S = side('s', 16, 16, ['P', 'Q'], tt=off, tv=(wide, off), vv=wide)
+two = True
+for _t in range(300):
+    cu = []
+    for _ in range(2):
+        r, c = rnd.randrange(2), rnd.randrange(16 * 16)
+        cu.append(([(r, c)], None) if rnd.random() < 0.6 else ([], c))
+    hits = []
+    for (ta, va), (tb, vb) in (cu, cu[::-1]):
+        st, sv = S.shadow(tb, vb)
+        hits.append(any(r * S.n + c in set(st.tolist()) for r, c in ta) or (va is not None and va in set(sv.tolist())))
+    two &= hits[0] == hits[1]
+check('2. a stands in b\'s shadow exactly where b stands in a\'s', two)
+
+
+# ---- 3 .. 5. the queue
+def bus(nl, order_b, ni=12, nj=24, names=('F', 'B', 'I1', 'I2')):
+    """two parts side by side, `nl` lanes: pins in one column of each, at the second in the order `order_b`"""
+    A, B = side('A', ni, nj, names), side('B', ni, nj, names, x0=ni + 6.0)
+    at = lambda s, i, j: i * s.nj + j       # noqa: E731
+    lanes = []
+    for k in range(nl):
+        ends = []
+        for s, i, j in ((A, ni // 2, 3 + 2 * k), (B, ni // 2, 3 + 2 * order_b[k])):
+            ends.append((s, [(at(s, i, j), 0.0, [], [])], np.zeros(s.n)))
+        lanes.append(OS.Lane(f'L{k}', k + 1, ends, k + 1))
+    xa, xb = [A.xy(int(c)) for c in A.edge], [B.xy(int(c)) for c in B.edge]
+    run = np.array([[0.05 * (abs(p[0] - q[0]) + abs(p[1] - q[1])) for q in xb] for p in xa])
+    zero = lambda lane: [{L: np.zeros(len(s.edge)) for L in names} for s in (A, B)]       # noqa: E731
+    g = OS.Gap(A, B, {L: run for L in names}, zero, np.array([p[1] for p in xa], float), {L: np.array([p[1] for p in xb], float) for L in names})
+    return OS.Search([A, B], lanes, {l.key: g for l in lanes}, [l.key for l in lanes], log=lambda *a, **k: None), A, B
+
+
+Q, A, B = bus(3, [0, 1, 2])
+ok = Q.run()
+w = Q.way['L1']
+clean = all(s.Ct.min() >= 0 for s in (A, B))
+Q.off('L1')
+left = sum(int((s.Ct > 0).any()) and any('L1' in o for o in list(s.Ot.values()) + list(s.Ov.values())) for s in (A, B))
+check('3. three lanes laid; one put off takes both its ends and every shadow with it', ok and clean and not left and Q.way['L1'] is None, (ok, clean, left))
+
+Q, A, B = bus(5, [0, 3, 1, 2, 4])
+ok = Q.run()
+W = {k: (w_[3], w_[1]) for k, w_ in Q.way.items()}
+x = [(a, b) for a in W for b in W if a < b and W[a][1] == W[b][1] and (W[a][0][0] - W[b][0][0]) * (W[a][0][1] - W[b][0][1]) < 0]
+check('4. lanes whose pins stand in another order at the second part: every one laid, no two out of order on one layer', ok and not x, (ok, x, W))
+
+Q, A, B = bus(2, [0, 1])
+Q.lanes['L1'].ends = [(s, [(st[0][0] - 1, 0.0, [], [])], m) for s, st, m in Q.lanes['L1'].ends]      # (the point beside the other's)
+ok = Q.run()
+n = sum(bool(Q.foes(k, Q.way[k], Q.cu[k][0])) for k in Q.way)
+check('5. two lanes from neighbouring points that want one row: both laid, neither in the other\'s shadow', ok and not n, (ok, n))
+
+# ---- 6. what putting a party off costs
+S = side('s', 9, 30, ['P', 'Q'], tt=off, tv=(wide, off), vv=wide)
+tr = [(0, 4 * 30 + j) for j in range(5, 25)]
+S.lay_on('a', (tr, None, 'a', S.shadow(tr, None)), 1, 7.0)
+T, E = np.zeros((2, S.n)), (S.Pe, S.Pt[:S.n])
+price = lambda c0, c1: float(S.reach([(c0, 0.0, [], [])], T, np.full(S.n, OS.SHUT), one=True, E=E)[0][c1])       # noqa: E731
+got = [price(5 * 30 + 9, 7 * 30 + 9), price(5 * 30 + 9, 5 * 30 + 20)]      # (straight out of it; along, to a point in it)
+S.out.add(5 * 30 + 9)
+stick = price(5 * 30 + 9, 7 * 30 + 9)      # (the same pin where a track sticks out of its pad there: it stands in the shadow itself)
+S.out.clear()
+S.go[:, 0, 1:4] = S.go[:, 0, 6:] = OS.SHUT          # (its row and the one beside it alone are open)
+S.go[1, 0, 1] = S.go[0, 0, 5] = 0.2
+got += [price(5 * 30 + 2, 5 * 30 + 27), price(5 * 30 + 9, 5 * 30 + 27), price(5 * 30 + 9, 6 * 30 + 9)]
+S.lay_on('a', (tr, None, 'a', S.shadow(tr, None)), -1, 7.0)
+want = [0.2 * 2, 0.2 * 11 + 7.0, 0.2 * 25 + 7.0, 0.2 * 18 + 7.0, 0.2]
+check('6. beside a party for a whole row its count once, from a pin in its shadow too, nothing where the way leaves it at once', np.allclose(got, want) and not S.Pe.any() and not S.Ce.any(), (got, want))
+check('6. ...and a pin whose track end sticks out of its pad there pays it wherever it goes', np.isclose(stick, 0.4 + 7.0), stick)
+
+# ---- 7. a change of layer between the two ends
+A, B = side('A', 12, 24, ('F', 'B', 'I1')), side('B', 12, 24, ('B', 'F', 'I1'), x0=18.0)
+ends = [(s, [(6 * 24 + 9, 0.0, [], [])], np.zeros(s.n)) for s in (A, B)]
+xa, xb = [A.xy(int(c)) for c in A.edge], [B.xy(int(c)) for c in B.edge]
+run = np.array([[0.05 * (abs(p[0] - q[0]) + abs(p[1] - q[1])) for q in xb] for p in xa])
+zero = lambda lane: [{L: np.zeros(len(s.edge)) for L in s.lay} for s in (A, B)]       # noqa: E731
+order = np.array([p[1] for p in xa], float), {L: np.array([p[1] for p in xb], float) for L in B.lay}
+
+
+def two(tip, shut=(), free=True):
+    """a search of one lane whose change may stand at `tip`; the first pair of points asked for refused where `shut` is a list"""
+    no = np.zeros(run.shape)
+
+    def sure(lane, e, Ls, k, a, b):
+        shut.append((a, b))
+        if len(shut) == 1:
+            no[a, b] = OS.SHUT
+            return None
+        return {k: e[k][0][-1][1]}, free
+    g = OS.Gap(A, B, {L: run for L in B.lay}, zero, *order, change=lambda lane, k, now=True: no + (0.5 if k == tip else OS.SHUT), sure=sure)
+    Q = OS.Search([A, B], [OS.Lane('L', 1, ends, 1)], {'L': g}, ['L'], log=lambda *a, **k: None)
+    Q.pen, Q.cu = True, {}
+    return Q, Q.ask('L')
+
+
+for tip, s, on in ((0, A, 'B'), (1, B, 'F')):
+    asked = []
+    Q, w = two(tip, asked)
+    Q.set_('L', w)
+    c = w[2][tip][0][-1][1]
+    check(f'7. ...at the {("source", "part")[tip]}\'s tip: the pair of points refused not asked for again, the via\'s place held there, the lane on {on} between',
+          w[1] == ('F', 'B') and w[2][0][1] is None and w[2][1][1] is None and len(asked) == 2 and asked[0] != asked[1] and w[5]['via'] == {tip: c}
+          and 'L' in s.at_via[c] and w[5]['on'] == (on,) and w[5]['dive'] == 1.0, (w[1], asked, w[5]))
+    Q.off('L')
+g = Q.gap_of['L']
+check('7. ...two that cannot leave one layer, or one across a short gap, out of order on it are in each other\'s way; else the cheaper of their dives is paid',
+      [g.weight((0, 0, a, u), (0, 0, b, v), 9.0) for a, b, u, v in ((None, None, False, False), (None, 12.0, False, False), (2.0, 12.0, False, False), (2.0, 1.0, False, True))]
+      == [9.0, 12.0, 2.0, 9.0] and g.weight((0, 0, None, False), (0, 0, None, False)) == g.must)
+
+# ---- 8. crossed under a part in front
+g.front_b = {L: np.array([rnd.random() < 0.5 for _ in xb]) for L in B.lay}
+g.behind = {L: np.array([np.nan if f or rnd.random() < 0.3 else rnd.randrange(24) + 0.5 for f in g.front_b[L]]) for L in B.lay}
+others = {'F': [(rnd.randrange(24) + 0.25, rnd.randrange(24) + 0.75, rnd.random() < 0.5) for _ in range(9)], 'B': [(3.25, 9.75, True)]}
+X, bad = g.taut(('F',), 'F', others), 0
+for a in range(len(xa)):
+    for b in range(len(xb)):
+        n = sum(k != goes and (x - x2) * (y - y2) < 0 for _L, (x, y, k) in g.place(('F',), 'F', a, b) for x2, y2, goes in others['F'])
+        bad += abs(n * g.under - X[a, b]) > 1e-9
+check('8. lanes crossed by the straight way: all at once as one by one', not bad and X.max() > 0, bad)
+others = {'F': [(float(rnd.randrange(24)), float(rnd.randrange(24)), rnd.choice((None, 2.0, 12.0)), False, 9.0) for _ in range(12)]}     # (on edge points' own places)
+X, bad = g.crossings(('F',), g.ob['F'], 1.0, others), 0
+for a in range(len(xa)):
+    for b in range(len(xb)):
+        n = sum(g.weight((0, 0, 1.0, False), its, pay) for *its, pay in others['F'] if (g.oa[a] - its[0]) * (g.ob['F'][b] - its[1]) < 0)
+        bad += abs(n - X[a, b]) > 1e-9
+check('8. ...lanes out of order: the same, ties and all', not bad and X.max() > 0, bad)
+
+# ---- 9. under a part in front, through its lattice
+A, C, B = (side(n, 12, 24, ('F', 'B', 'I1'), x0=x, tt=off, tv=(wide, off), vv=wide) for n, x in (('A', 0.0), ('C', 14.0), ('B', 27.0)))
+gap = 15
+for j in range(24):                 # (a wall of others' vias across it, but for one gap)
+    if abs(j - gap) > 1:
+        C.go[:, :, 5, j] = C.go[0, :, 4, j] = C.go[1, :, 6, j] = OS.SHUT
+face = lambda s, i: [int(c) for c in s.edge if c // s.nj == i and 0 < c % s.nj < s.nj - 1]          # noqa: E731
+pt = lambda s, cs: np.array([s.xy(c) for c in cs], float)              # noqa: E731
+into, out = face(C, 0), face(C, 11)
+way = lambda P, Q, k: k * np.hypot(P[:, None, 0] - Q[None, :, 0], P[:, None, 1] - Q[None, :, 1])         # noqa: E731
+pa, pb = pt(A, A.edge), pt(B, B.edge)
+link = np.where((np.abs(pb[None, :, 0] - 27.0) < .1) & (np.abs(pt(C, out)[:, None, 1] - pb[None, :, 1]) < .1), 0.1, OS.SHUT)
+t = OS.Through(C, into, pt(C, into)[:, 1], {'I1': way(pa, pt(C, into), 0.05)}, out, {'I1': link})
+run = {L: np.full((len(pa), len(pb)), OS.SHUT) for L in B.lay}             # (no way round)
+g = OS.Gap(A, B, run, lambda lane: [{L: np.zeros(len(s.edge)) for L in s.lay} for s in (A, B)], pa[:, 1], {L: pb[:, 1] for L in B.lay}, thru=[t])
+lane = OS.Lane('L', 1, [(s, [(6 * 24 + 6, 0.0, [], [])], np.zeros(s.n)) for s in (A, B)], 1)
+Q = OS.Search([A, B, C], [lane], {'L': g}, ['L'], log=lambda *a, **k: None)
+Q.pen, Q.cu = True, {}
+w = Q.ask('L')
+Q.set_('L', w)
+u = w[5]['thru']
+rows = [c for r, c in u[1] if c // 24 == 5]
+check('9. the lane goes under by the gap, on its layer, in at the near face and out at the far one', w[1] == ('I1', 'I1') and len(rows) == 1 and abs(rows[0] % 24 - gap) <= 1
+      and all(r == C.row['I1'] for r, _c in u[1]) and u[1][0][1] in into and u[1][-1][1] in out and w[3][1] == t.at[u[2]], (w[1], u[1]))
+check('9. ...its copper stands in the way of others there, and is gone with it; its price is what its way costs',
+      'L' in C.Ot.get(C.row['I1'] * C.n + rows[0], ()) and abs(Q.own('L') - w[0]) < 1e-6 and (Q.off('L'), not C.Ct.any())[1], (w[0],))
+
+# (its piece between the two parts stands on no lattice: another's there is asked for it too)
+Q.set_('L', w)
+po, pq, bars = pt(C, out), pb, (0.3, 0.4, 0.4, 0.5)
+t.line = lambda o, b: [tuple(po[o] + (pq[b] - po[o]) * k / 20) for k in range(21)]
+t.sides = [(C, bars, np.array([C.xy(i * C.nj)[0] for i in range(C.ni)]), np.array([C.xy(j)[1] for j in range(C.nj)]))]
+Q.off('L')
+Q.set_('L', w)
+mine = Q.loose('L', w)
+x, y = mine[0][1][len(mine[0][1]) // 2]
+Q.others['z'] = types.SimpleNamespace(net=99)
+Q.p['z'], Q.off_grid['z'] = 7.0, [('I1', np.array([(x, y - 0.4), (x, y + 0.4), (x, y)]), None, bars)]
+seen = Q.in_way('L', w)
+Q.off('L')
+w2 = Q.ask('L')
+check('9. ...and another\'s copper between the two parts, on no lattice, is seen, and paid for or gone round', seen == {'z'} and
+      (abs(w2[0] - w[0] - 7.0) < 1e-6 or w2[5]['thru'][3] != w[5]['thru'][3] and not Q.meets(Q.loose('L', w2), 'L')) and 'L' not in Q.off_grid, (seen, w[0], w2[0]))
+
+# (two lattices a tenth of a millimetre a step: the front part's rows run 1.4 mm into those of the part behind, or end short of them)
+class Lat:
+    ni, nj, pitch = 30, 30, 0.1
+
+
+for deep, want in ((1.4, 20), (-0.5, 0)):
+    top = 30 * 0.1 - 0.1 - deep       # (the part behind begins here, and is wider by ten steps to the right)
+    box = (1.0, top, 5.0, top + 3.0)
+    pb_ = np.array([(1.0 + 0.1 * k, top) for k in range(41)])
+    got = OS1.where_they_meet(Lat, lambda q: (0.1 * q[0] + 0.03, 0.1 * q[1] + 0.03), box, pb_)
+    front = [q for _c, q in got if q[0] * 0.1 + 0.03 >= 1.0]        # (the rest: round its corner)
+    rows = {q[1] for q in front}
+    check(f'10. a part {deep:+.1f} mm over the one behind it: the way passes from lattice to lattice at that one\'s front row',
+          len(front) in ((18, 19, 20) if want else (0,)) and len(got) - len(front) <= 3 and len(rows) == (1 if want else 0)
+          and all(top - 0.1 <= 0.1 * r + 0.03 < top for r in rows), got[:4])
+
+# (straight down to a row two steps inside the rim, another net's via 0.4 mm to its right, level with that row)
+way = [(0.0, 0.1 * k) for k in range(8)]
+tip = lambda vias: round(FL1.drawn_in(way, (0, 1), 2, vias, 0.375)[-1][1], 6)        # noqa: E731
+check('11. drawn in two steps where nothing stands beside it, or a via that shut its side at the rim already; not level with a via beside it',
+      (tip([]), tip([(0.4, 0.66)]), tip([(0.4, 0.5)]), tip([(-0.4, 0.5)])) == (0.5, 0.5, 0.7, 0.7), (tip([]), tip([(0.4, 0.66)]), tip([(0.4, 0.5)]), tip([(-0.4, 0.5)])))
+
+# (a passage two lanes fit in: the third puts off the one that costs least; one it does not use, or with room, nobody)
+
+there = lambda *g: ('F', 0, 0, 0, 0, {'mid': ('F', False, 0.0, (), {('F', i): 2 for i in g})})        # noqa: E731
+fake = types.SimpleNamespace(lanes={k: OS.Lane(k, 0, [], 0) for k in 'abcd'}, way={'a': there(1), 'b': there(1, 2), 'c': None, 'd': there(2)}, p={'a': 3.0, 'b': 5.0, 'd': 1.0})
+check('12. a full passage: the one that costs least is put off; with room in it, nobody', OS.Search.full(fake, {('F', 1): 2}, 'c') == {'a'} and OS.Search.full(fake, {('F', 1): 3}, 'c') == set()
+      and OS.Search.full(fake, {('F', 1): 2}, 'a') == set() and OS.Search.full(fake, {('F', 1): 1}, 'c') == {'a', 'b'} and OS.Search.full(fake, {}, 'c') == set())
+
+# (the counts as the search left them, put back after every one was set to one: the prices of every place to the digit)
+Q.set_('L', w)
+Q.pen = True
+Q.forget(1.0)
+Q.off('L')
+Q.p['L'] = 5.0
+Q.set_('L', w)
+for s_ in Q.sides:
+    s_.Ht[:] = np.arange(len(s_.Ht)) % 3
+had = [tuple(v.copy() for v in (s_.Pt, s_.Pv, s_.Pe, s_.Pw, s_.Ht, s_.Hv)) for s_ in Q.sides]
+Q.settle()
+Q.forget(1.0)
+gone = any(not np.allclose(a_, b_) for s_, h_ in zip(Q.sides, had) for a_, b_ in zip((s_.Pt, s_.Pv, s_.Pe, s_.Pw, s_.Ht, s_.Hv), h_))
+Q.recall()
+back = all(np.allclose(a_, b_) for s_, h_ in zip(Q.sides, had) for a_, b_ in zip((s_.Pt, s_.Pv, s_.Pe, s_.Pw, s_.Ht, s_.Hv), h_))
+check('13. the counts and the places\' prices the search settled at come back exactly', gone and back and Q.p['L'] == 5.0 and Q.cu['L'][1] == 5.0, (gone, back, Q.p['L']))
+
+check('14. a way in under a part from inside the box of the lane\'s own part is none: inside, on its edge, outside', OS1.within([(133.8, 97.7), (128.0, 97.7), (133.8, 95.0)], (128.0, 96.38, 135.0, 103.38)).tolist() == [True, False, False])
+
+# (a round ball and a termination's pad on the other face, under it or a millimetre off)
+from types import SimpleNamespace as NS  # noqa: E402
+
+ball = NS(pad_number='J7', size_x=0.35, size_y=0.35, global_x=1.2, global_y=1.2, layers=['F.Cu'], drill=0, rect_rotation=0, shape='circle')
+part = NS(ball={"J7": (3, 3)}, m=2, step=0.05, near=None, pat_site=lambda b: (b[0] + 1, b[1] + 1))
+
+
+def places(off, fits=True):
+    q = NS(pad_number='1', size_x=0.54, size_y=0.64, global_x=1.3 + off, global_y=1.25, layers=['B.Cu'], drill=0, rect_rotation=0, shape='rect')
+    s_ = NS(R=part, ni=7, nj=7, n=49, cut0=np.zeros(49, int), free0=np.ones(49, bool), place=lambda net: np.array([fits or c != 24 for c in range(49)]))
+    return OS1.lane_end(s_, ball, NS(net_id=5, pads=[ball, q]), 0.45)[1]
+
+
+only = [np.flatnonzero(m_ < OS.NONE).tolist() for m_ in (places(0.0), places(1.0), places(0.0, fits=False))]
+check('15. a pad of its net under the ball: the via in the ball and nowhere else; none under it, or no room for a via there: any place', only[0] == [24] and len(only[1]) == len(only[2]) == 49
+      and places(0.0)[24] == 0.0, only)
+
+# ---- 16. the layer everybody likes best is ground's; L2 has no other
+Q, A, B = bus(3, [0, 1, 2], names=('F', 'B', 'G'))
+g, at = Q.gap_of['L0'], {}
+g.ground = OS1.solid_ground({'F': '-', 'B': '-', 'G': 'gnd'})
+g.front = lambda lane: [{L: np.full(len(s_.edge), 0.0 if L == 'G' else OS.SHUT if lane.key == 'L2' else 3.0) for L in ('F', 'B', 'G')} for s_ in (A, B)]
+set0 = Q.set_
+Q.set_ = lambda k, w, *a: (at.setdefault((k, g.shut), set()).update(w[1]), set0(k, w, *a))[1]
+ok = Q.run()
+check('16. while they settle none on the ground\'s layer but the one with no other way; after, those too for whom it is cheaper', ok and at[('L0', True)] | at[('L1', True)] <= {'F', 'B'} and at[('L2', True)] == {'G'}
+      and Q.way['L0'][1] == ('G', 'G') and not g.shut, (ok, at))
+check('16. ...a rails\' layer is no solid ground, and where every layer is a plane\'s none is', OS1.solid_ground({'F': '-', 'G': 'gnd', 'V': 'pwr'}) == {'G'} and not OS1.solid_ground({'G': 'gnd', 'V': 'pwr'}))
+
+# ---- 17. straight out of either part everything is blocked for L1 on the layer it likes best; L2 has nothing else
+Q, A, B = bus(3, [0, 1, 2], names=('F', 'B', 'G'))
+g, at = Q.gap_of['L0'], {}
+g.front = lambda lane: [{L: np.full(len(s_.edge), 0.0 if L == 'G' else OS.SHUT if lane.key == 'L2' else 60.0) for L in ('F', 'B', 'G')} for s_ in (A, B)]
+g.blocked = lambda lane: [{L: np.full(len(s_.edge), L == 'G' and lane.key != 'L0') for L in ('F', 'B', 'G')} for s_ in (A, B)]
+set0 = Q.set_
+Q.set_ = lambda k, w, *a: (at.setdefault(k, set()).update(w[1]), set0(k, w, *a))[1]
+ok = Q.run()
+check('17. a place with a blocked way ahead is no lane\'s, whatever another costs, but one\'s that has no other', ok and at['L0'] == {'G'} and at['L1'] <= {'F', 'B'} and at['L2'] == {'G'}, (ok, at))
+
+# ---- 18. a lattice of 0.2 mm: the points beside one on the edge are nearer than a pitch of 0.225, the ones after them not
+S = side('s', 9, 30, ['P', 'Q'], step=0.2)
+S.xy = lambda c: (0.2 * (c // 30), 0.2 * (c % 30))
+S.abreast(0.225)
+e_, in_ = 4 * 30, 4 * 30 + 5                                       # (a point of the edge, one inside)
+st = [S.shadow([(1, c_)], None)[0].tolist() for c_ in (e_, in_)]
+check('18. a track that ends on the edge keeps the points beside it there, on its layer, and none inside', {270 + e_ - 30, 270 + e_ + 30} <= set(st[0]) and 270 + e_ - 60 not in st[0] and st[1] == [270 + in_], st)
+S.abreast(0.2)
+check('18. ...where the lattice\'s own step is the pitch and more, nothing', not S.rim)
+
+print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
+sys.exit(1 if BAD else 0)

@@ -2063,18 +2063,11 @@ python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=
   neither can leave, an end that cannot be laid. Unpriced, the lanes of a bus
   that leaves the far side of a shared array rode round it past every lane
   of the others (`tests/test_622_lattice_bus_meetings.py`).
-- **Each end's front is told to the bus's own solve** (`told_front`), as the
-  standard model tells it. For an end on a via, the layers its exit's front
-  reads clear on (the plan's `end_layers`: the solve keeps that end off
-  every other layer; none clear, nothing is told). For a single lane's
-  surface end with room for a via before what blocks its front, the front's
-  span (the plan's `front`: the solve's layer cut there, from its first
-  plan). The lattice read those fronts for its own prices and wrote neither
-  down, so the solve took ends onto layers with a part's pads in front of
-  them and learned each one from a round of its loop. Told, a 45-net bus's
-  solve took 19 s for 32 and planned 25 changes of layer for 31; its second
-  loop passed in its first round where both had stopped on findings at its
-  ends, and it was laid with 52 vias for 58.
+- **Each end's front is told to the bus's own solve** (`told_front`): for an
+  end on a via, the layers no part blocks so near before its exit that no via
+  fits between (the plan's `end_layers`: the solve keeps that end off every
+  other layer; none open, nothing is told). What stands farther ahead is not
+  told: the search measured the lane's way past it.
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test): the sites its lesson names are left to that pad's own net and
   the field is laid again, at most three times. A lesson only restricts a
@@ -2165,6 +2158,49 @@ What it does not do yet:
 - Its own time on a large shared array: the five orders are each searched
   whole, the fifth after the first four, and most of what is left of a
   search is the price of a lane's end, asked exit by exit in Python.
+
+#### One search for a whole group (`one_search.py`)
+
+A group whose parts all stand on lattices is laid by ONE SEARCH: every lane
+of every bus with both its ends, every pair as one party of two legs, every
+other ball and pin that needs copper, and every pad of another part in the
+area -- a decoupling capacitor's beneath the array, a termination's, a
+reference's -- wait in ONE QUEUE. Nobody is laid first and nobody is a
+special case after.
+
+- **The search** (`one_search.Search`). First everybody takes its cheapest
+  way, sharing allowed and dearer round by round; then they are laid in turn.
+  A party takes the cheapest copper it can have as things stand, and whoever
+  is in its way is put off whole and waits its turn; putting a party off
+  costs how often it has had to be placed, so one with few ways comes to
+  hold what it needs. Then the whole is made cheaper by the same moves, each
+  kept only where the whole costs less. Its worth is told in vias
+  (`one_sides.worth_of`), and a field that leaves something out says what.
+- **What a part must give** (`one_search.Side`, built by
+  `one_sides.read_array`): points, steps, via places, and what may not stand
+  beside what. The search never asks what kind of part it is: a ball array, a
+  row part and a run of small two-pad parts (`part_rows.py`) are the same to
+  it.
+- **Between two parts** (`one_search.Gap`, `lane_ways.py`,
+  `round_room.py`): a lane's two ends, its layer and its place in the bus's
+  order are chosen together, by the length of the way past what stands there,
+  the passages it takes and how many lanes fit them, and whether a change of
+  layer has a place (`change_places.py`). Two lanes of two buses cross where
+  their ways meet as drawn (`one_buses.py`).
+- **Pairs** (`one_pairs.py`): the two legs walk side by side, each with a way
+  of its own between its own two places. Pairs are those the names say and
+  those the project declares by net class (`net_queries.board_class_pairs`),
+  spaced and drawn as their class asks (`pair_legs.py`).
+- **The other parties** (`one_parties.py`, `pad_agents.py`): a ball of a
+  poured net wants a via on its pour, one of a net no pour joins a way on from
+  that via too; a pad may walk to a via's place along the lattice, share a
+  ball's via, or hang on its own net's lane. A ball let out flat into a pocket
+  the lanes close takes a via instead (`one_sides.shut_outside`).
+- **Four orders at once**, each in a process of its own, a fifth only where
+  none of the four lays everybody (`lattice_group._measure_starts`); the
+  sight lines are read once for all of them. Laid again with a site more kept
+  or ruled out, the search goes on from the ways it left
+  (`Search.go_on`).
 
 #### A row part's lattice (`qfn_lattice.py`, opt-in)
 

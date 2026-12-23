@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""A differential pair as one party of the one search (awx/one_pairs.py).
+
+  python3 tests/test_622_one_pairs.py
+
+1. where the other leg stands beside a place on the rim: on its face, the fewest steps that keep the legs apart; and the hand: the side of
+   the way P has N on, leaving and arriving alike for a pair that runs straight through;
+2. with nobody there the pair leaves either part by two neighbouring places on one face and one layer, its hand the same at both, and what
+   it says it pays is what its way costs;
+3. its two legs do not stand in one another's shadow: where each by itself would take the one way there is, one goes round;
+4. ...and where there is room for one alone, the pair has no way there;
+5. two parts that hold its balls the other way round: a change of sides costs the pair's dive, twice a lane's, and in a short gap there is
+   none: the legs go round one another at an end;
+6. its copper is one piece: put off once, both legs gone; who crosses both legs owes it one count; and it stands on both nets;
+7. in the queue: a pair between two lanes at both parts is laid across neither;
+8. in a passage between things that stand it takes the room of its two tracks;
+9. deep in an array its two legs walk side by side to the rim, round a corner too: every step one of the lattice's, never nearer than they
+   may stand, the price what the steps cost; by itself a leg runs only from its ball to the other's side, and that has its price;
+10. a pad of its second leg's net is served by that leg's via, and its copper is in the way of the first leg alone.
+"""
+import os
+import sys
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'awx'))
+import one_pairs as OP  # noqa: E402
+import one_search as OS  # noqa: E402
+
+BAD, NCHK = [], [0]
+
+
+def check(what, ok, got=None):
+    NCHK[0] += 1
+    if not ok:
+        BAD.append(what)
+    print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+NEXT = ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1))
+
+
+def side(name, ni, nj, layers, x0=0.0, shut=(), h=0.4):
+    """a lattice of steps of `h` mm, a track's shadow on its own points and via's on the next ones too; `shut` {(row, c)}"""
+    n, nl = ni * nj, len(layers)
+    go = np.full((4, nl, ni, nj), OS.SHUT)
+    for k, (a, b) in enumerate(OS.WAYS):
+        for r in range(nl):
+            for c in range(n):
+                i, j = divmod(c, nj)
+                if 0 < i < ni - 1 and 0 < j < nj - 1 and (r, (i + a) * nj + j + b) not in shut:
+                    go[k, r, i, j] = 0.05
+    ok = np.zeros(n, bool)
+    for c in range(n):
+        i, j = divmod(c, nj)
+        ok[c] = 0 < i < ni - 1 and 0 < j < nj - 1
+    edge = [i * nj + j for i in range(ni) for j in range(nj) if i in (0, ni - 1) or j in (0, nj - 1)]
+    return OS.Side(name, ni, nj, lambda c: (x0 + h * (c // nj), h * (c % nj)), layers, layers, go, edge, np.zeros(n, np.int32),
+                   [[[(0, 0)]]] * nl, [[list(NEXT)] for r in range(nl)], [list(NEXT)], lambda net: ok)
+
+
+def face(s, c):
+    i, j = divmod(int(c), s.nj)
+    return 'W' if i == 0 else 'E' if i == s.ni - 1 else 'S' if j == 0 else 'N'
+
+
+OUT = {'W': (-1, 0), 'E': (1, 0), 'S': (0, -1), 'N': (0, 1)}
+
+
+def hand(d, p, n, arriving):
+    d = (-d[0], -d[1]) if arriving else d
+    c = d[0] * (p[1] - n[1]) - d[1] * (p[0] - n[0])
+    return 0 if abs(c) < 1e-9 else 1 if c > 0 else -1
+
+
+def walk(s, e, apart=0.23, most=0.59, single=0.01):
+    xy, f = [s.xy(int(c)) for c in s.edge], [face(s, c) for c in s.edge]
+    return OP.Walk(s, apart, most, single, lambda i, j: hand(OUT[f[i]], xy[i], xy[j], e == 1) if f[i] == f[j] else 0)
+
+
+def bus(pins, ni=12, nj=16, names=('F', 'B', 'I1'), shutA=(), shutB=(), short=False, singles=(), single=0.01):
+    """two parts side by side, a pair with its balls at pins = ((P, N) at A, (P, N) at B) (i, j), and single lanes [(at A, at B)]"""
+    A, B = side('A', ni, nj, names, shut=shutA), side('B', ni, nj, names, x0=0.4 * ni + 2.0, shut=shutB)
+    end = lambda s, q: (s, [(q[0] * s.nj + q[1], 0.0, [], [])], np.zeros(s.n))      # noqa: E731
+    P, N = [end(A, pins[0][0]), end(B, pins[1][0])], [end(A, pins[0][1]), end(B, pins[1][1])]
+    lanes = [OP.Pair('D_N', 1, P, 1, OP.Leg('D_P', 2, N, 2), [walk(A, 0, single=single), walk(B, 1, single=single)], 2.07)]
+    lanes += [OS.Lane(f'L{k}', 3 + k, [end(A, a), end(B, b)], 3 + k) for k, (a, b) in enumerate(singles)]
+    xa, xb = [A.xy(int(c)) for c in A.edge], [B.xy(int(c)) for c in B.edge]
+    run = np.array([[0.05 * float(np.hypot(p[0] - q[0], p[1] - q[1])) for q in xb] for p in xa])
+    zero = lambda lane: [{L: np.zeros(len(s.edge)) for L in names} for s in (A, B)]       # noqa: E731
+    g = OS.Gap(A, B, {L: run for L in names}, zero, np.array([p[1] for p in xa], float), {L: np.array([p[1] for p in xb], float) for L in names}, short=short)
+    Q = OS.Search([A, B], lanes, {q.key: g for q in lanes}, [q.key for q in lanes], log=lambda *a, **k: None)
+    Q.cu = {}
+    return Q, A, B
+
+
+# ---- 1
+A = side('A', 12, 16, ('F', 'B'))
+nb = walk(A, 0)
+w = [k for k, c in enumerate(A.edge) if face(A, c) == 'W' and A.xy(int(c))[1] > 2.0][0]
+xy = lambda k: A.xy(int(A.edge[k]))         # noqa: E731
+got = {h: [xy(nb.rim[h][1][w])] if nb.rim[h][0][w] >= 0 else [] for h in (1, -1)}
+check('1. one neighbour on either side of it, a step off, on its own face', all(len(v) == 1 and v[0][0] == xy(w)[0] and abs(abs(v[0][1] - xy(w)[1]) - 0.4) < 1e-9 for v in got.values())
+      and got[1][0] != got[-1][0], (xy(w), got))
+# (leaving east with N below P, arriving at a west face with N below P: straight through, the same hand)
+check('1. the hand is the same for a pair that runs straight through, the other for one that does not', hand((1, 0), (0, 1), (0, 0), False) == hand((-1, 0), (9, 1), (9, 0), True) == 1
+      and hand((1, 0), (0, 1), (0, 0), False) == -hand((-1, 0), (9, 0), (9, 1), True))
+
+
+def ends(Q, w):
+    A, B = Q.gap_of['D_N'].A, Q.gap_of['D_N'].B
+    leg, places, hs = w[5]['leg'][:3]
+    return [(s.xy(int(s.edge[a])), s.xy(int(s.edge[b]))) for s, a, b in zip((A, B), w[4], places)], hs, leg
+
+
+# ---- 2
+Q, A, B = bus((((5, 8), (5, 6)), ((6, 8), (6, 6))))
+w = Q.ask('D_N')
+at, hs, leg = ends(Q, w)
+Q.set_('D_N', w)
+check('2. it leaves either part by two neighbouring places on one layer, the hand the same at both', all(abs(np.hypot(p[0] - q[0], p[1] - q[1]) - 0.4) < 1e-9 for p, q in at) and hs[0] == hs[1]
+      and w[1][0] == w[1][1] and all(l_[0][-1][0] == e_[0][-1][0] for l_, e_ in zip(leg, w[2])), (at, hs, w[1]))
+check('2. ...and its price is what its way costs', abs(w[0] - Q.own('D_N')) < 1e-6 and abs(Q.alone('D_N') - w[0]) < 1e-6, (w[0], Q.own('D_N'), Q.alone('D_N')))
+
+# ---- 3, 4: at A one corridor of `wide` points leads east out of a closed room, both balls in it, on the only layer there is
+for wide, there in ((2, True), (1, False)):
+    ni, nj = 12, 16
+    keep = {(i, j) for i in range(2, 7) for j in range(5, 12)} | {(i, 8 + k) for i in range(7, ni) for k in range(wide)}
+    shut = {(r, i * nj + j) for r in range(3) for i in range(ni) for j in range(nj) if (i, j) not in keep or r > 0}
+    Q, A, B = bus((((3, 8), (5, 8)), ((6, 8), (6, 6))), shutA=shut)
+    w = Q.ask('D_N')
+    if there:
+        cu = Q.legs_copper('D_N', w)
+        tr = [{(r, c) for r, c in t} for s, (t, v, _n, _sh) in cu if s is A]
+        check('3. two balls in line before a way of two tracks: the legs leave side by side, one round the other', len(tr) == 2 and tr[0] and tr[1] and not tr[0] & tr[1], [len(t) for t in tr])
+    else:
+        check('4. a way of one track is no pair\'s', w is None, w)
+
+# ---- 5: B holds the balls the other way round
+for short in (False, True):
+    Q, A, B = bus((((5, 8), (5, 6)), ((6, 6), (6, 8))), short=short)
+    w = Q.ask('D_N')
+    at, hs, leg = ends(Q, w)
+    Q.set_('D_N', w)
+    g = Q.gap_of['D_N']
+    crossed = hs[0] != hs[1]
+    check('5. the balls the other way round at the other part: ' + ('no change of sides in a short gap, the legs go round one another at an end' if short
+          else 'a change of sides costs the pair\'s dive, or the legs go round one another'), abs(w[0] - Q.own('D_N')) < 1e-6 and not (short and crossed)
+          and (not crossed or w[5]['dive'] in tuple(2 * d for d in g.dive)), (w[0], Q.own('D_N'), hs, w[5]['dive']))
+F, D = [np.full((s.nl, s.n), OS.SHUT) for s in (A, B)], None
+F[0][:, A.edge], F[1][:, B.edge] = 0.0, 0.0
+g = bus((((5, 8), (5, 6)), ((6, 6), (6, 8))))[0].gap_of['D_N']
+P = Q.lanes['D_N']
+x, y = g.choose(P, F[0], F[1], {})[0], g.choose(P, F[0], F[1], {}, cross=True)[0]
+check('5. ...a change of sides is a dive of the pair: twice a lane\'s cheapest by its ends', abs(y - x - 2 * min(g.dive[:2])) < 1e-6 or abs(y - x - 2 * g.dive[0]) < 1e-6, (x, y, g.dive))
+
+asked = []
+g.free = lambda lane, flat: asked.append((lane.legs, flat)) or np.ones((len(A.edge), len(B.edge)), bool)        # noqa: E731
+g.choose(P, F[0], F[1], {})
+g.choose(OS.Lane('L', 9, [], 9), F[0], F[1], {})
+check('5. ...its place for a change is asked as of a lane with a via at both ends, a lane\'s by its own', {f for n, f in asked if n == 2} == {(False, False)} and (True, True) in {f for n, f in asked if n == 1}, asked)
+
+# (the second leg's own two places without a way between them, the first's as they were: no way for the pair, it comes out elsewhere)
+Q, A, B = bus((((5, 8), (5, 6)), ((6, 8), (6, 6))))
+g = Q.gap_of['D_N']
+was = Q.ask('D_N')
+i, j = was[5]['leg'][1]
+for L in g.run:
+    g.run[L] = g.run[L].copy()
+    g.run[L][i, j] = OS.SHUT
+now = Q.ask('D_N')
+check('5. a pair whose second leg has no way between its own two places comes out by others', was[4] != (i, j) and now is not None and now[5]['leg'][1] != (i, j) and now[0] >= was[0] - 1e-9, (was[4], (i, j), now and now[5]['leg'][1]))
+Q.set_('D_N', now)
+check('5. ...and pays for both legs\' ways', abs(Q.own('D_N') - now[0]) < 1e-6, (Q.own('D_N'), now[0]))
+
+# (...and what each leg's way meets on a third part's lattice is asked of both: here the second leg's place is taken there, at a price)
+class Third:
+    asked = []
+
+    def ask(self, L, p, q, asks=None, own=(None, True), second=None):
+        self.asked.append((L, p, q, second))
+        return (30.0 if second == dear else 0.0), None
+
+    def way(self, *_a):
+        return None
+
+
+Q, A, B = bus((((5, 8), (5, 6)), ((6, 8), (6, 6))))
+was = Q.ask('D_N')
+dear = tuple(int(v) for v in was[5]['leg'][1])
+Q.gap_of['D_N'].passing = Third()
+now = Q.ask('D_N')
+check('5. what stands on a third part in the second leg\'s way counts: asked by its own two places, and gone round', dear in {t[3] for t in Third.asked} and now[5]['leg'][1] != dear and now[0] < was[0] + 30.0,
+      (dear, Third.asked[:3], now[5]['leg'][1]))
+
+# ---- 6
+Q, A, B = bus((((5, 8), (5, 6)), ((6, 8), (6, 6))), singles=(((5, 2), (6, 2)),))
+Q.pen = True
+w = Q.ask('D_N')
+Q.p['D_N'] = 7.0
+Q.set_('D_N', w)
+# (a lane that runs north between the balls and the rim, across both legs: what each step of it into the pair's shadow owes)
+r, i = A.row[w[1][0]], next(i for i in range(A.ni - 2, 0, -1) if all(any(q // A.nj == i for _r, q in t) for s, (t, _v, _n, _sh) in Q.cu['D_N'][0] if s is A and t))
+north = OS.WAYS.index((0, 1))
+owes = sum(float(A.Pe[north][r * A.n + i * A.nj + j]) for j in range(2, A.nj - 1))
+nets = {n for s, (t, v, n, _sh) in Q.cu['D_N'][0] if t or v is not None}
+check('6. a lane across both its legs owes the pair one count', abs(owes - 7.0) < 1e-6, (owes, r, i))
+stood = float(A.Pt.sum())
+Q.off('D_N')
+check('6. put off, both legs are gone, and it stood on both nets', stood > 0 and not A.Pt.any() and not A.Ce.any() and not B.Ct.any() and nets == {1, 2}, (stood, nets))
+
+# ---- 7
+Q, A, B = bus((((5, 9), (5, 7)), ((6, 9), (6, 7))), singles=(((5, 4), (6, 4)), ((5, 12), (6, 12)), ((4, 5), (7, 5)), ((4, 11), (7, 11))))
+ok = Q.run()
+check('7. a pair between lanes: everybody laid, nobody out of order on one layer, nobody in another\'s way', ok and all(Q.way[k] is not None for k in Q.lanes) and not Q.crossed()
+      and not any(Q.foes(k, Q.way[k], Q.cu[k][0]) or Q.in_way(k, Q.way[k]) for k in Q.lanes), (ok, Q.crossed()))
+
+# ---- 8
+import types  # noqa: E402
+
+there = lambda *g: ('F', 0, 0, 0, 0, {'mid': ('F', False, 0.0, (), {('F', i): 0.0 for i in g})})        # noqa: E731
+L = lambda k, wide: types.SimpleNamespace(key=k, width=wide)          # noqa: E731
+fake = types.SimpleNamespace(lanes={'a': L('a', 1.0), 'b': L('b', 1.0), 'P': L('P', 2.07), 'Q': L('Q', 2.07)}, way={'a': there(1), 'b': there(1), 'P': None, 'Q': there(2)}, p={'a': 1.0, 'b': 5.0, 'Q': 2.0})
+full = lambda room, who, g=1: OS.Search.full(fake, {('F', g): room}, who)          # noqa: E731
+check('8. a pair in a passage is as wide as it is: with two lanes there it needs room for 4.07, and puts off as many as make it', full(4.1, 'P') == set() and full(4.0, 'P') == {'a'} and full(2.5, 'P') == {'a', 'b'}
+      and full(3.0, 'a', 2) == {'Q'} and full(3.1, 'a', 2) == set(), (full(4.1, 'P'), full(4.0, 'P'), full(2.5, 'P'), full(3.0, 'a', 2)))
+
+# ---- 9: both balls ten steps in, and at A everything shut but a lane two tracks wide that turns a corner
+def dist(p, a, b):
+    (x, y), (x0, y0), (x1, y1) = p, a, b
+    d = (x1 - x0) ** 2 + (y1 - y0) ** 2
+    t = max(0.0, min(1.0, ((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / d)) if d else 0.0
+    return float(np.hypot(x - x0 - t * (x1 - x0), y - y0 - t * (y1 - y0)))
+
+
+def apart(s, a, b):
+    """how near two ways (points of one layer) come to one another"""
+    A_, B_ = [s.xy(c) for c in a], [s.xy(c) for c in b]
+    return min(min(dist(p, u, v) for p in X for u, v in zip(Y, Y[1:])) for X, Y in ((A_, B_), (B_, A_)))
+
+
+ni, nj = 20, 20
+keep = {(i, j) for i in range(2, 5) for j in range(2, 6)} | {(i, j) for i in range(2, 13) for j in (3, 4)} | {(i, j) for i in (11, 12) for j in range(3, 16)} | {(i, j) for i in range(11, ni) for j in (14, 15)}
+shut = {(r, i * nj + j) for r in range(3) for i in range(ni) for j in range(nj) if (i, j) not in keep or r > 0}
+Q, A, B = bus((((2, 3), (2, 4)), ((15, 9), (15, 8))), ni=ni, nj=nj, shutA=shut)
+w = Q.ask('D_N')
+legs = [[c for _r, c in w[2][0][0]], [c for _r, c in w[5]['leg'][0][0][0]]]
+steps = all(abs(a // nj - b // nj) + abs(a % nj - b % nj) == 1 for x in legs for a, b in zip(x, x[1:]))
+own = [sum(float(A.go[OS.WAYS.index((b // nj - a // nj, b % nj - a % nj)), 0, a // nj, a % nj]) for a, b in zip(x, x[1:])) for x in legs]
+Q.set_('D_N', w)
+check('9. round two corners side by side, every step one of the lattice\'s, never nearer than they may stand', steps and len(legs[0]) > 20 and apart(A, *legs) > 0.4 - 1e-9, (steps, [len(x) for x in legs], apart(A, *legs)))
+check('9. ...the price what the steps cost, and next to nothing of it for a leg by itself', abs(w[0] - Q.own('D_N')) < 1e-6 and w[5]['leg'][3] < 0.05 and max(len(x) for x in legs) * 0.05 > max(own) - 1e-9, (w[0], Q.own('D_N'), w[5]['leg'][3], own))
+# (a wall behind the balls with two ways of one track, straight on, and one of two tracks further up)
+keep = {(i, j) for i in range(1, 7) for j in range(1, 19)} | {(i, j) for i in range(7, 14) for j in (4, 6, 15, 16)} | {(i, j) for i in range(14, ni) for j in range(1, 19)}
+shut, up = {(r, i * nj + j) for r in range(3) for i in range(ni) for j in range(nj) if (i, j) not in keep or r > 0}, []
+for single in (0.0, 1.0):
+    Q, A, B = bus((((6, 4), (6, 6)), ((15, 6), (15, 7))), ni=ni, nj=nj, shutA=shut, single=single)
+    w = Q.ask('D_N')
+    up.append([{c % nj for _r, c in e[0][0] if c // nj == 10} for e in (w[2], w[5]['leg'][0])])
+check('9. ...a leg by itself has its price: free, each takes the straight way of one track; dear, they go round by the way for two', up == [[{4}, {6}], [{15}, {16}]] or up == [[{4}, {6}], [{16}, {15}]], up)
+
+# ---- 10
+Q, A, B = bus((((5, 8), (5, 6)), ((6, 8), (6, 6))), shutA={(0, c) for c in range(12 * 16)} - {(0, 5 * 16 + 8), (0, 5 * 16 + 6)})
+w = Q.ask('D_N')
+Q.set_('D_N', w)
+(vP, vN), cu = (w[2][0][1], w[5]['leg'][0][0][1]), Q.cu['D_N'][0]
+check('10. the via of either leg is known by that leg\'s own net', vP is not None and vN is not None and Q.vias(A, vN, 2) == ['D_N'] and Q.vias(A, vP, 1) == ['D_N'] and not Q.vias(A, vN, 1) and not Q.vias(A, vP, 2), (vP, vN))
+at = lambda v, n: [(A, ([], v, n, None))]       # noqa: E731
+sh = lambda v: [(A, ({(0, v)}, v, 0, (np.array([v]), np.array([v]))))]          # noqa: E731
+check('10. ...a pad of the second leg\'s net on that leg\'s copper is no foe of the pair, on the first leg\'s it is', not Q.other_leg('D_N', 2, sh(vN)) and Q.other_leg('D_N', 2, sh(vP)) and Q.other_leg('D_N', 1, sh(vN)))
+
+print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
+sys.exit(1 if BAD else 0)

@@ -12,8 +12,11 @@ reaches into the zone: a capacitor that stood in front of a pair's pins on the o
 both legs their stubs for a part that was no longer there, and the pair was left the stubs along its part's rows,
 turned away from the source.
 
-On a board made for it -- a ball array and, on the far face, a two-row connector 0.4 mm in pitch with a pair and
-two single nets of the array's; a capacitor whose pad stands across the pair's two lines 0.8 mm past their stubs'
+(A part with its pins in rows round it is laid by a lattice of its own, for which no part is moved:
+test_622_lattice_row_part_unmoved.py. The menu is a one-row part's, and a group of parts'.)
+
+On a board made for it -- a ball array and, on the far face, a connector with one row of pins 0.4 mm in pitch, with a
+pair and two single nets of the array's; a capacitor whose pad stands across the pair's two lines 0.8 mm past their stubs'
 ends -- clear of a stub and of the via at its end, inside the zone -- and a part close behind it, so that its way
 off the zone is along the row -- the bus's capture is taken as the bus step takes it and the group's ends are found
 on it:
@@ -54,7 +57,7 @@ ROWS, RP = 12, 0.4                      # the connector: ROWS pins a row, RP apa
 PAD_L, PAD_W, ROW_GAP = 0.66, 0.23, 2.71
 UX, UY, JX, JY = 10.0, 15.0, 22.0, 15.0
 # net -> (its ball (column, row) of the array, its pin (row of the connector: 0 the near one, its place in the row))
-BUS = {'S0': ((4, 2), (0, 5)), 'S1': ((5, 3), (1, 6)), 'B_P': ((5, 4), (0, 8)), 'B_N': ((5, 5), (0, 9))}
+BUS = {'S0': ((4, 2), (0, 5)), 'S1': ((5, 3), (0, 6)), 'B_P': ((5, 4), (0, 8)), 'B_N': ((5, 5), (0, 9))}
 PAIR = ('B_P', 'B_N')
 RULE = ['--clearance-ceiling', '0.1', '--fanout-track-width', '0.1', '--track-width', '0.1', '--via-drill', '0.2',
         '--via-size', '0.45']
@@ -89,7 +92,7 @@ def board():
     pins = '\n'.join(
         f'    (pad "{2 * i + 1 + row}" smd rect (at {pin_xy(row, i)[0] - JX:.3f} {pin_xy(row, i)[1] - JY:.3f}) '
         f'(size {PAD_L} {PAD_W}) (layers "B.Cu" "B.Mask" "B.Paste") {net(pin_net.get((row, i)))})'
-        for row in (0, 1) for i in range(ROWS))
+        for row in (0,) for i in range(ROWS))
     yb = (pin_xy(*BUS[PAIR[0]][1])[1] + pin_xy(*BUS[PAIR[1]][1])[1]) / 2
     cx = EXIT_X - 0.8 - 0.27 - 0.51
     nets = '\n'.join(f'  (net {i} "{nm}")' for nm, i in num.items())
@@ -185,8 +188,18 @@ with tempfile.TemporaryDirectory() as td:
                  f'out by {ends[nm][2]}') for nm in BUS}
     check('3. the pair takes its stubs: both legs on the pads\' layer, straight out toward the source, at their own '
           'pins\' lines',
-          all(n in ends and ends[n][1] == 'B.Cu' and ends[n][2] == (-1, 0) and abs(ends[n][0][0] - EXIT_X) < 1e-6
+          all(n in ends and ends[n][1] == 'B.Cu' and ends[n][2] == (-1, 0) and ends[n][0][0] < EXIT_X + 1e-6
               and abs(ends[n][0][1] - pad[n].global_y) < 1e-6 for n in b), {n: said[n] for n in b})
+    # (the stub goes on straight to wherever the connector's ends are handed on: half a pitch past the pads or farther out)
+    drawn = quiet(evidence(os.path.join(grp, 'shared_field.kicad_pcb'), 'the field'))
+    name = {i: n.name for i, n in drawn.nets.items()}
+    mid = (UX + JX) / 2
+    cu = {n: [(s.layer, p) for s in drawn.segments if name[s.net_id] == n and max(s.start_x, s.end_x) > mid
+              for p in ((s.start_x, s.start_y), (s.end_x, s.end_y))] for n in b}
+    via = {n: [(v.x, v.y) for v in drawn.vias if name[v.net_id] == n and v.x > mid] for n in b}
+    check('3. ...each leg one straight track from its pin to its end, on the pads\' layer, no via at the connector',
+          all(n in ends and cu[n] and not via[n] and all(L == 'B.Cu' and abs(p[1] - pad[n].global_y) < 1e-6 for L, p in cu[n])
+              and abs(min(p[0] for _L, p in cu[n]) - ends[n][0][0]) < 1e-4 for n in b), {n: (cu[n], via[n]) for n in b})
     check('4. every net of the bus has both ends', sorted(plan['nets']) == sorted(BUS),
           sorted(set(BUS) - set(plan['nets'])))
 

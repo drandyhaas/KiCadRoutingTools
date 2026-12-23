@@ -37,7 +37,7 @@ GAP = _rules.active().pair_gap
 # the farthest apart a pair's two teeth (or two berths) may stand for the
 # pair to be routed as ONE lane: beyond it the legs are singles, and the
 # log says so (the plan chose the ends apart -- the joint menu's job)
-MAX_SEP = 2.0 * _rules.active().lane_pitch
+MAX_SEP = max(2.0 * _rules.active().lane_pitch, _rules.active().track + GAP + _rules.active().lane_pitch)
 
 _SUFFIX = re.compile(r'^(.*?)(_P|_N|P|N|\+|-|_p|_n)$')
 
@@ -605,8 +605,8 @@ def dive_barrels(site: Pt, centreline, off: float) -> List[Pt]:
 
 
 def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple[str, str]]:
-    """{base: (P name, N name)} over the given net names, by suffix: every pair the suffix rule finds, whatever
-    `admit_all` (kept for its callers) says."""
+    """{base: (P name, N name)} over the given net names: every pair the suffix rule finds, whatever `admit_all` (kept for its callers)
+    says, and THOSE THE BOARD'S PROJECT DECLARES BY A NET CLASS OF PAIRS, whose names carry the P or the N inside (declared)."""
     by: Dict[str, Dict[str, str]] = {}
     for nm in names:
         m = _SUFFIX.match(nm)
@@ -615,7 +615,45 @@ def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple
         base, suf = m.group(1), m.group(2)
         pol = 'P' if suf in ('_P', 'P', '+', '_p') else 'N'
         by.setdefault(base, {})[pol] = nm
-    return {b: (d['P'], d['N']) for b, d in by.items() if 'P' in d and 'N' in d}
+    out = {b: (d['P'], d['N']) for b, d in by.items() if 'P' in d and 'N' in d}
+    more = declared()
+    if more:
+        have, legs = set(names), {leg for pr in out.values() for leg in pr}
+        out.update({b: (p, n) for b, p, n, *_s in more if p in have and n in have and p not in legs and n not in legs})
+    return out
+
+
+DECLARED = 'CLASS_PAIRS'
+"""The setting that names the pairs the board's project declares by net class (net_queries.board_class_pairs): [[the pair's name, its P net, its N
+net, centre to centre in mm or null, a leg's width in mm or null]] as JSON, each net by the whole route's name and by its full one. The bus step reads the project once and supplies
+it to every process (route_bus.class_pairs_setting): a stage's own board is a copy with no project, or the run's."""
+
+
+def declared():
+    """[(name, P net, N net, centre to centre or None, a leg's width or None)] of DECLARED"""
+    import json
+
+    import awx_settings
+    raw = awx_settings.get(DECLARED)
+    if not raw:
+        return []
+    if _DECLARED.get('raw') != raw:
+        _DECLARED.update(raw=raw, got=[tuple(v) for v in json.loads(raw)])
+    return _DECLARED['got']
+
+
+_DECLARED = {}
+
+
+def space_of(names) -> Optional[float]:
+    """the farthest apart, centre to centre, that a net class asks the legs of a pair among `names`; None where none asks"""
+    have = set(names)
+    return max((s for _b, p, n, s, *_w in declared() if s and p in have and n in have), default=None)
+
+
+def width_of(p, n) -> Optional[float]:
+    """how wide a net class asks the legs of pair (p, n); None where none does"""
+    return next((w for _b, p_, n_, _s, *ws in declared() for w in ws if w and (p_, n_) == (p, n)), None)
 
 
 def members(names: Sequence[str]) -> Tuple[List[str], Dict[str, Tuple[str, str]]]:

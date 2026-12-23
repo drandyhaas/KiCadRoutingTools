@@ -19,7 +19,8 @@ loop's own decisions are tested.
   3. a round laid again that leaves a net with no end, where the field before gave every net its ends, is not taken,
      though it leaves no more else that must not be;
   4. rounds that all give every net its ends, or all leave one without, rank as before: what must not be, then the
-     items walled in, then their worth.
+     items walled in, then their worth;
+  5. the starts beyond the first four are searched only where none of the four laid everything (_measure_starts, its processes standing in).
 
     python3 tests/test_622_lattice_round_choice.py
 """
@@ -170,6 +171,40 @@ script5 = [
 rc, laid, searches, _t = run(script5)
 check('4. every round leaving a net without: the fewest items walled in, then the worth -- as before',
       laid == 2 and rc == ge.NO_ROOM, (laid, rc))
+
+# 5. the starts searched, four at once
+import pickle  # noqa: E402
+import subprocess  # noqa: E402
+
+
+def starts(worth):
+    asked = []
+
+    class Popen:
+        def __init__(self, argv, **_kw):
+            res, start = argv[argv.index('--measure') + 3], int(argv[-1])
+            asked.append(start)
+            with open(res, 'w') as f:
+                json.dump({str(start): worth[start]}, f)
+            with open(res[:-4] + 'pkl', 'wb') as f:
+                pickle.dump({'start': start, 'state': f'state {start}'}, f)
+
+        def wait(self):
+            return 0
+    was, subprocess.Popen = subprocess.Popen, Popen
+    try:
+        with tempfile.TemporaryDirectory() as out:
+            seen, kept = LG._measure_starts('caps', 'board', out, 4, {})
+    finally:
+        subprocess.Popen = was
+    return asked, sorted(seen), kept
+
+
+whole, not_ = (0, 50.0, 0, 1.0), (1, 40.0, 0, 1.0)
+got = starts([not_, whole, not_, not_, whole])
+check('5. one of the first four whole: the fifth is not searched', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]) and got[2][1] == 'state 1', got)
+got = starts([not_, not_, not_, not_, whole])
+check('5. none of them whole: it is', got[:2] == ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]) and got[2][4] == 'state 4', got)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 if BAD:

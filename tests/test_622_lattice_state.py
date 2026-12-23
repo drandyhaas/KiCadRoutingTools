@@ -347,8 +347,14 @@ check('0.8 mm: the rule for two tracks a step apart asks nothing', run(0.8, 0.4,
 # apart overlap each other's clearance, and no via stands on two such sites -- via_pitch)
 FINE_VIA = dict(RULES, via_size=0.35, via_drill=0.2)
 check('0.5 mm: the rule for two tracks a step apart asks of both arrays', run(0.5, 0.3, '[0.5 mm] ') == (True, None))
-check('0.5 mm, a fine via: the rule for two tracks a step apart asks of both arrays',
-      run(0.5, 0.3, '[0.5 mm, fine via] ', FINE_VIA) == (True, None))
+# (...a line a hair either side of each ball's, clear of the via beyond: lattice_array.Array.gaps)
+check('0.5 mm, a fine via: a line either side of the balls\' own on both arrays, the rule for two tracks a step apart its near tables\'',
+      run(0.5, 0.3, '[0.5 mm, fine via] ', FINE_VIA) == (False, ['ball']))
+# (...and with no finer lattice asked for: the rule for two tracks a step apart)
+FINE, RE.FINE = RE.FINE, 0
+check('0.5 mm, a fine via, half pitches alone: the rule for two tracks a step apart asks of both arrays',
+      run(0.5, 0.3, '[0.5 mm, half pitches] ', FINE_VIA) == (True, None))
+RE.FINE = FINE
 # (1.27 mm, 0.6 mm balls: two tracks between two balls; 1.15 mm, 0.7 mm balls: two between two vias, none between two
 # balls -- each the fine lattice, the rule for two tracks a step apart its near tables')
 check('1.27 mm: two tracks between two balls, the fine lattice on both arrays',
@@ -362,8 +368,8 @@ check('1.27 mm, 0.35 mm balls: three tracks between two balls, the fine lattice 
 # beside a via, drawn off it, would come too near a pad, so that via's site is taken (lattice_array.pushed_into_pad))
 check('three tracks between two balls: lanes laid with points their first diagonal step shadows, held as their own',
       SEEN['[1.27 mm, three] '][0] > 0, SEEN)
-check('0.5 mm, a fine via: lanes laid with leave to push between two sites, a via on one of them at least',
-      SEEN['[0.5 mm, fine via] '][2] > 0, SEEN['[0.5 mm, fine via] '])
+check('0.5 mm, half pitches alone: lanes laid with leave to push between two sites, a via on one of them at least',
+      SEEN['[0.5 mm, half pitches] '][2] > 0, SEEN['[0.5 mm, half pitches] '])
 check('0.5 mm: kept sites taken because a track beside them would be drawn off their via into a pad',
       SEEN['[0.5 mm] '][1] > 0, SEEN)
 

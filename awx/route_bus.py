@@ -747,6 +747,14 @@ def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, 
     # (...and the minimums the board's rules hold the bus to the rules' own: no stage of the bus narrows a track or
     # steps a via below them)
     run_rules = held_rules(run_rules, own_)
+    # (...and its pairs as far apart as their net class says)
+    import pairs as _pairs_d
+    if _pairs_d.DECLARED not in awx_settings.environ() and _pairs_d.DECLARED not in (settings or {}):
+        settings = dict(settings or {}, **{_pairs_d.DECLARED: class_pairs_setting(board, log)})
+    with awx_settings.given({**awx_settings.environ(), **(settings or {})}):
+        run_rules = class_spaced(run_rules, board, src, dest)
+    if run_rules.pair_space:
+        log(f'route_bus: the bus\'s pairs {run_rules.pair_space:g} mm apart, centre to centre: their net class\'s')
     install_escalation(board, run_rules)
     prev = _rules.active()
     _rules.install(run_rules)
@@ -1289,8 +1297,57 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
         out += '.kicad_pcb'
     work = out[:-len('.kicad_pcb')] + '.bus'
     os.makedirs(work, exist_ok=True)
-    with unrecorded(), bus_events.run(work):
+    import awx_settings
+    import pairs as _pairs_d
+    with unrecorded(), bus_events.run(work), awx_settings.given({**awx_settings.environ(), _pairs_d.DECLARED: class_pairs_setting(board, log)}):
         return _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack, **sizes)
+
+
+def class_pairs_setting(board, log=None):
+    """THE PAIRS BOARD'S PROJECT DECLARES BY NET CLASS (net_queries.board_class_pairs), as the setting pairs.DECLARED: each named by its P net without the
+    polarity, no other net's name, its nets by the whole route's name and by their full ones, and how far apart the class puts the two legs, centre
+    to centre, and how wide it draws them. '' where it declares none"""
+    from kicad_parser import parse_kicad_pcb
+    from net_queries import board_class_pairs
+    from coherent_nets import net_keys
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(board)
+    names = [n.name for n in pcb.nets.values() if n.name and n.pads]
+    got = board_class_pairs(board, names)
+    if not got:
+        return ''
+    keys, out, by = net_keys(pcb), [], collections.Counter()
+    taken = set(names) | set(keys.values())
+    for g in got:
+        by[g['class'] + (' (by their names)' if g.get('named') else ''), g['width'], g['gap']] += 1
+        space = round(g['width'] + g['gap'], 6) if g['width'] and g['gap'] else None
+        for p, n in dict.fromkeys(((keys.get(g['p'], g['p']), keys.get(g['n'], g['n'])), (g['p'], g['n']))):
+            i = next((i for i in range(len(p)) if p[i] in 'Pp+' and p[:i] == n[:i] and p[i] != n[i:i + 1]), None)
+            base = (p[:i].rstrip('_-.') + p[i + 1:]) if i else p + '~'
+            while not base or base in taken:
+                base += '~'
+            taken.add(base)
+            out.append([base, p, n, space, g['width'] and round(g['width'], 6)])
+    if log is not None:
+        log('route_bus: pairs the project declares by net class: ' + '; '.join(
+            f'{n_} of {c_} (width {w_}, gap {g_})' for (c_, w_, g_), n_ in sorted(by.items(), key=str)))
+    return json.dumps(out)
+
+
+def class_spaced(run_rules, board, src, dest):
+    """`run_rules` with how far apart the net class of the pairs between `src` and `dest` puts a pair's legs (rules.pair_space), the widest of them;
+    itself where no class of theirs asks more than the run's own gap"""
+    import dataclasses
+    import pairs as _pairs_d
+    if not _pairs_d.declared():
+        return run_rules
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb = parse_kicad_pcb(board)
+    ends = set(str(dest).split('+'))
+    names = {n.name for n in pcb.nets.values() if n.name and src in (at := {p.component_ref for p in n.pads}) and at & ends}
+    space = _pairs_d.space_of(names)
+    return dataclasses.replace(run_rules, pair_space=space) if space and space > run_rules.track + run_rules.pair_gap else run_rules
 
 
 def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack=False, **sizes):
@@ -1363,6 +1420,14 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             board_rules=awx_settings.get(ESCALATION_SETTING) == 'board', log=log)
         if teeth.get('board'):
             cur = teeth['board']
+    if runs:
+        # (THE PAIRS' LEGS as wide as their net class draws them, once all stands: pair_legs.widened)
+        import board_rules
+        import pair_legs
+        w_out, sizes_ = os.path.join(work, 'legs.kicad_pcb'), resolve_rules(board, log=lambda *a_, **k_: None, **sizes)
+        _fresh(w_out)
+        if pair_legs.widened(cur, w_out, sizes_.clearance, board_rules.edge_clear(pcb) or sizes_.clearance, board, log):
+            cur = w_out
     with contextlib.redirect_stdout(sys.stderr):
         copy_board(cur, out)
     HANDED_ON.add(out)
@@ -2179,9 +2244,24 @@ def _cage_ties(pcb, path, keys, pieces, names, no_site=(), pocket=()):
 def _nearest_piece(pcb, name, pieces, own, gone=()):
     """the tie piece (of `pieces`, field_ties.pieces_of) with copper of a net other than `own` nearest the supply pad
     `name` ('NET at REF.PAD'), as its copper -- [] where the pad is not on the board or no such piece is left
-    (`gone`: the ids of copper already going)"""
+    (`gone`: the ids of copper already going). 'NET at REF.PAD piece' is a PIECE OF THE NET'S POUR cut from its main
+    body, named by a pad over it (plan_together): what cut it stands in a pour of the net, on the pour's layer -- a
+    via, or a track there --, however far from the pad: of the ties, those alone"""
     import field_ties
-    ref, _dot, num = name.rsplit(' at ', 1)[-1].rpartition('.')
+    from check_connected import point_in_polygon
+    cut = name.endswith(' piece')
+    ref, _dot, num = name.removesuffix(' piece').rsplit(' at ', 1)[-1].rpartition('.')
+    pours = [z for z in pcb.zones or () if z.net_id == own]
+
+    def in_pour(o):
+        if 'x' in o:
+            on = [(o['x'], o['y'])]
+        else:
+            # (by any point of a track: one ran right through a pour, both its ends outside)
+            (x0, y0), (x1, y1) = o['start'], o['end']
+            n = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / 0.1))
+            on = [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
+        return any(('x' in o or o['layer'] == z.layer) and any(point_in_polygon(x, y, z.polygon) for x, y in on) for z in pours)
     fp = pcb.footprints.get(ref)
     pad = next((q for q in (fp.pads if fp is not None else ()) if q.pad_number == num), None)
     if pad is None:
@@ -2189,6 +2269,8 @@ def _nearest_piece(pcb, name, pieces, own, gone=()):
     best = None
     for pc in pieces:
         if any(id(o) in gone for o in pc) or all(o['net_id'] == own for o in pc):
+            continue
+        if cut and not any(in_pour(o) for o in pc if o['net_id'] != own):
             continue
         d = min(field_ties._off(o, pad.global_x, pad.global_y) - (o['size'] if 'x' in o else o['width']) / 2.0
                 for o in pc if o['net_id'] != own)
@@ -2220,7 +2302,8 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
       * A NET LEFT NO WAY IN THE ROUTE STEP'S PLAN, OR A SUPPLY PAD LEFT NO PLACE FOR ITS VIA THERE, has the ties
         standing on the way the plan found for it on BASE_B taken out (`ways0`; a pad's own rail's ties stand). A
         pad the plan asked no via on BASE_B (its pour joined it) has no such way: the tie piece of another rail
-        nearest it goes, one a call, and the plan asked again says whether it was the one (_nearest_piece).
+        nearest it goes, one a call, and the plan asked again says whether it was the one (_nearest_piece); of a
+        PIECE OF A POUR a tie parted from the pour's main body, the nearest that stands in that pour.
       * AN ESCAPE THE CHAIN'S FANOUT OF A PART LOSES (`stubs` [(part, net name, the ground that escape takes on
         BASE_B -- _escape_ways)]: the chain's own fanouts asked of both boards, _fanouts_lost) has the ties
         standing on that ground taken out; a tie of the escape's own net stands.
@@ -2283,7 +2366,7 @@ def _tie_gate(board, base_b, tied_b, tracks, vs, g, g0, names, boxed=(), ways0=N
             told.append(f'the ties on the way the route step\'s plan had for {", ".join(got)} taken out')
         if near:
             told.append(f'the tie nearest {", ".join(near)} taken out (its pour joined it before the ties, and the '
-                        f'plan has no place for its via with them)')
+                        f'plan has no place for its via with them; of a pour\'s piece: the nearest in that pour)')
     if stubs:
         got = collections.OrderedDict()
         for ref, nm, way in stubs:
@@ -8472,16 +8555,23 @@ def pulled_nets(pcb, src, dest, names):
     each other pad a stub off it, the router's. Left to the router as they are: a rail (a plane's net, one that owns a
     zone, or a net on more parts than LEFT_PARTS) -- a termination voltage, a supply -- and a net with more than one pad
     on either part. Left to the router, a net with a test point between two arrays ran its way through the bus's
-    corridor, and two such were left open there"""
+    corridor, and two such were left open there. One among `names` that is two-ended only because its own copper reaches
+    its other pads (coherent_nets.admissible: a strap the field's lanes were laid with) is no less a lane with stubs: read
+    on their net, the strap nearest a lane's end was taken for the part it starts at, and the lane was in no plan"""
+    import pairs as _pairs
+    import rules as _rules
     zone_ids = {z.net_id for z in (pcb.zones or []) if z.net_id}
     rails = zone_ids | {i for i, n in pcb.nets.items() if len({p.component_ref for p in n.pads}) > LEFT_PARTS}
     have = set(names)
+    legs = {n for pr in _pairs.pair_names([n.name for n in pcb.nets.values() if n.name], admit_all=True).values() for n in pr}
     out = {}
     for net in pcb.nets.values():
-        if not net.name or net.name in have or net.net_id in rails:
+        if not net.name or net.net_id in rails or net.name in have and (net.name in legs or len(net.pads) < 3):
             continue
         on = collections.Counter(p.component_ref for p in net.pads)
         rest = [p for p in net.pads if p.component_ref not in (src, dest)]
+        if net.name in have:
+            rest = [p for p in rest if _pairs.wired(pcb, p) and not any(_pairs.under_pad(q, p, _rules.active().via_size) for q in net.pads if q is not p)]
         if on.get(src) == 1 and on.get(dest) == 1 and rest:
             out[net.name] = rest
     return out
@@ -8522,6 +8612,7 @@ def attach_pulls(path, held, refs, log=print):
     import escape_moves as em
     import rules as _rules
     from kicad_parser import parse_kicad_pcb
+    from check_connected import check_net_connectivity
     from kicad_writer import add_tracks_and_vias_to_pcb
     txt = open(path, encoding='utf-8').read()
     with contextlib.redirect_stdout(sys.stderr):
@@ -8616,6 +8707,10 @@ def attach_pulls(path, held, refs, log=print):
             why.append(f'{h[0]}.{h[1]} (no ball of its net at {r_}, or not on one layer)')
             continue
         L = lays[0]
+        if check_net_connectivity(nid, [s for s in pcb.segments if s.net_id == nid], [v for v in pcb.vias if v.net_id == nid], [ball, p_], [], pcb_data=pcb)['connected']:
+            attached.append(h)
+            lens.append(f'{h[0]}.{h[1]} as laid')
+            continue
         site = ep.own_via(pcb, ball, nid, grids[r_])
         starts = [site] if site is not None else ([(ball.global_x, ball.global_y)] if L in ball.layers else [])
         got = next((q for s in starts

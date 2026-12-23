@@ -34,7 +34,9 @@ import math
 
 import numpy as np
 
+import board_rules
 import braid as bd
+import change_places
 import corridor as cr
 
 FACES = ('E', 'N', 'W', 'S')          # a tie between faces goes to the first
@@ -654,7 +656,10 @@ class Group:
         from shapely.geometry import LinearRing, MultiPoint, Polygon, box as _box
         from shapely.ops import unary_union
         self.pcb, self.refs = pcb, list(refs)
-        self.boxes = {r: copper_box(pcb, r) for r in self.refs}
+        # (the parts' boxes and the outline read to a nanometre: parts in one line share the outline's edge, and where the last digits of the two differ -- on a
+        # board turned over -- the pockets between the parts were one, by a sliver along all their faces, every lane's place in it on the far side)
+        near = lambda v: round(float(v), 6)             # noqa: E731
+        self.boxes = {r: tuple(map(near, copper_box(pcb, r))) for r in self.refs}
         self.open = {r: open_layers(pcb, r) for r in self.refs}
         self.own = {r: own_layers(pcb, r) for r in self.refs}
         self._oline = {}
@@ -678,7 +683,7 @@ class Group:
             U = unary_union(polys).buffer(self.bridge / 2, join_style=2).buffer(-self.bridge / 2, join_style=2)
         if U.geom_type != 'Polygon':
             raise SystemExit(f'whole route: the destination group {"+".join(self.refs)} makes no one outline')
-        cs = list(U.exterior.coords)
+        cs = [(near(x), near(y)) for x, y in U.exterior.coords]
         if Polygon(cs).exterior.is_ccw:
             cs = cs[::-1]               # (perim_d's sense: on the board's axes, north along the far face, south the front)
         self.E = LinearRing(cs)
@@ -704,7 +709,7 @@ class Group:
         ends = {round(b, 6) for _a, b in front}
         self.f0 = next((a for a, _b in front if round(a, 6) not in ends), front[0][0])
         self.f1 = max((b for _a, b in front), key=lambda b: (b - self.f0) % self.L)
-        self._opt, self._pk, self._mouth = {}, None, {}
+        self._opt, self._pk, self._mouth, self._corner = {}, None, {}, None
 
     def s(self, p):
         """the walk's coordinate of the outline's point nearest p"""
@@ -721,6 +726,29 @@ class Group:
     def unroll(self, s, c):
         """s unrolled at the cut c"""
         return (s - c) % self.L
+
+    def order(self, s, c, p=None):
+        """WHERE AN END AT p STANDS IN THE LANES' ORDER, its place on the walk s, unrolled at the cut c -- each corner of the outline opened
+        out by a millimetre: every end past a corner has the corner itself for its nearest point, and lanes that cross there stood in
+        one place, a tie broken by the source as if they did not. In the corner's millimetre by the angle p stands at off it, in the
+        walk's own sense. (An order: not a length)"""
+        if self._corner is None:
+            cs = [tuple(q[:2]) for q in self.E.coords[:-1]]
+            self._corner = [(self.s(q), q, cs[i - 1]) for i, q in enumerate(cs)]
+        u = out = self.unroll(s, c)
+        for sk, q, before in self._corner:
+            uk = self.unroll(sk, c)
+            if min(abs(uk - u), self.L - abs(uk - u)) > 1e-6:
+                out += uk < u
+                continue
+            d, k = (0.0, 0.0) if p is None else (p[0] - q[0], p[1] - q[1]), math.hypot(q[0] - before[0], q[1] - before[1])
+            t = ((q[0] - before[0]) / k, (q[1] - before[1]) / k)
+            on = d[0] * t[0] + d[1] * t[1]
+            if math.hypot(*d) < 1e-6 or min((self.s(p) - sk) % self.L, (sk - self.s(p)) % self.L) > 1e-6:
+                out += 0.5
+            else:
+                out += min(1.0, max(0.0, math.atan2(on, math.hypot(d[0] - on * t[0], d[1] - on * t[1])) / (math.pi / 2)))
+        return out
 
     def landings(self, a, b, mem, room):
         """({lane: its landing}, {lane: its tail's points between its landing and its berth}): the lanes `mem` [(lane,
@@ -1306,7 +1334,7 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
     ca = np.array([(SB[0] + SB[2]) / 2, (SB[1] + SB[3]) / 2])
     cb = np.array([(DB[0] + DB[2]) / 2, (DB[1] + DB[3]) / 2])
     d = (cb - ca) / np.hypot(*(cb - ca))
-    back = math.hypot(SB[2] - SB[0], SB[3] - SB[1]) / 2 + bd.LPITCH
+    back = change_places.trunk_back(SB, bd.LPITCH)
     fwd = math.hypot(DB[2] - DB[0], DB[3] - DB[1]) / 2 + bd.LPITCH
     if F.group:
         # (a GROUP's square to the source's face toward it: the flow frame's own axis. The group's centre stands in
@@ -1364,7 +1392,7 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
             f_ = G.side(F.way[n][1], dcut)
             if f_ in ('N', 'S') and n not in _trunk:
                 F.cls[n] = f_
-        F.P = {n: G.unroll(F.way[n][1], dcut) for n in F.M}
+        F.P = {n: G.order(F.way[n][1], dcut, F.bend[n]) for n in F.M}
         # (the lanes leaving one mouth land across it in their order along the walk: Group.landings)
         by_m = collections.defaultdict(list)
         for n in F.M:
@@ -1579,7 +1607,8 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
             continue
         for p_ in fp_.pads:
             if _rings_round(p_) and _inside((p_.global_x, p_.global_y), base, bd.LPITCH + 2 * bd.LANE_MIN):
-                hx, hy = (p_.size_x or 0.0) / 2, (p_.size_y or 0.0) / 2
+                more = board_rules.pad_more(p_, bd.CLEAR)
+                hx, hy = (p_.size_x or 0.0) / 2 + more, (p_.size_y or 0.0) / 2 + more
                 tails += [(p_.global_x + sx * hx, p_.global_y + sy * hy) for sx in (-1, 1) for sy in (-1, 1)]
     # a part ON a ring's stack -- the handoff line from the ring's start to its outermost lane, its copper within a
     # clearance -- though it lies past the hull's margin: stacked through it, a ring's first lane was planned on the
@@ -1664,7 +1693,7 @@ def room_cut(ctx, dest, trunk, order):
     for x_, _i, s_ in order:
         F_ = build(ctx, dest, trunk, _cut=s_)
         if C is None:
-            C, items = ring_census(ctx, F_), via_cut_items(ctx, F_)
+            C, items = ring_room(ctx, F_), via_cut_items(ctx, F_)
         over = ring_over(ctx, F_, C, items)
         n += 1
         F_.cut_room = (over, x_, n)
@@ -1681,7 +1710,7 @@ def via_cut_items(ctx, F):
     every pad of the parts other than the source and the destination, its larger half size, and the TEETH of the nets
     outside the bus (whole_ctx.foreign_teeth: their stubs' ends on the arrays' box lines)"""
     import whole_ctx
-    items = [((pd_.global_x, pd_.global_y), max(pd_.size_x, pd_.size_y) / 2)
+    items = [((pd_.global_x, pd_.global_y), max(pd_.size_x, pd_.size_y) / 2 + board_rules.pad_more(pd_, bd.CLEAR))
              for ref_, fp_ in ctx.pcb.footprints.items() if ref_ not in (F.src, *F.dests) for pd_ in fp_.pads
              if pd_.pad_type != 'np_thru_hole' and any(L.endswith('.Cu') for L in pd_.layers)]
     items += [((x_, y_), r_) for (x_, y_, r_, _L, _nm) in whole_ctx.foreign_teeth(ctx, list(F.M),
@@ -1737,36 +1766,79 @@ def ring_via_cuts(ctx, F, items, Hn, rs, end, u_ring, LD, off):
     return out
 
 
-def ring_census(ctx, F):
-    """the census (whole_passages.Census, the solve's PASSAGES') a frame's rings are measured against: the fixed copper
-    on each layer, the board's edge less its clearance, the bus's own nets left out -- and the destination's boxes on
-    EVERY layer: a ring stretch's room is from the parts' copper OUT (the solve's census stands a group's part on its
-    own pads' layers only, a lane free to pass under it, and on a layer the part leaves open reads no ring room beside
-    it at all)"""
-    import route_layers
-    import whole_passages as wp
-    prs = getattr(ctx, 'pairs', None) or {}
-    bus = {ctx.byname[n][0] for n in F.M} | {ctx.byname[g][0] for n in F.M for g in prs.get(n, ()) if g in ctx.byname}
-    boxes = list(F.DBs.values())
-    return wp.Census(ctx, F, route_layers.layers(), bd.TRACK, bd.CLEAR, bd.VIA_SIZE, bd.LANE_MIN, bus_nets=bus,
-                     dest_boxes=lambda _i: boxes)
+def corners_of(b):
+    """a box's four corners, in order round it"""
+    return [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
 
 
-def ring_over(ctx, F, C=None, items=None):
-    """the LANES OVER at the frame F's worst ring column: lane pitches past the room, rounded up, as the solve counts a
-    passage over (whole_solve's PASSAGES: whole_passages' census, a column across the frame every quarter mm, each
-    lane in the run of the layer its reference crosses it in, a lane's pitch -- a pair's its legs' too -- against the
-    run's). At each ring column the lanes present there (between their handoff and their landing) are packed into the
-    runs, each lane into the run it stands in on any layer it may take there, its width split among them as a flow
-    lets it (so a column counted over is over whatever layers the lanes take), each run less the room of every
-    BERTH VIA standing within a via's room of the column (on every layer: whole_passages.survey's via room). A lane
+def walk_of(pcb, F):
+    """the outline the lanes of frame F go round, points in order: the group's walk, or the destination's copper's box"""
+    return [tuple(q_[:2]) for q_ in F.group.E.coords[:-1]] if F.group else corners_of(copper_box(pcb, F.dst))
+
+
+class Columns:
+    """the columns of a frame, its trunk and its rings: the free runs of each layer on the line square to its spine at s
+    (round_room.Beside: what stands there, each thing by its own shape), the bus's own nets left out; a ring's on its
+    spine's side of the destination. `closed`: Beside's -- what is no lane's though no copper stands there"""
+
+    def __init__(self, ctx, F, closed):
+        import route_layers
+        import round_room
+        prs = getattr(ctx, 'pairs', None) or {}
+        bus = {ctx.byname[n][0] for n in F.M} | {ctx.byname[g][0] for n in F.M for g in prs.get(n, ()) if g in ctx.byname}
+        self.beside = round_room.Beside(
+            ctx.pcb, route_layers.layers(), bd.TRACK, bd.CLEAR, ctx.cfg.grid_step, bd.LANE_MIN,
+            edge=float(getattr(ctx.cfg, 'board_edge_clearance', 0.0) or 0.0), skip=(F.src, *F.dests), nets=bus,
+            segments=ctx.base_segments, vias=ctx.base_vias, closed=closed)
+        self.PMIN, self._cache = self.beside.pitch, {}
+        self.DCEN = (sum(x_ for x_, _y in F.dpads) / len(F.dpads), sum(y_ for _x, y_ in F.dpads) / len(F.dpads))
+
+    def column(self, fk, sp, s, ring=True):
+        key = (fk, round(s, 4))
+        if key not in self._cache:
+            k_, far = sp.seg_of(s), 8.0 if ring else 15.0
+            got = self.beside.runs((sp.P[k_, 0] + (s - sp.S[k_]) * sp.d[k_, 0], sp.P[k_, 1] + (s - sp.S[k_]) * sp.d[k_, 1]),
+                                   (sp.nrm[k_, 0], sp.nrm[k_, 1]), -far, far)
+            # (a ring's cut at the destination's middle: where the line passes the part by, before its corner, one run lies
+            # on both sides of the spine, and left out by its own middle the lanes there had none)
+            oc_ = float(sp.project_pt(self.DCEN)[1])
+            lo_, hi_ = (-math.inf, math.inf) if not ring else (oc_, math.inf) if oc_ < 0 else (-math.inf, oc_)
+            self._cache[key] = {L_: [(max(r_[0], lo_), min(r_[1], hi_), *r_[2:]) for r_ in rs_ if r_[1] > lo_ and r_[0] < hi_]
+                                for L_, rs_ in got.items()}
+        return self._cache[key]
+
+
+def ring_room(ctx, F):
+    """Columns for the ROOM ROUND THE DESTINATION: it stands on EVERY layer, by the outline of its copper (walk_of) -- a
+    ring stretch's room is from the parts' copper OUT, on a layer they leave open too, where a lane may also pass under
+    them. Not the boxes grown to where their lanes end (DBs): one side's ends stand off by the middle of them all, and a
+    strip whose lanes end nearer was read as shut"""
+    return Columns(ctx, F, [(corners_of(copper_box(ctx.pcb, F.src)), f'src {F.src}', None),
+                            (walk_of(ctx.pcb, F), 'dest ' + '+'.join(F.dests), None)])
+
+
+def lane_room(ctx, F):
+    """Columns for a PLAN'S LANES, layer by layer, as the embedding and the geometry will hold them: the arrays' boxes grown
+    to where their stubs end, the source's on every layer, a group's part on its own pads' layers alone"""
+    return Columns(ctx, F, [(corners_of(F.SB), f'src {F.src}', None)] +
+                   [(corners_of(B_), f'dest {r_}', F.group.own[r_] if F.group else None) for r_, B_ in F.DBs.items()])
+
+
+def ring_over(ctx, F, C=None, items=None, rows=None):
+    """the LANES OVER at the frame F's worst ring column: lane pitches past the room, rounded up. A column across the ring
+    every quarter mm: what stands there by its own shape (ring_room), a lane's pitch -- a pair's its legs' too -- for each
+    lane present (between its handoff and its landing), packed into the free runs of every layer it may take there, its
+    width split among them as a flow lets it (so a column counted over is over whatever layers the lanes take), each run
+    less the room of every BERTH VIA standing within a via's room of the column (on every layer: whole_passages.survey's
+    via room). A lane
     whose berth is no via end -- on two routing layers every lane, on more one whose stub carries no via (build's
     via_end, the solve's VEND) -- ends on its berth's layer, and holds it back from its landing to the last place the
     solve lets it change: its end room short of its berth (the solve's VIN1: two via rooms, a pair's dive room, the
-    face zone on escape ends), stepped back past every built-in via cut on its ring (ring_via_cuts, the solve's own);
-    past that place no change brings it off that layer. A lane in no run of any layer it may take there is not counted
-    (the solve's rows skip it). 0 where every column fits. `C` the census (ring_census), `items` the via cuts' copper
-    (via_cut_items): both the same for every cut of one frame"""
+    face zone on escape ends; the first place a via stands back along a surface end), stepped back past every built-in via
+    cut on its ring (ring_via_cuts, the solve's own); past that place no change brings it off that layer. 0 where every
+    column fits. `C` the rings' columns (ring_room), `items` the via cuts' copper (via_cut_items): both the same for every
+    cut of one frame. `rows`: a list that takes each place over, (lanes over, ring, s, its lanes, the one layer or None)
+    -- the lanes that lie on one layer end to end counted against that layer besides (short_rings)"""
     import route_layers
     import whole_passages as wp
     import pairs as _pairs
@@ -1775,11 +1847,10 @@ def ring_over(ctx, F, C=None, items=None):
     LAYN = route_layers.layers()
     LI = {L_: i_ for i_, L_ in enumerate(LAYN)}
     prs = getattr(ctx, 'pairs', None) or {}
-    C = ring_census(ctx, F) if C is None else C
+    C = ring_room(ctx, F) if C is None else C
     C._cache = {}                                   # (columns keyed by the frame's name: another cut's rings)
     G_ = bd.LANE_MIN / 5                            # (the solve's grid: whole_solve.G)
     Hn, rs, entry, end, tend, u_ring = wp.route_coords(F, G_)
-    REF = wp.references(ctx, F, G_, rs, end, bd.LANE_MIN, bd.TRACK, bd.CLEAR)
     QW = lambda v_: int(round(v_ * 1000))           # noqa: E731  (microns, as the solve's rows)
     PM = QW(C.PMIN)
     wid = {n: QW(C.PMIN + (_pairs.pitch(bd.TRACK) if n in prs else 0.0)) for n in F.M}
@@ -1790,9 +1861,12 @@ def ring_over(ctx, F, C=None, items=None):
         legs = prs[n] if n in prs else (n,)
         got = [[v for v in ctx.base_vias if v.net_id == ctx.byname[leg][0] and via_in_box(v, B_)] for leg in legs
                if leg in ctx.byname]
-        vias += [(v.x, v.y) for vs_ in got for v in vs_]
+        vias += [(v.x, v.y, n) for vs_ in got for v in vs_]
         if len(LAYN) > 2 and got and all(got):
             free.add(n)
+    vias_of = {v.net_id for v in ctx.base_vias}
+    flat_ = {n: LI[ctx.dest_layer[n]] for n in F.cls if rows is not None and n not in prs and len(LAYN) > 2
+             and ctx.tooth_layer.get(n) == ctx.dest_layer.get(n) in LI and ctx.byname[n][0] not in vias_of}
     STEP = 0.25                                     # (the solve's rows' columns apart)
     # (each held lane's last place to change, as the solve reads it: its end room short of its landing, back past
     # every built-in via cut on its ring)
@@ -1804,6 +1878,17 @@ def ring_over(ctx, F, C=None, items=None):
             for n in F.M}
     if esc_:
         vin1 = {n: max(v_, 3 * VNEED + bd.LANE_MIN) for n, v_ in vin1.items()}
+    if len(LAYN) > 2:
+        # (...a single lane's that ends on its pads' layer with no via: the first place back along its berth where one
+        # stands, as the solve lets it change there -- held a face zone back instead, two lanes were counted one over
+        # in a strip each left by a change of layer beside its own pin)
+        sz_ = change_places.sizes(bd.VIA_SIZE, bd.TRACK, bd.CLEAR)
+        cop_ = change_places.Copper.on(ctx.pcb, board_rules.standing_holes(ctx), ctx.base_segments, ctx.base_vias)
+        for n in F.M:
+            if n in F.cls and n not in free and n not in prs:
+                r_ = cop_.first([F.bend[n]], [ctx.stub_dir.get(n)], ctx.byname[n][0], vin1[n], sz_)[0]
+                if r_ < math.inf:
+                    vin1[n] = float(r_)
     l_dive = _pairs.via_straight(ctx.cfg, (math.sqrt(0.5), math.sqrt(0.5))) + ctx.cfg.grid_step
     off_ = {n: (_pairs.dive_offset(ctx.cfg, _pairs.pitch(bd.TRACK) / 2) if n in prs else 0.0) for n in F.M}
     cuts_ = collections.defaultdict(list)
@@ -1827,40 +1912,82 @@ def ring_over(ctx, F, C=None, items=None):
             u_ -= G_
         hold[n] = max(u_ - Hn[n] + rs[F.cls[n]], 0.0)          # (its ring's s)
 
-    def runs_at(col, o):
-        return [(L_, wp.Census.run_of(col[L_], o)) for L_ in range(len(LAYN))]
     worst = 0
     for fk, sp, ring in wp.frames(F):
         if not ring:
             continue
-        vso_ = [tuple(float(v_) for v_ in sp.project_pt(p_)) for p_ in vias]
+        vso_ = [(*(float(v_) for v_ in sp.project_pt(p_[:2])), p_[2]) for p_ in vias]
         s_ = 0.0
         while s_ <= sp.L:
-            pres = wp.present(F, fk, s_, entry, tend, end, Hn, u_ring)
+            # (a lane at its own via stands in that via's room: it asks for none beside it)
+            own_ = {n for sv_, _ov, n in vso_ if abs(sv_ - s_) <= VIA_R}
+            pres = {n: u_ for n, u_ in wp.present(F, fk, s_, entry, tend, end, Hn, u_ring).items() if n not in own_}
             if pres:
                 col = C.column(fk, sp, s_, ring)
-                near_ = [ov_ for sv_, ov_ in vso_ if abs(sv_ - s_) <= VIA_R]
-                cap, groups = {}, collections.defaultdict(int)
+                near_ = sorted(ov_ for sv_, ov_, _n in vso_ if abs(sv_ - s_) <= VIA_R)
+                cap, groups, lost = {}, collections.defaultdict(int), 0
                 pn_ = list(pres)
-                at_ = [wp.ref_at(REF[n], pres[n]) for n in pn_]
-                offs_ = sp.project([q_[0] for q_ in at_], [q_[1] for q_ in at_])[1].tolist()
-                for n, o_ in zip(pn_, offs_):
-                    bins = []
-                    for L_, j_ in runs_at(col, o_):
-                        if j_ is None or (n in hold and s_ >= hold[n] - 1e-9 and L_ != LI[ctx.dest_layer[n]]):
-                            continue
-                        bins.append((L_, j_))
-                        if (L_, j_) not in cap:
-                            lo_, hi_ = col[L_][j_][0] - C.PMIN / 2, col[L_][j_][1] + C.PMIN / 2
-                            room_ = hi_ - lo_ - sum(max(0.0, min(hi_, ov_ + VIA_R) - max(lo_, ov_ - VIA_R))
-                                                    for ov_ in near_)
-                            cap[(L_, j_)] = max(0, QW(room_))
+                for L_ in range(len(LAYN)):
+                    for j_, r_ in enumerate(col[L_]):
+                        lo_, hi_ = r_[0] - C.PMIN / 2, r_[1] + C.PMIN / 2
+                        # (less the vias' rooms, each stretch once: two vias one after the other along the ring take the
+                        # room of one -- each taken off for itself, a strip a lane passes two of them in held none)
+                        room_, at_v = hi_ - lo_, lo_
+                        for ov_ in near_:
+                            a_, b_ = max(at_v, ov_ - VIA_R), min(hi_, ov_ + VIA_R)
+                            if b_ > a_:
+                                room_, at_v = room_ - (b_ - a_), b_
+                        # (whole lanes: a stretch and a half beside another and a half is no third lane's)
+                        cap[(L_, j_)] = max(0, QW(room_) if any(wid[n] != PM for n in pn_) else QW(room_ + 1e-6) // PM * PM)
+                for n in pn_:
+                    # (any stretch of the ring's side on a layer it may take there: a lane goes outside of what stands
+                    # next to the part as well as inside. Held to the stretch nearest its reference, a lane that was laid
+                    # round a capacitor's far side was counted one over in the strip on its near side)
+                    held_ = n in hold and s_ >= hold[n] - 1e-9
+                    bins = [k_ for k_ in cap if not held_ or k_[0] == LI[ctx.dest_layer[n]]]
                     if bins:
                         groups[tuple(bins)] += wid[n]
-                short = sum(groups.values()) - _packed(groups, cap)
+                    elif min(pres[n] - Hn[n], end[n] - pres[n]) > STEP + C.beside.bar:
+                        # (no place for it on any layer it may take there, and it is not just coming onto the ring or
+                        # leaving it: a strip that holds no lane is over by every lane sent through. Left out, a strip
+                        # narrower than one lane counted as room for all of them)
+                        lost += wid[n]
+                short = lost + sum(groups.values()) - _packed(groups, cap)
                 worst = max(worst, -(-short // PM) if short > 0 else 0)
+                if rows is not None:
+                    if short > 0:
+                        rows.append((-(-short // PM), fk, s_, sorted(pn_), None))
+                    # (...and of the lanes that lie on one layer end to end, no via at either: more than that layer has room
+                    # for go off it and come back)
+                    for L_ in {flat_[n] for n in pn_ if n in flat_}:
+                        ns_ = sorted(n for n in pn_ if flat_.get(n) == L_)
+                        n_ = len(ns_) - sum(C.beside.fit(r_) for r_ in col[L_])
+                        if n_ > 0:
+                            rows.append((n_, fk, s_, ns_, LAYN[L_]))
             s_ += STEP
     return worst
+
+
+def short_rings(ctx, F):
+    """A CUT THE FRAME WAS TOLD -- by the ends, or carried from the plan its ends were moved to -- is taken as it is; and
+    checked here by the count the frame chooses its own by (ring_over): '' where every ring holds its lanes, else what to
+    say (of one it chose itself, where no cut had the room) -- where the lanes sent round one end of the part are more than fit on all layers together, or more of those that
+    lie on one layer end to end than it holds (the ends count no via for those), and what stands there. Taken unasked, two
+    lanes went round a connector by a strip at the board's edge that holds one, and the solve laid both through it"""
+    if (getattr(F, 'cut_room', None) or (1,))[0] == 0 or not getattr(F, 'rings', None):
+        return ''
+    C, rows, said = ring_room(ctx, F), [], []
+    ring_over(ctx, F, C, rows=rows)
+    for k_, L_ in sorted({(r_[1], r_[4] or '') for r_ in rows}):
+        n_, _k, s_, lanes, _L = max((r_ for r_ in rows if (r_[1], r_[4] or '') == (k_, L_)), key=lambda r_: r_[0])
+        if L_ and any(r_[1] == k_ and not r_[4] and r_[0] >= n_ for r_ in rows):
+            continue                                # (said already, of all the layers together)
+        sp, q_ = F.rings[k_], F.rings[k_].xy(s_, 0.0)
+        by = C.beside.names(q_, sp.nrm[sp.seg_of(s_)], -1.0, 1.0, C.beside.layers.index(L_) if L_ else 0)
+        said.append(f'round its {k_} side, at ({q_[0]:.2f}, {q_[1]:.2f}) in the frame' + (f' between {" and ".join(by[:3])}' if by else '')
+                    + f', {n_} more than fit' + (f' on {L_} of those that lie on it end to end' if L_ else ' on all layers together')
+                    + f': {" ".join(lanes[:8])}')
+    return '; '.join(said)
 
 
 def _packed(groups, cap):
@@ -2035,9 +2162,9 @@ def _stack_rings(F, ctx, pcb, src, dest, dpads, near, tails, north, width, cen, 
         for ref_, fp_ in pcb.footprints.items():
             if ref_ in (src, *F.dests) or ref_ in in_hull.get(k, ()):
                 continue
-            rects = [(p_.global_x - (p_.size_x or 0.0) / 2, p_.global_y - (p_.size_y or 0.0) / 2,
-                      p_.global_x + (p_.size_x or 0.0) / 2, p_.global_y + (p_.size_y or 0.0) / 2) for p_ in fp_.pads
-                     if _rings_round(p_)]
+            rects = [(p_.global_x - (p_.size_x or 0.0) / 2 - m_, p_.global_y - (p_.size_y or 0.0) / 2 - m_,
+                      p_.global_x + (p_.size_x or 0.0) / 2 + m_, p_.global_y + (p_.size_y or 0.0) / 2 + m_) for p_, m_ in
+                     [(q_, board_rules.pad_more(q_, bd.CLEAR)) for q_ in fp_.pads if _rings_round(q_)]]
             if any(_seg_rect(a, b, r_) < reach - 1e-9 for r_ in rects):
                 # (its nearest copper where the ring runs: beside the destination, along the trunk -- a header the
                 # length of the board, its far end over the source where the slanted trunk runs nearer, read 2.4 mm
