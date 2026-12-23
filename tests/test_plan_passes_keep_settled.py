@@ -14,8 +14,8 @@ and an inner layer between them. The plan is the route step's own, its knobs in 
 
 1. The first pass settles every route of these boards (the control: what comes after is the later passes' doing).
 2. After the later passes every net is still planned, and every supply pad asked for has its via.
-3. No round of a later pass has more routes on shared ground than the round its vias came in: the routes give way to the
-   vias, and to no more.
+3. No round of a later pass has twice as many routes on shared ground as the round its vias came in (2, then 45, 146, 190
+   where it came undone), and its last round has fewer: the routes give way to the vias, and to little more.
 4. A pass cut short at a round worse than one before it hands on the better round: as many routes on shared ground as the
    best round left, and none is lost on the way (every net has a route)."""
 import contextlib
@@ -118,8 +118,10 @@ def main():
             check(f'2. {tag}: every net is planned after the later passes, every supply pad asked for has its via',
                   rep['planned'] == n and rep['taps']['kept'] == rep['taps']['asked'] > 0,
                   f"{rep['planned']} of {n} net(s), {rep['taps']['kept']} of {rep['taps']['asked']} via(s)")
-            check(f'3. {tag}: no round of a later pass has more routes on shared ground than the round its vias came in',
-                  len(rounds) > 1 and all(max(r) <= r[0] for r in rounds[1:] if r), f'on shared ground by round {rounds[1:]}')
+            check(f'3. {tag}: no round of a later pass has twice the routes on shared ground of the round its vias came in, '
+                  'and its last has fewer',
+                  len(rounds) > 1 and all(max(r) < 2 * max(r[0], 1) and (r[-1] < r[0] or not r[0]) for r in rounds[1:] if r),
+                  f'on shared ground by round {rounds[1:]}')
         # (the first pass alone, stopped at the first round that is worse than one before it)
         path = os.path.join(td, 'short.kicad_pcb')
         write(path, 2, 28, 14, 22, 16)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A signal of many pads is asked of the plan once the other routes stand, those routes walls to it, and a planned
-route is kept as far as it reaches (py_router/plan_together.py: plan_routes' `late`, plan_run's `_planned_parts`;
+"""A signal of many pads is a net of the plan as any other, gives way first, and a planned route is kept as far as it
+reaches (py_router/plan_together.py: `yields`, plan_run's `_planned_parts`;
 py_router/route.py and single_ended_loop.py lay and finish them; with KICAD_PLAN_TOGETHER=1).
 
   python3 tests/test_plan_many_pads.py
@@ -9,9 +9,9 @@ The plan routes a run's signals with one another in view, lays them first and le
 one up. A signal of more than six pads was left out of it as "a rail" -- though a rail is a net with a pour or a width
 of its own, and those are left out by name -- and a route that reached all of its net's pieces but one was thrown
 away whole. Such a net was then the search's: after the planned routes, and beside the supply nets, whose taps take a
-searched route up for their own. Now such a net is asked of the plan once the others' routes stand, each of them a
-wall to it: it takes free ground alone, so no route that stands is moved or lost, and what it finds is laid first and
-held as a planned route is. A leg with no way but across a route is the search's, as the whole net was.
+searched route up for their own. Now such a net is planned with the others and gives way to them: what stands clear of
+them is laid first and held as a planned route is. A leg with no way but across a route is the search's, as the whole
+net was.
 
 Each board is drawn here, one copper layer (no via: what a track crosses, it cannot pass).
 
@@ -28,31 +28,30 @@ stand in a row below. The two-pad signal A has a pad either side of the pocket's
    alone, E apart behind A's route -- the control, which holds on a tree without the rule too.
 
 THE SEALED PAD. The four-pad signal T has three pads in a row and a fourth, X, ringed by wall pads: no way to it on
-this layer. B is the plan's second net; R, a net with a width of its own, is the search's.
+this layer. B is the plan's second net; R, a net with a width of its own, its third.
 
 3. the plan (plan_run on the parsed board): T's route is kept as far as it reaches -- `_planned_parts` holds it, its
    copper joins the three pads of the row --, B is routed whole, and the plan says so. Before the rule T's route was
    thrown away whole ("not reaching every pad") with the three pads it reached.
 4. route.py on that board, in this process: T's kept copper is laid before the run routes anything, T is finished
-   by the search before R (a net the plan does not hold), and T is held as a planned net is (plan_together.KEPT);
-   its three pads end joined, X alone apart.
+   by the search, and T is held as a planned net is (plan_together.KEPT); its three pads end joined, X alone apart. R is
+   routed by its plan, at the width it asks for.
 
 THE DOOR. A wall from edge to edge with one door a track wide. The two-pad signal A runs through the door, its one
 way. The seven-pad signal Q has six pads in a row on A's near side and its seventh beyond the door: its one way
 there is the door too. B is the plan's second net.
 
-5. the plan: Q is asked with A's route a wall: it is routed from its first pad as far as its legs reach before the
-   one that would cross A's route -- the six pads of its row, held in `_planned_parts` --, the plan says so, and A's and B's routes are those of the plan made without Q
-   (KICAD_PLAN_MAX_PADS=6), to the cell. Before the rule no such net was asked.
+5. the plan: Q gives way to A: it is routed as far as its legs reach before the one that would cross A's route -- the six
+   pads of its row, held in `_planned_parts` --, the plan says so, and A and B are whole, as in the plan made without Q
+   (KICAD_PLAN_MAX_PADS=6). Before the rule no such net was asked.
 
 THE PAD BESIDE. Two layers. The seven-pad signal L has six pads on the back and one, L0, on the front, walled in
 there; a pad of the planned signal X stands a fifth of a millimetre from L0, and a wall pad on the back leaves a via
 in L0 one place only -- the half next to X's pad, nearer it than the clearance.
 
-6. the plan: L is asked, and no via it lays for L stands nearer X's pad than the clearance. The ground round L's own
-   copper is opened to L when it is asked (the board's map, made before, holds that copper as a wall); a place there
-   that another planned net's pad reaches was opened too, since the map holds no planned net's copper, and the plan
-   laid L's via in it: a short on the board.
+6. the plan: L is a net of it, its six pads joined, and no via it lays for L stands nearer X's pad than the clearance.
+   (Asked after the others, its own copper's ground was opened to it then, and with it a place that another planned net's
+   pad reaches: the plan laid L's via there, a short on the board.)
 """
 import contextlib
 import io
@@ -307,12 +306,16 @@ with tempfile.TemporaryDirectory() as td:
     laid = re.search(r'^Plan: 1 route\(s\) kept as far as they reach laid', log, re.M)
     first = log.find('] Routing ')
     row = joined_pads(out, 'T') if os.path.isfile(out) else []
+    wide = set()
+    if os.path.isfile(out):
+        done = quiet(parse_kicad_pcb, out)
+        wide = {round(s.width, 3) for s in done.segments if done.nets[s.net_id].name == 'R'}
     check('4. the sealed pad, route.py: T\'s kept copper is laid before the run routes anything, T is finished by '
-          'the search before the net the plan does not hold, and T is held as a planned net is; its row ends joined',
-          bool(laid) and 0 <= laid.start() < first and 'T' in order and 'R' in order
-          and order.index('T') < order.index('R') and 'T' in pt.KEPT and row == [['T1', 'T2', 'T3'], ['X']],
+          'the search and held as a planned net is; its row ends joined; R is planned, at its width',
+          bool(laid) and 0 <= laid.start() < first and 'T' in order and {'R', 'T'} <= pt.KEPT
+          and row == [['T1', 'T2', 'T3'], ['X']] and wide == {0.3},
           f"laid before routing: {bool(laid) and 0 <= laid.start() < first}; the run's order {order}; held: "
-          f"{sorted(pt.KEPT)}; T in {row}" + ('' if os.path.isfile(out) else '; no board: ' + log[-400:]))
+          f"{sorted(pt.KEPT)}; T in {row}; R's widths {sorted(wide)}" + ('' if os.path.isfile(out) else '; no board: ' + log[-400:]))
 
     # ---- the door: 5
     b_in = os.path.join(td, 'door.kicad_pcb')
@@ -345,15 +348,12 @@ with tempfile.TemporaryDirectory() as td:
 
     lines, routes, parts = planned()
     lines6, routes6, _p6 = planned(KICAD_PLAN_MAX_PADS=6)
-    said = next((ln for ln in lines if 'asked once the other routes stand' in ln), '')
-    check('5. the door, the plan: the seven-pad signal is asked with the route in the door a wall -- routed as far as '
-          'its free ways reach, the six pads of its row --, and the routes that stood are those of the plan made '
-          'without it, to the cell',
-          '0 routed whole, 1 as far as a free way reaches, 0 with none' in said and parts == ['Q'] and 'Q' not in routes
-          and {n: routes.get(n) for n in ('A', 'B')} == routes6 and len(routes6.get('A', ())) > 0,
-          (said or 'no signal of many pads was asked: ' + '; '.join(lines[:1]))
-          + f'; planned {sorted(routes)}, in part {parts} (with the cap {sorted(routes6)}), A and B the same: '
-            f'{ {n: routes.get(n) for n in ("A", "B")} == routes6}')
+    said = next((ln for ln in lines if '1 laid as far as its route reaches' in ln), '')
+    check('5. the door, the plan: the seven-pad signal gives way to the route in the door -- routed as far as its free '
+          'ways reach, the six pads of its row --, and the two others are whole, as without it',
+          bool(said) and parts == ['Q'] and sorted(routes) == sorted(routes6) == ['A', 'B'],
+          f"{said or 'the signal of many pads is not said to be laid in part: ' + '; '.join(lines[:1])}"
+          + f'; planned {sorted(routes)}, in part {parts} (with the cap {sorted(routes6)})')
 
     # ---- the pad beside: 6
     b_in = os.path.join(td, 'beside.kicad_pcb')
@@ -372,7 +372,7 @@ with tempfile.TemporaryDirectory() as td:
         laid = [r for src in ('_planned_routes', '_planned_parts')
                 for i, r in (getattr(cfg_, src, None) or {}).items() if i == ids_['L']]
         vias = [(round(v.x, 3), round(v.y, 3)) for r in laid for v in r['new_vias']]
-        asked = next((ln for ln in buf_.getvalue().splitlines() if 'asked once the other routes stand' in ln), '')
+        row6 = [g for g in joined_pads(pcb_, 'L', [s for r in laid for s in r['new_segments']]) if len(g) > 1] if laid else []
     finally:
         for k in KNOBS:
             os.environ.pop(k, None)
@@ -381,12 +381,12 @@ with tempfile.TemporaryDirectory() as td:
     # (a via's copper to X1's: X1 the square 10.5..11.1 by 9.7..10.3)
     gap = [round(max(max(10.5 - x, x - 11.1, 0.0), max(9.7 - y, y - 10.3, 0.0)) - 0.25, 3) for x, y in vias]
     near = [(v, g) for v, g in zip(vias, gap) if g < CLEAR - 1e-6]
-    check('6. the pad beside: the seven-pad signal is asked, and no via the plan lays for it stands nearer another '
-          'planned net\'s pad than the clearance -- a place in its own pad that pad reaches is not opened to it',
-          bool(asked) and not near,
+    check('6. the pad beside: the seven-pad signal is planned, its six pads in a row joined, and no via the plan lays for it '
+          'stands nearer another planned net\'s pad than the clearance',
+          row6 == [[f'L{k}' for k in range(1, 7)]] and not near,
           (f'the plan laid its via at {near[0][0]}, {near[0][1]} mm from the pad of the net beside it ({CLEAR} '
            f'required): the place, inside its own pad, was opened to it though that pad reaches it'
-           if near else (asked or 'no signal of many pads was asked')) + f'; its vias {vias}')
+           if near else f'its pads joined {row6}') + f'; its vias {vias}')
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

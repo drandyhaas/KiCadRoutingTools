@@ -10,7 +10,8 @@ of them too narrow for the run's track, was refused there for that one; the resc
 track and no route moved, the pad a planned route walls in was left alone, and the net shipped open. (The rescue's own
 exchange moves a planned route too, but never one of a net the bus step routed.)
 
-The board, one copper layer, drawn here. Net N, of a width of its own (so the plan does not route it), has three pads:
+The board, one copper layer, drawn here. Net N, of a width of its own and left out of the plan by its pads
+(KICAD_PLAN_MAX_PADS=2: what the plan does not hold is what gives way to it), has three pads:
 N0; NS beyond a wall from edge to edge with one slit in it, too narrow for the run's track and its clearances and wide
 enough for a narrower one; NP in a pocket of wall pads open to the south. The two-pad signal B, recorded as a net of
 the bus step, has a pad either side of the pocket's mouth: the plan routes it straight across. C is the plan's second
@@ -68,7 +69,7 @@ def main():
         with open(os.path.join(td, 'in.kicad_pro'), 'w', encoding='utf-8') as f:
             json.dump({'board': {}, 'kicad_routing_tools': {'protected_nets': {'B': 'bus'}}}, f)
         env = {k: v for k, v in os.environ.items() if not k.startswith('KICAD_PLAN')}
-        env['KICAD_PLAN_TOGETHER'] = '1'
+        env.update(KICAD_PLAN_TOGETHER='1', KICAD_PLAN_MAX_PADS='2')
         r = subprocess.run([sys.executable, tool('route.py'), b_in, out, '--nets', 'N', 'B', 'C', '--layers', 'F.Cu',
                             '--clearance', str(CLEAR), '--track-width', str(TRACK), '--via-size', '0.5', '--via-drill',
                             '0.3', '--grid-step', '0.1', '--power-nets', 'N', '--power-nets-widths', '0.2'], env=env,
