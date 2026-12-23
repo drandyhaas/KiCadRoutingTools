@@ -120,6 +120,35 @@ def main():
     assert m.query_component(2.0, 2.0) != m.query_component(6.3, 2.0), \
         "the higher pour's kept side did not cut the lower pour"
 
+    # A THREAD of the higher pour across this one, about as wide as its least
+    # width, between two walls of a third net: KiCad pours it, so it cuts this
+    # pour in two wherever it lies on the grid. The higher pour's own model may
+    # miss it (no core sample in it), which is no join of ITS two sides but no
+    # way through for this one either. A thread clearly too thin is not poured,
+    # and this pour goes through.
+    band = zone(2, 1, [(3.0, 1.0), (7.0, 1.0), (7.0, 3.0), (3.0, 3.0)])
+    band.clearance = low.clearance
+    missed = 0
+    for w, cuts in ((0.1, True), (0.11, True), (0.12, True), (0.04, False)):
+        for k in range(10):
+            y = 2.0 + k * 0.005
+            # (the walls stand the clearance, 0.1, off the thread's two edges)
+            walls = [SimpleNamespace(net_id=3, layer='F.Cu', width=0.1, start_x=4.0, start_y=y + side * (w / 2 + 0.15),
+                                     end_x=6.0, end_y=y + side * (w / 2 + 0.15)) for side in (-1, 1)]
+            pcb = board([low, band], pads=[pad(2, 3.4, 2.0), pad(2, 6.6, 2.0)], segments=walls)
+            om = get_zone_model(pcb, band)
+            cell = lambda mask, m, x, yy: bool(mask[int((x - m.x0) / m.cell), int((yy - m.y0) / m.cell)])
+            own = kept_fill(pcb, band, om)
+            wide_ = kept_fill(pcb, band, om, widest=True)
+            assert (wide_ | own == wide_).all(), "the widest reading lacks fill the plain one has"
+            row = lambda mask: any(cell(mask, om, 5.0, y + d) for d in (-0.05, -0.025, 0.0, 0.025, 0.05))
+            missed += cuts and not row(own)
+            assert row(wide_) == cuts, f"a thread {w} mm wide at y {y:.3f}: {'missed' if cuts else 'counted'} for a pour below"
+            m = ZoneFillModel(pcb, low)
+            assert not cuts or not m.query_component(5.0, y), f"this pour filled on a thread {w} mm wide at y {y:.3f}"
+    assert missed, "no thread the plain reading misses: the case is not in the test"
+    band = [(4.5, -1.0), (5.5, -1.0), (5.5, 5.0), (4.5, 5.0)]
+
     # A conservative model gives way too.
     hi = zone(2, 1, band)
     pcb = board([low, hi], pads=[pad(2, 5.0, 2.0)])

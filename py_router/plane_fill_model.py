@@ -19,8 +19,8 @@ opening -- the deflated fill sampled exactly at points half a cell apart,
 re-inflated -- and label its connected components (scipy when available; a
 vectorized run union-find otherwise). Two items are fill-connected iff they
 touch the same component. A zone also gives way to the fill every
-higher-priority pour of another net on its layer KEEPS (kept_fill), as
-KiCad's filler does; a same-priority neighbour does not carve it (#483).
+higher-priority pour of another net on its layer KEEPS (kept_fill), read at
+its widest, as KiCad's filler does; a same-priority neighbour does not carve it (#483).
 
 Perf contract (review requirement: "not much slower / can use more
 memory"): built LAZILY per (zone net, layer) only when zone credit is
@@ -921,7 +921,8 @@ def _pours_above(pcb_data, zone, guard_base, nc):
             out.append(_PourAbove(rings, gap, whole=True))
             continue
         om = get_zone_model(pcb_data, o)
-        out.append(_PourAbove(rings, gap, om, kept_fill(pcb_data, o, om)))
+        out.append(_PourAbove(rings, gap, om, kept_fill(pcb_data, o, om,
+                                                    widest=True)))
     return out
 
 
@@ -1626,6 +1627,7 @@ class ZoneFillModel:
         keep = (eight and net_clearances is None and hole_clearance is None)
         c, first = self._label(links, free, keep)
         self.ok = True
+        self._free = None if keep and first is not None else _Bits(free)
         if keep and first is not None:
             self._inc = _Inc(
                 links=_Bits(links), free=_Bits(free), clip=_Bits(clipmask),
@@ -2276,27 +2278,57 @@ class IslandFillModel(ZoneFillModel):
         self.ok = True
 
 
-def kept_fill(pcb_data, zone, m):
+def _widest_fill(m):
+    """The fill cells of `m`, and every strip of free cells that may be as
+    wide as the min-thickness: one whose core falls between the samples is no
+    fill to `m` -- a missed join, never a false one -- but KiCad may pour it. A
+    strip that wide holds a square of free cells of the min-thickness, at any
+    angle; one down to a cell narrower may too, and is counted with it."""
+    fill = m.labels > 0
+    inc = getattr(m, '_inc', None)
+    free = inc.free if inc is not None else getattr(m, '_free', None)
+    if free is None:        # (a conservative model, or KiCad's own fill)
+        return fill
+    sq = free.all()
+    # `_spread` is min_thickness / 2 in cells, and half a cell
+    k = max(1, int(2.0 * m._spread - 1.0 + 1e-6))
+    for _ in range(k - 1):
+        sq = sq[:-1] & sq[1:]
+        sq = sq[:, :-1] & sq[:, 1:]
+    for i in range(k):
+        for j in range(k):
+            fill[i:i + sq.shape[0], j:j + sq.shape[1]] |= sq
+    return fill
+
+
+def kept_fill(pcb_data, zone, m, widest=False):
     """The fill of `zone` (model `m`, on its grid) that KiCad's filler KEEPS:
     a bool mask, or None when the model holds no fill. Kept on the model for
     the board's copper state (_copper_key): every lower pour on the layer asks
     for it, and the islands its net's copper touches change only with that
-    copper (_kept_fill)."""
+    copper (_kept_fill).
+
+    `widest`: as a pour BELOW gives way to it. What the model is not sure of
+    counts as fill there (_widest_fill): a thread of this pour that KiCad pours
+    and the model misses cuts the lower one in two, and a pad on the far side,
+    read as on the plane, ships open with nothing left to say so."""
     if m is None or not getattr(m, 'ok', False):
         return None
     key = _copper_key(pcb_data)
     memo = getattr(m, '_kept_memo', None)
-    if memo is not None and _same_key(memo[0], key):
-        return memo[1]
-    fill = _kept_fill(pcb_data, zone, m)
+    if memo is None or not _same_key(memo[0], key):
+        memo = (key, {})
+    if widest in memo[1]:
+        return memo[1][widest]
+    fill = memo[1][widest] = _kept_fill(pcb_data, zone, m, widest)
     try:
-        m._kept_memo = (key, fill)
+        m._kept_memo = memo
     except AttributeError:
         pass
     return fill
 
 
-def _kept_fill(pcb_data, zone, m):
+def _kept_fill(pcb_data, zone, m, widest=False):
     """kept_fill, computed.
 
     KiCad removes an island of a pour that no item of its net touches
@@ -2311,7 +2343,7 @@ def _kept_fill(pcb_data, zone, m):
     touching another pour of the same net on the layer is kept too."""
     if m is None or not getattr(m, 'ok', False):
         return None
-    fill = m.labels > 0
+    fill = _widest_fill(m) if widest else m.labels > 0
     if not fill.any():
         return None
     mode = getattr(zone, 'island_removal_mode', 0) or 0
