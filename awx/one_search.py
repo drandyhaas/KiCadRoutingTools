@@ -25,6 +25,25 @@ DIAG = ((1, 1), (1, -1), (-1, 1), (-1, -1))
 CASTS, CAST = 1 << 25, 800            # (the bytes the shadows of the ways past one edge are kept in, and what one takes beside its points: held.Held)
 
 
+def round_points(X, Y, at, r):
+    """[c] the points of the lattice of lines `X` by `Y` (c = i * len(Y) + j) nearer than `r` to one of `at` [m, 2], some twice: each of these against the few lines
+    within reach of it, all at once -- a way between two parts is hundreds of them, and one at a time against every line they were half the search"""
+    got, few = [], []
+    for V, v in ((X, at[:, 0]), (Y, at[:, 1])):
+        o = np.argsort(V, kind='stable')
+        a, b = np.searchsorted(V[o], v - r, 'left'), np.searchsorted(V[o], v + r, 'right')
+        w = int((b - a).max(initial=0))
+        if not w:
+            return np.zeros(0, np.int64)
+        k = a[:, None] + np.arange(w)
+        on = k < b[:, None]
+        k = o[np.minimum(k, len(V) - 1)]
+        got.append(k)
+        few.append(np.where(on, V[k] - v[:, None], np.inf))
+    near = np.hypot(few[0][:, :, None], few[1][:, None, :]) < r - 1e-9
+    return (got[0][:, :, None] * len(Y) + got[1][:, None, :])[near].astype(np.int64)
+
+
 class Side:
     """ONE PART'S LATTICE AS THE SEARCH READS IT (read_array builds it): points c = i * nj + j on layer rows (0 the
     layer its pads stand on)
@@ -176,29 +195,18 @@ class Side:
         other's -- the same answer cast from there to here (`free`: it is of no part's lattice, a lane's between two parts, and takes the wider).
         NO STEP OVER IT: where the points of either stand farther apart than twice the bar, a track that passes between two of them is far enough from
         both, and the step from the one to the other lies across it: two tracks are held apart by half the longer step then, from either side alike"""
-        st, sv = [], []
-        n, nj = S2.n, S2.nj
-
-        def within(x, y, r):
-            i, j = np.nonzero(np.abs(X2 - x) < r)[0], np.nonzero(np.abs(Y2 - y) < r)[0]
-            if not len(i) or not len(j):
-                return None
-            d = np.hypot((X2[i] - x)[:, None], (Y2[j] - y)[None, :]) < r - 1e-9
-            return (i[:, None] * nj + j[None, :])[d]
-        for (x, y), L in zip(xy, names):
-            r = S2.row[L]
-            for bar, off, out, base in ((bars[0], min(half, S2.pitch), st, r * n), (bars[1] if self.row[L] == 0 and not free else bars[2], half, sv, 0)):
-                c = within(x, y, math.hypot(max(bar, half / 2, S2.pitch / 2) if out is st else bar, off / 2))
-                if c is not None:
-                    out.append(base + c)
+        st, sv, n, nj = [], [], S2.n, S2.nj
+        pts, by = np.array(xy, float).reshape(-1, 2), collections.defaultdict(list)
+        for k, L in enumerate(names):
+            by[L].append(k)
+        for L, ks in by.items():
+            for bar, off, out, base in ((bars[0], min(half, S2.pitch), st, S2.row[L] * n), (bars[1] if self.row[L] == 0 and not free else bars[2], half, sv, 0)):
+                out.append(base + round_points(X2, Y2, pts[ks], math.hypot(max(bar, half / 2, S2.pitch / 2) if out is st else bar, off / 2)))
         if via is not None:
+            at = np.array([via], float)
             for r in range(S2.na):
-                c = within(via[0], via[1], math.hypot(bars[1] if r == 0 else bars[2], S2.pitch / 2))
-                if c is not None:
-                    st.append(r * n + c)
-            c = within(via[0], via[1], bars[3])
-            if c is not None:
-                sv.append(c)
+                st.append(r * n + round_points(X2, Y2, at, math.hypot(bars[1] if r == 0 else bars[2], S2.pitch / 2)))
+            sv.append(round_points(X2, Y2, at, bars[3]))
         e = np.zeros(0, np.int64)
         return np.unique(np.concatenate(st)) if st else e, np.unique(np.concatenate(sv)) if sv else e
 

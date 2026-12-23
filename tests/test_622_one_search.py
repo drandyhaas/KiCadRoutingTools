@@ -495,5 +495,30 @@ sh = dict((s.name, c) for s, c in coarse.shadows([(b_, 4 * 13 + 4), (b_, 4 * 13 
 mid = [c for c in range(fine.n) if abs(fine.xy(c)[0] - 2.0) < 1e-9 and abs(fine.xy(c)[1] - 2.25) < 1e-9][0]
 check('20. ...and a coarse lattice\'s step shuts the fine one\'s points at its middle', fine.row['B'] * fine.n + mid in set(sh.tolist()), len(sh))
 
+# ---- the shadow of a track that stands on no point of a lattice (Side.cast), all its points asked at once: the points one asks one at a time, against every line
+import types  # noqa: E402
+rng = np.random.default_rng(4)
+wrong = []
+for t in range(200):
+    ni, nj, h = int(rng.integers(3, 60)), int(rng.integers(3, 40)), float(rng.choice([0.2, 0.4]))
+    X, Y = (np.cumsum(np.full(k, h) if t % 2 else rng.uniform(0.02, 2 * h, k)) for k in (ni, nj))
+    if t % 5 == 0:
+        X = X[::-1].copy()
+    S2, me = types.SimpleNamespace(n=ni * nj, nj=nj, pitch=h, row={'F': 0, 'B': 1}, na=2), types.SimpleNamespace(row={'F': 0, 'B': 1})
+    at, d = np.array([rng.uniform(0, X.max()), rng.uniform(0, Y.max())]), rng.uniform(0, 6.3)
+    way = [tuple(at + 0.1 * k * np.array([np.cos(d), np.sin(d)])) for k in range(int(rng.integers(1, 80)))]
+    names, via, bars = ['FB'[int(k)] for k in rng.integers(0, 2, len(way))], way[0] if t % 3 == 0 else None, (0.23, 0.38, 0.4, 0.56)
+    want = [set(), set()]
+    for (x, y), L in zip(way, names):
+        for n, r, base in ((0, np.hypot(max(bars[0], 0.05, h / 2), min(0.1, h) / 2), S2.row[L] * S2.n), (1, np.hypot(bars[1] if L == 'F' else bars[2], 0.05), 0)):
+            want[n] |= {base + i * nj + j for i in range(ni) for j in range(nj) if np.hypot(X[i] - x, Y[j] - y) < r - 1e-9}
+    if via is not None:
+        for r_, r, n in ((0, np.hypot(bars[1], h / 2), 0), (1, np.hypot(bars[2], h / 2), 0), (0, bars[3], 1)):
+            want[n] |= {(r_ * S2.n if n == 0 else 0) + i * nj + j for i in range(ni) for j in range(nj) if np.hypot(X[i] - via[0], Y[j] - via[1]) < r - 1e-9}
+    got = OS.Side.cast(me, S2, bars, X, Y, way, names, via, 0.1)
+    if [q.tolist() for q in got] != [sorted(q) for q in want]:
+        wrong.append(t)
+check('a track off the lattice casts its shadow on every point within reach of it and on no other', not wrong, wrong[:5])
+
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
