@@ -6117,7 +6117,8 @@ def graded_via_hole_clearance(pcb_data, input_file) -> float:
     (obstacle_map.declared_hole_clearance), else KiCad's factory 0.25 mm,
     which is what it loads for a rule the project leaves out. 0.0 otherwise:
     the writeback records the hole clearance the run routed to, so the
-    shipped board is graded at that. Both routing engines install it on
+    shipped board is graded at that (_via_hole_copper_floor holds the least it
+    can record). Both routing engines install it on
     their config (route.batch_route, route_diff.batch_route_diff_pairs)."""
     import fab_tiers
     if not fab_tiers.routes_to_graded_rules():
@@ -6130,12 +6131,22 @@ def graded_via_hole_clearance(pcb_data, input_file) -> float:
 
 
 def _via_hole_copper_floor(config) -> float:
-    """The via-copper to foreign-pad-copper distance that keeps a via's
-    DRILL ``config.via_hole_clearance`` off the pad: that floor less the via's
-    annular ring. 0.0 when unset."""
+    """The via-copper to foreign-pad-copper distance that keeps a via's DRILL
+    the hole rule of the SHIPPED board off the pad: that rule less the via's
+    annular ring.
+
+    The rule is ``config.via_hole_clearance`` where the run routes to the
+    declared rules (graded_via_hole_clearance). Otherwise the writeback lowers
+    the declared rule to what the run routed at, and never below that
+    (fix_kicad_drc_settings.held_hole_clearance): the clearance this map is
+    built at -- a rung's own, where a rung descends -- or the declared rule
+    where that is smaller still. Copper held at the clearance keeps the hole
+    that far off by itself, so this binds only where a pad's own clearance
+    override lets the via nearer: KiCad grades the hole apart from the copper."""
     hc = getattr(config, 'via_hole_clearance', 0.0) or 0.0
     if hc <= 0:
-        return 0.0
+        rule = getattr(config, 'board_hole_rule', 0.0) or 0.0
+        hc = min(rule, config.clearance) if rule > 0 else config.clearance
     ring = max(0.0, (config.via_size - config.via_drill) / 2.0)
     return max(0.0, hc - ring)
 
