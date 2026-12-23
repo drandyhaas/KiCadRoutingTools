@@ -305,7 +305,8 @@ _UNCONNECTED_MEMO_CAP = 8
 
 def kicad_unconnected(board_file: str, kicad_cli: str,
                       timeout: int = ORACLE_DRC_TIMEOUT,
-                      timed_out: Optional[set] = None) -> Optional[List[Tuple]]:
+                      timed_out: Optional[set] = None,
+                      again: bool = False) -> Optional[List[Tuple]]:
     """[(net, (x,y,layer|None), (x,y,layer|None)), ...] per kicad-cli DRC
     unconnected item, after a zone refill. None on tool failure.
 
@@ -325,7 +326,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     daisho, paid twice for one answer. Keyed on the file bytes, so the moment
     the oracle rewrites the board between rounds the memo misses and a fresh
     DRC runs; there is no staleness window. refill_islands memoizes the same
-    way for the same reason."""
+    way for the same reason. `again` asks KiCad anew whatever the memo holds."""
     # `if timed_out and` -- truthiness, not `is not None`. The deleted
     # cross-call skip was criticised in this very change for evaluating
     # `_fill_cost_key` as its LEFT operand and parsing the whole board for a
@@ -342,7 +343,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         with open(board_file, 'rb') as _bf:
             _memo_key = (hashlib.sha1(_bf.read()).hexdigest(),
                          kicad_cli, timeout)
-        if _memo_key in _UNCONNECTED_MEMO:
+        if _memo_key in _UNCONNECTED_MEMO and not again:
             return _UNCONNECTED_MEMO[_memo_key]
     except OSError:
         _memo_key = None
@@ -1546,8 +1547,9 @@ def union_links(exact, cli, names, clusters):
     ours: the clusters split bonded copper now and then). Else ours, plus the
     links KiCad reports INSIDE one of our clusters (`unseen`): we show no gap
     to derive ends from, and the net is open all the same, so these keep
-    KiCad's own ends. Links on other nets come from both sources; they only
-    say where the debris pass looks."""
+    KiCad's own ends (the caller asks KiCad again before it believes them).
+    Links on other nets come from both sources; they only say where the
+    debris pass looks."""
     out = [l for l in exact if l[0] not in names]
     seen = {(l[0], round(l[1][0], 3), round(l[1][1], 3),
              round(l[2][0], 3), round(l[2][1], 3)) for l in out}
@@ -2697,8 +2699,21 @@ def oracle_reconnect(board_file: str, net_names, config,
             _cli648 = kicad_unconnected(board_file, kicad_cli,
                                        timed_out=_timed_out)
             if _cli648 is not None:
-                links, _dropped648, _unseen648 = union_links(
-                    links, _cli648, names, _clusters)
+                _union = union_links(links, _cli648, names, _clusters)
+                if _union[2]:
+                    # A gap inside one of our clusters is real now and then,
+                    # but KiCad also loses a whole pour in some calls (a file
+                    # whose outline it reads one way or the other): on such a
+                    # board, complete, 120 links came and were all welded.
+                    # Ask again; the answer with fewer of them stands.
+                    _cli648 = kicad_unconnected(board_file, kicad_cli,
+                                                timed_out=_timed_out,
+                                                again=True)
+                    if _cli648 is not None:
+                        _union = min(_union, union_links(
+                            links, _cli648, names, _clusters),
+                            key=lambda u: u[2])
+                links, _dropped648, _unseen648 = _union
                 _second = second_ways([l for l in links if l[0] in names],
                                       _clusters)
                 if _dropped648 or _unseen648:

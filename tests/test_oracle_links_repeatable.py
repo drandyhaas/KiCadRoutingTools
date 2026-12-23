@@ -12,7 +12,8 @@ by which end it was. What each case pins:
   another order, give one list of links, and one board of copper, with one
   strap over the gap;
 * a net KiCad reports complete gets no link, a link inside ONE of our clusters
-  (a gap we do not see) keeps KiCad's ends and is counted;
+  (a gap we do not see) keeps KiCad's ends and is counted -- when KiCad, asked
+  again, still says so;
 * a net whose exact link cannot be laid is offered a second way, from the
   copper of the two clusters, equal gaps resolved by coordinates; when the
   exact link was laid, none is.
@@ -68,9 +69,10 @@ def _board(path):
 ''')
 
 
-def _run_oracle(answer, no_route=False):
+def _run_oracle(answer, no_route=False, islands=ISLANDS):
     """One oracle run over net A, kicad-cli answering `answer` until copper is
-    laid and nothing after; (log, the new copper as sorted rows)."""
+    laid and nothing after (or a function in its place); (log, the new copper
+    as sorted rows)."""
     import kicad_exact_fill
     import kicad_oracle
     import net_rescue
@@ -86,9 +88,9 @@ def _run_oracle(answer, no_route=False):
         laid = len(parse_kicad_pcb(board_file).segments) > len(TRACKS)
         return [] if laid else list(answer)
     kicad_oracle.find_kicad_cli = lambda *a, **k: 'kicad-cli'
-    kicad_oracle.kicad_unconnected = cli
+    kicad_oracle.kicad_unconnected = answer if callable(answer) else cli
     kicad_exact_fill.refill_islands = \
-        lambda *a, **k: {k_: [list(p) for p in v] for k_, v in ISLANDS.items()}
+        lambda *a, **k: {k_: [list(p) for p in v] for k_, v in islands.items()}
     if no_route:
         plane_region_connector.route_plane_connection_wide = \
             lambda *a, **k: (None, 0)
@@ -176,6 +178,27 @@ def test_a_second_way_only_where_the_gap_is_open():
     print(f"  PASS: {ways[0]}")
 
 
+def test_a_gap_inside_one_cluster_is_asked_for_again():
+    """The net is whole, and one call of kicad-cli says it is not."""
+    odd = [('A', _end(5, 20), _end(10, 20)), ('A', _end(5, 20), _end(1, 1))]
+    joined = {('A', 'B.Cu'): [_rect(1.0, 1.0, 39.0, 39.0)]}
+    calls = []
+
+    def once(*a, **k):
+        calls.append(k.get('again', False))
+        return odd if len(calls) == 1 else []
+
+    def always(*a, **k):
+        return odd
+    log, rows = _run_oracle(once, islands=joined)
+    assert not rows, f"copper laid on a whole net, on one odd answer:\n{log}"
+    assert calls[:2] == [False, True], calls
+    log, rows = _run_oracle(always, islands=joined)
+    assert "reports 2 missing link(s)" in log, \
+        f"KiCad says it twice: the links must stand:\n{log}"
+    print("  PASS: an odd answer lays nothing, one KiCad repeats is worked")
+
+
 def test_equal_gaps_by_coordinates():
     from kicad_oracle import _copper_gap
 
@@ -195,6 +218,7 @@ def test_equal_gaps_by_coordinates():
 
 TESTS = [test_two_answers_one_board, test_the_union_of_two_answers,
          test_a_second_way_only_where_the_gap_is_open,
+         test_a_gap_inside_one_cluster_is_asked_for_again,
          test_equal_gaps_by_coordinates]
 
 
