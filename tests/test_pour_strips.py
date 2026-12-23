@@ -8,7 +8,7 @@ layers and a ground plane.
 3. The way over the ground plane would be the shortest: the plane is left alone.
 4. Another net's ground across the way: idle, it is taken; where that net hangs together by it, it is not, over the
    strip's whole width, and the strip goes round it, or there is none. What a strip leaves of that ground beside it holds
-   nothing together where it is too narrow for KiCad to fill.
+   nothing together where it is too narrow for KiCad to fill, or so near that its filler and the model may differ.
 5. What the pieces are read off: two components of one fill that meet are two, on the raster too.
 6. The step itself: the board as it was and the strips as zones over the others, its project beside it.
 
@@ -125,7 +125,7 @@ expect(strips == [] and rows[0]['strip'] is None, f'no way round: none ({rows})'
 neck = dict(needed, zones=[zone(OTHER, 'In2.Cu', (19.7, 3, 20.3, 17), 9)])
 b = PS.Board(board([thin()], **neck), ['In2.Cu', 'B.Cu'])
 base = {n: b.groups(n, b.own) for n in b.nets}
-for right, left_, want in ((20.02, 0.18, set()), (20.14, 0.06, {OTHER})):
+for right, left_, want in ((20.02, 0.18, set()), (20.08, 0.12, {OTHER}), (20.14, 0.06, {OTHER})):
     _strip, _now, parted = PS.lay(b, RAIL, 'In2.Cu', rect(15, 8, right, 12), base)
     expect(parted == want, f"{left_} mm of a 0.6 mm neck left, 0.1 the least a fill may be: {'parted' if want else 'whole'} ({parted})")
 

@@ -354,8 +354,12 @@ def lay(board, n, layer, polygon, base):
     net = board.nets[n]
     strip = Zone(net_id=n, net_name=net.name, layer=layer, polygon=polygon, clearance=net.clearance,
                  min_thickness=net.min_thickness, pad_connection=net.connection, priority=board.top + 1)
+    # (asked with room to spare: a neck it leaves within _PINCH_BAND of the least width is one the model and KiCad may
+    # read differently, and no strip is worth a net left hanging on that)
+    asked = copy.copy(strip)
+    asked.clearance = (strip.clearance or 0.0) + PFM._PINCH_BAND
     trial = copy.copy(board.pcb)
-    trial.zones = [*board.pcb.zones, strip]
+    trial.zones = [*board.pcb.zones, asked]
     trial.__dict__.pop(PFM._CACHE_ATTR, None)
     inside = PFM._rings_inside_rows(board.X, board.Y, [polygon]).T
     was = board.own[layer]
