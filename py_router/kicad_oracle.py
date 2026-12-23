@@ -1545,23 +1545,28 @@ def _in_one_piece(clusters, a, b) -> bool:
 def union_links(exact, cli, names, clusters):
     """The round's links from the two sources (#648): kicad-cli's report says
     WHICH nets are open, the exact source where. Returns (links, dropped,
-    unseen).
+    unseen, left).
 
     kicad-cli's connectivity is threaded, and its ratsnest has no tie-break:
     of one unchanged board it names other END POINTS from one call to the
     next (two touching tracks of one cluster, say), in another order. So
     none of its ends becomes copper where our clusters show the gap. A link
     whose ends lie on two of them is a gap `exact` already holds a link for:
-    it has one for every cluster but the primary. What the report's own ends
-    were good for, a second way over the same gap, is `second_ways`'.
+    it has one for every cluster with copper but the primary. What the
+    report's own ends were good for, a second way over the same gap, is
+    `second_ways`'.
 
     Per net of `names`: KiCad demands nothing -> no link (`dropped` counts
     ours: the clusters split bonded copper now and then). Else ours, plus the
     links KiCad reports INSIDE one of our clusters (`unseen`): we show no gap
     to derive ends from, and the net is open all the same, so these keep
     KiCad's own ends (the caller asks KiCad again before it believes them).
-    Links on other nets come from both sources; they only say where the
-    debris pass looks."""
+    So does every link of an open net we hold no link for at all: a pour that
+    keeps its islands has KiCad ask for one of bare fill, which `exact`
+    skips, and without KiCad's link the net would read complete. `left`
+    counts what KiCad demands of a net beyond the links it gets here, which
+    the next round asks for again. Links on other nets come from both
+    sources; they only say where the debris pass looks."""
     out = [l for l in exact if l[0] not in names]
     seen = {(l[0], round(l[1][0], 3), round(l[1][1], 3),
              round(l[2][0], 3), round(l[2][1], 3)) for l in out}
@@ -1575,17 +1580,19 @@ def union_links(exact, cli, names, clusters):
         if k not in seen:
             seen.add(k)
             out.append(l)
-    dropped = unseen = 0
+    dropped = unseen = left = 0
     for net in sorted(names):
         ours = [l for l in exact if l[0] == net]
         if net not in by_net:
             dropped += len(ours)
             continue
         blind = [l for l in by_net[net]
-                 if _in_one_piece(clusters.get(net) or [], l[1], l[2])]
+                 if not ours
+                 or _in_one_piece(clusters.get(net) or [], l[1], l[2])]
         out += ours + blind
         unseen += len(blind)
-    return out, dropped, unseen
+        left += max(0, len(by_net[net]) - len(ours) - len(blind))
+    return out, dropped, unseen, left
 
 
 def second_ways(links, clusters) -> Dict[str, list]:
@@ -2725,7 +2732,11 @@ def oracle_reconnect(board_file: str, net_names, config,
                         _union = min(_union, union_links(
                             links, _cli648, names, _clusters),
                             key=lambda u: u[2])
-                links, _dropped648, _unseen648 = _union
+                links, _dropped648, _unseen648, _left648 = _union
+                if _left648:
+                    print(f"  KiCad-oracle recheck: KiCad demands "
+                          f"{_left648} more link(s) on these nets than are "
+                          f"worked this round")
                 _second = second_ways([l for l in links if l[0] in names],
                                       _clusters)
                 if _dropped648 or _unseen648:

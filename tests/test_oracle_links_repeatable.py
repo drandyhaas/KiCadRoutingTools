@@ -14,6 +14,8 @@ by which end it was. What each case pins:
 * a net KiCad reports complete gets no link, a link inside ONE of our clusters
   (a gap we do not see) keeps KiCad's ends and is counted -- when KiCad, asked
   again, still says so;
+* an island of bare fill, which gets no link of ours, does not make a net KiCad
+  calls open read as complete;
 * a net whose exact link cannot be laid is offered a second way, from the
   copper of the two clusters, equal gaps resolved by coordinates; when the
   exact link was laid, none is;
@@ -150,7 +152,8 @@ def test_the_union_of_two_answers():
         got = union_links(exact, cli, {'A', 'C', 'D'}, clusters)
         assert want is None or got == want, f"{got}\n{want}"
         want = got
-    links, dropped, unseen = want
+    links, dropped, unseen, left = want
+    assert left == 0, want
     assert [l for l in links if l[0] == 'A'] == exact[:2], links
     assert dropped == 1 and not [l for l in links if l[0] == 'D'], \
         f"net D is complete to KiCad, its link must go: {want}"
@@ -201,6 +204,27 @@ def test_a_gap_inside_one_cluster_is_asked_for_again():
     print("  PASS: an odd answer lays nothing, one KiCad repeats is worked")
 
 
+# Net A's fill in one island under all its tracks and one with nothing on it.
+BARE = {('A', 'B.Cu'): [_rect(1.0, 1.0, 39.0, 30.0),
+                        _rect(1.0, 32.0, 39.0, 39.0)]}
+
+
+def test_an_island_of_bare_fill_does_not_hide_an_open_net():
+    """A pour that keeps its islands: KiCad asks for the bare one, twice."""
+    from kicad_oracle import union_links
+    ask = ('A', _end(10, 20), _end(1, 1, 'zone'))
+    log, _ = _run_oracle(lambda *a, **k: [ask], no_route=True, islands=BARE)
+    assert 'complete' not in log and 'reports 1 missing link(s)' in log, \
+        f"KiCad calls the net open, the oracle calls it complete:\n{log}"
+    # beside a gap we do hold a link for, the island's link is counted
+    gap = ('A', _end(20, 20), _end(21, 20))
+    bare = dict(_cluster(5, 35), copper_points=[])
+    got = union_links([gap], [gap, ask], {'A'},
+                      {'A': [_cluster(20, 20), _cluster(21, 20), bare]})
+    assert got == ([gap], 0, 0, 1), got
+    print("  PASS: the net stays open, and no link of KiCad's goes uncounted")
+
+
 def test_equal_gaps_by_coordinates():
     from kicad_oracle import _copper_gap
 
@@ -233,6 +257,7 @@ def test_layers_come_in_one_order():
 TESTS = [test_two_answers_one_board, test_the_union_of_two_answers,
          test_a_second_way_only_where_the_gap_is_open,
          test_a_gap_inside_one_cluster_is_asked_for_again,
+         test_an_island_of_bare_fill_does_not_hide_an_open_net,
          test_equal_gaps_by_coordinates, test_layers_come_in_one_order]
 
 
