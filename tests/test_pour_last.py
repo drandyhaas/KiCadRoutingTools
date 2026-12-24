@@ -23,7 +23,9 @@ copper. Two blocks drawn in the mask of the front, one over S's track, one over 
    the records taken away, or a record no step applied, the clearance alone;
 9. it stays 2 mm off the hull of a printed antenna on every layer -- a meander a part draws from its pad, or a custom pad
    that is one --, and off no tab (a solid shape as long) and no custom pad of its own net (a shield's frame);
-10. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
+10. a part whose description says radio, its body 6 mm past its pads on one side, over the new ground: named in one line; not
+   with a rule area there, not without the words, and nothing poured otherwise;
+11. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
    step fails, the board as it was.
 """
 import contextlib
@@ -146,7 +148,8 @@ def main():
         check('6. none where it touches nothing of its net', got == [('F.Cu', [0, 0, 19, 30])], f'{got}')
         from kicad_parser import Via
         from net_keepouts import derive_contact_fingers
-        from pour_last import ground_zones
+        from kicad_writer import generate_keepout_zone_sexpr
+        from pour_last import ground_zones, radio_ends
         from test_1116_contact_finger_via import write_board
         with contextlib.redirect_stdout(io.StringIO()):
             plug = read(write_board(os.path.join(td, 'plug.kicad_pcb')))
@@ -196,6 +199,23 @@ def main():
         check('9. off the printed antennas alone, on every layer', sorted(holes) == ['B.Cu', 'F.Cu', 'In1.Cu', 'In2.Cu']
               and all(len(h) == 2 and all(abs(near(l, x, 6) - 2.0) < 0.02 for x in (6, 30)) for l, h in holes.items()),
               f'{ {l: [[round(c, 1) for c in g.bounds] for g in h] for l, h in holes.items()} }')
+        ends = {}
+        base = os.path.join(td, 'radio.kicad_pcb')
+        writer()(base, [smd('G1', 'GND', 2, 38), ('V1', 58, 38, 'GND', 'th', 0.6, 0.6), smd('S1', 'S', 50, 38)], [], w=60, h=40)
+        t = open(base, encoding='utf-8').read()
+        end = t.rindex(')')
+        for what, words, area in (('radio', 'WiFi and Bluetooth module', False), ('rule area', 'WiFi and Bluetooth module', True), ('no words', 'HDMI receptacle', False)):
+            its = ''.join(f'\t\t(pad "{k}" smd rect (at {x} {y}) (size 0.6 0.6) (layers "F.Cu") (uuid "{uuid.uuid4()}"))\n' for k, (x, y) in
+                          enumerate([(x, y) for x in (0, 10) for y in (0, 2, 4, 6)]))
+            part_ = (f'\t(footprint "synth:M" (layer "F.Cu") (uuid "{uuid.uuid4()}") (at 20 20)\n\t\t(descr "{words}")\n\t\t(property "Reference" "M1" (at 0 -1 0)'
+                     f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n'
+                     f'\t\t(fp_rect (start -1 -7) (end 11 7) (stroke (width 0.1) (type default)) (fill no) (layer "F.Fab") (uuid "{uuid.uuid4()}"))\n{its}\t)\n')
+            keep = generate_keepout_zone_sexpr(['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], [(18, 12), (32, 12), (32, 19), (18, 19)], 'antenna') + '\n' if area else ''
+            open(base, 'w', encoding='utf-8').write(t[:end] + part_ + keep + t[end:])
+            with contextlib.redirect_stdout(io.StringIO()):
+                pcb_ = read(base)
+            ends[what] = radio_ends(pcb_, open(base, encoding='utf-8').read(), ground_zones(pcb_, 'GND'))
+        check('10. the radio alone is named', ends == {'radio': [('M1', 6.2)], 'rule area': [], 'no words': []}, f'{ends}')
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     for why, made, grade, want in (
@@ -205,7 +225,7 @@ def main():
         ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False, made=made: (made, None, None),
                              grade=lambda board, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
         got = AP.pour_ground(ch, {'grounds': ['GND']}, 'old', was)
-        check(f'10. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
+        check(f'11. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

@@ -44,6 +44,9 @@ ANTENNA_REACH, ANTENNA_FILLS = 8.0, 0.5
 #: mm between its hull and a pour: designers' ground begins 1 to 2 mm outside it
 ANTENNA_CLEAR = 2.0
 
+#: Words of a footprint's name, description or tags that say it is a radio with an antenna of its own (radio_ends)
+RADIO = re.compile(r'antenna|wi-?fi|bluetooth|\bble\b|zigbee|\blora(?:wan)?\b|\bpcb ant\b', re.I)
+
 #: How many of its own widths a pour stays from a track whose impedance was declared without a coplanar gap
 IMPEDANCE_WIDTHS = 3.0
 
@@ -134,6 +137,38 @@ def printed_antennas(pcb, net_id):
                 found.append((unary_union([Polygon(q).buffer(0) for q in p.polygons if len(q) > 2]), at(p, half, half)))
     return [g.convex_hull for g, start in found if not g.is_empty and g.area <= ANTENNA_FILLS * g.convex_hull.area
             and g.hausdorff_distance(start) >= ANTENNA_REACH]
+
+
+def radio_ends(pcb, text, zones):
+    """[(ref, mm deep)] of the radio modules whose antenna end lies over copper of ZONES with no rule area drawn there. The
+    board does not tell that end from a connector's or a display's: a part whose own words say radio (RADIO), of eight
+    pads and more, whose body reaches 3 mm and more past them on one side. TEXT: the board's file. For a note, no more"""
+    from kicad_parser import _footprint_blocks_by_key, find_matching_paren, local_to_global
+    from shapely.geometry import Polygon
+    out = []
+    for start, end, ref in _footprint_blocks_by_key(text):
+        fp, block = pcb.footprints.get(ref), text[start:end]
+        pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole'] if fp else []
+        words = re.findall(r'\((?:descr|tags|property "(?:Description|ki_description|ki_keywords)") "([^"]*)"', block)
+        if len(pads) < 8 or not RADIO.search(' '.join([fp.footprint_name.replace('_', ' '), *words])):
+            continue
+        drawn = [(float(x), float(y)) for m in re.finditer(r'\(fp_(?:line|rect|poly)\b', block)
+                 for g in (block[m.start():find_matching_paren(block, m.start())],) if re.search(r'\(layer "[FB]\.(?:Fab|CrtYd|SilkS)"', g)
+                 for x, y in re.findall(r'\((?:start|end|xy) ([-\d.]+) ([-\d.]+)\)', g)]
+        if not drawn:
+            continue
+        (x0, x1), (y0, y1) = ((min(v), max(v)) for v in zip(*drawn))
+        px, py = ([getattr(p, k) for p in pads] for k in ('local_x', 'local_y'))
+        sides = ((x0, y0, min(px) - 0.8, y1), (max(px) + 0.8, y0, x1, y1), (x0, y0, x1, min(py) - 0.8), (x0, max(py) + 0.8, x1, y1))
+        a, b, c, d = max(sides, key=lambda s: min(s[2] - s[0], s[3] - s[1]))
+        deep = min(c - a, d - b)
+        if deep < 3.0:
+            continue
+        free = Polygon([local_to_global(fp.x, fp.y, fp.rotation or 0.0, x, y) for x, y in ((a, b), (c, b), (c, d), (a, d))])
+        kept = [Polygon(k['polygon']) for k in pcb.board_info.keepouts if not k.get('copper_pour_allowed', True)]
+        if sum(k.intersection(free).area for k in kept) < free.area / 2 and any(Polygon(z.polygon, z.holes).intersection(free).area > free.area / 2 for z in zones):
+            out.append((ref, round(deep, 1)))
+    return out
 
 
 def beside_impedance(pcb, layer, board):
@@ -254,6 +289,9 @@ def main():
         f.write(text[:end].rstrip() + add + '\n' + text[end:])
     if os.path.abspath(args.output) != os.path.abspath(args.input):
         copy_siblings(args.input, args.output)
+    for ref, deep in radio_ends(pcb, text, zones):
+        print(f"  NOTE: {ref} is a radio by its description; the free end of its body, {deep:g} mm deep, lies over this ground and no "
+              f"rule area is drawn there: draw one if its antenna is in that end")
     print('POUR_LAST: ' + json.dumps({'net': args.net, 'layers': layers, 'cutouts': sum(len(z.holes) for z in zones)}), flush=True)
     return 0
 
