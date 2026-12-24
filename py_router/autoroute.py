@@ -1933,8 +1933,9 @@ def rails_in_pieces(pcb, rails):
 def other_layer_pours(pcb, a):
     """[(net, layer)] for every layer of plan A that is no plane of ground, outer and inner. A pour there takes nothing
     from the signals: the fill gives way to every track, and what a track cuts off is joined through the net's vias on
-    another layer. GROUND is each layer's background, the rails' own layer's too: beneath their pours it fills what the
-    tracks cut off them. A rail takes ground where that joins something: on an outer layer, one the board came with a
+    another layer. GROUND is the background of an outer layer, where its pads stand; that of an inner one joins nothing
+    while the board is routed -- a ground via reaches the ground planes -- and is poured at the end (ground_last). A rail
+    takes ground where that joins something: on an outer layer, one the board came with a
     ground pour on too (whose own pours are named again, to be kept), where two of its pads or more
     stand on it, which the fill then joins with no via; on an inner one where its pours are in pieces, some of its pads
     off its body (A's 'rails_apart': rails_in_pieces)"""
@@ -1952,18 +1953,27 @@ def other_layer_pours(pcb, a):
     pads = {n: nets[n].pads for n in rails}
     out = []
     for l in L:
-        here = [n for n in rails if sum(1 for p in pads.get(n, ()) if not p.drill and l in p.layers) > 1] \
-            if l in (L[0], L[-1]) else [n for n in rails if n in (a.get('rails_apart') or ())]
-        if l in taken:
-            its = [n for n, m in planes if m == l]
-            if not any(n in grounds for n in its):
-                out.append((grounds[0], l))
-            elif l in (L[0], L[-1]) and set(here) - set(its):
-                # (the ground lies there already: the rails' patches on it, the pours there named as the split's peers)
-                out += [(n, l) for n in its] + [(n, l) for n in here if n not in its]
+        if l not in (L[0], L[-1]):
+            out += [(n, l) for n in rails if n in (a.get('rails_apart') or ()) and l not in taken]
             continue
-        out += [(grounds[0], l)] + [(n, l) for n in here]
+        here = [n for n in rails if sum(1 for p in pads.get(n, ()) if not p.drill and l in p.layers) > 1]
+        its = [n for n, m in planes if m == l]
+        if not its:
+            out += [(grounds[0], l)] + [(n, l) for n in here]
+        elif not any(n in grounds for n in its):
+            out.append((grounds[0], l))
+        elif set(here) - set(its):
+            # (the ground lies there already: the rails' patches on it, the pours there named as the split's peers)
+            out += [(n, l) for n in its] + [(n, l) for n in here if n not in its]
     return out
+
+
+def ground_last(a):
+    """[(net, layer)]: the background of plan A's inner layers that are no plane of ground, beneath the rails' pours too:
+    it fills what the tracks and the rails leave (join_pours)"""
+    planes, grounds, L = _pours_of(a), list(a.get('grounds') or ()), a['layers']
+    solid = {l for n, l in planes if n in grounds}
+    return [(grounds[0], l) for l in L[1:-1] if l not in solid] if grounds and planes else []
 
 
 def costs_all_poured(a, costs):
@@ -1989,26 +1999,34 @@ def pour_other_layers(ch, a, pour, tag, keep_copper=False):
     has = set(_pours_of(a))
     kept = {l for n, l in a['other_pours'] if (n, l) in has}
     out = pour([tuple(p) for p in a['other_pours']], tag, parent='planes', keep_copper=keep_copper, keep_pours=bool(kept),
-               beneath=list(dict.fromkeys(l for _n, l in a['other_pours'] if l not in kept and l in {m for _n, m in has})))
+               beneath=list(dict.fromkeys(l for _n, l in a['other_pours'] if l not in kept and l in {m for _n, m in has})),
+               local=[l for l in a['layers'][1:-1] if l in {m for _n, m in a['other_pours']}])
     by = {}
     for n, l in a['other_pours']:
         if (n, l) not in has:
             by.setdefault(l, []).append(n)
-    ch.decide('planes', out is not None, 'every other layer poured: '
+    ch.decide('planes', out is not None, "the other layers poured (the inner ones' ground once the board is routed): "
               + '; '.join(f"{l}: {', '.join(ns)}" for l, ns in by.items())
               + (f"; rails whose pours are in pieces, on the free inner layers too (pads off their body): "
                  + ', '.join(f'{n} {k}' for n, k in sorted(off.items())) if off else ''), board=out)
     return out
 
 
-def join_pours(ch, a, ch_, best, grade):
-    """7. A strip of ground for each piece of a pour that the finished copper left hanging by too little (pour_strips), on
+def join_pours(ch, a, pour, ch_, best, grade):
+    """7. The ground of the inner layers beneath all that is there (ground_last, POUR), and a strip of ground for each piece
+    of a pour that the finished copper left hanging by too little (pour_strips), on
     the layers that are no solid plane of ground. No copper moves. The routed board BEST with them, where neither its
     open nets nor its violations grow: route_passes' (chain, board, grade)"""
     if not best or not _pours_of(a):
         return ch_, best, grade
     solid = {l for n, l in _pours_of(a) if n in (a.get('grounds') or ())}
-    was, ch.cur = ch.cur, best
+    was, was_best, ch.cur = ch.cur, best, best
+    last = ground_last(a)
+    if last:
+        out = pour(last, 'planes_ground', parent='planes', keep_copper=True, beneath=[l for _n, l in last])
+        ch.decide('planes', out is not None, 'the ground of the inner layers, beneath the pours there: '
+                  + ', '.join(l for _n, l in last), board=out)
+        best = ch.cur = out or best
     out, _, _ = ch.run('strips', ['{IN}', '{OUT}', '--open-layers', *[l for l in a['layers'] if l not in solid]],
                        'pour_strips', hold=True)
     laid = ((ch.held or {}).get('summary') or {}).get('strips') if out else 0
@@ -2018,7 +2036,7 @@ def join_pours(ch, a, ch_, best, grade):
         ch.end_step(grade=g, kept=kept)
     if kept:
         best, grade, ch.cur = out, g, out
-    else:
+    elif best == was_best:
         ch.cur = was
     return ch_, best, grade
 
@@ -2793,8 +2811,8 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                 ch.skip('frame', 'the align step left the board in its own frame')
 
     # 2. planes, first
-    def pour(planes, tag, parent=None, keep_copper=False, beneath=(), keep_pours=False):
-        local = [l for l in a.get('local_layers') or () if l not in beneath]
+    def pour(planes, tag, parent=None, keep_copper=False, beneath=(), keep_pours=False, local=()):
+        local = [l for l in dict.fromkeys([*(a.get('local_layers') or ()), *local]) if l not in beneath]
         return ch.run('planes', [
             '{IN}', '{OUT}', '--nets', *[n for n, _ in planes],
             '--plane-layers', *[l for _, l in planes],
@@ -2997,7 +3015,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         if out:
             rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
 
-    return join_pours(ch, a, *route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute))
+    return join_pours(ch, a, pour, *route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute))
 
 
 def fanout_tips_off_grid(before, after, refs, grid):

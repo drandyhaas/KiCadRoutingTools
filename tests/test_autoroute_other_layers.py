@@ -2,12 +2,14 @@
 """Every layer no plane takes is poured too (autoroute.other_layer_pours, pour_other_layers), and a pour on a plain
 layer prices no track (plane_fragility).
 
-1. other_layer_pours: the ground on every layer but its own planes', the rails' own too; a rail on an outer layer where two of its surface
-   pads or more stand, not where one does; on an inner layer only a rail whose pours are in pieces; nothing without a
+1. other_layer_pours: the ground on the outer layers; a rail on an outer layer where two of its surface
+   pads or more stand, not where one does; on an inner layer only a rail whose pours are in pieces, and no ground:
+   ground_last names every inner layer that is no plane of the ground, the rails' own too; nothing without a
    ground or a plane. An outer layer the board came with a ground pour on: the pours there named again, to be kept, and
    the rails' patches with them. A reference gets none, whatever pour of it the board came with.
-2. pour_other_layers: poured with those, on the rails' own layer beneath their pours, and the rails' own layer open to signals from then on, the ground's closed as
-   it was; nothing to pour, or no board from the pour: nothing changed.
+2. pour_other_layers: poured with those, a rail on an inner layer as a local pour (no sheet), and the rails' own layer
+   open to signals from then on, the ground's closed as it was; nothing to pour, or no board from the pour: nothing
+   changed.
 2b. rails_in_pieces, which 2 reads off the board it pours on: a rail of two patches on its layer names the pads off its
    body; one patch, or two a via of the rail joins through another layer, or two one pad's reach finds ground of on two
    layers, are one body; a track across the one patch makes two of it; a pad with no pour in reach is off. The chain
@@ -15,9 +17,10 @@ layer prices no track (plane_fragility).
    alone on every free inner layer.
 3. The fragility field: on a run that closes or prices a layer, only the pours on such layers; on one that prices none,
    every pour.
-4. join_pours, the strips laid on the finished board (pour_strips), its step and grades answered by stand-ins: every layer
+4. join_pours, the inner layers' ground poured beneath all that is there, its copper as it is, then the strips laid on
+   that board (pour_strips), the steps and grades answered by stand-ins: every layer
    but the ground's own open to them; kept where neither the open nets nor the violations grow; no strip laid, a worse
-   board or a failed step: the routed board as it was; no planes: not asked.
+   board or a failed step: the board the ground was poured on, or the routed board as it was; no planes: not asked.
 """
 import contextlib
 import io
@@ -56,11 +59,14 @@ def t_which(tmp):
     row(b, 'T', [(60, 20), (64, 20)])
     pcb = b.parse(tmp)
     got = AP.other_layer_pours(pcb, plan())
-    expect(got == [('GND', 'F.Cu'), ('R', 'F.Cu'), ('GND', 'In2.Cu'), ('GND', 'In3.Cu'), ('GND', 'In4.Cu'),
-                   ('GND', 'B.Cu'), ('A', 'B.Cu')],
-           f'ground on every layer but its own, a rail where two of its pads stand ({got})')
+    expect(got == [('GND', 'F.Cu'), ('R', 'F.Cu'), ('GND', 'B.Cu'), ('A', 'B.Cu')],
+           f'ground on the outer layers, a rail where two of its pads stand ({got})')
+    expect(AP.ground_last(plan()) == [('GND', 'In2.Cu'), ('GND', 'In3.Cu'), ('GND', 'In4.Cu')]
+           and AP.ground_last(plan(grounds=[])) == [] == AP.ground_last(plan(planes=[]))
+           and AP.ground_last(plan(layers=['F.Cu', 'B.Cu'], planes=[['GND', 'B.Cu']])) == [],
+           'at the end the ground on every inner layer but its own')
     got = AP.other_layer_pours(pcb, plan(rails_apart=['A'], rails_left=['T']))
-    expect([n for n, l in got if l == 'In2.Cu'] == ['GND', 'A'] and ('T', 'F.Cu') in got,
+    expect([p for p in got if p[1] in SIX[1:-1]] == [('A', 'In2.Cu'), ('A', 'In3.Cu')] and ('T', 'F.Cu') in got,
            f'inside, a rail cut off from its source; one left to tracks where its pads stand ({got})')
     expect(AP.other_layer_pours(pcb, plan(grounds=[])) == [] and AP.other_layer_pours(pcb, plan(planes=[])) == [],
            'no ground, or no plane: nothing')
@@ -87,13 +93,13 @@ def t_pour(tmp):
     b.parse(tmp)
     asked, said = [], []
 
-    def pour(planes, tag, parent=None, seeds=(), keep_copper=False, beneath=(), keep_pours=False):
-        asked.append((planes, tag, keep_copper, beneath) + ((True,) if keep_pours else ()))
+    def pour(planes, tag, parent=None, keep_copper=False, beneath=(), keep_pours=False, local=()):
+        asked.append((planes, tag, keep_copper, beneath, local) + ((True,) if keep_pours else ()))
         return None if tag == 'none' else tag
     ch = SimpleNamespace(cur=os.path.join(tmp, 'b.kicad_pcb'), decide=lambda tag, kept, why, **kw: said.append(why))
     a = plan()
-    expect(AP.pour_other_layers(ch, a, pour, 'one') == 'one' and asked == [([tuple(p) for p in a['other_pours']], 'one', False, ['In4.Cu'])],
-           f"the nets and layers of 1 asked for, beneath the pours of the rails' layer ({asked})")
+    expect(AP.pour_other_layers(ch, a, pour, 'one') == 'one' and asked == [([tuple(p) for p in a['other_pours']], 'one', False, [], ['In2.Cu', 'In3.Cu'])],
+           f"the nets and layers of 1 asked for, local pours inside ({asked})")
     expect(a['rails_apart'] == ['R'] and ['R', 'In2.Cu'] in a['other_pours'] and 'R 1' in said[0],
            f"the rail in two pieces there poured on the free inner layers too, and the plan says it ({a['rails_apart']}, {said})")
     got = AP.costs_all_poured(a, ['1.0', '-1.0', '1.0', '1.0', '-1.0', '1.0'])
@@ -103,7 +109,7 @@ def t_pour(tmp):
            f"after a bus step: the ground's at the price it has there, not closed again ({got})")
     came = plan(planes=plan()['planes'] + [['GND', 'F.Cu'], ['T', 'F.Cu']])
     AP.pour_other_layers(ch, came, pour, 'came')
-    expect(asked[-1][3:] == (['In4.Cu'], True) and ('T', 'F.Cu') in asked[-1][0] and 'F.Cu: R;' in said[-1],
+    expect(asked[-1][3:] == ([], ['In2.Cu', 'In3.Cu'], True) and ('T', 'F.Cu') in asked[-1][0] and 'F.Cu: R;' in said[-1],
            f'an outer layer that came poured: its pours kept, the new ones above them ({asked[-1]}, {said[-1]})')
     b, n = plan(grounds=[]), len(asked)
     expect(AP.pour_other_layers(ch, b, pour, 'two') is None and len(asked) == n, 'nothing to pour: nothing asked')
@@ -150,21 +156,31 @@ def t_strips(tmp):
             asked.append((kind, ch.cur, args))
             ch.held = {'summary': {'strips': strips}} if ok else None
             return ('out' if ok else None), None, None
-        ch.run, ch.grade = run, lambda b: g
+        ch.run, ch.grade, ch.decide = run, lambda b: g, lambda *a_, **k_: None
         ch.end_step = lambda result=None, **kw: ended.append(kw)
         return ch
     was = {'open': 1, 'drc': 0}
     ch = chain(g={'open': 1, 'drc': 0})
-    got = AP.join_pours(ch, plan(), ch, 'best', was)
-    expect(got == (ch, 'out', {'open': 1, 'drc': 0}) and ch.cur == 'out' and asked[0][:2] == ('strips', 'best')
+    grounds = []
+
+    def pour(planes, tag, parent=None, keep_copper=False, beneath=(), **kw):
+        grounds.append((planes, keep_copper, beneath))
+        return 'ground'
+    last = [('GND', l) for l in ('In2.Cu', 'In3.Cu', 'In4.Cu')]
+    got = AP.join_pours(ch, plan(), pour, ch, 'best', was)
+    expect(got == (ch, 'out', {'open': 1, 'drc': 0}) and ch.cur == 'out' and asked[0][:2] == ('strips', 'ground')
+           and grounds == [(last, True, [l for _n, l in last])]
            and asked[0][2][-5:] == ['F.Cu', 'In2.Cu', 'In3.Cu', 'In4.Cu', 'B.Cu'] and ended[-1]['kept'] is True,
-           f'run from the routed board, all but the ground\'s layer open, kept ({asked[0]})')
+           f'the inner ground beneath, then the strips on it, all but the ground\'s layer open, kept ({asked[0]}, {grounds})')
     for why, kw in (('a net more open', dict(g={'open': 2, 'drc': 0})), ('a violation more', dict(g={'open': 1, 'drc': 1})),
                     ('no strip laid', dict(strips=0, g=was)), ('the step failed', dict(ok=False))):
         ch = chain(**kw)
-        expect(AP.join_pours(ch, plan(), ch, 'best', was) == (ch, 'best', was) and ch.cur == 'in', f'{why}: the routed board as it was')
+        expect(AP.join_pours(ch, plan(), pour, ch, 'best', was) == (ch, 'ground', was) and ch.cur == 'ground', f'{why}: the board with the ground')
+        ch = chain(**kw)
+        expect(AP.join_pours(ch, plan(), lambda *a_, **k_: None, ch, 'best', was) == (ch, 'best', was) and ch.cur == 'in',
+               f'{why}, and no board from the pour: the routed board as it was')
     n = len(asked)
-    expect(AP.join_pours(ch, plan(planes=[]), ch, 'best', was)[1] == 'best' and AP.join_pours(ch, plan(), ch, None, None)[1] is None
+    expect(AP.join_pours(ch, plan(planes=[]), pour, ch, 'best', was)[1] == 'best' and AP.join_pours(ch, plan(), pour, ch, None, None)[1] is None
            and len(asked) == n, 'no planes, or no routed board: not asked')
 
 

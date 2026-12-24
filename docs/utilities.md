@@ -3097,20 +3097,19 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    `place_fanout_clearance.py` runs again. The board with fewer shorts, then
    fewer dropped escapes, is kept; a dropped ball is routed from the bare ball
    by the route step (#1521).
-4'. **Every other layer** (`autoroute.pour_other_layers`): each layer no plane
-   takes is poured too, outer and inner, once the arrays' balls have their
+4'. **The other layers** (`autoroute.pour_other_layers`): what no plane takes
+   is poured too, once the arrays' balls have their
    vias and before anything else is routed (after a kept bus step round its
-   copper, none of it moved). Ground is each layer's background, the rails' own
-   layer included: there it lies beneath their pours (`route_planes.py
-   --beneath`, every pour the board has raised by one in fill priority) and
-   fills what the tracks cut off them. A rail has
+   copper, none of it moved). Ground is the background of the outer layers. A rail has
    ground of its own on an outer layer where two of its surface pads or more
    stand, which the fill then joins with no via -- an outer layer the board came
    with a ground pour on too: the pours drawn there stay, and a patch lies
    beside a supply's (`route_planes.py --skip-existing-zones`) -- and on an inner
-   one where its pours are in pieces on the board as it stands then, some of its
+   one, round its own vias alone (`--local-layers`), where its pours are in pieces
+   on the board as it stands then, some of its
    pads finding no ground of its largest body within a tap's reach
-   (`autoroute.rails_in_pieces`). A reference has none. Such
+   (`autoroute.rails_in_pieces`). A reference has none, and no piece of a split
+   with fewer than two things of its net on it is poured. Such
    a pour takes nothing from the signals: they route as over a bare layer, the
    fill gives way to them, and what a track cuts off is joined through the
    net's vias on another layer. So the rails' own layer is opened to the
@@ -3118,7 +3117,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    (closed until the route step's later passes, or after a kept bus step
    `PLANE_FALLBACK_COST`). While the arrays are fanned out it is still
    closed: a fanout all in channels that loses one ball gives way whole to one
-   of vias.
+   of vias. The ground of the inner layers waits until the board is routed (step 7):
+   no pad stands there for it to join, and every step between would fill it
+   and model it again.
 5. **Diff pairs**: name-detected pairs routed first with `route_diff.py`, but
    for a pair the bus step handed on routed. A
    pair net the step leaves in a track or via DRC violation (by `check_drc`,
@@ -3161,7 +3162,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ... under the pass's row), its router iterations summed for the effort
    budget and the pass graded and kept as one.
 
-7. **Strips** (`pour_strips.py`, below): the tracks cut the pours up, and which
+7. **The inner layers' ground, and strips** (`autoroute.join_pours`): the ground is
+   poured on every inner layer that is no plane of it, beneath the rails' pours
+   there (`route_planes.py --beneath`, every pour the board has raised in fill
+   priority), round the finished copper. Then `pour_strips.py`, below: the tracks cut the pours up, and which
    pieces there are is known once they are laid. A piece of a pour held by less
    than its loads ask gets a strip of ground to the rest of its net, on any
    layer but the ground planes. No copper moves. The board with the strips is
