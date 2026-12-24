@@ -564,6 +564,11 @@ def refill_islands(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                              project_from=project_from)[0]
 
 
+def _own_islands(islands):
+    """The islands a caller may change without changing the ones they were taken from (their points are tuples)."""
+    return {k: [list(ring) for ring in rings] for k, rings in islands.items()}
+
+
 def memoized_refill_islands(board_file: str, project_from: str = None
                             ) -> Optional[Dict[Tuple[str, str],
                                                List[List[Tuple[float, float]]]]]:
@@ -573,11 +578,10 @@ def memoized_refill_islands(board_file: str, project_from: str = None
     .kicad_pro / .kicad_dru), so a rewritten file or project reads as None.
     For a reader that measures on KiCad's fill when the run already has it
     and on something cheaper otherwise (the keep-away report, #2070)."""
-    import copy as _copy
     _mk = _refill_memo_key(board_file, project_from)
     if _mk is None or _mk not in _REFILL_MEMO:
         return None
-    return _copy.deepcopy(_REFILL_MEMO[_mk])
+    return _own_islands(_REFILL_MEMO[_mk])
 
 
 def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
@@ -615,8 +619,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None and _mk in _REFILL_FAILED:
         return None, RefillStatus('memoised_failure')
     if _mk is not None and _mk in _REFILL_MEMO:
-        import copy as _copy
-        return (_copy.deepcopy(_REFILL_MEMO[_mk]),
+        return (_own_islands(_REFILL_MEMO[_mk]),
                 _ok_status(_REFILL_MEMO[_mk], memo=True))
     tmpdir = tempfile.mkdtemp(prefix='exact_fill_')
     _t0 = time.monotonic()
@@ -676,8 +679,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if _mk is not None:
         if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
-        import copy as _copy
-        _REFILL_MEMO[_mk] = _copy.deepcopy(_out)
+        _REFILL_MEMO[_mk] = _own_islands(_out)
     return _out, _ok_status(_out, time.monotonic() - _t0)
 
 
@@ -926,7 +928,7 @@ def abutting_islands(islands):
 
 
 def exact_clusters(pcb_data, net_id: int, islands,
-                   tolerance: float = 0.06):
+                   tolerance: float = 0.06, held: dict = None):
     """Deterministic KiCad-truth connectivity clusters for one net.
 
     THE ORACLE REPLACEMENT (#490): kicad-cli DRC's connectivity is
@@ -947,6 +949,10 @@ def exact_clusters(pcb_data, net_id: int, islands,
     (any layer -- barrels pierce every fill) touches the island polygon;
     pads join every component that touches their copper on a shared layer,
     and directly join islands whose polygon contains them on one.
+
+    `held`: a caller's dict that asks the same net over the same `islands` with
+    other tracks again: what of the answer no track is part of (which islands
+    touch, which of them each pad stands on) is kept in it.
 
     Returns clusters largest-first, each
       {'islands': [idx...], 'pads': [Pad...], 'points': [(x, y, layer)...],
@@ -1044,7 +1050,10 @@ def exact_clusters(pcb_data, net_id: int, islands,
         for j in range(len(via_xy)):
             if ins[2 * n + j]:
                 union(inode, ('c', comp_of_via[j]))
-    for ia, ib in abutting_islands(islands):
+    held = {} if held is None else held
+    if 'abut' not in held:
+        held['abut'] = abutting_islands(islands)
+    for ia, ib in held['abut']:
         union(('i', ia), ('i', ib))
 
     # EVERY copper component a pad touches is joined to it. The lookup this
@@ -1094,6 +1103,9 @@ def exact_clusters(pcb_data, net_id: int, islands,
 
     # Pads <-> copper (`_pad_roots`) and pads <-> islands (containment on a
     # shared layer / plated barrel).
+    _boxes = [(min(q[0] for q in poly), min(q[1] for q in poly),
+               max(q[0] for q in poly), max(q[1] for q in poly))
+              for _l, poly in islands]
     for p in pads:
         pnode = ('p', id(p))
         parent.setdefault(pnode, pnode)
@@ -1114,15 +1126,17 @@ def exact_clusters(pcb_data, net_id: int, islands,
         # cut off by the tracks between the fingers, read as joined, and the
         # oracle asked no link for a pad KiCad grades open (the #346 class,
         # pad <-> island).
-        _pr = max(p.size_x, p.size_y) / 2.0 + tolerance
-        for ii, (layer, poly) in enumerate(islands):
-            if not (_th or '*.Cu' in p.layers or layer in p.layers):
-                continue
-            if point_in_poly(p.global_x, p.global_y, poly):
-                union(pnode, ('i', ii))
-                continue
-            if _island_touches_pad(ii, p, _pr):
-                union(pnode, ('i', ii))
+        if ('on', id(p)) not in held:
+            _pr = max(p.size_x, p.size_y) / 2.0 + tolerance
+            held['on', id(p)] = [
+                ii for ii, (layer, poly) in enumerate(islands)
+                if (_th or '*.Cu' in p.layers or layer in p.layers)
+                and _boxes[ii][0] - _pr <= p.global_x <= _boxes[ii][2] + _pr
+                and _boxes[ii][1] - _pr <= p.global_y <= _boxes[ii][3] + _pr
+                and (point_in_poly(p.global_x, p.global_y, poly)
+                     or _island_touches_pad(ii, p, _pr))]
+        for ii in held['on', id(p)]:
+            union(pnode, ('i', ii))
 
     # Pad <-> pad: copper-overlap union (the dual-pad / castellated class).
     # Two same-net pads whose copper physically overlaps are one cluster
