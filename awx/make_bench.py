@@ -175,6 +175,25 @@ def strip_pair_copper(txt, pcb, names):
     return txt, n0 - len(txt)
 
 
+def strip_unlocked(txt, pcb, names):
+    """the text `txt` of the board `pcb` without the tracks and vias of the nets `names` (full names) but those the
+    board LOCKS, and how many it lost"""
+    from coherent_nets import block_net_name
+    names, gone = set(names), [0]
+    ids = {str(i) for i, n in pcb.nets.items() if n.name in names}
+    locked = re.compile(r'\(locked yes\)|^\((?:segment|arc|via)(?:\s+(?:blind|micro))?\s+locked\b')
+
+    def off(block):
+        m = re.search(r'\(net (\d+)\)', block)
+        if not (m and m.group(1) in ids or block_net_name(block) in names) or locked.search(block):
+            return False
+        gone[0] += 1
+        return True
+    for token in ('segment', 'arc', 'via'):
+        txt = walk_blocks(txt, token, off)
+    return txt, gone[0]
+
+
 _NUM = r'(-?[\d.]+)'
 
 

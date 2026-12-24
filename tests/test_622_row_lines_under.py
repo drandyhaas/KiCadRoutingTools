@@ -24,11 +24,13 @@ The ends, on a board made for it -- a ball array and a two-row connector 0.6 mm 
 along, three pins of its near row on a poured net -- the bus's capture taken as the bus step takes it and the
 group's ends found on it:
 5. the fixture is the case: every gap of the near row within reach of the far pin stands beside a pin that keeps a
-   via place, and a near pin's line within reach stands a whole pitch from each;
-6. that far pin's lane leaves toward the source, its run on such a near pin's line;
+   via place, and a near pin's line within reach stands a whole pitch from each; the capture's menu offers the far pin
+   a run toward the source on such a line;
+6. that far pin's lane leaves toward the source, under the near row between the vias of its poured pins, each of which
+   has one: a connector of two rows is laid by a lattice of its own, whose lines stand closer than the menu's, so the
+   run's line is the lattice's choice and its clearance off the vias as drawn what is held;
 7. a far pin with free gaps leaves toward the source, as before;
-8. the same board with its rows in line (the control): the far pin leaves toward the source on its own line, which
-   is the near pin's -- the rows half a pitch apart are what shut it out.
+8. the same board with its rows in line (the control): the far pin leaves toward the source the same way.
 
 The crossings told:
 9. the group's ends write each bus's own count of its lanes' crossings beside its plan;
@@ -223,7 +225,23 @@ def ends_of(td, name, along):
     if any(math.hypot(p.global_x - q.global_x, p.global_y - q.global_y) > 1e-6
            for p, q in zip(b0.footprints['U1'].pads, bc.footprints['U1'].pads)):
         raise SystemExit('BROKEN TEST: the bus\'s frame is not the board\'s -- the plan is read in the board\'s')
-    return gb['plan'], gb, st['dmenu']
+    return gb['plan'], gb, st['dmenu'], quiet(evidence(os.path.join(grp, 'shared_field.kicad_pcb'), 'the field'))
+
+
+def between_vias(fld, nm):
+    """lane `nm` on the field `fld`, at the connector: (each near-row pin of the poured net with a via of its net in reach
+    of a stub, the lane's nearest approach to such a via, less a via's bar; None with no run past the near row)"""
+    pads = [p for p in fld.footprints['J1'].pads if p.net_name == 'GND']
+    vias = [(v.x, v.y) for v in fld.vias if fld.nets[v.net_id].name == 'GND' and v.x > JX - ROW_GAP / 2 - RP - PAD_L]
+    served = all(any(math.hypot(v[0] - p.global_x, v[1] - p.global_y) < PAD_L / 2 + 2 * RP for v in vias) for p in pads)
+    near = JX - ROW_GAP / 2
+    segs = [s for s in fld.segments if fld.nets[s.net_id].name == nm and min(s.start_x, s.end_x) < near + PAD_L / 2 + 1.0
+            and max(s.start_x, s.end_x) > near - PAD_L / 2 - 1.0]
+    if not any(min(s.start_x, s.end_x) < near < max(s.start_x, s.end_x) for s in segs):
+        return served, None
+    off = min(math.hypot(s.start_x + (s.end_x - s.start_x) * k / 40 - v[0], s.start_y + (s.end_y - s.start_y) * k / 40 - v[1])
+              for s in segs for k in range(41) for v in vias)
+    return served, round(off - BAR, 4)
 
 
 def end_of(plan, nm):
@@ -242,18 +260,19 @@ with tempfile.TemporaryDirectory() as td:
           'via place, and a near pin\'s line within reach stands a whole pitch from each',
           all(any(abs(y - k) < BAR for k in kept_y) for y in gaps) and len(free) >= 1
           and all(min(abs(y - k) for k in kept_y) >= RP - 1e-9 for y in free), (gaps, kept_y, free))
-    plan, gb, menu = ends_of(td, 'half', RP / 2)
+    plan, gb, menu, fld = ends_of(td, 'half', RP / 2)
     e_t, e_f = end_of(plan, 'S_T'), end_of(plan, 'S_F')
-    check('6. that far pin\'s lane leaves toward the source, its run on such a near pin\'s line',
-          e_t is not None and e_t[1] == (-1, 0) and any(abs(e_t[0] - y) < 1e-3 for y in free),
-          (e_t, free, sorted({round(m.exit_pt[1], 2) for m in menu.get('S_T', ())
-                              if m.vias and m.direction == 'left'})))
+    offered = sorted({round(m.exit_pt[1], 2) for m in menu.get('S_T', ()) if m.vias and m.direction == 'left'})
+    check('5. ...and the menu offers the far pin a run toward the source on such a near pin\'s line',
+          any(abs(o - y) < 1e-3 for o in offered for y in free), (offered, free))
+    got = between_vias(fld, 'S_T')
+    check('6. that far pin\'s lane leaves toward the source, under the near row between the vias of its poured pins, each '
+          'with one', e_t is not None and e_t[1] == (-1, 0) and got[0] and got[1] is not None and got[1] >= -1e-3, (e_t, got))
     check('7. a far pin with free gaps leaves toward the source, as before', e_f is not None and e_f[1] == (-1, 0), e_f)
-    plan_l, _gb, _menu = ends_of(td, 'line', 0.0)
-    e_l = end_of(plan_l, 'S_T')
-    check('8. the same board with its rows in line (the control): the far pin leaves toward the source on its own '
-          'line, the near pin\'s', e_l is not None and e_l[1] == (-1, 0)
-          and abs(e_l[0] - pin_xy(*BUS['S_T'][1], 0.0)[1]) < 1e-3, e_l)
+    plan_l, _gb, _menu, fld_l = ends_of(td, 'line', 0.0)
+    e_l, got = end_of(plan_l, 'S_T'), between_vias(fld_l, 'S_T')
+    check('8. the same board with its rows in line (the control): the far pin leaves toward the source the same way',
+          e_l is not None and e_l[1] == (-1, 0) and got[0] and got[1] is not None and got[1] >= -1e-3, (e_l, got))
 
     check('9. the group\'s ends write each bus\'s own count of its lanes\' crossings beside its plan',
           isinstance(gb.get('crossings'), int) and isinstance(gb.get('changes'), int),

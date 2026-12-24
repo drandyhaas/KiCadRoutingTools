@@ -58,9 +58,12 @@ def part_islands(ctx, skip=(), split=None):
     grid had no column there. The two pads of a TWO-pad part farther apart are two islands, and a lane may pass between
     them: held to one island a part, an 0402 whose pads stand 0.42 mm apart (the bar 0.387) was gone round by the lane
     its gap faced (synth_handoff btw_0402) -- where `split(ref)` allows it (the geometry: its pads ACROSS the lanes,
-    corridor.pads_across); none by default. A part of more pads is one island. The label names its members, sorted
-    and joined with '+': a part whole in it by its reference, a part split between islands by its reference and its
-    pads there ('C1:1', 'C1:2')."""
+    corridor.pads_across); none by default. A part of more pads is one island -- BUT NOT ROUND A LANE'S OWN END: a lane
+    goes round an island, and round one whose box holds a pad of the arrays (`skip`) no lane of theirs can. Such an
+    island comes apart where its pads stand farthest from one another, again until no piece's box holds an end: a
+    header's two rows with the arrays between them are two islands, each still one wall along its pins. The label names
+    its members, sorted and joined with '+': a part whole in it by its reference, a part split between islands by its
+    reference and its pads there ('C1:1', 'C1:2')."""
     import pairs as _pairs
     cfg = ctx.cfg
     g = cfg.grid_step
@@ -112,6 +115,23 @@ def part_islands(ctx, skip=(), split=None):
     for r in up:
         members[root(r)].append(r)
     count = collections.Counter(r[0] for r in up)
+    box = {b[0]: b for b in boxes}
+    ends = [(p.global_x, p.global_y, set(RL) if p.drill else {L for L in RL if L in p.layers})
+            for ref in skip if ref in ctx.pcb.footprints for p in ctx.pcb.footprints[ref].pads if p.pad_type != 'np_thru_hole']
+    for r0 in list(members):
+        todo, done = [sorted(members[r0])], []
+        while todo:
+            mem = todo.pop()
+            two = _apart([box[r] for r in mem], need) if _holds([box[r] for r in mem], ends) else None
+            if two is None:
+                done.append(mem)
+            else:
+                todo += [[b[0] for b in part] for part in two]
+        if len(done) > 1:
+            for mem in done:
+                for r in mem:
+                    up[r] = mem[0]
+                members[mem[0]] = mem
     out = {}
     for r in up:
         mem = members[root(r)]
@@ -120,6 +140,40 @@ def part_islands(ctx, skip=(), split=None):
                           ref + ':' + '/'.join(sorted(str(ctx.pcb.footprints[ref].pads[m[1]].pad_number)
                                                       for m in mem if m[0] == ref)) for ref in refs)
     return out
+
+
+def _holds(boxes, ends):
+    """does the box round the pads `boxes` (part_islands: (key, x0, y0, x1, y1, layers)) on one of their layers hold one of `ends` (x, y, layers)?"""
+    for L in set().union(*(b[5] for b in boxes)):
+        on = [b for b in boxes if L in b[5]]
+        x0, y0, x1, y1 = min(b[1] for b in on), min(b[2] for b in on), max(b[3] for b in on), max(b[4] for b in on)
+        if any(L in Ls and x0 < x < x1 and y0 < y < y1 for x, y, Ls in ends):
+            return True
+    return False
+
+
+def _apart(boxes, need):
+    """the pads `boxes` in two where they stand farthest apart: the longest link of the shortest links that join them all left out. None where
+    even that is no gap a lane passes (`need`)"""
+    gap = lambda a, b: math.hypot(max(0.0, b[1] - a[3], a[1] - b[3]), max(0.0, b[2] - a[4], a[2] - b[4]))      # noqa: E731
+    near = {i: (gap(boxes[0], boxes[i]), 0) for i in range(1, len(boxes))}
+    links = []
+    while near:
+        i = min(near, key=lambda k: (near[k][0], k))
+        d, j = near.pop(i)
+        links.append((d, i, j))
+        for k in near:
+            near[k] = min(near[k], (gap(boxes[i], boxes[k]), i))
+    if not links or max(links)[0] < need:
+        return None
+    links.remove(max(links))
+    side = {0}
+    while True:
+        more = {i for _d, i, j in links if j in side} | {j for _d, i, j in links if i in side}
+        if more <= side:
+            break
+        side |= more
+    return [b for i, b in enumerate(boxes) if i in side], [b for i, b in enumerate(boxes) if i not in side]
 
 
 def pin_fronts(pcb, kids, skip, outer, depth, parts=8, aspect=1.5):
@@ -190,6 +244,10 @@ def front_hits(P, fronts, own, reach):
             us = P[hit, 0]
             hits[(ref, L)].append((float(us.min()), float(us.max()), k))
     return hits
+
+
+REGION_W = 2                           # a lane priced on a passive region's layer, in whole vias (the solve, the ends)
+REGION_REACH = 3.0                     # ...a lane within this many lane pitches of the region
 
 
 def passive_regions(ctx, skip, boxes, pitch):
@@ -465,7 +523,9 @@ def candidate(pcb, names, dest, plan, tracks=(), cfg=None, board=None):
     ctx.end_layers = dict(plan.get('end_layers') or {})
     pe = plan['ends']
     # (each net's end at the destination part it reaches: DEST may name several, braid.net_dest)
-    ends = {nm: (tuple(pe[nm][0]), tuple(pe[nm][1]), bd.net_dest(byname[nm][1], dest)) for nm in names if nm in pe}
+    # (the part a lane ends at: its own, or the one its copper goes on under to its own, the ends' `ends_at`)
+    at_ = plan.get('ends_at') or {}
+    ends = {nm: (tuple(pe[nm][0]), tuple(pe[nm][1]), at_.get(nm) or bd.net_dest(byname[nm][1], dest)) for nm in names if nm in pe}
     for pr_ in prs.values():
         for leg in pr_:
             ends[leg] = (tuple(pe[leg][0]), tuple(pe[leg][1]), bd.net_dest(byname[leg][1], dest))
@@ -484,11 +544,7 @@ def candidate(pcb, names, dest, plan, tracks=(), cfg=None, board=None):
     ctx.tooth_dir = {nm: tuple(plan['tooth_dir'][leg(nm)]) for nm in names}
     ctx.stub_dir = {nm: tuple(plan['stub_dir'][leg(nm)]) for nm in names}
     ctx.pair_layers = {b_: (plan['tooth_layer'][nn_], plan['dest_layer'][nn_]) for b_, (_pn, nn_) in prs.items()}
-    ctx.src_ref = {}
-    for nm in names:
-        pads_ = [p for p in byname[nm][1].pads if p.component_ref != ends[nm][2]] or list(byname[nm][1].pads)
-        ctx.src_ref[nm] = min(pads_, key=lambda p: (p.global_x - ends[nm][0][0]) ** 2
-                              + (p.global_y - ends[nm][0][1]) ** 2).component_ref
+    ctx.src_ref = bd.sources(pcb2, names, byname, ends)
     ctx.cfg = cfg if cfg is not None else bd.run_config(pcb2, board)
     ctx.base_segments, ctx.base_vias = list(pcb2.segments), list(pcb2.vias)
     # each lane's TAUT path as setup draws it: round the copper on the bundle's layer, the run's own nets free. The

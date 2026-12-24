@@ -35,11 +35,15 @@ import sys, os, re, itertools, collections, json, math, hashlib, time
 import awx_settings
 import bus_events
 import cp_seed  # noqa: E402  (every CP-SAT solve under the bus step's seed)
+import board_rules
 import whole_ctx
+from whole_ctx import REGION_REACH, REGION_W
 import whole_frame
 import route_layers
 from ortools.sat.python import cp_model
+import numpy as np
 import braid as bd
+import change_places
 import pairs as _pairs
 # every length below is in the design rules' own units: track, clearance, via size, a via's room, the lane pitch
 TRK, CLR, VIA, VNEED, PITCH = bd.TRACK, bd.CLEAR, bd.VIA_SIZE, bd.VIA_NEED, bd.LANE_MIN
@@ -47,7 +51,8 @@ LEGROOM = PITCH                        # a peeling leg crosses, then still runs 
 VR_STAY = 1.1                          # a change's room from a stayer's crossing: its via is passed at an angle
 KMAX = 3                               # layer changes per lane at most (every proved plan K15-K51 has 2 at most: a
                                        # fourth only widened the model -- K51 proved in 37 s at 3 with SUBSOLVERS)
-G = PITCH / 5                          # the solve's time grid: a fifth of the lane pitch
+GRID = PITCH / 5                       # the solve's time grid: a fifth of the lane pitch
+FINER = 2                              # ...and that many times finer for a model with no plan on it (main)
 MARG = CLR                             # a crossing starts a clearance past both lanes' terminals (a lane leaving its tooth may cross at once)
 # a crossing's room along each lane: a STAYER's crossings a pitch apart, a MOVER's (a sweep crossing a bundle nearly
 # across the spine, its slope up to K_SWEEP) PITCH / sqrt(1 + K^2) apart along s; the geometry keeps the real pitch
@@ -62,8 +67,6 @@ FIND_LNS_KEEP = ['graph_arc_lns', 'graph_var_lns']  # ...the neighbourhood worke
 FIRST_BATCHES = (100, 50, 100)          # a fresh solve's FIRST PLAN in two steps (below), its steps' batches: the layer
 #                                         rule off, the layer puzzle, the places
 PLANE_BATCHES = 20                     # the plane tie's search (_plane_tie), batches at most
-REGION_W = 2                           # a lane priced on a passive region's layer, in whole vias
-REGION_REACH = 3.0                     # ...a lane within this many lane pitches of the region
 PIN_W = 100                            # a lane on an outer layer across another part's pin's front, in vias a pin:
                                        # W_FIRM's, the pin's only way out on its layer gone (a passage overfilled)
 PIN_PARTS = 8                          # ...a part of this many pads or more (an IC, a connector -- not a passive)
@@ -183,6 +186,9 @@ def finders_split(layers):
 
 
 FACE_ROOM = 2 * VNEED                 # the band along the source's near face: a change's room along its lane
+W_BETWEEN = W_V // 10                 # a change BETWEEN the ends, over the via it is: it needs a place among the lanes that the plan only
+#                                       assumes, where an end's via has its own. Unpriced, an end's via was dropped for one between
+#                                       wherever a crossing's place gained by it: the same vias, one more thing to lay
 NEAR_X_MM = 8.0                       # a crossing this far past the source's near face or more is free of the face's price
 SOLVE_STALL = 3                        # the search's model reductions in a row with no progress: stalled
 WARM_WORK = 30.0                       # deterministic work to lay a re-solve's warm start out whole (one worker)
@@ -368,11 +374,12 @@ def _seg_seg(a_, b_, c_, d_):
                _pairs._pt_seg(d_, a_, b_))
 
 
-def dive_clear(segments, vias, pads, nids, P, t, off_d, half, l_dive, via=None, trk=None, clr=None):
+def dive_clear(segments, vias, pads, nids, P, t, off_d, half, l_dive, via=None, trk=None, clr=None, holes=()):
     """does a PAIR's DIVE at `P`, its line along the unit `t`, stand clear of the copper given (`segments`, `vias`,
     `pads`: every other net's -- those of `nids`, the pair's own legs, skipped)? The dive as the pair router lays it:
     its two barrels `off_d` either side of the line, and each leg's straight run `half` either side of it, `l_dive`
-    along the line each way from P"""
+    along the line each way from P. `holes`: the holes that keep a barrel farther than their copper does
+    (board_rules.standing_holes)"""
     from routing_utils import point_to_pad_rect_dist
     via, trk, clr = VIA if via is None else via, TRK if trk is None else trk, CLR if clr is None else clr
     nrm = (-t[1], t[0])
@@ -397,13 +404,16 @@ def dive_clear(segments, vias, pads, nids, P, t, off_d, half, l_dive, via=None, 
             return False
         if any(_pairs._pt_seg((v_.x, v_.y), r0_, r1_) < trk / 2 + clr + v_.size / 2 for r0_, r1_ in runs):
             return False
+    if any(i_ not in nids and math.hypot(x_ - c_[0], y_ - c_[1]) < d_ for x_, y_, d_, i_, _l in holes for c_ in bars):
+        return False
     for p_ in pads:
         if p_.net_id in nids or p_.pad_type == 'np_thru_hole' or \
                 abs(p_.global_x - P[0]) > reach + 2 or abs(p_.global_y - P[1]) > reach + 2:
             continue
-        if any(point_to_pad_rect_dist(c_[0], c_[1], p_) < via / 2 + clr for c_ in bars):
+        more_ = board_rules.pad_more(p_, clr)
+        if any(point_to_pad_rect_dist(c_[0], c_[1], p_) < via / 2 + clr + more_ for c_ in bars):
             return False
-        if any(_pairs.seg_pad_distance(r0_, r1_, p_) < trk / 2 + clr for r0_, r1_ in runs):
+        if any(_pairs.seg_pad_distance(r0_, r1_, p_) < trk / 2 + clr + more_ for r0_, r1_ in runs):
             return False
     return True
 
@@ -420,6 +430,14 @@ def blocked_spans(blocked, step):
     return spans
 
 
+def abreast(at, bar):
+    """[(end, end)] that stand nearer to one another than `bar`, the pitch the lanes are drawn at: `at` {end (lane, 0 the source's, 1 its part's):
+    [the point each of its legs leaves by]}. Legal beside one another on one layer as the fanout lays them (its own rule is less), and on one
+    layer no drawing puts them right, their places being fixed: so on two"""
+    ks = sorted(at)
+    return [(a, b) for i, a in enumerate(ks) for b in ks[i + 1:] if a[0] != b[0] and any(math.dist(p, q) < bar - 1e-6 for p in at[a] for q in at[b])]
+
+
 def as_laid(vban, vsep, on, whole):
     """the via ends' bans and separations (relayer.clashes': {end: the layers its run would stand beside copper on},
     [two ends whose runs come within the rule of each other]) less what stands as the fanout laid it: never the layer a
@@ -433,7 +451,7 @@ def as_laid(vban, vsep, on, whole):
 
 
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
-          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False):
+          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False, folds=(), fine=1):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
     whole_geo reads (crossings, changes, each lane's route coordinate), or None when CP-SAT finds no plan or none it
     proves optimal in its vias. `cuts`
@@ -443,10 +461,19 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     plan's only price the lanes that do, so it breaks it on the fewest lanes there can be, named in the JSON's
     'crowded': the lanes whose crossings the ends leave no room for. Its plan is no plan to lay. `joint` (a namespace
     with `m`, a shared CpModel): the model built into it and not solved -- a part of a JOINT solve, whole_joint.py.
+    `folds`: the pairs whose zigzag rule is left to the geometry (main), those of the plan `hint` with them.
     `measure`: no model at all -- each lane's ROOM as this solve reads it and the KEEP-OUTS on its way (measured_rooms'
     dict), an end read with NO via of its own at its stub's end (no tooth via, no berth via): group_ends' rules held
-    before the search"""
+    before the search. `fine`: the time grid that many times finer (its plan's own 'fine', which a re-solve from it reads)"""
+    if hint:
+        with open(hint) as fh_:
+            fine = max(fine, json.load(fh_).get('fine') or 1)
+    G = GRID / fine
     Fr = whole_frame.build(ctx, dest)          # the whole route's own frame (whole_frame.py)
+    short_ = whole_frame.short_rings(ctx, Fr) if front is None and not measure else ''
+    if short_:
+        print(f'   THE CUT IT {"CHOSE, the best there is," if getattr(Fr, "cut_room", None) else "WAS TOLD"} sends more lanes round '
+              f'the destination than fit: {short_}')
     prs = getattr(ctx, 'pairs', {}) or {}
     M = list(Fr.M)
 
@@ -584,8 +611,20 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 VBAN[(n, k_)] = (VBAN.get((n, k_)) or set()) | ban_
         if n_el:
             print(f'   via ends\' fronts: {n_el} end(s) kept off the layers their exits have no room on (the group\'s ends)')
-        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands -- as_laid)
+        # ...and THE ENDS THEMSELVES a lane's pitch apart on one layer (abreast): the runs above are asked by the fanout's rule. Two berths a
+        # half pitch of their part apart, 0.200 mm, given two layers by the ends and one by this solve, were drawn nearer than two
+        # lanes may run in every round; the repair, all others held, sent one through a ground plane
+        at_ = {(n, k_): list(ctx.pair_ends[n][k_]) if n in prs else [ctx.ends[n][k_]] for n in M for k_ in (0, 1)}
         on_ = lambda key: (ctx.tooth_layer, ctx.dest_layer)[key[1]][key[0]]
+        have_ = {frozenset(p_) for p_ in VSEP}
+        for a_, b_ in abreast(at_, bd.LANE_MIN):
+            if a_ in VEND and b_ in VEND:
+                VSEP += [(a_, b_)] if frozenset((a_, b_)) not in have_ else []
+            elif a_ in VEND or b_ in VEND:
+                a_, b_ = (a_, b_) if a_ in VEND else (b_, a_)
+                VBAN[a_] = (VBAN.get(a_) or set()) | {on_(b_)}
+                VWHY[(a_[0], a_[1], on_(b_))] = f'the end of {b_[0]} beside it'
+        # (never the layer a run is laid on, nor two already laid on one: the fanout's own, as it stands -- as_laid)
         VBAN, VSEP = as_laid(VBAN, VSEP, on_, lambda key: key[0] not in prs or ctx.pair_layers[key[0]][key[1]] == on_(key))
         # ...and a GROUP lane's LEG in its pocket (whole_frame.Group: from its landing at the pocket's mouth along the
         # strip to its berth's via): its last run lies there, beside whatever stands in the strip -- every layer whose
@@ -642,7 +681,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     Hn = {n: Hk[bname[n]] for n in bname}         # where each ring lane leaves the trunk: its ring's start
     # a ring's route coordinate starts where the geometry starts it: ahead of every class lane's handoff point, on a
     # geometry column (two solve steps) -- ONE origin for the solve and the layout
-    GG = 2 * G
+    GG = 2 * GRID
     rs = {}
     for k_, b_ in ring_of.items():
         sbs = [b_.project_pt(spine.xy(Hk[k_], Fr.o_h[n]))[0] for n in M if bname.get(n) == k_]
@@ -690,7 +729,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # for it: a short lane, its crossings packed near the faces, has no window left for a change -- and a candidate of
     # such ends is held to the rooms its round's solve will hold it to, no wider: checked with the zones, fifteen
     # lanes of a plain bus read as having no room for a change that the round's solve gave a third of a millimetre.
-    FACE_ZONE = 3 * VNEED + PITCH
+    SZ = change_places.sizes(VIA, TRK, CLR)
+    FACE_ZONE = SZ.zone
     if getattr(ctx, 'escape', True) if front is not None else SIDE.get('escape'):
         VIN0 = {n: max(v_, FACE_ZONE) for n, v_ in VIN0.items()}
         VIN1 = {n: max(v_, FACE_ZONE) for n, v_ in VIN1.items()}
@@ -724,35 +764,17 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                                    entry[n] + d1_ + vm_, entry[n] + v0_, entry[n] + v1_))
                 VIN0[n] = min(VIN0[n], v0_)
 
-    def site_clear(n, k_, pt_=None):
-        """a through via at single lane n's stub end k_ (0 its tooth, 1 its berth) -- or at pt_ -- clear of every other
-        net's copper on every layer by a via's room -- measured, as the ends model measures a blocked front's"""
-        pt_ = ctx.ends[n][k_] if pt_ is None else pt_
-        nid = ctx.byname[n][0]
-        r_ = bd.VIA_SIZE / 2 + bd.CLEAR
-        if any(s_.net_id != nid and _pairs._pt_seg(pt_, (s_.start_x, s_.start_y), (s_.end_x, s_.end_y))
-               < r_ + s_.width / 2 for s_ in ctx.base_segments):
-            return False
-        if any(v_.net_id != nid and math.hypot(v_.x - pt_[0], v_.y - pt_[1]) < r_ + v_.size / 2 for v_ in ctx.base_vias):
-            return False
-        from routing_utils import point_to_pad_rect_dist
-        return not any(p_.net_id != nid and point_to_pad_rect_dist(pt_[0], pt_[1], p_) < r_
-                       for fp_ in ctx.pcb.footprints.values() for p_ in fp_.pads
-                       if abs(p_.global_x - pt_[0]) < 3 and abs(p_.global_y - pt_[1]) < 3)
+    # (what a via of a lane's own keeps off on this board, and where on a lane's way out of its end one first stands:
+    # change_places, which the search of the ends reads too -- what it counts on is what is granted here)
+    COPPER = change_places.Copper.on(ctx.pcb, board_rules.standing_holes(ctx), ctx.base_segments, ctx.base_vias)
 
-    def via_room(n, k_, upto):
+    def via_room(n, k_, upto, own=False):
         """how far along single lane n's escape from its stub end k_ -- its tooth's way out, or back along its berth's
-        way in -- a via of its own first stands clear (site_clear), within `upto` mm; None where none does"""
+        way in -- a via of its own first stands clear, within `upto` mm (`own`: none where another net's copper stands
+        at that end itself); None where none does"""
         d_ = ctx.tooth_dir.get(n) if k_ == 0 else ctx.stub_dir.get(n)
-        if not d_ or not math.hypot(*d_):
-            return 0.0 if site_clear(n, k_) else None
-        nd_ = math.hypot(*d_)
-        p_, s_ = ctx.ends[n][k_], 0.0
-        while s_ <= upto + 1e-9:
-            if site_clear(n, k_, (p_[0] + s_ * d_[0] / nd_, p_[1] + s_ * d_[1] / nd_)):
-                return s_
-            s_ += G / 2
-        return None
+        s_ = COPPER.first([ctx.ends[n][k_][:2]], [d_], ctx.byname[n][0], upto, SZ, own)[0]
+        return float(s_) if s_ < math.inf else None
     # ...and a lane (a single or a pair) the loop found blocked by an island on one layer -- its audit against it, or
     # its snap stuck beside it (whole_route's LAYER cuts, `lcuts` in the cut files: a wall the lanes cannot go round):
     # on the other layer across the island's box on the trunk, a track's clearance either side, its changes a via's
@@ -811,6 +833,11 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                  enumerate(_paa.keepout_clearances(ctx.pcb, ctx.cfg.layers) if _kos else ()) if c_ is not None}
         for nm_a, pa_, ha_, la_, ba_, na_ in _kos + _areas:
             blk_ = sorted(LAYN.index(L_) for L_ in la_ if L_ in LAYN)
+            if len(blk_) == NL and nm_a.startswith('keepout '):
+                # (an area of the BOARD's on every layer -- a cut-out -- is no matter of a lane's layer: its lanes pass
+                # beside it, as they pass a header's drilled pads, by the census's runs and the geometry, which read it.
+                # Held off every layer they had no plan. An area of the round's the geometry does not read: held here)
+                continue
             for n_ in M:
                 if not blk_ or (na_ is not None and n_ not in na_) or not len(_refa.get(n_, ())):
                     continue
@@ -910,7 +937,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 # tooth, shipped open
                 # (...and where NO via of its own stands clear before the island, no window at all: the cut stands as
                 # any other, and a plan breaks it at its price -- read as 0, the window opened at the stub's end, where
-                # site_clear had just refused a via, its end room and stagger waived there)
+                # a via had just been refused, its end room and stagger waived there)
                 if off0 and lo_c < entry[n_] + VIN0[n_] + G:
                     r_ = via_room(n_, 0, lo_c - entry[n_])
                     if r_ is not None:
@@ -991,18 +1018,24 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # others' copper -- a lane changing layer 0.22 mm from where its neighbour's inner-layer stub ends with its own left
     # the neighbour, laid after it, not one step to take; on four DDR buses, 12 to 18 of 14 to 25 surface teeth
     # were so. Such a tooth's change keeps its end room and its stagger, as any lane's
-    TVIA = {n for n in M if not via_end(n, 0) and n not in FAR and (n in prs or site_clear(n, 0))} \
+    # (...from the first place on its way out where the holes on the board let a via stand too, via_room: at the stub's end
+    # where none forbids it. A stub's end on the diagonal of a neighbour's via stood 0.13 mm short of a wide hole rule:
+    # read as clear, its change was laid where no via may stand; read as no place, the change went back behind the whole
+    # face band, among its neighbours' own)
+    ROOM0 = {n: via_room(n, 0, VIN0[n], own=True) for n in M if NL > 2 and not measure and n not in prs and not via_end(n, 0)
+             and n not in FAR}
+    TVIA = {n for n in M if not via_end(n, 0) and n not in FAR and (n in prs or ROOM0.get(n) is not None)} \
         if NL > 2 and not measure else set()
     for n in TVIA:
         if n not in prs:
-            VIN0[n] = 0.0
+            VIN0[n] = ROOM0[n]
     # ...and BERTH VIAS, the same at the destination: a single lane whose berth is a surface escape may change layer
     # right at it, where a via at its stub's end is measured clear -- no end room, and in its window no stagger and no
     # built-in via cut (a surface berth kept its whole end room, and its lane's last change stood that far back)
-    BVIA = {n for n in M if n not in prs and not via_end(n, 1) and site_clear(n, 1)} if NL > 2 and not measure \
-        else set()
+    ROOM1 = {n: via_room(n, 1, VIN1[n], own=True) for n in M if NL > 2 and not measure and n not in prs and not via_end(n, 1)}
+    BVIA = {n for n in ROOM1 if ROOM1[n] is not None}
     for n in BVIA:
-        VIN1[n] = 0.0
+        VIN1[n] = ROOM1[n]
     print('classes:', dict(collections.Counter(bname.get(n, 'W') for n in M)), 'W ends', sorted(round(end[n], 2) for n in M if n not in bname))
     Ln, Fn = list(Fr.launch), list(Fr.final)                  # both north to south (whole_frame)
     li = {n: i for i, n in enumerate(Ln)}; fi = {n: i for i, n in enumerate(Fn)}
@@ -1148,14 +1181,13 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     NVC1 = len(VCUTS)
     off_ = {n: (_pairs.dive_offset(ctx.cfg, _pairs.pitch(TRK) / 2) if n in prs else 0.0) for n in M}
     items = whole_frame.via_cut_items(ctx, Fr)
+    en_, te_ = (np.array([v_[n] for n in M]) for v_ in (entry, tend))         # (the stretch reaches into the trunk's route)
+    run_ = np.array([LD(n) if n in prs else 0.0 for n in M])
     for (px_, py_), rp_ in items:
         sp_, op_ = (float(v_) for v_ in spine.project_pt((px_, py_)))
-        for n in M:
-            w_ = rp_ + VIA / 2 + CLR + (LD(n) if n in prs else 0.0)
-            if not (entry[n] < sp_ + w_ and sp_ - w_ < tend[n]):       # the stretch reaches into the trunk's route
-                continue
-            if abs(whole_frame.ref(Fr, n, sp_) - op_) < rp_ + VIA / 2 + CLR + off_[n] + PITCH:
-                VCUTS.append({'lane': n, 'u': sp_, 'w': w_, 'built': 1})
+        yes_, w_ = change_places.beside(sp_, op_, rp_, np.array([whole_frame.ref(Fr, n, sp_) for n in M]), en_, te_, SZ,
+                                        np.array([off_[n] for n in M]), run_)
+        VCUTS += [{'lane': M[i_], 'u': sp_, 'w': float(w_[i_]), 'built': 1} for i_ in np.nonzero(yes_)[0]]
     if len(VCUTS) > NVC1:
         print(f'   built-in via cuts at other parts\' pads and the teeth outside the bus: {len(VCUTS) - NVC1}')
     # (the same past the HANDOFF, on a ring lane's ring stretch -- the cuts above read the trunk
@@ -1190,7 +1222,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             P = spine.xy(s_, whole_frame.ref(Fr, n, s_))
             dl_ = math.hypot(P1[0] - P0[0], P1[1] - P0[1]) or 1.0
             if not dive_clear(ctx.base_segments, ctx.base_vias, pads_, nids_, P,
-                              ((P1[0] - P0[0]) / dl_, (P1[1] - P0[1]) / dl_), off_d, hp_, L_DIVE):
+                              ((P1[0] - P0[0]) / dl_, (P1[1] - P0[1]) / dl_), off_d, hp_, L_DIVE,
+                              holes=board_rules.standing_holes(ctx)):
                 blocked.append(s_)
             s_ += G
         # (not a built-in cut: those are waived in a tooth via's own window, which is where this one stands)
@@ -1231,10 +1264,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         BAND_m = float(spine.project_pt((Fr.SB[2], (Fr.SB[1] + Fr.SB[3]) / 2))[0]) + FACE_ROOM
         out_ = {'rooms': {}, 'short': [], 'cutout': [], 'islands': [], 'band': BAND_m, 'grid': G}
         for n in M:
-            lo_q = Q(max(entry[n] + VIN0[n], BAND_m if n not in T0m else entry[n] + VIN0[n]))
-            if NL > 2:
-                lo_q = max(lo_q, QU(entry[n]))
-            hi_q = Q(end[n] - VIN1[n])
+            lo_q, hi_q = (int(v_) for v_ in change_places.window(entry[n], end[n], VIN0[n], VIN1[n], BAND_m, G,
+                                                                 waived=n in T0m, ahead=NL == 2))
             out_['rooms'][n] = [float(entry[n]), float(end[n]), float(VIN0[n]), float(VIN1[n]), lo_q * G, hi_q * G]
             if lo_q >= hi_q + 1:
                 out_['short'].append(n)
@@ -1309,8 +1340,12 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # cross others, a V in half a millimetre)
     zq = QU(2 * _pairs.turn_straight_steps(ctx.cfg) * ctx.cfg.grid_step + _pairs.pitch(TRK))
     n_zz = 0
+    folds = set(folds)
+    if hint and prs:
+        with open(hint) as fh_:
+            folds |= set(json.load(fh_).get('folds') or ())
     for n in M:
-        if n not in prs:
+        if n not in prs or n in folds:
             continue
         ks = [k for k in t if n in k]
         way = {k: (1 if li[n] > li[k[1] if k[0] == n else k[0]] else -1) for k in ks}
@@ -1381,10 +1416,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         # (more layers than two: never before the lane's own entry -- a tooth via's window starts AT the tooth, no end
         # room, and rounded to the nearest step it opened half a step before it: the change laid ahead of the tooth,
         # the band TOOTH-OUT)
-        lo_n = Q(max(entry[n] + VIN0[n], BAND if n not in T0 else entry[n] + VIN0[n]))
-        if NL > 2:
-            lo_n = max(lo_n, QU(entry[n]))
-        hi_n = Q(end[n] - VIN1[n])
+        lo_n, hi_n = (int(v_) for v_ in change_places.window(entry[n], end[n], VIN0[n], VIN1[n], BAND, G,
+                                                                  waived=n in T0, ahead=NL == 2))
         # (a lane whose end rooms overlap has no room for a change: its changes stand inactive -- a domain from past its
         # end was no domain at all, and CP-SAT refused the whole model. The zynq LVDS on the human's ends: RX_D1, a pair
         # 1.14 mm of route u from its tooth to its berth, a dive room of 0.69 at each end)
@@ -1520,7 +1553,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         DOG[n_].append((Q(w0), Q(w1)))
     for n in sorted(TVIA):
         DOG[n].append((Q(entry[n] + VIN0[n]), Q(entry[n] + VIN0[n] + VNEED)))
-    # (a berth via's window, the same at its end -- for a single lane whose site is measured clear, site_clear)
+    # (a berth via's window, the same at its end -- for a single lane whose site is measured clear)
     for n in sorted(BVIA):
         DOG[n].append((Q(end[n] - VIN1[n] - VNEED), Q(end[n] - VIN1[n])))
     INWIN = {}                                          # (lane, change) -> it stands in its blocked end's window
@@ -1857,7 +1890,6 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # left to the loop to undo a cut at a time
     GATE_OVER = []
     if NL > 2:
-        import numpy as np
         g2_ = ctx.cfg.grid_step / 2
         BAR_ = TRK / 2 + CLR + g2_                     # a lane's centreline off copper (whole_geo's LANE_ST)
         PMIN_ = max(PITCH, TRK + CLR + 2 * g2_)        # two lanes' centrelines apart (whole_geo's P_MIN)
@@ -1884,13 +1916,10 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         LIDX_ = {L_: i_ for i_, L_ in enumerate(LAYN)}
         ALL_ = frozenset(range(NL))
         ISLB = {}                                      # (island, its layers) -> its box
-        import board_rules
         for (ref_, i_), lab_ in whole_ctx.part_islands(ctx, skip=(Fr.src, *Fr.dests)).items():
             p_ = ctx.pcb.footprints[ref_].pads[i_]
             if p_.pad_type == 'np_thru_hole':
-                # (a hole with no copper grown by what the router keeps a track off its wall past the clearance --
-                # board_rules.hole_track_clear -- as the geometry and the census grow it)
-                hx_ = hy_ = (p_.drill or 0) / 2 + board_rules.hole_track_clear(ctx.pcb, CLR) - CLR
+                hx_ = hy_ = (p_.drill or 0) / 2
                 ls_ = ALL_
             else:
                 # (a tilted pad by the box round its copper turned, as the geometry boxes it: pairs.pad_extent)
@@ -1900,6 +1929,10 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                     frozenset(LIDX_[L_] for L_ in p_.layers if L_ in LIDX_)
             if not ls_:
                 continue
+            # (grown by what the router keeps a track off it past the clearance, board_rules.pad_off, as the geometry and
+            # the census grow it)
+            more_ = board_rules.pad_off(ctx.pcb, p_, CLR)
+            hx_, hy_ = hx_ + more_, hy_ + more_
             b_ = ISLB.setdefault((lab_, ls_), [math.inf, math.inf, -math.inf, -math.inf])
             b_[0], b_[1] = min(b_[0], p_.global_x - hx_), min(b_[1], p_.global_y - hy_)
             b_[2], b_[3] = max(b_[2], p_.global_x + hx_), max(b_[3], p_.global_y + hy_)
@@ -2006,18 +2039,18 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             print(f'   part gates: {len(GATE_OVER)} -- ' + ', '.join(
                 f'{k_[1][:28]} {k_[2]} {k_[0]} s {k_[3]:.2f}: room {k_[4]:.1f} for {len(k_[5])}' for k_, _v in GATE_OVER[:10])
                 + (' ...' if len(GATE_OVER) > 10 else ''))
-    # ---- PASSAGES (more routing layers than two): every gap the fixed copper leaves on a layer across a
-    # frame's column -- between two parts' pads, a wall of holes, the board's edge, an array's box (whole_passages.Census:
-    # the census the ends model holds the source's faces to) -- holds the lanes on that layer there at the lane pitch.
-    # A lane stands in the gap its reference route crosses the column in; a lane over is priced W_FIRM, as a part gate's.
+    # ---- PASSAGES (more routing layers than two): the gaps the copper that stands leaves on a layer across a frame's
+    # column -- between two parts' pads, a row of holes, the board's edge, an array's box, each by its own shape
+    # (whole_frame.lane_room: one reading with the frame's own count of its rings) -- hold the lanes on that layer there at
+    # the lane pitch (whole_passages.passage_rows: near one of its ends a lane in the gap its end stands in, elsewhere in
+    # any). A lane over is priced W_FIRM, as a part gate's.
     # A part gate sums a column's every gap on the layer: three lanes on F.Cu and a pair between an array's face and a
     # WSON 1.35 mm off it, its one gap holding 4.9 lane pitches, passed it on the room beyond the WSON, and the solve put
     # two via ends' teeth on that layer there too
     PASS_OVER = []
     if NL > 2 and MONO:
         import whole_passages as _wp
-        bus_ = {ctx.byname[n][0] for n in M} | {ctx.byname[leg][0] for n in M for leg in prs.get(n, ()) if leg in ctx.byname}
-        CEN = _wp.Census(ctx, Fr, LAYN, TRK, CLR, VIA, PITCH, bus_nets=bus_, dest_boxes=dest_boxes)
+        CEN = whole_frame.lane_room(ctx, Fr)
         REFP = _wp.references(ctx, Fr, G, rs, end, PITCH, TRK, CLR)
         QW_ = lambda v_: int(round(v_ * 1000))       # (widths and rooms in microns, as the part gates')
         widp_ = {n: QW_(CEN.PMIN + (_pairs.pitch(TRK) if n in prs else 0.0)) for n in M}
@@ -2044,46 +2077,42 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
                 lits_[L_] = on_
             return lits_[L_]
         seen_p = set()
-        own_arr_ = {n: {'src ' + str(Fr.src), 'dest ' + str(Fr.dest_of[n])} for n in M}     # (the census's labels)
         for fk_, sp_, ring_ in _wp.frames(Fr):
             s_ = 0.0
             while s_ <= sp_.L:
                 pres_ = _wp.present(Fr, fk_, s_, entry, tend, end, Hn, u_ring)
                 if len(pres_) > 1:
                     col_ = CEN.column(fk_, sp_, s_, ring_)
-                    offs_ = {n: float(sp_.project_pt(_wp.ref_at(REFP[n], u_))[1]) for n, u_ in pres_.items()
-                             if len(REFP[n])}
+                    lanes_ = []
+                    for n, u_ in pres_.items():
+                        if not len(REFP[n]):
+                            continue
+                        q_ = _wp.ref_at(REFP[n], u_)
+                        # (a lane whose reference stands, at this column, in its OWN array's box -- the bar round its
+                        # destination's pads a step before its berth, its source's a step past its tooth -- is arriving
+                        # or leaving there, not passing: read into the nearest gap beside the array, every lane ending
+                        # on a row part overfilled the gaps at its two ends, 24 lanes over on one layer a column before
+                        # a connector, each priced as a part gate's; the plan paid a dive to take a lane off that layer
+                        # for its last 0.9 mm and back up at its own pad)
+                        if any(b_[0] - CEN.beside.bar < q_[0] < b_[2] + CEN.beside.bar and
+                               b_[1] - CEN.beside.bar < q_[1] < b_[3] + CEN.beside.bar for b_ in (Fr.SB, Fr.DBs[Fr.dest_of[n]])):
+                            continue
+                        lanes_.append((n, float(sp_.project_pt(q_)[1]), widp_[n] / 1000,
+                                       u_ - entry[n] < FACE_ZONE or end[n] - u_ < FACE_ZONE))
                     for L_ in range(NL):
                         runs_ = col_[L_]
-                        by_ = collections.defaultdict(list)
-                        for n, o_ in offs_.items():
-                            j_ = _wp.Census.run_of(runs_, o_)
-                            if j_ is None:
-                                continue
-                            # (a lane whose reference stands, at this column, in its OWN array's box -- the bar round
-                            # its destination's pads a step before its berth, its source's a step past its tooth --
-                            # is arriving or leaving there, not passing: read into the nearest gap beside the array,
-                            # every lane ending on a row part overfilled the gaps at its two ends, 24 lanes over on
-                            # one layer a column before a connector, each priced as a part gate's; the plan paid a
-                            # dive to take a lane off that layer for its last 0.9 mm and back up at its own pad)
-                            if not (runs_[j_][0] <= o_ <= runs_[j_][1]) and \
-                                    (runs_[j_][3] if o_ > runs_[j_][1] else runs_[j_][2]) in own_arr_[n]:
-                                continue
-                            by_[j_].append(n)
-                        for j_, ls_ in by_.items():
-                            room_ = QW_(CEN.room(runs_[j_]))
-                            if sum(widp_[n] for n in ls_) <= room_:
-                                continue                    # (it cannot bind)
+                        for ls_, (a_, b_), rm_ in _wp.passage_rows(runs_, lanes_, CEN.PMIN):
+                            room_ = QW_(rm_)
                             # (the end runs a lane's tooth or berth stands on: fixed or the solve's, each counted)
-                            key_ = (fk_, L_, runs_[j_][2], runs_[j_][3], tuple(sorted(ls_)), int(s_ / 0.5))
+                            key_ = (fk_, L_, runs_[a_][2], runs_[b_][3], tuple(sorted(ls_)), int(s_ / 0.5))
                             if key_ in seen_p:
                                 continue
                             seen_p.add(key_)
                             ov_ = m.NewIntVar(0, len(ls_), '')
                             m.Add(sum(widp_[n] * on_p(n, pres_[n], L_) for n in ls_)
                                   <= room_ + QW_(CEN.PMIN) * ov_)
-                            PASS_OVER.append(((fk_, LAYN[L_], round(s_, 2), runs_[j_][2], runs_[j_][3],
-                                               round(CEN.room(runs_[j_]) / CEN.PMIN, 1), sorted(ls_)), ov_))
+                            PASS_OVER.append(((fk_, LAYN[L_], round(s_, 2), runs_[a_][2], runs_[b_][3],
+                                               round(rm_ / CEN.PMIN, 1), sorted(ls_)), ov_))
                 s_ += 0.25
         if PASS_OVER:
             print(f'   passages: {len(PASS_OVER)} row(s) that can overfill -- ' + ', '.join(sorted(
@@ -2099,7 +2128,6 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     REGION, REG_OVER, REG_ON = [], [], []
     RBITS, REG_SAMP = {}, {}                           # (MONO) a lane's bits at a sample point; a priced lane's points
     if NL > 2:
-        import numpy as np
         W_REGION = REGION_W * W_V                      # (whole vias: the proof reads them so)
         g2r_ = ctx.cfg.grid_step / 2
         BARr_ = TRK / 2 + CLR + g2r_
@@ -2543,13 +2571,15 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     # the warm start's, and taken only for the same model: its lanes, their orders, end layers, stub vias, KMAX and the
     # built-in cuts (the bench's own), by a signature
     sig = hashlib.sha1(json.dumps([sorted(M), list(Ln), list(Fn), [(n, tl[n], dl[n], SV[n]) for n in sorted(M)], KMAX,
-                                   VIA_PREF, [(c_['lane'], round(c_['u'], 4), round(c_['w'], 4)) for c_ in VCUTS[NVC0:]]]
+                                   VIA_PREF, [(c_['lane'], round(c_['u'], 4), round(c_['w'], 4)) for c_ in VCUTS[NVC0:]]] + [fine] * (fine > 1)
                                   + ([list(LAYN), [(n, tli[n], dli[n]) for n in sorted(M)],
                                       # (the via ends' model: which ends, their banned layers, the runs kept apart, the
                                       # tooth vias -- a floor proved on another is none here)
                                       sorted(VEND), sorted((list(k_), sorted(v_)) for k_, v_ in VBAN.items()),
                                       sorted(list(map(list, p_)) for p_ in VSEP), sorted(TVIA), sorted(BVIA)] if NL > 2 else []),
                                   sort_keys=True).encode()).hexdigest()
+    if DROP:
+        cost.append(W_BETWEEN * sum(tot.values()))
     OBJ = W_OVER * sum(over.values()) + W_V * VIAS + W_SOFT * sum(soft_broken.values()) + sum(cost) \
         + W_FIRM * sum(firm_broken.values()) + W_FIRM * sum(v_ for _k, v_ in GATE_OVER) \
         + W_FIRM * sum(v_ for _k, v_ in PASS_OVER)
@@ -2588,7 +2618,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         # never ends with nothing -- the round lays it, and the nets it leaves over two go back to the ends, which had
         # counted on keeping them at two: K51's ends promised 0 over two, the search held 1 over and 51 vias against a
         # bound of 0 and 45, and the round stopped with nothing). It is marked so, and no later solve takes it as a floor
-        STATUS['plan'] = st in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+        STATUS['plan'], STATUS['none'] = st in (cp_model.OPTIMAL, cp_model.FEASIBLE), st == cp_model.INFEASIBLE
         keep = not proved and st == cp_model.FEASIBLE and (awx_settings.get('SOLVE_UNPROVED') == '1' or bool(CROWD))
         bus_events.emit('solve', 'end', status=sv.StatusName(st), secs=round(solve_secs), crossings=len(t),
                         proved=bool(proved), plan=bool(STATUS['plan'] and (proved or keep)),
@@ -2639,6 +2669,10 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
               'obj': int(math.floor(sv.ObjectiveValue() / W_V + 1e-9)), 'sig': sig}
              if not CUTS and not SOFT and NVC0 == 0 and proved and not CROWD and joint is None else None)
         J['proved'] = bool(proved)
+        if fine > 1:
+            J['fine'] = fine
+        if folds:
+            J['folds'] = sorted(folds)
         if CROWD:
             J['crowded'] = [n for n in M if sv.Value(CROWD[n])]
             print(f"   crowded: {len(J['crowded'])} lane(s) whose crossings break their room -- {', '.join(J['crowded'])}")
@@ -3442,8 +3476,16 @@ def main():
     files = lambda var: [x for x in awx_settings.get(var, '').split(',') if x]
     out = sys.argv[1] if len(sys.argv) > 1 else '/dev/null'
     ctx, _cs = whole_ctx.plan()
+    fine = 1
     J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), awx_settings.get('HINT') or None,
               soft_cuts=files('SOFT_CUTS'))
+    if J is None and STATUS.get('none'):
+        # (NO PLAN ON THIS GRID, PROVED: asked again on a finer one. Two crossings of a lane stand a step apart at least, on whatever layers, and a crossing with
+        # its own layer's a whole number of steps: a lane over eighteen others in three pitches of the trunk had room for all of them and one step too few)
+        fine = FINER
+        ctx, _cs = whole_ctx.plan()
+        print(f'   no plan on a grid of {GRID:.3f} mm: solved again on one {FINER} times finer')
+        J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), awx_settings.get('HINT') or None, soft_cuts=files('SOFT_CUTS'), fine=fine)
     if J is None:
         # (SOLVE_CROWD=1, a round's first solve in whole_route: a model with NO plan is solved again as its CROWD
         # diagnosis, and the lanes it names, whose crossings the ends leave no room for, go to OUT.crowded.json: the
@@ -3452,12 +3494,12 @@ def main():
         if awx_settings.get('SOLVE_CROWD') == '1' and STATUS.get('plan') is False and out.endswith('.json'):
             ctx, _cs = whole_ctx.plan()
             Jc = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None,
-                       soft_cuts=files('SOFT_CUTS'), crowd=True)
+                       soft_cuts=files('SOFT_CUTS'), crowd=True, fine=fine)
             # ...and its RULES core (solve's check, rules=True): each lane with the rule families it could not hold --
             # a tooth's fixed layer ('toothlay') the round repairs there and then (whole_route.repair_layers)
             ctx, _cs = whole_ctx.plan()
             Jr = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None,
-                       soft_cuts=files('SOFT_CUTS'), check=True, core=True, rules=True)
+                       soft_cuts=files('SOFT_CUTS'), check=True, core=True, rules=True, fine=fine)
             rules_ = [list(r_) for r_ in (Jr or {}).get('rules') or []]
             if rules_:
                 print(f'   rules core: {rules_}')
@@ -3470,7 +3512,18 @@ def main():
             if (Jc is not None and Jc.get('crowded')) or rules_:
                 with open(out[:-len('.json')] + '.crowded.json', 'w') as fh_w_:
                     json.dump({'crowded': (Jc or {}).get('crowded') or [], 'rules': rules_}, fh_w_, indent=0)
-        sys.exit(1)
+            if rules_ and all(set(r_[1:]) == {'zigzag'} for r_ in rules_):
+                # (NO RULE BUT A PAIR'S ZIGZAG STANDS IN THE WAY OF A PLAN: left to the geometry, as where two of its crossings' windows hold no turn between them.
+                # Two arrays a millimetre and a half apart: the pair, crossed by four lanes one way and one the other, each on a layer of its own, runs
+                # straight between its ends whatever they do, and was the one lane of the bus with no plan)
+                pairs_ = sorted({r_[0] for r_ in rules_})
+                print(f'   the zigzag of {", ".join(pairs_)} left to the geometry: solved again')
+                ctx, _cs = whole_ctx.plan()
+                J = solve(ctx, awx_settings.req('DEST'), files('CUTS'), files('HIST'), None, soft_cuts=files('SOFT_CUTS'), folds=pairs_, fine=fine)
+        if J is None:
+            sys.exit(1)
+        if os.path.isfile(out[:-len('.json')] + '.crowded.json'):
+            os.remove(out[:-len('.json')] + '.crowded.json')
     with open(out, 'w') as fh_w_:
         json.dump(J, fh_w_, indent=0)
     if STATUS.get('vals') is not None and out.endswith('.json'):

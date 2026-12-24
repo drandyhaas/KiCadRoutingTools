@@ -13,8 +13,12 @@ site in the neck.
 
 1. that via cuts the island in two: field_walls names it, its lesson the via's site, left to no other net's via;
 2. the same field without that via: the island is whole -- no lesson;
-3. that via with one of PWR's balls alone in a lobe: that ball's drop is cut off its pour -- the plane balls' grade's,
-   which the route step taps -- and the island is not cut in two: no lesson.
+3. that via with one of PWR's balls alone in a lobe: that ball's drop stands on a scrap of its pour, no tap finds it another
+   way out, and it is a lesson too;
+4. the same of a pour that is its layer's BACKGROUND, a ball of it in a bay another pour's outline leaves: the via across
+   the bay's mouth is the lesson;
+5. route_bus.parted: of the pieces that stand where one island of the net stood before, all but the largest are parted
+   from it, whoever stands between; pieces that stood apart before are not.
 """
 import contextlib
 import io
@@ -43,9 +47,9 @@ def ball_xy(i, j):
     return CX + (j - 3) * PITCH, CY + (i - 3) * PITCH
 
 
-def board(neck_via, balls=PWR_BALLS):
+def board(neck_via, balls=PWR_BALLS, background='GND'):
     """the four-layer board (see the module's docstring), PWR's balls `balls`; with `neck_via`, SIG's via on the
-    neck's site"""
+    neck's site; `background` 'PWR': PWR is poured on the whole layer, and GND's pour over it but for the island's outline"""
     nets = ['', 'PWR', 'GND', 'SIG', 'BUS1'] + [f'A{k}' for k in range(1, 9)]
     nid = {nm: i for i, nm in enumerate(nets)}
     pads, k_, around = [], 0, iter(range(1, 9))
@@ -87,10 +91,17 @@ def board(neck_via, balls=PWR_BALLS):
             '    (connect_pads (clearance 0.2)) (min_thickness 0.2)\n'
             '    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n'
             '    (polygon (pts {pts})))')
-    items.append(zone.format(n=nid['GND'], nm='GND', u='gnd-pour', pr=0,
-                             pts='(xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)'))
-    items.append(zone.format(n=nid['PWR'], nm='PWR', u='pwr-island', pr=1,
-                             pts=' '.join(f'(xy {x:g} {y:g})' for x, y in ISLAND)))
+    whole = '(xy 1 1) (xy 29 1) (xy 29 19) (xy 1 19)'
+    items.append(zone.format(n=nid[background], nm=background, u='background', pr=0, pts=whole))
+    if background == 'GND':
+        items.append(zone.format(n=nid['PWR'], nm='PWR', u='pwr-island', pr=1,
+                                 pts=' '.join(f'(xy {x:g} {y:g})' for x, y in ISLAND)))
+    else:
+        # (over it GND, but for a bay: the right lobe, open by the neck alone to the left; its via keeps its fill)
+        items.append(via.format(x=13.4, y=13.4, n=nid['GND'], u='gnd-via'))
+        bay = [(NECK[0], 6), (14, 6), (14, 14), (NECK[0], 14), (NECK[0], NECK[1] + 0.5), (LOBE_R, NECK[1] + 0.5), (LOBE_R, 12.5), (12.5, 12.5), (12.5, 7.5),
+               (LOBE_R, 7.5), (LOBE_R, NECK[1] - 0.5), (NECK[0], NECK[1] - 0.5)]
+        items.append(zone.format(n=nid['GND'], nm='GND', u='gnd-over', pr=1, pts=' '.join(f'(xy {x:g} {y:g})' for x, y in bay)))
     head = ('(kicad_pcb (version 20241229) (generator "synth") (generator_version "9.0")\n'
             '  (general (thickness 1.6) (legacy_teardrops no))\n  (paper "A4")\n'
             '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) '
@@ -102,14 +113,14 @@ def board(neck_via, balls=PWR_BALLS):
     return head + '\n' + '\n'.join(body) + '\n)\n'
 
 
-def lessons(field_text, balls=PWR_BALLS):
+def lessons(field_text, balls=PWR_BALLS, background='GND'):
     """group_ends.field_walls of the field `field_text` against the board without SIG's via (PWR's balls `balls`):
     its lessons"""
     import group_ends as ge
     from kicad_parser import parse_kicad_pcb
     with tempfile.TemporaryDirectory() as tmp:
         paths = {}
-        for name, text in (('bare', board(neck_via=False, balls=balls)), ('field', field_text)):
+        for name, text in (('bare', board(neck_via=False, balls=balls, background=background)), ('field', field_text)):
             p = os.path.join(tmp, name + '.kicad_pcb')
             with open(p, 'w', encoding='utf-8') as f:
                 f.write(text)
@@ -134,17 +145,31 @@ def test_whole_island_no_lesson():
     assert not [g for g in got if g[1] == 'PWR'], f'the PWR island is whole and field_walls names it: {got}'
 
 
-def test_one_ball_cut_off_is_not_the_island_cut():
+def test_one_ball_cut_off_is_a_lesson():
     balls = PWR_BALLS[:3]
-    got = lessons(board(neck_via=True, balls=balls), balls=balls)
-    assert not [g for g in got if g[1] == 'PWR'], (
-        f'one PWR ball alone in a lobe is that ball cut off its pour, not the island cut in two -- named: {got}')
+    got = [g for g in lessons(board(neck_via=True, balls=balls), balls=balls) if g[1] == 'PWR']
+    assert got and got[0][2:] == ('sites', [(round(NECK[0], 4), round(NECK[1], 4))]), (
+        f'one PWR ball alone in a lobe stands on a scrap of its pour, and the neck via is not its lesson: {got}')
+
+
+def test_ball_in_a_bay_of_the_background():
+    for neck, want in ((True, [('PWR@In1.Cu', 'PWR', 'sites', [(round(NECK[0], 4), round(NECK[1], 4))])]), (False, [])):
+        got = [g for g in lessons(board(neck_via=neck, background='PWR'), background='PWR') if g[1] == 'PWR']
+        assert got == want, f'a ball in a bay of its layer\'s background, neck via {neck}: {got}'
+
+
+def test_parted():
+    from route_bus import parted
+    sq = lambda x, y, a, L='In1.Cu': (L, [(x, y), (x + a, y), (x + a, y + a), (x, y + a)])       # noqa: E731
+    big, scrap, far, other = sq(0, 0, 10), sq(11, 0, 1), sq(30, 0, 5), sq(11, 0, 2, 'In2.Cu')
+    was = [('In1.Cu', [(-1, -1), (13, -1), (13, 11), (-1, 11)]), ('In1.Cu', [(29, -1), (36, -1), (36, 6), (29, 6)]), sq(10, -1, 4, 'In2.Cu')]
+    assert parted([[scrap], [big], [far], [other]], [1, 100, 25, 4], was) == {0}
+    assert parted([[scrap, other], [big]], [5, 100], was) == {0}, 'a piece on two layers, parted from a larger one on one of them'
+    assert parted([[far], [big]], [25, 100], was) == set(), 'two islands before are two after'
 
 
 if __name__ == '__main__':
-    test_neck_via_cuts_the_island()
-    print('neck via ok')
-    test_whole_island_no_lesson()
-    print('whole island ok')
-    test_one_ball_cut_off_is_not_the_island_cut()
-    print('ok')
+    for t in (test_neck_via_cuts_the_island, test_whole_island_no_lesson, test_one_ball_cut_off_is_a_lesson, test_ball_in_a_bay_of_the_background, test_parted):
+        t()
+        print('ok  ', t.__name__)
+    print('all passed')

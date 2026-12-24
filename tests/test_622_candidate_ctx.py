@@ -318,6 +318,11 @@ def _case(bus, want, fails):
             vr = whole_solve.solve(real, 'U5', front={}, check=True, core=True)
             Jc = whole_solve.solve(cand, 'U5', front={})
             Jr = whole_solve.solve(real, 'U5', front={})
+            Jf = whole_solve.solve(cand, 'U5', front={}, fine=2)
+            with tempfile.NamedTemporaryFile('w', suffix='.json') as fh_f:
+                json.dump(Jf, fh_f)
+                fh_f.flush()
+                Jh = whole_solve.solve(cand, 'U5', front={}, hint=fh_f.name)
         # (the verdict, and what the check measured before it searched: each lane's rooms, its via ends, the layers the
         # copper beside an end bans)
         verdict = lambda v: None if v is None else dict(
@@ -328,6 +333,11 @@ def _case(bus, want, fails):
         keep = lambda J: None if J is None else {k: J[k] for k in ('cross', 'changes', 'layers', 'entry', 'end', 'tend')}
         if keep(Jc) != keep(Jr):
             fails.append(f'3. the solve on the two benches differs: candidate {keep(Jc)} != setup {keep(Jr)}')
+        # (...and on a grid twice as fine: a plan, which says so, on places of that grid; a re-solve from it is on it too)
+        on = lambda J, g: all(abs(c_['u'] / g - round(c_['u'] / g)) < 1e-6 for c_ in J['cross'].values())
+        if not (Jf and Jh and Jf.get('fine') == Jh.get('fine') == 2 and 'fine' not in Jc and on(Jc, whole_solve.GRID)
+                and on(Jf, whole_solve.GRID / 2) and on(Jh, whole_solve.GRID / 2) and len(Jf['cross']) == len(Jc['cross'])):
+            fails.append(f'3. the solve on a finer grid: {keep(Jf)}, from it {keep(Jh)}')
         # 4. a run of the pair alone (every lane a pair): setup reads the sidecar, which keys the pair by its legs
         pr_nets = ['D_P', 'D_N']
         with quiet():

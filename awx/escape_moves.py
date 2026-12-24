@@ -94,11 +94,8 @@ def _row_pads(footprint):
             and any(L.endswith('.Cu') for L in (getattr(p, 'layers', None) or ['.Cu']))]
     if len(pads) < 4:
         return None
-    area = sorted(p.size_x * p.size_y for p in pads)[len(pads) // 2]
-    small = [p for p in pads if p.size_x * p.size_y < TAB_AREA * area]
-    sx0, sx1 = min(p.global_x for p in small), max(p.global_x for p in small)
-    sy0, sy1 = min(p.global_y for p in small), max(p.global_y for p in small)
-    pads = [p for p in pads if p in small or sx0 <= p.global_x <= sx1 and sy0 <= p.global_y <= sy1]
+    tabs = {id(p) for p in mounting_tabs(pads)}
+    pads = [p for p in pads if id(p) not in tabs]
     if len(pads) < 4:
         return None
     x0, x1 = min(p.global_x for p in pads), max(p.global_x for p in pads)
@@ -128,6 +125,19 @@ def _row_pads(footprint):
 
 
 TAB_AREA = 4.0
+
+
+def mounting_tabs(pads):
+    """the MOUNTING TABS among a part's copper pads `pads`: each of TAB_AREA times the median pad's area or more, outside the box of the
+    smaller pads -- what holds a connector to the board, no pin of its rows"""
+    if not pads:
+        return []
+    area = sorted(p.size_x * p.size_y for p in pads)[len(pads) // 2]
+    small = [p for p in pads if p.size_x * p.size_y < TAB_AREA * area]
+    x0, x1 = min(p.global_x for p in small), max(p.global_x for p in small)
+    y0, y1 = min(p.global_y for p in small), max(p.global_y for p in small)
+    small_ = {id(p) for p in small}
+    return [p for p in pads if id(p) not in small_ and not (x0 <= p.global_x <= x1 and y0 <= p.global_y <= y1)]
 
 
 def _series_pads(footprint):

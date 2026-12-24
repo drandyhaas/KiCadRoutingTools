@@ -1395,8 +1395,10 @@ alone on its array a group of one:
 
 The groups go in turn, each on the board the one before handed on. Each bus
 is its own routing step, with its own process and its own pool of threads,
-so N buses take N runs at the same time. Everything is written in
-`OUT.bus/`: the step's `summary.json` (each bus's own, and the plan), and a
+so N buses take N runs at the same time. Once every bus is routed, one board
+is left, OUT, and of the work directory `OUT.bus/` the logs, the events and
+the summaries; `--keep-work` keeps it all, as a step that left a bus unrouted
+does. Everything is written there: the step's `summary.json` (each bus's own, and the plan), and a
 directory a group (`SRC-DEST_DEST.bus/`, the group's board and summary
 beside it) holding `caps/`, `capture/DEST/`, `group/` (the model's output,
 `shared_field.kicad_pcb` among it), `solo/DEST/` or `neg/DEST/`,
@@ -1408,6 +1410,12 @@ python3 route_bus.py BOARD.kicad_pcb OUT.kicad_pcb --inproc \
 ```
 
 #### The group's ends (`group_ends.py`)
+
+The group's step, whichever way finds its ends. By default that is
+[one search on the parts' lattices](#the-ends-on-the-lattice-in-one-search-the-default);
+the menus and the model described here choose them with
+`GROUP_ENDS_LATTICE=0`. The captures, the board prepared for them and the
+field's own checks serve both.
 
 Each source's buses take their ends from **one model**: the shared array's
 fanout, every bus's teeth and berths, and every other ball of the arrays
@@ -1727,456 +1735,185 @@ the start. Its budgets are counts: `BATCHES` (160, the start's batches) and
 `START_WORK` (120, the deterministic seconds a first state is looked for
 in).
 
-#### The ends on the ball lattice (the default)
+#### The ends on the lattice, in one search (the default)
 
-How the bus step finds a group's ends, **by default**
-(`awx_settings.group_ends_lattice`): the group's step prepares the board as
-above and then `lattice_group.solve` answers in place of the menus and the
-model. It writes the same result (`shared_field.kicad_pcb`, `group.json`:
-each bus's plan, its frame, its cuts), so the lay after it is unchanged.
-It is the configuration every validation of the step on the test boards
-ran. The menus and the model, the older way, run with
-`GROUP_ENDS_LATTICE=0` (or `off`, `false`, `no`). On the lattice a group
-runs one round, whatever `--rounds` says: the lattice's ends take no round's
-findings yet; on the in-repo bus fixture they find no option for
-two of its bus balls and route nothing, where the lattice routes the bus
-whole.
+How the bus step finds a group's ends (`lattice_group.solve`): every part of
+the group is read as a lattice, one search lays everything that needs copper
+there, and the field is drawn, read back and asked who it walls in. It writes
+`shared_field.kicad_pcb` and `group.json` (each bus's plan, its frame, its
+cuts), which the lay after it reads. A group runs one round, whatever
+`--rounds` says.
 
-```bash
-python3 tests/stress/bus_boards.py --cases kintex,h616            # the lattice (default)
-python3 tests/stress/bus_boards.py --cases kintex,h616 --set GROUP_ENDS_LATTICE=0   # the menus
-```
+**The parts as lattices**
 
 - **The lattice** (`lattice_array.py`). Each ball array is a half-pitch
   lattice a layer. A point is open to a track where the board's own sizes
   leave a track's centre room there, each pad measured as the board is graded
   (`check_drc.point_to_pad_distance`); the track between two open points is
-  measured too -- against a pad off the lattice, and against a track the
-  board already carries: a ball joined to its pad beneath the array by a
-  straight track passes between two points half a pitch apart, a track's bar
-  off each, and a lane stepping from one to the other was laid across it
-  (`tests/test_622_lattice_step_cut.py`). A via may stand on a point that
-  clears the pads of every layer, other vias by the via's size and the
-  clearance, and no filled copper drawing of another net
+  measured too, against a pad off the lattice and against a track the board
+  already carries (`tests/test_622_lattice_step_cut.py`). A via may stand on
+  a point that clears the pads of every layer, other vias by the via's size
+  and the clearance, and no filled copper drawing of another net
   (`check_drc.FilledCopperGate`). A pad that declares a clearance of its own
-  above the run's (`pad.local_clearance`: a test point's, a part whose every
-  pad asks more) keeps another net's tracks and vias that much farther off,
-  as check_drc grades it (`lattice_array.pad_more`) -- on the arrays, at a row
-  part's ends and on the layers off the lattice
+  above the run's (`pad.local_clearance`) keeps another net's copper that
+  much farther off, as check_drc grades it
   (`tests/test_622_lattice_pad_clearance.py`).
 - **The grid the pins stand on** (`lattice_array.grid_span`). A through-hole
   connector read as a ball array carries mounting pins off its signal pins'
   grid and locating holes with no copper. The lattice's pitch is read off the
-  pads with copper and its origin off the grid most of them share. Read off
-  the first pad -- a mounting pin -- every signal pin stood a quarter pitch
-  off its point, the lines between two columns ran through the pins, and a
-  pin standing behind a pin of the next column had no way out on any layer:
-  the group's ends dropped the whole bus for two nets. A through-hole pin is
-  its own via: the plan of the array's other balls gives it no copper, and
-  its drill keeps every via's hole off by the hole-to-hole rule, its own
-  net's too (a pin took its own net's via in its drill). A bus's frame is
-  placed by two of the source's pads that a number names alone
-  (`lattice_group.frame_pads`): the locating holes share the number '', and
-  the bus's own step found the other one
+  pads with copper and its origin off the grid most of them share. A
+  through-hole pin is its own via, and its drill keeps every via's hole off
+  by the hole-to-hole rule, its own net's too. A bus's frame is placed by two
+  of the source's pads that a number names alone (`lattice_group.frame_pads`)
   (`tests/test_622_lattice_off_grid_pins.py`).
 - **A gap that holds two tracks** (`lattice_array.Array.gaps`). Where the
   board's rules leave room for two or three tracks side by side between two
   balls on the pads' layer, or between two vias beside balls on another
   layer, **with one step of the run's own grid to spare**, the lattice is
   fine along that axis: one line more between every two, a gap's lines two
-  lanes' spacing apart (the wider of the fan-out's and the lanes' track, and
-  the clearance), the spare left to the walls. A gap that holds them by less
-  stays on the half-pitch lattice: copper is laid on the run's grid, and a
-  fit of a few microns does not survive the hand-over. Where no gap of an
-  array holds two, its lattice is the half-pitch one, point for point.
-- **A diff pair in such a gap** (`lattice_ends.couple`). On a bus that
-  carries pairs, a gap that holds a pair at its own pitch (its track and the
-  pair gap) takes its two legs side by side: a pair whose balls stand either
-  side of such a gap leaves the array coupled from between them, or from two
-  vias of its own on another layer. The second costs two vias, so it is taken
-  only where the pair's balls stand `UNCOUPLED_MM` (3 mm) or more inside the
-  array, or where its legs, laid alone, ran that far apart: a pair runs
-  coupled but for a short leg (`tests/test_622_lattice_state.py`).
-- **A lane** (`lattice_ends.route`, the search itself in the Rust module's
-  `LatticeState`) is the cheapest path from its ball to the array's edge:
-  along the pads' layer, at most one via, then another layer. Its cost is in
-  vias: its own via, a change of layer between its two ends, how far it
-  leaves from where its other end points, each lane on its layer it would
-  cross -- of its own bus or another -- and what its end costs the lay: a
-  blocked front, a keep-out or a part between a rigid end's exits, a face
-  with no room in front of it, a pair whose legs arrive in the other order.
-- **A change of layer needs room.** Two parts nearer than the lanes' route
-  needs for a change between them (`lattice_ends.short_len`, from the
-  board's own sizes; the gap between the two parts' boxes) leave their lanes
-  none. There, whatever asks a lane for a change -- its ends on two layers, a
-  crossing on one layer, a via before a blocked front, a pair's crossover, an
-  end turned away from the source -- costs `TIGHT` more: a price, not a rule.
-  Two cases are priced as an end that cannot be laid at all (a front blocked
-  with no room for a via): such a lane on two layers with one end that cannot
-  leave its layer, and such a lane's pair with its legs in the other order at
-  its two ends -- there is no room for its crossover either. A lane whose
-  cheapest way out stands on such a price is searched once more with the
-  other lanes in its way allowed to move: a short pair's leg held to an inner
-  layer otherwise came back on the pads' layer each time, its via's only
-  place taken by its mate and another lane.
-- **Via must have room** (`lattice_group.change_place`,
-  `lattice_ends.run_takes`). Such a lane on two layers changes layer at the
-  via of one of its ends, the lanes' route moving that end's run past its via
-  onto the other end's layer. Where that run lies over another lane that
-  holds the layer it must take -- a lane whose two ends both stand on it, so
-  it cannot leave it there -- and its other end offers no such place either
-  (a run as blocked, or a row part's stub), the lane has no place for its
-  change, and that state is what must not be. A lane on that layer that is
-  free to leave it (it arrives on another) blocks nothing: the two can end on
-  different layers. Anywhere a place stands, the price above stays.
-  Two lanes out of one exit site on two layers, one of them headed for the
-  other's layer at a row part's stub, were priced as one change asked, and
-  the lanes' route found no plan for the bus
-  (`tests/test_622_lattice_via_room.py`).
-- **Two lanes of a bus between two arrays are out of order by the frame's
-  own orders** (`lattice_group.frame_order`): each array's edge unrolled from
-  the far face's cut, the source's one way round and the destination's the
-  other, as the lanes' route reads them -- not by each lane's place against
-  the place facing its other end. Between two arrays a few millimetres apart
-  those places crowd onto one stretch of each array: judged by them, a
-  38-lane bus was handed ends its route's first plan priced at 1130
-  vias-worth, judged by the frame's orders at 538.
-- **The crossings a bus's lanes must make in the gap between its two arrays
-  are counted against the gap's room, whatever the layers**
-  (`lattice_ends.gap_over`, `gap_one`; a group's lanes,
-  `lattice_group.solve_array`). Two lanes out of order by those orders
-  cross on the way. Two that arrive on one side ring of the destination
-  cross there. Any other two cross in the gap, and there the lanes' route
-  gives a crossing only the stretch the two lanes share (`lattice_ends.Gap`:
-  the line through the two parts' middles, the face turned to the source,
-  the arrival line the ring lanes leave the gap at). Along a lane, the
-  lanes it crosses on one side of it are met in turn, the nearer first,
-  each a step of the solve after the one before; its crossers of one layer
-  stand a slot apart -- a lane pitch where it holds its place, a sweep's
-  step where it runs across them (`gap_sizes`) -- and two lanes on ONE
-  layer have no place to cross where neither has room for a change of
-  layer. A crossing with no place is what must not be: priced as an end
-  that cannot be laid where a lane's place is chosen, counted first in a
-  state's worth, and its lane laid again with its neighbours off. The
-  lattice had counted a crossing only between two lanes of one layer, and on
-  four layers it spread a bus over them until no two lanes of a layer were
-  out of order: a bus between two arrays 3.2 mm apart was handed ends with
-  287 crossings on two layers, 200 of them in the gap, six of one layer
-  where a near-face lane's stretch held one, and its route had no plan at
-  any size of the fab ladder. Counted so, the same bus's ends leave 43
-  crossings in the gap and its route plans them
-  (`tests/test_622_lattice_gap_room.py`). The destination's far-face cut
-  stands a hair off that face's middle, as the source's does
-  (`whole_ends.SRC_TIE`): a lane arriving exactly at the middle was first
-  in the lattice's order and last in the route's, out of order there with
-  every lane of its bus and here with none. A gap long enough for every two
-  of its bus's lanes to cross a lane pitch apart, wherever they leave one
-  array and arrive at the other, holds whatever they ask and is not counted
-  (`gap_roomy`). A single bus between two arrays
-  (`lattice_ends.solve_pair`) is not counted so yet.
-- **Where the gap between a bus's two arrays is short, its ends on the facing
-  stretches are handed to the bus's own route a point nearer their outer
-  row** (`lattice_ends.short_gap_ends`, `near_trim`; `lattice_group`'s field
-  and plan). Every end stands on its array's rim, two points past the outer
-  row, so two arrays that face each other lose four points of their gap to
-  the rims: 3.2 mm between the outer rows left 1.6 mm between the tips. Short
-  is the lanes' route's own measure: the gap between the rims under the
-  length that leaves a single lane's change of layer a place (`short_len`).
-  The ends are searched on the rim, as ever; where the field is drawn and the
-  plan written, a single lane's end on the stretch of each array's face that
-  looks onto the other array (`near_face`: the other array's box across it)
-  stands one point in, on its own line straight in from the rim, as far as
-  its own copper allows -- an end whose via stands in the ring stands on its
-  via, nothing is drawn onto a ball. Its copper and its plan's end are the
-  one route drawn, so every reader after the hand-over -- the relayer's runs
-  and the layers' separations they give the solve, the walls -- reads it as
-  it stands; its front's span is told from its tip. The rest of that face,
-  the other faces, a pair's legs (one point in, its end connector has no pose
-  between the ring's vias) and every bus whose gap is longer keep the rim. An
-  array whose half pitch puts even one point past what the lanes' route's
-  walls see of the board in front of an end keeps the rim too
-  (`near_points`: `whole_cells.walls` looks within three lane bars, and the
-  array's box is copper to it out to the rim)
-  (`tests/test_622_lattice_near_ends.py`).
-- **Every other ball** is served by one plan (`lattice_ends.serve`): a kept
-  via site, a strap to a served neighbour, a via in its pad. Every change of
-  the state passes one gate (`settle`), which reads every such ball again and
-  takes the change back where one is cut off; an audit and a reading of the
-  drawn copper say so independently. A ball of another signal net that the
-  bare array gives no via place (every site beside it under a pad of another
-  part beneath, or another ball's) **gets out on a lane of its own**
-  (`lattice_ends.CUT_OUT`): its way out of the array is found first on the
-  bare array, the bus's lanes go round it, and it is drawn with them where
-  the plan still leaves it unserved. The chain fans out no array the step has
-  served, and its router's track cannot pass the gaps between two balls that
-  the step's fan-out track passes, so such a ball left bare shipped walled
-  in: a memory card ball beneath a capacitor's pads was one board's last
-  open net, and with its way drawn that board routes to 0 open
-  (`tests/test_622_lattice_cut_out.py`). A POURED net's balls the bare
-  array gives no via place get the same lane -- no drop to the pour stands
-  beside them and no strap reaches them, so their lane leads to where a via
-  can drop them to the pour beyond the array: left out, a memory's inner ground ball
-  shipped walled in and a four-bus group was laid again whole a rung down
-  for it (with the rail poured as a region under the arrays, a rail ball
-  beside it too).
+  lanes' spacing apart, the spare left to the walls. A gap that holds them by
+  less stays on the half-pitch lattice: copper is laid on the run's grid, and
+  a fit of a few microns does not survive the hand-over.
+- **A row part** has a lattice of its own ([below](#a-row-parts-lattice-qfn_latticepy-opt-in),
+  `lattice_array.RowArray`), and so has **a run of small two-pad parts** a
+  bus's lanes end on -- coupling capacitors, series resistors: together they
+  are what a connector is, two rows of pins (`part_rows.py`).
 - **A ball the board already joins to its net asks the array for nothing**
   (`lattice_array.Array.served`): a via of its net that reaches the ball, or
-  a track of it that ends on the ball on the ball's layer
-  (`bga_fanout.ball_has_copper`, the test the menus drop such a ball by).
-  It has no item in that plan, so no via site is kept for it and it is given
-  no way out of the array; no site of the pattern's is its own; it is not
-  among the balls read back. Its copper stays in the way, as any other on
-  the board. A ball joined to its pad beneath the array is one: the join
-  closes the site it stands on to every net, its own too, so read as
-  unserved the ball took a second via on another site or, with none left, a
-  lane of its own out of the array, and a bus lane beside it was left no
-  way out (`tests/test_622_lattice_served_balls.py`). A row part's array
-  reads its served pins as it did.
-- **A pad the field walls in** (the step's own cage test of the field as
-  laid: a decoupling capacitor's pad beneath an array, a test point's) has
-  its lesson read and the field laid again, three times at most. Where other
-  nets' vias wall it, their sites are left to no other net's via. Where
-  there are none to move -- a lane's own track runs between the pad and
-  every place a via of its net could stand -- the pad keeps a place for a
-  via of its own net. **Beneath an array** that is a site its copper already
-  leaves to no other net, on it or a clearance beside it: a ball group of
-  its net that reaches such a site is held to the sites that serve them both
-  (one via, the ball's and the pad's, as a hand lays it), a pad no group
-  reaches keeps a site of its own, each only where the bare array still
-  serves every group it served; no lane's copper then stands on every one of
-  them (`settle`). **Within a row part's own box**, on the face its pins are
-  not -- a capacitor between a connector's two rows -- it is the place of a
-  via in the pad: an end whose copper stands within a via's bar of it on any
-  layer is set aside as one that meets the board's own copper is. Only the
-  pads found walled: kept for every such pad of an array before any field
-  was laid, the places took the lanes' ways on the far layer, and a
-  two-layer board's lanes crossed half as often again.
-- **A ball the field rings in** -- its own via ringed by the vias the field
-  stood on the sites round it, every via on an array's sites a wall as the
-  step's grade reads it -- **is answered where it stands, no lane moved**
-  (`lattice_group.answer_in_place`), once no pad's lesson is left to lay the
-  field again for. Its lessons are asked in turn: the fewest vias round it
-  whose moving frees it, a supply's drops first, another ball's escape only
-  when no drop frees it -- and, of several balls rung in, a lesson that
-  frees another of them too before one that frees its ball alone: a via in
-  the rings of two balls frees both by the one move. Each is tried as a move
-  of those vias alone. The supply's own plan gives each ball they served
-  another place, every other
-  ball's copper as planned (`lattice_ends.serve`'s `again`): a via of its
-  net beside it, a strap to a ball of its net, a free site, its pad -- and
-  under an array whose every site holds a via, the site of another ball's
-  via, that ball moved in turn, the fewest so moved. So a drop still stands
-  in its plane or its ball hangs on a via of its net, and an escape still
-  stands beside its ball. **Only when no plan with a via for every ball is
-  left, a ball of the array's outer row on a net with no pour is left no
-  via**: its pad stands at the edge and its own layer straight off it, clear
-  of every lane and via, is its way out (never a poured net's ball, whose
-  via is its join, nor one another ball hangs on; the read-back names it
-  apart from a ball lost to the lanes). A pocket of the array with a via on
-  every site it has, two of them ringed by the rest, has no via to move and
-  one too many; and an outer ball's via, in its pad or straight off the
-  edge, stands in the one gap the ball behind it leaves by where lanes run
-  either side of their column on both layers. The field is drawn again from
-  the same lanes and
-  asked again, and **the move stands only where the ball is free and nothing
-  is named that was not** -- no other ball rung in, no pad walled in, no
-  island cut, each bus's plan as it was written, no ball's copper lost; a
-  move that passes its trouble on is ruled out and the next asked
-  (`tests/test_622_ring_answered_in_place.py`). Laid again for such a ball
-  as for a pad, the field moved the buses' ends, and the loops and the
-  routes after them ran on another field. Only a ball no such move answers
-  has a pad's lesson: the sites are left to its net and the field is laid
-  again where it walls. A ball nothing frees is named
-  (`tests/test_622_site_vias_wall_balls.py`).
-- **A supply island the field cuts in two** -- a rail poured as an island on
-  a split power layer, a via of another net standing across a neck of its
-  outline, its pads left in more pieces of two pads or more than without
-  the field's vias, its pour reckoned by the fill model
-  (`group_ends.island_cuts`, `tests/test_622_field_island_cut.py`) -- is
-  answered the same way: the fewest vias at the cut whose moving joins it
-  again are moved where they stand, and only where no such move stands are
-  their sites left to its net and the field laid again. A piece of one pad
-  is that pad cut off its pour (a plane ball's drop in a pocket, which the
-  plane balls' grade names and the route step taps), not the island cut in
-  two.
-- **The state, compiled** (`grid_router.LatticeState`). Each array's tracks
-  and vias are kept as arrays in the Rust module too, by the version the
-  Python gives every set of the array's routes: a lane put or taken off is
-  followed point by point, a state gone back to is reached by undoing those
-  steps, and anything else is read off the Python's own dicts again. A
-  lane's search, the kept sites its copper stands on and the balls its copper
-  leaves with none are answered off those arrays, the same answers as the
-  Python's (`serve` stays the reference, `tests/test_622_lattice_state.py`).
-  A lane laid again on a state that has not moved -- a pass that moves
-  nothing lays every lane again -- is not searched again: the search kept
-  from last time has its exits priced in the order it came to them.
-- **A group** (`lattice_group.py`). The source array first, every bus's lanes
-  together; then each destination array and the row parts' ends (a pad's own
-  escapes, taken pad by pad); then the source once more. A pair is one lane:
-  its legs on one layer, side by side, no other lane's end between them on
-  that layer (the lay's own test). One that is not has its neighbourhood laid
-  again with the pair first; those repairs get at most as many routes as the
-  array's own passes asked for -- a count, not a clock.
-- **Five orders of the lanes** are searched side by side, each in a process
-  of its own (four at once), and the state worth the most is laid: by name,
-  by place across the trunk (at the source, either way, and at the
-  destination), by rivers. The process that found it hands its state over;
-  the step puts it on its own arrays, measures it again and lays it --
-  nothing is searched twice.
-- **A lane's two ends chosen together**, where its parts stand too near for a
-  change: a lane left on two layers, or out of order on one with a
-  neighbour, is laid on one layer at both ends -- a pair's two legs together
-  -- and the state kept where it is worth more. A lane that ends at a row
-  part is laid at the source on each layer and its bus's ends there chosen
-  again to it.
-- **A row part's ends have a way back**: a lane left a dear end -- turned
-  away from the source, every nearer escape standing on one taken before it
-  -- takes a cheaper one, and the lanes that stood on it move along the row
-  in their turn; kept where the bus's ends cost less in all.
-- **Each bus's crossings are told as both its readers count them**
-  (`negotiated_buses.tell_crossings`), a line a bus at the end of the
-  group's log once the buses have run: the ends' own count of the bus's
-  lanes out of order on one layer, written beside its plan (`group.json`,
-  the bus's `crossings`), and the pairs out of order its lanes' first solve
-  reads in its frame, on whatever layers. The ends are chosen by the first.
-  An end turned away from the source rides round its part across every lane
-  between, and the ends count none of those. Told only: nothing reads the
-  line back (`tests/test_622_row_lines_under.py`).
-- **A pair at a row part** takes its stubs, straight out of two pins side by
-  side. Where they do not serve it -- a part in front of its pins leaves the
-  pair no room past their ends, and a leg has no end or one turned away from
-  the source -- it takes **escapes with a via, its two legs together**: on
-  one layer, their exits side by side as their pads stand (no farther apart,
-  in the pads' order), the cheapest such two clear of the board's copper, of
-  the ends taken and of each other. Neither leg is then chosen again alone
-  (`tests/test_622_lattice_pair_row_ends.py`).
-- **Two buses' lanes that meet round the array they share** are priced as
-  the group's own model counts them (`group_ends.between_rows`): a lane runs
-  round the array from its exit to where it is headed, the way that does not
-  pass its bus's cut (`lattice_group.sweep`), and meets a lane of another
-  bus where the two stretches overlap (`meets`), whatever layers the two
-  leave on -- each bus's lanes' route chooses its own lanes' layers, so every
-  meeting is one more place for the solve between the buses to bring onto two
-  layers. A meeting costs what that model charges one clear of any via
-  (`lattice_ends.MEET`); two on one layer with their exits near each other
-  (`near`) a change with no room more, and two with no via, on the one layer
-  neither can leave, an end that cannot be laid. Unpriced, the lanes of a bus
-  that leaves the far side of a shared array rode round it past every lane
-  of the others (`tests/test_622_lattice_bus_meetings.py`).
-- **Each end's front is told to the bus's own solve** (`told_front`), as the
-  standard model tells it. For an end on a via, the layers its exit's front
-  reads clear on (the plan's `end_layers`: the solve keeps that end off
-  every other layer; none clear, nothing is told). For a single lane's
-  surface end with room for a via before what blocks its front, the front's
-  span (the plan's `front`: the solve's layer cut there, from its first
-  plan). The lattice read those fronts for its own prices and wrote neither
-  down, so the solve took ends onto layers with a part's pads in front of
-  them and learned each one from a round of its loop. Told, a 45-net bus's
-  solve took 19 s for 32 and planned 25 changes of layer for 31; its second
-  loop passed in its first round where both had stopped on findings at its
-  ends, and it was laid with 52 vias for 58.
+  a track of it that ends on the ball on the ball's layer. No via site is
+  kept for it and it is given no way out; its copper stays in the way, as any
+  other on the board (`tests/test_622_lattice_served_balls.py`).
+
+**The search** (`one_search.py`)
+
+- **One queue.** Every lane of every bus with both its ends, every pair as
+  one party of two legs, every other ball and pin that needs copper, and
+  every pad of another part in the area -- a decoupling capacitor's beneath
+  the array, a termination's, a reference's -- wait in one queue. Nobody is
+  laid first and nobody is a special case after. First everybody takes its
+  cheapest way, sharing allowed and dearer round by round; then they are laid
+  in turn. A party takes the cheapest copper it can have as things stand, and
+  whoever is in its way is put off whole and waits its turn; putting a party
+  off costs how often it has had to be placed, so one with few ways comes to
+  hold what it needs. Then the whole is made cheaper by the same moves, each
+  kept only where the whole costs less. Its worth is told in vias
+  (`one_sides.worth_of`), and a field that leaves something out says what.
+- **What a part must give** (`one_search.Side`, built by
+  `one_sides.read_array`): points, steps, via places, and what may not stand
+  beside what. The search never asks what kind of part it is.
+- **Between two parts** (`one_search.Gap`, `lane_ways.py`,
+  `round_room.py`): a lane's two ends, its layer and its place in the bus's
+  order are chosen together, by the length of the way past what stands there,
+  the passages it takes and how many lanes fit them, and whether a change of
+  layer has a place (`change_places.py`, the one reading of it for this
+  search and for the lanes' solve). Two lanes of two buses cross where their
+  ways meet as drawn (`one_buses.py`).
+- **Several buses** (`one_buses.py`). Each bus's own solve chooses its lanes'
+  layers again and knows nothing of the others': the lanes whose layers are
+  what keeps them off another bus's are held to them (`kept_apart`, the
+  plan's `held_layers`), but one that has to leave its layer for a lane of
+  its own bus.
+- **Pairs** (`one_pairs.py`): the two legs walk side by side, each with a way
+  of its own between its own two places. Pairs are those the names say and
+  those the project declares by net class (`net_queries.board_class_pairs`),
+  spaced and drawn as their class asks (`pair_legs.py`).
+- **The other parties** (`one_parties.py`, `pad_agents.py`): a ball of a
+  poured net wants a via on its pour, one of a net no pour joins a way on from
+  that via too; a pad may walk to a via's place along the lattice, share a
+  ball's via, or hang on its own net's lane. A ball let out flat, on its own
+  layer, into a pocket the lanes close takes a via instead
+  (`one_sides.shut_outside`).
+- **Four orders at once**, each in a process of its own, a fifth only where
+  none of the four lays everybody (`lattice_group._measure_starts`); the
+  sight lines are read once for all of them. The state worth the most is laid:
+  the process that found it hands it over, the step puts it on its own arrays
+  and measures it again, and nothing is searched twice. Each says how far it
+  is while it looks (`Search.tell`, the `ends` stage's `progress` events).
+
+**The field, and what it teaches**
+
+- **An independent reading.** The state is written back to the arrays and
+  audited there (`lattice_ends.settle`, `audit`), and the drawn copper is
+  read back (`read_back`): a ball the drawing cuts off is named, whatever the
+  search says of it.
+- **Where the gap between a bus's two arrays is short, its ends on the facing
+  stretches are handed to the bus's own route a point nearer their outer
+  row** (`lattice_ends.short_gap_ends`, `near_trim`). Every end stands on its
+  array's rim, two points past the outer row, so two arrays 3.2 mm apart left
+  1.6 mm between the tips. Short is the lanes' route's own measure: the gap
+  between the rims under the length that leaves a single lane's change of
+  layer a place (`short_len`). The ends are searched on the rim; where the
+  field is drawn and the plan written, a single lane's end on the stretch
+  that looks onto the other array stands one point in, as far as its own
+  copper allows (`tests/test_622_lattice_near_ends.py`).
+- **Each end's front is told to the bus's own solve** (`told_front`): for an
+  end on a via, the layers no part blocks so near before its exit that no via
+  fits between (the plan's `end_layers`: the solve keeps that end off every
+  other layer; none open, nothing is told).
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
-  cage test): the sites its lesson names are left to that pad's own net and
-  the field is laid again, at most three times. A lesson only restricts a
-  site (`lattice_array.leave_sites`): one the board's own copper already
-  shuts to that net stays shut (`tests/test_622_lattice_lesson_sites.py`).
-- **...and a supply pad shut in with a ball's escape** (`shut_by_escapes`,
-  asked in `field_walls`): the bus's vias round it and, the last wall,
-  another net's escape, which the route step may take up. It is left to the
-  route where that escape's ball has another place for its via
-  (`_left_to_route`). Beneath an array it often has none: laid again where it
-  stood, it left one of the two nets open. Such a pad has the lesson of any
-  the field walls in, unless a via of its own fits in it or beside it --
-  measured (`_via_places`), since the cage's raster keeps a cell to spare and
-  reads an array's own site between four balls shut. A signal's pad is left to
-  the route: its way is no one via. The step's grade asks the same and names
-  one still left so: "clean but for N supply pad(s) left no way"
-  (`tests/test_622_field_escape_shuts_pad.py`).
-- **A row part's own supply pin keeps its via place** from the first lay
-  (`choose_berths`): a pin on a poured net that pours on none of the pin's
-  layers -- a fine-pitch connector's ground pin between its signal pins, the
-  ground poured inside -- is joined by a via in the pin, as the human board
-  joins nearly every such pin, so no end of the bus's stands within a via's
-  bar of it. Unkept, the ends took the column under the pin for an inner
-  pin's run back past the row, and the net shipped open. The step's grade
-  excuses a walled pad as "on a pour of its net" only where KiCad's fill
-  joins that pad (`plane_balls_grade`'s `on_pour`): the excuse had been read
-  off the net, and a row part's pin is never among the plane balls it reads
+  cage test of the field as laid): the sites its lesson names are left to
+  that pad's own net and the field is laid again, the search going on from
+  the ways it left (`Search.go_on`), at most `WALL_ROUNDS` times. A lesson
+  only restricts a site (`lattice_array.leave_sites`,
+  `tests/test_622_lattice_lesson_sites.py`). The field worth the most of all
+  the rounds is the one laid: every bus net with its ends before any without,
+  then the fewest that must not be, then the fewest pads walled in.
+- **...a supply pad shut in with a ball's escape** (`shut_by_escapes`): the
+  bus's vias round it and, the last wall, another net's escape, which the
+  route step may take up. It is left to the route where that escape's ball
+  has another place for its via; beneath an array it often has none, and the
+  pad has the lesson of any the field walls in, unless a via of its own fits
+  in it or beside it. A signal's pad is left to the route: its way is no one
+  via (`tests/test_622_field_escape_shuts_pad.py`).
+- **...a supply pad the field leaves no way** (`group_ends.ways_on`): no via
+  site its layer reaches and no via of its net, where the bare board had one
+  (`tests/test_622_supply_way_field.py`).
+- **...and a supply island the field cuts in two** (`group_ends.island_cuts`,
+  `tests/test_622_field_island_cut.py`): each piece cut off is a join left to
+  the later steps, at the price of any the search leaves them, and the field
+  is laid again for it while that gains.
+- **The lanes are told what a row part's supply pin keeps**
+  (`route_bus.kept_ways`, `group.json`'s `kept`): the place of a via in the
+  pin and its way into the strip behind it, planned and laid round and never
+  written (`tests/test_622_supply_way_lanes.py`). The step's grade excuses a
+  walled pad as "on a pour of its net" only where KiCad's fill joins that pad
   (`tests/test_622_walled_pin_on_pour.py`).
-- **...and the lanes are told what such a pin keeps** (`route_bus.kept_ways`,
-  `group.json`'s `kept`, read by `joint_lanes.kept` where `braid.setup` reads
-  every bench): the place in the pin as the ends keep it -- no copper of
-  another net on any layer within a via's bar of it -- and its way into the
-  strip, a stroke a via wide on the pin's layer from its centre straight into
-  the part to its inner end and a via's room past it, which a lane's vias and
-  its tracks on that layer keep a clearance off. Turned into each bus's flow
-  frame and put on the bench in memory as copper of the pin's net, it is
-  planned and laid round and never written; where the field's copper of
-  another net already stands on the place or the way, that one is not told.
-  Told nothing, a lane run over a connector's ground pin on the other face
-  put its via just behind the pin's inner end, and the pin had no via site
-  left (`tests/test_622_supply_way_lanes.py`).
-- **A supply pad the field leaves no way** (`group_ends.ways_on`, asked in
-  `field_walls`): no via site its layer reaches and no via of its net, where
-  the bare board had one. Its lesson is a place kept for its own via, the
-  field laid again where it walls, as for a pad the cage test walls in; a row
-  part's own pin so left is named with no lesson, the ends keeping the place
-  in it already (`tests/test_622_supply_way_field.py`).
-- **The capture** (`lattice_capture.py`). The lattice reads each net's two
+- **Each bus's crossings are told as both its readers count them**
+  (`negotiated_buses.tell_crossings`): the ends' own count, and the pairs out
+  of order its lanes' first solve reads in its frame. Told only: nothing reads
+  the line back.
+- **The capture** (`lattice_capture.py`). The search reads each net's two
   pads, the bus's frame and a row part's escapes -- none of the source's
-  fanout -- so under this setting a bus's capture is its plan state built on
-  its base board, each ball given a stub of no reach in memory: no comb, no
-  rescue of refused balls, no passives moved, no pairs planned again. A
-  pair's room past its stubs' ends alone is read on that board prepared as
-  the group prepares its own -- the passives off a fine-pitch row part's
-  whole fan-out zone (`group_ends.row_zone`), not off its stubs and the vias
-  at their ends alone: the lattice lays its ends on the group's board, a
-  pair's stub is offered only with that room, and a passive the group then
-  moves aside stood in it (`tests/test_622_lattice_pair_room_board.py`).
+  fanout -- so a bus's capture is its plan state built on its base board: no
+  comb, no rescue of refused balls, no passives moved, no pairs planned again.
 
-Measured with the command above (one board a run; the first four at once on
-one machine, the fifth alone):
+**Measured** on recorded boards, each whole bus step and then the whole chain
+after it (`awx/chain_after_bus.py`), 0 DRC violations of the step's in all:
 
-| board | bus step | captures | ends | bus vias | bus copper | result |
-|---|---|---|---|---|---|---|
-| kintex, 3 buses, 74 nets | 184 s | 5 s | 21 s | 82 | 1888 mm | clean |
-| h616, 45 nets | 292 s | 5 s | 28 s | 58 | 1009 mm | clean |
-| orangecrab, 50 nets | 298 s | 5 s | 42 s | 76 | 828 mm | clean (187 of its 188 plane balls joined to their pour) |
-| h3, two layers, 53 nets | 362 s | 5 s | 29 s | 74 | 1328 mm | 0 open, 0 DRC; **1 reference pad walled in** |
-| zynq7020, 4 buses, 230 nets | 1549 s | 20 s | 125 s | 362 | 2800 mm | clean |
-
-The standard model on the first three, measured when the lattice was first
-added: 1207 s, 759 s and 2038 s, its ends 768 s, 594 s and 1341 s of that, at
-84, 77 and 95 bus vias.
+| board | bus nets | bus step | open after the step | the finished board |
+|---|---|---|---|---|
+| eis | 39 | 55 s | 0 | 0 open, 272 vias |
+| usbarmory | 50 | 131 s | 0 | 0 open, 547 vias |
+| sechzig | 63 | 154 s | 0, one joined by the router | 0 open, 364 vias |
+| orangecrab | 50 | 206 s | 0 | 0 open, 520 vias |
+| h616 | 45 | 223 s | 0 | 0 open, 600 vias |
+| ulx3s | 47 | 301 s | 0 | 0 open, 857 vias |
+| kintex | 74 | 532 s | 0 | 0 open, 475 vias |
+| ulx5m_gatemate | 106 | 803 s | 0 | 0 open, 760 vias |
+| artix_dc_scm | 124 | 1806 s | 0 | 0 open, 1515 vias |
 
 What it does not do yet:
 
-- **Pads the field walls in.** Each laying for a walled pad's lesson is a new
-  search, and can wall another pad: zynq7020's second laying mends the two
-  pads its first walled, but on an earlier field of it four layings walled
-  2, 2, 1 and 1 pads, never the same ones, and the last was reported, not
-  mended. A repair of the laid field round the pad, the rest as it stood,
-  is not built.
-- **The time of the lanes' own solves on a large array.** On the four-bus
-  board one bus's plan takes 2.5 to 3.5 of its 21 to 26 minutes and the solve
-  that holds the four buses' plans together 7 to 15, over 130 places where
-  two buses' lanes cross or pass close -- it starts from the buses' own
-  plans put together and mends them a neighbourhood at a time; the other
-  three buses wait for both.
-- **A bus between two arrays a few millimetres apart at coarse sizes**
-  (zynq's 54-lane bus across 3 mm at a 0.45 mm via): for most of its pairs
-  there is no way to lay both legs on one layer at both arrays, and the
-  lanes' route refuses the bus. zynq's other two buses come out clean; on the
-  fab ladder's next rung the refused one, laid again alone beside them, is
-  left with 6 nets open, and on the two rungs after that a lane with no way
-  out between the kept vias ends the lattice with nothing routed (135 bus
-  nets, 7 open, 1272 s).
-- **sdi**: three of its four buses come out clean; the fourth's lanes' route
-  does not finish within the hour.
-- It answers no round's findings: with it the step runs one round.
-- Its own time on a large shared array: the five orders are each searched
-  whole, the fifth after the first four, and most of what is left of a
-  search is the price of a lane's end, asked exit by exit in Python.
+- **The time of a large group.** Most of it is the search: a board of several
+  arrays and 119 bus nets takes 13 minutes for its ends.
+- **Lanes nested round a corner.** Each lane's way is drawn taut by itself; how
+  far a bundle of them spreads outside the inner ones is not seen.
+- **A part that stands on no lattice** (neither a ball array, a row part nor a
+  run of small parts). Its group is still laid array by array, the way before
+  this search (`lattice_group`'s `solve_array`, `choose_berths`); so are, with
+  `GROUP_ENDS_LATTICE=0`, the ends chosen from menus by a model
+  ([above](#the-groups-ends-group_endspy)). No board of the recorded sets
+  takes either, and both are to be removed.
 
 #### A row part's lattice (`qfn_lattice.py`, opt-in)
 
@@ -4640,7 +4377,8 @@ With nothing supplied, as on the benches:
 | `route_bus.py` | the bus step: a board as the chain hands it on, its buses routed in the board's own frame, graded on the board (`BUS ..`), handed on whenever their own nets come out clean, another net's copper it laid put back first (`tests/test_622_bus_handed_on.py`); the buses it routes and the parts it leaves, each with why (`bus_plan`, `find_buses`, `--find`: `tests/test_622_find_buses.py`), each source's buses one group (`route_buses`), the lanes on every copper layer (`all_layers`); the lanes handed on locked (`lock_lanes`: `tests/test_622_bus_lock.py`); a pull pad a short tie reaches joined to its lane on the routed board (`attach_pulls`: `tests/test_622_attach_pulls.py`); a net a pull or a termination alone keeps out laid as a lane (`pulled_nets`: `tests/test_622_route_bus_pulled.py`); one source and several ends as one whole route, `--bus SRC:U4+U3` (the parts one destination, `whole_frame.Group`: `tests/test_622_two_end.py`); `--src`/`--dest`, one bus by itself with its own ends, a group's per-bus process; a supply pad's way a via site, not its view's edge -- the row parts' supply pins asked too (`_ways_closed`, `supply_pins`), the lay's remedies refusing to leave one none (`walls_made`), one still left so named (`walled_grade`'s `no_way`), and what a row part's supply pin keeps told to the lanes (`kept_ways`: `tests/test_622_supply_way_lanes.py`) |
 | `negotiated_buses.py`, `whole_joint.py`, `joint_lanes.py` | each source's buses one group (`route_grouped`): every bus's ends model captured, the group's ends, every bus on the shared field in its own frame and a process of its own (`route_on_field`), merged (`merge`, `conflicts`, `give_back`, `protect_laid`), the group's rounds; a round's first plans and every loop's re-solves one coupled solve, one CP-SAT model, the buses in step, coupled where two buses' lanes cross or come within a lane's pitch (`whole_joint.py`, `JOINT_DIR`, `whole_route.joint_loop_sync`); each bus's lanes published in the board's frame and laid as copper of their own nets on every other bus's stages (`joint_lanes.publish`, `foreign`); what a group's row parts' supply pins keep -- the place in each, its way into the strip -- put on every stage's bench as copper of their nets (`joint_lanes.kept`) |
 | `group_ends.py` | the group's ends (`negotiated_buses.route_grouped`): every bus off one array given its ends by one CP-SAT model over its captured ends model and the arrays' shared menus; the model offered each bus ball's first tiers, its whole menu by need (a refusal's rules) and by use (the search's epochs, a stretch of lanes at a time; `tier_search`, `lane_stretches`); each bus's ends checked by its whole solve; the arrays fanned out as chosen and measured, a violation the fanout made answered by the model (`write_field`, `teach_laid`); a bus step's fanout stage on the group's ends (`bus_stage`, `GROUP_ENDS`); opt-in, the setting `GROUP_PREFER="OFF,LAYER,SHARED[,MM]"` (in vias): each bus a set of preferred signal layers chosen with its ends (`prefer_rows`) -- an end off them priced OFF, each preferred layer after the first LAYER, a layer two buses sharing an array both prefer SHARED an end of the smaller bus -- and each bus's own solve pricing a run off its group's choice the same, and by MM a millimetre (`whole_solve._bus_prefer`); a supply pad the field leaves no via site and no via of its net given a place kept for its own via, a row part's own pin named (`ways_on`, `field_walls`: `tests/test_622_supply_way_field.py`) |
-| `lattice_array.py`, `lattice_ends.py`, `lattice_group.py`, `lattice_capture.py` | the group's ends on the ball lattice, the default (`GROUP_ENDS_LATTICE=0` runs the menus instead): the array as a half-pitch lattice measured as the board is graded; a lane a cheapest path with at most one via; every other ball served by one plan behind one gate; the group's arrays in turn, a pair one lane; the field's walled pads answered as the model answers them; a bus's capture built on its base board with no fanout ([above](#the-ends-on-the-ball-lattice-the-default)). |
+| `lattice_array.py`, `lattice_ends.py`, `lattice_group.py`, `lattice_capture.py`, `part_rows.py` | the parts of a group as lattices measured as the board is graded, the field drawn from what the search chose, read back and asked which pads it walls in; a bus's capture built on its base board with no fanout ([above](#the-ends-on-the-lattice-in-one-search-the-default)). |
+| `one_search.py`, `one_sides.py`, `one_parties.py`, `one_pairs.py`, `one_buses.py`, `pad_agents.py`, `lane_ways.py`, `round_room.py`, `change_places.py`, `pair_legs.py`, `held.py` | the group's ends, by default: one queue of every lane, pair, ball, pin and pad ([above](#the-ends-on-the-lattice-in-one-search-the-default)). |
 | `field_ties.py` | a ball joined to its pad beneath its array before the arrays are fanned out (`lay_beneath`); the field's ties: the pads on a poured net beneath a group's parts and beside them (`beside`: `tests/test_622_field_ties_beside.py`) tied on the fanned-out field, before the lanes (`group_ends`, after the field is measured), and after them the pads a pour alone joins and the packs' rail pads and stubs (`lay_after`, `clear_of`, `relay`: `tests/test_622_supply_ties_packs.py`) |
 | `pocket_ways.py` | a pocket's ways out counted against the pads that need them, at the sizes the chain routes at (`full`, `ask`): each part's bare pads asked by themselves, the parts whose ways cannot stand together one pocket asked whole (`together`), a part over-full by itself a pocket by itself, the pads of one number one claimant; and what an over-full pocket holds tied: the poured nets' pads inside it (`tie`), the other pads' way out laid (`way_out`) -- `route_bus._pocket_ties`, after the supply ties; a pocket the lanes made that is still over-full teaches the next lay its poured pads, tied before the lanes (`field_ties.lay_rails`) of the group laid again at the same sizes and kept where it grades strictly better (`route_bus._lay_taught`) (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`) |
 | `escape_plan.py` | a dog-boned ball's escapes, the menus' moves from its via (`escape_menu`: along a ball line beside it, a sidestep to a line further over, or a street; `escape_out`: a surface escape from a ball with none) (`tests/test_622_escape_menu.py`). The lines they leave along are one lattice a face (`line_step`): the ball pitch cut in the most even parts each at least a lane's pitch at the fanout's sizes -- half a pitch at ordinary sizes, a quarter at the fab ladder's narrowest, where two lanes fit between two balls. No sidestep runs along the exit line: an outer ring's dog-bone stands half a pitch out, and the "row" beside it is the exit line itself -- read as that line within the relayer's tolerance, since an array's balls may stand a few nanometres off their grid (`tests/test_622_escape_lattice.py`). Every test of a ball's own coordinate against a line of its array is asked within that tolerance (`escape_moves.ON_LINE`) -- the box's edge, its middle, the ball lines beside a band with no balls: those lines are other balls' coordinates, and asked to the nanometre a ball 2 nm off its grid lost the line along the box's edge, its own line from a via a board had laid, and its side-steps into a band, while 2 nm inward a point on the box's edge read as inside it (`escape_menu`, `escape_out`, `joint_escape.escape_field_moves`, `escape_moves.enumerate_moves`; `tests/test_622_grid_tolerance.py`) |

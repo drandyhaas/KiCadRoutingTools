@@ -15,6 +15,8 @@ drew the lane with no length, and the loop on the repaired ends died on it.
 2. ...given its first part alone: the D2 stub's end (the longer stub) is taken for the tooth -- the defect, kept as the
    reason the destination must be given whole;
 3. ends_reescape gives every measure_tooth call the group's whole destination, never plan_state's first part.
+4. a ball escaped again may lift other copper beside it, but no other bus's lane of its group: their nets are read off the
+   group's own file (group_ends.every_net), its plans.
 """
 import ast
 import os
@@ -76,6 +78,18 @@ check('3. ...the group\'s whole destination, never plan_state\'s first part',
       sorted(set(dest_args)), ['dest_all'])
 check('3. ...read off plan_state\'s parts of the group',
       "dest_all = '+'.join(st['dests']) if len(st.get('dests') or ()) > 1 else st['dref']" in src, True)
+
+# 4. another bus's lanes are no copper to lift: read off the group's own file, as the group's step writes it
+import json  # noqa: E402
+import tempfile  # noqa: E402
+import group_ends  # noqa: E402
+with tempfile.TemporaryDirectory() as td:
+    check('4. no field written: no bus\'s nets', group_ends.every_net(td), set())
+    with open(os.path.join(td, 'group.json'), 'w') as fh:
+        json.dump({'buses': {'D1': {'plan': {'nets': ['A', 'B']}}, 'D2_D3': {'plan': {'nets': ['C']}}, 'D4': {}}}, fh)
+    check('4. every bus\'s nets of the group\'s plans', group_ends.every_net(td), {'A', 'B', 'C'})
+check('4. ...which ends_reescape holds fixed', 'theirs_ = group_ends.every_net(' in src and 'fixed_ |= {v_[0] for k_, v_ in '
+      'byname.items() if k_ in theirs_' in src, True)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

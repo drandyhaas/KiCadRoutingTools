@@ -2158,7 +2158,7 @@ def shut_by_escapes(f, pad, sets, refs, held, walls, rung, reach):
     return not any(_left_to_route(f, pad, at, refs, held, walls, rung, reach) for at in sets)
 
 
-def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
+def field_walls(bare, bare_path, field, refs, bus, every=None, rows=(), apart=None):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
     (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
@@ -2178,7 +2178,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
     (island_cuts).
     `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
     order they are asked, the first the one `what` gives -- the least sets of vias whose moving frees it, as they
-    are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve).
+    are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve). `apart`: island_cuts'.
     [(the pad 'REF.PAD', its net, kind, what)]"""
     import itertools
     import route_bus as rb
@@ -2293,13 +2293,13 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=()):
         why = f'no via site its layer reaches at {rung[0]}/{rung[1]}/{rung[2]}, nor a via of its net'
         out.append((k, pad.net_name, 'pin', why + ', its own via\'s place kept by the ends already') if r in rows_
                    else (k, pad.net_name, None, why))
-    cuts = island_cuts(bare, f, bus)
+    cuts = island_cuts(bare, f, bus, apart)
     if every is not None:
         every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
     return out + cuts
 
 
-def island_cuts(bare, f, bus):
+def island_cuts(bare, f, bus, apart=None):
     """THE SUPPLY ISLANDS THE FIELD'S VIAS CUT IN TWO, and each one's lesson: a rail's island on a split power layer
     (route_bus.supply_islands, read on the bare board `bare`) whose pads -- its balls and its loads inside its outline
     -- the laid field `f` (both parsed) leaves in more pieces of two pads or more, its pour reckoned by the fill model
@@ -2308,11 +2308,13 @@ def island_cuts(bare, f, bus):
     a neck of the island's outline no fill of its minimum width is left between them, the island pours in two, the
     loads tied to one piece are cut off the balls of the other, and the net shipped open (the step's grade,
     route_bus.supply_cuts, reads it once the field is braided and tied; the drops, each laid where its own plane is,
-    never asked it). A piece holding one pad alone is that pad cut off its pour -- a plane ball's drop in a pocket of
-    vias, which the plane balls' grade names and the route step taps -- not the island cut in two.
+    never asked it). AND EVERY OTHER POUR ON AN INNER LAYER, a layer's background too, and a piece of one pad: a ball whose drop
+    stands in a bay another pour's outline leaves it, vias of other nets across the bay's mouth, is joined to a scrap of
+    fill and to nothing else; no tap finds it a second way out, and it shipped open.
     Each one's lesson is a pad's: the sites of the fewest of those vias (no bus net's, no locked one; among those whose
     clearance meets two pieces of its fill, one, else WALL_VIAS of the WALL_CANDS meeting the most) whose moving joins
-    it again, left to no other net's via; an island none joins is named ('island').
+    it again, left to no other net's via; an island none joins is named ('island'). `apart` (a dict, filled): for each so named, with a lesson or
+    without, how many pieces more the field leaves it in.
     [(the island 'NET@LAYER', its net, kind, what)]"""
     import plane_fill_model as pfm
     import route_bus as rb
@@ -2323,7 +2325,16 @@ def island_cuts(bare, f, bus):
     ids = {n.name: i for i, n in f.nets.items() if n.name}
     bus = set(bus)
     out = []
-    for L, nid0, poly, box in rb.supply_islands(bare):
+    asked, cu = [(L, nid0, [poly], box) for L, nid0, poly, box in rb.supply_islands(bare)], list(bare.board_info.copper_layers or ())
+    had_ = {(L, nid0) for L, nid0, _p, _b in asked}
+    other = collections.defaultdict(list)
+    for z in bare.zones or ():
+        if z.net_id and z.layer in cu[1:-1] and (z.layer, z.net_id) not in had_:
+            other[z.layer, z.net_id].append(z.polygon)
+    for (L, nid0), polys in sorted(other.items(), key=lambda t: (cu.index(t[0][0]), t[0][1])):
+        xs, ys = zip(*[q for poly in polys for q in poly])
+        asked.append((L, nid0, polys, (min(xs), min(ys), max(xs), max(ys))))
+    for L, nid0, polys, box in asked:
         nm = bare.nets[nid0].name
         nid = ids.get(nm)
         zs = [z for z in (f.zones or ()) if z.net_id == nid]
@@ -2331,15 +2342,14 @@ def island_cuts(bare, f, bus):
         if nid is None or not zl:
             continue
         segs = [s for s in f.segments if s.net_id == nid]
-        pads = [p for p in f.nets[nid].pads if rb._in_poly_((p.global_x, p.global_y), poly)]
+        pads = [p for p in f.nets[nid].pads if any(rb._in_poly_((p.global_x, p.global_y), poly) for poly in polys)]
 
         def pieces(gone):
-            """(the island's pieces of two pads or more with the vias `gone` (ids) taken off, the board so seen)"""
+            """(the pour's pieces, by its pads, with the vias `gone` (ids) taken off, the board so seen)"""
             vs = [v for v in f.vias if id(v) not in gone]
             view = pfm.CopperView(f, f.segments, vs)
             got = check_net_connectivity(nid, segs, [v for v in vs if v.net_id == nid], pads, zs, pcb_data=view)
-            n_ = collections.Counter(got['pad_components'].values())
-            return sum(1 for c_ in n_.values() if c_ >= 2), view
+            return len(set(got['pad_components'].values())), view
         grow = max((z.clearance or 0.0) + (z.min_thickness or 0.0) for z in zl)
         laid = [v for v in f.vias if v.net_id != nid and (round(v.x, 3), round(v.y, 3)) not in had
                 and via_on_layer(v, L) and box[0] - grow - v.size <= v.x <= box[2] + grow + v.size
@@ -2350,6 +2360,8 @@ def island_cuts(bare, f, bus):
         gone, n_c = [], 0
         while True:
             now, view = pieces({id(v) for v in gone})
+            if apart is not None and not gone and now > ref:
+                apart[f'{nm}@{L}'] = now - ref
             if now <= ref:
                 break
             # (the vias whose clearance meets two pieces of the fill, those meeting the most first)
@@ -5057,6 +5069,16 @@ def bus_nets(group, dest):
     return list(g[dest]['plan']['nets'])
 
 
+def every_net(group):
+    """the nets of every bus of the group (its directory `group`), by the whole route's names; none where it wrote no field"""
+    gj = os.path.join(group, 'group.json')
+    if not os.path.isfile(gj):
+        return set()
+    with open(gj, encoding='utf-8') as fh:
+        g = json.load(fh).get('buses') or {}
+    return {n for b in g.values() for n in ((b.get('plan') or {}).get('nets') or ())}
+
+
 def short_pads(group, dest):
     """{net: (part, pad number)} of bus `dest`'s nets whose lanes END SHORT of their pads in the group's model (its
     OUT directory `group`): a pair laid to a gather (gather_berths), the hop from each tip to that pad the
@@ -5132,9 +5154,11 @@ def bus_stage(out_path, base, log=print):
                 side['dest_of'][nm] = min(ps_, key=lambda p_: math.hypot(p_.global_x - e_[0],
                                                                          p_.global_y - e_[1])).component_ref
     # (the cuts the model read the ends at, and a group's ways in: the frame takes the ones it is given)
-    for k in ('dest_cut', 'src_cut', 'dest_entry'):
+    for k in ('dest_cut', 'src_cut', 'dest_entry', 'ends_at'):
         if plan.get(k) is not None:
             side[k] = plan[k]
+    if len(parts_) > 1:
+        side['dest_of'].update(plan.get('ends_at') or {})
     if plan.get('held_layers') is not None:     # (the lanes whose ends' layers stay the model's: layers_free)
         side['held_layers'] = [n for n in plan['held_layers'] if n in names]
     if plan.get('end_layers'):                  # (the layers each end has room on: bus_plan)
@@ -5240,7 +5264,12 @@ def main():
         # there, as every bus's own step does before its fanout (route_bus.clear_row_escapes: a pad of a row part has
         # one escape, straight out of its row, and a cap standing across it leaves its lane no end) -- once, for the
         # group, on a copy (OUT/prepared.kicad_pcb), which is then the board the menus are measured on and the field
-        # is laid on. Left where they stood, a three-part bus's berths' vias were laid onto a connector's decaps
+        # is laid on. Left where they stood, a three-part bus's berths' vias were laid onto a connector's decaps.
+        # NOT WHERE A LATTICE LAYS THE PART'S ENDS (lattice_group.on_lattices): there a pin has no one escape -- it
+        # leaves outward or into the strip inside the rows, on its layer or by a via beside, before or behind it --
+        # and a pad that stands in a way is a wall its lane goes round, as every other pad's. The escapes this step
+        # clears are none the lattice draws: a connector's two decaps were moved 1.0 and 0.8 mm for vias laid
+        # elsewhere, one of them onto a ground pin of the part, which then had no place for its own via
         import route_bus as rb
         with contextlib.redirect_stdout(io.StringIO()):
             pcb0 = parse_kicad_pcb(board)
@@ -5249,7 +5278,29 @@ def main():
         os.makedirs(os.path.join(out, 'prepare'), exist_ok=True)
         shutil.copyfile(board, prep)
         fp_.copy_pro(board, prep)
+        # ---- THE BUSES' OWN COPPER OFF IT: every lane is laid whole, both its ends the search's. An escape of a bus net
+        # that an earlier step (or a hand) laid was left where it stood and the field laid over it: on a bench whose
+        # source array came fanned out, 957 violations on the field, and most of the bus put back. What the board
+        # locks stays
+        import make_bench as _mb
+        bus_ = {cap['st']['byname'][n][1].name for cap in caps.values() for n in cap['st']['launch']
+                if n in cap['st']['byname']}
+        with open(prep, encoding='utf-8') as fh_o_:
+            txt_o, n_o = _mb.strip_unlocked(fh_o_.read(), pcb0, bus_)
+        if n_o:
+            with open(prep, 'w', encoding='utf-8') as fh_o_:
+                fh_o_.write(txt_o)
+            board = prep
+            log(f'  the buses\' own copper off the board: {n_o} track(s) and via(s) an earlier step laid them, every lane '
+                'laid whole')
+        by_lat_ = {}
+        if awx_settings.group_ends_lattice():
+            import lattice_group as lg_
+            view_, caps_, _rows = lg_.rows_shown(pcb0, caps)
+            by_lat_ = lg_.on_lattices(view_, {nm: lg_.dests_of_bus(cap) for nm, cap in caps_.items()})[0]
         for nm, cap in caps.items():
+            if by_lat_.get(nm):
+                continue
             st = cap['st']
             full = [st['byname'][n][1].name for n in st['launch'] if n in st['byname']]
             keep = {q_.component_ref for n_ in full if n_ in by0 for q_ in by0[n_].pads}
@@ -5269,8 +5320,6 @@ def main():
                                 if len(cap['st'].get('dests') or [cap['st']['dref']]) == 1
                                 and cap['st']['dref'] in pcb0.footprints
                                 and not em.row_part(pcb0.footprints[cap['st']['dref']])} - {sref})
-        bus_ = {cap['st']['byname'][n][1].name for cap in caps.values() for n in cap['st']['launch']
-                if n in cap['st']['byname']}
         with awx_settings.given(genv):
             J_ = _ft.lay_beneath(prep, arr_, bus_, log)
         if J_ and J_['nets']:
@@ -5286,20 +5335,29 @@ def main():
             with open(awx_settings.get('TIES_FIRST'), encoding='utf-8') as fh_t_:
                 first_ = list(json.load(fh_t_))
         with awx_settings.given(genv):
-            P_ = _ft.lay_rails(prep, {sref} | {d_ for cap in caps.values()
-                                               for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}, bus_, log,
-                               first=first_)
+            ends_ = {sref} | {d_ for cap in caps.values() for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}
+
+            def searched_(a_):
+                """the ground of the lattices: a rail pad there is the search's own (rails_before)"""
+                import lattice_array
+                r_ = _rules.active()
+                now_ = {'clearance': r_.clearance, 'via_size': r_.via_size, 'via_drill': r_.via_drill, 'track': r_.track, 'fan_track': r_.fan_track,
+                        'hole_to_hole': r_.hole_to_hole or 0.0}
+                return [lattice_array.sure_area(a_, e_, now_) for e_ in sorted(ends_) if e_ in a_.footprints]
+            P_ = _ft.lay_rails(prep, ends_, bus_, log, first=first_, searched=searched_ if awx_settings.group_ends_lattice() else ())
         if P_ and P_['tied']:
             board = prep
         # ---- THE ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1): on the board prepared above, every bus's ends found
         # by the lattice (lattice_group.solve) in place of the menus and the model below -- the same result written
         # (OUT/shared_field.kicad_pcb, OUT/group.json: each bus's plan, its frame, its cuts) for the same lay
         if awx_settings.group_ends_lattice():
+            import lane_ways
             import lattice_group
             # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
             # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
             rc_ = lattice_group.solve(cap_dir, board, out, below=any(
                 a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags))
+            lane_ways.forget()
             log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
             sys.exit(rc_)
         with contextlib.redirect_stdout(io.StringIO()):

@@ -285,6 +285,9 @@ def main():
        row['result'])
     ok('its details not filled with progress', len(row['details']) == nd, row['details'])
     ok('the status line reads it', '15.1 %' in m.status_line(1015.0), m.status_line(1015.0))
+    m.feed(ev(15, 'ends', 'progress', group='U1', label='order 2', doing='looking for places', left=12, of=230, secs=45))
+    ok('the ends\' search: what it does and who still waits',
+       row['result'] == 'order 2: looking for places, 12 of 230 still to go, 0:45', row['result'])
     m.feed_all(evs[upto + 1:])
     ok('the ends model\'s end replaces it', 'best 3073.5' not in (row['result'] or ''), row['result'])
 

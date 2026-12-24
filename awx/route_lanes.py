@@ -60,6 +60,7 @@ from plan_audit import read_nets, dseg  # noqa: E402
 # by with them gone, reserved as a lane's line is (lift_walls); a ball that leaves walled in all the same has its
 # whole way out kept BETWEEN the lanes (route_bus.ball_channel), the lanes it is short of room to parted round it
 WALL_SITES = 6      # (lift_walls) the via sites a walled ball's lanes are routed again round, the nearest first
+LANE_VIAS = 3       # ...and the vias a lane may have on its way then, its ends' with them: never four on a track, or no more than it had
 
 
 def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
@@ -114,8 +115,10 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
 
     def again(lanes, vline, sites, tries=((False, 0.0), (True, 0.0))):
         """`lanes` (lifted) routed again in turn round the reserved lines `vline` and via sites `sites`, each by the
-        first of `tries` that routes it ((in no band, its band's slack): in its band, else in none):
-        ({lane: its copper}, every one routed, how each). THE WAYS AND SITES A REMEDY KEPT BEFORE ARE RESERVED TOO
+        first of `tries` that routes it ((in no band, its band's slack): in its band, else in none -- there first on the
+        layers it was laid on, then on any): ({lane: its copper}, every one routed, how each). WITH NO MORE VIAS THAN A
+        LANE MAY HAVE (LANE_VIAS): in no band the router changes layer where that is cheapest, and a lane planned on one
+        layer came back from round a capacitor's via site with four. THE WAYS AND SITES A REMEDY KEPT BEFORE ARE RESERVED TOO
         (`held`): a lane routed again for a capacitor's ground pad took the site the same lane had just been routed
         round for the rail pad beside it, and walled that pad in once more"""
         vline, sites = list(vline) + held['lines'], list(sites) + held['vias']
@@ -125,14 +128,22 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             later = [om for om in cm.members if om != m and om not in routed]
             # (in its band, else in none: a band that hugs a row's ends has no room round a via site off them)
             r_ = None
-            for free_, slack_ in tries:
-                said_ = 'free' if free_ else f'in band +{slack_:g}' if slack_ else 'in band'
+            # (its ends' vias, a branch's to a third pad not among them: that is no part of its way)
+            most_ = max(LANE_VIAS - min(2, sum(v.net_id == byk[m][0] for v in ctx.pcb.vias)), len(laid[m][2]))
+            own_ = {s.layer for s in laid[m][1]}
+            for free_, slack_, on_ in [(f_, s_, L_) for f_, s_ in tries for L_ in ((own_, None) if f_ and own_ else (None,))]:
+                said_ = ('free on its layers' if on_ else 'free') if free_ else f'in band +{slack_:g}' if slack_ else 'in band'
                 try:
                     r_ = cm.route_lane(m, list(cm.virtual_of(later)) + vline,
-                                       list(cm.virtual_vias_of(later) or []) + list(sites), free=free_, slack=slack_)
+                                       list(cm.virtual_vias_of(later) or []) + list(sites), free=free_, slack=slack_, layers=on_)
                 except Exception as e_:
                     # (a crash said as one, not read as "not routed again" -- main() books such crashes as errors)
                     print(f'  lift_walls: {m} {said_}: route_lane raised {type(e_).__name__}: {e_}', file=sys.stderr)
+                    r_ = None
+                if r_ is not None and len(r_[1]) > most_:
+                    over_ = {id(o) for o in (*r_[0], *r_[1])}
+                    ctx.pcb.segments = [s for s in ctx.pcb.segments if id(s) not in over_]
+                    ctx.pcb.vias = [v for v in ctx.pcb.vias if id(v) not in over_]
                     r_ = None
                 if r_ is not None:
                     how.append(f'{m} {said_}')
