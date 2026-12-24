@@ -1,4 +1,15 @@
-4b98709c3b7853fffb9928f9f3bc6be518dda490 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+27940be70a8c645958e29ece6500ba5500356765 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 27940be70: 4b98709c3..HEAD is converter-outputs (autoroute's patches behind the
+coils, with vias), one-centre-one-disc (the pour model), outer-pour-is-tracks (what the route
+step takes for a plane) and one-bus-a-part (the bus step).
+(A) Flags: none on the routing CLIs.
+(B) Engine params: none. plane_net_ids is asked inside batch_route, for both fronts; the pour
+  model is the one both fronts read.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+4b98709c3b7853fffb9928f9f3bc6be518dda490 2026-12-24
 Follow-up through 4b98709c3: e2c28b44f..HEAD is neck-no-thinner (the finishing step's check of a
 pour's thin necks), switch-node-patches (autoroute lays a patch on each converter's switch
 node), neck-holds-the-area (a neck stops at a rule area's track-width minimum) and
