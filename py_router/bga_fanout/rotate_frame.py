@@ -170,6 +170,7 @@ def to_axis_aligned_frame(pcb_data: PCBData, ref: str
         if id(pad) in seen_pads:
             return
         seen_pads.add(id(pad))
+        transform_pad_copper(pad, (pad.global_x, pad.global_y), fwd, 0.0 if ortho else theta, odd)
         pad.global_x, pad.global_y = fwd(pad.global_x, pad.global_y)
         if pad.hole_x is not None and pad.hole_y is not None:
             pad.hole_x, pad.hole_y = fwd(pad.hole_x, pad.hole_y)
@@ -198,6 +199,7 @@ def to_axis_aligned_frame(pcb_data: PCBData, ref: str
         # analysis groups by exact value. back() maps these snapped points to
         # the true ball positions.
         for pad in tgt.pads:
+            transform_pad_copper(pad, (pad.global_x, pad.global_y), fwd, theta)
             pad.global_x = cx + pad.local_x
             pad.global_y = cy + pad.local_y
             if pad.hole_x is not None and pad.hole_y is not None:
@@ -302,6 +304,36 @@ def carry_mask_artwork(src_pcb, dst_pcb, fn, layer_fn=None):
     art = copy.deepcopy(board_mask_artwork(src_pcb))
     transform_keepouts(art, fn, layer_fn)
     bi.mask_artwork = art
+
+
+def transform_pad_copper(pad, before, fn, turn=0.0, swapped=False, layer_fn=None):
+    """Carry a pad's OWN copper through a frame change with the pad: the
+    outline of a custom or chamfered pad (`polygons`, and the copper
+    connectivity joins through, `join_polygons`), its box about the pad
+    (`copper_box`) and a padstack's copper a layer (`layer_copper`). `before`
+    is the pad's centre before the change and `fn` the frame's (x, y) map;
+    `turn` what the frame adds to a residual tilt, `swapped` whether its
+    quarter turn swaps a pad's sizes, `layer_fn` flip_frame.other_layer on a
+    board turned over (a tilt then runs the other way). The obstacle map and
+    the checker measure the outline, not the pad's box: left behind, it
+    guarded an empty place and the pad itself stood open."""
+    for key in ('polygons', 'join_polygons'):
+        polys = getattr(pad, key, None)
+        if polys:
+            setattr(pad, key, [[fn(x, y) for (x, y) in poly] for poly in polys])
+    box = getattr(pad, 'copper_box', None)
+    if box:
+        (cx, cy), (x0, y0, x1, y1) = fn(*before), box
+        at = [fn(before[0] + x, before[1] + y) for x in (x0, x1) for y in (y0, y1)]
+        pad.copper_box = (min(p[0] for p in at) - cx, min(p[1] for p in at) - cy,
+                          max(p[0] for p in at) - cx, max(p[1] for p in at) - cy)
+    stack = getattr(pad, 'layer_copper', None)
+    if stack:
+        way = 1.0 if layer_fn is None else -1.0
+        pad.layer_copper = {
+            (L if layer_fn is None else layer_fn(L)):
+            ((sy, sx) if swapped else (sx, sy)) + (shape, _fold_angle(way * tilt + turn), rratio)
+            for L, (sx, sy, shape, tilt, rratio) in stack.items()}
 
 
 def transform_graphic_shapes(segments, fn):
