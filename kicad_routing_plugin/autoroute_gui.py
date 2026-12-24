@@ -168,7 +168,9 @@ class AutorouteOptionsPanel(wx.Panel):
         self.plane_layer_cost.SetDigits(2)
         self.plane_layer_cost.SetToolTip(
             "--plane-layer-cost: the layer cost of every inner plane layer in the "
-            "fanout, diff-pair and first route steps. Negative keeps signals off "
+            "fanout and diff-pair steps, and of the ground planes in the first "
+            "route pass (a layer of supplies alone is open to every route pass at a "
+            "price of its own). Negative keeps signals off "
             "the planes (each stays a solid reference; later passes may cross at "
             "3.0); positive lets every step cross them. After a kept bus step, "
             "whose lanes cross the planes, a negative value is 3.0 in every step "

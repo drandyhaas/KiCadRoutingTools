@@ -2947,7 +2947,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    split, the dominant rail the layer's sheet): a via under each ball joins
    it, where tracks would need ways out of both arrays and across the field
    between them, the room the signals between the arrays need. Signals are kept off
-   them until the route step's later passes (`--plane-layer-cost`). GND on B.Cu on 2-layer
+   the ground planes until the route step's later passes, off the supplies' layer until
+   the route step (`--plane-layer-cost`, 6.). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. Rails are the nets
    `list_nets.find_power_nets` names, and nets carrying power pins
    (`power_in`/`power_out`) of two or more parts that are not a diff pair.
@@ -3093,9 +3094,19 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    a finer grid around fine-pitch parts and deeper rip-up on
    congested boards; the members of any pair `route_diff.py` could not couple
    are rippable, so the stubs it left do not block their partners. The first
-   pass keeps signals off the planes; up to two further passes on the result
+   pass keeps signals off the ground planes; up to two further passes on the result
    may cross them at 3.0 (`autoroute.PLANE_FALLBACK_COST`), so a plane carries
-   only what could not route without it. After a kept bus step every step
+   only what could not route without it. An inner layer whose pours are supplies'
+   alone is open to these passes at 2.5 (`autoroute.SUPPLY_LAYER_COST`): a track
+   cuts that pour, and what it parts from it is joined again by the pass that laid
+   it. Shut, it left the signals of a four-layer board its two faces; at that price
+   they have a twelfth fewer vias, with as much of their track inside as on the
+   typical designer's board. The fanouts and the pairs step keep off it still. The
+   signals fill that layer, and a net left open may need it empty, for what stands in
+   the net's way to move to: so while nets stay open the step is routed again from the
+   board it started on with that layer a plane as the ground's is (`route_shut`, with
+   passes of its own), and the better board ships (`autoroute.route_rungs`): no board
+   ends with more open nets for the price. After a kept bus step every step
    prices the planes at 3.0, the first pass too (`autoroute.costs_after_bus`):
    the bus step's lanes cross the planes, and it hands on balls whose only way
    out does. While nets stay open, the whole step
@@ -3221,7 +3232,8 @@ Options:
                      router reproduces exactly, so the same board always gets
                      the same passes; a pass that reports none starts no other.
   --plane-layer-cost C  The --layer-costs entry of every inner plane layer in
-                     the fanout, diff pair and first route steps. Negative
+                     the fanout and diff pair steps, and of the ground planes in
+                     the first route pass. Negative
                      (default -1) keeps signals off the planes, so each stays
                      a solid reference for the layers next to it, and only the
                      later route passes may cross them, at 3.0; a positive
