@@ -2026,5 +2026,57 @@
    "referrer": "com.linkedin.android",
    "uniques": 14
   }
+ ],
+ "2026-12-24": [
+  {
+   "count": 507,
+   "referrer": "Google",
+   "uniques": 371
+  },
+  {
+   "count": 237,
+   "referrer": "github.com",
+   "uniques": 148
+  },
+  {
+   "count": 140,
+   "referrer": "linkedin.com",
+   "uniques": 86
+  },
+  {
+   "count": 89,
+   "referrer": "forum.kicad.info",
+   "uniques": 60
+  },
+  {
+   "count": 74,
+   "referrer": "Bing",
+   "uniques": 42
+  },
+  {
+   "count": 53,
+   "referrer": "DuckDuckGo",
+   "uniques": 28
+  },
+  {
+   "count": 43,
+   "referrer": "chatgpt.com",
+   "uniques": 31
+  },
+  {
+   "count": 28,
+   "referrer": "hackaday.io",
+   "uniques": 7
+  },
+  {
+   "count": 23,
+   "referrer": "search.brave.com",
+   "uniques": 16
+  },
+  {
+   "count": 18,
+   "referrer": "com.linkedin.android",
+   "uniques": 14
+  }
  ]
 }
