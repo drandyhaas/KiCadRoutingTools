@@ -462,6 +462,16 @@ def project_edge_clearance(proj: dict):
     return ec if ec else None
 
 
+def read_project_mask_clearance(pcb_path: str) -> float:
+    """The project's own solder_mask_to_copper_clearance (mm): what KiCad's solder_mask_bridge check keeps between a mask
+    opening and other nets' copper. 0 where the project declares none"""
+    try:
+        with open(find_project(pcb_path), 'r', encoding='utf-8') as f:
+            return float(json.load(f)['board']['design_settings']['rules']['solder_mask_to_copper_clearance'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
 def read_project_edge_clearance(pcb_path: str):
     """min_copper_edge_clearance from a board's sibling .kicad_pro, or 0.0
     (missing project / unset value). Convenience wrapper used by the routing

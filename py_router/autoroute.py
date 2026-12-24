@@ -179,6 +179,7 @@ TOOLS = {
     'diff': os.path.join(HERE, 'route_diff.py'),
     'route': os.path.join(HERE, 'route.py'),
     'frame': os.path.join(HERE, 'board_frame.py'),
+    'pour_last': os.path.join(HERE, 'pour_last.py'),
 }
 
 GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
@@ -864,6 +865,22 @@ def finish_rails(ch, board, grade):
         return board, grade
     ch.end_step(result=said + ': kept', grade=got, kept=True)
     return out, got
+
+
+def pour_ground(ch, a, board, grade):
+    """THE LAST STEP (pour_last.py): ground on every copper layer of BOARD, the board to ship, that has none, beneath the
+    pours there; no track, via or pour of the board changes. (the board to ship, its grade): with the ground, or BOARD
+    as it was where the step failed or its board grades worse"""
+    ch.cur = board
+    out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', '--net', a['grounds'][0]], 'ground', hold=True)
+    got = ch.grade(out) if out else None
+    if not out:
+        ch.end_step()
+        return board, grade
+    said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
+    kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
+    ch.end_step(result=said + (': kept' if kept else ': not kept'), grade=got, kept=kept)
+    return (out, got) if kept else (board, grade)
 
 
 def bus_clearance(board, pcb, clearance, board_rules, parts):
@@ -1885,6 +1902,10 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         row('rails', 'route', 'draw the power tracks as wide as they fit on the board to ship',
             'the finishing step (route.py --rails-only): after every step that lays copper, '
             'so that no pass finds less room for it')
+    if a.get('grounds') and not finish:
+        row('ground', 'pour_last', f"pour {a['grounds'][0]} on every copper layer it is not poured on",
+            'beneath the pours there, on the board to ship: a pour that stands while the board is routed is filled '
+            'again by every step, and what the tracks leave is known now')
     rules = {k: a[k] for k in ('clearance', 'track', 'via', 'drill', 'fine_via',
                                'fine_drill', 'grid', 'pair_gap', 'pair_width')}
     rules['size_rungs'] = rungs
@@ -3403,14 +3424,16 @@ def main():
               f"{os.path.basename(final)}", flush=True)
     # Every planned step that never started, with why.
     for r in plan['steps']:
-        # (the finishing step comes below, on the board to ship)
-        if r['tag'] not in ch.started and not (r['tag'] == 'rails' and final):
+        # (the last two steps come below, on the board to ship)
+        if r['tag'] not in ch.started and not (r['tag'] in ('rails', 'ground') and final):
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
     if final and a['power_nets']:
         # (before the plan and the summary are written: they name the board that ships)
         final, grade = finish_rails(ch, final, grade)
+    if final and a.get('grounds') and not args.finish:
+        final, grade = pour_ground(ch, a, final, grade)
     with open(os.path.join(work, 'plan.json'), 'w') as fh:
         json.dump({'analysis': a, 'plan': plan, 'steps': ch.steps,
                    'decisions': ch.decisions, 'final': final,
