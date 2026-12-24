@@ -41,7 +41,6 @@ past the strip's far end:
 """
 import contextlib
 import copy
-import inspect
 import json
 import os
 import sys
@@ -260,9 +259,7 @@ def router_run(lay, routed, lay_again=False, tested=False, round_ways=None, held
             out = rb._router_step(os.path.join(td, 'in.kicad_pcb'), step, os.path.join(td, 'g.summary.json'), 0, sj,
                                   [('U1', 'U2')], [dict(src='U3', dest='U4', group='U1', nets=1, names=['R1'],
                                                         legs=[])],
-                                  12, True, said.append, 0, {},
-                                  **({'lay_again': lay_again} if 'lay_again' in inspect.signature(rb._router_step).parameters
-                                     else {'one_round': not lay_again}))
+                                  12, True, said.append, {}, lay_again=lay_again)
             router_run.board = boards[out[0]]
             return out[3], out[4], said, kept, [(t_, read_protected_nets(pro_path_for_board(out[0]))) for t_ in taken]
         finally:

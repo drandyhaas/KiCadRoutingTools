@@ -83,7 +83,6 @@ check('3. an end on an array\'s far side: behind its side\'s and its front\'s on
 
 # 4. one array straight across from the source and on the slant, its ends along the far side; the frame's reading: whole_frame.ring_side at the plan's dest_cut
 import lattice_ends as FL  # noqa: E402
-import whole_ends as we  # noqa: E402
 off = []
 for dy in (0.0, 3.0, 9.0, -9.0, 14.0):
     def pad_(ref, x, y):
@@ -93,7 +92,7 @@ for dy in (0.0, 3.0, 9.0, -9.0, 14.0):
     pcb = types.SimpleNamespace(footprints=fps)
     G = wf.Group(pcb, ['D'], (2.8, 2.8))
     db = wf.box_of(pcb, 'D')
-    told = (db[1] + db[3]) / 2 + we.SRC_TIE
+    told = (db[1] + db[3]) / 2 + wf.SRC_TIE
     c = FL.RoundWays.cut_of(G, pcb, 'S')
     for q in [(db[2] + 0.4, db[1] + 0.2 * k) for k in range(29)] + [(db[2] + 0.4, (db[1] + db[3]) / 2)]:
         if G.side(G.s(q), c) != wf.ring_side(q, db, told):

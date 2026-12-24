@@ -1,20 +1,14 @@
-"""lattice_group.py -- THE GROUP'S ENDS ON THE BALL LATTICE (the group's ends step with GROUP_ENDS_LATTICE=1:
-group_ends.py prepares the board, then solve() here answers in place of the group's model).
+"""lattice_group.py -- THE GROUP'S ENDS ON THE BALL LATTICE (the group's ends step: group_ends.py prepares
+the board, then solve() here finds every end and lays the field).
 
 Several buses leaving ONE source array, each to a ball array or to ROW parts (connectors, QFNs, a group of them),
 whose pads' order is fixed. Every ball array is a lattice (lattice_ends.prepare).
 
 A lane's place round an array is the arc along the array's edge; its TARGET there is where the straight line from the
-array's middle to its other end -- that end's way out, its ball before it has one, or its pad -- crosses the edge. Its
-cost at an array, in vias: its via there; one more where its layer is not its other end's; how far it leaves from its
-target; one for each lane of its own bus and layer it leaves in the wrong order with.
-A ROW PART's end is one of its pad's own escapes (the capture's list, geometry alone): the stub on the pad's layer
-where the lane leaves the source on that layer, else a stub and a via where one stands clear of the ends already
-taken -- taken pad by pad, nothing searched. A PAIR's legs take their stubs, side by side; a pair whose stubs toward
-the source do not serve it takes escapes with a via, its two legs together on one layer, their exits side by side.
-The source array first, every bus's lanes together; then each destination array and the row parts' ends, their
-targets the source's ways out; then the source once more, and the row parts' ends once more.
-Writes OUT as the group's model writes its result: OUT/shared_field.kicad_pcb (the board and the ends' copper) and
+array's middle to its other end -- that end's way out, its ball before it has one, or its pad -- crosses the edge. Every
+part of the group is laid at once, by one negotiated search (one_sides.search_group): the source array with every bus's
+lanes, each destination array and each row part, a lane's two ends priced together (one_search, one_buses, one_pairs).
+Writes OUT/shared_field.kicad_pcb (the board and the ends' copper) and
 OUT/group.json (each bus's plan in its own frame, with the frame and the cuts)."""
 import collections
 import copy
@@ -225,20 +219,20 @@ def takes(pcb, ref, pads):
 
 
 def solve(cap_dir, board, out, below=False):
-    """the group's ends on the lattice: CAP_DIR's captures (DEST.ends.pkl, each bus's ends model's inputs as its own run
-    built them), BOARD the board the group's step prepared; written to OUT as the group's model writes its result --
+    """the group's ends on the lattice: CAP_DIR's captures (DEST.ends.pkl, each bus as its own run read it),
+    BOARD the board the group's step prepared; written to
     OUT/shared_field.kicad_pcb and OUT/group.json. Returns 0, or group_ends.NO_ROOM (handed_on).
 
     A LANE THE FIELD GIVES NO END AT THESE SIZES -- a bus net with no end at one of its arrays, named in group.json
     (a bus's 'without') -- is the group's escalation's to answer where it has a rung below these sizes (`below`: the
     step's --rungs-below): NO_ROOM, nothing routed at them, the next rung laid from the start -- a finer via leaves a
     track room between two vias where this one did not. Where no rung is below, the field stands as laid, every lane
-    with ends on it and the bus's nets with none HANDED ON, named: each bus's process refuses them (no ends in the
-    group's model), its grade has them open, and the step's router routes them on the board the group hands on
+    with ends on it and the bus's nets with none HANDED ON, named: each bus's process refuses them (no ends in
+    group.json), its grade has them open, and the step's router routes them on the board the group hands on
     (route_bus.bus_leftovers), the chain after it. Never nothing routed for want of a lane's end.
 
     THE PADS THE FIELD WALLS IN (group_ends.field_walls, the step's own cage test: a decoupling capacitor's pad beneath
-    an array, a test point's, caged by the field's copper): each one's lesson is the group's model's own -- the sites
+    an array, a test point's, caged by the field's copper): each one's lesson is -- the sites
     named are left to no other net's via, or the pad keeps a place for its own via -- and the field is laid again with
     them, at most WALL_ROUNDS times.
     LAID AGAIN WHERE IT WALLS, NOT EVERYWHERE: a round after the first starts from the field the round before laid --
@@ -487,7 +481,6 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
     import escape_moves as em
     import pairs as _pairs
     import group_ends as ge
-    import whole_ends as we
     import whole_frame as wf
     Bp = parse_kicad_pcb(board)
     caps = {f[:-9]: pickle.load(open(os.path.join(cap_dir, f), 'rb')) for f in sorted(os.listdir(cap_dir)) if f.endswith('.ends.pkl')}
@@ -523,7 +516,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
     off_ = sorted({r_ for ds_ in dests_of.values() for r_ in ds_ if not on_lattice(Bp.footprints[r_])})
     if off_:
         raise SystemExit(f'group ends: {", ".join(off_)}: neither a ball array nor pins in rows -- no lattice to find the bus\'s ends on')
-    # (THE TIE VIAS' SITES, as the group's model stands them in: a destination array's ball with a pad of its own net
+    # (THE TIE VIAS' SITES: a destination array's ball with a pad of its own net
     # under it on the other side -- a termination's under a clock ball -- is tied to it by a via at the ball, laid with
     # the field (group_ends.lay_ties); its site stands here as a via of its net on the board the arrays are read
     # from, so every other lane goes round it on every layer, and the ball's own lane may take it as the via in its pad.
@@ -577,7 +570,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
     scut = {}
     for bus, cap in caps.items():
         sb_ = wf.box_of(cap['st']['pcb'], sref)
-        scut[bus] = float((sb_[1] + sb_[3]) / 2 + we.SRC_TIE)
+        scut[bus] = float((sb_[1] + sb_[3]) / 2 + wf.SRC_TIE)
     nid = {k: pads[k][0].net_id for k in lanes}
     # (THE FRONT OF AN EXIT, FL.FRONT: what stands in the straight run out of an array on a layer, as the standard ends
     # model reads it -- a lane's end there costs a via more, or is barred where none fits before the block)
@@ -816,7 +809,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
                 if (bus, nm) in ends_at and e_ == 1:
                     # (its way under that part is laid on this layer: the end is on no other, and stands at that part's front)
                     plan['end_layers'][nm][1] = [r_['exit'][0]]
-        # (THE CUTS, as the group's model gives them to the bus's own frame, each read off the bus's own board: the shared
+        # (THE CUTS, given to the bus's own frame, each read off the bus's own board: the shared
         # source's far face's -- its middle, by the one side every reader takes; the destination's -- a ball array's
         # middle, a row part's the one its own capture's run chose; and to a destination of SEVERAL PARTS each lane's
         # WAY IN: the place on the group's walk nearest its berth)
@@ -828,7 +821,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
         dests_ = list(real_.get('dests') or [real_['dref']])
         if len(dests_of[bus]) == 1 and st['dref'] not in row_lat:
             db_ = wf.box_of(fpcb, st['dref'])
-            plan['dest_cut'] = float((db_[1] + db_[3]) / 2 + we.SRC_TIE)
+            plan['dest_cut'] = float((db_[1] + db_[3]) / 2 + wf.SRC_TIE)
         else:
             if len(dests_) > 1 or wf.group_of_one(fpcb, dests_, sref):
                 G_ = wf.Group(fpcb, dests_, ((sb_[0] + sb_[2]) / 2, (sb_[1] + sb_[3]) / 2))
@@ -856,7 +849,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
         fr = {p.pad_number: list(to_frame(bus, (p.global_x, p.global_y))) for p in frame_pads(Bp.footprints[sref])}
         # (the bus's crossings and its lanes with ends on two layers, as these ends count them: the group's
         # model's own keys, read where the bus's ends are laid for its lanes and by tell_crossings)
-        out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'state': {}, 'crossings': int(x_bus[bus]),
+        out_g['buses'][bus] = {'plan': plan, 'src': sref, 'frame': fr, 'crossings': int(x_bus[bus]),
                                'changes': sum(1 for nm in plan['nets']
                                               if plan['tooth_layer'][nm] != plan['dest_layer'][nm])}
         nl = [nm for nm in st['launch'] if nm not in plan['ends']]
@@ -933,11 +926,8 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
     with awx_settings.given({k_: v_ for k_, v_ in first_['env'].items() if k_ not in ge_.OWN_KEYS}):
         import rules as rules_
         rules_.install_defaults()
-        import whole_ends as we_
         import fanout_from_plan as fp_
-        we_.OPP_SOFT = True
-        we_.JOINT_X_LAYERS = True
-        we_.FRONT_REACH = fp_.PAIR_EXIT_REACH = ge_.EXIT_REACH
+        fp_.PAIR_EXIT_REACH = ge_.EXIT_REACH
         with open(jb_) as f_:
             d_ = json.load(f_)
         ban_ = {(x_, y_): n_ for x_, y_, n_ in d_['ban']}

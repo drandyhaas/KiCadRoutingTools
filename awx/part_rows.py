@@ -1,9 +1,9 @@
-"""part_rows.py -- A ROW OF SMALL PARTS SHOWN AS ONE FOOTPRINT to the group's model of a bus's ends (lattice_group): the coupling capacitors, series
+"""part_rows.py -- A ROW OF SMALL PARTS SHOWN AS ONE FOOTPRINT to the search of the group's ends (lattice_group): the coupling capacitors, series
 resistors, diodes a bus's lanes end on (route_bus.small_rows), one pad each on one line. Together they are what a connector is, two rows of pins -- the
 pads the lanes come to, and the parts' other pads behind them -- and the lattice that lays a connector's lanes (lattice_array.RowArray) lays theirs.
 
 The view is a board like the one read, with one footprint in the row's place: a name of its own (first-last along the line), its pads named PART:PAD. It
-lives inside the group's model alone, made at each parse of the board (`shown`): what the model writes names the real parts again (`parts`, `part_of`),
+lives inside the group's search alone, made at each parse of the board (`shown`): what the search writes names the real parts again (`parts`, `part_of`),
 and every step after reads them as they stand."""
 import collections
 import copy

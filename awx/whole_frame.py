@@ -43,52 +43,6 @@ FACES = ('E', 'N', 'W', 'S')          # a tie between faces goes to the first
 SLOPE_MAX = 8.0                       # the steepest a lane runs to its spine (whole_geo's slope cap, side_switch's)
 
 
-def side_switch(SB, DB, column=0.1):
-    """{(tooth face, ring): whether a lane can pass the source's box SB on its TOOTH's side ('N' or 'S': the side face
-    it leaves by) and the destination's box DB on the OTHER side (its ring round it) -- along the trunk as the frame
-    lays it (frame(): the straight spine from SB's centre to DB's), its offset changing at most SLOPE_MAX a unit of
-    the spine from one column (`column` mm) to the next, as the geometry's (whole_geo). The offsets the lane can reach
-    carried column by column from SB's centre to DB's, each box's on its own side held: none left, no geometry lays
-    the lane. Two parts standing diagonally, their facing corners nearly level along the spine, leave a lane only the
-    columns between those corners to change sides in"""
-    ca = ((SB[0] + SB[2]) / 2, (SB[1] + SB[3]) / 2)
-    cb = ((DB[0] + DB[2]) / 2, (DB[1] + DB[3]) / 2)
-    L = math.hypot(cb[0] - ca[0], cb[1] - ca[1])
-    if L < 1e-9:
-        return {('S', 'N'): True, ('N', 'S'): True}
-    d = ((cb[0] - ca[0]) / L, (cb[1] - ca[1]) / L)
-    n = (d[1], -d[0])                   # (the offset's sign: positive toward the north, the smaller y)
-
-    def across(b, s):
-        # (the box's offsets on the column at s, or None where the column misses it)
-        p = (ca[0] + s * d[0], ca[1] + s * d[1])
-        lo, hi = -math.inf, math.inf
-        for p0, nk, b0, b1 in ((p[0], n[0], b[0], b[2]), (p[1], n[1], b[1], b[3])):
-            if abs(nk) < 1e-12:
-                if not b0 <= p0 <= b1:
-                    return None
-                continue
-            a_, c_ = (b0 - p0) / nk, (b1 - p0) / nk
-            lo, hi = max(lo, min(a_, c_)), min(hi, max(a_, c_))
-        return (lo, hi) if lo <= hi else None
-    out = {}
-    for f_, r_ in (('S', 'N'), ('N', 'S')):
-        lo, hi, ok = -math.inf, math.inf, True
-        for k in range(int(L / column) + 1):
-            s = k * column
-            lo, hi = lo - SLOPE_MAX * column, hi + SLOPE_MAX * column
-            a, b = across(SB, s), across(DB, s)
-            if a is not None:
-                lo, hi = (lo, min(hi, a[0])) if f_ == 'S' else (max(lo, a[1]), hi)
-            if b is not None:
-                lo, hi = (max(lo, b[1]), hi) if r_ == 'N' else (lo, min(hi, b[0]))
-            if lo > hi:
-                ok = False
-                break
-        out[(f_, r_)] = ok
-    return out
-
-
 class PairSplit(SystemExit):
     """build's stop on a bench whose pair has another lane's end between its tips on its layer -- a SystemExit, as
     every stage's stop is, carrying `splits` [(pair, 'tooth' | 'berth', [the lanes between its tips])] for a caller
@@ -120,7 +74,7 @@ def grown(b, pts):
     d = [max(b[0] - x, x - b[2], b[1] - y, y - b[3]) for (x, y) in pts]
     d = sorted(v for v in d if v > 0)
     # the median (numpy's own value: the middle, or the mean of the two middles) -- in python: called for every
-    # candidate the ends model scores, numpy's overhead on a few dozen values was a tenth of the search
+    # cut tried, numpy's overhead on a few dozen values was a tenth of the work
     n = len(d)
     m = (d[n // 2] if n % 2 else (d[n // 2 - 1] + d[n // 2]) / 2) if n else 0.0
     return (b[0] - m, b[1] - m, b[2] + m, b[3] + m)
@@ -228,49 +182,6 @@ def ring_side(p, DB, cut):
     return 'N' if perim_c(p, DB, cut) < perim_c((DB[0], DB[1]), DB, cut) else 'S'
 
 
-def cut_gaps(pts, DB, avoid=()):
-    """the cuts to try round the destination's box DB: one in each gap between two neighbouring berths `pts` round it
-    (a gap may turn a corner), but the facing face's -- each as cut_point takes it. A cut anywhere in one gap makes the
-    same orders; a cut ANYWHERE is a lane's way round the destination for every lane past it (WINDING: a berth past the
-    far face reached round the other side). Within its gap a cut stands in the middle of the widest stretch clear of
-    the points `avoid` (every exit a berth could be laid at): at the gap's middle, another exit of a lane's menu stood
-    there, the fanout laid that lane's berth on it, and the frame's orders were no longer the ones the ends model
-    priced (s4_bulgeW: 16 crossings planned for 13)"""
-    x0, y0, x1, y1 = DB
-    W_, H_ = x1 - x0, y1 - y0
-    P = 2 * (W_ + H_)
-    us = sorted({round(perim_d(p, DB, y0), 6) for p in pts})
-    av = sorted({round(perim_d(p, DB, y0), 6) for p in avoid})
-    out = []
-    for i, a in enumerate(us):
-        b = us[(i + 1) % len(us)] + (P if i == len(us) - 1 else 0.0)
-        if b - a < 1e-6:
-            continue
-        inner = sorted(v + (P if v < a else 0.0) for v in av if a < v < b or a < v + P < b)
-        stops = [a] + inner + [b]
-        j = max(range(len(stops) - 1), key=lambda j: stops[j + 1] - stops[j])
-        m = ((stops[j] + stops[j + 1]) / 2) % P
-        # (back to a face: unrolled from the north-east corner, north face west, facing face south, south face east,
-        # far face north)
-        # (...a middle AT a corner of the facing face is the facing face's: read to the micron it stands on that
-        # face's own end, where no cut may -- a gap whose middle fell on the north-west corner was offered as a cut
-        # on the north face and refused as one on the facing face, and the model stopped)
-        if m < W_ - 1e-3:
-            out.append(('N', x1 - m))
-        elif m <= W_ + H_ + 1e-3:
-            continue                    # (the facing face: its berths are the trunk's)
-        elif m < 2 * W_ + H_:
-            out.append(('S', x0 + (m - W_ - H_)))
-        else:
-            out.append(('E', y1 - (m - 2 * W_ - H_)))
-    return out
-
-
-def cut_sig(pts, DB, cut):
-    """the berths `pts` (indices) in the order a cut unrolls them: two cuts with one signature make the same orders"""
-    return tuple(sorted(range(len(pts)), key=lambda i: (perim_c(pts[i], DB, cut), i)))
-
-
 def perim_s(p, SB, scut=None):
     """where p lies round the source's box SB, unrolled from the far (west) face's cut `scut` (a y on it; None its
     middle): north first -- a tooth on the far face north of the cut goes round the north, south of it round the
@@ -292,13 +203,20 @@ def perim_s(p, SB, scut=None):
 
 
 TIE_MM = 0.005                         # exits nearer than this round a box are ONE exit
+# A SHARED SOURCE's far-face cut stands this far (mm) past the face's very middle: a tooth AT the middle -- the middle
+# channel of an array of an even count of rows, the middle row of an odd one -- then rounds the source by ONE side to
+# every reader: the group's search, and the frame the plan's cut is handed to (`y <= scut`, a bus planned turned over
+# mirroring both). At the middle itself the frame's side was the last bit of a float's: of two lanes at one such exit one
+# was laid round the north and one round the south, and the one laid against the search's reading rode its layer past
+# every exit of the other buses on it
+SRC_TIE = 0.001
 
 
 def tie_rank(vals):
     """{key: the index of its TIE CLUSTER} for {key: place round a box}: places within TIE_MM of the one before them
     are one exit -- two lanes leaving one point on two layers, a stack -- whose lanes may leave in either order; their
     order there is decided by the other end, so a tie never makes a crossing (broken by the lanes' index instead, a
-    tie made crossings the ends model could not see: on one escape bus all ten it missed were stacks)"""
+    tie made crossings the ends could not see: on one escape bus all ten they missed were stacks)"""
     out, k_, prev = {}, -1, None
     for key, v in sorted(vals.items(), key=lambda kv: kv[1]):
         if prev is None or v - prev > TIE_MM:
@@ -414,7 +332,7 @@ def lead_ins(F, far, scut, width, SB, obst=(), layer=None):
     corner innermost, a lane's room apart, every lane's run a pitch out of the far face's teeth and the side face's --
     and OUTSIDE the copper standing in their way (`obst`, lead_obstacles: a part's pad, another net's via or track on a
     lead-in's layer, `layer(n)`), as the destination's rings go round the parts hugging it: its run along the face and
-    its chamfer and start are moved out past it (the straight out of the tooth is the ends model's to price, its front)"""
+    its chamfer and start are moved out past it (the straight out of the tooth is the ends' to price, its front)"""
     out = {}
     xf0 = min([SB[0]] + [F.tooth[n][0] for n in far])                 # the far face's teeth's line
     rest = [F.tooth[m][1] for m in F.M if m not in far]
@@ -1045,8 +963,8 @@ class Group:
         stretches' ends alternate round the ring cross in it (pocket_cross). A way under parts needs a layer open on every part it passes ALONG ITS OWN LINE (open_line) -- the
         berth's layer, or any with a via at the berth, and the lane runs to its berth on such a layer: a way under
         parts carries the layers open along it under all of them (sorted names), the others None. Its length: from the berth to its place (a mouth's: the berth's depth from it);
-        a mouth's leg runs along the part's row, past the pins between its berth and the mouth (GROUP_LEG_PASS each, in
-        the ends model: deep in a strip a lane's leg past its neighbours' stubs and vias met them, where straight under
+        a mouth's leg runs along the part's row, past the pins between its berth and the mouth (GROUP_LEG_PASS each, where
+        a cut is chosen: deep in a strip a lane's leg past its neighbours' stubs and vias met them, where straight under
         the part in front -- a via at the pin, as a human takes them -- runs clear)"""
         key = (round(p[0], 6), round(p[1], 6), None if sd is None else (round(sd[0], 6), round(sd[1], 6)), part,
                layer, bool(via))
@@ -1266,29 +1184,13 @@ class Group:
         return choice, best[1], best[0]
 
 
-def pocket_cross(u, v):
-    """two ways of one pocket CROSS in it: the ends of their stretches there (Group.options' eighth element) alternate
-    round the pocket's ring -- a lane out of one mouth past the berth of one that leaves another way, which no place
-    on the walk shows"""
-    if u is None or v is None or abs(u[0] - v[0]) > 1e-9:
-        return False
-    Pn, tol = u[0], 1e-6
-    span = (u[2] - u[1]) % Pn
-    if span < tol or Pn - span < tol:
-        return False
-    da, db = (v[1] - u[1]) % Pn, (v[2] - u[1]) % Pn
-    ins = lambda d: tol < d < span - tol
-    outs = lambda d: span + tol < d < Pn - tol
-    return (ins(da) and outs(db)) or (ins(db) and outs(da))
-
-
 def build(ctx, dest, _trunk=frozenset(), _cut=None):
     """the frame (a SimpleNamespace) of the bench ctx (braid.setup's reading of the board: ends, layers, taut paths)
     round the destination part `dest`. A ring lane whose landing lies short of where its ring's lanes enter the ring
     (two lane pitches past the farthest of their handoffs onto it) ends from the TRUNK instead --
     its berth is just round the corner (K51's SDQ4, a berth on the south face beside the corner) -- and the frame is
     built again with it there, until none does. `_cut`: a GROUP's ring cut, as room_cut tries it. A group's cut is, in
-    turn: the ends model's (the sidecar's dest_cut point); the cut of the plan the bench was relayed from (the
+    turn: the group's (the sidecar's dest_cut point); the cut of the plan the bench was relayed from (the
     sidecar's frame_cut, for that plan's lanes: whole_route.keep_frame_cut); else room_cut's"""
     from types import SimpleNamespace
     F = SimpleNamespace()
@@ -1364,7 +1266,7 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
         opts = {n: G.options(F.bend[n], ctx.stub_dir.get(n), F.dest_of[n], ctx.dest_layer.get(n), _via_at_berth(n))
                 for n in F.M}
         lkey = {n: (perim_s(F.tooth[n], SB, getattr(ctx, 'src_cut', None)), F.M.index(n)) for n in F.M}
-        # the ends model's ways in and cut (braid.setup, from the plan sidecar: each lane's place, the cut's point),
+        # the ends' ways in and cut (braid.setup, from the plan sidecar: each lane's place, the cut's point),
         # each taken as the option nearest it; else the group's own arrangement
         ent, dc_ = getattr(ctx, 'dest_entry', None) or {}, getattr(ctx, 'dest_cut', None)
         if ent and all(n in ent for n in F.M):
@@ -1382,7 +1284,7 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
             # there, a 74-lane bus's plan was made at one cut and laid out at the next but one, its layout no LP)
             dcut = float(fc_['s'])
         else:
-            # (no cut from the ends model: the cut with ROOM on the rings first, the fewest crossings among those --
+            # (no cut from the ends: the cut with ROOM on the rings first, the fewest crossings among those --
             # room_cut, each cut's frame built and measured)
             order_ = G.cut_order(opts, lkey, ch)
             if len(order_) > 1:
@@ -1418,10 +1320,9 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
         bf = {n: face(F.bend[n], DB) for n in PM}
         dcut = cut([F.bend[n][1] for n in PM if bf[n] == 'E'], y0, y1)
         if getattr(ctx, 'dest_cut', None) is not None:
-            # the ends model's own cut (braid.setup, from the plan sidecar): recomputed here from the laid stubs, which
-            # stand a hair off the menu's exits, two near-equal gaps could split the far face the other way, and the
-            # solve would face crossings the model never priced (a K44 bus: 176 crossings planned, 344 solved, no plan
-            # proved). A cut off the far face (whole_ends' WINDING) sends the berths past it round the other side
+            # the ends' own cut (braid.setup, from the plan sidecar): recomputed here from the laid stubs, two near-equal gaps could split the far face the other way, and the
+            # solve would face crossings the ends never priced (a K44 bus: 176 crossings planned, 344 solved, no plan
+            # proved). A cut off the far face (WINDING) sends the berths past it round the other side
             dcut = ctx.dest_cut
         F.dcut = dcut
         F.cls = {}
@@ -1443,7 +1344,7 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
     # one stack is all it decides)
     _bt = tie_rank(F.P)
     F.final = sorted(F.M, key=lambda n: (_bt[n], perim_s(F.tooth[n], SB), F.M.index(n)))
-    # the source's far face's CUT (src_cut): the ends model's (the plan sidecar's, as the destination's), else the gap
+    # the source's far face's CUT (src_cut): the ends' (the plan sidecar's, as the destination's), else the gap
     # between its teeth that makes the fewest crossings with the berths' order
     fi_ = {n: i for i, n in enumerate(F.final)}
 

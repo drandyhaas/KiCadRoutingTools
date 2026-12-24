@@ -8,7 +8,7 @@ field for the buses' own routes.
                  the parts' lattices (lattice_group.solve)
   field_walls    whom the field as laid walls in, and what the next laying is told for it (walled_on, ways_on,
                  shut_by_escapes, island_cuts)
-  bus_stage      a bus's own step reads its ends here: nothing fanned out, no end chosen
+  bus_nets ..    what a bus's own step reads of it (its ends handed on: bus_ends.py)
 
 CAPTURES: a directory of DEST.ends.pkl, each bus's plan state as its own run built it on its base board
 (lattice_capture under ENDS_CAPTURE): its nets and pads, its frame, its cut, its run's settings. BOARD: the board the
@@ -42,10 +42,10 @@ BARE = 2.0          # mm round an array's balls: a bus's own fanout's copper the
 # couplings: with the exits under 8 mm apart 34 of 35 such crossings stayed broken, 8 to 16 mm half, beyond 16 none)
 NEAR_EXITS = 16.0
 # an exit's FRONT read this far (mm): its straight way out clear past the solve's no-change zone and a via's room --
-# at the ends model's own 1.2 a pair left on the back layer 2 mm short of a part's pad, no room to change before it
+# at 1.2 a pair left on the back layer 2 mm short of a part's pad, no room to change before it
 EXIT_REACH = 2.0
 # (a bus's own run's settings that name ITS fanout: not the group's)
-OWN_KEYS = ('FANOUT_NETS', 'DEST', 'ENDS_CAPTURE', 'ENDS_ONLY', bus_events.BUS)
+OWN_KEYS = ('FANOUT_NETS', 'DEST', 'ENDS_CAPTURE', bus_events.BUS)
 
 
 WALL_VIAS = 2       # (field_walls) the most of the field's vias round a walled pad one lesson gives other sites
@@ -475,41 +475,18 @@ def lay_ties(out, ties_of, said):
     return ties
 
 
-ROW_STAGGERS = 1            # a fine-pitch row part's fan-out zone: this many rows of vias past the stubs' ends
-
-
-def row_zone(grid, direction):
-    """A FINE-PITCH ROW PART's fan-out zone along a pad's escape `direction` -- (stagger, out) in mm past the stub's end
-    its own menu gives it, or None where its pads stand a via and a clearance (and a grid step) apart or more: `stagger`
-    the least step along the stubs at which two neighbours' vias clear each other by a grid step, `out` the reach of
-    ROW_STAGGERS rows of vias and a via's room for a lane at the route's own track beyond the last -- the room the
-    part's fan (qfn_berths) and the vias at its tips take, which the prepared board's passives are moved off (main:
-    route_bus.clear_row_escapes)"""
-    import braid as bd
-    import escape_moves as em
-    import rules as _rules
-    rl = _rules.active()
-    gap, step = bd.VIA_SIZE + rl.clearance, rl.grid
-    pitch = grid.pitch_y if em.DIRS[direction][0] else grid.pitch_x
-    if pitch >= gap + step:
-        return None
-    up = lambda v: math.ceil(v / step - 1e-9) * step   # noqa: E731
-    stagger = up(math.sqrt((gap + step) ** 2 - pitch ** 2))
-    return stagger, ROW_STAGGERS * stagger + up(bd.VIA_SIZE / 2 + rl.clearance + bd.TRACK / 2 + step)
-
-
 # the model's exit where a bus has NO ROOM AT THESE SIZES and a rung below has (main: --rungs-below)
 NO_ROOM = 7
 
 
 def bus_key(dest):
-    """a bus's name in the group's model by its destination as a bus step names it: a bus to several parts ('A+B') is
+    """a bus's name in group.json by its destination as a bus step names it: a bus to several parts ('A+B') is
     'A_B' there, as its capture's file is named"""
     return dest.replace('+', '_')
 
 
 def bus_nets(group, dest):
-    """the nets the group's model (its OUT directory `group`) gave bus `dest` its ends, in the model's order"""
+    """the nets the group (its directory `group`) gave bus `dest` its ends for, in the group's order"""
     g = json.load(open(os.path.join(group, 'group.json'))).get('buses') or {}
     dest = bus_key(dest)
     if dest not in g or not g[dest].get('plan'):
@@ -528,105 +505,18 @@ def every_net(group):
 
 
 def short_pads(group, dest):
-    """{net: (part, pad number)} of bus `dest`'s nets whose lanes END SHORT of their pads in the group's model (its
-    OUT directory `group`): a pair laid to a gather (gather_berths), the hop from each tip to that pad the
+    """{net: (part, pad number)} of bus `dest`'s nets whose lanes END SHORT of their pads on the group's field (its
+    directory `group`): a pair laid to a gather (gather_berths), the hop from each tip to that pad the
     router's"""
     g = json.load(open(os.path.join(group, 'group.json'))).get('buses') or {}
     return {n_: tuple(v_) for n_, v_ in (((g.get(bus_key(dest)) or {}).get('plan') or {}).get('short') or {}).items()}
 
 
 def layers_free(group, dest):
-    """the group's model (its OUT directory `group`) left the layers of bus `dest`'s ends to the bus's own solve, but
+    """the group (its directory `group`) left the layers of bus `dest`'s ends to the bus's own solve, but
     the lanes its plan holds (`held_layers`: they cross another bus's lane, or run along one under an array)"""
     g = json.load(open(os.path.join(group, 'group.json'))).get('buses') or {}
     return ((g.get(bus_key(dest)) or {}).get('plan') or {}).get('held_layers') is not None
-
-
-def bus_stage(out_path, base, log=print):
-    """A BUS STEP'S FANOUT STAGE under the group's ends (GROUP_ENDS=DIR, the group's OUT; fanout_from_plan's main):
-    nothing is fanned out and no end is chosen. BASE -- the group's field, in the bus's frame -- is the round's board
-    as it stands, each of the bus's ends on it where the group's model laid it, and the plan sidecar written beside it
-    is the model's own (bus_plan): the ends, the layers the model gave them, the escape directions, the cut. It STOPS,
-    naming why, where the bench is not the board the model read: another frame, a net of the run with no ends in the
-    model, an end with none of its net's copper at its exit. Then the fanout audit, as every fanout's"""
-    import fanout_from_plan as fp
-    from coherent_nets import by_key
-    from kicad_parser import parse_kicad_pcb
-    group, dest = awx_settings.req('GROUP_ENDS'), awx_settings.req('DEST')
-    g = json.load(open(os.path.join(group, 'group.json')))
-    gb = (g.get('buses') or {}).get(bus_key(dest))
-    if not gb or not gb.get('plan'):
-        raise SystemExit(f'group ends: {os.path.join(group, "group.json")} holds no plan for the bus to {dest}')
-    plan = gb['plan']
-    names = [n for n in (awx_settings.get('FANOUT_NETS') or '').split(',') if n] or list(plan['nets'])
-    miss = [n for n in names if n not in plan['ends']]
-    if miss:
-        raise SystemExit(f'group ends: {dest}: the run\'s nets with no ends in the group\'s model: {", ".join(miss)}')
-    with contextlib.redirect_stdout(io.StringIO()):
-        pcb = parse_kicad_pcb(base)
-    pads = {p.pad_number: (p.global_x, p.global_y) for p in pcb.footprints[gb['src']].pads}
-    off = [n for n, q in gb['frame'].items() if n not in pads or math.hypot(pads[n][0] - q[0], pads[n][1] - q[1]) > 2e-3]
-    if off:
-        raise SystemExit(f'group ends: {dest}: {os.path.basename(base)} is not in the frame the group\'s model read '
-                         f'the bus in ({gb["src"]}\'s pads {", ".join(off)} stand elsewhere)')
-    byname = by_key(pcb)
-    bare = []
-    for nm in names:
-        nid = byname[nm][0]
-        pts = [q for s_ in pcb.segments if s_.net_id == nid for q in ((s_.start_x, s_.start_y), (s_.end_x, s_.end_y))]
-        pts += [(v.x, v.y) for v in pcb.vias if v.net_id == nid]
-        bare += [f'{nm} at its {("tooth", "berth")[k_]}' for k_ in (0, 1)
-                 if not any(math.hypot(q[0] - plan['ends'][nm][k_][0], q[1] - plan['ends'][nm][k_][1]) < 2e-3 for q in pts)]
-    if bare:
-        raise SystemExit(f'group ends: {dest}: no copper of its net at the end the group\'s model laid for '
-                         + ', '.join(bare))
-    shutil.copyfile(base, out_path)
-    fp.copy_pro(base, out_path)
-    side = {k: {n: plan[k][n] for n in names} for k in ('ends', 'tooth_layer', 'dest_layer', 'tooth_dir', 'stub_dir')}
-    side.update(nets=names, chi=int(plan['chi']), pages_first=False, escape=True,
-                ends_model={k: {} for k in ('over', 'load', 'x', 'front')})
-    # (the blocked fronts the model chose, for the rounds' solves as for the model's own check: bus_plan)
-    side['ends_model']['front'] = {n: v for n, v in (plan.get('front') or {}).items() if n in names}
-    # (a bus to SEVERAL PARTS: each net's own part, as the bus's own fanout writes it -- the berths' box of each part
-    # by itself. With none, the round's feedback and its ends' repair read ONE box round every part's berths, the
-    # gap between the parts in it: a finding out between two parts was read as at the berths, a loop stopped for
-    # its ends on findings its solve had still to answer, and the model was told of pairs of ends never crowded
-    # together)
-    parts_ = [r_ for r_ in dest.split('+') if r_]
-    if len(parts_) > 1:
-        side['dest_of'] = {}
-        for nm in names:
-            ps_ = [p_ for p_ in byname[nm][1].pads if p_.component_ref in parts_]
-            if ps_:
-                e_ = plan['ends'][nm][1]
-                side['dest_of'][nm] = min(ps_, key=lambda p_: math.hypot(p_.global_x - e_[0],
-                                                                         p_.global_y - e_[1])).component_ref
-    # (the cuts the model read the ends at, and a group's ways in: the frame takes the ones it is given)
-    for k in ('dest_cut', 'src_cut', 'dest_entry', 'ends_at'):
-        if plan.get(k) is not None:
-            side[k] = plan[k]
-    if len(parts_) > 1:
-        side['dest_of'].update(plan.get('ends_at') or {})
-    if plan.get('held_layers') is not None:     # (the lanes whose ends' layers stay the model's: layers_free)
-        side['held_layers'] = [n for n in plan['held_layers'] if n in names]
-    if plan.get('end_layers'):                  # (the layers each end has room on: bus_plan)
-        side['end_layers'] = {n: plan['end_layers'][n] for n in names if n in plan['end_layers']}
-    with open(out_path[:-len('.kicad_pcb')] + '.plan.json', 'w', encoding='utf-8') as f:
-        json.dump(side, f, indent=1)
-    by = collections.Counter((('tooth', 'berth')[k_], side[('tooth_layer', 'dest_layer')[k_]][n]) for n in names
-                             for k_ in (0, 1))
-    log(f'group ends: {len(names)} nets to {dest}, each end as the group\'s model laid it on '
-        f'{os.path.basename(base)} -- nothing fanned out, no end chosen')
-    log(f'  plan model (the group\'s ends): {gb.get("crossings")} crossings, {gb.get("changes")} lanes changing layer; '
-        + ', '.join(f'{e_} {L_} {n_}' for (e_, L_), n_ in sorted(by.items())))
-    sp, far, stops = fp.fanout_audit(out_path, names, dest)
-    if sp or far or stops:
-        held = fp.set_aside_refused(out_path, sp, far, stops)
-        log(f'REFUSED by the fanout audit: {fp._audit_line(sp, far, stops)} -- the board set aside as '
-            f'{os.path.basename(held)}')
-        return 3
-    log('fanout audit: clean')
-    return 0
 
 
 def main():
@@ -663,11 +553,10 @@ def main():
     with awx_settings.given(genv):
         import rules as _rules
         _rules.install_defaults()
-        import whole_ends as we
         import escape_moves as em
         from kicad_parser import parse_kicad_pcb
         import fanout_from_plan as fp_
-        we.FRONT_REACH = fp_.PAIR_EXIT_REACH = EXIT_REACH       # (this run's alone: a single's front, a pair's)
+        fp_.PAIR_EXIT_REACH = EXIT_REACH       # (this run's alone)
         # ---- THE BOARD PREPARED, on a copy (OUT/prepared.kicad_pcb), which is then the board the field is laid on
         with contextlib.redirect_stdout(io.StringIO()):
             pcb0 = parse_kicad_pcb(board)

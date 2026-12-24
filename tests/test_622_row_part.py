@@ -13,9 +13,7 @@ On parts stood in for (pads alone):
    the pad's centre to half a pitch past the pads' outer ends; its clearance asked from the pad's outer end on (a
    model's disc round the exposed pad that reaches a pad's inner end refuses nothing), and none where that is not clear;
 4. a ONE-ROW part whose body's pads are under the mounting-tab size (a card socket): its pin line is its row, out away
-   from its body, a two-row pack not read so; with Inward, vias in the strip behind its pins, inside its body, and a
-   via IN a pin the via fits in, out on another layer toward the body's side -- never in a pin narrower than the via,
-   nor in a QFN's pad, and neither for a row facing its source;
+   from its body, a two-row pack not read so; turned from a source behind its body, not from one in front;
 5. whole_frame.group_of_one: a single row turned from the source (its lanes under the body to their pins) is a group
    of one, one facing the source is not, and a QFN is whatever the source;
 6. a card's own EDGE FINGERS (connect pads, no other copper, the origin on their line, one finger shorter and its
@@ -136,25 +134,6 @@ check(em._two_rows(near.pads) is None and em._two_rows(odd.pads) is None and em.
 check(em.turned_from(sk, (25.0, 3.0)) and not em.turned_from(sk, (-20.0, 3.0))
       and not em.turned_from(sk, (0.5, 30.0)) and not em.turned_from(qfn(), (25.0, 3.0)),
       '4: turned from a source behind its body; not one in front, not one beside its line, not a QFN')
-iw = em.Inward('right', 0.25, 0.09, 0.0762, turned=True)
-pin = sk.pads[3]
-ms = em.enumerate_moves(pin, gs, ['F.Cu', 'In1.Cu', 'B.Cu'], lambda p, q, L: True, lambda s, L: True, row_inward=iw)
-inner = [m for m in ms if m.inner and m.kind == 'dogbone']
-check(inner and all(m.site[0] > 0.55 for m in inner), f'4: vias inside the body, behind the pins: {inner[:2]}')
-vip = [m for m in ms if m.kind == 'via_in_pad']
-check(vip and all(m.site == (pin.global_x, pin.global_y) and m.layer != 'F.Cu' and m.direction == 'right'
-                  for m in vip), f'4: the via in the pin, out on another layer toward the body\'s side: {vip}')
-big = em.enumerate_moves(pin, gs, ['F.Cu', 'In1.Cu', 'B.Cu'], lambda p, q, L: True, lambda s, L: True,
-                         row_inward=em.Inward('right', 0.8, 0.09, 0.0762, turned=True))
-check(not [m for m in big if m.kind == 'via_in_pad'], '4: no via in a pin narrower than the via')
-qm = em.enumerate_moves(fp.pads[0], g, ['F.Cu', 'B.Cu'], clear, lambda s, L: True,
-                        row_inward=em.Inward('right', 0.25, 0.09, 0.0762, turned=True))
-check(not [m for m in qm if m.kind == 'via_in_pad'], '4: a QFN (rows round its edge) takes no via in a pad')
-fac = em.enumerate_moves(pin, gs, ['F.Cu', 'In1.Cu', 'B.Cu'], lambda p, q, L: True, lambda s, L: True,
-                         row_inward=em.Inward('left', 0.25, 0.09, 0.0762, turned=False))
-check(not [m for m in fac if m.inner or m.kind == 'via_in_pad'],
-      f'4: a row FACING its source (its lanes leave by its own face) takes neither: {fac}')
-
 # 5. the frame's group of one: a single row TURNED FROM the source (the source on its body's side) -- its lanes under
 # the body to their pins -- and not one facing it
 import whole_frame as wf  # noqa: E402
@@ -192,7 +171,6 @@ with tempfile.TemporaryDirectory() as tmp:
     check(em.grid_of(pi.footprints['J1'], pi).out is None, '6: the same part inside the board: no edge, no way out told')
 
 print('row part: ' + ('FAIL' if fails else 'PASS: a QFN found, its grid on its rows\' copper, one straight escape a pad '
-                                          'checked from its outer end; a socket\'s one row read past its body\'s pads, with vias behind and in its '
-                                          'pins, a group of one turned from its source; a '
+                                          'checked from its outer end; a socket\'s one row read past its body\'s pads, a group of one turned from its source; a '
                                           'card\'s edge fingers out away from the board\'s edge'))
 sys.exit(1 if fails else 0)

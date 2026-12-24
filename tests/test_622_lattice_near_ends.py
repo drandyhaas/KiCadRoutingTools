@@ -297,8 +297,8 @@ with tempfile.TemporaryDirectory() as td:
     env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     for ref in BUS:
         step([os.path.join(ROOT, 'awx', 'route_bus.py'), inp, os.path.join(td, f'{ref}.kicad_pcb'), '--src', 'U1', '--dest', ref,
-              '--rounds', '1', '--inproc', '--clearance-ceiling', '0.1', '--fanout-track-width', '0.1', '--track-width', '0.1',
-              '--via-size', '0.45', '--via-drill', '0.2'], {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps},
+              '--inproc', '--clearance-ceiling', '0.1', '--fanout-track-width', '0.1', '--track-width', '0.1',
+              '--via-size', '0.45', '--via-drill', '0.2'], {**env, 'ENDS_CAPTURE': caps},
              os.path.join(caps, f'{ref}.ends.pkl'))
     step([os.path.join(ROOT, 'awx', 'group_ends.py'), caps, grp, f'--board={inp}'], env, os.path.join(grp, 'group.json'))
     with open(os.path.join(grp, 'group.json')) as f:

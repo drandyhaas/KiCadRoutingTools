@@ -6,7 +6,7 @@ lanes_of, repair_ends, leadin_vias; awx/ends_padvia.py reads its lane's net the 
   python3 tests/test_622_lane_names_slash.py
 
 coherent_nets.net_keys names a net by its last path part where no other net's name ends in that part, else whole:
-with SEL on the board, GRP/SEL is the lane 'GRP/SEL'. whole_feedback joins a finding's lanes with '/', and
+with SEL on the board, GRP/SEL is the lane 'GRP/SEL'. ends_findings joins a finding's lanes with '/', and
 the repair split that token at every '/': a finding on GRP/SEL named the lanes GRP and SEL, the repair found
 no row of either, moved nothing, and the lane shipped open. The lead-in vias keyed the board's nets by their last part
 alone, so GRP/SEL and SEL were one key, and the lane was looked up as the other net.

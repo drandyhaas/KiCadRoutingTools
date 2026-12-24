@@ -20,7 +20,7 @@ until one leaves the board clean; the fewest nets open, then violations, then ba
 5. ...a rung with no result is passed over: the next is routed, and the best one stands;
 6. ...and where no rung does better, the sizes asked for stand;
 8. the CLI takes --escalation with the policies route.py takes;
-9. a group whose ends model found a bus NO ROOM at its sizes -- nothing routed -- is the rungs' to
+9. a group whose ends found a bus NO ROOM at its sizes -- nothing routed -- is the rungs' to
    answer all the same: each rung told the rungs below it, its record's result none;
 10. a rung's outputs are its own: an earlier run's rung files in the same place are removed before the rung runs;
 11. a group a bus of which wrote no board (its nets are in no grade) has no result;
@@ -34,7 +34,7 @@ until one leaves the board clean; the fewest nets open, then violations, then ba
     board, the others kept; the rung's summary is the whole group's, graded whole against the board the group came
     in with; a rung that did worse does not stand; of two results with as many
     nets open, the one with fewer buses left to route again stands; every bus open, the whole group again;
-17. the board a failed bus's ends model is captured on: the kept board without the copper inside its ball arrays
+17. the board a failed bus is captured on: the kept board without the copper inside its ball arrays
     that the group's input has not;
 19. THE ROUTER BEFORE THE ESCALATION (router_first): a group whose every open net is one its lay left at a small
     part, or a single net between ball arrays (bus_leftovers), nothing walled and no violation, is the router's
@@ -122,8 +122,8 @@ class Runs:
     def __init__(self, results):
         self.results, self.sizes, self.below, self.active = list(results), [], [], []
 
-    def route_grouped(self, board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
-                      feedback_rounds=0, t0=None, rungs_below=None, **sizes):
+    def route_grouped(self, board, out, buses, k=None, inproc=False, log=print, json_out=None,
+                      t0=None, rungs_below=None, **sizes):
         import rules as _rules
         self.sizes.append(sizes)
         self.below.append(rungs_below)
@@ -146,7 +146,7 @@ def escalated(td, base, results):
     json.dump(base, open(js, 'w'))
     nb = Runs(results)
     with under('fab'):
-        got = rb._escalated(BOARD, out, js, 0, dict(base), [('U1', 'U2')], None, 1, False, quiet, 0, nb, SIZES)
+        got = rb._escalated(BOARD, out, js, 0, dict(base), [('U1', 'U2')], None, False, quiet, nb, SIZES)
     return got, nb, out, js
 
 
@@ -334,8 +334,8 @@ class BusRuns(Runs):
         super().__init__(results)
         self.td, self.buses, self.boards, self.caps = td, [], [], []
 
-    def route_grouped(self, board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
-                      feedback_rounds=0, t0=None, rungs_below=None, capture_board=None, **sizes):
+    def route_grouped(self, board, out, buses, k=None, inproc=False, log=print, json_out=None,
+                      t0=None, rungs_below=None, capture_board=None, **sizes):
         self.sizes.append(sizes)
         self.buses.append([d_ for _s, d_ in buses])
         self.boards.append((board, copper(board)))
@@ -377,7 +377,7 @@ def by_bus(td, base_open, results):
     rb.board_grade = grade_
     try:
         with under('fab'):
-            got = rb._escalated(BOARD, out, js, 0, dict(sj), GRP, None, 1, False, quiet, 0, nb, SIZES)
+            got = rb._escalated(BOARD, out, js, 0, dict(sj), GRP, None, False, quiet, nb, SIZES)
     finally:
         rb.board_grade = real
     return got, nb, out, graded
@@ -430,7 +430,7 @@ with tempfile.TemporaryDirectory() as td:
     check('16. every bus open: the whole group again, on the board it came in with',
           nb.buses == [['A', 'B', 'C']] and nb.boards[0][0] == BOARD and nb.caps == [None], nb.buses)
 
-# 17. the board a failed bus's ends model is captured on
+# 17. the board a failed bus is captured on
 with tempfile.TemporaryDirectory() as td:
     from kicad_parser import parse_kicad_pcb  # noqa: E402
     import contextlib  # noqa: E402
@@ -509,10 +509,10 @@ with tempfile.TemporaryDirectory() as td:
 
     def lay(board, out_, buses, *a, **kw):
         shutil.copy(board, out_)
-        json.dump(SJ20[0], open(kw.get('json_out') or a[4], 'w'))
+        json.dump(SJ20[0], open(kw.get('json_out') or a[3], 'w'))
         return 0, []
 
-    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, **kw):
+    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, sizes_, **kw):
         calls.append(('router', kw.get('lay_again', True), sorted(n for r_ in router_ for n in r_['names'])))
         return out_, js_, 0, ROUTER20[0], {'group': grp_[0][0], 'nets': 0}
 

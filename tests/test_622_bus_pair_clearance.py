@@ -15,11 +15,7 @@ own resolver:
      track with one end inside split at the box's edge), in the file's own dialect, one block, idempotent, an item
      already in another group left there;
   5. where the lanes hold a pair: outside the fields' boxes (pair_rules.field_boxes: the escape boxes where a group
-     lifts the rule, else each array's lattice), the table read by a lane's net name or its last path part;
-  6. the strip lines (fanout_from_plan.row_pair_lines): a lane passing the other row's stubs of another kind gets lines
-     placed from the rule values -- off the stub ends by a track, the pair's clearance and the chooser's hair, each
-     next a track, the run's clearance and the hair on, none past its own row's edge less a clearance and half a
-     track -- and none without a table, or where no pin of the other row asks more.
+     lifts the rule, else each array's lattice), the table read by a lane's net name or its last path part.
 Synthetic boards and parts only.
 
     python3 tests/test_622_bus_pair_clearance.py
@@ -211,48 +207,12 @@ def lanes_hold(td):
     check('no table in the run\'s rules: no view', pr.pair_view(rules.Rules()) is None)
 
 
-def strip_lines():
-    print('6. the strip lines, placed from the rule values')
-    from types import SimpleNamespace as NS
-    import fanout_from_plan as ff
-    import escape_moves as em
-    import braid as te
-    import source_realize as sr
-    import rules
-    import pair_rules as pr
-    pad = lambda x, y, n: NS(global_x=x, global_y=y, size_x=0.5, size_y=2.4, pad_type='smd',   # noqa: E731
-                             net_id=1 if n else 0, net_name=n)
-    near = [pad(i * 0.8, 6.75, n) for i, n in enumerate(['S1', 'S2', 'F1', 'F2'])]
-    far = [pad(i * 0.8, 2.75, n) for i, n in enumerate(['F3', 'F4', 'F5', 'F6'])]
-    fp = NS(pads=near + far)
-    pv = pr.PairView({'base': 0.127, 'kinds': {'S1': 0, 'S2': 0, 'F1': 1, 'F2': 1, 'F3': 1, 'F4': 1, 'F5': 1, 'F6': 1},
-                      'values': {'track/track': [[0.127, 0.6], [0.6, 0.127]], 'track/via': [[0.127] * 2] * 2,
-                                 'via/via': [[0.127] * 2] * 2}, 'rules': {}})
-    lines = ff.row_pair_lines(fp, near[0], 'S1', pv)
-    hair = rules.HUG_OVER + rules.active().grid / 2
-    stub = 2.75 + 1.2 + te.VIA_SIZE / 2 + sr.FAN_CLEAR
-    first = stub + sr.FAN_TRACK + sr.FAN_CLEAR + (0.6 - 0.127) + hair
-    bound = 6.75 - 1.2 - sr.FAN_TRACK / 2 - sr.FAN_CLEAR
-    want = []
-    y = first
-    while y <= bound + 1e-9:
-        want.append(round(y, 6))
-        y += sr.FAN_TRACK + sr.FAN_CLEAR + hair
-    check('the ordinary pin\'s lines: off the stub ends by a track, the pair and the hair; each next a track, the '
-          'clearance and the hair; none past its own row\'s edge', bool(want) and lines == tuple(want),
-          f'{lines} v {want}')
-    check('a pin the other row asks no more of: no line', ff.row_pair_lines(fp, near[2], 'F1', pv) == ())
-    check('no table: the menus\' strip as it was (no line offered)',
-          em.Inward('down', 0.4, 0.127, 0.127).pair_lines == ())
-
-
 def main():
     td = tempfile.mkdtemp(prefix='bus_pairs_')
     try:
         table_and_sizes(td)
         escape(td)
         lanes_hold(td)
-        strip_lines()
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{'FAIL' if failures else 'PASS'}: {len(failures)} failure(s)")

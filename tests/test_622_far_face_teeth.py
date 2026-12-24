@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """A tooth on the SOURCE's far face -- the face turned away from the destination (whole_frame.tooth_face / src_cut /
-lead_ins, whole_ends.FAR_TOOTH).
+lead_ins).
 
   python3 tests/test_622_far_face_teeth.py
 
 A pinout can put a bus's balls beside the source's far face, where the only way out is that face (sdi_mipi_conv's SDI
 bus on U11). The whole route takes such a lane round the source's corner on a LEAD-IN to a start beside the side face,
-and the ends model prices the tooth past any via count, so it is chosen only by a lane with no other way out. This
+and such a tooth is only for a lane with no other way out. This
 pins, on a 10 x 10 source box (y down: north is y = 0):
 
 1. a tooth's face is the one its escape leaves by, where the escape runs along an axis -- an exit past the north face
@@ -19,11 +19,11 @@ pins, on a 10 x 10 source box (y down: north is y = 0):
    far face and along the side face, each ending outside the box beside its side face -- and they go round copper in
    their way (a part's pad beside the far face, on a lead-in's layer: out past it, its bar clear; on another layer it
    is passed over);
-5. END TO END (about 15 s): synth_bus's wind_sorted_e2 routed REVERSED -- its two far-face lanes now at the SOURCE --
-   on three routing layers lays every lane, connected and DRC-clean, in one round. Its bench must carry far-face teeth
+5. END TO END, the bus step: synth_bus's wind_sorted_e2 routed REVERSED -- its two far-face lanes now at the SOURCE --
+   on three routing layers lays every lane, connected and DRC-clean. Its bench must carry far-face teeth
    (a tooth escaping away from the destination), or it exercises nothing (BROKEN TEST);
 6. END TO END, a cap beside the far face where the lead-ins run (synth_bus --part c0402@de: on the side they go round):
-   every lane laid, connected and DRC-clean, in one round (a lead-in laid through it had left a lane open).
+   every lane laid, connected and DRC-clean (a lead-in laid through it had left a lane open).
 """
 import json
 import math
@@ -123,103 +123,42 @@ check(Lo == L, 'a pad on another layer: passed over, the lead-ins as without it'
 
 
 # 5. end to end
-def end_to_end():
+def end_to_end(n, part=()):
     try:
         import ortools  # noqa: F401
     except ImportError as exc:
-        print(f'SKIP (5): needs ortools ({exc})')
-        return
-    import synth_bus as sb
-    layers = ','.join(sb.layer_names(3))
-    e = {k_: v_ for k_, v_ in os.environ.items()}
-    e.update(ROUTE_LAYERS=layers)
-    with tempfile.TemporaryDirectory() as td:
-        raw, bench, turned = (os.path.join(td, f) for f in ('raw.kicad_pcb', 'bench.kicad_pcb', 'turned.kicad_pcb'))
-        # (the source SD1, the array whose far column the --ring-e lanes leave by)
-        for cmd in (['synth_bus.py', raw, '--k', '12', '--copper', '4', '--dst-cols', '8', '--closed', '--ring-n', '3',
-                     '--ring-s', '3', '--ring-e', '2'], ['make_bench.py', raw, 'SD1', 'SU1', bench]):
-            r = subprocess.run([sys.executable] + cmd, cwd=AWX, capture_output=True, text=True, timeout=600, env=e)
-            if r.returncode != 0:
-                raise SystemExit(f'BROKEN TEST: {cmd[0]} failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
-        from kicad_parser import parse_kicad_pcb
-        import contextlib
-        import io
-        with contextlib.redirect_stdout(io.StringIO()):
-            pcb = parse_kicad_pcb(bench)
-        names = sorted({p.net_name.split('/')[-1] for p in pcb.footprints['SU1'].pads if p.net_id}
-                       & {p.net_name.split('/')[-1] for p in pcb.footprints['SD1'].pads if p.net_id})
-        # (the chain runs in the flow frame: source to destination along +x)
-        r = subprocess.run([sys.executable, 'flow_frame.py', 'quarter', bench, 'SU1', ','.join(names)], cwd=AWX,
-                           capture_output=True, text=True, timeout=300, env=e)
-        k_, cx, cy = r.stdout.split()[-3:]
-        r = subprocess.run([sys.executable, 'flow_frame.py', 'turn', bench, turned, k_, cx, cy], cwd=AWX,
-                           capture_output=True, text=True, timeout=300, env=e)
-        if r.returncode != 0:
-            raise SystemExit(f'BROKEN TEST: flow_frame turn failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
-        import shutil
-        for x in ('kicad_pro', 'ladder.txt'):
-            if os.path.isfile(bench[:-len('kicad_pcb')] + x):
-                shutil.copy(bench[:-len('kicad_pcb')] + x, turned[:-len('kicad_pcb')] + x)
-        run = os.path.join(td, 'run')
-        r = subprocess.run([sys.executable, 'whole_route.py', '12', run, '1'], cwd=AWX, capture_output=True, text=True,
-                           timeout=1800, env=dict(e, BASE=turned, DEST='SU1'))
-        side = os.path.join(run, 'r1', 'fo.plan.json')
-        if not os.path.isfile(side):
-            raise SystemExit(f'BROKEN TEST: one round laid no fanout:\n{r.stdout[-2000:]}{r.stderr[-2000:]}')
-        plan = json.load(open(side))
-        far_ = sorted(n for n, d in plan.get('tooth_dir', {}).items() if tuple(d) == (-1, 0) or tuple(d) == (-1.0, 0.0))
-        if not far_:
-            raise SystemExit(f'BROKEN TEST: the reversed bench carries no far-face tooth: {plan.get("tooth_dir")}')
-        print(f'  far-face teeth: {far_}; the source cut {plan.get("src_cut")}')
-        whole = [ln for ln in r.stdout.splitlines() if ln.startswith('WHOLE')]
-        w = dict(re.findall(r'(\w+)=(\S+)', whole[-1])) if whole else {}
-        print(f'  {whole[-1] if whole else "no grade line"}')
-        check(not any('far face' in ln and 'REFUSED' in ln for ln in r.stdout.splitlines()),
-              'the fanout audit refuses no far-face tooth')
-        check(w.get('connected') == '1' and w.get('drc') == '0' and w.get('open') == '0'
-              and w.get('lanes', '').split('/')[0] == w.get('lanes', '/').split('/')[-1] == '12',
-              f'every lane laid, connected and DRC-clean in one round: {w}')
-        check(plan.get('src_cut') is not None, 'the ends model\'s source cut rides the sidecar (src_cut)')
-
-
-def end_to_end_cap():
-    try:
-        import ortools  # noqa: F401
-    except ImportError as exc:
-        print(f'SKIP (6): needs ortools ({exc})')
+        print(f'SKIP ({n}): needs ortools ({exc})')
         return
     import synth_bus as sb
     e = dict(os.environ, ROUTE_LAYERS=','.join(sb.layer_names(3)))
     with tempfile.TemporaryDirectory() as td:
-        raw, out = os.path.join(td, 'raw.kicad_pcb'), os.path.join(td, 'out.kicad_pcb')
+        raw = os.path.join(td, 'raw.kicad_pcb')
+        # (the source SD1, the array whose far column the --ring-e lanes leave by)
         r = subprocess.run([sys.executable, 'synth_bus.py', raw, '--k', '12', '--copper', '4', '--dst-cols', '8',
-                            '--closed', '--ring-n', '3', '--ring-s', '3', '--ring-e', '2', '--part',
-                            'c0402@de:1.0:2.4:F:v'], cwd=AWX, capture_output=True, text=True, timeout=600, env=e)
+                            '--closed', '--ring-n', '3', '--ring-s', '3', '--ring-e', '2', *part], cwd=AWX,
+                           capture_output=True, text=True, timeout=600, env=e)
         if r.returncode != 0:
             raise SystemExit(f'BROKEN TEST: synth_bus failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
-        r = subprocess.run([sys.executable, 'route_bus.py', raw, out, '--src', 'SD1', '--dest', 'SU1',
-                            '--rounds', '1', '--inproc', '--clearance', '0.1', '--track-width', '0.127',
-                            '--fanout-track-width', '0.1', '--via-size', '0.25', '--via-drill', '0.15', '--keep-work'], cwd=AWX,
-                           capture_output=True, text=True, timeout=1800, env=e)
+        rc, got, _run = sb.step(raw, td, src='SD1', dest='SU1', env=e, timeout=1800)
+        log = open(os.path.join(td, 'run.log')).read()
         side = os.path.join(td, 'out.bus', 'SD1-SU1.bus', 'group', 'group.json')
         if not os.path.isfile(side):
-            raise SystemExit(f'BROKEN TEST: the group laid no field:\n{r.stdout[-2500:]}{r.stderr[-1500:]}')
+            raise SystemExit(f'BROKEN TEST: the group laid no field:\n{log[-3000:]}')
         plan = json.load(open(side))['buses']['SU1']['plan']
-        far_ = [n for n, d in plan.get('tooth_dir', {}).items() if tuple(d) in ((-1, 0), (-1.0, 0.0))]
-        cut_ = plan.get('src_cut')
+        far_ = sorted(n_ for n_, d in plan.get('tooth_dir', {}).items() if tuple(d) in ((-1, 0), (-1.0, 0.0)))
         # (the cap must stand on the side the far-face lanes go round, or it tests nothing: the turned frame puts the
         # board's south at the frame's north, so a far tooth north of the cut in the frame goes round the cap's side)
-        if not far_ or cut_ is None:
-            raise SystemExit(f'BROKEN TEST: no far-face teeth or no cut: {far_} {cut_}')
-        bus = [ln[ln.index('BUS '):] for ln in r.stdout.splitlines() if ' -- BUS ' in ln]
-        w = dict(re.findall(r'(\w+)=(\S+)', bus[-1].split('|')[-1])) if bus else {}
-        print(f'  cap: far-face teeth {far_}; {bus[-1] if bus else "no BUS line"}')
-        check(bus and 'lanes=12/12' in bus[-1] and w.get('connected') == '1' and w.get('drc') == '0',
-              f'(6) a cap where the lead-ins run: every lane laid, connected and DRC-clean on the board: {w}')
+        if not far_:
+            raise SystemExit(f'BROKEN TEST: the reversed bench carries no far-face tooth: {plan.get("tooth_dir")}')
+        print(f'  ({n}) far-face teeth: {far_}; the source cut {plan.get("src_cut")}; on the board: {got}')
+        check(plan.get('src_cut') is not None, f"({n}) the ends' source cut rides the plan (src_cut)")
+        check(not re.search(r'REFUSED.*far face', log), f'({n}) the audit refuses no far-face tooth')
+        check(rc == 0 and got and got['k'] == 12 and not (got['open'] or got['drc'] or got['walled']),
+              f'({n}) every lane laid, connected, DRC-clean and none walled in: exit {rc}, {got}')
 
 
-end_to_end()
-end_to_end_cap()
+end_to_end(5)
+end_to_end(6, ('--part', 'c0402@de:1.0:2.4:F:v'))
 print('=' * 60)
 print(f'{len(fails)} FAILED' if fails else 'ALL PASS')
 sys.exit(1 if fails else 0)

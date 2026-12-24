@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """route_bus.py -- the bus step: an array pair's bus routed on the board as it is.
 
-    python3 route_bus.py BOARD.kicad_pcb OUT.kicad_pcb [--bus SRC:DEST ...] [--k K] [--rounds R] [--inproc]
-                         [--feedback-rounds F] [--round-edits EDITS.json] [--pack]
+    python3 route_bus.py BOARD.kicad_pcb OUT.kicad_pcb [--bus SRC:DEST ...] [--k K] [--inproc] [--pack]
                          [--clearance C] [--clearance-ceiling C] [--track-width W] [--fanout-track-width W]
                          [--via-size D] [--via-drill D] [--hole-to-hole-clearance H] [--json-out FILE]
                          [--escalation fab|board|off]
@@ -16,7 +15,7 @@ BUS (SRC:U4+U3: one source and several ends, planned and laid whole in one frame
 first, and each other's lanes leave it on a branch, whole_frame). --find prints the buses, in order, and the parts left
 to the router, each with why, then whether the full-route ways run the step (routing_defaults.BUS_STEP: which buses the
 plan skill plans it for), then the --bus line that names them, and stops. EACH SOURCE'S BUSES ARE ONE GROUP
-(negotiated_buses.route_grouped): each bus's ends model captured by itself, every bus's ends chosen in one model with
+(negotiated_buses.route_grouped): each bus read by itself (its capture), every bus's ends found by one search with
 the arrays' fanout (group_ends.py), and every bus routed on that field at the same time, their solves coupled; the
 groups in turn, each on the board the one before handed on. The lanes run on every copper layer (all_layers). A group
 that leaves the board short of clean is routed again a rung down the fab ladder (--escalation, route.py's flag and
@@ -36,13 +35,12 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
    whose partner is refused or is no lane between the arrays (half_pairs: a pair is laid whole or not at all). The
    bus's copper, if any, is stripped: the step lays both ends of every lane. The whole route names a net by its name's
    last path part, or in full where another net's name ends in that part too (coherent_nets.net_keys).
-2. SRC is fanned out for them (make_bench.fanout_source), the escapes an earlier step laid them there kept
-   (escape_blocks), the project floor stamped, and the ladder written: the plan's rivers, largest first -- or, on a
-   group's field (GROUP_ENDS), the bus's copper there is its ends and the ladder the model's order.
+2. Its ends are the group's: on the group's field (GROUP_ENDS) the bus's copper is its teeth and its berths, nothing is
+   stripped, nothing fanned out and no end chosen again; the ladder is the group's order of its nets.
 3. The board is turned into the flow frame (flow_frame.py): the quarter turn that points the pair's source-to-
    destination direction along +x, about a point on the 0.1 mm lattice, so the turn is exact both ways.
 4. The whole route (whole_route.chain) on the ladder's first K nets, the whole ladder by default.
-5. The routed board -- the whole route's best round, which never ends with nothing while it had a plan to lay -- is
+5. The routed board -- the whole route's, which never ends with nothing while it had a plan to lay -- is
    turned back into the board's own frame. A bus net the run did not route, or left open, leaves as it came: none
    of the step's copper, its own put back.
 6. It is graded there: the nets handed on connected (check_connected), no violation on a bus net and the whole
@@ -62,8 +60,8 @@ the board as it came and as routed, each refilled (kicad_exact_fill), and a spli
 <OUT stem>.bus/, beside OUT; once every bus is routed its logs, events and summaries stay and the rest goes (tidy; --keep-work keeps it).
 
 PROGRESS (bus_events.py): the step appends one JSON event a line to <OUT stem>.bus/events.jsonl (or to the file the
-BUS_EVENTS setting names) as it goes -- the buses found, each capture, each solve of the group's model and its checks,
-each bus's fanout, solve, coupled solve, loop and lay, each bus's grade, the step's end -- written by every process of
+BUS_EVENTS setting names) as it goes -- the buses found, each capture, the search of the group's ends as it runs,
+each bus's ends handed on, solve, coupled solve, loop and lay, each bus's grade, the step's end -- written by every process of
 the step, so a reader (the GUI's Bus tab) follows it while it runs. --find --json-out writes the buses found as JSON.
 
 Exits 0 whenever it writes OUT (#1738) -- the bus handed on routed, or OUT the board as it came (a bus of them left
@@ -713,8 +711,7 @@ def net_rule_width(pcb, net_id, width):
     return max([float(t['width']) for t in got] + [width])
 
 
-def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, json_out=None, settings=None,
-              feedback_rounds=0, pack=False, **sizes):
+def route_bus(board, out, src, dest, k=None, inproc=False, log=print, json_out=None, settings=None, pack=False, **sizes):
     """Route the bus between `src` and `dest` on `board`, writing `out`, at the chain's sizes (`sizes`: SIZE_ARGS,
     resolve_rules). Returns (exit code, grade line). The run's rules are installed for the step and supplied to
     every stage (rules.SETTING); the process's own are put back after. `settings` {name: value}: awx settings for
@@ -760,8 +757,7 @@ def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, 
     _rules.install(run_rules)
     try:
         with unrecorded(), bus_events.run(bus_events.work_dir(out)), step_policy(run_rules, settings):
-            got = _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out, settings,
-                         feedback_rounds)
+            got = _route(board, out, src, dest, k, inproc, log, run_rules, json_out, settings)
     finally:
         _rules.install(prev)
     # (OUT as it ships: its project's floor lowered to its copper, and the design rules' ledger of what it carries, as
@@ -783,7 +779,7 @@ def route_bus(board, out, src, dest, k=None, rounds=4, inproc=False, log=print, 
             s_['escape_group'] = esc_
             with open(sj_, 'w', encoding='utf-8') as f:
                 json.dump(s_, f, indent=1)
-    if not s_.get('ends_only') and os.path.isfile(out) and s_.get('routed'):
+    if os.path.isfile(out) and s_.get('routed'):
         # (...where a net was routed: a bus handed on as it came leaves its board's project as it came)
         try:
             s_['design_rules'] = shipped_rules(out, board, list(s_.get('routed') or [])
@@ -1114,7 +1110,7 @@ def plan_lines(plan):
             + [f"not taken {b['src']} -> {b['dest']}, {b['nets']} nets -- {b['why']}" for b in plan['left']])
 
 
-def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, inproc, log, feedback_rounds):
+def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log):
     """THE GROUP `s`'s BUSES `grp` LAID on the board `cur`, every stage of it -- its ends and lanes (route_grouped), the
     router and the supply cuts first, the fab escalation, its router buses (`router`: the step's), its supply ties and
     its pockets -- at the group's `sizes`, into WORK/TAG.kicad_pcb and the boards its stages write beside it; `board`
@@ -1130,8 +1126,8 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, 
                     work=bus_events.work_dir(step_out))
     rules0_, _pol0, rungs0_ = _ladder(cur, sizes)
     with _installed(rules0_):
-        code, _g = negotiated_buses.route_grouped(cur, step_out, grp, k, rounds, inproc, log, step_json,
-                                                  feedback_rounds, rungs_below=_below(rungs0_), **sizes)
+        code, _g = negotiated_buses.route_grouped(cur, step_out, grp, k, inproc, log, step_json,
+                                                  rungs_below=_below(rungs0_), **sizes)
     try:
         sj_ = json.load(open(step_json))
     except (OSError, ValueError):
@@ -1181,7 +1177,7 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, 
                 f'the sizes asked for, before the fab escalation')
             with _installed(_standing_sizes(cur, on_[2], sizes)[0]):
                 pre_ = _router_step(cur, on_[0], on_[1], code, on_[2], grp, rb_ + lo_, k, inproc, log,
-                                    feedback_rounds, sizes, lay_again=False)
+                                    sizes, lay_again=False)
             if _group_key(pre_[3]) == (0, 0, 0):
                 log('route_bus: the router left the group clean -- no fab escalation')
             else:
@@ -1196,8 +1192,8 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, 
     elif cut_ is not None:
         step_out, step_json, sj_ = cut_
     else:
-        step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k, rounds,
-                                                    inproc, log, feedback_rounds, negotiated_buses, sizes)
+        step_out, step_json, code, sj_ = _escalated(cur, step_out, step_json, code, sj_, grp, k,
+                                                    inproc, log, negotiated_buses, sizes)
     got, neg_g = sj_.get('buses'), sj_.get('grade')
     # (a grade whose check_drc gave no verdict -- a crash -- said so)
     log('route_bus: the group\'s ends left '
@@ -1226,7 +1222,7 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, 
         # (graded, and a way put on the field, at the sizes of the run that stands: _standing_sizes)
         with _installed(_standing_sizes(cur, sj_, sizes)[0]):
             step_out, step_json, code, sj_, rec_ = _router_step(cur, step_out, step_json, code, sj_, grp, rb_,
-                                                               k, inproc, log, feedback_rounds, sizes)
+                                                               k, inproc, log, sizes)
         recs.append(rec_)
         got = sj_.get('buses')
     elif rb_:
@@ -1284,7 +1280,7 @@ def _lay_taught(lay, work, name, env, log):
 
 
 
-def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=print, json_out=None, feedback_rounds=0,
+def route_buses(board, out, buses=None, k=None, inproc=False, log=print, json_out=None,
                 pack=False, keep_work=False, **sizes):
     """Every bus on `board` routed, `out` the board handed on: `buses` [(src, dest)] (parse_bus), else bus_plan's.
     Returns (status, grade lines): 0 when every bus was handed on routed, 1 when one or more left as it came (or none
@@ -1292,12 +1288,12 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     written (cli_exit, #1738). The summary (--json-out, default <OUT>.bus/summary.json) holds each bus's own, and the
     plan: the buses taken and not, and why.
 
-    EACH SOURCE'S BUSES ARE ONE GROUP (negotiated_buses.route_grouped): every bus's ends model captured by itself,
-    every bus's ends chosen in ONE model with the arrays' fanout (group_ends.py), every bus routed on that field at the
+    EACH SOURCE'S BUSES ARE ONE GROUP (negotiated_buses.route_grouped): every bus read by itself (its capture),
+    every bus's ends found by ONE search with the arrays' fanout (group_ends.py), every bus routed on that field at the
     same time -- a bus alone on its array a group of one. The groups in turn, each on the board the one before handed
     on; the lanes on every copper layer (all_layers). The step's progress goes to its events file (bus_events:
     BUS_EVENTS, else <OUT stem>.bus/events.jsonl), which every stage's process writes to as well. `pack` (--pack):
-    every bus's whole route packs each round's laid lanes -- the setting BUS_PACK, given to every bus's process.
+    every bus's whole route packs its laid lanes -- the setting BUS_PACK, given to every bus's process.
     A step that routed every bus leaves ONE board, OUT; of its work directory the records stay (tidy). `keep_work` (--keep-work), or a step that did not:
     everything stays, for whoever looks into it."""
     board, out = os.path.abspath(board), os.path.abspath(out)
@@ -1308,7 +1304,7 @@ def route_buses(board, out, buses=None, k=None, rounds=4, inproc=False, log=prin
     import awx_settings
     import pairs as _pairs_d
     with unrecorded(), bus_events.run(work), awx_settings.given({**awx_settings.environ(), _pairs_d.DECLARED: class_pairs_setting(board, log)}):
-        got = _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack, **sizes)
+        got = _route_buses(board, out, work, buses, k, inproc, log, json_out, pack, **sizes)
     if got[0] == 0 and not keep_work:
         tidy(work)
     return got
@@ -1388,12 +1384,12 @@ def class_spaced(run_rules, board, src, dest):
     return dataclasses.replace(run_rules, pair_space=space) if space and space > run_rules.track + run_rules.pair_gap else run_rules
 
 
-def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feedback_rounds, pack=False, **sizes):
+def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, **sizes):
     from kicad_parser import parse_kicad_pcb
     from copy_board import copy_board
     import awx_settings
     import negotiated_buses
-    bus_events.emit('step', 'start', board=board, out=out, rounds=rounds, feedback_rounds=feedback_rounds, k=k,
+    bus_events.emit('step', 'start', board=board, out=out, k=k,
                     buses=None if buses is None else [f'{s}:{d}' for s, d in buses], sizes=sizes)
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(board)
@@ -1433,8 +1429,7 @@ def _route_buses(board, out, work, buses, k, rounds, inproc, log, json_out, feed
             unheld += [dict(x_, group=s) for x_ in (sizes.get(REGION) or {}).get('not_obeyed') or ()]
 
             def lay(tag):
-                return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, rounds, inproc, log,
-                                  feedback_rounds)
+                return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log)
             # ...AND LAID AGAIN WITH WHAT ITS LAY TEACHES, where it teaches anything (_lay_taught)
             step_out, step_json, code, sj_, got, recs = _lay_taught(lay, work, name, env_, log)
             routers += recs
@@ -1585,12 +1580,12 @@ def _ladder(board, sizes):
 
 
 def _below(rungs):
-    """`rungs` as a group's ends model takes the rungs below its own sizes: [(the lanes' track, the via)]"""
+    """`rungs` as a group's ends take the rungs below its own sizes: [(the lanes' track, the via)]"""
     return [(r.track, r.via_size) for r in rungs]
 
 
 def _no_room(sj):
-    """whether a group's summary SJ is of a run whose ends model found a bus no room at its sizes, and room on a rung
+    """whether a group's summary SJ is of a run whose ends found a bus no room at its sizes, and room on a rung
     below (negotiated_buses.ENDS_NO_ROOM): nothing routed, and the rungs' to answer"""
     import negotiated_buses as nb_
     return (sj.get('ends') or {}).get('exit') == nb_.ENDS_NO_ROOM
@@ -1707,10 +1702,10 @@ def _bare_arrays(board, kept, failed, path):
     return gone[0]
 
 
-def _bus_rung(board, prev, failed, grp, out_i, json_i, k, rounds, inproc, log, feedback_rounds, nb, below, sizes_i):
+def _bus_rung(board, prev, failed, grp, out_i, json_i, k, inproc, log, nb, below, sizes_i):
     """ONE RUNG FOR THE BUSES THAT FAILED, the others kept: `prev` (the group's board that stands, its summary) with
     the buses FAILED's nets as they came (_kept: <OUT_I stem>.bus/kept.kicad_pcb), and those buses routed on it as a
-    group of their own at `sizes_i` (negotiated_buses.route_grouped: their ends model, their balls fanned out, their
+    group of their own at `sizes_i` (negotiated_buses.route_grouped: their ends, their balls' fanout, their
     lanes -- every other bus's copper the board's, as any earlier step's; their captures on that board with their
     arrays bare, _bare_arrays: kept.bare.kicad_pcb). OUT_I is the whole group's board again;
     its summary JSON_I the whole group's: every bus of GRP, the kept ones as `prev` has them, and the grade of all of
@@ -1723,7 +1718,7 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, rounds, inproc, log, f
     _kept(board, prev_out, prev_sj, failed, kept)
     bare = os.path.join(work_i, 'kept.bare.kicad_pcb')
     _bare_arrays(board, kept, failed, bare)
-    code_f, _g = nb.route_grouped(kept, out_i, failed, k, rounds, inproc, log, json_i, feedback_rounds,
+    code_f, _g = nb.route_grouped(kept, out_i, failed, k, inproc, log, json_i,
                                   rungs_below=below, capture_board=bare, whole=grp, **sizes_i)
     try:
         sj_f = json.load(open(json_i))
@@ -1743,7 +1738,7 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, rounds, inproc, log, f
     import negotiated_buses as nb_
 
     def nets_of(r_):
-        # (a bus that wrote no board: its nets as the rung's group model gave them, else as the run before it had
+        # (a bus that wrote no board: its nets as the rung's group had them, else as the run before it had
         # them -- graded open where nothing of its lanes is laid, never left out of the grade)
         got_ = _bus_nets(r_)
         if got_ is None and r_['dest'] in gone and field_i:
@@ -1764,7 +1759,7 @@ def _bus_rung(board, prev, failed, grp, out_i, json_i, k, rounds, inproc, log, f
     return code_i, sj_i
 
 
-def _escalated(board, step_out, step_json, code, sj, grp, k, rounds, inproc, log, feedback_rounds, nb, sizes):
+def _escalated(board, step_out, step_json, code, sj, grp, k, inproc, log, nb, sizes):
     """(OUT, its summary's path, status, summary) of the group BOARD -> STEP_OUT as it stands, or escalated (route_buses:
     THE GROUP ESCALATED), each rung its own OUT and summary beside the group's, the escalation's record in the one
     that stands"""
@@ -1772,9 +1767,9 @@ def _escalated(board, step_out, step_json, code, sj, grp, k, rounds, inproc, log
     if key0 == (0, 0, 0):
         return step_out, step_json, code, sj
     if key0[0] == math.inf and not _no_room(sj):
-        # (NO GRADE -- nothing routed (no capture, a model that ended with no state), or a check with no verdict: the
+        # (NO GRADE -- nothing routed (no capture, a search that ended with no field), or a check with no verdict: the
         # step's own result, named where it happened. The rungs answer nets a routed group left open; a run with no
-        # result routed again at three more sizes was that run four times. BUT a group whose ends model found a bus
+        # result routed again at three more sizes was that run four times. BUT a group whose ends found a bus
         # NO ROOM at these sizes, and room on a rung below: that is the rungs' to answer, and it ended for them)
         return step_out, step_json, code, sj
     run_rules, policy, rungs = _ladder(board, sizes)
@@ -1818,10 +1813,10 @@ def _escalated(board, step_out, step_json, code, sj, grp, k, rounds, inproc, log
         shutil.rmtree(out_i[:-len('.kicad_pcb')] + '.bus', ignore_errors=True)
         with _installed(rr):
             if failed:
-                code_i, sj_i = _bus_rung(board, (best[2], best[5]), failed, grp, out_i, json_i, k, rounds, inproc, log,
-                                         feedback_rounds, nb, _below(rungs[i:]), sizes_i)
+                code_i, sj_i = _bus_rung(board, (best[2], best[5]), failed, grp, out_i, json_i, k, inproc, log,
+                                         nb, _below(rungs[i:]), sizes_i)
             else:
-                code_i, _g = nb.route_grouped(board, out_i, grp, k, rounds, inproc, log, json_i, feedback_rounds,
+                code_i, _g = nb.route_grouped(board, out_i, grp, k, inproc, log, json_i,
                                               rungs_below=_below(rungs[i:]), **sizes_i)
                 try:
                     sj_i = json.load(open(json_i))
@@ -3266,7 +3261,7 @@ def way_record(base, routed, name):
                             3)}
 
 
-def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, log, feedback_rounds, sizes,
+def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, log, sizes,
                  lay_again=True):
     """THE ROUTER BUSES OF A GROUP after its lay (route_buses): `router` (router_buses' entries of the group GRP, its
     leftovers', bus_leftovers, and those of the pads its lanes walled in, walled_nets) routed by route.py on the
@@ -3686,7 +3681,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         rr, sizes_l = _standing_sizes(board, sj, sizes)
         t = time.time()
         with _installed(rr):
-            code_, _g = nb.route_on_field(board, fr, out_, grp, k, 1, inproc, log, js_, feedback_rounds,
+            code_, _g = nb.route_on_field(board, fr, out_, grp, k, inproc, log, js_,
                                           settings={'GROUP_ENDS': os.path.dirname(field)}, **sizes_l)
         secs['lay'] += time.time() - t
         try:
@@ -4012,7 +4007,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     return final, js_new, lay_b['code'], sj_new, rec
 
 
-def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=None, settings=None, feedback_rounds=0):
+def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, settings=None):
     import make_bench as mb
     import flow_frame as ff
     import whole_route as wr
@@ -4095,11 +4090,11 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
             + '; '.join(f'{leg}: {why}' for leg, why in sorted(halves.items())))
     txt = open(board, encoding='utf-8').read()
     # THE GROUP'S ENDS (GROUP_ENDS=DIR, group_ends.py's output): the board is the group's field -- every array of the
-    # buses off one array fanned out as their one model chose, this bus's teeth and berths among them -- and the bus's
-    # copper on it is its ends: nothing stripped, nothing fanned out, no end chosen again (the fanout stage of each
-    # round hands the round the model's own plan, group_ends.bus_stage)
+    # buses off one array laid as their one search found it, this bus's teeth and berths among them -- and the bus's
+    # copper on it is its ends: nothing stripped, nothing fanned out, no end chosen again (bus_ends.hand_on hands the
+    # chain the group's own plan)
     group, n_cut = awx_settings.get('GROUP_ENDS'), 0
-    # (the nets the group's model ends SHORT of their pads -- a pair laid to a gather: group_ends.short_pads)
+    # (the nets the group ends SHORT of their pads -- a pair laid to a gather: group_ends.short_pads)
     short_ = {}
     if group:
         import group_ends as _ge
@@ -4123,52 +4118,13 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
         f.write(txt)
     import fanout_from_plan as fp
     fp.copy_pro(board, base)
-    # (a ROW PART at a destination -- a QFN: each pad has one escape, straight out of its row, and a decoupling cap
-    # standing across one leaves its lane no end at all; such passives are moved off the row escapes first, as the cap
-    # step moves a BGA's off its fanout: clear_row_escapes)
-    by_name_ = {nn_.name: nn_ for nn_ in pcb.nets.values() if nn_.name}
-    keep_ = {p_.component_ref for p_ in pull_pads} | {
-        q_.component_ref for n_ in names if n_ in by_name_ for q_ in by_name_[n_].pads}
-    # (THE CAPTURE, ENDS_CAPTURE: the group's search reads each net's pads, the
-    # bus's frame and a row part's escapes -- none of the source's fanout -- so the capture is written from the base
-    # board here and the run ends: lattice_capture)
-    lattice_cap = bool(not group and awx_settings.get('ENDS_CAPTURE'))
-    # (...and A PAIR'S ROOM PAST ITS STUBS' ENDS IS READ ON THE BOARD AS THE GROUP PREPARES IT: the lattice lays its
-    # ends on the group's board -- the passives beside a fine-pitch row part moved off its whole fan-out zone
-    # (group_ends.row_zone) -- where the base board here has them off the stubs and the vias at their ends alone. A
-    # pair's stub is offered only with room for the pair past its end (fanout_from_plan.pair_exit_clear), which
-    # reaches into that zone: a resistor in front of two pins, which the group's own preparation then moved aside,
-    # cost both legs of a pair their stubs for a part no longer there, and one leg was left no end. The room is read
-    # on a copy of the base prepared as the group prepares its board; the rest of the menu on the base as before)
-    room = None
-    if lattice_cap:
-        import escape_moves as em_
-        import pairs as pairs_
-        if any(em_.row_part(pcb.footprints[d]) for d in dests) and pairs_.pair_names([short(n) for n in names]):
-            import shutil
-            room = os.path.join(work, 'room.kicad_pcb')
-            shutil.copyfile(base, room)
-            fp.copy_pro(base, room)
-    for d in ([] if group else dests):
-        clear_row_escapes(base, d, names, sorted(keep_ - {src, d}), work, log)
-    if room is not None:
-        import group_ends as _ge
-        os.makedirs(os.path.join(work, 'room'), exist_ok=True)
-        moved_ = sorted({r_ for d in dests for r_ in clear_row_escapes(
-            room, d, names, sorted(keep_ - {src, d}), os.path.join(work, 'room'), lambda *a_: None,
-            zone=_ge.row_zone)})
-        if moved_:
-            log(f'  the pairs\' room past their stubs read with {len(moved_)} passive(s) off the row parts\' fan-out '
-                f'zones, as the group prepares its board: ' + ', '.join(moved_))
-        else:
-            room = None
-    if lattice_cap:
+    # (THE CAPTURE, ENDS_CAPTURE: what the group's search reads of the bus -- its nets' pads, its frame -- written from the
+    # base board, and the run ends: lattice_capture)
+    if not group:
         import lattice_capture
-        rc_ = lattice_capture.capture(base, src, dest, names, short,
-                                      {**awx_settings.environ(), **(settings or {}), **STEP_SETTINGS,
-                                       _rules.SETTING: _rules.as_setting(run_rules),
-                                       'ROUND_EDITS_BUS': f'{src}:{dest}'}, work, log, room=room)
-        raise SystemExit(rc_)
+        raise SystemExit(lattice_capture.capture(base, src, dest, names, short,
+                                                 {**awx_settings.environ(), **(settings or {}), **STEP_SETTINGS,
+                                                  _rules.SETTING: _rules.as_setting(run_rules)}, work, log))
 
     # 2. the source fanned out, the project floor, the ladder
     log(f'  rules: clearance {te.SPEC_CLEARANCE}, track {te.TRACK}, fanout {sr.FAN_TRACK}/{sr.FAN_CLEAR}, '
@@ -4224,9 +4180,9 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     # whole_route.joint_sync, whole_joint.py: this bus's name and its flow frame's turn, and its end said)
     jsync = {'JOINT_BUS': dest, 'JOINT_TURN': f'{q},{cx},{cy}'} if awx_settings.get('JOINT_DIR') else {}
     try:
-        rc, grade = wr.chain(K, os.path.join(work, 'run'), rounds, base=frame, dest=dest, F=feedback_rounds,
+        rc, grade = wr.chain(K, os.path.join(work, 'run'), frame, dest,
                              settings={**(settings or {}), **STEP_SETTINGS, _rules.SETTING: _rules.as_setting(run_rules),
-                                       'ROUND_EDITS_BUS': f'{src}:{dest}', 'ROUND_EDITS_TURN': f'{q},{cx},{cy}',
+                                       'BUS_TURN': f'{q},{cx},{cy}',
                                        **jsync,
                                        **({'ENDS_SHORT': json.dumps(sorted(short_.values()))} if short_ else {}),
                                        # (PULLED: the pull pads read off their nets for the step, each with its net --
@@ -4286,19 +4242,6 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
         if code:
             log(f'route_bus: {why} -- {os.path.basename(out)} is the board as it came')
         return code, g
-
-    if awx_settings.get('ENDS_ONLY'):
-        # THE ENDS ONLY (a negotiation's solo run, for the bus's teeth): OUT is the round's ends board turned back --
-        # the fanout's escapes on the layers of the first plan, nothing laid past them -- and the summary names the
-        # nets with ends there as its 'routed'. Not a board to hand on: read for where the bus leaves its array
-        ends_b = os.path.join(work, 'run', 'ends.kicad_pcb')
-        if not os.path.isfile(ends_b):
-            return finish(1, f'the whole route chose no ends (exit {rc})', grade)
-        bad = ff.turn_file(ends_b, out, -q, cx, cy)
-        if bad:
-            return finish(2, 'the turn back failed: ' + '; '.join(bad[:6]), grade)
-        summary['ends_only'] = True
-        return finish(0, '', grade, routed=nets)
 
     if seq is None:
         return finish(1, f'the whole route laid nothing (exit {rc})', grade)
@@ -4890,9 +4833,8 @@ def supply_cuts(routed, board, log=print, work=None):
     (_bare_board) -- its piece holding the most of its array balls, and each of its loads beside the arrays (a
     decoupling capacitor, a feed) that piece reaches no longer within a via's reach (the pad's half diagonal, a via and
     the copper clearance) where the bare board's did. Such a load's net ships open: no later step finds a via of it a
-    place on its pour, and none of the step's other grades asks it (its net is poured, its pad no ball). With `work`,
-    the cut islands are written to <work>/supply_cuts.json, which the next round's ends model reads (group_ends
-    CUT_ISLANDS). {cut: ['REF.PAD (net)'], islands: [[layer, net name]], secs}; with no KiCad, {skipped: why}"""
+    place on its pour, and none of the step's other grades asks it (its net is poured, its pad no ball).
+    `work`: the directory its board is written in (else ROUTED's). {cut: ['REF.PAD (net)'], islands: [[layer, net name]], secs}; with no KiCad, {skipped: why}"""
     import kicad_exact_fill as kf
     import rules as _rules
     from kicad_parser import parse_kicad_pcb
@@ -4900,9 +4842,6 @@ def supply_cuts(routed, board, log=print, work=None):
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         pcb0 = parse_kicad_pcb(board)
     isl = supply_islands(pcb0)
-    sc_ = os.path.join(work, 'supply_cuts.json') if work else None
-    if sc_ and os.path.exists(sc_):
-        os.remove(sc_)
     if not isl:
         return dict(cut=[], islands=[], secs=round(time.time() - t0, 1))
     r = _rules.active()
@@ -4985,9 +4924,6 @@ def supply_cuts(routed, board, log=print, work=None):
     if cut:
         log(f'  SUPPLY LOADS CUT OFF THEIR ISLAND by the step\'s runs: {", ".join(cut)} -- on '
             + ', '.join(f'{nm.split("/")[-1]} {L}' for L, nm in islands))
-        if sc_:
-            with open(sc_, 'w', encoding='utf-8') as f:
-                json.dump(dict(islands=islands, cut=cut), f, indent=1)
     return dict(cut=cut, islands=islands, at=at, to=to, secs=round(time.time() - t0, 1))
 
 
@@ -5425,8 +5361,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     if pcut_:
         walled = dict(walled, walled=list(walled['walled']) + pcut_, pour_cut=pcut_)
     # (...and THE LOADS OF A SUPPLY ISLAND the step cut off it, supply_cuts: walled from their net as a ball walled in
-    # is -- counted with them, so the round is not clean and the next one's ends model is told the island (its file
-    # in `work`))
+    # is -- counted with them, so the bus is not clean)
     sup = supply_cuts(routed, board, log, work=work)
     if sup.get('cut'):
         walled = dict(walled, walled=list(walled['walled']) + [k_.split(' ', 1)[0] for k_ in sup['cut']],
@@ -5574,7 +5509,7 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
     answer the one taken. `grid`: the far raster's free balls asked again on the route step's own grid
     (_on_route_grid) -- the grade's question and every remedy's CHECK; False, A REMEDY'S SELECTION: the raster alone,
     the question a remedy's own way -- a way kept, a lane lifted, a via's site, measured on the raster -- can answer.
-    Selected by the grid, an ends model's field named two pads beside a transceiver walled that the chain then joined,
+    Selected by the grid, a group's field named two pads beside a transceiver walled that the chain then joined,
     and the field laid again twice for them put a bus a rung down, 2500 s more; a memory bus's ways loop kept a way
     for a capacitor the raster read free, and the plan that way changed walled six balls in the lay.
     THE FAR QUESTION IS ASKED WHEREVER THE NET'S OTHER PAD IS: the view's edge is a way out, so a ball whose net's
@@ -7975,85 +7910,6 @@ def half_pairs(pcb, names):
     return out
 
 
-def clear_row_escapes(board, ref, names, keep, work, log=print, zone=None):
-    """The movable passives beside a ROW PART `ref` (escape_moves.row_part: a QFN) moved off the bus's escapes there,
-    on `board` in place: each of `names`' pads on it has one escape, straight out of its row, and a decoupling cap
-    standing across it leaves its lane no end at all. The escapes are laid on a copy as the plan models them -- the
-    lane track grown by the braid's clearance past the rule's, as the cap step clears copper at the rule (its
-    --clearance a ceiling), and the via the plan may stand at its end (escape_moves: a row pad's stub and a via at its
-    end, the lane leaving it on any layer) --, the cap step moves the passives near `ref` off them
-    (place_fanout_clearance --near, the parts `keep` locked: a termination's, a pull's) and the poses it leaves are put
-    on `board`. `zone` (grid, direction) -> (stagger, out) or None: a fine-pitch part's FAN-OUT ZONE (group_ends.
-    row_zone) -- the stub laid `out` mm farther, a via at each of its rows -- cleared as the stub and its via are.
-    Returns the moved refs"""
-    import braid as te
-    import escape_moves as em
-    import route_layers
-    import whole_route as wr
-    import fanout_from_plan as fp
-    import awx_settings
-    from kicad_parser import parse_kicad_pcb
-    from kicad_writer import add_tracks_and_vias_to_pcb
-    with contextlib.redirect_stdout(sys.stderr):
-        pcb = parse_kicad_pcb(board)
-    foot = pcb.footprints.get(ref)
-    if foot is None or not em.row_part(foot):
-        return []
-    grid = em.grid_of(foot, pcb)
-    want = set(names)
-    layers = route_layers.escape_layers(pcb.board_info.copper_layers)
-    width = te.TRACK + 2 * max(0.0, te.CLEAR - te.SPEC_CLEARANCE)
-    tracks, vias = [], []
-    for p in foot.pads:
-        if p.net_name in want:
-            ms = em.enumerate_moves(p, grid, layers, lambda a, b, L: True, lambda q, L: True)
-            z_ = zone(grid, ms[0].direction) if zone is not None and ms else None
-            for m in ms[:1]:
-                tracks += [{'start': tuple(a), 'end': tuple(b), 'width': width, 'layer': L, 'net_id': p.net_id}
-                           for a, b, L in m.legs]
-                if z_ is not None:
-                    dx_, dy_ = em.DIRS[m.direction]
-                    e_ = tuple(m.exit_pt)
-                    tracks.append({'start': e_, 'end': (e_[0] + dx_ * z_[1], e_[1] + dy_ * z_[1]), 'width': width,
-                                   'layer': m.layer, 'net_id': p.net_id})
-                    k_ = 1
-                    while k_ * z_[0] < z_[1] - 1e-9:
-                        vias.append({'x': e_[0] + dx_ * k_ * z_[0], 'y': e_[1] + dy_ * k_ * z_[0], 'size': te.VIA_SIZE,
-                                     'drill': te.VIA_DRILL, 'layers': ['F.Cu', 'B.Cu'], 'net_id': p.net_id})
-                        k_ += 1
-            # (...and the via at its end: a decap 0.3 mm off a stub's end blocked a via end there -- a group's QFN's
-            # caps straddling its edge, in the strip where its neighbour connector's pins escape)
-            for m in [m_ for m_ in ms if m_.site is not None][:1]:
-                vias.append({'x': m.site[0], 'y': m.site[1], 'size': te.VIA_SIZE, 'drill': te.VIA_DRILL,
-                             'layers': ['F.Cu', 'B.Cu'], 'net_id': p.net_id})
-    if not tracks:
-        return []
-    tmp = os.path.join(work, f'row_escapes_{ref}.kicad_pcb')
-    with contextlib.redirect_stdout(sys.stderr):
-        add_tracks_and_vias_to_pcb(board, tmp, tracks, vias, [], net_id_to_name={i: n.name for i, n in pcb.nets.items()})
-    fp.copy_pro(board, tmp)
-    moved_board = tmp[:-len('.kicad_pcb')] + '_capped.kicad_pcb'
-    caps_log = os.path.join(work, f'caps_{ref}.log')
-    rc = wr.run([os.path.join('..', 'py_router', 'place_fanout_clearance.py'), tmp, moved_board,
-                 '--clearance', str(te.SPEC_CLEARANCE), '--near', ref] + (['--lock'] + list(keep) if keep else []),
-                awx_settings.environ(), log_path=caps_log, own_process=True)[0]
-    if rc != 0 or not os.path.isfile(moved_board):
-        log(f'  {ref}: the cap step off its row escapes exited {rc} -- the passives stay where they are')
-        return []
-    before, after = wr.footprint_poses(board), wr.footprint_poses(moved_board)
-    moved = {r_: p_ for r_, p_ in sorted(after.items()) if before.get(r_) != p_}
-    if moved:
-        got = wr.place_held(board, tmp[:-len('.kicad_pcb')] + '_held.kicad_pcb', moved)
-        if got != board:
-            import shutil
-            shutil.copyfile(got, board)
-        log(f'  {ref}: a row part -- {len(moved)} passive(s) beside it moved off its pads\' escapes: '
-            + ', '.join(moved))
-    for ln in wr.grep(caps_log, r'^(Stuck|  Unresolved)'):
-        log(f'  {ref}: caps: ' + ln.strip()[:200])
-    return sorted(moved)
-
-
 def group_buses():
     """the buses of the group this process's bus is routed in [(src, dest)], in the group's order
     (negotiated_buses.GROUP_BUSES, which gives every bus's process its whole group's) -- none for a bus by itself"""
@@ -8609,29 +8465,10 @@ def main():
                          'other). The buses off one source are one group (route_buses)')
     import routing_defaults as defaults
     ap.add_argument('--k', type=int, help="the ladder's first K nets (default: the whole ladder)")
-    ap.add_argument('--rounds', type=int, default=defaults.BUS_ROUNDS,
-                    help='rounds at most (default '
-                         f'{defaults.BUS_ROUNDS}): a group\'s, with the menus finding its ends '
-                         '(GROUP_ENDS_LATTICE=0) -- on the ball lattice, the default, a group runs one round whatever '
-                         'this says; a bus routed by itself (--src/--dest): its whole route\'s, each a draw under '
-                         'the next seed')
-    ap.add_argument('--feedback-rounds', type=int, default=defaults.BUS_FEEDBACK_ROUNDS, metavar='F',
-                    help='after each draw that leaves nets open, up to F of the rounds under its seed, the fanout '
-                         'fed what the round before found (its crowded ends, its lanes over two vias, its open nets) '
-                         'and choosing again from that round\'s board (default 0: every round a draw, but a round '
-                         'whose solve had no plan is followed by a feedback round whatever F)')
-    ap.add_argument('--round-edits', metavar='EDITS.json',
-                    help='the ROUND EDITS: what the agent driving the step asks of its rounds after looking at the round '
-                         'before, per bus and round -- {"SRC:DEST": {"2": {"ban": [{"lane": L, "end": 0}], "pin": '
-                         '[{"lane": L, "end": 1, "at": [X, Y], "layer": LAYER}], "avoid": [{"lane": L, "end": 1}], '
-                         '"pairs": [[{"lane": A, "end": 0}, {"lane": B, "end": 0}]], "cuts": [{"lane": L, "box": '
-                         '[X0, Y0, X1, Y1], "layers": [..]}], "areas": [{"poly": [[X, Y], ..], "layers": [..], '
-                         '"lanes": [..]}], "raw_cuts": {CUT FILE}, "flips": [[LANE, ISLAND]], "frame": "board"}}}: its '
-                         'ends (0 the tooth, 1 the berth) banned (that place out of the lane\'s options), pinned, '
-                         'avoided (priced) or not to be chosen together make it a feedback round from the round before '
-                         '(--rounds must reach it); its cuts and areas keep lanes off layers there, its raw cuts and '
-                         'flips seed its solve and loop. Points in the board\'s frame ("frame": "bench" the round\'s '
-                         'bench). Recorded with the step, so a replay runs the same rounds with no one looking')
+    ap.add_argument('--rounds', type=int, metavar='R', help='taken and not used (a recorded chain may have it): a group '
+                                                           'runs one round')
+    ap.add_argument('--feedback-rounds', type=int, metavar='F', help='taken and not used, as --rounds')
+    ap.add_argument('--round-edits', metavar='EDITS.json', help='taken and not used, as --rounds')
     ap.add_argument('--pack', action='store_true',
                     help='THE PACK, off by default (the setting BUS_PACK=1): after a round\'s lay each single lane is '
                          'pulled taut against its neighbour and laid again as packed octilinear copper (pack_lanes.py, '
@@ -8718,12 +8555,11 @@ def main():
         buses = [parse_bus(b) for b in a.bus] if a.bus else None
     except ValueError as e:
         ap.error(str(e))
-    if a.round_edits:
-        if not os.path.isfile(a.round_edits):
-            print(f'route_bus: no round edits file {a.round_edits}', file=sys.stderr)
-            sys.exit(2)
-        # (a setting every bus's whole route reads, its own section by its SRC:DEST -- the negotiated buses' processes too)
-        os.environ['ROUND_EDITS'] = os.path.abspath(a.round_edits)
+    # (a recorded chain's flags of the rounds a group had: taken, so that it replays, and nothing done with them)
+    gone = [f for f, v in (('--rounds', a.rounds), ('--feedback-rounds', a.feedback_rounds), ('--round-edits', a.round_edits))
+            if v is not None]
+    if gone:
+        print(f'route_bus: {", ".join(gone)}: taken and not used -- a group runs one round, its ends the search\'s')
     named = buses if buses is not None else ([(a.src, a.dest)] if a.src is not None else [])
     bad = bus_usage_errors(a.board, named) if named else []
     if bad:
@@ -8732,10 +8568,10 @@ def main():
         sys.exit(2)
     if not own:
         buses = buses if a.src is None else [(a.src, a.dest)]
-        sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.rounds, a.inproc, json_out=a.json_out,
-                                      feedback_rounds=a.feedback_rounds, pack=a.pack, keep_work=a.keep_work, **sizes)[0], a.out))
-    sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.rounds, a.inproc, json_out=a.json_out,
-                                feedback_rounds=a.feedback_rounds, pack=a.pack, **sizes)[0], a.out))
+        sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.inproc, json_out=a.json_out,
+                                      pack=a.pack, keep_work=a.keep_work, **sizes)[0], a.out))
+    sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.inproc, json_out=a.json_out,
+                                pack=a.pack, **sizes)[0], a.out))
 
 
 if __name__ == '__main__':

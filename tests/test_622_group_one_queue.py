@@ -127,10 +127,9 @@ def group(td, text, project=None):
         with open(inp[:-3] + 'pro', 'w') as fh:
             json.dump(project, fh)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
-    env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1', GROUP_ENDS_LATTICE='1')
+    env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     for j in X_OF:
-        step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, f'{j}.kicad_pcb'), '--src', 'U1', '--dest', j, '--rounds', '1',
-              '--json-out', os.path.join(td, f'{j}.json'), '--inproc'] + RULE, {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps},
+        step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, f'{j}.kicad_pcb'), '--src', 'U1', '--dest', j, '--json-out', os.path.join(td, f'{j}.json'), '--inproc'] + RULE, {**env, 'ENDS_CAPTURE': caps},
              f'the capture of the bus to {j}', os.path.join(caps, f'{j}.ends.pkl'))
     step([os.path.join(AWX, 'group_ends.py'), caps, grp, f'--board={inp}'], env, 'the group\'s ends', os.path.join(grp, 'group.json'))
     said = ''.join(open(os.path.join(grp, 'starts', f), encoding='utf-8').read() for f in sorted(os.listdir(os.path.join(grp, 'starts'))) if f.endswith('.log'))

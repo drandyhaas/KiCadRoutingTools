@@ -637,7 +637,7 @@ _MUST_RESOLVE_ON = {
     # gate, which an adversarial review called out.
     'fanout': {'exit_margin', 'extension'},
     # the bus step's own options, on the Bus tab's options panel
-    'bus': {'rounds', 'feedback_rounds', 'k', 'inproc', 'pack', 'round_edits'},
+    'bus': {'k', 'inproc', 'pack'},
 }
 
 
@@ -928,6 +928,9 @@ BUS_CLI_ONLY = {
                    "whoever looks into a run; changes no copper, and the Bus "
                    "tab's run is in a folder of its own that a later run clears",
     '--json-out': ROUTE_CLI_ONLY['--json-out'],
+    # Taken so that a recorded chain replays; the step does nothing with them.
+    **{f_: 'taken and not used: a group runs one round, its ends the search\'s'
+       for f_ in ('--rounds', '--feedback-rounds', '--round-edits')},
     # The converter REFUSES the whole command for each of these.
     '--find': "prints the buses and stops, routing nothing; the converter "
               "refuses the command",
@@ -2048,10 +2051,6 @@ _POST_PARSE_WITNESSES = (
      '--dest U2', 'no --src/--dest with it'),
     ('_bus_usage', 'route_bus.py a.kicad_pcb b.kicad_pcb --bus U1', 'SRC:DEST'),
     ('_bus_usage', 'route_bus.py a.kicad_pcb b.kicad_pcb --bus U1:U4+U3', None),
-    ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
-     '--round-edits {tmp}/missing.json', 'no round edits file'),
-    ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
-     '--round-edits {tmp}/fab.txt', None),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.json --component U1',
      'the input and the output are .kicad_pcb files'),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.kicad_pcb --component U1 '

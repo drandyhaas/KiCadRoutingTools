@@ -1,18 +1,13 @@
 #!/usr/bin/env python3
-"""Print the first K nets of the COHERENT K-ladder (k_ladder_coherent.txt).
-
-That file's own header is the point: a prefix K must never split a
-river. Taking "the first K nets by launch y" instead mixes singletons
-into small K and measures a harder problem than the campaign's -- at
-K=8 the braid emits 593 DRC violations on the launch-y prefix and 0 on
-this one."""
+"""Print the first K nets of a board's LADDER (<board stem>.ladder.txt beside it, a river a line: the order the group
+gives a bus's nets). A prefix K never splits a river: "the first K nets by launch y" instead mixes singletons into
+small K, a harder problem than the bus's."""
 import os
 import re
 import sys
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BENCH = os.path.join(HERE, 'fb_t2q_fresh.kicad_pcb')
 
 
 def net_keys(src):
@@ -82,15 +77,15 @@ def engine_filter(names, pcb):
     return [literal_net_pattern(n if n in keys else full.get(n, n)) for n in names]
 
 
-def ladder_of(board=BENCH):
-    """The ladder file for a bench board: `<board stem>.ladder.txt` beside
-    it when there is one (a second array pair carries its own rivers),
-    else the bench's `k_ladder_coherent.txt`."""
+def ladder_of(board):
+    """The ladder file of a board: `<board stem>.ladder.txt` beside it (route_bus writes a bus's)"""
     side = os.path.splitext(board)[0] + '.ladder.txt'
-    return side if os.path.exists(side) else os.path.join(HERE, 'k_ladder_coherent.txt')
+    if not os.path.exists(side):
+        raise SystemExit(f'coherent_nets: no ladder beside {board} ({side})')
+    return side
 
 
-def _rivers(board=BENCH):
+def _rivers(board):
     rivers = []
     for line in open(ladder_of(board)):
         line = line.strip()
@@ -109,8 +104,8 @@ def admissible(pcb, net):
     pair passes through: pairs.pair_waypoints -- the zynq's R20 on CK), or,
     past two ends still, a two-pad part's pad the net's own copper already
     touches (pairs.wired).
-    make_bench selects the bench's nets by it and coherent_nets keeps them,
-    so a net the bench fans out is one the ladder admits."""
+    make_bench.pair_nets selects a bus's nets by it and coherent_nets keeps them,
+    so a net the step takes is one the ladder admits."""
     import pairs as _pairs
     import rules as _rules
     keys = net_keys(pcb)
@@ -146,7 +141,7 @@ def admissible(pcb, net):
     return len(ends) == 2 and len({p.component_ref for p in ends}) == 2
 
 
-def coherent_nets(K, board=BENCH, bare_ok=False):
+def coherent_nets(K, board, bare_ok=False):
     """The first K routable nets of the coherent ladder: two-pad nets
     between two components that are fanned out on `board` (a free
     stub end exists at the source) -- or, with `bare_ok`, bare at both
@@ -174,11 +169,8 @@ def coherent_nets(K, board=BENCH, bare_ok=False):
         except AssertionError:
             if bare_ok and te.bare_lane(pcb, n, bn):
                 ok.append(n)
-    # A SHORT COUNT IS A DIFFERENT PROBLEM, and it was silent: "K51" is
-    # 48 nets here, so the human's 81 (48 nets) and 85 (51) are both
-    # right and both were in circulation for one label. Pointing --board
-    # at a ROUTED board is worse: a routed net has no free stub end, so
-    # K41 returned the 7 UNROUTED nets instead of the 41.
+    # (a short count is a different problem, and said: pointed at a ROUTED board, whose routed nets have no free stub
+    # end, it is the unrouted ones alone)
     if len(ok) < K:
         print(f'  coherent_nets: asked K={K}, {len(ok)} net(s) qualify on '
               f'{os.path.basename(board)} -- this is a {len(ok)}-net problem',
@@ -208,7 +200,9 @@ def whole_pairs(ok, K, board=''):
 
 
 if __name__ == '__main__':
-    board = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--board=')), BENCH)
+    board = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--board=')), None)
+    if board is None:
+        raise SystemExit('coherent_nets: --board=BOARD.kicad_pcb needed')
     rivers = _rivers(board)
     flat = [n for r in rivers for n in r]
     if '--checkpoints' in sys.argv:

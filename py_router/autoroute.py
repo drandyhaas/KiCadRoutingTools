@@ -1998,9 +1998,7 @@ def teeth_said(h):
 def bus_step(ch, a):
     """2a. The buses (analyze's `bus`), routed whole by route_bus on the poured
     board at the chain's sizes, as the plan skill's bus step: one call, every
-    bus it finds, at the step's default rounds (routing_defaults.BUS_ROUNDS,
-    passed so the recorded command carries it), at the chain's clearance as a
-    ceiling, or with --board-rules at bus_clearance's with the board's own
+    bus it finds, at the chain's clearance as a ceiling, or with --board-rules at bus_clearance's with the board's own
     escalation (no class clamped). Kept when it laid copper on an array it
     serves, nothing on the board it hands on refuses it (bus_shortfalls: every
     bus's process ended and named its nets, no violation added; its own nets
@@ -2021,7 +2019,7 @@ def bus_step(ch, a):
     rules_ = (['--clearance', str(bus.get('clearance') or a['clearance']), '--escalation', 'board']
               if a.get('board_rules') else ['--clearance-ceiling', str(a['clearance'])])
     out, summary, _ = ch.run('bus', [
-        '{IN}', '{OUT}', '--rounds', str(routing_defaults.BUS_ROUNDS), '--inproc', *rules_,
+        '{IN}', '{OUT}', '--inproc', *rules_,
         '--track-width', str(a['track']), '--fanout-track-width', str(a['track']),
         '--via-size', str(bus['via']), '--via-drill', str(bus['drill'])], 'bus', hold=True)
     after_it = '; the chain continues from the board before it and fans the arrays out as usual'

@@ -284,7 +284,6 @@ def main():
     #    keeps the python (a setting of the machine, not of a step).
     if settings is not None:
         from kicad_routing_plugin.tab_names import MAIN_PAGES
-        import routing_defaults as rd
         bad = []
         pages = [dlg.notebook.GetPageText(i) for i in range(dlg.notebook.GetPageCount())]
         if pages != list(MAIN_PAGES) or pages.index('Bus') != pages.index('Fanout') + 1:
@@ -292,8 +291,7 @@ def main():
         restore_dialog_settings(dlg, dict(settings, active_tab_name='Bus', active_tab=0))
         if dlg.notebook.GetPageText(dlg.notebook.GetSelection()) != 'Bus':
             bad.append("the Bus page is not restored by name")
-        want = {'rounds': 1, 'feedback_rounds': 2, 'k': 12, 'inproc': True, 'pack': True,
-                'round_edits': '/x/edits.json', 'fanout_track_width_check': True,
+        want = {'k': 12, 'inproc': True, 'pack': True, 'fanout_track_width_check': True,
                 'fanout_track_width': 0.0975, 'bus_python': '/x/python3'}
         dlg.bus_tab.set_config(want)
         saved = get_dialog_settings(dlg)
@@ -306,9 +304,7 @@ def main():
                 bad.append(f"bus options: restored {got}, want {want}")
             dlg2.reset_params_to_defaults()
             got = dlg2.bus_tab.get_config()
-            reset_want = dict(want, rounds=rd.BUS_ROUNDS, feedback_rounds=rd.BUS_FEEDBACK_ROUNDS,
-                              k=0, inproc=False, pack=False, round_edits='',
-                              fanout_track_width_check=False)
+            reset_want = dict(want, k=0, inproc=False, pack=False, fanout_track_width_check=False)
             got['fanout_track_width'] = round(got['fanout_track_width'], 4)
             if got != reset_want:
                 bad.append(f"after reset_params_to_defaults: {got}, want {reset_want}")
@@ -323,6 +319,14 @@ def main():
             if got != dict(want, pack=False):
                 bad.append(f"bus options without 'pack': restored {got}, "
                            f"want {dict(want, pack=False)}")
+            # ...and a file saved with options that are gone (the group's
+            # rounds): theirs are passed over, the rest restored.
+            restore_dialog_settings(dlg2, dict(saved, bus_options=dict(
+                saved['bus_options'], rounds=3, feedback_rounds=1, round_edits='/x/edits.json')))
+            got = dlg2.bus_tab.get_config()
+            got['fanout_track_width'] = round(got['fanout_track_width'], 4)
+            if got != want:
+                bad.append(f"bus options with the rounds' keys: restored {got}, want {want}")
         finally:
             dlg2.Destroy()
         if bad:

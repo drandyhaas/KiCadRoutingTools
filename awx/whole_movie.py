@@ -281,7 +281,7 @@ def _chain_env(round_dir, dest, bench=None):
         env.pop(k, None)
     env.update(OMP_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
                TAUT_MEMO=env.get('TAUT_MEMO', '1'),
-               BRAID_EXACT_PAGES='0', STAGE_CACHE=env.get('STAGE_CACHE', '1'),
+               STAGE_CACHE=env.get('STAGE_CACHE', '1'),
                BENCH=bench or os.path.join(round_dir, 'fo.kicad_pcb'), NETS=','.join(nets), DEST=dest)
     return env
 
@@ -1243,9 +1243,6 @@ def load_story(a):
     S.failed = [rounds[r] for r in sorted(rounds) if r < passed]
     # ---- the logs' numbers
     fo = _read(os.path.join(rd, 'fo.log'))
-    S.ends = [(m.group(1), int(m.group(3)), int(m.group(4))) for m in
-              re.finditer(r'whole ends: (on the teeth as laid|teeth moved \((\d+)\)): (\d+) vias predicted.*?(\d+) crossings', fo)]
-    S.grouped = bool(re.search(r'^group ends:', fo, re.M))      # (the ends laid before this step, by the group's search)
     llog_ = _read(os.path.join(rd, f'{S.loop_name}.log'))
     S.gate = {k: v for k, v in re.findall(r'^\s+(smooth|pairs held|snapped): (.*)$', llog_, re.M)
               if not v.startswith('LINT')}
@@ -1295,7 +1292,7 @@ def load_group(rdir, step, rec):
     own process wrote it (starts/<i>.json), the result (group.json: every bus's plan), the boards the field was laid on
     and laid (prepared.kicad_pcb, shared_field.kicad_pcb) and the step's events. The search's states are not recorded:
     they come from the search run again, watched (lattice_search). Every point turned into the bench's frame
-    (ROUND_EDITS_TURN, as whole_route.edit_frame turns a board point: G.tb)"""
+    (BUS_TURN, the quarter turn route_bus gave the bus: G.tb)"""
     gdir = ((step or {}).get('settings') or {}).get('GROUP_ENDS')
     if not gdir or not os.path.isfile(os.path.join(gdir, 'group.json')):
         return None
@@ -1305,7 +1302,7 @@ def load_group(rdir, step, rec):
     G.out = os.path.dirname(G.work)
     sys.path.insert(0, HERE)
     import flow_frame as ff
-    t_ = (((rec or {}).get('settings') or {}).get('ROUND_EDITS_TURN') or '0,0,0').split(',')
+    t_ = (((rec or {}).get('settings') or {}).get('BUS_TURN') or '0,0,0').split(',')
     q_, cx_, cy_ = int(float(t_[0])), float(t_[1]), float(t_[2])
 
     def tb(p):
@@ -2224,7 +2221,7 @@ class Film:
         self.fo_c = copper(S.fo, run)
         self.seq_c = copper(S.seq, run)
         self.human_c = copper(S.human, run) if S.human is not None else None
-        # the fanout's changes: stubs the ends model moved away (in the round's input, not in its fanout) and laid
+        # the fanout's changes: stubs moved away (in the round's input, not on its field) and laid
         self.stub_gone = minus(self.base_c[0], self.fo_c[0], _skey)
         self.stub_new = minus(self.fo_c[0], self.base_c[0], _skey)
         vkey = lambda v: (round(v[0] * 1000), round(v[1] * 1000), v[3])
@@ -4680,8 +4677,6 @@ def build_scenes(film, speed=1.0):
         neg_scene_start(film, sc)
 
     # ------------------------------------------------------------------ the ends
-    e0 = next((e for e in S.ends if e[0].startswith('on the teeth')), None)
-    e1 = next((e for e in S.ends if e[0].startswith('teeth moved')), None)
     # the wiring diagram's crossings: where each pair of lanes whose two orders disagree cross, straight from launch
     # rank to final rank (the k-th drawn from t = 0.8 + 0.16 k / n_cross)
     xa_, xb_ = film.bx(T['S_FACE']), film.bx(max(T['end'].values()))
@@ -4749,16 +4744,9 @@ def build_scenes(film, speed=1.0):
     if film.lat:
         cap_e = [(0, f'ON THE FIELD: {S.dst}\'s own whole route. Its teeth at {S.src} and its berths at {S.dst} are the '
                      'group\'s, as the field laid them: this run fans nothing out and chooses no end again.')]
-    elif S.grouped:
-        cap_e.append((0.26, 'These ends were chosen before this step, by a model that chooses the ends of every bus on '
-                            'these arrays together and lays them: this step fans nothing out and chooses no end again.'))
-    if e0 and e1:
-        cap_e.append((0.26, f'The ends model searches the fanout\'s escape menus, judged by the whole route\'s own '
-                            f'estimate: with the teeth as they were, {e0[1]} vias and {e0[2]} crossings predicted; '
-                            f'moving {e1[0].split("(")[1].rstrip(")")} teeth, {e1[1]} vias and {e1[2]} crossings.'))
-    if not S.grouped:
-        cap_e.append((0.5, f'...and every berth at {S.dst} with them. The fanout lays exactly what the model chose, and '
-                           f'it is judged as laid.'))
+    else:
+        cap_e.append((0.26, 'These ends were chosen before this step, by one search for the ends of every bus on these '
+                            'arrays together, and laid: this step fans nothing out and chooses no end again.'))
     cap_e.append((0.72, 'The ends decide the braid: the teeth\'s order round the source and the berths\' order round '
                         'the destination fix every crossing -- two lanes whose orders disagree must cross once.'))
     if film.lat:
@@ -4766,14 +4754,8 @@ def build_scenes(film, speed=1.0):
                      'field laid them; this run chooses no end again.')]
     else:
         say_e = [(0, 'Each lane leaves by a short stub, its tooth, and arrives by another, its berth.')]
-        if e0 and e1:
-            say_e.append((0.26, 'The ends model searches the fanout\'s escapes, judged by the whole route\'s own '
-                                'estimate.'))
-        elif S.grouped:
-            say_e.append((0.26, 'These ends were chosen earlier, by one model for every bus on these arrays together. '
-                                'This step keeps them.'))
-        if not S.grouped:
-            say_e.append((0.5, 'The berths are chosen with them, and the fanout lays exactly what the model chose.'))
+        say_e.append((0.26, 'These ends were chosen earlier, by one search for every bus on these arrays together. '
+                            'This step keeps them.'))
     say_e.append((0.72, f'The two orders, round the source and round the destination, fix every crossing: {n_cross:,} '
                         'pairs of lanes must cross.'))
     # (the stubs moved away fade, the new teeth and berths come in, the orders are numbered, the wiring diagram, and
@@ -5739,9 +5721,7 @@ def build_scenes(film, speed=1.0):
             'only when complete and clean with nothing waived; the lint checks what the snap promised.'),
         (0.55, 'A failing round sends its findings back -- side flips to the geometry, cuts and history (the places '
                'it was short, priced) to the solve, among them a cut for a via the geometry moved across another lane '
-               '-- and the loop runs again; ' + (
-                   'findings that stand at the ENDS stop it.' if film.lat else
-                   'trouble at the ends goes back to the fanout.')
+               '-- and the loop runs again; ' 'findings that stand at the ENDS stop it.'
                + (f' Here the loop passed in round {S.lr}: nothing went back.' if not S.failed else ''))],
         says=[(0, 'The audit checks the plan exactly as the router will get it, and the gate passes it only when it is '
                   'complete and clean.'),

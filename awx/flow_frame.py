@@ -3,7 +3,7 @@
 
 The routing lattice's symmetries are the eight poses of a square --
 four quarter turns, each with or without a mirror. The mirror half is
-the chirality frame (select_moves.PairFrame, braid.setup's turn-over);
+the chirality frame (braid.setup's turn-over);
 this is the quarter-turn half. A board is turned, as a FILE, by the
 exact quarter turn that points the pair's source-to-destination
 direction along +x, every stage of the chain runs on that file
@@ -22,9 +22,8 @@ all anchored at the origin) is its own image and a turned file turned
 back is the file. Coordinates are written as KiCad writes them (six
 decimals). Footprints turn by their placement (the stored angle runs
 the other way from the geometric turn: it goes DOWN by the turn, the
-pads' absolute angles with it), everything else by its global points --
-the same depth-aware walk as rotate_board.py, whose pose gate this
-replaces the trigonometry of. Self-verifies by re-parsing.
+pads' absolute angles with it), everything else by its global points.
+Self-verifies by re-parsing.
 
 Which pose: the centroid of the run's source pads to the centroid of
 its destination pads; the quarter turn k that makes that vector's
@@ -98,7 +97,7 @@ def quarter_of(pcb, dest, names):
 
 def turn_for_ends(pcb, src, dest, names):
     """(k, cx, cy): quarter_of's turn, unless it leaves the arrays' own pad boxes -- the source's centre to the trunk's
-    destination's, the frame the ends plan in (whole_ends) -- more beside each other than ahead; then the boxes' turn.
+    destination's, the frame the ends plan in -- more beside each other than ahead; then the boxes' turn.
     The bus's balls off to one side of a large source can point their centroid a quarter off the arrays' line, and the
     ends refuse that bench (whole_ctx's guard reads the boxes the same way for a partial run)"""
     k, cx, cy = quarter_of(pcb, dest, names)

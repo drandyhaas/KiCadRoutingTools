@@ -391,7 +391,7 @@ def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False
             without_outer_pours(src, [cu_l[0], cu_l[-1]], bare_nets)
         # (every other net with copper on the field protected for the pass: its rip ladder and its reconciliation lap
         # took a fanned ball's stub to make room for a tie, and the bus's own step then refused the field -- "no
-        # copper of its net at the end the group's model laid")
+        # copper of its net at the end the group laid")
         cu = {s.net_id for s in a.segments if not getattr(s, 'graphic', False)} | {v.net_id for v in a.vias}
         persist_protected_nets(pro_path_for_board(src), {names[i]: 'bus' for i in cu if names.get(i) and
                                                          names[i] not in want}, verbose=False)
@@ -1047,7 +1047,7 @@ def lay_beneath(board, arrays, skip=(), log=None):
     its own, away from the pad that stands under it; a ball beside it takes the site next to that pad, and no later
     step finds a way back in between the field's vias. The nets' joins are chosen together, the shortest that
     stand clear of one another and of the board's copper (the fanout plan's own model of it, braid.build_obstacles,
-    and its gates). A ball joined carries copper, and the group's model reads it served
+    and its gates). A ball joined carries copper, and the group's ends read it served
     (group_ends.served_balls). Returns {'nets': those joined, 'left': those not, 'segments', 'vias', 'secs'} --
     None with no such net"""
     import itertools

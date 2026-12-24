@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """synth_bus.py -- generated bus articles with KNOWN ANSWERS (#622).
 
-Every number in this campaign comes from ONE bench (`fb_t2q_fresh`, an H3
-to a DDR3) graded against ONE human layout, so the ladder sees
-a comparison but never an OPTIMUM. This writes bus
+A real board's bus is graded against its human layout: a comparison,
+never an OPTIMUM. This writes bus
 problems whose optimum is known by construction, so "how far off is the
 plan" becomes a number rather than a ranking.
 
@@ -15,9 +14,8 @@ What it writes: a 2-layer `.kicad_pcb` with two BGA arrays (`SU1` source,
 `SD1` destination) facing each other across a channel, K two-pad nets
 between them in a chosen PIN PATTERN, optional foreign parts, and a
 sidecar `<stem>.truth.json` carrying the planted permutation and the
-optimum computed from it. `make_bench.py` then prepares it for the chain
-exactly as it prepares a corpus pair (source fanned out, DRC floor
-stamped, coherent ladder written).
+optimum computed from it. `step` routes it with the bus step, as any
+board is routed (route_bus.py --src SU1 --dest SD1).
 
 THE TRUTH MODEL, and what it is exact for
 -----------------------------------------
@@ -88,7 +86,9 @@ from __future__ import annotations
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import math
 import os
@@ -299,8 +299,9 @@ STEP_SIZES = ('--clearance', '0.1', '--track-width', '0.127', '--fanout-track-wi
 
 def step(raw, d, src='SU1', dest='SD1', env=None, timeout=None):
     """THE BUS STEP on the generated board `raw`, its one bus named, everything it writes in directory `d` (log
-    D/run.log): (its exit, {name: value} of what is on the board it hands on -- k, open, drc, walled, vias, copper, round
-    --, the bus's own run directory). None for the values where it graded nothing"""
+    D/run.log): (its exit, {name: value} of what is on the board it hands on -- k, open, drc, walled, vias, copper, round,
+    and router, the nets of its pairs the router laid on the group's board --, the bus's own run directory). None for the
+    values where it graded nothing"""
     here = os.path.dirname(os.path.abspath(__file__))
     out, env = os.path.join(d, 'out.kicad_pcb'), dict(os.environ, **(env or {}))
     with open(os.path.join(d, 'run.log'), 'w') as fh:
@@ -313,12 +314,23 @@ def step(raw, d, src='SU1', dest='SD1', env=None, timeout=None):
             return -1, None, None
     log = open(os.path.join(d, 'run.log')).read()
     run = os.path.join(d, 'out.bus', f'{src}-{dest}.bus', 'solo', dest, 'bus.bus', 'run')
-    end = re.findall(r'on the board: (\d+) bus net\(s\) open of (\d+), drc (\d+) .*?walled (\d+)', log)
-    bus = re.findall(r'-- BUS \S+ K=\d+ round=(\d+) .*?\| on the board: vias=(\d+) copper=(\d+)mm', log)
-    if not end or not bus:
+    end = re.findall(r'on the board: (\d+) bus net\(s\) open of (\d+)(?: \([^)]*\))?'
+                     r'(?:, (\d+) router bus net\(s\) open of (\d+)(?: \([^)]*\))?)?, drc (\d+) .*?walled (\d+)', log)
+    bus = re.findall(r'-- BUS \S+ K=\d+ round=(\d+) ', log)
+    if not end or not bus or not os.path.isfile(out):
         return rc, None, run
-    return rc, dict(open=int(end[-1][0]), k=int(end[-1][1]), drc=int(end[-1][2]), walled=int(end[-1][3]),
-                    round=int(bus[-1][0]), vias=int(bus[-1][1]), copper=int(bus[-1][2])), run
+    # (its vias and copper off the board itself: the step's own line counts the lanes', and a pair the router laid has
+    # its own)
+    sys.path.insert(0, os.path.join(here, '..', 'py_router'))
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(out)
+    mine = {i for i, n in pcb.nets.items() if {src, dest} <= {p.component_ref for p in n.pads}}
+    a, k, r, rk, drc, walled = end[-1]
+    return rc, dict(open=int(a) + int(r or 0), k=int(k), router=int(rk or 0), drc=int(drc), walled=int(walled),
+                    round=int(bus[-1]), vias=sum(v.net_id in mine for v in pcb.vias),
+                    copper=round(sum(math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y) for s_ in pcb.segments
+                                     if s_.net_id in mine))), run
 
 
 def layer_names(NL):

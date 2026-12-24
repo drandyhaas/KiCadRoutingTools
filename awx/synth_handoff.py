@@ -16,7 +16,8 @@ column, mounting holes, rows of via-sized barrels, and all of it at once. The bu
 open nets, DRC, walled balls, vias -- and on the handoff itself, read off the round that laid the result (its last
 geometry):
 
-  rings  the classes the solve saw; a case with no ring lane tests nothing here, and FAILS
+  rings  the classes the solve saw; the step finds its own ends, and a case it gives no ring lane (NO RING) is graded on
+         the route alone
   gap    the largest jump between two consecutive pieces of any lane: 0 when every join is drawn
   turn   the sharpest turn of any lane, in degrees: a lane stepping past a corner and back turns near 180 (a lane
          turns 90 into a berth's stub)
@@ -24,8 +25,7 @@ geometry):
   static what it paid keeping lanes off parts (reported, not graded: a part a lane cannot be kept off goes back to
          the solve as a cut)
 
-A case PASSES when it is connected, DRC-clean, has no open net, has ring lanes, gap 0, turn under 135 and nothing
-paid on the hold. The table goes to OUTDIR/handoff.tsv (default tmp/synth_handoff); each case's files to OUTDIR/TAG.
+A case PASSES when it is connected, DRC-clean, has no open net, gap 0, turn under 135 and nothing paid on the hold. The table goes to OUTDIR/handoff.tsv (default tmp/synth_handoff); each case's files to OUTDIR/TAG.
 """
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 
@@ -124,8 +124,8 @@ CASES = [
 # berths 0.425 mm west of its facing column (dw: U west), SYN04's on V 2.0, SYN06's on 3.6; its south face's berths
 # 0.425 mm down from it (ds: U east of its west end, V down from its face), on the columns at U 1.6, 2.4, 3.2. A
 # 0402 lengthwise (h) reaches 0.75 mm either side of its middle, across (v) 0.32; so lengthwise on a row its near
-# pad stands G = U - 1.175 past a tooth's or a berth's exit (a case's _gNN: G in hundredths of a mm). G measures the case against the ends model's own front
-# (whole_ends.exit_front: the run out of an exit, 1.2 mm, a via's room 0.33 mm off copper): G < 0 the stub's own
+# pad stands G = U - 1.175 past a tooth's or a berth's exit (a case's _gNN: G in hundredths of a mm). G measures the case against an exit's front
+# (end_front.front: the run out of an exit, 1.2 mm, a via's room 0.33 mm off copper): G < 0 the stub's own
 # room taken, 0.1 none for a via, 0.35 room for just one at the exit, 0.6 and 1.0 more, 1.25 just in its reach and
 # 1.4 just out, 2.5 far
 def _g(tag, side, gs, v, more=()):
@@ -198,7 +198,7 @@ WALLS = (
 )
 CASES += WALLS
 
-# WALLS IN THE CHANNEL, past the ends model's reach (the channel runs x 1.2 .. 13.2, the board y -11.2 .. 11.2, the arrays
+# WALLS IN THE CHANNEL, past the reach of an exit's front (the channel runs x 1.2 .. 13.2, the board y -11.2 .. 11.2, the arrays
 # y -5.2 .. 5.2): the same row 2.5 mm past the teeth, mid-channel, nearly the board's height (no way round its ends), on
 # B, one on F and one on B further on (two changes a lane), 2.5 mm short of the berths, off the bus's middle, a
 # stitching row of vias (no layer answers it: round its ends), turned 45 degrees
@@ -266,8 +266,9 @@ def one(tag, K, args, outdir, timeout, copper=2):
         st = re.search(r'PAID static (\d+)', paid)
         row.update(gap=round(gap, 3), turn=round(turn, 1), hold=int(m.group(1)) if m else 0,
                    static=int(st.group(1)) if st else 0)
-    ok = (not (got['open'] or got['drc'] or got['walled']) and ("'S'" in row['rings'] or "'N'" in row['rings']) and row.get('gap', 1) < 1e-6 and row.get('turn', 180) < 135 and row.get('hold', 1) == 0)
-    return dict(row, verdict='PASS' if ok else 'FAIL')
+    ringed = "'S'" in row['rings'] or "'N'" in row['rings']
+    ok = (not (got['open'] or got['drc'] or got['walled']) and row.get('gap', 1) < 1e-6 and row.get('turn', 180) < 135 and row.get('hold', 1) == 0)
+    return dict(row, verdict='FAIL' if not ok else 'PASS' if ringed else 'NO RING')
 
 
 COLS = ('tag', 'k', 'verdict', 'rings', 'round', 'vias', 'copper', 'drc', 'open', 'walled', 'gap', 'turn', 'hold',
@@ -303,9 +304,9 @@ def main(argv=None):
         fh.write('\t'.join(COLS) + '\n')
         for r in rows:
             fh.write('\t'.join(str(r.get(c, '')) for c in COLS) + '\n')
-    n_pass = sum(r['verdict'] == 'PASS' for r in rows)
-    print(f'\n{n_pass}/{len(rows)} PASS -- {os.path.join(a.outdir, "handoff.tsv")}')
-    return 0 if n_pass == len(rows) else 1
+    n_ = {v: sum(r['verdict'] == v for r in rows) for v in ('PASS', 'NO RING')}
+    print(f'\n{n_["PASS"] + n_["NO RING"]}/{len(rows)} clean, {n_["PASS"]} of them with ring lanes -- {os.path.join(a.outdir, "handoff.tsv")}')
+    return 0 if sum(n_.values()) == len(rows) else 1
 
 
 if __name__ == '__main__':

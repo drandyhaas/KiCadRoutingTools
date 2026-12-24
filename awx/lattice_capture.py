@@ -1,31 +1,21 @@
-"""lattice_capture.py -- A BUS'S CAPTURE FOR THE LATTICE (GROUP_ENDS_LATTICE=1): the plan state the group's lattice reads
-(lattice_group: each net's two pads, the bus's frame and chirality, a row part's pads' own escapes), built on the bus's
-BASE board -- its copper stripped, its pull pads off their nets, the passives off its row parts' escapes -- with NO
-fanout of the source. A pair's room past its stubs' ends alone is read on that board with the passives where the
-group's preparation puts them (`room`): the lattice lays its ends on the group's board.
-
-The bus's own run fans its source out first (the comb, the refused balls' rescue, the passives moved off its vias, the
-split pairs planned again) and builds its plan state on that board: copper the group's ends never read -- the group
-lays every array itself -- and one to several minutes of each bus's capture. The plan state reads a net's source end
-off its copper, so here each bus ball carries A STUB OF NO REACH: a track from the ball's centre to just off its own
-pad, in memory alone (fanout_from_plan.plan_state's menus leave the run's own nets out, and the board on file has
-none of it). The frame is the bus's own (flow_frame.turn_for_ends reads the pads), so a later lay on the group's field
-reads the plan in the frame it was written in."""
+"""lattice_capture.py -- A BUS'S CAPTURE for its group's search (lattice_group): each net's two pads, the bus's frame, its
+chirality and its rivers, read on the bus's BASE board -- its copper stripped, its pull pads off their nets -- turned into
+the bus's own frame (flow_frame.turn_for_ends reads the pads), so a later lay on the group's field reads the plan in the
+frame it was written in. A net's source end is read off its copper, so each bus ball carries A STUB OF NO REACH: a track
+from the ball's centre to just off its own pad, in memory alone."""
 import contextlib
 import io
 import os
+import pickle
 
 
-def capture(base, src, dest, names, short, env, work, log=print, room=None):
-    """the capture of the bus SRC -> DEST (its nets `names`, `short` their run names) written to ENDS_CAPTURE as
-    whole_ends.choose writes it -- the plan state and the settings `env` its fanout stage would run under -- from the
-    bus's base board `base`. `room`: the base with its row parts' passives where the group's preparation puts them,
-    on which a pair's room past its stubs' ends is read (route_bus). Returns 0, or 2 where the board will not turn
-    into the bus's frame"""
+def capture(base, src, dest, names, short, env, work, log=print):
+    """the capture of the bus SRC -> DEST (its nets `names`, `short` their run names) written to ENDS_CAPTURE -- what
+    bus_state reads of the bus's base board `base`, and the settings `env` its stages would run under. Returns 0, or 2
+    where the board will not turn into the bus's frame"""
     import awx_settings
     import fanout_from_plan as fp
     import flow_frame as ff
-    import whole_ends
     from coherent_nets import by_key
     from kicad_parser import parse_kicad_pcb, Segment
     nets = [short(n) for n in names]
@@ -39,7 +29,7 @@ def capture(base, src, dest, names, short, env, work, log=print, room=None):
         return 2
     fp.copy_pro(base, frame)
     log(f'  turned into the flow frame: {q} quarter turn(s) about ({ff._fmt(cx)}, {ff._fmt(cy)})')
-    env = {**env, 'BASE': frame, 'DEST': dest, 'FANOUT_NETS': ','.join(nets), 'ROUND_EDITS_TURN': f'{q},{cx},{cy}'}
+    env = {**env, 'BASE': frame, 'DEST': dest, 'FANOUT_NETS': ','.join(nets), 'BUS_TURN': f'{q},{cx},{cy}'}
     with awx_settings.given(env):
         with contextlib.redirect_stdout(io.StringIO()):
             fpcb = parse_kicad_pcb(frame)
@@ -60,19 +50,38 @@ def capture(base, src, dest, names, short, env, work, log=print, room=None):
                 fpcb.segments.append(Segment(pad.global_x, pad.global_y, pad.global_x + d_, pad.global_y + d_, 0.05,
                                              next((l_ for l_ in pad.layers if l_.endswith('.Cu')), 'F.Cu'), nid))
                 n_stub += 1
-        fpcb_room = None
-        if room is not None:
-            frame_r = os.path.join(work, 'frame_room.kicad_pcb')
-            if not ff.turn_file(room, frame_r, q, cx, cy):
-                fp.copy_pro(room, frame_r)
-                with contextlib.redirect_stdout(io.StringIO()):
-                    fpcb_room = parse_kicad_pcb(frame_r)
         with contextlib.redirect_stdout(io.StringIO()):
-            st = fp.plan_state(fpcb, nets, pair_room=fpcb_room)
-        cap = awx_settings.req('ENDS_CAPTURE')
+            st = bus_state(fpcb, nets)
         name = ''.join(c if c.isalnum() or c in '_.-' else '_' for c in dest)
-        whole_ends._capture(os.path.join(cap, name + '.ends.pkl'),
-                            dict(st={k: v for k, v in st.items() if not callable(v)}, src_free=True, fixed=None,
-                                 seed=None, learned=None, free_teeth=None, env=awx_settings.environ()), log)
-    log(f'  the lattice\'s capture: {len(nets)} net(s), {n_stub} ball(s) given a stub of no reach, no fanout')
+        path = os.path.join(awx_settings.req('ENDS_CAPTURE'), name + '.ends.pkl')
+        with open(path + '.tmp', 'wb') as f:
+            pickle.dump(dict(st=st, env=awx_settings.environ()), f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(path + '.tmp', path)
+    log(f'  the lattice\'s capture: {len(nets)} net(s), {n_stub} ball(s) given a stub of no reach')
     return 0
+
+
+def bus_state(pcb, names):
+    """what the group's search reads of a bus's board `pcb`, in the bus's frame: its nets `names` and their full ones
+    (`launch`, `byname`), each one's two pads (`src_pad`, `dst_pad`), the source and the parts it goes to (`sref`, `dref`,
+    `dests`), its chirality (`chi`: pairs.pair_chirality) and its rivers (`buses`: the nets whose taut paths run together)"""
+    import awx_settings
+    import braid as te
+    import detect_buses as db
+    import escape_moves as em
+    import fanout_from_plan as fp
+    import pairs
+    E = fp.ends_of(pcb, names, awx_settings.get('DEST') or '')
+    kids = {E.byname[n][0] for n in names}
+    at = lambda pads: {n: (p.global_x, p.global_y) for n, p in pads.items() if p is not None}     # noqa: E731
+    chi = pairs.pair_chirality(at(E.src_pad), at(E.dst_pad), em.grid_of(pcb.footprints[E.sref], pcb).bbox,
+                               em.grid_of(pcb.footprints[E.dref], pcb).bbox)
+    # (the layer the taut paths relax against: the one the balls stand on, not F -- a board turned over)
+    layer_at = {n: next((s.layer for s in pcb.segments if s.net_id == E.byname[n][0]
+                         and min(abs(s.start_x - E.ends[n][0][0]) + abs(s.start_y - E.ends[n][0][1]),
+                                 abs(s.end_x - E.ends[n][0][0]) + abs(s.end_y - E.ends[n][0][1])) < 0.005), 'F.Cu')
+                for n in names}
+    layer = te.bundle_layer_of(layer_at)
+    paths = db.taut_paths(names, E.ends, lambda n: te.build_obstacles(pcb, E.byname[n][0], kids, layer))
+    return dict(pcb=pcb, byname=E.byname, launch={n: E.ends[n][0] for n in names}, src_pad=E.src_pad, dst_pad=E.dst_pad,
+                sref=E.sref, dref=E.dref, dests=E.dests, chi=chi, buses=db.cluster(names, paths))

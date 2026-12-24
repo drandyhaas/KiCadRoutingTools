@@ -192,22 +192,6 @@ REFUSED_TOOLS = {
         'packs the lanes an awx bus round laid, each pulled taut against its '
         'neighbour, a stage of route_bus (its --pack); the plan\'s bus step is '
         'route_bus.py, not this. Run it on the CLI'),
-    'joint_escape.py': (
-        'plans and lays one awx escape for every signal ball of an array; the '
-        'plan\'s fanout step is bga_fanout / qfn_fanout, not this. Run it on '
-        'the CLI and start the plan from its output'),
-    'baseline_freerouting.py': (
-        'routes an awx rung with Freerouting, another router; no plan step '
-        'runs it. Run it on the CLI'),
-    'make_bench.py': (
-        'builds an awx bench article from a board, not a step of the board\'s '
-        'own chain. Run it on the CLI'),
-    'human_ends_bench.py': (
-        'builds an awx bench whose ends are the human\'s, not a step of the '
-        'board\'s own chain. Run it on the CLI'),
-    'baseline_bench.py': (
-        'routes an awx bench with two other routers and the designer\'s, for '
-        'comparison, not a step of the board\'s own chain. Run it on the CLI'),
     'synth_bus.py': (
         'generates awx bus articles with known answers (#622), not a step of '
         'a board\'s chain. Run it on the CLI'),
@@ -217,23 +201,11 @@ REFUSED_TOOLS = {
     'synth_layers.py': (
         'generates awx many-layer whole-route cases (#622), not a step of a '
         'board\'s chain. Run it on the CLI'),
-    'whole_route.py': (
-        'runs the awx whole route on a bench rung end to end; the plan\'s bus '
-        'step is route_bus.py, not this. Run it on the CLI'),
-    'whole_ladder.py': (
-        'runs the awx whole route over a ladder of benches; a research driver, '
-        'not a board-chain step. Run it on the CLI'),
     'resolve_round.py': (
         'replays one awx round\'s first solve on that round\'s own files; a '
         'research driver, not a board-chain step. Run it on the CLI'),
-    'whole_compare.py': (
-        'renders an awx rung\'s routed board beside the human\'s; a research '
-        'tool, not a board-chain step. Run it on the CLI'),
-    'fanout_logdiff.py': (
-        'compares two awx fanout logs; a research tool, not a board-chain '
-        'step. Run it on the CLI'),
     'group_ends.py': (
-        'chooses the ends of every awx bus off one array in one model, a '
+        'finds the ends of every awx bus off one array in one search, a '
         'stage of route_bus; the plan\'s bus step is route_bus.py, not this. '
         'Run it on the CLI'),
     'whole_joint.py': (
@@ -657,9 +629,7 @@ TOOL_FLAG_PARAMS = {
     'bga_fanout.py': {'--diff-pair-gap': 'bga_diff_pair_gap'},
     # route_bus.py's own options: the Bus tab's controls of these names (its
     # sizes are the global rows, the shared panel's).
-    'route_bus.py': {'--rounds': 'rounds', '--feedback-rounds': 'feedback_rounds',
-                     '--k': 'k', '--fanout-track-width': 'fanout_track_width',
-                     '--round-edits': 'round_edits'},
+    'route_bus.py': {'--k': 'k', '--fanout-track-width': 'fanout_track_width'},
     # qfn_lattice.py's --escalation is the lattice's OWN (off by default), the
     # QFN panel's lattice_escalation choice -- never the routing tabs' shared
     # Escalation, which the global row targets. Its sizes are the global rows,
@@ -676,6 +646,12 @@ TOOL_APPEND_FLAGS = {
     # qfn_lattice.py's --component, repeated: the first is the step's
     # component, the rest its partners (the fanout branch splits them).
     'qfn_lattice.py': {'--component': '_lattice_components'},
+}
+
+# Per-tool flags the tool takes and does nothing with, so that a recorded
+# command replays: route_bus.py's rounds (a group runs one).
+TOOL_IGNORE_FLAGS = {
+    'route_bus.py': {'--rounds', '--feedback-rounds', '--round-edits'},
 }
 
 # Per-tool flags whose presence makes the command no plan step, with why.
@@ -744,7 +720,7 @@ def _num(v):
 # absolute against the command's recorded cwd -- what #1067 does for a cap
 # step's --intent. (--fab-overrides was carried raw: a relative override file
 # then went unread, and the replay ran at the bare tier with escalation on.)
-PATH_PARAMS = {'net_clearances_path', 'fab_overrides_path', 'round_edits'}
+PATH_PARAMS = {'net_clearances_path', 'fab_overrides_path'}
 
 
 def _long_form(argv):
@@ -833,7 +809,7 @@ def parse_command(argv, cwd=None):
                 step['params'][tool_lists[a]] = vals
             else:
                 step['params'][tool_optional_lists[a]] = vals or True
-        elif a in IGNORE_FLAGS:
+        elif a in IGNORE_FLAGS or a in TOOL_IGNORE_FLAGS.get(tool, ()):
             i += 1
             while i < len(argv) and not argv[i].startswith('--'):
                 if argv[i].endswith('.kicad_pcb'):

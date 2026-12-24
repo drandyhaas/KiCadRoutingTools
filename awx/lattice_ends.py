@@ -25,6 +25,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
         sys.path.insert(0, _p)
 import lattice_array as RE  # noqa: E402
 import change_places  # noqa: E402
+import end_front  # noqa: E402
 import numpy as np  # noqa: E402
 import route_layers  # noqa: E402
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, '..', 'rust_router')))
@@ -53,7 +54,7 @@ CHANGE = 1.0     # a lane's ends on two layers: its change of layer
 # a lane runs round the array from its exit to where it is headed, and meets a lane of another bus where the two
 # stretches overlap -- whatever layers the two leave on. Each bus's lanes' route chooses its own lanes' layers and knows
 # nothing of the other bus's, so every meeting is one more place for the solve between the buses to bring onto two
-# layers: that model's price of one clear of any via, whole_ends.X_TRUNK. And its one rule there, as prices: two
+# layers: the price of one clear of any via. And where a change of layer cannot answer: two
 # that meet ON ONE LAYER with their exits near each other round the array (group_ends.NEAR_EXITS) meet before any via
 # fits -- a change of layer with no room for it, TIGHT more; and where NEITHER HAS A VIA, on the one layer neither
 # can leave: an end that cannot be laid, priced as a front blocked with no room for a via, FRONT2)
@@ -61,8 +62,8 @@ MEET = 0.2
 # -- what an end costs the rest of the chain
 RIGID = 2.0                         # JUDGEMENT: an end the lanes' route must repair costs the via it adds there and
 #                                     as much again -- that end has no layer of its own to give
-# (THE FRONT OF AN EXIT -- its straight run out of the array on its layer, read as the standard ends model reads it,
-# whole_ends._front: blocked with room for a via before the block, FRONT; with none, FRONT2)
+# (THE FRONT OF AN EXIT -- its straight run out of the array on its layer, read by
+# end_front.front: blocked with room for a via before the block, FRONT; with none, FRONT2)
 FRONT, FRONT2 = RIGID, 50
 # ...read this far out of the exit: from the board's own sizes, 'board' -- clear through the braid's face zone, where no
 # change of layer may stand, and a via's room past it for the change (whole_solve's FACE_ZONE + VNEED: 4 x via_need +
@@ -534,7 +535,7 @@ def seg_dist(q, a, b):
 
 class Fronts:
     """what stands in front of an exit of an array, a layer: 0 clear, 1 blocked with room for a via before the block,
-    2 blocked -- the standard ends model's own reading (whole_ends._front), asked once a (layer, point) with no net
+    2 blocked (end_front.front), asked once a (layer, point) with no net
     its own, and again for a net only where that is blocked (a net's own pads are no block to it)"""
 
     def __init__(self, env, pcb, kids):
@@ -543,10 +544,9 @@ class Fronts:
         with self.given():
             import rules as _rules
             _rules.install_defaults()
-            import whole_ends
             r_ = _rules.active()
             self.front_reach = 4 * r_.via_need + r_.lane_min if FRONT_REACH == 'board' else float(FRONT_REACH)
-        self.we, self.pcb, self.kids = whole_ends, pcb, frozenset(kids)
+        self.pcb, self.kids = pcb, frozenset(kids)
         self.memo, self.n, self.t = {}, 0, 0.0
         # (a net's own pads on the board, a part: only a net with one beside an exit reads that exit otherwise than
         # the rest do)
@@ -558,22 +558,14 @@ class Fronts:
         self.reach = self.front_reach + 0.5
 
     def skip(self, st, k):
-        """the parts a lane of the bus `st` runs to from its end k: their pads no block to it (whole_ends.own_parts)"""
+        """the parts a lane of the bus `st` runs to from its end k: their pads no block to it (end_front.own_parts)"""
         with self.given():
-            return self.we.own_parts(st, k)
+            return end_front.own_parts(st, k)
 
     def ask(self, R, skip, net, L, p):
-        import types
         t_ = time.time()
-        m = types.SimpleNamespace(direction=FACE_DIR[R.face(p)], exit_pt=R.xy(p), layer=L, kind='surface')
         with self.given():
-            # (read at the lattice's own reach -- the step around it reads its own, whole_ends.FRONT_REACH as it set it)
-            was_ = self.we.FRONT_REACH
-            self.we.FRONT_REACH = self.front_reach
-            try:
-                lev = self.we._front(self.pcb, net, m, self.kids, skip)[0]
-            finally:
-                self.we.FRONT_REACH = was_
+            lev = end_front.front(self.pcb, net, FACE_DIR[R.face(p)], R.xy(p), L, self.kids, self.front_reach, skip)
         self.n += 1
         self.t += time.time() - t_
         return lev
@@ -939,7 +931,7 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     R.local = {}
     valid = lambda s, net: (s in R.site_ok or R.site_nets.get(s) == net) and not in_fill(s, net)
     # (A POURED NET'S BALL IS DROPPED TO ITS PLANE: its via stands inside the outline of a pour of its net, where no
-    # pour of another net fills before it -- joint_escape.on_own_plane, the test the group's model drops a plane ball
+    # pour of another net fills before it -- route_layers.on_own_plane, the test a plane ball
     # by. On a layer split among several supplies a via beside the ball can stand in another rail's island, joined to
     # no pour once the board is filled. A ball with no such place for a via keeps every place: it is a signal's then,
     # a via for a track to reach)
@@ -976,14 +968,13 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
                     had_.add((p.net_id, cand_))
                     far_.append((p.net_id, ('pad', fp_.reference, p.pad_number), cand_))
                     pad_s[p.net_id].update(cand_)
-    import joint_escape as je
-    regions_ = je.zone_regions(pcb)
+    regions_ = route_layers.zone_regions(pcb)
     onp_ = {}
 
     def on_plane(s_, net):
         key = (s_, net)
         if key not in onp_:
-            onp_[key] = je.on_own_plane(regions_, net, R.xy(s_))
+            onp_[key] = route_layers.on_own_plane(regions_, net, R.xy(s_))
         return onp_[key]
     R.on_plane, R.plane_need = on_plane, set()
     by = collections.defaultdict(list)
@@ -2146,8 +2137,8 @@ def rip(R, leg):
 
 def rivers(st):
     """the place of each net of the plan state `st` in its RIVERS -- the nets whose taut paths run together
-    (fanout_from_plan.plan_state's buses), largest first, the rest after them, a pair whole: the order the standard
-    step's ladder gives a bus (make_bench.write_ladder). {net: place}"""
+    (lattice_capture.bus_state's buses), largest first, the rest after them, a pair whole: the order
+    the bus's ladder gives its nets. {net: place}"""
     import make_bench as _mb
     bs_ = sorted((list(b_) for b_ in st.get('buses') or ()), key=len, reverse=True)
     in_ = {n_ for b_ in bs_ for n_ in b_}
@@ -2167,7 +2158,6 @@ class RoundWays:
     to at all (shut_in)"""
 
     def __init__(self, cap, Bp, A, Bs, rules):
-        import whole_ends as we
         import whole_frame as wf
         self.wf, self.A, self.rules = wf, A, rules
         st = cap['st']
@@ -2190,7 +2180,7 @@ class RoundWays:
         self.cut = self.cut_of(G, fpcb, A.ref)
         rim = [self.frame(A.xy(q)) for q in ((0, 0), (0, A.nj - 1), (A.ni - 1, 0), (A.ni - 1, A.nj - 1))]
         self.SB = (min(q[0] for q in rim), min(q[1] for q in rim), max(q[0] for q in rim), max(q[1] for q in rim))
-        self.scut = float((sb[1] + sb[3]) / 2 + we.SRC_TIE)
+        self.scut = float((sb[1] + sb[3]) / 2 + wf.SRC_TIE)
         self.pitch, self.step = rules.get('lane_pitch') or gap_sizes(rules)[0], gap_sizes(rules)[0] / 5
         self.dirs = np.array([(math.cos(i_ * math.pi / 4), math.sin(i_ * math.pi / 4)) for i_ in range(8)])
         pads = np.array([(p.global_x, p.global_y) for r_ in self.refs for p in fpcb.footprints[r_].pads])
@@ -2202,7 +2192,7 @@ class RoundWays:
     @staticmethod
     def middle(G):
         """the middle of walk G's stretch turned from the source, a hair before it: an end that stands there is the first round the north for every reader"""
-        from whole_ends import SRC_TIE
+        from whole_frame import SRC_TIE
         return (G.f1 + ((G.f0 - G.f1) % G.L) / 2 - SRC_TIE) % G.L
 
     @classmethod
@@ -2210,12 +2200,11 @@ class RoundWays:
         """WHERE THE ORDER ROUND THE PARTS IS CUT, the one place the lanes' frame has it (the plan's dest_cut, lattice_group): behind one array the middle of
         the face turned from the source `src`, a hair on -- the walk's own middle is another place where that array stands on the slant, and a lane that ended
         between the two was in order here and across the whole bus there --, behind several the walk's middle"""
-        import whole_ends as we
         import whole_frame as wf
         if len(G.refs) > 1 or wf.group_of_one(pcb, G.refs, src):
             return cls.middle(G)
         db = wf.box_of(pcb, G.refs[0])
-        return G.s((db[2], (db[1] + db[3]) / 2 + we.SRC_TIE))
+        return G.s((db[2], (db[1] + db[3]) / 2 + wf.SRC_TIE))
 
     def boxes(self, lanes):
         """{part: its pads' box grown to its lanes' ends, half a track more} of `lanes` (unheld's)"""

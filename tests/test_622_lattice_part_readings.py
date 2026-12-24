@@ -27,7 +27,7 @@ either side of the bus's own array was one box round that array: no lane had a w
 A CARD EDGE has a finger on either face of the board at each place, on two nets, and a lattice's point is one pin's: the one read later took the
 place, the points before its finger were nobody's, and neither finger had a way out. On a card edge whose lanes end on its front face:
 
-9. it is two parts to the group's model, a row each: the lanes' face under the part's own name, the other's fingers another part's, on their nets;
+9. it is two parts to the group's ends, a row each: the lanes' face under the part's own name, the other's fingers another part's, on their nets;
    every bus finger has a way out with no via;
 10. the witness: read as one part none has; a part with lanes on both faces, and one with pins on one alone, are left as they are;
 11. a destination no lane ends on keeps no bus from the lattices.

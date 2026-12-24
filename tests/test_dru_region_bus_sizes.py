@@ -186,9 +186,9 @@ def driver():
         vias = [v for _t, v in below]
         ok(vias == sorted(vias, reverse=True) and vias[0] < SIZES['via_size'] and vias[-1] == plain[-1][1],
            f"and its vias step down to the ladder's smallest as before: {vias} against {[v for _t, v in plain]}")
-        argv = nb._bus_argv(board, os.path.join(td, 'b.kicad_pcb'), ('U1', 'U2'), None, 1, False, 0, at)
+        argv = nb._bus_argv(board, os.path.join(td, 'b.kicad_pcb'), ('U1', 'U2'), None, False, at)
         flags = {a_: argv[i + 1] for i, a_ in enumerate(argv) if a_.startswith('--')}
-        known = {'--' + n.replace('_', '-') for n in rb.SIZE_ARGS} | {'--src', '--dest', '--rounds', '--json-out'}
+        known = {'--' + n.replace('_', '-') for n in rb.SIZE_ARGS} | {'--src', '--dest', '--json-out'}
         ok(set(flags) <= known, f"a bus's process is given the flags it already takes, and no other: "
                                 f"{sorted(set(flags) - known)}")
         ok(float(flags.get('--track-width', 0)) == MIN_W and float(flags.get('--fanout-track-width', 0)) == MIN_W,

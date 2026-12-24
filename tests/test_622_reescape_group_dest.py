@@ -14,7 +14,7 @@ drew the lane with no length, and the loop on the repaired ends died on it.
 1. braid.endpoints, the destination given whole: the tooth is the source stub's free end, the berth the D2 stub's;
 2. ...given its first part alone: the D2 stub's end (the longer stub) is taken for the tooth -- the defect, kept as the
    reason the destination must be given whole;
-3. ends_reescape gives every measure_tooth call the group's whole destination, never plan_state's first part.
+3. ends_reescape gives every measure_tooth call the group's whole destination, never its first part.
 4. a ball escaped again may lift other copper beside it, but no other bus's lane of its group: their nets are read off the
    group's own file (group_ends.every_net), its plans.
 """
@@ -74,10 +74,10 @@ calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)
          and getattr(n.func, 'attr', getattr(n.func, 'id', None)) == 'measure_tooth']
 dest_args = [ast.get_source_segment(src, k.value) for c in calls for k in c.keywords if k.arg == 'dest_ref']
 check('3. ends_reescape: every measure_tooth call is given the destination', len(dest_args) == len(calls) > 0, True)
-check('3. ...the group\'s whole destination, never plan_state\'s first part',
+check('3. ...the group\'s whole destination, never its first part',
       sorted(set(dest_args)), ['dest_all'])
-check('3. ...read off plan_state\'s parts of the group',
-      "dest_all = '+'.join(st['dests']) if len(st.get('dests') or ()) > 1 else st['dref']" in src, True)
+check('3. ...read off the parts of the group',
+      "dest_all = '+'.join(E.dests)" in src, True)
 
 # 4. another bus's lanes are no copper to lift: read off the group's own file, as the group's step writes it
 import json  # noqa: E402

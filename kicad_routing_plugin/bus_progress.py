@@ -36,20 +36,19 @@ AWX_DIR = os.path.join(ROOT_DIR, 'awx')
 ROUTE_BUS_SCRIPT = os.path.join(AWX_DIR, 'route_bus.py')
 EVENTS_NAME = 'events.jsonl'
 
-# A group's stages, in order, for the stage gauge: the buses' ends models
-# captured, the group's ends model, the buses routed on its field, the merge of
-# their boards and its grade. A group round after the first runs the last four
-# again.
+# A group's stages, in order, for the stage gauge: its buses captured (each read
+# by itself), the group's ends found, the buses routed on its field, the merge
+# of their boards and its grade. A group laid again (a rung down the fab ladder)
+# runs them all again.
 GROUP_STAGES = ('capture', 'ends', 'route', 'merge', 'grade')
-ROUND_STAGES = GROUP_STAGES[1:]
 
 _STAGE_NAMES = {
-    'capture': "ends model captured",
-    'ends': "the group's ends model",
+    'capture': "captured",
+    'ends': "the group's ends",
     'route': "buses routed on the field",
     'merge': "merged",
     'grade': "graded on the board",
-    'fanout': "fanout",
+    'fanout': "its ends taken from the field",
     'solve': "solve",
     'coupled': "coupled solve",
     'loop': "loop",
@@ -114,31 +113,23 @@ def build_argv(python, board, out, buses=None, options=None, sizes=None,
     """The bus step's command line, as a terminal would type it.
 
     BUSES: the --bus specs in routing order, or None for the buses the step
-    finds itself (no --bus). OPTIONS: rounds, feedback_rounds, k, inproc, pack,
-    round_edits, escalation (the shared panel's, as every routing tab takes
-    it) -- each passed only where it differs from the CLI's default, so the
-    defaults give the bare command. SIZES: SIZE_ARGS name -> mm, or None for
-    one not given (fanout_track_width among them)."""
+    finds itself (no --bus). OPTIONS: k, inproc, pack, escalation (the
+    shared panel's, as every routing tab takes it) -- each passed only where
+    it differs from the CLI's default, so the defaults give the bare command.
+    SIZES: SIZE_ARGS name -> mm, or None for one not given (fanout_track_width
+    among them)."""
     import routing_defaults as defaults
     o = options or {}
     argv = [python, '-u', '-X', 'utf8', script, board, out]
     for spec in buses or ():
         parse_bus_spec(spec)
         argv += ['--bus', spec]
-    rounds = int(o.get('rounds', defaults.BUS_ROUNDS))
-    if rounds != defaults.BUS_ROUNDS:
-        argv += ['--rounds', str(rounds)]
-    fb = int(o.get('feedback_rounds', defaults.BUS_FEEDBACK_ROUNDS))
-    if fb != defaults.BUS_FEEDBACK_ROUNDS:
-        argv += ['--feedback-rounds', str(fb)]
     if int(o.get('k') or 0) > 0:
         argv += ['--k', str(int(o['k']))]
     if o.get('inproc'):
         argv.append('--inproc')
     if o.get('pack'):
         argv.append('--pack')
-    if o.get('round_edits'):
-        argv += ['--round-edits', str(o['round_edits'])]
     if o.get('escalation') and o['escalation'] != defaults.ESCALATION:
         argv += ['--escalation', str(o['escalation'])]
     return argv + size_flags(sizes)
@@ -374,39 +365,21 @@ def describe(ev):
     if st == 'group':
         if kind == 'start':
             return f"group {ev.get('group')}: {', '.join(ev.get('buses') or [])}"
-        if kind == 'round':
-            return (f"group round {g('round')}: {g('open')} open, DRC {g('drc')}, "
-                    f"{g('walled')} walled ({g('secs')} s)")
         if kind == 'end':
             return (f"group {ev.get('group')} handed on: {g('open')} open, DRC {g('drc')}, "
                     f"{g('walled')} walled")
     if st == 'capture':
         if kind == 'start':
-            return f"capturing each bus's ends model: {', '.join(ev.get('buses') or [])}"
+            return f"capturing each bus: {', '.join(ev.get('buses') or [])}"
         if kind == 'end':
-            return (f"ends model captured after {g('secs')} s" if ev.get('ok')
-                    else f"ends model NOT captured (exit {g('exit')}) -- {ev.get('log')}")
+            return (f"captured after {g('secs')} s" if ev.get('ok')
+                    else f"NOT captured (exit {g('exit')}) -- {ev.get('log')}")
     if st == 'ends':
         if kind == 'start':
-            return f"the group's ends model, round {g('round')}"
-        if kind == 'solve':
-            return (f"model check {g('check')}: [{g('status')}] in {g('secs')} s, the rest {g('rest')}"
-                    + (f" (bound {ev['bound']})" if ev.get('bound') is not None else '')
-                    + f"; {g('changing_layer')} lanes changing layer, {g('walled')} walled")
-        if kind == 'check':
-            return f"model check {g('check')}: {', '.join(ev.get('refused') or [])} refused -- solved again"
-        if kind == 'field':
-            return (f"the field as laid: DRC {g('drc')} (the bare board {g('drc_bare')})"
-                    + (f", {ev['lessons']} lesson(s)" if ev.get('lessons') else '')
-                    + (' -- breaks the board\'s rules' if ev.get('bad') else ''))
-        if kind == 'no_plan':
-            return f"the model has no plan for {', '.join(ev.get('buses') or [])}"
-        if kind == 'done':
-            return (f"the ends model done in {g('secs')} s"
-                    + (f"; refused: {'; '.join(ev['refused'])}" if ev.get('refused') else ''))
+            return "looking for the group's ends"
         if kind == 'end':
-            return (f"the ends model ended in {g('secs')} s" if not ev.get('exit')
-                    else f"the ends model FAILED (exit {ev.get('exit')}) -- {ev.get('log')}")
+            return (f"the group's ends found in {g('secs')} s" if not ev.get('exit')
+                    else f"the group's ends NOT found (exit {ev.get('exit')}) -- {ev.get('log')}")
     if st == 'route' and kind == 'start':
         return (f"routing {', '.join(ev.get('buses') or [])} on the field"
                 + (', negotiated' if ev.get('negotiated') else ''))
@@ -441,7 +414,7 @@ def describe(ev):
         if kind == 'exit':
             return f"its process ended, exit {g('exit')} after {g('secs')} s"
     if st == 'round' and kind == 'start':
-        return f"round {g('round')}" + (' (feedback)' if ev.get('feedback') else '')
+        return f"round {g('round')}"
     if st in ('fanout', 'loop'):
         if kind == 'start':
             return f"{_STAGE_NAMES[st]} r{g('round')}" + (f" again on {ev['again']}" if ev.get('again') else '')
@@ -599,15 +572,12 @@ class RunModel:
                 g.update(state='running', t0=t, log=ev.get('work'))
                 for spec in ev.get('buses') or ():
                     self._bus(spec)
-            elif kind == 'round':
-                g['details'].append(describe(ev))
             elif kind == 'end':
                 g['result'] = describe(ev)
                 self._finish_group(g, t, 'the group ended', ok=ev.get('exit') in (0, 1))
             return
         if ev.get('phase') == 'capture':
-            # (a bus's capture run: its stages are its ends model's, shown
-            # under its capture row; the run is stopped once the model stands)
+            # (a bus's capture run: its stages are shown under its capture row)
             cap = next((r for r in reversed(self._stage_rows(owner))
                         if r.get('stage') == 'capture'), None)
             if cap is not None and st not in ('bus',):
@@ -621,6 +591,8 @@ class RunModel:
     def _group_event(self, g, st, kind, ev):
         t = ev.get('t')
         if st == 'capture' and kind == 'start':
+            if any(r.get('stage') == 'capture' for r in self._stage_rows(g)):
+                self.planned[g['key']] = self.planned.get(g['key'], len(GROUP_STAGES)) + len(GROUP_STAGES)
             self._open(g, 'capture', ev, label=_STAGE_NAMES['capture'])
             for spec in ev.get('buses') or ():
                 b = self._bus(spec)
@@ -628,18 +600,9 @@ class RunModel:
                 self._open(b, 'capture', ev, label=_STAGE_NAMES['capture'])
         elif st == 'ends':
             if kind == 'start':
-                if (ev.get('round') or 1) > 1:
-                    self.planned[g['key']] = self.planned.get(g['key'], len(GROUP_STAGES)) + len(ROUND_STAGES)
-                self._open(g, 'ends', ev, label=f"{_STAGE_NAMES['ends']}, round {ev.get('round', 1)}")
+                self._open(g, 'ends', ev, label=_STAGE_NAMES['ends'])
             elif kind == 'end':
                 self._close(g, 'ends', ev, state='done' if not ev.get('exit') else 'failed')
-            else:
-                r = next((r for r in reversed(self._stage_rows(g))
-                          if r.get('stage') == 'ends' and r['state'] == 'running'), None)
-                if r is not None:
-                    r['details'].append(describe(ev))
-                    if kind in ('solve', 'field', 'check', 'no_plan'):
-                        r['result'] = describe(ev)
         elif st == 'route' and kind == 'start':
             r = self._open(g, 'route', ev, label=_STAGE_NAMES['route']
                            + (', negotiated' if ev.get('negotiated') else ''))
