@@ -895,6 +895,7 @@ def route_single_ended_nets(
                 print(f"  Routed by the plan ({len(_plan_res['new_segments'])} segment(s), "
                       f"{len(_plan_res['new_vias'])} via(s))")
                 result = _plan_res
+                result['by_plan'] = True        # (route_trace: the movie says so)
             elif _olinks:
                 print(f"  Routing {len(_olinks)} exact-fill oracle link(s) "
                       f"(#572 forced edges)")

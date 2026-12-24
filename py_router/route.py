@@ -5655,8 +5655,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     # KICAD_ROUTE_TRACE=1: record the copper as it is laid, ripped and
     # restored, for route_movie.py (written beside the output at the end)
-    from route_trace import attach as _attach_route_trace
+    from route_trace import attach as _attach_route_trace, planned as _trace_planned
     _attach_route_trace(pcb_data, output_file)
+    # ...the copper the run's plan laid above among it, before any net's own
+    _trace_planned(pcb_data, [*(getattr(config, '_planned_taps', None) or ()),
+                              *(getattr(config, '_planned_parts', None) or {}).values()])
 
     # Create routing state object to hold all shared state
     state = create_routing_state(

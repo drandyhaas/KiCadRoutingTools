@@ -183,9 +183,13 @@ With `--route` or `--route-chain`, the placed seed's routes follow, as
 place_movie's 2D flow plays them:
 
 1. The fast route plays: one router event per frame. New copper is lit white
-   (cyan when the router restored it). A ripped track turns magenta, then
+   (cyan when the router put it back). A ripped track turns magenta, then
    goes; the 2D movie uses red, but F.Cu is red here. Whatever else a step
-   changed (a pour, the fanout, a step with no trace) then lands net by net.
+   changed (the fanout, a step with no trace, a step's closing passes) then
+   follows as in the 2D movie, in the same words: taken off, drawn again, made
+   wider, laid. A small part a step moved (the clearance step pulls capacitors
+   off the fanout) stands at its new place from that step on, and a net it
+   poured is poured from there.
 2. The camera pulls back to every judged seed's board side by side, each at
    its placement with its fast route and labelled with its score (blocking |
    vias | mm). The grid lies along the camera's screen axes, in the
@@ -277,6 +281,8 @@ Blender path was not carried over, and the turn over is this page's own.
 
 ## Limits
 
+- A routing run is not filmed in 3D by itself: only the flow's own routes are.
+  `py_router/route_movie.py` films a run, or an Autorouter's, in 2D.
 - The seed grid shows each judged seed's fast route as it ended, not played.
   Only the filmed seed's and the best seed's routes play.
 - A part whose model is missing from the installed library, and not found
