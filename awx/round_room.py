@@ -71,14 +71,15 @@ class Beside:
         self.layers, self.pitch = list(layers), max(pitch, trk + clr + grid)
         self.clr, self.bar, on, nets = clr, trk / 2 + clr + grid / 2, set(self.layers), set(nets)
         # (every piece of copper is one shape: a box turned, its corners round -- a via or a round pad all corner, a track a long one with round ends)
-        every, rows = [True] * len(self.layers), []
+        every, rows, self.pads = [True] * len(self.layers), [], []            # (`pads`: the part and the pad's place in it of each of the first things of the list)
         for ref, fp in pcb.footprints.items():
             if ref in skip:
                 continue
-            for p in fp.pads:
+            for i, p in enumerate(fp.pads):
                 bare = p.pad_type == 'np_thru_hole'
                 ls = every if bare or (p.drill or 0) > 0 or '*.Cu' in p.layers else [L in p.layers for L in self.layers]
                 if any(ls):
+                    self.pads.append((ref, i))
                     t, r = math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0), (p.drill or 0) / 2
                     at = (r, r, 1.0, 0.0, r, r) if bare else (p.size_x / 2, p.size_y / 2, math.cos(t), math.sin(t), pairs.pad_corner_radius(p), p.size_x / 2 if p.shape == 'circle' else 0.0)
                     rows.append((p.global_x, p.global_y, *at, board_rules.pad_off(pcb, p, clr), ls, f'{ref}.{p.pad_number}', 'hole' if bare else 'pad', p.net_id))

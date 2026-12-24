@@ -86,31 +86,47 @@ def island_boxes(ctx, skip, layn, clr):
     """{(label, layers' places in `layn`): [x0, y0, x1, y1]}: every ISLAND of other parts' pads (whole_ctx.part_islands: pads no lane
     passes between), one box an island and layer set, as the lanes' route goes round it: the search for the ends shuts
     them to its ways (lane_ways)"""
-    import board_rules
-    import pairs as _pairs
+    import round_room
     import whole_ctx
-    ALL, LI, isl = frozenset(range(len(layn))), {L: i for i, L in enumerate(layn)}, {}
-    for (ref_, i_), lab_ in whole_ctx.part_islands(ctx, skip=tuple(skip)).items():
-        p_ = ctx.pcb.footprints[ref_].pads[i_]
-        if p_.pad_type == 'np_thru_hole':
-            hx_ = hy_ = (p_.drill or 0) / 2
-            ls_ = ALL
-        else:
-            # (a tilted pad by the box round its copper turned, as the geometry boxes it: pairs.pad_extent)
-            hx_, hy_ = _pairs.pad_extent(p_.size_x / 2, p_.size_y / 2, _pairs.pad_tilt(p_),
-                                         _pairs.pad_corner_radius(p_))
-            ls_ = ALL if ((p_.drill or 0) > 0 or '*.Cu' in p_.layers) else \
-                frozenset(LI[L_] for L_ in p_.layers if L_ in LI)
-        if not ls_:
-            continue
-        # (grown by what the router keeps a track off it past the clearance -- its own clearance, a hole's wall:
-        # board_rules.pad_off -- as the geometry grows it)
-        more_ = board_rules.pad_off(ctx.pcb, p_, clr)
-        hx_, hy_ = hx_ + more_, hy_ + more_
-        b_ = isl.setdefault((lab_, ls_), [math.inf, math.inf, -math.inf, -math.inf])
-        b_[0], b_[1] = min(b_[0], p_.global_x - hx_), min(b_[1], p_.global_y - hy_)
-        b_[2], b_[3] = max(b_[2], p_.global_x + hx_), max(b_[3], p_.global_y + hy_)
+    of, isl = whole_ctx.part_islands(ctx, skip=tuple(skip)), {}
+    pads = round_room.Beside(ctx.pcb, layn, 0.0, clr, 0.0, 0.0, skip=set(skip), segments=(), vias=())
+    for who, on, lo, hi in zip(pads.pads, pads.on, *(b.tolist() for b in pads.boxes())):
+        b = isl.setdefault((of[who], frozenset(np.flatnonzero(on).tolist())), [math.inf, math.inf, -math.inf, -math.inf])
+        b[:] = min(b[0], lo[0]), min(b[1], lo[1]), max(b[2], hi[0]), max(b[3], hi[1])
     return isl
+
+
+def via_box(ctx, v):
+    """the box round via v of another net at its reach for a lane: the router's ring about the grid point it rounds to (pairs.svia_reach)"""
+    import pairs
+    r = max(v.size / 2, pairs.svia_reach(ctx.cfg, v.x, v.y, v.size))
+    return v.x - r, v.y - r, v.x + r, v.y + r
+
+
+def around(a, b, width):
+    """the box round a track's copper from a to b"""
+    r = width / 2
+    return min(a[0], b[0]) - r, min(a[1], b[1]) - r, max(a[0], b[0]) + r, max(a[1], b[1]) + r
+
+
+def in_pieces(s, step):
+    """track s cut no longer than `step`: [(from, to)]"""
+    k = max(1, int(math.ceil(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / step)))
+    at = [(s.start_x + (s.end_x - s.start_x) * j / k, s.start_y + (s.end_y - s.start_y) * j / k) for j in range(k + 1)]
+    return list(zip(at, at[1:]))
+
+
+def on_line(x, y, boxes, reach):
+    """does (x, y) stand within `reach` of the line of one of the `boxes`"""
+    return any((min(abs(x - b[0]), abs(x - b[2])) < reach and b[1] - reach <= y <= b[3] + reach) or
+               (min(abs(y - b[1]), abs(y - b[3])) < reach and b[0] - reach <= x <= b[2] + reach) for b in boxes)
+
+
+def ends_on(s, boxes, reach):
+    """[(from, to)]: the last `reach` of track s at each end of it that stands on the line of one of the `boxes`"""
+    ends, ln = ((s.start_x, s.start_y), (s.end_x, s.end_y)), math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+    f = min(1.0, reach / ln) if ln > 1e-9 else 0.0
+    return [(a, (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f)) for a, b in (ends, ends[::-1]) if on_line(*a, boxes, reach)]
 
 
 def window(ctx, trk, clr):
@@ -134,7 +150,6 @@ def fixed_copper(ctx, Fr, layn, trk, clr, via, pitch, own=False):
       a lane's end stands inside its own stub's piece, and is read out to the nearest free point --, and its stubs and vias under a group's part that stands open, whole.
       Without it, before the solve, the layer of a lane's via end is not chosen yet"""
     import braid as bd
-    import pairs
     import plan_audit
     import round_room
     import whole_ctx
@@ -148,61 +163,43 @@ def fixed_copper(ctx, Fr, layn, trk, clr, via, pitch, own=False):
     def covered(x, y, ls):
         return any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b, on, _lab in arrays if ls <= on)
 
-    def on_line(x, y, g):
-        return any((min(abs(x - b[0]), abs(x - b[2])) < g and b[1] - g <= y <= b[3] + g) or (min(abs(y - b[1]), abs(y - b[3])) < g and b[0] - g <= x <= b[2] + g)
-                   for b, _on, _lab in arrays)
-
     def under(x, y):
         return any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in (Fr.DBs[r] for r in Fr.dests if group is not None and group.open[r]))
 
-    def put(item, a, b, r, ls, kind):
+    def put(item, box, ls, kind):
         nets.extend([None] * (len(out) - len(nets)) + [item.net_id if kind in ('stub', 'svia') else None])
-        out.append((min(a[0], b[0]) - r, min(a[1], b[1]) - r, max(a[0], b[0]) + r, max(a[1], b[1]) + r, ls, f'{kind} {whole_ctx.copper_name(ctx, item)}'))
-
-    def put_via(v, kind):
-        put(v, (v.x, v.y), (v.x, v.y), max(v.size / 2, pairs.svia_reach(ctx.cfg, v.x, v.y, v.size)), every, kind)
-
-    def put_track(s, kind, wanted):
-        """its pieces, a fifth of a millimetre at a time, that are `wanted`"""
-        k = max(1, int(math.ceil(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / 0.2)))
-        at = [(s.start_x + (s.end_x - s.start_x) * j / k, s.start_y + (s.end_y - s.start_y) * j / k) for j in range(k + 1)]
-        for a, b in zip(at, at[1:]):
-            if wanted(a, b):
-                put(s, a, b, s.width / 2, frozenset([LI[s.layer]]), kind)
+        out.append((*box, ls, f'{kind} {whole_ctx.copper_name(ctx, item)}'))
     asks = plan_audit.keepout_clearances(ctx.pcb, layn)
     for i, lab, la, bxs in keepout_pieces(ctx.pcb, layn, max(pitch, reach + 2 * g2)):
         m = max(0.0, asks[i] - clr) if asks[i] is not None else 0.0
         out += [(b[0] - m, b[1] - m, b[2] + m, b[3] + m, frozenset(LI[L] for L in la), lab) for b in bxs]
     tracks = [s for s in ctx.base_segments if s.layer in LI]
-    standing = [v for v in ctx.base_vias if v.net_id not in bus and not covered(v.x, v.y, every)]
+    boxes, standing = [a[0] for a in arrays], [v for v in ctx.base_vias if v.net_id not in bus and not covered(v.x, v.y, every)]
     for v in standing:
-        put_via(v, 'via')
+        put(v, via_box(ctx, v), every, 'via')
     for s in tracks:
-        if s.net_id not in bus:
-            on = frozenset([LI[s.layer]])
-            put_track(s, 'track', lambda a, b: not (covered(*a, on) and covered(*b, on)))
+        on = frozenset([LI[s.layer]])
+        for a, b in in_pieces(s, 0.2) if s.net_id not in bus else ():
+            if not (covered(*a, on) and covered(*b, on)):
+                put(s, around(a, b, s.width), on, 'track')
     pads = round_room.Beside(ctx.pcb, layn, trk, clr, 0.0, 0.0, skip={Fr.src, *Fr.dests}, segments=(), vias=())
     out += [(*lo, *hi, frozenset(np.flatnonzero(on).tolist()), name) for lo, hi, on, name in zip(*(b.tolist() for b in pads.boxes()), pads.on, pads.name)]
     for s in tracks:
-        if own or s.net_id not in bus:
-            ends = (s.start_x, s.start_y), (s.end_x, s.end_y)
-            for a, b in (ends, ends[::-1]):
-                if on_line(*a, reach):
-                    ln = math.hypot(b[0] - a[0], b[1] - a[1])
-                    f = min(1.0, reach / ln) if ln > 1e-9 else 0.0
-                    put(s, a, (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f), s.width / 2, frozenset([LI[s.layer]]), 'stub')
+        for a, b in ends_on(s, boxes, reach) if own or s.net_id not in bus else ():
+            put(s, around(a, b, s.width), frozenset([LI[s.layer]]), 'stub')
     have, near = {(round(v.x, 4), round(v.y, 4)) for v in standing}, via / 2 + clr + g2 + bd.VIA_NEED
     rest = [v for v in ctx.base_vias if (own or v.net_id not in bus) and (round(v.x, 4), round(v.y, 4)) not in have]
     for v in rest:
-        if on_line(v.x, v.y, near):
-            put_via(v, 'svia')
+        if on_line(v.x, v.y, boxes, near):
+            put(v, via_box(ctx, v), every, 'svia')
     if own:
         for s in tracks:
-            if s.net_id in bus:
-                put_track(s, 'stub', lambda a, b: under(*a) or under(*b))
+            for a, b in in_pieces(s, 0.2) if s.net_id in bus else ():
+                if under(*a) or under(*b):
+                    put(s, around(a, b, s.width), frozenset([LI[s.layer]]), 'stub')
         for v in rest:
-            if v.net_id in bus and under(v.x, v.y) and not on_line(v.x, v.y, near):
-                put_via(v, 'svia')
+            if v.net_id in bus and under(v.x, v.y) and not on_line(v.x, v.y, boxes, near):
+                put(v, via_box(ctx, v), every, 'svia')
     return out, nets + [None] * (len(out) - len(nets))
 
 
