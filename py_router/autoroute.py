@@ -917,18 +917,20 @@ def lay_supplies(ch, a, board, grade):
 
 
 def patch_switch_nodes(ch, a, board):
-    """A PATCH ON EACH SWITCH NODE of BOARD, the finished one (switch_patches.py): between a converter and its coil, as
-    short and as wide as the pads, where the other nets leave room for as much as a power track. The board with them, not
-    graded (the finishing step's grade is on both), or BOARD where there is none"""
+    """A PATCH ON EACH SIDE OF A CONVERTER'S COIL on BOARD, the finished one (switch_patches.py): between the converter and
+    the coil, and from the coil to the capacitors by it, as short and as wide as the pads, where the other nets leave room
+    for as much as a power track. The board with them, not graded (the finishing step's grade is on both), or BOARD where
+    there is none"""
     ch.cur = board
     out, said, _ = ch.run('switch_patches', ['{IN}', '{OUT}', '--at-least', f'{RAIL_WIDTH:g}'], 'switch_nodes', hold=True)
-    laid, left = (said or {}).get('patches') or [], (said or {}).get('left') or {}
-    ch.end_step(result=(f'{len(laid)} patch(es) on {len(laid) + len(left)} switch node(s)') if out else None)
+    laid, far, left = ((said or {}).get(k) or () for k in ('patches', 'outputs', 'left'))
+    ch.end_step(result=f'{len(laid)} patch(es) on the switch nodes, {len(far)} behind the coils, {len(left)} left to their tracks' if out else None)
     if out:
-        ch.decide('switch_nodes', bool(laid), '; '.join(
+        ch.decide('switch_nodes', bool(laid or far), '; '.join(
             [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']}, {p['was_mm']:g} -> {p['neck_mm']:g} mm wide" for p in laid]
-            + [f'{n}: left to its tracks, {why}' for n, why in left.items()]))
-    return out if out and laid else board
+            + [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']} from {p['coil']} to {p['pads'] - 1} of {p['of'] - 1} pad(s) by it" for p in far]
+            + [f'{n}: left to its tracks, {left[n]}' for n in left]))
+    return out if out and (laid or far) else board
 
 
 def finish_with_patches(ch, a, board, grade):
@@ -1985,9 +1987,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         row('route_supplies', 'route', 'route those supplies alone again, into their pours',
             'nothing else is touched, and the board ships only where it grades no worse', optional=True)
     if a.get('switch_nodes') and not finish:
-        row('switch_nodes', 'switch_patches', f"lay a patch on each switch node: {', '.join(a['switch_nodes'])}",
-            'the whole current of a converter runs between it and its coil; as short and as wide as the pads, and only '
-            'where that is as wide as the next step makes a track at best')
+        row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, and on the coil's "
+            'other side', 'the whole current of a converter runs there; as short and as wide as the pads, and only where that is '
+            'as wide as the next step makes a track at best')
     if a['power_nets'] or a.get('switch_nodes'):
         row('rails', 'route', 'draw the power tracks as wide as they fit on the board to ship',
             'the finishing step (route.py --rails-only): after every step that lays copper, '

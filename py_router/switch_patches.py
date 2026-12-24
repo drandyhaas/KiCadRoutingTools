@@ -1,4 +1,4 @@
-"""A patch of copper on each switch node of a finished board, as short and as wide as the pads it joins.
+"""Patches of copper on both sides of a converter's coil, on a finished board, as short and as wide as the pads they join.
 
     python3 py_router/switch_patches.py IN.kicad_pcb OUT.kicad_pcb [--at-least MM]
 
@@ -18,8 +18,15 @@ One is laid only where what the other nets leave of it joins the coil and the ch
 step gives a power track at best, and by more than the tracks there do already. Any other node keeps its tracks, which
 that step then widens.
 
+THE COIL'S OTHER SIDE, the converter's output (a boost's input), gets one too: the coil's pad and the pads of its net on that
+face, each no farther than LINK_MM from another of them -- the capacitors that take the coil's ripple, the filter behind it --
+joined in the same way. (Designers pour half of these outputs, with all of those pads in the pour, and lay nearly all others
+wide; a supply behind a ferrite bead they pour one time in four: none is laid there.) A pad the other nets part from the coil
+is left out of it, and none is laid that would join the coil to nothing.
+
 OUT is the board with the patches, everything else of it as it was; none: OUT is IN. The last line, JSON_SUMMARY, holds
-{"patches": [{"net", "layer", "mm2", "neck_mm", "was_mm"}], "left": {net: why}}.
+{"patches": [{"net", "layer", "mm2", "neck_mm", "was_mm"}], "outputs": [{"net", "coil", "layer", "mm2", "pads", "of", "vias"}],
+"left": {net: why}}.
 """
 import json
 import math
@@ -30,6 +37,10 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: Pads of one part this near one another (mm) are one side of a patch
 SIDE_MM = 1.0
+#: Pads this near one another (mm) stand at one output
+LINK_MM = 2.0
+#: A part of this many round pads and more is a ball array: its balls have ways of their own
+BALLS = 60
 #: A neck is looked for up to this width, and told to this step (mm)
 WIDEST_MM, STEP_MM = 3.0, 0.05
 
@@ -141,41 +152,91 @@ def _others(pcb, layer, net_id, window, clearance, classes):
     return out
 
 
+def output_pads(pcb, coil, net_id, layer, shape):
+    """[pad] of NET_ID on LAYER at the reference COIL's pad of it: that one, and each within LINK_MM of one of them"""
+    from paste_apertures import pad_on_copper_side
+    balls = {r for r, fp in pcb.footprints.items() if sum(p.shape == 'circle' and not p.drill for p in fp.pads) >= BALLS}
+    rest = [(p, shape(p)) for p in pcb.pads_by_net.get(net_id, ())
+            if p.pad_type != 'np_thru_hole' and pad_on_copper_side(p, layer) and p.component_ref not in balls]
+    out = [t for t in rest if t[0].component_ref == coil]
+    rest = [t for t in rest if t[0].component_ref != coil]
+    for _p, at in out:                                      # (it grows while it is read)
+        near = [t for t in rest if t[1].distance(at) <= LINK_MM]
+        out += near
+        rest = [t for t in rest if not any(t is n for n in near)]
+    return [p for p, _s in out]
+
+
+class _Patches:
+    """The patches laid on one board, each asked with those before it there. BOARD: the file, for what its project
+    declares"""
+
+    def __init__(self, pcb, board):
+        from shapely.geometry import Polygon, box
+        from shapely.ops import unary_union
+        from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
+        from list_nets import net_clearance_map_by_id
+        from pour_last import KeepOff, like_the_largest
+        info = pcb.board_info
+        self.pcb, self.zones, self.laid = pcb, [], []
+        self.clearance, self.width, _like = like_the_largest(pcb)
+        edge = max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board))
+        outlines = [Polygon(r).buffer(0) for r in info.board_outlines or () if len(r) > 2]
+        inside = unary_union(outlines) if outlines else box(*info.board_bounds)
+        self.inside = inside.difference(unary_union([Polygon(c).buffer(0) for c in info.board_cutouts or () if len(c) > 2])).buffer(-edge)
+        self.keep_off = KeepOff(pcb, edge, board)
+        self.classes = net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name})
+
+    def room(self, whole, net_id, layer, ends):
+        """(the piece of WHOLE a pour of NET_ID may be drawn on on LAYER that touches one of each group of shapes in ENDS,
+        what the other nets' copper leaves of it, the clearance it keeps); (None, ..) where there is no such piece"""
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+        keep, off, beside = self.keep_off.on(layer, net_id, self.clearance)
+        rules = [Polygon(k['polygon'], k.get('holes') or None).buffer(0) for k in self.pcb.board_info.keepouts
+                 if not k.get('copper_pour_allowed', True) and layer in k['layers']]
+        field = whole.intersection(self.inside).difference(unary_union(off + beside + rules))
+        piece = next((p for p in getattr(field, 'geoms', [field]) if all(any(p.intersects(s) for s in e) for e in ends)), None)
+        if piece is None:
+            return None, None, keep
+        return piece, piece.difference(unary_union(_others(self.pcb, layer, net_id, piece, keep, self.classes)
+                                                   + [z.buffer(keep) for l, z in self.laid if l == layer])), keep
+
+    def lay(self, piece, net_id, layer, keep):
+        from kicad_parser import Zone
+        ring = lambda r: [(round(x, 4), round(y, 4)) for x, y in list(r.coords)[:-1]]        # noqa: E731
+        self.laid.append((layer, piece))
+        self.zones.append(Zone(net_id=net_id, net_name=self.pcb.nets[net_id].name, layer=layer, polygon=ring(piece.exterior),
+                               holes=[ring(r) for r in piece.interiors], clearance=round(keep, 4), min_thickness=self.width, priority=0))
+
+
 def patches(pcb, board, at_least):
-    """([Zone], [{"net", "layer", "mm2", "neck_mm", "was_mm"} of each], {net: why it has none}); BOARD: the file, for what
-    its project declares"""
-    from shapely.geometry import Polygon, box
-    from shapely.ops import unary_union
+    """([Zone], what is said of them as the module's JSON_SUMMARY has it); BOARD: the file, for what its project declares"""
+    from shapely.geometry import Point
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
-    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
-    from kicad_parser import Zone, is_immutable_copper, pour_zones
-    from list_nets import net_clearance_map_by_id
+    from kicad_parser import is_immutable_copper, pour_zones
+    from list_nets import power_name_kind
     from paste_apertures import pad_on_copper_side
     from placement.emc_roles import power_switch_nodes
-    from pour_last import KeepOff, like_the_largest
     from route_planes import _pad_copper_shape, _shape_geom
+    said = {'patches': [], 'outputs': [], 'left': {}}
     nodes = power_switch_nodes(pcb)
-    bounds = pcb.board_info.board_bounds
-    if not nodes or not bounds:
-        return [], [], {}
-    ids = {n.name: i for i, n in pcb.nets.items()}
-    clearance, width, _like = like_the_largest(pcb)
-    edge = max(read_project_edge_clearance(board) or 0.0, fab_edge_floor(board))
-    outlines = [Polygon(r).buffer(0) for r in pcb.board_info.board_outlines or () if len(r) > 2]
-    inside = unary_union(outlines) if outlines else box(*bounds)
-    inside = inside.difference(unary_union([Polygon(c).buffer(0) for c in pcb.board_info.board_cutouts or () if len(c) > 2])).buffer(-edge)
-    keep_off, classes = KeepOff(pcb, edge, board), net_clearance_map_by_id(board, {i: n.name for i, n in pcb.nets.items() if n.name})
-    poured = {z.net_id for z in pour_zones(pcb.zones)} | {s.net_id for s in pcb.segments if s.graphic}
+    if not nodes or not pcb.board_info.board_bounds:
+        return [], said
+    ids, left = {n.name: i for i, n in pcb.nets.items()}, said['left']
+    pours = [z for z in pour_zones(pcb.zones) if z.net_id]
+    drawn = {(s.net_id, s.layer) for s in pcb.segments if s.graphic}
     held = {c.net_id for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c)}
     faces = (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1])
-    top = max((z.priority or 0 for z in pour_zones(pcb.zones)), default=0)
-    zones, said, left, laid = [], [], {}, []
     shape = lambda p: _shape_geom(*_pad_copper_shape(p))                                     # noqa: E731
-    todo = []
+    shapes = lambda pads: [shape(p) for p in pads]                                           # noqa: E731
+    hulls = lambda parts: outline([g for ps in parts if ps for g in _sides(shapes(ps))])     # noqa: E731
+    plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') for p in pads)     # noqa: E731
+    done, todo = _Patches(pcb, board), []
     for node in nodes:
         name, net_id = node['net'], ids[node['net']]
-        if net_id in poured or net_id in held:
-            left[name] = 'it has a pour or drawn copper of its own' if net_id in poured else 'some of its copper is locked or held'
+        if any(z.net_id == net_id for z in pours) or any(n == net_id for n, _l in drawn) or net_id in held:
+            left[name] = 'some of its copper is locked or held' if net_id in held else 'it has a pour or drawn copper of its own'
             continue
         pads = {r: [p for p in pcb.footprints[r].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole'] for r in node['parts']}
         layer = next((l for l in faces if all(any(pad_on_copper_side(p, l) for p in pads[r]) for r in (node['part'], node['inductor']))), None)
@@ -183,34 +244,54 @@ def patches(pcb, board, at_least):
             left[name] = 'the coil and the chip stand on different faces'
             continue
         here = {r: [p for p in ps if pad_on_copper_side(p, layer)] for r, ps in pads.items()}
-        if any(p.zone_connection in ('none', 'thermal') for r in (node['part'], node['inductor']) for p in here[r]):
+        if not plain(here[node['part']] + here[node['inductor']]):
             left[name] = 'a pad of it asks for no pour, or for spokes'
             continue
-        todo.append((outline([g for ps in here.values() if ps for g in _sides([shape(p) for p in ps])]), name, net_id, layer, here, node))
-    for whole, name, net_id, layer, here, node in sorted(todo, key=lambda t: (t[0].area, t[1])):
-        chip, coil = here[node['part']], here[node['inductor']]
-        keep, off, beside = keep_off.on(layer, net_id, clearance)
-        rules = [Polygon(k['polygon'], k.get('holes') or None).buffer(0) for k in pcb.board_info.keepouts
-                 if not k.get('copper_pour_allowed', True) and layer in k['layers']]
-        field = whole.intersection(inside).difference(unary_union(off + beside + rules))
-        ends = [shape(p) for p in chip], [shape(p) for p in coil]
-        piece = next((p for p in getattr(field, 'geoms', [field]) if all(any(p.intersects(s) for s in e) for e in ends)), None)
-        wide = 0.0 if piece is None else neck(piece.difference(unary_union(
-            _others(pcb, layer, net_id, piece, keep, classes) + [z.buffer(keep) for l, z in laid if l == layer])), *ends)
+        todo.append((hulls(here.values()), name, net_id, layer, here[node['part']], here[node['inductor']]))
+    for whole, name, net_id, layer, chip, coil in sorted(todo, key=lambda t: (t[0].area, t[1])):
+        ends = shapes(chip), shapes(coil)
+        piece, ground, keep = done.room(whole, net_id, layer, ends)
+        wide = 0.0 if piece is None else neck(ground, *ends)
         was = width_now(pcb, net_id, chip, coil)
         if wide < at_least - 1e-6 or wide <= was + 1e-6:
             left[name] = (f'the other nets leave it {wide:g} mm between the coil and the chip' if wide < at_least - 1e-6
                           else f'its tracks are {was:g} mm wide already')
             continue
-        laid.append((layer, piece))
-        zones.append(Zone(net_id=net_id, net_name=name, layer=layer, polygon=[(round(x, 4), round(y, 4)) for x, y in list(piece.exterior.coords)[:-1]],
-                          holes=[[(round(x, 4), round(y, 4)) for x, y in list(r.coords)[:-1]] for r in piece.interiors],
-                          clearance=round(keep, 4), min_thickness=width, priority=0))
-        said.append({'net': name, 'layer': layer, 'mm2': round(piece.area, 1), 'neck_mm': wide, 'was_mm': round(was, 3)})
+        done.lay(piece, net_id, layer, keep)
+        said['patches'].append({'net': name, 'layer': layer, 'mm2': round(piece.area, 1), 'neck_mm': wide, 'was_mm': round(was, 3)})
+    # (each after every node: the node is the shorter and the noisier of the two)
+    at_nodes, todo = {ids[n['net']] for n in nodes}, {}
+    for node in nodes:
+        for far in pcb.footprints[node['inductor']].pads:
+            net_id = far.net_id
+            layer = next((l for l in faces if pad_on_copper_side(far, l)), None)
+            if net_id in at_nodes or not net_id or layer is None or far.pad_type == 'np_thru_hole' or net_id in held or power_name_kind(pcb.nets[net_id].name) == 'gnd' \
+                    or (net_id, layer) in drawn or any(z.net_id == net_id and z.layer == layer for z in pours):
+                continue
+            pads = [p for p in output_pads(pcb, node['inductor'], net_id, layer, shape) if plain([p])]
+            if len({p.component_ref for p in pads}) > 1 and any(p.component_ref == node['inductor'] for p in pads):
+                todo[net_id, layer, node['inductor']] = pads
+    for (net_id, layer, coil), pads in sorted(todo.items(), key=lambda t: (sum(p.size_x * p.size_y for p in t[1]), t[0])):
+        of, own = len(pads), shapes(p for p in pads if p.component_ref == coil)
+        while len({p.component_ref for p in pads}) > 1:
+            by = {}
+            for p in pads:
+                by.setdefault(p.component_ref, []).append(p)
+            piece, ground, keep = done.room(hulls(by.values()), net_id, layer, (own,))
+            on = [p for p in pads if piece is not None and (p.component_ref == coil or neck(ground, own, [shape(p)]) >= at_least - 1e-6)]
+            if len(on) == len(pads):
+                done.lay(piece, net_id, layer, keep)
+                said['outputs'].append({'net': pcb.nets[net_id].name, 'coil': coil, 'layer': layer, 'mm2': round(piece.area, 1), 'pads': len(on), 'of': of,
+                                        'vias': sum(v.net_id == net_id and piece.contains(Point(v.x, v.y)) for v in pcb.vias)})
+                break
+            pads = on
+        else:
+            left[f'{pcb.nets[net_id].name} at {coil}'] = 'the other nets part the coil from every other pad'
     # (each above the ones laid after it, which were asked with it there)
-    for i, z in enumerate(zones):
-        z.priority = top + len(zones) - i
-    return zones, said, left
+    top = max((z.priority or 0 for z in pours), default=0)
+    for i, z in enumerate(done.zones):
+        z.priority = top + len(done.zones) - i
+    return done.zones, said
 
 
 def main():
@@ -229,7 +310,7 @@ def main():
     p.add_argument('--at-least', type=float, default=0.3, help='lay a patch only where it is this wide at its neck, in mm (default: 0.3, a power track\'s width)')
     args = p.parse_args()
     pcb = parse_kicad_pcb(args.input)
-    zones, said, left = patches(pcb, args.input, args.at_least)
+    zones, said = patches(pcb, args.input, args.at_least)
     with open(args.input, encoding='utf-8') as f:
         text = f.read()
     if zones:
@@ -241,11 +322,13 @@ def main():
         f.write(text)
     if os.path.abspath(args.output) != os.path.abspath(args.input):
         copy_siblings(args.input, args.output)
-    for s in said:
+    for s in said['patches']:
         print(f"  {s['net']}: a patch of {s['mm2']:g} mm2 on {s['layer']}, {s['was_mm']:g} -> {s['neck_mm']:g} mm at its neck")
-    for name, why in left.items():
+    for s in said['outputs']:
+        print(f"  {s['net']}: a patch of {s['mm2']:g} mm2 on {s['layer']} from {s['coil']} to {s['pads'] - 1} of {s['of'] - 1} pad(s) by it, {s['vias']} via(s) in it")
+    for name, why in said['left'].items():
         print(f'  {name}: left in tracks, {why}')
-    print('JSON_SUMMARY: ' + json.dumps({'patches': said, 'left': left}), flush=True)
+    print('JSON_SUMMARY: ' + json.dumps(said), flush=True)
     return 0
 
 
