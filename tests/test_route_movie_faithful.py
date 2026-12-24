@@ -121,6 +121,10 @@ with tempfile.TemporaryDirectory() as td:
     check(rm.chain_input(td) == os.path.join(td, 'input.kicad_pcb'), '3. it starts from the run\'s own input')
     os.remove(os.path.join(td, 'plan.json'))
     check(len(rm.run_boards(td)) == 8, '3. a folder with no plan.json is played by its files, as before')
+    stopped = os.path.join(td, 'x.kicad_pcb.autoroute')
+    os.makedirs(stopped)
+    open(os.path.join(stopped, 'input.kicad_pcb'), 'w').close()
+    check(rm.chain_input(stopped) == os.path.join(stopped, 'input.kicad_pcb'), '3. an Autorouter run that did not finish starts from its input too')
 
 # ---- 4. a step's opening
 def board(parts, zones=()):

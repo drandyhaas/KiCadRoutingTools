@@ -473,7 +473,7 @@ def chain_input(run_dir):
     """The first board `redo_commands.sh` reads that lives outside the run
     dir (the chain's unrouted input), or an Autorouter run's own copy of its
     input, or None."""
-    if autoroute_plan(run_dir):
+    if autoroute_plan(run_dir) or os.path.abspath(run_dir).endswith('.autoroute'):
         path = os.path.join(run_dir, 'input.kicad_pcb')
         return path if os.path.isfile(path) else None
     path = os.path.join(run_dir, 'redo_commands.sh')
@@ -552,7 +552,7 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
         layers = list(pcb.board_info.copper_layers)
         events = traces.get(board, {}).get('events', [])
         tlayers = traces.get(board, {}).get('layers') or layers
-        shown = 0
+        shown, shift = 0, None
         if before is not None:
             shift = board_shift(before, pcb)
             if shift:
@@ -597,6 +597,8 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
         # the rest of what the step changed, until the frame is the board it wrote
         want_s, want_v = _board_copper(pcb)
         frames = change_frames(step, pcb, step_changes(live_s, live_v, want_s, want_v), bool(events))
+        if shift and len(frames) == 1 and not frames[0][3]:
+            frames = []                                 # (a board moved: its rounding, nothing drawn differently)
         for j, (label, went, came, show) in enumerate(frames):
             off = bool(show) and any(o is show[0] for o in went)
             if off:                                     # it shows red, then goes with the next frame
@@ -649,6 +651,10 @@ def make_movie(inputs, out=None, size=SIZE, fps=FPS, theme='dark', max_frames=MA
     if len(inputs) == 1 and os.path.isdir(inputs[0]):
         run_dir = inputs[0]
         boards, first = run_boards(run_dir, final=final), chain_input(run_dir)
+        if os.path.abspath(run_dir).endswith('.autoroute') and not autoroute_plan(run_dir):
+            boards = [b for b in boards if _step_key(b)[0] != 9999]
+            say(f"route_movie: {run_dir} has no plan.json (the run did not finish): its steps are played by number, "
+                "the tries it did not keep among them")
         out = out or os.path.join(run_dir, 'routing.mp4')
     else:
         boards, first = [os.path.abspath(b) for b in inputs], None

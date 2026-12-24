@@ -1261,7 +1261,7 @@ def load_story(a):
     fo = _read(os.path.join(rd, 'fo.log'))
     llog_ = _read(os.path.join(rd, f'{S.loop_name}.log'))
     S.gate = {k: v for k, v in re.findall(r'^\s+(smooth|pairs held|snapped): (.*)$', llog_, re.M)
-              if not v.startswith('LINT')}
+              if v.startswith('audit')}          # (not its lint, nor the line of a plan laid as it stood)
     S.lint = re.findall(r'^\s+snapped: (LINT.*)$', llog_, re.M)
     rl = _read(os.path.join(rd, 'route_seq.log'))
     S.route_lines = [ln for ln in rl.splitlines() if re.match(r'^\S+\s+(pair|page)\s+IN BAND', ln)]
@@ -4521,8 +4521,9 @@ def lattice_scenes(film, sc):
                  'dearer, round after round.')]
     rd_ = next((smp[k1 - 1] for nm, _t0, _t1, _k0, k1 in lat.parts if nm == 'turns'), None)
     if 'turns' in at and rd_:
-        say_s.append((at['turns'], 'Then one owner a place: whoever needs a taken place puts its holder off, and that one waits '
-                                   f'its turn. {plw(rd_["placings"], "placing")}'
+        say_s.append((at['turns'], ('Then one owner a place: whoever needs a taken place puts its holder off, and that one waits '
+                                    f'its turn. {plw(rd_["placings"], "placing")}' if lat.n_off else
+                                    f'Then one owner a place, one after another: {plw(rd_["placings"], "placing")}, nobody put off')
                       + (', and each has a way.' if not lat.samples[-1]['stand'][0] else
                          f', and {lat.samples[-1]["stand"][0]:,} left without a way.')))
     if 'cheaper' in at and lat.costs:
@@ -4684,7 +4685,7 @@ def cut_film(film, sc):
     hops = sum(r['hops'] for r in Et.get('rounds', []))
     say('rounds', [(0, 'Round after round, one linear program moves every via and every point a little, and nothing '
                        'passes through anything.'),
-                   (0.72, f'Over {len(Et.get("rounds", [])):,} rounds, vias changed cell {hops:,} times.' if hops else
+                   (0.72, f'Over {len(Et.get("rounds", [])):,} rounds, vias changed cell {"once" if hops == 1 else f"{hops:,} times"}.' if hops else
                           f'It runs {len(Et.get("rounds", [])):,} rounds.')], secs=12)
     say('hop', [(0, 'A via pressed against its cell\'s edge moves on into the next.')], secs=4)
     say('slide', [(0, 'A via with no room slides along its own lane, to the most open place within reach.')], secs=6)
@@ -5904,8 +5905,8 @@ def build_scenes(film, speed=1.0):
                      f'{n}: its via, and its neighbours')
             box3 = (BRAID[0] + 1280, BRAID[1], BRAID[2], BRAID[3])
             nf_ = lambda g_: sum(int(x_) for x_ in re.findall(r'(?:dive|static|shape|swim|pitch) (\d+)', g_ or ''))  # noqa
-            big_numbers(C, box3, [(f'{nf_(S.gate.get("pairs held"))}', 'places short, the pairs laid'),
-                                  (f'{nf_(S.gate.get("snapped"))}', 'places short, every lane snapped')], px=44)
+            big_numbers(C, box3, [(f'{q_}', f'place{"" if q_ == 1 else "s"} short, {what_}') for q_, what_ in (
+                (nf_(S.gate.get('pairs held')), 'the pairs laid'), (nf_(S.gate.get('snapped')), 'every lane snapped'))], px=44)
     xo_txt = f' {", ".join(xo)} swap{"s" if len(xo) == 1 else ""} its legs at its dive (a crossover), as a designer does.' if xo else ''
     sc.append(Scene('snap', 'snap', 20, snap, [
         (0, 'The snap makes the smooth plan octilinear on the router\'s grid. The PAIRS go first and alone, moving as '
@@ -5930,7 +5931,7 @@ def build_scenes(film, speed=1.0):
         a = ease(span(t, 0.05, 0.2))
         nf_ = sum(int(x_) for g_ in S.gate.values() for x_ in re.findall(r'(?:dive|static|shape|swim|pitch) (\d+)', g_))
         lint_ = (S.lint[-1] if S.lint else '').replace('LINT ', '')
-        big_numbers(C, BRAID, [(f'{nf_}', 'places short, in every audit of this plan'),
+        big_numbers(C, BRAID, [(f'{nf_}', f'place{"" if nf_ == 1 else "s"} short, over every audit of this plan'),
                                (lint_ or '?', 'the snapped lines, looked over once more'),
                                (f'round {S.lr}', 'of the loop: laid as it stood, all joined and clean' if S.by_lay else
                                 'of the loop: the plan passes, nothing waived')], a)
