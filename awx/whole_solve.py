@@ -205,27 +205,6 @@ W_SOFT = 3 * W_V                       # a broken SOFT cut: above a dive's two v
 #                                        vias dearer than one breaking it floored to the same whole number, proved)
 
 
-def _bus_prefer():
-    """(this bus's preferred layers, a run off them in vias, a mm of a run off them in vias) as its group's ends model
-    chose them (the group's group.json under GROUP_ENDS, its `prefer` for the bus JOINT_BUS; the run's price
-    GROUP_PREFER's first, an end's, twice: a run has two; the mm's its fourth, 0 where it gives none) -- None for a
-    bus alone, or a group that priced none"""
-    import json
-    import os
-    import awx_settings
-    raw, gd, bus = awx_settings.get('GROUP_PREFER'), awx_settings.get('GROUP_ENDS'), awx_settings.get('JOINT_BUS')
-    if not (raw and gd and bus):
-        return None
-    try:
-        buses = json.load(open(os.path.join(gd, 'group.json'))).get('buses') or {}
-    except (OSError, ValueError):
-        return None
-    key = lambda n_: n_.replace('+', '_')       # noqa: E731
-    pref = next((v_.get('prefer') for k_, v_ in buses.items() if key(k_) == key(bus)), None)
-    vals = [float(v_) for v_ in raw.split(',')]
-    return (tuple(pref), 2 * vals[0], vals[3] if len(vals) > 3 else 0.0) if pref else None
-
-
 def _plane_weights(ctx, LAYN):
     """(the plane tie, _plane_tie) each routing layer's price per step of a lane's run on it, for the PLANE it splits
     (route_layers.plane_kinds): a ground plane's dearer than a power plane's, a signal layer free -- and between planes
@@ -451,7 +430,7 @@ def as_laid(vban, vsep, on, whole):
 
 
 def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, front=None, check=False,
-          core=False, rules=False, lanecore=False, joint=None, cores=False, measure=False, folds=(), fine=1):
+          core=False, rules=False, lanecore=False, joint=None, measure=False, folds=(), fine=1):
     """the solve of the bench ctx (whole_ctx.plan()) round the destination part `dest`: the JSON
     whole_geo reads (crossings, changes, each lane's route coordinate), or None when CP-SAT finds no plan or none it
     proves optimal in its vias. `cuts`
@@ -1375,7 +1354,6 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
     PL_IDX, PW_IDX = [], []
     PL_PRICE = [0] * NL         # (a run's flat price on each layer, in vias: a ground plane's, a power plane's)
     PW_MM = 0.0                 # (a power plane's run, in vias a mm)
-    PF_IDX, PF_MM = [], 0.0     # (a run off the bus's preferred layers, in vias a mm)
     if NL > 2:
         _w, kinds_ = _plane_weights(ctx, LAYN)
         if any(kinds_[L_] == '-' for L_ in LAYN):          # (every layer a plane's: no layer to keep them off)
@@ -1383,22 +1361,6 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             in_ = route_layers.inner_signal(kinds_)
             PL_PRICE = [route_layers.gnd_run_vias(in_) if kinds_[L_] == 'gnd' else
                         route_layers.pwr_run_vias(in_) if kinds_[L_] == 'pwr' else 0.0 for L_ in LAYN]
-            # (THE BUS'S PREFERRED LAYERS, its group's choice -- group_ends.prefer_rows: a run on a signal layer
-            # outside them priced here as the group prices an end there. The group's split is where this solve
-            # starts, and its via ends' layers are this solve's to choose: unpriced, a memory bus that had left the
-            # back layer to a header in the group's model took it back in its own)
-            pf_ = _bus_prefer()
-            if pf_:
-                PL_PRICE = [pf_[1] if kinds_[L_] == '-' and L_ not in pf_[0] else PL_PRICE[i_]
-                            for i_, L_ in enumerate(LAYN)]
-                # (...AND BY ITS LENGTH, on every layer outside them: an array lets a lane out on the layer it has
-                # room on, and a lane left there for its whole length ran on a layer another bus had been left --
-                # a header's lanes on three inner layers round an array, each a fence to the memory lanes beside it.
-                # Priced by the mm, the lane changes to its bus's own layer where a via is cheaper than the run)
-                if pf_[2] > 0:
-                    PF_IDX, PF_MM = [i_ for i_, L_ in enumerate(LAYN) if L_ not in pf_[0]], pf_[2]
-                print(f'   the bus\'s preferred layers ({", ".join(pf_[0])}): a run on another signal layer '
-                      f'{pf_[1]:g} via(s)' + (f', a mm of a run on any other layer {PF_MM:g}' if PF_IDX else ''))
             PL_IDX = [i_ for i_ in range(NL) if PL_PRICE[i_] > 0]
             PW_MM = route_layers.pwr_vias_per_mm() if in_ else 0.0
             PW_IDX = [i_ for i_ in range(NL) if kinds_[LAYN[i_]] == 'pwr'] if PW_MM > 0 else []
@@ -1406,8 +1368,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
             print('   a run on a plane\'s layer priced: '
                   + ', '.join([f'{LAYN[i_]} ({kinds_[LAYN[i_]]}) {PL_PRICE[i_]:g} via(s) a run' for i_ in PL_IDX]
                               + [f'{LAYN[i_]} (pwr) {PW_MM:.3g} via(s) a mm' for i_ in PW_IDX]))
-    # (the runs priced by their length: a power plane's, and one off the bus's preferred layers)
-    MM_GROUPS = ([(PW_IDX, PW_MM)] if PW_IDX else []) + ([(PF_IDX, PF_MM)] if PF_IDX else [])
+    # (the runs priced by their length: a power plane's)
+    MM_GROUPS = [(PW_IDX, PW_MM)] if PW_IDX else []
     chg, tot = {}, {}
     CDOM = {}                 # each lane's change places: (first, last) in steps of G
     EARLY_W = {}              # a walled lane -> the via's places beside its line before those, each (first, last)
@@ -2931,30 +2893,6 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, fro
         if (WLIT or RLIT) and st_ == cp_model.INFEASIBLE:
             suff_ = list(s_.SufficientAssumptionsForInfeasibility())
             out_['core'] = sorted({WLIT[i_] for i_ in suff_ if i_ in WLIT})
-            if cores and not RLIT and out_['core']:
-                # (EVERY CORE of the crossings' windows, `cores`: the first one's crossings set free -- their windows
-                # no longer held -- and the rest asked again, core after core, until a plan stands with them free, or
-                # what is left has no plan whatever the windows. One core a check, a bus whose ends held three was
-                # refused at three checks running, each with a repair of the group's model between)
-                found_, free_w = [list(out_['core'])], set(out_['core'])
-                for _it in range(len(win)):         # (each pass sets a crossing free at least: it ends)
-                    m.ClearAssumptions()
-                    m.AddAssumptions([m.GetBoolVarFromProtoIndex(i_) for i_ in sorted(WLIT) if WLIT[i_] not in free_w])
-                    s5_ = cp_seed.solver()
-                    s5_.parameters.num_workers = 1
-                    s5_.parameters.stop_after_first_solution = True
-                    s5_.parameters.max_deterministic_time = CHECK_WORK
-                    if s5_.Solve(m) != cp_model.INFEASIBLE:
-                        break
-                    nxt_ = sorted({WLIT[i_] for i_ in s5_.SufficientAssumptionsForInfeasibility() if i_ in WLIT})
-                    if not nxt_:
-                        break
-                    found_.append(nxt_)
-                    free_w |= set(nxt_)
-                out_['core'] = sorted(free_w)
-                out_['cores'] = found_
-                print(f'   check: {len(found_)} core(s) of crossings with no window: '
-                      + '; '.join(', '.join(f'{a_}/{b_}' for a_, b_ in c_) for c_ in found_)[:600])
             if RLIT:
                 # (the rules of the core, minimal: each dropped in turn -- its rule set free -- and kept out when the
                 # rest, with every window held, still has no plan; a core as CP-SAT returns it is sufficient, not

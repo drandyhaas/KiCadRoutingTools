@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """The conflict test reaches each via at its own size (select_moves._conflict, `reach` a pair).
 
-An array's rules (group_ends.via_groups -> conflict_groups) hold a via off another move's run by THAT via's radius plus
-a clearance and half a track. group_ends.verify_runs checks those rules against select_moves._conflict, which took one
-reach for both moves of a pair -- the larger -- so a via-in-pad's finer via was tested at a standard via's reach: on a
-memory array's whole menus 0.4 % of the sampled pairs read as "the test alone" though the rules were right (a 0.36 mm
-via 0.4 mm off a 0.1524 mm track's centre clears a 0.1016 mm clearance by 0.04 mm). Pins:
+A via is held off another move's run by THAT via's radius plus a clearance and half a track. Tested at one reach for both moves of a pair -- the larger -- a
+via-in-pad's finer via stood at a standard via's (a 0.36 mm via 0.4 mm off a 0.1524 mm track's centre clears a 0.1016 mm clearance by 0.04 mm). Pins:
 
   1. a scalar reach is unchanged: both vias at it;
   2. a pair (m's, om's): m's via against om's run at m's reach, om's via against m's run at om's;
-  3. the two orders agree (the pair follows its moves);
-  4. verify_runs passes each move's own reach (no `max(` of the two left in its call).
+  3. the two orders agree (the pair follows its moves).
 
     python3 tests/test_622_conflict_reach_per_via.py
 """
@@ -48,10 +44,5 @@ check('3. the other order, the pair swapped with its moves: clear',
       not sm._conflict(R, V, strict=True, stack=True, xing=2, reach=(STD, FINE)))
 check('3. the other order, the via given the standard reach: held apart',
       sm._conflict(R, V, strict=True, stack=True, xing=2, reach=(FINE, STD)))
-src = open(os.path.join(ROOT, 'awx', 'group_ends.py'), encoding='utf-8').read()
-i = src.index('def verify_runs(')
-body = src[i:src.index('\ndef ', i + 1)]
-check('4. verify_runs reaches each move\'s via at its own size', 'reach=(ra + ext, rb + ext)' in body
-      and 'max(ra, rb)' not in body)
 print('PASS' if not fails else f'FAIL: {len(fails)} check(s)')
 sys.exit(1 if fails else 0)

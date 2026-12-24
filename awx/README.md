@@ -1284,14 +1284,8 @@ alone on its array a group of one:
    another bus's track laid since: one via met it, and the whole group was
    laid again at the advanced tier's sizes; given back, route.py joined that
    net on the group's board in 33 s (`tests/test_622_router_left.py` 5).
-4. **The group's rounds.** With `--rounds` above one, a round that leaves
-   the board short of clean (a net open, a violation, a ball walled in)
-   sends what its buses' steps found at their ends back to the model
-   (`group_ends --from --feedback`), which answers from the state it had,
-   and the buses are routed again on that field; the board with the fewest
-   nets open, then the fewest violations, then the fewest balls walled in,
-   is the group's. No fallback: a bus with no capture, or a first model that
-   ends with no state or no plan, is the step's result, named.
+4. **One round.** A bus with no capture, or a field with no state, is the
+   step's result, named: no fallback.
 5. **The group's escalation** (`--escalation fab|board|off`, route.py's own
    flag and default). A group that still leaves the board short of clean is
    routed again a rung down the fab ladder (`escalation_ladder`): the
@@ -1299,28 +1293,14 @@ alone on its array a group of one:
    three rungs to the policy's floor, and the clearance never -- it is the
    DRC floor's. Nor does a track go below the `track_width` minimum the
    board's rules set the group (`region_sizes`), nor a via below the via
-   rules' minimums: there the rest steps down alone. A rung is not the
-   search again. It starts from the end the
-   run before it kept (`group_ends --from --feedback --at-end`): the
-   findings that run's lay left at its ends are answered by the model's
-   repair -- every lane held on its ends but those the findings name and
-   those that cross one -- then the checks, the fanout and the lay at the
-   rung's sizes. What a run learned of a lane's room for a change of layer
-   is its own sizes' (`resume.pkl` keeps them), and a rung starts without
-   it. EVERY RUN'S PITCHES ARE ITS OWN SIZES' (`rules.pitches`): the chain
+   rules' minimums: there the rest steps down alone. Each rung is laid from
+   the start. EVERY RUN'S PITCHES ARE ITS OWN SIZES' (`rules.pitches`): the chain
    plans its rings, its handoffs and a group's mouths a lane pitch apart
    and its teeth an exit pitch apart, and the two, chosen for the chain's
    own lane, are scaled as the run's lane's slice over that lane's, never
    under one slice -- the sizes asked for and every rung alike. NO ROOM AT
-   THESE SIZES: the group's model reads, off each solve's own measure of a
-   lane, whether a lane a refusal names is too short between its two ends
-   for a change of layer at the run's via and has room at a rung's
-   (`group_ends.room_on_a_rung`); a lane named so twice, the model's answer
-   between -- by the search's own checks of its state or by the checks after
-   it -- ends the model there -- nothing laid, its end kept -- and the
-   group is routed a rung down from that end (`--rungs-below`). On the
-   ball lattice a bus net the field gives no end at one of its arrays
-   ends the lattice the same way where a rung is below (`NO_ROOM`), and
+   THESE SIZES: a bus net the field gives no end at one of its arrays ends
+   the group's ends there where a rung is below (`--rungs-below`, `NO_ROOM`), and
    where none is the field stands with the lanes that have ends and the
    rest handed on, named, to the step's router (`lattice_group.handed_on`,
    `bus_leftovers`): no lane without an end routes nothing of its group
@@ -1332,11 +1312,9 @@ alone on its array a group of one:
    lanes at the rung's sizes -- on the board the other buses' copper
    stands on, kept as it is. Routed again whole, a rung laid every bus
    anew, and a bus clean a rung up came back with a net open at the finer
-   sizes: each bus clean at some rung, never all at one. On that board a
-   ball that carries copper of its net already is served, no lane of the
-   model (`group_ends.served_balls`); the buses' ends models are captured
-   with their arrays bare (`_bare_arrays`), and what the board holds
-   there is put in each bus's view of it (`group_ends.kept_copper`). The
+   sizes: each bus clean at some rung, never all at one. On that board a ball the
+   board already joins to its net asks for nothing, and the buses' captures
+   are made with their arrays bare (`_bare_arrays`). The
    whole group again where nothing stands yet, where every bus failed, or
    where the result has a violation or a walled ball no one bus answers
    for. The fewest
@@ -1411,337 +1389,44 @@ python3 route_bus.py BOARD.kicad_pcb OUT.kicad_pcb --inproc \
 
 #### The group's ends (`group_ends.py`)
 
-The group's step, whichever way finds its ends. By default that is
-[one search on the parts' lattices](#the-ends-on-the-lattice-in-one-search-the-default);
-the menus and the model described here choose them with
-`GROUP_ENDS_LATTICE=0`. The captures, the board prepared for them and the
-field's own checks serve both.
+Each source's buses take their ends together: every bus's teeth and berths,
+and every other ball and pin of the group's parts served, laid as one field.
+Every bus is then routed from those ends with no fanout and no end of its own
+(`negotiated_buses.route_grouped`). A bus alone on its array is a group of
+one. The step:
 
-Each source's buses take their ends from **one model**: the shared array's
-fanout, every bus's teeth and berths, and every other ball of the arrays
-served, chosen together. Every bus is then routed from those ends with no
-fanout and no end of its own (`negotiated_buses.route_grouped`). A bus alone
-on its array is a group of one. The step:
-
-1. **Captures.** Each bus's ends model as its own run builds it, every bus
+1. **Captures.** Each bus's plan state as its own run builds it, every bus
    in a process of its own at the same time (`route_bus --src/--dest` under
-   `ENDS_ONLY` and `ENDS_CAPTURE`), each stopped as soon as its capture is
-   written: its frame, its cut, a row part's berths, each array left bare.
-   Before the menus are measured, the passives beside each row part are
-   moved off its pads' escapes ([row parts](#row-parts-pulls-and-group-buses),
-   above).
-2. **The model.** `group_ends.py` chooses every end in one CP-SAT model. A
-   ball array's menu is one list for every ball (`joint_escape.build_menus`);
-   each bus's own ends model sits on it, with one set of rules over every lane
-   at an array: two vias never on one site or in each other's reach, a point of
-   the array's lines one lane a layer, no via in a lane's way out (a pair's
-   from the middle of its two exits, at the pair's width), a pair's two exits
-   with nothing between them, each bus's exits one stretch round the array on
-   each layer, two buses' lanes that meet on two layers or priced, a pocket
-   between two parts of a group entered by one mouth by no more lanes than
-   land across it a lane pitch apart (the frame lands every lane of a mouth
-   side by side, whatever its layer -- a lane pitch apart across their
-   tails, their ways on to their berths, which is more of the mouth where
-   those run at a slant to it; the rest go in by the other mouth or
-   straight under a part), and every
-   plane ball dropped, strapped or (dearest of all) fanned out -- dropped only
-   where its plane will pour (a rule area that forbids pours stands as a pour
-   of no net, `joint_escape.zone_regions`), and no via within a pad's own
-   recorded clearance of a pad of its net. No lane leaves the source by one
-   side face and goes round the destination by the other side where the
-   trunk has no room for it to change sides: the frame lays it on the
-   straight spine between the two boxes at the geometry's slope cap
-   (`whole_frame.side_switch`), and two parts standing diagonally, their
-   facing corners nearly level along the spine, leave it a few columns to
-   cross in -- on one bus four such lanes were laid on one another there,
-   and with the rule the bus laid with none open. Every rule is hard; where no state
-   holds them all, the rules that cannot hold together are named. The
-   objective: a walled ball or a plane ball fanned out first; then the rest,
-   a change of layer two vias (`CHANGE_VIAS`), a crossing priced by the layers
-   its two lanes share (`whole_ends.JOINT_X_LAYERS`), a run on a plane's layer
-   at its price, the way round an array at the vias' exchange rate, and the
-   far face's last resort (`whole_ends.FAR_TOOTH`): a tooth on the source's far face
-   -- or on a side face turned from every berth its lane has, each past
-   the array's other side face (`far_tooth`: a header's end pins lie past
-   its array's corner, and a lane out of the face turned from its pin
-   went round three faces of the array at a side face's price) --,
-   and a pair's berth on its destination's far face, each leg's, since the
-   geometry fails to lay a pair wound round its destination past a face of
-   berths. The module docstring names each rule. The search is the model's
-   own large-neighbourhood search (`ends_lns.py`; `GROUP_ENDS_LNS=0` for
-   CP-SAT's own): the model is read once, each round frees a few units -- one
-   bus's ends on one side, a lane and its nearest, a costly ball and what
-   stands round it -- and that neighbourhood's own model, built by the
-   router's compiled builder (`EndsNbhd`), is solved on one worker. Each
-   bus's lane plan is improved the same way (`lane_lns.py`; `LANE_LNS=0` for
-   CP-SAT's own); there the calls that find no better plan are solved several
-   at the same time on the solve's other threads, and their answers taken in
-   a fixed order, so the plan is the same at any load.
-3. **Checked.** Each bus's ends go to its own whole solve, under its strict
-   rules, on the board as the model fanned it out. A refusal teaches the
-   model (a lane held to one layer, a set of crossings not all crossed
-   again, a state refused) and the model is solved again. Where crossings
-   have no window between them, the check names every such set the state
-   holds, not the first alone: the first set's crossings are set free and
-   the rest asked again, set after set, and each is a refused state of its
-   own. Each set is one lesson, not all of its crossings again (a clause):
-   one of them uncrossed takes its window off the rest. Held each apart
-   instead, the sets of one check held 90 to 196 crossings of a 38-lane bus
-   apart at once, and the model had no state. Named one a
-   check, a bus whose ends held three was refused at three checks running,
-   each with a repair of the model between; over two seeds of a four-bus
-   board the checks refused 3 and 8 times where they had 8 and 15, the stage
-   a fifth shorter. A plan through a keep-out area
-   is no plan there: the check holds each such cut, which the bus's own
-   solve may break at a price, and its refusal names the end whose layer
-   cannot hold beside the area -- ends whose lane has no way off that layer
-   before the area were passed, and the lane was never laid.
-4. **The field.** The arrays are fanned out exactly as chosen, no part
-   moved. The board's DRC measures the field: a violation the fanout made is
-   the model's to answer (a lesson: an end not taken again), and the model
-   is solved again.
-   Then **the field's ties** (`field_ties.py`): the pads on a poured net
-   that stand beneath the group's parts -- a decap at an array's edge, a
-   pull-up's supply pad under a destination part -- and those beside them,
-   within `TIE_BESIDE` of a part's pad box (`field_ties.beside`), are tied
-   before a lane is planned. A capacitor a millimetre outside an array's last
-   row stands where the lanes leave that face; tied after them it had a lane
-   over it on every layer a via needs. A pad beside a part keeps its tie
-   within `TIE_NEAR` of itself, and the pass reads the field without its
-   outer layers' pours, as `lay_after` does: the back pour reaches a pad
-   beneath an array from every side, the pass read the pad joined and laid
-   nothing, and the lanes then cut the pour from it. The chain ties a plane's pads last, and beneath a bus's parts
-   that is too late: the lanes have the layers under the pad and no later
-   step moves a bus net. The pass is the chain's own (`route.py` on the
-   poured nets, its sizes held to the board's own minimums) on a copy of
-   the field, every fanned net protected and each
-   lane's way out laid as far as the model reads an exit's front
-   (`EXIT_REACH`), arrays' and row parts' alike -- and the way out of each
-   of the arrays' other signals' escapes the same: a ground tie's via stood
-   a third of a millimetre in front of a signal's edge stub, its neighbours'
-   stubs either side. A lane too short to change layer is its two ways
-   out and the run between them, so where a net's two exits stand within
-   twice that reach on one layer the straight run between them is kept
-   clear as well (`join_runs`): a tie laid clear of both ways out had run
-   between them, an arch from two decaps' pads with a two-millimetre
-   lane's tooth inside it and its pin outside. A tie is a stub on an outer
-   layer and a via, inside its part's fan; of what the pass lays only such
-   pieces that reach a pad beneath a part are kept, and the field's DRC is
-   measured again -- ties that add a violation are taken out. So are the
-   ties standing on the way the route step's own plan found, on the field
-   untied, for a net it finds no way for on the tied field (`ties_boxed`,
-   `route_bus.plan_boxed_start`'s `ways`): the walls' test of the ties asks
-   for a way out of a pad at the fab ladder's finest rung, and passed that
-   field.
-   Before any of it, on the board the menus are measured on, **a ball is
-   joined to its pad beneath its array** (`field_ties.lay_beneath`): a net of
-   one ball whose only other pad stands under the array on the far face -- a
-   test point, a calibration resistor -- is laid whole, a stub to a via on
-   one of the four sites round the ball and a track on the far face to the
-   pad, the nets' joins chosen together. Its ball is then served, and the
-   model reads its copper as any other. Fanned out as a signal's, such a
-   ball's escape led out to the array's edge on a layer of its own, and the
-   route step found no way back in between the field's vias
-   (`tests/test_622_beneath_joins.py`).
-5. **The buses on the field** ([above](#each-sources-buses-one-group)):
+   `ENDS_ONLY` and `ENDS_CAPTURE`, `lattice_capture.py`), each stopped as
+   soon as its capture is written: its nets and pads, its frame, its cut.
+2. **The board prepared.** A ball is joined to its pad beneath its array
+   (`field_ties.lay_beneath`): a net of one ball whose only other pad stands
+   under the array on the far face -- a test point, a calibration resistor --
+   is laid whole, a stub to a via on one of the four sites round the ball and
+   a track on the far face to the pad, the nets' joins chosen together. Its
+   ball is then served, and the lanes go round its copper. Fanned out as a
+   signal's, such a ball's escape led out to the array's edge on a layer of
+   its own, and the route step found no way back in between the field's vias
+   (`tests/test_622_beneath_joins.py`). And the packs' rail pads are tied
+   (`field_ties.lay_rails`): a termination pack's supply pad whose rail pours
+   on an inner layer alone given its via beside it now, so the lanes go round
+   it.
+3. **The ends and the field**, by one search on the parts' lattices (below).
+4. **The buses on the field** ([above](#each-sources-buses-one-group)):
    every bus routed on that field at the same time, its ends the group's
-   (`GROUP_ENDS=DIR`). With `--rounds` above one, a round that leaves the
-   board short of clean sends what its buses' steps found at their ends back
-   to the model (`--from`, `--feedback`).
+   (`GROUP_ENDS=DIR`).
 
-**Row parts.** A bus's far end on a row part -- a QFN, a connector -- is
-fanned out first by the QFN fanout the chain itself uses (`qfn_berths`: a
-straight stub and a 45-degree fan, the tips spread so vias fit between them),
-each net's berth the tip of its fanned stub, plain or with a via where one
-fits on every layer. A tip is one a lane can leave: it, and its stub's line
-on for a lane's bar, stand that bar off other copper on its layer; else it is
-walked back along its own diagonal until they do. Two tips the fan had
-pointed at a passive and stopped at bare clearance left lanes a few
-hundredths of a millimetre short at their berths.
+`group_ends.py CAPTURES OUT --board=BOARD` runs the ends alone on a bus
+step's captures (a group's `caps/` under `OUT.bus/`, kept with
+`--keep-work`), writing `group.json` and `shared_field.kicad_pcb`.
 
-A part of two rows of short pads -- a resistor network's two lines of four --
-is a row part of both its rows (`escape_moves._two_rows`: two lines a pad's
-length or more apart, as many pads on each at one pitch, each pad longer
-across its line than along it), every pad's way out straight out of its row.
-Read as a ball field, whose escapes run a pitch past its outer ring, a
-network a millimetre off its source had its berths planned at the source's
-own exit line, its lanes a tenth of a millimetre long; a hand lays a via
-straight out of each pad. A group of seven small buses with such a part
-routed three and two more of its forty nets on two seeds.
-
-**The menus, by need and by use.** Every bus ball's whole menu is built, each
-move tagged with the first tier that holds it: 0 the pattern a hand lays (a
-dog-bone toward the nearest corner, the run straight out along its own row
-or column), 1 the pattern from the next gap point that stands clear, 2 the
-straight moves toward the bus's other part from every clear site and from a
-via in the pad, 3 those by every face, 4 the lines, 5 the rest. The model is
-offered a bus ball's first four tiers (`TIER_MENU`, 3), about a fifth of
-its moves. Its whole menu comes in two ways:
-
-- **By need:** where a refusal's rules name the ball, as the array's other
-  balls are widened from their pattern.
-- **By use, in the search's epochs.** The lanes round the source are cut
-  into stretches of about 16. Each stretch in turn has its balls offered
-  their whole menus, the model is built again from the state (every lane
-  keeps the move it took, found again on the rebuilt menus by its
-  signature: its moves, and for a berth on a group of parts the way in
-  and its place along the group, since one move is offered once per way),
-  and the search frees lanes of that stretch.
-  Then the stretch goes back to its first four tiers, each ball keeping the
-  move its lane took. A sweep is every stretch once; a sweep that gained a
-  hundredth of the objective is followed by another, its stretches drawn at
-  random (twelve sweeps at most). The gain is read with the walled balls and
-  the plane balls fanned out as a count, and the rest of the objective
-  apart: the weight on one such ball is each model's own and grows with the
-  menus it was built on, so two builds' whole objectives are not comparable
-  while one stands.
-
-The wide moves are worth having: a search held to the first four tiers ended
-8 and 11 % dearer on two boards. Offering them all at once is what does not
-scale. A four-bus group on its whole menus was 371k variables and 1.24 million
-rows, and its search took 12 GB and had not ended when it was stopped. On the
-first tiers that model is 137k variables and 389k rows, its stretches about
-180k and 490k.
-
-**A state at all** is looked for before any search: every rule assumed, and
-each lane's end held to its first two tiers where a state allows, since
-that is the state the search starts from. Where the whole model has none
-its refusal names the rules that cannot hold together, and the balls of
-the lanes they name are offered their whole menus. The whole model's
-question is asked beside the first tiers', a worker each: its refusal is
-theirs too and ends the wait, a state on the first tiers ends its
-question, and with neither its answer is the one it would have given asked
-after. Asked one after the other, a group's six rounds with no state spent
-289 s, 229 of them on first tiers the whole model then refused; asked
-together they take 60 s, and name the same rules.
-
-**The search** starts on the first tiers, a lane that takes a move past
-tier 1 priced 50 vias, so the start stays as near the pattern as the rules
-allow (160 deterministic batches). From it **the arrays are taken in turn**:
-one array's every choice is freed on its whole menus and the others' held,
-until a turn of the arrays gains less than a via (24 batches a solve at
-most, a round's own). With the other array's ends a constant such a solve is an easy one,
-proved best in a second or two on a two-layer bus, and it does what no round
-of a few lanes can: slide a whole run of exits along a face. Then it runs the
-epochs: rounds that free 8 lanes
-of the stretch and the other balls near them (24 batches each), each other
-lane held at the best state, until 12 rounds in a row gain less than a via.
-A round that frees the lanes and balls a round has already freed since the
-state last changed is not solved again: it is the same model under the same
-count of work, and counts as a round that gained nothing.
-A **costly ball** -- a plane ball fanned out, or a lane with a tooth on the
-source's far face, the dearest end -- draws the rounds first, and the balls
-round it are offered their whole menus with the stretch. A model solved
-again after a check or a lesson (a repair, which holds most lanes on their
-ends) that leaves a costly ball has the lanes nearest it searched once more,
-as an epoch. So has **a dear repair**: one whose state is dearer than the
-state before it by a change of layer or more has the lanes it freed -- those
-named first, then those it let go, then those that crossed one -- searched
-again as a stretch from that state. The repair holds every lane it was not
-told of, so what a lesson rules out of an end it can only answer with that
-lane's next way, across whatever the held lanes leave it: three lanes moved
-off a capacitor took a two-layer bus from 167 crossings to 211, its own
-solve had no plan of them, and four nets shipped open where one had; the
-stretch brought it to 174 in half a minute, and the bus laid clean in its
-first round. Every solve is bounded by deterministic batches, never a clock,
-so a board and its settings give one answer.
-
-**The repair** answers a check's refusal, a lesson of the laid field, or a
-lay's findings (`--feedback`): every lane the refusal did not name, nor that
-crossed one it named, held on the ends it had, and the rest solved for the
-objective. Its model is built small first -- a held lane offered the one
-option it has at each end, so nothing of its other options is built -- and
-whole only where the small one has no state, which means a held lane must be
-let go: the whole model names which. It starts from the state refused, not
-from each bus's ends arranged again, and so does an epoch's model: both
-hold lanes where that state had them. Where the repair's own first question
-is unanswered in its work, the repair itself is asked next, and the whole
-model's question (is there a state at all, and if not which rules cannot
-hold together) only if the repair finds none.
-
-**A walled ball** (or a plane ball fanned out) outweighs everything below it
-in the objective by the most the terms below can come to, and no more: of
-one end's options, one end's layers, one other ball's moves, one pair of
-ends' priced meetings, one is taken, so the dearest of each counts once.
-A state's value is read by that weight -- the costly balls its quotient,
-the rest its remainder. A lay's findings about two ends crowded together
-are priced by weight -- the options of an end that weigh the same are one
-term's -- not option by option.
-
-**On two routing layers** the model's count of vias misses some: it counts a
-lane's change of layer where its two ends' layers differ and nothing where
-they agree, yet a lane with both ends on one layer must go down and back
-under a lane it meets there. So a state is judged with the changes the
-*order* of its crossings forces (`whole_ends.route_floor`), a round's model is
-given the dives it can see (`dive_cuts`), and two rounds in three free a group
-by what crosses: the lanes most of the state's dives are owed to, together,
-or a lane and the lanes it crosses. A round there is a quarter solve and the
-rest the work round it, so that work is done once: the order puzzle of a
-state asked before is answered from what it was answered, and solved by the
-two strategies that prove it rather than eight, each to its own proof; the
-dives' rows are written only where their lanes can stand as a dive needs
-them (a held lane's layers are its option's own); and a round's solve runs
-without the solver's own neighbourhood searches, being one neighbourhood of
-this search already -- with them the one strategy that moves the bound had
-a task in sixty, and the few rounds that ended unproved held their optimum
-from their first seconds. On more routing layers than two the rounds keep
-them, and so does a bus's ends in turn: there they are what finds the state
-(`tests/test_622_ends_search_speed.py`).
-
-**The cut** round a ball array destination, where the order of its exits
-starts and ends, is its far face's middle, no variable of the group's model.
-
-**What it costs,** the group's ends within each board's bus step below. Peak
-memory is as macOS counts it, the process's footprint, measured on the model
-run alone on the step's captures (which gives the same ends), beside three
-to six other runs:
-
-| board | buses, lanes | the group's ends | peak memory |
-|---|---|---|---|
-| kintex | 1 bus, 32 lanes | 187 s | 2.5 GB |
-| h616 | 1 bus, 41 lanes | 439 s | 1.9 GB |
-| orangecrab | 1 bus, 47 lanes | 967 s | 5.0 GB |
-| zynq7020 | 2 buses, 75 lanes | 1435 s | 3.4 GB |
-| h3 | 1 bus, 50 lanes | 299 s | 1.0 GB |
-| sdi | 4 buses, 101 lanes | 3477 s | not measured |
-
-The bus step on those ends, `tests/stress/bus_boards.py`, every bus in one
-round. Every bus's loop passes (one of sdi's when run again, once the bus
-beside it had laid): none is laid from a plan its loop held.
-
-| board | bus nets | open | DRC | walled | vias | copper | the step |
-|---|---|---|---|---|---|---|---|
-| kintex | 34 | 0 | 0 | 0 | 34 | 508 mm | 307 s |
-| h616 | 45 | 0 | 0 | 0 | 70 | 845 mm | 546 s |
-| orangecrab | 50 | 0 | 0 | 0 | 80 | 735 mm | 1311 s |
-| zynq7020 | 78 | 0 | 0 | 0 | 137 | 1386 mm | 2048 s |
-| h3 | 53 | 0 | 0 | 0 | 114 | 1707 mm | 687 s |
-| sdi | 119 | 0 | 0 | 0 | 235 | 3281 mm | 6008 s |
-
-The times are of a Mac's twelve cores shared between the boards run at
-once: kintex, h616 and orangecrab with a fourth board; zynq7020 and h3 each
-alone; sdi beside one other.
-
-```bash
-python3 tests/stress/bus_boards.py --cases kintex,h616,orangecrab,zynq7020,h3,sdi
-```
-
-`group_ends.py CAPTURES OUT --board=BOARD` runs the model alone on a bus
-step's captures (a group's `caps/` under `OUT.bus/`), writing `group.json`,
-each array's `exits.json` and `drops.json`, and `shared_field.kicad_pcb`;
-`--log` adds the search's own log, `--verify` samples its rules against the
-whole route's conflict test, `--full` offers every ball its whole menu from
-the start. Its budgets are counts: `BATCHES` (160, the start's batches) and
-`START_WORK` (120, the deterministic seconds a first state is looked for
-in).
-
-#### The ends on the lattice, in one search (the default)
+#### The ends on the lattice, in one search
 
 How the bus step finds a group's ends (`lattice_group.solve`): every part of
 the group is read as a lattice, one search lays everything that needs copper
 there, and the field is drawn, read back and asked who it walls in. It writes
 `shared_field.kicad_pcb` and `group.json` (each bus's plan, its frame, its
-cuts), which the lay after it reads. A group runs one round, whatever
+cuts), which the lay after it reads. A group has one round, whatever
 `--rounds` says.
 
 **The parts as lattices**
@@ -1910,10 +1595,8 @@ What it does not do yet:
   far a bundle of them spreads outside the inner ones is not seen.
 - **A part that stands on no lattice** (neither a ball array, a row part nor a
   run of small parts). Its group is still laid array by array, the way before
-  this search (`lattice_group`'s `solve_array`, `choose_berths`); so are, with
-  `GROUP_ENDS_LATTICE=0`, the ends chosen from menus by a model
-  ([above](#the-groups-ends-group_endspy)). No board of the recorded sets
-  takes either, and both are to be removed.
+  this search (`lattice_group`'s `solve_array`, `choose_berths`). No board of
+  the recorded sets takes it, and it is to be removed.
 
 #### A row part's lattice (`qfn_lattice.py`, opt-in)
 
@@ -2239,9 +1922,9 @@ and berth at the destination are chosen together from the fanout's escape
 menus, because **the ends decide the braid**: the teeth's order round the
 source and the berths' round the destination fix every crossing, and the
 layers at the two ends fix what each crossing costs. The fanout lays what the
-model chose, and the result is judged **as laid**. In the bus step each bus's
-ends model is captured as built here, and the group's model chooses every
-bus's ends on it at once ([the group's ends](#the-groups-ends-group_endspy));
+model chose, and the result is judged **as laid**. In the bus step the
+group's search finds every bus's ends at once
+([the group's ends](#the-groups-ends-group_endspy));
 a bench, or a bus run by itself (`--src`/`--dest`), chooses its own as below.
 
 <details>
@@ -2372,20 +2055,6 @@ could not place are priced, and the ends searched again, up to `CHECK_TRIES`
 (four) times; a state still without a plan stands as chosen. On the zynq LVDS
 bus the round's first solve had no plan in 21 of 29 rounds where the ends
 model's own route found one.
-
-A refusal the cores cannot name is named by the crowd diagnosis
-(`group_ends._bus_check`). The windows' core runs on one worker in the
-check's work; where it has no verdict the same model is asked on the solve's
-own workers with every window held outright, and a "no plan" proved there
-has no assumption in its proof, so no core; the rules' core, one worker's
-again, may have no verdict either. The verdict then names no lane, the
-repair held every lane, the same ends were refused again and the model ended
-with no plan and nothing to learn -- no bus routed. Such a verdict now asks
-the crowd diagnosis, as a bus's own ends do (`whole_ends.solve_check`): the
-fewest lanes whose crossings must break their room and their layers for a
-plan to stand are the lanes the refusal is of, taught as a rules core's are.
-A verdict with a core, with rules, or with a lane no change fits in is read
-as before (`tests/test_622_group_unnamed_refusal.py`).
 
 **A tooth whose layer cannot hold** (any bus, in the round). A round's solve
 with no plan names, in its rules core, the lanes and rules it could not hold
@@ -3820,10 +3489,7 @@ for some of the lanes exists:
   four boards the step left 2 nets open against 4, in 42 minutes against 74.
   Four draws rather than two: over the five boards' eight buses, 2 nets open
   against 6, in 27% more time -- a bus clean in its first round takes no
-  longer. In the bus step a bus runs one round on its group's field, and
-  `--rounds` are the group's: a group round that leaves the board short of
-  clean sends what its buses found back to the group's model
-  ([each source's buses, one group](#each-sources-buses-one-group));
+  longer. In the bus step a bus runs one round on its group's field;
 - with `--feedback-rounds F` (default 0), up to F of those rounds after each
   draw that leaves nets open are **feedback rounds** under its seed instead:
   the fanout is fed the round before's findings
@@ -4375,10 +4041,10 @@ With nothing supplied, as on the benches:
 | | |
 |---|---|
 | `route_bus.py` | the bus step: a board as the chain hands it on, its buses routed in the board's own frame, graded on the board (`BUS ..`), handed on whenever their own nets come out clean, another net's copper it laid put back first (`tests/test_622_bus_handed_on.py`); the buses it routes and the parts it leaves, each with why (`bus_plan`, `find_buses`, `--find`: `tests/test_622_find_buses.py`), each source's buses one group (`route_buses`), the lanes on every copper layer (`all_layers`); the lanes handed on locked (`lock_lanes`: `tests/test_622_bus_lock.py`); a pull pad a short tie reaches joined to its lane on the routed board (`attach_pulls`: `tests/test_622_attach_pulls.py`); a net a pull or a termination alone keeps out laid as a lane (`pulled_nets`: `tests/test_622_route_bus_pulled.py`); one source and several ends as one whole route, `--bus SRC:U4+U3` (the parts one destination, `whole_frame.Group`: `tests/test_622_two_end.py`); `--src`/`--dest`, one bus by itself with its own ends, a group's per-bus process; a supply pad's way a via site, not its view's edge -- the row parts' supply pins asked too (`_ways_closed`, `supply_pins`), the lay's remedies refusing to leave one none (`walls_made`), one still left so named (`walled_grade`'s `no_way`), and what a row part's supply pin keeps told to the lanes (`kept_ways`: `tests/test_622_supply_way_lanes.py`) |
-| `negotiated_buses.py`, `whole_joint.py`, `joint_lanes.py` | each source's buses one group (`route_grouped`): every bus's ends model captured, the group's ends, every bus on the shared field in its own frame and a process of its own (`route_on_field`), merged (`merge`, `conflicts`, `give_back`, `protect_laid`), the group's rounds; a round's first plans and every loop's re-solves one coupled solve, one CP-SAT model, the buses in step, coupled where two buses' lanes cross or come within a lane's pitch (`whole_joint.py`, `JOINT_DIR`, `whole_route.joint_loop_sync`); each bus's lanes published in the board's frame and laid as copper of their own nets on every other bus's stages (`joint_lanes.publish`, `foreign`); what a group's row parts' supply pins keep -- the place in each, its way into the strip -- put on every stage's bench as copper of their nets (`joint_lanes.kept`) |
-| `group_ends.py` | the group's ends (`negotiated_buses.route_grouped`): every bus off one array given its ends by one CP-SAT model over its captured ends model and the arrays' shared menus; the model offered each bus ball's first tiers, its whole menu by need (a refusal's rules) and by use (the search's epochs, a stretch of lanes at a time; `tier_search`, `lane_stretches`); each bus's ends checked by its whole solve; the arrays fanned out as chosen and measured, a violation the fanout made answered by the model (`write_field`, `teach_laid`); a bus step's fanout stage on the group's ends (`bus_stage`, `GROUP_ENDS`); opt-in, the setting `GROUP_PREFER="OFF,LAYER,SHARED[,MM]"` (in vias): each bus a set of preferred signal layers chosen with its ends (`prefer_rows`) -- an end off them priced OFF, each preferred layer after the first LAYER, a layer two buses sharing an array both prefer SHARED an end of the smaller bus -- and each bus's own solve pricing a run off its group's choice the same, and by MM a millimetre (`whole_solve._bus_prefer`); a supply pad the field leaves no via site and no via of its net given a place kept for its own via, a row part's own pin named (`ways_on`, `field_walls`: `tests/test_622_supply_way_field.py`) |
-| `lattice_array.py`, `lattice_ends.py`, `lattice_group.py`, `lattice_capture.py`, `part_rows.py` | the parts of a group as lattices measured as the board is graded, the field drawn from what the search chose, read back and asked which pads it walls in; a bus's capture built on its base board with no fanout ([above](#the-ends-on-the-lattice-in-one-search-the-default)). |
-| `one_search.py`, `one_sides.py`, `one_parties.py`, `one_pairs.py`, `one_buses.py`, `pad_agents.py`, `lane_ways.py`, `round_room.py`, `change_places.py`, `pair_legs.py`, `held.py` | the group's ends, by default: one queue of every lane, pair, ball, pin and pad ([above](#the-ends-on-the-lattice-in-one-search-the-default)). |
+| `negotiated_buses.py`, `whole_joint.py`, `joint_lanes.py` | each source's buses one group (`route_grouped`): every bus's ends model captured, the group's ends, every bus on the shared field in its own frame and a process of its own (`route_on_field`), merged (`merge`, `conflicts`, `give_back`, `protect_laid`); a round's first plans and every loop's re-solves one coupled solve, one CP-SAT model, the buses in step, coupled where two buses' lanes cross or come within a lane's pitch (`whole_joint.py`, `JOINT_DIR`, `whole_route.joint_loop_sync`); each bus's lanes published in the board's frame and laid as copper of their own nets on every other bus's stages (`joint_lanes.publish`, `foreign`); what a group's row parts' supply pins keep -- the place in each, its way into the strip -- put on every stage's bench as copper of their nets (`joint_lanes.kept`) |
+| `group_ends.py` | the group's ends step (`negotiated_buses.route_grouped`): the board prepared, the ends and the field by the search on the lattices, whom the field walls in and its lessons (`field_walls`, `ways_on`, `shut_by_escapes`, `island_cuts`); a bus step's fanout stage on the group's ends (`bus_stage`, `GROUP_ENDS`) |
+| `lattice_array.py`, `lattice_ends.py`, `lattice_group.py`, `lattice_capture.py`, `part_rows.py` | the parts of a group as lattices measured as the board is graded, the field drawn from what the search chose, read back and asked which pads it walls in; a bus's capture built on its base board with no fanout ([above](#the-ends-on-the-lattice-in-one-search)). |
+| `one_search.py`, `one_sides.py`, `one_parties.py`, `one_pairs.py`, `one_buses.py`, `pad_agents.py`, `lane_ways.py`, `round_room.py`, `change_places.py`, `pair_legs.py`, `held.py` | the group's ends, by default: one queue of every lane, pair, ball, pin and pad ([above](#the-ends-on-the-lattice-in-one-search)). |
 | `field_ties.py` | a ball joined to its pad beneath its array before the arrays are fanned out (`lay_beneath`); the field's ties: the pads on a poured net beneath a group's parts and beside them (`beside`: `tests/test_622_field_ties_beside.py`) tied on the fanned-out field, before the lanes (`group_ends`, after the field is measured), and after them the pads a pour alone joins and the packs' rail pads and stubs (`lay_after`, `clear_of`, `relay`: `tests/test_622_supply_ties_packs.py`) |
 | `pocket_ways.py` | a pocket's ways out counted against the pads that need them, at the sizes the chain routes at (`full`, `ask`): each part's bare pads asked by themselves, the parts whose ways cannot stand together one pocket asked whole (`together`), a part over-full by itself a pocket by itself, the pads of one number one claimant; and what an over-full pocket holds tied: the poured nets' pads inside it (`tie`), the other pads' way out laid (`way_out`) -- `route_bus._pocket_ties`, after the supply ties; a pocket the lanes made that is still over-full teaches the next lay its poured pads, tied before the lanes (`field_ties.lay_rails`) of the group laid again at the same sizes and kept where it grades strictly better (`route_bus._lay_taught`) (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`) |
 | `escape_plan.py` | a dog-boned ball's escapes, the menus' moves from its via (`escape_menu`: along a ball line beside it, a sidestep to a line further over, or a street; `escape_out`: a surface escape from a ball with none) (`tests/test_622_escape_menu.py`). The lines they leave along are one lattice a face (`line_step`): the ball pitch cut in the most even parts each at least a lane's pitch at the fanout's sizes -- half a pitch at ordinary sizes, a quarter at the fab ladder's narrowest, where two lanes fit between two balls. No sidestep runs along the exit line: an outer ring's dog-bone stands half a pitch out, and the "row" beside it is the exit line itself -- read as that line within the relayer's tolerance, since an array's balls may stand a few nanometres off their grid (`tests/test_622_escape_lattice.py`). Every test of a ball's own coordinate against a line of its array is asked within that tolerance (`escape_moves.ON_LINE`) -- the box's edge, its middle, the ball lines beside a band with no balls: those lines are other balls' coordinates, and asked to the nanometre a ball 2 nm off its grid lost the line along the box's edge, its own line from a via a board had laid, and its side-steps into a band, while 2 nm inward a point on the box's edge read as inside it (`escape_menu`, `escape_out`, `joint_escape.escape_field_moves`, `escape_moves.enumerate_moves`; `tests/test_622_grid_tolerance.py`) |
@@ -4405,7 +4071,7 @@ With nothing supplied, as on the benches:
 | `baseline_bench.py`, `baseline_freerouting.py`, `baseline_render.py` | a rung by two other routers on the same bench, nets, rules and grade -- the toolkit's production chain without the bus step, and Freerouting through KiCad's Specctra DSN (`FREEROUTING_JAR`, `FREEROUTING_JAVA`) -- and the boards drawn alike, every other net's copper grey |
 | `plane_render.py` | a board drawn with its planes: each zone as KiCad fills it (its outline without KiCad's python), each (net, layer) its own colour at alpha, outlined thin black; the buses' tracks (route_bus summaries, or every net's) by layer over them, the arrays boxed, the page turned by quarter turns (`tests/test_622_plane_render.py`) |
 | `stage_cache.py`, `awx_settings.py`, `detmath.py` | the stage cache; the settings every module reads by name; one answer per LP |
-| `bus_trace.py`, `run_trace.py` | what a run saved, read back: the group's ends' checks and lessons (`checks.jsonl`), a bus's feedback trace, the run's settings (`run.json`) |
+| `run_trace.py` | what a run saves, for a person to read: the code that ran and its settings (`run.json`), a bus's feedback trace |
 | `bus_events.py` | the bus step's progress events: one JSON object a line in `<OUT stem>.bus/events.jsonl` (`BUS_EVENTS`), written by every process of the step as it goes and read by the GUI's Bus tab -- never by the routing (`tests/test_bus_events.py`; the stages and payloads: `docs/bus-routing.md`, "Progress events") |
 
 **Shared by both routers:**
@@ -4531,21 +4197,8 @@ channels first, and the other escapes leave round it.
     worse, the bus's vias down, paired and directional on three boards or
     more. Then the routing skills emit the step.
 
-**The group's ends (`group_ends.py`):**
+**The lanes:**
 
-- **As few vias as a bus's own ends.** On the H3 board the group's ends lay
-  142 vias on the bus's 53 nets, where the human lays 92 and the whole route
-  on a bus's own ends laid 78 to 82 at K51. Most of the difference is the end
-  layers the model chooses: it prices a change of layer at two vias and an
-  escape via at one, so a lane with both ends on the bottom layer scores
-  cheapest though it lays as many vias; it has no dive (a lane changing
-  layer twice) and forbids two lanes on one layer at both ends to cross; and
-  its best states are not ranked on the exact route, as a bus's own ends
-  are. Its first plan's corridor solve also stops far from its bound there.
-- **Smaller at its peak.** The group's ends peak at 2 to 6 GB, mostly CP-SAT's
-  own memory on a stretch's model: fewer balls
-  offered their whole menus at once round a costly ball and round a pair's
-  legs, and fewer search workers at the peak.
 - **Room past a part's face for the lanes that ride along it.** An end's
   front is read straight ahead of its exit (`whole_ends._front`), and a
   pocket's mouth holds its count of lanes, but nothing counts the lanes that

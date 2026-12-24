@@ -5,7 +5,7 @@ OUT/code.patch), the command, the awx settings in force, the host and the start 
 known to be the code they are said to be (a run of a scratch copy of the tree, deleted since, could not be).
 
 Trace(PATH): a JSON-lines record of a stage's own steps, one dict a line, each with `v` (the record's schema) and `t`
-(seconds since the trace was opened) -- read by bus_trace.py. Writing never fails a run: a record that cannot be
+(seconds since the trace was opened). Writing never fails a run: a record that cannot be
 written is dropped with a line on stderr."""
 import hashlib
 import json

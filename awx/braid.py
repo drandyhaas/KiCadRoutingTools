@@ -143,30 +143,6 @@ def _prime_highs_threads():
 HIGHS_PRIMED = _prime_highs_threads()
 
 
-def _on_board(pcb, x, y, inset):
-    """(x, y) inside the board outline by at least `inset` -- the bounding
-    box, and the outline polygon when the board has one."""
-    bi = pcb.board_info
-    bb = bi.board_bounds
-    if bb is None:
-        return True
-    if not (bb[0] + inset <= x <= bb[2] - inset and bb[1] + inset <= y <= bb[3] - inset):
-        return False
-    poly = list(getattr(bi, 'board_outline', None) or [])
-    if len(poly) < 3:
-        return True
-    inside = False
-    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
-        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
-            inside = not inside
-        dx, dy = x2 - x1, y2 - y1
-        l2 = dx * dx + dy * dy
-        t = 0.0 if l2 < 1e-12 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / l2))
-        if math.hypot(x - x1 - t * dx, y - y1 - t * dy) < inset:
-            return False
-    return inside
-
-
 def sweep_round(path, cen):
     """the angle `path` turns through round the point `cen` (radians, counterclockwise positive): a ring's wrap
     direction is the sign of its lanes' sum"""

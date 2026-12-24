@@ -267,7 +267,7 @@ def rung(tag, plans):
     try:
         return rb._bus_rung(BOARD, (LIVE_BOARD, prev_sj), [(SRC, DEAD)], [(SRC, LIVE), (SRC, DEAD)],
                             os.path.join(d, 'g.rung1.kicad_pcb'), os.path.join(d, 'g.rung1.summary.json'), None, 1,
-                            True, quiet, 0, Rung(group), None, [], {})
+                            True, quiet, 0, Rung(group), [], {})
     finally:
         rb._kept, rb._bare_arrays, rb.board_grade = saved
 

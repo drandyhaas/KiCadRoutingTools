@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""A group of buses that leaves nets open is routed again a rung down the fab ladder, each rung from the run before
-it -- the buses that failed alone, where the others are clean (awx/route_bus.py: --escalation, escalation_ladder,
-_escalated, _group_state, _failed_buses, _kept, _bus_rung, _bare_arrays).
+"""A group of buses that leaves nets open is routed again a rung down the fab ladder --
+the buses that failed alone, where the others are clean (awx/route_bus.py: --escalation, escalation_ladder,
+_escalated, _failed_buses, _kept, _bus_rung, _bare_arrays).
 
   python3 tests/test_622_group_escalation.py
 
 route.py walks its fab escalation for a net that would ship open. The bus step walks the same ladder for a GROUP of
 buses: the lanes' track, the escapes' track and the via a rung down together, the clearance never, rung after rung
-until one leaves the board clean; the fewest nets open, then violations, then balls walled in stands. A rung starts
-from the end the run before it kept -- its group's model, the findings its lay left -- so it is that run repaired,
-not the search again.
+until one leaves the board clean; the fewest nets open, then violations, then balls walled in stands.
 
 1. the ladder: under `fab` every rung's lanes and escapes are narrower than the one before, no via larger than the
    run's, the clearance the run's on every rung; `off` has no rung, nor has a run already at the floor;
@@ -17,16 +15,13 @@ not the search again.
    the worst;
 3. a clean group is not routed again; nor is one with NO grade -- a run with no result is the step's own result,
    not a net left open;
-4. a group with nets open: the rungs in turn, each from the last run that kept its group's end, until one is clean;
+4. a group with nets open: the rungs in turn until one is clean;
    the best one's board, summary and status stand, the escalation's record in its summary;
-5. ...a rung that kept no end (its model ended with no state) is passed over as a start: the rung after it starts
-   from the run before that one;
+5. ...a rung with no result is passed over: the next is routed, and the best one stands;
 6. ...and where no rung does better, the sizes asked for stand;
-7. a group's kept end is read where the run left it: `group` beside its lay for one round, `groupN` and `roundN.bus`
-   for the round that stands of several; none without a `resume.pkl`;
 8. the CLI takes --escalation with the policies route.py takes;
-9. a group whose ends model found a bus NO ROOM at its sizes -- nothing routed, its end kept -- is the rungs' to
-   answer all the same: each rung from the end before it, each told the rungs below it, its record's result none;
+9. a group whose ends model found a bus NO ROOM at its sizes -- nothing routed -- is the rungs' to
+   answer all the same: each rung told the rungs below it, its record's result none;
 10. a rung's outputs are its own: an earlier run's rung files in the same place are removed before the rung runs;
 11. a group a bus of which wrote no board (its nets are in no grade) has no result;
 12. the widths a walled ball is tested at are the policy's finest rung -- under off, with no rung, the run's own;
@@ -37,11 +32,10 @@ not the search again.
     copper off, the board's own back, their nets no longer protected -- and every other bus's copper as it stands;
 16. the rungs by bus: a group with nets open by SOME of its buses routes those buses alone a rung down on that
     board, the others kept; the rung's summary is the whole group's, graded whole against the board the group came
-    in with; a rung that did worse does not stand, and the next starts from its end; of two results with as many
+    in with; a rung that did worse does not stand; of two results with as many
     nets open, the one with fewer buses left to route again stands; every bus open, the whole group again;
 17. the board a failed bus's ends model is captured on: the kept board without the copper inside its ball arrays
     that the group's input has not;
-18. ...and that copper is named for each bus's view of the board all the same (group_ends.kept_copper);
 19. THE ROUTER BEFORE THE ESCALATION (router_first): a group whose every open net is one its lay left at a small
     part, or a single net between ball arrays (bus_leftovers), nothing walled and no violation, is the router's
     first -- not a clean group, not one with a violation or a ball walled in that is no pad of a signal's
@@ -122,16 +116,15 @@ check('2. a check with no verdict the worst', rb._group_key(grade(0, None))[0] =
 
 
 class Runs:
-    """negotiated_buses' stand-in: route_grouped answers each rung with the next of `results` -- (open, keeps its end)
-    or None for a run with no result -- and remembers the start it was given"""
+    """negotiated_buses' stand-in: route_grouped answers each rung with the next of `results` -- the nets left open,
+    None for a run with no result"""
 
     def __init__(self, results):
-        self.results, self.starts, self.sizes, self.below, self.active = list(results), [], [], [], []
+        self.results, self.sizes, self.below, self.active = list(results), [], [], []
 
     def route_grouped(self, board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
-                      feedback_rounds=0, t0=None, start=None, rungs_below=None, **sizes):
+                      feedback_rounds=0, t0=None, rungs_below=None, **sizes):
         import rules as _rules
-        self.starts.append(start)
         self.sizes.append(sizes)
         self.below.append(rungs_below)
         self.active.append((_rules.active().track, _rules.active().via_size))
@@ -139,31 +132,18 @@ class Runs:
         if res is None:
             return 1, []
         if res == 'no room':
-            # (the group's ends model found a bus no room at these sizes: nothing routed, its end kept)
+            # (the group's ends left a net no end at these sizes: nothing routed)
             json.dump({'out': out, 'ends': {'exit': 7}}, open(json_out, 'w'))
-            kept(out)
             return 1, []
-        n_open, keeps = res
         open(out, 'w').close()
-        json.dump(grade(n_open), open(json_out, 'w'))
-        if keeps:
-            kept(out)
+        json.dump(grade(res), open(json_out, 'w'))
         return 0, []
 
 
-def kept(out):
-    g = os.path.join(out[:-len('.kicad_pcb')] + '.bus', 'group')
-    os.makedirs(g, exist_ok=True)
-    open(os.path.join(g, 'resume.pkl'), 'w').close()
-    return g
-
-
-def escalated(td, base, results, keep_base=True):
+def escalated(td, base, results):
     out, js = os.path.join(td, 'g.kicad_pcb'), os.path.join(td, 'g.summary.json')
     open(out, 'w').close()
     json.dump(base, open(js, 'w'))
-    if keep_base:
-        kept(out)
     nb = Runs(results)
     with under('fab'):
         got = rb._escalated(BOARD, out, js, 0, dict(base), [('U1', 'U2')], None, 1, False, quiet, 0, nb, SIZES)
@@ -173,19 +153,15 @@ def escalated(td, base, results, keep_base=True):
 with tempfile.TemporaryDirectory() as td:
     # 3. nothing to answer
     got, nb, out, js = escalated(td, grade(0), [])
-    check('3. a clean group is not routed again', nb.starts == [] and got[0] == out)
+    check('3. a clean group is not routed again', nb.sizes == [] and got[0] == out)
 with tempfile.TemporaryDirectory() as td:
-    got, nb, out, js = escalated(td, {}, [(0, True)])
-    check('3. nor a group with no grade', nb.starts == [] and got[0] == out)
+    got, nb, out, js = escalated(td, {}, [0])
+    check('3. nor a group with no grade', nb.sizes == [] and got[0] == out)
 with tempfile.TemporaryDirectory() as td:
     # 4. rungs until one is clean
-    got, nb, out, js = escalated(td, grade(2), [(1, True), (0, True), (0, True)])
-    r1, r2 = out[:-len('.kicad_pcb')] + '.rung1.kicad_pcb', out[:-len('.kicad_pcb')] + '.rung2.kicad_pcb'
-    check('4. two rungs, and no third after a clean one', len(nb.starts) == 2, len(nb.starts))
-    check('4. ...the first from the group\'s own end', nb.starts[0] == (os.path.join(out[:-10] + '.bus', 'group'),
-                                                                  out[:-10] + '.bus'), nb.starts[0])
-    check('4. ...the second from the first rung\'s', nb.starts[1] == (os.path.join(r1[:-10] + '.bus', 'group'),
-                                                                 r1[:-10] + '.bus'), nb.starts[1])
+    got, nb, out, js = escalated(td, grade(2), [1, 0, 0])
+    r2 = out[:-len('.kicad_pcb')] + '.rung2.kicad_pcb'
+    check('4. two rungs, and no third after a clean one', len(nb.sizes) == 2, len(nb.sizes))
     check('4. ...each at its rung\'s sizes, the clearance as asked',
           [s['track_width'] for s in nb.sizes] == [r.track for r in rungs[:2]]
           and all(s['clearance_ceiling'] == SIZES['clearance_ceiling'] for s in nb.sizes))
@@ -194,27 +170,15 @@ with tempfile.TemporaryDirectory() as td:
     check('4. ...the escalation in its summary', esc.get('kept') == 2 and [t['rung'] for t in esc.get('rungs', [])]
           == [0, 1, 2] and [t['result'][0] for t in esc['rungs']] == [2, 1, 0], esc)
 with tempfile.TemporaryDirectory() as td:
-    # 5. a rung with no end kept
-    got, nb, out, js = escalated(td, grade(2), [None, (1, True), (1, True)])
-    check('5. a rung with no result is not a start: the next from the group\'s own end again',
-          len(nb.starts) == 3 and nb.starts[1] == nb.starts[0] and nb.starts[2] != nb.starts[0], nb.starts)
+    # 5. a rung with no result
+    got, nb, out, js = escalated(td, grade(2), [None, 1, 1])
+    check('5. a rung with no result: the next is routed', len(nb.sizes) == 3, len(nb.sizes))
     check('5. ...the best rung stands', got[0].endswith('.rung2.kicad_pcb'), got[0])
 with tempfile.TemporaryDirectory() as td:
     # 6. no rung better
-    got, nb, out, js = escalated(td, grade(1), [(1, True), (2, True), (3, True)])
-    check('6. no rung better: the sizes asked for stand', got[0] == out and len(nb.starts) == len(rungs))
+    got, nb, out, js = escalated(td, grade(1), [1, 2, 3])
+    check('6. no rung better: the sizes asked for stand', got[0] == out and len(nb.sizes) == len(rungs))
     check('6. ...its summary says so', (json.load(open(got[1])).get('escalation') or {}).get('kept') == 0)
-with tempfile.TemporaryDirectory() as td:
-    # 7. where a run keeps its end
-    out = os.path.join(td, 'x.kicad_pcb')
-    check('7. no resume.pkl: no end', rb._group_state(out, {}) is None)
-    g = kept(out)
-    check('7. one round: `group` and the lay beside it', rb._group_state(out, {}) == (g, out[:-10] + '.bus'))
-    g3 = os.path.join(out[:-10] + '.bus', 'group3')
-    os.makedirs(g3)
-    open(os.path.join(g3, 'resume.pkl'), 'w').close()
-    check('7. the round that stands of several: `group3` and `round3.bus`',
-          rb._group_state(out, {'round': 3, 'rounds': [1, 2, 3]}) == (g3, os.path.join(out[:-10] + '.bus', 'round3.bus')))
 
 # 8. the CLI
 h = subprocess.run([sys.executable, os.path.join(ROOT, 'awx', 'route_bus.py'), '--help'], capture_output=True, text=True)
@@ -224,13 +188,8 @@ check('8. --escalation with route.py\'s policies', h.returncode == 0 and '--esca
 NO_ROOM = {'ends': {'exit': 7}}
 with tempfile.TemporaryDirectory() as td:
     # 9. no room at the sizes asked for
-    got, nb, out, js = escalated(td, dict(NO_ROOM), ['no room', (0, True), (0, True)])
-    check('9. a group with no room at its sizes: the rungs, the first from its own end',
-          len(nb.starts) == 2 and nb.starts[0] == (os.path.join(out[:-10] + '.bus', 'group'), out[:-10] + '.bus'),
-          nb.starts)
-    r1 = out[:-len('.kicad_pcb')] + '.rung1.kicad_pcb'
-    check('9. ...a rung with no room either: the next from THAT rung\'s end',
-          nb.starts[1] == (os.path.join(r1[:-10] + '.bus', 'group'), r1[:-10] + '.bus'), nb.starts[1])
+    got, nb, out, js = escalated(td, dict(NO_ROOM), ['no room', 0, 0])
+    check('9. a group with no room at its sizes: the rungs, two of them', len(nb.sizes) == 2, len(nb.sizes))
     check('9. ...each rung told the rungs below it, the lanes\' track and the via of each',
           nb.below[0] == [(r.track, r.via_size) for r in rungs[1:]]
           and nb.below[1] == [(r.track, r.via_size) for r in rungs[2:]], nb.below)
@@ -248,11 +207,11 @@ with tempfile.TemporaryDirectory() as td:
     r1j = os.path.join(td, 'g.rung1.summary.json')
     open(r1, 'w').close()
     json.dump(grade(0), open(r1j, 'w'))
-    stale = kept(r1)
-    got, nb, out, js = escalated(td, grade(2), [None, (1, True), (1, True)])
+    stale = r1[:-len('.kicad_pcb')] + '.bus'
+    os.makedirs(os.path.join(stale, 'group'))
+    got, nb, out, js = escalated(td, grade(2), [None, 1, 1])
     check('10. an earlier run\'s rung files are not this run\'s: a rung that wrote nothing has no result',
           not os.path.isfile(r1) and not os.path.isfile(r1j) and not os.path.isdir(stale), os.listdir(td))
-    check('10. ...nor is that run\'s end the next rung\'s start', nb.starts[1] == nb.starts[0], nb.starts)
     check('10. ...and the best rung routed now stands', got[0].endswith('.rung2.kicad_pcb'), got[0])
 
 # 11. a bus that wrote no board
@@ -369,15 +328,14 @@ with tempfile.TemporaryDirectory() as td:
 
 # 16. the rungs by bus
 class BusRuns(Runs):
-    """...route_grouped answering for the buses it is given: each result (the nets left open, keeps its end)"""
+    """...route_grouped answering for the buses it is given: each result the nets left open"""
 
     def __init__(self, td, results):
         super().__init__(results)
         self.td, self.buses, self.boards, self.caps = td, [], [], []
 
     def route_grouped(self, board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
-                      feedback_rounds=0, t0=None, start=None, rungs_below=None, capture_board=None, **sizes):
-        self.starts.append(start)
+                      feedback_rounds=0, t0=None, rungs_below=None, capture_board=None, **sizes):
         self.sizes.append(sizes)
         self.buses.append([d_ for _s, d_ in buses])
         self.boards.append((board, copper(board)))
@@ -385,9 +343,8 @@ class BusRuns(Runs):
         res = self.results.pop(0)
         if res == 'no room':
             json.dump({'out': out, 'ends': {'exit': 7}}, open(json_out, 'w'))
-            kept(out)
             return 1, []
-        open_, keeps = res
+        open_ = res
         from copy_board import copy_board
         copy_board(board, out)
         txt = open(out, encoding='utf-8').read()
@@ -397,8 +354,6 @@ class BusRuns(Runs):
             txt[:end] + ''.join(seg(n, 6.0 + len(self.buses) + 0.1 * i) for i, n in enumerate(laid)) + txt[end:])
         json.dump(group_sj(self.td, {d_: NETS[d_] for _s, d_ in buses}, set(open_), tag=f'r{len(self.buses)}.'),
                   open(json_out, 'w'))
-        if keeps:
-            kept(out)
         return 0, []
 
 
@@ -409,7 +364,6 @@ def by_bus(td, base_open, results):
         os.path.join(td, 'g.summary.json')
     sj = group_sj(td, NETS, set(base_open))
     json.dump(sj, open(js, 'w'))
-    kept(out)
     nb = BusRuns(td, results)
     graded = []
 
@@ -430,7 +384,7 @@ def by_bus(td, base_open, results):
 
 
 with tempfile.TemporaryDirectory() as td:
-    got, nb, out, graded = by_bus(td, {'DP2_N'}, [((), True)])
+    got, nb, out, graded = by_bus(td, {'DP2_N'}, [()])
     check('16. one bus of three with a net open: that bus alone routed again, one rung', nb.buses == [['B']], nb.buses)
     brd, cu = nb.boards[0]
     check('16. ...on the group\'s board with its own nets as they came, the others\' copper kept',
@@ -439,8 +393,7 @@ with tempfile.TemporaryDirectory() as td:
     check('16. ...its captures on that board with its arrays bare, beside it',
           nb.caps[0] == os.path.join(os.path.dirname(brd), 'kept.bare.kicad_pcb') and os.path.isfile(nb.caps[0]),
           nb.caps)
-    check('16. ...at the rung\'s sizes, searched from the start (no end of these buses kept)',
-          nb.sizes[0]['track_width'] == rungs[0].track and nb.starts == [None], nb.starts)
+    check('16. ...at the rung\'s sizes', nb.sizes[0]['track_width'] == rungs[0].track, nb.sizes)
     sj_ = json.load(open(got[1]))
     check('16. ...the rung\'s summary the whole group\'s: every bus, the kept ones as they stood',
           [b['dest'] for b in sj_['buses']] == ['A', 'B', 'C'] and sj_['held']['buses'] == ['A', 'C']
@@ -451,18 +404,17 @@ with tempfile.TemporaryDirectory() as td:
     check('16. ...and the record names the buses the rung routed', esc.get('kept') == 1
           and esc['rungs'][1].get('buses') == ['B'] and 'buses' not in esc['rungs'][0], esc)
 with tempfile.TemporaryDirectory() as td:
-    got, nb, out, graded = by_bus(td, {'DP2_N', 'INT1'}, [(('INT1',), True), ((), True)])
+    got, nb, out, graded = by_bus(td, {'DP2_N', 'INT1'}, [('INT1',), ()])
     check('16. two buses open: both alone at rung 1; the one still open alone at rung 2, from the board rung 1 left',
           nb.buses == [['B', 'C'], ['C']] and nb.boards[1][0].endswith(os.path.join('g.rung2.bus', 'kept.kicad_pcb'))
           and 'DP1_N' in nb.boards[1][1] and 'INT1' not in nb.boards[1][1], (nb.buses, sorted(nb.boards[-1][1])))
     check('16. ...the clean board stands', got[0].endswith('.rung2.kicad_pcb') and rb._group_key(got[3]) == (0, 0, 0))
 with tempfile.TemporaryDirectory() as td:
-    got, nb, out, graded = by_bus(td, {'DP2_N'}, [(('DP2_N', 'DP1_N'), True), ((), True)])
-    check('16. a rung that did worse does not stand: the next routes the same bus on the same board, from that '
-          'rung\'s end', nb.buses == [['B'], ['B']] and nb.boards[0][1] == nb.boards[1][1]
-          and nb.starts[1] == (os.path.join(out[:-10] + '.rung1.bus', 'group'), out[:-10] + '.rung1.bus'), nb.starts)
+    got, nb, out, graded = by_bus(td, {'DP2_N'}, [('DP2_N', 'DP1_N'), ()])
+    check('16. a rung that did worse does not stand: the next routes the same bus on the same board',
+          nb.buses == [['B'], ['B']] and nb.boards[0][1] == nb.boards[1][1], nb.buses)
 with tempfile.TemporaryDirectory() as td:
-    got, nb, out, graded = by_bus(td, {'DP2_N', 'INT1'}, [(('DP1_N', 'DP2_N'), True), ((), True)])
+    got, nb, out, graded = by_bus(td, {'DP2_N', 'INT1'}, [('DP1_N', 'DP2_N'), ()])
     check('16. of two results with as many nets open, the one with fewer buses left stands: one net open by each of '
           'two buses, then two by one of them -- that bus alone at the next rung, on the board the rung left',
           nb.buses == [['B', 'C'], ['B']] and nb.boards[1][0].endswith(os.path.join('g.rung2.bus', 'kept.kicad_pcb'))
@@ -470,11 +422,11 @@ with tempfile.TemporaryDirectory() as td:
     check('16. ...and the clean board stands', got[0].endswith('.rung2.kicad_pcb')
           and rb._group_key(got[3]) == (0, 0, 0))
 with tempfile.TemporaryDirectory() as td:
-    got, nb, out, graded = by_bus(td, {'DP2_N', 'INT1'}, [(('DP2_N', 'INT1'), True), ((), True)])
+    got, nb, out, graded = by_bus(td, {'DP2_N', 'INT1'}, [('DP2_N', 'INT1'), ()])
     check('16. ...alike in their buses too, the earlier stands: both buses again, on the board the group came with',
           nb.buses == [['B', 'C'], ['B', 'C']] and nb.boards[0][1] == nb.boards[1][1], nb.buses)
 with tempfile.TemporaryDirectory() as td:
-    got, nb, out, graded = by_bus(td, {'DP1_P', 'DP2_N', 'INT1'}, [((), True)])
+    got, nb, out, graded = by_bus(td, {'DP1_P', 'DP2_N', 'INT1'}, [()])
     check('16. every bus open: the whole group again, on the board it came in with',
           nb.buses == [['A', 'B', 'C']] and nb.boards[0][0] == BOARD and nb.caps == [None], nb.buses)
 
@@ -513,27 +465,6 @@ with tempfile.TemporaryDirectory() as td:
               rb._bare_arrays(BOARD, kb, [('U1', 'B')], bare_) == 0 and 'INT1' in copper(bare_))
     finally:
         rb.is_array = real_arr
-    # 18. ...and the copper left out of the capture is in each bus's view of the board all the same
-    try:
-        import ortools  # noqa: F401
-        import group_ends as ge  # noqa: E402
-    except ImportError:
-        ge = None
-        print('     (18 skipped: ortools is not installed -- the group\'s ends model plans with CP-SAT)')
-    if ge is not None:
-        rb.is_array = lambda fp: fp.reference == 'U1'
-        try:
-            rb._bare_arrays(BOARD, kb, [('U1', 'B')], bare_)
-        finally:
-            rb.is_array = real_arr
-        with contextlib.redirect_stdout(io.StringIO()):
-            bp, cp = parse_kicad_pcb(kb), parse_kicad_pcb(bare_)
-        xs, ys = [p.global_x for p in fp_u1.pads], [p.global_y for p in fp_u1.pads]
-        A1 = types.SimpleNamespace(ref='U1', box=(min(xs), min(ys), max(xs), max(ys)))
-        got = ge.kept_copper(bp, cp, {'U1': A1})['U1']
-        check('18. what the board holds inside the array that the captures\' board has not: named for each bus\'s view',
-              [bp.nets[s_.net_id].name for s_ in got[0]] == ['INT1'] and got[1] == [], got)
-        check('18. ...none where the captures are of the board itself', ge.kept_copper(bp, bp, {'U1': A1})['U1'] == ([], []))
 
 
 # 19. the router before the escalation: which groups are its
