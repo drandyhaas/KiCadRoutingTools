@@ -317,6 +317,7 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
                     and not rb._ways_closed(ctx.pcb, {r: [n]}, fixed, rung):
                 print(f'{k} WALLED IN by {", ".join(lanes)}: its way out between the lanes asks none of them to move '
                       f'-- no lift answers it, left as laid')
+                none_moved.add(k)
                 return
             # (the way on the board as the lanes are routed again on it: their lane copper gone, their fanout's --
             # which stays -- still a wall; with the whole net gone, a ball took a site under the walling lane's own
@@ -397,7 +398,7 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
     # (A PLANE BALL THE LANES CUT OFF ITS POUR with no way back -- walls_made's `pour`: its piece's way to the main
     # pour, across the fewest lanes, the lanes it crosses or is short of room to routed again round it. ONCE A PIECE:
     # its other balls stand on the same piece and ask the same way)
-    piece_, tried_ = {}, set()
+    piece_, tried_, none_moved = {}, set(), set()
     if cut:
         view_, step_ = rb._pour_view(ctx.pcb, whole, refs)
         if view_ is not None:
@@ -422,11 +423,13 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
     # -- that the raster's selection above freed, answered the same way with its way asked as the grid asks it
     # (route_bus.ball_channel's `far` and `spare`). Selected on the raster alone, a memory's reference ball the lanes
     # closed in a pocket that reached its view's edge inside them was asked of no remedy; the grade named it walled,
-    # and its net shipped open
+    # and its net shipped open. SO IS ONE THE FIRST PASS LEFT because its way out asked no lane to move: that way ends
+    # at its view's edge, and a capacitor's pad at the near end of a corridor between two lanes was left so, the
+    # corridor closed at its far end; the group was laid again at a finer fab's sizes for it
     only_ = {full[m]: {id(o) for o in laid[m][1] + laid[m][2]} for m in laid if m in full}
     more = {k_: v_ for k_, v_ in rb.walls_made(before, ctx.pcb, refs, sorted(whole), [full[m] for m in laid if m in full],
                                                project=board, only=only_, pads=True).items()
-            if k_ not in walls}
+            if k_ not in walls or k_ in none_moved}
     if more:
         spare = rb._grid_spare(ctx.pcb)
 
@@ -434,7 +437,7 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             far_ = [o for o in pcb_.nets[pad_.net_id].pads if o.component_ref != pad_.component_ref]
             return rb.ball_channel(pcb_, pad_, fixed_, rung_, soft_, far=far_ or None, spare=spare)
         for k, who in more.items():
-            print(f'{k} WALLED IN on the route grid alone -- asked again as the grid asks it')
+            print(f'{k} WALLED IN {"past its view\'s edge" if k in none_moved else "on the route grid alone"} -- asked again as the grid asks it')
             answer(k, who, far_chan)
 
 
