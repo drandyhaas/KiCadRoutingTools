@@ -11,7 +11,7 @@ a bootstrap capacitor from the node back to U1. One thing is changed at a time.
 3. pins without functions, and one sign of something else: a capacitor that leads on (a coupling), a coil of 12 nH, a coil on
    pads of an 0402, a second coil, a connector on the node, a far end no capacitor holds, a part that is no chip: none;
 4. pins with names, none of them a switch node's: none, whatever else stands there;
-5. a ferrite bead for the coil: none, though the pin is named SW;
+5. a ferrite bead for the coil, by its reference or its value: none, though the pin is named SW;
 6. a transistor for the chip: its drain with a diode on the node, or a half bridge: taken; alone, as a load switch is: none.
 
 THE PATCH. The same buck on a routed board, 40 x 30 mm, a track of 0.1 mm from the chip to the coil.
@@ -154,7 +154,9 @@ def main():
         got = {k: nodes(pins=plain, **kw) for k, kw in wrong.items()}
         check('3. no names, and a sign of something else', not any(got.values()), f'{[k for k, g in got.items() if g]}')
         check('4. other names', nodes(pins=named('VOUT')) == {} and nodes(pins=named('RF_OUT')) == {})
-        check('5. a ferrite bead', nodes(coil=('FB1', 'Inductor_SMD:L_1210', '600R')) == {}, f"{nodes(coil=('FB1', 'Inductor_SMD:L_1210', '600R'))}")
+        got = {(ref, v): nodes(coil=(ref, 'Inductor_SMD:L_1210', v)) for ref, v in (('FB1', '600R'), ('L1', 'BLM31PG601SN1L'), ('L1', 'IND_MPZ2012S601A'), ('L1', '600R'), ('L1', '120 Ohm @ 100MHz'),
+                                                                                         ('L1', '2R2'), ('L1', '1uH 13.3mOhm'), ('L1', 'NRS5030T2R2NMGJ'), ('L1', ''))}
+        check('5. a ferrite bead, by its reference or its value, not a coil', all(bool(g) == (k[1] in ('2R2', '1uH 13.3mOhm', 'NRS5030T2R2NMGJ', '')) for k, g in got.items()), f'{got}')
         fet = [('1', 'BST', 'G'), ('2', 'GND', 'S'), ('5', 'LX', 'D')]
         high = part('Q2', 'Package_TO_SOT_SMD:synth', 'synth', 10, 16, [('1', 'EN', 'G', -2, 0, 0.9, 0.7), ('2', 'LX', 'S', 2, 0, 0.9, 0.7), ('3', 'VIN', 'D', -2, 1, 0.9, 0.7)])
         got = [nodes(pins=fet, chip='Q1', more=diode), nodes(pins=fet, chip='Q1', more=high), nodes(pins=fet, chip='Q1')]
