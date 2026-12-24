@@ -13,7 +13,7 @@ draws in their colours and the rest grey.
 THE CUT (cut_film), five minutes at most: a cold open on the laid copper; the group's ends (below); then ONE bus end to
 end -- its ends, strings, frame, solve, geometry, snap, audit and lay; then its loop told plainly, the negotiation with
 the other buses, every bus together; WHAT THE STEP LAYS LAST on the board its buses were merged on (load_last: the nets
-its own router joined, supply pads tied, the starts of pairs no bus routes, the pairs' legs as wide as their net class
+its own router joined, pads beside its parts tied, the starts of pairs no bus routes, the pairs' legs as wide as their net class
 asks); and a closing on the board the step hands on, its OUT, which is the film's last frame. Each line of the narration
 is its scene's caption, a name written there as the board writes it (written) where the voice spells it; every number is
 read from the run's records; a panel that would list a log shows at most three large numbers. The scenes below that
@@ -1524,7 +1524,7 @@ def load_negotiation(S, step):
 
 def load_last(S):
     """WHAT THE STEP LAYS LAST, and the board it hands on: the step's OUT beside its work folder (OUT.bus) against the
-    board its group's buses were merged on -- the nets its own router joined, the ties of supply pads, the starts of
+    board its group's buses were merged on -- the nets its own router joined, the pads beside its parts tied, the starts of
     pairs no bus routes, the pairs' legs drawn as wide as their net class asks --, told apart by the step's summary and
     by comparing the two boards (route_movie.step_changes). In the bench's frame (G.tb): `segs`, `vias` the whole of
     OUT's copper as copper() gives it, `new` the keys of the pieces that changed, `rows` [(how many, what)]. None, and
@@ -1569,10 +1569,16 @@ def load_last(S):
         for o in (*ch[k][0], *ch[k][1]):
             n_, s_ = nm.get(o.net_id) or '', short(o.net_id)
             by['router' if {n_, s_} & routed else 'other' if {n_, s_} & others else 'start' if n_ in legs else 'tie'].add(n_)
+    # (the pads its tie step says it tied: read off the group's record of it)
+    tied = set()
+    for f_ in sorted(os.listdir(G.out)):
+        if f_.startswith(os.path.basename(G.work)[:-len('.bus')]) and f_.endswith('.ties.summary.json'):
+            tied |= set((json.load(open(os.path.join(G.out, f_))).get('supply_ties') or {}).get('tied') or ())
     ends = lambda n_: re.sub(r'(_?[PN]|[+-])$', '', n_ or '')                             # noqa: E731
     L.rows = [(len(v), one if len(v) == 1 else many) for v, one, many in (
         (by['router'], 'net its lanes left open, joined by its own router', 'nets its lanes left open, joined by its own router'),
-        (by['tie'], 'other net joined to its pour or tidied', 'other nets joined to their pours or tidied'),
+        (tied if by['tie'] else (), 'pad beside its parts tied to its net', 'pads beside its parts tied to their nets'),
+        (() if tied else by['tie'], 'other net joined or tidied', 'other nets joined or tidied'),
         ([t_ for t_ in starts if t_ & by['start']], 'pair no bus routes, given its start', 'pairs no bus routes, given their starts'),
         ({ends(n_) for n_ in by['wider']}, 'pair drawn as wide as its net class asks', 'pairs drawn as wide as their net class asks'),
         (by['other'], 'net of another array\'s buses', 'nets of the other arrays\' buses')) if v]

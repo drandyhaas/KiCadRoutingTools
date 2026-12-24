@@ -24,7 +24,9 @@ This pins:
 8. featured_bus picks the bus a group's film follows by rule -- the most crossings its ends fix, then the most lanes,
    then the most changes of layer; one whose plan passed before one whose did not -- and group_bus_rows reads each bus of
    a negotiated group from its own last round; loop_rounds knows a plan that passed by its audit and one that, a little
-   short there, passed by its lay.
+   short there, passed by its lay;
+9. load_last tells what the step laid after its buses were merged -- a net its own router joined, a pad tied, a pair's
+   start, a pair's width -- on the board it hands on, turned into the bench's frame; and says so where a board is missing.
 """
 import json
 import os
@@ -243,6 +245,33 @@ with tempfile.TemporaryDirectory() as td:
           '...the rule\'s bus, with its run to film')
     json.dump({'out': os.path.join(neg, 'U1', 'bus.kicad_pcb'), 'settings': {}}, open(os.path.join(work, 'run.json'), 'w'))
     check(wm.group_bus_rows(me) == [], 'a bus not negotiated in a group: no rows, its own film')
+
+# ---- 9. what the step lays last
+HEAD = '(kicad_pcb (version 20221018) (generator test) (general (thickness 1.6))\n (layers (0 "F.Cu" signal) (31 "B.Cu" signal))\n'
+NETS = ['', '/L1', '/L2', '/P', '/D_P', '/D_N', '/E_P', '/E_N']
+with tempfile.TemporaryDirectory() as td:
+    def pcb_file(name, tracks):
+        p = os.path.join(td, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write(HEAD + ''.join(f' (net {i} "{n}")\n' for i, n in enumerate(NETS)) + ''.join(
+                f' (segment (start {x0} {y}) (end {x1} {y}) (width {w}) (layer "F.Cu") (net {n}))\n' for x0, x1, y, w, n in tracks) + ')\n')
+        return p
+    laid = [(0, 9, 1, 0.1, 1), (0, 9, 5, 0.1, 6), (0, 9, 5.3, 0.1, 7)]
+    G = wm.Story()
+    G.out, G.work, G.tb = os.path.join(td, 'o.bus'), os.path.join(td, 'o.bus', 'U1-U2.bus'), lambda q: (-q[1], q[0])
+    G.summary = {'router': [{'buses': [{'nets': ['L2']}], 'open': []}], 'pair_teeth': [{'legs': ['/D_P', '/D_N']}], 'buses': []}
+    S = type('S', (), {'G': G, 'src': 'U1', 'nets': ['L1', 'L2']})()
+    pcb_file('o.kicad_pcb', laid[:1] + [(0, 9, 5, 0.2, 6), (0, 9, 5.3, 0.2, 7), (0, 9, 2, 0.1, 2), (0, 2, 3, 0.1, 3),
+                                        (0, 1, 7, 0.1, 4), (0, 1, 7.3, 0.1, 5)])
+    check(wm.load_last(S) is None, 'no merged board: no scene of the last stage')
+    pcb_file('o.bus/U1-U2.kicad_pcb', laid)
+    json.dump({'supply_ties': {'tied': ['R1.2']}}, open(os.path.join(G.out, 'U1-U2.ties.summary.json'), 'w'))
+    L = wm.load_last(S)
+    check([(n, w.split(',')[0]) for n, w in L.rows] == [(1, 'net its lanes left open'), (1, 'pad beside its parts tied to its net'),
+                                                        (1, 'pair no bus routes'), (1, 'pair drawn as wide as its net class asks')],
+          f'what was laid last, each by whose it is: {L.rows}')
+    check(L.tracks == 7 and len(L.new_segs) == 6 and (-1.0, 0.0, -1.0, 9.0) in {q[:4] for q in L.segs}, 'the board handed on, in the bench\'s frame')
 
 print(f'\n{"FAIL" if fails else "PASS"}: {len(fails)} failure(s)')
 sys.exit(1 if fails else 0)

@@ -2086,7 +2086,7 @@ python3 awx/whole_movie.py RUNDIR OUT.mp4 --short                # a short of th
   it), the snap, the audit and the lay; then its loop told plainly (each
   failed round's places short, the round that passed), the negotiation with
   the other buses, every bus together; what the step lays last, once its buses
-  are merged (the nets its own router joined, the supply pads tied, the starts
+  are merged (the nets its own router joined, pads beside its parts tied, the starts
   of pairs no bus routes, the pairs' legs as wide as their net class asks); and
   a closing on the board the step hands on. Every line of the
   narration is also its scene's caption, every number read from the run's
