@@ -5278,6 +5278,21 @@ def main():
         os.makedirs(os.path.join(out, 'prepare'), exist_ok=True)
         shutil.copyfile(board, prep)
         fp_.copy_pro(board, prep)
+        # ---- THE BUSES' OWN COPPER OFF IT: every lane is laid whole, both its ends the search's. An escape of a bus net
+        # that an earlier step (or a hand) laid was left where it stood and the field laid over it: on a bench whose
+        # source array came fanned out, 957 violations on the field, and most of the bus put back. What the board
+        # locks stays
+        import make_bench as _mb
+        bus_ = {cap['st']['byname'][n][1].name for cap in caps.values() for n in cap['st']['launch']
+                if n in cap['st']['byname']}
+        with open(prep, encoding='utf-8') as fh_o_:
+            txt_o, n_o = _mb.strip_unlocked(fh_o_.read(), pcb0, bus_)
+        if n_o:
+            with open(prep, 'w', encoding='utf-8') as fh_o_:
+                fh_o_.write(txt_o)
+            board = prep
+            log(f'  the buses\' own copper off the board: {n_o} track(s) and via(s) an earlier step laid them, every lane '
+                'laid whole')
         by_lat_ = {}
         if awx_settings.group_ends_lattice():
             import lattice_group as lg_
@@ -5305,8 +5320,6 @@ def main():
                                 if len(cap['st'].get('dests') or [cap['st']['dref']]) == 1
                                 and cap['st']['dref'] in pcb0.footprints
                                 and not em.row_part(pcb0.footprints[cap['st']['dref']])} - {sref})
-        bus_ = {cap['st']['byname'][n][1].name for cap in caps.values() for n in cap['st']['launch']
-                if n in cap['st']['byname']}
         with awx_settings.given(genv):
             J_ = _ft.lay_beneath(prep, arr_, bus_, log)
         if J_ and J_['nets']:
