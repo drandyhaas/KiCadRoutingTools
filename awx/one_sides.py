@@ -1403,7 +1403,7 @@ class Window:
             at = [[self.back(R, q, self.near.get(R.ref)[3] * R.m) if FL.on_stretch(R, q, self.near.get(R.ref)) else q for q in qs]
                   for R, qs in zip(self.R, self.edge)]
             xy = [[R.xy(q) for q in qs] for R, qs in zip(self.R, at)]
-            off = [change_places.Firsts(x.GP.copper, ps, [FL.NRMV[R.face(q)] for q in qs], x.GP.sz) for R, ps, qs in zip(self.R, xy, self.edge)]
+            off = [change_places.Firsts(x.GP.stands, ps, [FL.NRMV[R.face(q)] for q in qs], x.GP.sz) for R, ps, qs in zip(self.R, xy, self.edge)]
             far = np.array([x.A.face(q) == x.far_face[0] for q in self.edge[0]])
             self.grid = x.GP.table(*xy), off, far, [np.array([q[0] * R.nj + q[1] for q in qs]) for R, qs in zip(self.R, at)]
         return self.grid
@@ -1446,7 +1446,7 @@ class Window:
             out.append((FL.near_trim(R, {'pts': ps}, n[0], n[3] * R.m)[0] if FL.on_stretch(R, ps[-1][1], n) else ps)[-1][1])
         return out
 
-    def exact(self, net, ends, copper=None, pair=False):
+    def exact(self, net, ends, stands=None, pair=False):
         """(the two tips in mm, how far off each a via first stands: inf for an end with a via, one by the source's far face, a pair's)"""
         xy, first = [], []
         for R, c, (ps, v) in zip(self.R, self.tips(ends), ends):
@@ -1456,9 +1456,9 @@ class Window:
                 first.append(np.inf)
                 continue
             key = (R.ref, c, face, net)
-            if copper is not None or key not in self._first:
-                got = float((copper or self.x.GP.copper).first([t], [FL.NRMV[face]], net, self.x.GP.sz.zone, self.x.GP.sz)[0])
-                if copper is not None:
+            if stands is not None or key not in self._first:
+                got = float(change_places.first(stands or self.x.GP.stands, [t], [FL.NRMV[face]], net, self.x.GP.sz.zone, self.x.GP.sz)[0])
+                if stands is not None:
                     first.append(got)
                     continue
                 self._first[key] = got
@@ -1512,11 +1512,11 @@ def between(x, nid=None):
         for k, r in R.routes.items():
             net = (nid or x.nid)[k] if k in (nid or x.nid) else R.others[k][0]
             q = [R.xy(p) for _L, p in r['pts']]
-            tracks += [(*a, *b, w, net) for a, b, (La, _p), (Lb, _q) in zip(q, q[1:], r['pts'], r['pts'][1:]) if La == Lb]
+            tracks += [(*a, *b, w, La, net) for a, b, (La, _p), (Lb, _q) in zip(q, q[1:], r['pts'], r['pts'][1:]) if La == Lb]
             if r['via'] is not None:
                 vias.append((*R.xy(r['via']), x.rules['via_size'], net))
         vias += [(*R.xy(p), x.rules['via_size'], it[0]) for p, it in R.resv.match.items()]
-    all_ = x.GP.copper.plus(tracks, vias, x.GP.hole)
+    all_ = x.GP.stands.plus(vias, tracks, x.GP.hole)
     out = {}
     for l in x.legs:
         B = x.dst_of[l]

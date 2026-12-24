@@ -173,7 +173,7 @@ def board():
     pin = {**{p: nm for nm, (_b, p) in BUS.items()}, **{p: 'GND' for p in GROUND['pins']}}
     net = lambda nm: f'(net {num[nm]} "{nm}")' if nm else ''                # noqa: E731
     balls = '\n'.join(f'    (pad "{chr(65 + r)}{c + 1}" smd circle (at {(c - (N - 1) / 2) * PITCH:.3f} {(r - (N - 1) / 2) * PITCH:.3f}) '
-                      f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") {net(ball.get((c, r)))})' for r in range(N) for c in range(N))
+                      f'(size 0.5 0.5) (layers "F.Cu" "F.Mask") {net(ball.get((c, r)))})' for r in range(N) for c in range(N))
     pins = '\n'.join(f'    (pad "{2 * i + 1 + row}" smd rect (at {(-1 if row == 0 else 1) * ROW_GAP / 2:.3f} {(i - (ROWS - 1) / 2) * RP:.3f}) '
                      f'(size 0.7 0.25) (layers "F.Cu" "F.Mask") {net(pin.get((row, i)))})' for row in (0, 1) for i in range(ROWS))
     cap = '\n'.join(f'    (pad "{i + 1}" smd rect (at {x - 13.7:.3f} {y - 15:.3f}) (size 0.4 0.4) (layers "B.Cu" "B.Mask") {net(f"X{i + 1}")})'
@@ -312,7 +312,7 @@ def table(gap, asked):
         # (and of ends all along the edge either side of these: a hole there keeps some of them a little way out)
         aside = np.arange(-1.2, 1.21, 0.1)
         ends, w = [(e[0] - v[1] * a, e[1] + v[0] * a) for e, v in zip(ends, w) for a in aside], [v for v in w for _a in aside]
-        F = change_places.Firsts(gap.copper, ends, w, gap.sz)
+        F = change_places.Firsts(gap.stands, ends, w, gap.sz)
         bad += [n for n in nets if (F.of(n) != gap.first(ends, w, n)).any()]
         moved += sum(int(((np.asarray(F.of(n)) > 0) & (np.asarray(F.of(n)) < 1)).sum()) for n in nets)
     check(f'4. ...and the first place off every end and of those beside it, for each of the {len(nets)} nets, {moved} of them a little way along', not bad and moved > 0, (bad[:5], moved))

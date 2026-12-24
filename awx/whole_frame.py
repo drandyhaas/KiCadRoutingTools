@@ -1797,10 +1797,10 @@ def ring_over(ctx, F, C=None, items=None, rows=None):
         # stands, as the solve lets it change there -- held a face zone back instead, two lanes were counted one over
         # in a strip each left by a change of layer beside its own pin)
         sz_ = change_places.sizes(bd.VIA_SIZE, bd.TRACK, bd.CLEAR)
-        cop_ = change_places.Copper.on(ctx.pcb, board_rules.standing_holes(ctx), ctx.base_segments, ctx.base_vias)
+        stands_ = change_places.standing(ctx, sz_)
         for n in F.M:
             if n in F.cls and n not in free and n not in prs:
-                r_ = cop_.first([F.bend[n]], [ctx.stub_dir.get(n)], ctx.byname[n][0], vin1[n], sz_)[0]
+                r_ = change_places.first(stands_, [F.bend[n]], [ctx.stub_dir.get(n)], ctx.byname[n][0], vin1[n], sz_)[0]
                 if r_ < math.inf:
                     vin1[n] = float(r_)
     l_dive = _pairs.via_straight(ctx.cfg, (math.sqrt(0.5), math.sqrt(0.5))) + ctx.cfg.grid_step

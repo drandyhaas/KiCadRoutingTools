@@ -726,14 +726,14 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
 
     # (what a via of a lane's own keeps off on this board, and where on a lane's way out of its end one first stands:
     # change_places, which the search of the ends reads too -- what it counts on is what is granted here)
-    COPPER = change_places.Copper.on(ctx.pcb, board_rules.standing_holes(ctx), ctx.base_segments, ctx.base_vias)
+    STANDS = change_places.standing(ctx, SZ)
 
     def via_room(n, k_, upto, own=False):
         """how far along single lane n's escape from its stub end k_ -- its tooth's way out, or back along its berth's
         way in -- a via of its own first stands clear, within `upto` mm (`own`: none where another net's copper stands
         at that end itself); None where none does"""
         d_ = ctx.tooth_dir.get(n) if k_ == 0 else ctx.stub_dir.get(n)
-        s_ = COPPER.first([ctx.ends[n][k_][:2]], [d_], ctx.byname[n][0], upto, SZ, own)[0]
+        s_ = change_places.first(STANDS, [ctx.ends[n][k_][:2]], [d_], ctx.byname[n][0], upto, SZ, own)[0]
         return float(s_) if s_ < math.inf else None
     # ...and a lane (a single or a pair) the loop found blocked by an island on one layer -- its audit against it, or
     # its snap stuck beside it (whole_route's LAYER cuts, `lcuts` in the cut files: a wall the lanes cannot go round):

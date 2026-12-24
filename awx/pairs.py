@@ -151,7 +151,7 @@ def corner_zone(hx, hy, cr, grid):
     """(ax, ay): a pad's CORNER zone is where a point stands past both |dx| > ax and |dy| > ay from its centre -- its
     flat edges less the corner radius, or less half a grid step for a square corner (routing_utils.
     pad_blocked_cells_array)"""
-    thr = grid / 2 if cr <= 0 else 0.0
+    thr = grid / 2 * (cr <= 0)
     return hx - cr - thr, hy - cr - thr
 
 

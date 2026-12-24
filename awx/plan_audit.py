@@ -460,15 +460,6 @@ def check_swim(ctx, corridors, only=None):
     return bad_all
 
 
-def _pad_edge(x, y, pd, g=0.0):
-    """signed distance to a pad's copper as KiCad draws it: rounded corners, a stadium for an oval -- less, in its
-    corner zone, the router's corner buffer for a grid of step g (pairs.pad_corner_buffer; g 0: none)"""
-    cr = _pairs.pad_corner_radius(pd)
-    dx, dy = _pairs.into_pad(x - pd.global_x, y - pd.global_y, _pairs.pad_tilt(pd))
-    return float(_pairs.pad_distance(dx, dy, pd.size_x / 2, pd.size_y / 2, cr)
-                 - _pairs.pad_corner_buffer(dx, dy, pd.size_x / 2, pd.size_y / 2, cr, g))
-
-
 def _straight_len(pieces, s, u, tol=1e-6):
     """how far a centreline [(p, q, layer)] runs straight from s along the unit heading u, its pieces on that line
     joined end to end in any order and across layers (the pair router's straight runs on through a dive): 0 when no

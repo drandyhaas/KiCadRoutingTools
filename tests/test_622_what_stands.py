@@ -15,7 +15,9 @@ On a made board, points all over it:
    layer; a cut-out and the board's edge stand in a via's way by the edge's clearance;
 4. what asks more than the clearance says so: a pad's own clearance, the wall of a hole with no copper;
 5. the copper of the nets left out is left out;
-6. the audit names a via in an area that keeps vias off."""
+6. the audit names a via in an area that keeps vias off;
+7. whose copper keeps a via off a place is the same answer: every net of the things that stand nearer than they ask, 0 the
+   board's own; the nets of what was laid since, and a hole's only where holes are asked for."""
 import contextlib
 import io
 import math
@@ -126,6 +128,25 @@ def dives(at):
 
 check('6. the audit names a via in an area that keeps vias off', any('keep-out' in ln for ln in dives((15.0, 3.0))), dives((15.0, 3.0)))
 check('6. ...and none where nothing stands', dives((15.0, 12.0)) == [], dives((15.0, 12.0)))
+
+VIA = 0.4
+B.holes = np.zeros((0, 3)), np.zeros(0, int)
+
+
+def nets_at(stands, q):
+    got = [i for _k, _n, i, _on, d, more in stands.each(q) if d[0] < VIA / 2 + CLR + more]
+    return (min(got), max(got)) if got else (round_room.NOBODY, -round_room.NOBODY)
+
+
+spots = [(rng.uniform(0.1, 19.9), rng.uniform(0.1, 15.9)) for _ in range(1500)] + [(11 + r * math.cos(t), 8 + r * math.sin(t)) for r in (0.65, 0.75, 0.85, 0.95, 1.05) for t in range(6)]
+one = [tuple(int(v[0]) for v in B.whose(q, VIA)) for q in spots]
+all_ = [(int(a), int(b)) for a, b in zip(*B.whose(spots, VIA))]
+check('7. whose copper keeps a via off is what stands there, asked one by one or all at once', one == all_ == [nets_at(B, q) for q in spots]
+      and {(1, 1), (2, 2), (0, 0), (round_room.NOBODY, -round_room.NOBODY)} <= set(one), sorted(set(one)))
+laid = B.plus([(18.0, 12.0, 0.4, 7)], [(16.0, 14.0, 18.0, 14.0, 0.1, 'In1.Cu', 8)], hole=0.9)
+ask = lambda q, **k: tuple(int(v[0]) for v in laid.whose(q, VIA, **k))     # noqa: E731
+check('7. ...and what was laid since is its own net\'s, its hole asked for or not', [ask((18.3, 12.0)), ask((17.0, 14.2)), ask((18.8, 12.0)), ask((18.8, 12.0), holes=False)]
+      == [(7, 7), (8, 8), (7, 7), (round_room.NOBODY, -round_room.NOBODY)], [ask((18.3, 12.0)), ask((17.0, 14.2)), ask((18.8, 12.0)), ask((18.8, 12.0), holes=False)])
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
