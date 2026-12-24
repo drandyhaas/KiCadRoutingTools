@@ -384,7 +384,7 @@ def fetch_model(url, key):
     url = _raw_url(str(url).strip())
     if urllib.parse.urlparse(url).scheme != 'https':
         return None, 'not an https URL'
-    req = urllib.request.Request(url, headers={'User-Agent': 'KiCadRoutingTools-movie3d'})
+    req = urllib.request.Request(url, headers={'User-Agent': 'find_models.py'})
     try:
         with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT_S, context=_ssl_context()) as r:
             blob = r.read(MAX_BYTES + 1)
