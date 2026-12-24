@@ -92,6 +92,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import subprocess
 import sys
 
 # JEDEC ball rows: the alphabet without I, O, Q, S, X, Z (they read as
@@ -288,6 +290,35 @@ def optimum(ids, edges, tooth_layer=None, berth_layer=None):
         b = sum(price(n, 'B.Cu') for n in p0) + sum(price(n, 'F.Cu') for n in p1)
         tot += min(a, b)
     return tot, comps, 'exact (min over the proper 2-colourings)'
+
+
+# the step's sizes on a generated board: the H3 board's own rules, that its balls and its channel are laid out for
+STEP_SIZES = ('--clearance', '0.1', '--track-width', '0.127', '--fanout-track-width', '0.1', '--via-size', '0.25',
+              '--via-drill', '0.15')
+
+
+def step(raw, d, src='SU1', dest='SD1', env=None, timeout=None):
+    """THE BUS STEP on the generated board `raw`, its one bus named, everything it writes in directory `d` (log
+    D/run.log): (its exit, {name: value} of what is on the board it hands on -- k, open, drc, walled, vias, copper, round
+    --, the bus's own run directory). None for the values where it graded nothing"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out, env = os.path.join(d, 'out.kicad_pcb'), dict(os.environ, **(env or {}))
+    with open(os.path.join(d, 'run.log'), 'w') as fh:
+        try:
+            rc = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(here, 'route_bus.py'), raw, out, '--src', src,
+                                 '--dest', dest, '--keep-work', *STEP_SIZES], stdout=fh, stderr=subprocess.STDOUT, cwd=here,
+                                env=env, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            fh.write(f'\nTIMEOUT after {timeout} s\n')
+            return -1, None, None
+    log = open(os.path.join(d, 'run.log')).read()
+    run = os.path.join(d, 'out.bus', f'{src}-{dest}.bus', 'solo', dest, 'bus.bus', 'run')
+    end = re.findall(r'on the board: (\d+) bus net\(s\) open of (\d+), drc (\d+) .*?walled (\d+)', log)
+    bus = re.findall(r'-- BUS \S+ K=\d+ round=(\d+) .*?\| on the board: vias=(\d+) copper=(\d+)mm', log)
+    if not end or not bus:
+        return rc, None, run
+    return rc, dict(open=int(end[-1][0]), k=int(end[-1][1]), drc=int(end[-1][2]), walled=int(end[-1][3]),
+                    round=int(bus[-1][0]), vias=int(bus[-1][1]), copper=int(bus[-1][2])), run
 
 
 def layer_names(NL):
