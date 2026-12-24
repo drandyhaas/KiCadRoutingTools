@@ -248,6 +248,7 @@ def lane_pads(x, S, bars, lines, legs):
     copper = board_copper(x, S, [(p.global_x, p.global_y) for _l, p, _L in got])
     cast = [(S[R.ref], bars) + tuple(np.asarray(v) for v in lines[R.ref]) for R in x.Rs]
     known, away = PA.ground([FL.box_of(R) for R in x.Rs]), collections.defaultdict(list)
+    walled = {k for R in x.Rs for k in getattr(R, 'far_keep', None) or ()}           # (the pads the field laid before this one walled in: no later step reaches them)
     out = []
     for l, p, L in got:
         at, name, ways, reach = (p.global_x, p.global_y), f'{p.component_ref}.{p.pad_number}', [], {}
@@ -264,7 +265,7 @@ def lane_pads(x, S, bars, lines, legs):
         ways.sort(key=lambda t: (t[0], sides.index(t[1]), t[2]))
         end = min((0, 1), key=lambda e: float(reach[sides[e]].min()))
         # (...or by a later step, round what stands there: two vias more than straight, as a ball's way to its pad close by is priced, targets)
-        round_ = {s: FL.STEP_MM * np.maximum(0.0, np.hypot(*(np.array(xy[s]) - at).T) - RE.pad_reach(p)) + 2 * FL.VIA for s in dict.fromkeys(sides)}
+        round_ = None if name in walled else {s: FL.STEP_MM * np.maximum(0.0, np.hypot(*(np.array(xy[s]) - at).T) - RE.pad_reach(p)) + 2 * FL.VIA for s in dict.fromkeys(sides)}
         out.append(OS.Hang(('pad', name), p.net_id, ways, L, at, cast, min(s.pitch for s in S.values()) / 2, *legs[l], end, reach, round_))
     print(f'  ONE SEARCH: pads on the lanes\' own nets, each to hang on its lane: {", ".join(a.key[1] for a in out)}'
           + ('; elsewhere, a way out kept for the steps after: ' + ', '.join(f'{x.pcb.nets[x.nid[l]].name} ({", ".join(p.component_ref for p in ps)})' for l, ps in away.items()) if away else ''),

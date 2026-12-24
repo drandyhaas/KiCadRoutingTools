@@ -478,7 +478,12 @@ finally:
     OS.Side.place = was_
 check('14. ...and where no via may stand in that ball the pad beneath it hangs on its lane like any other, the lane asked for none there',
       'CC.1' in shut_ and shut_['CC.1'].lane == 'u' and float(more_.min()) < OS.SHUT and int((more_ < OS.SHUT).sum()) > 1, (sorted(shut_), float(more_.min())))
-h = hangs['C7.1']
+h, R.far_keep = hangs['C7.1'], frozenset({'C7.1'})
+with contextlib.redirect_stdout(io.StringIO()):
+    held_ = {a.key[1]: a for a in SI.lane_pads(x14, S, SI.side_bars(RULES), lines, {'a': ('a', 0), 'j': ('j', 0), 'u': ('u', 0)})}
+R.far_keep = frozenset()
+check('14. ...one the field laid before walled in is left to no later step: it hangs on its lane', h.later == len(h.ways) - 1 and held_['C7.1'].later is None
+      and len(held_['C7.1'].ways) == len(h.ways) - 1 and held_['CE.1'].later is not None, (h.later, held_['C7.1'].later))
 ball_ = S['U1'].R.ball['A1']
 c0 = ball_[0] * S['U1'].nj + ball_[1]
 # (the lane out of its ball by the side of the array, on its pads' layer: two steps, and its other end nowhere)
