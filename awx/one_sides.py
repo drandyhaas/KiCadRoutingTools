@@ -1675,7 +1675,7 @@ def side_bars(rules):
 
 def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     """{part: {ball: Goal}}: THE SHORT NETS THAT ARE NO LANES -- each ball or pin of no poured net, no rail and no lane whose net's nearest other pad stands
-    outside its part, on its pads' layer: in the area of the bus's parts, where the bus's lanes pass, or no farther off than the two vias it saves
+    outside its part, on its pads' layer (or right beneath one that is): in the area of the bus's parts, where the bus's lanes pass, or no farther off than the two vias it saves
     are worth. It runs there.
     WHERE IT STANDS IN THE BUS'S ORDER: its pad between the parts as a lane that came to it; beside or behind its own part, as one that ends
     beyond every lane on that side -- a lane that leaves farther from the front than it does has to cross it, one nearer has not. `lane_nets`, `refs`:
@@ -1712,6 +1712,10 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             if not far:
                 continue
             _d, r, p = min(far, key=lambda t: (t[0], t[1], t[2].pad_number))
+            if pl not in p.layers:
+                # (one of the net on this layer right over that one -- a capacitor on the front, a choke on the back beneath it -- is the same place)
+                _d, r, p = min((t for t in far if pl in t[2].layers and abs(t[2].global_x - p.global_x) < (t[2].size_x + p.size_x) / 2
+                                and abs(t[2].global_y - p.global_y) < (t[2].size_y + p.size_y) / 2), key=lambda t: (t[0], t[1], t[2].pad_number), default=(_d, r, p))
             t = (p.global_x, p.global_y)
             if r in refs or pl not in p.layers or inside(t, boxes[R.ref]):
                 continue
