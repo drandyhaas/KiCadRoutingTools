@@ -1,4 +1,13 @@
-eeb512407065bde74d3e0a943e58c1a3d003d071 2026-12-23 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+4a6ee15d0d55fc5d9b45eb4718faec8b28c21cce 2026-12-23 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 4a6ee15d0: eeb512407..HEAD merges main f3079ec35 (the route step's
+plan holds a net's drawn, filled copper as copper: inside the shared engine, no
+param) and changes awx alone: a group's field laid on a board without its buses'
+earlier unlocked copper, a ball escaped again never lifting another bus's lane.
+No flag, param, results key or default changed; the Bus tab runs the same command.
+GATES RUN on 4a6ee15d0: tests/gui_parity/run_gui_parity.py, all 104: 104 pass,
+0 failed, 0 skipped.
+
+eeb512407065bde74d3e0a943e58c1a3d003d071 2026-12-23
 Audit of 8217adfb4..eeb512407: main through d97a5f45d (#2259, #2262, #2263, the
 closing repair's best lap, plan-every-net) and the branch bus-one-search. macOS,
 KiCad 10.0.6.
