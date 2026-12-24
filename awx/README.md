@@ -1808,6 +1808,11 @@ cuts), which the lay after it reads. A group runs one round, whatever
   layer has a place (`change_places.py`, the one reading of it for this
   search and for the lanes' solve). Two lanes of two buses cross where their
   ways meet as drawn (`one_buses.py`).
+- **Several buses** (`one_buses.py`). Each bus's own solve chooses its lanes'
+  layers again and knows nothing of the others': the lanes whose layers are
+  what keeps them off another bus's are held to them (`kept_apart`, the
+  plan's `held_layers`), but one that has to leave its layer for a lane of
+  its own bus.
 - **Pairs** (`one_pairs.py`): the two legs walk side by side, each with a way
   of its own between its own two places. Pairs are those the names say and
   those the project declares by net class (`net_queries.board_class_pairs`),
