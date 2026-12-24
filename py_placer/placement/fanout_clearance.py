@@ -40,6 +40,8 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+import numpy as np
+
 from kicad_parser import (PCBData, Segment, find_components_by_type,
                           is_immutable_copper)
 import routing_defaults as defaults
@@ -545,6 +547,12 @@ _rotate_local_bounds = rotate_local_bounds
 _ring_is_rect = ring_is_rect
 _rect_gap = rect_gap
 _point_to_seg_dist = point_to_seg_dist
+
+
+# `_blocked_geom` screens a cap's movers in one array pass from this many on;
+# below it the scalar loop is cheaper than the array set-up. Speed only:
+# the screen drops exactly the pairs the scalar loop would skip.
+_MOVER_SCREEN_MIN = 8
 
 
 def _off_lattice(rot) -> bool:
@@ -3691,6 +3699,59 @@ class _Repair:
             total += min(nearest, self.capture_radius)
         return total
 
+    def _mover_screen(self, ref, cap, rect, cand_bbox, movers):
+        """The movers of `movers` the pair loop of `_blocked_geom` must still
+        visit, in order, for a cap whose rect and pad bbox at the candidate
+        pose are `rect` / `cand_bbox`.
+
+        A mover is dropped only when the loop provably reaches its bbox
+        prescreen `continue` with nothing else done: lower bounds of both rect
+        gaps already clear both tests. On or off the quarter-turn lattice
+        alike: `_overlap` reads the rects first and returns that reading
+        unmeasured when it is at or under `above` + EPS, so the courtyard path
+        (#2111) is never reached for a pair the rect bound clears. The bound
+        is max(dx, dy), which never exceeds `rect_gap` (its overlap and edge
+        cases return exactly that, its corner case the hypot of two
+        positives, never below the larger), on the same float subtractions
+        and max as `rect_gap`; every comparison is monotone in the gap, so a
+        dropped pair would have been skipped by the scalar code too. Every
+        other pair takes the scalar path unchanged, so the decision and the
+        order of `blockers` stay identical.
+
+        The arrays of the movers' rects, pad bboxes, floors and pair baselines
+        are rebuilt whenever any mover's pose or floor, or the mover list
+        itself, differs from when they were built -- the key reads them fresh
+        on every call, so an in-place pose change (apply_pose or a direct
+        assignment) is always seen. The baselines are not in the key: they
+        are set once, in __init__."""
+        caps = self.caps
+        others = [caps[r] for r in movers]
+        key = (tuple(movers), tuple([(o.x, o.y, o.rot, o.max_floor)
+                                     for o in others]))
+        cache = self.__dict__.setdefault("_mover_screen_cache", {})
+        ent = cache.get(ref)
+        if ent is None or ent[0] != key:
+            orect = np.array([o.rect() for o in others], dtype=np.float64)
+            obbox = np.array([o.pad_bbox() for o in others], dtype=np.float64)
+            omf = np.array([o.max_floor for o in others], dtype=np.float64)
+            obase = np.array([self.base_cap.get(frozenset((ref, r)), 0.0)
+                              for r in movers], dtype=np.float64)
+            ent = (key, orect, obbox, omf, obase, list(movers))
+            cache[ref] = ent
+        _key, orect, obbox, omf, obase, names = ent
+        clr = self.clearance
+        dx = np.maximum(rect[0] - orect[:, 2], orect[:, 0] - rect[2])
+        dy = np.maximum(rect[1] - orect[:, 3], orect[:, 1] - rect[3])
+        ov = np.maximum(0.0, clr - np.maximum(dx, dy))
+        dx = np.maximum(cand_bbox[0] - obbox[:, 2], obbox[:, 0] - cand_bbox[2])
+        dy = np.maximum(cand_bbox[1] - obbox[:, 3], obbox[:, 1] - cand_bbox[3])
+        if self._floors is None:
+            screen = clr
+        else:
+            screen = np.maximum(max(clr, cap.max_floor), omf)
+        visit = (ov > obase + EPS) | (np.maximum(dx, dy) < screen)
+        return [names[i] for i in np.flatnonzero(visit)]
+
     def _blocked_geom(self, ref, cap, x, y, rot, blockers=None):
         """The cheap, purely geometric hard constraints: board edge and
         introduced/worsened same-side courtyard or mover-pad overlaps.
@@ -3717,7 +3778,11 @@ class _Repair:
                 return True
         cand_pads = None
         cand_bbox = None
-        for other_ref in self.cap_caps[ref]:
+        movers = self.cap_caps[ref]
+        if len(movers) >= _MOVER_SCREEN_MIN:
+            cand_bbox = cap.pad_bbox(x, y, rot)
+            movers = self._mover_screen(ref, cap, rect, cand_bbox, movers)
+        for other_ref in movers:
             pair = frozenset((ref, other_ref))
             other = self.caps[other_ref]
             base = self.base_cap.get(pair, 0.0)

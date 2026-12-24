@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from lane_price import lane_terms
 import env_knobs
+import heapq
 import itertools
 import math
 import time
@@ -4389,13 +4390,69 @@ def _rung_search_pair(config, pcb_data):
     return pair
 
 
-def _edge_span_mm(sources, targets, grid_step):
-    """Min source->target span (mm): a cheap 'is this a short escape vs a trunk' proxy."""
+def _edge_span_loop(sources, targets):
     best = float('inf')
     for s in sources:
         for t in targets:
             best = min(best, math.hypot(s[0] - t[0], s[1] - t[1]))
-    return best * grid_step
+    return best
+
+
+#: Below this many source x target pairs the plain loop is faster than numpy.
+_EDGE_SPAN_VECTOR_MIN = 256
+#: Pairs per numpy block, so a pour-sized terminal set never builds an S x T
+#: array in one piece.
+_EDGE_SPAN_BLOCK = 1 << 20
+
+
+def _edge_span_min(sources, targets):
+    """min over pairs of math.hypot(s - t), bit-identical to the plain loop.
+
+    numpy NOMINATES the pairs: squared distance dx*dx + dy*dy over the same
+    float differences the loop takes, with no cancellation (two non-negative
+    terms), so it is within a few ulps of the true square. Every pair whose
+    square lies within a relative 1e-9 of the minimum is then re-measured with
+    math.hypot, and the smallest of those is the answer. hypot is accurate to
+    an ulp, so a pair outside that band cannot round below a pair inside it,
+    and ties between different pairs (3,4 vs 5,0) all reach the scalar. Pour
+    terminal sets made the loop quadratic: on one board of many pour terminals
+    it was 22% of the route."""
+    if not isinstance(sources, (list, tuple)):
+        sources = list(sources)
+    if not isinstance(targets, (list, tuple)):
+        targets = list(targets)
+    S, T = len(sources), len(targets)
+    if S * T < _EDGE_SPAN_VECTOR_MIN:
+        return _edge_span_loop(sources, targets)
+    sa = np.array([(s[0], s[1]) for s in sources], dtype=np.float64)
+    ta = np.array([(t[0], t[1]) for t in targets], dtype=np.float64)
+    if not (np.isfinite(sa).all() and np.isfinite(ta).all()):
+        return _edge_span_loop(sources, targets)   # inf/nan: the loop's own min() order
+    if np.abs(sa).max() > 2.0 ** 52 or np.abs(ta).max() > 2.0 ** 52:
+        return _edge_span_loop(sources, targets)   # ints past float precision
+    tx, ty = ta[:, 0], ta[:, 1]
+    rows = max(1, _EDGE_SPAN_BLOCK // T)
+    d2 = np.empty(S)
+    for a in range(0, S, rows):
+        dx = sa[a:a + rows, 0, None] - tx[None, :]
+        dy = sa[a:a + rows, 1, None] - ty[None, :]
+        d2[a:a + rows] = (dx * dx + dy * dy).min(axis=1)
+    m = float(d2.min())
+    band = m * (1 + 1e-9) + 1e-300
+    best = float('inf')
+    for i in np.nonzero(d2 <= band)[0]:
+        sx, sy = sources[i][0], sources[i][1]
+        dx = sa[i, 0] - tx
+        dy = sa[i, 1] - ty
+        for j in np.nonzero(dx * dx + dy * dy <= band)[0]:
+            t = targets[j]
+            best = min(best, math.hypot(sx - t[0], sy - t[1]))
+    return best
+
+
+def _edge_span_mm(sources, targets, grid_step):
+    """Min source->target span (mm): a cheap 'is this a short escape vs a trunk' proxy."""
+    return _edge_span_min(sources, targets) * grid_step
 
 
 def _place_shrunk_via_in_pad(pad_obj, obstacles, config, pcb_data, net_id,
@@ -5854,6 +5911,80 @@ def _with_tap_copper(result, taps):
     return result
 
 
+def _launch_rung_best(copper, xi, yi, dep, i0, j0, x0, y0, cell, sx, sy, r,
+                      li, frag_mm, deep_mm, passes, nbest, failed):
+    """One rung of the pour-launch ladder: the first `nbest` candidates that
+    `passes`, best first -- exactly
+
+        itertools.islice((c for c in sorted(found) if passes(c)), nbest)
+
+    where `found` holds every `copper` point (fx, fy, layer) within `r` of
+    the straggler (sx, sy), scored by its distance, and every window cell
+    (xi[k] + i0, yi[k] + j0) within `r`, scored by its distance plus
+    `frag_mm` times its fragility off `dep`. Candidates in `failed` (a set
+    the caller keeps per straggler) are known to fail and are skipped; new
+    failures join it. `passes` must be deterministic.
+
+    The window can hold a hundred thousand cells while a rung keeps a dozen,
+    so a cell's tuple is built only when it can reach the front: numpy ranks
+    the cells by their score within `eps`, and a cell is scored exactly --
+    the same Python float expressions, so the same bits -- only once its
+    ranked score comes within `eps` of the best exact candidate not yet
+    taken. Every cell left behind then scores above that candidate, so the
+    candidates come out in exactly sorted order."""
+    r2 = r * r
+    heap = []
+    for fx, fy, fl in copper:
+        d2 = (fx - sx) ** 2 + (fy - sy) ** 2
+        if d2 <= r2:
+            heap.append((d2 ** 0.5, fx, fy, fl))
+    heapq.heapify(heap)
+    n = 0
+    if xi is not None and xi.size:
+        dx = (x0 + (xi + i0).astype(np.float64) * cell) - sx
+        dy = (y0 + (yi + j0).astype(np.float64) * cell) - sy
+        d2v = dx * dx + dy * dy
+        # generous: the exact test below decides the rim
+        sel = np.nonzero(d2v <= r2 * (1.0 + 1e-9) + 1e-12)[0]
+        if sel.size:
+            frag = np.maximum(
+                0.0, 1.0 - dep[xi[sel], yi[sel]].astype(np.float64)
+                * cell / deep_mm)
+            sv = np.sqrt(d2v[sel]) + frag_mm * frag
+            order = np.argsort(sv, kind='stable')
+            sel = sel[order]
+            sv = sv[order]
+            n = int(sel.size)
+            # |exact - ranked| is a few ulps of the score; 1e-9 is far wider
+            eps = 1e-9 * (1.0 + max(abs(float(sv[0])), abs(float(sv[-1]))))
+    kept = []
+    p = 0
+    while len(kept) < nbest:
+        while p < n and (not heap or sv[p] - eps <= heap[0][0]):
+            k = sel[p]
+            p += 1
+            a = xi[k]
+            b = yi[k]
+            fx = x0 + float(a + i0) * cell
+            fy = y0 + float(b + j0) * cell
+            d2 = (fx - sx) ** 2 + (fy - sy) ** 2
+            if d2 > r2:
+                continue
+            dmm = float(dep[a, b]) * cell
+            fr = max(0.0, 1.0 - dmm / deep_mm)
+            heapq.heappush(heap, (d2 ** 0.5 + frag_mm * fr, fx, fy, li))
+        if not heap:
+            break
+        c = heapq.heappop(heap)
+        if c in failed:
+            continue
+        if passes(c):
+            kept.append(c)
+        else:
+            failed.add(c)
+    return kept
+
+
 @_queries_copper
 def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                               layer_names, coord, island_cells, config):
@@ -5950,6 +6081,11 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
     _DEEP_MM = 0.5
     out = {}
     _bare_kept = 0
+
+    def _launch_ok(_c):
+        return ((_c[3] in _forbid or _edge_ok is None
+                 or _edge_ok(_c[1], _c[2]))
+                and _weld_clear(_c[1], _c[2], _c[3]))
     _on_layer = _terminal_layer_test(pcb_data, net_id, layer_names)
     # A fill cell inside a rule area forbidding tracks on its layer fails the
     # weld test whatever else it measures (_launch_weld_test), so it is never
@@ -6009,13 +6145,10 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                 # islands asked every straggler's four windows of each one.
                 _box = (getattr(_m, 'label_boxes', lambda: None)() or {}).get(_lb)
                 for _sx, _sy in _stragglers:
-                    _found = []
                     _kept = []
+                    _failed = set()
                     for _r in _RUNGS:
-                        for _fx, _fy, _fl in _copper:
-                            _d2 = (_fx - _sx) ** 2 + (_fy - _sy) ** 2
-                            if _d2 <= _r * _r:
-                                _found.append((_d2 ** 0.5, _fx, _fy, _fl))
+                        _xi = _yi = _dep = None
                         _i0 = max(0, int((_sx - _r - _m.x0) / _m.cell) - _dc)
                         _i1 = min(_m.nx, int((_sx + _r - _m.x0) / _m.cell) + 1 + _dc)
                         _j0 = max(0, int((_sy - _r - _m.y0) / _m.cell) - _dc)
@@ -6037,26 +6170,13 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                                     _m.x0 + (_xi + _i0).astype(_np.float64) * _m.cell,
                                     _m.y0 + (_yi + _j0).astype(_np.float64) * _m.cell)
                                 _xi, _yi = _xi[_free], _yi[_free]
-                            for _a, _b in zip(_xi, _yi):
-                                _fx = _m.x0 + float(_a + _i0) * _m.cell
-                                _fy = _m.y0 + float(_b + _j0) * _m.cell
-                                _d2 = (_fx - _sx) ** 2 + (_fy - _sy) ** 2
-                                if _d2 > _r * _r:
-                                    continue
-                                _dmm = float(_dep[_a, _b]) * _m.cell
-                                _frag = max(0.0, 1.0 - _dmm / _DEEP_MM)
-                                _found.append(
-                                    (_d2 ** 0.5 + _FRAG_MM * _frag,
-                                     _fx, _fy, _li))
                         # A rung counts once a candidate's weld clears the
                         # edge and foreign copper; tested best-first, only
                         # as far as needed.
-                        _found.sort()
-                        _kept = list(itertools.islice(
-                            (_c for _c in _found
-                             if (_c[3] in _forbid or _edge_ok is None
-                                 or _edge_ok(_c[1], _c[2]))
-                             and _weld_clear(_c[1], _c[2], _c[3])), _NBEST))
+                        _kept = _launch_rung_best(
+                            _copper, _xi, _yi, _dep, _i0, _j0, _m.x0, _m.y0,
+                            _m.cell, _sx, _sy, _r, _li, _FRAG_MM, _DEEP_MM,
+                            _launch_ok, _NBEST, _failed)
                         if _kept:
                             break
                     for _sc, _fx, _fy, _fl in _kept:

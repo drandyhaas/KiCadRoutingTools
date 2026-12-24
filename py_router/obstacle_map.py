@@ -1902,7 +1902,7 @@ def _drop_own_pad_via_sites(spans, pcb_data, owner_ref, net_ids,
     keep-out leaves open (KiCad accepts a via on a net tie's pad, drill
     overlapping the bridge, and grades one beside the pad).
     Returned as one-cell span rows when anything is dropped."""
-    from check_drc import point_to_pad_distance, _pad_reach_box
+    from check_drc import _pad_reach_box
     fp = (getattr(pcb_data, 'footprints', None) or {}).get(owner_ref)
     pads = [p for p in (fp.pads if fp is not None else ()) if p.net_id in net_ids]
     if not pads:
@@ -1924,13 +1924,94 @@ def _drop_own_pad_via_sites(spans, pcb_data, owner_ref, net_ids,
     on = np.zeros(len(gx), dtype=bool)
     for p in pads:
         bx0, by0, bx1, by1 = _pad_reach_box(p)
-        for i in np.flatnonzero(~on & (xs >= bx0) & (xs <= bx1) & (ys >= by0) & (ys <= by1)):
-            if point_to_pad_distance(float(xs[i]), float(ys[i]), p) <= 0.0:
-                on[i] = True
+        idx = np.flatnonzero(~on & (xs >= bx0) & (xs <= bx1) & (ys >= by0) & (ys <= by1))
+        if len(idx):
+            on[idx] = _on_pad_batch(xs[idx], ys[idx], p)
     if not on.any():
         return spans
     keep = ~on
     return np.column_stack([gx[keep], gy[keep], gy[keep]]).astype(np.int32).reshape(-1, 3)
+
+
+def _on_pad_batch(xs, ys, pad):
+    """``point_to_pad_distance(x, y, pad) <= 0.0`` over coordinate arrays,
+    bit for bit: the scalar's own operations in its own order (even-odd ray
+    cast on its (i, i-1) vertex pairs with ``xi`` as the base, then
+    point_to_segment_distance's clamped projection and ``**2`` sum, or the
+    rect/rounded/circle/oval tail of point_to_rect_distance). Unlike
+    `_pad_dist_le_batch`, which reorders that arithmetic and so can differ by
+    an ulp at a cell on an edge, this decides every cell as the scalar does.
+    Elementwise float64 numpy is the same IEEE arithmetic as Python floats."""
+    xs = np.asarray(xs, dtype=np.float64)
+    ys = np.asarray(ys, dtype=np.float64)
+    polys = getattr(pad, 'polygons', None)
+    if polys:
+        out = np.zeros(xs.shape, dtype=bool)
+        for poly in polys:
+            # The scalar returns 0 at the first polygon holding the point and
+            # otherwise takes the min edge distance over every polygon; either
+            # way the answer is "inside some polygon or on some edge".
+            n = len(poly)
+            if n == 0:
+                continue
+            P = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
+            xi, yi = P[:, 0], P[:, 1]
+            xj, yj = np.roll(xi, 1), np.roll(yi, 1)        # j = i - 1 (j = n-1 at i = 0)
+            x2, y2 = np.roll(xi, -1), np.roll(yi, -1)      # segment (i, i+1 mod n)
+            dx, dy = x2 - xi, y2 - yi
+            length_sq = dx * dx + dy * dy
+            degen = length_sq < 1e-10
+            safe_len = np.where(degen, 1.0, length_sq)
+            _B = 8192
+            for s in range(0, xs.size, _B):
+                px = xs[s:s + _B, None]
+                py = ys[s:s + _B, None]
+                cond = (yi[None, :] > py) != (yj[None, :] > py)
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    xint = (xj - xi)[None, :] * (py - yi[None, :]) / (yj - yi)[None, :] + xi[None, :]
+                crossing = cond & (px < xint)
+                inside = (np.count_nonzero(crossing, axis=1) & 1).astype(bool)
+                t = ((px - xi[None, :]) * dx[None, :] + (py - yi[None, :]) * dy[None, :]) / safe_len[None, :]
+                t = np.where(t < 1, t, 1.0)
+                t = np.where(t > 0, t, 0.0)
+                proj_x = xi[None, :] + t * dx[None, :]
+                proj_y = yi[None, :] + t * dy[None, :]
+                ex = np.where(degen[None, :], px - xi[None, :], px - proj_x)
+                ey = np.where(degen[None, :], py - yi[None, :], py - proj_y)
+                d = np.sqrt(ex * ex + ey * ey)
+                out[s:s + _B] |= inside | (d <= 0.0).any(axis=1)
+        return out
+    # point_to_pad_distance's tail: rotate into the pad frame, then
+    # point_to_rect_distance with the pad's corner radius.
+    if pad.shape in ('circle', 'oval'):
+        corner_radius = min(pad.size_x, pad.size_y) / 2
+    elif pad.shape == 'roundrect':
+        corner_radius = pad.roundrect_rratio * min(pad.size_x, pad.size_y)
+    else:
+        corner_radius = 0.0
+    x, y = xs, ys
+    if pad.rect_rotation:
+        rad = math.radians(pad.rect_rotation)
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+        dx0 = xs - pad.global_x
+        dy0 = ys - pad.global_y
+        x = pad.global_x + dx0 * cos_r + dy0 * sin_r
+        y = pad.global_y - dx0 * sin_r + dy0 * cos_r
+    rel_x = np.abs(x - pad.global_x)
+    rel_y = np.abs(y - pad.global_y)
+    half_x, half_y = pad.size_x / 2, pad.size_y / 2
+    fx = np.maximum(0.0, rel_x - half_x)
+    fy = np.maximum(0.0, rel_y - half_y)
+    flat = np.sqrt(fx * fx + fy * fy) <= 0.0
+    if corner_radius > 0:
+        inner_x = half_x - corner_radius
+        inner_y = half_y - corner_radius
+        corner = (rel_x > inner_x) & (rel_y > inner_y)
+        cdx = rel_x - inner_x
+        cdy = rel_y - inner_y
+        arc = np.sqrt(cdx * cdx + cdy * cdy) - corner_radius <= 0.0
+        return np.where(corner, arc, flat)
+    return flat
 
 
 def filled_graphic_interior_spans(gx, gy, layer_idx=None):
