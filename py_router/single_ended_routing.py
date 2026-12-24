@@ -5728,7 +5728,8 @@ def _bare_pour_regions(pcb_data, net_id, layer_names):
             m = None
         if m is None or not getattr(m, 'ok', True):
             continue
-        labels = set(int(x) for x in np.unique(m.labels) if x > 0)
+        labels = m.label_set() if hasattr(m, 'label_set') else \
+            set(int(x) for x in np.unique(m.labels) if x > 0)
         if not labels:
             continue
         touched = set()
@@ -5926,6 +5927,82 @@ def _with_tap_copper(result, taps):
     return result
 
 
+def _best_first(cells, copper, sx, sy, r, frag_mm, deep_mm, cell, layer):
+    """The launch candidates of one straggler at (sx, sy) in the order of
+    (score, x, y, layer), lazily: COPPER, tuples of that form, and the fill
+    CELLS (x, y, depth in cells: arrays) no further than `r` off, scored by
+    the distance and up to `frag_mm` for lying nearer the fill's edge than
+    `deep_mm`.
+
+    A window holds tens of thousands of cells and the caller takes a dozen,
+    so the ranking is done on arrays, a stretch at a time, and what is handed
+    out is measured and ranked by the scalar arithmetic: an array's square or
+    root may differ from the scalar power in the last bit, and two cells as
+    far off as each other would then change places. Only what scores clearly
+    less than every cell still to come is handed out."""
+    import numpy as _np
+    x, y, dep = cells
+    d2 = (x - sx) ** 2 + (y - sy) ** 2
+    near = d2 <= r * r * (1.0 + 1e-12)
+    x, y, dep, d2 = x[near], y[near], dep[near], d2[near]
+    score = _np.sqrt(d2) + frag_mm * _np.maximum(0.0, 1.0 - dep * cell / deep_mm)
+    left = _np.arange(len(x))
+    ready, want = list(copper), 64
+    while len(left):
+        s = score[left]
+        if len(left) > want:
+            sure = _np.partition(s, want)[want]
+            here = s <= sure + 1e-9
+        else:
+            sure, here = math.inf, _np.ones(len(left), bool)
+        for i in left[here].tolist():
+            fx, fy = float(x[i]), float(y[i])
+            q = (fx - sx) ** 2 + (fy - sy) ** 2
+            if q > r * r:
+                continue
+            frag = max(0.0, 1.0 - float(dep[i]) * cell / deep_mm)
+            ready.append((q ** 0.5 + frag_mm * frag, fx, fy, layer))
+        left = left[~here]
+        ready.sort()
+        n = len(ready) if not len(left) else sum(c[0] <= sure for c in ready)
+        yield from ready[:n]
+        ready, want = ready[n:], want * 8
+    yield from sorted(ready)
+
+
+class _CopperNear:
+    """A component's copper cells near a straggler: ``(distance, x, y, layer)``
+    of the cells no further than a rung's radius from it. Every region of the
+    component asks the same of the same copper for each straggler, so an
+    answer is kept; the cells are sifted as an array, those let through
+    measured by the scalar arithmetic."""
+
+    def __init__(self, cells):
+        import numpy as _np
+        self._np = _np
+        self.cells = [(fx, fy, k[2]) for k, (fx, fy) in cells.items()]
+        self.x = _np.array([c[0] for c in self.cells], dtype=_np.float64)
+        self.y = _np.array([c[1] for c in self.cells], dtype=_np.float64)
+        self._d2, self._near = {}, {}
+
+    def __call__(self, sx, sy, r):
+        got = self._near.get((sx, sy, r))
+        if got is None:
+            got = []
+            if self.cells:
+                d2 = self._d2.get((sx, sy))
+                if d2 is None:
+                    d2 = self._d2[sx, sy] = (self.x - sx) ** 2 + (self.y - sy) ** 2
+                for i in self._np.flatnonzero(
+                        d2 <= r * r * (1.0 + 1e-12)).tolist():
+                    fx, fy, fl = self.cells[i]
+                    q = (fx - sx) ** 2 + (fy - sy) ** 2
+                    if q <= r * r:
+                        got.append((q ** 0.5, fx, fy, fl))
+            self._near[sx, sy, r] = got
+        return got
+
+
 @_queries_copper
 def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                               layer_names, coord, island_cells, config):
@@ -6021,6 +6098,7 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
         _FRAG_MM = 1.0
     _DEEP_MM = 0.5
     out = {}
+    _copper_of = {}
     _bare_kept = 0
     _on_layer = _terminal_layer_test(pcb_data, net_id, layer_names)
     # A fill cell inside a rule area forbidding tracks on its layer fails the
@@ -6048,7 +6126,7 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
             _keyed = {_lb: _Ctr(pad_components.get(_i, _i)
                                 for _i in _idxs).most_common(1)[0][0]
                       for _lb, _idxs in _cov.items()}
-            _labels = set(int(x) for x in _np.unique(_m.labels) if x > 0)
+            _labels = _m.label_set()
             # A region no terminal covers is still a component's where that
             # component's copper on the zone's layer lies in it (#2020: the
             # via _tap_bare_pours drops beside a pad, which is no terminal).
@@ -6069,8 +6147,10 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                     _bare_kept += 1
             for _lb, _comp in _keyed.items():
                 _cells_out = out.setdefault(_comp, {})
-                _copper = [(_fx, _fy, _k[2]) for _k, (_fx, _fy) in
-                           (island_cells.get(_comp) or {}).items()]
+                _copper = _copper_of.get(_comp)
+                if _copper is None:
+                    _copper = _copper_of[_comp] = _CopperNear(
+                        island_cells.get(_comp) or {})
                 _stragglers = [(_info[3], _info[4])
                                for _i, _info in enumerate(pad_info)
                                if pad_components.get(_i, _i) != _comp]
@@ -6081,13 +6161,11 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                 # islands asked every straggler's four windows of each one.
                 _box = (getattr(_m, 'label_boxes', lambda: None)() or {}).get(_lb)
                 for _sx, _sy in _stragglers:
-                    _found = []
                     _kept = []
                     for _r in _RUNGS:
-                        for _fx, _fy, _fl in _copper:
-                            _d2 = (_fx - _sx) ** 2 + (_fy - _sy) ** 2
-                            if _d2 <= _r * _r:
-                                _found.append((_d2 ** 0.5, _fx, _fy, _fl))
+                        _cu = _copper(_sx, _sy, _r)
+                        _none = _np.empty(0)
+                        _cells = (_none, _none, _none)
                         _i0 = max(0, int((_sx - _r - _m.x0) / _m.cell) - _dc)
                         _i1 = min(_m.nx, int((_sx + _r - _m.x0) / _m.cell) + 1 + _dc)
                         _j0 = max(0, int((_sy - _r - _m.y0) / _m.cell) - _dc)
@@ -6095,37 +6173,33 @@ def _pour_launch_region_cells(pcb_data, net_id, pad_info, pad_components,
                         if (_i0 < _i1 and _j0 < _j1
                                 and (_box is None
                                      or _box_meets(_box, _i0, _i1, _j0, _j1))):
+                            if _box is not None:
+                                # no further than the region goes, and one
+                                # cell on: what bounds it is then in the
+                                # window, so its cells' depths are the same
+                                _i0, _i1 = max(_i0, _box[0] - 1), min(_i1, _box[1] + 1)
+                                _j0, _j1 = max(_j0, _box[2] - 1), min(_j1, _box[3] + 1)
                             _ck = (_i0, _i1, _j0, _j1)
-                            _dep = _depth_cache.get(_ck)
-                            _win = _m.labels[_i0:_i1, _j0:_j1]
-                            if _dep is None:
-                                _dep = _erode_depth(_win == _lb, _dc)
-                                _depth_cache[_ck] = _dep
-                            # labels is [x, y] (query_component's indexing)
-                            _xi, _yi = _np.nonzero(_win == _lb)
-                            if _ban_here is not None and _xi.size:
-                                _free = ~_ban_here(
-                                    _z.layer,
-                                    _m.x0 + (_xi + _i0).astype(_np.float64) * _m.cell,
-                                    _m.y0 + (_yi + _j0).astype(_np.float64) * _m.cell)
-                                _xi, _yi = _xi[_free], _yi[_free]
-                            for _a, _b in zip(_xi, _yi):
-                                _fx = _m.x0 + float(_a + _i0) * _m.cell
-                                _fy = _m.y0 + float(_b + _j0) * _m.cell
-                                _d2 = (_fx - _sx) ** 2 + (_fy - _sy) ** 2
-                                if _d2 > _r * _r:
-                                    continue
-                                _dmm = float(_dep[_a, _b]) * _m.cell
-                                _frag = max(0.0, 1.0 - _dmm / _DEEP_MM)
-                                _found.append(
-                                    (_d2 ** 0.5 + _FRAG_MM * _frag,
-                                     _fx, _fy, _li))
+                            _cells = _depth_cache.get(_ck)
+                            if _cells is None:
+                                _here = _m.labels[_i0:_i1, _j0:_j1] == _lb
+                                _dep = _erode_depth(_here, _dc)
+                                # labels is [x, y] (query_component's indexing)
+                                _xi, _yi = _np.nonzero(_here)
+                                _px = _m.x0 + (_xi + _i0).astype(_np.float64) * _m.cell
+                                _py = _m.y0 + (_yi + _j0).astype(_np.float64) * _m.cell
+                                _pd = _dep[_xi, _yi].astype(_np.float64)
+                                if _ban_here is not None and _xi.size:
+                                    _free = ~_ban_here(_z.layer, _px, _py)
+                                    _px, _py, _pd = _px[_free], _py[_free], _pd[_free]
+                                _cells = _depth_cache[_ck] = (_px, _py, _pd)
                         # A rung counts once a candidate's weld clears the
                         # edge and foreign copper; tested best-first, only
                         # as far as needed.
-                        _found.sort()
                         _kept = list(itertools.islice(
-                            (_c for _c in _found
+                            (_c for _c in _best_first(
+                                _cells, _cu, _sx, _sy, _r, _FRAG_MM,
+                                _DEEP_MM, _m.cell, _li)
                              if (_c[3] in _forbid or _edge_ok is None
                                  or _edge_ok(_c[1], _c[2]))
                              and _weld_clear(_c[1], _c[2], _c[3])), _NBEST))

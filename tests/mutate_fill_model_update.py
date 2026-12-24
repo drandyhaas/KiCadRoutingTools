@@ -30,8 +30,8 @@ ROWS = [
    "            inc.index.remove(op)",
    "            pass"),
   ('copper-moved-in-place-not-seen', PFM,
-   "            if ko != k:",
-   "            if ko is None:"),
+   "                n = [k for i, k in b.items() if a.get(i) != k]",
+   "                n = [k for i, k in b.items() if i not in a]"),
   ('changed-tiles-forget-the-reach', PFM,
    "            a0 = max(0, int(math.floor((bx0 - m - x0) / fc)) - 1)",
    "            a0 = max(0, int(math.floor((bx0 - x0) / fc)) + 1)"),
@@ -42,8 +42,8 @@ ROWS = [
    "        _bridge_round_pinches(links, ops, inc.clips, inc.outer_rings,",
    "        _bridge_round_pinches(links, [], inc.clips, inc.outer_rings,"),
   ('free-mask-not-redone', PFM,
-   "                     self._free_window(inc, ops, i0, i1, j0, j1))",
-   "                     inc.free.get(i0, i1, j0, j1))"),
+   "        free = self._free_window(inc, ops, i0, i1, j0, j1)",
+   "        free = inc.free.get(i0, i1, j0, j1)"),
   ('dilation-reads-no-margin', PFM,
    "        ca0, ca1 = max(0, a0 - kd), min(fnx, a1 + kd)",
    "        ca0, ca1 = a0, a1"),
@@ -51,8 +51,8 @@ ROWS = [
    "        s0, s1 = max(0, i0 - ks), min(self.nx, i1 + ks)",
    "        s0, s1 = i0, i1"),
   ('inflate-run-window-by-window', PFM,
-   "                local = m._update_window(inc, *wins[-1], local)",
-   "                local = m._update_window(inc, *wins[-1], local)\n"
+   "                local = m._update_window(inc, *wins[-1], local, ways)",
+   "                local = m._update_window(inc, *wins[-1], local, ways)\n"
    "                if local:\n"
    "                    m._inflate_window(inc, *wins.pop())"),
   ('moved-pad-not-seen', PFM,
