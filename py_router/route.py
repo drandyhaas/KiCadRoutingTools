@@ -5526,14 +5526,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _boxed_pt = getattr(config, '_plan_boxed', None) or ()
         if _boxed_pt:
             from net_rescue import route_boxed_first
-            _first_pt, _gave_pt = route_boxed_first(pcb_data, config, list(_boxed_pt),
-                                                    net_clearances=net_clearances,
-                                                    keep=getattr(config, '_planned_routes', None) or {},
-                                                    scope=all_net_ids_to_route)
-            if _first_pt or _gave_pt:
-                config._planned_routes = {n: r for n, r in (getattr(config, '_planned_routes', None) or {}).items()
-                                          if n not in _gave_pt}
-                config._planned_routes.update(_first_pt)
+            config._planned_routes = {**(getattr(config, '_planned_routes', None) or {}), **route_boxed_first(
+                pcb_data, config, list(_boxed_pt), net_clearances=net_clearances,
+                keep=getattr(config, '_planned_routes', None) or {}, scope=all_net_ids_to_route)}
     # ...and the out-of-scope zone nets it left crossable (a routed net has a
     # pad inside their pour), whose connectivity the end of the run grades
     # again on the shipped copper. Outermost run only.

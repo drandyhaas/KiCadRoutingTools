@@ -1150,7 +1150,9 @@ boards 1 -> 0, the same in three A/Bs) and none more, in 15% less time over the 
 that is best for it alone, and on a crowded board some stay open whatever the order. With the variable set, `route.py`
 first finds whole routes for the run's nets with one another in view (`py_router/plan_together.py`). Every route is
 priced for the ground it shares with the others' and found again while it shares any, the price of sharing rising
-round by round, until the routes stand clear of one another. What the plan keeps is laid in place of a search, ahead
+round by round. The rounds end when three in a row found no fewer routes on shared ground, and the routes left are placed
+one at a time: the route in turn may stand on another's ground at a price, lifts it, and the lifted one waits for its turn,
+its ground dearer each time it has been placed. What the plan keeps is laid in place of a search, ahead
 of the nets left to the search, and no lap of the run rips it. Off by default. The run prints
 `Plan: N of M net(s) routed by a plan made of them together`.
 
@@ -1163,17 +1165,21 @@ What is planned:
 - A power net is found at the run's track, ground too narrow for its width costing it more, and drawn at its width
   where that fits, narrower down to the run's track where not.
 - A net or a supply pad with no way at the run's via is asked again with the smallest via the fab tier allows
-  (`--fab-tier`, `--escalation`); where the run's via fits, the run's is used.
+  (`--fab-tier`, `--escalation`). A route that is placed takes at each via the cheaper of the two, the small one costing
+  two of the run's, and each via keeps the room of its own size.
 
 How routes give way:
 
 - Of a net's tree the legs on shared ground are found again, the rest stands.
-- A net of seven pieces or more to join, and a power net of three or more, gives way before any other: it can be kept
-  in part. Its ground costs the others less, and at the end it keeps the legs that stand clear.
+- A net of seven pieces or more to join, and a power net of three or more, is placed when no other route waits, and gives
+  way to every other: it can be kept in part, and gives up only the legs another stands on.
+- A route that has been placed twenty times (a supply pad's ten) and still needs another's ground is left, and the others
+  settle without it.
 - A route that reaches some of its net's pads is kept for those it reaches and laid before the run routes anything;
   the search finishes the net first among the nets it searches (`N laid as far as its route reaches, the search's to
   finish`).
-- A route still on ground another keeps, or too close to one as drawn, is left to the search, and the line says so.
+- A route that was left, or too close to another as drawn, is asked once more before the run routes, at a finer grid among
+  the plan's routes, none of which moves for it; then it is the search's. The line says so.
 
 What it holds: the clearances and widths of rule regions, a via's keep-out at its exact reach, the drill hole-to-hole
 floor, and the keep-outs that bind some nets and not others (net-filtered keep-outs, an edge connector's finger
@@ -1226,20 +1232,18 @@ fill, and runs its rounds again from what it gives, a pass at a time:
   give way to it. An island that has such a place is left to the router's search, as without the plan.
 - `2` -- also an island no pour joined before the plan (a pad an earlier step left with a stub and no via).
 - `3` -- the same, read off the fill that is sure to be made (no channel thinner than the fill's least width
-  credited), and three more: a via the plan gave a pad that the plan's own routes then fenced off its pour (a
+  credited), and more: a via the plan gave a pad that the plan's own routes then fenced off its pour (a
   track either side of it on the pour's own layer) is found again outside them; a pad of a net with one pour,
   which has no other layer to take a via to, is given copper of its own layer to the pour beyond the cut or to the
-  other copper of its net; and a via may land on any piece of its net's pour that two or more of the net's pads
+  other copper of its net, and so is a pad with a via of its own that a route closed off from its pour; and a via may land on any piece of its net's pour that two or more of the net's pads
   stand over, not on the largest alone (a pour in two large pieces left the pads over the second with no via).
   Such a piece is itself joined to the pour's main body by the plan: a route from the net's copper standing in the
   piece to the main body, or to copper of the net standing in one, negotiated with the signals as a pad's via is
   (`Plan: N of M piece(s) of a pour off its main body joined to it by the same plan`; a join is named
   `NET at PART.PAD piece`).
 
-The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. A pass
-after the first ends once 8 of its rounds have left no fewer routes on shared ground than the pass before it left
-(the first pass's own limit is 25 rounds with no fewer than its fewest): the vias a pass is for give way in its
-first rounds, and the routes the first pass could not settle are left to the search as they were.
+The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. The vias a pass asks
+for are placed as the routes left by the rounds are, the other routes standing.
 `KICAD_PLAN_TAPS_PADS="PART.PAD, PART.PAD"` names pads outright: each has its copper from the plan's first round.
 It is what a second run of the same step is given for the pads the first left stranded after all its routes, the
 search's too, which the plan cannot foresee.
