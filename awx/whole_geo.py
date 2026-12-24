@@ -303,7 +303,7 @@ for ref, fp in ctx.pcb.footprints.items():
                 if (p.pad_type == 'np_thru_hole' or p.shape == 'circle') and abs(hx - hy) < 1e-9 else
                 [(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)])
 # ...and the board's KEEP-OUT areas -- the rule areas with tracks not allowed and the mask artwork, no copper but no
-# lane's way on their layers -- each an island on those layers, in the pieces the census cuts it into
+# lane's way on their layers -- each an island on those layers, in the pieces a lane goes round
 # (whole_passages.keepout_pieces), grown from the copper clearance to the area's own where it has one
 # (plan_audit.keepout_clearances: the bar the router and the audit hold a lane to there). Unknown here, a logo in the
 # mask a millimetre in front of an array's face was open board to this layout: four lanes of the face's layer were

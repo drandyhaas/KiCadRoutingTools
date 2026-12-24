@@ -134,6 +134,12 @@ class Beside:
         a, r = self.at, np.hypot(self.at[:, 2], self.at[:, 3]) + self.bar + self.more + more
         return np.flatnonzero((a[:, 0] + r > lo[0]) & (a[:, 0] - r < hi[0]) & (a[:, 1] + r > lo[1]) & (a[:, 1] - r < hi[1]))
 
+    def boxes(self):
+        """([thing, 2], [thing, 2]): the box on the board's axes round each thing's copper, grown by what it asks past the clearance"""
+        h, c, s, r = self.at[:, 2:4], np.abs(self.at[:, 4:5]), np.abs(self.at[:, 5:6]), self.at[:, 6:7]
+        e = np.where(s == 0, h, (h - r) * c + (h[:, ::-1] - r) * s + r) + self.asks(slice(None))[:, None]
+        return self.at[:, :2] - e, self.at[:, :2] + e
+
     def far(self, k, x, y, grid=None):
         """[point, thing]: how far the points x, y (n, 1) stand off the copper of the things at the places k, below nothing inside, its corners round as KiCad draws them, and in a
         pad's corner zone nearer by the router's buffer on that `grid` (0: none); None: a pad's corners square, nothing inside it"""

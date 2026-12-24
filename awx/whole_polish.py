@@ -336,10 +336,7 @@ _CB = _pairs.corner_buffer(cfg.grid_step)
 # how much farther off a lane keeps than from its copper: what it asks past the clearance, and round a via the router's ring (pairs.svia_reach)
 ASKS = STANDS.asks(slice(None))
 MORE = ASKS + np.array([_pairs.svia_reach(cfg, x_, y_, 2 * r_) - r_ if l_ == 'via' or l_.startswith('svia ') else 0.0 for (x_, y_, r_), l_ in zip(STANDS.at[:, :3], LAB)])
-# each one's box on the board's axes
-_ext = STANDS.at[:, 2:4] - STANDS.at[:, 6:7]
-_ext = np.stack([np.abs(_ext[:, 0] * STANDS.at[:, 4]) + np.abs(_ext[:, 1] * STANDS.at[:, 5]), np.abs(_ext[:, 0] * STANDS.at[:, 5]) + np.abs(_ext[:, 1] * STANDS.at[:, 4])], 1) + STANDS.at[:, 6:7]
-SLO, SHI = STANDS.at[:, :2] - _ext, STANDS.at[:, :2] + _ext
+SLO, SHI = STANDS.boxes()
 # a query looks SREACH round its point: the widest bar to static copper
 SREACH = max(NEED_VST + OFF + g2, NEED_ST + HALF_SNAP + g2, BLOCK + 2 * (HALF_SNAP + g2)) + MARGIN + _CB
 SCELL = 2 * _pairs.pitch(TW)
@@ -389,7 +386,7 @@ def _join(ly, lo, hi, keys, ids):
 
 
 # each static object on each of its layers, binned by its box grown by the widest cut a lane asks there
-_REACH = MORE + _CB * PAD
+_REACH = MORE - ASKS + _CB * PAD
 _SIDS, _sl = np.nonzero(STANDS.on)
 _g = (_REACH + max(hw.values(), default=0.0) + NEED_ST + MARGIN + 1e-6)[_SIDS, None]
 _SKEY, _so = _binned(_sl, SLO[_SIDS] - _g, SHI[_SIDS] + _g)

@@ -787,7 +787,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
             blk_ = sorted(LAYN.index(L_) for L_ in la_ if L_ in LAYN)
             if len(blk_) == NL:
                 # (an area on every layer -- a cut-out -- is no matter of a lane's layer: its lanes pass
-                # beside it, as they pass a header's drilled pads, by the census's runs and the geometry, which read it.
+                # beside it, as they pass a header's drilled pads, by the walls and the geometry, which read it.
                 # Held off every layer they had no plan)
                 continue
             for n_ in M:

@@ -4,7 +4,7 @@
   python3 tests/test_622_keepout_known.py
 
 A rule area with tracks not allowed, or a logo in the solder mask, carries no copper, but no lane may run on its
-layers there and no via may stand in it. The census (the solve's passages, the embedding's fixed copper) and the audit
+layers there and no via may stand in it. The walls', the embedding's fixed copper and the audit
 read such areas; the frame geometry, the solve's passive regions and its places for a change of layer did not. A logo
 a millimetre in front of an array's face was open board to those three: lanes were laid up to a millimetre inside it
 and changes planned in the strip before it, the embedding read each out to the nearest free place on its own, and two
@@ -19,7 +19,7 @@ keepout_pieces is the one reading: [(the area's index, the audit's name for it, 
 2b. a part that is sparse all the same is cut into slabs a lane pitch deep;
 3. the layers are the area's routing layers, in the routing layers' own order;
 4. an area on no routing layer is left out, and the others keep the audit's index for them;
-5. the census, the frame geometry, the solve's regions and its via cuts all read keepout_pieces or the audit's areas.
+5. the lanes' fixed copper, the frame geometry, the solve's regions and its via cuts all read keepout_pieces or the audit's areas.
 """
 import os
 import sys
@@ -85,7 +85,7 @@ check('4. an area on no routing layer is left out', {i_ for i_, *_r in got} == {
 check("4. ...and the others keep the audit's index in their names", all(lab.split(':')[0] == f'keepout K{i_}' for i_, lab, _la, _b in got), None)
 
 src = {f: open(os.path.join(ROOT, 'awx', f)).read() for f in ('whole_passages.py', 'whole_geo.py', 'whole_ctx.py', 'whole_solve.py')}
-check('5. the census reads keepout_pieces', 'in keepout_pieces(ctx.pcb, self.LAYN, self.PMIN)' in src['whole_passages.py'])
+check('5. the lanes\' fixed copper reads keepout_pieces', 'in keepout_pieces(ctx.pcb, layn, ' in src['whole_passages.py'])
 check("5. the frame geometry holds them as islands of its static copper",
       'keepout_pieces(ctx.pcb, LNAME, P_MIN)' in src['whole_geo.py'] and 'ISL.setdefault((lab_, frozenset(F(L_) for L_ in la_))' in src['whole_geo.py'])
 check("5. the solve's regions hold them where they stand on some layers only",

@@ -19,78 +19,9 @@ from shapely.geometry import box as _box, Polygon
 from shapely.ops import unary_union
 
 import board_rules
+import whole_passages
 
 ARRAY = ('src ', 'dest ')              # an array's own box: its teeth and berths stand ON its line
-
-
-def fixed_copper(ctx, Fr, LNAME, trk, clr, via, pitch):
-    """[(x0, y0, x1, y1, layers, label)]: the fixed copper a bus's lanes go round, piece by piece, each on its routing
-    layers (indices in LNAME) -- whole_embed's: the census's arrays, vias and tracks (whole_passages.Census), every
-    other part's pads EACH ITS OWN piece (a lane passes between two pads wherever the space between them is free), and
-    the copper of other nets that ends on an array's box line: a stub's last stretch on its layer, a via stubs end in
-    on every layer. Never the bus's own stubs: before the solve a via end's layer is not chosen yet"""
-    import braid as bd
-    import pairs as _pairs
-    import whole_ctx
-    import whole_passages
-    M = list(Fr.M)
-    NL = len(LNAME)
-    LI = {L: i for i, L in enumerate(LNAME)}
-    prs = getattr(ctx, 'pairs', {}) or {}
-    bus_ids = {ctx.byname[n][0] for n in M} | {ctx.byname[leg][0] for n in M for leg in prs.get(n, ())
-                                               if leg in ctx.byname}
-    cen = whole_passages.Census(ctx, Fr, LNAME, trk, clr, via, pitch, bus_nets=bus_ids)
-    isl = {lab for (lab, _ls) in cen.islands}
-
-    def ringed(o):
-        # (another net's via at its reach for a lane: the router's ring about the grid point the via rounds to)
-        if not o[5].startswith('via '):
-            return o
-        cx, cy, r = (o[0] + o[2]) / 2, (o[1] + o[3]) / 2, (o[2] - o[0]) / 2
-        r2 = max(r, _pairs.svia_reach(ctx.cfg, cx, cy, 2 * r))
-        return (cx - r2, cy - r2, cx + r2, cy + r2) + tuple(o[4:])
-    have = {(round((o[0] + o[2]) / 2, 4), round((o[1] + o[3]) / 2, 4)) for o in cen.obs if o[5].startswith('via ')}
-    fixed = [ringed(o) for o in cen.obs if o[5] not in isl]
-    for ref, fp in ctx.pcb.footprints.items():
-        if ref == Fr.src or ref in Fr.dests:
-            continue
-        for p in fp.pads:
-            if p.pad_type == 'np_thru_hole':
-                hx = hy = (p.drill or 0) / 2
-                ls = frozenset(range(NL))
-            else:
-                hx, hy = _pairs.pad_extent(p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p), _pairs.pad_corner_radius(p))
-                ls = frozenset(range(NL)) if ((p.drill or 0) > 0 or '*.Cu' in p.layers) else \
-                    frozenset(LI[L] for L in p.layers if L in LI)
-            if ls:
-                more = board_rules.pad_off(ctx.pcb, p, clr)
-                hx, hy = hx + more, hy + more
-                fixed.append((p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy, ls,
-                              f'{ref}.{p.pad_number}'))
-    boxes = [Fr.SB] + [Fr.DBs[r] for r in Fr.dests]
-    near = lambda x, y, g: any((min(abs(x - b[0]), abs(x - b[2])) < g and b[1] - g <= y <= b[3] + g) or
-                               (min(abs(y - b[1]), abs(y - b[3])) < g and b[0] - g <= x <= b[2] + g) for b in boxes)
-    g2 = ctx.cfg.grid_step / 2
-    for s in ctx.base_segments:
-        if s.layer not in LI or s.net_id in bus_ids:
-            continue
-        for (ax, ay), (bx, by) in (((s.start_x, s.start_y), (s.end_x, s.end_y)),
-                                   ((s.end_x, s.end_y), (s.start_x, s.start_y))):
-            if not near(ax, ay, trk + clr):
-                continue
-            ln = math.hypot(bx - ax, by - ay)
-            f = min(1.0, (trk + clr) / ln) if ln > 1e-9 else 0.0
-            cx, cy, r = ax + (bx - ax) * f, ay + (by - ay) * f, s.width / 2
-            fixed.append((min(ax, cx) - r, min(ay, cy) - r, max(ax, cx) + r, max(ay, cy) + r,
-                          frozenset([LI[s.layer]]), 'stub ' + whole_ctx.copper_name(ctx, s)))
-    for v in ctx.base_vias:
-        if v.net_id in bus_ids:
-            continue
-        r = max(v.size / 2, _pairs.svia_reach(ctx.cfg, v.x, v.y, v.size))
-        if (round(v.x, 4), round(v.y, 4)) not in have and near(v.x, v.y, via / 2 + clr + g2 + bd.VIA_NEED):
-            fixed.append((v.x - r, v.y - r, v.x + r, v.y + r, frozenset(range(NL)),
-                          'svia ' + whole_ctx.copper_name(ctx, v)))
-    return fixed, cen
 
 
 class Pieces:
@@ -276,9 +207,7 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
     g2 = ctx.cfg.grid_step / 2
     bar = trk / 2 + clr + g2                # a lane's centreline off fixed copper (whole_embed's LANE_ST)
     t, v = trk / 2 + clr, via / 2 + clr     # what whole_solve grows a cut's span by: for the lane, for its changes
-    fixed, cen = fixed_copper(ctx, Fr, LNAME, trk, clr, via, pitch)
-    b = ctx.pcb.board_info.board_bounds
-    win = (b[0] + cen.EDGE, b[1] + cen.EDGE, b[2] - cen.EDGE, b[3] - cen.EDGE)
+    fixed, win = whole_passages.fixed_copper(ctx, Fr, LNAME, trk, clr, via, pitch)[0], whole_passages.window(ctx, trk, clr)
     hw = {n: (_pairs.pitch(trk) / 2 / math.cos(math.pi / 8) + g2 if n in prs else 0.0) for n in M}
     vbar = via / 2 + clr + g2               # a via's centre off fixed copper (whole_embed's VIA_ST)
     wb = _box(*win)
