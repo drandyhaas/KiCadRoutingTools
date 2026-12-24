@@ -19,7 +19,9 @@ and then:
 3. the board tests what it should: lanes with a place and lanes with none, first places at an end itself and moved along
    by a hole alone, stretches shut by another part's pad;
 4. the table of every way out against every way in says for each two what is said when they are asked alone, and the
-   first places read for every net at once are those read for one.
+   first places read for every net at once are those read for one;
+5. where two lanes have no room to cross before one of them ends, their crossing's window is held open, and as wide as the crossings that share a lane with it
+   need one after the other (no_room).
 
 FIELD: a recorded bus folder to read the same way (bus/run.json, bus/run/chain.json, bus/run/r1/fo.*, group/group.json)."""
 import ast
@@ -316,6 +318,15 @@ def table(gap, asked):
         bad += [n for n in nets if (F.of(n) != gap.first(ends, w, n)).any()]
         moved += sum(int(((np.asarray(F.of(n)) > 0) & (np.asarray(F.of(n)) < 1)).sum()) for n in nets)
     check(f'4. ...and the first place off every end and of those beside it, for each of the {len(nets)} nets, {moved} of them a little way along', not bad and moved > 0, (bad[:5], moved))
+    # (three lanes that turn off 0.05 mm before a fourth one's end begins; a fifth pair elsewhere with none either, and one with room. In whole steps, one after the other)
+    step = 0.045
+    win = {**{(k, 'd'): (21.612, 21.559) for k in 'abc'}, ('e', 'f'): (30.0, 29.0), ('a', 'g'): (22.0, 23.0), ('g', 'h'): (25.0, 25.05)}
+    held = change_places.no_room(win, step)
+    places = {k: [n for n in range(int(lo / step) - 1, int(hi / step) + 2) if lo <= n * step <= hi] for k, (lo, hi) in held.items()}
+    row = [k for k in held if 'd' in k]
+    ordered = any(x < y < z for x in places[row[0]] for y in places[row[1]] for z in places[row[2]])
+    check('5. three crossings with no room on one lane have a place each, one after the other; one with none has one; those with room are left alone',
+          set(held) == {('a', 'd'), ('b', 'd'), ('c', 'd'), ('e', 'f')} and ordered and all(places.values()) and all(lo <= min(win[k]) and hi > max(win[k]) for k, (lo, hi) in held.items()), (held, places))
 
 
 if __name__ == '__main__':

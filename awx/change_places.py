@@ -26,6 +26,15 @@ def sizes(via, track, clear):
     return Sizes(via, track, clear, need, pitch, 3 * need + pitch, 2 * need, pitch / 5)
 
 
+def no_room(win, step):
+    """{(lane, lane): (from, to)} the windows of `win`, where along their way two lanes may cross, shorter than a grid step -- HELD OPEN: as far as those of the crossings
+    that share a lane with it reach, and a step more for each of these. A lane goes over the others one after the other: three that turned off along the source's face
+    before a fourth one's end there had one step for the three of them, and no plan was found for lanes that all ran on layers of their own"""
+    none = [k for k, (lo, hi) in win.items() if hi < lo + step]
+    its = {k: [win[q] for q in none if set(q) & set(k)] for k in none}
+    return {k: (min(v for w in ws for v in w), max(v for w in ws for v in w) + step * len(ws)) for k, ws in its.items()}
+
+
 def trunk_back(box, lane_pitch):
     """how far behind the middle of the source's box (x0, y0, x1, y1: the line its lanes leave it by) the trunk starts"""
     return math.hypot(box[2] - box[0], box[3] - box[1]) / 2 + lane_pitch
