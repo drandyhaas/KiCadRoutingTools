@@ -824,15 +824,17 @@ class Choice:
     -- a pair asks for each hand its legs may leave by, and again each time an end turns out dearer than it looked (`dearer`), which changes
     one place's row or column and nothing else.
     `least(layer, free, dive)` [a, b]: what a way there costs AT THE LEAST beyond what the table holds, never more than what it is found to cost once it is asked (`passes`):
-    the table is read with it, so that a way that cannot be the cheapest is not asked; what is found is the same"""
+    the table is read with it, so that a way that cannot be the cheapest is not asked; what is found is the same. It is made once ASKS ways have been asked by themselves: most
+    lanes find theirs among the first few"""
+    ASKS = 24
 
     def __init__(self, g, lane, standing, taut=None, passes=None, least=None):
-        self.g, self.lane, self.passes = g, lane, passes
+        self.g, self.lane, self.passes, self.at_least = g, lane, passes, least
         self.fronts = g.ends(lane)
         # (a pair leaves on one layer and comes in on it, dives with two vias for a lane's one, and is two tracks long)
         n = lane.legs
         self.kinds, self.dive = (g.kinds, g.dive) if n == 1 else ([k for k in g.kinds if k[0] == k[1]], tuple(n * d for d in g.dive))
-        self.mid, self.free, self.extra, self.lands, self.more = [], [], {}, {}, []
+        self.mid, self.free, self.extra, self.lands, self.more = [], [], {}, {}, None
         for kind in self.kinds:
             La, Lb, e, on = kind
             m = (g.runs(on) if n == 1 else n * g.runs(on)) + g.along(on)
@@ -850,12 +852,9 @@ class Choice:
             if g.room is not None:
                 m = m + g.room.price(lane, (La, Lb))[None, :]
             self.mid.append(m)
-            if least is not None:
-                y = [g.run[L] + g.on.get(L, 0.0) + least(L, ok, self.dive[va + vb]) for L in on]
-                self.more.append(np.maximum((y[0] if len(y) == 1 else np.minimum(*y)) - g.runs(on) - g.along(on) - 1e-6, 0.0))
 
     def put(self, da, db, cross=False, mate=None):
-        """[prices [kind, a, b], the least of each row, what has been asked by itself, `mate`, what the prices not asked yet come to at the least more] with the ends `da`, `db` [layer's row, edge point]; `cross`: a
+        """[prices [kind, a, b], the least of each row, what has been asked by itself, `mate`, what the prices not asked yet come to at the least more (bound) or None] with the ends `da`, `db` [layer's row, edge point]; `cross`: a
         pair's legs change sides on the way, at a dive and nowhere else; `mate` (the places of its second leg's end by its first's, at either end, -1: none): that
         leg runs its own way between its own two places -- one with none is no way for the pair"""
         g, (fa, fb), M = self.g, self.fronts, []
@@ -867,8 +866,22 @@ class Choice:
                 m = m + np.where(ok, SHUT if g.short else self.dive[sum(g.vias((La, Lb, _e, on)))], SHUT)
             M.append(m)
         M = np.stack(M)
-        more = np.stack(self.more) if self.more else None
-        return [M, (M if more is None else M + more).min(2), set(), mate, more]
+        return [M, M.min(2), set(), mate, None]
+
+    def bound(self, h):
+        """`h` (put) read with what the prices not asked yet come to at the least more"""
+        g = self.g
+        if self.more is None:
+            got = []
+            for kind, ok in zip(self.kinds, self.free):
+                y = [g.run[L] + g.on.get(L, 0.0) + self.at_least(L, ok, self.dive[sum(g.vias(kind))]) for L in kind[3]]
+                got.append(np.maximum((y[0] if len(y) == 1 else np.minimum(*y)) - g.runs(kind[3]) - g.along(kind[3]) - 1e-6, 0.0))
+            self.more = np.stack(got)
+        more = self.more.copy()
+        for f in h[2]:
+            if f[0] != 'at':
+                more[f] = 0.0
+        h[4], h[1] = more, (h[0] + more).min(2)
 
     @staticmethod
     def row(h, l, i=slice(None)):
@@ -891,6 +904,9 @@ class Choice:
         """the least of `h` (put): Gap.choose's answer"""
         g, (M, least, asked, mate, more_) = self.g, h
         while True:
+            if more_ is None and len(self.extra) >= self.ASKS and self.at_least is not None:
+                self.bound(h)
+                least, more_ = h[1], h[4]
             l, a = divmod(int(least.argmin()), M.shape[1])
             b = int(self.row(h, l, a).argmin())
             f = l, a, b

@@ -862,15 +862,20 @@ class Passing:
         """[p, q]: what the way there on layer L costs beyond its length at the very least, of the two ways the cheaper, by the lanes it crosses alone: `met` [(whose, its
         pieces [m, 4], [p, q] or one: what crossing it costs)]. Asked of all the ways at once: asked of one after the other as each came to be the cheapest, twenty thousand
         ways of one lane were asked what the lanes of another bus across it cost, for the one that was taken"""
-        W, best = self.W, OS.SHUT
+        W, best = self.W, None
         for round_ in (False, True):
-            x, its = W.length(L, round_), self._hits.setdefault((L, round_), {})
-            c = FL.STEP_MM * (x - W.length(L))
+            its, c = self._hits.setdefault((L, round_), {}), None
             for j, line, w in met:
                 if its.get(j, (None,))[0] is not line:
-                    its[j] = line, lane_ways.packed(W.cross(L, line, round_))
-                c = c + np.where(lane_ways.bits(its[j][1]), w, 0.0)
-            best = np.minimum(best, np.where(x < lane_ways.NONE, c, OS.SHUT))
+                    hit = W.cross(L, line, round_)
+                    its[j] = line, lane_ways.packed(hit) if hit.any() else None
+                if its[j][1] is not None:
+                    c = (0.0 if c is None else c) + np.where(lane_ways.bits(its[j][1]), w, 0.0)
+            if c is None and not round_:
+                return 0.0          # (nobody stands across the way straight on: it costs no more, and the way round is not asked)
+            x = W.length(L, round_)
+            c = np.where(x < lane_ways.NONE, FL.STEP_MM * (x - W.length(L)) + (0.0 if c is None else c), OS.SHUT)
+            best = c if best is None else np.minimum(best, c)
         return best
 
     def ask(self, L, p, q, asks=None, own=(None, True), second=None):

@@ -15,7 +15,7 @@
    that has to leave its layer for a lane of its own bus; and
    the source array carries them in its state.
 8. WHAT THE OTHER BUS'S LANES COST A LANE AT THE LEAST (Choice's `least`) is read of all its ways at once: never more than a way is found to cost once it is asked, the
-   same way found as with every way asked by itself, and hardly any asked.
+   same way found as with every way asked by itself, and hardly any asked; the table is made once a few have been (Choice.ASKS).
 """
 import os
 import sys
@@ -301,6 +301,7 @@ def least(self, L, met):
 
 
 got, high = [], []
+OS.Choice.ASKS, asks = 2, OS.Choice.ASKS
 for layers_of, free, short, pen, p_b in ((None, True, False, True, 1.0), (one, True, False, True, 1.0), (one, False, False, True, 5.0), (one, True, True, True, 9.0), (None, False, False, False, 3.0)):
     found = []
     for bound in (False, True):
@@ -324,6 +325,7 @@ for layers_of, free, short, pen, p_b in ((None, True, False, True, 1.0), (one, T
         w = Q.ask('a')
         found.append((round(w[0], 9), w[1], w[4], len(asked)))
     got.append(found)
+OS.Choice.ASKS = asks
 check('8. what a lane pays for the other bus\'s at the least is never more than the way costs once asked', not high, high[:4])
 check('8. ...the same way is found, at the same price', all(x[:3] == y[:3] for x, y in got), got)
 check('8. ...and hardly one of the ways asked before is asked', sum(y[3] for _x, y in got) * 5 < sum(x[3] for x, _y in got), [(x[3], y[3]) for x, y in got])
