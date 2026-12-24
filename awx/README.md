@@ -1046,8 +1046,12 @@ alone on its array a group of one:
    net to try one of its taps again takes that copper too, beneath the
    buses' lanes, where nothing lays it again. Each DRC violation between two
    buses' nets, or between a bus's net and another net, is named in
-   `conflicts.json`. One between a bus's net and another net gives the other
-   net back (`give_back`): the copper the step laid it is taken off the
+   `conflicts.json`. A via of no bus's net that stands in a lane there -- a
+   bus moves a supply's via off its own lane's end, and the others lay
+   their lanes round the place it left -- is moved clear by what it lacks,
+   to a place clear of everything (`stand_clear`,
+   `tests/test_622_merge_moved_vias.py`). One between a bus's net and
+   another net gives the other net back (`give_back`): the copper the step laid it is taken off the
    merged board, and the net is left to the rest of the chain -- another
    net's copper the step may take up, a bus net's never. ONE BETWEEN TWO
    BUSES' NETS gives back the net of the bus LATER in the standing order --
