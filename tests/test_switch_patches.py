@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""switch_patches.py: a patch on each switch node of a finished board; and which nets are switch nodes at all.
+
+  python3 tests/test_switch_patches.py
+
+THE NETS (placement.emc_roles.power_switch_nodes). A buck: U1 (five pads), its coil L1 to VOUT, a capacitor of VOUT to GND,
+a bootstrap capacitor from the node back to U1. One thing is changed at a time.
+
+1. taken: a pin named SW, PH or SW1LX; pins without functions; the node's `parts` are the chip and the coil, not the bootstrap;
+2. a catch diode on the node is one of them;
+3. pins without functions, and one sign of something else: a capacitor that leads on (a coupling), a coil of 12 nH, a coil on
+   pads of an 0402, a second coil, a connector on the node, a far end no capacitor holds, a part that is no chip: none;
+4. pins with names, none of them a switch node's: none, whatever else stands there;
+5. a ferrite bead for the coil: none, though the pin is named SW;
+6. a transistor for the chip: its drain with a diode on the node, or a half bridge: taken; alone, as a load switch is: none.
+
+THE PATCH. The same buck on a routed board, 40 x 30 mm, a track of 0.1 mm from the chip to the coil.
+
+7. one patch on the pads' face, no larger than the hull of the pads, above every pour, more than a millimetre at its neck,
+   told with the 0.1 mm that was there; every line of the board but the new pour is as it was;
+8. without the track the patch alone joins the net (check_net_connectivity);
+9. another net's track between the chip and the coil: no patch, the reason said, OUT is IN; a wide track there already: none;
+   one that leaves the patch 0.3 mm at its neck: a patch, one that leaves it 0.2: none;
+10. the coil on the other face; a pour of the node's own; copper drawn for it; a locked track: none, each said;
+11. a pad of another net open in the mask past the clearance: the patch is cut out round it;
+12. a radio's coil in the converter's place: nothing.
+
+THE CHAIN.
+
+13. autoroute.analyze: the node is named, with a power net's width, and is NO power net of the route steps, whose search
+    would lead a wide net round other pads; a board without one has none;
+14. autoroute.finish_with_patches: the finishing step runs on the board with the patches, the nodes named to it as power
+    nets, and ships it; where that board grades worse, it runs again on the board before them and ships that; no switch
+    node, no patch step and none named.
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+from types import SimpleNamespace
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+sys.path.insert(0, os.path.join(ROOT, 'py_placer'))
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+from run_utils import evidence, tool                                     # noqa: E402
+from test_pour_last import BAD, N, check, opened, read                   # noqa: E402
+
+ID = lambda: f'(uuid "{uuid.uuid4()}")'                                  # noqa: E731
+BUCK = [('1', 'VIN', 'VIN'), ('2', 'GND', 'GND'), ('3', 'EN', 'EN'), ('4', 'BST', 'BST'), ('5', 'LX', 'SW')]
+
+
+def part(ref, lib, value, x, y, pads, layer='F.Cu'):
+    """PADS: [(number, net, pin function, dx, dy, sx, sy)]"""
+    back = layer == 'B.Cu'
+    body = ''.join(f'\t\t(pad "{n}" smd rect (at {dx} {dy}) (size {sx} {sy}) (layers "{layer}") (net "{net}")'
+                   + (f' (pinfunction "{fn}")' if fn else '') + f' {ID()})\n' for n, net, fn, dx, dy, sx, sy in pads)
+    return (f'\t(footprint "{lib}" (layer "{layer}") {ID()} (at {x} {y})\n'
+            f'\t\t(property "Reference" "{ref}" (at 0 -2 0) (layer "{"B" if back else "F"}.SilkS") {ID()} (effects (font (size 0.5 0.5) (thickness 0.08))))\n'
+            f'\t\t(property "Value" "{value}" (at 0 2 0) (layer "{"B" if back else "F"}.Fab") {ID()} (effects (font (size 0.5 0.5) (thickness 0.08))))\n{body}\t)\n')
+
+
+def two(ref, lib, value, x, y, a, b, size=1.0, gap=2.4, layer='F.Cu'):
+    """a part of two pads, SIZE square, A at (x, y), B at GAP to its right"""
+    return part(ref, lib, value, x, y, [('1', a, '', 0, 0, size, size), ('2', b, '', gap, 0, size, size)], layer)
+
+
+def buck(pins=None, chip='U1', coil=('L1', 'Inductor_SMD:L_1210', '2.2uH'), coil_size=1.6, out_cap=True, more='', tracks='',
+         zones='', coil_layer='F.Cu', width=0.1, tie=True):
+    """The board's text: U1 at (10, 10), LX its pin 5 at (12, 10), L1's first pad at (15, 10)"""
+    pins = BUCK if pins is None else pins
+    spots = {'1': (-2, -1), '2': (-2, 0), '3': (-2, 1), '4': (2, -1.2), '5': (2, 0), '6': (2, 1.2)}
+    text = part(chip, 'Package_TO_SOT_SMD:synth', 'synth', 10, 10, [(n, net, fn, *spots[n], 0.9, 0.7) for n, net, fn in pins])
+    ref, lib, value = coil
+    text += two(ref, lib, value, 15, 10, 'LX', 'VOUT', coil_size, 3.0, coil_layer)
+    text += two('C1', 'Capacitor_SMD:C_0402', '100n', 13.8, 7, 'BST', 'LX', 0.5, 1.0)
+    text += two('C2', 'Capacitor_SMD:C_0805', '10u', 5, 10, 'VIN', 'GND', 0.8, 1.8)
+    if out_cap:
+        text += two('C3', 'Capacitor_SMD:C_0805', '22u', 21, 10, 'VOUT', 'GND', 0.8, 1.8)
+    text += (f'\t(footprint "synth:Hole" (layer "F.Cu") {ID()} (at 2 2)\n\t\t(property "Reference" "H1" (at 0 -2 0) (layer "F.SilkS") {ID()} (effects (font (size 0.5 0.5) (thickness 0.08))))\n'
+             f'\t\t(pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu" "*.Mask") {ID()})\n\t)\n')
+    text += two('R1', 'Resistor_SMD:R_0402', '10k', 25, 20, 'S', 'EN', 0.5, 1.0) + two('J9', 'Connector:synth', 'synth', 30, 20, 'S', 'GND', 0.8, 2.0)
+    seg = lambda net, x1, y1, x2, y2, w, layer='F.Cu': f'\t(segment (start {x1} {y1}) (end {x2} {y2}) (width {w}) (layer "{layer}") (net "{net}") {ID()})\n'  # noqa: E731
+    text += seg('LX', 14.8, 7, 14.8, 10, 0.1, coil_layer)
+    if tie:
+        text += seg('LX', 12, 10, 15, 10, width)
+    for t in tracks or ():
+        text += seg(*t)
+    layers = '\t(layers\n\t\t(0 "F.Cu" signal)\n\t\t(2 "B.Cu" signal)\n\t\t(25 "Edge.Cuts" user)\n\t\t(1 "F.Mask" user)\n\t\t(3 "B.Mask" user)\n\t\t(5 "F.SilkS" user)\n\t\t(7 "B.SilkS" user)\n\t\t(35 "F.Fab" user)\n\t\t(33 "B.Fab" user)\n\t)\n'
+    return ('(kicad_pcb\n\t(version 20260206)\n\t(generator "synth")\n\t(generator_version "10.0")\n\t(general (thickness 1.6))\n\t(paper "A4")\n' + layers
+            + '\t(setup (pad_to_mask_clearance 0))\n' + text + more
+            + f'\t(gr_rect (start 0 0) (end 40 30) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts") {ID()})\n' + zones + ')\n')
+
+
+def pour(net, layer, pts, priority=0):
+    return (f'\t(zone (net "{net}") (layer "{layer}") {ID()} (hatch edge 0.5)' + (f' (priority {priority})' if priority else '')
+            + ' (connect_pads yes (clearance 0.2)) (min_thickness 0.25) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))'
+            ' (polygon (pts ' + ' '.join(f'(xy {x} {y})' for x, y in pts) + ')))\n')
+
+
+def main():
+    from kicad_parser import parse_kicad_pcb
+    from placement.emc_roles import power_switch_nodes
+    from shapely.geometry import MultiPoint, Polygon, box
+    plain = [(n, net, '') for n, net, _f in BUCK]
+    with tempfile.TemporaryDirectory(prefix='switch_patches_') as td:
+        def nodes(name='n', **kw):
+            path = os.path.join(td, f'{name}.kicad_pcb')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(buck(**kw))
+            with contextlib.redirect_stdout(io.StringIO()):
+                pcb = parse_kicad_pcb(path)
+            return {n['net']: n['parts'] for n in power_switch_nodes(pcb)}
+        named = lambda fn: [(n, net, fn if n == '5' else f) for n, net, f in BUCK]            # noqa: E731
+        got = {fn: nodes(pins=named(fn)) for fn in ('SW', 'PH', 'SW1LX', 'VREG_LX')}
+        check('1. a pin that names itself the switching output', all(g == {'LX': ['L1', 'U1']} for g in got.values()), f'{got}')
+        check('1. pins without functions', nodes(pins=plain) == {'LX': ['L1', 'U1']}, f'{nodes(pins=plain)}')
+        diode = two('D1', 'Diode_SMD:D_SMA', 'SS34', 13, 14, 'LX', 'GND', 1.2, 2.5)
+        check('2. the catch diode carries it too', nodes(more=diode) == {'LX': ['D1', 'L1', 'U1']}, f'{nodes(more=diode)}')
+        wrong = {
+            'a coupling capacitor': dict(more=two('C9', 'Capacitor_SMD:C_0402', '47p', 14, 14, 'LX', 'S', 0.5, 1.0)),
+            'a coil of 12 nH': dict(coil=('L1', 'Inductor_SMD:L_0805', '12nH')),
+            'a coil on 0402 pads': dict(coil_size=0.6),
+            'a second coil': dict(more=two('L2', 'Inductor_SMD:L_1210', '2.2uH', 15, 14, 'LX', 'VIN', 1.6, 3.0)),
+            'a connector': dict(more=two('J1', 'Connector_Coaxial:SMA', 'SMA', 14, 15, 'LX', 'GND', 1.5, 3.0)),
+            'a far end nothing holds': dict(out_cap=False),
+            'no chip': dict(chip='M1')}
+        got = {k: nodes(pins=plain, **kw) for k, kw in wrong.items()}
+        check('3. no names, and a sign of something else', not any(got.values()), f'{[k for k, g in got.items() if g]}')
+        check('4. other names', nodes(pins=named('VOUT')) == {} and nodes(pins=named('RF_OUT')) == {})
+        check('5. a ferrite bead', nodes(coil=('FB1', 'Inductor_SMD:L_1210', '600R')) == {}, f"{nodes(coil=('FB1', 'Inductor_SMD:L_1210', '600R'))}")
+        fet = [('1', 'BST', 'G'), ('2', 'GND', 'S'), ('5', 'LX', 'D')]
+        high = part('Q2', 'Package_TO_SOT_SMD:synth', 'synth', 10, 16, [('1', 'EN', 'G', -2, 0, 0.9, 0.7), ('2', 'LX', 'S', 2, 0, 0.9, 0.7), ('3', 'VIN', 'D', -2, 1, 0.9, 0.7)])
+        got = [nodes(pins=fet, chip='Q1', more=diode), nodes(pins=fet, chip='Q1', more=high), nodes(pins=fet, chip='Q1')]
+        check('6. a transistor needs what carries the current once it is off', got == [{'LX': ['D1', 'L1', 'Q1']}, {'LX': ['L1', 'Q1', 'Q2']}, {}], f'{got}')
+
+        def run(name, **kw):
+            a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')
+            with open(a, 'w', encoding='utf-8') as f:
+                f.write(buck(**kw))
+            r = subprocess.run([sys.executable, tool('switch_patches.py'), a, b], capture_output=True, text=True, encoding='utf-8', errors='replace')
+            check(f'{name}: the step ends well', r.returncode == 0, '' if r.returncode == 0 else (r.stdout + r.stderr)[-900:])
+            with open(a, encoding='utf-8') as f, open(evidence(b, 'the board'), encoding='utf-8') as g:
+                return f.read(), g.read(), read(b), json.loads(re.search(r'^JSON_SUMMARY: (.*)$', r.stdout, re.M)[1])
+        ground = pour('GND', 'F.Cu', [(1, 1), (39, 1), (39, 29), (1, 29)], 3)
+        was, now, pcb, said = run('patch', zones=ground)
+        z = [z for z in pcb.zones if z.net_name == 'LX']
+        hull = MultiPoint([(x + sx, y + sy) for x, y, a, b in ((12, 10, .45, .35), (15, 10, .8, .8)) for sx in (-a, a) for sy in (-b, b)]).convex_hull
+        g = Polygon(z[0].polygon) if z else Polygon()
+        told = said['patches'][0] if said['patches'] else {}
+        check('7. one patch, the hull of the pads, on top', len(z) == 1 and z[0].layer == 'F.Cu' and z[0].priority > 3 and g.symmetric_difference(hull).area < 0.05
+              and told.get('was_mm') == 0.1 and 0.7 <= told.get('neck_mm', 0) <= 1.6, f'{g.area:.2f} of {hull.area:.2f} mm2, {told}')
+        k = now.index(now[next(i for i, (p, q) in enumerate(zip(was, now)) if p != q):][:40]) if was != now else 0
+        check('7. nothing else changed', len(z) == 1 and now.startswith(was.rstrip()[:-1].rstrip()) and now.count('(zone') == was.count('(zone') + 1, f'first difference at {k} of {len(was)}')
+        _w, _n, pcb, said = run('no track', tie=False)
+        from check_connected import run_connectivity_check
+        with contextlib.redirect_stdout(io.StringIO()):
+            left = [len(run_connectivity_check(os.path.join(td, f'no track{k}.kicad_pcb'), ['LX'], quiet=True)) for k in ('', '_out')]
+        check('8. the patch alone joins the coil to the chip', len(said['patches']) == 1 and said['patches'][0]['was_mm'] == 0 and left == [1, 0], f'open nets {left}')
+        wall = [('S', 13.4, 2, 13.4, 20, 0.2)]
+        for name, kw, why in (('walled', dict(tracks=wall, tie=False), 'the other nets leave it'), ('wide already', dict(width=1.6), 'wide already'),
+                              ('other face', dict(coil_layer='B.Cu', tie=False), 'different faces'), ('a pour of its own', dict(zones=pour('LX', 'F.Cu', [(11, 9), (16, 9), (16, 11), (11, 11)])), 'of its own'),
+                              ('drawn copper', dict(more=f'\t(gr_poly (pts (xy 11 9) (xy 16 9) (xy 16 11) (xy 11 11)) (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (net "LX") {ID()})\n'), 'of its own'),
+                              ('locked', dict(tie=False, more=f'\t(segment (start 12 10) (end 15 10) (width 0.1) (locked yes) (layer "F.Cu") (net "LX") {ID()})\n'), 'locked')):
+            was, now, pcb, said = run(name, **kw)
+            check(f'{"9" if name in ("walled", "wide already") else "10"}. {name}: none, and why', was == now and not said['patches'] and why in said['left'].get('LX', ''), f"{said['left']}")
+        got = {}
+        for tall in (2.05, 2.1):
+            # (a pad of another net over most of the way: the hull keeps 0.3 mm above it, and 0.25)
+            _w, _n, pcb, said = run(f'pad of {tall}', tie=False, more=part('U6', 'synth:P', 'synth', 13.3, 10.9, [('1', 'S', '', 0, 0, 0.3, tall)]))
+            got[tall] = [p['neck_mm'] for p in said['patches']] or said['left']
+        check('9. as wide as a power track: a patch, less: none', got[2.05] == [0.3] and '0.25 mm' in got[2.1].get('LX', ''), f'{got}')
+        near, z = part('U5', 'synth:P', 'synth', 13.6, 11.3, [('1', 'S', '', 0, 0, 0.5, 0.5)]), {}
+        for name, more in (('shut', near), ('open', opened(near, 'U5', 0.6))):
+            _w, _n, pcb, said = run(name, more=more)
+            z[name] = [(Polygon(z.polygon, z.holes).distance(box(13.35, 11.05, 13.85, 11.55)), said['patches'][0]['neck_mm']) for z in pcb.zones if z.net_name == 'LX']
+        check('11. out of the opening of the pad beside it', len(z['shut']) == len(z['open']) == 1 and z['shut'][0][0] < 0.4 and 0.6 <= z['open'][0][0] < 0.63
+              and z['open'][0][1] < z['shut'][0][1], f'mm to the pad, neck: {z}')
+        was, now, pcb, said = run('radio', pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH'))
+        check("12. a radio's coil: nothing", was == now and said == {'patches': [], 'left': {}}, f'{said}')
+        import autoroute as AP
+        seen = {}
+        for name, kw in (('node', {}), ('none', dict(pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH')))):
+            path = os.path.join(td, f'plan {name}.kicad_pcb')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(buck(**kw))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                seen[name] = AP.analyze(path)
+        a, b = seen['node'], seen['none']
+        check('13. named in the plan, no power net of its route steps', a['switch_nodes'] == ['LX'] and 'LX' not in a['power_nets'] and a['power_widths']['LX'] == AP.RAIL_WIDTH
+              and a['globs']['LX'] == AP._glob('LX') and b['switch_nodes'] == [], f"{a['switch_nodes']} {a['power_nets']} {a['power_widths']} {b['switch_nodes']}")
+    was = {'open': 1, 'drc': 0}
+    for why, plan, laid, grades, ship, tools in (
+            ('as good', ['LX'], [{'net': 'LX', 'layer': 'F.Cu', 'mm2': 6.5, 'neck_mm': 1.2, 'was_mm': 0.3}], {'done on patched': was, 'done on old': was}, 'done on patched', ['switch_patches', 'route']),
+            ('worse', ['LX'], [{'net': 'LX', 'layer': 'F.Cu', 'mm2': 6.5, 'neck_mm': 1.2, 'was_mm': 0.3}], {'done on patched': {'open': 1, 'drc': 1}, 'done on old': was}, 'done on old', ['switch_patches', 'route', 'route']),
+            ('no room for one', ['LX'], [], {'done on old': was}, 'done on old', ['switch_patches', 'route']),
+            ('no switch node', [], None, {'done on old': was}, 'done on old', ['route'])):
+        asked, told = [], []
+
+        def step(kind, args, tag, hold=False, parent=None):
+            asked.append(kind)
+            told.append(args)
+            return ('patched', {'patches': laid, 'left': {}}, None) if kind == 'switch_patches' else (f'done on {ch.cur}', None, None)
+        ch = SimpleNamespace(cur=None, run=step, grade=lambda b: grades[b], end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = AP.finish_with_patches(ch, {'switch_nodes': plan, 'globs': {'LX': 'LX'}, 'power_widths': {'LX': 0.4}}, 'old', was)
+        check(f'14. {why}: {ship} ships', got == (ship, was) and asked == tools and all(
+            t[2:] == ['--rails-only'] + (['--power-nets', 'LX', '--power-nets-widths', '0.4'] if plan else []) for k, t in zip(asked, told) if k == 'route'), f'{got} {asked} {told[-1]}')
+    print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
+    return 1 if BAD else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

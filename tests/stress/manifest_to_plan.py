@@ -186,6 +186,10 @@ REFUSED_TOOLS = {
         'inner layers (autoroute\'s step before its last two); the plan format '
         'has no step for it. Run it on the CLI over the board the plan leaves, '
         'then route.py on the nets it names'),
+    'switch_patches.py': (
+        'lays a patch on each switch node of the finished board (autoroute\'s '
+        'step before the finishing one); the plan format has no step for it. '
+        'Run it on the CLI over the board the plan leaves'),
     'pour_last.py': (
         'pours ground on the layers of the finished board that have none '
         '(autoroute\'s last step); the plan format has no step for it. Run it '
