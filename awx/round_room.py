@@ -124,6 +124,11 @@ class Beside:
             got.holes = np.concatenate([self.holes[0], [(v[0], v[1], hole) for v in vias]]), np.concatenate([self.holes[1], [v[3] for v in vias]])
         return got
 
+    def asks(self, k, net=None, L=None):
+        """how much more than the clearance the things at the places k ask of copper of `net` on layer L: a pad's own clearance, what the wall of a hole with no copper
+        keeps off. THE ONE PLACE for what a board's rules ask between two nets -- by their classes, on a layer, in an area --, of which none is read yet"""
+        return self.more[k]
+
     def near(self, lo, hi, more=0.0):
         """the places in the list of what stands within its own need and `more` of the box lo, hi"""
         a, r = self.at, np.hypot(self.at[:, 2], self.at[:, 3]) + self.bar + self.more + more
@@ -170,7 +175,7 @@ class Beside:
             names.extend(name)
         k = self.near(lo, hi, 0.3)
         if len(k):
-            take(lambda x, y: self.far(k, x, y) - self.bar - self.more[k], self.on[k], self.name[k])
+            take(lambda x, y: self.far(k, x, y) - self.bar - self.asks(k), self.on[k], self.name[k])
         for area, off, on, name in self.areas:
             if (area.lo - off < hi).all() and (area.hi + off > lo).all():
                 take(lambda x, y: area.off(np.hstack([x, y]))[:, None] - off, on[None], [name])
@@ -186,8 +191,8 @@ class Beside:
         lo, hi = q.min(0), q.max(0)
         k = self.near(lo, hi, 0.5)
         k = k[(True if L is None else self.on[k, self.layers.index(L)]) & ~np.isin(self.net[k], list(but))]
-        d = self.far(k, q[:, :1], q[:, 1:], grid)
-        out = [(str(self.kind[i]), self.name[i], int(self.net[i]), self.on[i], d[:, j], self.more[i]) for j, i in enumerate(k.tolist())]
+        d, more = self.far(k, q[:, :1], q[:, 1:], grid), self.asks(k, L=L)
+        out = [(str(self.kind[i]), self.name[i], int(self.net[i]), self.on[i], d[:, j], more[j]) for j, i in enumerate(k.tolist())]
         for area, own, on, name in self.no_via if L is None else [(a, off - self.bar + self.clr, on, name) for a, off, on, name in self.areas if on[self.layers.index(L)]]:
             if (area.lo - 0.5 < hi).all() and (area.hi + 0.5 > lo).all():
                 out.append(('keepout', name, 0, on, area.off(q), own - self.clr))
@@ -201,7 +206,7 @@ class Beside:
         q = np.asarray(q, float).reshape(-1, 2)
         lo, hi, x, y, r = np.full(len(q), NOBODY), np.full(len(q), -NOBODY), q[:, :1], q[:, 1:], via / 2 + self.clr
         k = self.near(q.min(0), q.max(0), r)
-        got = [(self.far(k, x, y, 0.0) < r + self.more[k] * (holes | (self.kind[k] == 'pad')), self.net[k])] if len(k) else []
+        got = [(self.far(k, x, y, 0.0) < r + self.asks(k) * (holes | (self.kind[k] == 'pad')), self.net[k])] if len(k) else []
         got += [((area.off(q) < via / 2 + own)[:, None], np.zeros(1, int)) for area, own, _on, _name in self.no_via if (area.lo - r - own < q.max(0)).all() and (area.hi + r + own > q.min(0)).all()]
         if self.rim is not None:
             got.append(((-self.rim.off(q) < via / 2 + self.edge)[:, None], np.zeros(1, int)))

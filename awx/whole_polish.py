@@ -334,7 +334,8 @@ HOLES = board_rules.standing_holes(ctx)
 PAD = STANDS.kind == 'pad'
 _CB = _pairs.corner_buffer(cfg.grid_step)
 # how much farther off a lane keeps than from its copper: what it asks past the clearance, and round a via the router's ring (pairs.svia_reach)
-MORE = STANDS.more + np.array([_pairs.svia_reach(cfg, x_, y_, 2 * r_) - r_ if l_ == 'via' or l_.startswith('svia ') else 0.0 for (x_, y_, r_), l_ in zip(STANDS.at[:, :3], LAB)])
+ASKS = STANDS.asks(slice(None))
+MORE = ASKS + np.array([_pairs.svia_reach(cfg, x_, y_, 2 * r_) - r_ if l_ == 'via' or l_.startswith('svia ') else 0.0 for (x_, y_, r_), l_ in zip(STANDS.at[:, :3], LAB)])
 # each one's box on the board's axes
 _ext = STANDS.at[:, 2:4] - STANDS.at[:, 6:7]
 _ext = np.stack([np.abs(_ext[:, 0] * STANDS.at[:, 4]) + np.abs(_ext[:, 1] * STANDS.at[:, 5]), np.abs(_ext[:, 0] * STANDS.at[:, 5]) + np.abs(_ext[:, 1] * STANDS.at[:, 4])], 1) + STANDS.at[:, 6:7]
@@ -437,7 +438,7 @@ def static_near(P, L, own, pair=False):
         q, (hx, hy), cr = into(k, P), STANDS.at[k, 2:4], STANDS.at[k, 6]
         v = q - np.clip(q, (cr - hx, cr - hy), (hx - cr, hy - cr))
         cb = float(_pairs.pad_corner_buffer(q[0], q[1], hx, hy, cr, cfg.grid_step)) if PAD[k] and not pair else 0.0
-        out.append((float(_pairs.pad_distance(q[0], q[1], hx, hy, cr)) - cb - STANDS.more[k], outward(k, v), LAB[k]))
+        out.append((float(_pairs.pad_distance(q[0], q[1], hx, hy, cr)) - cb - ASKS[k], outward(k, v), LAB[k]))
     return out
 
 

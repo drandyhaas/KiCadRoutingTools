@@ -17,7 +17,9 @@ other -- this pins:
 3. the plan of a bus (whole_solve, whole_geo) goes round both, and no layer is asked to change for the slot;
 4. the audit names a lane, and a via, that does not; the polish moves a lane a little too near off them;
 5. the board's OWN EDGE holds a via as a slot does (a lane's window alone kept its middle in, and a via is wider): the audit names one too near it, and
-   the polish moves it in."""
+   the polish moves it in;
+6. a lane planned over another net's track is moved off it on the side it lies on, not over its middle;
+7. a via planned beside an area that keeps vias alone off is moved off it."""
 import contextlib
 import io
 import json
@@ -37,6 +39,7 @@ RULES = (f'clearance={CLR} track={TRK} via_size=0.45 via_drill=0.2 grid=0.025 ho
 LANES = {'A': 0.0, 'B': 3.0}                        # each lane's line, y; the slot across A's, the fiducial beside B's
 SLOT = [(9.6, -0.6), (10.4, -0.6), (10.4, 0.5), (9.6, 0.5)]
 FID, FR = (10.0, 3.62), 0.35                        # its edge 0.27 from B's line: 0.05 + 0.1 would do, 0.05 + 0.3 is asked
+BAR = 1.5                                           # (6, 7) a track of no net across A's way, 0.4 wide, its middle here
 fails = []
 
 
@@ -46,7 +49,7 @@ def check(what, got, want=True):
         fails.append(what)
 
 
-def board(path, area=False):
+def board(path, area=False, bar=False):
     pads = lambda side: ''.join(f'    (pad "{i}" smd rect (at 0 {y}) (size 0.4 0.4) (layers "F.Cu") (net {i} "{n}"))\n'      # noqa: E731
                                 for i, (n, y) in enumerate(LANES.items(), 1))
     part = lambda ref, x: (f'  (footprint "P" (layer "F.Cu") (at {x} 0)\n    (property "Reference" "{ref}" (at 0 0) '        # noqa: E731
@@ -59,11 +62,14 @@ def board(path, area=False):
           '(pads allowed) (copperpour allowed) (footprints allowed))\n    (polygon (pts (xy 2 -6) (xy 4 -6) (xy 4 -5) (xy 2 -5))))\n')
     segs = ''.join(f'  (segment (start {x0} {y}) (end {x1} {y}) (width 0.1) (layer "F.Cu") (net {i}))\n'
                    for i, y in enumerate(LANES.values(), 1) for x0, x1 in ((0, 1), (20, 19)))
+    if bar:
+        segs += f'  (segment (start 5 {BAR}) (end 7 {BAR}) (width 0.4) (layer "F.Cu") (net 0))\n'
+        ko = ko.replace('tracks not_allowed', 'tracks allowed').replace('xy 2 -6) (xy 4 -6) (xy 4 -5) (xy 2 -5', 'xy 12 -3) (xy 14 -3) (xy 14 -2) (xy 12 -2')
     with open(path, 'w') as f:
         f.write('(kicad_pcb (version 20240108) (generator "test")\n  (general (thickness 1.6))\n'
                 '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n  (net 0 "")\n'
                 + ''.join(f'  (net {i} "{n}")\n' for i, n in enumerate(LANES, 1)) + part('S1', 0) + part('D1', 20) + fid + segs
-                + (ko if area else '') + ring([(-5, -8), (25, -8), (25, 11), (-5, 11)]) + ring(SLOT) + ')\n')
+                + (ko if area or bar else '') + ring([(-5, -8), (25, -8), (25, 11), (-5, 11)]) + ring(SLOT) + ')\n')
     with contextlib.redirect_stdout(io.StringIO()):
         return parse_kicad_pcb(path)
 
@@ -172,6 +178,22 @@ def main():
         stage('whole_polish.py', low, pj)
         vias = [v[1:3] for v in json.load(open(pj))['vias'] if v[0] == 'A']
         check('5. the polish moves it in', (len(vias), bool(vias) and vias[0][1] >= -8 + EDGE + 0.225 - 1e-6, lines(pj, 'dives')), (1, True, []))
+        # 6, 7: over another net's track, and beside an area that keeps vias alone off
+        board(path, bar=True)
+        for y, way in ((BAR + 0.12, 1), (BAR - 0.12, -1)):
+            over = given([[1.0, 0.0], [4.0, y], [8.0, y], [19.0, 0.0]], [[1.0, 3.0], [19.0, 3.0]])
+            stage('whole_polish.py', over, pj)
+            at = [(q[1] + q[3]) / 2 for q in json.load(open(pj))['lanes']['A']['pieces'] if min(q[0], q[2]) < 6.0 < max(q[0], q[2])]
+            check(f'6. a lane that lies in another net\'s track, {"above" if way > 0 else "below"} its middle, leaves it on that side',
+                  (len(at), bool(at) and way * (at[0] - BAR) >= 0.2 + CLR + TRK / 2 - 1e-6), (1, True))
+        by = given([[1.0, 0.0], [13.0, -1.88], [19.0, 0.0]], [[1.0, 3.0], [19.0, 3.0]], [('A', 13.0, -1.88)])
+        doc = json.load(open(by))
+        doc['lanes']['A']['pieces'][1][4] = 'B.Cu'
+        json.dump(doc, open(by, 'w'))
+        before = lines(by, 'dives')
+        stage('whole_polish.py', by, pj)
+        vias = [v[1:3] for v in json.load(open(pj))['vias'] if v[0] == 'A']
+        check('7. a via too near an area that keeps vias alone off is moved off it', (len(before), len(vias), bool(vias) and vias[0][1] >= -2 + 0.225 - 1e-6), (1, 1, True))
     print('FAIL: ' + '; '.join(fails) if fails else
           'PASS: a slot in the board and a pad\'s own clearance are held by every stage from the frame to the audit')
     return 1 if fails else 0
