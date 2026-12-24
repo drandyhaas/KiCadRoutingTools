@@ -22,7 +22,8 @@
 13. the gap between two parts is a passage at every pitch along it, where it does not hold all that is laid;
 14. a sight line is asked once, and what several processes read of one board is worked out by whoever comes to it first.
 15. where two things stand nearest each other is found without a table of all their points with all: the same two points to the digit, on tracks side by
-   side the first of the many that are as near.
+   side the first of the many that are as near;
+16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it.
 """
 import heapq
 import os
@@ -267,6 +268,26 @@ far = LW.nearest(outline(0, 0, 40, 0), outline(0, 0.3, 60, 0.3), 2.0)
 held = tracemalloc.get_traced_memory()[1] / 1e6
 tracemalloc.stop()
 check('15. ...and two long lanes side by side take no table of theirs (1100 megabytes)', abs(far[0] - 0.2) < 1e-9 and held < 60, (far, held))
+
+# ---- 16
+rnd = np.random.default_rng(16)
+Bm = board([(x, y, x + dx, y + dy, 0.2, 'F.Cu') for x, y, dx, dy in np.column_stack([rnd.uniform(0, 10, 14), rnd.uniform(4.8, 9.2, 14), rnd.uniform(-1.5, 1.5, 14), rnd.uniform(-0.6, 0.6, 14)]).tolist()])
+Wm = LW.Ways(Bm, {**BOX, 'C': (4.0, 6.0, 7.0, 8.0)}, {**BOX, 'C': (4.0, 6.0, 7.0, 8.0)}, {'A': (), 'B': (), 'C': ('B.Cu',)})
+wm = Wm.between('A', [(x, 4.0) for x in np.linspace(0.5, 9.5, 13)], 'B', [(x, 10.0) for x in np.linspace(0.5, 9.5, 11)])
+bad, seen, bent = [], 0, 0
+for L in LAYERS:
+    for round_ in (False, True):
+        for lines in (rnd.uniform((0, 4, 0, 4), (10, 10, 10, 10), (3, 4)) for _ in range(6)):
+            got = wm.cross(L, lines, round_)
+            for p in range(13):
+                for q in range(11):
+                    pts = wm.points(L, p, q, round_)
+                    want = pts is not None and bool(LW.across(pts[:-1], pts[1:], lines).any())
+                    seen, bent = seen + want, bent + (pts is not None and len(pts) > 2)
+                    if bool(got[p, q]) != want:
+                        bad.append((L, round_, p, q))
+check('16. which ways cross a line, asked of all at once: as each by itself', not bad and seen > 100 and bent > 100, (bad[:4], seen, bent))
+check('16. ...no line, no way', not wm.cross('F.Cu', np.zeros((0, 4))).any())
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

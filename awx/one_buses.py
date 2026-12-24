@@ -250,6 +250,27 @@ class Buses:
             return 0.0
         return sum(self.gap_of[k].weight((None, None, *own), self.leave(j), self.p[j] if self.pen else self.pres) for j in self.met(k, L, pts))
 
+    def at_least(self, k):
+        """`least` of a Choice for lane k: what the lanes of the other buses across it cost, of all its ways at once; None where nobody stands across"""
+        least = getattr(self.gap_of[k].passing, 'least', None)
+        return (lambda L, free, dive: least(L, self.in_between(k, L, free, dive))) if self.several and least is not None else None
+
+    def in_between(self, k, L, free, dive):
+        """[(agent of another bus, the pieces [m, 4] of its way on layer L, [a, b] what a way of lane k that meets it pays)], as `meeting` asks it: `dive` what lane k's dive costs
+        it where it is `free` [a, b] to"""
+        if L not in self.laid():
+            return []
+        g, got = self.gap_of[k], []
+        for j in dict.fromkeys(self._laid[L][2]):
+            if j == k or not self.other_bus(j, k):
+                continue
+            line = self._line[j]
+            if self._pieces.get(j, (None,))[0] is not line:
+                self._pieces[j] = line, {on: np.concatenate([np.concatenate([pts[:-1], pts[1:]], 1) for at, pts in line[1] if at == on]) for on in {at for at, _p in line[1]}}
+            may, no = (g.weight((None, None, d, g.short), self.leave(j), self.p[j] if self.pen else self.pres) for d in (dive, None))
+            got.append((j, self._pieces[j][1][L], may if may == no else np.where(free, may, no)))
+        return got
+
     def meetings(self, k, w):
         """{agent of another bus: what the two have (leave)} of those agent k by way w meets"""
         own = (None, None, w[5]['dive'], self.gap_of[k].short or w[5]['thru'] is not None) if k in self.lanes else (None, None, None, True)

@@ -835,7 +835,7 @@ class Passing:
         # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's)
         self.cols = cols
         self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], {}
-        self._cast, self._at = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST)
+        self._cast, self._at, self._hits = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST), {}
 
     def casts(self, L, p, q):
         def ask():
@@ -857,6 +857,21 @@ class Passing:
     def way(self, L, p, q, round_=False):
         """[n, 2] its turns, both ends with them"""
         return self.W.points(L, p, q if self.cols is None else self.cols[q], round_)
+
+    def least(self, L, met):
+        """[p, q]: what the way there on layer L costs beyond its length at the very least, of the two ways the cheaper, by the lanes it crosses alone: `met` [(whose, its
+        pieces [m, 4], [p, q] or one: what crossing it costs)]. Asked of all the ways at once: asked of one after the other as each came to be the cheapest, twenty thousand
+        ways of one lane were asked what the lanes of another bus across it cost, for the one that was taken"""
+        W, best = self.W, OS.SHUT
+        for round_ in (False, True):
+            x, its = W.length(L, round_), self._hits.setdefault((L, round_), {})
+            c = FL.STEP_MM * (x - W.length(L))
+            for j, line, w in met:
+                if its.get(j, (None,))[0] is not line:
+                    its[j] = line, lane_ways.packed(W.cross(L, line, round_))
+                c = c + np.where(lane_ways.bits(its[j][1]), w, 0.0)
+            best = np.minimum(best, np.where(x < lane_ways.NONE, c, OS.SHUT))
+        return best
 
     def ask(self, L, p, q, asks=None, own=(None, True), second=None):
         """(what it costs more than the way's length, (the layer, goes it round that lattice, that, its shadows there, the passages it goes

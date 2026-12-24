@@ -376,7 +376,7 @@ class Between:
 
     def __init__(self, W, src, P, to, Q, marks):
         self.W, self.src, self.P, self.to, self.Q, self.marks, self._got = W, src, P, to, Q, list(marks), {}
-        self._key, self._pts = {}, {}
+        self._key, self._pts, self._made = {}, {}, {}
 
     def own(self):
         """[(part, box)] what is shut to a way of its own two parts: THEIR LATTICES -- it comes to an end from outside, as the lanes' route draws it; what
@@ -457,6 +457,37 @@ class Between:
                 c = int(pre[p, c])
             self._pts[key] = np.array([self.P[p], *out[::-1]])
         return self._pts[key]
+
+    def pieces_of(self, L, round_=False):
+        """([n, 4] the straight pieces of all the ways there on layer L, each once, [p, q, d] which of them each way is made of; -1: no more)"""
+        x, last, pre, N = self._ways(L, round_)
+        if self._last not in self._made:
+            n, (P, Q), at, nodes = len(N), last.shape, [], np.concatenate([self.P, N, self.Q])
+            # (from the end back: a piece by its two points, a corner's place behind the starts', an end's behind the corners')
+            to, c, go = np.broadcast_to(P + n + np.arange(Q), (P, Q)), last.copy(), x < NONE
+            rows = np.arange(P)[:, None]
+            while go.any():
+                of = np.where((c >= 0) & (c < n), P + c, rows)
+                at.append(np.where(go, of.astype(np.int64) * len(nodes) + to, -1))
+                go = go & (c >= 0) & (c < n)
+                to, c = np.where(go, of, to), np.where(go, pre[rows, np.where(go, c, 0)] if n else -1, -1)
+            ids = np.stack(at, 2) if at else np.full((P, Q, 1), -1, np.int64)
+            its, of = np.unique(ids, return_inverse=True)
+            none = int(len(its) and its[0] < 0)
+            i, j = np.divmod(its[none:], len(nodes))
+            self._made[self._last] = np.concatenate([nodes[i], nodes[j]], 1), (of.reshape(ids.shape) - none).astype(np.int32)
+        return self._made[self._last]
+
+    def cross(self, L, lines, round_=False):
+        """[p, q]: does the way there on layer L cross one of the segments `lines` [m, 4]: across(), asked of all the ways at once"""
+        its, of = self.pieces_of(L, round_)
+        hit = np.zeros(len(its) + 1, bool)             # (the last: no piece)
+        if len(its) and len(lines):
+            # (only a piece whose box and that of all the lines overlap)
+            lo, hi = np.minimum(its[:, :2], its[:, 2:]), np.maximum(its[:, :2], its[:, 2:])
+            near = np.flatnonzero((hi >= np.minimum(lines[:, :2], lines[:, 2:]).min(0) - 1e-3).all(1) & (lo <= np.maximum(lines[:, :2], lines[:, 2:]).max(0) + 1e-3).all(1))
+            hit[near] = across(its[near, :2], its[near, 2:], lines).any(1)
+        return hit[of].any(2)
 
     def crosses(self, L, pts):
         """the passages on layer L a way by the turns `pts` goes through -- and, where it goes round a thing, that one of the thing's on whose
