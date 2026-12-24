@@ -146,7 +146,8 @@ class Leaving:
         if self.boths and self.ends_flat(k, w):
             r, c = w[4][-1]
             for b in self.boths:
-                if b.side is self.others[k].side and k not in b.keys:
+                # (a way that ends on copper of its own net inside the array comes to no point of the edge)
+                if b.side is self.others[k].side and k not in b.keys and int(c) in b.along:
                     one, two = (self.end_of(q) for q in b.keys)
                     its, lo, hi = self.mouth(b, one, two) or (None, 0, 0)
                     if its is b.along[int(c)][0] and one[0] == r and lo < b.along[int(c)][1] < hi:

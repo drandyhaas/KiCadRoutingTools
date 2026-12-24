@@ -238,6 +238,8 @@ ring = [S.xy(int(c)) for c in S.edge]
 east = {y: i for i, (x, y) in enumerate(ring) if x == N - 1}
 check('6. a ball let out flat between the two ends of a pair on that layer puts the two legs off, and they not him',
       Q.shut_in(X, Q.way[X]) == {P, NN} == Q.in_way(X, Q.way[X]) and Q.shut_in(P, Q.way[P]) == set() == Q.shut_in(NN, Q.way[NN]), Q.shut_in(X, Q.way[X]))
+check('6. ...one whose way ends on copper of its own net inside the array nobody',
+      Q.shut_in(X, (0.0, [(0, at(7, 6))], None, None, [(0, at(6, 6)), (0, at(7, 6))], None)) == set())
 check('6. ...and what stands so counts as the dearest there is', Q.parted(Q.boths[0]) >= OL.LAST and Q.total() >= OL.LAST, Q.parted(Q.boths[0]))
 Q.off(NN)
 got = np.asarray(Q.from_mate(NN))
