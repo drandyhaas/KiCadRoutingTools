@@ -1778,6 +1778,7 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
     its width; a neck of a pair the hard gate passes is recorded in the
     design-rules ledger (site 'pair partner neck').
     """
+    from area_clearance import track_minimum_at
     from single_ended_routing import _fab_track_floor, NECK_GRAZE_TOL
     from pcb_modification import _seg_seg_min_dist
     from fab_tiers import note_narrowing
@@ -1831,10 +1832,12 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
                 # it down. The margin belongs to the neck TARGET only.
                 if clr - (d - o.width / 2.0 - s.width / 2.0) <= NECK_GRAZE_TOL:
                     continue
-                # never below a custom rule's minimum: a neck that would be
-                # stays a graze, and the caller fails the pair
+                # never below a custom rule's minimum, the net's or the rule
+                # area's the piece is in: a neck that would be stays a graze,
+                # and the caller fails the pair
                 _fl = max(floor, (config.custom_track_min(s.net_id, s.layer)[0] or 0.0)
-                          if hasattr(config, 'custom_track_min') else 0.0)
+                          if hasattr(config, 'custom_track_min') else 0.0,
+                          track_minimum_at(config, s))
                 new_w = max(_fl, 2.0 * (d - o.width / 2.0 - clr - 2e-4))
                 if new_w < s.width - 1e-9:
                     requested.setdefault(id(s), (s, s.width))

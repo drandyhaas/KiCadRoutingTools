@@ -2239,6 +2239,37 @@ def raise_pieces(area, seg, base_width: float):
     return pieces if changed else None
 
 
+def has_track_minimum(config) -> bool:
+    """Whether a rule area of ``config`` sets a track_width minimum."""
+    area = getattr(config, 'area_clearance', None)
+    return area is not None and any(r.min_width is not None for r in area.regions)
+
+
+def track_minimum_at(config, seg) -> float:
+    """The track_width minimum a rule area of ``config`` sets where ``seg``
+    is drawn, 0.0 where none does: that of the last region in the file (by
+    its width rule) whose split zone the track meets on its layer, the rule
+    KiCad grades the whole track by. What a neck may not go below: it has a
+    place, so `GridRouteConfig.track_floor` and `custom_track_min`, asked for
+    a net and a layer, do not know it."""
+    if not has_track_minimum(config):
+        return 0.0
+    found = geom = None
+    for r in config.area_clearance.regions:
+        if (r.min_width is None or r.zone is None or seg.layer not in r.layers
+                or (found is not None and r.width_order < found.width_order)):
+            continue
+        x0, y0, x1, y1 = r.zone.bounds
+        if (max(seg.start_x, seg.end_x) < x0 or min(seg.start_x, seg.end_x) > x1
+                or max(seg.start_y, seg.end_y) < y0 or min(seg.start_y, seg.end_y) > y1):
+            continue
+        if geom is None:
+            geom = _line(seg.start_x, seg.start_y, seg.end_x, seg.end_y)
+        if r.zone.intersects(geom):
+            found = r
+    return 0.0 if found is None else float(found.min_width)
+
+
 def run_base_width(config, net_id, layer) -> float:
     """The width the run draws ``net_id`` at on ``layer`` when nothing necks
     it: the net's own, or the layer's reserve width where that is narrower
