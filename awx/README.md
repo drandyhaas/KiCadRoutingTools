@@ -421,8 +421,8 @@ them, and stops.
 `--bus SRC:DEST`, repeated, names the buses and their order instead (DEST a
 part, or several, `U4+U3`: a group bus); the buses it names off one source
 are one group too, and a bus that shares an array with another source's is
-a usage error. `--src SRC --dest DEST` routes one bus by itself, with its
-own ends, as each bus of a group runs in its own process: a debugging aid.
+a usage error. `--src SRC --dest DEST` names one bus, as `--bus SRC:DEST`
+does.
 
 Every stage runs under the chain's own policy (`step_policy`), the step's own
 imports of the chain's modules included: a module reads its policy when it is
@@ -1920,7 +1920,7 @@ layers at the two ends fix what each crossing costs. The fanout lays what the
 model chose, and the result is judged **as laid**. In the bus step the
 group's search finds every bus's ends at once
 ([the group's ends](#the-groups-ends-group_endspy));
-a bench, or a bus run by itself (`--src`/`--dest`), chooses its own as below.
+a bench chooses its own as below.
 
 <details>
 <summary>Details</summary>
@@ -3582,8 +3582,7 @@ step sets it to every copper layer of the board, the planes' included
 is F.Cu and B.Cu and the route is the two-layer one: every piece below is
 taken only with more routing layers than two. Every via is a through via.
 
-- **Escapes.** A bus's own fanout (`fanout_from_plan.py`, a bench's or a
-  bus run by itself) plans and lays its escapes on F.Cu and B.Cu
+- **Escapes.** A bus's own fanout (`fanout_from_plan.py`, a bench's) plans and lays its escapes on F.Cu and B.Cu
   (`route_layers.escape_layers`): a surface escape on F.Cu, a via's run on
   B.Cu. A via stands through every layer, so a run on an inner layer needs
   no other via. On the group's ends a via move's run takes the layer the

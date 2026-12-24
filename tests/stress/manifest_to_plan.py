@@ -686,11 +686,10 @@ TOOL_REFUSED_FLAGS = {
     'route_bus.py': {
         '--find': ('prints the buses the step would route and stops; it routes '
                    'nothing, and converting it would ROUTE them'),
-        '--src': ('routes one bus BY ITSELF, with ends of its own outside its '
-                  'group (a group\'s bus\'s own process, or a debugging aid); '
-                  'a chain\'s bus step names its buses with --bus'),
-        '--dest': ('goes with --src: one bus by itself (a debugging aid); a '
-                   'chain\'s bus step names its buses with --bus'),
+        '--src': ('names one bus by its two parts; a chain\'s bus step names '
+                  'its buses with --bus SRC:DEST'),
+        '--dest': ('goes with --src: one bus by its two parts; a chain\'s bus '
+                   'step names its buses with --bus SRC:DEST'),
     },
     # The QFN panel's lattice option has no control for these (its partners,
     # escalation and cap room are the ones it shows): a step without them

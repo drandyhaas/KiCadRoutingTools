@@ -931,7 +931,7 @@ BUS_CLI_ONLY = {
     # The converter REFUSES the whole command for each of these.
     '--find': "prints the buses and stops, routing nothing; the converter "
               "refuses the command",
-    '--src': "one bus by itself, outside its group (a debugging aid); the "
+    '--src': "one bus by its two parts, --bus's other spelling; the "
              "converter refuses the command",
     '--dest': "goes with --src; the converter refuses the command",
     # --no-bus-step is the same flag's other spelling (BooleanOptionalAction).

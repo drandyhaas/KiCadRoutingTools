@@ -7,7 +7,7 @@
                          [--via-size D] [--via-drill D] [--hole-to-hole-clearance H] [--json-out FILE]
                          [--escalation fab|board|off]
     python3 route_bus.py BOARD.kicad_pcb --find [--json-out FOUND.json] [sizes]
-    python3 route_bus.py BOARD.kicad_pcb OUT.kicad_pcb --src SRC --dest DEST [...]     (one bus by itself)
+    python3 route_bus.py BOARD.kicad_pcb OUT.kicad_pcb --src SRC --dest DEST [...]     (that one bus, as --bus SRC:DEST)
 
 THE BUSES (route_buses): those bus_plan finds at the chain's sizes, or those --bus names. A bus is the nets between a
 ball array (is_array) and another part that the whole route admits -- another ball array sharing MIN_BUS_NETS nets or
@@ -4094,14 +4094,11 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
         log('  refused, left to the rest of the chain with their pair: '
             + '; '.join(f'{leg}: {why}' for leg, why in sorted(halves.items())))
     txt = open(board, encoding='utf-8').read()
-    # the escapes an earlier step laid the bus's balls at its source (escape_blocks) stay as the bus's teeth: fanned out
-    # again for the bus alone, a full array sends a ball out by any face with room
     # THE GROUP'S ENDS (GROUP_ENDS=DIR, group_ends.py's output): the board is the group's field -- every array of the
     # buses off one array fanned out as their one model chose, this bus's teeth and berths among them -- and the bus's
     # copper on it is its ends: nothing stripped, nothing fanned out, no end chosen again (the fanout stage of each
     # round hands the round the model's own plan, group_ends.bus_stage)
-    group = awx_settings.get('GROUP_ENDS')
-    kept, n_cut = [], 0
+    group, n_cut = awx_settings.get('GROUP_ENDS'), 0
     # (the nets the group's model ends SHORT of their pads -- a pair laid to a gather: group_ends.short_pads)
     short_ = {}
     if group:
@@ -4113,12 +4110,7 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     if group:
         log(f'  the group\'s ends ({group}): the bus\'s copper on the board is its teeth and berths, kept as laid')
     else:
-        kept = escape_blocks(txt, pcb, src, names)
         txt, n_cut = mb.strip_pair_copper(txt, pcb, names)
-    if kept:
-        end = txt.rstrip().rfind(')')
-        txt = txt[:end].rstrip() + '\n' + ''.join(f'  {b}\n' for b in kept) + txt[end:]
-        log(f'  {src} shared: the bus\'s escapes there as the plan before laid them, kept ({len(kept)} piece(s))')
     if n_cut:
         log(f'  their copper stripped ({n_cut} chars)')
     # (a pulled net's pull pads off its net for the step -- the net two-ended, as the whole route lays a lane and its
@@ -4182,106 +4174,25 @@ def _route(board, out, src, dest, k, rounds, inproc, log, run_rules, json_out=No
     log(f'  rules: clearance {te.SPEC_CLEARANCE}, track {te.TRACK}, fanout {sr.FAN_TRACK}/{sr.FAN_CLEAR}, '
         f'via {te.VIA_SIZE}/{te.VIA_DRILL}  [{run_rules.source}]')
     fanned = os.path.join(work, 'fanned.kicad_pcb')
-    if group:
-        import shutil
-        import group_ends
-        shutil.copyfile(base, fanned)
-        fp.copy_pro(base, fanned)
-        with contextlib.redirect_stdout(sys.stderr):
-            fix_project_for_output(fanned, clearance=te.SPEC_CLEARANCE, track_width=sr.FAN_TRACK,
-                                   via_diameter=te.VIA_SIZE, via_drill=te.VIA_DRILL, verbose=False)
-        failed = []
-        # (the run's nets and their order the model's: the ladder, one net a line)
-        mine_ = {short(n) for n in names}
-        gnets = [n for n in group_ends.bus_nets(group, dest) if n in mine_]
-        # (the ends' layers the bus's own solve's, where the model left them to it -- its plan's `held_layers` names
-        # the lanes it did not)
-        group_free = group_ends.layers_free(group, dest)
-        with open(os.path.splitext(fanned)[0] + '.ladder.txt', 'w', encoding='utf-8') as f:
-            f.write(f'# the group\'s ends: the nets its model gave the bus to {dest} ends, in its order\n'
-                    + ''.join(n + '\n' for n in gnets))
-        log(f'  no fanout: {len(gnets)} of the bus\'s {len(names)} nets with ends in the group\'s model')
-    else:
-        # (a ball the comb refuses HOLDS the escape the board came with at the source, where every piece of it stands
-        # clear of the board before the comb, and the comb fans the bus's other balls again round it, until it refuses
-        # none it can hold: on a shared field, which planned every bus's balls together, a whole-array bus fans its own
-        # balls again round the other buses' reserved runs, and its comb's stubs took the dog-bone sites of six deep
-        # balls of a memory bus the field had escaped, so their nets were never in the ladder)
-        held_e, base_c = [], base
-        while True:
-            with contextlib.redirect_stdout(sys.stderr):
-                n_t, n_v, failed = mb.fanout_source(base_c, fanned, src, [n for n in names if n not in held_e],
-                                                    dests=dests)
-            more = hold_board_escapes(board, base_c, os.path.join(work, 'base_held.kicad_pcb'), pcb, src, failed,
-                                      names, short) if failed else []
-            if not more:
-                break
-            held_e += more
-            base_c = os.path.join(work, 'base_held.kicad_pcb')
-            mates_ = [short(n) for n in more if n not in set(failed)]
-            log(f'  {src}: the comb\'s refused ball(s) holding the escape the board came with: '
-                + ', '.join(short(n) for n in more if n in set(failed))
-                + (f' (and their pair partners {", ".join(mates_)})' if mates_ else '')
-                + ' -- the rest fanned again round them')
-        with contextlib.redirect_stdout(sys.stderr):
-            fix_project_for_output(fanned, clearance=te.SPEC_CLEARANCE, track_width=sr.FAN_TRACK,
-                                   via_diameter=te.VIA_SIZE, via_drill=te.VIA_DRILL, verbose=False)
-        log(f'  {src} fanned out: {n_t} tracks, {n_v} vias' + (f', refused {failed}' if failed else ''))
-        if failed:
-            # (a bus ball the engine's comb refused -- boxed by the comb's own stubs, and with the whole-array fanout
-            # the via sites kept for the array's other balls -- escaped by the whole-array plan round the comb, at the
-            # run's size: the plan reaches lines the comb does not (a ball line on a layer below the balls'), so the
-            # ball has a tooth and the run takes it). The plan lays its vias as if the passives beneath the array move,
-            # and on a plain bus, whose rounds run no cap step, the step's own moves them then (--beneath-only): held
-            # where they stand, a refused ball's only way out ran under a decoupling cap's GND pad
-            import shutil
-            import joint_escape as je
-            resc = os.path.join(work, 'fanned_refused.kicad_pcb')
-            # (each ball toward its own part: a bus to several parts, DEST 'A+B', its nets going to each)
-            to_ = dest
-            if len(dests) > 1:
-                to_ = {}
-                for d_ in dests:
-                    for q_ in pcb.footprints[d_].pads:
-                        if q_.net_name in set(failed):
-                            to_.setdefault(short(q_.net_name), d_)
-            far_ = je.far_face(pcb, src, dest) if isinstance(to_, str) else \
-                {n_: je.far_face(pcb, src, d_) for n_, d_ in to_.items()}
-            with contextlib.redirect_stdout(sys.stderr):
-                _rr, reps_ = je.fan_array(fanned, resc, src, list(failed), [],
-                                          list(pcb.board_info.copper_layers), drops=(),
-                                          far=far_, log=lambda *a: None,
-                                          rungs=[run_rules], exit_rays=True, escape_to=to_)
-            bare_ = {b_.split('#')[0] for b_ in reps_[-1]['bare']}
-            if len(bare_) < len(failed):
-                shutil.copyfile(resc, fanned)
-                fp.copy_pro(resc, fanned)
-                plain_caps(fanned, [src] + dests, names, je.passives_beyond(fanned, [src, dest], names), work,
-                           'caps_refused', lambda s_: log(f'  {src}: caps: ' + s_))
-                served_ = [short(n) for n in failed if short(n) not in bare_]
-                failed = [n for n in failed if short(n) in bare_]
-                log(f'  {src}: the comb\'s refused ball(s) escaped by the whole-array plan: {", ".join(served_)}'
-                    + (f'; still refused {failed}' if failed else ''))
-            else:
-                log(f'  {src}: the whole-array plan has no escape for the comb\'s refused ball(s) either')
-        # (no new escape between a PAIR's two legs already on the board: the comb and the rescue fan a ball blind to
-        # the pairs whose escapes they keep -- a shared field's, or held -- and one laid between an LVDS pair's legs
-        # had the whole route's fanout audit refuse every round's board for the split pair, the bus left to its last
-        # resort, 28 nets open; taken out, its net is refused alone)
-        gated = pair_gate_cuts(base_c, fanned, pcb, src, names, short)
-        if gated:
-            txt_g, _n = mb.strip_pair_copper(open(fanned, encoding='utf-8').read(), pcb, gated)
-            with open(fanned, 'w', encoding='utf-8') as f:
-                f.write(txt_g)
-            failed = list(failed) + [n for n in gated if n not in failed]
-            log(f'  {src}: escape(s) between a pair\'s legs taken out, refused: {", ".join(short(n) for n in gated)}')
-        # (...and a pair the comb itself split -- a deeper ball's escape between its legs -- planned again with its
-        # legs together: repair_comb_splits)
-        repair_comb_splits(fanned, pcb, src, dest, [n for n in names if n not in set(failed)], short, run_rules,
-                           list(pcb.board_info.copper_layers), work, False, log)
+    import shutil
+    import group_ends
+    shutil.copyfile(base, fanned)
+    fp.copy_pro(base, fanned)
     with contextlib.redirect_stdout(sys.stderr):
-        if not group:
-            mb.write_ladder(fanned, names, log=log)
+        fix_project_for_output(fanned, clearance=te.SPEC_CLEARANCE, track_width=sr.FAN_TRACK,
+                               via_diameter=te.VIA_SIZE, via_drill=te.VIA_DRILL, verbose=False)
+    failed = []
+    # (the run's nets and their order the model's: the ladder, one net a line)
+    mine_ = {short(n) for n in names}
+    gnets = [n for n in group_ends.bus_nets(group, dest) if n in mine_]
+    # (the ends' layers the bus's own solve's, where the model left them to it -- its plan's `held_layers` names
+    # the lanes it did not)
+    group_free = group_ends.layers_free(group, dest)
+    with open(os.path.splitext(fanned)[0] + '.ladder.txt', 'w', encoding='utf-8') as f:
+        f.write(f'# the group\'s ends: the nets its model gave the bus to {dest} ends, in its order\n'
+                + ''.join(n + '\n' for n in gnets))
+    log(f'  no fanout: {len(gnets)} of the bus\'s {len(names)} nets with ends in the group\'s model')
+    with contextlib.redirect_stdout(sys.stderr):
         ladder = coherent_nets(10 ** 6, fanned)
     K = min(int(k), len(ladder)) if k else len(ladder)
     with contextlib.redirect_stdout(sys.stderr):
@@ -8961,8 +8872,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('board', metavar='BOARD.kicad_pcb')
     ap.add_argument('out', metavar='OUT.kicad_pcb', nargs='?', help='(omit with --find)')
-    ap.add_argument('--src', help='with --dest: that one bus BY ITSELF, its own ends (a group\'s bus\'s own process; '
-                                  'a debugging aid) -- without both, the buses bus_plan finds, each source\'s one group')
+    ap.add_argument('--src', help='with --dest: that one bus, a group of one, as --bus SRC:DEST names it (and how the '
+                                  'step starts each bus\'s own process) -- without both, the buses bus_plan finds, '
+                                  'each source\'s one group')
     ap.add_argument('--dest', help='the destination part (with --src)')
     ap.add_argument('--find', action='store_true',
                     help='print the buses the step would route, in order, and the ones it would not, each with why, '
@@ -9069,10 +8981,13 @@ def main():
         ap.error('OUT is needed, and --src and --dest go together')
     if a.bus and a.src is not None:
         ap.error('--bus names the buses: no --src/--dest with it')
+    # (the step's own process of one bus of a group -- its capture, ENDS_CAPTURE, or its lanes on the group's field,
+    # GROUP_ENDS -- and else --src/--dest names one bus, a group of one)
+    import awx_settings
+    own = a.src is not None and bool(awx_settings.get('ENDS_CAPTURE') or awx_settings.get('GROUP_ENDS'))
     # (the step in the board's redo manifest, #132: after --find, which routes nothing -- it prints the buses, and its
-    # --json-out is that listing -- and never a --src/--dest run, which is a group's bus's own process, started by the
-    # step it is part of, or a debugging aid)
-    if a.src is None:
+    # --json-out is that listing -- and never a group's bus's own process, started by the step it is part of)
+    if not own:
         from redo_record import record_invocation
         record_invocation()
     # (before the run is spent: without ortools every stage that plans fails in a log of its own, #1355)
@@ -9098,7 +9013,8 @@ def main():
         for why in bad:
             print(f'route_bus: {why}', file=sys.stderr)
         sys.exit(2)
-    if a.src is None:
+    if not own:
+        buses = buses if a.src is None else [(a.src, a.dest)]
         sys.exit(cli_exit(route_buses(a.board, a.out, buses, a.k, a.rounds, a.inproc, json_out=a.json_out,
                                       feedback_rounds=a.feedback_rounds, pack=a.pack, keep_work=a.keep_work, **sizes)[0], a.out))
     sys.exit(cli_exit(route_bus(a.board, a.out, a.src, a.dest, a.k, a.rounds, a.inproc, json_out=a.json_out,

@@ -199,19 +199,19 @@ def end_to_end_cap():
             raise SystemExit(f'BROKEN TEST: synth_bus failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
         r = subprocess.run([sys.executable, 'route_bus.py', raw, out, '--src', 'SD1', '--dest', 'SU1',
                             '--rounds', '1', '--inproc', '--clearance', '0.1', '--track-width', '0.127',
-                            '--fanout-track-width', '0.1', '--via-size', '0.25', '--via-drill', '0.15'], cwd=AWX,
+                            '--fanout-track-width', '0.1', '--via-size', '0.25', '--via-drill', '0.15', '--keep-work'], cwd=AWX,
                            capture_output=True, text=True, timeout=1800, env=e)
-        side = os.path.join(td, 'out.bus', 'run', 'r1', 'fo.plan.json')
+        side = os.path.join(td, 'out.bus', 'SD1-SU1.bus', 'group', 'group.json')
         if not os.path.isfile(side):
-            raise SystemExit(f'BROKEN TEST: the round laid no fanout:\n{r.stdout[-2500:]}{r.stderr[-1500:]}')
-        plan = json.load(open(side))
+            raise SystemExit(f'BROKEN TEST: the group laid no field:\n{r.stdout[-2500:]}{r.stderr[-1500:]}')
+        plan = json.load(open(side))['buses']['SU1']['plan']
         far_ = [n for n, d in plan.get('tooth_dir', {}).items() if tuple(d) in ((-1, 0), (-1.0, 0.0))]
         cut_ = plan.get('src_cut')
         # (the cap must stand on the side the far-face lanes go round, or it tests nothing: the turned frame puts the
         # board's south at the frame's north, so a far tooth north of the cut in the frame goes round the cap's side)
         if not far_ or cut_ is None:
             raise SystemExit(f'BROKEN TEST: no far-face teeth or no cut: {far_} {cut_}')
-        bus = [ln for ln in r.stdout.splitlines() if ln.startswith('BUS ')]
+        bus = [ln[ln.index('BUS '):] for ln in r.stdout.splitlines() if ' -- BUS ' in ln]
         w = dict(re.findall(r'(\w+)=(\S+)', bus[-1].split('|')[-1])) if bus else {}
         print(f'  cap: far-face teeth {far_}; {bus[-1] if bus else "no BUS line"}')
         check(bus and 'lanes=12/12' in bus[-1] and w.get('connected') == '1' and w.get('drc') == '0',

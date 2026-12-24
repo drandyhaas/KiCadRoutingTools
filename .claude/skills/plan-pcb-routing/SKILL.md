@@ -4235,7 +4235,7 @@ next to the board, so the exact tuned choices replay with no LLM:
    (`--bus` as its `buses`, in order); the GUI runs it on the Bus tab as a
    child process -- the same command -- waits for it and applies its output
    before the next step. The converter refuses a `--find` line (it routes
-   nothing) and a `--src`/`--dest` one (a debugging aid), by name. A command
+   nothing) and a `--src`/`--dest` one (name the bus with `--bus`), by name. A command
    its own tool would refuse is named as REJECTED, with every command
    upstream of it that only fed it. Env-only
    knobs (the Step 2c plan/attraction stack) do not survive into the JSON —
