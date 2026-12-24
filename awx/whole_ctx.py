@@ -269,7 +269,7 @@ def passive_regions(ctx, skip, boxes, pitch):
         b_[0], b_[1] = min(b_[0], p_.global_x - p_.size_x / 2), min(b_[1], p_.global_y - p_.size_y / 2)
         b_[2], b_[3] = max(b_[2], p_.global_x + p_.size_x / 2), max(b_[3], p_.global_y + p_.size_y / 2)
     # ...and the board's KEEP-OUT areas on some routing layers only (the rule areas with tracks not allowed, the mask
-    # artwork: whole_passages.keepout_pieces, the census's reading): no copper, but an island of those layers to a
+    # artwork: whole_passages.keepout_pieces): no copper, but an island of those layers to a
     # lane all the same. Left out, a logo in the mask a millimetre in front of an array's face was open board to the
     # plan: it sent six lanes of the face's layer and three changes through the strip between the two, where four
     # lanes fit and no via beside them

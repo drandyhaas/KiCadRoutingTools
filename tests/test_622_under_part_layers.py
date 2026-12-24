@@ -8,17 +8,17 @@ and whole_passages).
 A two-row connector on the back layer with decoupling caps on the front layer between its rows: the hand-routed board
 runs the far row's lanes over the near row on the front layer, between the caps. Read off the part's whole box, each
 cap shut the front layer under all of it -- a lane the solve sent there straight to its via was held off it, and the
-census the 2-D geometry reads stood the box as copper on that layer, so the lanes were read round the connector's end.
+fixed copper the 2-D geometry reads stood the box as copper on that layer, so the lanes were read round the connector's end.
 
 1. open_on_line: a line clear of the caps leaves the front layer open, a line through a cap (or within a lane's reach
-   of it) shuts it; the part's own pads' layer is shut under it on every line (the census stands its box there); the
+   of it) shuts it; the part's own pads' layer is shut under it on every line (the lanes' fixed copper has its box there); the
    inner layers stay open;
 2. ...where open_layers, reading the whole box, shuts the front layer for every line;
 3. ...another part's drilled pad within reach of the line shuts every layer; out of reach it shuts none;
 4. ...a part with drilled pins of its own is shut whole, as open_layers has it;
 5. own_layers: the layers of the part's OWN pads alone (every layer for a drilled part) -- where its box is copper;
 6. the readers: Group.options' ways under parts carry the layers along their own line; the solve's under-part cuts and
-   the geometry's bound read the lane's way (under_open); the census and the solve's destination boxes stand a group
+   the geometry's bound read the lane's way (under_open); the lanes' fixed copper and the solve's destination boxes stand a group
    part's box on its own pads' layers.
 """
 import ast
@@ -101,8 +101,8 @@ check('6. the solve\'s under-part cuts read the lane\'s way',
 check('6. the geometry\'s bound reads the lane\'s way',
       'OPEN_N.get((n, r_), OPEN_I[r_])' in src['whole_geo.py'] and 'whole_frame.under_open(Fr, ctx, n_)'
       in src['whole_geo.py'], True)
-check('6. the census and the solve\'s destination boxes stand on the part\'s own pads\' layers',
-      'self.LAYN[i] in grp.own[r_]' in src['whole_passages.py']
+check('6. the lanes\' fixed copper and the solve\'s destination boxes stand on the part\'s own pads\' layers',
+      'L in group.own[r]' in src['whole_passages.py']
       and 'LAYN[L_] in Fr.group.own[r_]' in src['whole_solve.py'], True)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')

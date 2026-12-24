@@ -112,15 +112,8 @@ class Ways:
             def ring(at, r, n, turn=0.0):
                 a = turn + np.arange(n) * 2 * math.pi / n
                 pts.append((np.asarray(at, float).reshape(-1, 1, 2) + (r / math.cos(math.pi / n) + 1e-3) * np.stack([np.cos(a), np.sin(a)], -1)[None]).reshape(-1, 2))
-            a, need, on, _n = B.rect
-            for (x, y, hx, hy, c, s), r in zip(a[on[:, k]], need[on[:, k]]):
-                ring([(x + u * hx * c - v * hy * s, y + u * hx * s + v * hy * c) for u in (-1, 1) for v in (-1, 1)], r, 8, math.atan2(s, c))
-            a, need, on, _n = B.disc
-            for (x, y, d), r in zip(a[on[:, k]], need[on[:, k]]):
-                ring((x, y), d + r, 12)
-            a, need, on, _n = B.cap
-            for (x0, y0, x1, y1, h), r in zip(a[on[:, k]], need[on[:, k]]):
-                ring([(x0, y0), (x1, y1)], h + r, 8, math.atan2(y1 - y0, x1 - x0))
+            for at, r, off, turn in B.cores(k):
+                ring(at, r + off, *((12,) if len(at) == 1 else (8, turn)))
             for area, off, on, _n in B.areas:
                 if on[k]:
                     at = [area.a[0]]
@@ -241,17 +234,13 @@ class Ways:
                 n = max(1, int(math.ceil(np.hypot(*(b - a)) / 0.1)))
                 got.append(a + (b - a) * (np.arange(n) / n)[:, None])
             return np.concatenate(got)
-        a, _need, on, _n = B.rect
-        for x, y, hx, hy, c, s in a[on[:, k]]:
-            out.append(round_(np.array([(x + u * hx * c - v * hy * s, y + u * hx * s + v * hy * c) for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))])))
-        t = np.arange(24) * math.pi / 12
-        ring = np.stack([np.cos(t), np.sin(t)], 1)
-        a, _need, on, _n = B.disc
-        out += [np.array((x, y)) + r * ring for x, y, r in a[on[:, k]]]
-        a, _need, on, _n = B.cap
-        for x0, y0, x1, y1, h in a[on[:, k]]:
-            n = max(1, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / 0.1)))
-            out.append(np.concatenate([np.array((x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n)) + h * ring for i in range(n + 1)]))
+        for at, r, _off, turn in B.cores(k):
+            n, at = len(at), np.array(at)
+            if n == 2:
+                turn = math.atan2(*(at[1] - at[0])[::-1])
+            # (an arc round each of its corners in turn, none where they are square; and what runs straight between them)
+            a = turn + {4: math.pi, 2: math.pi / 2, 1: 0.0}[n] + (np.arange(n)[:, None] + (np.linspace(0, 1, 24 // n + 1) if r > 1e-9 else np.zeros(1))) * 2 * math.pi / n
+            out.append(round_((at[:, None] + r * np.stack([np.cos(a), np.sin(a)], -1)).reshape(-1, 2)))
         out = [p for p in out if not closed(p)] + [round_(a) for a in areas]
         return [p for p in out if (p.max(0) > self.lo).all() and (p.min(0) < self.hi).all()]
 

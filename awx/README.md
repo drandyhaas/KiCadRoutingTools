@@ -644,10 +644,10 @@ connector's rows, each at one place, closed that layer under all 19.6 mm of
 it: the far row's lanes, which the hand-routed board runs over the near row
 on that layer, were held off it, and one taken round the connector's end
 left a net open. The solve's cuts under the part and the geometry's bound
-read each lane's own way (`whole_frame.under_open`); the census the 2-D
-geometry reads stands a part's box as copper on its own pads' layers alone,
+read each lane's own way (`whole_frame.under_open`); the fixed copper
+the 2-D geometry reads has a part's box as copper on its own pads' layers alone,
 the other parts' pads in it standing as themselves (`whole_frame.own_layers`,
-`whole_passages.Census`), with the bus's own stubs and vias under an opened
+`whole_passages.fixed_copper`), with the bus's own stubs and vias under an opened
 part kept as copper. Read as
 closed on every layer by the geometry alone, the lanes planned under a PHY
 were pushed out to its box's edge, into the 1.5 mm strip between it and a
@@ -1681,7 +1681,7 @@ corridor, branch or path:
   hands none) is chosen by **room first, crossings
   second** (`room_cut`). Each cut off the group's front is tried, fewest
   crossings first (`Group.cut_order`), its frame built and its rings
-  measured against the census the solve's passages read (`ring_over`,
+  measured against the columns the solve's passages read (`ring_over`,
   `ring_census`): at each ring column, a quarter millimetre apart, the
   lanes present there, a lane's pitch each (a pair's its legs' too), go into
   the run each layer has where the lane's reference crosses the column --
@@ -3001,14 +3001,15 @@ taken only with more routing layers than two. Every via is a through via.
   geometry's layer cuts.
 - **Passages.** Every gap the fixed copper leaves on a layer across a
   column holds its count of lanes at the lane pitch
-  (`whole_passages.Census`), a lane over priced as a part gate's. A lane
+  (`whole_frame.lane_room`, `whole_passages.passage_rows`), a lane over priced as
+  a part gate's. A lane
   counts in the gap its reference crosses the column in, and not at a column
   where its reference stands in its own array's box -- the bar round its
   destination's pads a step before its berth, its source's a step past its
   tooth: there it is arriving or leaving, not passing. Counted in the nearest
   gap, every lane ending on a connector's row overfilled the gaps at the
   row's two ends, and the plan bought dives to take lanes off the
-  connector's layer for their last millimetre. The census holds the board's
+  connector's layer for their last millimetre. The fixed copper has the board's
   keep-out areas too -- the rule areas with tracks not allowed and the mask
   artwork, as the router stamps them -- each a piece on its layers: the box
   round a compact area, a sparser one in slabs a lane pitch deep. So the
@@ -3037,7 +3038,7 @@ taken only with more routing layers than two. Every via is a through via.
   row of caps, a dive 0.33 mm off C151; with the regions the first fanout
   round lays every lane (69 vias), where three rounds had left a net open.
   A keep-out area that stands on some routing layers only is an island of
-  such a region too, in the pieces the census cuts it into
+  such a region too, in the pieces a lane goes round
   (`whole_ctx.passive_regions`).
 - **A pair's dive, in millimetres along its lane.** Whether a pair's dive is
   at its end, and how long its straight run is, the geometry counts along the
@@ -3271,7 +3272,7 @@ With nothing supplied, as on the benches:
 | `ends_findings.py`, `ends_near.py` | what a loop's findings say of a run's ends, by one test (`tests/test_622_ends_near.py`, `tests/test_622_passing_lane.py`) |
 | `ends_nudge.py`, `ends_reescape.py` | a crowded end repaired on the round's bench (`whole_route.repair_ends`): a lane's via or tooth, or another net's via, nudged the smallest step clear of a finding; a ball escaped again, its first stretch clear of every other net's copper, laid alone by `source_realize.realize` |
 | `whole_solve.py`, `whole_geo.py`, `whole_polish.py`, `whole_snap.py` | the crossing and layer solve (a pair's layer cut on two layers, held as a single's, and a cut in a lane's end room read at the changes the plan lays: `tests/test_622_pair_layer_cut.py`), the geometry LP (a part seen from several frames: `tests/test_622_part_frames.py`; islands made of pads: `tests/test_622_pad_islands.py`), the polish, the snap onto the router's grid |
-| `whole_cells.py`, `whole_passages.py` | each layer's free space cut into its pieces, and the layer walls they give a bus's lanes before any plan; the passages the fixed copper leaves the lanes layer by layer, the census the solve, the walls and the geometry all read (a group's part standing only on its pads' layers, `Census`) |
+| `whole_cells.py`, `whole_passages.py` | each layer's free space cut into its pieces, and the layer walls they give a bus's lanes before any plan; the fixed copper a bus's lanes go round, the one list the walls and the embedding read (a group's part standing only on its pads' layers), and the passages it leaves the lanes layer by layer, which the solve counts |
 | `whole_embed.py` | the geometry in board xy, a stage of its own: a geometry of a solve fitted again in each layer's free space, the vias free; drawn with its cells and each lane's own points (`--draw`, `--draw-cells`, `--draw-points`); in every loop round |
 | `whole_audit.py`, `whole_gate.py`, `whole_lint.py`, `whole_render.py`, `whole_ctx.py` | a plan installed and audited, gated, linted, drawn; the bench they share |
 | `route_layers.py`, `relayer.py` | the routing layers (`ROUTE_LAYERS`), which of them carry planes; a via end's run moved onto the layer the solve chose, its via dropped where it is left on its pad's layer |
@@ -3415,13 +3416,13 @@ channels first, and the other escapes leave round it.
 **The lanes:**
 
 - **A via's room in the solve's passages.** The passage rows
-  (`whole_passages.Census`) hold each gap of the fixed copper to its count of
+  (`whole_passages.passage_rows`) hold each gap of the fixed copper to its count of
   lanes at the lane pitch. They count neither the bus's own vias among that
   copper nor a change of layer the solve plans inside a gap, whose via needs
   its room there on every layer. The geometry now takes a lane round the
   copper where a passage is over full and another way has room; where none
-  has, the plan is still the solve's to change. The idea: a census that
-  measures a via's room (the real pads and the bus's own stubs and vias, not
+  has, the plan is still the solve's to change. The idea: columns that
+  measure a via's room (the real pads and the bus's own stubs and vias, not
   the arrays' grown boxes), the bus's own vias among the fixed copper, and
   each planned change counted at a via's width in every layer's row of the
   gap it stands in.

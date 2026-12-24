@@ -1706,8 +1706,7 @@ class Columns:
             # (a ring's cut at the destination's middle: where the line passes the part by, before its corner, one run lies
             # on both sides of the spine, and left out by its own middle the lanes there had none)
             oc_ = float(sp.project_pt(self.DCEN)[1])
-            lo_, hi_ = (-math.inf, math.inf) if not ring else (oc_, math.inf) if oc_ < 0 else (-math.inf, oc_)
-            self._cache[key] = {L_: [(max(r_[0], lo_), min(r_[1], hi_), *r_[2:]) for r_ in rs_ if r_[1] > lo_ and r_[0] < hi_]
+            self._cache[key] = {L_: [(*own_, *r_[2:]) for r_ in rs_ for own_ in (own_side(*r_[:2], oc_) if ring else r_[:2],) if own_ is not None]
                                 for L_, rs_ in got.items()}
         return self._cache[key]
 
@@ -1743,8 +1742,7 @@ def ring_over(ctx, F, C=None, items=None, rows=None):
     every quarter mm: what stands there by its own shape (ring_room), a lane's pitch -- a pair's its legs' too -- for each
     lane present (between its handoff and its landing), packed into the free runs of every layer it may take there, its
     width split among them as a flow lets it (so a column counted over is over whatever layers the lanes take), each run
-    less the room of every BERTH VIA standing within a via's room of the column (on every layer: whole_passages.survey's
-    via room). A lane
+    less the room of every BERTH VIA standing within a via's room of the column (on every layer). A lane
     whose berth is no via end -- on two routing layers every lane, on more one whose stub carries no via (build's
     via_end, the solve's VEND) -- ends on its berth's layer, and holds it back from its landing to the last place the
     solve lets it change: its end room short of its berth (the solve's VIN1: two via rooms, a pair's dive room, the
@@ -1797,10 +1795,10 @@ def ring_over(ctx, F, C=None, items=None, rows=None):
         # stands, as the solve lets it change there -- held a face zone back instead, two lanes were counted one over
         # in a strip each left by a change of layer beside its own pin)
         sz_ = change_places.sizes(bd.VIA_SIZE, bd.TRACK, bd.CLEAR)
-        cop_ = change_places.Copper.on(ctx.pcb, board_rules.standing_holes(ctx), ctx.base_segments, ctx.base_vias)
+        stands_ = change_places.standing(ctx, sz_)
         for n in F.M:
             if n in F.cls and n not in free and n not in prs:
-                r_ = cop_.first([F.bend[n]], [ctx.stub_dir.get(n)], ctx.byname[n][0], vin1[n], sz_)[0]
+                r_ = change_places.first(stands_, [F.bend[n]], [ctx.stub_dir.get(n)], ctx.byname[n][0], vin1[n], sz_)[0]
                 if r_ < math.inf:
                     vin1[n] = float(r_)
     l_dive = _pairs.via_straight(ctx.cfg, (math.sqrt(0.5), math.sqrt(0.5))) + ctx.cfg.grid_step
