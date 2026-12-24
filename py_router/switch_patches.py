@@ -25,6 +25,9 @@ outputs, with all of those pads in the pour, and lay nearly all others wide; a s
 in four: none is laid there.) A pad the other nets part from the coil is left out of it, and none is laid that would join the
 coil to nothing.
 
+WHERE ANOTHER NET IS POURED ON THAT FACE its pour gives way to the patch. One that would part a pad of that net from the
+rest of it (check_connected, on the fill model) is left out, and the others stay.
+
 ITS VIAS, with --via-size: where the output's net has a pour on another layer, the current goes on through a via, and a route
 step gives each pad one, whatever the pad carries. The patch gets one for each PAD_PER_VIA_MM2 of the pads it joins, up to
 MOST_VIAS (the middle of what designers give theirs, who give large pads no more), those already by its pads counted and taken
@@ -343,6 +346,37 @@ class _Vias:
         return out, laid
 
 
+def _pieces(pcb, more, nets):
+    """{net id: how many pieces the pads of each of NETS are in} with the pours MORE on the board"""
+    from dataclasses import replace
+    from check_connected import check_net_connectivity
+    with_them = replace(pcb, zones=[*pcb.zones, *more])
+    return {n: len(set(check_net_connectivity(
+        n, [s for s in pcb.segments if s.net_id == n], [v for v in pcb.vias if v.net_id == n], pcb.pads_by_net.get(n, []),
+        [z for z in pcb.zones if z.net_id == n], pcb_data=with_them)['pad_components'].values())) for n in nets}
+
+
+def _leave_out_what_parts(pcb, done, pours, above, rows, vias):
+    """The patches of DONE that part a pad of another net from its pour on their face, taken out again with their vias.
+    ROWS [(a patch, the list and the entry that tell of it, the name to say it by, its vias)]"""
+    from shapely.geometry import Polygon
+    laid, done.laid, left = done.laid, [], {}
+    for row in laid:
+        beside = {z.net_id for z in pours if z.layer == row[1] and z.net_id != row[0] and Polygon(z.polygon).buffer(0).intersects(row[2])}
+        was = _pieces(pcb, done.zones(above), beside) if beside else {}
+        done.laid.append(row)
+        now = _pieces(pcb, done.zones(above), beside) if beside else {}
+        parts = sorted(pcb.nets[n].name for n in beside if now[n] > was[n])
+        if parts:
+            done.laid.pop()
+            _row, told, entry, name, its = next(r for r in rows if r[0] is row)
+            told.remove(entry)
+            left[name] = f"a patch would part a pad of {', '.join(parts)} from its pour"
+            pcb.vias[:] = [v for v in pcb.vias if not any(v is w for w in its)]
+            vias[:] = [v for v in vias if not any(v is w for w in its)]
+    return left
+
+
 def patches(pcb, board, at_least, via=None):
     """([Zone], [Via], what is said of them as the module's JSON_SUMMARY has it); BOARD: the file, for what its project
     declares; VIA: (size, drill) of the vias from an output's patch into the net's other pours, None: none is laid"""
@@ -367,7 +401,7 @@ def patches(pcb, board, at_least, via=None):
     shapes = lambda pads: [shape(p) for p in pads]                                           # noqa: E731
     hulls = lambda parts: outline([g for ps in parts if ps for g in _sides(shapes(ps))])     # noqa: E731
     plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') for p in pads)     # noqa: E731
-    done, todo = _Patches(pcb, board), []
+    done, todo, rows = _Patches(pcb, board), [], []
     vias = _Vias(pcb, board, *via, done) if via else None
     for node in nodes:
         name, net_id = node['net'], ids[node['net']]
@@ -395,6 +429,7 @@ def patches(pcb, board, at_least, via=None):
             continue
         done.laid.append([net_id, layer, piece, keep])
         said['patches'].append({'net': name, 'layer': layer, 'mm2': round(piece.area, 1), 'neck_mm': wide, 'was_mm': round(was, 3)})
+        rows.append((done.laid[-1], said['patches'], said['patches'][-1], name, []))
     # (each after every node: the node is the shorter and the noisier of the two)
     at_nodes, todo = {ids[n['net']] for n in nodes}, {}
     for node in nodes:
@@ -444,7 +479,10 @@ def patches(pcb, board, at_least, via=None):
         row[2], _ground, row[3] = done.room(whole, net_id, layer, (own,))
         said['outputs'].append({'net': name, 'coil': coil, 'layer': layer, 'mm2': round(row[2].area, 1), 'pads': len(pads), 'of': of, 'laid': laid,
                                 'vias': sum(v.net_id == net_id and row[2].contains(Point(v.x, v.y)) for v in pcb.vias) - laid})
-    return done.zones(max((z.priority or 0 for z in pours), default=0)), vias.laid if vias else [], said
+        rows.append((row, said['outputs'], said['outputs'][-1], f'{name} at {coil}', vias.laid[-laid:] if laid else []))
+    above, new = max((z.priority or 0 for z in pours), default=0), vias.laid if vias else []
+    left.update(_leave_out_what_parts(pcb, done, pours, above, rows, new))
+    return done.zones(above), new, said
 
 
 def main():
