@@ -10,8 +10,8 @@ copper layers but where said, and the plan is the route step's own, run in this 
 
 1. A NET OF A WIDTH OF ITS OWN is planned, drawn at its width where that has room and narrower through a gap that has
    none, each piece clear of the walls by the clearance.
-2. A TREE GIVES WAY A LEG AT A TIME: a net of eight pads, one leg of which has to leave the way of a signal: fewer
-   searches of it than its tree found twice, and it is whole.
+2. A TREE IS PLACED WHEN THE SIGNALS STAND: a net of eight pads, a signal's way across its row: each of its seven legs
+   searched once, one of them round the signal, and both whole.
 3. ...AND GIVES WAY FIRST, BEING WORTH KEEPING IN PART: one layer, a wall with one door a track wide between a signal's
    two pads and between six pads of a power net and its seventh. The signal has the door; the net keeps its six.
 4. A TREE BEGINS WHERE IT HAS A WAY: its first piece ringed by walls, the other pads joined all the same.
@@ -21,7 +21,11 @@ copper layers but where said, and the plan is the route step's own, run in this 
    track wide: both have copper to the pour, through one via, where two ways a pitch apart have no room.
 7. A SUPPLY PAD WITH NONE OF ITS POUR'S GROUND NEAR IT has a way to it further off.
 8. THE PLAN'S ROUTE IS TAKEN AT ITS TURN where it stands nearer another's copper by less than KiCad grades (route.py whole):
-   it ends on its net's pad, which the board has 0.1 um nearer another's track than the clearance."""
+   it ends on its net's pad, which the board has 0.1 um nearer another's track than the clearance.
+9. A SMALL VIA KEEPS A SMALL VIA'S ROOM: two nets' pads walled in together, ground for two of the fab floor's vias side by
+   side and not for two of the run's, nor for two spaced as the run's: both planned.
+10. A PAD WITH A VIA KEEPS ITS POUR: its via stands in a pocket of the net's one pour, a signal's straight way across the
+   pocket's mouth, no other way out: the signal gives way."""
 import contextlib
 import io
 import math
@@ -36,8 +40,10 @@ sys.path.insert(0, os.path.join(ROOT, 'rust_router'))
 import env_knobs                                                         # noqa: E402
 import fab_tiers                                                         # noqa: E402
 import plan_together as pt                                               # noqa: E402
+from check_connected import check_net_connectivity                       # noqa: E402
 from check_drc import point_to_pad_distance                              # noqa: E402
 from kicad_parser import parse_kicad_pcb                                 # noqa: E402
+from plane_fill_model import CopperView                                  # noqa: E402
 from routing_config import GridRouteConfig                               # noqa: E402
 
 BAD, N = [], [0]
@@ -60,6 +66,23 @@ def writer():
     out = {'__name__': 'lib', '__file__': path}
     exec(compile(src[:src.index('\ndef plan(path')], path, 'exec'), out)
     return out['write_board']
+
+
+def put_via(path, net, x, y, size, drill):
+    """a through via of `net` added to the board at `path`"""
+    nid = next(i for i, n in parse_kicad_pcb(path).nets.items() if n.name == net)
+    text = open(path, encoding='utf-8').read().rstrip()
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(f'{text[:-1]}\t(via (at {x} {y}) (size {size}) (drill {drill}) (layers "F.Cu" "B.Cu") (net {nid}))\n)\n')
+
+
+def as_drawn(pcb, net, results):
+    """the pads of `net` not joined to it on the board with the copper of `results` laid"""
+    nid = next(i for i, n in pcb.nets.items() if n.name == net)
+    view = CopperView(pcb, pcb.segments + [s for r in results for s in r['new_segments']], pcb.vias + [v for r in results for v in r['new_vias']])
+    got = check_net_connectivity(nid, [s for s in view.segments if s.net_id == nid], [v for v in view.vias if v.net_id == nid],
+                                 list(pcb.nets[nid].pads), [z for z in pcb.zones if z.net_id == nid], tolerance=0.02, pcb_data=view)
+    return sorted(q[3] for q in got.get('disconnected_pads') or ())
 
 
 def plan(path, nets, layers=('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'), taps=(), via=(0.5, 0.3), wide=None):
@@ -129,6 +152,7 @@ def joined(pcb, result, net):
 
 def main():
     write = writer()
+    th = lambda ref, net, x, y: (ref, x, y, net, 'th', 0.8, 0.8)                                       # noqa: E731
     smd = lambda ref, net, x, y, sx=0.4, sy=0.4, layer='F.Cu': (ref, x, y, net, layer, sx, sy)          # noqa: E731
     aside = [smd('Y1', 'Y', 3, 18), smd('Y2', 'Y', 6, 18)]                # (a second net: the plan takes two or none)
     with tempfile.TemporaryDirectory(prefix='every_net_') as td:
@@ -164,8 +188,8 @@ def main():
             grid_router.plan_search = search
         tid = next(i for i, n in pcb.nets.items() if n.name == 'T')
         n_t = sum(1 for n, _k in asked if n == tid)
-        check('2. a tree gives way a leg at a time: found, then one leg of it again round the signal across it; both whole',
-              not part and {'T', 'Z'} <= set(got) and joined(pcb, got['T'], 'T') == [[f'T{k}' for k in range(8)]] and 7 < n_t < 14,
+        check('2. a tree placed when the signals stand: each leg searched once, one round the signal across it; both whole',
+              not part and {'T', 'Z'} <= set(got) and joined(pcb, got['T'], 'T') == [[f'T{k}' for k in range(8)]] and n_t == 7,
               f'{n_t} searches of its seven legs; in part {sorted(part)}')
 
         # 3. one layer, a door a track wide at (10, 10): S either side of it, P's six pads on one side and one on the other
@@ -239,6 +263,28 @@ def main():
         took = [ln.strip() for ln in r.stdout.splitlines() if 'Routed by the plan' in ln or 'Plan not taken' in ln or ln.startswith('Plan: ')]
         check('8. a planned route a tenth of a micron nearer its pad\'s neighbour than the clearance: taken', r.returncode == 0
               and sum('Routed by the plan' in ln for ln in took) == 2 and not any('not taken' in ln for ln in took), '; '.join(took)[:300])
+        # 9. A1 and B1 0.4 mm apart in a pocket 1.2 mm x 0.56 mm on the front
+        write(b, [smd('A1', 'A', 6, 10, 0.2, 0.2), smd('B1', 'B', 6.4, 10, 0.2, 0.2), smd('A2', 'A', 14, 6), smd('B2', 'B', 14, 14),
+                  smd('WU', 'W', 6.2, 9.47, 2.2, 0.5), smd('WD', 'W', 6.2, 10.53, 2.2, 0.5), smd('WL', 'W', 5.35, 10, 0.5, 1.5),
+                  smd('WR', 'W', 7.05, 10, 0.5, 1.5)], [])
+        _p, got, part, _t = plan(b, ['A', 'B'])
+        v = sorted((n, round(v.x, 2), round(v.y, 2), v.size) for n, r in got.items() for v in r['new_vias'] if v.x < 8)
+        check('9. two nets with room for two small vias and for no larger: both planned', set(got) - part == {'A', 'B'}
+              and [t[3] for t in v] == [small[0]] * 2, f'planned {sorted(set(got) - part)}, the vias in the pocket {v}')
+
+        # 10. G poured on one inner layer, G1's via in a pocket of three walls on it, a ring of them on every other layer; Y's two
+        # pads and its straight way at the pocket's mouth
+        walls = [smd(f'W{k}{L[:-3]}', 'W', x, y, sx, sy, L) for L in ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu')
+                 for k, (x, y, sx, sy) in enumerate(((9, 10, 0.4, 2.8), (11, 10, 0.4, 2.8), (10, 11.4, 2.4, 0.4), (10, 8.6, 2.4, 0.4)))
+                 if (k, L) != (3, 'In1.Cu')]
+        write(b, [smd('G1', 'G', 10, 10), th('G3', 'G', 4, 15), th('G4', 'G', 16, 15), *walls, smd('Y1', 'Y', 9, 8.2, 0.5, 0.3, 'In1.Cu'),
+                  smd('Y2', 'Y', 11, 8.2, 0.5, 0.3, 'In1.Cu'), smd('Z1', 'Z', 3, 4), smd('Z2', 'Z', 6, 4)],
+              [('G', 'In1.Cu', [(0.5, 0.5), (19.5, 0.5), (19.5, 19.5), (0.5, 19.5)])])
+        put_via(b, 'G', 10, 10, 0.5, 0.3)
+        pcb, got, _part, taps = plan(b, ['Y', 'Z'], taps=['G'])
+        loose = as_drawn(pcb, 'G', [*got.values(), *taps.values()])
+        check('10. a pad with a via, the one way of its pour to it under a signal\'s straight way: joined, the signal routed',
+              loose == [] and 'Y' in got, f'loose with the plan laid {loose}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
