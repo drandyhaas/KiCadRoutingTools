@@ -5069,6 +5069,16 @@ def bus_nets(group, dest):
     return list(g[dest]['plan']['nets'])
 
 
+def every_net(group):
+    """the nets of every bus of the group (its directory `group`), by the whole route's names; none where it wrote no field"""
+    gj = os.path.join(group, 'group.json')
+    if not os.path.isfile(gj):
+        return set()
+    with open(gj, encoding='utf-8') as fh:
+        g = json.load(fh).get('buses') or {}
+    return {n for b in g.values() for n in ((b.get('plan') or {}).get('nets') or ())}
+
+
 def short_pads(group, dest):
     """{net: (part, pad number)} of bus `dest`'s nets whose lanes END SHORT of their pads in the group's model (its
     OUT directory `group`): a pair laid to a gather (gather_berths), the hop from each tip to that pad the
