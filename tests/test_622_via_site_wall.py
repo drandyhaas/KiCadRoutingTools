@@ -222,7 +222,7 @@ try:
         def virtual_vias_of(self, later):
             return []
 
-        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
             calls.append((nm, list(virt_vias or [])))
             segs = [Segment(start_x=CX - 1.5, start_y=CY + 3.0, end_x=CX + 1.5, end_y=CY + 3.0, width=0.1,
                             layer='In1.Cu', net_id=1)]

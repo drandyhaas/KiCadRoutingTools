@@ -447,12 +447,13 @@ def kept(pcb):
     return n_
 
 
-def foreign(pcb):
+def foreign(pcb, every=False):
     """every other bus's published lanes put on `pcb` (this bus's flow frame) as copper of their own nets; the count.
     Only under JOINT_FOREIGN: 'all' every other bus's, 'finished' only a bus's whose whole route has ended (its laid
     copper final: a round's first solve, which the coupled solve builds again, and the coupled solve itself -- the buses
     still routing are coupled there, not copper). Under a standing order (`stands`) a bus's PLANNED lanes are copper
-    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus"""
+    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus. `every`: each
+    bus's plan, whatever the order -- to a move of copper that is no bus's own, which they all planned round where it stood"""
     me = _me()
     mode = awx_settings.get('JOINT_FOREIGN')
     if me is None or mode not in ('all', 'finished'):
@@ -499,7 +500,7 @@ def foreign(pcb):
         except (OSError, ValueError):
             continue
         bench = doc.get('bench') or {}
-        plan = {} if ordr and not doc.get('laid') and not stands(f[:-len('.json')], bus, ordr) else doc
+        plan = {} if ordr and not every and not doc.get('laid') and not stands(f[:-len('.json')], bus, ordr) else doc
         for row in (plan.get('pieces') or []) + (bench.get('pieces') or []):
             x0, y0, x1, y1, L, ln = row[:6]
             nid = by.get(ln) if ln in by else by.get(base.get(ln))

@@ -584,6 +584,17 @@ def bare_lane(pcb, nm, byname):
     return not any(s.net_id == nid for s in pcb.segments) and len({p.component_ref for p in net.pads}) >= 2
 
 
+def sources(pcb, names, byname, ends):
+    """{net's name: the part its lane starts at}: of the parts it has a pad of the one the most of `names` have a pad of -- the larger of two, then the
+    one nearest the lane's tooth. The nearest alone named a termination that hangs on the lane right at its tooth, and the frame, which takes the
+    lanes of one source, left the lane out. The part it ends at (`ends`) is no source: a tooth whose stub ends nearer a ball of the destination
+    than any of its own -- a dog-bone run down the channel -- was read as starting AT the destination, the lane left out the same way"""
+    parts = {nm: [p for p in byname[nm][1].pads if p.component_ref != ends[nm][2]] or list(byname[nm][1].pads) for nm in names}
+    of = Counter(r for ps in parts.values() for r in {p.component_ref for p in ps})
+    return {nm: min(ps, key=lambda p: (-of[p.component_ref], -len(pcb.footprints[p.component_ref].pads) if p.component_ref in pcb.footprints else 0,
+                                       ts.d2((p.global_x, p.global_y), ends[nm][0]))).component_ref for nm, ps in parts.items()}
+
+
 def endpoints(pcb, names, byname, dest_ref=None):
     """Where each net's corridor must start and finish.
 
@@ -688,6 +699,10 @@ def endpoints(pcb, names, byname, dest_ref=None):
         # lane looped the net onto its own source
         owner = _owner(src, segs, net.pads)
         far = [p for p in net.pads if p.component_ref != owner] or net.pads
+        # (...and one on a part the bus goes to, where the net has one there: a resistor on the back beneath a connector's long pin has less
+        # copper than the pin, and by the rule below the pin was the pad served under IT -- the lane was sent to the resistor)
+        if dset:
+            far = [p for p in far if p.component_ref in dset] or far
         tgt = max(far, key=lambda p: ts.d2((p.global_x, p.global_y), src))
         # ...and a pad served UNDER another (a termination resistor on the
         # back side under a DDR ball, 0.06 mm further from the source than
@@ -852,10 +867,11 @@ class Corridor:
     whole_ctx.PlanLanes borrows them as plain functions. Of `self` they read ctx, log, spine, teeth, stubs,
     lane_xy, band_of, sched_cur and, where a whole-route plan is installed, _geo."""
 
-    def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+    def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
         """Route one lane tooth -> stub: ONE connect() search inside its
         band by default (`free`: in no band, the free swimmers' window,
         as route_lanes.lift_walls routes a lane again round a ball's way;
+        `layers`: ...on those alone;
         `slack`: its band that much wider a side, as it parts a lane from
         a ball's way between two lanes).
         Returns (segments, vias) or None; partial copper is discarded."""
@@ -890,6 +906,8 @@ class Corridor:
         way = [(self.teeth[nm], ctx.tooth_layer[nm])]
         way.append((self.stubs[nm], ctx.dest_layer[nm]))
         band = None if free_swim else self.band_of(nm, slack=slack) if slack else self.band_of(nm)
+        if layers is not None and band is None:
+            band = lambda xs, ys, L: np.full((len(xs), len(ys)), L in layers)       # noqa: E731
         segs_all, vias_all = [], []
         added = 0
         # The lanes target the stub TIP. Finishing at any dest-stub
@@ -1637,7 +1655,8 @@ def setup(board, names, dest, log, plan=None, pairs=False):
     # (each planned net's end at the destination part it reaches: DEST may name several, one source and several ends)
     for nm in [n for n in names if n in planned]:    # the run's order: a set's would follow the hash seed
         e = plan['ends'][nm]
-        ends[nm] = (tuple(e[0]), tuple(e[1]), net_dest(byname[nm][1], dest))
+        # (...or the part whose front it is, of a lane whose copper goes on under it to its own: the ends' `ends_at`)
+        ends[nm] = (tuple(e[0]), tuple(e[1]), (plan.get('ends_at') or {}).get(nm) or net_dest(byname[nm][1], dest))
     for n in _legs:
         if n in _pl_ends:
             e = _pl_ends[n]
@@ -1687,16 +1706,7 @@ def setup(board, names, dest, log, plan=None, pairs=False):
         ctx.pair_layers[_b] = (_tn_l, _dn_l)
     bundle_layer = bundle_layer_of(ctx.tooth_layer)
     ctx.landed = set()            # nets whose lane is on the board
-    ctx.src_ref = {}
-    for nm in names:
-        nid, net = byname[nm]
-        # (the destination's own pads are no source: a tooth whose stub ends nearer a ball of the destination than
-        # any of its own -- a dog-bone run down the channel -- was read as starting AT the destination, and the whole
-        # route, which plans the lanes of the run's one source, left it out of every frame: the generated c4s14g25's
-        # SYN07, open every round)
-        pads_ = [p for p in net.pads if p.component_ref != ends[nm][2]] or list(net.pads)
-        ctx.src_ref[nm] = min(pads_, key=lambda p: ts.d2(
-            (p.global_x, p.global_y), ends[nm][0])).component_ref
+    ctx.src_ref = sources(pcb, names, byname, ends)
 
     _cache = {}
 

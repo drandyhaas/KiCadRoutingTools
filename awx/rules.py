@@ -202,6 +202,9 @@ class Rules:
     #: ask a pair of kinds of nets' copper more than `clearance` -- pair_rules.pair_view reads it. None: every pair of
     #: nets at `clearance`, the chain as it was
     pairs: str = None
+    #: centre to centre of a pair's two legs where the project's net class of the run's pairs asks more than the run's own gap (pairs.space_of): a
+    #: bus has one, its pairs' widest. 0: the run's own
+    pair_space: float = 0.0
     source: str = 'awx/rules.py constants'
     notes: tuple = ()
 
@@ -220,8 +223,8 @@ class Rules:
     @property
     def pair_gap(self):
         """A pair's P-to-N edge gap: the hug and a grid diagonal (the inner leg of a turn the pose router
-        generates on the grid lands up to that much closer). ``pairs.GAP``."""
-        return _r(self.hug + math.sqrt(2) * self.grid)
+        generates on the grid lands up to that much closer) -- or what the pairs' net class asks (`pair_space`). ``pairs.GAP``."""
+        return max(_r(self.hug + math.sqrt(2) * self.grid), _r(self.pair_space - self.track))
 
     @property
     def lane_slice(self):
@@ -354,7 +357,7 @@ resolves its own and supplies them to every stage; without it every stage
 has the constants."""
 
 _NUMBERS = ('clearance', 'track', 'via_size', 'via_drill', 'grid', 'hole_to_hole', 'edge_clearance', 'fan_track',
-            'lane_pitch', 'exit_pitch', 'track_floor', 'via_floor', 'drill_floor', 'ring_floor')
+            'lane_pitch', 'exit_pitch', 'track_floor', 'via_floor', 'drill_floor', 'ring_floor', 'pair_space')
 
 
 def rung_floors(rules=None):
@@ -506,8 +509,8 @@ def install(rules, verbose=False):
     # module imported before the install -- a GUI's process, an earlier stage in the driver's -- is not re-imported
     put('braid', 'PAIR_FANIN', PAIR_FANIN_LANES * rules.lane_min)
     for m in _modules('pairs'):
-        put('pairs', 'MAX_SEP', 2.0 * rules.lane_pitch)
         pp = rules.track + m.GAP                                  # pairs.pitch(TRACK), after GAP above
+        put('pairs', 'MAX_SEP', max(2.0 * rules.lane_pitch, pp + rules.lane_pitch))
         put('braid', 'PP', pp)
         put('braid', 'PAIR_APPROACH', PAIR_APPROACH_PITCHES * pp)
     stack = rules.track + rules.clearance + HUG_OVER
@@ -520,7 +523,7 @@ def install(rules, verbose=False):
     put('whole_solve', 'VNEED', rules.via_need)
     put('whole_solve', 'PITCH', rules.lane_min)
     put('whole_solve', 'LEGROOM', rules.lane_min)
-    put('whole_solve', 'G', rules.lane_min / 5)
+    put('whole_solve', 'GRID', rules.lane_min / 5)
     put('whole_solve', 'MARG', rules.hug)
     put('whole_solve', 'FACE_ROOM', 2 * rules.via_need)
     put('whole_ends', 'DUP_TOL', stack / 2)

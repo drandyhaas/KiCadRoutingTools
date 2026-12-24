@@ -220,22 +220,24 @@ def lattice_checks():
         (v2, o2, l2), how = got
         for w_, _p in how.values():
             kinds[w_] = kinds.get(w_, 0) + 1
-        if no_via(got):
-            bad['bare'].append(s)
+        bare = no_via(got)
+        if any(b in R.inpad or any(q != s and R.valid(q, R.sup[b]) and not FL.taken(R, q) for q in FL.sites_of(R, b)) for b in bare):
+            bad['bare'].append(s)           # (a ball left without, a place beside it that no lane's copper takes)
         users = sorted(b for b, t in own.items() if t == s)
         if s in v2 or not set(users) <= set(how):
             bad['site'].append(s)
-        if any(o2.get(b) != t for b, t in own.items() if b not in how) or l2 != left \
+        if any(o2.get(b) != t for b, t in own.items() if b not in how) or set(l2) != {*left, *bare} \
                 or any(v2.get(q) != n_ for q, n_ in vnet.items() if q != s and q not in {p_ for _w, p_ in how.values()}):
             bad['kept'].append(s)
         if lanes(R) != was:
             bad['lanes'].append(s)
         lost, drawn = read_back(R, (v2, o2, l2))
-        if lost - lost0:
-            bad['copper'].append((s, sorted(lost - lost0)))
+        lost -= lost0 | {(R.ref, num[b].pad_number) for b in bare}
+        if lost:
+            bad['copper'].append((s, sorted(lost)))
         for b, (w_, p_) in how.items():
             # (a poured net's ball that asks for its plane: its via inside it, or the ball hangs on a via of its net)
-            if b in R.plane_need and w_ not in ('a strap to a ball of its net',) and not R.on_plane(p_, R.sup[b]):
+            if b in R.plane_need and p_ is not None and w_ not in ('a strap to a ball of its net',) and not R.on_plane(p_, R.sup[b]):
                 bad['plane'].append((s, b))
         if any(math.hypot(a[0] - c[0], a[1] - c[1]) < reach - 1e-6 for i_, a in enumerate(drawn) for c in drawn[i_ + 1:]
                if a[3] != c[3]):
@@ -264,14 +266,14 @@ def lattice_checks():
     check(f'4. where every site round a ball holds a via, its via takes the site of another ball\'s, moved in turn '
           f'({len(full)} such vias); with none moved in turn those balls have no plan that gives every ball a via '
           f'-- the fewest are moved', len(full) >= 3 and not bad['fewest'], (len(full), bad['fewest'][:4], kinds))
-    check('12. the plan given first leaves no ball without a via, for every via of the plan', not bad['bare'],
+    check('12. the plan given first leaves no ball without a via where a place beside it is free of the lanes, for every via of the plan', not bad['bare'],
           bad['bare'][:4])
     check('4. ...and where a free site stands beside the ball, no other ball\'s via is moved',
           kinds.get('a via on a free site', 0) >= 3, kinds)
     # 5. a plan ruled out is not given again
     s = full[0] if full else sorted(vnet)[0]
     seen, no = [], set()
-    while len(seen) < 400:
+    while len(seen) < 4000:
         got = FL.serve(R, again=(plan, {s}, no))
         if got is None:
             break
@@ -282,7 +284,7 @@ def lattice_checks():
         no.add(sig)
         seen.append(sig)
     check(f'5. a plan ruled out is not given again: {len(seen)} plans in turn for one via, each another, then none',
-          2 <= len(seen) < 400 and None not in seen and len(set(seen)) == len(seen), len(seen))
+          2 <= len(seen) < 4000 and None not in seen and len(set(seen)) == len(seen), len(seen))
     whole = [g for g in seen if g and all(p_ is not None for _b, p_ in g)]
     sizes = [len(g) for g in whole]
     check('5. ...the fewest balls moved first', sizes == sorted(sizes), sizes[:12])

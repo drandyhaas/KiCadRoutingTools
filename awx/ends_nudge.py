@@ -112,6 +112,13 @@ if not stub_s and not VIA_AT:
     print('ends_nudge: no stub found')
     sys.exit(2)
 
+# ---- NOT ONTO ANOTHER BUS'S COPPER (negotiated buses: joint_lanes.foreign, copper here as at every other stage). None of
+# it is on the bench's file: a plane ball's via moved 0.15 mm clear against the file alone came to stand on two lanes of
+# another bus, which had planned them round it where it was. Such a via is no bus's own: every bus's lanes are asked
+if awx_settings.get('JOINT_FOREIGN'):
+    import joint_lanes
+    joint_lanes.foreign(pcb, every=bool(VIA_AT))
+
 OBS = {}
 
 

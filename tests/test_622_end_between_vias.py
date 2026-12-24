@@ -7,18 +7,16 @@ A part's pins stand in a row 0.4 mm apart: every second one's lane ends on a via
 leaves its pin flat, its end level with them, 0.4 mm from each. On a made board of three such pins -- laid at several
 places of the router's 0.025 mm grid, which falls on a real row anywhere -- this pins:
 
-1. track 0.1, clearance 0.09, 0.45 mm vias: the router's ring about each via is 15.25 grid steps and the lane's row 16
-   from both. The router lays the lane (connect), the copper clear, at EVERY place of the grid, and the audit has no
-   finding of the plan's straight line, nor of the grid row the snap puts it on, wherever that joins the end. The bar measured in its worst case -- the
-   via's way off its grid point and the lane's half step, both toward each other -- is 0.408 mm at some of them: a
-   finding no solve moves, and the whole route's loop stopped on it in its first round;
-2. clearance 0.1: the ring is 16.25 steps, more than the 16 there are, though the copper itself would clear. The router
-   refuses the lane at its width, and the finding stands;
-3. clearance 0.1, one of the two vias 0.15 mm further in under the part, the plan slanting 0.02 mm toward it to pass the
+1. track 0.1, clearance 0.09 and 0.1, 0.45 mm vias: the lane's row stands 0.4 mm from both, the reach is 0.37 and 0.38 (pairs.via_stamp: about the via's
+   own centre, to the hair a step between two cells may dip). The router lays the lane (connect), the copper clear, at EVERY place of the grid, and the
+   audit has no finding of the plan's straight line, nor of the grid row the snap puts it on, wherever that joins the end. Rounded up to whole steps the ring was
+   16.25 of them at 0.1, more than the 16 there are: a finding no solve moves, and the whole route's loop stopped on it in its first round;
+2. clearance 0.125: the reach is 0.405 mm, more than there is. The router refuses the lane at its width, and the finding stands;
+3. clearance 0.125, one of the two vias 0.15 mm further in under the part, the plan slanting 0.02 mm toward it to pass the
    other: each via read alone lets that line by, the two together leave no way out. The router refuses the lane, and
    the finding stands;
-4. the lane is read as it lands only beside its OWN end: bent back toward one of the two vias before it is past them,
-   or past the same gap between two vias with no end of its own there, it is a finding as before."""
+4. bent back toward one of the two vias before it is past them, the lane is a finding as before; midway through the same gap between two vias, with no end of
+   its own there, it is none."""
 import contextlib
 import io
 import math
@@ -33,7 +31,7 @@ import connect as cn  # noqa: E402
 import plan_audit as pa  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 
-G, ROW, VIA, DRILL, TRACK, CLR, CLOSED = 0.025, 0.4, 0.45, 0.2, 0.1, 0.09, 0.1
+G, ROW, VIA, DRILL, TRACK, OPEN, CLOSED = 0.025, 0.4, 0.45, 0.2, 0.1, (0.1, 0.09), 0.125
 HAIR = 0.005                                # (the lanes are planned and laid at the clearance and this)
 END, FAR = -0.55, -4.0                      # the row's ends, from its pads' centres; the lane's other end
 PHASES = [(i * 0.005, j * 0.005) for i in range(5) for j in range(5)]        # a grid step in both axes
@@ -93,16 +91,17 @@ def main():
         for dx, dy in PHASES:
             at = f'the grid {dx:.3f}, {dy:.3f} off'
             end, far = (dx + END, dy), (dx + FAR, dy)
-            pcb, cfg = board(td, dx, dy, CLR)
-            segs = laid(pcb, cfg, end, far)
-            if not segs or gap(pcb, segs) < CLR - 1e-6:
-                fails.append(f'1: {at}: the router lays no lane clear of the vias: '
-                             f'{None if not segs else round(gap(pcb, segs), 4)}')
-            for what, line in (('the planned line', [far, end]), ('the snapped row', [on(far), on(end), end]),
-                               ('a row joined to the end from a step out', [on(far), on((end[0] - G, dy)), end])):
-                rows = audit(pcb, cfg, line, (far, end))
-                if rows:
-                    fails.append(f'1: {at}: a finding of {what} the router lays: {rows}')
+            for clr in OPEN:
+                pcb, cfg = board(td, dx, dy, clr)
+                segs = laid(pcb, cfg, end, far)
+                if not segs or gap(pcb, segs) < clr - 1e-6:
+                    fails.append(f'1: {at}, clearance {clr}: the router lays no lane clear of the vias: '
+                                 f'{None if not segs else round(gap(pcb, segs), 4)}')
+                for what, line in (('the planned line', [far, end]), ('the snapped row', [on(far), on(end), end]),
+                                   ('a row joined to the end from a step out', [on(far), on((end[0] - G, dy)), end])):
+                    rows = audit(pcb, cfg, line, (far, end))
+                    if rows:
+                        fails.append(f'1: {at}, clearance {clr}: a finding of {what} the router lays: {rows}')
             shut, scfg = board(td, dx, dy, CLOSED)
             if laid(shut, scfg, end, far):
                 fails.append(f'2: {at}: the router lays the lane through the gap its ring closes')
@@ -119,12 +118,13 @@ def main():
             # (bent back: out to 0.1 mm from its end and across toward the first via's row)
             if not audit(pcb, cfg, [far, (dx + END - 0.1, dy - ROW), (dx + END - 0.1, dy), end], (far, end)):
                 fails.append(f'4: {at}: no finding of a lane bent back onto a via beside its end')
-        # (the same gap, at a place of the grid whose worst case is short of the bar, passed by a lane ending elsewhere)
+        # (the same gap, passed by a lane that ends elsewhere: legal copper, and no finding)
         dx, dy = 0.01, 0.01
-        pcb, cfg = board(td, dx, dy, CLR)
+        pcb, cfg = board(td, dx, dy, OPEN[0])
         pcb.segments = [s for s in pcb.segments if s.net_id != 2]
-        if not audit(pcb, cfg, [(dx + FAR, dy), (dx + 3.0, dy)], ((dx + FAR, dy), (dx + 3.0, dy))):
-            fails.append('4: no finding of a lane through the gap with no end of its own there')
+        rows = audit(pcb, cfg, [(dx + FAR, dy), (dx + 3.0, dy)], ((dx + FAR, dy), (dx + 3.0, dy)))
+        if rows:
+            fails.append(f'4: a finding of a lane midway through the gap with no end of its own there: {rows}')
     if not refusals:
         fails.append('BROKEN TEST: the router refuses no lane beside the via set back')
     for f in fails[:12]:

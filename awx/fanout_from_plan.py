@@ -1163,7 +1163,7 @@ def _after_destination(out_path, names, dref, rc):
 PAIR_EXIT_REACH = 1.2
 
 
-def pair_exit_clear(pcb, nid, other, m, reach=None, free=(), layer=None):
+def pair_exit_clear(pcb, nid, other, m, reach=None, free=(), layer=None, skip=frozenset()):
     """A pair leg's move has ROOM FOR THE PAIR at its exit (2026-09-20):
     the ray from its exit point along its escape direction, `reach` mm
     (the pose router's setback ladder reaches 1.09), is clear of static
@@ -1179,7 +1179,8 @@ def pair_exit_clear(pcb, nid, other, m, reach=None, free=(), layer=None):
     options it tests against the pair's itself. `layer`: the layer to
     check (the move's own by default). On more routing layers than two a
     VIA move's run is laid on the layer the solve gives it (the relayer):
-    room on any one of them is room."""
+    room on any one of them is room. `skip`: the parts the pair itself
+    runs to, their pads no copper here (braid.build_obstacles)."""
     import pairs as _pairs
     if reach is None:
         reach = PAIR_EXIT_REACH
@@ -1188,9 +1189,9 @@ def pair_exit_clear(pcb, nid, other, m, reach=None, free=(), layer=None):
     if layer is None and getattr(m, 'kind', 'surface') != 'surface':
         rl_ = route_layers.layers()
         if len(rl_) > 2:
-            return any(pair_exit_clear(pcb, nid, other, m, reach, free, layer=L_)
+            return any(pair_exit_clear(pcb, nid, other, m, reach, free, layer=L_, skip=skip)
                        for L_ in [m.layer] + [L_ for L_ in rl_ if L_ != m.layer])
-    mp = te.build_obstacles(pcb, nid, {nid, other} | set(free), layer or m.layer)
+    mp = te.build_obstacles(pcb, nid, {nid, other} | set(free), layer or m.layer, skip_refs=skip)
     d = DIRS.get(m.direction)
     if d is None:
         return True
@@ -1254,6 +1255,16 @@ def tie_site(ball, net):
     return bx + dx / d * m, by + dy / d * m
 
 
+def hole_apart(pcb):
+    """how far two holes' rims keep apart on this run (mm): the run's own rule, else the board's (min_hole_to_hole), no less than the fab's"""
+    from list_nets import board_constraint
+    from routing_defaults import HOLE_TO_HOLE_CLEARANCE
+    got = _rules.active().hole_to_hole
+    if got is None and getattr(pcb, 'source_path', ''):
+        got = board_constraint(pcb.source_path, 'min_hole_to_hole')
+    return max(got or 0.0, HOLE_TO_HOLE_CLEARANCE)
+
+
 def tie_vias_under(pcb, nms, byname, dst_pad, vias_add, log=print):
     """A TIE VIA for every destination ball with a pad of its OWN net under
     it on the other layer (a back-side termination under a DDR clock ball,
@@ -1262,12 +1273,12 @@ def tie_vias_under(pcb, nms, byname, dst_pad, vias_add, log=print):
     the ball's own slack, so the barrel's far annulus lies in the pad's
     copper -- unless a via of the net already stands in the ball (a
     via-in-pad escape ties it by itself). Checked clean of foreign pads
-    on either layer and of every drill (hole to hole) before it is added;
+    on either layer and of every drill (its own net's too, by the board's
+    hole-to-hole rule: hole_apart) before it is added;
     a graze leaves the pad open and says so. Returns via dicts for
     add_tracks_and_vias_to_pcb."""
     import pairs as _pairs
-    from routing_defaults import HOLE_TO_HOLE_CLEARANCE
-    out = []
+    out, holes = [], hole_apart(pcb)
     for nm in nms:
         nid, net = byname[nm]
         ball = dst_pad.get(nm)
@@ -1290,7 +1301,7 @@ def tie_vias_under(pcb, nms, byname, dst_pad, vias_add, log=print):
                 if p.net_id == nid:
                     continue
                 if p.pad_type == 'np_thru_hole' or p.drill > 0:
-                    if math.hypot(p.global_x - x, p.global_y - y) < (p.drill + te.VIA_DRILL) / 2 + HOLE_TO_HOLE_CLEARANCE - 1e-6:
+                    if math.hypot(p.global_x - x, p.global_y - y) < (p.drill + te.VIA_DRILL) / 2 + holes - 1e-6:
                         bad = f'the hole of {fp.reference}.{p.pad_number}'
                         break
                 if p.pad_type == 'np_thru_hole':
@@ -1323,7 +1334,7 @@ def tie_vias_under(pcb, nms, byname, dst_pad, vias_add, log=print):
                 if vn != nid and dd < need + vs / 2 - 1e-6:
                     bad = 'a via'
                     break
-                if dd < (vd + te.VIA_DRILL) / 2 + HOLE_TO_HOLE_CLEARANCE - 1e-6:
+                if dd < (vd + te.VIA_DRILL) / 2 + holes - 1e-6:
                     bad = 'a drill'
                     break
         if bad:

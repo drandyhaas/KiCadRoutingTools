@@ -37,7 +37,7 @@ GAP = _rules.active().pair_gap
 # the farthest apart a pair's two teeth (or two berths) may stand for the
 # pair to be routed as ONE lane: beyond it the legs are singles, and the
 # log says so (the plan chose the ends apart -- the joint menu's job)
-MAX_SEP = 2.0 * _rules.active().lane_pitch
+MAX_SEP = max(2.0 * _rules.active().lane_pitch, _rules.active().track + GAP + _rules.active().lane_pitch)
 
 _SUFFIX = re.compile(r'^(.*?)(_P|_N|P|N|\+|-|_p|_n)$')
 
@@ -55,28 +55,28 @@ def via_straight_steps(cfg) -> int:
     return max(int(math.ceil(cfg.min_turning_radius / cfg.grid_step)) + 1, 3)
 
 
+def via_stamp(cfg, extra: float = 0.0):
+    """HOW FAR A VIA KEEPS THE LANES' GRID CELLS, about its own centre: the lanes' maps stamp their vias by this function of the reach (the via's radius, half a
+    track, the clearance and `extra`; py_router's build_base_obstacle_map, `via_exact`), and the plan asks for the same (via_ring). A cell at exactly that far is
+    open. Two things are in it beside the reach. A STEP is tested on its two end cells alone, and the middle of a diagonal one between two cells `d` off stands
+    sqrt(d2 - g2 / 2) off: so much farther out, no step comes nearer than the reach. And a PAIR's outer leg stands off its centreline at a 45-degree corner by half
+    its pitch (`extra`) over the cosine of 22.5 degrees. Rounded up to whole cells and a quarter instead, as a map for every grid does it, 0.380 mm was 0.406 on
+    a grid of 0.025: no lane passed midway between two vias 0.8 mm apart, 0.025 mm clear of both"""
+    corner, step = extra * (1.0 / math.cos(math.pi / 8) - 1.0), cfg.grid_step / math.sqrt(2.0)
+    return lambda reach: math.hypot(reach + corner, step)
+
+
 def via_ring(cfg, extra: float = 0.0, size: float = None) -> float:
-    """How far (mm, from the grid point a via is rounded to) a via keeps a TRACK's grid cells: its via-to-track
-    clearance rounded UP to whole grid cells, plus a quarter cell for a track passing between grid points
-    diagonally -- ceil((via/2 + track/2 + clearance + extra) / grid) + 1/4 cells, the boundary cell blocked
-    (py_router obstacle_map: _via_track_expansion_per_layer + DIAGONAL_MARGIN). extra is half a pair's pitch
-    for a pair's centreline; size a via's own diameter (the routing via's by default). A via off its grid point
-    reaches that much further."""
+    """How far (mm, from its centre) a via keeps a TRACK's grid cells (via_stamp): extra is half a pair's pitch for a pair's
+    centreline; size a via's own diameter (the routing via's by default)."""
     size = cfg.via_size if size is None else size
-    return (math.ceil((size / 2 + cfg.track_width / 2 + cfg.clearance + extra) / cfg.grid_step)
-            + 0.25) * cfg.grid_step
+    return via_stamp(cfg, extra)(size / 2 + cfg.track_width / 2 + cfg.clearance + extra)
 
 
 def svia_reach(cfg, x: float, y: float, size: float) -> float:
-    """How far a via ON THE BOARD (another net's: a dog-bone, a stitch) reaches for a planned lane,
-    as a disc's radius that the stages' lane bars (half a track and the clearance, and their grid allowance) are
-    added to: the router keeps a track's grid cells off it by its RING about the grid point it rounds to (via_ring,
-    the via's own size), and as far again as it stands off that point. Planned at the copper's bar alone, a lane met
-    the ring in the snap (zynq LVDS K40: EN_AGC 0.408 off VCC_1V8's dog-bone at U1's corner, the geometry, the polish
-    and the audit asking 0.4025, the ring 0.417 -- one free column, closed where its neighbour's share began)"""
-    g = cfg.grid_step
-    off = math.hypot(x - round(x / g) * g, y - round(y / g) * g)
-    return max(size / 2, via_ring(cfg, size=size) + off - cfg.track_width / 2 - cfg.clearance)
+    """How far a via ON THE BOARD (another net's: a dog-bone, a stitch) reaches for a planned lane, as a disc's radius that the stages' lane bars
+    (half a track and the clearance, and their grid allowance) are added to: its copper, and what via_stamp adds to it"""
+    return max(size / 2, via_ring(cfg, size=size) - cfg.track_width / 2 - cfg.clearance)
 
 
 def pad_corner_radius(pad) -> float:
@@ -605,8 +605,8 @@ def dive_barrels(site: Pt, centreline, off: float) -> List[Pt]:
 
 
 def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple[str, str]]:
-    """{base: (P name, N name)} over the given net names, by suffix: every pair the suffix rule finds, whatever
-    `admit_all` (kept for its callers) says."""
+    """{base: (P name, N name)} over the given net names: every pair the suffix rule finds, whatever `admit_all` (kept for its callers)
+    says, and THOSE THE BOARD'S PROJECT DECLARES BY A NET CLASS OF PAIRS, whose names carry the P or the N inside (declared)."""
     by: Dict[str, Dict[str, str]] = {}
     for nm in names:
         m = _SUFFIX.match(nm)
@@ -615,7 +615,60 @@ def pair_names(names: Sequence[str], admit_all: bool = False) -> Dict[str, Tuple
         base, suf = m.group(1), m.group(2)
         pol = 'P' if suf in ('_P', 'P', '+', '_p') else 'N'
         by.setdefault(base, {})[pol] = nm
-    return {b: (d['P'], d['N']) for b, d in by.items() if 'P' in d and 'N' in d}
+    out = {b: (d['P'], d['N']) for b, d in by.items() if 'P' in d and 'N' in d}
+    more = declared()
+    if more:
+        have, legs = set(names), {leg for pr in out.values() for leg in pr}
+        out.update({b: (p, n) for b, p, n, *_s in more if p in have and n in have and p not in legs and n not in legs})
+    return out
+
+
+def marked(pcb) -> List[Tuple[str, str]]:
+    """[(P net, N net)]: two nets one of which is spelled as the other's COMPLEMENT, the same name under a bar or with a hash (CK and ~{CK}, CK0 and CK#0),
+    and which run between THE SAME TWO PARTS. The marks alone say nothing, every signal that is active low has them: so the plain name must be a net too,
+    and the two go the same way (an input and its complement that each go on to a capacitor of their own are no pair here)"""
+    nets = {n.name: n for n in pcb.nets.values() if n.name and n.pads}
+    at = lambda nm: {p.component_ref for p in nets[nm].pads}          # noqa: E731
+    got = {}
+    for nm in sorted(nets):
+        plain = re.sub(r'~\{([^{}]*)\}', r'\1', nm).replace('#', '')
+        if plain != nm and plain in nets and plain not in got and len(at(plain) & at(nm)) > 1:
+            got[plain] = nm
+    return list(got.items())
+
+
+DECLARED = 'CLASS_PAIRS'
+"""The setting that names the pairs the board's project declares by net class (net_queries.board_class_pairs) and those spelled as a name and its complement
+(marked): [[the pair's name, its P net, its N
+net, centre to centre in mm or null, a leg's width in mm or null]] as JSON, each net by the whole route's name and by its full one. The bus step reads the project once and supplies
+it to every process (route_bus.class_pairs_setting): a stage's own board is a copy with no project, or the run's."""
+
+
+def declared():
+    """[(name, P net, N net, centre to centre or None, a leg's width or None)] of DECLARED"""
+    import json
+
+    import awx_settings
+    raw = awx_settings.get(DECLARED)
+    if not raw:
+        return []
+    if _DECLARED.get('raw') != raw:
+        _DECLARED.update(raw=raw, got=[tuple(v) for v in json.loads(raw)])
+    return _DECLARED['got']
+
+
+_DECLARED = {}
+
+
+def space_of(names) -> Optional[float]:
+    """the farthest apart, centre to centre, that a net class asks the legs of a pair among `names`; None where none asks"""
+    have = set(names)
+    return max((s for _b, p, n, s, *_w in declared() if s and p in have and n in have), default=None)
+
+
+def width_of(p, n) -> Optional[float]:
+    """how wide a net class asks the legs of pair (p, n); None where none does"""
+    return next((w for _b, p_, n_, _s, *ws in declared() for w in ws if w and (p_, n_) == (p, n)), None)
 
 
 def members(names: Sequence[str]) -> Tuple[List[str], Dict[str, Tuple[str, str]]]:

@@ -24,6 +24,9 @@ T3 THE PAIR STEP GOES ON: route_diff on the teeth board routes B coupled from it
    left it (B's dog-bones stacked a pitch apart) it does not.
 T4 ONLY A SERVED ARRAY: on the board as the step was given it (a group that laid nothing), no tooth is laid, the record
    names the array unserved, and the hand-off reads it as not served, so the chain fans it out.
+T5 NOBODY SHUT IN: a ball let out flat between two legs, its track ending past the array's last row with no via: a tooth
+   whose legs come together over that end leaves it no place for a via and is refused; one whose legs run on, or come
+   together a via's room farther out, is not; nor is one where the end had no way on before.
 """
 import contextlib
 import io
@@ -279,12 +282,40 @@ def main():
           f"{share0 * 100:.0f}% coupled"
           + ('; "no valid position"' if 'no valid position' in text0 else '') + ')')
 
+    t5()
     print()
     if BAD:
         print(f'FAILED: {len(BAD)} check(s)')
         return 1
     print('PASSED')
     return 0
+
+
+def t5():
+    import served_pairs as sp
+    from kicad_parser import Segment, parse_kicad_pcb
+    from routing_config import GridRouteConfig
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, 'b.kicad_pcb')
+        with open(f, 'w', encoding='utf-8') as fh:
+            fh.write(board_text(copper=False))
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(f)
+    cfg = GridRouteConfig(track_width=TRACK, clearance=CLEAR, via_size=VIA, via_drill=DRILL, layers=LAYERS)
+    seg = lambda net, *q: [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=TRACK, layer='F.Cu', net_id=net) for a, b in zip(q, q[1:])]   # noqa: E731
+    x, y = ball(4, 0)
+    pcb.segments += seg(7, (x, y), (x, y - PITCH))
+    # (another net's track on the far face right under its end: no via there, one a little farther out)
+    pcb.segments.append(Segment(start_x=x - 1, start_y=y - PITCH, end_x=x + 1, end_y=y - PITCH, width=TRACK, layer='B.Cu', net_id=8))
+    left, right = [(x - 0.4, y), (x - 0.4, y - PITCH)], [(x + 0.4, y), (x + 0.4, y - PITCH)]
+    over = lambda up: seg(3, *left, (x - 0.4, y - PITCH - up - 0.6)) + seg(4, *right, (x + 0.4, y - PITCH - up), (x - 0.2, y - PITCH - up - 0.6))        # noqa: E731
+    ways = sp.WaysOut(pcb, 'U1', {3, 4}, cfg, 0.0)
+    check([e[0] for e in ways.ends] == [7], f'T5: the one flat end is a way out ({ways.ends})')
+    check(ways.shut(over(0.1)) == 7, 'T5: legs that come together over it shut it in')
+    check(ways.shut(over(0.9)) is None, 'T5: ...a via\'s room farther out they do not')
+    check(ways.shut(seg(3, *left, (x - 0.4, y - 3)) + seg(4, *right, (x + 0.4, y - 3))) is None, 'T5: ...nor where they run on side by side')
+    pcb.segments += seg(8, (x - 0.25, y - 0.1), (x - 0.25, y - 1.05), (x + 0.25, y - 1.05), (x + 0.25, y - 0.1))
+    check(sp.WaysOut(pcb, 'U1', {3, 4}, cfg, 0.0).shut(over(0.1)) is None, 'T5: an end that had no way on is not its doing')
 
 
 if __name__ == '__main__':

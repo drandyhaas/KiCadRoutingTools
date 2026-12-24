@@ -622,6 +622,27 @@ def crossing_in_order(order_a, order_b, side_a, side_b):
     return True
 
 
+def rows_met(met, near):
+    """THE ROWS OF ISLANDS A LANE MEETS: `met` {island: the layers the lane passes it on}, `near` {island: [(another, the layers both stand on)]} those
+    nearer each other than a lane's room -- [[islands]], each a row of two or more no lane passes through: joined through islands this lane meets, on a
+    layer it is on at one of the two. Joined through what it never comes to, or on layers it is not on, the copper on either side of its way was one row
+    -- round the place it starts at --, and the lane was held to one side of both"""
+    left, rows = set(met), []
+    while left:
+        row, todo = [], [min(left)]
+        left.discard(todo[0])
+        while todo:
+            a = todo.pop()
+            row.append(a)
+            for b, on in near.get(a, ()):
+                if b in left and on & (met[a] | met[b]):
+                    left.discard(b)
+                    todo.append(b)
+        if len(row) > 1:
+            rows.append(sorted(row))
+    return rows
+
+
 def push_along(along, lanes, side, order, cost, barred, holds, pushed, rounds=50):
     """THE GAPS ALONG THE LANES (whole_geo's static sides): two islands one after the other along the lanes, a then b,
     a lane passing them on two sides crosses between them, and the gap holds only the lanes that fit it at pitch.

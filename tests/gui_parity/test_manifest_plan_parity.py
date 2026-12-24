@@ -924,6 +924,9 @@ BGA_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
 BGA_KNOWN_GAPS = {}
 
 BUS_CLI_ONLY = {
+    '--keep-work': "keeps every stage's boards in the step's work directory for "
+                   "whoever looks into a run; changes no copper, and the Bus "
+                   "tab's run is in a folder of its own that a later run clears",
     '--json-out': ROUTE_CLI_ONLY['--json-out'],
     # The converter REFUSES the whole command for each of these.
     '--find': "prints the buses and stops, routing nothing; the converter "

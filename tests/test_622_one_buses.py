@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Several buses off one source in one queue of the one search (awx/one_buses.py).
+
+  python3 tests/test_622_one_buses.py
+
+1. two lanes of two buses whose ways meet run on two layers, though each stands in its bus's order as if the other were not there; two whose ways do not
+   meet share a layer, though their places in the two orders would have them cross;
+2. held to one layer, the meeting costs the cheaper of their dives, once in the whole; where neither can dive one is put off for the other;
+3. a passage between things that stand is counted for both buses, by its place on the board;
+4. a party on its way to a pad close by, in one bus's order, pays for the lanes of the other whose ways it meets;
+5. a pad's track across a lane's way between the parts, on its layer and of another net: whichever of the two comes puts the other off;
+6. so does a via that stands on no lattice, on whatever layer the lane passes it, or a pair's second leg.
+7. THE LANES THEIR LAYERS KEEP APART (kept_apart), told to each bus's own solve as those it may give no other: two of two buses that come nearer each other than two may
+   stand on one layer, between the parts or inside a lattice, on whatever layers they run; none of one bus, none that part, none of the lanes no bus's solve lays, none
+   that has to leave its layer for a lane of its own bus; and
+   the source array carries them in its state.
+"""
+import os
+import sys
+import types
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, 'awx')]
+import lattice_ends as FL  # noqa: E402
+import one_buses as OB  # noqa: E402
+import one_search as OS  # noqa: E402
+
+BAD, NCHK = [], [0]
+NEXT = ((0, 0),)
+
+
+def check(what, ok, got=None):
+    NCHK[0] += 1
+    if not ok:
+        BAD.append(what)
+    print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def side(name, layers, x0, y0, ni=10, nj=10, h=0.4):
+    n, nl = ni * nj, len(layers)
+    go = np.full((4, nl, ni, nj), OS.SHUT)
+    for k in range(4):
+        go[k, :, 1:-1, 1:-1] = 0.05
+    ok = np.array([0 < c // nj < ni - 1 and 0 < c % nj < nj - 1 for c in range(n)])
+    edge = [i * nj + j for i in range(ni) for j in range(nj) if i in (0, ni - 1) or j in (0, nj - 1)]
+    return OS.Side(name, ni, nj, lambda c: (x0 + h * (c // nj), y0 + h * (c % nj)), layers, layers, go, edge, np.zeros(n, np.int32),
+                   [[list(NEXT)]] * nl, [[list(NEXT)]] * nl, [list(NEXT)], lambda net: ok)
+
+
+class Straight:
+    """Passing's way and ask, straight from edge point to edge point; `gate` {passage: (x, y0, y1), room}: those it goes through"""
+
+    def __init__(self, A, B, gate=None):
+        self.p, self.q, self.gate = [A.xy(int(c)) for c in A.edge], [B.xy(int(c)) for c in B.edge], gate or {}
+
+    def way(self, L, a, b, round_=False):
+        return np.array([self.p[a], self.q[b]], float)
+
+    def ask(self, L, a, b, asks=None, own=(None, True), second=None):
+        (x0, y0), (x1, y1) = self.p[a], self.q[b]
+        at = {}
+        for (x, lo, hi), room in self.gate.items():
+            if min(x0, x1) < x < max(x0, x1) and lo < y0 + (y1 - y0) * (x - x0) / (x1 - x0) < hi:
+                at[(L, (x, lo, hi))] = room
+        return (asks((), at, (L, self.way(L, a, b), own)) if asks else 0.0), (L, False, 0.0, (), at) if at else None
+
+
+def two(b_y, layers=('F', 'B'), only=None, gate=None, dive=(2.0, 1.0, 12.0), short=False, free=True):
+    """a source and two parts to the east of it, the first straight on, the second `b_y` mm above that; lane a (bus 0) leaves high and lane b (bus 1) low,
+    each by its own row and no other: with the second part above the first their ways cross, with it below they do not. `only` {lane: its
+    layers}, `free` False: no place for a change of layer"""
+    A, B, C = side('A', layers, 0.0, 0.0), side('B', layers, 12.0, 0.0), side('C', layers, 12.0, b_y)
+    lanes, gaps, rows = [], {}, {'a': (7, 5), 'b': (2, 5)}
+    for bus, (S, key) in enumerate(((B, 'a'), (C, 'b'))):
+        d = Straight(A, S, gate)
+        run = np.array([[0.05 * float(np.hypot(p[0] - q[0], p[1] - q[1])) for q in d.q] for p in d.p])
+        at = [np.array([0.0 if c == i * s.nj + r else OS.SHUT for c in s.edge]) for s, i, r in ((A, A.ni - 1, rows[key][0]), (S, 0, rows[key][1]))]
+        front = lambda lane, at=at: [{L: e + (OS.SHUT if only and L not in only.get(lane.key, layers) else 0.5 * layers.index(L)) for L in layers} for e in at]     # noqa: E731
+        order = [np.array([p[1] for p in d.p]), {L: np.array([q[1] + 40.0 * bus for q in d.q]) for L in layers}]          # (each bus's order has a zero of its own)
+        g = OS.Gap(A, S, {L: run for L in layers}, front, *order, dive=dive, short=short, passing=d, bus=bus,
+                   free=lambda lane, flat, n=run.shape: np.full(n, free))
+        ends = [(s, [(4 * s.nj + j, 0.0, [], [])], np.zeros(s.n)) for s, j in ((A, rows[key][0]), (S, rows[key][1]))]
+        lanes.append(OS.Lane(key, 1 + bus, ends, 1 + bus))
+        gaps[key] = g
+    return OS.Search([A, B, C], lanes, gaps, [q.key for q in lanes], log=lambda *a, **k: None)
+
+
+def on(Q):
+    return {k: w and w[1][0] for k, w in Q.way.items()}
+
+
+# ---- 1
+Q, far = two(8.0, dive=(12.0,) * 3), two(-8.0, dive=(12.0,) * 3)
+ok, ok2 = Q.run(), far.run()
+check('1. two whose ways meet run on two layers, each bus\'s own order knowing nothing of it', ok and sorted(on(Q).values()) == ['B', 'F'] and not Q.crossed() and not Q.meetings('a', Q.way['a']), (ok, on(Q)))
+a, b = (dict(far.gap_of[k].stand(far.way[k]))['F'] for k in 'ab')
+check('1. two whose ways part share the layer they like best, though their places in the two orders would have them cross', ok2 and on(far) == {'a': 'F', 'b': 'F'} and (a[0] - b[0]) * (a[1] - b[1]) < 0, (ok2, on(far), a, b))
+
+# ---- 2
+one = {'a': ('F',), 'b': ('F',)}
+Q = two(8.0, only=one)
+ok, own = Q.run(), None
+own = Q.own('a') + Q.own('b')
+check('2. held to one layer, with a place for a dive: they meet, at the cheaper of the two dives, once in the whole', ok and on(Q) == {'a': 'F', 'b': 'F'} and abs(Q.total() - own - 2.0) < 1e-9
+      and abs(Q.crossed_cost('a') - 2.0) < 1e-9 and Q.in_way('a', Q.way['a']) == set(), (ok, on(Q), Q.total(), own))
+Q = two(8.0, only=one, free=False)
+Q.pen, Q.cu, Q.off_grid = True, {}, {}
+Q.set_('b', Q.ask('b'))
+w = Q.ask('a')
+check('2. ...with none, one must be put off for the other, and it pays that one\'s count', w is not None and Q.in_way('a', w) == {'b'} and abs(w[0] - (Q.alone('a') + Q.p['b'])) < 1e-6, w and (w[0], Q.alone('a')))
+Q.p['b'] = 7.0
+Q.set_('b', Q.way['b'])
+check('2. ...whatever that is', abs(Q.ask('a')[0] - (Q.alone('a') + 7.0)) < 1e-6, Q.ask('a')[0])
+
+# ---- 3
+for room, want in ((1.0, {'b'}), (2.0, set())):
+    Q = two(0.0, only=one, gate={(8.0, -20.0, 20.0): room})
+    Q.pen, Q.cu, Q.off_grid = True, {}, {}
+    Q.set_('b', Q.ask('b'))
+    w = Q.ask('a')
+    check(f'3. a passage with room for {room:.0f}: ' + ('the other bus\'s lane there is put off' if want else 'both go through'), w is not None and Q.in_way('a', w) - (set(Q.meetings('a', w)) - want) == want, (w and w[0], Q.in_way('a', w)))
+
+# ---- 4
+Q = two(8.0, only=one)
+Q.pen, Q.cu, Q.off_grid = True, {}, {}
+Q.set_('b', Q.ask('b'))
+A = Q.sides[0]
+pad, U = (5.5, 1.0), [A.xy(int(c)) for c in A.edge]
+goal = OS.Goal('F', np.zeros(len(U)), None, Q.gap_of['a'], lambda i: [pad], None, 0.0, [])
+Q.others['p'] = types.SimpleNamespace(goal=goal, side=A)
+got, line = Q.meets_from('p'), Q.between('b', Q.way['b'])[0][1]
+
+
+def meet(u, p, a, b):
+    """do the straights u-p and a-b meet: the two places along them, solved for"""
+    M = np.array([[p[0] - u[0], a[0] - b[0]], [p[1] - u[1], a[1] - b[1]]])
+    if abs(np.linalg.det(M)) < 1e-12:
+        return False
+    s_, t_ = np.linalg.solve(M, [a[0] - u[0], a[1] - u[1]])
+    return 0 <= s_ <= 1 and 0 <= t_ <= 1
+
+
+got[[u == tuple(line[0]) for u in U]] = 0.0            # (from the very point the lane leaves by: its copper stands there)
+want = np.array([meet(u, pad, *line) and u != tuple(line[0]) for u in U])
+check('4. a party to a pad close by pays the other bus\'s lane from every edge point whose straight way there meets it', want.any() and not want.all() and np.array_equal(got > 0, want)
+      and set(got[want]) == {Q.p['b']}, [(u, float(g), bool(v)) for u, g, v in zip(U, got, want) if (g > 0) != v][:5])
+
+# (a lane that goes round the part runs along the very edge the party leaves by: across its last step, whichever way it runs)
+i, j = A.ni - 1, A.nj // 2
+c = i * A.nj + j
+e, out = int(np.flatnonzero(A.edge == c)[0]), (A.xy(c)[0] + 3.0, A.xy(c)[1])
+goal = OS.Goal('F', np.zeros(len(U)), None, Q.gap_of['a'], lambda q: [(A.xy(int(A.edge[q]))[0] + 0.1, A.xy(int(A.edge[q]))[1]), out], None, 0.0, [])
+Q.others['p'] = types.SimpleNamespace(goal=goal, side=A)
+w = (0.0, None, None, None, [(0, c - 2 * A.nj), (0, c - A.nj), (0, c)], (0, e))
+got = []
+for y0, y1 in ((-1.0, 1.0), (1.0, -1.0)):
+    run = np.array([[A.xy(c)[0], A.xy(c)[1] + y0, A.xy(c)[0], A.xy(c)[1] + y1]])
+    Q._laid = {'F': (run, np.zeros(1, int), ['b'])}
+    got.append((set(Q.meetings('p', w)), bool(Q.meets_from('p')[e]), set(Q.meetings('p', (*w[:4], [(1, c - A.nj)] + w[4][1:], w[5])))))
+check('4. ...and a lane round the part, along the edge it leaves by, lies across its way out', got == [({'b'}, True, {'b'})] * 2, got)
+Q._laid = None
+
+# ---- 5
+Q = two(8.0, only=one)
+Q.pen, Q.cu, Q.off_grid = True, {}, {}
+w = Q.ask('a')
+Q.set_('a', w)
+(L, pts), = Q.between('a', w)
+mid, d = (pts[0] + pts[1]) / 2, np.array([0.0, 0.6])
+for what, net, layer, at, want in (('across it', 9, 'F', mid, {'a'}), ('of its own net', 1, 'F', mid, set()), ('on another layer', 9, 'B', mid, set()), ('beside it', 9, 'F', mid + (0.0, 2.0), set())):
+    pad = OS.Pad(('pad', what), net, [(0.0, None, None, None, tuple(at + d), ())], layer, tuple(at - d), [], 0.2)
+    Q.others[pad.key], Q.p[pad.key] = pad, 3.0
+    track = [(tuple(at - d), tuple(at + d))]
+    Q.lines[layer][pad.key] = (net, track)
+    got = Q.ways_over(pad.key, layer, track), Q.tracks_over('a', L, pts), Q.in_way('a', w), Q.beside((), (), 'a', (), (L, pts))
+    del Q.lines[layer][pad.key], Q.others[pad.key]
+    p_ = {pad.key} if want else set()
+    check(f'5. a pad\'s track {what}: ' + ('each is in the other\'s way, at its count' if want else 'neither is'), got == (want, p_, p_, 3.0 if want else 0), got)
+
+# (a pad on one leg of a pair: the other leg is no way across either)
+lane, was = Q.lanes['a'], Q.second
+Q.lanes['a'] = types.SimpleNamespace(legs=2, net=1, leg=types.SimpleNamespace(net=2, key='a2'), key='a')
+Q.second = lambda k, w: [pts + (0.0, 0.3)]
+got = {}
+for leg, net in ((0, 1), (1, 2)):
+    for what, a_, b_ in (('from its own side', mid + (0.0, -0.6 if not leg else 0.9), mid + (0.0, 0.0 if not leg else 0.3)), ('across the other', mid + (0.0, 0.9 if not leg else -0.6), mid + (0.0, -0.1 if not leg else 0.4))):
+        h = OS.Hang(('pad', what), net, [], 'F', tuple(a_), [], 0.2, 'a', leg, 0, {})
+        Q.others[h.key] = h
+        got[leg, what] = Q.ways_over(h.key, 'F', [(tuple(a_), tuple(b_))])
+        del Q.others[h.key]
+# (...nor passes before the tips where the pair comes out, on its layer: its way between the parts, drawn taut along the part's edge, says nothing of that)
+w = Q.way['a']
+s_, (pts_, _v) = lane.ends[0][0], w[2][0]
+tip = np.array(s_.xy(pts_[-1][1]), float)
+Q.lanes['a'] = types.SimpleNamespace(legs=2, net=1, ends=[lane.ends[0]], leg=types.SimpleNamespace(net=2, key='a2', ends=[lane.ends[0]]), key='a', out=[lambda c: (0.0, 1.2)])
+Q.way['a'] = (*w[:5], {**w[5], 'leg': ([w[2][0]],)})
+Q.second = lambda k, w: []
+Q.bar, tips = 0.2, {}
+for leg, net in ((0, 1), (1, 2), (0, 9)):
+    for what, dy, L in (('before the tips', 0.3, w[1][0]), ('past where they turn', 1.6, w[1][0]), ('on another layer', 0.3, 'B' if w[1][0] == 'F' else 'F')):
+        k = ('pad', what)
+        Q.others[k] = OS.Hang(k, net, [], L, tuple(tip + (-2.0, dy)), [], 0.2, 'a', leg, 0, {}) if net != 9 else OS.Pad(k, net, [], L, tuple(tip + (-2.0, dy)), [], 0.2)
+        ls = [(tuple(tip + (-2.0, dy)), tuple(tip + (2.0, dy)))]
+        Q.lines[L][k] = (net, ls)
+        tips[net, what] = Q.before(k, L, ls), Q.shut_out('a', Q.way['a'])
+        if net != 9:
+            tips[net, 'a via', what] = Q.on_tip(k, tip + (0.0, dy), (0.2, 0.3, 0.35, 0.6)), Q.on_tip(k, tip + (0.4, dy), (0.2, 0.3, 0.35, 0.6))
+        del Q.lines[L][k], Q.others[k]
+check('5. ...nor before the tips where the pair comes out, on its layer: a pad of the pair\'s own, for the leg it does not hang on; another\'s, which the pair puts off as well',
+      all(got == ({'a'} if what == 'before the tips' else set(), {('pad', what)} if what == 'before the tips' and net == 9 else set())
+          for (net, *kind), got in tips.items() if len(kind) == 1 for what in kind), tips)
+check('5. ...and its via stands clear of there, on whatever layer', all(got == (what != 'past where they turn', False) for (net, *kind), got in tips.items() if len(kind) == 2 for what in kind[1:]), tips)
+Q.way['a'] = w
+Q.lanes['a'], Q.second = lane, was
+check('5. ...a pad that hangs on one leg of a pair comes to it from its own side, not across the pair\'s other leg', got == {(0, 'from its own side'): set(), (0, 'across the other'): {'a'},
+      (1, 'from its own side'): set(), (1, 'across the other'): {'a'}}, got)
+
+# ---- 6
+u, n_ = (pts[1] - pts[0]) / np.hypot(*(pts[1] - pts[0])), np.array([-(pts[1] - pts[0])[1], (pts[1] - pts[0])[0]]) / np.hypot(*(pts[1] - pts[0]))
+BARS = (0.2, 0.3, 0.35, 0.6)
+ON = [(A, BARS, np.array([A.xy(i * A.nj)[0] for i in range(A.ni)]), np.array([A.xy(j)[1] for j in range(A.nj)]))]
+for what, net, at, want in (('nearer it than a lane may pass', 9, mid + 0.34 * n_, True), ('a hair farther', 9, mid + 0.36 * n_, False), ('of its own net', 1, mid, False),
+                            ('past its end', 9, pts[1] + 0.36 * u, False)):
+    for kind in ('at the pad a ball goes to', 'a pad\'s own'):
+        if kind == 'a pad\'s own':
+            k, w2 = ('pad', 'V'), (0.0, (), None, None, None, None, 0)
+            Q.others[k] = OS.Pad(k, net, [(0.0, None, None, None, tuple(at), ())], 'B', tuple(at + (0.0, 9.0)), ON, 0.2)
+        else:
+            k, w2 = 'V', (0.0, (), 0, None, (), None)
+            end = [tuple(at)], tuple(at)
+            Q.others[k] = OS.Agent(k, net, A, [], goal=OS.Goal('B', np.zeros(len(U)), None, Q.gap_of['a'], None, end, 1.0, ON))
+        Q.p[k], Q.off_vias[k] = 3.0, Q.alone_at(k, w2)
+        got = Q.off_vias[k][0][1], Q.in_way('a', w), Q.beside((), (), 'a', (), (L, pts)), 'a' in Q.in_way(k, w2)
+        del Q.off_vias[k], Q.others[k]
+        check(f'6. a via on no lattice, {kind}, {what} on another layer: ' + ('each is in the other\'s way, at its count' if want else 'neither is'),
+              got == (0.35, {k} if want else set(), 3.0 if want else 0, want), got)
+# (a pair's second leg passes too near where the first does not)
+k = 'V'
+Q.others[k] = OS.Agent(k, 9, A, [], goal=OS.Goal('B', np.zeros(len(U)), None, Q.gap_of['a'], None, ([tuple(mid + 0.7 * n_)] * 2, tuple(mid + 0.7 * n_)), 1.0, ON))
+Q.p[k], Q.off_vias[k] = 3.0, [(tuple(mid + 0.7 * n_), 0.35)]
+got = Q.beside((), (), 'a', (), (L, pts, (None, True), None)), Q.beside((), (), 'a', (), (L, pts, (None, True), pts + 0.4 * n_))
+check('6. ...or of a pair\'s second leg alone', got == (0, 3.0), got)
+Q.set_('a', w)
+Q.others[k] = OS.Agent(k, 9, A, [], goal=OS.Goal('B', np.zeros(len(U)), None, Q.gap_of['a'], None, ([tuple(mid)], tuple(mid)), 1.0, ON))
+Q.set_(k, (0.0, (), 0, None, (), None), [])
+there = k in Q.off_vias
+Q.off(k)
+check('6. ...it stands there as long as the party is laid so', there and k not in Q.off_vias)
+
+# ---- 7
+def lay(Q):
+    Q.log = lambda *a, **k: None
+    return Q.run()
+
+
+DEAR = (12.0,) * 3
+got = {}
+for what, kw in (('cross on two layers', {'b_y': 8.0, 'dive': DEAR}), ('cross on one, by a dive', {'b_y': 8.0, 'only': {'a': ('F',), 'b': ('F',)}}), ('part', {'b_y': -8.0, 'dive': DEAR})):
+    Q = two(**kw)
+    got[what] = lay(Q), len(set(on(Q).values())), Q.kept_apart(0.2)
+check('7. two of two buses whose ways cross, laid on two layers, are both kept to them', got['cross on two layers'] == (True, 2, {'a', 'b'}), got)
+check('7. ...laid on one, where one dives, they are not: their layers keep nothing apart', got['cross on one, by a dive'] == (True, 1, set()), got)
+check('7. ...nor two whose ways part', got['part'] == (True, 1, set()), got)
+Q = two(8.0, dive=DEAR)
+lay(Q)
+check('7. ...nor two of which one is laid by no bus\'s solve', Q.kept_apart(0.2, {'b'}) == set(), Q.kept_apart(0.2, {'b'}))
+out_of_order, Q.crossed = Q.crossed, lambda: [('a', 'c')]
+check('7. ...nor one out of order with a lane of its own bus on the layer they share: one of the two has to leave it', Q.kept_apart(0.2) == {'b'}, Q.kept_apart(0.2))
+Q.crossed = out_of_order
+Q.gap_of['a'].bus = Q.gap_of['b'].bus
+check('7. ...nor two of one bus', Q.kept_apart(0.2) == set(), Q.kept_apart(0.2))
+# (side by side on two layers, never crossing: by how near)
+Q = two(-8.0, dive=DEAR, only={'a': ('F',), 'b': ('B',)})
+lay(Q)
+near = min(float(OB.to_line(p, q).min()) for p, q in ((Q.whole_line('a')[0], Q.whole_line('b')[0]), (Q.whole_line('b')[0], Q.whole_line('a')[0])))
+check('7. ...two side by side by how near each other they come', Q.kept_apart(near - 0.01) == set() and Q.kept_apart(near + 0.01) == {'a', 'b'}, near)
+# (inside a lattice: a's run on its second layer passes over b's, though the two part from the edge on)
+w = Q.way['a']
+its, of_b = w[2][0][0], [c for r, c in Q.way['b'][2][0][0] if r == Q.way['b'][2][0][0][-1][0]]
+Q.way['a'] = (*w[:2], [([(0, its[0][1])] + [(1, c) for c in of_b[:1] + [c for _r, c in its]], its[0][1]), *w[2][1:]], *w[3:])
+check('7. ...and two of which one runs over the other inside a lattice', Q.kept_apart(min(0.05, near - 0.01)) == {'a', 'b'}, near)
+R = types.SimpleNamespace(routes={}, occ={}, vias={}, resv=types.SimpleNamespace(match={}), ver=0, coupled={}, let={}, told=None, kept_apart=frozenset({'a'}), lat=types.SimpleNamespace(back=lambda v: None))
+kept = FL.state(R)
+R.kept_apart = frozenset()
+FL.restore(R, kept)
+check('7. ...the source array takes them along in its state', R.kept_apart == {'a'}, R.kept_apart)
+
+print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
+sys.exit(1 if BAD else 0)

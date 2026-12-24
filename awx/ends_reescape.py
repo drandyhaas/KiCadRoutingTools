@@ -282,9 +282,9 @@ if not cands:
     for p_ in pcb0.footprints[sref].pads:
         balls_[p_.net_id] = balls_.get(p_.net_id, 0) + 1
     fixed_ = {i_ for i_, n_ in balls_.items() if n_ > 1}
-    gj_ = os.path.join(awx_settings.get('GROUP_ENDS') or '', 'group.json')
-    if awx_settings.get('GROUP_ENDS') and os.path.isfile(gj_):
-        theirs_ = {n_ for b_ in (json.load(open(gj_)).get('buses') or {}).values() for n_ in (b_.get('state') or ())}
+    if awx_settings.get('GROUP_ENDS'):
+        import group_ends
+        theirs_ = group_ends.every_net(awx_settings.get('GROUP_ENDS'))
         fixed_ |= {v_[0] for k_, v_ in byname.items() if k_ in theirs_ and v_[0] not in run_ids}
     movable_ -= fixed_
     pcb2 = copy.copy(pcb0)
