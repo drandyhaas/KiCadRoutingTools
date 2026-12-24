@@ -1963,9 +1963,9 @@ the nets between a BALL ARRAY and another part:
 
 - another ball array sharing 8 nets or more (a memory bus first, then the larger);
 - a ROW PART (a QFN, a fine-pitch connector or FFC) no track passes between the
-  pads of at the chain's sizes -- its lanes must arrive in its pins' order. The row
-  parts off one face of the source are ONE GROUP BUS (`U1:U4+U3`) when one of them
-  has 8 nets or more, each other 4 or more. A coarse-pitch connector (a track
+  pads of at the chain's sizes -- its lanes must arrive in its pins' order. Each row
+  part is a bus of its own: off one face of the source those of 4 nets or more when
+  one of them has 8 or more. A coarse-pitch connector (a track
   passes between its pins) and a two-sided edge connector (fingers on both faces)
   are the router's.
 
