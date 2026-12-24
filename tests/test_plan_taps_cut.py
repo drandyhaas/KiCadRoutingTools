@@ -40,6 +40,12 @@ process on the parsed board, the knobs in the environment as the step reads them
    for every such sliver laid one of thirty-five millimetres for a gap of four, across the one corridor of a net
    the plan does not see.
 
+9. KICAD_PLAN_TAPS_CUT=3 -- the pocket of check 1 with nothing under the pad, plated pads of the net in both its pours: a
+   via in the pad is clear of every route.
+   The plan lays it: an island needs its way whoever lays it, and the router's search asked KiCad's fill for each.
+10. KICAD_PLAN_TAPS_CUT=3 -- the same pad, its net poured on an inner layer in two places, one an islet round the pad that
+   no copper of the net joins to the rest: a via onto the islet joins nothing. The way goes on to the net's body.
+
 The lines that say "knob off", check 2's level 2 (which lays nothing on that board) and check 6 are the controls:
 they hold on a tree without the knobs too. Every other line names a knob and fails there, the knob being read by
 nothing.
@@ -349,6 +355,26 @@ with tempfile.TemporaryDirectory() as td:
     taps, routes, lines = plan(p8, ['S', 'T'])
     check('8. knob off: no join is asked', not [k for k in taps if k.endswith(' piece')]
           and not [ln for ln in lines if 'off its main body' in ln], f'{sorted(taps)}')
+
+    # ---- 9. an island with a place of its own for a via; 10. a pour in many places, one an islet
+    pads_ = [(r_, x, y, n_, 'th', 0.8, 0.8) if r_ in ('G1', 'G2') else (r_, x, y, n_, k_, sx, sy)
+             for r_, x, y, n_, k_, sx, sy in pocket()[0] if r_ != 'WB']
+    p9 = os.path.join(td, 'own_place.kicad_pcb')
+    write_board(p9, pads_, pocket()[1])
+    taps, routes, lines = plan(p9, ['S', 'T'], FRONT, KICAD_PLAN_TAPS_CUT=3)
+    tracks9, vias9 = taps.get('G at P.1', ([], []))
+    check('9. KICAD_PLAN_TAPS_CUT=3: a pad cut off with a place for a via clear of every route: the plan lays it, and '
+          'the route across the mouth stays', len(vias9) == 1 and dist(vias9[0], (10.0, 10.0)) < 1.0
+          and routes['S'] == ([(7.0, 10.9, 13.0, 10.9, 'F.Cu')], []), f'{tracks9}, {vias9}; S {routes["S"]}')
+    p10 = os.path.join(td, 'islet.kicad_pcb')
+    write_board(p10, pads_, [('G', 'F.Cu', FULL), ('G', 'In2.Cu', [(8.0, 8.0), (12.0, 8.0), (12.0, 11.5), (8.0, 11.5)]),
+                             ('G', 'In2.Cu', [(2.0, 14.0), (18.0, 14.0), (18.0, 18.0), (2.0, 18.0)])])
+    taps, routes, lines = plan(p10, ['S', 'T'], FRONT, KICAD_PLAN_TAPS_CUT=3)
+    tracks10, vias10 = taps.get('G at P.1', ([], []))
+    ends10 = {(x, y) for x1, y1, x2, y2, _L in tracks10 for x, y in ((x1, y1), (x2, y2))} | set(vias10)
+    check('10. KICAD_PLAN_TAPS_CUT=3: a pour in many places: the pad\'s way ends on ground or copper joined to its net, past '
+          'the route that cut it off, not on the islet of its own pour a via beside it would reach',
+          bool(vias10) and max((y for _x, y in ends10), default=0.0) > 11.2, f'{tracks10}, {vias10}')
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -1227,9 +1227,9 @@ it means taking a route up, which could not always be put back -- the board ship
 pad. With the variable set the plan judges its own routes after its rounds, by the plane step's reading of the
 fill, and runs its rounds again from what it gives, a pass at a time:
 
-- `1` -- an island of pads the pour joined before the plan, with no via and no place left for one that keeps the
-  spacing from every route, is given a via to another layer its net pours on (an inner one first), and the routes
-  give way to it. An island that has such a place is left to the router's search, as without the plan.
+- `1` -- an island of pads the pour joined before the plan, with no via, is given a way to its net's body: the pieces
+  of its pours that copper of its joined pads stands in, or that copper. The cheaper of two that keep the spacing from
+  every route: a track of up to 2 mm on its own layer, or a via to another layer its net pours on (an inner one first). Where there is none, a via, and the routes give way to it.
 - `2` -- also an island no pour joined before the plan (a pad an earlier step left with a stub and no via).
 - `3` -- the same, read off the fill that is sure to be made (no channel thinner than the fill's least width
   credited), and more: a via the plan gave a pad that the plan's own routes then fenced off its pour (a

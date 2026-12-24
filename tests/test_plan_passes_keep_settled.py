@@ -114,8 +114,9 @@ def main():
             check(f'2. {tag}: every net is planned after the later passes, every supply pad asked for has its via',
                   rep['planned'] == n and rep['taps']['kept'] == rep['taps']['asked'] > 0,
                   f"{rep['planned']} of {n} net(s), {rep['taps']['kept']} of {rep['taps']['asked']} via(s)")
-            check(f'3. {tag}: no later pass takes as many placings as there are nets, none leaves a route',
-                  len(placed) > 1 and all(m < n and not left for _w, m, left in placed[1:]), f'(waited, placings, left) {placed[1:]}')
+            check(f'3. {tag}: no later pass takes as many placings as there are routes, none leaves one',
+                  len(placed) > 1 and all(m < n + rep['taps']['kept'] and not left for _w, m, left in placed[1:]),
+                  f"(waited, placings, left) {placed[1:]}, {n} nets and {rep['taps']['kept']} supply pads")
         # (the first pass stopped at the first round that is worse than one before it)
         path = os.path.join(td, 'short.kicad_pcb')
         write(path, 2, 28, 14, 22, 16)
