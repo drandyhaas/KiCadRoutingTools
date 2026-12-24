@@ -11,7 +11,9 @@ An array of 6 x 6 balls on the front; eight resistors in a line, 1.0 mm apart bu
 2. the row on the BACK: one part of the one search, each lane with both its ends, flat at the row or by a via past its pad and never in one; the parts' other pads
    not shut in; two lanes that are a pair end side by side; the plan names real parts alone; the field without a violation;
 3. the whole step on it: every net joined, no violation, nothing walled in;
-4. the control: the same row on the FRONT, the lanes' way free: no via at all.
+4. the control: the same row on the FRONT, the lanes' way free: no via at all;
+5. the frame's box of a part of a row whose lane ends at the row's end, beside another part of it, grows by how far that end stands off the ROW: by its distance from its own
+   pads it lay across the way of the lanes along the row.
 """
 import contextlib
 import io
@@ -35,6 +37,8 @@ sys.path[:0] = [os.path.join(ROOT, 'tests'), os.path.join(ROOT, 'py_router'), AW
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 from run_utils import evidence  # noqa: E402
 import part_rows as PT  # noqa: E402
+
+import whole_frame as WF  # noqa: E402
 
 BAD, NCHK = [], [0]
 N, PITCH, UX, UY = 6, 0.8, 18.0, 12.0
@@ -216,6 +220,10 @@ with tempfile.TemporaryDirectory() as td:
             check('4. the row on the array\'s own layer, the way free: no via', n_via == 0, at_o)
         else:
             check('3. on the other face: one via a lane, no more', n_via == len(names), at_o)
+
+row = {n: (2.0 * n, 0.0, 2.0 * n + 1.0, 1.0) for n in range(3)}
+grew = {n: round(row[n][0] - WF.grown(row[n], [end], row.values())[0], 6) for n, end in enumerate([(-0.2, 0.3), (-0.2, 0.8), (4.5, -0.9)])}
+check('5. the box of each part of a row grows by how far its lane\'s end stands off the row', grew == {0: 0.2, 1: 0.2, 2: 0.9}, grew)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

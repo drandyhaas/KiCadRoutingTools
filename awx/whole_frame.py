@@ -69,9 +69,11 @@ def box_of(pcb, ref):
             max(p.global_x for p in ps), max(p.global_y for p in ps))
 
 
-def grown(b, pts):
-    """the pad box b grown by how far outside it the terminals pts sit: their median distance, read off the board"""
-    d = [max(b[0] - x, x - b[2], b[1] - y, y - b[3]) for (x, y) in pts]
+def grown(b, pts, among=()):
+    """the pad box b grown by how far outside it the terminals pts sit: their median distance, read off the board. `among` the boxes of all the parts it is one of, where the
+    lanes go to several: a terminal of its own that stands nearer another of them is that one's distance out. (In a row of resistors the second one's lane ends at the row's end,
+    beside the first: read from its own pads, 3 mm off, its box grew by that on every side, and the five lanes along the row changed layer twice to pass it)"""
+    d = [min(max(q[0] - x, x - q[2], q[1] - y, y - q[3]) for q in (b, *among)) for (x, y) in pts]
     d = sorted(v for v in d if v > 0)
     # the median (numpy's own value: the middle, or the mean of the two middles) -- in python: called for every
     # cut tried, numpy's overhead on a few dozen values was a tenth of the work
@@ -1211,7 +1213,8 @@ def build(ctx, dest, _trunk=frozenset(), _cut=None):
     SB = grown(box_of(pcb, src), F.tooth.values())
     # (each destination part's pad box grown by its own lanes' berths; a GROUP of them, one destination: its box the
     # parts' copper's, its shape and order the group's walk -- Group)
-    F.DBs = {r: grown(box_of(pcb, r), [F.bend[n] for n in F.M if F.dest_of[n] == r]) for r in dests}
+    _raw = {r: box_of(pcb, r) for r in dests}
+    F.DBs = {r: grown(_raw[r], [F.bend[n] for n in F.M if F.dest_of[n] == r], _raw.values()) for r in dests}
     _sraw = box_of(pcb, src)
     # (...and ONE ROW PART a group of one: a lane to its far row may run UNDER it, on a layer its pads leave open,
     # to a via at its berth -- Group's 'under' way -- where the part's box alone sends it round the part's end)
