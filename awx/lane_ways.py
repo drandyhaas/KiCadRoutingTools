@@ -234,15 +234,13 @@ class Ways:
                 n = max(1, int(math.ceil(np.hypot(*(b - a)) / 0.1)))
                 got.append(a + (b - a) * (np.arange(n) / n)[:, None])
             return np.concatenate(got)
-        t = np.arange(24) * math.pi / 12
-        ring = np.stack([np.cos(t), np.sin(t)], 1)
-        for at, r, _off, _turn in B.cores(k):
-            if len(at) == 4:
-                out.append(round_(np.array(at)[[0, 2, 3, 1]]))
-            else:
-                a, b = np.array(at[0]), np.array(at[-1])
-                n = max(1, int(math.ceil(math.hypot(*(b - a)) / 0.1))) if len(at) > 1 else 0
-                out.append(np.concatenate([a + (b - a) * i / max(n, 1) + r * ring for i in range(n + 1)]))
+        for at, r, _off, turn in B.cores(k):
+            n, at = len(at), np.array(at)
+            if n == 2:
+                turn = math.atan2(*(at[1] - at[0])[::-1])
+            # (an arc round each of its corners in turn, none where they are square; and what runs straight between them)
+            a = turn + {4: math.pi, 2: math.pi / 2, 1: 0.0}[n] + (np.arange(n)[:, None] + (np.linspace(0, 1, 24 // n + 1) if r > 1e-9 else np.zeros(1))) * 2 * math.pi / n
+            out.append(round_((at[:, None] + r * np.stack([np.cos(a), np.sin(a)], -1)).reshape(-1, 2)))
         out = [p for p in out if not closed(p)] + [round_(a) for a in areas]
         return [p for p in out if (p.max(0) > self.lo).all() and (p.min(0) < self.hi).all()]
 

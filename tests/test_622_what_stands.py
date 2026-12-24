@@ -17,7 +17,8 @@ On a made board, points all over it:
 5. the copper of the nets left out is left out;
 6. the audit names a via in an area that keeps vias off;
 7. whose copper keeps a via off a place is the same answer: every net of the things that stand nearer than they ask, 0 the
-   board's own; the nets of what was laid since, and a hole's only where holes are asked for."""
+   board's own; the nets of what was laid since, and a hole's only where holes are asked for;
+8. how much nearer a lane could come (spare, which the search and the solve count lanes by) is the same measure: a pad's round corners shut nothing beyond them."""
 import contextlib
 import io
 import math
@@ -113,6 +114,12 @@ check('4. a pad\'s own clearance is said', near((11, 5.6), 'F.Cu')[('pad', 'Q1.5
 hole = near((11, 8.7), 'F.Cu')
 check('4. ...and what the wall of a hole with no copper asks', hole[('hole', 'Q1.')][0] == 0.2 and hole[('hole', 'Q1.')][1] > 0, hole)
 check('5. the nets left out are left out', ('pad', 'Q1.2') not in near((8, 5), 'F.Cu', but={2}) and ('pad', 'Q1.2') in near((8, 5), 'F.Cu', but={1}))
+
+q = np.array([(rng.uniform(0.3, 19.7), rng.uniform(0.3, 15.7)) for _ in range(3000)])
+got = B.spare(q)[0]
+want = np.array([[min([d[0] - more for _k, _n, _i, _on, d, more in B.each(p, L)] + [-float(B.rim.off(p[None])[0]) - (EDGE - CLR)]) - (TRK / 2 + CLR) for L in B.layers] for p in q])
+near_ = want < 0.25
+check('8. the room beside a thing is counted off the outline the audit measures', near_.sum() > 500 and np.abs(got - want)[near_].max() < 1e-9, float(np.abs(got - want)[near_].max()))
 
 ctx = SimpleNamespace(cfg=GridRouteConfig(via_size=0.4, via_drill=0.2, clearance=CLR, track_width=TRK, grid_step=0.05, layers=['F.Cu', 'B.Cu']), pairs={}, pcb=pcb,
                       base_segments=pcb.segments, base_vias=pcb.vias, byname={'A': (1,)}, net_key=lambda s: s)

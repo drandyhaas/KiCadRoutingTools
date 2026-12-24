@@ -286,7 +286,7 @@ for who_, on_, at_, lo_, hi_ in zip(_pads.pads, _pads.on, _pads.at.tolist(), *(b
     if BX0 < at_[0] < BX1 and BY0 < at_[1] < BY1:
         # (a round pad or hole: the cross that covers it, not its box's square -- corridor.round_cover)
         ISL.setdefault((ISLAND[who_], frozenset(F(L) for L, y_ in zip(LNAME, on_) if y_)), []).extend(
-            _cor.round_cover(*at_[:2], (hi_[0] - lo_[0]) / 2, (hi_[1] - lo_[1]) / 2) if at_[7] > 0 else [(*lo_, *hi_)])
+            _cor.round_cover(*at_[:2], (hi_[0] - lo_[0]) / 2, (hi_[1] - lo_[1]) / 2) if at_[6] > max(at_[2:4]) - 1e-9 else [(*lo_, *hi_)])
 # ...and the board's KEEP-OUT areas -- the rule areas with tracks not allowed and the mask artwork, no copper but no
 # lane's way on their layers -- each an island on those layers, in the pieces a lane goes round
 # (whole_passages.keepout_pieces), grown from the copper clearance to the area's own where it has one
