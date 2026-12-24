@@ -19,6 +19,12 @@ lower pour's grid -- builds, and its gap is kept up to that edge (a split
 plane's islands side by side raised in the grow before); a teardrop is given
 way to as its outline, with no model of its own; and a long chain of
 priorities builds without recursing.
+
+And what the higher pour keeps ends at a row of foreign vias it cannot pass:
+the piece beyond hangs on nothing, KiCad takes it away and the lower pour
+fills there. Its cells touched those of the piece this side, so both counted
+as kept and the lower pour lost all that ground (`via_row`; held against
+KiCad's own fill of the same boards where there is a KiCad).
 """
 import os
 import sys
@@ -64,7 +70,76 @@ def joined(pcb, z, a, b):
     return ca == cb
 
 
+#: (pitch of the vias, their y offset, their tilt): at a clearance of 0.2 mm (a net class's where a board has no project) a
+#: via keeps the pour 0.425 from its centre: gaps of 0.04-0.09 mm, which KiCad does not pour at a least width of 0.1, and
+#: of 0.103 (its ground parts there as it is deflated, and the inflate joins it again) and 0.11-0.16, which it does
+ROWS = [(p, o, t) for p in (0.89, 0.91, 0.93, 0.94, 0.953, 0.96, 0.98, 1.01) for o in (0.0, 0.013, 0.37) for t in (0.0, 0.13, 0.7071)]
+#: gaps of 0.095-0.099 mm, which KiCad pours or not as the polygons of its knock-outs happen to lie
+DOUBTFUL = [(p, o, t) for p in (0.945, 0.947, 0.949) for o in (0.0, 0.37) for t in (0.0, 0.13, 0.26, 0.7071)]
+
+
+def via_row(pitch, offset, tilt):
+    """the vias (0.45, net 3) of a row across LOW and past it, round x = 5: an upper pour over all of LOW is parted by it
+    where it cannot pass between two of them"""
+    from kicad_parser import Via
+    return [Via(x=5.0 + tilt * (k * pitch - 2.0), y=-1.0 + offset + k * pitch * (1 - tilt * tilt) ** 0.5, size=0.45,
+                drill=0.2, layers=['F.Cu', 'B.Cu'], net_id=3) for k in range(12)]
+
+
+def kicad_fills_beyond(rows):
+    """[does KiCad fill the LOWER pour at (8, 2)?] of a board a row, or None without a KiCad"""
+    import tempfile
+    from kicad_exact_fill import find_kicad_python, refill_islands
+    from shapely.geometry import Point, Polygon
+    if not find_kicad_python():
+        return None
+    out = []
+    with tempfile.TemporaryDirectory(prefix='via_row_') as td:
+        for n, row in enumerate(rows):
+            f = os.path.join(td, f'{n}.kicad_pcb')
+            z = lambda net, pr, pts: (                                                      # noqa: E731
+                f'(zone (net "{net}") (layer "F.Cu") (hatch edge 0.5) (priority {pr}) (connect_pads yes (clearance 0.2)) '
+                f'(min_thickness 0.1) (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.2)) (polygon (pts '
+                + ' '.join(f'(xy {x + 20} {y + 20})' for x, y in pts) + ')))')
+            p = lambda ref, net, x, y: (                                                    # noqa: E731
+                f'(footprint "t:{ref}" (layer "F.Cu") (at {x + 20} {y + 20}) (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS")) '
+                f'(pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu") (net "{net}")))')
+            with open(f, 'w', encoding='utf-8') as fh:
+                fh.write('(kicad_pcb (version 20260206) (generator "t") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) '
+                         '(2 "B.Cu" signal) (25 "Edge.Cuts" user) (5 "F.SilkS" user)) (setup (pad_to_mask_clearance 0)) '
+                         + ' '.join(f'(via (at {v.x + 20} {v.y + 20}) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net "T"))' for v in row)
+                         + p('U1', 'S', 2.0, 2.0) + p('U2', 'G', 9.7, 3.7)
+                         + '(gr_rect (start 15 15) (end 40 35) (stroke (width 0.05) (type default)) (fill no) (layer "Edge.Cuts")) '
+                         + z('G', 0, LOW) + z('S', 1, [(-0.5, -0.5), (9.0, -0.5), (9.0, 4.5), (-0.5, 4.5)]) + ')')
+            got = refill_islands(f)
+            assert got, f"KiCad gave no fill of {f}"
+            out.append(any(Polygon(q).buffer(0).contains(Point(28, 22)) for q in got.get(('G', 'F.Cu'), []) if len(q) > 2))
+    return out
+
+
+def test_via_row():
+    low, over = zone(1, 0, LOW), zone(2, 1, [(-0.5, -0.5), (9.0, -0.5), (9.0, 4.5), (-0.5, 4.5)])
+    low.clearance = over.clearance = 0.2
+
+    def filled(row):
+        pcb = board([low, over], pads=[pad(2, 2.0, 2.0), pad(1, 9.7, 3.7)])
+        pcb.vias = via_row(*row)
+        return bool(ZoneFillModel(pcb, low).query_component(8.0, 2.0))
+    said = [filled(row) for row in ROWS]
+    want = [p < 0.95 for p, _o, _t in ROWS]
+    assert said == want, "the lower pour beyond a row of vias the upper one cannot pass: " + str(
+        [(row, 'filled' if a else 'taken for the upper pour\'s') for row, a, b in zip(ROWS, said, want) if a != b])
+    sure = [row for row in DOUBTFUL if filled(row)]
+    assert not sure, f"ground the lower pour has only where KiCad's polygons happen to lie so: {sure}"
+    some = slice(None, None, 4)
+    kicad = kicad_fills_beyond([via_row(*row) for row in ROWS[some]])
+    assert kicad is None or kicad == want[some], f"KiCad fills otherwise: {list(zip(ROWS[some], kicad))}"
+    print(f"PASS: a piece of a higher pour that hangs on nothing beyond a row of vias gives its ground back ({len(ROWS)} rows"
+          + (", KiCad's fill the same)" if kicad else ')'))
+
+
 def main():
+    test_via_row()
     low = zone(1, 0, LOW)
     band = [(4.5, -1.0), (5.5, -1.0), (5.5, 5.0), (4.5, 5.0)]
 

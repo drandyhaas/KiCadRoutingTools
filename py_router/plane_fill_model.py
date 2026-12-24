@@ -2292,6 +2292,60 @@ class IslandFillModel(ZoneFillModel):
         self.ok = True
 
 
+def _closed_round_gaps(m, zone):
+    """The gaps between two ROUND knock-outs of `m` that KiCad is sure not to pour, as (x1, y1, x2, y2) from the edge of
+    one to the edge of the other: _bridge_round_pinches' own sum, each knock-out taken at its true radius. (KiCad's stands
+    up to 5 um further out, as its polygon happens to lie: a gap that hangs on that is not in the list.)"""
+    inc, r = m._inc, m._inc.er
+    box = (m.x0, m.y0, m.x0 + m.nx * m.cell, m.y0 + m.ny * m.cell)
+    ops = inc.index.query(*box) if inc.index is not None else inc.static_ops + [
+        op for k in m._copper.near(zone.net_id, zone.layer, box, _knock_reach(inc.guard_base, inc.nc, inc.hc) + inc.er)
+        for op in _foreign_ops(k, inc.guard_base, inc.nc, inc.hc, 0.0)]
+    discs = {}
+    for g, _x0, _y0, _x1, _y1, R in ops:
+        if g[0] == 's' and g[5]:
+            for at in ((round(g[1], 5), round(g[2], 5)), (round(g[3], 5), round(g[4], 5))):
+                discs[at] = max(discs.get(at, 0.0), R)
+    if len(discs) < 2:
+        return []
+    at, R = np.array(list(discs)), np.array(list(discs.values()))
+    step, out = 2.0 * (float(R.max()) + r), []
+    tiles = {}
+    for n, (i, j) in enumerate(np.floor(at / step).astype(int).tolist()):
+        tiles.setdefault((i, j), []).append(n)
+    for (i, j), its in tiles.items():
+        near = np.array([n for di in (-1, 0, 1) for dj in (-1, 0, 1) for n in tiles.get((i + di, j + dj), ())])
+        for n in its:
+            to = near[near > n]
+            d = np.hypot(*(at[to] - at[n]).T)
+            ra, rb = R[n] + r, R[to] + r
+            x = (d * d + ra * ra - rb * rb) / (2.0 * np.maximum(d, 1e-9))
+            # (some ground between the two, and the deflated ground parted there wider than the inflate rejoins)
+            shut = (d > R[n] + R[to]) & (d < ra + rb) & (ra * ra - x * x >= inc.er ** 2)
+            for k, dk in zip(to[shut].tolist(), d[shut].tolist()):
+                u = (at[k] - at[n]) / dk
+                out.append((*(at[n] + u * R[n]), *(at[k] - u * R[k])))
+    return out
+
+
+def _shut_cells(m, zone):
+    """[(i, j)] the cells of `m` that lie across a gap KiCad does not pour (_closed_round_gaps): no fill cell on one side
+    touches one on the other past them, by an edge or by a corner."""
+    out = set()
+    if getattr(m, '_inc', None) is None:    # (a conservative model, or KiCad's own fill)
+        return out
+    for x1, y1, x2, y2 in _closed_round_gaps(m, zone):
+        n = max(1, int(math.ceil(4.0 * math.hypot(x2 - x1, y2 - y1) / m.cell)))
+        was = None
+        for q in range(n + 1):
+            i, j = int((x1 + (x2 - x1) * q / n - m.x0) / m.cell), int((y1 + (y2 - y1) * q / n - m.y0) / m.cell)
+            out.add((i, j))
+            if was is not None and was[0] != i and was[1] != j:
+                out.update(((i, was[1]), (was[0], j)))
+            was = i, j
+    return [(i, j) for i, j in out if 0 <= i < m.nx and 0 <= j < m.ny]
+
+
 def _widest_fill(m):
     """The fill cells of `m`, and every strip of free cells that may be as
     wide as the min-thickness: one whose core falls between the samples is no
@@ -2363,6 +2417,11 @@ def _kept_fill(pcb_data, zone, m, widest=False):
     fill = _widest_fill(m) if widest else m.labels > 0
     if not fill.any():
         return None
+    # (Pieces either side of a gap of the via field touch by their cells; KiCad's are apart there, and it takes away the
+    # one that hangs on nothing else. Read as one, the pour below lost all the ground under it.)
+    shut = _shut_cells(m, zone)
+    if shut:
+        fill[tuple(np.array(shut).T)] = False
     mode = getattr(zone, 'island_removal_mode', 0) or 0
     if isinstance(m, IslandFillModel) or mode == 1:
         return fill
