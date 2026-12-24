@@ -303,7 +303,7 @@ def _plan_regions(config, layers, track, clearance, via, h, I0, J0, W, H, start=
 
 
 def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False, axis_steps=False, rg=None,
-           via_mover=False):
+           via_mover=False, art=False):
     """The copper of the nets `nets` on a grid (cell (i, j) of the window at ((I0 + i) h, (J0 + j) h)), each piece at
     the reach a track's centre keeps from it, per layer of `layers`: 0 free, a net's id (its own copper's reach
     alone), -1 two nets' reaches. A cell at EXACTLY the reach is free (the module's text: one reading): every reach
@@ -315,7 +315,12 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     `rg` (_Regions: the board's rule regions): a piece that stands in a region, and a cell that does, keep the
     region's clearance from one another, the cell's track at the width it is drawn at there (`via_mover`: the reach
     is a via's centre's, which is drawn at one size everywhere) -- each piece painted at the plain reach, then at the
-    wider one over the cells of each class that asks more of it."""
+    wider one over the cells of each class that asks more of it.
+    `via_mover`: a via stands in every layer, so copper on a layer the run does not route is painted too, on the first.
+    A DRAWN AREA IS COPPER INSIDE (check_drc.filled_graphic_shapes): its outline's strokes keep their reach as tracks do,
+    and every cell within it is the net's, as the base map holds it for a net not planned. Painted by its outline alone, a
+    supply's drawn area was open ground to every other planned net, and one laid a via in it. `art`, with `pads_only`:
+    the drawn copper too, which no route moves."""
     from routing_utils import GRID_TIE_EPS, axis_gap_cells
     nL = len(layers)
     G = lambda v: int(round(v / h))  # noqa: E731
@@ -405,6 +410,9 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
             mark(li, *win(x - R, y - R, x + R, y + R, r_), fn, nid, only)
             gaps(li, corners, r_, fn, nid, only)
 
+    # (a layer's index in the tables; for a via, a copper layer the run does not route is the first's)
+    rest = [L for L in getattr(getattr(pcb, 'board_info', None), 'copper_layers', None) or () if L not in layers] if via_mover else []
+    index = {**{L: 0 for L in rest}, **{L: li for li, L in enumerate(layers)}}
     wx0, wy0, wx1, wy1 = I0 * h, J0 * h, (I0 + W) * h, (J0 + H) * h
     near = lambda x, y, r: wx0 - r <= x <= wx1 + r and wy0 - r <= y <= wy1 + r  # noqa: E731
     for nid in nets:
@@ -414,9 +422,7 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
                 continue
             held = max(clearance, getattr(p, 'local_clearance', 0.0) or 0.0)
             r = held + track / 2.0
-            for li in range(nL):
-                if not _on(p.layers, layers[li]):
-                    continue
+            for li in sorted({li for L, li in index.items() if _on(p.layers, L)}):
                 if p.shape == 'circle':
                     disc(li, p.global_x, p.global_y, p.size_x / 2 + r, nid, held)
                 elif p.shape == 'oval':
@@ -432,11 +438,24 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
                 else:
                     rect(li, p.global_x, p.global_y, p.size_x, p.size_y, getattr(p, 'rect_rotation', 0.0) or 0.0, r,
                          nid, held)
+    if pads_only and not art:
+        return own
+    drawn = [s for s in pcb.segments if s.net_id in nets and s.layer in index and getattr(s, 'graphic', False)]
+    for s in drawn if pads_only else [s for s in pcb.segments if s.net_id in nets and s.layer in index]:
+        if near(s.start_x, s.start_y, 1.0) or near(s.end_x, s.end_y, 1.0):
+            capsule(index[s.layer], s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2 + r_t, s.net_id)
+    if drawn:
+        from check_drc import filled_graphic_shapes
+        from obstacle_map import filled_graphic_interior_runs
+        from routing_config import GridCoord
+        for sh in filled_graphic_shapes(pcb, drawn):
+            for i, j0, j1 in filled_graphic_interior_runs(pcb, GridCoord(h), sh).tolist():
+                j0, j1 = max(j0 - J0, 0), min(j1 - J0, H - 1)
+                if 0 <= i - I0 < W and j0 <= j1:
+                    sub = own[index[sh.layer], j0:j1 + 1, i - I0]
+                    sub[:] = np.where((sub == 0) | (sub == sh.net_id), sh.net_id, -1)
     if pads_only:
         return own
-    for s in pcb.segments:
-        if s.net_id in nets and s.layer in layers and (near(s.start_x, s.start_y, 1.0) or near(s.end_x, s.end_y, 1.0)):
-            capsule(layers.index(s.layer), s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2 + r_t, s.net_id)
     for v in pcb.vias:
         if v.net_id in nets and near(v.x, v.y, 1.0):
             for li in range(nL):
@@ -487,7 +506,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     from routing_config import REFERENCE_GRID_STEP
     from connectivity import endpoint_reaches_pad
     from geometry_utils import via_copper_layers
-    from check_drc import point_to_pad_distance
+    from check_drc import filled_graphic_shapes, point_to_pad_distance
     t0 = time.time()
     log = log or (lambda *_a: None)
     layers = list(config.layers)
@@ -542,6 +561,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             vias[v.net_id].append(v)
     K = lambda x, y: (round(x, 3), round(y, 3))  # noqa: E731
     lidx = {name: i for i, name in enumerate(layers)}
+    areas = collections.defaultdict(list)         # (a net's drawn, filled areas on the layers routed)
+    for sh in filled_graphic_shapes(pcb, [s for s in pcb.segments if s.net_id in want | tapn and getattr(s, 'graphic', False)
+                                          and s.layer in lidx]):
+        areas[sh.net_id].append(sh)
 
     def tap_start(nid, pads_, seen, zl, more=()):
         """a supply pad's via as a route to find: from the piece `pads_` (its copper's points `seen`) to a layer of
@@ -655,6 +678,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             li = lidx.get(s.layer, -1)
             link[a, li].append((b, li)); link[b, li].append((a, li))
         via_at = {K(v.x, v.y) for v in vias[nid]}
+        # (A DRAWN AREA OF THE NET JOINS what stands in it on its layer: its pads, vias and track ends)
+        for sh in areas.get(nid, ()):
+            li, hw = lidx[sh.layer], max(m.width for m in sh.members) / 2.0
+            at_ = [(q.global_x, q.global_y) for q in net.pads if q.pad_type != 'np_thru_hole' and _on(q.layers, sh.layer)] \
+                + [(v.x, v.y) for v in vias[nid] if sh.layer in via_copper_layers(v, layers)] \
+                + [p_ for s in segs[nid] if s.layer == sh.layer for p_ in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+            on_ = sorted({K(*p_) for p_ in at_ if sh.contains(*p_) or sh.boundary_distance(*p_) <= hw})
+            for a, b in zip(on_, on_[1:]):
+                link[a, li].append((b, li)); link[b, li].append((a, li))
         # (THE PAD'S COPPER, not its centre alone: a track's end or a via of the net ON the pad --
         # connectivity.endpoint_reaches_pad, the one predicate the graders read -- joins it wherever it stands on it. Read
         # at the pad's centre only, a fanout's stub that left a ball 2 um off its centre, and a via in a ball's pad 3 um
@@ -765,14 +797,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # (a LANE net's tracks and vias are no wall: ground a route may take at a price, `soft`; its pads are walls)
     own = _paint(pcb, (want | tapn) - soft, layers, track, clearance, h, I0, J0, W, H, axis_steps=True, rg=RG)
     if soft:
-        own_p = _paint(pcb, soft, layers, track, clearance, h, I0, J0, W, H, pads_only=True, axis_steps=True, rg=RG)
+        own_p = _paint(pcb, soft, layers, track, clearance, h, I0, J0, W, H, pads_only=True, axis_steps=True, rg=RG, art=True)
         own = np.where(own == 0, own_p, np.where(own_p == 0, own, np.where(own == own_p, own, -1)))
     # where a via may stand: its barrel clear of the planned nets' copper on every layer (drawn as the walls are: a
     # place is closed where a via's centre there is nearer the copper than the spacing)
     vown = np.zeros((H, W), dtype=np.int32)
     p_v = _paint(pcb, (want | tapn) - soft, layers, via, clearance, h, I0, J0, W, H, rg=RG, via_mover=True)
     if soft:
-        p_s = _paint(pcb, soft, layers, via, clearance, h, I0, J0, W, H, pads_only=True, rg=RG, via_mover=True)
+        p_s = _paint(pcb, soft, layers, via, clearance, h, I0, J0, W, H, pads_only=True, rg=RG, via_mover=True, art=True)
         p_v = np.where(p_v == 0, p_s, np.where(p_s == 0, p_v, np.where(p_v == p_s, p_v, -1)))
     for li in range(nL):
         a_ = p_v[li]
