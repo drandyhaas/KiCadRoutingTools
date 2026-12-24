@@ -1919,8 +1919,9 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                 for i_, j_ in zip(np.concatenate((idx_[:1], idx_[cut_ + 1])).tolist(),
                                   np.concatenate((idx_[cut_], idx_[-1:])).tolist()):
                     a_, b_ = float(OS_[i_]), float(OS_[j_])
-                    if not ring_ or ((a_ + b_) / 2 - oc_) * (0.0 - oc_) > 0:
-                        room_ += b_ - a_ + PMIN_              # (centrelines a pitch apart from a_ to b_)
+                    own_ = whole_frame.own_side(a_, b_, oc_) if ring_ else (a_, b_)
+                    if own_ is not None:
+                        room_ += own_[1] - own_[0] + PMIN_    # (centrelines a pitch apart from the one end to the other)
             return room_
         frames_ = [('T', spine, None)] + [(k_, sp_, k_) for k_, sp_ in sorted(ring_of.items())]
         # (a lane held off the layer from a VIA'S ROOM before the island to one past it: its change is a via, standing
