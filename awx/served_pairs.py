@@ -38,8 +38,12 @@ in each other's way, every dependency held; the most pairs with a tooth, then th
 far end's, when the tooth's layer is not the far pads'), then the hand that meets the far pads' order, then a layer no
 pour covers, then the shortest (the tooth and the way left from its tips to the far pads).
 
-NO FIT: a pair with no option, or none the model can choose, keeps the field's escapes, and the chain's re-fan takes it
-as before. It is named with what refused it first, so each miss says which kind of option would have fitted.
+THE FIELD'S OWN PAIRS: a pair with no tooth whose two escapes, as the one search laid them (one_leaving), end side by side
+on one layer leaves the array as a pair already: it is recorded with the teeth (kind 'field'), nothing laid, and the
+chain leaves its escapes alone (`leave_together`).
+
+NO FIT: any other pair with no option, or none the model can choose, keeps the field's escapes, and the chain's re-fan
+takes it as before. It is named with what refused it first, so each miss says which kind of option would have fitted.
 
 NOBODY SHUT IN: a ball let out flat, its track ending past the array's last row with no via, is another net's way out: a tooth whose legs come together
 over it, or that with another tooth leaves it no way on to a place for a via, is no option (WaysOut).
@@ -363,6 +367,27 @@ class WaysOut:
             if self.on(e).on() and not self.on(e, but).on([(s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer) for s in segs if s.net_id != e[0]]):
                 return e[0]
         return None
+
+
+def leave_together(pcb, bp, bn, pitch):
+    """(layer, [P's end, N's]) where the escapes of a pair's balls `bp` and `bn`, as the field has them, end side by side: each in one place, a
+    track's end that no other copper of its net meets and no pad of it (such a leg goes nowhere from there: it is joined), both on one layer and
+    nearer each other than two balls of the array (`pitch`) stand; None"""
+    tips = []
+    for ball in (bp, bn):
+        segs, vias = escape_of(pcb, ball)
+        ends = [(s.layer, x, y) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+        free = [e for e in ends if sum(o[0] == e[0] and math.hypot(o[1] - e[1], o[2] - e[2]) <= 1e-3 for o in ends) == 1
+                and not any(math.hypot(v.x - e[1], v.y - e[2]) <= v.size / 2 for v in vias)
+                and not (abs(e[1] - ball.global_x) <= ball.size_x / 2 + 1e-3 and abs(e[2] - ball.global_y) <= ball.size_y / 2 + 1e-3)]
+        if len(free) != 1 or any(q is not ball and abs(free[0][1] - q.global_x) <= q.size_x / 2 + 1e-3 and abs(free[0][2] - q.global_y) <= q.size_y / 2 + 1e-3
+                                 for q in pcb.nets[ball.net_id].pads):
+            return None
+        tips.append(free[0])
+    (La, xa, ya), (Lb, xb, yb) = tips
+    if La != Lb or math.hypot(xa - xb, ya - yb) >= pitch - 1e-6:
+        return None
+    return La, [[round(xa, 4), round(ya, 4)], [round(xb, 4), round(yb, 4)]]
 
 
 def far_pads(pcb, p_net, n_net, ref):
@@ -898,6 +923,11 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
                 ref=u[0], legs=[u[1], u[2]], kind=o.kind, layer=o.layer, dir=list(o.face), tips=o.tips,
                 vias=o.vias, far_vias=o.far_vias, hand_match=not o.mismatch, length=round(o.length, 3)))
             continue
+        its = [next(q for q in by[n_].pads if q.component_ref == u[0]) for n_ in u[1:]]
+        got = leave_together(pcb, *its, max(grids[u[0]].pitch_x, grids[u[0]].pitch_y))
+        if got is not None:
+            rec['teeth'].append(dict(ref=u[0], legs=[u[1], u[2]], kind='field', layer=got[0], tips=got[1]))
+            continue
         if u in skip:
             w_ = skip[u]
         elif not any(o.unit == u for o in options):
@@ -916,7 +946,8 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         if t_ or l_:
             log(f'served_pairs: {ref}: {len(t_)} of {len(t_) + len(l_)} pair(s) with a tooth '
                 f'({sum(1 for t in t_ if t["kind"] == "pad")} from the balls, '
-                f'{sum(1 for t in t_ if t["kind"] == "via")} from the field\'s vias)'
+                f'{sum(1 for t in t_ if t["kind"] == "via")} from the field\'s vias, '
+                f'{sum(1 for t in t_ if t["kind"] == "field")} by the field\'s own ways, side by side)'
                 + (f'; left: ' + '; '.join(f"{x['legs'][0]}/{x['legs'][1]}: {x['why']}" for x in l_) if l_ else ''))
     log(f'served_pairs: {len(rec["teeth"])} tooth/teeth, {len(rec["left"])} pair(s) left, {rec["secs"]} s')
     return rec

@@ -177,6 +177,30 @@ def as_pair(x, P, N, gap=None):
     return one_pairs.Pair(P.key, P.net, P.ends, P.num, leg, walk, 1.0 + apart / pitch, out)
 
 
+def leaving(x, S, search):
+    """[one_leaving.Both]: the differential pairs that only leave the array of a side (`S` {ref: Side}), no bus's and with no pour: a leg of theirs is one
+    ball there, a party of its own with a way on to find, the net's other pads none of them on a part of the search"""
+    import one_leaving
+    from list_nets import find_differential_pairs
+    pitch, ids, got = planned(x.rules)[3], {n.name: i for i, n in x.pcb.nets.items() if n.name}, []
+    for pr in find_differential_pairs(x.pcb) or ():
+        nets = [ids.get(n) for n in ((pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n))]
+        if None in nets or set(nets) & set(x.nid.values()):
+            continue
+        for s in S.values():
+            its = [[a for a in s.agents if isinstance(a, OS.Agent) and a.net == n] for n in nets] if s.R.kind == 'bga' else ()
+            if [len(v) for v in its] != [1, 1] or any(v[0].goal is not None or v[0].tie is not None or ('on', v[0].key) not in search.others for v in its):
+                continue
+            R, its = s.R, [v[0] for v in its]
+            pads = {R.ball[p.pad_number]: p for p in R.pads}
+            qs = [divmod(int(c), s.nj) for c in s.edge]
+            xy, out = [R.xy(q) for q in qs], [FL.NRMV[R.face(q)] for q in qs]
+            got.append(one_leaving.both([a.key for a in its], s, [lane_end(s, pads[a.key[1]], x.pcb.nets[a.net], x.rules['via_size']) for a in its], nets,
+                                        [a.num for a in its], pitch, FL.VIA / FL.UNCOUPLED_MM,
+                                        lambda i, j, xy=xy, out=out: FL.hand_sign(out[i], xy[i], xy[j]) if out[i] == out[j] else 0, out))
+    return got
+
+
 def whose(S, at):
     """the points that are one pin's alone, the lane's or the party's that leaves it: `at` {ball: its number}"""
     shut = getattr(S.R, 'shut', None)
@@ -1335,6 +1359,7 @@ def search_group(xs, told=None):
           + f', pads of other parts {sum(isinstance(a, OS.Pad) for a in pads)}, {sum(isinstance(a, OS.On) for a in pads)} with a way on to find; read in {time.time() - t0:.1f} s', flush=True)
     search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads)
     search[0].tell = bus_events.search_progress('ends', f'order {x.start + 1}')
+    search[0].set_leaving(leaving(x, S, search[0]))
     for x_ in xs:
         way_round(x_).search = search[0]
     ok = search[0].run(told)
@@ -1350,6 +1375,8 @@ def search_group(xs, told=None):
         print(f'  ONE SEARCH: let out flat into a pocket between the lanes: {", ".join(nm[a.key] for a in stuck)} -- ' + ('by a via now' if ok_ else 'no other way for them'), flush=True)
         if not ok_:
             break
+    if search[0].boths:
+        print(f'  ONE SEARCH: pairs that leave apart: {search[0].told_apart(lambda n: x.pcb.nets[n].name) or "none"}', flush=True)
     x.A.ways = search[0].handed_on()
     x.A.kept_apart = search[0].kept_apart(planned(x.rules)[3] - 1e-3, x.src_of)
     x.A.kept_apart |= {m for l, m in two.items() if l in x.A.kept_apart}
