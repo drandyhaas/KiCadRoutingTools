@@ -1,4 +1,16 @@
-4eb11cfe4a4d6ab2e47a784c6415e8299cce1dc9 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+69e82f7aed68d859c26e42c97dc7a05f3fac690d 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 69e82f7ae: 4eb11cfe4..HEAD is tap-retry-short (tracks laid or moved without
+asking what stands there: inside the shared engine) and ground-poured-last (autoroute's last
+step, pour_last.py).
+(A) Flags: none on the routing CLIs. pour_last.py is a CLI of its own that autoroute runs, so
+  the GUI's Autoroute tab, which runs autoroute, gets it; manifest_to_plan names it as a tool
+  the plan format has no step for.
+(B) Engine params: none.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+4eb11cfe4a4d6ab2e47a784c6415e8299cce1dc9 2026-12-24
 Follow-up through 4eb11cfe4: 909222541..HEAD is keep-way-out (a routed pair leaves the
 nets still to be routed a way on), fill-keeps-all-islands, frame-carries-pad-outlines,
 the removal of the crate's unused kernels, keepout-by-its-shape, kept-way-may-go and
