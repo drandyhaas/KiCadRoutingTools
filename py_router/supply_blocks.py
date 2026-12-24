@@ -71,7 +71,7 @@ class Raster:
         self.gap = clearance + width / 2 + CELL_MM / 2
         bare = copy.copy(pcb)
         bare.vias = [v for v in pcb.vias if v.net_id not in without]
-        antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb, 0)]
+        antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
         self.centre, off = {}, None
         for l in layers:
             g = _layer_geometry(bare, l, 0.0, edge)

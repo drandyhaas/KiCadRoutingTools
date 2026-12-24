@@ -111,12 +111,13 @@ def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
     return kept, cut
 
 
-def printed_antennas(pcb, net_id):
+def printed_antennas(pcb):
     """[the hull] of each printed antenna: copper a part draws, reaching from the part's pads, or the outline of a custom
-    pad, reaching from its anchor. NET_ID: the pour's net, whose own pads are none"""
+    pad, reaching from its anchor. A pad of a ground is none: a shield's frame is as slender"""
     from collections import defaultdict
     from shapely.geometry import LineString, Polygon, box
     from shapely.ops import unary_union
+    from list_nets import power_name_kind
     drawn, found = defaultdict(list), []
     for s in pcb.segments:
         if s.graphic and s.owner_ref:
@@ -132,7 +133,8 @@ def printed_antennas(pcb, net_id):
             found.append((unary_union(shapes), unary_union(pads)))
     for i, pads in pcb.pads_by_net.items():
         for p in pads:
-            if i != net_id and p.shape == 'custom' and p.polygons and max(p.size_x, p.size_y) >= ANTENNA_REACH:
+            if p.shape == 'custom' and p.polygons and max(p.size_x, p.size_y) >= ANTENNA_REACH \
+                    and not (i in pcb.nets and power_name_kind(pcb.nets[i].name) == 'gnd'):
                 half = min(p.anchor_size or (0.1, 0.1)) / 2
                 found.append((unary_union([Polygon(q).buffer(0) for q in p.polygons if len(q) > 2]), at(p, half, half)))
     return [g.convex_hull for g, start in found if not g.is_empty and g.area <= ANTENNA_FILLS * g.convex_hull.area
@@ -227,7 +229,7 @@ def ground_zones(pcb, net_name, board=''):
     say = lambda key, default: default if like is None or getattr(like, key) is None else getattr(like, key)  # noqa: E731
     clearance, width = say('clearance', RD.PLANE_ZONE_CLEARANCE), say('min_thickness', RD.PLANE_MIN_THICKNESS)
     fingers = derive_contact_fingers(pcb)
-    antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb, net_id)]
+    antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
     slots = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)]
     out = []
     for layer in pcb.board_info.copper_layers:
