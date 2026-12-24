@@ -6,8 +6,8 @@
 1. A net's SOURCE part was the part of its pad nearest the tooth's stub end (braid.setup's src_ref). A dog-bone run
    down the channel ends nearer a ball of the DESTINATION than any of its own, so the net read as starting at the
    destination, and the whole route -- which plans the lanes of the run's one source -- left it out of every frame:
-   open, every round (generated c4s14g25, SYN07). The destination's own pads are no source now. Pinned: after one
-   round, every net of the run is a lane of the frame; and at least one tooth's stub ends nearer a ball of the
+   open (generated c4s14g25, SYN07). The destination's own pads are no source now. Pinned: after the
+   bus step, every net of the run is a lane of the frame; and at least one tooth's stub ends nearer a ball of the
    destination than a ball of its source, or the bench does not exercise the defect (BROKEN TEST).
 2. A crossed pair's span between two poses that nearly coincide -- the plan put its crossover AT its berth, the
    crossover's exit pose 0.075 mm from the berth's -- went to the pair router, which refuses two poses that close
@@ -19,8 +19,8 @@
    of its poses, laid by connect.connect_pair. Pinned: both spans laid, each joined P to P and N to N on its pose's
    layer; and the crossover fits there, or the check tests nothing (BROKEN TEST).
 
-Case 1 generated, its bench made, and one round of whole_route.py run (four routing layers), about a minute; case 2
-laid on that board in seconds. The round's grade line is printed, not asserted: another machine may lay other copper.
+Case 1 generated and routed by the bus step (four routing layers), about a minute; case 2 laid on that board in
+seconds. The grade is printed, not asserted: another machine may lay other copper.
 """
 import json
 import math
@@ -131,23 +131,23 @@ if os.environ.get('_LANE_FIXES_CHILD') == 'cross':
 
 
 def case(td, tag, k, args):
-    """the generated case's round-1 directory, after one round of whole_route.py"""
+    """the generated case's round directory, routed by the bus step (synth_bus.step)"""
     d = os.path.join(td, tag)
     os.makedirs(d)
-    raw, bench = os.path.join(d, 'raw.kicad_pcb'), os.path.join(d, 'bench.kicad_pcb')
+    raw = os.path.join(d, 'raw.kicad_pcb')
     e = {k_: v_ for k_, v_ in os.environ.items() if not k_.startswith('_LANE')}
     e.update(ROUTE_LAYERS=LAYERS)
-    for cmd in (['synth_bus.py', raw, '--k', str(k)] + args, ['make_bench.py', raw, 'SU1', 'SD1', bench]):
-        r = subprocess.run([sys.executable] + cmd, cwd=AWX, capture_output=True, text=True, timeout=600, env=e)
-        if r.returncode != 0:
-            raise SystemExit(f'BROKEN TEST: {tag}: {cmd[0]} failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
-    run = os.path.join(d, 'run')
-    r = subprocess.run([sys.executable, 'whole_route.py', str(k), run, '1'], cwd=AWX, capture_output=True, text=True,
-                       timeout=1800, env=dict(e, BASE=bench, DEST='SD1'))
-    if not os.path.isfile(os.path.join(run, 'r1', 'fo.kicad_pcb')):
-        raise SystemExit(f'BROKEN TEST: {tag}: one round laid no bench:\n{r.stdout[-2000:]}{r.stderr[-2000:]}')
-    whole = [ln for ln in r.stdout.splitlines() if ln.startswith('WHOLE')]
-    print(f'  {tag}: {whole[-1] if whole else "no grade line"}')
+    r = subprocess.run([sys.executable, 'synth_bus.py', raw, '--k', str(k)] + args, cwd=AWX, capture_output=True, text=True,
+                       timeout=600, env=e)
+    if r.returncode != 0:
+        raise SystemExit(f'BROKEN TEST: {tag}: synth_bus.py failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
+    sys.path.insert(0, AWX)
+    import synth_bus
+    _rc, graded, run = synth_bus.step(raw, d, env=e, timeout=1800)
+    if not os.path.isfile(os.path.join(run or d, 'r1', 'fo.kicad_pcb')):
+        raise SystemExit(f'BROKEN TEST: {tag}: the bus step laid no ends:\n'
+                         f'{open(os.path.join(d, "run.log")).read()[-3000:]}')
+    print(f'  {tag}: on the board: {graded or "nothing graded"}')
     return os.path.join(run, 'r1')
 
 

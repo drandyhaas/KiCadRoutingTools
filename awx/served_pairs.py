@@ -41,6 +41,9 @@ pour covers, then the shortest (the tooth and the way left from its tips to the 
 NO FIT: a pair with no option, or none the model can choose, keeps the field's escapes, and the chain's re-fan takes it
 as before. It is named with what refused it first, so each miss says which kind of option would have fitted.
 
+NOBODY SHUT IN: a ball let out flat, its track ending past the array's last row with no via, is another net's way out: a tooth whose legs come together
+over it, or that with another tooth leaves it no way on to a place for a via, is no option (WaysOut).
+
 Every number is the board's or the pair step's own: its rules (clearance, the class map, the layer rules), the pair
 step's width and gap (autoroute.pair_step_sizes, floored at the pair's own clearance as route_diff floors it), its
 setback (4 half-spacings, diff_pair_multipoint's), the array's pitch.
@@ -317,6 +320,51 @@ def escape_of(pcb, pad):
     return [s for s in segs if id(s) in got_s], [v for v in vias if id(v) in got_v]
 
 
+class WaysOut:
+    """THE OTHER NETS' WAYS OUT OF ARRAY REF THAT END ON THEIR OWN LAYER, with no via: each has to stay one a track can go on from, to a place for a via
+    (round_room.On). A tooth's legs stand apart in the array and come together past it: over whatever ends between them. `own`: the tooth pairs' nets"""
+
+    def __init__(self, pcb, ref, own, cfg, edge_clearance):
+        self.pcb, self.cfg, self.edge, self.held, self.ends = pcb, cfg, edge_clearance, {}, []
+        count = lambda es: collections.Counter((round(x, 3), round(y, 3)) for s in es for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))     # noqa: E731
+        for pad in pcb.footprints[ref].pads:
+            if not pad.net_id or pad.net_id in own or pad.net_id not in pcb.nets:
+                continue
+            es, ev = escape_of(pcb, pad)
+            if not es or ev:
+                continue
+            free = [q for q, k in count(es).items() if k == 1 and all(abs(q[0] - p.global_x) > p.size_x / 2 + 1e-3 or abs(q[1] - p.global_y) > p.size_y / 2 + 1e-3
+                                                                      for p in pcb.nets[pad.net_id].pads)]
+            self.ends += [(pad.net_id, q, es[0].layer) for q in free[:1]]
+
+    def _on(self, end, pcb, but=()):
+        """the ground round `end` on board `pcb`, without the copper of the nets `but`"""
+        import round_room
+        c = self.cfg
+        near = lambda x0, y0, x1, y1: min(x0, x1) < end[1][0] + 3 and max(x0, x1) > end[1][0] - 3 and min(y0, y1) < end[1][1] + 3 and max(y0, y1) > end[1][1] - 3   # noqa: E731
+        B = round_room.Beside(pcb, c.layers, c.track_width, c.clearance, 0.0, 0.0, self.edge or None, nets={end[0], *but},
+                              segments=[s for s in pcb.segments if near(s.start_x, s.start_y, s.end_x, s.end_y)], vias=[v for v in pcb.vias if near(v.x, v.y, v.x, v.y)])
+        return round_room.On(B, end[1], end[2], (c.via_size - c.track_width) / 2, 0.05)
+
+    def by(self, segs):
+        """the ends near the copper SEGS, on a layer of theirs"""
+        x0, y0, x1, y1 = _box(segs, 1.0)
+        return [e for e in self.ends if e[2] in {s.layer for s in segs} and x0 < e[1][0] < x1 and y0 < e[1][1] < y1]
+
+    def on(self, end, but=(), pcb=None):
+        k = end, tuple(sorted(but))
+        if pcb is None and k not in self.held:
+            self.held[k] = self._on(end, self.pcb, but)
+        return self._on(end, pcb, but) if pcb is not None else self.held[k]
+
+    def shut(self, segs, but=()):
+        """the net of the first way out that a track can go on from as the board stands, and not with SEGS on it and the escapes of the nets BUT gone; None"""
+        for e in self.by(segs):
+            if self.on(e).on() and not self.on(e, but).on([(s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer) for s in segs if s.net_id != e[0]]):
+                return e[0]
+        return None
+
+
 def far_pads(pcb, p_net, n_net, ref):
     """The pads a pair ends on off REF, one a leg, or None: where both legs land on one part, its two pads nearest each
     other (of two parts alike, the one nearer the pair's balls on REF) -- a pair with a part on the way, a pull or a
@@ -439,10 +487,11 @@ def solid_layers(pcb):
             and z.layer in inner}
 
 
-def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, layers, solid, blockers):
+def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, layers, solid, blockers, ways=None):
     """Every option of UNIT (ref, P, N) -- see the module's OPTIONS. GRID: the array's bga grid; STARTS: {'pad':
     ((x, y), (x, y), layers), 'via': ...} the two legs' starts of each kind; FAR: the far pads (P, N); GAP_OF(layer):
-    the P/N gap there; BLOCKERS: a Counter each tried line's first refusal is told into, once.
+    the P/N gap there; BLOCKERS: a Counter each tried line's first refusal is told into, once; WAYS: the other nets'
+    ways out of the array (WaysOut), none of which it may shut in.
 
     Every face on the pair's own half of the array is tried (the row it stands in counted with both halves): the way
     out a human takes is often not the face toward the far end (a corner's pairs leave by the near edge and turn), and
@@ -556,6 +605,10 @@ def unit_options(pcb, unit, grid, starts, checker, width, gap_of, setback, far, 
                             blockers[f'{kind} tooth, {first}'] += 1
                             continue
                         own, L, sp_, sn_, zp, zn, a_t = best
+                        hemmed = ways and ways.shut(sp_ + sn_, tuple(nets.values()) if kind == 'pad' else ())
+                        if hemmed:
+                            blockers[f"{kind} tooth, shuts in {pcb.nets[hemmed].name}'s way out"] += 1
+                            continue
                         match = (abs(fa_p - fa_n) < EPS) or ((tp - tn) * (fa_p - fa_n) > 0)
                         tmid = face.xy(a_t, (tp + tn) / 2)
                         kept.append(Option(
@@ -792,7 +845,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
             if vl:
                 st['via'] = ((vp.x, vp.y), (vn.x, vn.y), vl)
         starts[u] = st
-    options, blockers = [], {}
+    options, blockers, ways = [], {}, {}
     for ref in arrays:
         us = [u for u in units if u[0] == ref and u in starts]
         if not us:
@@ -803,6 +856,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         copper = Copper(pcb, box, owners)
         w_ref, cfg_ref = at[ref]
         checker = Checker(pcb, cfg_ref, copper, names, edge_cl)
+        ways[ref] = WaysOut(pcb, ref, {by[n_].net_id for u_ in us for n_ in u_[1:]}, cfg_ref, edge_cl)
 
         def gap_of(layer, a, b, cfg_ref=cfg_ref):
             # route_diff floors the gap at the pair's own clearance (#441, #1145): the teeth stand at the floored gap
@@ -813,7 +867,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         for u in us:
             blockers[u] = collections.Counter()
             os_ = unit_options(pcb, u, g, starts[u], checker, w_ref, gap_of, setback, fars[u], layers, solid,
-                               blockers[u])
+                               blockers[u], ways[ref])
             options += os_
     for i, o in enumerate(options):
         o.idx = i
@@ -825,7 +879,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
     while True:
         tries += 1
         chosen = choose(options, units, clashes, banned)
-        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl)
+        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways)
         if not why or tries > 5:
             break
         for u, w_ in why.items():
@@ -836,7 +890,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         for u in why:
             log(f'served_pairs: {u[0]} {u[1]}/{u[2]}: the laid check refused its tooth again ({why[u]}): left')
             banned.add(chosen.pop(u).idx)
-        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl)
+        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways)
     for u in units:
         o = chosen.get(u)
         if o is not None:
@@ -888,10 +942,10 @@ def _why_not(u, options, chosen, clashes, banned):
     return '; '.join(parts) or 'not chosen'
 
 
-def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl):
+def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways):
     """Write BOARD with CHOSEN's teeth (a pad tooth's pair's escape taken up) to OUT, then grade each tooth on it as
     check_drc.new_copper_refusal grades not-yet-laid copper, with its array's config (CFG_AT {array: config}):
-    {unit: why} for the ones it refuses"""
+    {unit: why} for the ones it refuses -- and for one that with the others shuts in another net's way out of the array (WAYS {array: WaysOut})"""
     from copy_board import copy_board
     from kicad_parser import parse_kicad_pcb, board_uses_name_nets
     from kicad_writer import remove_segments_from_content, remove_vias_from_content, generate_segment_sexpr
@@ -944,6 +998,14 @@ def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl):
             why = 'the board edge'
         if why:
             bad[u] = why
+    # (two teeth may do together what neither does alone: the nearest goes)
+    for ref in {u[0] for u in chosen}:
+        mine = [(u, o.segs()) for u, o in chosen.items() if u[0] == ref]
+        for e in ways[ref].by([s for _u, segs in mine for s in segs]):
+            if ways[ref].on(e).on() and not ways[ref].on(e, pcb=laid).on():
+                far = lambda s: math.hypot((s.start_x + s.end_x) / 2 - e[1][0], (s.start_y + s.end_y) / 2 - e[1][1])     # noqa: E731,B023
+                bad.setdefault(min(mine, key=lambda t: min(far(s) for s in t[1] if s.layer == e[2]) if any(s.layer == e[2] for s in t[1]) else 1e9)[0],
+                               f"shuts in {names.get(e[0])}'s way out")
     return bad
 
 

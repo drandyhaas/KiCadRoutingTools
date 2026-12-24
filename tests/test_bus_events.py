@@ -8,7 +8,7 @@
    emptied, and stays the file inside;
 3. a process routing one bus (for_bus) has its events carry that bus and its source as the group; an event naming
    no bus (bus=None) keeps the group; one that names a group and a bus carries those; phase "capture" under
-   ENDS_ONLY, for a bus's events only;
+   ENDS_CAPTURE, for a bus's events only;
 4. line-atomic: eight processes writing 200 events each at once leave 1600 whole lines, every one JSON;
 5. read(): whole lines only -- a line still being written is left for the next read, which resumes at the offset;
 6. a write that cannot be made (the file's folder gone) is dropped, never raised;
@@ -45,7 +45,7 @@ def lines(path):
 
 def main():
     td = tempfile.mkdtemp(prefix='bus_events_')
-    env0 = {k: v for k, v in os.environ.items() if k not in (bus_events.ENV, bus_events.BUS, 'ENDS_ONLY')}
+    env0 = {k: v for k, v in os.environ.items() if k not in (bus_events.ENV, bus_events.BUS, 'ENDS_CAPTURE')}
 
     print('1. no BUS_EVENTS: nothing written')
     with awx_settings.given(env0):
@@ -82,7 +82,7 @@ def main():
         bus_events.emit('fanout', 'start', round=1)
         bus_events.emit('coupled', 'search', bus=None, round=1)
         bus_events.emit('capture', 'end', group='U9', bus='U9:J2')
-    with awx_settings.given({**env0, bus_events.ENV: path, **bus_events.for_bus('U1', 'U2'), 'ENDS_ONLY': '1'}):
+    with awx_settings.given({**env0, bus_events.ENV: path, **bus_events.for_bus('U1', 'U2'), 'ENDS_CAPTURE': td}):
         bus_events.emit('solve', 'end', status='OPTIMAL')
         bus_events.emit('ends', 'solve', group='U1', bus=None)
     a, b, c, d, e = lines(path)

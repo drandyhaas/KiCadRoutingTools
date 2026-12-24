@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """A finding at an array's ends is the FANOUT's only where every lane it names ENDS there; a lane that only passes is
-the solve's to move (awx/whole_feedback.py --now / --own, awx/whole_route.py audit_layer_cuts).
+the solve's to move (awx/ends_findings.py --now / --own, awx/whole_route.py audit_layer_cuts).
 
   python3 tests/test_622_passing_lane.py
 
 The loop stops a round at once -- ENDS CROWDED, the fanout's to change -- when its audit finds two lanes short of
 their pitch at the teeth or the berths: no solve moves an end. It read "at the berths" off the place alone. A lane to
 a part's far side that crossed the approach of the near side's last berth, on that berth's layer, was so read: the
-loop stopped with nothing asked of the solve, the berth's lane shipped open, and the group's model was told to move
+loop stopped with nothing asked of the solve, the berth's lane shipped open, and the group was told to move
 a berth that had one place. The passing lane can leave that layer there -- the loop's own layer cut -- and the solve
 is owed the round that asks it.
 
@@ -51,28 +51,28 @@ SIDECAR = {'ends': {'A': [[0.0, 0.0], [30.0, 0.0]], 'B': [[0.0, 0.8], [30.0, 0.8
 PASS, BOTH = [29.3, 0.2, 'PITCH', ['A', 'C']], [29.6, 0.4, 'PITCH', ['A', 'B']]
 
 
-def feedback(td, mode, hot):
+def findings(td, mode, hot):
     hp = os.path.join(td, 'hot.json')
     json.dump({'hot': hot}, open(hp, 'w'))
-    r = subprocess.run([sys.executable, 'whole_feedback.py', mode, os.path.join(td, 'b.plan.json'), hp], cwd=AWX,
+    r = subprocess.run([sys.executable, 'ends_findings.py', mode, os.path.join(td, 'b.plan.json'), hp], cwd=AWX,
                        env=ENV, capture_output=True, text=True)
     if r.returncode not in (0, 1):
-        raise SystemExit(f'BROKEN TEST: whole_feedback {mode}: rc {r.returncode}: {r.stderr[-300:]}')
+        raise SystemExit(f'BROKEN TEST: ends_findings {mode}: rc {r.returncode}: {r.stderr[-300:]}')
     return r.returncode, r.stdout
 
 
 with tempfile.TemporaryDirectory() as td:
     json.dump(SIDECAR, open(os.path.join(td, 'b.plan.json'), 'w'))
-    rc, so = feedback(td, '--own', [PASS, BOTH])
+    rc, so = findings(td, '--own', [PASS, BOTH])
     ln = next((x for x in so.splitlines() if x.startswith('OWN ')), None)
     rows = {tuple(r['lanes']): r['own'] for r in json.loads(ln[4:])} if ln else {}
     check('1. --own: the lane passing is not at its own end', rows.get(('A', 'C')) == ['A'], rows)
     check('1. ...two lanes that end there both are', rows.get(('A', 'B')) == ['A', 'B'], rows)
-    rc, so = feedback(td, '--now', [BOTH])
+    rc, so = findings(td, '--now', [BOTH])
     check('2. --now: both end there -- the fanout\'s, stopped at once', rc == 0 and 'PITCH A/B at the berths' in so, so)
-    rc, so = feedback(td, '--now', [PASS])
+    rc, so = findings(td, '--now', [PASS])
     check('3. ...one only passes: not the fanout\'s', rc == 1, so)
-    rc, so = feedback(td, '--now', [PASS, BOTH])
+    rc, so = findings(td, '--now', [PASS, BOTH])
     check('4. ...and with it in the round, the solve\'s first', rc == 1 and 'the solve\'s first' in so and 'A/C' in so, so)
 
     # 5. the layer cut

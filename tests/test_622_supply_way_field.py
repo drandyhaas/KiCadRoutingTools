@@ -15,8 +15,7 @@ whose pin 2 is on VX too -- with a sheet of the bus's track (B0) on In1 over the
    (route_bus.ball_way, the step's own raster); on the bare board it does.
 2. THE QUESTION (_ways_closed), at the board's own cage rung: C1.1 has no way on the field and one on the bare board; a
    via of VX the pad's layer reaches beside it is a way.
-3. THE FIELD (group_ends.field_walls): C1.1 named, its lesson a place kept for its own via (kind None) -- and J1's pin,
-   a row part's own (`rows`), named with no lesson ('pin'); the bare board as the field names nothing.
+3. THE FIELD (group_ends.field_walls): C1.1 named, its lesson a place kept for its own via (kind None); the bare board as the field names nothing.
 4. THE RELAY (lattice_group.solve, its laying stood in for): round 1's field names C1.1 and the field is laid again
    with C1.1's place kept (`far`); round 2's field, a via of VX on that place, names nothing and the relay ends.
 """
@@ -41,7 +40,6 @@ except ImportError:
 import route_bus as rb  # noqa: E402
 import group_ends as ge  # noqa: E402
 import lattice_group as lg  # noqa: E402
-import lattice_ends as le  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 
 BAD, N = [], [0]
@@ -175,16 +173,6 @@ try:
           'C1.1' in kinds and kinds['C1.1'] is None, got)
     check('3. ...said: no via site its layer reaches', any(k == 'C1.1' and 'no via site' in str(w)
                                                           for k, _n, _k, w in got), got)
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            got_r = ge.field_walls(b_bare, bare, field, ['U1'], ['B0'], rows=['J1'])
-        kinds_r = {k: kind for k, _n, kind, _w in got_r}
-        check('3. J1\'s pin 2, a row part\'s own (rows), named with no lesson (\'pin\')', kinds_r.get('J1.2') == 'pin',
-              got_r)
-        check('3. ...and without rows, asked as another part\'s pad (a place kept, kind None)',
-              'J1.2' in kinds and kinds['J1.2'] is None, got)
-    except TypeError as e:
-        check('3. field_walls takes the row parts (rows)', False, e)
     with contextlib.redirect_stdout(io.StringIO()):
         got0 = ge.field_walls(b_bare, bare, bare, ['U1'], ['B0'])
     check('3. the bare board as the field: nothing named', got0 == [], got0)
@@ -195,28 +183,26 @@ try:
     os.makedirs(out)
     fars, said = [], io.StringIO()
 
-    def stand_in(cap_dir, board_, out_, passes, ban, starts=None, measure_only=False, laid=None, keep=None, far=(),
+    def stand_in(cap_dir, board_, out_, ban, starts=None, measure_only=False, laid=None, keep=None, far=(),
                  prev=None, claim=None):
         fars.append(set(far))
         src = board(sheet=True, own_via=(CX - 0.7, CY)) if 'C1.1' in far else board(sheet=True)
         write(src, os.path.join(out_, 'shared_field.kicad_pcb'))
         with open(os.path.join(out_, 'group.json'), 'w') as f:
-            json.dump({'buses': {}, 'rows': ['J1'], 'kept': []}, f)
-        return 0, load(bare), ['U1'], ['B0'], 0, [0, 1.0, 0], None, (None, None, None, [])
-    lg_solve, lg_starts, le_carried = lg._solve, lg.STARTS, le.CARRIED
-    lg._solve, lg.STARTS, le.CARRIED = stand_in, 1, [True]
+            json.dump({'buses': {}}, f)
+        return 0, load(bare), ['U1'], ['B0'], 0, [0, 1.0, 0], None, []
+    lg_solve, lg_starts = lg._solve, lg.STARTS
+    lg._solve, lg.STARTS = stand_in, 1
     try:
         with contextlib.redirect_stdout(said):
             rc = lg.solve(tmp, bare, out)
     finally:
-        lg._solve, lg.STARTS, le.CARRIED = lg_solve, lg_starts, le_carried
+        lg._solve, lg.STARTS = lg_solve, lg_starts
     text = said.getvalue()
     check('4. round 1\'s field names C1.1 -- a place kept for its own via',
           'C1.1 (VX): no via site its layer reaches' in text and 'a place kept for its own via' in text, text[-800:])
     check('4. ...and the field laid again with C1.1\'s place kept (far)', len(fars) >= 2 and 'C1.1' in fars[1],
           fars)
-    check('4. J1\'s pin named with no lesson, no place kept for it', 'J1.2 (VX): NO WAY KEPT' in text
-          and all('J1.2' not in f_ for f_ in fars), (fars, text[-800:]))
     check('4. round 2\'s field, a via of VX on that place, names nothing: the relay ends there', len(fars) == 2
           and rc == 0 and 'the field walls in 0 pad(s)' in text, (fars, rc, text[-600:]))
 finally:

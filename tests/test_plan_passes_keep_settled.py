@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""A plan's later passes keep what its first pass settled (py_router/plan_together.py: negotiate).
+"""The plan settles its routes, and its later passes keep what was settled (py_router/plan_together.py: negotiate, place).
 
   python3 tests/test_plan_passes_keep_settled.py
 
-The plan's routes are negotiated: the price of standing on another route grows a round at a time until the routes stand
-apart. Then, a pass at a time, the supply pads the routes cut off are given vias and the routes give way to them. Each such
-pass began at the first round's price again, at which a route asked again for one via leaned on its neighbours and those on
-theirs: the settled plan came undone, a pass has a few rounds without a gain before it stops, and nets the first pass had
-routed were left out as standing on one another's ground. And a pass handed on its last round, not its best.
+The plan's routes are negotiated: the price of standing on another route grows a round at a time until few stand on one
+another's ground, and those are placed one at a time, each lifting whom it stands on. Then, a pass at a time, the supply
+pads the routes cut off are given vias and the routes give way to them. Each such pass must move few of the routes that
+stand: found again at a first round's price, one route asked for one via leaned on its neighbours and those on theirs, and
+the settled plan came undone.
 
 Each board is drawn here: two columns of pads joined in a mixed order over two layers, pads of a net poured on the front
 and an inner layer between them. The plan is the route step's own, its knobs in the environment as the step reads them.
 
-1. The first pass settles every route of these boards (the control: what comes after is the later passes' doing).
-2. After the later passes every net is still planned, and every supply pad asked for has its via.
-3. No round of a later pass has more routes on shared ground than the round its vias came in: the routes give way to the
-   vias, and to no more.
-4. A pass cut short at a round worse than one before it hands on the better round: as many routes on shared ground as the
-   best round left, and none is lost on the way (every net has a route)."""
+1. After the rounds of the first pass some routes wait (the control: the rounds alone do not settle these boards), and none
+   is left when they have been placed.
+2. After the later passes every net is planned, and every supply pad asked for has its via.
+3. No later pass takes as many placings as there are routes, and none leaves one.
+4. A first pass cut short at a round worse than one before it still ends with a route for every net, none on another's
+   ground."""
 import contextlib
 import io
 import os
@@ -67,17 +67,16 @@ def write(path, seed, n, supply, w, h):
 
 
 def plan(path, n, **knobs):
-    """the route step's plan of the board: (its report, routes on shared ground after each round by pass, how many stand
-    on shared ground, and how many have a route, as the passes left them)"""
+    """the route step's plan of the board: (its report, routes on shared ground after each round of the first pass, (how many
+    waited, how many placings, how many left) by pass, how many stand on shared ground, and how many have a route, as the
+    passes left them)"""
     said, got, old = [], {}, {k: os.environ.pop(k, None) for k in KNOBS}
     os.environ.update({'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_TAPS': '1', **{k: str(v) for k, v in knobs.items()}})
     env_knobs.refresh()
     real = pt.plan_routes
 
     def seen(*a, **k):
-        cut, k['log'], k['dbg'] = k.get('cut'), said.append, got
-        if cut is not None:
-            k['cut'] = lambda *b: (said.append('pass'), cut(*b))[1]
+        k['log'], k['dbg'] = said.append, got
         out = real(*a, **k)
         got['rep'] = out[1]
         return out
@@ -97,14 +96,10 @@ def plan(path, n, **knobs):
         env_knobs.refresh()
     if 'rep' not in got:
         raise SystemExit('BROKEN TEST: no plan was made')
-    rounds = [[]]
-    for line in said:
-        m = re.search(r'plan round .* (\d+) route\(s\) on shared', line)
-        if line == 'pass':
-            rounds.append([])
-        elif m:
-            rounds[-1].append(int(m[1]))
-    return got['rep'], rounds, sum(1 for s in got['nets'] if s['shared']), sum(1 for s in got['nets'] if s['path'])
+    find = lambda what: [tuple(map(int, m.groups())) for m in (re.search(what, ln) for ln in said) if m]     # noqa: E731
+    return (got['rep'], [n for n, in find(r'plan round .* (\d+) route\(s\) on shared')],
+            find(r'plan placed: (\d+) waited, (\d+) placings, (\d+) left'),
+            sum(1 for s in got['nets'] if s['shared']), sum(1 for s in got['nets'] if s['path']))
 
 
 def main():
@@ -112,25 +107,25 @@ def main():
         for n, supply, w, h, seed in ((24, 12, 22, 14, 5), (24, 12, 22, 14, 6), (28, 14, 22, 16, 2), (28, 14, 22, 16, 7), (28, 14, 22, 16, 9)):
             path = os.path.join(td, f'{n}_{seed}.kicad_pcb')
             write(path, seed, n, supply, w, h)
-            rep, rounds, _on, _have = plan(path, n, KICAD_PLAN_TAPS_CUT=3)
+            rep, rounds, placed, _on, _have = plan(path, n, KICAD_PLAN_TAPS_CUT=3)
             tag = f'{n} nets, order {seed}'
-            check(f'1. {tag}: the first pass settles every route', rounds[0][-1] == 0, f'on shared ground by round {rounds[0]}')
+            check(f'1. {tag}: routes wait after the rounds of the first pass, and none is left when they have been placed',
+                  placed[0][0] > 0 == placed[0][2], f'on shared ground by round {rounds}; (waited, placings, left) {placed[0]}')
             check(f'2. {tag}: every net is planned after the later passes, every supply pad asked for has its via',
                   rep['planned'] == n and rep['taps']['kept'] == rep['taps']['asked'] > 0,
                   f"{rep['planned']} of {n} net(s), {rep['taps']['kept']} of {rep['taps']['asked']} via(s)")
-            check(f'3. {tag}: no round of a later pass has more routes on shared ground than the round its vias came in',
-                  len(rounds) > 1 and all(max(r) <= r[0] for r in rounds[1:] if r), f'on shared ground by round {rounds[1:]}')
-        # (the first pass alone, stopped at the first round that is worse than one before it)
+            check(f'3. {tag}: no later pass takes as many placings as there are nets, none leaves a route',
+                  len(placed) > 1 and all(m < n and not left for _w, m, left in placed[1:]), f'(waited, placings, left) {placed[1:]}')
+        # (the first pass stopped at the first round that is worse than one before it)
         path = os.path.join(td, 'short.kicad_pcb')
         write(path, 2, 28, 14, 22, 16)
-        _rep, rounds, _on, _have = plan(path, 28)
-        k = next((i for i in range(1, len(rounds[0])) if rounds[0][i] > min(rounds[0][:i])), None)
+        _rep, rounds, _placed, _on, _have = plan(path, 28)
+        k = next((i for i in range(1, len(rounds)) if rounds[i] > min(rounds[:i])), None)
         if k is None:
-            raise SystemExit(f'BROKEN TEST: no round of the board is worse than one before it: {rounds[0]}')
-        _rep, rounds, on, have = plan(path, 28, KICAD_PLAN_ROUNDS=k + 1)
-        check('4. a pass cut short hands on its best round, not its last', on == min(rounds[0]) < rounds[0][-1],
-              f'{on} on shared ground; by round {rounds[0]}')
-        check('4. ...with a route for every net', have >= 28, f'{have} route(s)')
+            raise SystemExit(f'BROKEN TEST: no round of the board is worse than one before it: {rounds}')
+        _rep, rounds, placed, on, have = plan(path, 28, KICAD_PLAN_ROUNDS=k + 1)
+        check('4. a first pass cut short: a route for every net, none on another\'s ground', on == 0 and have >= 28,
+              f'{have} route(s), {on} on shared ground; by round {rounds}, then {placed}')
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed')
     return 1 if BAD else 0
 

@@ -15,7 +15,7 @@ room at these sizes, room on a rung below" (group_ends.NO_ROOM) that the group's
      below it; where that rung gives every lane its ends, it stands, clean;
   3. ...where no rung does, the last rung lays the group without the lane and stands, the lane open in its grade and
      the step's router's to route (bus_leftovers names it), the bus's own summary refusing it as a net with no ends in
-     the group's model; no run of the group ends with nothing routed.
+     group.json; no run of the group ends with nothing routed.
 
     python3 tests/test_622_lattice_no_end_exit.py
 """
@@ -112,8 +112,8 @@ class Runs:
     def __init__(self, at_last):
         self.at_last, self.below, self.sizes = at_last, [], []
 
-    def route_grouped(self, board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
-                      feedback_rounds=0, t0=None, start=None, rungs_below=None, **sizes):
+    def route_grouped(self, board, out, buses, k=None, inproc=False, log=print, json_out=None,
+                      t0=None, start=None, rungs_below=None, **sizes):
         self.below.append(list(rungs_below or ()))
         self.sizes.append(sizes)
         if rungs_below:
@@ -138,7 +138,7 @@ def escalated(td, board, at_last):
         rungs = rb._ladder(board, SIZES)[2]
         code, _g = nb.route_grouped(board, out, [('U1', 'U2')], json_out=js, rungs_below=rb._below(rungs), **SIZES)
         sj = json.load(open(js))
-        got = rb._escalated(board, out, js, code, sj, [('U1', 'U2')], None, 1, False, quiet, 0, nb, SIZES)
+        got = rb._escalated(board, out, js, code, sj, [('U1', 'U2')], None, False, quiet, nb, SIZES)
     return got, nb, rungs
 
 

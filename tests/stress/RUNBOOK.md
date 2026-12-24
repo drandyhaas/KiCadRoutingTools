@@ -720,15 +720,15 @@ python3 tests/stress/placement_survey.py report rows.jsonl
 
 ## The bus boards check (`bus_boards.py`, not run by default)
 
-`python3 tests/stress/bus_boards.py [--cases A,B] [--out DIR] [-j N] [--rounds R] [--set K=V]`
-runs the bus step (`awx/route_bus.py`, `--inproc`, the step's default `--rounds`) on each
+`python3 tests/stress/bus_boards.py [--cases A,B] [--out DIR] [-j N] [--set K=V]`
+runs the bus step (`awx/route_bus.py`, `--inproc`) on each
 board in `tests/fixtures/bus_boards` (pre-bus inputs, planes poured, gzipped with their
 `.kicad_pro`/`.kicad_dru`). `manifest.json` holds each board's SIZES alone -- the
 routing CLIs' flags of its chain (`--clearance-ceiling`, `--track-width`,
 `--fanout-track-width`, `--via-size`, `--via-drill`, and a floor such as
 `--hole-to-hole-clearance` where the chain set one) -- and no `--bus`: the step finds the
 buses itself (`route_bus.bus_plan`, at those sizes) and routes them all in one call, each
-source's buses one group (one model chooses every bus's ends and the arrays' fanout, and
+source's buses one group (one search finds every bus's ends and the arrays' fanout, and
 every bus is routed on that shared field at the same time). `python3 awx/route_bus.py
 BOARD --find SIZES` prints the plan the step will take -- the buses, the parts it leaves
 to the router, each with why -- before an hour is spent on it. The board the step hands

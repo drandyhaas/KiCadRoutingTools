@@ -2052,10 +2052,11 @@ python3 awx/whole_movie.py RUNDIR OUT.mp4 --short                # a short of th
 ```
 
 - **The cut, five minutes at most** (`cut_film`): a cold open on the laid
-  copper; where the run's ends are its group's, the group's ends -- its
-  buses, the model and the END it chooses (where a lane leaves its ball and
-  on which layer: its TOOTH at the source, its BERTH at the destination,
-  named on the picture), the search as it ran (below), and the FIELD, every
+  copper; where the run's ends are its group's, the group's ends -- the
+  lattice they are found on and one lane's worked through (where it leaves
+  its ball and on which layer: its TOOTH at the source, its BERTH at the
+  destination, named on the picture), the starts side by side, the search as
+  it ran (below), one lane that puts another off, and the FIELD, every
   fanout copper of the arrays as laid; then ONE bus end to end -- its ends
   and the crossings their orders fix, the taut strings, the frame, the solve
   (CP-SAT's plans, drawn as a braid), the geometry (and the 2-D geometry's
@@ -2140,24 +2141,18 @@ python3 awx/whole_movie_sound.py --fetch [kokoro:NAME]                        # 
   is needed.
 
 **The group's search, as it ran.** For a bus step's run on its group's
-field, the film runs the group's ends search again (`group_ends.py`) from its
-recorded inputs (its captures, board and flags in its `run.json`, under the
-settings it ran under, at most four solver workers) and watches it: every
-state it finds is read as the step's own code reads one (each lane's
-two ends and their layers, its change of layer, the model's crossings), with
-the objective split into its terms by the step's own `objective_split`. Its
-solves are bounded by deterministic batches, so the re-run is the run's
-search: `--check` compares its every model and state with the run's
-`checks.jsonl`. It costs a run of the search (28 min for a four-bus group
-on eight layers, whose step took 52), once: the trace is kept in the bus's movie
-directory (`trace_group.json`). The film's search scene and the short draw it
-alike, at the film's framing of the bus: every bus's ends at both arrays,
-the ends each state moved ringed; each lane a straight line from its tooth
-to its berth, its two halves in its ends' layers' colours, a via's ring
-where the model counts a change of layer, a dot where the lines of two
-lanes the model counts crossing cross; and the objective's terms (walled
-balls, plane balls fanned out, lanes changing layer, crossings, runs on a
-plane's layer, ends on a far face, ways round the arrays) counted down.
+field, the film runs the group's ends again (`group_ends.py`) from their
+recorded inputs (the captures, the board and the flags in the group's
+`run.json`, under the settings it ran under), each start in a process of its
+own as the step starts it, and watches the search: every way a party takes
+and every time it is put off. The search is exact arithmetic on one thread, so
+the re-run is the run's: `--check` compares its `group.json`, its field's
+copper and its starts' worths with the run's. It costs a run of the search (5 s
+for a bus of 39 nets, 27 s for a group of two buses and 62), once: the trace is
+kept in the bus's movie directory (`trace_ends.json`). The film's scenes and
+the short draw it alike: every lane's way out of each part in its layers' colours,
+a via a ring, the lane that has just taken its way ringed, the other nets'
+copper thin beneath.
 
 **The short** (`--short`, 30 s): not the film but a few of the
 run's moments cut tighter -- no narration, no captions, no title or end card,
@@ -2165,10 +2160,9 @@ something moving in every frame. Every clip is an excerpt of the film, drawn
 as the film draws that stage, and all of them at one framing: the film's own
 of the bus, from its source array to its destination. A cut changes what is
 drawn, never where the camera is. The candidates are the group's search
-(as it ran, drawn as the film draws it, its terms by pictogram: above), the
-taut strings, the solve's plans, the 2-D geometry's rounds, the snap and,
-always last, the lay (a single-ended lane coming in twice as fast as a
-pair's), after a hook of two beats on the copper as laid. The solve's plans
+(as it ran: above), the taut strings, the solve's plans, the 2-D geometry's
+rounds, the snap and, always last, the lay (a single-ended lane coming in
+twice as fast as a pair's), after a hook of two beats on the copper as laid. The solve's plans
 are drawn on the lanes' own taut strings, each plan's layers and changes
 along them (the frame's slots and references, which the film draws over its
 braid, follow the frame's rings round the destination). A stack-up strip
@@ -2937,9 +2931,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    to another ball array sharing 8 nets or more, or to a row part no track
    passes between the pads of) are routed whole by `awx/route_bus.py` in one
    call on the poured board, before any other fanout, as the
-   `/plan-pcb-routing` skill's bus step does: `--inproc` at the step's default
-   rounds (`routing_defaults.BUS_ROUNDS`, 2; on the ball lattice, the
-   step's default ends, a group runs one round whatever it says), the
+   `/plan-pcb-routing` skill's bus step does: `--inproc`, the
    chain's clearance ceiling and track for the lanes and the escapes, and the
    fine via when one of the bus's arrays is at 0.65 mm or finer (the via the
    fanout's first rung would take), else the working via. The step plans each

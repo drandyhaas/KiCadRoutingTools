@@ -551,6 +551,9 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             grid: routing_utils.axis_gap_cells). The router's own maps keep the
             default: its search tests a diagonal on its two end cells alone,
             which is what the margin is for.
+            Or a FUNCTION of the reach, mm -> mm: the vias alone, each about its TRUE centre at what
+            it makes of the reach -- for a search that tests a diagonal step on its two end cells
+            only and brings the room its middle needs with it (awx's lanes: pairs.via_stamp).
     """
     # #1842: under a via span this reads the board as the span sees it
     # (via_span.obstacle_board), at every call -- the run's first build and
@@ -842,7 +845,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         cells_arr = segment_blocked_spans(
             seg.start_x, seg.start_y, seg.end_x, seg.end_y,
             expansion_mm, coord.grid_step)
-        if via_exact:
+        if via_exact is True:
             # the map of a search that takes an axis step on its two ends
             # alone (the module's `via_exact`): an end cap off the grid closes
             # both ends of a step that passes inside it, as the via's does
@@ -1003,14 +1006,15 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # a diagonal cell-offset too close (e.g. (3,2) cells = 0.36mm when 0.39mm is
         # required) -- a real cross-net via-via DRC violation the router never saw.
         via_via_expansion_grid = max(1.0, via_via_mm * coord.inv_step)
+        _reach_mm = _via_track_reach_mm_per_layer(via_size, config, via_clearance, extra_clearance,
+                                                  net_id=via.net_id, via=via) if via_exact else None
         # diagonal_margin=DIAGONAL_MARGIN to MATCH the per-net cache (_collect_via_obstacles):
         # the base map holds the excluded nets' (GND/P3.3V) fanout vias, and without
         # the diagonal margin a 45deg track grazes them a sub-cell under clearance.
         _add_via_obstacle(obstacles, via, coord, num_layers, via_track_expansion_grid,
                           via_via_expansion_grid, diagonal_margin=defaults.DIAGONAL_MARGIN, routing_layers=config.layers,
-                          exact=(_via_track_reach_mm_per_layer(via_size, config, via_clearance, extra_clearance,
-                                                               net_id=via.net_id, via=via), via_via_mm)
-                          if via_exact else None)
+                          exact=None if not via_exact else (_reach_mm, via_via_mm) if via_exact is True
+                          else ([via_exact(r) for r in _reach_mm], via_via_mm, False))
     if _only_copper is not None:
         # The vias' drills, as add_drill_hole_obstacles stamps every via's
         # (net-independent, one additive disc per hole); nothing else a
@@ -1180,7 +1184,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # Add hole-to-hole clearance blocking for existing drills
     _report("drill holes", 0, 0, force=True)
     add_drill_hole_obstacles(obstacles, pcb_data, config, nets_to_route_set,
-                             extra_clearance, axis_steps=via_exact)
+                             extra_clearance, axis_steps=via_exact is True)
     _report.finish()
 
     # #422: return the real map (never the stamp proxy) so downstream clone/
@@ -5462,18 +5466,19 @@ def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
                The track keep-out also closes both cells of an axis step whose two ends the
                disc leaves open and which passes inside it (capsule_axis_gap_cells: a via off
                the grid, its chord along a grid line between two centres) -- such a search
-               takes an axis step on its two ends alone. The other three arguments of the
-               stamp are not read then.
+               takes an axis step on its two ends alone -- unless a third member is False: a
+               reach that is wide enough for both kinds of step already (`via_exact` a
+               function). The other three arguments of the stamp are not read then.
     """
     if exact is not None:
-        track_mm, via_mm = exact
+        track_mm, via_mm, *_steps = exact
         span = via_span_layer_indices(via, routing_layers, num_layers)
         if not isinstance(obstacles, _RungViaSink):
             for layer_idx in span:
                 _batch_cells_one_layer(obstacles, segment_blocked_cells_array(
                     via.x, via.y, via.x, via.y, track_mm[layer_idx], coord.grid_step), layer_idx, blocked_cells)
-                _gap = capsule_axis_gap_cells(via.x, via.y, via.x, via.y, track_mm[layer_idx],
-                                              coord.grid_step)
+                _gap = () if _steps == [False] else capsule_axis_gap_cells(via.x, via.y, via.x, via.y, track_mm[layer_idx],
+                                                                           coord.grid_step)
                 if len(_gap):
                     _batch_cells_one_layer(obstacles, _gap, layer_idx, blocked_cells)
         _batch_vias(obstacles, segment_blocked_cells_array(via.x, via.y, via.x, via.y, via_mm, coord.grid_step),

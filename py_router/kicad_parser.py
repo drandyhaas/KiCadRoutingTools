@@ -507,6 +507,10 @@ class Pad:
     # filled discs and a hairline ring per unfilled circle. None = `polygons`.
     # Read through `pad_on_layer`. Set by BOTH parse paths.
     join_polygons: Optional[List[List[Tuple[float, float]]]] = None
+    # The pad's OWN solder-mask margin (`(solder_mask_margin mm)`), raw; None =
+    # not set, so the footprint's and then the board's apply
+    # (paste_apertures.resolve_mask_margin). Set by BOTH parse paths.
+    mask_margin: Optional[float] = None
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -858,6 +862,15 @@ class Segment:
     # and it does not make the net never-rippable (only the net's pre-existing
     # copper is spared from whole-net strips, protected_nets.protection_map).
     held_by: str = ""
+    # A chord of an (arc ...) track: the arc's number on the board as read, 0
+    # for a straight track. The chords of one arc are ONE item of the board,
+    # with one width and one uuid; no chord of it can leave or change alone.
+    # Set by BOTH parse paths.
+    arc: int = 0
+    # A track with exposed copper, (layers "F.Cu" "F.Mask"), and its own raw
+    # (solder_mask_margin mm), None = the board's. Set by BOTH parse paths.
+    mask_exposed: bool = False
+    mask_margin: Optional[float] = None
 
 
 def is_immutable_copper(item) -> bool:
@@ -1045,6 +1058,9 @@ class Footprint:
     # Pad.zone_connection, which already carries it for every pad without one
     # of its own). None = not set. Appended.
     zone_connection: Optional[str] = None
+    # Footprint-level solder-mask margin, raw (None = not set); see
+    # Pad.mask_margin.
+    mask_margin: Optional[float] = None
 
 
 #: The (attr ...) flags `Footprint.attrs` keeps -- the ones the text form and
@@ -1137,6 +1153,9 @@ class BoardInfo:
     # A via with no spec of its own inherits this. check_drc's via-in-paste
     # grade reads it per token.
     via_protection_setup: Dict[str, str] = field(default_factory=dict)
+    # The board's `(setup (pad_to_mask_clearance X))`, the last rung of a pad's
+    # solder-mask margin (0 = not set, KiCad's default).
+    pad_to_mask_clearance: float = 0.0
 
 
 @dataclass
@@ -5441,6 +5460,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
         # clearance above, so a PAD's own token cannot be mistaken for one.
         fp_paste_margin, fp_paste_ratio = _paste_overrides(fp_text[:_clr_end],
                                                            _file_version)
+        fp_mask_margin = _mask_override(fp_text[:_clr_end], _file_version)
         # Footprint-level zone connection override. KiCad writes it right
         # after the header (clearance ...); its own bound, because the one
         # above stops at '(zone', which is a prefix of '(zone_connect'.
@@ -5513,6 +5533,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
             ref_label=ref_label,
             paste_margin=fp_paste_margin,
             paste_margin_ratio=fp_paste_ratio,
+            mask_margin=fp_mask_margin,
             zone_connection=fp_zone_connection,
             parsed_pose=(fp_x, fp_y, fp_rotation, fp_layer),
             attrs=fp_attrs,
@@ -5788,6 +5809,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                     if re.search(r'\(' + token + r'\s', pad_text)),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
+                mask_margin=_mask_override(pad_text, _file_version),
                 anchor_size=_anchor_size,
                 unconnected_layer_mode=unconnected_layer_mode_from_text(pad_text),
                 die_length=_pad_die[0],
@@ -6663,6 +6685,17 @@ def _paste_overrides(text: str, version: int = 0):
     return mv, rv
 
 
+def _mask_override(text: str, version: int = 0) -> Optional[float]:
+    """The `(solder_mask_margin mm)` written directly in `text`, as
+    `_paste_overrides` reads the paste one: None where unset, and an explicit 0
+    is unset up to the same file version."""
+    m = re.search(r'\(solder_mask_margin\s+(-?[\d.]+)\)', text)
+    v = float(m.group(1)) if m else None
+    if version and version <= PASTE_ZERO_IS_UNSET_MAX_VERSION:
+        v = v or None
+    return v
+
+
 def _shape_layer_names(blk: str) -> List[str]:
     """Every layer a shape block names: the singular `(layer "X")` or the plural
     `(layers "X" "Y")`."""
@@ -7137,7 +7170,9 @@ def _track_from_tokens(kind, block, name_to_id):
         missing.insert(1, 'mid')
     if missing:
         return None, f"{kind} without {'/'.join(missing)}"
-    return dict(start=start, mid=mid, end=end, width=width[0], layer=layer,
+    exposed = any(x.startswith('"') and x[1:-1].endswith('.Mask') for a in ch.get('layers', ()) for x in a)
+    margin = _child_floats(ch, 'solder_mask_margin', 1) if exposed else None
+    return dict(mask=(exposed, margin[0] if margin else None), start=start, mid=mid, end=end, width=width[0], layer=layer,
                 net_id=net[0], named=net[1], uuid=_child_uuid(ch),
                 locked=_track_locked(block)), None
 
@@ -7164,7 +7199,10 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
     arc_named: List[Segment] = []
     unparsed = []
 
-    def _seg(sx, sy, ex, ey, width, layer, net_id, uuid, locked, strs=None):
+    n_arcs = [0]
+
+    def _seg(sx, sy, ex, ey, width, layer, net_id, uuid, locked, strs=None,
+             arc=0, mask=(False, None)):
         if strs is None:
             strs = (repr(sx), repr(sy), repr(ex), repr(ey))
         return Segment(
@@ -7172,16 +7210,19 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
             layer=layer, net_id=net_id, uuid=uuid,
             # Store original strings for exact file matching
             start_x_str=strs[0], start_y_str=strs[1],
-            end_x_str=strs[2], end_y_str=strs[3], locked=locked)
+            end_x_str=strs[2], end_y_str=strs[3], locked=locked,
+            arc=arc, mask_exposed=mask[0], mask_margin=mask[1])
 
-    def _arc(out, sx, sy, mx, my, ex, ey, width, layer, net_id, uuid, locked):
+    def _arc(out, sx, sy, mx, my, ex, ey, width, layer, net_id, uuid, locked,
+             mask=(False, None)):
         # Arc tracks: KiCad routes rounded corners as (arc (start)(mid)(end)...).
         # Linearize each into straight Segments so the copper graph is complete
         # -- dropped, they fragmented arc-routed (human) boards into false gaps.
         # (The router never emits arcs; this only matters for ingested boards.)
+        n_arcs[0] += 1
         for (p0, p1) in _arc_to_segments((sx, sy), (mx, my), (ex, ey)):
             out.append(_seg(p0[0], p0[1], p1[0], p1[1], width, layer, net_id,
-                            uuid, locked))
+                            uuid, locked, arc=n_arcs[0], mask=mask))
 
     blocks, unbalanced = _track_blocks(content)
     for off in unbalanced:
@@ -7227,12 +7268,13 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
         if kind == 'segment':
             (seg_named if f['named'] else seg_num).append(_seg(
                 f['start'][0], f['start'][1], f['end'][0], f['end'][1],
-                f['width'], f['layer'], f['net_id'], f['uuid'], f['locked']))
+                f['width'], f['layer'], f['net_id'], f['uuid'], f['locked'],
+                mask=f['mask']))
         else:
             _arc(arc_named if f['named'] else arc_num,
                  f['start'][0], f['start'][1], f['mid'][0], f['mid'][1],
                  f['end'][0], f['end'][1], f['width'], f['layer'],
-                 f['net_id'], f['uuid'], f['locked'])
+                 f['net_id'], f['uuid'], f['locked'], mask=f['mask'])
     _report_unparsed_copper(content, 'track', unparsed)
     segments = seg_num + seg_named + arc_num + arc_named
 
@@ -8669,6 +8711,10 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
     # the shared builder, fed this path's graphics.
     (board_info.pad_to_paste_clearance, board_info.pad_to_paste_clearance_ratio,
      board_info.via_protection_setup) = extract_board_setup_paste_and_protection(content)
+    _mask_setup = re.search(r'\(pad_to_mask_clearance\s+(-?[\d.]+)\)',
+                            _balanced_token_text(content, 'setup') or '')
+    board_info.pad_to_mask_clearance = (
+        float(_mask_setup.group(1)) if _mask_setup else 0.0)
     paste_apertures = build_paste_apertures(
         footprints, board_info, extract_paste_graphics(content))
     graphic_copper_unmeasured = extract_unmodelled_footprint_copper(content)
@@ -9002,6 +9048,16 @@ def _pcbnew_paste_overrides(obj, to_mm):
             float(r) if r is not None else None)
 
 
+def _pcbnew_mask_override(obj, to_mm):
+    """The solder-mask margin (mm) a live pcbnew PAD or FOOTPRINT sets for
+    itself; None where unset."""
+    try:
+        m = obj.GetLocalSolderMaskMargin()
+    except Exception:
+        m = None
+    return to_mm(m) if m is not None else None
+
+
 def _pcbnew_paste_graphics(board, live_fps, live_keys, get_layer_name, to_mm):
     """F.Paste/B.Paste GRAPHICS of a live board, as the same dicts the text
     parser's `extract_paste_graphics` yields (#962). ALL footprints are
@@ -9294,11 +9350,23 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 else via_protection_attrs_from_board_file(board))
         return _text_specs_memo[0]
 
+    def _exposed(track):
+        """(is its copper exposed, its own solder-mask margin): KiCad 9+"""
+        try:
+            if not track.HasSolderMask():
+                return False, None
+            m = track.GetLocalSolderMaskMargin()
+        except Exception:
+            return False, None
+        return True, to_mm(m) if m is not None else None
+
     segments = []
     vias = []
+    n_arcs = 0
     for track in board.GetTracks():
         track_class = track.GetClass()
         if track_class == "PCB_TRACK":
+            _mask = _exposed(track)
             seg = Segment(
                 start_x=to_mm(track.GetStart().x),
                 start_y=to_mm(track.GetStart().y),
@@ -9309,6 +9377,7 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 net_id=track.GetNetCode(),
                 uuid=_item_uuid(track),
                 locked=bool(track.IsLocked()),
+                mask_exposed=_mask[0], mask_margin=_mask[1],
             )
             segments.append(seg)
             if owners is not None:
@@ -9325,6 +9394,8 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 e = (to_mm(track.GetEnd().x), to_mm(track.GetEnd().y))
             except Exception:
                 continue
+            n_arcs += 1
+            _mask = _exposed(track)
             for p0, p1 in _arc_to_segments(s, a_mid, e):
                 segments.append(Segment(
                     start_x=p0[0], start_y=p0[1], end_x=p1[0], end_y=p1[1],
@@ -9333,6 +9404,7 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                     net_id=track.GetNetCode(),
                     uuid=_item_uuid(track),
                     locked=bool(track.IsLocked()),
+                    arc=n_arcs, mask_exposed=_mask[0], mask_margin=_mask[1],
                 ))
                 if owners is not None:
                     owners[id(segments[-1])] = track
@@ -9999,6 +10071,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         # header read. pcbnew 10 returns None when unset (probed), else IU / a
         # ratio.
         fp_paste_margin, fp_paste_ratio = _pcbnew_paste_overrides(fp, to_mm)
+        fp_mask_margin = _pcbnew_mask_override(fp, to_mm)
         # Footprint-level zone connection override, parity with the text read.
         fp_zone_connection = zone_connect_from_pcbnew(fp)
 
@@ -10132,6 +10205,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             ref_label=fp_ref_label,
             paste_margin=fp_paste_margin,
             paste_margin_ratio=fp_paste_ratio,
+            mask_margin=fp_mask_margin,
             zone_connection=fp_zone_connection,
             parsed_pose=(fp_x, fp_y, fp_rotation, fp_layer),
             attrs=fp_attrs,
@@ -10435,6 +10509,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 geometry_approximations=tuple(geometry_approximations),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
+                mask_margin=_pcbnew_mask_override(pad, to_mm),
                 anchor_size=_anchor_size_b if shape == 'custom' else None,
                 unconnected_layer_mode=unconnected_layer_mode_from_pcbnew(pad),
                 die_length=_pad_die[0],
@@ -10871,6 +10946,7 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
     `board_info` (#962), KiCad's defaults when pcbnew cannot say."""
     try:
         _ds962 = board.GetDesignSettings()
+        board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -12097,6 +12173,9 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
             f"Board paste setup: board=({bi_b.pad_to_paste_clearance}, "
             f"{bi_b.pad_to_paste_clearance_ratio}) file=("
             f"{bi_f.pad_to_paste_clearance}, {bi_f.pad_to_paste_clearance_ratio})")
+    if not close(bi_b.pad_to_mask_clearance, bi_f.pad_to_mask_clearance):
+        diffs.append(f"Board mask margin: board={bi_b.pad_to_mask_clearance} "
+                     f"file={bi_f.pad_to_mask_clearance}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")

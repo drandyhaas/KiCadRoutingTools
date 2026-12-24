@@ -89,6 +89,7 @@ BOOL_FLAGS = {
     '--no-gnd-vias': 'no_gnd_vias', '--rip-blocker-nets': 'rip_blocker_nets',
     '--keep-input-copper': 'keep_input_copper',
     '--defer-audits': 'defer_audits',
+    '--rails-only': 'rails_only',
     '--class-track-widths': 'class_track_widths',
     # #860 follow-up: qfn_fanout's under-pad via-in-pad opt-in, which #846 made
     # consequential and which reached the GUI through nothing -- unregistered in
@@ -636,7 +637,7 @@ _MUST_RESOLVE_ON = {
     # gate, which an adversarial review called out.
     'fanout': {'exit_margin', 'extension'},
     # the bus step's own options, on the Bus tab's options panel
-    'bus': {'rounds', 'feedback_rounds', 'k', 'inproc', 'pack', 'round_edits'},
+    'bus': {'k', 'inproc', 'pack'},
 }
 
 
@@ -923,11 +924,17 @@ BGA_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
 BGA_KNOWN_GAPS = {}
 
 BUS_CLI_ONLY = {
+    '--keep-work': "keeps every stage's boards in the step's work directory for "
+                   "whoever looks into a run; changes no copper, and the Bus "
+                   "tab's run is in a folder of its own that a later run clears",
     '--json-out': ROUTE_CLI_ONLY['--json-out'],
+    # Taken so that a recorded chain replays; the step does nothing with them.
+    **{f_: 'taken and not used: a group runs one round, its ends the search\'s'
+       for f_ in ('--rounds', '--feedback-rounds', '--round-edits')},
     # The converter REFUSES the whole command for each of these.
     '--find': "prints the buses and stops, routing nothing; the converter "
               "refuses the command",
-    '--src': "one bus by itself, outside its group (a debugging aid); the "
+    '--src': "one bus by its two parts, --bus's other spelling; the "
              "converter refuses the command",
     '--dest': "goes with --src; the converter refuses the command",
     # --no-bus-step is the same flag's other spelling (BooleanOptionalAction).
@@ -2044,10 +2051,6 @@ _POST_PARSE_WITNESSES = (
      '--dest U2', 'no --src/--dest with it'),
     ('_bus_usage', 'route_bus.py a.kicad_pcb b.kicad_pcb --bus U1', 'SRC:DEST'),
     ('_bus_usage', 'route_bus.py a.kicad_pcb b.kicad_pcb --bus U1:U4+U3', None),
-    ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
-     '--round-edits {tmp}/missing.json', 'no round edits file'),
-    ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
-     '--round-edits {tmp}/fab.txt', None),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.json --component U1',
      'the input and the output are .kicad_pcb files'),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.kicad_pcb --component U1 '

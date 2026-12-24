@@ -20,8 +20,7 @@ On an 8 x 8 ball array:
   3. at 0.5 mm with the same rules: every step nearer than 0.7 mm, two steps along a row among them -- not the eight
      round the point alone;
   4. in every case, a step is too near exactly when its length is under via_pitch;
-  5. the row-part lattice, the fan's depth and the ends at row parts read the same via_pitch, and an end at a row
-     part keeps the rule from the board's own holes (its vias', its drilled pads');
+  5. the row-part lattice and the fan's depth read the same via_pitch;
   6. the witness: the copper alone (the rule as it was) leaves the diagonals of case 1 free, so check 1 can fail.
 """
 import contextlib
@@ -37,7 +36,6 @@ sys.path.insert(0, os.path.join(ROOT, 'awx'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 from kicad_parser import parse_kicad_pcb                      # noqa: E402
 import lattice_array as RE                                    # noqa: E402
-import lattice_group as LG                                    # noqa: E402
 
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 N = 8
@@ -136,12 +134,7 @@ def main():
             check(ok, f'4. {what}: a step is too near exactly when it is shorter than via_pitch', bad)
         src_q = inspect.getsource(RE.QfnArray.__init__)
         src_f = inspect.getsource(RE.fan_depth)
-        src_g = inspect.getsource(LG._solve)
-        berth_ = src_g[src_g.index('def choose_berths'):src_g.index('def place_clash(')]
-        check('via_pitch(' in src_q and 'via_pitch(' in src_f and 'RE.via_pitch(' in berth_,
-              '5. the row-part lattice, the fan\'s depth and the ends at row parts read the same via_pitch')
-        check("rules.get('hole_to_hole'" in berth_ and 'Bp.vias' in berth_,
-              '5. an end at a row part keeps the board\'s hole-to-hole from the board\'s own vias and drilled pads')
+        check('via_pitch(' in src_q and 'via_pitch(' in src_f, '5. the row-part lattice and the fan\'s depth read the same via_pitch')
         old = {(a_, c_) for a_ in (-1, 0, 1) for c_ in (-1, 0, 1) if (a_, c_) != (0, 0)
                and math.hypot(a_ * R1.hx, c_ * R1.hy) < r['via_size'] + r['clearance'] - 1e-6}
         check(not (old & diag), '6. WITNESS: by the copper alone the diagonals of case 1 are free, so check 1 can fail',

@@ -146,6 +146,8 @@ def _route_scope(ns, pcb):
     from routing_constants import POWER_NET_EXCLUSION_PATTERNS
     if ns.get('undo'):
         return 'unroute', set(), '--undo strips copper'
+    if ns.get('rails_only'):
+        return 'none', set(), ''        # the finishing step routes no net
     pats = [p.strip() for p in list(ns.get('net_patterns') or [])
             + list(ns.get('nets') or []) if p.strip()]
     comps = list(ns.get('component') or [])

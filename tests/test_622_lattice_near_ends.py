@@ -26,11 +26,14 @@ copper allows:
 7. an end drawn in is read as it stands by every reader after the hand-over: the relayer's run from its tip to its
    via, and the separation from a lane stacked on its row on another layer that the bus's route is told -- found
    because its copper ends at its plan's tip; copper left out to the rim past a tip drawn in reads no run at all;
-8. the group's lanes are drawn and told by those rules -- a pair's legs keep the rim, the copper and the plan's end
-   one trimmed route, the front's span told from the tip.
+8. the group's lanes are drawn and told by those rules, the ends of a board's two buses found and drawn as the bus step
+   does it: each bus by its own gap, the short one's single lanes a point nearer and the long one's on the rim off the
+   same face; a pair's legs keep the rim; the copper and the plan's end one trimmed route; the front's span told from
+   the tip.
 """
 import contextlib
 import io
+import math
 import os
 import sys
 import tempfile
@@ -44,7 +47,6 @@ import rules as _rules  # noqa: E402
 
 _rules.install(_rules.Rules(clearance=0.1, track=0.1, via_size=0.45, via_drill=0.2, fan_track=0.1, hole_to_hole=0.2,
                             source='test'))
-import numpy as np  # noqa: E402
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
@@ -140,10 +142,6 @@ with tempfile.TemporaryDirectory() as td:
     b3 = FL.box_of(U3)
     check('2. ...a gap that leaves a change of layer a place: no end of either array moves',
           roomy == {'U1': None, 'U3': None} and FL.box_gap(b1, b3) >= FL.short_len(RULES), roomy)
-    SZ = FL.gap_sizes(RULES)
-    G13 = FL.Gap(pad_box('U1'), pad_box('U3'))
-    check('2. ...though its lanes ask more of it than it holds (gap_roomy false of 200 lanes): the gap\'s length alone',
-          not FL.gap_roomy(G13, b1, b3, 200, False, SZ) and FL.short_gap_ends(U1, U3, RULES) == roomy)
 
     # 3. the points nearer
     A = lambda h: types.SimpleNamespace(hx=h, hy=h)  # noqa: E731
@@ -184,10 +182,19 @@ with tempfile.TemporaryDirectory() as td:
     check('6. a stub straight out on one layer: one point in', got == 1 and pts[-1] == (F_, (ie - 1, jb)), (got, pts))
     pts, got = FL.near_trim(U1, straight, 'E', 2)
     check('6. ...asked two, its ball\'s stub stays: nothing drawn onto its ball', got == 1 and len(pts) == 2, (got, pts))
+    pts, got = FL.near_trim(U1, dict(straight, hung={(F_, (ie, jb))}), 'E', 1)
+    check('6. ...none where a pad of its net hangs on the point that would go', got == 0 and len(pts) == 3, (got, pts))
     via_in = {'pts': [(F_, (col, jb)), (F_, (ie - 1, jb)), (I_, (ie - 1, jb)), (I_, (ie, jb))], 'via': (ie - 1, jb)}
     pts, got = FL.near_trim(U1, via_in, 'E', 2)
     check('6. a via one point in, in the ring: the end stands on its via, never past it',
           got == 1 and pts[-1] == (I_, (ie - 1, jb)), (got, pts))
+    off = FL.lane_off(RULES)
+    x_, y_ = U1.xy((ie - 1, jb))
+    for n_, d_, w_ in (('beside two vias as far off as the rule asks, nearer than the lanes\' route draws a lane: not drawn in', RULES['via_size'] / 2 + RULES['clearance'] + RULES['track'] / 2, 0),
+                       ('as far off as that route stays: drawn in', off(x_, y_) + 0.02, 1)):
+        two_ = [(x_, y_ - d_), (x_, y_ + d_)]
+        pts, got = FL.near_trim(U1, straight, 'E', 1, lambda p_: max(off(*q_) - math.dist(U1.xy(p_), q_) for q_ in two_))
+        check(f'6. an end {n_}', got == w_, (got, d_, off(x_, y_)))
     deep = {'pts': [(F_, (col - 2, jb)), (I_, (col - 2, jb)), (I_, (col - 2, jg)), (I_, (col - 1, jg)), (I_, (col, jg)),
                     (I_, (ie - 1, jg)), (I_, (ie, jg))], 'via': (col - 2, jb)}
     pts, got = FL.near_trim(U1, deep, 'E', 2)
@@ -225,18 +232,111 @@ with tempfile.TemporaryDirectory() as td:
 
 # 8. the group's lanes drawn and told by these rules
 GRP = open(os.path.join(ROOT, 'awx', 'lattice_group.py')).read()
-check('8. each bus between two arrays decides where its ends are handed on once, by the gap between its arrays\' rims',
-      "NEAR_AT = {bus: FL.short_gap_ends(arrays[sref], arrays[caps[bus]['st']['dref']], rules) for bus in ORD}" in GRP)
-check('8. ...a pair\'s legs keep the rim', 'return None if k in mate or k[0] not in NEAR_AT' in GRP)
-check('8. ...the search\'s gap rows read every end on the edge, at both arrays',
-      'G_, q_ = GAPS[k[0]], FL.ring_xy(R, s_)' in GRP and 'u2_ = GAPS[k[0]].u(FL.ring_xy(R2_, s2_))' in GRP)
+check('8. ...a pair\'s legs keep the rim', 'return None if k in mate else NEAR_AT' in GRP)
 check('8. ...the field draws an end on the stretch in as far as its copper allows',
-      "tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m)[0]" in GRP and "FL.on_stretch(R, r['exit'][1], nr_)" in GRP)
-check('8. ...its front\'s span told from its tip', "sp_ = [v_ + nearer[((bus, nm), e_)] for v_ in sp_]" in GRP)
-i_ = GRP.index("tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m)[0]")
-check('8. ...its copper and its plan\'s end one trimmed route: drawn, then its last point the plan\'s end',
-      "r = dict(r, pts=tp_)" in GRP[i_:i_ + 600] and "pts = draw(r, nid[k])" in GRP[i_:i_ + 900]
-      and "ends.setdefault(k, [None, None])[e] = (pts[-1][1]" in GRP[i_:i_ + 1100])
+      "tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m, " in GRP and "FL.on_stretch(R, r['exit'][1], nr_)" in GRP)
+
+# ...and the group's ends found and drawn as the bus step does, on a board made for it: three arrays, U1's one face looking
+# onto both others, U2 across a short gap and U3 across a long one, a bus to each and a pair in U2's
+try:
+    import ortools  # noqa: F401  (the group's ends import CP-SAT)
+except ImportError as exc:
+    print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed; SKIP: the ends found and drawn as the step does need ortools ({exc})')
+    sys.exit(1 if BAD else 77)
+import json  # noqa: E402
+import subprocess  # noqa: E402
+
+AT = {'U1': (10.0, 10.0, 8), 'U2': (18.8, 11.6, 4), 'U3': (34.0, 24.0, 4)}       # (the first ball's place, balls a side)
+BUS = {'U2': {'S0': ((7, 2), (0, 0)), 'S1': ((6, 2), (1, 0)), 'S2': ((7, 5), (0, 3)), 'S3': ((6, 5), (1, 3)),
+              'D_P': ((7, 3), (0, 1)), 'D_N': ((7, 4), (0, 2))},                 # net -> its ball (column, row) at each end
+       'U3': {'L0': ((7, 0), (0, 0)), 'L1': ((7, 1), (0, 1)), 'L2': ((7, 6), (0, 2)), 'L3': ((7, 7), (0, 3))}}
+RIM = {'U1': AT['U1'][0] + 8 * PITCH, 'U2': AT['U2'][0] - PITCH, 'U3': AT['U3'][0] - PITCH}     # (a pitch past the outer column)
+
+
+def bus_board():
+    num = {nm: i + 1 for i, nm in enumerate(nm for b in BUS.values() for nm in b)}
+    ball = {ref: {} for ref in AT}
+    for ref, b in BUS.items():
+        for nm, (p, q) in b.items():
+            ball['U1'][p], ball[ref][q] = nm, nm
+    parts = []
+    for ref, (x0, y0, n) in AT.items():
+        pads = '\n'.join(f'    (pad "{j * n + i}" smd circle (at {i * PITCH:.3f} {j * PITCH:.3f}) (size 0.4 0.4) '
+                         f'(layers "F.Cu" "F.Mask" "F.Paste")'
+                         + (f' (net {num[ball[ref][(i, j)]]} "{ball[ref][(i, j)]}")' if (i, j) in ball[ref] else '') + ')'
+                         for j in range(n) for i in range(n))
+        parts.append(f'  (footprint "t:BGA" (layer "F.Cu") (at {x0} {y0})\n    (property "Reference" "{ref}" (at 0 -2) '
+                     f'(layer "F.SilkS"))\n{pads}\n  )')
+    nets = '\n'.join(f'  (net {i} "{nm}")' for nm, i in num.items())
+    return f"""(kicad_pcb (version 20240108) (generator "test")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+{nets}
+{chr(10).join(parts)}
+  (gr_rect (start 0 0) (end 46 36) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+)
+"""
+
+
+def step(argv, env, want):
+    r = subprocess.run([sys.executable, '-X', 'utf8'] + argv, capture_output=True, text=True, encoding='utf-8',
+                       errors='replace', env=env, timeout=900)
+    if r.returncode != 0 or not os.path.isfile(want) or not os.path.getsize(want):
+        raise SystemExit(f'BROKEN TEST: {os.path.basename(argv[0])} left no {os.path.basename(want)} (exit {r.returncode})\n'
+                         + ((r.stdout or '') + (r.stderr or ''))[-2500:])
+
+
+with tempfile.TemporaryDirectory() as td:
+    inp, caps, grp = os.path.join(td, 'in.kicad_pcb'), os.path.join(td, 'caps'), os.path.join(td, 'group')
+    os.makedirs(caps)
+    with open(inp, 'w') as f:
+        f.write(bus_board())
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
+    env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
+    for ref in BUS:
+        step([os.path.join(ROOT, 'awx', 'route_bus.py'), inp, os.path.join(td, f'{ref}.kicad_pcb'), '--src', 'U1', '--dest', ref,
+              '--inproc', '--clearance-ceiling', '0.1', '--fanout-track-width', '0.1', '--track-width', '0.1',
+              '--via-size', '0.45', '--via-drill', '0.2'], {**env, 'ENDS_CAPTURE': caps},
+             os.path.join(caps, f'{ref}.ends.pkl'))
+    step([os.path.join(ROOT, 'awx', 'group_ends.py'), caps, grp, f'--board={inp}'], env, os.path.join(grp, 'group.json'))
+    with open(os.path.join(grp, 'group.json')) as f:
+        plans = {ref: b['plan'] for ref, b in json.load(f)['buses'].items()}
+    with contextlib.redirect_stdout(io.StringIO()):
+        drawn = parse_kicad_pcb(os.path.join(grp, 'shared_field.kicad_pcb'))
+
+# (each lane's two ends: {(its bus, net, the array): (the place, the layer, off the rim toward its array where it leaves by
+# the face turned to the other -- else None)})
+E_ = {}
+for ref, pl in plans.items():
+    for nm in pl['nets']:
+        for e, (r_, d_, L_) in enumerate((('U1', pl['tooth_dir'][nm], pl['tooth_layer'][nm]), (ref, pl['stub_dir'][nm], pl['dest_layer'][nm]))):
+            q = pl['ends'][nm][e]
+            E_[(ref, nm, r_)] = (q, L_, abs(q[0] - RIM[r_]) if d_ == ([1, 0] if e == 0 else [-1, 0]) else None)
+off = {k: round(v[2], 3) for k, v in E_.items() if v[2] is not None}
+single = {k: v for k, v in off.items() if k[0] == 'U2' and not k[1].startswith('D_')}
+check('8. every lane of both buses has its two ends, and ends of both buses leave the source by the one face',
+      len(E_) == 20 and any(k[0] == 'U2' and k[2] == 'U1' for k in off) and any(k[0] == 'U3' and k[2] == 'U1' for k in off), sorted(off.items()))
+check('8. each bus is handed on by the gap between its own two arrays: the short gap\'s single lanes one lattice point nearer '
+      'at both arrays, the long gap\'s on the rim -- off the one face of the source as at their own arrays',
+      {k[2] for k in single} == {'U1', 'U2'} and all(abs(v - PITCH / 2) < 1e-6 for v in single.values())
+      and all(v < 1e-6 for k, v in off.items() if k[0] == 'U3'), sorted(off.items()))
+check('8. ...a pair\'s legs in the short gap on the rim', sum(k[1].startswith('D_') for k in off) == 4
+      and all(v < 1e-6 for k, v in off.items() if k[1].startswith('D_')), sorted(off.items()))
+bad_ = []
+name = {i: n.name for i, n in drawn.nets.items()}
+for (ref, nm, r_), (q, L_, o_) in E_.items():
+    if o_ is None:
+        continue
+    mid = (RIM['U1'] + RIM[ref]) / 2                # (this array's side of the gap)
+    pts = [p for s in drawn.segments if name[s.net_id] == nm and s.layer == L_ for p in ((s.start_x, s.start_y), (s.end_x, s.end_y))
+           if (p[0] < mid) == (r_ == 'U1')]
+    past = [p for p in pts if (p[0] - q[0]) * (1 if r_ == 'U1' else -1) > 1e-4]
+    if past or not any(close(p, q, 1e-4) for p in pts):
+        bad_.append((nm, r_, q, L_, past or 'no copper at it'))
+check('8. ...its copper and its plan\'s end one trimmed route: the lane\'s copper on that layer ends at the plan\'s end, none past it',
+      len(off) > 0 and not bad_, bad_)
 
 print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed')
 sys.exit(1 if BAD else 0)
