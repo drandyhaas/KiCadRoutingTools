@@ -1,4 +1,16 @@
-f9df0e7d6fb515035ed357e1ef06c71c97fe7bb9 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+e2c28b44f244f41c6c4a368db696e6f77f50932d 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through e2c28b44f: f9df0e7d6..HEAD is coupled-copper-stays (autoroute reads the pair
+step's reason per net and leaves a pair laid coupled alone) and reading-round (the bus step's
+one reading of what stands on the board).
+(A) Flags: none on the routing CLIs. BUS_AREAS, a setting of the bus step nothing set, is gone,
+  and whole_passages.py is no command any more, so manifest_to_plan names it no longer.
+(B) Engine params: none. diff_pair_custody.py gives the reason per net it gave before, and
+  autoroute, which the GUI's Autoroute tab runs, reads it now.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+f9df0e7d6fb515035ed357e1ef06c71c97fe7bb9 2026-12-24
 Follow-up through f9df0e7d6: 69e82f7ae..HEAD is supplies-poured-last (autoroute's step that pours
 the supplies that lie in tracks, supply_blocks.py and one route.py run) and
 planes-off-antennas (create_plane keeps its pours off a printed antenna).
