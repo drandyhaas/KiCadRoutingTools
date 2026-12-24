@@ -7,10 +7,10 @@ The board (four copper layers, the one routed F.Cu): U1, a 5 x 5 ball array at a
 round the centre one each have a via of their own in the pad. Two of those vias, a pitch apart, leave 0.35 mm between
 them: the board's narrowest track passes, its centre on the line between them, but the run's 0.1 mm grid has no cell
 there that the via's keep-out, rounded up to whole cells, leaves open -- so the centre ball's net X has no way out at
-the run's grid, at any width. Its other pad, R1, lies 16 mm east. Halfway there stand the two pads of Z, a net with a
-width of its own (so the plan leaves it to the router) 1.6 mm apart across X's straight line: the one way Z joins on
-F.Cu. Further south a wall of foreign copper crosses the board with ONE gap a single track passes, and Y and E each
-have a pad above it and one below.
+the run's grid, at any width. Its other pad, R1, lies 16 mm east. Halfway there stand the two pads of Z, a net a
+keep-away rule prices (so the plan leaves it to the router), 1.6 mm apart across X's straight line: the one way Z
+joins on F.Cu. Further south a wall of foreign copper crosses the board with ONE gap a single track passes, and Y and
+E each have a pad above it and one below.
 
 1. the plan reports X with no way of its own, and one of Y and E on ground the other's route keeps;
 2. the net of the two with a way at the run's grid on the board alone is asked at that grid first, among the plan's
@@ -20,7 +20,8 @@ have a pad above it and one below.
 4. ...necked down only where it must: the floor rungs keep X's width wherever it fits (as a power net is necked), so
    its track out of the pocket is below its width and most of its length keeps it;
 5. X's first route crossed Z's join: the join is held clear and X asked again, and Z is joined in the board written;
-6. check_drc finds nothing on the board written.
+6. check_drc finds nothing on the board written;
+7. with a width of its own in place of the rule Z is in the plan, and X and Z are both joined in the board written.
 """
 import contextlib
 import io
@@ -123,10 +124,13 @@ with tempfile.TemporaryDirectory() as td:
     evidence(b_in, 'the test board')
     env = {k: v for k, v in os.environ.items() if not k.startswith('KICAD_PLAN')}
     env['KICAD_PLAN_TOGETHER'] = '1'
-    r = run_check([sys.executable, tool('route.py'), b_in, b_out, '--nets', 'X', 'Y', 'E', 'Z', '--layers', 'F.Cu',
-                   '--clearance', str(CLEAR), '--track-width', str(TRACK), '--via-size', '0.45', '--via-drill', '0.2',
-                   '--grid-step', str(STEP), '--power-nets', 'Z', '--power-nets-widths', '0.2'],
-                  accept=True, env=env, timeout=300)
+
+    def route(to, *of_z):
+        """the four nets routed with KICAD_PLAN_TOGETHER=1, Z given the options `of_z` -> the run"""
+        return run_check([sys.executable, tool('route.py'), b_in, to, '--nets', 'X', 'Y', 'E', 'Z', '--layers', 'F.Cu',
+                          '--clearance', str(CLEAR), '--track-width', str(TRACK), '--via-size', '0.45', '--via-drill',
+                          '0.2', '--grid-step', str(STEP), *of_z], accept=True, env=env, timeout=300)
+    r = route(b_out, '--keep-away', 'Z:W0:0.3')
     log = r.stdout + r.stderr
     plan = next((ln for ln in log.splitlines() if ln.startswith('Plan: ') and 'routed by a plan' in ln), '')
     shared = [n for n in ('Y', 'E') if f'on ground another route keeps ({n})' in plan]
@@ -161,6 +165,13 @@ with tempfile.TemporaryDirectory() as td:
     d = run_check([sys.executable, tool('check_drc.py'), b_out, '--clearance', str(CLEAR)], accept=True)
     check('6. check_drc finds nothing on the board written', 'NO DRC VIOLATIONS FOUND' in d.stdout + d.stderr,
           (d.stdout + d.stderr)[-300:])
+    b_wide = os.path.join(td, 'wide.kicad_pcb')
+    r = route(b_wide, '--power-nets', 'Z', '--power-nets-widths', '0.2')
+    plan = next((ln for ln in r.stdout.splitlines() if ln.startswith('Plan: ') and 'routed by a plan' in ln), '')
+    wide = quiet(parse_kicad_pcb, evidence(b_wide, 'the board routed with Z a power net'))
+    check('7. Z a power net: in the plan, and X and Z joined in the board written',
+          ' of 4 net(s)' in plan and joined(wide, 'X') and joined(wide, 'Z'),
+          f"X {joined(wide, 'X')}, Z {joined(wide, 'Z')}; {plan or '(no plan line)'}")
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
