@@ -2439,10 +2439,14 @@ def _replan(pcb_data, config, nets, net_clearances, taps=()):
         kw = dict(taps=PT.tap_nets(pcb_data, poured, max(1, env_knobs.PLAN_TAPS), pieces=env_knobs.PLAN_TAPS_CUT >= 3),
                   tap_pads={(ref, num) for ref, _dot, num in pads})
     base = PT.plan_base(pcb_data, config, list(nets) + poured, net_clearances)
-    routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, **kw)
+    small, small_ = PT.plan_small(pcb_data, config, list(nets) + poured, net_clearances)
+    routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, small=small, **kw)
+    small = (*small_, rep['small']) if small_ else None
     asked = {t['tap'] for t in taps}
-    again = PT.tap_results(config, [t for t in rep.pop('tap_routes', []) if t[1] in asked])
-    for r in list(PT.route_results(config, routes).values()) + again:
+    again = PT.tap_results(config, [t for t in rep.pop('tap_routes', []) if t[1] in asked], small)
+    found = PT.route_results(config, routes, small)
+    PT.draw_wide(pcb_data, config, found, again)
+    for r in list(found.values()) + again:
         pcb_data.segments.extend(r['new_segments'])
         pcb_data.vias.extend(r['new_vias'])
     pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
@@ -2647,8 +2651,8 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
     """THE PLAN GIVES WAY TO A NET ITS ROUTES WALL IN (KICAD_PLAN_TOGETHER).
 
     The routes the run's plan kept are laid first and no lap of the run rips one (plan_together.KEPT): the plan is one
-    consistent set. A net searched after them -- a supply net above all, since a net with a pour, a width or a
-    clearance of its own is never planned -- whose way they take then has none, and ships open where the run without
+    consistent set. A net searched after them -- one with a pour or a clearance of its own, or whose tree the plan kept in
+    part -- whose way they take then has none, and ships open where the run without
     the plan joined it. Measured: a USB connector's supply pad walled in by one planned track of the data pair.
 
     So, once the run's loop is done, each net still open -- but a net with a
@@ -2697,7 +2701,7 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
 
     def _planned():
         """the planned nets a re-plan may take up: kept by the plan (KEPT, with a result of this run), routable by it
-        (plan_together.plannable_ids: its routes are found at the run's own track and drawn at the net's own width),
+        (plan_together.plannable_ids),
         and not a net this pass gave a way"""
         kept = [n for n, r in routed.items() if r and n in pcb_data.nets and pcb_data.nets[n].name in PT.KEPT
                 and n not in rippers]
