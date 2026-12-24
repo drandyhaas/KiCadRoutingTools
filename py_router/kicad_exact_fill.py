@@ -82,9 +82,6 @@ except Exception as e:
     print("(net repin skipped:", e, ")")
 filler = pcbnew.ZONE_FILLER(board)
 zones = board.Zones()
-if len(sys.argv) > 4:
-    ids = [board.GetLayerID(name) for name in sys.argv[4:]]
-    zones = [z for z in zones if any(z.IsOnLayer(i) for i in ids)]
 filler.Fill(zones)
 # aSkipSettings: dst is parsed for island polygons only; the settings save
 # aborts this subprocess (SIGABRT, degrading the fill to the raster model)
@@ -588,8 +585,7 @@ def memoized_refill_islands(board_file: str, project_from: str = None
 
 
 def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
-                      verbose: bool = False, project_from: str = None,
-                      layers: Tuple[str, ...] = ()
+                      verbose: bool = False, project_from: str = None
                       ) -> Tuple[Optional[Dict[Tuple[str, str],
                                                List[List[Tuple[float, float]]]]],
                                  RefillStatus]:
@@ -604,10 +600,6 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     Each (filled_polygon ...) block of the saved board is one connected
     island polygon (KiCad's fracture output), so island discovery is free.
 
-    `layers`: the pours on these layers alone are filled and returned, for a
-    caller that reads no other (a pour gives way to those of its own layer
-    only; one joined to a pad by another layer's pour alone reads as an island).
-
     MEMOIZED on (board bytes, effective .kicad_pro and .kicad_dru) identity -- a
     refill is a pure function of those, and the plane-finalize pipeline
     (#562) refills the same unchanged file from several consumers
@@ -619,8 +611,6 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     if kpy is None:
         return None, RefillStatus('no_kicad_python')
     _mk = _refill_memo_key(board_file, project_from)
-    if layers and _mk is not None and _mk not in _REFILL_MEMO:
-        _mk += (tuple(layers),)
     # FAILURES are memoized too (audit finding): the memo used to store only
     # successes, so a board whose refill fails re-spawned a pcbnew subprocess
     # for every consumer and every oracle round -- the slowest possible way to
@@ -648,7 +638,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
         # 3rd arg: py_router dir, so the script can import kicad_exact_fill
         # for the net re-pin (LoadBoard flips netcodes over stale fills).
         r = subprocess.run([kpy, script, staged, filled,
-                            os.path.dirname(os.path.abspath(__file__)), *layers],
+                            os.path.dirname(os.path.abspath(__file__))],
                            capture_output=True, text=True, timeout=timeout, env=pcbnew_env())
         if 'REFILL_OK' not in (r.stdout or '') or not os.path.isfile(filled):
             _why = (r.stderr or '').strip()[-200:]
@@ -685,7 +675,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                                   time.monotonic() - _t0)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
-    _out = {k: v for k, v in parse_filled_islands(text).items() if not layers or k[1] in layers}
+    _out = parse_filled_islands(text)
     if _mk is not None:
         if len(_REFILL_MEMO) >= _REFILL_MEMO_CAP:
             _REFILL_MEMO.pop(next(iter(_REFILL_MEMO)))
