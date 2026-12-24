@@ -2058,7 +2058,12 @@ A film of one whole-route run (a research tool of the experimental bus
 step), each stage explained on the board as the run took it. RUNDIR is
 `whole_route.py`'s OUTDIR, or a bus step's own run (`route_bus.py`'s
 `BUS.bus/run`, under the group's directory: `SRC-DEST.bus/solo/DEST/`, or
-`SRC-DEST.bus/neg/DEST/` for a bus of a negotiated group).
+`SRC-DEST.bus/neg/DEST/` for a bus of a negotiated group). The step must have
+been run with `--keep-work`: without it a step that routed every bus keeps its
+board and its logs only, and the film says so. The Bus tab's runs have no such
+option; run the same command from a terminal to film one. Of a group of
+several buses the film follows one, whichever bus's run is named: the one with
+the most crossings, then lanes, then changes of layer, said on the console.
 
 ```bash
 python3 awx/whole_movie.py RUNDIR OUT.mp4 [--fps 30] [--workers 4]
@@ -2080,7 +2085,10 @@ python3 awx/whole_movie.py RUNDIR OUT.mp4 --short                # a short of th
   cells, points, rounds and a via hopping and sliding, where the loop ran
   it), the snap, the audit and the lay; then its loop told plainly (each
   failed round's places short, the round that passed), the negotiation with
-  the other buses, every bus together, and a closing. Every line of the
+  the other buses, every bus together; what the step lays last, once its buses
+  are merged (the nets its own router joined, the supply pads tied, the starts
+  of pairs no bus routes, the pairs' legs as wide as their net class asks); and
+  a closing on the board the step hands on. Every line of the
   narration is also its scene's caption, every number read from the run's
   records, and a panel that would list a log shows at most three large
   numbers instead (a lane's share of the vias and copper among them). The
@@ -2163,7 +2171,7 @@ recorded inputs (the captures, the board and the flags in the group's
 `run.json`, under the settings it ran under), each start in a process of its
 own as the step starts it, and watches the search: every way a party takes
 and every time it is put off. The search is exact arithmetic on one thread, so
-the re-run is the run's: `--check` compares its `group.json`, its field's
+the re-run is the run's, and its parts are drawn in the order they ran: `--check` compares its `group.json`, its field's
 copper and its starts' worths with the run's. It costs a run of the search (5 s
 for a bus of 39 nets, 27 s for a group of two buses and 62), once: the trace is
 kept in the bus's movie directory (`trace_ends.json`). The film's scenes and
