@@ -35,7 +35,7 @@ import pairs as _pairs
 ASK = sys.argv[1] if len(sys.argv) > 1 else ''
 if ASK not in ('--own', '--now', '--repeat') or len(sys.argv) != (5 if ASK == '--repeat' else 4):
     print('usage: ends_findings.py --own|--now SIDECAR.plan.json HOT.json | --repeat SIDECAR.plan.json HOT_BEFORE.json HOT_NOW.json')
-    sys.exit(2)
+    sys.exit(0 if ASK == '--help' else 2)
 sidecar, before, hot = sys.argv[2], sys.argv[3] if ASK == '--repeat' else None, sys.argv[-1]
 S = json.load(open(sidecar))
 ends = dict(S['ends'])

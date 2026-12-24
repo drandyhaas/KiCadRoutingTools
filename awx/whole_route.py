@@ -14,7 +14,7 @@ The loop, every step fed by a MEASUREMENT of the one before: geometry (whole_geo
 on the same solve, or with cuts and findings to the solve again; a smooth plan that passes has its pairs laid first
 (whole_snap --pairs), the singles fitted round them (whole_polish; SNAP_KEEP where a single is short) and snapped
 (whole_snap), audited, gated and linted. A loop that is NOT CONVERGING stops (exit 3), and so does one whose findings
-stand at the ENDS (exit 4, the fanout's to change). Each stage goes through stage_cache.py, on by default here
+stand at the ENDS (exit 4: repaired where they stand, repair_ends). Each stage goes through stage_cache.py, on by default here
 (STAGE_CACHE=0 runs every stage).
 
 The chain never ends with nothing while a plan for some of the lanes can be laid: the solve keeps a plan it cannot prove
@@ -34,7 +34,6 @@ one ran, the laid lanes are packed -- each single lane pulled taut against its n
 copper (pack_lanes.py, pack.py), in rN/pack/ -- and the packed board graded as the lay is; it is the round's board only
 where it has no more nets open and no more violations than the lay, which stands otherwise (pack_lay).
 """
-KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 
 import atexit
 import collections

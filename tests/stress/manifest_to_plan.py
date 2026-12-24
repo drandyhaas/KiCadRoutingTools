@@ -204,6 +204,9 @@ REFUSED_TOOLS = {
     'resolve_round.py': (
         'replays one awx round\'s first solve on that round\'s own files; a '
         'research driver, not a board-chain step. Run it on the CLI'),
+    'bus_ends.py': (
+        'hands a group\'s ends to an awx bus\'s own route, a stage of route_bus; '
+        'the plan\'s bus step is route_bus.py, not this. Run it on the CLI'),
     'group_ends.py': (
         'finds the ends of every awx bus off one array in one search, a '
         'stage of route_bus; the plan\'s bus step is route_bus.py, not this. '
