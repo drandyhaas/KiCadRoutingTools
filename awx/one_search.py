@@ -932,6 +932,7 @@ class Search(Parties, Pairs, Buses):
         self.gap_of = gap_of
         self.several = len({g.bus for g in gap_of.values()}) > 1 or any(getattr(a, 'goal', None) is not None for a in self.others.values())
         self._laid, self._line, self._legs, self._outs, self._fellows, self.off_vias = None, {}, {}, {}, {}, {}
+        self._through = None        # {(layer, passage): the lanes that stand in it}, as things stand (full)
         ring = sorted(self.others.values(), key=lambda a: (-a.depth, str(a.key)))
         self.order = [k for k in order if k in self.lanes] + [a.key for a in ring]
         self.way, self.t0, self.asked, self.pen = {}, time.time(), 0, False
@@ -1187,9 +1188,17 @@ class Search(Parties, Pairs, Buses):
         as wide as it is: of those in one with no room left the ones that cost least"""
         out = set()
         if at:
-            ways = [(j, w[5]['mid'][4]) for j, w in self.way.items() if j != but and j in self.lanes and w is not None and w[5].get('mid')]
+            # (made once a change of who stands where: a lane asks it of thousands of ways, and hardly a passage is ever full)
+            if self._through is None:
+                self._through = {}
+                for j, w in self.way.items():
+                    for g in w[5]['mid'][4] if j in self.lanes and w is not None and w[5].get('mid') else ():
+                        self._through.setdefault(g, []).append(j)
             for g, room in at.items():
-                there = sorted((j for j, its in ways if g in its), key=lambda j: (self.p[j], str(j)))
+                there = [j for j in self._through.get(g, ()) if j != but]
+                if sum(self.lanes[j].width for j in there) + self.lanes[but].width - room <= 1e-6:
+                    continue
+                there.sort(key=lambda j: (self.p[j], str(j)))
                 need = sum(self.lanes[j].width for j in there) + self.lanes[but].width - room
                 for j in there:
                     if need <= 1e-6:
@@ -1217,7 +1226,7 @@ class Search(Parties, Pairs, Buses):
         cu = cu or self.copper(k, w)
         for s, c in cu:
             s.lay_on(k, c, 1, self.p[k])
-        self.way[k], self._laid = w, None
+        self.way[k], self._laid, self._through = w, None, None
         self.cu[k] = (cu, self.p[k])
         for o in self.on_whom(k, w):
             self.leans[o].add(k)
@@ -1239,7 +1248,7 @@ class Search(Parties, Pairs, Buses):
         self.off_vias.pop(k, None)
         for s, c in cu:
             s.lay_on(k, c, -1, p)
-        self.way[k], self._laid = None, None
+        self.way[k], self._laid, self._through = None, None, None
         for o in self.on_whom(k, w):
             self.leans[o].discard(k)
         for L, _ls in self.drawn(k, w):
@@ -1822,7 +1831,7 @@ class Search(Parties, Pairs, Buses):
         for s in self.sides:
             if s.name in H and H[s.name][0].shape == s.Ht.shape:
                 s.Ht[:], s.Hv[:] = H[s.name]
-        self.way, self.cu, self.off_grid, self.off_vias = {}, {}, {}, {}
+        self.way, self.cu, self.off_grid, self.off_vias, self._laid, self._through = {}, {}, {}, {}, None, None
         return self.round_these(old)
 
     def round_these(self, old):

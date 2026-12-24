@@ -343,9 +343,40 @@ check('11. drawn in two steps where nothing stands beside it, or a via that shut
 # (a passage two lanes fit in: the third puts off the one that costs least; one it does not use, or with room, nobody)
 
 there = lambda *g: ('F', 0, 0, 0, 0, {'mid': ('F', False, 0.0, (), {('F', i): 2 for i in g})})        # noqa: E731
-fake = types.SimpleNamespace(lanes={k: OS.Lane(k, 0, [], 0) for k in 'abcd'}, way={'a': there(1), 'b': there(1, 2), 'c': None, 'd': there(2)}, p={'a': 3.0, 'b': 5.0, 'd': 1.0})
+fake = types.SimpleNamespace(lanes={k: OS.Lane(k, 0, [], 0) for k in 'abcd'}, way={'a': there(1), 'b': there(1, 2), 'c': None, 'd': there(2)}, p={'a': 3.0, 'b': 5.0, 'd': 1.0}, _through=None)
 check('12. a full passage: the one that costs least is put off; with room in it, nobody', OS.Search.full(fake, {('F', 1): 2}, 'c') == {'a'} and OS.Search.full(fake, {('F', 1): 3}, 'c') == set()
       and OS.Search.full(fake, {('F', 1): 2}, 'a') == set() and OS.Search.full(fake, {('F', 1): 1}, 'c') == {'a', 'b'} and OS.Search.full(fake, {}, 'c') == set())
+
+# (who stands in each passage is listed once a change: lanes laid, taken off, laid by another way and counted dearer, a hundred times over, and each time asked against the list made anew)
+Z = types.SimpleNamespace(_laid=None, _through=None, off_grid={}, off_vias={}, cu={}, way={}, lanes={k: types.SimpleNamespace(key=k, width=1.0 + 0.5 * (n % 3)) for n, k in enumerate('abcdef')},
+                          p=dict.fromkeys('abcdef', 1.0), on_whom=lambda k, w: (), leans={}, drawn=lambda k, w: (), lines={}, loose=lambda k, w: None, alone_at=lambda k, w: None)
+rng_, bad_ = np.random.default_rng(5), []
+
+
+def anew(at, but):
+    out = set()
+    for g, room in at.items():
+        in_ = sorted((j for j, w in Z.way.items() if j != but and w is not None and g in w[5]['mid'][4]), key=lambda j: (Z.p[j], str(j)))
+        need = sum(Z.lanes[j].width for j in in_) + Z.lanes[but].width - room
+        for j in in_:
+            if need <= 1e-6:
+                break
+            out.add(j)
+            need -= Z.lanes[j].width
+    return out
+
+
+for _n in range(100):
+    k = str(rng_.choice(list('abcdef')))
+    OS.Search.off(Z, k)
+    if rng_.random() < 0.8:
+        OS.Search.set_(Z, k, there(*rng_.choice(4, 2, replace=False).tolist()), [(types.SimpleNamespace(lay_on=lambda *a: None), ())])
+    Z.p[k] += float(rng_.integers(0, 3))
+    for but in 'abcdef':
+        at = {('F', int(g)): float(rng_.choice([1.0, 2.5, 3.5, 5.0])) for g in rng_.choice(4, 2, replace=False)}
+        if OS.Search.full(Z, at, but) != anew(at, but):
+            bad_.append((_n, but, at))
+check('12. ...and after every change of who stands where', not bad_ and Z._through is not None, bad_[:2])
 
 # (the counts as the search left them, put back after every one was set to one: the prices of every place to the digit)
 Q.set_('L', w)

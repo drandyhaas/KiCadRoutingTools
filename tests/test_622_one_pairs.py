@@ -240,7 +240,7 @@ import types  # noqa: E402
 
 there = lambda *g: ('F', 0, 0, 0, 0, {'mid': ('F', False, 0.0, (), {('F', i): 0.0 for i in g})})        # noqa: E731
 L = lambda k, wide: types.SimpleNamespace(key=k, width=wide)          # noqa: E731
-fake = types.SimpleNamespace(lanes={'a': L('a', 1.0), 'b': L('b', 1.0), 'P': L('P', 2.07), 'Q': L('Q', 2.07)}, way={'a': there(1), 'b': there(1), 'P': None, 'Q': there(2)}, p={'a': 1.0, 'b': 5.0, 'Q': 2.0})
+fake = types.SimpleNamespace(lanes={'a': L('a', 1.0), 'b': L('b', 1.0), 'P': L('P', 2.07), 'Q': L('Q', 2.07)}, way={'a': there(1), 'b': there(1), 'P': None, 'Q': there(2)}, p={'a': 1.0, 'b': 5.0, 'Q': 2.0}, _through=None)
 full = lambda room, who, g=1: OS.Search.full(fake, {('F', g): room}, who)          # noqa: E731
 check('8. a pair in a passage is as wide as it is: with two lanes there it needs room for 4.07, and puts off as many as make it', full(4.1, 'P') == set() and full(4.0, 'P') == {'a'} and full(2.5, 'P') == {'a', 'b'}
       and full(3.0, 'a', 2) == {'Q'} and full(3.1, 'a', 2) == set(), (full(4.1, 'P'), full(4.0, 'P'), full(2.5, 'P'), full(3.0, 'a', 2)))
