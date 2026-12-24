@@ -4315,7 +4315,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     ask_in = drc(board, 'input')
     d_in = None
     # ...and NEVER ALL OR NOTHING: a violation the step made on another net's copper it laid -- an array's other nets,
-    # fanned with the bus on the group's field, a passive the cap nudge could not move off one of its vias -- puts THAT
+    # laid with the bus on the group's field -- puts THAT
     # net back as it came; a bus net that fails it on the board -- open there, or named in a
     # violation of the bus's (or of the board's, when the board came out worse) -- goes back as it came; the rest are
     # graded again. The bus is handed on whenever its own nets come out connected and clean: sdi_mipi_conv's SDI bus,
@@ -4335,9 +4335,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
             d_in, ask_in = ask_in(), None
         cc = ask_cc()
         d_bus, d_out = ask_bus(), ask_out()
-        # (whole-array: the step laid the arrays' whole fanout and moved the passives off it each round -- the chain's
-        # cap nudge, whole_route -- whose own pad-to-via hits the nudge could not clear are the board's to report; the
-        # bus's nets are held clean)
+        # (the bus's nets are held clean; what else the board has more of than it came with is named)
         worse = None in (d_out, d_in) or d_out > d_in
         ok_drc = d_bus == 0 and not worse
         if cc == 0 and ok_drc:

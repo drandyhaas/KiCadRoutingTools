@@ -146,8 +146,8 @@ def merge(out, boards, log=print, field=None):
     net put back keeps only the pieces of its escape the bus's lanes still clear, which the shared field's whole escape
     on the first board does not --, their copper on the first off first; OUT's project the first's, its protected nets
     every board's but the reservations (a net a bus routed protected as that bus has it); and with `field` (the board
-    the buses were routed on), each part another bus moved from where the shared field has it -- a passive off a row
-    part's escapes (route_bus.clear_row_escapes) -- where that bus left it, and each VIA of the field's own copper (a
+    the buses were routed on), each part another bus moved from where the shared field has it -- a small part out of
+    its lanes' way (whole_route.repair_passives) -- where that bus left it, and each VIA of the field's own copper (a
     net no bus routes: a plane's, a supply's) that a bus moved to give one of its ends room (field_via_moves) where that
     bus left it. Returns {net short name: the bus (dest) that routed it}"""
     import make_bench as mb

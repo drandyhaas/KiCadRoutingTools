@@ -125,9 +125,8 @@ cuts fall on, and the film's own effects (whole_movie_sound.short_score), brough
 usage: whole_movie.py RUNDIR OUT.mp4 [--fps 30] [--workers 6] [--stills DIR [--at T1,T2,..]] [--human BOARD]
                      [--speed X] [--force] [--scenes] [--sound [--voice kokoro:NAME | SAY_VOICE] | --short]
        whole_movie.py RUNDIR --check
-The bench is the chain's: BASE (default fb_t2q_pairs.kicad_pcb) and DEST (default DU1) as whole_route.py reads them; a
-bus step's run gives its own, and BASE may then name the board from before the bus's ends were laid (the ends' scene
-shows them laid). Needs ffmpeg (libx264) for the mp4, on the PATH or under /opt/homebrew or /usr/local; --stills alone
+The bench and its destination are the run's own (a bus step's, or its chain.json); BASE may name another board, from
+before the bus's ends were laid (the ends' scene shows them laid), and DEST the destination. Needs ffmpeg (libx264) for the mp4, on the PATH or under /opt/homebrew or /usr/local; --stills alone
 writes PNGs.
 """
 KRT_TOOL = {'scope': [], 'kind': 'instrument'}   # #937: a research tool (awx), catalogued, shown at no door
@@ -1099,8 +1098,7 @@ def load_story(a):
     S.nrounds = len(rs)
     rd = os.path.join(rdir, f'r{S.rn}')
     S.rd, S.loop = rd, os.path.join(rd, 'loop')
-    S.dest = os.environ.get('DEST', 'DU1')
-    S.base_path = os.environ.get('BASE', 'fb_t2q_pairs.kicad_pcb')
+    S.dest, S.base_path = os.environ.get('DEST'), os.environ.get('BASE')
     step, rec = bus_step(rdir), chain_record(rdir)
     if step:
         # (a bus step's run: its own destination, and the board it handed the round -- the bus's ends on it as an
@@ -1114,12 +1112,10 @@ def load_story(a):
     # (the run's name on the title card: a bus step's work directory, else the run's own -- its parent's where it is
     # a harness's OUT/run)
     S.tag = os.path.basename(step['work'] if step else os.path.dirname(rdir) if os.path.basename(rdir) == 'run' else rdir)
+    if not S.base_path or not S.dest:
+        raise SystemExit(f'whole_movie: {rdir} says neither its bench nor its destination -- BASE= and DEST= name them')
     if not os.path.isabs(S.base_path):
         S.base_path = os.path.join(HERE, S.base_path)
-    if S.rn > 1:        # the round's own input: the previous round's source board (whole_route.py's BASE for it)
-        sb = re.findall(r'source board: ([^,]+)', _read(os.path.join(rdir, f'r{S.rn - 1}', 'fo.log')))
-        if sb and os.path.isfile(os.path.join(rdir, f'r{S.rn - 1}', sb[-1].strip())):
-            S.base_path = os.path.join(rdir, f'r{S.rn - 1}', sb[-1].strip())
     rounds, passed = loop_rounds(rd)
     # (a loop stopped at CROWDED ENDS: the fanout's bench repaired where they stand and the loop run again on it,
     # loop_ends -- whole_route's repair_ends. Its round is the one that passed, and what the repair moved is told)
@@ -1267,7 +1263,7 @@ def load_story(a):
     S.fo = _parse(os.path.join(rd, 'fo.kicad_pcb'))
     S.seq = _parse(os.path.join(rd, 'seq.kicad_pcb'))
     S.human = None
-    hp = a.human or os.path.join(HERE, 'fb_t2q_human.kicad_pcb')
+    hp = a.human
     if hp and os.path.isfile(hp):
         h = _parse(hp)
         same = all(r in h.footprints and abs(h.footprints[r].x - S.fo.footprints[r].x) < 1e-3 and
@@ -6358,7 +6354,7 @@ def main():
     ap.add_argument('--workers', type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument('--stills', help='write PNG stills into this directory (at --at seconds, or one per scene)')
     ap.add_argument('--at', help='comma list of times (s) for --stills')
-    ap.add_argument('--human', help='the human\'s board, drawn at the end (default fb_t2q_human.kicad_pcb beside this script)')
+    ap.add_argument('--human', help='the human\'s board, drawn at the end')
     ap.add_argument('--speed', type=float, default=1.0, help='scale every scene\'s length')
     ap.add_argument('--title', default='The whole route', help='the title card\'s title')
     ap.add_argument('--force', action='store_true', help='film a run whose re-runs do not reproduce the chain\'s files')

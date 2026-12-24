@@ -83,11 +83,11 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
 </dl>
 <div class="legend"><span><i style="background:var(--F)"></i>F.Cu (top layer)</span><span><i style="background:var(--B)"></i>B.Cu (bottom layer)</span><span><i style="background:#fff;border:2px solid #1d2330"></i>via</span></div>
 
-<div class="callout warn"><b>One correction to the framing.</b> In the whole route HiGHS is a plain <b>LP</b> (continuous, via <code>scipy.optimize.linprog</code> in <code>whole_geo.py</code>, and in the second geometry stage <code>whole_embed.py</code>, <a href="#sec-embed">2c</a>), not a MILP. HiGHS <i>is</i> used as a MILP (<code>scipy.optimize.milp</code>) in the older braid-chain code and its instruments: <code>schedule.exact_pages</code>, <code>synth_bus.cap_floor</code>. Those are covered at the end.</div>
+<div class="callout warn"><b>One correction to the framing.</b> In the whole route HiGHS is a plain <b>LP</b> (continuous, via <code>scipy.optimize.linprog</code> in <code>whole_geo.py</code>, and in the second geometry stage <code>whole_embed.py</code>, <a href="#sec-embed">2c</a>), not a MILP. HiGHS <i>is</i> used as a MILP (<code>scipy.optimize.milp</code>) in the generator of test buses (<code>synth_bus.cap_floor</code>), covered at the end.</div>
 
 <!-- ======================= FILMS ======================= -->
 <h2 id="sec-films">Watch a whole run</h2>
-<p>Two films of real runs of the whole route on a two-layer bench (a processor's BGA to a DDR3 memory), made by <code>awx/whole_movie.py</code> in September. Each walks the stages in order: the ends, the frame, the solve, the geometry, the polish, the snap, the audit and the route. The stages are the same today. What has been added since is described below: more than two layers (<a href="#layers">1d</a>), one model for the ends of every bus that leaves an array (<a href="#ends">0a</a>), a second geometry stage in the board's own x and y (<a href="#sec-embed">2c</a>), and buses routed side by side (<a href="#rounds">4e</a>). Beside the board the film draws what each solver decides:</p>
+<p>Two films of real runs of the whole route on a two-layer bench (a processor's BGA to a DDR3 memory), made by <code>awx/whole_movie.py</code> in September. Each walks the stages in order: the ends, the frame, the solve, the geometry, the polish, the snap, the audit and the route. From the frame on, the stages are the same today; the ends are found another way (<a href="#ends">0a</a>). What has been added since is described below: more than two layers (<a href="#layers">1d</a>), one search for the ends of every bus that leaves an array (<a href="#ends">0a</a>), a second geometry stage in the board's own x and y (<a href="#sec-embed">2c</a>), and buses routed side by side (<a href="#rounds">4e</a>). Beside the board the film draws what each solver decides:</p>
 <ul>
  <li><b>The solve (CP-SAT)</b> is a braid under the board, sharing its x axis. Each strand is a lane, its height is the lane's order, and its colour is its layer. Two strands that cross differ in colour, and a white ring is a via. The search is replayed from the plans CP-SAT really found, in the order it found them, with the bound that proved the last one. On the board above, the lanes swap exactly where the solve put each crossing.</li>
  <li><b>The geometry (HiGHS LP)</b> is drawn as forces on the board. Every rule that holds a lane where it is has a <b>shadow price</b> in the LP's dual, and the price is how hard it pushes: a neighbour on the same layer, a via's room, a pad, the board edge, a turn limit.</li>
@@ -108,7 +108,7 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
 
 <!-- ======================= 0. PIPELINE ======================= -->
 <h2 id="pipeline">0 &nbsp; The pipeline, and where the two solvers sit</h2>
-<p>Click a stage. Dashed arrows are the feedback that makes this a negotiation instead of a one-way pipe. Within a round the loop repeats the solve, the two geometry stages, the polish and the audit for up to 6 rounds (<code>LOOP_ROUNDS</code>). On a real board the bus step runs one such chain for every bus at the same time, on ends that one model chose for all of them (<a href="#ends">0a</a>), and repeats the whole for up to <code>--rounds</code> rounds (4 by default) while the board is short of clean (<a href="#rounds">4e</a>).</p>
+<p>Click a stage. Dashed arrows are the feedback that makes this a negotiation instead of a one-way pipe. Within a round the loop repeats the solve, the two geometry stages, the polish and the audit for up to 6 rounds (<code>LOOP_ROUNDS</code>). On a real board the bus step runs one such chain for every bus at the same time, on ends that one search found for all of them (<a href="#ends">0a</a>, <a href="#rounds">4e</a>).</p>
 <div class="card">
   <svg id="pipe" viewBox="0 0 1000 310"></svg>
   <div class="row"><button id="pipePlay" class="primary">Play the flow</button><span class="stat" id="pipeStat"></span></div>
@@ -116,48 +116,20 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
 </div>
 
 <!-- ======================= 1. CP-SAT ======================= -->
-<h3 id="ends">0a &nbsp; Ends and fanout: the ends decide the braid (<code>group_ends.py</code>, <code>whole_ends.py</code>, <code>fanout_from_plan.py</code>)</h3>
-<p>Before any solver runs, the fanout decides where every lane <i>leaves</i> the source BGA (its <b>tooth</b>) and where it <i>arrives</i> at the destination (its <b>berth</b>), including which layer it is on at each end. Those choices fix the whole puzzle: the <b>order</b> of teeth around the source and of berths around the destination decides which pairs must cross, and the end layers decide what each crossing costs. That is why the fanout is not a separate chore. <code>whole_ends</code> scores candidate ends by the vias the resulting braid would need (an estimate from the ends alone), and the fanout lays the cheapest, then judges what it actually laid. Crowded ends found later by the audit come back here as feedback.</p>
-<p>The ends are chosen from a <b>menu</b> of ways out of each ball: a surface escape along a gap between the balls or straight out along the ball's own line; a <b>dog-bone</b> (a short stub to a via on a diagonal gap point) or a via in the pad, from which the lane may leave on any routing layer, half a pitch onto a ball line, a sidestep to a line beside it, or onto an empty street through the array (<code>escape_moves.py</code>, <code>escape_plan.py</code>). A bus's far end may be a <b>row part</b> instead, a QFN or a connector: each pad has one escape, a fanned stub, plain or with a via at its tip.</p>
-<p><b>On a real board, one model chooses the ends of every bus that leaves an array</b> (<code>group_ends.py</code>). Buses that leave one array in different directions meet beside it, where there is least room, so their ends cannot be chosen one bus at a time. One CP-SAT model holds a choice of tooth and a choice of berth for every lane of every bus, and for every other ball of the arrays its own escape, or for a plane ball a drop to its plane or a strap to a neighbour. The rules are the fanout's own, and all of them are hard: two vias never on one site or within each other's reach, a point of the array's lines one lane a layer, no via in a lane's way out, a pair's two exits with nothing between them. The objective is counted in vias: a ball walled in, or a plane ball that has to be fanned out, first; then two vias for each lane whose two ends are on different layers, the fanout's own vias, each crossing the two orders make (priced by the layers its two lanes share), and each run on a plane's layer.</p>
-<p>On every ball's whole menu that model is too large to search: four buses came to 371 thousand variables and 1.2 million rows. So each bus ball is offered the first <b>tiers</b> of its menu, about a fifth of its moves, starting with the pattern a hand would lay, and the search widens the menus by use. The lanes round the source are cut into stretches of about sixteen. Each stretch in turn has its balls offered their whole menus, and rounds that free eight of its lanes at a time, every other lane held where it stands, are solved until twelve in a row gain less than a via. A sweep is every stretch once, and a sweep that gained a hundredth of the objective is followed by another. Every solve is bounded by a count of CP-SAT's deterministic work, never by a clock, so a board and its settings give one answer.</p>
-<p><b>The solve is the judge.</b> The ends model counts vias from the ends alone, so each bus's ends are put to the whole solve of section 1, under its strict rules, on the board as the model fanned it out. A refusal names what cannot hold: a lane too short for a change of layer between its two ends, two lanes whose crossing has no place, an end on a layer the copper beside it forbids. Each becomes a rule of the ends model (that lane on one layer end to end, those two not crossing, that end off that layer), and the model is <b>repaired</b>: every lane the refusal did not name is held on its ends, the rest are solved again, and the bus is asked again. Then the arrays are fanned out exactly as chosen (the <b>shared field</b>), the board's own DRC measures it, and every bus is routed on it at the same time by the stages below, with no fanout and no ends search of its own (<a href="#rounds">4e</a>).</p>
+<h3 id="ends">0a &nbsp; The ends: the ends decide the braid (<code>group_ends.py</code>, <code>one_search.py</code>)</h3>
+<p>Before any solver runs, the bus step decides where every lane <i>leaves</i> the source BGA (its <b>tooth</b>) and where it <i>arrives</i> at the destination (its <b>berth</b>), including which layer it is on at each end. Those choices fix the whole puzzle: the <b>order</b> of teeth around the source and of berths around the destination decides which pairs must cross, and the end layers decide what each crossing costs.</p>
+<p><b>One search finds the ends of every bus that leaves an array</b> (<code>group_ends.py</code>, <code>lattice_group.py</code>). Buses that leave one array in different directions meet beside it, where there is least room, so their ends cannot be chosen one bus at a time, and neither can the ways out of the arrays' other balls, which need the same few gaps. Each part, a ball array or a row of pins, is read as a <b>lattice</b>: the points between its pads where a track or a via of the board's own sizes may stand, on every layer, measured as the board is graded.</p>
+<p><b>Everybody waits in one queue</b> (<code>one_search.py</code>): every lane with both its ends, every pair as one party of two legs, every other ball and pin that needs copper, every pad of another part beneath or beside the arrays. First everybody takes its cheapest way, sharing allowed and dearer round by round, so the crowded places show. Then they are laid in turn. A party takes the cheapest copper it can have as things stand, and whoever is in its way is put off whole and waits its turn again; putting a party off costs more each time it has had to be placed, so one with few ways comes to hold what it needs. Then the whole is made cheaper by the same moves, each kept only where the whole costs less. This is a <b>negotiation</b>, not a model handed to a solver: no solver runs here at all.</p>
+<p><b>What a way costs</b> is counted in vias: its own; the length past what stands between the parts, and whether the passages it takes hold one lane more; one for each lane it has to cross, dearer where neither has room for a change of layer. A lane's two ends, its layer and its place in the bus's order are chosen together. Four orders of the queue are tried at once, and the state worth the most is laid as the <b>shared field</b>. The drawn copper is read back and asked whom it walls in; the place a walled pad needs is kept for it, and the search goes on from where it stood. Then every bus is routed on that field at the same time by the stages below (<a href="#rounds">4e</a>).</p>
 <div class="card">
-  <p style="margin-top:0">Five lanes leave the source (left, fixed order) and must be given berths at the destination (right). Press a <b>&#8645;</b> button to swap two neighbouring berths, and click a <b>layer badge</b> to flip an end's layer. The counters give the crossings your choice forces and the <i>minimum</i> vias for them (found exactly, as in 1a). Then press <b>Best ends</b>: it tries all 120 berth orders for the layers you set. That is a brute-force version of the choice the ends model makes from its escape menus, which are far too big to try in full (<a href="#ends-search">0b</a>).</p>
+  <p style="margin-top:0">Five lanes leave the source (left, fixed order) and must be given berths at the destination (right). Press a <b>&#8645;</b> button to swap two neighbouring berths, and click a <b>layer badge</b> to flip an end's layer. The counters give the crossings your choice forces and the <i>minimum</i> vias for them (found exactly, as in 1a). Then press <b>Best ends</b>: it tries all 120 berth orders for the layers you set. That is a brute-force version of a choice the search has to make among far too many ways to try them all.</p>
   <svg id="eSvg" viewBox="0 0 800 260"></svg>
   <div class="row"><button id="eBest" class="primary">Best ends</button><button id="eRev">Reverse berths</button><button id="eLay">New layers</button><button id="eId">Same order</button>
    <span class="stat">crossings: <b id="eCross">0</b></span><span class="stat">minimum vias: <b id="eVias">0</b></span></div>
   <div class="log" id="eLog"></div>
 </div>
 
-<h3 id="ends-search">0b &nbsp; A bus by itself: the joint ends, then exchange moves and random kicks</h3>
-<p>A bench, or a bus run by itself (<code>--src</code>/<code>--dest</code>), chooses its own ends (<code>whole_ends.py</code>), and its ends model is the one the group's model is built on: the same menus, conflicts and prices, captured from each bus before the group's model is built. It asks CP-SAT first. One model picks every lane's tooth and berth together from the menus (the <b>joint ends</b>): one choice per lane and end, conflicting options held apart, and two lanes whose orders differ round the boxes crossing on different layers. It counts the fanout's vias and <b>ten vias a crossing</b>, so it puts crossings first. Its ends are put to the <b>solve's check</b>: the bench they would make is built in memory and the whole solve (section 1) is run on it under its strict rules. A refusal teaches the model, as it teaches the group's, and it chooses again, five times at most.</p>
-<p>Where the joint ends have no state, or none the check passes, a <b>local search</b> takes over, and its ends are weighed against the joint ends' last. One <b>move</b> changes one lane's tooth or berth to another option. If that option is already taken by <i>one</i> other lane, that lane is <b>ejected</b> to its best free option, and the two changes are scored together (an <b>exchange</b>). A move is taken as soon as it lowers the objective, and it sweeps until no single move helps. That reaches a <b>local optimum</b>, which is not always the best. So it is <b>iterated</b>: a few lanes are kicked to random options, searched again, and the result kept only if better. The kicks use a fixed seed, so every machine gets the same answer.</p>
-<div class="card">
-  <p style="margin-top:0">Five lanes must each take one of seven exits at the destination (right). An exit is fixed to a layer, so the choice of exit also chooses the end layer. The number is the minimum vias (found exactly, as before) plus a small tie-break for crossings. Try it yourself: click a <b>lane</b> on the right, then click an <b>exit</b> to move it there (the lane in the way is ejected to its best free exit). Or let the search work: <b>Take a move</b> once at a time, then <b>Kick</b> when it is stuck.</p>
-  <svg id="kSvg" viewBox="0 0 800 340"></svg>
-  <div class="row"><button id="kStep" class="primary">Take a move</button><button id="kRun">Search to a local optimum</button><button id="kKick" class="primary" style="background:#c07a00;border-color:#c07a00">Kick</button><button id="kAuto">Kick until 4 fail in a row</button>
-   <button id="kNew">New instance</button><button id="kRst">Restart</button><button id="kOpt">Reveal the true optimum</button></div>
-  <div class="row"><span class="stat">vias now <b id="kV">-</b></span><span class="stat">moves taken <b id="kM">0</b></span><span class="stat">kicks: <b id="kK">0</b> tried, <b id="kKf">0</b> in a row failed</span><span class="stat" id="kSt"></span></div>
-  <div class="log" id="kLog" style="min-height:56px"></div>
-  <details><summary>How this maps onto the real search</summary>
-  <ul>
-   <li>The real objective is one sum in vias: every via of the ends and the estimated route (a pair's change is two, its two barrels); five more for every via a net carries past two; each lane's ride at a fixed exchange rate per via; congestion on the trunk; <b>stacking</b> (two lanes' ends at one point on different layers where either changes layer); what blocks a lane's straight way out of its exit; a plane ball the ends wall in; and the audits' feedback, priced by place. The crossings' count is the last tie-break, exactly as here.</li>
-   <li>Options that conflict are never taken (<code>select_moves._conflict</code>). An option with two or more conflicts is skipped, not ejected.</li>
-   <li>Here the teeth are fixed. In the real run the search is done twice: berths against the teeth as laid, then with the teeth free too (a tooth move must save more than half a via, because it costs a re-fanout).</li>
-   <li>The kick moves 3 lanes to random options and stops after 4 kicks in a row that find nothing (at most 12). Then <b>ban kicks</b>: the three most crossed lanes have their current ends banned, the search runs with and without the bans, and the better state stands. The finalists are re-ranked by the exact CP-SAT route.</li>
-   <li>On more than two layers the estimate and the search loop run in the router's Rust core (<code>ends_kernel.py</code>), forming the same numbers in the same order as the Python, so both walk the same states.</li>
-  </ul></details>
-</div>
-<p><b>Why a search as well as a model.</b> The search starts from the joint ends' last state, or on a re-plan from the previous round's, and improves it by the moves above. CP-SAT is its final judge too: the best few ends the search reaches are re-ranked on the exact route (<code>best_exact</code>). Neither the search nor the models choose the ends on the exact route, for three reasons:</p>
-<ul>
- <li><b>Scoring one choice of ends is itself a solve.</b> What a set of ends really costs is the via count of the route they force, and that is the whole CP-SAT solve of section 1: seconds to tens of seconds for each candidate. A model that chose the ends and the route together would be that solve with every lane's menu of exits added to it. So the search steers by an <b>estimate</b> that takes milliseconds and is exact in its parts: on each layer, the crossings a lane must leave the layer for are a permutation graph, whose least cover is found exactly by a chain.</li>
- <li><b>Much of what the fanout can lay is a check, not an equation</b>: another net's copper between a pair's tips, a move the fanout refused, a lane's layer the copper beside its run forbids. A search simply skips such a move. A model needs each one written as a constraint: the joint ends and the group's model hold apart the options that conflict, and learn the rest from the check's refusals.</li>
- <li><b>Some terms are not linear</b>: congestion is priced by the square of the overload, and whether a lane's one layer change can serve all of its crossings depends on the order it meets them in.</li>
-</ul>
-<p>What both give up is a proof. CP-SAT proves the fewest vias <i>for the ends it is given</i>, and the LP the best geometry for that plan, but nothing proves the ends themselves are the best: the models count vias from the ends alone, and the search stops at a local optimum. The check, the kicks and the exact re-ranking make a poor choice less likely, but do not rule it out.</p>
-
-<h3 id="frame">0c &nbsp; The frame: one road per lane, both arrays unrolled (<code>whole_frame.py</code>)</h3>
+<h3 id="frame">0b &nbsp; The frame: one road per lane, both arrays unrolled (<code>whole_frame.py</code>)</h3>
 <p>The ends are points round two arrays, but both solvers want each lane to be <b>one road with one coordinate</b>. The frame builds those roads from the board alone.</p>
 <p><b>One lane, worked through.</b> Take a lane whose berth is on the destination's <i>far</i> side, facing away from the source. It leaves its tooth and runs along the <b>trunk</b>, the straight line from the source's pad box to the destination's. In front of the destination it reaches the <b>arrival line</b> (<code>H0</code>). There it leaves the trunk onto the <b>north ring</b>, a road round the destination outside its pads, follows it round the corner and down the far side, and drops into its berth (lane D in the figure below). Its route coordinate <code>u</code> is how far it has come: 32 mm along the trunk, then 23.7 mm along the ring, so <code>u</code> runs from 0 to 55.7. A lane whose berth faces the source never leaves the trunk at all. Every crossing and every via the solve places is a position in <code>u</code>.</p>
 <p><b>Which way round</b> is decided by the <b>cut</b>, one point on the destination's outline away from the facing side. Berths on one side of the cut go round the north, the others round the south. Now <b>unroll</b> the destination: cut its outline there and straighten it into a line. The berths stand in one order, north to south. <b>Two lanes cross exactly when that order and the teeth's disagree.</b></p>
@@ -169,20 +141,20 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
    <span class="stat">crossings <b id="fX">-</b></span><span class="stat">ride <b id="fR">-</b> mm</span><span class="stat">north ring <b id="fN">-</b> &middot; trunk <b id="fW">-</b> &middot; south ring <b id="fS">-</b></span></div>
   <div class="log" id="fLog" style="min-height:56px"></div>
 </div>
-<p><b>Default cuts</b> puts them where the code does without the ends model's say: the destination's at the middle of the widest gap between its far side's berths, the source's at the gap between its far-face teeth with the fewest crossings. In the bus step the destination's cut is the middle of its far face. A bus by itself lets its ends model choose it: it scores the ends at each candidate cut and keeps the best (<a href="#ends-search">0b</a>). Crossings are cheap only when the two lanes can be on different layers there, so fewer crossings usually means fewer vias, and a cut that winds lanes round the far side can win even though they ride further. A lane winding round the destination to arrive from the far side is what a human layout often does too.</p>
+<p><b>Default cuts</b> puts them where the code does without the ends' say: the destination's at the middle of the widest gap between its far side's berths, the source's at the gap between its far-face teeth with the fewest crossings. In the bus step a ball array's cut is the middle of its far face, and a row part's is chosen by the room round it. Crossings are cheap only when the two lanes can be on different layers there, so fewer crossings usually means fewer vias. A lane winding round the destination to arrive from the far side is what a human layout often does too.</p>
 <details><summary>What the real frame does beyond this toy</summary>
 <ul>
  <li><b>The flow frame first.</b> The bus step turns the board a whole number of quarter turns so the source-to-destination direction points along +x (<code>flow_frame.py</code>: exact on the 0.1 mm lattice, and turned back after). A board whose differential pairs have the other chirality is also turned over in memory. So the trunk always runs west to east, and the destination's <i>west</i> face is the one facing the source.</li>
  <li><b>The trunk</b> is one straight line from the source's pad box centre through the destination's. The faces are the pad boxes' own, grown to where the stubs end.</li>
  <li><b>The rings</b> go round the destination's <b>hull</b>: its pads, the berths, and other parts' pads within a lane's reach of them. Their lanes stack outward in berth order, the lane that berths first innermost. A part standing in that stack is passed on the inside when the ring's lanes fit between it and the destination, and gone round when they do not. Each ring starts outside the destination's corner, stepped back along the trunk until it clears the hull (<code>Hk</code>).</li>
  <li><b><code>u</code></b> is the distance along the trunk's spine, then along the ring's spine. A lane's sideways moves are not counted, which is why its copper is longer than its <code>u</code>. Placing it sideways is the geometry's job (<a href="#sec-lp">section 2</a>).</li>
- <li><b>The source's side</b> (<code>perim_s</code>, <code>src_cut</code>, <code>lead_ins</code>): a lead-in leaves its tooth straight out of the far face, runs along it and turns the corner on a 45-degree chamfer, the lanes of a side nesting a lane's room apart and outside any copper in their way (a part's pad, another net's via or track on the lead-in's layer). A far-face tooth still inside the array has no way round, and the fanout is told to free it. The ends model prices a far-face tooth past any via count, so a lane takes one only when it has no other way out.</li>
- <li><b>The cut</b> rides from the ends model to the frame in the fanout's plan file (<code>dest_cut</code>), so the model and the solve unroll the destination at the same point. Without it the frame takes the middle of the widest gap between the far face's berths. A cut off the far face (the <b>winding cut</b>) is taken only when its ends predict fewer vias and beat the far cut's objective by a via.</li>
+ <li><b>The source's side</b> (<code>perim_s</code>, <code>src_cut</code>, <code>lead_ins</code>): a lead-in leaves its tooth straight out of the far face, runs along it and turns the corner on a 45-degree chamfer, the lanes of a side nesting a lane's room apart and outside any copper in their way (a part's pad, another net's via or track on the lead-in's layer). A far-face tooth still inside the array has no way round, and is refused.</li>
+ <li><b>The cut</b> rides from the ends to the frame in the field's plan file (<code>dest_cut</code>), so the two unroll the destination at the same point. Without it the frame takes the middle of the widest gap between the far face's berths.</li>
  <li><b>Several destinations</b> (one source and a group of parts, a chip and the connector beside it): the group is one destination. Its outline is the parts' copper closed across the gaps between them, and every berth has a place along that outline, as a berth has round one part. A gap the outline closes over is a <b>pocket</b>: a lane whose berth stands inside one lands at the pocket's mouth, in the order of its berth along the pocket's walls, and runs to its berth from there, or goes straight under a part on a layer that part's pads leave open.</li>
 </ul></details>
 
 <h2 id="cpsat">1 &nbsp; CP-SAT: the discrete plan (<code>whole_solve.py</code>)</h2>
-<p>Bus lanes leave the source BGA in one order (the <b>launch order</b>: the teeth, unrolled) and must arrive at the destination in another (the <b>berth order</b>: the destination unrolled from the cut, <a href="#frame">0c</a>). Every pair that is inverted between the two <b>has to cross</b>, once, at a position in <code>u</code> both lanes share. Two copper lanes cannot cross on the same layer, so at each crossing they are on different layers: on two layers one is on <span class="F">F.Cu</span> and the other on <span class="B">B.Cu</span>. Each layer change costs a <b>via</b>. A lane whose stub ends on the surface starts (or ends) on that layer; a lane whose stub ends in a via may leave it on any layer its run fits on.</p>
+<p>Bus lanes leave the source BGA in one order (the <b>launch order</b>: the teeth, unrolled) and must arrive at the destination in another (the <b>berth order</b>: the destination unrolled from the cut, <a href="#frame">0b</a>). Every pair that is inverted between the two <b>has to cross</b>, once, at a position in <code>u</code> both lanes share. Two copper lanes cannot cross on the same layer, so at each crossing they are on different layers: on two layers one is on <span class="F">F.Cu</span> and the other on <span class="B">B.Cu</span>. Each layer change costs a <b>via</b>. A lane whose stub ends on the surface starts (or ends) on that layer; a lane whose stub ends in a via may leave it on any layer its run fits on.</p>
 <p>The CP-SAT model is exactly that puzzle, for every lane at once: booleans for "which lane is on which layer at this crossing", integers for "where along <code>u</code> the crossing happens" and "where each lane changes layer" (up to three changes a lane), and constraints tying them together. It <b>minimises vias and proves the minimum</b>. Below, an instance of that puzzle with the numbers shrunk to 5 lanes on two layers.</p>
 
 <h3>1a &nbsp; The layer puzzle, and how a solver searches it</h3>
@@ -218,7 +190,7 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
    <li><b>LP relaxation and core-based bounds.</b> Extra sub-solvers (<code>default_lp, max_lp, core, objective_lb_search</code>) compute lower bounds on vias, which is what lets it stop with a <i>proof</i>. <code>whole_solve</code> stops as soon as <code>floor(best/W_V) &lt;= floor(bound/W_V)</code>: the via count is proved, and only the smaller tie-break term is left.</li>
    <li><b>Its work by need.</b> The bound-raising workers run first, a probe of 10 batches: if their plan meets their bound, that is the solve. Otherwise the plan-finding workers (quick restarts, search without the LP, core-based search) run on from the probe's plan and bound, at most 100 batches. A re-solve starts from the round before's plan, laid out whole as a hint.</li>
    <li><b>Determinism.</b> Budgets are counted in work (interleaved batches), never in seconds; the workers share no clauses. The same model gives the same plan on every run.</li>
-   <li><b>Never nothing.</b> A round's first solve keeps the best plan it found even when it cannot prove it (<code>SOLVE_UNPROVED</code>), marked unproved, and the nets that plan leaves over two vias go back to the ends. A model with no plan at all is solved again as a <b>crowd diagnosis</b>: every lane free to break what its crossings need, the fewest such lanes the only price. The lanes it names go back to the fanout to be given other ends.</li>
+   <li><b>Never nothing.</b> The first solve keeps the best plan it found even when it cannot prove it (<code>SOLVE_UNPROVED</code>), marked unproved. A model with no plan at all is solved again as a <b>crowd diagnosis</b>: every lane free to break what its crossings need, the fewest such lanes the only price. The lanes it names are the ones a last resort leaves out first.</li>
   </ul></details>
 </div>
 
@@ -410,7 +382,7 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
 <ul>
  <li><b>What comes back.</b> From the geometry: an island a lane could not be kept off, a change it could not give its room, a pair's dive it could not lay straight. From the geometry in board xy (<a href="#sec-embed">2c</a>): a via still short of its room, and a lane that cannot stand on its layer at all (a breach), as a layer cut. From the polish: <b>side flips</b>, a lane sent round the other side of a part (back to the geometry, not the solve). From the audits: every finding's place, as <b>history</b>, so a round with no cut still solves again. A lane found against a part on one layer gets a <b>layer cut</b>: held on another layer across that part. Each cut is held to the stretch of the lane's own laid route that met what cut it.</li>
  <li><b>Soft and firm.</b> A cut is soft, priced at three vias, so a plan breaks it only when holding it would cost more. A cut from another net's track (an earlier bus) or a keep-out area is <b>firm</b>, a hundred vias, because a lane planned across another net's track is a lane that cannot be laid. A firm track cut holds for every lane whose path passes that place, not just the one found there.</li>
- <li><b>When it stops.</b> <b>Not converging</b>: two rounds in a row that do not beat the best so far (a round with new side flips to try is not counted). <b>Ends crowded</b>: a finding at the ends that stands two rounds running, which only the fanout can move (<a href="#audit">4c</a>).</li>
+ <li><b>When it stops.</b> <b>Not converging</b>: two rounds in a row that do not beat the best so far (a round with new side flips to try is not counted). <b>Ends crowded</b>: a finding at the ends that stands two rounds running, which no solve can move (<a href="#audit">4c</a>).</li>
 </ul>
 <div class="card">
   <div class="row"><button id="lpStepPrev">&larr; back</button><button id="lpStepNext" class="primary">next &rarr;</button><span class="stat" id="stepLbl"></span></div>
@@ -455,16 +427,16 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
   <div class="log" id="nLog"></div>
 </div>
 
-<h3 id="audit">4c &nbsp; Audit, gate and feedback (<code>whole_audit.py</code>, <code>whole_gate.py</code>, <code>whole_lint.py</code>, <code>whole_feedback.py</code>)</h3>
+<h3 id="audit">4c &nbsp; Audit, gate and repair (<code>whole_audit.py</code>, <code>whole_gate.py</code>, <code>whole_lint.py</code>, <code>ends_findings.py</code>)</h3>
 <p>The plan is installed in the whole route's own lanes exactly as the router will get it, and the audit runs every one of the router's own checks on it: pitch, dive room, clearance to static copper as KiCad draws the pads, a pair's end connectors and crossover as exact copper, shape, and that every lane's band joins its tooth to its berth. A shortfall of a quarter of the router's grid step or less is a near miss, not a finding: the grid snap moves a lane that near off its bar. The <b>gate</b> passes a plan only when every lane is laid and every check is clean, with <b>nothing waived</b>, and writes every finding's position. The <b>lint</b> checks what the snap promises: grid points, 0/45/90 pieces, a via at every layer change. Where a finding is decides who can fix it:</p>
 <ul><li><b>Between the arrays</b>: the solve's problem. The place becomes <b>history</b> (a price on the next solve) and a <b>cut</b>.</li>
-<li><b>At the ends</b> (beside or in front of an array): the solve cannot move it, because it comes from where the teeth and berths stand. <code>whole_feedback</code> names the pair of ends not to choose together again, and the <b>fanout</b> re-chooses. If the same finding stands in two rounds, the loop stops instead of paying for another solve.</li></ul>
-<p>Feedback reaches the fanout by four channels: <b>crowded ends</b> from the audits; the nets an unproved plan left <b>over two vias</b>; a fanout that was <b>refused</b> (a pair it split); and, after a round is laid, every net it <b>left open</b>, named at the end where it fails. A named end is priced by place (in full where the lane stands on its layer, half on the other layer, fading over 0.76 mm around it), and its price doubles each later round it is named again. A fanout that lays the same ends again has its feedback raised and runs again.</p>
+<li><b>At the ends</b> (beside or in front of an array): the solve cannot move it, because it comes from where the teeth and berths stand. The loop stops, at once for a finding no solve moves and else when the same one stands two rounds running, instead of paying for another solve, and the ends are <b>repaired where they stand</b>.</li></ul>
+<p>The repair (<code>repair_ends</code>) moves what one lane's copper can: another net's via or the lane's own via or stub nudged clear, a small part moved a short way, or the lane's ball <b>escaped again</b> on the same face, each checked against the copper beside it. Then the loop runs again from its solve on the repaired board.</p>
 <div class="card">
   <p style="margin-top:0">Two lanes run from a source array (left) to a destination array (right). Move the <b>pinch</b> to squeeze the gap between them, then <b>Run audit</b>. Try it once in the middle and once near an end. Then use the two fix buttons and audit again.</p>
   <svg id="aSvg" viewBox="0 0 800 250"></svg>
   <div class="row"><label>pinch position <input type="range" id="aPos" min="0" max="100" value="50"></label><label>depth <input type="range" id="aDep" min="0" max="30" value="20"></label>
-   <button id="aRun" class="primary">Run audit</button><button id="aSolve">Re-solve (history + cut)</button><button id="aFan">Re-fanout (avoid flagged ends)</button></div>
+   <button id="aRun" class="primary">Run audit</button><button id="aSolve">Re-solve (history + cut)</button><button id="aFan">Repair the ends</button></div>
   <div class="row"><span class="stat" id="aGate">gate: not run</span></div>
   <div class="log" id="aLog"></div>
 </div>
@@ -479,17 +451,17 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
   <div class="log" id="rLog"></div>
 </div>
 
-<h3 id="rounds">4e &nbsp; Rounds, and the board handed on (<code>whole_route.py</code>, <code>route_bus.py</code>)</h3>
+<h3 id="rounds">4e &nbsp; Several buses, and the board handed on (<code>whole_route.py</code>, <code>route_bus.py</code>)</h3>
 <p><b>On a real board</b> the bus step (<code>route_bus.py</code>) finds its buses itself: the nets a ball array shares with another array, eight or more, or with a row part. The buses that leave one array are one <b>group</b>, a bus alone on its array a group of one, and a group is routed together:</p>
 <ul>
- <li><b>One field.</b> The group's model chooses every bus's ends and the arrays' whole fanout (<a href="#ends">0a</a>), and the arrays are fanned out as chosen.</li>
+ <li><b>One field.</b> The search finds every bus's ends and the parts' whole fanout (<a href="#ends">0a</a>), and lays them.</li>
  <li><b>Every bus at the same time</b>, each by its own whole route in its own frame (the board turned so that its bus runs west to east, and its copper turned back after). Where two buses' plans cross or come within a lane's pitch of each other, their solves are <b>coupled</b>: the buses' models are built into one CP-SAT model in which those two lanes take different layers there, or pay twenty vias (<code>whole_joint.py</code>). After that every stage of a bus plans round the other buses' lanes in a <b>standing order</b>, the bus of fewer lanes first: of two buses the later goes round the earlier one's planned lanes. With both free to move off a place they shared, they met again somewhere else the round after.</li>
  <li><b>A loop that does not pass is laid all the same</b>, from the plan it held. The buses lay in turn, in the standing order, each on the copper of those before it. A lane that cannot be laid stays open.</li>
  <li><b>A few lanes left open are planned again by themselves</b> (the mini re-route): on the board that lay made, every other lane's copper standing as copper, the solve, one round of the loop and the route are run for those lanes alone, and kept where fewer are left open. A whole re-solve would move every lane to answer two.</li>
  <li><b>Merged, and graded where it is written</b>: every bus net connected, no DRC violation on a bus net, no ball of the arrays walled in, the whole board no worse than it came. A net left open, or named in a violation, goes back as it came, for the rest of the routing chain. The nets handed on are protected in the board's project and their tracks and vias <b>locked</b>, so the later routing steps route round them and never rip them up. The board's length and skew rules are named but not counted, because the bus is laid untuned.</li>
- <li><b>The group's rounds.</b> A round that leaves the board short of clean sends what its buses found at their ends back to the group's model, which answers from the state it had, and the buses are routed again on that field, up to <code>--rounds</code> (4). The board with the fewest nets open, then the fewest violations, then the fewest balls walled in, is kept.</li>
+ <li><b>A rung down.</b> Where the board is short of clean, the buses that failed are routed again at finer sizes, the lanes' track, the escapes' track and the via stepping down the fab ladder together, the other buses' copper kept. The board with the fewest nets open, then the fewest violations, then the fewest balls walled in, is kept.</li>
 </ul>
-<p><b>A bus by itself, or a bench</b>, runs the whole route's own rounds, and lays something whenever a plan for some of the lanes exists. The rounds stop at the first clean lay. Otherwise a round that leaves nets open is followed by <b>round 1 again under the next seed</b>: every solve of the round searches under a new seed, from the same board, with nothing carried over. It is another draw, not a repair. With <code>--feedback-rounds</code>, some of those rounds are instead fed what the round before found (<a href="#audit">4c</a>), and a round whose solve has no plan at all is always followed by one. Every round is graded, and the best (fewest open nets, then fewest vias) is the run's board. When no round laid anything, a <b>last resort</b> plans only part of the lanes, the ones the rounds named left out.</p>
+<p>A bus's own route lays something whenever a plan for some of the lanes exists. When its solve has no plan at all, a <b>last resort</b> plans only part of the lanes, the ones the solve named left out.</p>
 
 <h2 id="summary">5 &nbsp; Side by side</h2>
 <table>
@@ -498,20 +470,20 @@ footer{margin-top:50px;padding-top:14px;border-top:2px solid var(--line);color:v
 <tr><td><b>Unknowns</b></td><td>Booleans (which lane above, change active), small integers (crossing position, up to 3 changes per lane, and on more than two layers each run's layer)</td><td>Real offsets (tens of thousands of columns of them), plus elastic slacks</td><td>One real number per lane point (its place along a cell edge, or across its lane) and two per via, plus slacks with a cap</td></tr>
 <tr><td><b>Structure</b></td><td>Combinatorial. Search + propagation + clause learning + LP bounds, in parallel sub-solvers, deterministic.</td><td>Convex: one piece, because CP-SAT and <code>static_sides</code> have made every either-or choice. Simplex or interior point on a sparse system (often dual), with a tie-break for a unique optimum.</td><td>Convex inside a round: the cells each lane is in, and the side of each other that two things stand on, are fixed while the LP runs. Its rules are separating lines read off the layout as it stands, so it is solved again every round.</td></tr>
 <tr><td><b>Objective</b></td><td>One sum in vias: vias, five more for each via a net carries past two, one more for each run on a plane's layer; then history congestion; then the planes, as a tie-break.</td><td>Length + bends + squeeze below comfortable pitch, plus 10&#8308;&times; anything hard it had to break.</td><td>Length + bends + pitch short of comfortable, then short of its slack, plus 10&#8308;&times; anything short of its least distance.</td></tr>
-<tr><td><b>Guarantee</b></td><td>Proves the via minimum where it can. A round's first solve keeps the best plan it found even unproved, so a round never ends with nothing; a model with no plan names the crowded lanes instead.</td><td>Global optimum of its LP, always feasible. Whatever it pays on hard rows is reported.</td><td>Each rule's cap holds the two things it parts on their own sides; a round whose LP has no answer inside the caps is solved again with them lifted, and the log says so. The rounds themselves are a local search with no proof: they end when nothing moves, or at a round limit.</td></tr>
+<tr><td><b>Guarantee</b></td><td>Proves the via minimum where it can. The first solve keeps the best plan it found even unproved, so a bus never ends with nothing; a model with no plan names the crowded lanes instead.</td><td>Global optimum of its LP, always feasible. Whatever it pays on hard rows is reported.</td><td>Each rule's cap holds the two things it parts on their own sides; a round whose LP has no answer inside the caps is solved again with them lifted, and the log says so. The rounds themselves are a local search with no proof: they end when nothing moves, or at a round limit.</td></tr>
 <tr><td><b>Failure feedback</b></td><td>Receives cuts (soft, or firm for another net's track or a keep-out), layer cuts, and history (audit found this place hot).</td><td>Produces cuts, and flips a static side when the polish found no room.</td><td>Produces via cuts, and a layer cut for each breach.</td></tr>
 <tr><td><b>Scale</b></td><td>Cost tracks the number of crossings: about 20 crossings proved in 2 s, 135 in 20 s, 280 in about 4 minutes; one bus of 317 crossings was kept unproved after 518 s.</td><td>One LP per geometry pass; seconds to tens of seconds.</td><td>One LP a round, smaller after the first: it holds only what stands near where the round before moved.</td></tr>
 </table>
 
 <h3>Where else these solvers appear</h3>
 <ul>
-<li><b>CP-SAT</b>: <code>group_ends.py</code> chooses the ends of every bus that leaves an array in one model (<a href="#ends">0a</a>), and <code>whole_joint.py</code> builds several buses' solves into one where their plans cross (<a href="#rounds">4e</a>). <code>whole_ends.py</code> chooses a bus's own joint ends, and uses CP-SAT on one worker to rank end states exactly (<a href="#ends-search">0b</a>). <code>joint_escape.py</code> plans a whole array's escapes, straps and plane drops in one model. <code>synth_bus.cap_sat_feasible</code> and <code>escape_move_floor</code> check that a generated bus can be routed at all.</li>
+<li><b>CP-SAT</b>: <code>whole_joint.py</code> builds several buses' solves into one where their plans cross (<a href="#rounds">4e</a>), and <code>served_pairs.py</code> chooses the teeth of a served array's differential pairs. <code>synth_bus.cap_sat_feasible</code> and <code>escape_move_floor</code> check that a generated bus can be routed at all.</li>
 <li><b>HiGHS LP</b>: the polish solves a small LP every round (<a href="#polish">4a</a>).</li>
 <li><b>HiGHS MILP</b>, in the generator of test buses: <code>synth_bus.cap_floor</code> puts a binary layer at each crossing (<code>y_a+y_b=1</code>) and counts layer changes. That is the same puzzle as 1a, and an infeasible model there means an odd parity cycle. <code>braid._prime_highs_threads</code> pins HiGHS to one thread for determinism.</li>
 </ul>
 
 <footer>
-Source: <a href="https://github.com/drandyhaas/KiCadRoutingTools/tree/bus_take6/awx"><code>awx/</code> on the <code>bus_take6</code> branch</a> (<code>route_bus.py</code>, <code>group_ends.py</code>, <code>whole_route.py</code>, <code>whole_ends.py</code>, <code>whole_frame.py</code>, <code>whole_solve.py</code>, <code>whole_geo.py</code>, <code>whole_embed.py</code>, <code>whole_polish.py</code>, <code>whole_snap.py</code>, <code>route_lanes.py</code>; its <code>README.md</code> has every detail). The interactive toys are simplified re-implementations, not the real solvers.
+Source: <a href="https://github.com/drandyhaas/KiCadRoutingTools/tree/main/awx"><code>awx/</code></a> (<code>route_bus.py</code>, <code>group_ends.py</code>, <code>one_search.py</code>, <code>whole_route.py</code>, <code>whole_frame.py</code>, <code>whole_solve.py</code>, <code>whole_geo.py</code>, <code>whole_embed.py</code>, <code>whole_polish.py</code>, <code>whole_snap.py</code>, <code>route_lanes.py</code>; its <code>README.md</code> has every detail). The interactive toys are simplified re-implementations, not the real solvers.
 &nbsp;&middot;&nbsp; <a href="../">KiCadRoutingTools home</a> &nbsp;&middot;&nbsp; <a href="https://github.com/drandyhaas/KiCadRoutingTools">GitHub</a>
 </footer>
 </main>
@@ -530,15 +502,15 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 (function(){
   const svg=$('#pipe');
   const st=[
-   {t:['Ends +','fanout'],f:'fanout_from_plan.py',c:'#8a94a8',d:'Chooses each net\'s <b>tooth</b> (escape at the source BGA) and <b>berth</b> (escape at the destination) from the fanout\'s escape menus. On a real board one CP-SAT model chooses the ends of every bus that leaves an array together, with the arrays\' whole fanout (<code>group_ends.py</code>), and every bus\'s ends are put to the solve\'s check before anything is laid. Crowded ends and open nets found later come back here as feedback.'},
+   {t:['The ends','one search'],f:'one_search.py',c:'#8a94a8',d:'Finds each net\'s <b>tooth</b> (escape at the source BGA) and <b>berth</b> (escape at the destination), with every other ball\'s and pad\'s way out, for every bus that leaves an array at once: a negotiated search on the parts\' lattices (<code>group_ends.py</code>), its result laid as the shared field.'},
    {t:['Frame','trunk + rings'],f:'whole_frame.py',c:'#8a94a8',d:'<b>One road per lane.</b> A straight trunk from the source\'s pad box through the destination\'s, and a ring round each side of the destination, meeting at the cut. Both arrays\' outlines unrolled into two orders, whose disagreements are the crossings. Each lane\'s route is one coordinate, <code>u</code>.'},
-   {t:['CP-SAT','solve'],f:'whole_solve.py',c:'#6a3fc4',d:'<b>The discrete plan.</b> One model decides every crossing, its position in <code>u</code>, every layer change and, on more than two layers, every run\'s layer. Minimises vias with a proof where it can; a round\'s first solve keeps an unproved plan rather than none. Takes in cuts from the LP and audits, plus history congestion.'},
+   {t:['CP-SAT','solve'],f:'whole_solve.py',c:'#6a3fc4',d:'<b>The discrete plan.</b> One model decides every crossing, its position in <code>u</code>, every layer change and, on more than two layers, every run\'s layer. Minimises vias with a proof where it can; the first solve keeps an unproved plan rather than none. Takes in cuts from the LP and audits, plus history congestion.'},
    {t:['HiGHS LP','geometry'],f:'whole_geo.py',c:'#0f8a7a',d:'<b>The continuous geometry.</b> First the relayer moves each via end\'s run onto the layer the solve chose. Then the LP takes the fixed order and layers and finds each lane\'s sideways offset at each column with one joint LP (trunk + both rings). Elastic hard rows: what it has to pay is written as cuts for the solve. Run as the dual through HiGHS IPM.'},
    {t:['Geometry','in board xy'],f:'whole_embed.py',c:'#0f8a7a',d:'The same plan fitted again in the board\'s own x and y, starting from the first geometry\'s layout. Each layer\'s free space is cut into cells, each lane carries its own points, and a via is a free point too. One LP a round moves them all a short step, every rule a separating line read off the layout as it stands, with a cap that keeps the two things it parts on their own sides. A via left short of its room is slid along its lane to a more open place. What it cannot fit goes to the solve as cuts.'},
    {t:['Polish','xy per round'],f:'whole_polish.py',c:'#8a94a8',d:'Meets the audit\'s measures in board xy with small vertex moves, an LP per round, keeping the best state any round reached. When a lane has no room on its side of an island, it is flipped to the other side and sent back to the geometry.'},
    {t:['Snap','to grid'],f:'whole_snap.py',c:'#8a94a8',d:'Lands the planned lines on the router\'s own grid, the pairs first as the pair router moves, then the singles, so what is audited is what the router can draw.'},
-   {t:['Audit','gate / lint'],f:'whole_gate.py',c:'#c07a00',d:'Checks the plan against the router\'s own rules, nothing waived. "Hot" places become <b>history</b> for the next solve, and unfixable ones become <b>cuts</b>. Crowded ends (exit 4) go through <code>whole_feedback</code> back to the fanout.'},
-   {t:['Route','all lanes'],f:'route_lanes.py',c:'#2e9d4c',d:'Routes every lane from the audited plan (<code>--plan</code>), each in its band, then <code>check_connected</code> and <code>check_drc</code> grade the board. A loop that does not pass is laid from the plan it held; the best round is handed on (4e).'}];
+   {t:['Audit','gate / lint'],f:'whole_gate.py',c:'#c07a00',d:'Checks the plan against the router\'s own rules, nothing waived. "Hot" places become <b>history</b> for the next solve, and unfixable ones become <b>cuts</b>. Crowded ends (exit 4) are repaired where they stand (<code>repair_ends</code>) and the loop runs again.'},
+   {t:['Route','all lanes'],f:'route_lanes.py',c:'#2e9d4c',d:'Routes every lane from the audited plan (<code>--plan</code>), each in its band, then <code>check_connected</code> and <code>check_drc</code> grade the board. A loop that does not pass is laid from the plan it held (4e).'}];
   const W=96,GAP=14,X0=12,Y0=84,H=76;
   const bx=st.map((s,i)=>X0+i*(W+GAP));
   const defs=S('defs',{},svg);
@@ -552,7 +524,7 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
   const fb=(a,b,depth,lab,lx)=>{S('path',{d:`M${cx(a)} ${Y0+H} C ${cx(a)} ${Y0+H+depth}, ${cx(b)} ${Y0+H+depth}, ${cx(b)} ${Y0+H+4}`,fill:'none',stroke:'#c07a00','stroke-width':2,'stroke-dasharray':'6 4','marker-end':'url(#ah2)'},svg);T(svg,lx,Y0+H+depth*0.75+12,lab,{'font-size':12,fill:'#8a5a00','text-anchor':'middle'})};
   fb(3,2,58,'cuts: "this can\'t be drawn"',cx(2)+56);
   fb(7,2,110,'cuts + history congestion from audits',(cx(2)+cx(7))/2);
-  fb(7,0,160,'crowded ends, open nets -> whole_feedback -> fanout again',(cx(0)+cx(7))/2);
+  fb(7,2,160,'crowded ends -> repaired in place -> the loop again',(cx(1)+cx(7))/2);
   const boxes=st.map((s,i)=>{
     const g=S('g',{style:'cursor:pointer'},svg);
     const ra={x:bx[i],y:Y0,width:W,height:H,rx:10,fill:'#fff',stroke:s.c,'stroke-width':i==2||i==3?3:1.5};if(s.opt)ra['stroke-dasharray']='6 4';
@@ -562,7 +534,7 @@ const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
     T(g,cx(i),Y0+66,s.f,{'text-anchor':'middle','font-size':9,fill:'#8a94a8'});
     g.addEventListener('click',()=>{stop();sel(i)});return{g,r,s}});
   const tok=S('circle',{r:9,fill:'#e3a008',stroke:'#fff','stroke-width':2,cx:cx(0),cy:Y0+H/2,opacity:0},svg);
-  T(svg,500,18,'ends -> frame -> plan -> geometry, twice -> polish -> snap -> audit -> route, with feedback to the solve and to the ends',{'text-anchor':'middle','font-size':13,fill:'#5b6577'});
+  T(svg,500,18,'ends -> frame -> plan -> geometry, twice -> polish -> snap -> audit -> route, with feedback to the solve',{'text-anchor':'middle','font-size':13,fill:'#5b6577'});
   let cur=-1,timer=null,pos=0;
   const DEMO=['#ends','#frame','#cpsat','#sec-lp','#sec-embed','#polish','#snap','#audit','#route'];
   const FLOW=st.map((q,i)=>i).filter(i=>!st[i].opt);     // the default flow: the optional stage is passed by
@@ -1431,7 +1403,7 @@ function simplex(cost,rows){
    {lab:'2 LP tries to draw it',t:'The LP places the lanes. C\'s via needs a <b>room</b> around it and A, B have to spread to cross, but the corridor is too narrow. The LP does not fail. It <b>pays</b> on the elastic "via room" row (0.06 mm short) and reports which lane, which row, which place.'},
    {lab:'3 the cut',t:'The shortfall becomes a <b>cut</b>, a boolean disjunction added to the CP-SAT model: <code>NOT (A×B crossing near C\'s dive)</code>, i.e. move the crossing, or move the dive, or give C its via elsewhere. History congestion at that place is raised too.'},
    {lab:'4 CP-SAT re-solves',t:'Same objective, same proof of optimality, now under the cut. The proved minimum is still <b>2 vias</b>: C dives later, at s=8.4 mm, where the corridor is wide. No extra vias were needed. Had the cut cost one, the plan would have paid one more via.'},
-   {lab:'5 LP is content',t:'The LP finds a drawing that pays on no hard row. The plan continues to the polish (LP per round), then the snap to the router\'s grid, then the audit. If the audit finds a still-hot place, the loop goes around again (up to 6 loop rounds within a fanout round, and up to 4 fanout rounds).'}];
+   {lab:'5 LP is content',t:'The LP finds a drawing that pays on no hard row. The plan continues to the polish (LP per round), then the snap to the router\'s grid, then the audit. If the audit finds a still-hot place, the loop goes around again (up to 6 loop rounds).'}];
   const XA=40,XB=760;
   function lane(y0,y1,x0,x1,col,w=5){S('line',{x1:x0,y1:y0,x2:x1,y2:y1,stroke:col,'stroke-width':w,'stroke-linecap':'round'},svg)}
   function draw(){
@@ -1512,13 +1484,13 @@ function simplex(cost,rows){
     const before=minVias(cross(bp));let bb=null,bv=1e9,bc=1e9;
     for(const p of perms([0,1,2,3,4])){const cr=cross(p),v=minVias(cr);if(v<bv||(v===bv&&cr.length<bc)){bv=v;bc=cr.length;bb=p}}
     bp=bb.slice();draw();
-    $('#eLog').innerHTML=`<b>Searched all 120 berth orders.</b> Best: ${bv} via${bv===1?'':'s'} with ${bc} crossing${bc===1?'':'s'} (yours was ${before}). `+(bv===before?'You had already found a best order.':'The fanout would lay these ends.')}
+    $('#eLog').innerHTML=`<b>Searched all 120 berth orders.</b> Best: ${bv} via${bv===1?'':'s'} with ${bc} crossing${bc===1?'':'s'} (yours was ${before}). `+(bv===before?'You had already found a best order.':'These are the ends to lay.')}
   $('#eRev').onclick=()=>{bp=bp.map(s_=>N-1-s_);draw()};
   $('#eId').onclick=()=>{bp=[0,1,2,3,4];draw()};
   $('#eLay').onclick=()=>{seed++;const keep=bp;init();bp=keep;draw()};
   init();bp=[3,0,4,1,2];draw();
 })();
-/* ================= 0c. the frame: trunk, rings, both arrays unrolled ================= */
+/* ================= 0b. the frame: trunk, rings, both arrays unrolled ================= */
 (function(){
   const svg=$('#fSvg');
   // the destination's pad box, the source's, the arrival line H0, the rings' first offset and pitch; 10 px = 1 mm
@@ -1643,7 +1615,7 @@ function simplex(cost,rows){
       m+=`<br>Lane <b>${sel}</b>: ${how}. <code>u</code> runs ${o.uT.toFixed(0)} mm along the trunk to H0, ${lname}`+(o.rg==='W'?`, ${o.uR.toFixed(0)} mm on to its berth`:'')+`. Its copper, sideways moves included, is ${o.cu.toFixed(1)} mm: <code>u</code> counts only the way along.`}
     $('#fLog').innerHTML=m}
   const both=key=>{let b=null,bk=null;for(const c of cand)for(const cs of scand){const k=key(plan(c,cs));if(bk===null||k[0]<bk[0]-1e-9||(Math.abs(k[0]-bk[0])<1e-9&&k[1]<bk[1])){b=[c,cs];bk=k}}return b};
-  // the code's own cuts: the destination's at its far side's widest gap (the ends model may choose another), the
+  // the code's own cuts: the destination's at its far side's widest gap (the ends may give another), the
   // source's at the gap between its far-face teeth with the fewest crossings, the widest on a tie
   const far=()=>{let b=null;for(const g of gaps(BER,140,280))if(!b||g.w>b.w)b=g;return b.c};
   const srcFor=c=>{let b=null,bx=0;for(const g of gaps(TOO,460,640)){const x=plan(c,g.c).x;if(!b||x<bx||(x===bx&&g.w>b.w)){b=g;bx=x}}return b.c};
@@ -1752,7 +1724,7 @@ function simplex(cost,rows){
   preset();draw();
 })();
 
-/* ================= 4c. audit / gate / feedback ================= */
+/* ================= 4c. audit / gate / repair ================= */
 (function(){
   const svg=$('#aSvg'),X=x=>50+x*7,EZ=14,G0=0.42,BAR=0.25,SC=190;   // gap in mm, bar in mm
   let pos=50,dep=0.20,prev=null;
@@ -1779,8 +1751,8 @@ function simplex(cost,rows){
     const ends=fs.filter(f=>f.end),mid=fs.filter(f=>!f.end);
     $('#aGate').innerHTML='gate: <b style="color:#c0392b">FAIL</b> ('+fs.length+' finding'+(fs.length>1?'s':'')+')';
     let m='';
-    for(const f of fs)m+=`<div>&bull; <b>pitch</b> short by ${f.short.toFixed(2)} mm at ${f.end?`the ${f.end} array's ends`:'s = '+f.x.toFixed(0)+' (between the arrays)'} &rarr; `+(f.end?'<b style="color:#8a5a00">whole_feedback: avoid this pair of ends; the fanout re-chooses</b>':'<b style="color:#4a2a9a">history congestion here + a cut for the solve</b>')+'</div>';
-    if(ends.length&&prev===sig)m+='<div style="margin-top:6px"><b style="color:#c0392b">The same finding at the ends stands in both rounds.</b> The solve had its round and did not move it, so the loop stops here (ENDS CROWDED): only the fanout can.</div>';
+    for(const f of fs)m+=`<div>&bull; <b>pitch</b> short by ${f.short.toFixed(2)} mm at ${f.end?`the ${f.end} array's ends`:'s = '+f.x.toFixed(0)+' (between the arrays)'} &rarr; `+(f.end?'<b style="color:#8a5a00">ends_findings: at this lane\'s end; the repair moves it</b>':'<b style="color:#4a2a9a">history congestion here + a cut for the solve</b>')+'</div>';
+    if(ends.length&&prev===sig)m+='<div style="margin-top:6px"><b style="color:#c0392b">The same finding at the ends stands in both rounds.</b> The solve had its round and did not move it, so the loop stops here (ENDS CROWDED) and the ends are repaired.</div>';
     $('#aLog').innerHTML=m;prev=sig}
   const setp=()=>{pos=+$('#aPos').value;dep=+$('#aDep').value/100;prev=null;$('#aGate').textContent='gate: not run';$('#aLog').textContent='';draw()};
   $('#aPos').oninput=setp;$('#aDep').oninput=setp;$('#aRun').onclick=audit;
@@ -1789,8 +1761,8 @@ function simplex(cost,rows){
     if(!mid.length){$('#aLog').innerHTML='The solve\'s cut cannot help: these findings come from where the ends stand. Run the audit again and the same finding stands.';return}
     dep*=0.25;$('#aDep').value=Math.round(dep*100);draw();$('#aLog').innerHTML='The solve priced the hot place and obeyed the cut: the crossing and the dive moved elsewhere, so this pinch is gone. Run the audit again.'};
   $('#aFan').onclick=()=>{const fs=findings(),ends=fs.filter(f=>f.end);
-    if(!ends.length){$('#aLog').textContent='No finding at the ends, so there is no end to avoid. (A finding between the arrays is the solve\'s to fix.)';return}
-    dep*=0.25;$('#aDep').value=Math.round(dep*100);draw();$('#aLog').innerHTML='The fanout chose other teeth and berths, no longer crowded together. Run the audit again.'};
+    if(!ends.length){$('#aLog').textContent='No finding at the ends, so there is no end to repair. (A finding between the arrays is the solve\'s to fix.)';return}
+    dep*=0.25;$('#aDep').value=Math.round(dep*100);draw();$('#aLog').innerHTML='The repair moved one lane\'s tooth or via clear. Run the audit again.'};
   draw();
 })();
 
@@ -1843,88 +1815,6 @@ function simplex(cost,rows){
   $('#rAll').onclick=()=>{reset();while(step());};
   $('#rClr').onclick=reset;$('#rBand').onchange=reset;sel.onchange=reset;
   reset();
-})();
-
-/* ================= 0b. ends search: exchange moves + kicks ================= */
-(function(){
-  const N=5,M=7,names='ABCDE',cols=['#d9483b','#2f6fd0','#0f8a7a','#c07a00','#8a3fc4'];
-  const INST=[32,61,80,56,71];                       // seeds whose plain local search gets stuck a via above the best
-  const svg=$('#kSvg'),X0=110,X1=560,Yl=i=>50+i*52,Ys=j=>42+j*44;
-  let ii=0,sl,SL,bp,start0,K,moves,kicks,fails,sel_=null,timer=null,optShown=null,ALL=null;
-  function cross(o){const cur=[...Array(N).keys()],out=[];let ch=true;while(ch){ch=false;for(let i=0;i<N-1;i++)if(o[cur[i]]>o[cur[i+1]]){out.push({a:cur[i],b:cur[i+1]});[cur[i],cur[i+1]]=[cur[i+1],cur[i]];ch=true}}return out}
-  function minVias(cr,el){let best=1e9;const last=sl.slice();
-    (function rec(d,cost){if(cost>=best)return;if(d===cr.length){let t=cost;for(let n=0;n<N;n++)if(last[n]!==el[n])t++;if(t<best)best=t;return}
-      const {a,b}=cr[d];for(const v of [0,1]){const pa=last[a],pb=last[b];last[a]=v;last[b]=1-v;rec(d+1,cost+(pa!==v?1:0)+(pb!==1-v?1:0));last[a]=pa;last[b]=pb}})(0,0);return best}
-  const vias=o=>minVias(cross(o),o.map(s_=>SL[s_]));
-  const score=o=>vias(o)+0.01*cross(o).length;
-  const fmt=v=>Math.round(v)+(v-Math.round(v)>0.001?' (+ crossings)':'');
-  function moveWithEject(o,l,s_){                    // lane l takes slot s_; its occupant (if any) goes to its best free slot
-    const t=o.slice(),occ=t.indexOf(s_);t[l]=s_;let ej=null;
-    if(occ>=0){const used=new Set(t.filter((_,i)=>i!==occ));let bv=1e9,bs=-1;
-      for(let j=0;j<M;j++){if(used.has(j))continue;const t2=t.slice();t2[occ]=j;const v=score(t2);if(v<bv){bv=v;bs=j}}
-      if(bs<0)return null;t[occ]=bs;ej={lane:occ,to:bs}}
-    return{t,ej}}
-  function firstImprovement(o){const cur=score(o);
-    for(let l=0;l<N;l++)for(let s_=0;s_<M;s_++){if(o[l]===s_)continue;const r=moveWithEject(o,l,s_);if(!r)continue;const v=score(r.t);if(v<cur-1e-9)return{l,s:s_,r,v,from:cur}}
-    return null}
-  function localOpt(o){o=o.slice();for(;;){const m=firstImprovement(o);if(!m)return o;o=m.r.t}}
-  function init(){
-    const seed=INST[ii%INST.length],R=rng(seed);
-    sl=[...Array(N)].map(()=>R()<.5?0:1);SL=[...Array(M)].map(()=>R()<.5?0:1);
-    ALL=null;optShown=null;
-    // a fixed, poor starting assignment: the greedy's (the seeds above were found from the same draw)
-    const all=allAssign();start0=all[Math.floor(R()*all.length)];
-    restart()}
-  function allAssign(){const out=[];(function rec(p,used){if(p.length===N){out.push(p.slice());return}for(let s_=0;s_<M;s_++)if(!used.has(s_)){used.add(s_);p.push(s_);rec(p,used);p.pop();used.delete(s_)}})([],new Set());return out}
-  function restart(){clearInterval(timer);timer=null;bp=start0.slice();moves=0;kicks=0;fails=0;sel_=null;optShown=null;K=rng(622);draw();
-    $('#kLog').innerHTML='This is the starting assignment. Take a move, or click a lane then an exit to try one yourself.'}
-  function badge(x,y,L){S('rect',{x:x-14,y:y-11,width:28,height:22,rx:5,fill:L?CB:CF},svg);T(svg,x,y+5,L?'B':'F',{'text-anchor':'middle',fill:'#fff','font-weight':700})}
-  function draw(hl){
-    svg.innerHTML='';
-    T(svg,X0-40,14,'source teeth (fixed)',{'text-anchor':'middle','font-size':11,fill:'#5b6577'});T(svg,X1+60,14,'exits at the destination',{'text-anchor':'middle','font-size':11,fill:'#5b6577'});
-    const inv=[];for(let i=0;i<N;i++)for(let j=i+1;j<N;j++)if(bp[i]>bp[j])inv.push([i,j]);
-    for(let i=0;i<N;i++)S('line',{x1:X0,y1:Yl(i),x2:X1,y2:Ys(bp[i]),stroke:cols[i],'stroke-width':hl&&hl.includes(i)?7:4,'stroke-linecap':'round',opacity:.85},svg);
-    for(const [i,j] of inv){const d=(Ys(bp[i])-Yl(i))-(Ys(bp[j])-Yl(j)),t=(Yl(j)-Yl(i))/d,x=X0+(X1-X0)*t,y=Yl(i)+(Ys(bp[i])-Yl(i))*t;
-      S('circle',{cx:x,cy:y,r:8,fill:'#fff',stroke:'#1d2330','stroke-width':2},svg);T(svg,x,y+5,'×',{'text-anchor':'middle','font-size':14,'font-weight':700})}
-    for(let i=0;i<N;i++){T(svg,X0-72,Yl(i)+5,names[i],{'font-weight':700,fill:cols[i]});badge(X0-30,Yl(i),sl[i])}
-    for(let j=0;j<M;j++){const l=bp.indexOf(j),g=S('g',{style:'cursor:pointer'},svg);
-      S('rect',{x:X1+6,y:Ys(j)-16,width:120,height:32,rx:7,fill:l>=0?'#fff':'#f4f6fa',stroke:l>=0?cols[l]:'#c9cfdb','stroke-width':l>=0?2.5:1.2,'stroke-dasharray':l>=0?'':'4 3'},g);
-      badge(X1+30,Ys(j),SL[j]);
-      T(g,X1+86,Ys(j)+5,l>=0?'lane '+names[l]:'free',{'text-anchor':'middle',fill:l>=0?cols[l]:'#8a94a8','font-weight':l>=0?700:400});
-      g.addEventListener('click',()=>{
-        if(sel_==null){if(l>=0){sel_=l;$('#kLog').innerHTML=`Lane ${names[l]} selected. Click the exit to move it to.`}return}
-        const lane=sel_;sel_=null;if(bp[lane]===j){draw();return}
-        const r=moveWithEject(bp,lane,j);if(!r){$('#kLog').textContent='No free exit for the lane in the way.';draw();return}
-        const before=score(bp);bp=r.t;moves++;draw([lane]);
-        $('#kLog').innerHTML=`You moved lane ${names[lane]} to exit ${j+1}`+(r.ej?`, ejecting lane ${names[r.ej.lane]} to exit ${r.ej.to+1}`:'')+`: ${fmt(before)} &rarr; ${fmt(score(bp))} vias.`})}
-    const v=vias(bp);$('#kV').textContent=v;$('#kM').textContent=moves;$('#kK').textContent=kicks;$('#kKf').textContent=fails;
-    const lo=!firstImprovement(bp);$('#kSt').innerHTML=lo?'<b style="color:#c0392b">local optimum: no single move helps</b>':'a move still helps';
-    if(sel_!=null)S('rect',{x:X0-88,y:Yl(sel_)-16,width:118,height:32,rx:7,fill:'none',stroke:'#1d2330','stroke-dasharray':'4 3'},svg);
-    if(optShown!=null){T(svg,X0+150,334,'true optimum for this instance: '+optShown+' via'+(optShown===1?'':'s'),{'font-size':13,fill:'#2e9d4c','font-weight':700})}
-  }
-  function step(){
-    const m=firstImprovement(bp);if(!m){draw();return false}
-    const before=m.from;bp=m.r.t;moves++;draw([m.l]);
-    $('#kLog').innerHTML=`<b>Move:</b> lane ${names[m.l]} to exit ${m.s+1}`+(m.r.ej?`, which ejects lane ${names[m.r.ej.lane]} to its best free exit (${m.r.ej.to+1})`:' (a free exit)')+`. Objective ${fmt(before)} &rarr; ${fmt(m.v)} vias. Taken at once, because it improves.`;return true}
-  function kick(quiet){
-    const cur=score(bp),t=bp.slice();
-    const ls=[...Array(N).keys()].sort(()=>K()-.5).slice(0,3);
-    const free=[...Array(M).keys()].filter(s_=>!t.some((x,i)=>x===s_&&!ls.includes(i)));
-    for(const l of ls){const j=Math.floor(K()*free.length);t[l]=free.splice(j,1)[0]}
-    const kicked=score(t),res=localOpt(t),after=score(res);kicks++;
-    const ok=after<cur-1e-9;
-    if(ok){bp=res;fails=0}else fails++;
-    draw();
-    $('#kLog').innerHTML=`<b>Kick ${kicks}:</b> lanes ${ls.map(l=>names[l]).sort().join(', ')} thrown to random exits (${fmt(kicked)} vias), then searched again down to ${fmt(after)}. `+(ok?`<b style="color:#2e9d4c">Better than ${fmt(cur)}: kept.</b>`:`<b style="color:#8a94a8">Not better than ${fmt(cur)}: discarded, the earlier assignment stands.</b>`);
-    return ok}
-  $('#kStep').onclick=()=>{clearInterval(timer);if(!step())$('#kLog').innerHTML='<b>Local optimum.</b> No single move (with at most one lane ejected) lowers the objective. The search alone stops here. Try a kick.'};
-  $('#kRun').onclick=()=>{clearInterval(timer);timer=setInterval(()=>{if(!step()){clearInterval(timer);timer=null;$('#kLog').innerHTML+=' <b>Now at a local optimum.</b>'}},800)};
-  $('#kKick').onclick=()=>{clearInterval(timer);kick()};
-  $('#kAuto').onclick=()=>{clearInterval(timer);fails=0;timer=setInterval(()=>{if(fails>=4||kicks>=12){clearInterval(timer);timer=null;$('#kLog').innerHTML+=` <b>Stopped: ${fails>=4?'4 kicks in a row found nothing':'kick limit reached'}.</b>`;return}kick()},1100)};
-  $('#kNew').onclick=()=>{ii++;init()};$('#kRst').onclick=restart;
-  $('#kOpt').onclick=()=>{if(!ALL)ALL=allAssign();let b=1e9;for(const p of ALL){const v=vias(p);if(v<b)b=v}optShown=b;draw();
-    $('#kLog').innerHTML=`Tried all ${ALL.length} assignments: the best is ${b} via${b===1?'':'s'}. You are at ${vias(bp)}. `+(vias(bp)===b?'That is optimal.':'The gap is what the kicks are for.')};
-  init();
 })();
 </script>
 </body>
