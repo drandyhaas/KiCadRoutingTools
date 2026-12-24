@@ -14,6 +14,9 @@ layers here, on the board to ship. Nothing of the board changes but the order of
   An opening that reaches a hair past the clearance raises that for the whole pour; round a wider one, and round a pad
   whose own clearance overrules the pour's, the pour has a cut-out. Under a drawing in the mask ground may lie, unless
   another net's copper lies bare there already;
+- it keeps off the tracks of a net with a declared impedance (protected_nets' net_impedance records, which route.py
+  --impedance writes): by the coplanar gap they were sized for, else by IMPEDANCE_WIDTHS of their own width, where ground
+  beside a track no longer lowers it;
 - on an outer layer it stays out of the field of an edge connector's contact fingers, as designers' pours do: the plated
   strip there is bevelled and wiped by the socket;
 - it leaves alone NET's pads that ask for spokes of their own (a library's thermal relief): between the tracks there is
@@ -30,6 +33,9 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: The share of its clearance a pour gives up to keep out of the pads' mask openings
 MASK_RAISE = 0.1
+
+#: How many of its own widths a pour stays from a track whose impedance was declared without a coplanar gap
+IMPEDANCE_WIDTHS = 3.0
 
 #: How far (mm) the pour stays from a pad of its own net that asks for spokes: farther than a spoke is long
 SPOKE_REACH = 1.0
@@ -90,6 +96,17 @@ def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
         else:
             cut.append((o.pad, need))
     return kept, cut
+
+
+def beside_impedance(pcb, layer, board):
+    """[shape] a pour on LAYER leaves round the tracks whose impedance is declared. BOARD: the file the records lie by"""
+    from shapely.geometry import LineString
+    from protected_nets import impedance_graded, read_impedance_for_pcb_data
+    specs = {n: s for n, s in read_impedance_for_pcb_data(pcb, board or None).items() if impedance_graded(s)}
+    ids = {i: specs[n.name] for i, n in pcb.nets.items() if n.name in specs}
+    return [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(
+        s.width / 2 + (ids[s.net_id].get('coplanar_gap') or IMPEDANCE_WIDTHS * s.width))
+        for s in pcb.segments if s.layer == layer and s.net_id in ids and not s.graphic]
 
 
 def bared_drawings(pcb, layer, net_id):
@@ -156,7 +173,8 @@ def ground_zones(pcb, net_name, board=''):
             cut += bared_drawings(pcb, layer, net_id)
             cut += [Polygon(k['polygon']).buffer(FINGER_RIM, join_style=2) for k in fingers if layer in k['layers']]
         cut = unary_union(cut)
-        left = sheet.difference(cut.union(cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2)))
+        # (the ground between two such tracks is what a coplanar one is sized for: their cut-outs are not run together)
+        left = sheet.difference(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2), *beside_impedance(pcb, layer, board)]))
         for part in getattr(left, 'geoms', [left]):
             # (a pour that touches nothing of its net KiCad keeps whole, floating)
             if part.intersects(stands):

@@ -19,11 +19,14 @@ copper. Two blocks drawn in the mask of the front, one over S's track, one over 
 6. a board whose ground is on one face alone, no via: no pour where it would touch nothing of its net, be it a layer or
    the part of one that a cut-out (a slot from edge to edge) leaves apart;
 7. on an outer face it stays out of the field of an edge connector's contact fingers (test_1116's plug), also between them;
-8. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
+8. it stays off a track of declared impedance by its coplanar gap, else by three of its widths, and off no other: with
+   the records taken away, or a record no step applied, the clearance alone;
+9. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
    step fails, the board as it was.
 """
 import contextlib
 import io
+import json
 import os
 import re
 import subprocess
@@ -77,7 +80,7 @@ def pour(src, dst):
 
 
 def main():
-    from shapely.geometry import Point, Polygon
+    from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import unary_union
     smd = lambda ref, net, x, y: (ref, x, y, net, 'F.Cu', 0.6, 0.6)                          # noqa: E731
     box = lambda x0, y0, x1, y1: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]                    # noqa: E731
@@ -151,6 +154,17 @@ def main():
         mine = [Polygon(z.polygon, z.holes) for z in ground_zones(plug, plug.nets[net].name) if z.layer == face]
         check('7. no copper in the field of the fingers', len(rings) == 4 and len(mine) == 1 and all(g.intersection(field).area < 1e-6 < g.area for g in mine),
               f'{len(rings)} fingers on {face}, {len(mine)} pour(s), field {field.area:.0f} mm2, in it {[round(g.intersection(field).area, 3) for g in mine]}')
+        off = {}
+        for what, spec in (('no record', None), ('a gap', {'ohms': 50, 'coplanar_gap': 0.35}), ('none', {'ohms': 50, 'coplanar_gap': 0.0}),
+                           ('not applied', {'ohms': 50, 'applied': False}), ('declared alone', {'ohms': 50, 'declare_only': True})):
+            with open(b[:-10] + '.kicad_pro', 'w', encoding='utf-8') as f:
+                json.dump({'kicad_routing_tools': {'net_impedance': {'S': spec}} if spec else {}}, f)
+            track = LineString([(10, 10), (20, 10)])
+            off[what] = round(min(Polygon(z.polygon, z.holes).intersection(LineString([(12.5, 9), (12.5, 30)])).distance(track)
+                                  for z in ground_zones(read(b), 'GND', b) if z.layer == 'F.Cu'), 3)
+        # (the track is 0.2 wide; the block drawn over its other half has a cut-out of its own)
+        check('8. off a track of declared impedance', off == {'no record': 0.0, 'a gap': 0.45, 'none': 0.7, 'not applied': 0.0, 'declared alone': 0.7},
+              f'{off}')
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     for why, made, grade, want in (
@@ -160,7 +174,7 @@ def main():
         ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False, made=made: (made, None, None),
                              grade=lambda board, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
         got = AP.pour_ground(ch, {'grounds': ['GND']}, 'old', was)
-        check(f'8. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
+        check(f'9. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
