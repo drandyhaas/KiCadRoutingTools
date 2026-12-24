@@ -82,16 +82,28 @@ def main():
     assert m.query_component(5.7, 3.0), \
         "over-carved: no fill a clearance and more past the higher pour"
 
-    # The same pour with no item of its net: KiCad removes the island, and
-    # the lower pour fills where it was.
-    pcb = board([low, zone(2, 1, band)])
-    assert joined(pcb, low, (2.0, 2.0), (8.0, 2.0)), \
-        "a higher pour's removed island still carved this one"
+    # The same pour with no item of its net at all: every island of it touches
+    # nothing, and KiCad then removes none of them (measured on 10.0.6: one
+    # piece, two pieces, on one layer and on two).
+    wall = SimpleNamespace(net_id=3, layer='F.Cu', width=0.2, start_x=5.0,
+                           start_y=-1.0, end_x=5.0, end_y=5.0)
+    broad = [(3.0, -1.0), (7.0, -1.0), (7.0, 5.0), (3.0, 5.0)]
+    assert not joined(board([low, zone(2, 1, band)]), low, (2.0, 2.0), (8.0, 2.0)), \
+        "a higher pour that touches nothing of its net did not carve this one"
+    pcb = board([low, zone(2, 1, broad)], segments=[wall])
+    m = ZoneFillModel(pcb, low)
+    assert not m.query_component(4.0, 2.0) and not m.query_component(6.3, 2.0), \
+        "a piece of a higher pour none of whose pieces touches its net was taken for removed"
 
-    # ...unless the higher pour keeps its islands (island_removal_mode 1).
-    hi = zone(2, 1, band)
+    # ...and one that removes no island (island_removal_mode 1) keeps the piece
+    # that touches nothing beside one that does.
+    hi = zone(2, 1, broad)
+    pcb = board([low, hi], pads=[pad(2, 3.6, 2.0)], segments=[wall])
+    assert ZoneFillModel(pcb, low).query_component(6.3, 2.0), \
+        "a removed island of a higher pour still carved this one"
     hi.island_removal_mode = 1
-    assert not joined(board([low, hi]), low, (2.0, 2.0), (8.0, 2.0)), \
+    pcb = board([low, hi], pads=[pad(2, 3.6, 2.0)], segments=[wall])
+    assert not ZoneFillModel(pcb, low).query_component(6.3, 2.0), \
         "a higher pour that keeps every island did not carve this one"
 
     # Equal priority, or this pour the higher one: no knock-out (#483 item 6
