@@ -136,7 +136,7 @@ The step writes what it is doing, as it does it, to `<OUT stem>.bus/events.jsonl
 | stage | kind | from | payload |
 |-------|------|------|---------|
 | step | start | the step | `board`, `out`, `buses` (the `--bus` specs, or null: the step finds them), `k`, `sizes` |
-| step | plan | the step | `buses` and `left`, each `{src, dest, nets, why}` (when the step found them) |
+| step | plan | the step | `buses` and `left`, each `{src, dest, nets, why}`, and `router`, the buses left to the step's own router (when the step found them) |
 | step | end | the step | `status` (0 every bus routed, 1 one or more left as they came, 2 refused), `out`, `summary` |
 | group | start / end | the step | its `buses`, its `work` folder; its `exit`, `open`, `drc`, `walled` |
 | capture | start / end | the group | the buses; each bus's `ok`, `secs`, `log` |
@@ -144,6 +144,7 @@ The step writes what it is doing, as it does it, to `<OUT stem>.bus/events.jsonl
 | route | start | the group | the `buses` routed on the shared field, `negotiated` |
 | bus | exit | the group | a bus's process ended: `exit`, `secs`, `log` |
 | merge, grade | end | the group | the merged board's `conflicts` between buses; its `open`, `drc`, `walled` |
+| router | start / round / end | the group, where its lanes left a net open | the `nets` the step's own router takes; each round's `open`, `drc`, `walled`; the `open` it ends with, `secs` |
 | bus | start / graded / end | the bus's process | its `nets`, `k`, `work`; on the board: `vias`, `copper_mm`, `connected`, `drc`, `walled`; its `exit`, `why`, `routed`, `refused`, `secs`, `grade` |
 | round | start | the bus's process | `round` (1: a bus runs one) |
 | fanout, solve, loop, lay | start / end | the bus's process and its stages | the `round`; a fanout's (the bus's ends taken from the group's field) and a loop's `exit`, `secs`, `log`; a solve's `status`, `secs`, `crossings`, `proved`, `plan`, `obj`, `bound` (a loop's re-solves too); a lay's `lanes`, `vias`, `copper_mm`, `open`, `drc` |

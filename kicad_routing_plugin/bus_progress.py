@@ -48,6 +48,7 @@ _STAGE_NAMES = {
     'route': "buses routed on the field",
     'merge': "merged",
     'grade': "graded on the board",
+    'router': "the nets the lanes left open",
     'fanout': "its ends taken from the field",
     'solve': "solve",
     'coupled': "coupled solve",
@@ -387,6 +388,14 @@ def describe(ev):
         return f"merged: {g('conflicts')} conflict(s) between buses"
     if st == 'grade' and kind == 'end':
         return f"graded on the board: {g('open')} open, DRC {g('drc')}, {g('walled')} walled"
+    if st == 'router':
+        left = f"{ev['open']} still open" if ev.get('open') else 'all joined'
+        if kind == 'start':
+            return f"{g('nets')} net(s) the lanes left open, routed by the step's own router"
+        if kind == 'round':
+            return f"its router's round {g('round')}: {left}, DRC {g('drc')}, {g('walled')} walled"
+        if kind == 'end':
+            return f"{g('nets')} net(s) by the step's own router: {left} ({g('secs')} s)"
     if st == 'coupled':
         if kind == 'search':
             if ev.get('status') == 'NONE':
@@ -616,6 +625,16 @@ class RunModel:
             r = next((r for r in reversed(self._stage_rows(g))
                       if r.get('stage') == 'route'), None)
             (r or g)['details'].append(describe(ev))
+        elif st == 'router':
+            # (a stage run only where the lanes left a net open: one more to count)
+            if kind == 'start':
+                self.planned[g['key']] = self.planned.get(g['key'], len(GROUP_STAGES)) + 1
+                self._open(g, 'router', ev, label=_STAGE_NAMES['router'])['result'] = describe(ev)
+            elif kind == 'end':
+                self._close(g, 'router', ev)
+            else:
+                r = next((r for r in reversed(self._stage_rows(g)) if r.get('stage') == 'router'), None)
+                (r or g)['details'].append(describe(ev))
         elif st in ('merge', 'grade') and kind == 'end':
             self._close(g, 'route', ev, result=None, create=False)
             self._close(g, st, ev)
