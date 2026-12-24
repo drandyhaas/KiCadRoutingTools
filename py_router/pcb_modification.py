@@ -6708,7 +6708,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                              skip_net_ids=None,
                              dry_run: bool = False,
                              min_gain: float = 0.01,
-                             max_net_segs: int = 400,
+                             max_net_segs: int = 4000,
                              max_chain_segs: int = 100):
     """Collapse grid-A* staircase micro-jogs into octolinear shortcuts (#536).
 
