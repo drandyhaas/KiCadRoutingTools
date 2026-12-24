@@ -1255,6 +1255,14 @@ def _shape_grid_cells(kind, shp, coord):
     return np.column_stack([xs[keep], ys[keep]])
 
 
+def _things_on(poly, pts):
+    """How many of the points `pts`, each place once, lie on the polygon `poly`"""
+    import shapely
+    from shapely.geometry import Polygon
+    pts = np.array(sorted({(round(p[0], 3), round(p[1], 3)) for p in pts}), dtype=float)
+    return int(shapely.intersects_xy(Polygon(poly).buffer(0), pts[:, 0], pts[:, 1]).sum()) if len(pts) else 0
+
+
 def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_thickness, name_of, geom,
                      must_hold=True, local=False, through=frozenset()):
     """The background rail (_background_net: board-wide reach x consumers) becomes the whole layer's sheet; every
@@ -1893,6 +1901,26 @@ def _generate_multinet_layer_zones(
             if net is not None and net.name not in background_from:
                 zone_polygons[nid] = _beside(polys, kept, zone_clearance, min_thickness, [
                     (q[0], q[1]) for q in list(vias_by_net.get(nid, ())) + list(pads_on_layer_by_net.get(nid, ()))])
+
+    # GROUND IS WORTH TAKING WHERE IT JOINS SOMETHING: a piece with fewer than two things of its net on it is left out --
+    # on an outer layer the pads there, the vias and the plated holes, on an inner one the pads whose vias are still to
+    # come too. The ground goes back to the pour beneath. The background's sheet stays, and of a net none of whose pieces
+    # joins anything the largest
+    _cu = list(pcb_data.board_info.copper_layers or ())
+    _there = {(v.x, v.y) for v in pcb_data.vias} | {(v['x'], v['y']) for v in all_new_vias} \
+        if layer in (_cu[:1] + _cu[-1:]) else None
+    idle = 0
+    for nid, polys in zone_polygons.items():
+        pts = [q for q in vias_by_net.get(nid, ()) if _there is None or q in _there] \
+            + list(pads_on_layer_by_net.get(nid, ())) + (list(projected_pads_by_net.get(nid, ())) if _there is None else [])
+        sheet = 1 if nid == _bg and not local else 0
+        joins = [poly for poly in polys[sheet:] if _things_on(poly, pts) > 1]
+        if not joins and not sheet and polys:
+            joins = [max(polys, key=lambda p: abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:] + p[:1]))))]
+        idle += len(polys) - sheet - len(joins)
+        zone_polygons[nid] = polys[:sheet] + joins
+    if idle:
+        print(f"  {idle} piece(s) with no two things of their net on them left out")
 
     # Voronoi cells are NOT guaranteed disjoint -- usp_obc_v7's In1.Cu came out
     # with the whole Net-(U5-GND) pour nested inside the GND cell. Overlapping
