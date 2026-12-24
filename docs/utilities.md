@@ -3149,8 +3149,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the board: without KiCad, no vias). The run names each patch, and each node left
    with the reason.
 9. **The finishing step**, on the board to ship: `route.py --rails-only` draws
-   the power tracks as wide as they fit, and those of the switch nodes, named to
-   it (`--power-nets`). Its grade is on the patches too: where
+   the power tracks as wide as they fit, and those of the switch nodes and of the
+   nets behind their coils, named to it (`--power-nets`). Its grade is on the patches too: where
    the board with both grades worse, the step runs again without them.
 10. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the

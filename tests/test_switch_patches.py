@@ -48,7 +48,8 @@ checks run without a KiCad.
 THE CHAIN.
 
 21. autoroute.analyze: the node is named, with a power net's width, and is NO power net of the route steps, whose search
-    would lead a wide net round other pads; a board without one has none;
+    would lead a wide net round other pads, and so is the net behind its coil where its name says nothing, not one the
+    plan knows as a supply, nor ground; a board without one has none;
 22. autoroute.finish_with_patches: the finishing step runs on the board with the patches, the nodes named to it as power
     nets, and ships it; where that board grades worse, it runs again on the board before them and ships that; no switch
     node, no patch step and none named.
@@ -314,13 +315,18 @@ def main():
               and there[1] == there[2] is not None, f'{rows} {there[1:]}')
         import autoroute as AP
         seen = {}
-        for name, kw in (('node', {}), ('none', dict(pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH')))):
+        for name, kw in (('node', {}), ('none', dict(pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH'))), ('filter', dict(coil_to='N7', more=two('C4', 'Capacitor_SMD:C_0805', '22u', 21, 12.4, 'N7', 'GND', 0.8, 1.8))),
+                         ('ground', dict(coil_to='GND')), ('supply', dict(coil_to='+3V3', more=(cap2 + cap4).replace('"VOUT"', '"+3V3"')))):
             path = os.path.join(td, f'plan {name}.kicad_pcb')
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(buck(**kw))
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 seen[name] = AP.analyze(path)
         a, b = seen['node'], seen['none']
+        got = {k: v['coil_outputs'] for k, v in seen.items()}
+        n7 = seen['filter']
+        check('21. the net behind the coil, where the plan does not know it', got == {'node': ['VOUT'], 'none': [], 'filter': ['N7'], 'ground': [], 'supply': []}
+              and AP.switch_node_nets(read(os.path.join(td, 'plan ground.kicad_pcb'))) == (['LX'], []) and '+3V3' in seen['supply']['power_nets'] and 'N7' not in n7['power_nets'] and n7['power_widths']['N7'] == AP.RAIL_WIDTH and n7['globs']['N7'] == AP._glob('N7'), f"{got} {a['power_nets']}")
         check('21. named in the plan, no power net of its route steps', a['switch_nodes'] == ['LX'] and 'LX' not in a['power_nets'] and a['power_widths']['LX'] == AP.RAIL_WIDTH
               and a['globs']['LX'] == AP._glob('LX') and b['switch_nodes'] == [], f"{a['switch_nodes']} {a['power_nets']} {a['power_widths']} {b['switch_nodes']}")
     was, behind = {'open': 1, 'drc': 0}, [{'net': 'VOUT', 'coil': 'L1', 'layer': 'F.Cu', 'mm2': 6.5, 'pads': 3, 'of': 4, 'vias': 1, 'laid': 2}]
@@ -338,9 +344,9 @@ def main():
             return ('patched', {'patches': laid or [], 'outputs': [] if laid is not None else behind, 'left': {}}, None) if kind == 'switch_patches' else (f'done on {ch.cur}', None, None)
         ch = SimpleNamespace(cur=None, run=step, grade=lambda b: grades[b], end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
         with contextlib.redirect_stdout(io.StringIO()):
-            got = AP.finish_with_patches(ch, {'switch_nodes': plan, 'globs': {'LX': 'LX'}, 'power_widths': {'LX': 0.4}, 'via': 0.45, 'drill': 0.2}, 'old', was)
+            got = AP.finish_with_patches(ch, {'switch_nodes': plan, 'coil_outputs': ['N7'] if plan else [], 'globs': {'LX': 'LX', 'N7': 'N7'}, 'power_widths': {'LX': 0.4}, 'via': 0.45, 'drill': 0.2}, 'old', was)
         check(f'22. {why}: {ship} ships', got == (ship, was) and asked == tools and all(t[-4:] == ['--via-size', '0.45', '--via-drill', '0.2'] for k, t in zip(asked, told) if k == 'switch_patches') and all(
-            t[2:] == ['--rails-only'] + (['--power-nets', 'LX', '--power-nets-widths', '0.4'] if plan else []) for k, t in zip(asked, told) if k == 'route'), f'{got} {asked} {told[-1]}')
+            t[2:] == ['--rails-only'] + (['--power-nets', 'LX', 'N7', '--power-nets-widths', '0.4', f'{AP.RAIL_WIDTH:g}'] if plan else []) for k, t in zip(asked, told) if k == 'route'), f'{got} {asked} {told[-1]}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
