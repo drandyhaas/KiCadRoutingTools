@@ -100,7 +100,7 @@ def row_pair_lines(fp, pad, name, pv):
     Inward.pair_lines): where the other row holds pins of nets the rules space wider from this one's (PAIRS_), its stubs
     into the strip end where its vias stand (their inner ends, a via's half and the clearance in: Inward's reach), and
     a run of this lane is held off those ends by a track and the pair's clearance -- and the hair the ends' chooser
-    holds every end to over the rule (lattice_group.choose_berths' bar: the hug over the clearance and half a grid step
+    holds every end to over the rule (the hug over the clearance and half a grid step
     off the grid). The first line there; each next a track, the run's own clearance and that hair beyond it; none
     nearer this pad's own row than its inner end less a clearance and half a track. () where the part is not two rows across its strip or no pin of the other row asks more. `pv`: the
     run's pair table"""

@@ -1023,6 +1023,12 @@ def bus_plan(pcb, rules):
             left.append(dict(src=s, dest=t, nets=n, why=f'a track passes between {t}\'s pads ({rg[1]:.3f} mm, a '
                                                          f'track and its clearances {need:.3f}): the router\'s'))
             continue
+        with step_policy():
+            import lattice_group as lg_
+        its = set(mb.pair_nets(pcb, s, t))
+        if not lg_.takes(pcb, t, [p for p in pcb.footprints[t].pads if p.net_name in its]):
+            left.append(dict(src=s, dest=t, nets=n, why=f'{t}\'s pads stand in no rows the search of the ends reads: the router\'s'))
+            continue
         faces[(s, side_of(pcb.footprints[s], pcb.footprints[t]))].append(dict(dest=t, nets=n, gap=rg[1]))
     # (...and EACH ARRAY'S ROWS OF SMALL PARTS (small_rows): a row of series parts is one row part's pins, a member of
     # its face's group bus as a row part is. No track's room between its pads is asked: its parts stand apart, and
@@ -6889,119 +6895,6 @@ def _ways_closed(pcb, keys, fixed, rung, crops=None, drop=None):
                     crop.vias = [v for v in crop.vias if id(v) not in drop]
             if not _supply_way(pcb, pad, fixed, rung, crop=crop):
                 out.append(f'{r}.{n}')
-    return out
-
-
-def supply_pins(pcb, refs, bus):
-    """{ref: [pad number]} THE SUPPLY PINS OF THE ROW PARTS among `refs` (no ball array): each pin on a net of none of
-    `bus` (full names) that is a supply pad (_supply_pad) -- a fine-pitch connector's ground pin, its plane inside. The
-    pads and pocket tests ask another part's pads, and such a pin was asked by none"""
-    poured = _poured_layers(pcb)
-    out = {}
-    for r in refs:
-        foot = pcb.footprints.get(r)
-        if foot is None or is_array(foot):
-            continue
-        ns = [p.pad_number for p in foot.pads if p.net_name not in bus and _supply_pad(pcb, p, poured)]
-        if ns:
-            out[r] = ns
-    return out
-
-
-def kept_ways(pcb, rows, bus, via, clearance):
-    """[{pad, net, kind, ...}] WHAT EACH SUPPLY PIN OF THE ROW PARTS `rows` KEEPS on the field `pcb`, told to the lanes
-    (joint_lanes.kept): kind 'place', its via place IN the pin (`at` its centre, `size` the via) as the ends keep it
-    (lattice_group.choose_berths: no copper of another net on any layer within a via's bar of it) -- and kind 'way', ITS
-    WAY INTO THE STRIP, a stroke `via` wide on the pin's `layer` from that place straight into the part to the via
-    place BEHIND it -- its inner end and a via's room (`via`, `clearance`) past it, deeper onto the route step's tap
-    grid (escape_moves._row_inward's strip), no further than the part's middle: a lane keeps its vias, and its tracks
-    on the pin's layer, a clearance off it. A pin of a net of none of `bus` (full names) that is a supply pad
-    (_supply_pad), of a row part (escape_moves._row_pads). Each is left out where the field's copper of another net
-    already stands on it -- on the place, a via, a track on any layer or a pad; on the way, a via, or a track or a pad
-    on the pin's layer, or a pad on any layer at the place behind: nothing to keep. A lane's run over a connector's
-    ground pin on the other face, its via just behind the pin's inner end, left the pin no via site, and the net
-    shipped open"""
-    import escape_moves as em
-    from routing_defaults import FINE_TAP_GRID_STEP as g
-    from check_drc import point_to_pad_distance
-    from net_queries import pad_on_layer
-    poured = _poured_layers(pcb)
-    layers = list(pcb.board_info.copper_layers)
-    bar = via / 2.0 + clearance
-
-    def dseg(q, a, b):
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        L = dx * dx + dy * dy
-        t = 0.0 if L == 0 else max(0.0, min(1.0, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L))
-        return math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy)
-
-    def sseg(a, b, c, d):
-        cr = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])      # noqa: E731
-        if cr(a, b, c) * cr(a, b, d) < 0 and cr(c, d, a) * cr(c, d, b) < 0:
-            return 0.0
-        return min(dseg(a, c, d), dseg(b, c, d), dseg(c, a, b), dseg(d, a, b))
-
-    def pad_off(q, a, b):
-        """the least distance from pad q's copper to segment a-b (sampled every 0.02 mm along it)"""
-        n_ = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.02))
-        return min(point_to_pad_distance(a[0] + (b[0] - a[0]) * i / n_, a[1] + (b[1] - a[1]) * i / n_, q)
-                   for i in range(n_ + 1))
-
-    def stands(p, a, b, layer):
-        """another net's copper of the field standing on segment a-b, a via's bar round it: a via; a track or a pad on
-        `layer` (every layer where None); a pad on any layer at b"""
-        near = math.hypot(b[0] - a[0], b[1] - a[1]) + bar + 1.0
-        if any(o.net_id != p.net_id and dseg((o.x, o.y), a, b) < bar + o.size / 2.0 - 1e-6 for o in pcb.vias
-               if abs(o.x - a[0]) < near and abs(o.y - a[1]) < near):
-            return True
-        if any(s.net_id != p.net_id and (layer is None or s.layer == layer) and not getattr(s, 'graphic', False)
-               and sseg(a, b, (s.start_x, s.start_y), (s.end_x, s.end_y)) < bar + s.width / 2.0 - 1e-6
-               for s in pcb.segments if min(s.start_x, s.end_x) < a[0] + near and max(s.start_x, s.end_x) >
-               a[0] - near and min(s.start_y, s.end_y) < a[1] + near and max(s.start_y, s.end_y) > a[1] - near):
-            return True
-        for f_ in pcb.footprints.values():
-            for q in f_.pads:
-                if q.net_id == p.net_id or q.pad_type == 'np_thru_hole' or \
-                        abs(q.global_x - a[0]) > near + 2 or abs(q.global_y - a[1]) > near + 2:
-                    continue
-                more = max(0.0, (getattr(q, 'local_clearance', 0.0) or 0.0) - clearance)
-                if ((layer is None or pad_on_layer(q, layer)) and pad_off(q, a, b) < bar + more - 1e-6) or \
-                        point_to_pad_distance(b[0], b[1], q) < bar + more - 1e-6:
-                    return True
-        return False
-    out = []
-    for r in rows:
-        foot = pcb.footprints.get(r)
-        if foot is None or em._row_pads(foot) is None:
-            continue
-        xs, ys = [p.global_x for p in foot.pads], [p.global_y for p in foot.pads]
-        mid = ((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
-        for p in foot.pads:
-            if p.net_name in bus or not _supply_pad(pcb, p, poured):
-                continue
-            on = [L for L in layers if pad_on_layer(p, L)]
-            if len(on) != 1:
-                continue
-            pc = (p.global_x, p.global_y)
-            key = f'{r}.{p.pad_number}'
-            if not stands(p, pc, pc, None):
-                out.append({'pad': key, 'net': p.net_name, 'kind': 'place', 'at': [round(pc[0], 6), round(pc[1], 6)],
-                            'size': via})
-            ax = 0 if p.size_x > p.size_y + 1e-9 else 1 if p.size_y > p.size_x + 1e-9 else \
-                (0 if abs(mid[0] - pc[0]) >= abs(mid[1] - pc[1]) else 1)
-            d = mid[ax] - pc[ax]
-            if abs(d) < 1e-6:
-                continue
-            sgn = 1.0 if d > 0 else -1.0
-            v = pc[ax] + sgn * ((p.size_x, p.size_y)[ax] / 2.0 + bar)
-            v = (math.ceil(v / g - 1e-6) if sgn > 0 else math.floor(v / g + 1e-6)) * g
-            if (v - mid[ax]) * sgn > 1e-9:
-                continue                    # (no place behind it this side of the part's middle)
-            site = (v, pc[1]) if ax == 0 else (pc[0], v)
-            if not stands(p, pc, site, on[0]):
-                out.append({'pad': key, 'net': p.net_name, 'kind': 'way', 'layer': on[0],
-                            'start': [round(pc[0], 6), round(pc[1], 6)], 'end': [round(site[0], 6), round(site[1], 6)],
-                            'width': via})
     return out
 
 

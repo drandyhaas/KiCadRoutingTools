@@ -90,10 +90,9 @@ def walled_on(before, after, refs, bus, prot, balls=False):
     return ff, rung, [k for k in now if k not in was]
 
 
-def ways_on(before, after, refs, bus, prot, rows=()):
+def ways_on(before, after, refs, bus, prot):
     """['REF.PAD'] THE SUPPLY PADS LEFT NO WAY: of the pads later routes must reach beside the arrays `refs` and beneath
-    them (route_bus._cage_pads, `after`'s copper the copper near) and the supply pins of the row parts `rows`
-    (route_bus.supply_pins), each a supply pad (route_bus._supply_pad) that reaches no via site and no via of its net
+    them (route_bus._cage_pads, `after`'s copper the copper near), each a supply pad (route_bus._supply_pad) that reaches no via site and no via of its net
     on `after` and did on `before` (both parsed; route_bus._ways_closed, at the fab ladder's finest rung). The walls
     are walled_on's: the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones"""
     import route_bus as rb
@@ -105,8 +104,6 @@ def ways_on(before, after, refs, bus, prot, rows=()):
     rung = rb._cage_rung(after)
     asked = {r: [p.pad_number for p in ps] for r, ps in rb._cage_pads(after, refs, bus, after.segments,
                                                                          after.vias).items()}
-    for r, ns in rb.supply_pins(after, rows, bus).items():
-        asked[r] = list(dict.fromkeys(list(asked.get(r, ())) + list(ns)))
     now = rb._ways_closed(after, asked, fixed_of(after), rung)
     if not now:
         return []
@@ -217,7 +214,7 @@ def shut_by_escapes(f, pad, sets, refs, held, walls, rung, reach):
     return not any(_left_to_route(f, pad, at, refs, held, walls, rung, reach) for at in sets)
 
 
-def field_walls(bare, bare_path, field, refs, bus, every=None, rows=(), apart=None):
+def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
     (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
@@ -233,8 +230,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=(), apart=No
     (`what`: their centres) -- the balls dropped there take another site, share a via of their net or are strapped;
     None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below). A SUPPLY PAD THE FIELD
     LEAVES NO WAY (ways_on: no via site its layer reaches, no via of its net) is None too -- it keeps a place for its own
-    via; a supply pin of a row part of `rows` so left is 'pin', named. And each supply island the field's vias cut
-    (island_cuts).
+    via. And each supply island the field's vias cut (island_cuts).
     `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
     order they are asked, the first the one `what` gives -- the least sets of vias whose moving frees it, as they
     are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve). `apart`: island_cuts'.
@@ -340,18 +336,15 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, rows=(), apart=No
     # (...AND A SUPPLY PAD THE FIELD LEAVES NO WAY -- no via site its layer reaches, no via of its net: ways_on. Its pour
     # is on another layer and its way to it a via, and the cage test reads the view's edge as a way out: a capacitor's
     # rail pad under an array, the field's inner teeth of three lanes across its one free site, passed every test of
-    # the field and shipped open. Such a pad keeps a place for its own via, as one the cage test walls in. A ROW PART'S
-    # OWN PIN (`rows`) is named, no lesson: the ends keep the place in it already (lattice_group.choose_berths))
+    # the field and shipped open. Such a pad keeps a place for its own via, as one the cage test walls in.)
     named = {k_ for k_, *_r in out}
-    rows_ = set(rows)
-    for k in ways_on(bare, f, refs, bus, prot, rows):
+    for k in ways_on(bare, f, refs, bus, prot):
         if k in named:
             continue
         r, n = k.split('.', 1)
         pad = next(p for p in f.footprints[r].pads if p.pad_number == n)
         why = f'no via site its layer reaches at {rung[0]}/{rung[1]}/{rung[2]}, nor a via of its net'
-        out.append((k, pad.net_name, 'pin', why + ', its own via\'s place kept by the ends already') if r in rows_
-                   else (k, pad.net_name, None, why))
+        out.append((k, pad.net_name, None, why))
     cuts = island_cuts(bare, f, bus, apart)
     if every is not None:
         every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
@@ -675,22 +668,10 @@ def main():
         from kicad_parser import parse_kicad_pcb
         import fanout_from_plan as fp_
         we.FRONT_REACH = fp_.PAIR_EXIT_REACH = EXIT_REACH       # (this run's alone: a single's front, a pair's)
-        # ---- THE BOARD PREPARED: the movable passives beside each bus's ROW PART destinations moved off its escapes
-        # there, as every bus's own step does before its fanout (route_bus.clear_row_escapes: a pad of a row part has
-        # one escape, straight out of its row, and a cap standing across it leaves its lane no end) -- once, for the
-        # group, on a copy (OUT/prepared.kicad_pcb), which is then the board the field is laid
-        # on. Left where they stood, a three-part bus's berths' vias were laid onto a connector's decaps.
-        # NOT WHERE A LATTICE LAYS THE PART'S ENDS (lattice_group.on_lattices): there a pin has no one escape -- it
-        # leaves outward or into the strip inside the rows, on its layer or by a via beside, before or behind it --
-        # and a pad that stands in a way is a wall its lane goes round, as every other pad's. The escapes this step
-        # clears are none the lattice draws: a connector's two decaps were moved 1.0 and 0.8 mm for vias laid
-        # elsewhere, one of them onto a ground pin of the part, which then had no place for its own via
-        import route_bus as rb
+        # ---- THE BOARD PREPARED, on a copy (OUT/prepared.kicad_pcb), which is then the board the field is laid on
         with contextlib.redirect_stdout(io.StringIO()):
             pcb0 = parse_kicad_pcb(board)
-        by0 = {n_.name: n_ for n_ in pcb0.nets.values() if n_.name}
-        prep, moved_ = os.path.join(out, 'prepared.kicad_pcb'), []
-        os.makedirs(os.path.join(out, 'prepare'), exist_ok=True)
+        prep = os.path.join(out, 'prepared.kicad_pcb')
         shutil.copyfile(board, prep)
         fp_.copy_pro(board, prep)
         # ---- THE BUSES' OWN COPPER OFF IT: every lane is laid whole, both its ends the search's. An escape of a bus net
@@ -708,23 +689,6 @@ def main():
             board = prep
             log(f'  the buses\' own copper off the board: {n_o} track(s) and via(s) an earlier step laid them, every lane '
                 'laid whole')
-        import lattice_group as lg_
-        view_, caps_, _rows = lg_.rows_shown(pcb0, caps)
-        by_lat_ = lg_.on_lattices(view_, {nm: lg_.dests_of_bus(cap) for nm, cap in caps_.items()})[0]
-        for nm, cap in caps.items():
-            if by_lat_.get(nm):
-                continue
-            st = cap['st']
-            full = [st['byname'][n][1].name for n in st['launch'] if n in st['byname']]
-            keep = {q_.component_ref for n_ in full if n_ in by0 for q_ in by0[n_].pads}
-            for d_ in st.get('dests') or [st['dref']]:
-                with awx_settings.given(cap['env']):
-                    moved_ += rb.clear_row_escapes(prep, d_, full, sorted(keep - {sref, d_}),
-                                                   os.path.join(out, 'prepare'), lambda *a: None, zone=row_zone) or []
-        if moved_:
-            log(f'  the board prepared: {len(set(moved_))} passive(s) moved off the row parts\' escapes -- '
-                + ', '.join(sorted(set(moved_))[:16]) + f' -> {prep}')
-            board = prep
         # ---- ...and THE BALLS JOINED BENEATH THEIR ARRAY (field_ties.lay_beneath): a net of an array's ball whose
         # every other pad stands under that array on the far face is routed whole there, before a ball is fanned
         # out -- its balls are then served, and every lane goes round its copper
@@ -763,6 +727,7 @@ def main():
         # ---- THE ENDS (lattice_group.solve): on the board prepared above, every bus's ends and the field round them found by one search on the parts'
         # lattices -- OUT/shared_field.kicad_pcb, OUT/group.json (each bus's plan, its frame, its cuts) -- for the lay
         import lane_ways
+        import lattice_group as lg_
         # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
         # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
         rc_ = lg_.solve(cap_dir, board, out, below=any(

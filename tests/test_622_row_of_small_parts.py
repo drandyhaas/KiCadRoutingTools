@@ -147,9 +147,7 @@ with contextlib.redirect_stdout(io.StringIO()):
 off = [(p.pad_number, q) for p in A_.pads for q in A_.sites_of(A_.ball[p.pad_number]) if not (0 <= q[0] < A_.ni and 0 <= q[1] < A_.nj)]
 check('1. ...a header\'s with wide-set pins too: no place beside a pin off its lattice', not off, off[:4])
 del b_.footprints['J9']
-dests_ = {'a': [f'R{n + 1}' for n in range(8)]}
-check('1. eight parts by themselves are no lattices, shown as a row they are one', LG.on_lattices(b_, dests_)[0] == {'a': False} and LG.on_lattices(v_, {'a': [rw[0].name]})[0] == {'a': True},
-      (LG.on_lattices(b_, dests_)[0], LG.on_lattices(v_, {'a': [rw[0].name]})[0]))
+check('1. eight parts by themselves are no lattices, shown as a row they are one', not any(LG.on_lattice(b_.footprints[f'R{n + 1}']) for n in range(8)) and LG.on_lattice(v_.footprints[rw[0].name]))
 
 
 def step(argv, env, what, want):
@@ -205,7 +203,7 @@ with tempfile.TemporaryDirectory() as td:
         if face == 'B.Cu':
             # (what the model hands to the steps after it in the same process: the board as it is, the real parts)
             with contextlib.redirect_stdout(io.StringIO()):
-                got = LG._solve(os.path.join(os.path.dirname(grp), 'caps'), inp, os.path.join(d, 'again'), 4, {}, starts=[0])
+                got = LG._solve(os.path.join(os.path.dirname(grp), 'caps'), inp, os.path.join(d, 'again'), {}, starts=[0])
             check('2. the board and the parts handed on for the field\'s walls are the real ones', got[2] == ['U1'] + [f'R{n + 1}' for n in range(8)] and 'R1' in got[1].footprints
                   and 'R1-R8' not in got[1].footprints, got[2])
         done, at_o = laid(out, names)

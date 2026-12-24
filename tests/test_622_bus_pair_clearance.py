@@ -16,9 +16,7 @@ own resolver:
      already in another group left there;
   5. where the lanes hold a pair: outside the fields' boxes (pair_rules.field_boxes: the escape boxes where a group
      lifts the rule, else each array's lattice), the table read by a lane's net name or its last path part;
-  6. a row part's ends (lattice_group.kinds_priced): a clash the pair's extra alone makes is priced on the end that
-     causes it -- the ordinary lane's run yields to its other way, the other kind's ends keep theirs;
-  7. the strip lines (fanout_from_plan.row_pair_lines): a lane passing the other row's stubs of another kind gets lines
+  6. the strip lines (fanout_from_plan.row_pair_lines): a lane passing the other row's stubs of another kind gets lines
      placed from the rule values -- off the stub ends by a track, the pair's clearance and the chooser's hair, each
      next a track, the run's clearance and the hair on, none past its own row's edge less a clearance and half a
      track -- and none without a table, or where no pin of the other row asks more.
@@ -213,26 +211,8 @@ def lanes_hold(td):
     check('no table in the run\'s rules: no view', pr.pair_view(rules.Rules()) is None)
 
 
-def ends_priced():
-    print('6. a row part\'s ends: the clash priced on the end that causes it')
-    from lattice_group import kinds_priced
-    # (one ordinary end: a long run past three ends of the other kind (cheap, but it keeps each of them off its cheap
-    # end) or its short way out (dearer); the three: a cheap end the run clashes with, a dear one it does not)
-    run, short = (1.0, 'run'), (2.0, 'short')
-    rivals = [(j, [(1.0, ('cheap', j)), (5.0, ('dear', j))]) for j in range(3)]
-    clash = lambda cu, j, cu_j: cu == 'run' and cu_j[0] == 'cheap'           # noqa: E731
-    got = kinds_priced([run, short], lambda o: o[1], rivals, clash, 50.0)
-    check('the run pays for the three ends it would turn: the short way first',
-          [o[1] for o in got] == ['short', 'run'] and got[1][0] == 1.0 + 3 * 4.0, f'{got}')
-    got = kinds_priced([run, short], lambda o: o[1], [], clash, 50.0)
-    check('no end of the other kind: the prices as they were', got == [run, short], f'{got}')
-    many = [(j, [(1.0, ('cheap', j)), (40.0, ('dear', j))]) for j in range(5)]
-    got = kinds_priced([run], lambda o: o[1], many, clash, 50.0)
-    check('never past an end at all: priced below no end', got[0][0] < 50.0, f'{got}')
-
-
 def strip_lines():
-    print('7. the strip lines, placed from the rule values')
+    print('6. the strip lines, placed from the rule values')
     from types import SimpleNamespace as NS
     import fanout_from_plan as ff
     import escape_moves as em
@@ -272,7 +252,6 @@ def main():
         table_and_sizes(td)
         escape(td)
         lanes_hold(td)
-        ends_priced()
         strip_lines()
     finally:
         shutil.rmtree(td, ignore_errors=True)

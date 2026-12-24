@@ -11,7 +11,7 @@ lattice stopped the step. On such a socket, its tabs on no net and on the ground
 
 1. it is a row part of its two rows, the tabs set aside; its lattice is a row part's, its pins and its locating holes the lattice's pads, no tab;
 2. every bus pin has a way out on the pads' layer, no via; none of them passes over a tab;
-3. today's step gives the bus to the lattices (lattice_group.on_lattices), as it does that of a socket without tabs;
+3. today's step gives the bus to the lattices (lattice_group.on_lattice), as it does that of a socket without tabs;
 4. the witness: with its tabs read as pins its far row is not found, whether that row's pins are on one net or on many;
 5. a ribbon connector, one row of pins opposite its two tabs, is a row part of one face, the side its bus goes on to, whichever that is; every bus
    pin has a way out that way with no via; and its bus is the lattices';
@@ -194,7 +194,7 @@ for tab in ('', 'GND'):
     check(f'2. {said} every bus pin has a way out with no via, none over a tab', flat(got) and not over,
           ([n for n, r in got.items() if not r], over))
     check(f'3. {said} its bus is the lattices\' as that of the socket without tabs is',
-          [LG.on_lattices(b_, {'J1': ['J1']})[0]['J1'] for b_ in (pcb, board(socket(tabs=False)))] == [True, True])
+          [LG.on_lattice(b_.footprints['J1']) for b_ in (pcb, board(socket(tabs=False)))] == [True, True])
 was = [shape(RE.qfn_geometry(board(socket(tab, many=m_)).footprints['J1'])) for m_ in (False, True)]
 check('4. the witness: its tabs read as pins, its far row is not found', was == [{'N': 2, 'S': PINS}, None], was)
 check('4. ...without them it is, on one net and on many', all(shape(pin_rows(board(socket(tab, many=m_)).footprints['J1'])) == {'N': PINS, 'S': PINS} for m_ in (False, True)))
@@ -206,7 +206,7 @@ try:
     check('5. ...every bus pin with a way out, no via, the pins its lattice\'s pads', isinstance(R, RE.RowArray) and flat(got) and len(R.pads) == PINS, (type(R).__name__, len(R.pads)))
 except Exception as e:                      # (the tree before: two tabs for a row, whatever comes of it)
     check('5. ...every bus pin with a way out, no via, the pins its lattice\'s pads', False, repr(e)[:120])
-check('5. ...its bus the lattices\'', LG.on_lattices(rib, {'J1': ['J1']})[0]['J1'])
+check('5. ...its bus the lattices\'', LG.on_lattice(rib.footprints['J1']))
 pcb = board(balls)
 try:
     R = RE.lattice_of(pcb, 'J1', LAYERS, RULES, (20.0, 34.0))
@@ -286,7 +286,8 @@ taken = sum(1 for p in front if any(q is not p and R.ball.get(q.pad_number) == R
 check('10. the witness: read as one part, every place is held by two fingers', taken == PINS, taken)
 check('10. ...lanes on both faces, or pins on one alone: left as they are', both.footprints['J1'] is fp and one.footprints['J1'] is rib.footprints['J1'])
 check('11. a destination no lane ends on keeps no bus from the lattices',
-      hasattr(LG, 'dests_of_bus') and LG.dests_of_bus(caps['bus']) == ['J1'] and LG.on_lattices(view, {'bus': ['J1']})[0]['bus'] and not LG.on_lattices(view, {'bus': ['J1', 'TP0']})[0]['bus'])
+      hasattr(LG, 'dests_of_bus') and LG.dests_of_bus(caps['bus']) == ['J1'] and LG.on_lattice(view.footprints['J1']) and not LG.on_lattice(view.footprints['TP0'])
+      and LG.takes(pcb, 'J1', front))
 
 
 def shut_on(kind, y):

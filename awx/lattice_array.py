@@ -3123,7 +3123,7 @@ class Others:
 class RowArray(QfnArray):
     """A ROW PART AS A BUS'S OTHER ARRAY: a two-row connector, a QFN, on QfnArray's lattice, asked by the search what a
     ball array is asked (Array), so the bus's two ends are searched together (lattice_ends.solve_pair,
-    lattice_group.solve_array) and every via of a lane is counted from pad to pad.
+    lattice_qfn) and every via of a lane is counted from pad to pad.
     What it gives the search:
       A PIN'S BALL: the last point of its axis inside its pad, on the way out. Its lane leaves by the boundary on the
         pads' layer with no via -- a row turned to the bus's other array --, or by one via past its pad and on another

@@ -625,8 +625,7 @@ ladder's finest rung -- a point of the route step's tap grid where a via
 fits on every layer -- or a via of its own net it reaches, within the cage's
 view: in a small view round the pad first, the whole view only where that
 finds none, so a few hundred pads take a few seconds. It is asked of the
-pads beside the arrays and of the row parts' own supply pins
-(`supply_pins`), which the pads and pocket tests leave out. Where the field
+pads beside the arrays. Where the field
 leaves one no way it keeps a place for the pad's own via (the lattice,
 below); after the lanes the lay's remedies count it walled (`walls_made`), so
 a lane lifted and routed again that leaves such a pad no way is not kept;
@@ -1459,6 +1458,9 @@ cuts), which the lay after it reads. A group has one round, whatever
   lanes' spacing apart, the spare left to the walls. A gap that holds them by
   less stays on the half-pitch lattice: copper is laid on the run's grid, and
   a fit of a few microns does not survive the hand-over.
+- **What is a lattice** (`lattice_group.on_lattice`, `takes`): a ball array and
+  pins in rows. A part that is neither is no end of a bus: the plan of the
+  buses leaves its nets to the router, named (`route_bus.bus_plan`).
 - **A row part** has a lattice of its own ([below](#a-row-parts-lattice-qfn_latticepy-opt-in),
   `lattice_array.RowArray`), and so has **a run of small two-pad parts** a
   bus's lanes end on -- coupling capacitors, series resistors: together they
@@ -1557,11 +1559,8 @@ cuts), which the lay after it reads. A group has one round, whatever
   `tests/test_622_field_island_cut.py`): each piece cut off is a join left to
   the later steps, at the price of any the search leaves them, and the field
   is laid again for it while that gains.
-- **The lanes are told what a row part's supply pin keeps**
-  (`route_bus.kept_ways`, `group.json`'s `kept`): the place of a via in the
-  pin and its way into the strip behind it, planned and laid round and never
-  written (`tests/test_622_supply_way_lanes.py`). The step's grade excuses a
-  walled pad as "on a pour of its net" only where KiCad's fill joins that pad
+- **A walled pad is excused** as "on a pour of its net" in the step's grade
+  only where KiCad's fill joins that pad
   (`tests/test_622_walled_pin_on_pour.py`).
 - **Each bus's crossings are told as both its readers count them**
   (`negotiated_buses.tell_crossings`): the ends' own count, and the pairs out
@@ -1593,10 +1592,6 @@ What it does not do yet:
   arrays and 119 bus nets takes 13 minutes for its ends.
 - **Lanes nested round a corner.** Each lane's way is drawn taut by itself; how
   far a bundle of them spreads outside the inner ones is not seen.
-- **A part that stands on no lattice** (neither a ball array, a row part nor a
-  run of small parts). Its group is still laid array by array, the way before
-  this search (`lattice_group`'s `solve_array`, `choose_berths`). No board of
-  the recorded sets takes it, and it is to be removed.
 
 #### A row part's lattice (`qfn_lattice.py`, opt-in)
 
@@ -3962,22 +3957,10 @@ kind in the bus's order wherever lanes of two kinds pass it together
 (`whole_solve`'s part gates: the conservative form). Each of these holds the
 pair outside the ball fields' boxes only (`pair_rules.field_boxes`).
 
-At a row part the two kinds meet at the ends. A clash the pair's extra alone
-makes -- two ends clear of each other at the run's own clearance -- is a
-matter between both ends, answered at the least cost: each end of the
-chooser (`lattice_group.choose_berths`) is priced dearer by what it costs
-the ends of the other kind, for each the price of its cheapest end clear of
-this one less the price of its cheapest (`kinds_priced`), never past an end
-at all. So one ordinary lane whose run along a two-row part's strip would
-keep the other row's stubs off their ends pays for it, and takes its other
-way, rather than every one of those ends turning from the source. Where the
-lanes must still share the strip, the menu offers lines placed from the rule
-values (`fanout_from_plan.row_pair_lines`, `escape_moves.Inward.pair_lines`):
-off the other row's stub ends by a track, the pair's clearance and the hair
-the chooser holds every end to (the hug over the clearance and half a grid
-step), each next line a track, the run's clearance and that hair on, none
-past the lane's own row's edge less a clearance and half a track. Without a
-pair table no line is offered and the menus are what they were.
+At a row part the two kinds meet at the ends. The search of the ends reads no
+pair table yet: it holds every two ends at the run's own clearance, and what a
+rule asks more between two kinds there is the lanes' stages' and the grade's
+to find.
 
 **Inside a ball field, the board's own exemption** (`pair_rules.escape_plan`,
 `stamp_text`). Two neighbouring balls' escapes cannot stand a larger
