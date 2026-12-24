@@ -16,7 +16,8 @@ copper. Two blocks drawn in the mask of the front, one over S's track, one over 
    every new pour is cut out round the slot and T;
 4. apart from those priorities and the new zones the file is as it was, every byte;
 5. asked again, it adds nothing;
-6. a board whose ground is on one face alone, no via: no pour where it would touch nothing of its net;
+6. a board whose ground is on one face alone, no via: no pour where it would touch nothing of its net, be it a layer or
+   the part of one that a cut-out (a slot from edge to edge) leaves apart;
 7. on an outer face it stays out of the field of an edge connector's contact fingers (test_1116's plug), also between them;
 8. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
    step fails, the board as it was.
@@ -129,9 +130,13 @@ def main():
         check('4. the rest of the file as it was', re.sub(r'\(priority 1\)\s*', '', rest) == t, '')
         again = pour(out, twice)
         check('5. asked again, nothing', len(again.zones) == len(pcb.zones), f'{len(again.zones)} of {len(pcb.zones)}')
-        writer()(face, [smd('G1', 'GND', 5, 5), smd('G2', 'GND', 35, 25)], [], w=40, h=30)
-        got = [z.layer for z in pour(face, faced).zones]
-        check('6. none where it touches nothing of its net', got == ['F.Cu'], f'{got}')
+        writer()(face, [smd('G1', 'GND', 5, 5), smd('G2', 'GND', 15, 25)], [], w=40, h=30)
+        t = open(face, encoding='utf-8').read()
+        end = t.rindex(')')
+        open(face, 'w', encoding='utf-8').write(t[:end] + slot.replace('(at 15 20)', '(at 20 15)').replace('(at 0 0) (size 1 3) (drill oval 1 3)', '(at 0 0) (size 1 31) (drill oval 1 31)') + t[end:])
+        got = [(z.layer, [round(c) for c in Polygon(z.polygon).bounds]) for z in pour(face, faced).zones]
+        check('6. none where it touches nothing of its net', got == [('F.Cu', [0, 0, 19, 30])], f'{got}')
+        from kicad_parser import Via
         from net_keepouts import derive_contact_fingers
         from pour_last import ground_zones
         from test_1116_contact_finger_via import write_board
@@ -140,8 +145,11 @@ def main():
         rings = derive_contact_fingers(plug)
         field = unary_union([Polygon(k['polygon']) for k in rings]).buffer(1).buffer(-1)
         face = next(iter(rings[0]['layers']))
-        mine = [Polygon(z.polygon, z.holes) for n in plug.nets.values() if n.name for z in ground_zones(plug, n.name) if z.layer == face]
-        check('7. no copper in the field of the fingers', len(rings) == 4 and mine and all(g.intersection(field).area < 1e-6 < g.area for g in mine),
+        net = plug.footprints['J1'].pads[0].net_id
+        x0, y0 = plug.board_info.board_bounds[:2]
+        plug.vias.append(Via(x=x0 + 3, y=y0 + 3, size=0.6, drill=0.3, layers=['F.Cu', 'B.Cu'], net_id=net))
+        mine = [Polygon(z.polygon, z.holes) for z in ground_zones(plug, plug.nets[net].name) if z.layer == face]
+        check('7. no copper in the field of the fingers', len(rings) == 4 and len(mine) == 1 and all(g.intersection(field).area < 1e-6 < g.area for g in mine),
               f'{len(rings)} fingers on {face}, {len(mine)} pour(s), field {field.area:.0f} mm2, in it {[round(g.intersection(field).area, 3) for g in mine]}')
     import autoroute as AP
     was = {'open': 1, 'drc': 0}

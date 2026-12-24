@@ -114,7 +114,7 @@ def bared_drawings(pcb, layer, net_id):
 
 def ground_zones(pcb, net_name, board=''):
     """[Zone] to add for NET_NAME, all at fill priority 0. BOARD: the file, for what its project declares"""
-    from shapely.geometry import Polygon
+    from shapely.geometry import MultiPoint, Polygon
     from shapely.ops import unary_union
     import routing_defaults as RD
     from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance, read_project_mask_clearance
@@ -144,9 +144,8 @@ def ground_zones(pcb, net_name, board=''):
             continue
         pads = [p for p in pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, layer) and p.zone_connection != 'none']
         spokes = [p for p in pads if p.zone_connection == 'thermal']
-        # (a pour that touches nothing of its net KiCad keeps whole, floating)
-        if len(pads) == len(spokes) and not any(v.net_id == net_id and via_on_layer(v, layer) for v in pcb.vias):
-            continue
+        stands = MultiPoint([(p.global_x, p.global_y) for p in pads if p.zone_connection != 'thermal']
+                            + [(v.x, v.y) for v in pcb.vias if v.net_id == net_id and via_on_layer(v, layer)])
         keep, off = clearance, [(p, SPOKE_REACH) for p in spokes]
         if layer in ('F.Cu', 'B.Cu'):
             keep, opened = mask_needs(pcb, layer, net_id, clearance, read_project_mask_clearance(board) if board else 0.0)
@@ -159,7 +158,8 @@ def ground_zones(pcb, net_name, board=''):
         cut = unary_union(cut)
         left = sheet.difference(cut.union(cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2)))
         for part in getattr(left, 'geoms', [left]):
-            if part.area > width * width:
+            # (a pour that touches nothing of its net KiCad keeps whole, floating)
+            if part.intersects(stands):
                 out.append(Zone(net_id=net_id, net_name=net_name, layer=layer, polygon=list(part.exterior.coords)[:-1],
                                 holes=[list(r.coords)[:-1] for r in part.interiors], clearance=round(keep, 4), min_thickness=width,
                                 pad_connection=say('pad_connection', 'solid'), thermal_gap=say('thermal_gap', None),
