@@ -14,7 +14,8 @@ model of the step's events.
    coupled solve under the routing stage, and the gauges' fractions -- the group's stages ended of those that will
    run, its buses finished of the routing stage's;
 4. a bus whose process died (no end event) is FAILED with its log; the step's end closes what is still open;
-5. describe() says something for every kind the step writes;
+5. describe() says something for every kind the step writes; the step's own router, run where the lanes left a net open,
+   is a stage of the group: its row running, then what it joined, and one more in the gauge;
 6. the python probe's verdict: a python lacking only OR-Tools is offered the install -- KiCad's own (pcbnew importable)
    too, since the step keeps pcbnew out of its processes --, one with a second problem is not, and a probe that stopped
    before its verdict line says so.
@@ -198,6 +199,21 @@ def main():
     for e in group_events():
         d = bp.describe(e)
         ok(f"{e['stage']} {e['kind']}: {d[:70]}", bool(d) and d != f"{e['stage']} {e['kind']}")
+
+    last = [ev(100, 'router', 'start', group='U1', parts=['U2'], nets=2),
+            ev(108, 'router', 'round', group='U1', round=1, open=1, bus_open=0, drc=0, walled=0, relaid=False),
+            ev(120, 'router', 'end', group='U1', open=0, nets=2, kept=2, rounds=2, secs=20)]
+    for e in last:
+        d = bp.describe(e)
+        ok(f"{e['stage']} {e['kind']}: {d[:70]}", bool(d) and d != f"{e['stage']} {e['kind']}")
+    rt = bp.RunModel()
+    rt.feed_all(group_events()[:-2] + last[:2])
+    row = next(r for r in rt.flat() if r.get('stage') == 'router')
+    ok('its row runs, one more stage to count', row['state'] == 'running' and rt.fractions()['stages'] == (5, 6)
+       and any('1 still open' in d for d in row['details']), (row['state'], rt.fractions(), row['details']))
+    rt.feed_all(last[2:] + group_events()[-2:])
+    ok('...and ends with what it joined', row['state'] == 'done' and 'all joined' in row['result']
+       and rt.fractions()['stages'] == (6, 6), (row['state'], row['result'], rt.fractions()))
 
     print('6. the python probe\'s verdict')
     v = bp.probe_verdict(3, 'python 3.9.13\nPCBNEW_IMPORTABLE\nPROBLEM: route_bus.py does not parse\n'
