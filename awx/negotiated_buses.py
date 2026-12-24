@@ -612,17 +612,17 @@ def close_in_front(pcb, src, dests):
 ROOM_SIDE = 1.0             # mm: the least side of the box round a bus's exits (one lane's, or a pair's, has no area)
 
 
-def lane_room(state):
-    """the ROOM A LANE of a bus has, in mm2: the box round its lanes' exits -- every tooth's and every berth's, as the
-    group's model gave them (group.json's `state` {lane: [its tooth's options, its berth's]}, an option [kind, face,
-    layer, x, y, ...], in the bus's own frame) -- each side at least ROOM_SIDE, over its lanes. None with no exit"""
-    pts = [(o_[3], o_[4]) for ends_ in (state or {}).values() for e_ in ends_ for o_ in e_
-           if isinstance(o_, (list, tuple)) and len(o_) > 4 and all(isinstance(v_, (int, float)) for v_ in o_[3:5])]
+def lane_room(plan):
+    """the ROOM A LANE of a bus has, in mm2: the box round its lanes' exits -- every tooth's and every berth's, off the
+    bus's plan as its group wrote it (group.json's `plan`: `ends` {net: [its tooth, its berth]}, in the bus's own frame)
+    -- each side at least ROOM_SIDE, over its nets. None with no exit"""
+    ends = (plan or {}).get('ends') or {}
+    pts = [q for n in (plan or {}).get('nets') or () for q in ends.get(n) or ()]
     if not pts:
         return None
-    w_ = max(ROOM_SIDE, max(x_ for x_, _y in pts) - min(x_ for x_, _y in pts))
-    h_ = max(ROOM_SIDE, max(y_ for _x, y_ in pts) - min(y_ for _x, y_ in pts))
-    return w_ * h_ / len(state)
+    w_ = max(ROOM_SIDE, max(q[0] for q in pts) - min(q[0] for q in pts))
+    h_ = max(ROOM_SIDE, max(q[1] for q in pts) - min(q[1] for q in pts))
+    return w_ * h_ / sum(1 for n in plan['nets'] if ends.get(n))
 
 
 def ordered(dests, lanes, near=(), room=None):
@@ -639,8 +639,8 @@ def standing_order(field, dests, src=None):
     stands close in front of the source `src` (close_in_front): their lanes cannot give at all, and another bus's
     lane laid along their channel first, on their layer, left them no plan -- a memory a millimetre off its array,
     four of its six lanes open behind a five-lane bus's lane that had the whole board to go round by. Then the bus
-    with the LEAST ROOM A LANE first (lane_room: the box round its lanes' exits over its lanes, by the ends the group's
-    model gave each -- group.json beside the field): a bus of many lanes between two arrays fills its own cross-section
+    with the LEAST ROOM A LANE first (lane_room: the box round its lanes' exits over its lanes, by the ends the group
+    gave each -- group.json beside the field): a bus of many lanes between two arrays fills its own cross-section
     and has nowhere to give, a few lanes to a row of pins have the board to go round by. By the lanes alone -- the
     bus of fewer first -- nine lanes to a header stood against forty-seven to a memory beside it: laid first and blind
     to the memory's plan, on the layers it had room on, and each run left one memory lane with no way past a header
@@ -648,8 +648,9 @@ def standing_order(field, dests, src=None):
     import group_ends
     gj = os.path.join(os.path.dirname(field), 'group.json')
     gb = (json.load(open(gj)).get('buses') or {}) if os.path.isfile(gj) else {}
-    n_ = {d_: len((gb.get(group_ends.bus_key(d_)) or {}).get('state') or ()) for d_ in dests}
-    room = {d_: lane_room((gb.get(group_ends.bus_key(d_)) or {}).get('state')) for d_ in dests}
+    plan = {d_: (gb.get(group_ends.bus_key(d_)) or {}).get('plan') or {} for d_ in dests}
+    n_ = {d_: len(plan[d_].get('nets') or ()) for d_ in dests}
+    room = {d_: lane_room(plan[d_]) for d_ in dests}
     near = set()
     if src and len(dests) > 1:
         from kicad_parser import parse_kicad_pcb
