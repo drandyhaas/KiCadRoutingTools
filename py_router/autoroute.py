@@ -179,6 +179,7 @@ TOOLS = {
     'diff': os.path.join(HERE, 'route_diff.py'),
     'route': os.path.join(HERE, 'route.py'),
     'frame': os.path.join(HERE, 'board_frame.py'),
+    'supply_blocks': os.path.join(HERE, 'supply_blocks.py'),
     'pour_last': os.path.join(HERE, 'pour_last.py'),
 }
 
@@ -865,6 +866,42 @@ def finish_rails(ch, board, grade):
         return board, grade
     ch.end_step(result=said + ': kept', grade=got, kept=True)
     return out, got
+
+
+def lay_supplies(ch, a, board, grade):
+    """THE SUPPLIES THAT LIE IN TRACKS, POURED (supply_blocks.py): each gets a block of an inner layer of BOARD, the
+    finished one, where its signals leave room, and route.py lays those supplies alone again, a pad into its pour by a via
+    of its own; no other net's copper is touched (--max-ripup 0). The nets poured before go with them: a new via can part
+    a pad of theirs from its pour, and only a net in the step's scope is joined again. (the board to go on with, its grade): that one, or
+    BOARD where no supply finds a place, a step failed, or it grades worse"""
+    ch.cur = board
+    out, said, _ = ch.run('supply_blocks', ['{IN}', '{OUT}', '--track', str(a['track'])], 'supplies', hold=True)
+    rails, poured = ((said or {}).get(k) or [] for k in ('rails', 'poured'))
+    ch.end_step(result=(f"poured: {', '.join(rails)}" if rails else 'no supply to pour') if out else None)
+    if out:
+        ch.decide('supplies', bool(rails), '; '.join((said or {}).get('said') or ()) or 'every supply designers pour has a pour')
+    if not out or not rails:
+        ch.started.add('route_supplies')
+        emit('AUTOROUTE_STEP', {'tag': 'route_supplies', 'tool': 'route', 'parent': None, 'state': 'skipped',
+                                't': round(time.time(), 3), 'reason': 'no supply was poured'})
+        return board, grade
+    nets = [_glob(n) for n in rails + poured]
+    ch.cur = out
+    out, _, _ = ch.run('route', [
+        '{IN}', '{OUT}', '--nets', *nets, '--no-bga-zones', *_rules_args(a), '--track-width', str(a['track']),
+        '--via-size', str(a['via']), '--via-drill', str(a['drill']), '--grid-step', str(a['grid']),
+        *(['--class-track-widths'] if a.get('board_rules') else []),
+        '--power-nets', *nets, '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in rails + poured], '--max-ripup', '0',
+        '--layers', *a['layers'], '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]],
+        'route_supplies', hold=True)
+    got = ch.grade(out) if out else None
+    if not out:
+        ch.end_step()
+        return board, grade
+    said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
+    kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
+    ch.end_step(result=said + (': kept' if kept else ': not kept, the supplies stay in tracks'), grade=got, kept=kept)
+    return (out, got) if kept else (board, grade)
 
 
 def pour_ground(ch, a, board, grade):
@@ -1898,6 +1935,12 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 f'effort stays within --effort-factor {effort_factor:g} x the first '
                 f"pass's at these sizes; may cross the planes at "
                 f"{PLANE_FALLBACK_COST:g}", optional=True)
+    if len(a['layers']) > 2 and not finish:
+        row('supplies', 'supply_blocks', 'pour the supplies that lie in tracks, each on an inner layer where the finished '
+            'copper leaves it room', 'as designers do (poured_supplies); poured before the routing every step would fill '
+            'them again and the arrays would lose the room')
+        row('route_supplies', 'route', 'route those supplies alone again, into their pours',
+            'nothing else is touched, and the board ships only where it grades no worse', optional=True)
     if a['power_nets']:
         row('rails', 'route', 'draw the power tracks as wide as they fit on the board to ship',
             'the finishing step (route.py --rails-only): after every step that lays copper, '
@@ -3424,11 +3467,13 @@ def main():
               f"{os.path.basename(final)}", flush=True)
     # Every planned step that never started, with why.
     for r in plan['steps']:
-        # (the last two steps come below, on the board to ship)
-        if r['tag'] not in ch.started and not (r['tag'] in ('rails', 'ground') and final):
+        # (the last steps come below, on the board to ship)
+        if r['tag'] not in ch.started and not (r['tag'] in ('supplies', 'route_supplies', 'rails', 'ground') and final):
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
+    if final and len(a['layers']) > 2 and not args.finish:
+        final, grade = lay_supplies(ch, a, final, grade)
     if final and a['power_nets']:
         # (before the plan and the summary are written: they name the board that ships)
         final, grade = finish_rails(ch, final, grade)
