@@ -37,11 +37,11 @@ movie itself never runs an agent.
 KEY is the model's file name without its extension, in lower case (the
 `key` `missing` prints), so two boards naming one file share the answer. A
 part whose footprint names no model at all is listed too, keyed `fp-` and
-its footprint's name; the model recorded for it is placed at the
-footprint's origin.
-The answers and the files live in movie3d/cache/found/ (gitignored). The
-page checks that a found model sits on its footprint and keeps the box when
-it does not (page/movie3d.mjs `loadModels`); make_movie names those parts.
+its footprint's name.
+The answers and the files live in movie3d/cache/found/ (gitignored). A found
+model has axes of its own: it is stood on the part's pads and inside its
+outline (py_router/model_pose.py), and one that fits no way is not drawn:
+`missing` lists it again with `does_not_fit`, what is wrong with it.
 """
 import argparse
 import datetime
@@ -236,19 +236,26 @@ def missing_report(board, kicad_cli=None, retry=False):
     board_dir = os.path.dirname(os.path.abspath(board))
     dirs = models.model_dirs(cli, board_dir)
     index = load_index()
-    _staged, _counts, missing, _found = models.stage_models(text, dirs, board_dir, found=index)
+    staged = models.stage_models(text, dirs, board_dir, found=index,
+                                 read=lambda path: models.model_points(path, cli))
     lib = models._library_index(dirs)
     root = (models._share_dirs(cli) or [None])[0]
-    want = describe_missing(text, missing)
+    want = describe_missing(text, staged.missing)
+    # a file tried for a part that does not stand on it: another is needed
+    unfit = {}
+    for r in staged.refused:
+        unfit.setdefault(r['ref'], f"{r['model']}: {r['why']}")
     out, skipped = [], []
     for k, w in sorted(want.items()):
         e = index.get(k)
         if e and e.get('status') == 'none' and not retry:
             skipped.append({'key': k, 'note': e.get('note', '')})
             continue
+        tried = next((unfit[p['ref']] for p in w['parts'] if p['ref'] in unfit), '')
         near = near_names(k[3:] if k.startswith('fp-') else k, lib)
         out.append(dict(w, library_near=near, library_folders=library_folders(w, root),
-                        **({'previously': e.get('note', '')} if e else {})))
+                        **({'previously': e.get('note', '')} if e else {}),
+                        **({'does_not_fit': tried} if tried else {})))
     return {'board': board_hints(text, board), 'library_root': root, 'missing': out,
             'not_found_before': skipped}
 

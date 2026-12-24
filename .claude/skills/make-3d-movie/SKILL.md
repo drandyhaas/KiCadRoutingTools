@@ -95,7 +95,9 @@ It prints JSON:
   - the parts that use it (reference, value, footprint, description, pad
     count, face);
   - `library_near`: installed files whose names are close to it;
-  - `library_folders`: the installed folders a comparable model is likely in.
+  - `library_folders`: the installed folders a comparable model is likely in;
+  - `does_not_fit`: a file that was tried for it and what is wrong with it.
+    Find another one.
 - `not_found_before`: models recorded as not found earlier, left out.
   `--retry` puts them back.
 
@@ -195,16 +197,22 @@ run kept.
 ## Step 5: Check it
 
 - **The `record:` line** says how many parts are drawn from models, which
-  fell back to a box, and which models were found on the web.
-- **The `make_movie: rendering` line** names any found model that does not
-  sit on its footprint. Those are kept as boxes, because the model is wrong
-  for the footprint (rotated, offset, or another part). Replace it (`add`
-  another URL, or `none`) and make the movie again.
+  fell back to a box, and which are drawn from a model you recorded. A model that is
+  not the board's own file is turned and set down to fit its part by the tool
+  itself, whatever its axes; `a file that could stand in for its model does not
+  fit` names the parts it fits no way, because it is another part's model.
+  Replace it (`add` another URL, or `none`) and make the movie again.
+- **`record: the board's own model does not stand on its pads`** names parts
+  drawn as the board has them: right for a connector that hangs over the edge,
+  a mistake of the board's for a chip.
+- **Every part, close up.** Enlarge each part in a still or a frame from two
+  sides: it stands upright, on its pads, its legs toward them. A part lying on
+  its side is a fault to mend, not to ship.
 - **The stills** beside the movie:
   - `_start.png`: every part lies in the piles beside the board. Its
     caption counts the fixed parts, and they fly to their places first.
   - `_final.png`: the mounting holes, connectors and switches are where
-    Step 2 locked them, and the key lists them as "fixed".
+    Step 2 locked them, and the key lists them as "fixed (see-through)".
   - `_bottom.png`: the board turned over.
 
 ## Step 6: Report

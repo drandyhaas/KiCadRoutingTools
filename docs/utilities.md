@@ -413,7 +413,11 @@ python3 -X utf8 py_placer/place_simple.py board.kicad_pcb preview.png \
   glb` of the board's footprints, each staged at a position of its own so the
   measurement does not depend on where the parts stand (#1734), cached by
   the footprints' models in `~/.cache/krt_heights`), else off an IPC-7351 name (`CAPC1005X55N` is
-  0.55 mm tall). A part may stand inside a COVER's occupancy -- a module on
+  0.55 mm tall). A model the board names but does not have, found by its file
+  name in the installed library, is another file with axes of its own: it is
+  stood on the part by its pads (`py_router/model_pose.py`), never by the
+  rotation the board gives, which would tip it over and read its length as its
+  height. A part may stand inside a COVER's occupancy -- a module on
   headers, a shield can, a part whose body stands off the board -- where the
   cover's model is over it at least its height plus 0.5 mm higher (and at
   least 1.5 mm: every lower underside the corpus showed was a model's offset
