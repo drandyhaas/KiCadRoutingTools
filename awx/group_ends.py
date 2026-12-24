@@ -555,13 +555,13 @@ def main():
         prep = os.path.join(out, 'prepared.kicad_pcb')
         shutil.copyfile(board, prep)
         fp_.copy_pro(board, prep)
+        bus_ = {cap['st']['byname'][n][1].name for cap in caps.values() for n in cap['st']['launch']
+                if n in cap['st']['byname']}
         # ---- THE BUSES' OWN COPPER OFF IT: every lane is laid whole, both its ends the search's. An escape of a bus net
         # that an earlier step (or a hand) laid was left where it stood and the field laid over it: on a bench whose
         # source array came fanned out, 957 violations on the field, and most of the bus put back. What the board
         # locks stays
         import make_bench as _mb
-        bus_ = {cap['st']['byname'][n][1].name for cap in caps.values() for n in cap['st']['launch']
-                if n in cap['st']['byname']}
         with open(prep, encoding='utf-8') as fh_o_:
             txt_o, n_o = _mb.strip_unlocked(fh_o_.read(), pcb0, bus_)
         if n_o:

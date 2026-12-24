@@ -25,8 +25,7 @@ def pair_nets(pcb, src, dst):
 
 
 def strip_pair_copper(txt, pcb, names):
-    """A fanned bench as input: the pair's segments and vias go, so the
-    source is fanned out again in its final pose."""
+    """A bus's own segments and vias off the board's text `txt`: the step lays both ends of every lane"""
     ids = {i for i, n in pcb.nets.items() if n.name in names}
     n0 = len(txt)
     txt = te.strip_net_items(txt, 'segment', ids, names)
