@@ -184,9 +184,10 @@ def beside_impedance(pcb, layer, board):
         for s in pcb.segments if s.layer == layer and s.net_id in ids and not s.graphic]
 
 
-def bared_drawings(pcb, layer, net_id):
-    """[shape] of what is drawn in the solder mask over the outer LAYER (mask_artwork) where copper of a net other than
-    NET_ID lies bare: a second net there would be a solder bridge away from it"""
+def bared_drawings(pcb, layer):
+    """[(shape, {the nets whose copper lies bare in it})] of what is drawn in the solder mask over the outer LAYER
+    (mask_artwork): a second net there would be a solder bridge away from the first"""
+    from shapely import STRtree
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
     from mask_artwork import board_mask_artwork
@@ -197,23 +198,65 @@ def bared_drawings(pcb, layer, net_id):
              for a in board_mask_artwork(pcb) if layer in a['layers']]
     if not drawn:
         return []
-    other = [_shape_geom(*_pad_copper_shape(p)) for i, ps in pcb.pads_by_net.items() if i != net_id for p in ps if pad_on_copper_side(p, layer)]
-    other += [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2) for s in pcb.segments
-              if s.layer == layer and s.net_id != net_id and not s.graphic]
-    other += [Point(v.x, v.y).buffer(v.size / 2) for v in pcb.vias if v.net_id != net_id and via_on_layer(v, layer)]
-    return [d for d in drawn if any(d.intersects(o) for o in other)]
+    copper = [(i, _shape_geom(*_pad_copper_shape(p))) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]
+    copper += [(s.net_id, LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2)) for s in pcb.segments
+               if s.layer == layer and not s.graphic]
+    copper += [(v.net_id, Point(v.x, v.y).buffer(v.size / 2)) for v in pcb.vias if via_on_layer(v, layer)]
+    tree = STRtree([g for _n, g in copper])
+    return [(d, {copper[k][0] for k in tree.query(d, predicate='intersects')}) for d in drawn]
+
+
+class KeepOff:
+    """What a pour laid on the finished board PCB keeps out of that KiCad's fill would not leave free by itself. EDGE: the
+    board-edge clearance; BOARD: the file, for what its project declares"""
+
+    def __init__(self, pcb, edge, board=''):
+        from shapely.geometry import Polygon
+        from fix_kicad_drc_settings import read_project_mask_clearance
+        from kicad_writer import npth_slot_keepout_polygons
+        from net_keepouts import derive_contact_fingers
+        self.pcb, self.board, self.bared = pcb, board, {}
+        self.to_mask = read_project_mask_clearance(board) if board else 0.0
+        self.fingers = derive_contact_fingers(pcb)
+        self.everywhere = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)] \
+            + [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
+
+    def on(self, layer, net_id, clearance):
+        """(the clearance a pour of NET_ID on LAYER keeps, CLEARANCE its own, [shape] it stays out of, [shape] round the
+        tracks of declared impedance)"""
+        from shapely.geometry import Polygon
+        from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
+        keep, off = clearance, list(self.everywhere)
+        if layer in ('F.Cu', 'B.Cu'):
+            keep, opened = mask_needs(self.pcb, layer, net_id, clearance, self.to_mask)
+            # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
+            off += [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m))) for p, m in opened]
+            if layer not in self.bared:
+                self.bared[layer] = bared_drawings(self.pcb, layer)
+            off += [d for d, nets in self.bared[layer] if nets - {net_id}]
+            off += [Polygon(k['polygon']).buffer(FINGER_RIM, join_style=2) for k in self.fingers if layer in k['layers']]
+        return keep, off, beside_impedance(self.pcb, layer, self.board)
+
+
+def like_the_largest(pcb, own=None):
+    """(clearance, least width, the pour itself) of the largest pour of PCB, of the net OWN alone where one is given: what
+    a pour laid beside it takes over; the plane step's own where there is none"""
+    from shapely.geometry import Polygon
+    import routing_defaults as RD
+    from kicad_parser import pour_zones
+    z = max((z for z in pour_zones(pcb.zones) if z.net_id and own in (None, z.net_id) and not z.in_footprint and len(z.polygon) > 2),
+            key=lambda z: Polygon(z.polygon).buffer(0).area, default=None)
+    return (RD.PLANE_ZONE_CLEARANCE if z is None or z.clearance is None else z.clearance,
+            RD.PLANE_MIN_THICKNESS if z is None or z.min_thickness is None else z.min_thickness, z)
 
 
 def ground_zones(pcb, net_name, board=''):
     """[Zone] to add for NET_NAME, all at fill priority 0. BOARD: the file, for what its project declares"""
     from shapely.geometry import MultiPoint, Polygon
     from shapely.ops import unary_union
-    import routing_defaults as RD
-    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance, read_project_mask_clearance
+    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
     from geometry_utils import via_on_layer
     from kicad_parser import pour_zones
-    from kicad_writer import npth_slot_keepout_polygons
-    from net_keepouts import derive_contact_fingers
     from paste_apertures import pad_on_copper_side
     from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
     net_id = next((i for i, n in pcb.nets.items() if n.name == net_name), None)
@@ -224,14 +267,9 @@ def ground_zones(pcb, net_name, board=''):
     x0, y0, x1, y1 = box[0] + edge, box[1] + edge, box[2] - edge, box[3] - edge
     sheet = Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
     own = [z for z in pour_zones(pcb.zones) if z.net_id == net_id and not z.in_footprint and len(z.polygon) > 2]
-    area = lambda z: Polygon(z.polygon).buffer(0).area                                       # noqa: E731
-    like = max(own, key=area, default=None)
+    clearance, width, like = like_the_largest(pcb, net_id)
     say = lambda key, default: default if like is None or getattr(like, key) is None else getattr(like, key)  # noqa: E731
-    clearance, width = say('clearance', RD.PLANE_ZONE_CLEARANCE), say('min_thickness', RD.PLANE_MIN_THICKNESS)
-    fingers = derive_contact_fingers(pcb)
-    antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
-    slots = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)]
-    out = []
+    keep_off, out = KeepOff(pcb, edge, board), []
     for layer in pcb.board_info.copper_layers:
         if unary_union([Polygon(z.polygon).buffer(0) for z in own if z.layer == layer]).area >= sheet.area / 2:
             continue
@@ -239,18 +277,10 @@ def ground_zones(pcb, net_name, board=''):
         spokes = [p for p in pads if p.zone_connection == 'thermal']
         stands = MultiPoint([(p.global_x, p.global_y) for p in pads if p.zone_connection != 'thermal']
                             + [(v.x, v.y) for v in pcb.vias if v.net_id == net_id and via_on_layer(v, layer)])
-        keep, off = clearance, [(p, SPOKE_REACH) for p in spokes]
-        if layer in ('F.Cu', 'B.Cu'):
-            keep, opened = mask_needs(pcb, layer, net_id, clearance, read_project_mask_clearance(board) if board else 0.0)
-            # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
-            off += [(p, m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m)) for p, m in opened]
-        cut = slots + antennas + [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m)) for p, m in off]
-        if layer in ('F.Cu', 'B.Cu'):
-            cut += bared_drawings(pcb, layer, net_id)
-            cut += [Polygon(k['polygon']).buffer(FINGER_RIM, join_style=2) for k in fingers if layer in k['layers']]
-        cut = unary_union(cut)
+        keep, off, beside = keep_off.on(layer, net_id, clearance)
+        cut = unary_union(off + [_shape_geom(*_grow_shape(*_pad_copper_shape(p), SPOKE_REACH)) for p in spokes])
         # (the ground between two such tracks is what a coplanar one is sized for: their cut-outs are not run together)
-        left = sheet.difference(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2), *beside_impedance(pcb, layer, board)]))
+        left = sheet.difference(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2), *beside]))
         for part in getattr(left, 'geoms', [left]):
             # (a pour that touches nothing of its net KiCad keeps whole, floating)
             if part.intersects(stands):

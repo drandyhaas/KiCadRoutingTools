@@ -293,8 +293,8 @@ def main():
     from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance
     from kicad_parser import is_immutable_copper, parse_kicad_pcb, pcb_uses_name_nets, pour_zones
     from kicad_writer import generate_zone_sexpr
+    from pour_last import like_the_largest
     from poured_supplies import poured_supplies, supplies_lines
-    from shapely.geometry import Polygon
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('input')
     p.add_argument('output')
@@ -302,9 +302,7 @@ def main():
     args = p.parse_args()
     pcb = parse_kicad_pcb(args.input)
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
-    like = max(zones, key=lambda z: Polygon(z.polygon).buffer(0).area, default=None)
-    clearance = RD.PLANE_ZONE_CLEARANCE if like is None or like.clearance is None else like.clearance
-    width = RD.PLANE_MIN_THICKNESS if like is None or like.min_thickness is None else like.min_thickness
+    clearance, width, like = like_the_largest(pcb)
     names, why = poured_supplies(pcb, len(pcb.board_info.copper_layers), args.track, clearance, skip={z.net_name for z in zones})
     held = {pcb.nets[c.net_id].name for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c) and c.net_id in pcb.nets}
     said = supplies_lines([n for n in names if n not in held], why) + [f'{n}: left as it is, some of its copper is locked or held' for n in names if n in held]
