@@ -2423,7 +2423,11 @@ def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
     it laid; those stubs block the partner unless they may be ripped (rip).
     What its single-ended fallback laid for such a pair is taken up: the route
     step routes those members with every other net, from the copper they came
-    with (an earlier step's escapes stay). Laid first, one at a time, a
+    with (an earlier step's escapes stay). The step lists the nets of a pair
+    it laid COUPLED as well, where pads beyond the trunk are still to join: that
+    pair keeps its copper and is no net to rip
+    (diff_pair_custody.laid_coupled_followups); taken up with the others, it
+    was laid again one leg at a time. Laid first, one at a time, a
     fallback member ran along an edge connector's finger row just past the
     fingers' inner ends and sealed five fingers' only exit; the route step
     routed round it and could not take it up (two such tracks, ripped one at a
@@ -2435,8 +2439,10 @@ def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
     its route. PAIRS: the pair nets the step was given (all of a['pair_nets']
     when None); a pair the bus step handed on routed is none of them, and is
     never laid again single-ended."""
+    from diff_pair_custody import laid_coupled_followups
     pairs = list(a['pair_nets']) if pairs is None else list(pairs)
-    left = list((s or {}).get('single_ended_followup_nets') or [])
+    coupled = laid_coupled_followups(s)
+    left = [n for n in (s or {}).get('single_ended_followup_nets') or [] if n not in coupled]
     rip = [a['globs'][n] for n in left if n in a['globs']]
     if left:
         ch.accept(take_up_laid(ch, pair_in, out, left, 'diffpairs_uncoupled', 'diffpairs'))
@@ -2451,6 +2457,8 @@ def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
                   f"they are" if taken else '',
                   f"{len(rip)} uncoupled pair net(s) the route step may rip"
                   if rip else '',
+                  f"{len(coupled)} net(s) of pairs laid coupled keep their copper, "
+                  f"pads beyond it left to the route step" if coupled else '',
                   f"{len(reroute)} pair net(s) left in a DRC violation, "
                   f"routed again single-ended: {', '.join(reroute)}"
                   if reroute else '') if x) or 'every pair kept as routed',
