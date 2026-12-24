@@ -35,7 +35,7 @@ from diff_pair_routing import (
     _route_direct_coupled_middle
 )
 from layer_swap_fallback import add_own_stubs_as_obstacles_for_diff_pair, rank_fallback_layers
-from stub_layer_switching import apply_bare_pad_target_via
+from stub_layer_switching import apply_bare_pad_target_via, bare_pad_stubs_refusal
 from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
 from polarity_swap import apply_polarity_swap, undo_polarity_swap
 from ways_on import leave_ways_on
@@ -499,9 +499,13 @@ def _relocate_blocked_terminals(state, pair: DiffPairNet, terminals, obstacles, 
     # for via-via / via-pad violations. Validate the fan vias with the same
     # clearance check as check_drc; if they don't fit, abort the relocation (the
     # pair then falls through to single-ended, the right treatment for a dense
-    # connector fan-out). Issue #165.
-    if fans and not _fans_fit(pcb_data, fans, relocated_pads, config):
-        print(f"    Relocation to {target_layer} would collide (dense pads) - "
+    # connector fan-out). Issue #165. The stubs are asked for the same reason:
+    # laid by geometry, no search has asked what they run across. (A terminal's
+    # two fans stand together, P's and N's.)
+    if fans and (not _fans_fit(pcb_data, fans, relocated_pads, config)
+                 or any(bare_pad_stubs_refusal(stub_p, stub_n, via_p, via_n, pcb_data, config)
+                        for (via_p, stub_p), (via_n, stub_n) in zip(fans[::2], fans[1::2]))):
+        print(f"    Relocation to {target_layer} would collide - "
               f"skipping (pair falls through to single-ended)")
         _cleanup_fans(pcb_data, fans)
         return list(terminals), []

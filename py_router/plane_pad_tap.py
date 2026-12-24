@@ -18,6 +18,7 @@ on large boards.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import heapq
 import math
@@ -897,6 +898,30 @@ def pop_inflight_copper(pcb_data: PCBData, entry) -> None:
         if stack[i] is entry:
             del stack[i]
             return
+
+
+@contextlib.contextmanager
+def inflight_on_board(pcb_data: PCBData, net_id: int):
+    """pcb_data with the in-flight copper of every net but `net_id` on it, for
+    checks that read the board and take no extra copper. It comes off again on
+    exit, by identity; copper the block itself laid stays."""
+    segs, vias = ([o for entry in getattr(pcb_data, '_inflight_copper', None) or () for o in entry[k]
+                   if o.net_id != net_id] for k in (0, 1))
+    if not segs and not vias:
+        yield
+        return
+    have = {id(o) for o in (*pcb_data.segments, *pcb_data.vias)}
+    segs, vias = ([o for o in its if id(o) not in have] for its in (segs, vias))
+    guests = {id(o) for o in (*segs, *vias)}
+    pcb_data.segments.extend(segs)
+    pcb_data.vias.extend(vias)
+    pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    try:
+        yield
+    finally:
+        pcb_data.segments[:] = [s for s in pcb_data.segments if id(s) not in guests]
+        pcb_data.vias[:] = [v for v in pcb_data.vias if id(v) not in guests]
+        pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
 
 
 def inflight_copper_dicts(pcb_data: PCBData):

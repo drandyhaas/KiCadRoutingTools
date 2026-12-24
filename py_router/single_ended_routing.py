@@ -5108,16 +5108,18 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
         _release_unblock_via_rings(obstacles, rings)
 
 
-def _escape_via_weld(cell, vias, stub_segments, coord, layer_names):
-    """(x, y, layer) of the via among an unblock's VIAS that stands OFF its pad (#535) on CELL, a path's end, or None.
+def _unblock_via_weld(cell, pad_layer, vias, stub_segments, coord, layer_names):
+    """(x, y, layer) of the via among an unblock's VIAS that a path which begins or ends on CELL is welded to, or None
+    where the pad it unblocked (on the layer of index PAD_LAYER) is the place to weld to.
 
-    The stub laid with that via joins it to the pad, round whatever lies between. A path that begins or ends on the via
-    is welded to the via itself: welded to the pad's centre it got a second join, a straight connector no map was asked
-    about, across what the stub had gone round."""
+    The via is joined to its pad already. One OFF the pad (#535) by the stub laid with it, round whatever lies between:
+    welded to the pad's centre the path got a second join, a straight connector no map was asked about, across what the
+    stub had gone round. One IN the pad by the pad's own copper: on another layer the connector ran under a pad that is
+    not there, to a via of the net's at the pad's centre, across whatever stood between the two."""
     for v in vias:
-        if coord.to_grid(v.x, v.y) == (cell[0], cell[1]) and any(
+        if coord.to_grid(v.x, v.y) == (cell[0], cell[1]) and (cell[2] != pad_layer or any(
                 math.hypot(x - v.x, y - v.y) < v.size / 2.0 for s in stub_segments
-                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))):
+                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))):
             return v.x, v.y, layer_names[cell[2]]
     return None
 
@@ -7111,11 +7113,11 @@ def _route_multipoint_main_impl(
         elif tuple(path[-1]) in _seeded:
             _end_orig = (*coord.to_float(path[-1][0], path[-1][1]),
                          layer_names[path[-1][2]])
-        if main_unblock_segments:
-            _start_orig = _escape_via_weld(path[0], main_unblock_vias, main_unblock_segments, coord,
-                                           layer_names) or _start_orig
-            _end_orig = _escape_via_weld(path[-1], main_unblock_vias, main_unblock_segments, coord,
-                                         layer_names) or _end_orig
+        if main_unblock_vias:
+            _start_orig = _unblock_via_weld(path[0], pad_a[2], main_unblock_vias, main_unblock_segments, coord,
+                                            layer_names) or _start_orig
+            _end_orig = _unblock_via_weld(path[-1], pad_b[2], main_unblock_vias, main_unblock_segments, coord,
+                                          layer_names) or _end_orig
     # Barrel-in-fill completion (#562), Phase-1 parity with the tap edges.
     path, _fill_end = _trim_after_fill_via(path, coord, layer_names,
                                            pcb_data, net_id)
@@ -8133,7 +8135,7 @@ def _route_multipoint_taps_impl(
             _ex, _ey = _tgt_isl[path[-1]]
             end_original = (_ex, _ey, path_end_layer)
         else:
-            end_original = (_escape_via_weld(path[-1], unblock_vias, unblock_segments, coord, layer_names)
+            end_original = (_unblock_via_weld(path[-1], tgt_pad[2], unblock_vias, unblock_segments, coord, layer_names)
                             or (tgt_x, tgt_y, _tap_target_layer(tgt_pad, layer_names, path_end_layer)))
         # Barrel-in-fill completion (#562): the edge is done at the first via
         # piercing the landing region -- truncate the tail before emission.

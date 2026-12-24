@@ -529,6 +529,33 @@ def apply_bare_pad_target_via(pcb_data: PCBData, net_id: int, pad_x: float, pad_
     return via, stub
 
 
+def bare_pad_stubs_refusal(stub_p, stub_n, via_p, via_n, pcb_data, config) -> str:
+    """'' when the two stubs of a pair's bare-pad fan-out (apply_bare_pad_target_via: laid by geometry, no search
+    behind them) stand clear on their layer, else why not. Asked of other nets' pads, tracks and vias, and of the
+    partner: those checks leave both of the pair's nets out, so each stub is held against the other stub, and
+    against the partner's via (`via_p` / `via_n`, None where a via that stood there is reused), at the intra-pair
+    floor min(clearance, diff_pair_gap) the clearance ledger grades the pair at (#282, #357)."""
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance
+    both = {stub_p.net_id, stub_n.net_id}
+    for stub in (stub_p, stub_n):
+        for clear_of in (stub_clear_of_foreign_pads, stub_clear_of_foreign_tracks):
+            ok, why = clear_of([stub], stub.layer, stub.net_id, pcb_data, config, both)
+            if not ok:
+                return why
+    intra = min(config.clearance, config.diff_pair_gap) - 1e-6
+    p, n = ((s.start_x, s.start_y, s.end_x, s.end_y) for s in (stub_p, stub_n))
+    gap = segment_to_segment_distance(*p, *n) - (stub_p.width + stub_n.width) / 2
+    if gap < intra:
+        return f"synthesized P/N stubs pinch (gap {gap:.3f}mm)"
+    # (a stub starts on its via)
+    for what, at, via, line, width in (('N stub grazes P pad via', p[:2], via_p, n, stub_n.width),
+                                       ('P stub grazes N pad via', n[:2], via_n, p, stub_p.width)):
+        gap = point_to_segment_distance(*at, *line) - ((via.size if via else config.via_size) + width) / 2
+        if gap < intra:
+            return f"{what} (gap {gap:.3f}mm)"
+    return ''
+
+
 def relayer_width(seg, new_layer: str, config) -> float:
     """Width a segment must take when it moves to `new_layer`.
 
@@ -1007,6 +1034,15 @@ def switch_boxed_stub_near(pcb_data: PCBData, net_id: int,
     stub = get_stub_info(pcb_data, net_id, sx, sy, slayer)
     if stub is None:
         return None
+    # What a phase-3 retry has laid and not committed yet stands in the way
+    # too: a net it ripped re-routes, and switches its stubs, meanwhile.
+    from plane_pad_tap import inflight_on_board
+    with inflight_on_board(pcb_data, net_id):
+        return _switch_stub_to_open_layer(pcb_data, net_id, config, stub, sx, sy, slayer, all_stubs_by_layer)
+
+
+def _switch_stub_to_open_layer(pcb_data, net_id, config, stub, sx, sy, slayer, all_stubs_by_layer):
+    """switch_boxed_stub_near's move of `stub` (its end at (sx, sy) on `slayer`), and its return value."""
     if all_stubs_by_layer is None:
         all_stubs_by_layer = foreign_stub_registry(pcb_data, net_id)
     costs = config.get_layer_costs() or [1000] * len(config.layers)
