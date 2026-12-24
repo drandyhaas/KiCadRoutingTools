@@ -3487,12 +3487,6 @@ def side_table(C, box, title, rows, a=1.0, px=20, widths=None, bold_first=None):
         y += px + 14
 
 
-def _ring(d, Z, s, x, y, r_mm, col, w=2):
-    cx, cy = Z(x, y)
-    r = r_mm * s
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=col, width=int(w * SS))
-
-
 # ------------------------------------------------------------------------------- the negotiation's scenes
 PHASE_C = {'fanout': (96, 102, 114), 'solve': (205, 209, 216), 'wait': (46, 50, 60), 'loop': (150, 155, 165),
            'lay': (245, 245, 245)}          # (a phase's grey on the negotiation's clock)

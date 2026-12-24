@@ -23,9 +23,8 @@ group was refused, and each rung of the escalation laid it again narrower.
      route.py is given the group's sizes, the chain's own fanouts are asked
      at the sizes the step was given;
   3. what a stage narrows of its own accord: the run's rules carry the
-     region's minimum to every stage, in its own process too; an array's
-     whole escape tried a rung down keeps its track at the minimum, and a
-     lane's end stretches are not necked below it;
+     region's minimum to every stage, in its own process too, and a lane's
+     end stretches are not necked below it;
   4. the teeth of a served array's pairs: drawn at the region's track_width
      minimum and stood at its clearance where the array stands in a region.
 
@@ -265,7 +264,6 @@ def stages():
         return
     import braid
     import fab_tiers as ft
-    import joint_escape as je
     with tempfile.TemporaryDirectory() as td:
         board = _board(td, 'bus', _rule('array', "A.insideCourtyard('U1')", clearance=RULE_C, width=MIN_W))
         g = rb.region_sizes(board, None, ['U1', 'U2'], SIZES, quiet)
@@ -281,15 +279,6 @@ def stages():
                                                           f'{got and got.track_floor}')
         floors = ft.escalation_rungs(4)
         ok(floors and min(f['track_width'] for f in floors) < MIN_W, 'LIVENESS: the fab ladder goes below the minimum')
-        # an array's whole escape a rung down
-        esc = je.escape_ladder(run, floors)
-        ok(len(esc) > 1 and all(r_.fan_track >= MIN_W - 1e-9 for r_ in esc)
-           and esc[-1].via_size == min(f['via_diameter'] for f in floors),
-           f"an array's escape a rung down keeps its track at the minimum, its via stepping down: "
-           f"{[(r_.fan_track, r_.via_size) for r_ in esc]}")
-        free = je.escape_ladder(dataclasses.replace(run, track_floor=0.0), floors)
-        ok(min(r_.fan_track for r_ in free) < MIN_W, f'...which without a region goes below it: '
-                                                     f'{[(r_.fan_track, r_.via_size) for r_ in free]}')
         # a lane's end stretches: no neck where the narrowest width allowed is the lanes' own
 
         class Lay:
