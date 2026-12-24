@@ -2762,6 +2762,41 @@ def joint_round_start(env, r, say):
             + (f": ended before it, their copper final -- {', '.join(sorted(ended))}" if ended else ''))
 
 
+def joint_own_plans(env, rd, peers, say):
+    """round `rd`'s own plans of the buses that stand against this one (joint_lanes.stands) read by the stages of `env`,
+    each waited for until it is laid out (joint_own_laid) -- or has none to lay out, or is past the round"""
+    import joint_lanes
+    jd, bus, t0 = env['JOINT_DIR'], env['JOINT_BUS'], time.time()
+    with awx_settings.given(env):
+        ordr = joint_lanes.order()
+    first = [p_ for p_ in peers if joint_lanes.stands(p_, bus, ordr) and p_ not in _ended(env)]
+    if not first:
+        return
+    pins_ = dict(kv.split('=', 1) for kv in (env.get('JOINT_PINS') or '').split(';') if '=' in kv)
+    r = int(os.path.basename(rd)[1:])
+    for p_ in first:
+        own = os.path.join(rd, f'{p_}.own.json')
+        while not (os.path.isfile(own) or os.path.isfile(os.path.join(rd, f'{p_}.none'))
+                   or joint_gone(jd, p_, (r, 0, 0))):
+            if time.time() - t0 > JOINT_WAIT:
+                break
+            time.sleep(JOINT_POLL)
+        if os.path.isfile(own):
+            pins_[p_] = json.load(open(own))['path']
+    env['JOINT_FOREIGN'] = 'all'
+    env['JOINT_PINS'] = ';'.join(f'{k_}={v_}' for k_, v_ in sorted(pins_.items()))
+    say(f'  coupled solve: laid out round the plans of {", ".join(first)} -- waited {time.time() - t0:.1f} s')
+
+
+def joint_own_laid(env, rd, lanes):
+    """this bus's own plan of round `rd` laid out and published (`lanes`; None where it could not be): its version, for
+    the buses it stands against (joint_own_plans)"""
+    import joint_lanes
+    jd, bus = env['JOINT_DIR'], env['JOINT_BUS']
+    n = joint_lanes._nver(joint_lanes._vdir(jd, bus)) if lanes else 0
+    _put({'path': joint_lanes.version_path(jd, bus, n)}, os.path.join(rd, f'{bus}.own.json'))
+
+
 def joint_sync_(env, r, solve, say):
     """(JOINT_DIR, JOINT_BUS, JOINT_PEERS, JOINT_TURN: route_bus's buses off one shared array, each its own whole route
     in a process of its own) the round's first plan one COUPLED solve: this bus's own, just solved, asked for
@@ -2790,6 +2825,10 @@ def joint_sync_(env, r, solve, say):
     # (on the bench its plan is laid on: its via ends relayed onto the plan's layers -- relayed, as the round does)
     quiet = lambda *a_: None                                     # noqa: E731
     genv0 = dict(genv)
+    # (...IN THE STANDING ORDER: round the own plans of the buses that stand against this one. Each laid out as if alone,
+    # two buses that go round one corner of the array they share were drawn on one another from there on, lane on lane:
+    # the coupled solve paid for a change of layer where there was room beside)
+    joint_own_plans(genv0, rd, peers, say)
     relayed(os.path.dirname(os.path.abspath(solve)), genv0['BENCH'], json.load(open(solve)), genv0, quiet,
             name='joint_solo_layers')
     if run(['whole_geo.py', solve, g0], genv0, log_path=os.path.join(gd, 'g0.log'))[0] == 0 and \
@@ -2799,6 +2838,7 @@ def joint_sync_(env, r, solve, say):
             lanes = json.load(open(os.path.join(jd, 'lanes', f'{bus}.json')))
         except (OSError, ValueError):
             lanes = None
+    joint_own_laid(env, rd, lanes)
     lanes = with_end_runs(lanes, genv, q_, cx_, cy_)
     say('  coupled solve: this bus\'s own plan laid out for the couplings: '
         + (f'{len(lanes["pieces"])} pieces' if lanes else 'NOT (its taut paths instead)'))

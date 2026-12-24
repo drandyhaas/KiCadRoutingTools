@@ -951,7 +951,10 @@ alone on its array a group of one:
    out and nothing stripped), every step of each taken with the others in
    sight. With more buses than one, their first plan is a **coupled
    solve**: each bus solves its own plan, lays it out (geometry and polish)
-   and asks. The last to ask builds every bus's model into one CP-SAT model
+   round those of the buses before it in the standing order
+   (`joint_own_plans`; each laid out as if alone, two buses that go round one
+   corner of the array they share lay on one another from there on), and
+   asks. The last to ask builds every bus's model into one CP-SAT model
    (`whole_solve.solve(joint=)`, `whole_joint.py`), each hinted with its own
    plan, and couples two buses wherever their laid-out lanes cross or come
    within a lane's pitch of each other: the two lanes take different layers
