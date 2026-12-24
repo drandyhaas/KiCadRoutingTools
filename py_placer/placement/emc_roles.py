@@ -800,6 +800,21 @@ def _nanohenry(value) -> Optional[float]:
     return float(m[1]) * _HENRY[m[2].lower()] if m else None
 
 
+#: A ferrite bead that a board calls L: the series its value names (Murata,
+#: TDK, Taiyo Yuden, Laird, Samsung, Sunlord, Wuerth), or an impedance where a
+#: coil has its inductance (`600R`, `120 Ohm @ 100 MHz`; `2R2` is a coil's 2.2).
+_BEAD_SERIES = re.compile(
+    r'(?:^|[\s_/|,;(])(?:BL[AEFMT]\d\d|M[MP]Z\d{4}|FBM[HJ]?\d{4}|BKP?\d{4}'
+    r'|H[IZ]\d{4}|[LM]I\d{4}|CI[BCMS]\d\d|GZ\d{4}|U?PZ\d{4}|7427\d{4})', re.I)
+_OHMS = re.compile(r'\d\s*(?:R(?!\d)|\u03a9|\u2126|ohms?\b)|\d[kMG]?Hz', re.I)
+
+
+def _bead_value(value) -> bool:
+    v = str(value or '')
+    return bool(_BEAD_SERIES.search(v)
+                or (_nanohenry(v) is None and _OHMS.search(v)))
+
+
 def power_switch_nodes(pcb_data) -> List[Dict]:
     """The switch nodes wide copper may be laid for: those of `_switch_nodes`
     the board PROVES to be a converter's, each with `parts`, the references on
@@ -808,7 +823,7 @@ def power_switch_nodes(pcb_data) -> List[Dict]:
     A coil between a chip and a net is also a radio's matching network, the
     choke of an amplifier's output, a laser's bias tee, and wide copper there
     does harm; a bead behind a load switch reads as a switch node too. So
-    never through a ferrite bead, and:
+    never through a ferrite bead, by its reference or its value, and:
 
     * a PIN that calls itself the switching output (`_SW_FN`) is proof enough;
     * a TRANSISTOR's node needs what carries the current once it is off, a
@@ -836,7 +851,7 @@ def power_switch_nodes(pcb_data) -> List[Dict]:
         nid, part, coil = ids[node['net']], node['part'], node['inductor']
         on = sorted(b.net_parts[nid], key=_nkey)
         plug = any(b.connector(r) for r in on)
-        if role(coil) == 'ferrite bead':
+        if role(coil) == 'ferrite bead' or _bead_value(b.value(coil)):
             continue
         if node['kind'] == 'discrete switch':
             terms = {r: {pin_function_name(p) for p in b.copper[r]
