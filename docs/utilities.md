@@ -3114,9 +3114,21 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
    budget and the pass graded and kept as one.
-7. **The finishing step**, on the board to ship: `route.py --rails-only` draws
+7. **The supplies that lie in tracks** (`autoroute.lay_supplies`), on the finished
+   board of four layers and more: `supply_blocks.py` gives each supply designers
+   would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on
+   eight; no reference, nothing two flat groups of tracks join) and that has no
+   pour a block of an inner layer without a ground pour: an octagon round each
+   group of its pads and corridors between them, through the room the finished
+   copper leaves. A layer that is one supply's sheet may be cut into, one via of
+   the sheet parted for five pads taken up. Then `route.py` lays those supplies
+   alone again, nearly every pad into the pour by a via of its own, the nets
+   poured before with them, nothing else touched (`--max-ripup 0`). The board is
+   kept where neither its open nets nor its violations grow. It takes more vias
+   than tracks did, as a designer's supplies do.
+8. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit.
-8. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
+9. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the
    board, beneath the pours there. A pour that stands while a board is routed is
    filled again by every step that asks what it joins; laid when the last track
