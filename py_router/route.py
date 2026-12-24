@@ -9006,7 +9006,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 else:
                     _zpairs = [(n, _l) for n, _l in _zpairs
                                if n in set(_broken9)]
-            _finalize_rip9 = os.environ.get('KICAD_FINALIZE_RIP', '1') == '1'
+            # --max-ripup 0 rips nothing, here either: the caller's other nets are not this run's to move
+            _finalize_rip9 = os.environ.get('KICAD_FINALIZE_RIP', '1') == '1' and max_rip_up_count > 0
             if _zpairs:
                 _zn = [n for n, _l in _zpairs]
                 _zl = [_l for _n, _l in _zpairs]
@@ -12504,7 +12505,7 @@ For differential pair routing, use route_diff.py:
                              "chain's last route step. See "
                              "docs/deferred-audits.md")
     parser.add_argument("--max-ripup", type=int, default=defaults.MAX_RIPUP,
-                        help=f"Maximum blockers to rip up at once during rip-up and retry (default: {defaults.MAX_RIPUP})")
+                        help=f"Maximum blockers to rip up at once during rip-up and retry (default: {defaults.MAX_RIPUP}); 0 rips nothing, the in-run plane finalize included")
     parser.add_argument("--ripup-abandon-metric",
                         choices=list(defaults.RIPUP_ABANDON_METRIC_CHOICES),
                         default=os.environ.get('KICAD_RIPUP_ABANDON_METRIC',
