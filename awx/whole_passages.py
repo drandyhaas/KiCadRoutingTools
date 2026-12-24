@@ -24,6 +24,8 @@ import math
 
 import numpy as np
 
+import whole_frame
+
 
 def keepout_pieces(pcb, layn, pmin):
     """[(its index, its label, its layers of `layn`, its boxes)] for each of the board's KEEP-OUT areas that keeps
@@ -56,13 +58,44 @@ def keepout_pieces(pcb, layn, pmin):
     return out
 
 
+def island_boxes(ctx, skip, layn, clr):
+    """{(label, layers' places in `layn`): [x0, y0, x1, y1]}: every ISLAND of other parts' pads (whole_ctx.part_islands: pads no lane
+    passes between), one box an island and layer set, as the lanes' route goes round it: read by the census here and by the
+    search for the ends (lane_ways)"""
+    import board_rules
+    import pairs as _pairs
+    import whole_ctx
+    ALL, LI, isl = frozenset(range(len(layn))), {L: i for i, L in enumerate(layn)}, {}
+    for (ref_, i_), lab_ in whole_ctx.part_islands(ctx, skip=tuple(skip)).items():
+        p_ = ctx.pcb.footprints[ref_].pads[i_]
+        if p_.pad_type == 'np_thru_hole':
+            hx_ = hy_ = (p_.drill or 0) / 2
+            ls_ = ALL
+        else:
+            # (a tilted pad by the box round its copper turned, as the geometry boxes it: pairs.pad_extent)
+            hx_, hy_ = _pairs.pad_extent(p_.size_x / 2, p_.size_y / 2, _pairs.pad_tilt(p_),
+                                         _pairs.pad_corner_radius(p_))
+            ls_ = ALL if ((p_.drill or 0) > 0 or '*.Cu' in p_.layers) else \
+                frozenset(LI[L_] for L_ in p_.layers if L_ in LI)
+        if not ls_:
+            continue
+        # (grown by what the router keeps a track off it past the clearance -- its own clearance, a hole's wall:
+        # board_rules.pad_off -- as the geometry grows it)
+        more_ = board_rules.pad_off(ctx.pcb, p_, clr)
+        hx_, hy_ = hx_ + more_, hy_ + more_
+        b_ = isl.setdefault((lab_, ls_), [math.inf, math.inf, -math.inf, -math.inf])
+        b_[0], b_[1] = min(b_[0], p_.global_x - hx_), min(b_[1], p_.global_y - hy_)
+        b_[2], b_[3] = max(b_[2], p_.global_x + hx_), max(b_[3], p_.global_y + hy_)
+    return isl
+
+
 class Census:
     """the fixed copper a bus's lanes go round, per routing layer (its index in LAYN), read across a frame's columns:
     the arrays' boxes (the source's on every layer; the destination's where whole_solve's dest_boxes puts them), each
     island of other parts' pads (whole_ctx.part_islands: pads no lane passes between, one box per island and layer set
     -- a header's row of holes one wall on every layer), other nets' vias (every layer) and tracks (their own) outside
     the arrays' boxes on their layers, and the board's edge. A GROUP's part stands on its pads' layers alone, as the
-    ends model and the solve have it (whole_frame.Group.open; whole_solve's dest_boxes): closed on every layer here, the
+    ends and the solve have it (whole_frame.Group.open; whole_solve's dest_boxes): closed on every layer here, the
     2-D geometry pushed every lane the plan laid under the part -- 2 to 3 mm deep under a PHY, under a connector -- out
     onto the box's edge, into the strip between the two parts, where they crossed and stood short of a pitch"""
 
@@ -95,27 +128,7 @@ class Census:
                            [(r_, B_) for r_, B_ in Fr.DBs.items() if B_ in dest_boxes(i)]):
                 obs.append(tuple(B_) + (frozenset([i]), 'dest ' + r_))
                 on_[i].append(tuple(B_))
-        isl = {}
-        import pairs as _pairs
-        import board_rules
-        for (ref_, i_), lab_ in whole_ctx.part_islands(ctx, skip=(Fr.src, *Fr.dests)).items():
-            p_ = ctx.pcb.footprints[ref_].pads[i_]
-            if p_.pad_type == 'np_thru_hole':
-                # (a hole with no copper grown by what the router keeps a track off its wall past the clearance --
-                # board_rules.hole_track_clear -- as the geometry grows it)
-                hx_ = hy_ = (p_.drill or 0) / 2 + board_rules.hole_track_clear(ctx.pcb, clr) - clr
-                ls_ = ALL
-            else:
-                # (a tilted pad by the box round its copper turned, as the geometry boxes it: pairs.pad_extent)
-                hx_, hy_ = _pairs.pad_extent(p_.size_x / 2, p_.size_y / 2, _pairs.pad_tilt(p_),
-                                             _pairs.pad_corner_radius(p_))
-                ls_ = ALL if ((p_.drill or 0) > 0 or '*.Cu' in p_.layers) else \
-                    frozenset(LI[L_] for L_ in p_.layers if L_ in LI)
-            if not ls_:
-                continue
-            b_ = isl.setdefault((lab_, ls_), [math.inf, math.inf, -math.inf, -math.inf])
-            b_[0], b_[1] = min(b_[0], p_.global_x - hx_), min(b_[1], p_.global_y - hy_)
-            b_[2], b_[3] = max(b_[2], p_.global_x + hx_), max(b_[3], p_.global_y + hy_)
+        isl = island_boxes(ctx, (Fr.src, *Fr.dests), self.LAYN, clr)
         for (lab_, ls_), b_ in sorted(isl.items(), key=lambda kv: (kv[0][0], sorted(kv[0][1]))):
             obs.append(tuple(b_) + (ls_, lab_))
         self.islands = isl
@@ -127,10 +140,14 @@ class Census:
         # millimetre in front of it read as open board: the geometry laid lanes out through the area, the audit found
         # one, the loop cut that lane off the layer there, the next round's layout sent the lane beside it through,
         # and the loop ended not converging
-        for _i, lab_, la_, bxs_ in keepout_pieces(ctx.pcb, self.LAYN, self.PMIN):
+        # (...one that asks more than the clearance -- a cut-out, the board's edge -- grown by that)
+        import plan_audit as _pa
+        koc_ = _pa.keepout_clearances(ctx.pcb, self.LAYN)
+        for i_, lab_, la_, bxs_ in keepout_pieces(ctx.pcb, self.LAYN, self.PMIN):
             ls_ = frozenset(LI[L_] for L_ in la_)
+            m_ = max(0.0, koc_[i_] - clr) if koc_[i_] is not None else 0.0
             for b_ in bxs_:
-                obs.append(tuple(b_) + (ls_, lab_))
+                obs.append((b_[0] - m_, b_[1] - m_, b_[2] + m_, b_[3] + m_, ls_, lab_))
         # (what a box covers is left out: a via inside one that stands on EVERY layer, a track inside one on its own --
         # a group's part open on a layer leaves the vias and tracks under it there in the way)
         inbox = lambda x, y, bs: any(B_[0] <= x <= B_[2] and B_[1] <= y <= B_[3] for B_ in bs)   # noqa: E731
@@ -216,9 +233,11 @@ class Census:
             for i_, j_ in zip(np.concatenate((idx_[:1], idx_[cut_ + 1])).tolist(),
                               np.concatenate((idx_[cut_], idx_[-1:])).tolist()):
                 a_, b_ = float(OS[i_]), float(OS[j_])
-                if oc_ is not None and not ((a_ + b_) / 2 - oc_) * (0.0 - oc_) > 0:
+                own_ = (a_, b_) if oc_ is None else whole_frame.own_side(a_, b_, oc_)
+                if own_ is None:
                     continue                                # (a ring's room is on its spine's side of the part)
-                runs.append((a_, b_, lab(i_ - 1), lab(j_ + 1)))
+                runs.append((*own_, lab(i_ - 1) if own_[0] == a_ else 'centre',
+                             lab(j_ + 1) if own_[1] == b_ else 'centre'))
         return runs
 
     def room(self, run):
@@ -243,6 +262,34 @@ class Census:
         b_ = self._box
         return not bool(np.any((x > b_[:, 0] - self.VBAR) & (x < b_[:, 2] + self.VBAR)
                                & (y > b_[:, 1] - self.VBAR) & (y < b_[:, 3] + self.VBAR)))
+
+
+def passage_rows(runs, lanes, pitch):
+    """WHAT ONE LAYER'S FREE RUNS HOLD at one column: [(lanes, (first run, last run), room)] of the lanes `lanes` [(lane, its
+    reference's offset there, its width, near one of its ends)] -- together they need more than those runs have, so not all
+    of them can be on the layer there. A lane within a face zone of its own end whose reference runs in a gap is in that gap:
+    its end stands there. Any other may be in any: it passes what stands between two gaps on either side, and which is the
+    embedding's to choose -- one whose reference runs onto a pad steps aside, either way. Held everywhere to the gap nearest
+    its reference, eight of 62 plans that were laid clean had a lane or more too many: five in one gap between two vias,
+    the open board beside them"""
+    if not runs:
+        return []                       # (a layer shut across the lanes' way is a layer wall, whole_cells.walls)
+    # (whole lanes to a run, where no pair is among them: half a lane's room in each of two gaps is no lane's)
+    whole = all(abs(w - pitch) < 1e-3 for _n, _o, w, _e in lanes)          # (the solve's widths are whole microns)
+    size = [(math.floor((r[1] - r[0]) / pitch + 1e-6) + 1) * pitch if whole else r[1] - r[0] + pitch for r in runs]
+    room = lambda a, b: sum(size[a:b + 1])          # noqa: E731
+    near, out = collections.defaultdict(list), []
+    for n, o, w, at_end in lanes:
+        j = next((j for j, r in enumerate(runs) if r[0] - 1e-9 <= o <= r[1] + 1e-9), None) if at_end else None
+        if j is not None:
+            near[j].append((n, w))
+    for j, ns in sorted(near.items()):
+        if sum(w for _n, w in ns) > room(j, j) + 1e-9:
+            out.append(([n for n, _w in ns], (j, j), room(j, j)))
+    if len(runs) > 1 or len(near.get(0, ())) < len(lanes):
+        if sum(w for _n, _o, w, _e in lanes) > room(0, len(runs) - 1) + 1e-9:
+            out.append(([n for n, _o, _w, _e in lanes], (0, len(runs) - 1), room(0, len(runs) - 1)))
+    return out
 
 
 def route_coords(Fr, G):

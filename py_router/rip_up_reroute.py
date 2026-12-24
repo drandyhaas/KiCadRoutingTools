@@ -518,8 +518,7 @@ def _saved_route_collides(saved_result: dict, pcb_data: PCBData,
 
 #: A spacing short of the clearance by no more than this (mm) is no collision: copper laid AT the clearance -- two
 #: tracks on the grid, a track the router laid beside a saved one -- measures a rounding error under it (0.2 mm
-#: between centres reads 0.19999999999998863), and KiCad grades in whole nanometres. The plan's own check of a route
-#: it lays (single_ended_loop, rip_restore._copper_conflicts) allows the same.
+#: between centres reads 0.19999999999998863), and KiCad grades in whole nanometres.
 RESTORE_TOL = 1e-6
 
 

@@ -191,7 +191,7 @@ def main():
     cli_dir = os.path.join(tmp, 'cli')
     os.makedirs(cli_dir, exist_ok=True)
     cli_out = os.path.join(cli_dir, 'bus.kicad_pcb')
-    cli_argv = [py, '-u', '-X', 'utf8', SCRIPT, src, cli_out, '--rounds', '1'] + SIZES
+    cli_argv = [py, '-u', '-X', 'utf8', SCRIPT, src, cli_out] + SIZES
     env = {k: v for k, v in os.environ.items() if k not in ('PYTHONHOME', 'PYTHONPATH', 'BUS_EVENTS', 'REDO_MANIFEST')}
     t0 = time.time()
     r = subprocess.run(cli_argv, capture_output=True, text=True, timeout=RUN_TIMEOUT, cwd=cli_dir, env=env)
@@ -238,7 +238,6 @@ def main():
         for name, v in (('track_width', 0.1), ('via_size', 0.35), ('via_drill', 0.15)):
             getattr(dlg, name).SetValue(v)
             getattr(dlg, name + '_check').SetValue(True)
-        tab.options.rounds.SetValue(1)
 
         print("find", flush=True)
         check("--find starts", tab.find(), tab.status_text.GetLabel())
@@ -347,7 +346,7 @@ def main():
         dlg._sync_pcb_data_from_board()
         from kicad_routing_plugin.ai_plan import PlanExecutor, parse_plan_result, step_label
         steps, errs = parse_plan_result(json.dumps({'steps': [{'action': 'bus', 'params': {
-            'rounds': 1, 'clearance_ceiling': 0.1, 'track_width': 0.1, 'via_size': 0.35, 'via_drill': 0.15}}]}))
+            'clearance_ceiling': 0.1, 'track_width': 0.1, 'via_size': 0.35, 'via_drill': 0.15}}]}))
         check("the plan parses: one bus step", steps and [s['action'] for s in steps] == ['bus'], errs)
         check("its label", steps and step_label(1, steps[0]) == '1. Bus step: the buses it finds (--find)',
               steps and step_label(1, steps[0]))

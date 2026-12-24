@@ -66,6 +66,36 @@ def save_board_via_ui_thread_ex(path, board, timeout_s=None):
         SAVE_BOARD_UI_TIMEOUT_S if timeout_s is None else timeout_s)
 
 
+def apply_track_mask(track, seg):
+    """Give a live track made from `seg` its exposed copper and that opening's
+    own margin (Segment.mask_exposed): the GUI twin of the writer's
+    (layers "F.Cu" "F.Mask") (solder_mask_margin ..)."""
+    if getattr(seg, 'mask_exposed', False):
+        from kicad_parser import mm_to_iu
+        track.SetHasSolderMask(True)
+        if seg.mask_margin is not None:
+            track.SetLocalSolderMaskMargin(mm_to_iu(seg.mask_margin))
+
+
+def set_live_track_widths(board, widths) -> int:
+    """Give the live tracks and arc tracks named by uuid ({uuid: mm}) that
+    width where they stand, as kicad_writer.set_track_widths does in a file.
+    Returns the number of items changed, and says so when one is not there."""
+    from kicad_parser import mm_to_iu
+    done = 0
+    for track in board.GetTracks():
+        if track.GetClass() not in ('PCB_TRACK', 'PCB_ARC'):
+            continue
+        w = widths.get(track.m_Uuid.AsString())
+        if w is not None:
+            track.SetWidth(mm_to_iu(w))
+            done += 1
+    if done < len(widths):
+        print(f"  WARNING: {len(widths) - done} of {len(widths)} track(s) to draw "
+              f"wider are no longer on the board")
+    return done
+
+
 def remove_listed_segments(board, pcbnew, segments) -> int:
     """Remove the live board's tracks a strip list names, as the CLI writer's
     strip does (kicad_writer.match_stack_members, #1556): matched by span,
@@ -324,6 +354,7 @@ def layer_costs_for_layers(costs, layers, selected_layers, copper_layers):
     return [by_name[l] for l in layers]
 
 
+import threading
 from contextlib import contextmanager
 
 
@@ -375,6 +406,13 @@ def note_for_the_log(text):
 class StdoutRedirector:
     """Redirects stdout to a callback function while preserving original output."""
 
+    #: Each thread's last redirector, so that it outlives the print() at work
+    #: on it. KiCad's Python holds only a borrowed reference to sys.stdout
+    #: during a print: a worker that puts the old stdout back while the UI
+    #: thread prints freed the redirector between two writes of one print, and
+    #: KiCad went down with it.
+    _printing = threading.local()
+
     def __init__(self, callback, original_stdout):
         self.callback = callback
         self.original = original_stdout
@@ -395,6 +433,8 @@ class StdoutRedirector:
                     self.original.write(text.encode(enc, errors='replace').decode(enc, errors='replace'))
             # Also send to callback (the wx log control handles Unicode fine)
             self.callback(text)
+        # (last: the redirector this one writes on to has noted itself)
+        self._printing.on = self
 
     def flush(self):
         if self.original:

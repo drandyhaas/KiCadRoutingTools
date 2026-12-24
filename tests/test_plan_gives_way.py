@@ -24,8 +24,8 @@ corner and no route.
 6. P, a net with a pour, is not asked: the plane finalize joins its pads by the pour;
 7. a net with a third pad no way reaches -- boxed in by foreign copper -- is joined only in part, so it is left as it
    was: the board's copper and every result as before the pass, and B's planned route standing;
-8. plannable_ids, which net a re-plan may take up: a signal of two pads, never a net with a pour, a width of its own,
-   a clearance above the run's, or one pad.
+8. plannable_ids, which net a re-plan may take up: a signal of two pads and a power net, never a net with a pour, a width
+   an impedance asks, a clearance above the run's, or one pad.
 
 A net the plan laid only in part (net A with a third pad west of the wall, joined to its west pad by the plan's track,
 the track laid outside any result and A held as the planned routes are; its east pad open):
@@ -47,7 +47,7 @@ After the rescue a gap with no way on the run's grid is asked on the rescue's fi
     A (of a width of its own) is refused, after it A is joined at the run's track, B planned again.
 
 1 to 5 fail on a tree without the pass (A ships open); 7 fails on one that keeps an exchange for a net it joins in
-part; 8 fails on one that re-plans a supply net (its width is not the plan's track); 9, 11 and 12 fail on one that
+part; 8 fails on one that leaves a power net to the search; 9, 11 and 12 fail on one that
 reads a net laid in part as planned and passes it over (nothing asked, nothing said); 13 fails on one that asks every
 net before the rescue.
 """
@@ -302,6 +302,8 @@ check('15. a gap between two lines of the run\'s grid: no way before the rescue,
 pcb3, _p = board()
 c3 = cfg()
 c3.power_net_widths = {WALL: 0.3}
+c3z = cfg()
+c3z.net_layer_widths = {WALL: {COPPER: 0.3}}
 pcb3.pads_by_net[WALL] = [pad(WALL, 'W', 12.0, 1.0, 'U8'), pad(WALL, 'W', 13.0, 1.0, 'U9')]
 pcb3.pads_by_net[BOX] = [pad(BOX, 'X', 12.0, 2.0, 'U10'), pad(BOX, 'X', 13.0, 2.0, 'U11')]
 pcb3.pads_by_net[D] = [pad(D, 'D', 14.0, 1.0, 'U12')]
@@ -310,8 +312,8 @@ for n in (WALL, BOX, D, A, B, P):
     if n in pcb3.nets:
         pcb3.nets[n].pads = pcb3.pads_by_net.get(n, [])
 got = PT.plannable_ids(pcb3, c3, [A, B, P, WALL, BOX, D], {BOX: CLEAR * 2})
-check('8. plannable_ids: a signal of two pads, never a net with a pour, a width of its own, a clearance above the '
-      'run\'s, or one pad', got == [A, B], f'{got}')
+check('8. plannable_ids: a signal of two pads and a power net, never a net with a pour, an impedance\'s width, a clearance '
+      'above the run\'s, or one pad', got == [A, B, WALL] and PT.plannable_ids(pcb3, c3z, [A, B, WALL], {}) == [A, B], f'{got}')
 PT.KEPT.clear()
 if BAD:
     print(log)

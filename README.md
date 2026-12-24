@@ -238,7 +238,7 @@ plugin's **Auto › Autorouter** tab runs the same script on the open board.
 **Option D: A hand-built chain (the manual / expert path)**
 
 When a board needs steps `autoroute.py` does not take -- impedance control, length
-matching, keep-away rules, round edits to a bus, a particular plane map, or a net class that is a
+matching, keep-away rules, a particular plane map, or a net class that is a
 real requirement rather than aspirational -- run the tools yourself, the kind of chain
 `/plan-pcb-routing` plans:
 
@@ -431,9 +431,9 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 **Bus Tab** (the bus step, [`awx/route_bus.py`](docs/bus-routing.md#buses-between-two-arrays-the-topo-bus-step-experimental), experimental):
 - Runs the step as a **child process** on a snapshot of the open board, in a temp work folder -- its solver, OR-Tools, is never loaded into KiCad's process -- with the CLI's own command line, so a GUI run and a terminal run of the same arguments are the same run (and, with `REDO_MANIFEST` set, the same `redo_commands.sh` line)
 - **Buses**: on first showing, `route_bus.py --find` at the shared sizes lists the buses it would route (source -> destinations, nets, why), each checked, and the ones it does not take with why. Uncheck, reorder (the order is the routing order), add or edit a bus -- a source array and a SET of destinations (`U1:U4+U3`) -- and the run names each checked bus with `--bus`; left as found, it names none and the step finds the same buses itself
-- **Options**: the step's own -- rounds, feedback rounds, the fanout track width, the ladder's first K nets, stages in one process, packing each round's laid lanes (off by default), a round-edits file -- and its sizes from the shared panel's override boxes (Min Clearance as `--clearance-ceiling` with the Clearance ceiling box ticked, else `--clearance`; an unticked one omitted, which the step resolves from the board's Default class as `route.py` does)
+- **Options**: the step's own -- the fanout track width, the ladder's first K nets, stages in one process, packing the laid lanes (off by default) -- and its sizes from the shared panel's override boxes (Min Clearance as `--clearance-ceiling` with the Clearance ceiling box ticked, else `--clearance`; an unticked one omitted, which the step resolves from the board's Default class as `route.py` does)
 - **Python**: the step needs OR-Tools beyond what routing needs. It keeps KiCad's `pcbnew` out of its processes (OR-Tools cannot share one with it), so KiCad's own Python serves once OR-Tools is installed in it. **Check Python** probes the step's python in a child process and says what is missing (**Install OR-Tools** pip-installs it there, and **Use It** offers a `python3` on PATH that is ready); the *Python* field picks another interpreter for the step
-- **Progress** from the step's events file (`<OUT>.bus/events.jsonl`): one row per group, per bus and per stage (capture, the group's ends model with each solve and check, routing, merge, grade; each bus's fanout, solve, coupled solve, loop, lay), each with its state, time and result (a bus's lanes, vias, copper, open nets, DRC, walled balls); the gauges count the group's stages ended and the buses finished, and a solve shows its elapsed time. The step's console goes to the Log tab
+- **Progress** from the step's events file (`<OUT>.bus/events.jsonl`): one row per group, per bus and per stage (capture, the group's ends with what the search is doing and how much is left, routing, merge, grade; each bus's ends taken from the field, solve, coupled solve, loop, lay), each with its state, time and result (a bus's lanes, vias, copper, open nets, DRC, walled balls); the gauges count the group's stages ended and the buses finished, and a solve shows its elapsed time. The step's console goes to the Log tab
 - **Stop**, **Apply Result to Board** (as the Autorouter tab: tracks and vias -- the lanes KiCad-locked --, poses, zones, the design rules and the records, the bus nets' protection among them), **Open Folder**, **Open Log**
 
 **Planes Tab** (pour creation only since #562 — plane repair runs inside
@@ -1040,6 +1040,7 @@ Key functions in `py_tools/analyze_power_paths.py` (used by `/analyze-power-nets
 |--------|---------|
 | `net_rescue.py` | Last-chance scoped retry of failed nets at finer parameters, then the terminal geometry escalation |
 | `finer_grid_rung.py` | The final reconciliation's last lap: nets still boxed in re-routed at half the run's grid, with rip authority over their blockers, under a cell budget (#1763) |
+| `reconcile_laps.py` | The board the final reconciliation hands on: the best of the one before its laps and those after each, with the run's records as they stood then |
 | `plane_pad_tap.py` / `plane_region_connector.py` | Plane pad taps and region joins: the engine of route.py's in-run plane finalize and of `repair_planes.py` |
 | `kicad_oracle.py` | KiCad-oracle reconnect: routes the exact links KiCad's own connectivity reports open |
 | `cleanup_pipeline.py` | The one ordered post-route cleanup pipeline both routing fronts run |

@@ -207,7 +207,7 @@ calls, SJ = [], [None]
 
 def lay(board, out_, buses, *a, **kw):
     shutil.copy(board, out_)
-    json.dump(SJ[0], open(kw.get('json_out') or a[4], 'w'))
+    json.dump(SJ[0], open(kw.get('json_out') or a[3], 'w'))
     return 0, []
 
 
@@ -233,7 +233,7 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
         json.dump(s_, open(j_, 'w'))
         return o_, j_, s_
 
-    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, **kw):
+    def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, sizes_, **kw):
         calls.append(('router', os.path.basename(out_), kw.get('lay_again', True), sorted(n for r_ in router_ for n in r_['names'])))
         g_ = dict(sj_['grade'], open=[] if router_clean else list(sj_['grade']['open']))
         s_ = dict(sj_, grade=g_, router={'open': []})
@@ -349,7 +349,7 @@ def router_run(td, span):
     rb.pockets_full = lambda *a, **k: []
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            got = rb._router_step(lay_b, lay_b, js, 0, sj, [('J1', 'J2')], router, None, True, said.append, 0, {},
+            got = rb._router_step(lay_b, lay_b, js, 0, sj, [('J1', 'J2')], router, None, True, said.append, {},
                                   lay_again=False)
     finally:
         rb.board_grade, rb.plan_boxed_start, rb.pockets_full = saved

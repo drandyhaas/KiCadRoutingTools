@@ -342,6 +342,19 @@ def main():
         check(not bad_fp, '%s: footprint paste overrides agree' % name, str(bad_fp[:3]))
         check(not bad_pad, '%s: pad paste overrides agree' % name, str(bad_pad[:3]))
 
+        # The solder-mask margin beside it: read alike on both paths. (KiCad's
+        # own resolved value: with the native paste margin below.)
+        def _near(x, y):
+            return x is y or (x is not None and y is not None and abs(x - y) < TOL)
+        bad_mask = [] if _near(bf.pad_to_mask_clearance, bg.pad_to_mask_clearance) else ['board']
+        for k in sorted(set(f.footprints) & set(g.footprints)):
+            a, b = f.footprints[k], g.footprints[k]
+            if not _near(a.mask_margin, b.mask_margin):
+                bad_mask.append((k, a.mask_margin, b.mask_margin))
+            bad_mask += [(k, pa.pad_number, pa.mask_margin, pb.mask_margin) for pa, pb in zip(a.pads, b.pads)
+                         if not _near(pa.mask_margin, pb.mask_margin)]
+        check(not bad_mask, '%s: solder-mask margins agree' % name, str(bad_mask[:3]))
+
         ka = [identity_key(a, f.nets) for a in f.paste_apertures]
         kb = [identity_key(a, g.nets) for a in g.paste_apertures]
         oa, ob = multiset_diff(ka, kb)
@@ -479,6 +492,27 @@ def main():
               '%s: every pad opening margin equals pcbnew GetSolderPasteMargin (%d)'
               % (name, n_pad_aps), str(wrong[:3]))
 
+        wrong, n_mask = [], 0
+        for key, lps in live.items():
+            fp = f.footprints.get(key)
+            for p in fp.pads if fp is not None else ():
+                if not _pa.pad_has_copper(p) or not any(l_.endswith('.Mask') for l_ in p.layers):
+                    continue
+                natives = {round(pcbnew.ToMM(lp.GetSolderMaskExpansion(lid)), 6)
+                           for lp in lps if lp.GetNumber() == p.pad_number
+                           for lid, ln in ((pcbnew.F_Mask, pcbnew.F_Cu), (pcbnew.B_Mask, pcbnew.B_Cu))
+                           if lp.IsOnLayer(lid) and lp.IsOnLayer(ln)}
+                if not natives:
+                    continue
+                n_mask += 1
+                mine = _pa.resolve_mask_margin(p, fp, bf)
+                if not any(abs(mine - n) <= 1.5e-6 for n in natives):
+                    wrong.append((key, p.pad_number, mine, sorted(natives)))
+                if mine > 0:
+                    witnessed['a solder-mask margin of the pad, the footprint or the board'] = 1
+        check(not wrong, '%s: every pad mask margin equals pcbnew GetSolderMaskExpansion (%d)'
+              % (name, n_mask), str(wrong[:3]))
+
         if name == 'esp_prog' and any(a.owner_ref == 'U2' and a.source == 'graphic'
                                       for a in f.paste_apertures):
             witnessed['esp_prog U2 F.Paste graphic'] += 1
@@ -491,6 +525,7 @@ def main():
             witnessed['ulx3s pad ratio -0.2'] += 1
 
     for w in ('esp_prog U2 F.Paste graphic', 'glasgow J1 pin-in-paste graphics',
+              'a solder-mask margin of the pad, the footprint or the board',
               'ulx3s pad ratio -0.2', 'watchy U4 windowpanes concern a net',
               'syn_copper: visible copper text only',
               'syn_copper: fill by token and by the no-token rule',

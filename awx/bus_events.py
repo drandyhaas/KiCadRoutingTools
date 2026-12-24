@@ -3,22 +3,22 @@ the step while it runs (the GUI's Bus tab, a person with `tail -f`).
 
 One JSON object a line, appended to the file the BUS_EVENTS setting names. The step sets it (run: <OUT stem>.bus/
 events.jsonl, started empty) unless the caller already did, and every stage's process inherits it with the rest of the
-step's settings, so the capture processes, the group's model and each bus's own process all write to the one file.
+step's settings, so the capture processes, the group's ends and each bus's own process all write to the one file.
 With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness.
 
     {"v": 1, "t": <epoch s>, "pid": <process>, "stage": "solve", "kind": "end", "group": "U1", "bus": "U1:U2",
      "phase": "capture", ...payload}
 
-  stage, kind  what happened: a stage's "start" and "end", or another kind of its own (stage "ends", kind "solve": one
-               solve of the group's model). The step's stages and their payloads: docs/bus-routing.md, "Progress
+  stage, kind  what happened: a stage's "start" and "end", or another kind of its own. The step's stages and their payloads: docs/bus-routing.md, "Progress
                events"
   group        the source part: each source's buses are one group (route_bus.route_buses)
   bus          "SRC:DEST" as --bus names it (DEST may be U4+U3), or null for the group's own events
-  phase        "capture" in a bus's ends-model capture (route_bus under ENDS_ONLY), whose process is stopped as soon as
+  phase        "capture" in a bus's capture (route_bus under ENDS_CAPTURE), whose process is stopped as soon as
                its capture stands; absent otherwise
 
 A long CP-SAT solve says how far it has come (solver_progress: kind "progress", the best plan's cost and the bound the
 search has proved, from the solver's own progress lines -- the gap between them closes as the search proves its plan).
+The search of the group's ends says what it is doing, and how many lanes and balls still wait for a place (search_progress).
 
 A process routing one bus says so once (for_bus: the BUS_EVENTS_BUS setting, beside its other settings), and its
 events -- and its stages' -- carry that bus unless they name another. An appended line is ONE os.write on a descriptor
@@ -83,7 +83,7 @@ _GROUP = [None]            # (for_group: the group this process works for)
 
 
 def for_group(src):
-    """This process works for the group of buses off SRC (the group's ends model): its events that name no bus and no
+    """This process works for the group of buses off SRC (the group's ends): its events that name no bus and no
     group carry it"""
     _GROUP[0] = src
 
@@ -102,7 +102,7 @@ def emit(stage, kind, group=_FROM_SETTINGS, bus=_FROM_SETTINGS, **payload):
         group = (bus or own).split(':', 1)[0] if (bus or own) else _GROUP[0]
     rec = {'v': V, 't': round(time.time(), 3), 'pid': os.getpid(), 'stage': stage, 'kind': kind,
            'group': group, 'bus': bus}
-    if bus and awx_settings.get('ENDS_ONLY'):
+    if bus and awx_settings.get('ENDS_CAPTURE'):
         rec['phase'] = 'capture'
     rec.update(payload)
     try:
@@ -171,6 +171,21 @@ def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SET
         st['last'], st['best'] = now, best
         emit(stage, 'progress', bus=bus, label=label, best=None if best is None else round(best / scale, 1),
              bound=round(lo / scale, 1) if math.isfinite(lo) else None, secs=round(now - st['t0']))
+    return feed
+
+
+def search_progress(stage, label, every=2.0, bus=None):
+    """What a search that lays its parties one by one says of how far it is (one_search.Search.tell): a callable (what it
+    is doing, how many parties still wait for a place, of how many) -> a "progress" event of STAGE, LABEL its name: a new
+    thing it does at once, else at most one every EVERY seconds. Nothing here touches the search"""
+    st = {'t0': time.time(), 'last': -math.inf, 'doing': None}
+
+    def feed(doing, left, of):
+        now = time.time()
+        if not awx_settings.get(ENV) or doing == st['doing'] and now - st['last'] < every:
+            return
+        st['last'], st['doing'] = now, doing
+        emit(stage, 'progress', bus=bus, label=label, doing=doing, left=int(left), of=int(of), secs=round(now - st['t0']))
     return feed
 
 

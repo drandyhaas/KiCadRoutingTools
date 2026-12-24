@@ -1,4 +1,52 @@
-8217adfb410b8a710699207dc53ad5aa0f4c5b58 2026-12-20 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+9092225410b59483364da058dfd0a56a4670a894 2026-12-23 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 909222541: 4a6ee15d0..HEAD is main 15ae4801e (plan-leftovers: the
+route step's plan places its last routes one at a time) and the removal of the bus
+step's older ends and of its rounds.
+(A) Flags: route_bus.py's --rounds, --feedback-rounds and --round-edits are taken and
+  not used, so a recorded command replays (manifest_to_plan TOOL_IGNORE_FLAGS). The Bus
+  tab's Rounds, Feedback rounds and Round edits controls are gone with their settings,
+  resets and plan params, and routing_defaults' BUS_ROUNDS / BUS_FEEDBACK_ROUNDS with
+  them; a settings file or a plan that still has them restores without them.
+  autoroute.py no longer passes --rounds.
+(B) Engine params: none added, removed or re-defaulted. plan-leftovers is inside
+  batch_route.
+(C) Results: no key added or removed.
+(D) Bus step: one group round, so the events of the older ends models and of a second
+  round are gone from the step and from bus_progress, which both tabs read.
+GATES RUN on 909222541: tests/gui_parity/run_gui_parity.py, all 104: 104 pass,
+0 failed, 0 skipped.
+
+4a6ee15d0d55fc5d9b45eb4718faec8b28c21cce 2026-12-23
+Follow-up through 4a6ee15d0: eeb512407..HEAD merges main f3079ec35 (the route step's
+plan holds a net's drawn, filled copper as copper: inside the shared engine, no
+param) and changes awx alone: a group's field laid on a board without its buses'
+earlier unlocked copper, a ball escaped again never lifting another bus's lane.
+No flag, param, results key or default changed; the Bus tab runs the same command.
+GATES RUN on 4a6ee15d0: tests/gui_parity/run_gui_parity.py, all 104: 104 pass,
+0 failed, 0 skipped.
+
+eeb512407065bde74d3e0a943e58c1a3d003d071 2026-12-23
+Audit of 8217adfb4..eeb512407: main through d97a5f45d (#2259, #2262, #2263, the
+closing repair's best lap, plan-every-net) and the branch bus-one-search. macOS,
+KiCad 10.0.6.
+(A) Flags: route.py --rails-only (Route tab box rails_only, named after the
+  param; FLAG_PARAMS; reset False; NOT saved with the settings on purpose: a
+  reopened dialog that still had it would route nothing). route_bus.py
+  --keep-work is CLI-only on purpose (it keeps a step's stage boards to look
+  into; test_manifest_plan_parity lists it). No default changed.
+(B) Engine params: batch_route rails_only, passed by the Route tab.
+  batch_route_diff_pairs, create_plane, generate_bga_fanout and
+  generate_qfn_fanout keep their signatures. plan-every-net and the closing
+  repair's best lap are inside batch_route, no param.
+(C) Results: track_widths (gui_utils.set_live_track_widths, before anything is
+  matched by width) and rail_widths (the Route tab's message). pour_reaudit's
+  record changed inside the engine only.
+(D) Bus step: the search of a group's ends sends 'ends progress' events;
+  bus_progress.progress_text reads them for the Bus tab and the Autoroute tab.
+GATES RUN on eeb512407: tests/gui_parity/run_gui_parity.py, all 104: 104 pass,
+0 failed, 0 skipped.
+
+8217adfb410b8a710699207dc53ad5aa0f4c5b58 2026-12-20
 Follow-up through 8217adfb4: b1d8a286b..HEAD adds two KiCad 11 commits (#2245): the
 gui_parity gates' no-KiCad-Python SKIP exits 77 instead of 0 (tests only), and
 kicad_exact_fill's no_kicad_python reason text names KiCad 11 -- shared engine

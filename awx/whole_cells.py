@@ -18,6 +18,8 @@ import shapely
 from shapely.geometry import box as _box, Polygon
 from shapely.ops import unary_union
 
+import board_rules
+
 ARRAY = ('src ', 'dest ')              # an array's own box: its teeth and berths stand ON its line
 
 
@@ -27,7 +29,6 @@ def fixed_copper(ctx, Fr, LNAME, trk, clr, via, pitch):
     other part's pads EACH ITS OWN piece (a lane passes between two pads wherever the space between them is free), and
     the copper of other nets that ends on an array's box line: a stub's last stretch on its layer, a via stubs end in
     on every layer. Never the bus's own stubs: before the solve a via end's layer is not chosen yet"""
-    import board_rules
     import braid as bd
     import pairs as _pairs
     import whole_ctx
@@ -55,13 +56,15 @@ def fixed_copper(ctx, Fr, LNAME, trk, clr, via, pitch):
             continue
         for p in fp.pads:
             if p.pad_type == 'np_thru_hole':
-                hx = hy = (p.drill or 0) / 2 + board_rules.hole_track_clear(ctx.pcb, clr) - clr
+                hx = hy = (p.drill or 0) / 2
                 ls = frozenset(range(NL))
             else:
                 hx, hy = _pairs.pad_extent(p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p), _pairs.pad_corner_radius(p))
                 ls = frozenset(range(NL)) if ((p.drill or 0) > 0 or '*.Cu' in p.layers) else \
                     frozenset(LI[L] for L in p.layers if L in LI)
             if ls:
+                more = board_rules.pad_off(ctx.pcb, p, clr)
+                hx, hy = hx + more, hy + more
                 fixed.append((p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy, ls,
                               f'{ref}.{p.pad_number}'))
     boxes = [Fr.SB] + [Fr.DBs[r] for r in Fr.dests]
@@ -160,6 +163,25 @@ def mouth(P, pt, d, reach, step):
     pc = P.at(np.column_stack((pt[0] + d[0] / dl * ds, pt[1] + d[1] / dl * ds)))
     hit = np.nonzero(pc >= 0)[0]
     return int(pc[hit[0]]) if len(hit) else -1
+
+
+def past_vias(vias, others, pt, d, plain, bar, reach, step):
+    """how far straight out of a lane's end at `pt` along `d` the lane may run BESIDE A VIA the end itself stands beside: the audit's rule for a lane's own
+    end (plan_audit.check_static) -- it has one way out and no other place to be, so a via there keeps it off by its copper alone, `plain` past `vias`
+    [(x, y, half its size)], not by the ring of grid points the router blocks; everything else, `others` [(x0, y0, x1, y1)], by its `bar`.
+    0: nothing but the ring is not what shuts it. Read as a wall, an end 0.400 mm from one via was shut on every layer, a firm cut each no plan
+    could keep"""
+    dl = math.hypot(*d) if d is not None else 0.0
+    if dl < 1e-9 or not vias:
+        return 0.0
+    ds = np.arange(0.0, reach + 1e-9, step)
+    x, y = pt[0] + d[0] / dl * ds, pt[1] + d[1] / dl * ds
+    ok = np.ones(len(ds), bool)
+    for vx, vy, r in vias:
+        ok &= np.hypot(x - vx, y - vy) >= r + plain - 1e-6
+    for x0, y0, x1, y1 in others:
+        ok &= ~((x > x0 - bar) & (x < x1 + bar) & (y > y0 - bar) & (y < y1 + bar))
+    return float(ds[np.nonzero(~ok)[0][0] - 1]) if not ok.all() and ok[0] else float(ds[-1]) if ok[0] else 0.0
 
 
 def site_windows(us, xy, fixed, wb, vbar, reach, lane_free, more=(), lines=()):
@@ -266,7 +288,9 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
     own_cu = [(s.net_id, LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2 + vbar))
               for s in ctx.base_segments if s.net_id in bus_ids] + \
              [(v_.net_id, shapely.Point(v_.x, v_.y).buffer(v_.size / 2 + vbar)) for v_ in ctx.base_vias
-              if v_.net_id in bus_ids] if sites is not None else []
+              if v_.net_id in bus_ids] + \
+             [(i_, shapely.Point(x_, y_).buffer(d_ + g2)) for x_, y_, d_, i_, _l in board_rules.standing_holes(ctx)] \
+        if sites is not None else []
     ref_ln = {m: LineString(np.asarray(refs[m], float)[:, 1:3]) for m in M
               if sites is not None and np.asarray(refs[m], float).ndim == 2 and len(refs[m]) >= 2}
     free = {}                               # a lane's half width -> the free space at its bar
@@ -284,12 +308,18 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
         reach, step = 3 * ins, 0.4 * ctx.cfg.grid_step
         stub = {e: (ctx.ends[n][e], (ctx.tooth_dir if e == 0 else ctx.stub_dir).get(n))
                 for e in (0, 1) if (n, e) in asked}
+        # (past a via beside the end: as far again as its ring and the lane's bar reach, and the mouth)
+        wide = 2 * (via + ins) + reach
+        beside = {e: ([(v_.x, v_.y, v_.size / 2) for v_ in ctx.base_vias if v_.net_id not in ids[n] and math.hypot(v_.x - pt[0], v_.y - pt[1]) < wide + via],
+                      [o for o in fixed if not o[5].startswith(('via ', 'svia ')) and min(o[2], pt[0] + wide) > max(o[0], pt[0] - wide)
+                       and min(o[3], pt[1] + wide) > max(o[1], pt[1] - wide)]) for e, (pt, d) in stub.items()}
         seen = set()
         n0 = len(out)
         for L in range(NL):
             P = F.pieces(L)
             pc = P.at(xy)
-            ms = {e: mouth(P, pt, d, reach, step) for e, (pt, d) in stub.items()}
+            ms = {e: mouth(P, pt, d, max(reach, past_vias(beside[e][0], [o[:4] for o in beside[e][1] if L in o[4]], pt, d, t + hw[n], ins, wide, step)), step)
+                  for e, (pt, d) in stub.items()}
             if (pc >= 0).all() and len(set(pc.tolist()) | set(ms.values())) == 1:
                 continue                    # (the line itself is a free way, its ends in the same piece: no wall)
             # (the lane's band: its line, and its stubs' mouths, `band` either side)
@@ -300,7 +330,8 @@ def walls(ctx, Fr, LNAME, refs, entry, end, ends, trk, clr, via, pitch, band, lo
                     parts.append(LineString([pt, (pt[0] + d[0] / dl * reach, pt[1] + d[1] / dl * reach)]))
             P = F.pieces(L, unary_union(parts).buffer(band))
             pc = P.at(xy)
-            ms = {e: mouth(P, pt, d, reach, step) for e, (pt, d) in stub.items()}
+            ms = {e: mouth(P, pt, d, max(reach, past_vias(beside[e][0], [o[:4] for o in beside[e][1] if L in o[4]], pt, d, t + hw[n], ins, wide, step)), step)
+                  for e, (pt, d) in stub.items()}
             # the line's places in turn: (route u, piece, its point) -- an end with nothing free in front of it a
             # piece of its own
             seq = []

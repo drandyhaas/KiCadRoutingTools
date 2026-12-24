@@ -5,7 +5,7 @@ routes them in one call, each source's buses one group), and graded on the board
 against its input (route_bus.board_grade, read off that board -- not the step's own count): every bus net CONNECTED,
 no DRC violation the step made, and no ball of the buses' arrays WALLED in.
 
-  python3 tests/stress/bus_boards.py [--cases A,B] [--out DIR] [-j N] [--rounds R] [--set K=V ...]
+  python3 tests/stress/bus_boards.py [--cases A,B] [--out DIR] [-j N] [--set K=V ...]
 
 Not collected by tests/run_all.py: a run is an hour or more of routing (the boards run -j at a time, each a full
 route_bus call). Exit 0 when every board is clean -- no bus net open, no DRC, no ball walled -- 1 otherwise or when a
@@ -13,7 +13,6 @@ run failed; the table names each board's open nets, DRC and walled balls, its bu
 and OUT/report.json holds it.
 
   --set K=V   a setting for every run: an A/B arm of a change behind a setting
-  --rounds R  route_bus --rounds (default: the step's own, routing_defaults.BUS_ROUNDS)
 """
 import argparse
 import concurrent.futures
@@ -49,11 +48,11 @@ def stage(case, spec, out):
     return d, dst
 
 
-def route(case, spec, out, rounds, sets, timeout):
+def route(case, spec, out, sets, timeout):
     """route_bus on the case: (its directory, exit code, seconds)"""
     d, board = stage(case, spec, out)
     cmd = [sys.executable, '-u', '-X', 'utf8', os.path.join(ROOT, 'awx', 'route_bus.py'), board,
-           os.path.join(d, 'bus.kicad_pcb'), '--inproc', '--rounds', str(rounds)] + list(spec['args'])
+           os.path.join(d, 'bus.kicad_pcb'), '--inproc'] + list(spec['args'])
     env = dict(os.environ, **sets)
     t0 = time.time()
     with open(os.path.join(d, 'run.log'), 'w', encoding='utf-8') as log:
@@ -143,9 +142,6 @@ def main():
     ap.add_argument('--out', default=None, help='the runs\' directory (default: a new temporary one, kept)')
     ap.add_argument('-j', type=int, default=3, help='boards routed at once (default 3)')
     sys.path.insert(0, os.path.join(ROOT, 'py_router'))
-    import routing_defaults
-    ap.add_argument('--rounds', type=int, default=routing_defaults.BUS_ROUNDS,
-                    help=f'route_bus --rounds (default {routing_defaults.BUS_ROUNDS}, the step\'s own)')
     ap.add_argument('--set', action='append', default=[], metavar='K=V', help='a setting for every run')
     ap.add_argument('--timeout', type=float, default=4 * 3600, help='seconds a board may take (default 4 h)')
     a = ap.parse_args()
@@ -157,11 +153,11 @@ def main():
     sets = dict(kv.partition('=')[::2] for kv in a.set)
     out = os.path.abspath(a.out) if a.out else tempfile.mkdtemp(prefix='bus_boards_')
     os.makedirs(out, exist_ok=True)
-    print(f'bus_boards: {len(cases)} board(s) into {out}, {a.j} at once, --rounds {a.rounds}'
+    print(f'bus_boards: {len(cases)} board(s) into {out}, {a.j} at once'
           + (f', {" ".join(f"{k}={v}" for k, v in sorted(sets.items()))}' if sets else ''), flush=True)
     rows = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.j)) as ex:
-        futs = {ex.submit(route, c, man[c], out, a.rounds, sets, a.timeout): c for c in cases}
+        futs = {ex.submit(route, c, man[c], out, sets, a.timeout): c for c in cases}
         for f in concurrent.futures.as_completed(futs):
             c = futs[f]
             d, rc, secs = f.result()
@@ -183,7 +179,7 @@ def main():
                           for b in r['buses'])
               + ('  FAIL' if fail else ''))
     with open(os.path.join(out, 'report.json'), 'w', encoding='utf-8') as f:
-        json.dump(dict(sets=sets, rounds=a.rounds, cases=rows), f, indent=1)
+        json.dump(dict(sets=sets, cases=rows), f, indent=1)
     print(f'\nbus_boards: {"every board clean: no bus net open, no DRC, no ball walled" if ok else "OPEN bus nets, DRC, walled balls or failed runs"} '
           f'-- {os.path.join(out, "report.json")}')
     sys.exit(0 if ok else 1)

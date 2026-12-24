@@ -160,7 +160,7 @@ def static_masks(n, i0, j0, band, width=None):
     # the audit's static windows)
     win = make_local_window(ctx.pcb, (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) / 2 + 4 * bd.LANE_MIN)
     own = sorted(OWN[n])
-    obs = build_base_obstacle_map(win, cfg, own, HALF if n in prs else 0.0, static_base=True)
+    obs = build_base_obstacle_map(win, cfg, own, HALF if n in prs else 0.0, static_base=True, via_exact=_pairs.via_stamp(cfg, HALF if n in prs else 0.0))
     _add_free_via_positions(obs, win, own, cfg)
     for nid in own:
         add_same_net_via_clearance(obs, win, nid, cfg)
@@ -306,13 +306,12 @@ def static_around(m, R):
     return STATIC_NEAR[key]
 
 
-HOLE_MORE = board_rules.hole_track_clear(ctx.pcb, CL) - CL     # (a hole with no copper: the router's floor past CL)
 VIA_HOLE = max(CL, board_rules.board_hole_clear(ctx.pcb))     # (...and a via's copper off its wall)
 
 
 def leg_static_clear(pts, L, net, near):
     """a leg's track (`pts` on layer L, of `net`) clear of the board's fixed copper `near` (static_around's): what never changes -- a hole with no
-    copper at the router's floor off its wall (board_rules.hole_track_clear)"""
+    copper at the router's floor off its wall, a pad at its own clearance (board_rules.pad_off)"""
     pads, segs, vias = near
     bar = TW / 2 + CL
     step = g / 4
@@ -325,11 +324,11 @@ def leg_static_clear(pts, L, net, near):
         if pd.net_id == net or L not in Ls:
             continue
         if kind == 'hole':
-            d = np.hypot(S_[:, 0] - pd.global_x, S_[:, 1] - pd.global_y) - (pd.drill or 0) / 2 - HOLE_MORE
+            d = np.hypot(S_[:, 0] - pd.global_x, S_[:, 1] - pd.global_y) - (pd.drill or 0) / 2
         else:
             d = _pairs.pad_distance(*_pairs.into_pad(S_[:, 0] - pd.global_x, S_[:, 1] - pd.global_y, _pairs.pad_tilt(pd)),
                                     pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd))
-        if float(np.min(d)) < bar + step / 2:
+        if float(np.min(d)) < bar + board_rules.pad_off(ctx.pcb, pd, CL) + step / 2:
             return False
     for s_ in segs:
         if s_.net_id == net or s_.layer != L:
@@ -378,13 +377,14 @@ def via_clear(x, y, net, n, near, placed=None):
         if kind == 'hole':
             # (its drill off the hole's at hole to hole, and its COPPER off the hole's wall at VIA_HOLE: the router's
             # #1038 keep-out, the board's copper-to-hole rule over the clearance)
-            if math.hypot(x - pd.global_x, y - pd.global_y) < max(cfg.via_drill / 2 + h2h, VR + VIA_HOLE) \
+            if math.hypot(x - pd.global_x, y - pd.global_y) < max(cfg.via_drill / 2 + h2h, VR + VIA_HOLE,
+                                                                             VR + CL + board_rules.pad_more(pd, CL)) \
                     + (pd.drill or 0) / 2 - 1e-9:
                 return False
             continue
         d = float(_pairs.pad_distance(*_pairs.into_pad(x - pd.global_x, y - pd.global_y, _pairs.pad_tilt(pd)),
                                       pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd)))
-        if d < VR + CL - 1e-9:
+        if d < VR + CL + board_rules.pad_more(pd, CL) - 1e-9:
             return False
     for s_ in segs:
         if s_.net_id != net and _pairs._pt_seg((x, y), (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)) \
@@ -658,13 +658,13 @@ def build(n, neck=False):
             for pd, Ls_, kind in pads_:
                 if pd.net_id in own_n or L not in Ls_:
                     continue
-                gx, gy = pd.global_x, pd.global_y
+                gx, gy, more_ = pd.global_x, pd.global_y, board_rules.pad_off(ctx.pcb, pd, CL)
                 if kind == 'hole':
-                    mark(bad[L], (gx, gy, gx, gy), leg_bar + (pd.drill or 0) / 2 + HOLE_MORE, pt_d(gx, gy))
+                    mark(bad[L], (gx, gy, gx, gy), leg_bar + (pd.drill or 0) / 2 + more_, pt_d(gx, gy))
                     continue
                 hx, hy, cr, tl_ = pd.size_x / 2, pd.size_y / 2, _pairs.pad_corner_radius(pd), _pairs.pad_tilt(pd)
                 ex_, ey_ = _pairs.pad_extent(hx, hy, tl_, cr)
-                mark(bad[L], (gx - ex_, gy - ey_, gx + ex_, gy + ey_), leg_bar,
+                mark(bad[L], (gx - ex_, gy - ey_, gx + ex_, gy + ey_), leg_bar + more_,
                      (lambda gx, gy, hx, hy, cr, tl_: lambda Xs, Ys: _pairs.pad_distance(
                          *_pairs.into_pad(Xs - gx, Ys - gy, tl_), hx, hy, cr))(gx, gy, hx, hy, cr, tl_))
             for s_ in segs_:
@@ -682,9 +682,8 @@ def build(n, neck=False):
              [(e_[0], e_[1], e_[2], e_[3], 0.0, 0 if e_ in EXACT else 1) for e_ in LEGS]
     for (m, L, p_, q_, hm, om) in placed:
         mark(bad[L], box(p_, q_), TW + CL + hw[n] + hm + g / 2 * (OFFG[n] + om), seg_d(p_, q_))
-    # a placed via keeps n's track cells out of its RING (pairs.via_ring: the via-to-track clearance rounded up to
-    # whole cells plus a quarter, about the grid point the via rounds to, and as far again as it stands off it; a
-    # pair's centreline by the pair's) -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles
+    # a placed via keeps n's track cells out of its RING (pairs.via_ring), and here as far again as it stands off its
+    # grid point; a pair's centreline by the pair's -- the flat clearance left 0.300 where the router blocks to 0.306 (8 singles
     # refused) and 0.450 where it blocks a pair to 0.456 (SDQS0 behind SDQ4's via)
     snap_('placed')
     if PV is not None:

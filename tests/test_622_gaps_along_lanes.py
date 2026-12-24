@@ -18,7 +18,9 @@ lane the snap could not lay shipped open.
 5. ...the last gap holds its crossing lanes after the moves;
 6. a gap that holds its crossing lanes moves nothing; a barred move (the lane's own fixed end) is not taken, nor one
    moved before (`pushed`);
-7. the geometry asks push_along.
+7. the geometry asks push_along;
+8. rows_met: islands nearer each other than a lane's room are one ROW to a lane, held to one side of it, joined through those the lane meets on a layer of its
+   own: two rows it runs between are not one because they are joined round its end, or on a layer it is not on.
 """
 import os
 import sys
@@ -86,6 +88,20 @@ check('6. ...nor one moved there before', any(n == 'x' and ii == 2 for n, ii, _s
 
 GEO = open(os.path.join(ROOT, 'awx', 'whole_geo.py')).read()
 check("7. the geometry's static sides ask push_along", '_cor.push_along(' in GEO)
+
+# (islands 0..2 above a lane on F, 3..5 below it, each three a row; 6 joins the two behind the lane's end, 7 on B alone)
+F_, B_, every = frozenset('F'), frozenset('B'), frozenset('FB')
+ON = {**dict.fromkeys(range(7), every), 7: B_}
+near = {i: [] for i in ON}
+for a, b in ((0, 1), (1, 2), (3, 4), (4, 5), (0, 6), (6, 3), (2, 7), (7, 5)):
+    near[a].append((b, ON[a] & ON[b]))
+    near[b].append((a, ON[a] & ON[b]))
+meets = dict.fromkeys((0, 1, 2, 3, 4, 5), {'F'})
+check('8. two rows a lane runs between, joined behind its end and on another layer: two rows', corridor.rows_met(meets, near), [[0, 1, 2], [3, 4, 5]])
+check('8. ...one row to a lane that meets what joins them', corridor.rows_met({**meets, 6: {'F'}}, near), [[0, 1, 2, 3, 4, 5, 6]])
+check('8. ...on the layer of what joins them: one', corridor.rows_met({**dict.fromkeys(range(6), {'B'}), 7: {'B'}}, near), [[0, 1, 2, 3, 4, 5, 7]])
+check('8. ...an island by itself is no row', corridor.rows_met({0: {'F'}, 4: {'F'}}, near), [])
+check('8. the geometry holds a lane to one side of the rows it meets', '_cor.rows_met(' in GEO)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

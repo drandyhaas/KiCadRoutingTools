@@ -14,11 +14,10 @@ replayed by replaying the step. Checks:
 3. a refused run (a part the board does not have) leaves no record (#1640);
 4. a run that routes a bus (a 12-net synthetic pair, about 30 s): the manifest still holds only the step's own line --
    none of its stages', which self-record when they see a manifest -- and the events file has an event from each
-   stage that ran: capture, the group's ends (on the ball lattice, the step's default: its start and end -- the
-   menus' model, GROUP_ENDS_LATTICE=0, adds its solves), routing, fanout, solve, loop, lay, grade, the bus's process
+   stage that ran: capture, the group's ends (its start and its end), routing, fanout, solve, loop, lay, grade, the bus's process
    exit;
-5. the --rounds / --feedback-rounds defaults are routing_defaults' (the GUI passes a flag only where its control
-   differs from them).
+5. the flags of the rounds a group had (--rounds, --feedback-rounds, --round-edits) are taken, so that a recorded chain
+   replays, and said to do nothing -- a --round-edits file that is not there too.
 """
 import json
 import os
@@ -103,7 +102,7 @@ def main():
     env = dict(os.environ, REDO_MANIFEST=man5, REDO_RUNDIR=td)
     env.pop('BUS_EVENTS', None)
     out5 = os.path.join(td, 'bus.kicad_pcb')
-    check([sys.executable, '-X', 'utf8', TOOL, board, out5, '--rounds', '1', '--clearance-ceiling', '0.1',
+    r5 = check([sys.executable, '-X', 'utf8', TOOL, board, out5, '--rounds', '2', '--round-edits', os.path.join(td, 'none.json'), '--clearance-ceiling', '0.1',
            '--track-width', '0.1', '--via-size', '0.35', '--via-drill', '0.15'], accept=True, timeout=900, env=env,
           cwd=td)
     s5 = json.load(open(evidence(os.path.join(td, 'bus.bus', 'summary.json'), 'summary'), encoding='utf-8'))
@@ -116,11 +115,8 @@ def main():
                  ('loop', 'end'), ('lay', 'end'), ('bus', 'graded'), ('bus', 'exit'), ('step', 'end')):
         ok(f'an event {want[0]} {want[1]}, from the stage that ran it', want in kinds)
 
-    print('5. the rounds defaults are routing_defaults\'')
-    import routing_defaults as d
-    r = check([sys.executable, '-X', 'utf8', TOOL, '--help'], accept=True, timeout=120)
-    ok(f'--rounds default {d.BUS_ROUNDS} in --help', f'(default {d.BUS_ROUNDS})' in ' '.join(r.stdout.split()))
-    ok('BUS_FEEDBACK_ROUNDS is 0 (every round a draw)', d.BUS_FEEDBACK_ROUNDS == 0)
+    print('5. the flags of the rounds: taken and not used')
+    ok('said in one line', 'route_bus: --rounds, --round-edits: taken and not used' in r5.stdout, r5.stdout[-400:])
 
     print('\nFAILED: ' + ', '.join(failures) if failures else '\nALL OK')
     return 1 if failures else 0

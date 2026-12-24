@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""The whole-route film's lattice ends (awx/whole_movie.py, a group whose ends were found on the ball lattice): the
-parts that need no board, no re-run and no rendering -- fast, made-up inputs only.
+"""The whole-route film's group ends (awx/whole_movie.py: the ends' search watched, replayed and read): the parts that
+need no board, no re-run and no rendering -- fast, made-up inputs only (test_622_movie_ends_rerun.py: the re-run).
 
   python3 tests/test_622_whole_movie_lattice.py
 
 This pins:
 
-1. _LatPlay replays a traced process's events: a route put with its body and put again by its serial alone, a rip,
-   a restore's difference (routes back, routes gone), and a replay from an earlier event, which keeps every body;
-2. _LatPlay.segments finds a bus between two arrays (solve_pair's call to its return) and a group's starts (each
-   start up to its START line), a start put on the arrays from its own process's state marked laid, not searched;
-3. load_lattice reads the group's record as the step wrote it: a lattice group is told from group.json's status, each
-   start's worth and its process (starts/), the start chosen and the starts' seconds, each laying of the field and
-   its worth, the pads the field walled in and their sites, the supply balls, each bus's plan, what was drawn and read
-   back;
-4. _lat_side names the side of an array, as the film draws it, that an end on its edge is on;
+1. _SearchPlay replays a traced process's events: a party takes a way, is put off it, takes one it had before by its
+   serial alone, and a replay from an earlier event;
+2. _SearchPlay.segments tells each search the events hold, its parts and its buses' lanes, and one whose state another
+   process found (laid) from one searched;
+3. load_group reads the group's record as the step wrote it: each start's worth (starts/), the start chosen and the
+   starts' seconds, the pads a field walled in and their places, each bus's plan, what was drawn and read back; and
+   None for a run that is no bus step's;
+4. _lat_side names the side of a part, as the film draws it, that an end on its edge is on;
 5. spoken_parts / spoken_bus say a list of parts by kind and count, never reading more than two references aloud: a
    kind of one or two chips or connectors by name, the rest counted (eight capacitors, a resistor), mixed kinds joined
    as speech joins them, and a bus named for its parts by its chips and connectors with the rest summed up;
@@ -48,58 +47,42 @@ def write_events(path, ev):
             f.write(json.dumps(e) + '\n')
 
 
-ST = {'ref': 'U1', 'ni': 5, 'nj': 5, 'x0': 10.0, 'y0': 20.0, 'hx': 0.5, 'hy': 0.5, 'ptx': 1.0, 'pty': 1.0,
-      'pad_layer': 'F.Cu', 'layers': ['F.Cu', 'B.Cu'], 'free': {'F.Cu': []}, 'site_ok': [], 'balls': []}
+ST = {'ref': 'U1', 'X': [10.0 + 0.5 * i for i in range(5)], 'Y': [20.0 + 0.5 * j for j in range(5)], 'ptx': 1.0,
+      'pty': 1.0, 'pad_layer': 'F.Cu', 'layers': ['F.Cu', 'B.Cu'], 'free': {'F.Cu': []}, 'site_ok': [], 'balls': []}
 with tempfile.TemporaryDirectory() as td:
     # ---- 1. the replay
     p = os.path.join(td, 'a.jsonl')
     write_events(p, [
-        ['C', 'pair', 0, False],                                        # 0
-        ['A', 7, ST],                                                   # 1
-        ['P', 7, 'N1', 1, [[0, 1, 1, 0, 0, 1], None, 1.0]],             # 2  (a body, first seen)
-        ['P', 7, '#9.A1', 2, [[0, 2, 2, 0, 2, 0], None, 0.5]],          # 3  (another net's way)
-        ['D', 'N1', 0],                                                 # 4
-        ['R', 7, 'N1'],                                                 # 5
-        ['P', 7, 'N1', 3, [[0, 1, 1, 1, 1, 1, 1, 4, 1], [1, 1], 2.0]],  # 6
-        ['S', 7, [['N1', 1]], ['#9.A1']],                               # 7  (restored: N1 back on route 1, #9.A1 gone)
-        ['P', 7, '#9.A1', 2],                                           # 8  (put again by its serial alone)
-        ['C', 'pair_end', [0, 1.0, 0, 0.0]],                            # 9
+        ['B', 0, False, {'': ['N1', 'N2']}],                                      # 0
+        ['A', 0, ST],                                                             # 1
+        ['C', 'rounds'],                                                          # 2
+        ['P', 'N1', 0, [[0, 'N1', [0, 1, 1, 0, 0, 1], None]]],                    # 3  (its copper, first seen)
+        ['P', '#U1/(2, 2)', 1, [[0, '#U1/(2, 2)', [0, 2, 2, 0, 2, 1], [2, 1]]]],  # 4  (another party's)
+        ['R', 'N1'],                                                              # 5
+        ['P', 'N1', 2, [[0, 'N1', [0, 1, 1, 1, 1, 1, 1, 4, 1], [1, 1]]]],         # 6
+        ['R', 'N1'], ['P', 'N1', 0],                                              # 7 8  (its first way, by its serial)
+        ['Z', [0, 1.0, 0, 0.0]],                                                  # 9
     ])
-    pl = wm._LatPlay(p)
-    pl.to(3)
-    check(pl.m[7] == {'N1': 1}, 'the state before event 3: the one route put')
-    pl.to(6)
-    check(pl.m[7] == {'#9.A1': 2}, 'a rip takes the lane off')
-    pl.to(8)
-    check(pl.m[7] == {'N1': 1}, 'a restore puts routes back and takes the ones it does not hold off')
-    pl.to(9)
-    check(pl.m[7] == {'N1': 1, '#9.A1': 2} and pl.body[2][0] == [0, 2, 2, 0, 2, 0],
-          'a route put again by its serial alone stands on the body it was first put with')
-    pl.to(4)
-    check(pl.m[7] == {'N1': 1, '#9.A1': 2} and 3 in pl.body,
-          'a replay from an earlier event: the state as it stood then, every body kept')
-    # ---- 2. segments: a bus between two arrays, and a group's starts
-    sg = pl.segments()
-    check(len(sg) == 1 and sg[0]['start'] == 0 and (sg[0]['i0'], sg[0]['i1']) == (0, 9) and sg[0]['aids'] == [7]
-          and not sg[0]['laid'], 'a bus between two arrays: solve_pair\'s call to its return, its arrays')
+    pl = wm._SearchPlay(p)
+    check(pl.to(4) == {'N1': 0}, 'the state before event 4: the one way taken')
+    check(pl.to(6) == {'#U1/(2, 2)': 1}, 'a party put off its way')
+    check(pl.to(9) == {'N1': 0, '#U1/(2, 2)': 1} and pl.body[0] == [[0, 'N1', [0, 1, 1, 0, 0, 1], None]],
+          'a way taken again by its serial alone has the copper it was first told with')
+    check(pl.to(7) == {'N1': 2, '#U1/(2, 2)': 1}, 'a replay from an earlier event: the state as it stood then')
+    # ---- 2. the searches
     q = os.path.join(td, 'b.jsonl')
     write_events(q, [
-        ['C', 'solve', [0, 4], False, True],                            # 0
-        ['A', 1, dict(ST, ref='U1')], ['A', 2, dict(ST, ref='U2')],     # 1 2
-        ['D', 'N1', 0],                                                 # 3
-        ['L', '  START 0 (by name): (what must not be, vias + 2 x dips, crossings) (0, 9.5, 2)'],    # 4
-        ['D', 'N1', 0],                                                 # 5
-        ['L', '  START 4 (by rivers): (what must not be, vias + 2 x dips, crossings) (0, 8.0, 3)'],  # 6
-        ['C', 'solve_end'],                                             # 7
-        ['C', 'solve', [3], True, False],                               # 8
-        ['L', '  START 3 (by place across the trunk at the destination): (what must not be, vias + 2 x dips, '
-              'crossings) (0, 7.0, 1)  -- its state as its own process found it, put on the arrays here'],    # 9
-        ['C', 'solve_end'],                                             # 10
+        ['B', 1, False, {'U2': ['N1'], 'U3': ['N2']}], ['A', 0, ST], ['A', 1, dict(ST, ref='U2')],     # 0 1 2
+        ['P', 'N1', 0, []], ['Z', [0, 9.5, 2, 1.0]],                                                    # 3 4
+        ['B', 4, True, {'U2': ['N1'], 'U3': ['N2']}], ['A', 0, ST], ['Z', [0, 8.0, 3, 1.0]],            # 5 6 7
     ])
-    sg = wm._LatPlay(q).segments()
-    check([(s['start'], s['i0'], s['i1'], s['laid']) for s in sg] == [(0, 0, 4, False), (4, 4, 6, False), (3, 8, 9, True)],
-          'a group\'s starts: each up to its START line, the one put from its own process\'s state laid, not searched')
-    check(sg[1]['aids'] == [1, 2], 'a group\'s second start in one process: the arrays its process prepared once')
+    pl = wm._SearchPlay(q)
+    sg = pl.segments()
+    check([(x['start'], x['i0'], x['i1'], x['laid']) for x in sg] == [(1, 0, 4, False), (4, 5, 7, True)],
+          'each search from its start to its end; one put from another process\'s state is told apart')
+    check([st['ref'] for st in sg[0]['static'].values()] == ['U1', 'U2'] and sg[0]['buses'] == {'U2': ['N1'], 'U3': ['N2']},
+          'its parts, and each bus\'s lanes')
+    check(pl.to(7) == {}, 'a search begins with nobody standing')
     # ---- 3. the record
     g = os.path.join(td, 'G.bus', 'group')
     os.makedirs(os.path.join(g, 'starts'))
@@ -130,28 +113,24 @@ with tempfile.TemporaryDirectory() as td:
         '  drawn: 41 tracks, 10 vias -> shared_field.kicad_pcb',
         '  the field walls in 0 pad(s) later routes must reach  [0.2 s]',
         'group ends: 9 s in all -> group.json (the lattice)']) + '\n')
+    check(wm.load_group(td, {'src': 'U1', 'settings': {}}, None) is None, 'a run of no bus step: no group')
     G = wm.load_group(td, {'src': 'U1', 'settings': {'GROUP_ENDS': g}}, None)
-    check(G is not None and G.lattice, 'a group whose group.json says "the lattice\'s ends" (no checks.jsonl) is the lattice\'s')
-    check(G.starts == {0: [0, 9.5, 2, 1.0], 4: [0, 8.0, 3, 1.0], 1: [1, 12.0, 4, 1.0]} and G.start_proc == {0: 0, 4: 0, 1: 1},
-          'each start\'s worth and the process that searched it, from starts/')
+    check(G is not None and G.starts == {0: [0, 9.5, 2, 1.0], 4: [0, 8.0, 3, 1.0], 1: [1, 12.0, 4, 1.0]},
+          'each start\'s worth, from starts/')
     check((G.n_starts, G.at_once, G.chosen, G.starts_secs) == (3, 2, 4, 12.5), 'the starts, how many at once, the one '
           'chosen, their seconds')
     check(G.start_names == {0: 'by name', 1: 'by place across the trunk at the source', 4: 'by rivers'}, 'each start\'s name')
-    check(len(G.lays) == 2 and [L_['worth'] for L_ in G.lays] == [[0, 8.0, 3], [0, 7.5, 2]]
-          and G.lays[0]['walls'] and G.lays[0]['again'], 'each laying of the field, its worth, its walls and its laying again')
     check(G.walled == [{'ref': 'C1', 'pad': '2', 'net': '/P1V', 'what': 'the site(s) (11.50, 21.00) left to no other '
                         'net\'s via', 'sites': [(11.5, 21.0)]}], 'the pad the field walled in, its net and its site')
-    check(G.supply == {'U1': (10, 9, 0, 11, 0)} and G.bus_lines['U2']['two'] == 1 and G.bus_lines['U2']['with'] == 6,
-          'the supply balls and each bus\'s plan: the last laying\'s')
+    check(G.bus_lines['U2']['two'] == 1 and G.bus_lines['U2']['with'] == 6, 'each bus\'s plan: the last laying\'s')
     check(G.drawn == (41, 10) and G.read_back == (16, 16), 'what was drawn and read back: the last laying\'s')
-    check(G.secs_line == 'group ends: 9 s in all -> group.json (the lattice)', 'the group\'s seconds in all')
     # ---- 4. the side an end is on
     lat = type('L', (), {})()
-    lat.pt = lambda st, i, j: (st['x0'] + i * st['hx'], st['y0'] + j * st['hy'])
-    check([wm._lat_side(lat, ST, *n) for n in ((4, 2), (0, 2), (2, 0), (2, 4))] == ['right', 'left', 'top', 'bottom'],
+    lat.pt = lambda st, i, j: (st['X'][i], st['Y'][j])
+    check([wm._lat_side(lat, ST, lat.pt(ST, *n)) for n in ((4, 2), (0, 2), (2, 0), (2, 4))] == ['right', 'left', 'top', 'bottom'],
           'an end on the edge: the side it is on as drawn')
-    lat.pt = lambda st, i, j: (st['x0'] - (st['y0'] + j * st['hy']), st['x0'] + i * st['hx'])    # (a quarter turn)
-    check(wm._lat_side(lat, ST, 4, 2) == 'bottom', '...in a frame turned a quarter turn, the side it is drawn on')
+    lat.pt = lambda st, i, j: (-st['Y'][j], st['X'][i])            # (a quarter turn)
+    check(wm._lat_side(lat, ST, lat.pt(ST, 4, 2)) == 'bottom', '...in a frame turned a quarter turn, the side it is drawn on')
 
 # ---- 5. a list of parts said aloud
 sp = wm.spoken_parts

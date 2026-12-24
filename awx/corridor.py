@@ -74,190 +74,6 @@ def simplify(pts: Sequence[Pt], tol: float = 0.03) -> List[Pt]:
     return keep
 
 
-def point_before_end(pts: Sequence[Pt], back: float) -> Pt:
-    """The point `back` mm before the end of the polyline, along it."""
-    acc = 0.0
-    for a, b in zip(reversed(pts[:-1]), reversed(pts[1:])):
-        sl = math.hypot(b[0] - a[0], b[1] - a[1])
-        if acc + sl >= back:
-            u = (back - acc) / max(sl, 1e-12)
-            return (b[0] + u * (a[0] - b[0]), b[1] + u * (a[1] - b[1]))
-        acc += sl
-    return tuple(pts[0])
-
-
-def cluster_corridors(names: Sequence[str], paths, teeth, stubs,
-                      pad_clear, D: float = 4.0, log=None,
-                      spine_fn=None, dest_ref=None, centres=None,
-                      src_centres=None) -> List[List[str]]:
-    """Group nets into corridors.
-
-    Two nets share a corridor when their stub ends are on the same
-    destination array within `D` of each other and their taut paths
-    arrive from the same side of it -- single linkage, so a face of
-    stubs chains up whatever its length. A group is then
-    checked against the spine it would get: a member whose stub lies
-    past that spine's end, or whose tooth lies behind its start, is
-    kept only if its OWN lane can run that stretch without crossing a
-    pad field (a stub along the next face of the chip can: the lane
-    runs past the corner outside the array; a stub on the far face
-    cannot). The run is tried at the end's own offset and then stepped
-    OUTWARD from its array (`centres` / `src_centres`, the arrays'
-    centres per net) by a lane pitch at a time, up to a block's width:
-    a flank end never runs at its own offset -- the braid jogs it out
-    into a join or exit block first -- and at its own offset a flank
-    tooth one row further in grazes the array's outer pads (K28 SODT1,
-    0.06 mm from U1's outer row, split into a corridor of its own that
-    then collided with the main one; at K21 the same tooth passed
-    because the spine leaned 2 degrees the other way). The others are
-    split off and regroup among themselves. Nothing here names a face:
-    the test is whether one spine can serve every member."""
-    idx = {n: i for i, n in enumerate(names)}
-    parent = list(range(len(names)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    def union(a, b):
-        ra, rb = find(idx[a]), find(idx[b])
-        if ra != rb:
-            parent[ra] = rb
-    # the direction each net ARRIVES from, seen from its destination
-    # array's centre: its taut path 2 mm before the stub. Two stubs link
-    # when they are close and arrive from within 60 degrees of each
-    # other -- a face of stubs chains along, a corner is crossed in two
-    # or three links, the far face is never reached. (Rungs between the
-    # stubs themselves were tried first and clip the neighbouring pads
-    # of whatever row a stub exits along.)
-    appr = {nm: point_before_end(paths[nm], 2.0) for nm in names}
-    arr = {}
-    for nm in names:
-        c = centres[nm]
-        arr[nm] = _unit((appr[nm][0] - c[0], appr[nm][1] - c[1]))
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            if dest_ref[a] != dest_ref[b]:
-                continue
-            dist = math.hypot(stubs[a][0] - stubs[b][0], stubs[a][1] - stubs[b][1])
-            if dist > D:
-                continue
-            ang = _angle(arr[a], arr[b])
-            if ang <= 60.0:
-                union(a, b)
-            elif log and dist < 2.0:
-                log(f'  no link {a}-{b} ({dist:.2f} mm apart): arrive '
-                    f'{ang:.0f} deg apart')
-    groups: dict = {}
-    for n in names:
-        groups.setdefault(find(idx[n]), []).append(n)
-    todo = sorted(groups.values(), key=len, reverse=True)
-    out = []
-    while todo:
-        grp = todo.pop(0)
-        if len(grp) == 1:
-            out.append(grp)
-            continue
-        sp = spine_fn(grp)
-        keep, split = [], []
-        P0, d0 = sp.P[0], sp.d[0]
-        Pn, dn = sp.P[-1], sp.d[-1]
-
-        def run_clear(end, far, d, centre):
-            """Can a lane run from `end` to `far` (the stretch along
-            the spine direction `d`) -- at the end's own offset, or
-            jogged outward from the array centred at `centre` by up
-            to a block's width, the jog itself clear too."""
-            if pad_clear(end, far):
-                return True
-            if centre is None:
-                return False
-            nx, ny = end[0] - centre[0], end[1] - centre[1]
-            # the outward component across the spine direction
-            along = nx * d[0] + ny * d[1]
-            nx, ny = nx - along * d[0], ny - along * d[1]
-            h = math.hypot(nx, ny)
-            if h < 1e-9:
-                return False
-            nx, ny = nx / h, ny / h
-            for k in range(1, 4):
-                off = 0.35 * k
-                e2 = (end[0] + off * nx, end[1] + off * ny)
-                f2 = (far[0] + off * nx, far[1] + off * ny)
-                if pad_clear(end, e2) and pad_clear(e2, f2):
-                    return True
-            return False
-
-        def wrap_clear(end, d, centre):
-            """A stub on the array's FAR face. Its lane cannot run back
-            along the spine into the pad field, but it can arrive from
-            BEYOND the array: the bundle's outermost lane continues past
-            the far face and a leg turns in along that face to the stub
-            -- the human's homotopy for K35's SA9/SA13/SA8 (corridor 0's
-            outermost lanes round DU1's east corner), which a corridor
-            of their own, spined straight through the main bundle,
-            could only plan as fiction (all three refused in-band every
-            attempt, re-laid at last call; K41: three of the eight open
-            nets). Reachable when a short run FORWARD from the stub
-            (away from the array, a pitch to a block's width) is clear
-            and so is a leg from there, out across the array's width on
-            the side the stub is on (either side when it is centred)."""
-            if centre is None:
-                return False
-            nx, ny = end[0] - centre[0], end[1] - centre[1]
-            along = nx * d[0] + ny * d[1]
-            nx, ny = nx - along * d[0], ny - along * d[1]
-            h = math.hypot(nx, ny)
-            sides = [(nx / h, ny / h), (-nx / h, -ny / h)] if h > 1e-9 \
-                else [(-d[1], d[0]), (d[1], -d[0])]
-            for k in range(1, 4):
-                off = 0.35 * k
-                e2 = (end[0] + off * d[0], end[1] + off * d[1])
-                if not pad_clear(end, e2):
-                    continue
-                for (ox, oy) in sides:
-                    f2 = (e2[0] + 2 * D * ox, e2[1] + 2 * D * oy)
-                    if pad_clear(e2, f2):
-                        return True
-            return False
-
-        for nm in grp:
-            # how far past the spine's end the stub lies, and how far
-            # behind its start the tooth lies, along the spine; a member
-            # is reachable when its OWN lane can run that stretch
-            # without crossing a pad field (a stub one face round the
-            # corner reads as "past the end, through the chip"; a flank
-            # tooth reads as "behind the start, clear")
-            t_e = ((stubs[nm][0] - Pn[0]) * dn[0] + (stubs[nm][1] - Pn[1]) * dn[1])
-            t_0 = ((teeth[nm][0] - P0[0]) * d0[0] + (teeth[nm][1] - P0[1]) * d0[1])
-            ok = True
-            if t_e > 1.0:
-                back_pt = (stubs[nm][0] - t_e * dn[0], stubs[nm][1] - t_e * dn[1])
-                ok = run_clear(stubs[nm], back_pt, dn,
-                               (centres or {}).get(nm)) \
-                    or wrap_clear(stubs[nm], dn, (centres or {}).get(nm))
-            if ok and t_0 < -1.0:
-                fwd_pt = (teeth[nm][0] - t_0 * d0[0], teeth[nm][1] - t_0 * d0[1])
-                ok = run_clear(teeth[nm], fwd_pt, d0,
-                               (src_centres or {}).get(nm))
-            (keep if ok else split).append(nm)
-        if split and keep:
-            if log:
-                log(f'  corridor split: {split} cannot be reached by the '
-                    f'spine of {keep}')
-            out.append(keep)
-            # the split-off nets regroup among themselves by proximity
-            sub = cluster_corridors(split, paths, teeth, stubs, pad_clear, D,
-                                    spine_fn=spine_fn, dest_ref=dest_ref,
-                                    centres=centres, src_centres=src_centres)
-            todo = sorted(todo + sub, key=len, reverse=True)
-        else:
-            out.append(grp)
-    return sorted(out, key=len, reverse=True)
-
-
 # ---------------------------------------------------------------- the spine
 
 class Spine:
@@ -622,6 +438,27 @@ def crossing_in_order(order_a, order_b, side_a, side_b):
     return True
 
 
+def rows_met(met, near):
+    """THE ROWS OF ISLANDS A LANE MEETS: `met` {island: the layers the lane passes it on}, `near` {island: [(another, the layers both stand on)]} those
+    nearer each other than a lane's room -- [[islands]], each a row of two or more no lane passes through: joined through islands this lane meets, on a
+    layer it is on at one of the two. Joined through what it never comes to, or on layers it is not on, the copper on either side of its way was one row
+    -- round the place it starts at --, and the lane was held to one side of both"""
+    left, rows = set(met), []
+    while left:
+        row, todo = [], [min(left)]
+        left.discard(todo[0])
+        while todo:
+            a = todo.pop()
+            row.append(a)
+            for b, on in near.get(a, ()):
+                if b in left and on & (met[a] | met[b]):
+                    left.discard(b)
+                    todo.append(b)
+        if len(row) > 1:
+            rows.append(sorted(row))
+    return rows
+
+
 def push_along(along, lanes, side, order, cost, barred, holds, pushed, rounds=50):
     """THE GAPS ALONG THE LANES (whole_geo's static sides): two islands one after the other along the lanes, a then b,
     a lane passing them on two sides crosses between them, and the gap holds only the lanes that fit it at pitch.
@@ -746,15 +583,6 @@ def inside_rings(k0: int, k1: int, end: Optional[float], rings):
             continue
         out += [(k, sg, o0) for k in range(max(kh, k0 + 1), k1)]
     return out
-
-
-def _unit(v: Pt) -> Pt:
-    h = math.hypot(v[0], v[1])
-    return (v[0] / h, v[1] / h) if h > 1e-12 else (1.0, 0.0)
-
-
-def _angle(u: Pt, v: Pt) -> float:
-    return math.degrees(math.acos(max(-1.0, min(1.0, u[0] * v[0] + u[1] * v[1]))))
 
 
 def octo_hull(pts: Sequence[Pt], margin: float) -> List[Pt]:
