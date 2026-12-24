@@ -564,17 +564,12 @@ class CreatePlanesOptionsPanel(wx.Panel):
 
         self.SetSizer(sizer)
 
-    #: route_planes.py --via-place: the places a plan step's recorded command
-    #: says a via of a net is to stand ([(net, layer, x, y)]), seeds of that
-    #: layer's split. No control sets them -- a person does not type a via's
-    #: place -- only the plan executor, from the step (and resets them to none
-    #: before every step, reset_params_to_defaults).
-    via_places = ()
     #: route_planes.py --keep-copper: a plan step that pours round the board's copper and lays, bridges, cleans or
-    #: moves none (autoroute's pour after its bus step). Set by the plan executor alone, as via_places is.
+    #: moves none (autoroute's pour after its bus step). No control
+    #: sets it, only the plan executor, from the step (and resets it before every step, reset_params_to_defaults).
     keep_copper = False
     #: route_planes.py --local-layers: the layers a plan step pours LOCALLY -- no net the layer's sheet, each round its
-    #: own pads, vias and spines (autoroute's spare-layer pours). Set by the plan executor alone, as via_places is.
+    #: own pads, vias and spines (autoroute's spare-layer pours). Set by the plan executor alone, as keep_copper is.
     local_layers = ()
 
     #: route_planes.py --sheet-yields: the nets poured in one piece though they cut the background's sheet in two
@@ -588,7 +583,6 @@ class CreatePlanesOptionsPanel(wx.Panel):
     def get_config(self):
         """Get the configuration values."""
         return {
-            'via_places': list(self.via_places),
             'keep_copper': bool(self.keep_copper),
             'local_layers': list(self.local_layers),
             'sheet_yields': list(self.sheet_yields),
@@ -870,8 +864,7 @@ class PlanesTab(wx.Panel):
 
         config = self._build_mode_config()
         config['assignments'] = assignments
-        # (a plan step's via places and its keep-copper seed its own run alone: a run started by hand after it has none)
-        self.create_options.via_places = ()
+        # (a plan step's keep-copper and its layers are its own run's alone: a run started by hand after it has none)
         self.create_options.keep_copper = False
         self.create_options.local_layers = ()
         self.create_options.sheet_yields = ()
@@ -1162,7 +1155,6 @@ class PlanesTab(wx.Panel):
                 stitch_fence_pitch=config.get('stitch_fence_pitch'),
                 stitch_inset=config.get('stitch_inset'),
                 stitch_max_freq=config.get('stitch_max_freq'),
-                via_places=config.get('via_places') or None,
                 keep_copper=bool(config.get('keep_copper')),
                 local_layers=list(config.get('local_layers') or ()) or None,
                 sheet_yields=list(config.get('sheet_yields') or ()) or None,

@@ -47,10 +47,9 @@ PLAN_RESULT_SCHEMA = (
     '"stitch_inset": <mm>}} | '
     '{"action": "bus", "buses": ["<SRC:DEST, the --bus spec; DEST may be several '
     'parts joined by + (U4+U3); omit buses for the ones the step finds itself>", ...], '
-    '"params": {"rounds": <int>, "feedback_rounds": <int>, "fanout_track_width": <mm>, '
+    '"params": {"fanout_track_width": <mm>, '
     '"track_width": <mm>, "clearance_ceiling": <mm>, "via_size": <mm>, "via_drill": <mm>, '
-    '"hole_to_hole_clearance": <mm>, "round_edits": "<EDITS.json path>", '
-    '"pack": true|false}} | '
+    '"hole_to_hole_clearance": <mm>, "pack": true|false}} | '
     ']} '
     'In any step, params MAY additionally include ANY option shown on that '
     'tab or the shared options panel, keyed by its snake_case field name '
@@ -1227,11 +1226,6 @@ def apply_step_selection(step, dialog, all_steps=None):
         if not assignments:
             notes.append("route_planes: no valid assignments")
         tab.assignment_panel.set_assignments(assignments)
-        # (route_planes.py --via-place, repeated: the places its split seeds, as the recorded command gave them)
-        _po = getattr(tab, "create_options", None)
-        if _po is not None:
-            from route_planes import parse_via_place
-            _po.via_places = tuple(parse_via_place(v) for v in step.get("via_places") or ())
     elif action == "repair_planes":
         pass  # obsolete step (#562), skipped at run time -- nothing to set up
     elif action == "bus":

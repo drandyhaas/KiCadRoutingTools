@@ -52,37 +52,6 @@ def gap_tol():
     return min(GAP_TOL, r.fan_track + r.fan_clear)
 
 
-def move_sig(m):
-    """The identity of a menu move for the plan's feasibility ledger.
-
-    THE LEGS ARE PART OF THE IDENTITY (2026-09-17 review). Without them
-    this could not tell apart the very lanes `own_line` exists to create:
-    a via-in-pad climb's three lanes (straight, and one either side) all
-    reach the SAME exit point from the SAME site and differ only in the
-    copper between -- so all three hashed to one signature. Measured on
-    the bench's U1, 3216 of 11602 enumerated moves (28%) collapsed that
-    way, always in groups of three.
-
-    Legs are rounded to the same 2 dp as `exit_pt` and `site`, and are
-    derived from grid positions, so the identity is stable across
-    re-enumeration.
-    """
-    return (m.kind, m.direction, m.layer, round(m.exit_pt[0], 2),
-            round(m.exit_pt[1], 2),
-            (round(m.site[0], 2), round(m.site[1], 2)) if m.site else None,
-            tuple((round(a[0], 2), round(a[1], 2),
-                   round(b[0], 2), round(b[1], 2), L) for a, b, L in (m.legs or ())))
-
-
-def move_class(m):
-    """A menu move's CLASS: its signature without the site and legs, so every
-    leg variant of one exit is one. A destination berth the fanout did not
-    lay as asked is banned by class (fanout_from_plan.ban_moves): its
-    variants reach the same exit through the same neighbourhood, and the
-    engine refuses them for the same reason."""
-    return (m.kind, m.direction, m.layer, round(m.exit_pt[0], 2), round(m.exit_pt[1], 2))
-
-
 # The engine lays at these (realize's own generate_bga_fanout call); the
 # blocker census must use the SAME numbers or it names the wrong nets.
 # Defaults from rules.py, resolved per board by the stage that installs
@@ -109,76 +78,6 @@ def at_fan_track(tracks):
             t['width'] = FAN_TRACK
     return tracks
 FAN_CLEAR = _rules.active().fan_clear
-
-
-def _seg_point_dist(px, py, ax, ay, bx, by):
-    dx, dy = bx - ax, by - ay
-    L2 = dx * dx + dy * dy
-    if L2 < 1e-12:
-        return math.hypot(px - ax, py - ay)
-    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
-    return math.hypot(px - ax - t * dx, py - ay - t * dy)
-
-
-def _seg_seg_dist(a, b, c, d, n=12):
-    """Sampled segment-to-segment distance -- enough to decide whether two
-    escapes contend for the same room (this picks WHICH nets to re-fan, not
-    whether copper is legal; check_drc grades that)."""
-    best = 1e9
-    for i in range(n + 1):
-        t = i / n
-        px, py = a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])
-        best = min(best, _seg_point_dist(px, py, c[0], c[1], d[0], d[1]))
-        qx, qy = c[0] + t * (d[0] - c[0]), c[1] + t * (d[1] - c[1])
-        best = min(best, _seg_point_dist(qx, qy, a[0], a[1], b[0], b[1]))
-    return best
-
-
-def blockers_of(pcb, move, nid, byname, pool):
-    """The nets whose copper stands in the room `move` needs -- its legs on
-    their own layers, and its via site on EVERY layer (a barrel pierces
-    both). These are the escapes a one-net re-fan cannot touch, which is
-    why the engine degrades the ask instead of laying it: `_follow_plan`
-    can rip and re-lay a blocker, but only one that is IN THE SAME CALL
-    (K41 SA11: asked a dogbone under U1, laid `level 3 lost
-    ['face','gap','layer','kind'] = original`).
-
-    Returns (movable, pinned): nets of `pool` that may be re-fanned with
-    it, and blockers OUTSIDE the pool, which nothing in this chain can
-    move (the K35 climb was walled by SA14, a net not in the run)."""
-    id2nm = {v[0]: k for k, v in byname.items()}
-    legs = [(tuple(a), tuple(b), L) for (a, b, L) in (move.legs or ())]
-    site = tuple(move.site) if move.site else None
-    d_seg = FAN_TRACK / 2 + FAN_CLEAR + FAN_TRACK / 2
-    d_via = te.VIA_SIZE / 2 + FAN_CLEAR + FAN_TRACK / 2
-    d_vv = te.VIA_SIZE / 2 + FAN_CLEAR + te.VIA_SIZE / 2
-    hit = set()
-
-    def take(other_id):
-        if other_id and other_id != nid:
-            hit.add(other_id)
-    for sg in pcb.segments:
-        if sg.net_id == nid or not sg.net_id:
-            continue
-        a, b = (sg.start_x, sg.start_y), (sg.end_x, sg.end_y)
-        for (p, q, L) in legs:
-            if sg.layer == L and _seg_seg_dist(p, q, a, b) < d_seg + sg.width / 2:
-                take(sg.net_id)
-        if site is not None and _seg_point_dist(site[0], site[1], a[0], a[1],
-                                                b[0], b[1]) < d_via + sg.width / 2:
-            take(sg.net_id)          # the barrel pierces every layer
-    for v in pcb.vias:
-        if v.net_id == nid or not v.net_id:
-            continue
-        for (p, q, _L) in legs:
-            if _seg_point_dist(v.x, v.y, p[0], p[1], q[0], q[1]) < d_via + v.size / 2 - te.VIA_SIZE / 2:
-                take(v.net_id)
-        if site is not None and math.hypot(v.x - site[0], v.y - site[1]) < d_vv:
-            take(v.net_id)
-    names = {id2nm[i] for i in hit if i in id2nm}
-    movable = sorted(n for n in names if n in pool)
-    pinned = sorted(n for n in names if n not in pool)
-    return movable, pinned
 
 
 def full_move(m):
@@ -276,24 +175,6 @@ def measure_tooth(pcb, nm, pad, byname, dest_ref=None, which=None):
             'direction': face,
             'bearing': snap_dir(tooth[0] - pad.global_x, tooth[1] - pad.global_y),
             'site': ((round(vias[0].x, 3), round(vias[0].y, 3)) if vias else None)}
-
-
-def current_tooth(st, nm):
-    """The tooth AS IT STANDS on the board as a Move: what the engine laid,
-    read off the copper (measure_tooth). None for a net
-    without a source pad on the source array or without copper there."""
-    p = st['src_pad'].get(nm)
-    if p is None or p.component_ref != st['sref'] or st.get('escape'):
-        # (an ESCAPE state, escape_plan: no tooth is laid on its dog-boned base -- the ball's dog-bone is no tooth)
-        return None
-    g = measure_tooth(st['pcb'], nm, p, st['byname'])
-    # (any routing layer: on three, a tooth laid on In2.Cu read as no tooth at all -- 17 of the zynq LVDS bus's
-    # 47, each then re-chosen off the menu every pass and its copper outside the ends' conflicts)
-    if not g or g.get('direction') not in DIRS or g.get('layer') not in route_layers.layers():
-        return None
-    return em.Move(net=nm, kind=g['kind'], direction=g['direction'], layer=g['layer'],
-                   exit_pt=tuple(g['tooth']), vias=g['vias'], legs=[],
-                   site=(tuple(g['site']) if g.get('site') else None))
 
 
 def fmt(m):
@@ -463,7 +344,7 @@ def _violation_lines(out):
 
 
 def realize(board, src_choice, src_pad, byname, sref, out_path, log=print,
-            guard_names=(), free=(), strict=False, clean_base=False, exact_only=False):
+            free=()):
     """Strip the chosen nets' source copper, re-fan them in the asked
     faces, write `out_path`, audit every tooth. Returns a dict with the
     per-net audit, `ok` (laid) / `restored` (refused), and `rejected` (a
@@ -476,23 +357,11 @@ def realize(board, src_choice, src_pad, byname, sref, out_path, log=print,
     one-net re-fan cannot move them -- they are foreign copper to it --
     so the engine degrades the ask instead; inside one call
     `underpad._follow_plan` can rip and re-lay them around it. They are
-    NOT audited against an ask (they have none) and are excluded from the
-    drift guard, which is a guard on teeth nobody asked to move.
-    `strict`: cap the engine's degrade ladder at level 2, so a ball with
-    no berth on its asked face is left UNESCAPED (and so restored to its
-    original copper, reported) rather than dumped somewhere the plan
-    never asked for and audited as a near-miss. `exact_only`: no ladder at
-    all -- an asked tooth the engine cannot lay on its own legs is left as it
-    stood (restored), never laid some other way (the ends model's realize:
-    every tooth on the board then one it chose or one it had)."""
+    NOT audited against an ask (they have none)."""
     pcb = parse_kicad_pcb(board)
     n2n = {i: n.name for i, n in pcb.nets.items()}
     free = [nm for nm in dict.fromkeys(free) if nm not in src_choice]
     names = list(src_choice) + free
-    # the drift guard's BEFORE, read now, before any copper comes off (it
-    # used to parse the board a second time for an untouched copy)
-    others = [nm for nm in guard_names if nm not in names]
-    before = te.endpoints(pcb, others, byname) if others else {}
     # (each net's SOURCE end, told from the destination's by DEST: a bench fanned at both arrays has a free end at each,
     # and the first found was measured as the tooth -- the destination's not yet fanned, the source's alone stands)
     dest_ = awx_settings.get('DEST') or None
@@ -504,18 +373,10 @@ def realize(board, src_choice, src_pad, byname, sref, out_path, log=print,
     # no placement step follows this chain, so every foreign pad -- a
     # decoupling cap under the array included -- is one a via must clear.
     pcb._fanout_all_foreign_immovable = True
-    # (a bus's teeth asked by its ends model, exact_only: the ends keep each plane ball of the array a way down of its
-    # own -- whole_ends.plane_ways -- so the engine reserves no via in every plane ball's pad)
-    if exact_only:
-        pcb._fanout_plane_ways = True
     hints = {}
     for nm, m in src_choice.items():
         p = src_pad[nm]
         fm = full_move(m)
-        if strict:
-            fm['strict'] = True
-        if exact_only:
-            fm['exact_only'] = True
         hints[(round(p.global_x, 3), round(p.global_y, 3))] = fm
     # the `free` nets get NO hint on purpose: they are stripped so the
     # engine has their room to give, not so it reproduces their escapes
@@ -587,14 +448,7 @@ def realize(board, src_choice, src_pad, byname, sref, out_path, log=print,
     audit_d, counts = audit(src_choice, {n: achieved[n] for n in src_choice},
                             {n: original[n] for n in src_choice},
                             [n for n in ok if n in src_choice], log, 'source')
-    # the teeth NOT asked to move must not have moved (the engine re-fans
-    # only the stripped nets, but say so from the board, not from trust)
-    if others:
-        after = te.endpoints(pcb2, others, byname)
-        drift = [nm for nm in others if before[nm][0] != after[nm][0]]
-        log(f'  source realize: {len(others) - len(drift)}/{len(others)} unmoved '
-            f'teeth unchanged' + (f'; DRIFTED: {", ".join(drift)}' if drift else ''))
-    pairs = drc_pairs(out_path, nets=list(src_choice) if clean_base else None, keys=net_keys(byname))
+    pairs = drc_pairs(out_path, nets=None, keys=net_keys(byname))
     rejected = None
     if pairs:
         rejected = f'{len(pairs)} DRC pair(s) on the realized source board'

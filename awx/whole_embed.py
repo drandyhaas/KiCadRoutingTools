@@ -256,13 +256,15 @@ for ref_, fp_ in ctx.pcb.footprints.items():
         continue
     for p_ in fp_.pads:
         if p_.pad_type == 'np_thru_hole':
-            hx_ = hy_ = (p_.drill or 0) / 2 + board_rules.hole_track_clear(ctx.pcb, CL) - CL
+            hx_ = hy_ = (p_.drill or 0) / 2
             ls_ = frozenset(range(NL))
         else:
             hx_, hy_ = _pairs.pad_extent(p_.size_x / 2, p_.size_y / 2, _pairs.pad_tilt(p_), _pairs.pad_corner_radius(p_))
             ls_ = frozenset(range(NL)) if ((p_.drill or 0) > 0 or '*.Cu' in p_.layers) else \
                 frozenset(LI[L_] for L_ in p_.layers if L_ in LI)
         if ls_:
+            more_ = board_rules.pad_off(ctx.pcb, p_, CL)
+            hx_, hy_ = hx_ + more_, hy_ + more_
             FIXED.append((p_.global_x - hx_, p_.global_y - hy_, p_.global_x + hx_, p_.global_y + hy_, ls_,
                           f'{ref_}.{p_.pad_number}'))
 # ...and the copper that ends ON an array's box line -- every net's stub there, the bus's own lanes' too, and the vias

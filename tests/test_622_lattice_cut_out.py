@@ -11,9 +11,8 @@ such a ball left bare ships walled in. prepare names it a lane of its own (R.oth
 the array is found on the bare array before the bus's lanes and drawn with them:
 
 1. a ball with no via place on the bare array is named, under its net and pad ('#net.pad'), with its pad;
-2. a ball of the same kind with a via place is not; a POURED net's ball with its sites covered, and no ball of its
-   net diagonally beside it to hang on (prepare's hang), is named as well -- no drop to its pour stands beside it,
-   and its way out leads to a via beyond the array;
+2. a ball of the same kind with a via place is not; a POURED net's ball with its sites covered is named as well --
+   no drop to its pour stands beside it, and its way out leads to a via beyond the array;
 3. with CUT_OUT off nothing is named;
 4. its way out on the bare array: from its ball to the array's ring, on the pads' layer, with no via;
 5. that way stands on no via place another ball's item needs alone.
@@ -36,11 +35,6 @@ _rules.install(_rules.Rules(clearance=0.09, track=0.15, via_size=0.45, via_drill
                             source='test'))
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
-
-# (a poured ball with no via place is first given its drop to a via on its pour where one is in reach, as one is
-# under this fixture's pour: the drop is tests/test_622_lattice_drop_lane.py's; held off here, the stage tested here
-# meets the balls it met)
-FL.DROP = False
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 
 BAD, NCHK = [], [0]
@@ -49,8 +43,6 @@ RULES = {'clearance': 0.09, 'track': 0.15, 'via_size': 0.45, 'via_drill': 0.3, '
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 N, PITCH, X0, Y0 = 8, 0.8, 10.0, 10.0
 CUT, FREE, PLANE = 3 * N + 3, 3 * N + 5, 5 * N + 3      # (row 3 col 3: its four sites covered; row 3 col 5; row 5 col 3)
-# (the balls diagonally beside ball PLANE: none of its net, so nothing to hang it on)
-NOT_GND = {CUT, FREE} | {PLANE + a_ * N + c_ for a_ in (-1, 1) for c_ in (-1, 1)}
 
 
 def check(what, ok, got=None):
@@ -68,7 +60,7 @@ def board():
     net_of, k = {}, 0
     for i in range(N * N):
         r, c = divmod(i, N)
-        if i == PLANE or (i not in NOT_GND and (r + 2 * c) % 5 == 0):
+        if i == PLANE or (i not in (CUT, FREE) and (r + 2 * c) % 5 == 0):
             net_of[i] = 'GND'
         elif i not in (CUT, FREE) and k < 16 and 1 <= r < N - 1 and (r + c) % 2:
             net_of[i] = f'B{k}'

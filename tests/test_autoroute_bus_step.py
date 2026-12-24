@@ -22,8 +22,8 @@
    name, is named in the decision (left_open), not refused; a bus's own grade
    line, written before the group's buses are merged, is not read; a ball it
    reads walled in is said; a net's length rules flagged on that board are not a violation of the step's (the chain
-   without it tunes no length either), a copper violation beside them is. The command is the plan skill's: the step's
-   default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via;
+   without it tunes no length either), a copper violation beside them is. The command is the plan skill's:
+   --inproc, the chain's clearance ceiling and track, the bus's via;
    with --board-rules, bus_clearance's clearance and --escalation board, no ceiling.
 3b. `bus_clearance` on a board with a wider net class (flat_hierarchy: Default 0.2, Wide 0.4, four nets in
    it): the chain's clearance without --board-rules; with it, the widest class of a net with a pad on the
@@ -43,9 +43,8 @@
    decision; after a failed bus step every array is fanned out as usual, the
    decap step moves the parts by every array, the planes stay forbidden and no
    step runs with those settings. With planes in the plan, the poured board is
-   handed to the spread (spread_pours), then to the reshape (seed_pours) and, after a kept bus step only, the
-   planes are poured again round its copper (repour_after_bus, from the board
-   the bus step was handed); a failed bus step pours nothing again.
+   handed to the spread (spread_pours), and every other layer is poured once
+   the caps stand (pour_other_layers), a kept bus step's copper as it is.
 5. `bus_handoff` on real board files: an array with a new track end on one of
    its pads is served, one without is not, and the nets protected after and
    not before are the ones handed on.
@@ -275,7 +274,7 @@ def test_bus_step():
         expect(h is None and ch.cur == 'in' and ch.decisions[-1]['kept'] is False,
                "a failed step: not kept, the chain stays on the board before it")
         args = ch.calls[0][2]
-        want = ['--rounds', str(AP.routing_defaults.BUS_ROUNDS), '--inproc', '--clearance-ceiling', '0.09', '--track-width', '0.1',
+        want = ['--inproc', '--clearance-ceiling', '0.09', '--track-width', '0.1',
                 '--fanout-track-width', '0.1', '--via-size', '0.25', '--via-drill', '0.15']
         expect(args[:2] == ['{IN}', '{OUT}'] and args[2:] == want,
                f"the command is the plan skill's bus step ({args})")
@@ -508,32 +507,17 @@ def test_run_plan():
                and not [d for d in made[-1].decisions if d['tag'] == 'planes'],
                f"...and the planes stay forbidden, as planned ({plane_costs(fan)})")
 
-        # the planes step fed by the bus step: the poured board handed to the reshape; poured again round the bus
-        # step's copper after a kept bus step, from the board the step was handed, and not after a failed one
-        fed = []
-        saved_fed = (AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends, AP.pour_other_layers)
-        others = []
+        # the poured board handed to the spread, whatever comes of the bus step
+        fed, others = [], []
+        saved_fed = (AP.spread_pours, AP.pour_other_layers)
         AP.pour_other_layers = lambda ch_, a_, pour_, tag, keep_copper=False: others.append((ch_.cur, keep_copper)) and None
-        AP.spread_pours = lambda ch_, a_, out_, pour_: (fed.append(('spread', out_)), out_)[1]
-        AP.seed_pours = lambda ch_, a_, out_, pour_, supply=None: (fed.append(('reshape', out_)), out_)[1]
-        AP.repour_after_bus = lambda ch_, a_, pour_, pre_: fed.append(('again', pre_))
-        AP.repour_after_ends = lambda ch_, a_, pour_, pre_: fed.append(('ends', ch_.cur, pre_))
+        AP.spread_pours = lambda ch_, a_, out_, pour_: (fed.append(out_), out_)[1]
         try:
             a['planes'] = planes
             expect(planes, f"the bus board plans planes ({planes})")
-            made_fail = set()
-            _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
-            expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb'),
-                           ('ends', 'planes.kicad_pcb', 'in'), ('again', 'planes.kicad_pcb')],
-                   f"the poured board spread, then reshaped, poured again round the bus step's ends (from the board "
-                   f"the planes were poured from) before it, and again after the kept bus step from the board it was "
-                   f"handed ({fed})")
-            fed.clear()
-            made_fail = {'bus'}
-            _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
-            expect(fed == [('spread', 'planes.kicad_pcb'), ('reshape', 'planes.kicad_pcb'),
-                           ('ends', 'planes.kicad_pcb', 'in')],
-                   f"...and after a failed bus step nothing poured again ({fed})")
+            for made_fail in (set(), {'bus'}):
+                _quiet(AP.run_plan, 'in', 'out', a, '.', effort_factor=2.0)
+            expect(fed == ['planes.kicad_pcb'] * 2, f"the poured board spread ({fed})")
             # the layers no plane takes: poured after the fanouts and the caps, before the pairs -- round the bus step's
             # copper where there is some, none of it moved
             tags = [t_ for _k, t_, _a in made[-1].calls]
@@ -567,7 +551,7 @@ def test_run_plan():
             want = [-1.0 if l in grounds else 1.0 for l in a['layers']]
             expect([float(c) for c in handed[-1]] == want, f"...and without one: {handed[-1]}")
         finally:
-            (AP.spread_pours, AP.seed_pours, AP.repour_after_bus, AP.repour_after_ends, AP.pour_other_layers) = saved_fed
+            AP.spread_pours, AP.pour_other_layers = saved_fed
             a['planes'] = []
     finally:
         AP.Chain, AP.bus_handoff, AP.route_passes, AP._bus_net_key = saved

@@ -3,7 +3,7 @@ pin's lane from its pad to the lattice's boundary, there in the order and on a l
 destination without crossing another.
 
 The array is prepared, served and gated as a ball array is (lattice_ends.prepare, serve, settle, audit), and each lane
-is routed by lattice_ends.route under a price of its exit -- lattice_group's prices, as solve_array lays a source's
+is routed by lattice_ends.route under a price of its exit, as an array's lanes were laid one at a time before the one search: a source's
 lanes, with two that a row part's destinations ask otherwise:
 
   THE RUN BEYOND THE BOUNDARY. A lane leaves the boundary at its exit s and runs round it to where it is headed, its
@@ -1866,7 +1866,7 @@ class QfnLanes:
         return memo[k]
 
     def do(self, k, deep=0, inn=None):
-        """lane k laid again -- lattice_group.solve_array's do(): its cheapest way, the lanes it stands on moved and laid
+        """lane k laid again: its cheapest way, the lanes it stands on moved and laid
         again after it, every change through the one gate (FL.settle) -- True where it is out"""
         R = self.R
         name = self.name[k]
@@ -1920,7 +1920,7 @@ class QfnLanes:
 
     def lay(self, start=0, passes=4):
         """every lane laid from the array as prepared, in the order of start `start` (STARTS), then again in passes
-        while one moves, then the lanes not out repaired as solve_array repairs them; the state's worth"""
+        while one moves, then the lanes not out repaired; the state's worth"""
         R = self.R
         self.budget = [600]
         if start == 0:
@@ -1933,7 +1933,7 @@ class QfnLanes:
             order = [k for k in self.round_ if k not in self.keepers] + [k for k in self.round_ if k in self.keepers]
         self.order = order
         n0 = FL.N_ROUTE[0]
-        # (the other nets' ways first -- a rail's to its cap -- on the bare array, as solve_array lays them)
+        # (the other nets' ways first -- a rail's to its cap -- on the bare array)
         self._tick(0.0, 'laying: the rails\' ways first')
         self.walled0 = R.walled0 = [key for key in sorted(R.others) if key not in R.routes and not self.escape(key)]
         for i_, k in enumerate(order):
@@ -1958,7 +1958,7 @@ class QfnLanes:
             hist.append(self.est())
             if not moved:
                 break
-        # (the last repairs: a lane still in forced through the others, which are laid again -- solve_array's)
+        # (the last repairs: a lane still in forced through the others, which are laid again)
         for _rnd in range(3):
             gone = [k for k in self.lanes if self.name[k] not in R.routes]
             if not gone:
@@ -2011,7 +2011,7 @@ class QfnLanes:
                     elif not self.relay(self.key_of[m_]):
                         queue.append(self.key_of[m_])
         # (A LANE STILL IN, ITS NEIGHBOURHOOD LAID AGAIN WITH IT FIRST: the lanes near its ball taken off, it laid, then
-        # they -- kept where the state is worth more; solve_array's local repair of a leg)
+        # they -- kept where the state is worth more)
         for rnd in range(3):
             bad = [k for k in self.lanes if self.name[k] not in R.routes]
             if not bad:

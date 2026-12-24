@@ -405,54 +405,13 @@ def stands(peer, bus, ordr):
     return peer in ordr and bus in ordr and ordr.index(peer) < ordr.index(bus)
 
 
-def kept(pcb):
-    """WHAT THE GROUP'S ROW PARTS' SUPPLY PINS KEEP, told to the lanes: GROUP_ENDS/group.json's 'kept'
-    (route_bus.kept_ways, in the board's own frame) -- each pin's via place in it, as the ends keep it, a VIA of the
-    pin's own net; its way into the strip, a stroke a via wide on the pin's layer to the place behind it -- turned into
-    this bus's flow frame (ROUND_EDITS_TURN) and put on `pcb` as copper of the pin's net, its uuid marked ('kept-').
-    Every stage plans and lays round it as round any copper not its own: a lane keeps every layer's copper off the
-    place in the pin, and its vias and its tracks on the pin's layer off the way. No stage writes it -- the lay writes
-    only the copper it added (route_lanes.write) -- and the walls' tests read it as no copper of the pin's
-    (route_bus._kept_copper). The count"""
-    gd, tr = awx_settings.get('GROUP_ENDS'), awx_settings.get('ROUND_EDITS_TURN')
-    if not (gd and tr):
-        return 0
-    try:
-        rows = json.load(open(os.path.join(gd, 'group.json'))).get('kept') or []
-    except (OSError, ValueError):
-        return 0
-    if not rows:
-        return 0
-    from kicad_parser import Segment, Via
-    import rules as _rules
-    q, cx, cy = tr.split(',')
-    q, cx, cy = int(float(q)), float(cx), float(cy)
-    by = {n.name: i for i, n in pcb.nets.items() if n.name}
-    cu = list(pcb.board_info.copper_layers)
-    n_ = 0
-    for row in rows:
-        nid = by.get(row['net'])
-        if nid is None:
-            continue
-        if row['kind'] == 'place':
-            p = _turn(tuple(row['at']), q, cx, cy)
-            pcb.vias.append(Via(x=p[0], y=p[1], size=float(row['size']),
-                                drill=min(_rules.active().via_drill, float(row['size']) / 2.0),
-                                layers=[cu[0], cu[-1]], net_id=nid, uuid=f'kept-v{n_}'))
-        else:
-            a, b = _turn(tuple(row['start']), q, cx, cy), _turn(tuple(row['end']), q, cx, cy)
-            pcb.segments.append(Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
-                                        width=float(row['width']), layer=row['layer'], net_id=nid, uuid=f'kept-{n_}'))
-        n_ += 1
-    return n_
-
-
-def foreign(pcb):
+def foreign(pcb, every=False):
     """every other bus's published lanes put on `pcb` (this bus's flow frame) as copper of their own nets; the count.
     Only under JOINT_FOREIGN: 'all' every other bus's, 'finished' only a bus's whose whole route has ended (its laid
     copper final: a round's first solve, which the coupled solve builds again, and the coupled solve itself -- the buses
     still routing are coupled there, not copper). Under a standing order (`stands`) a bus's PLANNED lanes are copper
-    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus"""
+    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus. `every`: each
+    bus's plan, whatever the order -- to a move of copper that is no bus's own, which they all planned round where it stood"""
     me = _me()
     mode = awx_settings.get('JOINT_FOREIGN')
     if me is None or mode not in ('all', 'finished'):
@@ -499,7 +458,7 @@ def foreign(pcb):
         except (OSError, ValueError):
             continue
         bench = doc.get('bench') or {}
-        plan = {} if ordr and not doc.get('laid') and not stands(f[:-len('.json')], bus, ordr) else doc
+        plan = {} if ordr and not every and not doc.get('laid') and not stands(f[:-len('.json')], bus, ordr) else doc
         for row in (plan.get('pieces') or []) + (bench.get('pieces') or []):
             x0, y0, x1, y1, L, ln = row[:6]
             nid = by.get(ln) if ln in by else by.get(base.get(ln))

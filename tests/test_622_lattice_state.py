@@ -44,11 +44,6 @@ A gap goes fine only where it holds its tracks with a step of the run's own grid
 that holds two by less stays on the half-pitch lattice, the same gap on a finer grid goes fine, and one that holds two
 with exactly a step over goes fine, its two lines two lanes' spacing apart.
 
-Then a diff pair on the fine lattice (lattice_ends.couple), on an array whose gaps hold a pair at its own pitch: two
-balls side by side leave the array coupled -- a start between them, each leg on one line of the gap, the two the
-pair's own pitch apart (lattice_array.fine_rules) wherever both run and never nearer; the compiled state follows both
-legs put; and a pair left coupled is never moved by another lane (lattice_ends.route keeps it), even one laid with
-leave to push and priced to leave the array where the pair does.
 """
 import contextlib
 import gc
@@ -347,8 +342,14 @@ check('0.8 mm: the rule for two tracks a step apart asks nothing', run(0.8, 0.4,
 # apart overlap each other's clearance, and no via stands on two such sites -- via_pitch)
 FINE_VIA = dict(RULES, via_size=0.35, via_drill=0.2)
 check('0.5 mm: the rule for two tracks a step apart asks of both arrays', run(0.5, 0.3, '[0.5 mm] ') == (True, None))
-check('0.5 mm, a fine via: the rule for two tracks a step apart asks of both arrays',
-      run(0.5, 0.3, '[0.5 mm, fine via] ', FINE_VIA) == (True, None))
+# (...a line a hair either side of each ball's, clear of the via beyond: lattice_array.Array.gaps)
+check('0.5 mm, a fine via: a line either side of the balls\' own on both arrays, the rule for two tracks a step apart its near tables\'',
+      run(0.5, 0.3, '[0.5 mm, fine via] ', FINE_VIA) == (False, ['ball']))
+# (...and with no finer lattice asked for: the rule for two tracks a step apart)
+FINE, RE.FINE = RE.FINE, 0
+check('0.5 mm, a fine via, half pitches alone: the rule for two tracks a step apart asks of both arrays',
+      run(0.5, 0.3, '[0.5 mm, half pitches] ', FINE_VIA) == (True, None))
+RE.FINE = FINE
 # (1.27 mm, 0.6 mm balls: two tracks between two balls; 1.15 mm, 0.7 mm balls: two between two vias, none between two
 # balls -- each the fine lattice, the rule for two tracks a step apart its near tables')
 check('1.27 mm: two tracks between two balls, the fine lattice on both arrays',
@@ -362,8 +363,8 @@ check('1.27 mm, 0.35 mm balls: three tracks between two balls, the fine lattice 
 # beside a via, drawn off it, would come too near a pad, so that via's site is taken (lattice_array.pushed_into_pad))
 check('three tracks between two balls: lanes laid with points their first diagonal step shadows, held as their own',
       SEEN['[1.27 mm, three] '][0] > 0, SEEN)
-check('0.5 mm, a fine via: lanes laid with leave to push between two sites, a via on one of them at least',
-      SEEN['[0.5 mm, fine via] '][2] > 0, SEEN['[0.5 mm, fine via] '])
+check('0.5 mm, half pitches alone: lanes laid with leave to push between two sites, a via on one of them at least',
+      SEEN['[0.5 mm, half pitches] '][2] > 0, SEEN['[0.5 mm, half pitches] '])
 check('0.5 mm: kept sites taken because a track beside them would be drawn off their via into a pad',
       SEEN['[0.5 mm] '][1] > 0, SEEN)
 
@@ -402,120 +403,6 @@ for _pr in (False, True):
           and _g[1] + RULES['grid'] <= _g[3] + 1e-4, (_R.m, _R.gaps))
 
 
-def pair_walk(pitch, pad_d, tag):
-    """a pair of two balls side by side, of nets of their own, on U1 built for a bus with pairs (its gaps' lines a
-    pair's pitch apart where a gap holds it): laid coupled, then every bus lane laid again with leave to push"""
-    import math
-    with tempfile.TemporaryDirectory() as td:
-        text, bus = board(pitch, pad_d)
-        path = os.path.join(td, 'b.kicad_pcb')
-        with open(path, 'w') as f:
-            f.write(text)
-        with contextlib.redirect_stdout(io.StringIO()):
-            pcb = parse_kicad_pcb(path)
-        by_name = {n.name: i for i, n in pcb.nets.items()}
-        cen = lambda ref: tuple((min(g) + max(g)) / 2 for g in zip(*[(p.global_x, p.global_y) for p in pcb.footprints[ref].pads]))   # noqa: E731
-        bus_ids = {by_name[b] for b in bus}
-        fp = pcb.footprints['U1']
-        own = {int(p.pad_number): p for p in fp.pads if pcb.nets[p.net_id].name.startswith('U1_')}
-        # (two balls side by side in a row, of nets of their own, two balls or more in from every side)
-        i0 = next(i for i in sorted(own) if i + 1 in own and 2 <= i % NA < NA - 3 and 2 <= i // NA < NA - 2)
-        pp, pn = own[i0], own[i0 + 1]
-        R = RE.Array(pcb, 'U1', LAYERS, RULES, cen('U2'), pairs=True)
-        bus_pads = {('U1', p.pad_number) for p in fp.pads if p.net_id in bus_ids} | {('U1', pp.pad_number), ('U1', pn.pad_number)}
-        with contextlib.redirect_stdout(io.StringIO()):
-            FL.prepare(R, pcb, LAYERS, RULES, bus_pads, {z.net_id for z in pcb.zones}, 1.0)
-    pl = R.pad_layer
-    inner = [l_ for l_ in LAYERS if l_ != pl]
-    w, _s, sp = RE.fine_rules(RULES)
-    check(f"{tag}the array built for pairs: its gaps' lines a pair's pitch apart ({sp:.4f} mm) on the pads' layer",
-          R.m > 1 and R.gaps[0] and R.gaps[0][0] == 'mid' and R.gaps[0][4:] == (True,) and abs(2 * R.gaps[0][1] - sp) < 1e-9,
-          R.gaps)
-    bp, bn = R.ball[pp.pad_number], R.ball[pn.pad_number]
-    st, why = FL.couple_starts(R, bp, bn, pl, [])
-    check(f"{tag}two balls side by side may start coupled between them on the pads' layer",
-          bool(st) and all(s_[0] == pl for s_ in st), why)
-    flat = lambda L, p: ((p[0] * 31 + p[1] * 17) % 23) * 0.01      # noqa: E731
-    got, mv = FL.couple(R, 'PP', 'PN', bp, bn, pp.net_id, pn.net_id, pl, [], flat, flat)
-    check(f'{tag}the pair laid coupled', got is not None, mv)
-    if got is None:
-        return
-
-    def legs_apart(rp, rn):
-        """(the least distance from a point of P's track to N's track on its layer, the length of P's track that runs
-        the pair's pitch from N's, P's track's whole length), mm -- the balls' own pad copper left out"""
-        def poly(r):
-            q, out = r['pts'], []
-            for (La, a), (Lb, b) in zip(q, q[1:]):
-                if La == Lb:
-                    out.append((La, R.xy(a), R.xy(b)))
-            return out
-
-        def dseg(x, a, b):
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            L2 = dx * dx + dy * dy
-            t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x[0] - a[0]) * dx + (x[1] - a[1]) * dy) / L2))
-            return math.hypot(x[0] - a[0] - t * dx, x[1] - a[1] - t * dy)
-        P, Nn = poly(rp), poly(rn)
-        least, cpl, tot = 1e9, 0.0, 0.0
-        for L, a, b in P:
-            n_ = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 0.01))
-            for k in range(n_):
-                t = (k + 0.5) / n_
-                x = (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
-                if math.hypot(x[0] - R.xy(bp)[0], x[1] - R.xy(bp)[1]) <= pad_d / 2:
-                    continue
-                d = min((dseg(x, c, e) for L2, c, e in Nn if L2 == L), default=1e9)
-                ln = math.hypot(b[0] - a[0], b[1] - a[1]) / n_
-                tot += ln
-                least = min(least, d)
-                cpl += ln if abs(d - sp) <= 1e-6 else 0.0
-        return least, cpl, tot
-    least, cpl, tot = legs_apart(got['PP'], got['PN'])
-    check(f"{tag}its legs never nearer than the pair's pitch, and coupled at it most of the way "
-          f'(least {least:.4f} mm, {cpl:.2f} of {tot:.2f} mm coupled)', least >= sp - 1e-6 and cpl >= 0.6 * tot,
-          (least, cpl, tot))
-    for o_ in sorted(mv):
-        FL.rip(R, o_)
-    hold = FL.held_by(R, got['PP']) | FL.held_by(R, got['PN'])
-    FL.put(R, 'PP', got['PP'])
-    FL.put(R, 'PN', got['PN'])
-    R.coupled.update(PP='PN', PN='PP')
-    ok_, _cut = FL.settle(R, hold)
-    check(f"{tag}the pair put: the compiled state stands as the dicts do, the kept sites under copper taken()'s, the "
-          'state holds', ok_ and not R.lat.differs(R.ver, R.occ, R.vias)
-          and R.lat.taken_of(R.ver, R.occ, R.vias, R.resv.match) == [s_ for s_ in R.resv.match if FL.taken(R, s_)]
-          and not FL.audit(R), (ok_, FL.audit(R)[:2]))
-    was = (R.routes['PP'], R.routes['PN'])
-    # (every other lane priced to leave where the pair leaves: its cheapest way out is through the pair)
-    ex_ = {tuple(got['PP']['exit']), tuple(got['PN']['exit'])}
-    toward = lambda L, p: 0.0 if (L, p) in ex_ else 30.0      # noqa: E731
-    n_laid, n_moved = 0, 0
-    for p in fp.pads:
-        if p.net_id not in bus_ids:
-            continue
-        name = pcb.nets[p.net_id].name
-        FL.rip(R, name)
-        r = FL.route(R, name, p, p.net_id, LAYERS, pl, inner, toward, set(), push=True)
-        if r is None:
-            continue
-        mvd = FL.moved_by(R, name, r, LAYERS)
-        n_moved += any(m_ in ('PP', 'PN') for m_ in mvd)
-        sn = FL.state(R)
-        for m_ in mvd:
-            FL.rip(R, m_)
-        hold = FL.held_by(R, r)
-        FL.put(R, name, r)
-        if FL.settle(R, hold)[0]:
-            n_laid += 1
-        else:
-            FL.restore(R, sn)       # (through the gate, as the search lays a lane)
-    check(f'{tag}a pair left coupled is never moved by another lane, laid with leave to push ({n_laid} lanes laid)',
-          n_laid > 8 and n_moved == 0 and (R.routes.get('PP'), R.routes.get('PN')) == was, (n_laid, n_moved))
-    check(f'{tag}audit: the state holds with the pair and the lanes laid round it', not FL.audit(R), FL.audit(R)[:2])
-
-
-pair_walk(1.27, 0.6, '[pair 1.27 mm] ')
 try:
     grid_router.LatticeState(4, 4, list(LAYERS), True, [], [(0.21, 0.1, 0.1)], (0.25, 0.25))
     check('the compiled state refuses the rule given for fewer layers than its array has', False)

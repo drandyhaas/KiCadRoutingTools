@@ -103,14 +103,13 @@ Three things to know before you trust its output:
 
   The suite image's self-skips have different reasons, so read each
   `SKIP:` line rather than assuming:
-  - **No KiCad.** Nine would be recovered by giving the suite image KiCad:
-    `test_910_fill_for_delivery`, the two `test_1279_*_pcbnew` tests,
-    `test_1450_chamfered_pad_pcbnew` and `test_repour_after_bus_fill` (each
-    wants KiCad's bundled python), and three that run a pcbnew/wx half under
+  - **No KiCad.** Eight would be recovered by giving the suite image KiCad:
+    `test_910_fill_for_delivery`, the two `test_1279_*_pcbnew` tests and
+    `test_1450_chamfered_pad_pcbnew` (each wants KiCad's bundled python), and three that run a pcbnew/wx half under
     KiCad's python and self-skip without one (found reviewing #1272: such a
     half used to print a skip and pass, so it ran nowhere):
     `test_505_min_connection_clamp`, `test_505_gui_half_runs` and
-    `test_engine_kwarg_parity_launch`. A ninth needs kicad-cli rather than
+    `test_engine_kwarg_parity_launch`. An eighth needs kicad-cli rather than
     KiCad's python: `test_1449_inrun_edge_floor` routes on every host, but
     its oracle half -- KiCad's refill at the pinned edge -- runs only with
     kicad-cli, and without it the file exits 77 (#1643).

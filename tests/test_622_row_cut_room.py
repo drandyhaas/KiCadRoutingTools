@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """A row part's ring cut chosen by ROOM first, crossings second (awx/whole_frame.py: build's cut with no ends-model
-cut, room_cut, ring_over, ring_census, Group.cut_order).
+cut, room_cut, ring_over, ring_room, Group.cut_order; the count itself: tests/test_622_round_room.py).
 
   python3 tests/test_622_row_cut_room.py
 
-A bus to a row part has no cut from the ends model (the lattice hands a row part none): the frame takes the group's
+A bus to a row part has no cut from its ends (a row part's lattice hands none): the frame takes the group's
 own. Taken on crossings alone, the cut can send the lanes round the side where the part stands against the board's
 edge, along a strip with no room for them, where the other way round has room. On a board of its own -- a source of
-eight pins in a column, a QFN 8 mm east of it with the board's edge 0.5 mm past its east berths, four routing layers,
+eight pins in a column, a QFN 8 mm east of it with the board's edge 0.5 mm past its east pads, four routing layers,
 eight lanes from the source's pins to the QFN's south pins, the source's pins in the reverse of the berths' order
 along that face -- this pins:
 
@@ -15,11 +15,11 @@ along that face -- this pins:
    berths and the one round its north, and on crossings alone (Group.cut_order's first) most lanes go round the north
    and down the strip along the edge;
 2. ring_over: that cut's rings overfill the strip (lanes over, in lane pitches, past its room on all four layers), and
-   the cut that takes every lane round the south fits;
+   the cut that takes every lane round the south fits; a strip that holds them is not called over;
 3. build takes the cut that fits (room first): every lane round the south, the frame's cut_room saying no lane over;
 4. ...the fewest crossings among the cuts that fit: with the board's edge far off every cut fits, and build takes the
    crossings' own;
-5. a cut the ends model hands the frame (the sidecar's point) is taken as it is, room or not;
+5. a cut the ends hand the frame (the sidecar's point) is taken as it is, room or not;
 6. ONE PLAN, ONE FRAME: the room is read off where the via ends stand, and a plan's via ends are then moved onto its
    layers (the relayer), so the solve says its frame's cut (the plan's 'dcut'), the bench relayed from the plan
    carries it in its sidecar with the plan's lanes (whole_route.keep_frame_cut), and build takes it for those lanes
@@ -27,6 +27,7 @@ along that face -- this pins:
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -35,7 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 os.environ.pop('AWX_RULES', None)
-os.environ.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', DEST='U3', BRAID_EXACT_PAGES='0')
+os.environ.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', DEST='U3')
 for k_ in ('BENCH', 'NETS', 'FEEDBACK', 'INCREMENTAL', 'STAGE_CACHE', 'TAUT_MEMO', 'GROUP_ENDS', 'ENDS_CAPTURE',
            'FANOUT_NETS', 'ENDS_BLOCKED', 'JOINT_FOREIGN'):
     os.environ.pop(k_, None)
@@ -47,7 +48,9 @@ try:
     import braid as bd  # noqa: E402
     import whole_ctx  # noqa: E402
     import whole_frame as wf  # noqa: E402
+    import awx_settings  # noqa: E402
     from kicad_parser import parse_kicad_pcb  # noqa: E402
+    from kicad_writer import add_tracks_and_vias_to_pcb  # noqa: E402
 except ImportError as exc:
     print('SKIP: %s' % exc)
     sys.exit(77)
@@ -66,6 +69,7 @@ def check(what, got, want=True):
 K = 8                                   # lanes
 SRC_X, SRC_Y0, SRC_P = 0.0, 0.0, 0.8    # the source's pins: a column at x 0, every 0.8 mm
 QX, QY = 9.0, 2.8                       # the QFN's centre
+TIGHT = QX + 2.45 + 0.45 + 0.5          # the board's edge half a millimetre past the QFN's east pads: one lane's room a layer
 ORDER = [K - 1] + list(range(K - 1))   # lane k leaves the source's pin ORDER[k]: the westmost berth's lane last
 
 
@@ -111,7 +115,7 @@ def board(edge_x):
 
 def bench(edge_x, cut=None, frame_cut=None):
     """the frame's bench on the board with its east edge at `edge_x`: each lane's tooth 0.4 mm east of its source pin,
-    its berth 0.35 mm south of its QFN pin's outer end, both stubs on F.Cu (a cut the ends model hands the frame:
+    its berth 0.35 mm south of its QFN pin's outer end, both stubs on F.Cu (a cut the ends hand the frame:
     `cut`, its point; the cut of the plan the bench was relayed from: `frame_cut`, the sidecar's)"""
     text, lanes = board(edge_x)
     td = tempfile.mkdtemp()
@@ -135,9 +139,12 @@ def bench(edge_x, cut=None, frame_cut=None):
         plan['dest_cut'] = ['P', float(cut[0]), float(cut[1])]
     if frame_cut is not None:
         plan['frame_cut'] = frame_cut
+    laid = os.path.join(td, 'fo.kicad_pcb')
+    json.dump(plan, open(os.path.join(td, 'fo.plan.json'), 'w'))
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        ctx = whole_ctx.candidate(pcb, lanes, 'U3', plan, tracks, cfg=bd.run_config(pcb, path), board=path)
-    return ctx
+        add_tracks_and_vias_to_pcb(path, laid, tracks, [], [], net_id_to_name={i: n_.name for i, n_ in pcb.nets.items()})
+        with awx_settings.given({**awx_settings.environ(), 'BENCH': laid, 'NETS': ','.join(lanes), 'DEST': 'U3'}):
+            return whole_ctx.plan()[0]
 
 
 def frame(ctx, **kw):
@@ -148,7 +155,7 @@ def frame(ctx, **kw):
 def main():
     import collections
     S = lambda F_: collections.Counter(F_.cls.values()).get('S', 0)       # noqa: E731  (lanes round the south)
-    tight = bench(QX + 2.45 + 0.45 + 0.35 + 0.5)
+    tight = bench(TIGHT)
     F = frame(tight)
     G = F.group
     check('1. the QFN is a group of one', G is not None)
@@ -175,6 +182,9 @@ def main():
         if south:
             check('2. ...and its rings fit', wf.ring_over(tight, frame(tight, _cut=south[0])), 0)
         check('3. ...its cut_room: no lane over', (getattr(F, 'cut_room', None) or (None,))[0], 0)
+        wide = bench(TIGHT + 0.35)
+        check('2. ...and the same strip 0.35 mm wider, two lanes\' room a layer for its seven, is not over',
+              wf.ring_over(wide, frame(wide, _cut=s0)), 0)
     roomy = bench(QX + 12.0)
     Fr = frame(roomy)
     lr = sorted(Fr.M, key=lambda n: (wf.perim_s(Fr.tooth[n], Fr.SB, None), Fr.M.index(n)))
@@ -182,8 +192,8 @@ def main():
     check('4. the edge far off: the crossings\' own cut', round(Fr.dcut, 6), round(sr, 6))
     if rule:
         check('4. ...measured once, no lane over', getattr(Fr, 'cut_room', None), (0, xr, 1))
-    Fp = frame(bench(QX + 2.45 + 0.45 + 0.35 + 0.5, cut=G.pt(s0)))
-    check('5. the ends model\'s cut is taken as it is: most lanes round the north', S(Fp) < K // 2)
+    Fp = frame(bench(TIGHT, cut=G.pt(s0)))
+    check('5. the ends\' cut is taken as it is: most lanes round the north', S(Fp) < K // 2)
     check('5. ...and nothing measured', getattr(Fp, 'cut_room', None), None)
     # 6. one plan, one frame
     import json
@@ -194,11 +204,10 @@ def main():
     check('6. the solve has a plan on the roomy board', J is not None)
     if J is not None:
         check('6. the plan says its frame\'s cut', J.get('dcut'), float(Fr.dcut))
-    tight_x = QX + 2.45 + 0.45 + 0.35 + 0.5
-    Fk = frame(bench(tight_x, frame_cut={'lanes': sorted(F.M), 's': s0}))
+    Fk = frame(bench(TIGHT, frame_cut={'lanes': sorted(F.M), 's': s0}))
     check('6. the carried cut is taken for its lanes: most lanes round the north', S(Fk) < K // 2)
     check('6. ...the cut itself, nothing measured', (Fk.dcut, getattr(Fk, 'cut_room', None)), (s0, None))
-    Fo = frame(bench(tight_x, frame_cut={'lanes': sorted(F.M)[:-1], 's': s0}))
+    Fo = frame(bench(TIGHT, frame_cut={'lanes': sorted(F.M)[:-1], 's': s0}))
     check('6. a cut carried for other lanes is not this frame\'s: measured, every lane round the south',
           (S(Fo), (getattr(Fo, 'cut_room', None) or (None,))[0]), (K, 0))
     td = tempfile.mkdtemp()
@@ -220,7 +229,7 @@ def main():
         print('FAIL:', '; '.join(BAD))
         return 1
     print('PASS: a row part\'s ring cut by room first -- the crossings\' cut overfilling the strip along the board\'s '
-          'edge loses to the one with room, the crossings\' own where every cut fits, an ends model\'s cut as handed, '
+          'edge loses to the one with room, the crossings\' own where every cut fits, the ends\' cut as handed, '
           'and a relayed bench framed at its plan\'s cut')
     return 0
 

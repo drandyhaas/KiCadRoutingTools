@@ -1424,26 +1424,6 @@ def _reach_and_sheet(dom, raw_cells, anchors_by_net, routes, zone_polygon, min_t
     return out
 
 
-def _via_places_on(via_places, layer):
-    """create_plane's via_places [(net, layer, x, y)] on `layer`: {net: [(x, y)]}"""
-    out = {}
-    for net, lyr, x, y in via_places or ():
-        if lyr == layer:
-            out.setdefault(net, []).append((float(x), float(y)))
-    return out
-
-
-def parse_via_place(spec):
-    """`--via-place` NET:LAYER:X,Y as create_plane's via_places entry (net, layer, x, y). The net is everything before
-    the last two fields: a net's name may hold a colon, a layer's never does"""
-    try:
-        net, layer, xy = spec.rsplit(':', 2)
-        x, y = (float(v) for v in xy.split(','))
-    except ValueError:
-        raise SystemExit(f"--via-place {spec!r}: expected NET:LAYER:X,Y")
-    return net, layer, x, y
-
-
 def _generate_multinet_layer_zones(
     layer: str,
     nets_on_layer: List[str],
@@ -1463,7 +1443,6 @@ def _generate_multinet_layer_zones(
     priority_offset: int = 0,
     served_elsewhere: frozenset = frozenset(),
     background_from: frozenset = frozenset(),
-    via_places: Optional[Dict[str, List[Tuple[float, float]]]] = None,
     local: bool = False,
     sheet_yields: frozenset = frozenset()
 ) -> Tuple[List[str], List[str], List[Dict]]:
@@ -1494,10 +1473,6 @@ def _generate_multinet_layer_zones(
             is KEPT, so a newly poured net is a region above the kept pours,
             never a whole-layer sheet that buries them). Empty: every net
             with seeds is a candidate.
-        via_places: {net name: [(x, y)]} on this layer -- places where a via of
-            the net is to stand (create_plane's via_places): each joins its
-            net's spines and seeds as a virtual via does, so the net's share
-            and reach take it in.
         local: a layer of LOCAL pours (create_plane's local_layers): no net is
             the layer's sheet, each keeps only its reach -- the octagons round
             its groups of seeds and the corridors of its spines -- and the
@@ -1668,16 +1643,10 @@ def _generate_multinet_layer_zones(
     # virtual vias -- the pads whose drop the route step lays (create_plane) -- and pads with copper on this layer
     # join the spine
     _dv = getattr(pcb_data, '_deferred_pad_seeds', None) or {}
-    # (...and the places a caller says a via of the net is to stand, via_places: virtual vias of the same kind)
-    _vp = {net_name_to_id[n]: [tuple(q) for q in pts] for n, pts in (via_places or {}).items()
-           if n in net_name_to_id and n in nets_with_seeds}
-    for _nid, _pts in _vp.items():
-        print(f"  Net '{pcb_data.nets[_nid].name}': {len(_pts)} via place(s) on {layer} join its spines as virtual vias: "
-              + ', '.join(f'({x:.3f}, {y:.3f})' for x, y in _pts))
     for net_name in nets_with_seeds:
         _nid = net_name_to_id[net_name]
         _have = vias_by_net_set.setdefault(_nid, set())
-        _add = [p for p in list(_dv.get(_nid, ())) + list(_vp.get(_nid, ())) + list(pads_on_layer_by_net.get(_nid, ()))
+        _add = [p for p in list(_dv.get(_nid, ())) + list(pads_on_layer_by_net.get(_nid, ()))
                 if p not in _have and not (_off_board_test is not None and _off_board_test(*p))]
         _add = list(dict.fromkeys(_add))
         if _add:
@@ -1685,7 +1654,7 @@ def _generate_multinet_layer_zones(
             _have.update(_add)
             if net_name not in nets_with_vias:
                 nets_with_vias.append(net_name)
-            _virt = set(_dv.get(_nid, ())) | set(_vp.get(_nid, ()))
+            _virt = set(_dv.get(_nid, ()))
             _nv = sum(1 for p in _add if p in _virt)
             print(f"  Net '{net_name}': {_nv} virtual via(s) and {len(_add) - _nv} pad(s) on {layer} join its "
                   f"spines")
@@ -3472,7 +3441,6 @@ def create_plane(
     stitch_fence_pitch: Optional[float] = None,
     stitch_inset: Optional[float] = None,
     stitch_max_freq: Optional[float] = None,
-    via_places: Optional[List[Tuple[str, str, float, float]]] = None,
     keep_copper: bool = False,
     local_layers: Optional[List[str]] = None,
     sheet_yields: Optional[List[str]] = None,
@@ -3513,19 +3481,13 @@ def create_plane(
             net and pad boundaries; on cancel the function returns early with
             the work done so far -- a cancelling caller should DISCARD the
             partial results (the GUI does).
-        via_places: [(net name, layer, x, y)]: places where a via of the net
-            is to stand on a layer several nets share -- each a virtual via of
-            the net in that layer's split (a point of its spines and a
-            partition seed, as a deferred pad is), so the net's region reaches
-            it. A caller that knows where the consumer of the pour will drop
-            its vias (autoroute: the bus step's supply test) says so here.
         keep_copper: the board's copper is another step's: pour round it and
             lay, bridge, clean or move none -- no thermal via array, no stitch
             via, no teardrop, no soft-joint bridge (and, in main, no plane-copper
             cleanup, castellated retract or GND return via). The pours are
             split round that copper as the split reads any board's: its vias
             seed their nets, its tracks keep the spines off. autoroute pours
-            again so after its bus step.
+            so after a kept bus step.
 
     Returns:
         return_results=False (CLI): the 3-tuple
@@ -4310,10 +4272,6 @@ def create_plane(
     # emitted: regions above the kept pours (priority_offset), never a second
     # pour of a kept net and never a whole-layer sheet over a kept one.
     _created_pairs = {(n, l) for n, l, c in zip(net_names, plane_layers, should_create_zones) if c}
-    for _vn, _vl, _vx, _vy in via_places or ():
-        if len((layer_nets or {}).get(_vl, ())) < 2 or _vn not in layer_nets[_vl]:
-            print(f"  Warning: via place {_vn} on {_vl} ({_vx:.3f}, {_vy:.3f}): not a net of a layer several nets "
-                  f"share in this run -- no split to seed, ignored")
     if layer_nets:
         for layer, nets_on_layer in layer_nets.items():
             _kept_here = [n for n in nets_on_layer if (n, layer) not in _created_pairs]
@@ -4364,7 +4322,6 @@ def create_plane(
                         if any(n in ns for lyr, ns in layer_nets.items() if lyr != layer)
                         or any(z.net_name == n and z.layer != layer for z in (pcb_data.zones or []))),
                     background_from=frozenset(_kept_here),
-                    via_places=_via_places_on(via_places, layer),
                     local=layer in (local_layers or ()),
                     sheet_yields=frozenset(sheet_yields or ())
                 )
@@ -4853,12 +4810,6 @@ Examples:
              "the board's stackup (FR-4 4.5 if the board has none), "
              "overriding --stitch-pitch. The fence pitch follows unless "
              "--stitch-fence-pitch is given.")
-    parser.add_argument("--via-place", action="append", default=[], metavar="NET:LAYER:X,Y",
-        help="A place where a via of NET is to stand, on a LAYER several nets "
-             "share (repeatable): a virtual via of NET in that layer's split -- "
-             "a point of its spines and a partition seed, as a deferred pad "
-             "is -- so its region reaches the place. autoroute passes the "
-             "places its bus step's supply test names.")
     parser.add_argument("--local-layers", nargs="+", default=[], metavar="LAYER",
                         help="Layers of LOCAL pours: no net is the layer's sheet; each net is poured only round its "
                              "own pads, vias and spines (its reach), and the rest of the layer is left bare")
@@ -4875,8 +4826,8 @@ Examples:
         help="The board's copper is another step's: pour round it and lay, "
              "bridge, clean or move none -- no thermal via array, stitch via, "
              "teardrop, soft-joint bridge, plane-copper cleanup, castellated "
-             "retract or GND return via. autoroute pours so again after its "
-             "bus step.")
+             "retract or GND return via. autoroute pours so after a kept bus "
+             "step.")
     parser.add_argument("--stitch-edge-fence", action="store_true",
         help="Board-edge via fence: a row of stitching vias tracking the "
              "board outline(s) (EMI guard ring). Same net rule and site "
@@ -5101,7 +5052,6 @@ Examples:
         stitch_fence_pitch=args.stitch_fence_pitch,
         stitch_inset=args.stitch_inset,
         stitch_max_freq=args.stitch_max_freq,
-        via_places=[parse_via_place(v) for v in args.via_place],
         keep_copper=args.keep_copper,
         local_layers=args.local_layers,
         sheet_yields=args.sheet_yields,

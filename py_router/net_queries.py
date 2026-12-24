@@ -12,8 +12,9 @@ import difflib
 import functools
 import fnmatch
 import re
+from collections import defaultdict
 from dataclasses import dataclass
-from typing import List, Optional, Tuple, Dict, Set, Union
+from typing import Iterable, List, Optional, Sequence, Tuple, Dict, Set, Union
 
 
 def split_net_patterns(patterns: List[str],
@@ -3801,6 +3802,107 @@ def matches_diff_pair_patterns(net_name: str, base_name: str, patterns: List[str
                                  base_name, base_name.rsplit('/', 1)[-1])):
             return True
     return False
+
+
+def _leg_readings(name: str) -> List[Tuple[Tuple[str, ...], str]]:
+    """Every way ``name`` reads as a pair's leg: [(its other tokens, 'P' or 'N')], for a P or an N that is a token
+    of its own, or the last letter of one after a digit (``L5P``), anywhere in the name; or a + or a - at its end."""
+    end = {'+': 'P', '-': 'N'}.get(name[-1:])
+    toks = [t for t in re.split(r'[^A-Za-z0-9]+', name) if t]
+    out = [(tuple(toks), end)] if end else []
+    for i, t in enumerate(toks):
+        u = t.upper()
+        if u in ('P', 'N'):
+            out.append((tuple(toks[:i] + toks[i + 1:]), u))
+        elif len(u) > 1 and u[-1] in 'PN' and u[-2].isdigit():
+            out.append((tuple(toks[:i] + [t[:-1]] + toks[i + 1:]), u[-1]))
+    return out
+
+
+def class_pairs(nets_of_class: Dict[str, Sequence[str]]) -> Dict[str, List[Tuple[str, str]]]:
+    """THE DIFFERENTIAL PAIRS A PROJECT DECLARES BY NET CLASS: {class: [(P net, N net)]} for each class of
+    ``nets_of_class`` {class: its nets' names} WHOSE NETS ARE ALL LEGS OF COUPLES, each with one mate in the class.
+
+    A net name that carries its P or N inside (``IO_L10_P_35``: a bank's pin, its polarity one the chip can use or
+    not) says nothing by itself: of 436 boards that have such couples outside such a class not one draws them as pairs,
+    where a class holds nothing else the designer has said so, and its width and gap are the pair's. Mates are two
+    names that differ in the polarity alone, or in one more word in one of them (``IO_L19_P_35`` and
+    ``IO_L19_N_VREF_35``). A class with one net that has no mate, or more than one, declares none."""
+    def within(a, b):
+        it = iter(b)
+        return all(t in it for t in a)
+    out = {}
+    for cls, names in nets_of_class.items():
+        names = sorted(set(names))
+        reads = {n: _leg_readings(n) for n in names}
+        if len(names) < 2 or len(names) % 2 or not all(reads.values()):
+            continue
+        exact = defaultdict(set)
+        for n in names:
+            for toks, pol in reads[n]:
+                exact[toks, pol].add(n)
+        other = {'P': 'N', 'N': 'P'}
+        mates, alone = {}, []
+        for n in names:
+            got = {(m, pol) for toks, pol in reads[n] for m in exact.get((toks, other[pol]), ()) if m != n}
+            if len(got) == 1:
+                mates[n] = next(iter(got))
+            elif got:
+                break
+            else:
+                alone.append(n)
+        else:
+            for n in alone:             # (one word more in one of the two: among those the plain reading leaves alone)
+                got = {(m, pol) for toks, pol in reads[n] for m in alone if m != n for t2, p2 in reads[m]
+                       if p2 != pol and abs(len(t2) - len(toks)) == 1 and (within(toks, t2) or within(t2, toks))}
+                if len(got) != 1:
+                    break
+                mates[n] = next(iter(got))
+        if len(mates) == len(names) and all(mates[m][0] == n for n, (m, _p) in mates.items()):
+            out[cls] = sorted((n, m) for n, (m, pol) in mates.items() if pol == 'P')
+    return out
+
+
+def board_class_pairs(pcb_path: str, net_names: Iterable[str], design_rules=None) -> List[Dict]:
+    """class_pairs of the board at ``pcb_path``, by its project's net classes: [{'p', 'n', 'class', 'width', 'gap'}],
+    the width and the gap those the class gives a pair (``diff_pair_width``, else its track width; ``diff_pair_gap``;
+    mm, None where it gives none). [] with no project or no class of pairs. The Default class declares nothing.
+
+    ...AND THE PAIRS BY THEIR NAMES (extract_diff_pair_base) in a named class that holds other nets too -- a memory byte's
+    strobe among its data --, where that class gives a pair a width and a gap of its own: neither what the Default class
+    has nor the 0.2 / 0.25 mm KiCad fills in ({..., 'named': True})"""
+    from list_nets import read_design_rules, resolve_net_class
+    try:
+        dr = design_rules if design_rules is not None else read_design_rules(pcb_path)
+    except Exception:
+        return []
+    classes = (dr or {}).get('classes') or {}
+    if not classes:
+        return []
+    by = defaultdict(list)
+    for n in net_names:
+        if n:
+            by[resolve_net_class(n, dr)].append(n)
+    by.pop('Default', None)
+    out = []
+    for cls, prs in sorted(class_pairs(by).items()):
+        c = classes.get(cls) or {}
+        num = lambda k: float(c[k]) if isinstance(c.get(k), (int, float)) and c[k] > 0 else None       # noqa: E731
+        out += [{'p': p, 'n': n, 'class': cls, 'width': num('diff_pair_width') or num('track_width'), 'gap': num('diff_pair_gap')} for p, n in prs]
+    had = {g['class'] for g in out}
+    pair_of = lambda c: (c.get('diff_pair_width'), c.get('diff_pair_gap'))       # noqa: E731
+    for cls, names in sorted(by.items()):
+        w, g = pair_of(classes.get(cls) or {})
+        if cls in had or not w or not g or (w, g) in ((0.2, 0.25), pair_of(classes.get('Default') or {})):
+            continue
+        legs = defaultdict(dict)
+        for n in names:
+            got = extract_diff_pair_base(n)
+            if got:
+                legs[got[0], got[2]][got[1]] = n
+        out += [{'p': two[True], 'n': two[False], 'class': cls, 'width': float(w), 'gap': float(g), 'named': True}
+                for _k, two in sorted(legs.items()) if len(two) == 2]
+    return out
 
 
 def find_differential_pairs(pcb_data: PCBData, patterns: List[str]) -> Dict[str, DiffPairNet]:

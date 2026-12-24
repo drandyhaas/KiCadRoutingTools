@@ -139,7 +139,7 @@ try:
         def virtual_vias_of(self, later):
             return []
 
-        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
             calls.append((nm, free, slack))
             if not free:
                 return None

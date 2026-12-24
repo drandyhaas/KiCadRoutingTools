@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""baseline_render.py OUT.png NETS LABEL=BOARD ... [--cols 2] [--no-others] -- boards of one rung drawn alike in a grid,
-for baseline_bench.py's comparisons (and the paper's figure of them): the rung's nets (NETS: N1,N2,.. or a file of them)
+"""baseline_render.py OUT.png NETS LABEL=BOARD ... [--cols 2] [--no-others] -- boards of one bus drawn alike in a grid,
+to compare them by eye: the nets (NETS: N1,N2,.. or a file of them)
 with F red, B blue, a differential pair's legs orange and every via the SAME marker (its drawn size differs between
 routers); every other net's tracks and vias grey -- the obstacles, to see that each router kept off them
-(--no-others leaves them out). One view for every panel: the rung's copper on all the boards, a millimetre round it."""
+(--no-others leaves them out). One view for every panel: the bus's copper on all the boards, a millimetre round it."""
 KRT_TOOL = {'scope': [], 'kind': 'instrument'}   # #937: a research tool (awx), catalogued, shown at no door
 
 import argparse

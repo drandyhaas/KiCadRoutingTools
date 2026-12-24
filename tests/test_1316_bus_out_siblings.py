@@ -57,7 +57,7 @@ def test_route_bus_out_keeps_the_rules_file():
             f.write(DRU)
         out = os.path.join(tmp, 'bus', 'syn_bus.kicad_pcb')
         r = subprocess.run([sys.executable, '-B', '-X', 'utf8', os.path.join(ROOT, 'awx', 'route_bus.py'),
-                            src, out, '--rounds', '1', '--inproc', '--bus', 'SU1:SD1',
+                            src, out, '--inproc', '--bus', 'SU1:SD1',
                             '--clearance-ceiling', '0.1', '--track-width', '0.1',
                             '--via-size', '0.35', '--via-drill', '0.15'],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)

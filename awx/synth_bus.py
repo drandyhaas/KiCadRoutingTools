@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """synth_bus.py -- generated bus articles with KNOWN ANSWERS (#622).
 
-Every number in this campaign comes from ONE bench (`fb_t2q_fresh`, an H3
-to a DDR3) graded against ONE human layout, so the ladder sees
-a comparison but never an OPTIMUM. This writes bus
+A real board's bus is graded against its human layout: a comparison,
+never an OPTIMUM. This writes bus
 problems whose optimum is known by construction, so "how far off is the
 plan" becomes a number rather than a ranking.
 
@@ -15,9 +14,8 @@ What it writes: a 2-layer `.kicad_pcb` with two BGA arrays (`SU1` source,
 `SD1` destination) facing each other across a channel, K two-pad nets
 between them in a chosen PIN PATTERN, optional foreign parts, and a
 sidecar `<stem>.truth.json` carrying the planted permutation and the
-optimum computed from it. `make_bench.py` then prepares it for the chain
-exactly as it prepares a corpus pair (source fanned out, DRC floor
-stamped, coherent ladder written).
+optimum computed from it. `step` routes it with the bus step, as any
+board is routed (route_bus.py --src SU1 --dest SD1).
 
 THE TRUTH MODEL, and what it is exact for
 -----------------------------------------
@@ -88,10 +86,14 @@ from __future__ import annotations
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import math
 import os
+import re
+import subprocess
 import sys
 
 # JEDEC ball rows: the alphabet without I, O, Q, S, X, Z (they read as
@@ -288,6 +290,47 @@ def optimum(ids, edges, tooth_layer=None, berth_layer=None):
         b = sum(price(n, 'B.Cu') for n in p0) + sum(price(n, 'F.Cu') for n in p1)
         tot += min(a, b)
     return tot, comps, 'exact (min over the proper 2-colourings)'
+
+
+# the step's sizes on a generated board: the H3 board's own rules, that its balls and its channel are laid out for
+STEP_SIZES = ('--clearance', '0.1', '--track-width', '0.127', '--fanout-track-width', '0.1', '--via-size', '0.25',
+              '--via-drill', '0.15')
+
+
+def step(raw, d, src='SU1', dest='SD1', env=None, timeout=None):
+    """THE BUS STEP on the generated board `raw`, its one bus named, everything it writes in directory `d` (log
+    D/run.log): (its exit, {name: value} of what is on the board it hands on -- k, open, drc, walled, vias, copper, round,
+    and router, the nets of its pairs the router laid on the group's board --, the bus's own run directory). None for the
+    values where it graded nothing"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out, env = os.path.join(d, 'out.kicad_pcb'), dict(os.environ, **(env or {}))
+    with open(os.path.join(d, 'run.log'), 'w') as fh:
+        try:
+            rc = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(here, 'route_bus.py'), raw, out, '--src', src,
+                                 '--dest', dest, '--keep-work', *STEP_SIZES], stdout=fh, stderr=subprocess.STDOUT, cwd=here,
+                                env=env, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            fh.write(f'\nTIMEOUT after {timeout} s\n')
+            return -1, None, None
+    log = open(os.path.join(d, 'run.log')).read()
+    run = os.path.join(d, 'out.bus', f'{src}-{dest}.bus', 'solo', dest, 'bus.bus', 'run')
+    end = re.findall(r'on the board: (\d+) bus net\(s\) open of (\d+)(?: \([^)]*\))?'
+                     r'(?:, (\d+) router bus net\(s\) open of (\d+)(?: \([^)]*\))?)?, drc (\d+) .*?walled (\d+)', log)
+    bus = re.findall(r'-- BUS \S+ K=\d+ round=(\d+) ', log)
+    if not end or not bus or not os.path.isfile(out):
+        return rc, None, run
+    # (its vias and copper off the board itself: the step's own line counts the lanes', and a pair the router laid has
+    # its own)
+    sys.path.insert(0, os.path.join(here, '..', 'py_router'))
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(out)
+    mine = {i for i, n in pcb.nets.items() if {src, dest} <= {p.component_ref for p in n.pads}}
+    a, k, r, rk, drc, walled = end[-1]
+    return rc, dict(open=int(a) + int(r or 0), k=int(k), router=int(rk or 0), drc=int(drc), walled=int(walled),
+                    round=int(bus[-1]), vias=sum(v.net_id in mine for v in pcb.vias),
+                    copper=round(sum(math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y) for s_ in pcb.segments
+                                     if s_.net_id in mine))), run
 
 
 def layer_names(NL):
@@ -1372,124 +1415,6 @@ def cap_survey(seeds=5, ks=(8, 10, 12, 14, 16, 20, 24, 32), cap=2):
     return 0
 
 
-def plan_pool(order_src, order_dst, tooth_layer=None, berth_layer=None,
-              n=400, seed=0, swims=(2.0, 3.0, 6.0, 20.0, 100.0)):
-    """Distinct model-feasible plans: lane id -> 'F.Cu' | 'B.Cu' | 'swim'.
-
-    Random walks in source order (each lane takes a uniformly random legal
-    option) give the spread; the model's optimum at each price in `swims`
-    is added so the pool always contains the points a solver would actually
-    reach. Deterministic in `seed`."""
-    import random
-    rng = random.Random(seed * 104729 + len(order_src))
-    rd = {nm: i + 1 for i, nm in enumerate(order_dst)}
-    out = {}
-    for _ in range(n):
-        a = b = 0
-        plan = {}
-        for nm in order_src:
-            v = rd[nm]
-            opts = ['swim'] + (['F.Cu'] if v > a else []) + (['B.Cu'] if v > b else [])
-            pick = rng.choice(opts)
-            if pick == 'F.Cu':
-                a = v
-            elif pick == 'B.Cu':
-                b = v
-            plan[nm] = pick
-        out[tuple(sorted(plan.items()))] = plan
-    for sp in swims:
-        m = pages_model(order_src, order_dst, tooth_layer, berth_layer, swim=sp)
-        out[tuple(sorted(m['page'].items()))] = m['page']
-    return list(out.values())
-
-
-def plan_objective(plan, tooth_layer=None, berth_layer=None,
-                   swim=100.0, mismatch=1.0):
-    """The two-page model's objective for one plan, in vias, with the ends fixed.
-
-    That is the whole of it on a peripheral bus: the per-net berth and tooth
-    terms are constant when the ends cannot move, so what the solver is
-    ranking by is the end-mismatch price plus the swimmers."""
-    tl, bl = tooth_layer or {}, berth_layer or {}
-    tot = 0.0
-    for nm, page in plan.items():
-        if page == 'swim':
-            tot += swim
-            continue
-        tot += mismatch * ((0 if tl.get(nm, 'F.Cu') == page else 1) +
-                           (0 if bl.get(nm, 'F.Cu') == page else 1))
-    return tot
-
-
-def spearman(xs, ys):
-    """Rank correlation, average ranks for ties. None when either side is
-    constant -- a constant column has no ranking to agree with, and
-    reporting 0 for it would read as "uncorrelated" when it is "undefined"."""
-    def ranks(v):
-        order = sorted(range(len(v)), key=lambda i: v[i])
-        r = [0.0] * len(v)
-        i = 0
-        while i < len(order):
-            j = i
-            while j + 1 < len(order) and v[order[j + 1]] == v[order[i]]:
-                j += 1
-            avg = (i + j) / 2.0 + 1
-            for k in range(i, j + 1):
-                r[order[k]] = avg
-            i = j + 1
-        return r
-    if len(xs) < 2 or len(set(xs)) < 2 or len(set(ys)) < 2:
-        return None
-    rx, ry = ranks(xs), ranks(ys)
-    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
-    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
-    dx = sum((a - mx) ** 2 for a in rx) ** 0.5
-    dy = sum((b - my) ** 2 for b in ry) ** 0.5
-    return None if not dx or not dy else num / (dx * dy)
-
-
-def judge_report(ids, s, d, order_src, order_dst, tooth_layer=None,
-                 berth_layer=None, n=400, seed=0, swims=(2.0, 3.0, 6.0, 20.0, 100.0),
-                 cap=22):
-    """For each candidate swim price: how well does the objective at that
-    price rank the pool against the TRUE cost of each plan, and what does
-    the plan it would choose really cost?"""
-    pool = plan_pool(order_src, order_dst, tooth_layer, berth_layer,
-                     n=n, seed=seed, swims=swims)
-    truth, keep = [], []
-    for plan in pool:
-        fixed = {nm: l for nm, l in plan.items() if l != 'swim'}
-        v, _how = exact_dp(ids, s, d, tooth_layer=tooth_layer,
-                           berth_layer=berth_layer, fixed=fixed, cap=cap)
-        if v is not None:
-            truth.append(v)
-            keep.append(plan)
-    if not keep:
-        return None
-    best_true = min(truth)
-    rows = []
-    for sp in swims:
-        objs = [plan_objective(p, tooth_layer, berth_layer, swim=sp) for p in keep]
-        # the plan the objective would choose, and what it really costs --
-        # ties broken by the WORST truth, because a solver picking among
-        # equal-objective plans gives no guarantee about which it returns
-        lo = min(objs)
-        tied = [t for o, t in zip(objs, truth) if o == lo]
-        chosen = max(tied)
-        rows.append({'swim': sp, 'rho': spearman(objs, truth),
-                     'chosen': chosen, 'regret': chosen - best_true,
-                     'ties': len(tied),
-                     # THE number: among the plans this objective cannot
-                     # tell apart, how far apart are they really? A solver
-                     # returns one of them and no search can prefer the
-                     # right one, so this is the floor on what solving this
-                     # objective can guarantee -- and it is why proving
-                     # optimality moved the routed board by twelve vias.
-                     'tie_spread': max(tied) - min(tied),
-                     'tie_best': min(tied)})
-    return {'pool': len(keep), 'best_true': best_true, 'rows': rows}
-
-
 # --- the board --------------------------------------------------------------
 
 INNER_LAYERS = '\t\t(4 "In1.Cu" signal)\n\t\t(6 "In2.Cu" signal)\n'
@@ -2282,29 +2207,6 @@ def main(argv=None):
     ap.add_argument('--self-test', action='store_true',
                     help='check the truth sources against each other on '
                          'every pattern and exit')
-    ap.add_argument('--judge', action='store_true',
-                    help='score the PLANNER\'S OBJECTIVE against the truth on '
-                         'generated cases and exit -- no board, no chain, '
-                         'seconds. For each candidate swim price: the rank '
-                         'correlation between the objective and the real cost '
-                         'of the plan, and the REGRET and DEGENERACY of the '
-                         'plan that objective would choose')
-    ap.add_argument('--judge-k', default='10,12,15,18',
-                    help='bus widths for --judge')
-    ap.add_argument('--judge-swims', default='2,3,6,20,100',
-                    help='swim prices to score, in vias')
-    ap.add_argument('--judge-pool', type=int, default=250,
-                    help='plans sampled per case')
-    ap.add_argument('--judge-jitter', type=float, default=0.30,
-                    help='perturb the end positions by this much (in lane '
-                         'pitches) before scoring, so no two pairs cross at '
-                         'the same point. 0 uses the article exactly as drawn '
-                         '-- which on a REGULAR one is degenerate: `reversed` '
-                         'crosses every pair at the midpoint, so the crossing '
-                         'ORDER is crossing_events\' tie-break rather than a '
-                         'fact, and a spread read off it is partly an artifact '
-                         '(measured at K=10: 14 vias degenerate, 6..12 across '
-                         'jitter seeds). Non-zero is the honest default')
     a = ap.parse_args(argv)
     if a.escape_survey:
         return escape_move_survey()
@@ -2312,8 +2214,6 @@ def main(argv=None):
         return cap_survey(seeds=a.cap_survey_seeds)
     if a.self_test:
         return self_test()
-    if a.judge:
-        return judge_main(a)
     if not a.out:
         ap.error('an output path is required (or use --self-test)')
     out = a.out if a.out.endswith('.kicad_pcb') else a.out + '.kicad_pcb'
@@ -2334,164 +2234,6 @@ def main(argv=None):
              f' -- OBSTACLE {truth["obstacle"]["w"]}x{truth["obstacle"]["h"]} mm, '
              f'{truth["obstacle"]["room_above"]}/{truth["obstacle"]["room_below"]} mm '
              f'of room past it'))
-    return 0
-
-
-def judge_blind(ids, s, d, order_src, order_dst, tooth_layer=None,
-                berth_layer=None, n=300, seed=0, swim=100.0, cap=22):
-    """How much of the answer is INVISIBLE to the objective, with the swim
-    price taken out of the comparison.
-
-    Plans are grouped by how many lanes they swim; inside one group every
-    plan pays the same swim total, so the price cancels and what is left is
-    the objective's opinion about WHICH lanes to page. Reports the largest
-    group: the span of the objective over it, the span of the TRUE cost,
-    and their rank correlation.
-
-    This is the arm that does not rest on a swimmer being free: whatever a
-    swimmer really costs, it costs the same in every plan here."""
-    pool = plan_pool(order_src, order_dst, tooth_layer, berth_layer,
-                     n=n, seed=seed)
-    groups = {}
-    for plan in pool:
-        fixed = {nm: l for nm, l in plan.items() if l != 'swim'}
-        v, _how = exact_dp(ids, s, d, tooth_layer=tooth_layer,
-                           berth_layer=berth_layer, fixed=fixed, cap=cap)
-        if v is None:
-            continue
-        ns = sum(1 for l in plan.values() if l == 'swim')
-        groups.setdefault(ns, []).append(
-            (plan_objective(plan, tooth_layer, berth_layer, swim=swim), v))
-    if not groups:
-        return None
-    ns, g = max(groups.items(), key=lambda kv: len(kv[1]))
-    if len(g) < 5:
-        return None
-    objs = [o for o, _ in g]
-    tr = [t for _, t in g]
-    return {'n': len(g), 'swimmers': ns, 'rho': spearman(objs, tr),
-            'true_lo': min(tr), 'true_hi': max(tr),
-            'obj_lo': min(objs), 'obj_hi': max(objs),
-            'blind': max(tr) - min(tr) if min(objs) == max(objs) else 0}
-
-
-def judge_main(a):
-    """Is the objective pointing the right way? -- printed.
-
-    THE ONE CAVEAT, and it decides how far this can be read: in the model
-    below a SWIMMER is free, because `exact_dp` routes the unpinned lanes
-    optimally. The real braid routes a swimmer outside its page chains and
-    may pay far more, or fail. So this measures whether the objective
-    RANKS plans the way the truth does, and it measures the DEGENERACY of
-    its optimum -- both of which are properties of the objective alone.
-    It does NOT set the swim price: an objective that prefers swimmers
-    scores well here by construction, and only a chain run can say what a
-    swimmer really costs.
-    """
-    import random
-    swims = tuple(float(x) for x in a.judge_swims.split(','))
-    Ks = [int(x) for x in a.judge_k.split(',')]
-    kinds = ('blocks', 'interleave', 'riffle', 'reversed', 'shuffle')
-    jit = float(a.judge_jitter)
-
-    def ends(ids, pi, seed):
-        """The lane ends, perturbed. The PERMUTATION is untouched -- only the
-        positions move, and by less than half a pitch, so no pair's order
-        changes and the crossing GRAPH is identical. What changes is that
-        each crossing gets its own place along the channel."""
-        rng = random.Random(seed * 2654435761 + len(ids))
-        j = (lambda: rng.uniform(-jit, jit)) if jit else (lambda: 0.0)
-        return ({i: i + j() for i in ids}, {i: pi[i] + j() for i in ids})
-    if jit:
-        print(f'(ends jittered by +-{jit:g} of a pitch, so a regular article '
-              f'does not answer from a tie-break -- --judge-jitter 0 to '
-              f'disable)\n')
-    print('Spearman(the planner objective, the TRUE cost of that plan) over a '
-          'pool of model-feasible\nplans, the REGRET of the plan the objective '
-          'would choose (ties broken pessimistically,\nbecause nothing in the '
-          'objective prefers one tied plan over another), and the SPREAD of\n'
-          'true cost inside the objective\'s own optimum set.\n')
-    print(f'{"case":20} {"pool":>5} {"opt":>4} | '
-          + '  '.join(f'{"swim=" + f"{p:g}":>20}' for p in swims))
-    print(f'{"":20} {"":5} {"":4} | '
-          + '  '.join(f'{"rho  regret  ties":>20}' for p in swims))
-    agg = {p: [0.0, 0, 0, 0, 0] for p in swims}
-    for K in Ks:
-        for kind in kinds:
-            for seed in (0, 1, 2):
-                pi = pattern_perm(kind, K, seed=seed)
-                ids = list(range(K))
-                o_s, o_d = ids, sorted(ids, key=lambda i: pi[i])
-                s, d = ends(ids, pi, seed)
-                r = judge_report(ids, s, d, o_s, o_d, n=a.judge_pool,
-                                 seed=seed, swims=swims, cap=a.dp_cap)
-                if r is None:
-                    continue
-                cells = []
-                for row in r['rows']:
-                    g = agg[row['swim']]
-                    if row['rho'] is not None:
-                        g[0] += row['rho']
-                        g[1] += 1
-                    g[2] += row['regret']
-                    g[3] += row['tie_spread']
-                    g[4] += 1
-                    rho = f"{row['rho']:+.2f}" if row['rho'] is not None else ' -- '
-                    cells.append(f'{rho} {row["regret"]:+5d} {row["ties"]:5}')
-                if seed == 0:
-                    print(f'{kind + "_k" + str(K):20} {r["pool"]:5} '
-                          f'{r["best_true"]:4} | '
-                          + '  '.join(f'{c:>20}' for c in cells))
-    print(f'\nover every case ({agg[swims[0]][4]} of them):')
-    for p in swims:
-        g = agg[p]
-        print(f'   swim={p:6g}: mean rho {g[0] / max(g[1], 1):+.3f}   '
-              f'total regret {g[2]:+5d} vias   mean spread inside the optimum '
-              f'{g[3] / max(g[4], 1):.1f}')
-    print('\nRead the regret as a STEP, not a curve: a swimmer that routes '
-          'freely costs 2, so\nevery price below 2 buys the same plan and '
-          'every price above it buys the other one.\nAnd read nothing here as '
-          'the right price -- see judge_main\'s docstring.')
-    # ---- the arm the blind spot cannot reach
-    print('\nAnd with the swim price taken OUT of the comparison -- only plans '
-          'that swim the same\nnumber of lanes, so whatever a swimmer really '
-          'costs it costs the same in all of them:\n')
-    print(f'{"case":20} {"plans":>6} {"swims":>6} {"rho":>7} '
-          f'{"TRUE spans":>12} {"objective spans":>16}')
-    rows, blind = [], []
-    for K in Ks:
-        for kind in kinds:
-            for seed in (0, 1, 2):
-                pi = pattern_perm(kind, K, seed=seed)
-                ids = list(range(K))
-                o_s, o_d = ids, sorted(ids, key=lambda i: pi[i])
-                s, d = ends(ids, pi, seed)
-                b = judge_blind(ids, s, d, o_s, o_d, n=a.judge_pool, seed=seed,
-                                swim=max(swims), cap=a.dp_cap)
-                if b is None:
-                    continue
-                rows.append(b)
-                if b['blind']:
-                    blind.append((f'{kind}_k{K}_s{seed}', b['blind']))
-                if seed == 0:
-                    r = f'{b["rho"]:+.2f}' if b['rho'] is not None else '  -- '
-                    print(f'{kind + "_k" + str(K):20} {b["n"]:6} {b["swimmers"]:6} '
-                          f'{r:>7} {str(b["true_lo"]) + ".." + str(b["true_hi"]):>12} '
-                          f'{str(int(b["obj_lo"])) + ".." + str(int(b["obj_hi"])):>16}')
-    if rows:
-        rho = [b['rho'] for b in rows if b['rho'] is not None]
-        print(f'\nmean rho inside a fixed swimmer count: '
-              f'{sum(rho) / max(len(rho), 1):+.3f} over {len(rho)} group(s) '
-              f'({len(rows) - len(rho)} where the objective is CONSTANT and has '
-              f'no ranking at all); mean true span inside a group '
-              f'{sum(b["true_hi"] - b["true_lo"] for b in rows) / len(rows):.1f} '
-              f'vias.')
-        if blind:
-            worst = max(b for _t, b in blind)
-            print(f'{len(blind)} case(s) where the objective gives ONE value to '
-                  f'plans whose real costs differ by up to {worst} vias. No '
-                  f'budget, solver or tie-break inside this model can choose '
-                  f'between them.')
     return 0
 
 

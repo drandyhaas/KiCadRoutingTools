@@ -229,7 +229,7 @@ def lift6(refs_dest):
             def virtual_vias_of(self, later):
                 return []
 
-            def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+            def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
                 sites = [tuple(v[:2]) for v in (virt_vias or [])]
                 calls.append((nm, sites))
                 if any(x > 21.5 for x, _y in sites):

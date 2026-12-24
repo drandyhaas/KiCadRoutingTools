@@ -286,12 +286,15 @@ def drop_faults():
 
 
 # ------------------------------------------------------------------ static copper of other nets, per layer
+import board_rules  # noqa: E402
 STATIC = []          # (kind, layers, net, data): pads ('rect' cx cy hx hy cr tilt), holes and vias ('circ' cx cy r), segs (x0 y0 x1 y1 hw)
 RL = set(cfg.layers)  # the routing layers (connect.make_config): a hole's, a drilled pad's and a via's copper on every one
 for ref_, fp in ctx.pcb.footprints.items():            # (labelled by the board's key: a repeated reference has its own)
     for pd in fp.pads:
+        # (grown by what the pad's own clearance asks past the clearance: board_rules.pad_more)
+        more_ = board_rules.pad_more(pd, cfg.clearance)
         if pd.pad_type == 'np_thru_hole':
-            STATIC.append(('circ', set(RL), pd.net_id, (pd.global_x, pd.global_y, (pd.drill or 0) / 2), f'hole {ref_}.{pd.pad_number}'))
+            STATIC.append(('circ', set(RL), pd.net_id, (pd.global_x, pd.global_y, (pd.drill or 0) / 2 + more_), f'hole {ref_}.{pd.pad_number}'))
             continue
         Ls = set(RL) if (pd.drill and pd.drill > 0) or '*.Cu' in pd.layers \
             else {L for L in pd.layers if L in RL}
@@ -300,8 +303,8 @@ for ref_, fp in ctx.pcb.footprints.items():            # (labelled by the board'
         # a pad as KiCad draws its copper: a rectangle with its corners rounded (a circle's and an oval's by half its
         # width), where the router's corner buffer takes over from the flat bar (pad_dist) -- turned by its tilt
         # (pairs.into_pad: each measure is taken in the pad's own frame)
-        STATIC.append(('rect', Ls, pd.net_id, (pd.global_x, pd.global_y, pd.size_x / 2, pd.size_y / 2,
-                                               _pairs.pad_corner_radius(pd), _pairs.pad_tilt(pd)),
+        STATIC.append(('rect', Ls, pd.net_id, (pd.global_x, pd.global_y, pd.size_x / 2 + more_, pd.size_y / 2 + more_,
+                                               _pairs.pad_corner_radius(pd) + more_, _pairs.pad_tilt(pd)),
                        f'pad {ref_}.{pd.pad_number}'))
 for s in ctx.base_segments:
     STATIC.append(('seg', {s.layer}, s.net_id, (s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2), 'copper'))
@@ -328,8 +331,15 @@ for n in sorted(HELD):
                                    f'{n} crossover leg'))
         for vx_, vy_, k_ in xo['vias']:
             STATIC.append(('circ', set(RL), ctx.byname[legs_[k_]][0], (vx_, vy_, VR), f'{n} crossover via'))
+# ...and the holes routed in the board, their edges by the edge's clearance, on every layer (last: the rows keep
+# the order they had without them)
+# ...and the board's own edge the same way: the geometry's window keeps a lane's middle in, a VIA is wider -- one planned
+# 0.26 mm from the edge passed every audit, and the snap found no place for it, round after round
+for c_, lab_ in [(c_, 'cut-out') for c_ in board_rules.cutouts(ctx.pcb)] + [(c_, 'board edge') for c_ in board_rules.outlines(ctx.pcb)]:
+    for a_, b_ in zip(c_, list(c_[1:]) + [c_[0]]):
+        STATIC.append(('seg', set(RL), 0, (a_[0], a_[1], b_[0], b_[1],
+                                          (board_rules.edge_clear(ctx.pcb) or cfg.clearance) - cfg.clearance), lab_))
 OWN = {n: {ctx.byname[n][0]} | {ctx.byname[leg][0] for leg in prs.get(n, ()) if leg in ctx.byname} for n in LANES}
-import board_rules  # noqa: E402
 HOLES = board_rules.standing_holes(ctx)
 # static objects binned by bounding box; a query looks SREACH round its point: the widest bar to static copper
 SCELL = 2 * _pairs.pitch(TW)
@@ -835,7 +845,7 @@ def gather():
                     continue
                 Y = LANES[m]['X']
                 d, _s, t = seg_seg(B, B, Y[j], Y[j + 1])
-                # the router's RING round the via (pairs.via_ring: rounded up to whole cells; a pair's centreline
+                # the router's RING round the via (pairs.via_ring; a pair's centreline
                 # by the pair's), plus a grid step: the snap's share of the gap holds a row
                 need = (RING_PAIR if m in prs else RING) + vx + 2 * g2
                 if d >= need + MARGIN or d < 1e-9:
@@ -860,8 +870,8 @@ def gather():
                 for dd, q, lab in static_near(B, L, OWN[n], pair=n in prs):
                     need = NEED_VST + vx
                     if lab.endswith((' end leg', ' crossover leg')):
-                        # a held pair's leg is a TRACK, off the grid: the router keeps the via's ring (pairs.via_ring,
-                        # rounded up to whole cells) and half a step from it, as the audit and the snap bar it -- the
+                        # a held pair's leg is a TRACK, off the grid: the router keeps the via's ring (pairs.via_ring)
+                        # and half a step from it, as the audit and the snap bar it -- the
                         # via-to-track clearance alone stood 0.306 where they ask 0.319
                         need = RING - TW / 2 + g2 + vx
                     if dd >= need + MARGIN:
