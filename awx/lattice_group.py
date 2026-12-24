@@ -3179,7 +3179,9 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
         for bus, cap in caps.items():
             st = cap['st']
             plan = {'ends': {}, 'tooth_layer': {}, 'dest_layer': {}, 'tooth_dir': {}, 'stub_dir': {}, 'chi': int(st['chi']),
-                    'end_layers': {}, 'nets': [], 'front': {}, 'held_layers': []}
+                    'end_layers': {}, 'nets': [], 'front': {},
+                    # (the lanes whose layers are what keeps them off another bus's stay on them: the bus's own solve knows nothing of the other)
+                    'held_layers': [nm for nm in st['launch'] if nm in getattr(arrays[sref], 'kept_apart', ())]}
             for nm in st['launch']:
                 e = ends.get((bus, nm))
                 if not e or e[0] is None or e[1] is None:
@@ -3257,7 +3259,8 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
                 out_g['buses'][bus]['without'] = nl
             print(f'  {bus}: {len(plan["nets"])} of {len(st["launch"])} nets with both ends' + (f'; WITHOUT: {nl[:10]}' if nl else '')
                   + f'; teeth by layer {dict(collections.Counter(plan["tooth_layer"].values()))}, berths {dict(collections.Counter(plan["dest_layer"].values()))}, '
-                  f'ends on two layers {sum(1 for nm in plan["nets"] if plan["tooth_layer"][nm] != plan["dest_layer"][nm])}')
+                  f'ends on two layers {sum(1 for nm in plan["nets"] if plan["tooth_layer"][nm] != plan["dest_layer"][nm])}'
+                  + (f'; held to their layers, a lane of another bus there {len(plan["held_layers"])}' if plan['held_layers'] else ''))
             if any(v_ for d_ in NEAR_AT.get(bus, {}).values() for v_ in d_.values()):
                 # (a short gap's ends nearer their arrays: the stretches, and the ends drawn in on each)
                 dn_ = collections.Counter((pads[k][e_].component_ref, round(v_, 3)) for (k, e_), v_ in nearer.items()

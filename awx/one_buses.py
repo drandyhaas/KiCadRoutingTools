@@ -205,6 +205,39 @@ class Buses:
         hit = np.unique(who[across(pts[:-1], pts[1:], seg).any(0)])
         return [ks[i] for i in hit.tolist() if ks[i] != k and self.other_bus(ks[i], k)]
 
+    def whole_line(self, k):
+        """[[n, 2]] the lines of lane k as it stands, a pair's each leg's: from its via, or its pad, at the one part through that part's lattice, between the two, and in to
+        the other's the same"""
+        w, L, out = self.way[k], self.lanes[k], []
+        between = [pts for _L, pts in self.between(k, w)][:1], self.second(k, w)[:1]
+        for G, ends, mid in ((L, w[2], between[0]), *([(L.leg, w[5]['leg'][0], between[1])] if L.legs == 2 else [])):
+            runs = []
+            for (s, _st, _m), (pts, _v) in zip(G.ends, ends):
+                n = len(pts) - 1
+                while n and pts[n - 1][0] == pts[-1][0]:
+                    n -= 1
+                runs.append(np.array([s.xy(c) for _r, c in pts[n:]], float).reshape(-1, 2))
+            out.append(np.concatenate([runs[0], *(np.asarray(m, float) for m in mid), runs[1][::-1]]))
+        return out
+
+    def kept_apart(self, bar, but=()):
+        """THE LANES THAT THEIR LAYERS KEEP APART FROM ANOTHER BUS'S: each comes, between the parts or inside a lattice, nearer a lane of another bus than two may
+        stand on one layer (`bar` mm), and the two share none (two that do cross by a dive); `but` lanes no bus's solve lays.
+        Nor two of one bus out of order on a layer they share (crossed): one of them has to leave it, and with both its ends held it can only dive and come back -- four vias
+        on its way where a change at one end makes three. Each bus's own solve knows none of the others' lanes: left the choice, it put twelve lanes of
+        one bus on the layer the lanes of another, right across them, had been given"""
+        lines = {k: self.whole_line(k) for k in self.lanes if self.way.get(k) is not None and k not in but} if self.several else {}
+        box = {k: (np.min([p.min(0) for p in ls], 0) - bar, np.max([p.max(0) for p in ls], 0)) for k, ls in lines.items()}
+        got, ks = set(), list(lines)
+        for i, k in enumerate(ks):
+            for j in ks[i + 1:]:
+                if {j, k} <= got or not self.other_bus(j, k) or {*self.way[j][1]} & {*self.way[k][1]} or (box[k][0] > box[j][1]).any() or (box[j][0] > box[k][1]).any():
+                    continue
+                if any(across(p[:-1], p[1:], np.concatenate([q[:-1], q[1:]], 1)).any() or min(to_line(p, q).min(), to_line(q, p).min()) < bar
+                       for p in lines[k] for q in lines[j]):
+                    got |= {j, k}
+        return got - {k for two in self.crossed() for k in two} if got else got
+
     def leave(self, j):
         """(None, None, what a dive costs agent j as it stands, None: it cannot leave its layer; its gap is short)"""
         w = self.way[j]

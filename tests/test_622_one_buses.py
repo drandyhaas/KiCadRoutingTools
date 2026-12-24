@@ -10,6 +10,10 @@
 4. a party on its way to a pad close by, in one bus's order, pays for the lanes of the other whose ways it meets;
 5. a pad's track across a lane's way between the parts, on its layer and of another net: whichever of the two comes puts the other off;
 6. so does a via that stands on no lattice, on whatever layer the lane passes it, or a pair's second leg.
+7. THE LANES THEIR LAYERS KEEP APART (kept_apart), told to each bus's own solve as those it may give no other: two of two buses that come nearer each other than two may
+   stand on one layer, between the parts or inside a lattice, on whatever layers they run; none of one bus, none that part, none of the lanes no bus's solve lays, none
+   that has to leave its layer for a lane of its own bus; and
+   the source array carries them in its state.
 """
 import os
 import sys
@@ -19,6 +23,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'awx')]
+import lattice_ends as FL  # noqa: E402
+import one_buses as OB  # noqa: E402
 import one_search as OS  # noqa: E402
 
 BAD, NCHK = [], [0]
@@ -242,6 +248,44 @@ Q.set_(k, (0.0, (), 0, None, (), None), [])
 there = k in Q.off_vias
 Q.off(k)
 check('6. ...it stands there as long as the party is laid so', there and k not in Q.off_vias)
+
+# ---- 7
+def lay(Q):
+    Q.log = lambda *a, **k: None
+    return Q.run()
+
+
+DEAR = (12.0,) * 3
+got = {}
+for what, kw in (('cross on two layers', {'b_y': 8.0, 'dive': DEAR}), ('cross on one, by a dive', {'b_y': 8.0, 'only': {'a': ('F',), 'b': ('F',)}}), ('part', {'b_y': -8.0, 'dive': DEAR})):
+    Q = two(**kw)
+    got[what] = lay(Q), len(set(on(Q).values())), Q.kept_apart(0.2)
+check('7. two of two buses whose ways cross, laid on two layers, are both kept to them', got['cross on two layers'] == (True, 2, {'a', 'b'}), got)
+check('7. ...laid on one, where one dives, they are not: their layers keep nothing apart', got['cross on one, by a dive'] == (True, 1, set()), got)
+check('7. ...nor two whose ways part', got['part'] == (True, 1, set()), got)
+Q = two(8.0, dive=DEAR)
+lay(Q)
+check('7. ...nor two of which one is laid by no bus\'s solve', Q.kept_apart(0.2, {'b'}) == set(), Q.kept_apart(0.2, {'b'}))
+out_of_order, Q.crossed = Q.crossed, lambda: [('a', 'c')]
+check('7. ...nor one out of order with a lane of its own bus on the layer they share: one of the two has to leave it', Q.kept_apart(0.2) == {'b'}, Q.kept_apart(0.2))
+Q.crossed = out_of_order
+Q.gap_of['a'].bus = Q.gap_of['b'].bus
+check('7. ...nor two of one bus', Q.kept_apart(0.2) == set(), Q.kept_apart(0.2))
+# (side by side on two layers, never crossing: by how near)
+Q = two(-8.0, dive=DEAR, only={'a': ('F',), 'b': ('B',)})
+lay(Q)
+near = min(float(OB.to_line(p, q).min()) for p, q in ((Q.whole_line('a')[0], Q.whole_line('b')[0]), (Q.whole_line('b')[0], Q.whole_line('a')[0])))
+check('7. ...two side by side by how near each other they come', Q.kept_apart(near - 0.01) == set() and Q.kept_apart(near + 0.01) == {'a', 'b'}, near)
+# (inside a lattice: a's run on its second layer passes over b's, though the two part from the edge on)
+w = Q.way['a']
+its, of_b = w[2][0][0], [c for r, c in Q.way['b'][2][0][0] if r == Q.way['b'][2][0][0][-1][0]]
+Q.way['a'] = (*w[:2], [([(0, its[0][1])] + [(1, c) for c in of_b[:1] + [c for _r, c in its]], its[0][1]), *w[2][1:]], *w[3:])
+check('7. ...and two of which one runs over the other inside a lattice', Q.kept_apart(min(0.05, near - 0.01)) == {'a', 'b'}, near)
+R = types.SimpleNamespace(routes={}, occ={}, vias={}, resv=types.SimpleNamespace(match={}), ver=0, coupled={}, let={}, told=None, kept_apart=frozenset({'a'}), lat=types.SimpleNamespace(back=lambda v: None))
+kept = FL.state(R)
+R.kept_apart = frozenset()
+FL.restore(R, kept)
+check('7. ...the source array takes them along in its state', R.kept_apart == {'a'}, R.kept_apart)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

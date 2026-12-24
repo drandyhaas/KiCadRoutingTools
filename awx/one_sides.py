@@ -1332,6 +1332,8 @@ def search_group(xs, told=None):
         if not ok_:
             break
     x.A.ways = search[0].handed_on()
+    x.A.kept_apart = search[0].kept_apart(planned(x.rules)[3] - 1e-3, x.src_of)
+    x.A.kept_apart |= {m for l, m in two.items() if l in x.A.kept_apart}
     for R in x.Rs:
         out = write_back(S[R.ref], search[0], {l: (of[l], 0 if ends[l][0] is R else 1) for l in x.legs if R in ends[l] and l not in x.src_of},
                          {l: (of[l], 0 if ends[l][0] is R else 1, R.ball[x.pads[l][0 if ends[l][0] is R else 1].pad_number], x.nid[l]) for l in x.src_of if R in ends[l]})
