@@ -56,6 +56,11 @@ def check(name, cond, detail=''):
           + (f'  {detail}' if detail else ''))
 
 
+def stamped(m):
+    """The values of the vias and tracks the model is held to, by layer."""
+    return {p: [k for _it, k in its] for p, its in m._copper._parts.items()}
+
+
 def differences(m, ref):
     out = []
     if m.ok != ref.ok:
@@ -78,7 +83,7 @@ def differences(m, ref):
             out.append(k)
     if a.static_ops != b.static_ops:
         out.append('static ops')
-    if a.geo != b.geo:
+    if stamped(m) != stamped(ref):
         out.append('stamped values')
     return out
 

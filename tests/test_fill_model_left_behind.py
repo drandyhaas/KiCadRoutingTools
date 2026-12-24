@@ -147,8 +147,9 @@ def run_board(name, layer):
         m = pfm.get_zone_model(c, zone_of(c, layer))
     check('A. the second reading gets its model without a build, no tile stamped',
           b.builds == 0 and b.windows == 0, f'{b.builds} builds, {b.windows} windows')
+    n_foreign = m._copper.foreign(zone_of(c, layer).net_id, layer)
     check('A. the board carries foreign copper on the pour\'s layer (the pairing '
-          'has work to do)', len(m._stamped) > 80, f'{len(m._stamped)}')
+          'has work to do)', n_foreign > 80, f'{n_foreign}')
     d = fresh_differences(c, layer, m)
     check('A. ...and it equals a fresh build', not d, '; '.join(d))
 
