@@ -458,36 +458,65 @@ class Between:
             self._pts[key] = np.array([self.P[p], *out[::-1]])
         return self._pts[key]
 
-    def pieces_of(self, L, round_=False):
-        """([n, 4] the straight pieces of all the ways there on layer L, each once, [p, q, d] which of them each way is made of; -1: no more)"""
+    def _tree(self, L, round_):
+        """the straight pieces all the ways there on layer L are made of, each once, and how a way is put together: (the pieces [e, 4] that come to a corner, and for each corner a way
+        from a start turns at -- a stop -- which of them comes to it and the stop before it, -1: the start; the stops by how many come before them; the pieces [m, 4] that come to an
+        end; [p, q] the way's last stop, -1: none, and its last piece, -1: no way)"""
         x, last, pre, N = self._ways(L, round_)
         if self._last not in self._made:
-            n, (P, Q), at, nodes = len(N), last.shape, [], np.concatenate([self.P, N, self.Q])
-            # (from the end back: a piece by its two points, a corner's place behind the starts', an end's behind the corners')
-            to, c, go = np.broadcast_to(P + n + np.arange(Q), (P, Q)), last.copy(), x < NONE
-            rows = np.arange(P)[:, None]
-            while go.any():
-                of = np.where((c >= 0) & (c < n), P + c, rows)
-                at.append(np.where(go, of.astype(np.int64) * len(nodes) + to, -1))
-                go = go & (c >= 0) & (c < n)
-                to, c = np.where(go, of, to), np.where(go, pre[rows, np.where(go, c, 0)] if n else -1, -1)
-            ids = np.stack(at, 2) if at else np.full((P, Q, 1), -1, np.int64)
-            its, of = np.unique(ids, return_inverse=True)
-            none = int(len(its) and its[0] < 0)
-            i, j = np.divmod(its[none:], len(nodes))
-            self._made[self._last] = np.concatenate([nodes[i], nodes[j]], 1), (of.reshape(ids.shape) - none).astype(np.int32)
+            (P, Q), n, nodes = last.shape, len(N), np.concatenate([self.P, N, self.Q])
+            p, q = np.nonzero(x < NONE)
+            c = last[p, q].astype(np.int64)
+            stop, slot = np.zeros(P * n, bool), np.full(P * n + 1, -1, np.int32)
+            new = np.unique((p * n + c)[c >= 0])
+            before = pre.ravel()
+            while len(new):
+                stop[new] = True
+                b = before[new].astype(np.int64)
+                on = (b >= 0) & (b < n)
+                new = np.unique(new[on] // max(n, 1) * n + b[on])
+                new = new[~stop[new]]
+            at = np.flatnonzero(stop)
+            slot[at] = np.arange(len(at))
+            start, corner = np.divmod(at, max(n, 1))
+            b = before[at].astype(np.int64)
+            inner = (b >= 0) & (b < n)
+            come = np.where(inner, slot[np.where(inner, start * n + b, P * n)], -1)
+            deep = np.zeros(len(at), np.int32)
+            while True:
+                d = np.where(come >= 0, deep[come] + 1, 0)
+                if (d == deep).all():
+                    break
+                deep = d
+
+            def once(a, b):
+                its, of = np.unique(a * len(nodes) + b, return_inverse=True)
+                i, j = np.divmod(its, len(nodes))
+                return np.concatenate([nodes[i], nodes[j]], 1), of.astype(np.int32)
+            legs, leg = once(np.where(inner, P + b, start), P + corner)
+            ends, end = once(np.where(c >= 0, P + c, p), P + n + q)
+            stand, by = np.full((P, Q), -1, np.int32), np.full((P, Q), -1, np.int32)
+            stand[p, q], by[p, q] = np.where(c >= 0, slot[np.where(c >= 0, p * n + c, P * n)], -1), end
+            self._made[self._last] = legs, leg, come, [np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1)], ends, stand, by
         return self._made[self._last]
 
     def cross(self, L, lines, round_=False):
         """[p, q]: does the way there on layer L cross one of the segments `lines` [m, 4]: across(), asked of all the ways at once"""
-        its, of = self.pieces_of(L, round_)
-        hit = np.zeros(len(its) + 1, bool)             # (the last: no piece)
-        if len(its) and len(lines):
-            # (only a piece whose box and that of all the lines overlap)
-            lo, hi = np.minimum(its[:, :2], its[:, 2:]), np.maximum(its[:, :2], its[:, 2:])
-            near = np.flatnonzero((hi >= np.minimum(lines[:, :2], lines[:, 2:]).min(0) - 1e-3).all(1) & (lo <= np.maximum(lines[:, :2], lines[:, 2:]).max(0) + 1e-3).all(1))
+        legs, leg, come, deeper, ends, stand, by = self._tree(L, round_)
+        if not len(lines):
+            return np.zeros(by.shape, bool)
+        lo, hi = np.minimum(lines[:, :2], lines[:, 2:]).min(0) - 1e-3, np.maximum(lines[:, :2], lines[:, 2:]).max(0) + 1e-3
+
+        def met(its):
+            # (only a piece whose box and that of all the lines overlap; the last: no piece)
+            hit = np.zeros(len(its) + 1, bool)
+            near = np.flatnonzero((np.maximum(its[:, :2], its[:, 2:]) >= lo).all(1) & (np.minimum(its[:, :2], its[:, 2:]) <= hi).all(1))
             hit[near] = across(its[near, :2], its[near, 2:], lines).any(1)
-        return hit[of].any(2)
+            return hit
+        there = np.append(met(legs)[leg], False)
+        for k in deeper:
+            there[k] |= there[come[k]]
+        return there[stand] | met(ends)[by]
 
     def crosses(self, L, pts):
         """the passages on layer L a way by the turns `pts` goes through -- and, where it goes round a thing, that one of the thing's on whose
