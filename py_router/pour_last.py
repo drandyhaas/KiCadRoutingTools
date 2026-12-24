@@ -17,6 +17,8 @@ layers here, on the board to ship. Nothing of the board changes but the order of
 - it keeps off the tracks of a net with a declared impedance (protected_nets' net_impedance records, which route.py
   --impedance writes): by the coplanar gap they were sized for, else by IMPEDANCE_WIDTHS of their own width, where ground
   beside a track no longer lowers it;
+- it stays ANTENNA_CLEAR away, on every layer, from the hull of a printed antenna (printed_antennas): ground beside or
+  beneath it detunes it, and no check sees that;
 - on an outer layer it stays out of the field of an edge connector's contact fingers, as designers' pours do: the plated
   strip there is bevelled and wiped by the socket;
 - it leaves alone NET's pads that ask for spokes of their own (a library's thermal relief): between the tracks there is
@@ -33,6 +35,14 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: The share of its clearance a pour gives up to keep out of the pads' mask openings
 MASK_RAISE = 0.1
+
+#: A printed antenna: a part's own copper that reaches this far (mm) from where it starts, and fills this share of its hull
+#: at most. (On 400 boards antennas reach 12.7 mm and more from their pads and fill 0.16 to 0.42 of the hull; of the
+#: rest nothing reaches past 4.1 mm but touch pads, which fill 0.6, and shield frames, which are ground.)
+ANTENNA_REACH, ANTENNA_FILLS = 8.0, 0.5
+
+#: mm between its hull and a pour: designers' ground begins 1 to 2 mm outside it
+ANTENNA_CLEAR = 2.0
 
 #: How many of its own widths a pour stays from a track whose impedance was declared without a coplanar gap
 IMPEDANCE_WIDTHS = 3.0
@@ -98,6 +108,34 @@ def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
     return kept, cut
 
 
+def printed_antennas(pcb, net_id):
+    """[the hull] of each printed antenna: copper a part draws, reaching from the part's pads, or the outline of a custom
+    pad, reaching from its anchor. NET_ID: the pour's net, whose own pads are none"""
+    from collections import defaultdict
+    from shapely.geometry import LineString, Polygon, box
+    from shapely.ops import unary_union
+    drawn, found = defaultdict(list), []
+    for s in pcb.segments:
+        if s.graphic and s.owner_ref:
+            # (the stroke as drawn: a fill without one is modelled as wide as a track)
+            wide = s.width if s.drawn_width is None else s.drawn_width
+            drawn[s.owner_ref].append(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(max(wide, 0.02) / 2))
+            if s.graphic_ring and len(s.graphic_ring) > 2:
+                drawn[s.owner_ref].append(Polygon(s.graphic_ring).buffer(0))
+    at = lambda p, hx, hy: box(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)  # noqa: E731
+    for ref, shapes in drawn.items():
+        pads = [at(p, p.size_x / 2, p.size_y / 2) for p in pcb.footprints[ref].pads if p.pad_type != 'np_thru_hole']
+        if pads:
+            found.append((unary_union(shapes), unary_union(pads)))
+    for i, pads in pcb.pads_by_net.items():
+        for p in pads:
+            if i != net_id and p.shape == 'custom' and p.polygons and max(p.size_x, p.size_y) >= ANTENNA_REACH:
+                half = min(p.anchor_size or (0.1, 0.1)) / 2
+                found.append((unary_union([Polygon(q).buffer(0) for q in p.polygons if len(q) > 2]), at(p, half, half)))
+    return [g.convex_hull for g, start in found if not g.is_empty and g.area <= ANTENNA_FILLS * g.convex_hull.area
+            and g.hausdorff_distance(start) >= ANTENNA_REACH]
+
+
 def beside_impedance(pcb, layer, board):
     """[shape] a pour on LAYER leaves round the tracks whose impedance is declared. BOARD: the file the records lie by"""
     from shapely.geometry import LineString
@@ -154,6 +192,7 @@ def ground_zones(pcb, net_name, board=''):
     say = lambda key, default: default if like is None or getattr(like, key) is None else getattr(like, key)  # noqa: E731
     clearance, width = say('clearance', RD.PLANE_ZONE_CLEARANCE), say('min_thickness', RD.PLANE_MIN_THICKNESS)
     fingers = derive_contact_fingers(pcb)
+    antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb, net_id)]
     slots = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)]
     out = []
     for layer in pcb.board_info.copper_layers:
@@ -168,7 +207,7 @@ def ground_zones(pcb, net_name, board=''):
             keep, opened = mask_needs(pcb, layer, net_id, clearance, read_project_mask_clearance(board) if board else 0.0)
             # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
             off += [(p, m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m)) for p, m in opened]
-        cut = slots + [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m)) for p, m in off]
+        cut = slots + antennas + [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m)) for p, m in off]
         if layer in ('F.Cu', 'B.Cu'):
             cut += bared_drawings(pcb, layer, net_id)
             cut += [Polygon(k['polygon']).buffer(FINGER_RIM, join_style=2) for k in fingers if layer in k['layers']]

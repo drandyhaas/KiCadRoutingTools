@@ -3121,8 +3121,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    board, beneath the pours there. A pour that stands while a board is routed is
    filled again by every step that asks what it joins; laid when the last track
    is there it is filled once. No track, via or pour changes. It keeps out of the
-   openings of other nets' pads in the solder mask and off milled slots (the
-   pour's clearance, or a cut-out of the zone). A board poured already
+   openings of other nets' pads in the solder mask, off milled slots, off tracks
+   of declared impedance, out of a card edge's contact fingers and, on every
+   layer, 2 mm away from a printed antenna: copper a part draws that reaches 8 mm
+   and more from its pads and fills half of its hull at most (the pour's
+   clearance, or a cut-out of the zone). It cannot tell the antenna end of a
+   radio module without a rule area from any other part's free end: draw one
+   there. A board poured already
    (`--finish`) keeps its pours as they are.
 
 A step that fails is skipped and the chain continues from the last good board.

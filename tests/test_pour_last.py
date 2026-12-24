@@ -21,7 +21,9 @@ copper. Two blocks drawn in the mask of the front, one over S's track, one over 
 7. on an outer face it stays out of the field of an edge connector's contact fingers (test_1116's plug), also between them;
 8. it stays off a track of declared impedance by its coplanar gap, else by three of its widths, and off no other: with
    the records taken away, or a record no step applied, the clearance alone;
-9. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
+9. it stays 2 mm off the hull of a printed antenna on every layer -- a meander a part draws from its pad, or a custom pad
+   that is one --, and off no tab (a solid shape as long) and no custom pad of its own net (a shield's frame);
+10. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
    step fails, the board as it was.
 """
 import contextlib
@@ -32,6 +34,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import uuid
 from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -80,6 +83,8 @@ def pour(src, dst):
 
 
 def main():
+    import shapely
+    from shapely.affinity import translate
     from shapely.geometry import LineString, Point, Polygon
     from shapely.ops import unary_union
     smd = lambda ref, net, x, y: (ref, x, y, net, 'F.Cu', 0.6, 0.6)                          # noqa: E731
@@ -165,6 +170,32 @@ def main():
         # (the track is 0.2 wide; the block drawn over its other half has a cut-out of its own)
         check('8. off a track of declared impedance', off == {'no record': 0.0, 'a gap': 0.45, 'none': 0.7, 'not applied': 0.0, 'declared alone': 0.7},
               f'{off}')
+        # (a meander 12 mm long: six fingers 4 mm wide, 0.5 mm of copper every 2 mm)
+        line = [q for k in range(6) for q in ((2 * k, 0 if k % 2 else 4), (2 * k, 4 if k % 2 else 0))]
+        meander = LineString(line).buffer(0.25, cap_style=3, join_style=2)
+        pts = lambda g: '(pts ' + ' '.join(f'(xy {x:.3f} {y:.3f})' for x, y in list(g.exterior.coords)[:-1]) + ')'  # noqa: E731
+
+        def part(ref, x, y, net, drawn='', pad=''):
+            return (f'\t(footprint "synth:{ref}" (layer "F.Cu") (uuid "{uuid.uuid4()}") (at {x} {y})\n\t\t(property "Reference" "{ref}" (at 0 -1 0)'
+                    f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n{drawn}'
+                    f'\t\t(pad "1" smd {pad or "rect (at 0 4) (size 0.5 0.5)"} (layers "F.Cu") (net {net[0]} "{net[1]}") (uuid "{uuid.uuid4()}"))\n\t)\n')
+        poly = lambda g: f'\t\t(fp_poly {pts(g)} (stroke (width 0) (type solid)) (fill yes) (layer "F.Cu") (uuid "{uuid.uuid4()}"))\n'  # noqa: E731
+        own = lambda g: ('custom (at 0 4) (size 0.4 0.4) (options (clearance outline) (anchor rect)) (primitives (gr_poly '  # noqa: E731
+                         + pts(translate(g, 0, -4)) + ' (width 0) (fill yes)))')
+        air = os.path.join(td, 'air.kicad_pcb')
+        writer()(air, [smd('G1', 'GND', 2, 38), ('V1', 58, 38, 'GND', 'th', 0.6, 0.6), ('V2', 2, 2, 'GND', 'th', 0.6, 0.6), smd('S1', 'S', 50, 38)], [], w=60, h=40)
+        t = open(air, encoding='utf-8').read()
+        ids = {n: int(i) for i, n in re.findall(r'\(net (\d+) "([^"]+)"\)', t)}
+        gnd, s = (ids['GND'], 'GND'), (ids['S'], 'S')
+        end = t.rindex(')')
+        open(air, 'w', encoding='utf-8').write(t[:end] + part('AN', 6, 6, s, poly(meander)) + part('CP', 30, 6, s, pad=own(meander))
+                                               + part('TAB', 6, 22, s, poly(shapely.box(0, 0, 10, 4))) + part('SH', 30, 22, gnd, pad=own(meander)) + t[end:])
+        holes = {z.layer: [Polygon(h) for h in z.holes] for z in ground_zones(read(air), 'GND')}
+        hull = meander.convex_hull
+        near = lambda l, x, y: round(min([g.boundary.distance(translate(hull, x, y)) for g in holes[l] if g.contains(translate(hull, x, y))] or [0]), 2)  # noqa: E731
+        check('9. off the printed antennas alone, on every layer', sorted(holes) == ['B.Cu', 'F.Cu', 'In1.Cu', 'In2.Cu']
+              and all(len(h) == 2 and all(abs(near(l, x, 6) - 2.0) < 0.02 for x in (6, 30)) for l, h in holes.items()),
+              f'{ {l: [[round(c, 1) for c in g.bounds] for g in h] for l, h in holes.items()} }')
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     for why, made, grade, want in (
@@ -174,7 +205,7 @@ def main():
         ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False, made=made: (made, None, None),
                              grade=lambda board, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
         got = AP.pour_ground(ch, {'grounds': ['GND']}, 'old', was)
-        check(f'9. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
+        check(f'10. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
