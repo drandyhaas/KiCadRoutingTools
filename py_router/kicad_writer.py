@@ -1027,7 +1027,8 @@ def generate_zone_sexpr(
     thermal_bridge_width: float = ZONE_THERMAL_BRIDGE_WIDTH,
     direct_connect: bool = True,
     use_net_name: bool = False,
-    priority: int = 0
+    priority: int = 0,
+    holes: List[List[Tuple[float, float]]] = ()
 ) -> str:
     """Generate KiCad S-expression for a filled copper zone.
 
@@ -1051,6 +1052,7 @@ def generate_zone_sexpr(
             both priority 0 on In1.Cu) graded "1 net unconnected" on 4 of 6 UUID
             rolls. Overlapping zones must therefore be emitted at DISTINCT
             priorities -- see zone_overlap_priorities().
+        holes: The zone's cut-outs, outlines the fill never enters (Zone.holes)
 
     Returns:
         S-expression string for the zone
@@ -1093,6 +1095,8 @@ def generate_zone_sexpr(
         extra_zone_props = '\n\t\t(filled_areas_thickness no)'
 
     priority_str = f'\n\t\t(priority {int(priority)})' if priority else ''
+    holes_str = ''.join('\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t' + ' '.join(f'(xy {x:.6f} {y:.6f})' for x, y in ring)
+                        + '\n\t\t\t)\n\t\t)' for ring in holes)
 
     return f'''	(zone
 		{net_lines}
@@ -1106,7 +1110,7 @@ def generate_zone_sexpr(
 			(pts
 				{pts_str}
 			)
-		)
+		){holes_str}
 	)'''
 
 

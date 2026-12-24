@@ -1,4 +1,31 @@
-4eb11cfe4a4d6ab2e47a784c6415e8299cce1dc9 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+f9df0e7d6fb515035ed357e1ef06c71c97fe7bb9 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through f9df0e7d6: 69e82f7ae..HEAD is supplies-poured-last (autoroute's step that pours
+the supplies that lie in tracks, supply_blocks.py and one route.py run) and
+planes-off-antennas (create_plane keeps its pours off a printed antenna).
+(A) Flags: none added or re-defaulted on the routing CLIs. --max-ripup 0 now rips nothing in
+  the in-run plane finalize either: inside batch_route, so the GUI's Max rip-up at 0 does
+  the same. supply_blocks.py is a CLI of its own that autoroute runs, so the GUI's
+  Autoroute tab gets it; manifest_to_plan names it as a tool the plan format has no step for.
+(B) Engine params: none. The antenna's rule area is laid inside create_plane, before the
+  write/return split, for both fronts.
+(C) Results: no key added or changed; the antenna's area is one more keep-out entry of
+  all_zone_data, which the Planes tab lays as it lays the others.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+69e82f7aed68d859c26e42c97dc7a05f3fac690d 2026-12-24
+Follow-up through 69e82f7ae: 4eb11cfe4..HEAD is tap-retry-short (tracks laid or moved without
+asking what stands there: inside the shared engine) and ground-poured-last (autoroute's last
+step, pour_last.py).
+(A) Flags: none on the routing CLIs. pour_last.py is a CLI of its own that autoroute runs, so
+  the GUI's Autoroute tab, which runs autoroute, gets it; manifest_to_plan names it as a tool
+  the plan format has no step for.
+(B) Engine params: none.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+4eb11cfe4a4d6ab2e47a784c6415e8299cce1dc9 2026-12-24
 Follow-up through 4eb11cfe4: 909222541..HEAD is keep-way-out (a routed pair leaves the
 nets still to be routed a way on), fill-keeps-all-islands, frame-carries-pad-outlines,
 the removal of the crate's unused kernels, keepout-by-its-shape, kept-way-may-go and
