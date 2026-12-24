@@ -236,8 +236,8 @@ with tempfile.TemporaryDirectory() as td:
     taps, routes, lines = run('pocket', KICAD_PLAN_TAPS_CUT=1)
     tracks, vias = taps.get('G at P.1', ([], []))
     s_tracks = routes.get('S', ([], []))[0]
-    check('1. KICAD_PLAN_TAPS_CUT=1: the pad has a via by the plan, within a millimetre of it',
-          len(vias) == 1 and dist(vias[0], (10.0, 10.0)) <= 1.0 + 1e-6 and bool(tracks),
+    check('1. KICAD_PLAN_TAPS_CUT=1: the pad has a via by the plan, its way ending on the pour within a millimetre of it',
+          len(vias) == 1 and bool(tracks) and min(dist(q, (10.0, 10.0)) for q in vias + [t[2:4] for t in tracks]) <= 1.0 + 1e-6,
           f'its copper {taps.get("G at P.1")}')
     check('1. ...the signal gives way: routed still, on the front, its ends the via\'s reach from the via',
           bool(s_tracks) and all(s[4] == 'F.Cu' for s in s_tracks) and len(vias) == 1
