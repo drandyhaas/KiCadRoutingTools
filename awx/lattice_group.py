@@ -732,12 +732,12 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
                 if r.get('under') is not None:
                     # (A LANE UNDER A PART IN FRONT OF ITS OWN: its copper goes on through that part's lattice, as the search laid
                     # it, and ends at its near face -- to the lanes' route an end of that part, one_search.Through)
-                    w_, C_ = r['under'], arrays[r['under']['part']]
+                    und_, C_ = r['under'], arrays[r['under']['part']]
                     nc_ = None if k in mate else NEAR_AT[k[0]][C_.ref].get(C_.ref)
-                    line_ = [tuple(map(float, q_)) for q_ in w_['line']]
-                    out_ = np.array(w_['out'], float)
+                    line_ = [tuple(map(float, q_)) for q_ in und_['line']]
+                    out_ = np.array(und_['out'], float)
                     under_.append((k, tuple(pts[-1][1]), line_, out_, nc_[3] * C_.m if nc_ is not None else 0, r['exit'][0]))
-                    ends_at[k] = w_['part']
+                    ends_at[k] = und_['part']
         # (A BALL OF ANOTHER NET THE ARRAY GIVES NO VIA PLACE, still unserved: its way out of the array, drawn as the
         # lanes' are -- FL.CUT_OUT)
         cut_ = getattr(R, 'cutout', None) or {}
