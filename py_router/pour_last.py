@@ -1,0 +1,263 @@
+"""Ground on every copper layer of a finished board: what the tracks and the other pours leave of it.
+
+    python3 py_router/pour_last.py IN.kicad_pcb OUT.kicad_pcb --net GND
+
+A pour that stands while a board is routed is filled again by every step that asks what it joins; one laid when the last
+track is there is filled once. So the planes the routing needs are poured before it, and the ground of all the other
+layers here, on the board to ship. Nothing of the board changes but the order of its pours:
+
+- each copper layer with a via or a pad of NET on it, and no pour of NET that covers half the board, gets one the size
+  of the board, with the clearance, the least width and the pad connection of NET's largest pour;
+- it lies BENEATH every pour the board has: where one stands at fill priority 0, all are raised by one, their order kept;
+- it keeps out of the openings of other nets' pads in the solder mask, where copper would ship bare a bridge away from
+  the pad (KiCad's solder_mask_bridge), and off milled slots by the board-edge clearance (its copper_edge_clearance).
+  An opening that reaches a hair past the clearance raises that for the whole pour; round a wider one, and round a pad
+  whose own clearance overrules the pour's, the pour has a cut-out. Under a drawing in the mask ground may lie, unless
+  another net's copper lies bare there already;
+- it keeps off the tracks of a net with a declared impedance (protected_nets' net_impedance records, which route.py
+  --impedance writes): by the coplanar gap they were sized for, else by IMPEDANCE_WIDTHS of their own width, where ground
+  beside a track no longer lowers it;
+- it stays ANTENNA_CLEAR away, on every layer, from the hull of a printed antenna (printed_antennas): ground beside or
+  beneath it detunes it, and no check sees that;
+- on an outer layer it stays out of the field of an edge connector's contact fingers, as designers' pours do: the plated
+  strip there is bevelled and wiped by the socket;
+- it leaves alone NET's pads that ask for spokes of their own (a library's thermal relief): between the tracks there is
+  seldom room for enough of them (KiCad's starved_thermal), and the pad has its ground already.
+"""
+import json
+import os
+import re
+import sys
+
+from kicad_parser import Zone
+
+KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
+
+#: The share of its clearance a pour gives up to keep out of the pads' mask openings
+MASK_RAISE = 0.1
+
+#: A printed antenna: a part's own copper that reaches this far (mm) from where it starts, and fills this share of its hull
+#: at most. (On 400 boards antennas reach 12.7 mm and more from their pads and fill 0.16 to 0.42 of the hull; of the
+#: rest nothing reaches past 4.1 mm but touch pads, which fill 0.6, and shield frames, which are ground.)
+ANTENNA_REACH, ANTENNA_FILLS = 8.0, 0.5
+
+#: mm between its hull and a pour: designers' ground begins 1 to 2 mm outside it
+ANTENNA_CLEAR = 2.0
+
+#: How many of its own widths a pour stays from a track whose impedance was declared without a coplanar gap
+IMPEDANCE_WIDTHS = 3.0
+
+#: How far (mm) the pour stays from a pad of its own net that asks for spokes: farther than a spoke is long
+SPOKE_REACH = 1.0
+
+#: mm the pour stays from a contact finger, sideways the finger beside it: the gaps between two are closed
+FINGER_RIM = 0.5
+
+#: mm a drawing of the mask is grown by to reach the pads it opens
+MASK_PAD_RIM = 0.05
+
+#: Cut-outs nearer than this (mm) are one: the ground between two balls of an array joins nothing on a finished board
+CUTOUT_GAP = 1.0
+
+
+def raise_pours(content, by):
+    """The board's text with the fill priority of every pour raised BY, the order among them as it was. A keep-out has
+    none, and a teardrop area keeps its own, above every pour's."""
+    out, lines, i = [], content.split('\n'), 0
+    while i < len(lines):
+        first = lines[i].strip()
+        if first != '(zone' and not first.startswith('(zone '):
+            out.append(lines[i])
+            i += 1
+            continue
+        block, depth = [lines[i]], lines[i].count('(') - lines[i].count(')')
+        while depth > 0 and i + 1 < len(lines):
+            i += 1
+            block.append(lines[i])
+            depth += lines[i].count('(') - lines[i].count(')')
+        i += 1
+        text = '\n'.join(block)
+        head = re.split(r'\((?:polygon|filled_polygon)\b', text, maxsplit=1)[0]
+        if '(keepout' not in head and not re.search(r'\(attr\s*\(teardrop[\s)]', head):
+            m = re.search(r'\(priority\s+(\d+)\)', head)
+            if m:
+                text = f"{text[:m.start()]}(priority {int(m.group(1)) + by}){text[m.end():]}"
+            else:
+                m = re.search(r'\(connect_pads\b', head)
+                at = m.start() if m else len(head)
+                pad = re.search(r'\s*$', head[:at]).group()
+                text = f"{text[:at]}(priority {by}){pad or ' '}{text[at:]}"
+        out.append(text)
+    return '\n'.join(out)
+
+
+def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
+    """(the clearance a pour of NET_ID on the outer LAYER keeps, [(pad, mm its opening reaches past its copper)] of the
+    pads it needs a cut-out round), CLEARANCE its own; TO_MASK: the project's solder_mask_to_copper_clearance. (A pad's
+    clearance of its own replaces the pour's in KiCad's fill, whichever is the larger.)"""
+    from paste_apertures import mask_openings
+    kept, cut = clearance, []
+    for o in mask_openings(pcb):
+        need, own = o.margin + to_mask, getattr(o.pad, 'local_clearance', 0.0) or 0.0
+        if o.layer[0] + '.Cu' != layer or o.net_id == net_id or need <= (own or clearance) + 1e-6:
+            continue
+        if not own and need <= clearance * (1.0 + MASK_RAISE) + 1e-6:
+            kept = max(kept, need)
+        else:
+            cut.append((o.pad, need))
+    return kept, cut
+
+
+def printed_antennas(pcb, net_id):
+    """[the hull] of each printed antenna: copper a part draws, reaching from the part's pads, or the outline of a custom
+    pad, reaching from its anchor. NET_ID: the pour's net, whose own pads are none"""
+    from collections import defaultdict
+    from shapely.geometry import LineString, Polygon, box
+    from shapely.ops import unary_union
+    drawn, found = defaultdict(list), []
+    for s in pcb.segments:
+        if s.graphic and s.owner_ref:
+            # (the stroke as drawn: a fill without one is modelled as wide as a track)
+            wide = s.width if s.drawn_width is None else s.drawn_width
+            drawn[s.owner_ref].append(LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(max(wide, 0.02) / 2))
+            if s.graphic_ring and len(s.graphic_ring) > 2:
+                drawn[s.owner_ref].append(Polygon(s.graphic_ring).buffer(0))
+    at = lambda p, hx, hy: box(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)  # noqa: E731
+    for ref, shapes in drawn.items():
+        pads = [at(p, p.size_x / 2, p.size_y / 2) for p in pcb.footprints[ref].pads if p.pad_type != 'np_thru_hole']
+        if pads:
+            found.append((unary_union(shapes), unary_union(pads)))
+    for i, pads in pcb.pads_by_net.items():
+        for p in pads:
+            if i != net_id and p.shape == 'custom' and p.polygons and max(p.size_x, p.size_y) >= ANTENNA_REACH:
+                half = min(p.anchor_size or (0.1, 0.1)) / 2
+                found.append((unary_union([Polygon(q).buffer(0) for q in p.polygons if len(q) > 2]), at(p, half, half)))
+    return [g.convex_hull for g, start in found if not g.is_empty and g.area <= ANTENNA_FILLS * g.convex_hull.area
+            and g.hausdorff_distance(start) >= ANTENNA_REACH]
+
+
+def beside_impedance(pcb, layer, board):
+    """[shape] a pour on LAYER leaves round the tracks whose impedance is declared. BOARD: the file the records lie by"""
+    from shapely.geometry import LineString
+    from protected_nets import impedance_graded, read_impedance_for_pcb_data
+    specs = {n: s for n, s in read_impedance_for_pcb_data(pcb, board or None).items() if impedance_graded(s)}
+    ids = {i: specs[n.name] for i, n in pcb.nets.items() if n.name in specs}
+    return [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(
+        s.width / 2 + (ids[s.net_id].get('coplanar_gap') or IMPEDANCE_WIDTHS * s.width))
+        for s in pcb.segments if s.layer == layer and s.net_id in ids and not s.graphic]
+
+
+def bared_drawings(pcb, layer, net_id):
+    """[shape] of what is drawn in the solder mask over the outer LAYER (mask_artwork) where copper of a net other than
+    NET_ID lies bare: a second net there would be a solder bridge away from it"""
+    from shapely.geometry import LineString, Point, Polygon
+    from geometry_utils import via_on_layer
+    from mask_artwork import board_mask_artwork
+    from paste_apertures import pad_on_copper_side
+    from route_planes import _pad_copper_shape, _shape_geom
+    # (each comes with the pads it opens cut out of it: closed again)
+    drawn = [Polygon(Polygon(a['polygon'], a['holes']).buffer(MASK_PAD_RIM, join_style=2).exterior)
+             for a in board_mask_artwork(pcb) if layer in a['layers']]
+    if not drawn:
+        return []
+    other = [_shape_geom(*_pad_copper_shape(p)) for i, ps in pcb.pads_by_net.items() if i != net_id for p in ps if pad_on_copper_side(p, layer)]
+    other += [LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2) for s in pcb.segments
+              if s.layer == layer and s.net_id != net_id and not s.graphic]
+    other += [Point(v.x, v.y).buffer(v.size / 2) for v in pcb.vias if v.net_id != net_id and via_on_layer(v, layer)]
+    return [d for d in drawn if any(d.intersects(o) for o in other)]
+
+
+def ground_zones(pcb, net_name, board=''):
+    """[Zone] to add for NET_NAME, all at fill priority 0. BOARD: the file, for what its project declares"""
+    from shapely.geometry import MultiPoint, Polygon
+    from shapely.ops import unary_union
+    import routing_defaults as RD
+    from fix_kicad_drc_settings import fab_edge_floor, read_project_edge_clearance, read_project_mask_clearance
+    from geometry_utils import via_on_layer
+    from kicad_parser import pour_zones
+    from kicad_writer import npth_slot_keepout_polygons
+    from net_keepouts import derive_contact_fingers
+    from paste_apertures import pad_on_copper_side
+    from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
+    net_id = next((i for i, n in pcb.nets.items() if n.name == net_name), None)
+    box = pcb.board_info.board_bounds
+    if not net_id or not box:
+        return []
+    edge = max((read_project_edge_clearance(board) or 0.0) if board else 0.0, fab_edge_floor(board) if board else 0.0)
+    x0, y0, x1, y1 = box[0] + edge, box[1] + edge, box[2] - edge, box[3] - edge
+    sheet = Polygon([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    own = [z for z in pour_zones(pcb.zones) if z.net_id == net_id and not z.in_footprint and len(z.polygon) > 2]
+    area = lambda z: Polygon(z.polygon).buffer(0).area                                       # noqa: E731
+    like = max(own, key=area, default=None)
+    say = lambda key, default: default if like is None or getattr(like, key) is None else getattr(like, key)  # noqa: E731
+    clearance, width = say('clearance', RD.PLANE_ZONE_CLEARANCE), say('min_thickness', RD.PLANE_MIN_THICKNESS)
+    fingers = derive_contact_fingers(pcb)
+    antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb, net_id)]
+    slots = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)]
+    out = []
+    for layer in pcb.board_info.copper_layers:
+        if unary_union([Polygon(z.polygon).buffer(0) for z in own if z.layer == layer]).area >= sheet.area / 2:
+            continue
+        pads = [p for p in pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, layer) and p.zone_connection != 'none']
+        spokes = [p for p in pads if p.zone_connection == 'thermal']
+        stands = MultiPoint([(p.global_x, p.global_y) for p in pads if p.zone_connection != 'thermal']
+                            + [(v.x, v.y) for v in pcb.vias if v.net_id == net_id and via_on_layer(v, layer)])
+        keep, off = clearance, [(p, SPOKE_REACH) for p in spokes]
+        if layer in ('F.Cu', 'B.Cu'):
+            keep, opened = mask_needs(pcb, layer, net_id, clearance, read_project_mask_clearance(board) if board else 0.0)
+            # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
+            off += [(p, m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m)) for p, m in opened]
+        cut = slots + antennas + [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m)) for p, m in off]
+        if layer in ('F.Cu', 'B.Cu'):
+            cut += bared_drawings(pcb, layer, net_id)
+            cut += [Polygon(k['polygon']).buffer(FINGER_RIM, join_style=2) for k in fingers if layer in k['layers']]
+        cut = unary_union(cut)
+        # (the ground between two such tracks is what a coplanar one is sized for: their cut-outs are not run together)
+        left = sheet.difference(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2), *beside_impedance(pcb, layer, board)]))
+        for part in getattr(left, 'geoms', [left]):
+            # (a pour that touches nothing of its net KiCad keeps whole, floating)
+            if part.intersects(stands):
+                out.append(Zone(net_id=net_id, net_name=net_name, layer=layer, polygon=list(part.exterior.coords)[:-1],
+                                holes=[list(r.coords)[:-1] for r in part.interiors], clearance=round(keep, 4), min_thickness=width,
+                                pad_connection=say('pad_connection', 'solid'), thermal_gap=say('thermal_gap', None),
+                                thermal_bridge_width=say('thermal_bridge_width', None)))
+    return out
+
+
+def main():
+    try:
+        from redo_record import record_invocation
+        record_invocation()
+    except Exception:                   # noqa: BLE001 -- outside a recorded run
+        pass
+    import argparse
+    from copy_board import copy_siblings
+    from kicad_parser import parse_kicad_pcb, pcb_uses_name_nets, pour_zones
+    from kicad_writer import ZONE_THERMAL_BRIDGE_WIDTH, ZONE_THERMAL_GAP, generate_zone_sexpr
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('input')
+    p.add_argument('output')
+    p.add_argument('--net', required=True, help='the ground net')
+    args = p.parse_args()
+    pcb = parse_kicad_pcb(args.input)
+    zones = ground_zones(pcb, args.net, args.input)
+    text = open(args.input, encoding='utf-8').read()
+    layers = list(dict.fromkeys(z.layer for z in zones))
+    if any(not z.priority and z.layer in layers for z in pour_zones(pcb.zones)):
+        text = raise_pours(text, 1)
+    add = ''.join('\n' + generate_zone_sexpr(
+        z.net_id, z.net_name, z.layer, z.polygon, clearance=z.clearance, min_thickness=z.min_thickness,
+        thermal_gap=z.thermal_gap or ZONE_THERMAL_GAP, thermal_bridge_width=z.thermal_bridge_width or ZONE_THERMAL_BRIDGE_WIDTH,
+        direct_connect=z.pad_connection != 'thermal', use_net_name=pcb_uses_name_nets(pcb), holes=z.holes) for z in zones)
+    end = text.rstrip().rindex(')')
+    with open(args.output, 'w', encoding='utf-8', newline='') as f:
+        f.write(text[:end].rstrip() + add + '\n' + text[end:])
+    if os.path.abspath(args.output) != os.path.abspath(args.input):
+        copy_siblings(args.input, args.output)
+    print('POUR_LAST: ' + json.dumps({'net': args.net, 'layers': layers, 'cutouts': sum(len(z.holes) for z in zones)}), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.exit(main())
