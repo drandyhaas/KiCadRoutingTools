@@ -156,7 +156,7 @@ def main():
         before = lines(near, 'static')
         # (a via of A's 0.45 mm before the slot: the clearance and its half size are 0.325, the edge's and that 0.525)
         dive = given([[1.0, 0.0], [9.15, 0.0], [9.15, 1.5], [19.0, 0.0]], [[1.0, 3.0], [19.0, 3.0]], [('A', 9.15, 0.0)])
-        check('4. the audit names a via too near the slot', any('cut-out' in x for x in lines(dive, 'dives')))
+        check('4. the audit names a via too near the slot', any('keep-out' in x for x in lines(dive, 'dives')))
         stage('whole_polish.py', near, pj)
         check('4. the polish moves lanes 0.05 and 0.08 mm too near off both', (len(before), lines(pj, 'static')), (2, []))
         # (the edge at y -8: the edge's clearance and a via's half size are 0.525, half a track's 0.35)

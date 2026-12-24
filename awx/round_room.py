@@ -17,6 +17,7 @@ import math
 import numpy as np
 
 import board_rules
+import pairs
 
 FREE = 999          # (the lanes that fit where nothing bounds them)
 
@@ -58,7 +59,7 @@ class Beside:
         self.layers, self.pitch = list(layers), max(pitch, trk + clr + grid)
         bar, on, nets = trk / 2 + clr + grid / 2, {L: i for i, L in enumerate(self.layers)}, set(nets)
         every, self.bar = [True] * len(self.layers), bar
-        rect, disc, cap = [], [], []                # (x, y, half x, half y, cos, sin | x, y, r | x0, y0, x1, y1, half; bar; layers; name)
+        rect, disc, cap = [], [], []                # (x, y, half x, half y, cos, sin | x, y, r | x0, y0, x1, y1, half; bar; layers; name; kind, net, corner radius)
         for ref, fp in pcb.footprints.items():
             if ref in skip:
                 continue
@@ -69,16 +70,16 @@ class Beside:
                     continue
                 need, name = bar + board_rules.pad_off(pcb, p, clr), f'{ref}.{p.pad_number}'
                 if bare or p.shape == 'circle':
-                    disc.append((p.global_x, p.global_y, (p.drill or 0) / 2 if bare else p.size_x / 2, need, ls, name))
+                    disc.append((p.global_x, p.global_y, (p.drill or 0) / 2 if bare else p.size_x / 2, need, ls, name, 'hole' if bare else 'pad', p.net_id, 0.0))
                 else:
                     t = math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0)
-                    rect.append((p.global_x, p.global_y, p.size_x / 2, p.size_y / 2, math.cos(t), math.sin(t), need, ls, name))
+                    rect.append((p.global_x, p.global_y, p.size_x / 2, p.size_y / 2, math.cos(t), math.sin(t), need, ls, name, 'pad', p.net_id, pairs.pad_corner_radius(p)))
         for v in pcb.vias if vias is None else vias:
             if v.net_id not in nets:
-                disc.append((v.x, v.y, (v.size or 0.0) / 2, bar, every, 'via'))
+                disc.append((v.x, v.y, (v.size or 0.0) / 2, bar, every, 'via', 'via', v.net_id, 0.0))
         for s in pcb.segments if segments is None else segments:
             if s.net_id not in nets and s.layer in on:
-                cap.append((s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2, bar, [L == s.layer for L in self.layers], 'track'))
+                cap.append((s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2, bar, [L == s.layer for L in self.layers], 'track', 'track', s.net_id, 0.0))
         self.areas = []
         for P, name, ls in closed:
             self.areas.append((Outline([P]), bar, np.array([ls is None or L in ls for L in self.layers]), name))
@@ -86,14 +87,14 @@ class Beside:
             ls = [L in ls for L in self.layers]
             if any(ls):
                 self.areas.append((Outline([P, *H]), trk / 2 + grid / 2 + (clr if own is None else own), np.array(ls), f'keepout K{i}'))
-        out = [q[:2] for q in getattr(pcb.board_info, 'board_outline', None) or []]
-        if len(out) < 3 and pcb.board_info.board_bounds:
-            x0, y0, x1, y1 = pcb.board_info.board_bounds
-            out = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-        self.rim, self.rim_off = Outline([out]) if len(out) >= 3 else None, (edge or clr) + trk / 2
+        # (...and those that keep a VIA off, on whatever layer they lie, each at its clearance)
+        self.no_via = [(Outline([P, *H]), clr if own is None else own, f'keep-out at {bb[0]:.2f},{bb[1]:.2f}') for P, H, _ls, bb, own in plan_audit._keepout_rows(pcb, self.layers, 'vias')]
+        out = [[q[:2] for q in r] for r in board_rules.outlines(pcb)]
+        self.rim, self.rim_off, self.edge = Outline(out) if out else None, (edge or clr) + trk / 2, edge or clr
         g = lambda rows, n: (np.array([r[:n] for r in rows], float).reshape(-1, n), np.array([r[n] for r in rows], float),      # noqa: E731
                              np.array([r[n + 1] for r in rows], bool).reshape(-1, len(self.layers)), [r[n + 2] for r in rows])
         self.rect, self.disc, self.cap = g(rect, 6), g(disc, 3), g(cap, 5)
+        self.clr, self.of = clr, {k: [r[-3:] for r in rows] for k, rows in (('rect', rect), ('disc', disc), ('cap', cap))}
 
     def key(self):
         """[bytes] all that `spare` reads: two of the same say the same everywhere"""
@@ -103,7 +104,7 @@ class Beside:
         return b'|'.join(rows)
 
     def plus(self, vias=(), tracks=()):
-        """it, and what was laid since: `vias` [(x, y, size)], `tracks` [(x0, y0, x1, y1, width, layer)]"""
+        """it, and what was laid since: `vias` [(x, y, size)], `tracks` [(x0, y0, x1, y1, width, layer)] -- for spare and runs, nobody's by name"""
         import copy
         got, every = copy.copy(self), [True] * len(self.layers)
         for k, new in (('disc', [((x, y, d / 2), every, 'via') for x, y, d in vias]),
@@ -163,6 +164,45 @@ class Beside:
         if self.rim is not None:
             take(lambda x, y: -self.rim.off(np.hstack([x, y]))[:, None] - self.rim_off, np.ones((1, len(self.layers)), bool), ['edge'])
         return best, who, names
+
+    def each(self, q, L=None, but=(), grid=0.0):
+        """[(kind, name, its net, its layers, [point of q (n, 2)]: how far off its copper is, how much more than the clearance it asks)] of each thing near the
+        points q, but the copper of the nets `but`: what stands in a TRACK's way on layer L -- or, L None, in a VIA's, on whatever layer. A pad as KiCad draws it, its
+        corners round, and in their zone nearer by the router's buffer on a `grid` (pairs.pad_corner_buffer). The kinds: pad, hole (no copper of its own),
+        via, track, keepout, edge"""
+        q = np.asarray(q, float).reshape(-1, 2)
+        lo, hi, x, y, out = q.min(0) - 0.5, q.max(0) + 0.5, q[:, 0], q[:, 1], []
+        k = None if L is None else self.layers.index(L)
+        for of, box in (('rect', lambda a: (a[:, :2] - np.hypot(a[:, 2], a[:, 3])[:, None], a[:, :2] + np.hypot(a[:, 2], a[:, 3])[:, None])),
+                        ('disc', lambda a: (a[:, :2] - a[:, 2:], a[:, :2] + a[:, 2:])),
+                        ('cap', lambda a: (np.minimum(a[:, :2], a[:, 2:4]) - a[:, 4:], np.maximum(a[:, :2], a[:, 2:4]) + a[:, 4:]))):
+            a, need, on, name = getattr(self, of)
+            b0, b1 = box(a)
+            for i in np.flatnonzero((b0 < hi).all(1) & (b1 > lo).all(1) & (on.any(1) if k is None else on[:, k])).tolist():
+                kind, net, cr = self.of[of][i]
+                if net in but:
+                    continue
+                if of == 'rect':
+                    u, v, (hx, hy, c, s) = x - a[i, 0], y - a[i, 1], a[i, 2:]
+                    u, v = u * c + v * s, v * c - u * s
+                    d = pairs.pad_distance(u, v, hx, hy, cr)
+                elif of == 'disc':
+                    u, v, hx, hy, cr = x - a[i, 0], y - a[i, 1], a[i, 2], a[i, 2], a[i, 2]
+                    d = np.hypot(u, v) - hx
+                else:
+                    p, w = a[i, :2], a[i, 2:4] - a[i, :2]
+                    t = np.clip(((q - p) @ w) / max(float(w @ w), 1e-18), 0.0, 1.0)
+                    d = np.hypot(x - p[0] - t * w[0], y - p[1] - t * w[1]) - a[i, 4]
+                if grid and kind == 'pad':
+                    d = d - pairs.pad_corner_buffer(u, v, hx, hy, cr, grid)
+                out.append((kind, name[i], net, on[i], d, need[i] - self.bar))
+        for area, own, on, name in [(a, off - self.bar + self.clr, on, name) for a, off, on, name in self.areas if on[k]] if k is not None else \
+                [(a, own, None, name) for a, own, name in self.no_via]:
+            if (area.lo < hi).all() and (area.hi > lo).all():
+                out.append(('keepout', name, 0, on, area.off(q), own - self.clr))
+        if k is None and self.rim is not None:
+            out.append(('edge', 'board edge', 0, None, -self.rim.off(q), self.edge - self.clr))
+        return out
 
     def runs(self, p, n, lo, hi, step=0.05):
         """{layer's place: [(from, to, what stands below, what above)]}: where on the line through p along the unit n, from

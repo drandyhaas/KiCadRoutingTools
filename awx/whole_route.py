@@ -311,18 +311,16 @@ def layer_cut(lane, island, box, layer):
 _TRACKS = {}       # (a bench file, its mtime and size) -> (its tracks by layer index, its keep-out areas' boxes, shapes)
 
 
-def _tracks_of(bench, areas=None):
+def _tracks_of(bench):
     """(the bench's tracks as (x0, y0, x1, y1, half width, net name) per routing-layer index (route_layers), the
     bboxes of its keep-out areas as plan_audit.keepout_areas lists them, and their shapes (polygon, holes) as point
     lists), read once -- in the PLAN's frame, as the audit's points and the plan's lanes are: on a round of the other
     chirality (its sidecar's chi), mirrored about the board's axis as repair_ends mirrors its points back. Read as the
     board has them, a mirrored round's layer cuts met no other net's track at their place and held no other lane off
-    it: an earlier bus's In2 run took a different lane of the bus each round. `areas`: the round's areas file
-    (BUS_AREAS), its keep-outs listed after the board's as the audit lists them"""
+    it: an earlier bus's In2 run took a different lane of the bus each round."""
     st_ = os.stat(bench)
     # (keyed by the bench -- and, negotiated, by the other buses' lanes as published now, JOINT_DIR/lanes: read once,
-    # a later round's cuts were made against those lanes as round 1 had them. The round's areas are added per call:
-    # in the key, the keep-out rows (with them) and the copper rows (without) re-parsed the board in turn)
+    # a later round's cuts were made against those lanes as round 1 had them.)
     jf_ = None
     if awx_settings.get('JOINT_FOREIGN') and awx_settings.get('JOINT_DIR'):
         jd_ = os.path.join(awx_settings.get('JOINT_DIR'), 'lanes')
@@ -369,13 +367,7 @@ def _tracks_of(bench, areas=None):
         box_ = lambda b_: [b_[0], min(my(b_[1]), my(b_[3])), b_[2], max(my(b_[1]), my(b_[3]))]
         _TRACKS.clear()
         _TRACKS[key] = (dict(by), [box_(k_[3]) for k_ in ka_], [(rnd(k_[0]), [rnd(h_) for h_ in k_[1]]) for k_ in ka_])
-    by_, kb_, ks_ = _TRACKS[key]
-    # (...and the agent's areas after the board's keep-outs, in the plan's frame already -- the audit's K numbers)
-    import plan_audit as _pa
-    with awx_settings.given({**awx_settings.environ(), 'BUS_AREAS': areas or ''}):
-        ar_ = _pa.bus_areas()
-    return (by_, kb_ + [list(a_[3]) for a_ in ar_],
-            ks_ + [([[round(float(x_), 4), round(float(y_), 4)] for x_, y_ in a_[0]], []) for a_ in ar_])
+    return _TRACKS[key]
 
 
 _VIA_ENDS = {}      # (a bench file, its mtime and size) -> its single lanes' via ends {(lane, 0 tooth / 1 berth)}
@@ -417,7 +409,7 @@ def _via_ends(bench):
     return _VIA_ENDS[key]
 
 
-def audit_layer_cuts(audit, geo, bench=None, areas=None, own=None, cross=None):
+def audit_layer_cuts(audit, geo, bench=None, own=None, cross=None):
     """the LAYER cuts an audit's STATIC findings give: a lane found against a pad of an island (a geometry's 'islands',
     'REF.PAD' -> island) on one layer, the layer it was found on -- and, on more routing layers than two, a lane found
     against an ARRAY's own pad (no island), off the layer it was found on round that place (ARRAY_CUT_R): it was pushed
@@ -496,13 +488,13 @@ def audit_layer_cuts(audit, geo, bench=None, areas=None, own=None, cross=None):
             # (a KEEP-OUT area's layers: the lane held off them across its box -- the bench's, else round the place)
             lane, x, y, r = k.group(1), float(k.group(7)), float(k.group(8)), max(ARRAY_CUT_R, 3 * float(k.group(4)))
             blk = {_layer_index(k.group(2))} | {_layer_index(t_) for t_ in k.group(6).split('+')}
-            kb = _tracks_of(bench, areas)[1] if bench else []
+            kb = _tracks_of(bench)[1] if bench else []
             ki = int(k.group(5))
             box = list(kb[ki]) if ki < len(kb) else [x - r, y - r, x + r, y + r]
             c = {'lane': lane, 'island': 'keepout K' + k.group(5), 'layer': 0, 'box': box, 'blocked': sorted(blk)} \
                 if nl > 2 and len(blk) < nl else None
             if c and ki < len(kb):
-                c['poly'], c['holes'] = _tracks_of(bench, areas)[2][ki]
+                c['poly'], c['holes'] = _tracks_of(bench)[2][ki]
             if c and c not in out:
                 out.append(c)
             continue
@@ -1208,7 +1200,7 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             # answer to such an island, and it stands whatever flip names the lane and island
             import route_layers
             nl_ = len(route_layers.layers())
-            lcuts = [c for c in audit_layer_cuts(O(f'p{i}.audit'), gj, env.get('BENCH'), env.get('BUS_AREAS'),
+            lcuts = [c for c in audit_layer_cuts(O(f'p{i}.audit'), gj, env.get('BENCH'),
                                                  own=own_ends(p, O(f'p{i}.audit'), O(f'p{i}.own.json')) if nl_ > 2
                                                  else None,
                                                  cross={frozenset(k_.split('|')) for k_ in
