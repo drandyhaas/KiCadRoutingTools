@@ -65,9 +65,9 @@ python3 tests/stress/bus_boards.py --out DIR [--cases h3,h616] [-j 2]     # from
 | h616 | 4 | 1 | 45 | 56 | 832 mm | 0 | 0 | 0 | 2 min |
 | orangecrab | 6 | 1 | 50 | 91 | 832 mm | 0 | 0 | 1 | 6 min |
 | kintex | 8 | 3 | 74 | 80 | 2177 mm | 0 | 0 | 0 | 8 min |
-| zynq | 4 | 3 | 135 | 257 | 3758 mm | 0 | 0 | 0 | 26 min |
-| sdi | 8 | 4 | 119 | 211 | 4524 mm | 0 | 0 | 0 | 22 min |
-| zynq7020 | 8 | 4 | 230 | 328 | 2798 mm | 0 | 0 | 0 | 16 min |
+| zynq | 4 | 3 | 135 | 253 | 3801 mm | 0 | 0 | 0 | 21 min |
+| sdi | 8 | 4 | 119 | 210 | 4514 mm | 0 | 0 | 0 | 23 min |
+| zynq7020 | 8 | 4 | 230 | 328 | 2797 mm | 0 | 0 | 0 | 15 min |
 
 Every bus net is connected on every board, with no violation the step made. On
 `h3` and on `orangecrab` the lanes leave one capacitor's supply pad no way to
