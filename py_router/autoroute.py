@@ -919,16 +919,17 @@ def lay_supplies(ch, a, board, grade):
 def patch_switch_nodes(ch, a, board):
     """A PATCH ON EACH SIDE OF A CONVERTER'S COIL on BOARD, the finished one (switch_patches.py): between the converter and
     the coil, and from the coil to the capacitors by it, as short and as wide as the pads, where the other nets leave room
-    for as much as a power track. The board with them, not graded (the finishing step's grade is on both), or BOARD where
-    there is none"""
+    for as much as a power track, with vias on into the pour the output has elsewhere. The board with them, not graded (the
+    finishing step's grade is on both), or BOARD where there is none"""
     ch.cur = board
-    out, said, _ = ch.run('switch_patches', ['{IN}', '{OUT}', '--at-least', f'{RAIL_WIDTH:g}'], 'switch_nodes', hold=True)
+    out, said, _ = ch.run('switch_patches', ['{IN}', '{OUT}', '--at-least', f'{RAIL_WIDTH:g}', '--via-size', str(a['via']), '--via-drill', str(a['drill'])],
+                          'switch_nodes', hold=True)
     laid, far, left = ((said or {}).get(k) or () for k in ('patches', 'outputs', 'left'))
     ch.end_step(result=f'{len(laid)} patch(es) on the switch nodes, {len(far)} behind the coils, {len(left)} left to their tracks' if out else None)
     if out:
         ch.decide('switch_nodes', bool(laid or far), '; '.join(
             [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']}, {p['was_mm']:g} -> {p['neck_mm']:g} mm wide" for p in laid]
-            + [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']} from {p['coil']} to {p['pads'] - 1} of {p['of'] - 1} pad(s) by it" for p in far]
+            + [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']} joining {p['pads']} of {p['of']} pad(s) at {p['coil']}, {p['vias']} via(s) in it, {p['laid']} added" for p in far]
             + [f'{n}: left to its tracks, {left[n]}' for n in left]))
     return out if out and (laid or far) else board
 

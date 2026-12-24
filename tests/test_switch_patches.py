@@ -28,17 +28,28 @@ THE PATCH. The same buck on a routed board, 40 x 30 mm, a track of 0.1 mm from t
 THE COIL'S OTHER SIDE (outputs), VOUT, with a second capacitor and a load farther off.
 
 13. one patch from the coil to both capacitors, not to the load 6 mm away, below the node's in priority, its vias counted;
+    one plain hull, unless another net's pad stands in that;
 14. another net's track parts the coil from the second capacitor: that pad is left out; from both: none, and why; so is
     a pad the node's own patch parts from it, one that asks for no pour, and the ball of an array, not a round pad;
 15. none where the coil's far side is ground, another switch node (a buck-boost), poured or drawn on that face, locked,
     or alone;
 16. a bead behind the output takes no patch of its own.
 
+ITS VIAS (--via-size), on four layers, VOUT poured on one, ground on another; KiCad's fill is handed in, so that the
+checks run without a KiCad.
+
+17. one for each mm2 of the pads joined, up to eight, a via that stands there counted and taken in: inside the patch and the net's pour,
+    off its pads, a web of the ground between two of them; the file has them, on the net, free;
+18. the coil alone gets its own; none without a pour of the net elsewhere, nor on an island nothing of it stands on, nor
+    without KiCad's fill: the patch is then what it was;
+19. another net's track on an inner layer is kept clear of, and so is the last neck of the ground to a pad;
+20. a patch keeps its room when the one before it grows by its vias.
+
 THE CHAIN.
 
-17. autoroute.analyze: the node is named, with a power net's width, and is NO power net of the route steps, whose search
+21. autoroute.analyze: the node is named, with a power net's width, and is NO power net of the route steps, whose search
     would lead a wide net round other pads; a board without one has none;
-18. autoroute.finish_with_patches: the finishing step runs on the board with the patches, the nodes named to it as power
+22. autoroute.finish_with_patches: the finishing step runs on the board with the patches, the nodes named to it as power
     nets, and ships it; where that board grades worse, it runs again on the board before them and ships that; no switch
     node, no patch step and none named.
 """
@@ -201,6 +212,11 @@ def main():
         g = Polygon(z[0].polygon) if z else Polygon()
         check('13. from the coil to both capacitors', len(z) == 1 and z[0].priority < next(q.priority for q in pcb.zones if q.net_name == 'LX') and told.get('pads') == told.get('of') == 3
               and told.get('vias') == 1 and all(g.covers(Point(x, y)) for x, y in ((18, 10), (21, 10), (21, 12.4))) and g.distance(Point(26.5, 8)) > 3, f'{told}')
+        inner = part('J5', 'synth:P', 'synth', 19.7, 11.7, [('1', 'S', '', 0, 0, 0.3, 0.3)])
+        _w, _n, pcb, said = run('another pad in it', more=cap2 + load + inner)
+        h = Polygon(out(pcb)[0].polygon) if out(pcb) else Polygon()
+        check("13. one plain hull, unless another net's pad stands in that", g.area > 0.999 * g.convex_hull.area > 0 and g.covers(Point(19.7, 11.7)) and not h.covers(Point(19.7, 11.7))
+              and said['outputs'][0]['pads'] == 3 and h.area < g.area, f'{g.area:.2f} {h.area:.2f}')
         _w, _n, pcb, said = run('parted', more=cap2 + load, tracks=[('S', 19.5, 11.2, 23, 11.2, 0.2)])
         z, told = out(pcb), (said['outputs'] or [{}])[0]
         check('14. a pad behind another net is left out', len(z) == 1 and told['pads'] == 2 and told['of'] == 3 and Polygon(z[0].polygon).distance(Point(21, 12.4)) > 0.4, f'{told}')
@@ -229,6 +245,73 @@ def main():
         bead = two('FB1', 'Inductor_SMD:L_0805', '600R', 24.6, 10, 'VOUT', 'VF', 0.8, 2.0) + two('C8', 'Capacitor_SMD:C_0805', '10u', 28.2, 10, 'VF', 'GND', 0.8, 1.8)
         _w, _n, pcb, said = run('bead', more=bead)
         check('16. none behind a bead', len(out(pcb)) == 1 and not any(z.net_name == 'VF' for z in pcb.zones), f"{said['outputs']}")
+        import pour_guard
+        import switch_patches as SP
+        sheet, real = [(0.5, 0.5), (39.5, 0.5), (39.5, 29.5), (0.5, 29.5)], pour_guard.fill_islands
+        far = [(16.5, 5), (24, 5), (24, 15), (16.5, 15)]
+        cap4 = cap2.replace('"C4"', '"C5"').replace('(at 21 12.4)', '(at 21 7.6)')
+
+        def field(name, islands, source='kicad_refill', size=(0.45, 0.2), **kw):
+            """main() on the four-layer board with VOUT poured as ISLANDS on In2.Cu and ground on In1.Cu"""
+            a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')
+            planes = {('GND', 'In1.Cu'): kw.pop('ground', [sheet]), ('VOUT', 'In2.Cu'): islands}
+            kw['zones'] = kw.get('zones', '') + ''.join(pour(n, l, p) for (n, l), ps in planes.items() for p in ps)
+            with open(a, 'w', encoding='utf-8') as f:
+                f.write(buck(**kw).replace('\t\t(2 "B.Cu" signal)\n', '\t\t(4 "In1.Cu" signal)\n\t\t(6 "In2.Cu" signal)\n\t\t(2 "B.Cu" signal)\n'))
+            pour_guard.fill_islands = lambda pcb, wanted: ({k: planes.get(k, []) for k in wanted}, source, '')
+            argv, out = sys.argv, io.StringIO()
+            sys.argv = ['switch_patches.py', a, b] + (['--via-size', str(size[0]), '--via-drill', str(size[1])] if size else [])
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    SP.main()
+            finally:
+                sys.argv, pour_guard.fill_islands = argv, real
+            pcb, said = read(evidence(b, 'the board')), json.loads(re.search(r'^JSON_SUMMARY: (.*)$', out.getvalue(), re.M)[1])
+            vout = next(i for i, n in pcb.nets.items() if n.name == 'VOUT')
+            return pcb, said, [v for v in pcb.vias if v.net_id == vout and v.free], next((Polygon(z.polygon) for z in pcb.zones if z.net_name == 'VOUT' and z.layer == 'F.Cu'), None)
+        pads = [box(x - w, y - w, x + w, y + w) for x, y, w in ((18, 10, 0.8), (21, 10, 0.4), (21, 12.4, 0.4), (21, 7.6, 0.4))]
+        pcb, said, new, g = field('field', [far], more=cap2 + cap4 + via.replace('(at 21 10)', '(at 21.75 10)'))
+        o, at = (said['outputs'] or [{}])[0], [Point(v.x, v.y) for v in new]
+        check('17. one for each mm2 of the pads', (o.get('pads'), o.get('vias'), o.get('laid'), len(new)) == (4, 1, 3, 3) and all(v.size == 0.45 and v.drill == 0.2 for v in new), f'{o} {len(new)}')
+        check('17. in the patch and the pour, off the pads, a web between them', g is not None and g.covers(Point(21.75, 10).buffer(0.25)) and all(
+            g.covers(q.buffer(0.22)) and Polygon(far).covers(q.buffer(0.22)) and min(q.distance(z) for z in pads) > 0.225 + 0.1 - 1e-3 for q in at)
+            and all(a.distance(b) > 0.45 + 2 * 0.2 + 0.25 - 1e-3 for i, a in enumerate(at + [Point(21.75, 10)]) for b in at[:i]), f'{[(q.x, q.y) for q in at]}')
+        check('17. at the pad with the most of its copper to a via, the coil\'s', all(min(pads, key=q.distance) is pads[0] for q in at) and len(at) == 3)
+        large = part('C6', 'Capacitor_SMD:CP_Elec', '470u', 24, 10, [('1', 'VOUT', '', 0, 0, 4, 4), ('2', 'GND', '', 6, 0, 4, 4)])
+        _p, said, new, _g = field('large', [[(16.5, 5), (28, 5), (28, 15), (16.5, 15)]], more=large + via.replace('(at 21 10)', '(at 27.5 14.5)'))
+        check('17. large pads get no more than eight', [(o['pads'], o['laid']) for o in said['outputs']] == [(3, 8)] and len(new) == 8, f"{said['outputs']}")
+        _p, said, new, _g = field('parted via', [far], more=via.replace('(at 21 10)', '(at 21 8.3)'), tracks=[('S', 17, 8.95, 25, 8.95, 0.1)])
+        check('17. a via behind another net\'s track is none of the patch\'s', [(o['vias'], o['laid']) for o in said['outputs']] == [(0, 3)] and all(v.y > 9.2 for v in new), f"{said['outputs']}")
+        stands, got = via.replace('(at 21 10)', '(at 23.5 14.5)'), {}
+        for name, kw in (('alone', dict(islands=[far], out_cap='far')), ('not poured', dict(islands=[], more=cap2)), ('an island of nothing', dict(islands=[far], more=cap2)),
+                         ('no KiCad', dict(islands=[far], source='zone_outlines', more=cap2)), ('not asked', dict(islands=[far], size=None, more=cap2))):
+            pcb, said, new, g = field(name, more=kw.pop('more', '') + (stands if name != 'an island of nothing' else ''), **kw)
+            got[name] = (len(new), len(said['outputs']), sum(o['laid'] for o in said['outputs']))
+        check('18. the coil alone gets its own, and none where they lead nowhere', got == {'alone': (3, 1, 3), 'not poured': (0, 1, 0), 'an island of nothing': (0, 1, 0), 'no KiCad': (0, 1, 0), 'not asked': (0, 1, 0)}, f'{got}')
+        # (free, the first site is right of the capacitor; the ground's one neck to a pad of its own passes there)
+        pcb, said, new, g = field('free', [far], more=stands)
+        first = Point(new[0].x, new[0].y) if new else Point(0, 0)
+        lane = f'\t(segment (start {first.x} 2) (end {first.x} 28) (width 0.1) (layer "In1.Cu") (net "S") {ID()})\n'
+        _p, _s, beside, _g = field('lane', [far], more=stands + lane)
+        neck_at = [[(0.5, 0.5), (39.5, 0.5), (39.5, first.y - 2), (first.x + 0.3, first.y - 2), (first.x + 0.3, first.y + 2), (39.5, first.y + 2), (39.5, 29.5), (0.5, 29.5), (0.5, first.y + 2),
+                    (first.x - 0.3, first.y + 2), (first.x - 0.3, first.y - 2), (0.5, first.y - 2)]]
+        ties = ''.join(dots(f'J{k}', 'synth:P', 'synth', 30, y, [('1', 'GND', '', 0, 0, 1, 1)]).replace('smd circle', 'thru_hole circle').replace('(layers "F.Cu")', '(drill 0.5) (layers "*.Cu")')
+                       for k, y in ((3, first.y - 4), (4, first.y + 4)))
+        _p, _s, whole, _g = field('neck', [far], ground=neck_at, more=stands + ties)
+        check('19. clear of a track on an inner layer, and of the ground\'s last neck to a pad', len(new) == len(beside) == len(whole) == 3 and all(abs(v.x - first.x) >= 0.225 + 0.05 + 0.1 - 1e-3 for v in beside)
+              and all(abs(v.x - first.x) > 0.3 or abs(v.y - first.y) > 2 for v in whole), f'{[(v.x, v.y) for v in new]} {[(v.x, v.y) for v in beside]} {[(v.x, v.y) for v in whole]}')
+        # (a second converter, its patch right below the only place of the first one's vias)
+        caps = (two('C4', 'Capacitor_SMD:C_0805', '22u', 19.7, 12.6, 'VOUT', 'GND', 0.8, 1.8) + two('C5', 'Capacitor_SMD:C_0805', '22u', 19.7, 15, 'VOUT', 'GND', 0.8, 1.8)
+                + via.replace('(at 21 10)', '(at 29 16)'))
+        second = (part('U2', 'Package_TO_SOT_SMD:synth', 'synth', 10, 16.5, [(n, net + '2' * (net in ('BST', 'LX')), fn, dx, dy, 0.9, 0.7) for (n, net, fn), (dx, dy) in zip(BUCK, ((-2, -1), (-2, 0), (-2, 1), (2, -1.2), (2, 0)))])
+                  + two('L2', 'Inductor_SMD:L_1210', '2.2uH', 15, 16.5, 'LX2', 'VOUT2', 2.2, 3.0) + two('C7', 'Capacitor_SMD:C_0805', '22u', 21, 16.5, 'VOUT2', 'GND', 0.8, 1.8))
+        there, rows = [], []
+        for more, size in ((caps, (0.45, 0.2)), (caps + second, (0.45, 0.2)), (caps + second, None)):
+            pcb, said, new, g = field(f'second {len(rows)}', [[(18.9, 15.55), (30, 15.55), (30, 16.4), (18.9, 16.4)]], more=more, size=size)
+            there.append(next((sorted(z.polygon) for z in pcb.zones if z.net_name == 'VOUT2'), None))
+            rows.append([(o['net'], o['pads'], o['laid'] > 0) for o in said['outputs']])
+        check('20. the next patch keeps its room', rows == [[('VOUT', 4, True)], [('VOUT', 4, False), ('VOUT2', 2, False)], [('VOUT', 4, False), ('VOUT2', 2, False)]]
+              and there[1] == there[2] is not None, f'{rows} {there[1:]}')
         import autoroute as AP
         seen = {}
         for name, kw in (('node', {}), ('none', dict(pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH')))):
@@ -238,9 +321,9 @@ def main():
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 seen[name] = AP.analyze(path)
         a, b = seen['node'], seen['none']
-        check('17. named in the plan, no power net of its route steps', a['switch_nodes'] == ['LX'] and 'LX' not in a['power_nets'] and a['power_widths']['LX'] == AP.RAIL_WIDTH
+        check('21. named in the plan, no power net of its route steps', a['switch_nodes'] == ['LX'] and 'LX' not in a['power_nets'] and a['power_widths']['LX'] == AP.RAIL_WIDTH
               and a['globs']['LX'] == AP._glob('LX') and b['switch_nodes'] == [], f"{a['switch_nodes']} {a['power_nets']} {a['power_widths']} {b['switch_nodes']}")
-    was, behind = {'open': 1, 'drc': 0}, [{'net': 'VOUT', 'coil': 'L1', 'layer': 'F.Cu', 'mm2': 6.5, 'pads': 3, 'of': 4, 'vias': 1}]
+    was, behind = {'open': 1, 'drc': 0}, [{'net': 'VOUT', 'coil': 'L1', 'layer': 'F.Cu', 'mm2': 6.5, 'pads': 3, 'of': 4, 'vias': 1, 'laid': 2}]
     for why, plan, laid, grades, ship, tools in (
             ('as good', ['LX'], [{'net': 'LX', 'layer': 'F.Cu', 'mm2': 6.5, 'neck_mm': 1.2, 'was_mm': 0.3}], {'done on patched': was, 'done on old': was}, 'done on patched', ['switch_patches', 'route']),
             ('worse', ['LX'], [{'net': 'LX', 'layer': 'F.Cu', 'mm2': 6.5, 'neck_mm': 1.2, 'was_mm': 0.3}], {'done on patched': {'open': 1, 'drc': 1}, 'done on old': was}, 'done on old', ['switch_patches', 'route', 'route']),
@@ -255,8 +338,8 @@ def main():
             return ('patched', {'patches': laid or [], 'outputs': [] if laid is not None else behind, 'left': {}}, None) if kind == 'switch_patches' else (f'done on {ch.cur}', None, None)
         ch = SimpleNamespace(cur=None, run=step, grade=lambda b: grades[b], end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
         with contextlib.redirect_stdout(io.StringIO()):
-            got = AP.finish_with_patches(ch, {'switch_nodes': plan, 'globs': {'LX': 'LX'}, 'power_widths': {'LX': 0.4}}, 'old', was)
-        check(f'18. {why}: {ship} ships', got == (ship, was) and asked == tools and all(
+            got = AP.finish_with_patches(ch, {'switch_nodes': plan, 'globs': {'LX': 'LX'}, 'power_widths': {'LX': 0.4}, 'via': 0.45, 'drill': 0.2}, 'old', was)
+        check(f'22. {why}: {ship} ships', got == (ship, was) and asked == tools and all(t[-4:] == ['--via-size', '0.45', '--via-drill', '0.2'] for k, t in zip(asked, told) if k == 'switch_patches') and all(
             t[2:] == ['--rails-only'] + (['--power-nets', 'LX', '--power-nets-widths', '0.4'] if plan else []) for k, t in zip(asked, told) if k == 'route'), f'{got} {asked} {told[-1]}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
