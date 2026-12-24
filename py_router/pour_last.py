@@ -14,6 +14,8 @@ layers here, on the board to ship. Nothing of the board changes but the order of
   An opening that reaches a hair past the clearance raises that for the whole pour; round a wider one, and round a pad
   whose own clearance overrules the pour's, the pour has a cut-out. Under a drawing in the mask ground may lie, unless
   another net's copper lies bare there already;
+- on an outer layer it stays out of the field of an edge connector's contact fingers, as designers' pours do: the plated
+  strip there is bevelled and wiped by the socket;
 - it leaves alone NET's pads that ask for spokes of their own (a library's thermal relief): between the tracks there is
   seldom room for enough of them (KiCad's starved_thermal), and the pad has its ground already.
 """
@@ -31,6 +33,9 @@ MASK_RAISE = 0.1
 
 #: How far (mm) the pour stays from a pad of its own net that asks for spokes: farther than a spoke is long
 SPOKE_REACH = 1.0
+
+#: mm the pour stays from a contact finger, sideways the finger beside it: the gaps between two are closed
+FINGER_RIM = 0.5
 
 #: mm a drawing of the mask is grown by to reach the pads it opens
 MASK_PAD_RIM = 0.05
@@ -116,6 +121,7 @@ def ground_zones(pcb, net_name, board=''):
     from geometry_utils import via_on_layer
     from kicad_parser import pour_zones
     from kicad_writer import npth_slot_keepout_polygons
+    from net_keepouts import derive_contact_fingers
     from paste_apertures import pad_on_copper_side
     from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
     net_id = next((i for i, n in pcb.nets.items() if n.name == net_name), None)
@@ -130,6 +136,7 @@ def ground_zones(pcb, net_name, board=''):
     like = max(own, key=area, default=None)
     say = lambda key, default: default if like is None or getattr(like, key) is None else getattr(like, key)  # noqa: E731
     clearance, width = say('clearance', RD.PLANE_ZONE_CLEARANCE), say('min_thickness', RD.PLANE_MIN_THICKNESS)
+    fingers = derive_contact_fingers(pcb)
     slots = [Polygon(p).buffer(0) for _ref, p in npth_slot_keepout_polygons(pcb, edge)]
     out = []
     for layer in pcb.board_info.copper_layers:
@@ -148,6 +155,7 @@ def ground_zones(pcb, net_name, board=''):
         cut = slots + [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m)) for p, m in off]
         if layer in ('F.Cu', 'B.Cu'):
             cut += bared_drawings(pcb, layer, net_id)
+            cut += [Polygon(k['polygon']).buffer(FINGER_RIM, join_style=2) for k in fingers if layer in k['layers']]
         cut = unary_union(cut)
         left = sheet.difference(cut.union(cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2)))
         for part in getattr(left, 'geoms', [left]):

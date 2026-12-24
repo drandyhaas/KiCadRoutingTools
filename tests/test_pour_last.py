@@ -17,7 +17,8 @@ copper. Two blocks drawn in the mask of the front, one over S's track, one over 
 4. apart from those priorities and the new zones the file is as it was, every byte;
 5. asked again, it adds nothing;
 6. a board whose ground is on one face alone, no via: no pour where it would touch nothing of its net;
-7. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
+7. on an outer face it stays out of the field of an edge connector's contact fingers (test_1116's plug), also between them;
+8. autoroute.pour_ground: the board with the ground ships where neither open nets nor violations grow, else, or where the
    step fails, the board as it was.
 """
 import contextlib
@@ -76,6 +77,7 @@ def pour(src, dst):
 
 def main():
     from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
     smd = lambda ref, net, x, y: (ref, x, y, net, 'F.Cu', 0.6, 0.6)                          # noqa: E731
     box = lambda x0, y0, x1, y1: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]                    # noqa: E731
     pads = [smd('G', 'GND', 5, 5), smd('S1', 'S', 10, 10), smd('S2', 'S', 20, 10), smd('A', 'A', 30, 5), smd('F', 'F', 30, 15),
@@ -130,6 +132,17 @@ def main():
         writer()(face, [smd('G1', 'GND', 5, 5), smd('G2', 'GND', 35, 25)], [], w=40, h=30)
         got = [z.layer for z in pour(face, faced).zones]
         check('6. none where it touches nothing of its net', got == ['F.Cu'], f'{got}')
+        from net_keepouts import derive_contact_fingers
+        from pour_last import ground_zones
+        from test_1116_contact_finger_via import write_board
+        with contextlib.redirect_stdout(io.StringIO()):
+            plug = read(write_board(os.path.join(td, 'plug.kicad_pcb')))
+        rings = derive_contact_fingers(plug)
+        field = unary_union([Polygon(k['polygon']) for k in rings]).buffer(1).buffer(-1)
+        face = next(iter(rings[0]['layers']))
+        mine = [Polygon(z.polygon, z.holes) for n in plug.nets.values() if n.name for z in ground_zones(plug, n.name) if z.layer == face]
+        check('7. no copper in the field of the fingers', len(rings) == 4 and mine and all(g.intersection(field).area < 1e-6 < g.area for g in mine),
+              f'{len(rings)} fingers on {face}, {len(mine)} pour(s), field {field.area:.0f} mm2, in it {[round(g.intersection(field).area, 3) for g in mine]}')
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     for why, made, grade, want in (
@@ -139,7 +152,7 @@ def main():
         ch = SimpleNamespace(cur=None, run=lambda kind, args, tag, hold=False, made=made: (made, None, None),
                              grade=lambda board, grade=grade: grade, end_step=lambda **kw: ended.append(kw))
         got = AP.pour_ground(ch, {'grounds': ['GND']}, 'old', was)
-        check(f'7. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
+        check(f'8. {why}: {want} ships', got == (want, grade if want == 'new' else was) and len(ended) == 1, f'{got} {ended}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
