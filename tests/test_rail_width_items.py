@@ -15,7 +15,8 @@ pieces over it. A whole track was removed and laid again, which lost its opening
    the chords it is read as, which it bulges past by a few um;
 3. an exposed track's opening keeps clear of other nets' copper too. CONTROL: the same track under the mask is wider;
 4. an arc without a uuid cannot be named: it stays as it is, and the record does not count it;
-5. another net's pour: a whole item is as wide as leaves the pour whole;
+5. another net's pour: a whole item is as wide as leaves the pour whole. Its last channel to a via, 0.05 mm narrower,
+   is thinner than the fill model is sure to see already: it gets no thinner, the track beside it stays as it was;
 6. a track cut into pieces (route.py _ship_pieces, the KiCad-dangling split's way out too): the pieces of an exposed one
    are exposed, and a chord of an arc is no track -- nothing is laid over the arc on either front.
 """
@@ -126,8 +127,9 @@ def finished(td, name, **k):
     return items(src), items(evidence(out)), rec, src, out
 
 
-def by_a_pour(whole):
-    """the widths of a rail beside the last channel of GND's pour to a via of GND; `whole`: read as an item that is not cut"""
+def by_a_pour(whole, channel=0.25):
+    """the widths of a rail beside the last channel of GND's pour to a via of GND, CHANNEL mm wide; `whole`: read as an
+    item that is not cut"""
     from rail_widths import widen_rails
     from routing_config import GridRouteConfig
     b = RoutingBoard(layers=('F.Cu', 'In1.Cu', 'B.Cu'))
@@ -136,7 +138,7 @@ def by_a_pour(whole):
         b.pad(f'U{x}', x, 11.5, 'GND')
         b.via(x, 11.5, 'GND')
     b.seg(8, 13, 13, 13, 'WALL', w=0.1, layer='In1.Cu')
-    b.seg(13, 13, 13, 10.55, 'WALL', w=0.1, layer='In1.Cu')
+    b.seg(13, 13, 13, 10.3 + channel, 'WALL', w=0.1, layer='In1.Cu')
     b.items.append('  (zone (net %d) (net_name "GND") (layer "In1.Cu") (uuid "synth-gnd") (hatch edge 0.5)\n'
                    '    (connect_pads (clearance 0.1)) (min_thickness 0.2)\n'
                    '    (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.3))\n'
@@ -228,9 +230,12 @@ def main():
            f"4. ...and the record says so: {rec['under_mm']} mm under, {under(out):.2f} on the written board")
 
     # ---- 5
-    cut, whole = by_a_pour(False), by_a_pour(True)
+    cut, whole = by_a_pour(False, 0.3), by_a_pour(True, 0.3)
     ok(len(cut) > 1 and max(cut) == 0.3 and len(whole) == 1 and 0.1 < whole[0] == min(cut) < 0.3,
        f"5. beside the last channel of a pour: a plain track {cut}, one that is not cut {whole}")
+    cut, whole = by_a_pour(False, 0.25), by_a_pour(True, 0.25)
+    ok(max(cut) == 0.3 and min(cut) == 0.1 and whole == [0.1],
+       f'5. beside one that is thin already: a plain track {cut}, one that is not cut {whole}')
 
     # ---- 6
     import copy

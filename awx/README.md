@@ -273,9 +273,12 @@ exposed pad) and another part, the nets the ladder admits (`find_buses`):
 - to a **row part no track passes between the pads of** at the chain's sizes
   (`row_gap`: the gap between two neighbouring pads along its rows less than
   a track and a clearance either side), so its lanes must arrive in its
-  pins' order. The row parts off one face of the source (`side_of`) are one
-  **group bus** (`U1:U4+U3`), the largest first, when one of them has 8 nets
-  or more and each other `MIN_GROUP_NETS` (4) or more. A row part whose rows
+  pins' order. Each is a bus of its own, the largest first: off one face of
+  the source (`side_of`) those of `MIN_GROUP_NETS` (4) nets or more when one
+  of them has 8 or more. (Joined into one bus with one outline round all its
+  parts, no lane could pass between two of them to a third: on a board with
+  four rows of series resistors round its FPGA, 160 pairs of lanes out of
+  order that the search of the ends had in order.) A row part whose rows
   stand on both outer faces (an edge connector's fingers, `two_sided`) is one
   when the bus arrives at one face alone (`bus_face`): that face's fingers are
   its row, the other face's other copper;
@@ -283,8 +286,8 @@ exposed pad) and another part, the nets the ladder admits (`find_buses`):
   surface pads each, a coupling capacitor, a series resistor -- each with one
   pad on a net whose only other pad is a ball of the array, those pads on one
   line on one outer layer and every part's other pad on the same side of it. It
-  joins its face's group bus as a row part does, after the face's row parts,
-  its middle part first (a group's first part is its frame's). A series part
+  is a bus as a row part is, its middle part first (a bus's first part is its
+  frame's). A series part
   on the way to another ball array is none: it is a lane of that array's bus.
 
 Every other pair of parts is the router's, named with why: two arrays
@@ -579,7 +582,7 @@ keep theirs (`tests/test_622_row_lines_under.py`).
 **A row of small parts** (`route_bus.small_rows`, `part_rows.py`) is a row
 part's pins made of several parts, each a row of one pad. On a board with an
 x8 card edge its eight receive pairs went to the fingers' face and its eight
-transmit pairs to their coupling caps on the back: taken as one group bus off
+transmit pairs to their coupling caps on the back: taken together off
 the array's face, all sixteen pairs were routed coupled. The receive pairs
 alone, taken as a bus with the transmit pairs left to the chain, ran along the
 array's face past the transmit balls' escapes, and two transmit pairs were
@@ -621,7 +624,8 @@ net's obstacle, and the pull is connected when the lane is. A longer tie
 would run across the ball lines the lanes need into the array, so the
 zynq's FB_CLK_N and AD9361_RST pulls, beside U5, are left to the chain.
 
-**A group bus: one source, several ends.** The zynq's USB bus (U1 to U4, 11
+**A group bus: one source, several ends**, where `--bus` names one (the plan
+makes each part a bus of its own). The zynq's USB bus (U1 to U4, 11
 nets) and Ethernet bus (U1 to U3, 8 nets) overlap: their balls interleave on
 U1's east face, and routed one after the other the second meets the first's
 lanes across its way. A group bus, `U1:U4+U3`, routes them as ONE whole
@@ -947,7 +951,10 @@ alone on its array a group of one:
    out and nothing stripped), every step of each taken with the others in
    sight. With more buses than one, their first plan is a **coupled
    solve**: each bus solves its own plan, lays it out (geometry and polish)
-   and asks. The last to ask builds every bus's model into one CP-SAT model
+   round those of the buses before it in the standing order
+   (`joint_own_plans`; each laid out as if alone, two buses that go round one
+   corner of the array they share lay on one another from there on), and
+   asks. The last to ask builds every bus's model into one CP-SAT model
    (`whole_solve.solve(joint=)`, `whole_joint.py`), each hinted with its own
    plan, and couples two buses wherever their laid-out lanes cross or come
    within a lane's pitch of each other: the two lanes take different layers
@@ -1039,8 +1046,12 @@ alone on its array a group of one:
    net to try one of its taps again takes that copper too, beneath the
    buses' lanes, where nothing lays it again. Each DRC violation between two
    buses' nets, or between a bus's net and another net, is named in
-   `conflicts.json`. One between a bus's net and another net gives the other
-   net back (`give_back`): the copper the step laid it is taken off the
+   `conflicts.json`. A via of no bus's net that stands in a lane there -- a
+   bus moves a supply's via off its own lane's end, and the others lay
+   their lanes round the place it left -- is moved clear by what it lacks,
+   to a place clear of everything (`stand_clear`,
+   `tests/test_622_merge_moved_vias.py`). One between a bus's net and
+   another net gives the other net back (`give_back`): the copper the step laid it is taken off the
    merged board, and the net is left to the rest of the chain -- another
    net's copper the step may take up, a bus net's never. ONE BETWEEN TWO
    BUSES' NETS gives back the net of the bus LATER in the standing order --

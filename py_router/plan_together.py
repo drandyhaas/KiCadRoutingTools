@@ -68,7 +68,8 @@ Here every net's whole route is found with all the others' before any is laid:
 
 A route kept is routed by its plan: the run takes it at the net's turn in place of a search (single_ended_loop), so
 it is committed, tidied, checked and written as any route the run found itself. The planned nets go first and are not
-ripped for a net searched after them. A net with a pour is planned pad by pad (THE SUPPLY PADS, below). A net of a
+ripped for a net searched after them. A net with a plane (kicad_parser.plane_net_ids: a pour on an inner layer) is
+planned pad by pad (THE SUPPLY PADS, below); one poured on the outer layers alone is a net of tracks. A net of a
 clearance of its own, or of a width an impedance asks or a rule of the board holds, is not planned (the router lays it at
 its own sizes); nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers)
 or a keep-away rule prices (keep_away): the router's search holds the first by the net's own layer costs and prices
@@ -2866,14 +2867,15 @@ def plan_base(pcb_data, config, planned, net_clearances=None):
 
 
 def plannable_ids(pcb_data, config, nids, net_clearances):
-    """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order. A net with a pour is planned pad by pad (`taps`); a net with a
+    """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order. A net with a plane is planned pad by pad (`taps`); a net with a
     clearance of its own above the run's, or a width held along its whole route -- an impedance's, a rule's of the board
     above the run's track -- is the router's, as is a net with a rule of its own the plan's search does not hold: a layer
     the board's rules close to its tracks (the router forbids the layer in the net's own layer costs), a keep-away rule
     that prices ground near another net's copper for it (on the router's own cost map). plan_run plans these and no other
     net; a re-plan (net_rescue.plan_gives_way) takes up these and no other. A power net's width is no bar: its route is
     found at the run's track and drawn as wide as it fits (draw_wide)."""
-    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
+    from kicad_parser import plane_net_ids
+    poured = plane_net_ids(pcb_data)
     # (a width an impedance asks is held along the whole route; one a rule holds above the run's track too)
     own_w = set(getattr(config, 'net_layer_widths', None) or ()) | {
         nid for nid in getattr(config, 'power_net_widths', None) or () if hasattr(config, 'custom_track_min')
@@ -2901,7 +2903,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     t0 = time.time()
     ncl = net_clearances if net_clearances is not None else (config.net_clearances or {})
     ids = plannable_ids(pcb_data, config, [nid for _name, nid in net_ids], ncl)
-    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ())}
+    from kicad_parser import plane_net_ids
+    poured = plane_net_ids(pcb_data)
     if env_knobs.PLAN_ONLY:
         # (asked for the plan's verdict alone, a caller asks of the run's signals which have no way at ITS sizes)
         ids = [nid for nid in ids if nid not in config.power_net_widths]

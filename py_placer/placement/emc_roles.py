@@ -44,14 +44,15 @@ from __future__ import annotations
 import contextlib
 import io
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .roles import (_TRANSISTOR_PINS, _copper_pads, _norm, infer_role,
                     pin_function_name)
 
-#: A switch-node pin function token: SW, SW1, LX, LX2, VSW (LT1373), and the
-#: LX of an on-chip regulator (`VREG_LX`, tokenised).
-_SW_FN = re.compile(r'^V?(SW|LX)\d?$')
+#: A switch-node pin function token: SW, SW1, LX, LX2, VSW (LT1373), the LX of
+#: an on-chip regulator (`VREG_LX`, tokenised), PH or PHASE (the phase pin of
+#: another maker's bucks), and the two words run together, SW1LX, VLXSMPS.
+_SW_FN = re.compile(r'^V?(SW|LX|PH)\d?$|^PHASE\d?$|^SW\d?LX$|^V?LXSMPS$')
 #: An input-supply pin function token: VIN, VIN1, PVIN (`VREG_VIN` too).
 _VIN_FN = re.compile(r'^P?VIN\d?$')
 _PGND_FN = re.compile(r'^PGND\d*$')
@@ -775,6 +776,115 @@ def _switch_nodes(b: _Board, roles: List[Dict]) -> List[Dict]:
                                  f"ties to ground")}
                 break
     return [nodes[k] for k in sorted(nodes, key=_nkey)]
+
+
+#: What a coil that carries a converter's current has at least: pads of this
+#: many mm2 each (a 0603's) and, where its value says so, this many nH.
+_POWER_COIL_MM2, _POWER_COIL_NH = 0.6, 200.0
+#: The roles that carry none of it: a bootstrap, a snubber, a divider, a probe.
+_NO_CURRENT = frozenset({'capacitor', 'resistor', 'test point', 'testpoint',
+                         'fiducial', 'led', 'crystal'})
+_HENRY = {'n': 1.0, 'u': 1e3, 'm': 1e6}
+
+
+def _nanohenry(value) -> Optional[float]:
+    """The inductance a part's value names, in nH -- `2.2uH`, `2u2`, `470n`,
+    `L_1u5_4.4A` -- or None where it names none."""
+    v = str(value or '').replace('\u00b5', 'u').replace('\u03bc', 'u')
+    for t in re.split(r'[\s_/|,;()%@]+', v):
+        m = re.fullmatch(r'(\d+(?:\.\d+)?)([numNUM])(\d*)[hH]?', t)
+        if m:
+            tail = '.' + m[3] if m[3] and '.' not in m[1] else ''
+            return float(m[1] + tail) * _HENRY[m[2].lower()]
+    m = re.search(r'(\d+(?:\.\d+)?)\s*([numNUM])[hH]\b', v)
+    return float(m[1]) * _HENRY[m[2].lower()] if m else None
+
+
+#: A ferrite bead that a board calls L: the series its value names (Murata,
+#: TDK, Taiyo Yuden, Laird, Samsung, Sunlord, Wuerth), or an impedance where a
+#: coil has its inductance (`600R`, `120 Ohm @ 100 MHz`; `2R2` is a coil's 2.2).
+_BEAD_SERIES = re.compile(
+    r'(?:^|[\s_/|,;(])(?:BL[AEFMT]\d\d|M[MP]Z\d{4}|FBM[HJ]?\d{4}|BKP?\d{4}'
+    r'|H[IZ]\d{4}|[LM]I\d{4}|CI[BCMS]\d\d|GZ\d{4}|U?PZ\d{4}|7427\d{4})', re.I)
+_OHMS = re.compile(r'\d\s*(?:R(?!\d)|\u03a9|\u2126|ohms?\b)|\d[kMG]?Hz', re.I)
+
+
+def _bead_value(value) -> bool:
+    v = str(value or '')
+    return bool(_BEAD_SERIES.search(v)
+                or (_nanohenry(v) is None and _OHMS.search(v)))
+
+
+def power_switch_nodes(pcb_data) -> List[Dict]:
+    """The switch nodes wide copper may be laid for: those of `_switch_nodes`
+    the board PROVES to be a converter's, each with `parts`, the references on
+    it that carry the coil's current.
+
+    A coil between a chip and a net is also a radio's matching network, the
+    choke of an amplifier's output, a laser's bias tee, and wide copper there
+    does harm; a bead behind a load switch reads as a switch node too. So
+    never through a ferrite bead, by its reference or its value, and:
+
+    * a PIN that calls itself the switching output (`_SW_FN`) is proof enough;
+    * a TRANSISTOR's node needs what carries the current once it is off, a
+      two-terminal diode or the other transistor of a half bridge, and no
+      connector;
+    * a chip whose pins carry NO FUNCTION needs all of these: it is a chip by
+      its role; one coil on the net, of a power coil's size and no value that
+      says otherwise; no capacitor that leads on to a net the chip is not on
+      (a bootstrap's leads back, one that leads on couples a signal); no
+      connector; and the coil's far end is held by a capacitor to ground, or
+      is ground, or comes back to the chip.
+
+    A chip whose pins do carry functions, none of them a switch node's, is
+    left out whatever stands on the net: a linear regulator's output, a
+    converter's quiet ground and a compensation pin pass every sign above."""
+    b = _Board(pcb_data)
+    roles: List[Dict] = []
+    _converters(b, roles)
+    ids: Dict[str, int] = {}
+    for nid in b.net_parts:
+        ids.setdefault(b.net(nid), nid)
+    role = lambda r: b.role[r]['role']                          # noqa: E731
+    out: List[Dict] = []
+    for node in _switch_nodes(b, roles):
+        nid, part, coil = ids[node['net']], node['part'], node['inductor']
+        on = sorted(b.net_parts[nid], key=_nkey)
+        plug = any(b.connector(r) for r in on)
+        if role(coil) == 'ferrite bead' or _bead_value(b.value(coil)):
+            continue
+        if node['kind'] == 'discrete switch':
+            terms = {r: {pin_function_name(p) for p in b.copper[r]
+                         if p.net_id == nid} for r in on if r != coil
+                     and {pin_function_name(p) for p in b.copper[r]} - {''}
+                     and {pin_function_name(p) for p in b.copper[r]} - {''}
+                     <= _TRANSISTOR_PINS}
+            bridge = (len(terms) > 1 and any(t & {'D', 'C'} for t in terms.values())
+                      and any(t & {'S', 'E'} for t in terms.values()))
+            diode = any(role(r) == 'diode'
+                        and len({p.net_id for p in b.copper[r]}) == 2 for r in on)
+            if plug or not (bridge or diode):
+                continue
+        elif node['read'] != 'pin function':
+            chip = {p.net_id for p in b.copper[part]}
+            far = [p.net_id for p in b.copper[coil] if p.net_id != nid]
+            nh = _nanohenry(b.value(coil))
+            couples = any(
+                role(r) == 'capacitor' and any(
+                    p.net_id not in chip | {nid} and not b.ground(p.net_id)
+                    for p in b.copper[r]) for r in on)
+            if (plug or couples or not far
+                    or role(part) not in ('integrated circuit', 'regulator')
+                    or sum(b.inductor(r) for r in on) != 1
+                    or min(p.size_x * p.size_y for p in b.copper[coil])
+                    < _POWER_COIL_MM2
+                    or (nh is not None and nh < _POWER_COIL_NH)
+                    or not (b.decoupled(far[0]) or b.ground(far[0])
+                            or far[0] in chip)):
+                continue
+        out.append(dict(node, parts=[r for r in on if role(r) not in _NO_CURRENT
+                                     and not b.connector(r)]))
+    return out
 
 
 def _clock_parts(b: _Board, roles: List[Dict], notes: List[str]

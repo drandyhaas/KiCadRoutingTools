@@ -33,7 +33,8 @@ from connectivity import (
 from obstacle_map import get_same_net_through_hole_positions, same_net_partial_via_spans
 from bresenham_utils import walk_line
 from geometry_utils import simplify_path
-from area_clearance import narrow_tracks as _area_narrow_tracks
+from area_clearance import (has_track_minimum as _area_has_track_minimum,
+                            narrow_tracks as _area_narrow_tracks, track_minimum_at as _area_track_minimum)
 
 # Import Rust router
 import sys
@@ -2043,8 +2044,11 @@ def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=No
             # diff-pair stub end) may neck to that track's width: copper that
             # wide already ends there, so a terminal no wider adds nothing at
             # the junction, where the graze sits.
-            s_floor = min(floor, _joined_track_width(pcb_data, net_id, s,
-                                                     term_pts, segments))
+            # In a rule area with a track_width minimum no neck goes below
+            # that: `segments` has just been drawn at it there.
+            s_floor = max(min(floor, _joined_track_width(pcb_data, net_id, s,
+                                                         term_pts, segments)),
+                          _area_track_minimum(config, s))
             # Hard test BEFORE necking, on the RAW track/via distance: a
             # centreline within floor/2 of a foreign copper EDGE overlaps it
             # at any emittable width -- a physical short, not a graze.
@@ -2109,6 +2113,33 @@ def _exact_end_on_terminal_leg(n, f, o, tol=1e-6):
     return abs((o[0] - n[0]) * dy - (o[1] - n[1]) * dx) / math.sqrt(L2) <= tol
 
 
+def _straight_where_no_neck_may(exact, cell, beyond, layer, pcb_data, net_id, config):
+    """Whether a terminal leg runs from its EXACT end straight to the point
+    `beyond` its grid `cell`, the cell left out: over the cell it comes inside
+    the clearance of what stands beside it, the neck that clears it
+    (`_neck_terminal_grazes`) is narrower than the track_width minimum of the
+    rule area there, and the straight leg keeps the clearance at that minimum,
+    as KiCad grades it. A cell stands up to half a grid step nearer than the
+    end does: 6 um beside two escapes laid at exactly the rule. False without
+    an area that sets a minimum."""
+    if not _area_has_track_minimum(config):
+        return False
+    from net_queries import kicad_grades_shortfall
+    w = config.get_net_track_width(net_id, layer)
+
+    def piece(a, b):
+        """(how far a piece from a to b comes inside the clearance, drawn as the area has it; the area's minimum there; its width)"""
+        s = Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=w, layer=layer, net_id=net_id)
+        low = _area_track_minimum(config, s)
+        s.width = max(w, low)
+        return _terminal_short_by(s, [exact, cell], pcb_data, net_id, config)[0], low, s.width
+    over = [piece(exact, cell), piece(cell, beyond)]
+    # (the width _neck_terminal_grazes would take it to)
+    if not any(by > NECK_GRAZE_TOL and wide - 2.0 * by - 2e-4 < low - 1e-9 for by, low, wide in over):
+        return False
+    return not kicad_grades_shortfall(piece(exact, beyond)[0])
+
+
 def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
                              pcb_data, net_id, config, layer_names):
     """#4: route.py is on-grid, but a route's TERMINAL connects to an off-grid pad
@@ -2122,7 +2153,10 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
 
     Also merged, whatever the grid cell clears: an exact endpoint lying ON the
     terminal leg short of the grid cell (an off-grid pad centre the on-grid leg
-    runs through), where the stub would only double back along the leg."""
+    runs through), where the stub would only double back along the leg.
+
+    ...and a terminal whose grid cell stands inside the clearance of other
+    copper that no neck may clear there (_straight_where_no_neck_may)."""
     if original is None or len(path) < 2:
         return False
     if path[term_idx][2] != path[neighbor_idx][2]:
@@ -2147,7 +2181,11 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     if _pt_foreign_pad_dist(pcb_data, net_id, fx, fy, ol,
                             base_clearance=_base,
                             net_clearances=_ncl, config=config) >= margin:
-        return False  # grid cell already clear -> nothing to fix
+        if not _straight_where_no_neck_may((ox, oy), (fx, fy), pts[neighbor_idx], ol,
+                                           pcb_data, net_id, config):
+            return False  # grid cell already clear -> nothing to fix
+        pts[term_idx] = (ox, oy)
+        return True
     if _pt_foreign_pad_dist(pcb_data, net_id, ox, oy, ol,
                             base_clearance=_base,
                             net_clearances=_ncl, config=config) < margin:

@@ -980,8 +980,10 @@ def bus_plan(pcb, rules):
     - to another BALL ARRAY, MIN_BUS_NETS nets or more -- the larger array the source;
     - to a ROW PART no track passes between the pads of at the chain's sizes (row_gap: the gap between two
       neighbouring pads less than a track and a clearance either side), so its lanes must arrive in its pins' order
-      -- the row parts off one FACE of the source (side_of) one GROUP bus (U1:U4+U3), the largest first, when one of
-      them has MIN_BUS_NETS nets or more, each other MIN_GROUP_NETS or more.
+      -- each row part A BUS OF ITS OWN, the largest first: off one FACE of the source (side_of) those of MIN_GROUP_NETS
+      nets or more, when one of them has MIN_BUS_NETS or more. (Joined into one bus with one outline round all of its
+      parts, no lane could pass between two of them to a third: beside a row of 16 series resistors, 160 pairs of
+      lanes out of order that the search of the ends had in order.)
     Each source's buses are ONE GROUP, its ends chosen in one model (route_buses): its array buses first, a memory
     bus (memory_bus) first of those, then the larger; then its row buses, the larger first. The groups go largest bus
     first, and no array is two groups': a bus that would share an array with an earlier group is left, named."""
@@ -1026,17 +1028,17 @@ def bus_plan(pcb, rules):
             left.append(dict(src=s, dest=t, nets=n, why=f'{t}\'s pads stand in no rows the search of the ends reads: the router\'s'))
             continue
         faces[(s, side_of(pcb.footprints[s], pcb.footprints[t]))].append(dict(dest=t, nets=n, gap=rg[1]))
-    # (...and EACH ARRAY'S ROWS OF SMALL PARTS (small_rows): a row of series parts is one row part's pins, a member of
-    # its face's group bus as a row part is. No track's room between its pads is asked: its parts stand apart, and
-    # it is taken so its lanes are chosen with the face's other buses' -- a card's transmit pairs to their coupling
-    # caps leave the array among its receive pairs to the card's fingers)
+    # (...and EACH ARRAY'S ROWS OF SMALL PARTS (small_rows): a row of series parts is one row part's pins, a bus as a
+    # row part is. No track's room between its pads is asked: its parts stand apart, and it is taken so its lanes are
+    # chosen with the face's other buses' -- a card's transmit pairs to their coupling caps leave the array among its
+    # receive pairs to the card's fingers)
     for s in sorted({d['src'] for d in found} | {r for r, f in pcb.footprints.items() if isa(r)}):
         if not isa(s):
             continue
         for row in small_rows(pcb, s):
             fps = [pcb.footprints[r] for r in row['refs']]
             box = type('Row', (), {'pads': [p for f in fps for p in f.pads if p.pad_number == row['pads'][f.reference]]})
-            # (its middle part first: a group's first destination part is its frame's)
+            # (its middle part first: a bus's first destination part is its frame's)
             mid = len(row['refs']) // 2
             faces[(s, side_of(pcb.footprints[s], box))].append(dict(
                 dest='+'.join(row['refs'][mid:mid + 1] + row['refs'][:mid] + row['refs'][mid + 1:]),
@@ -1072,15 +1074,10 @@ def bus_plan(pcb, rules):
                 left.append(dict(src=s, dest=m['dest'], nets=m['nets'],
                                  why=f'{s} is in the buses off {owner[s]}: one group of buses an array'))
             continue
-        gaps = ', '.join(f"{m['dest']} {m['gap']:.3f} mm" for m in take if m['gap'] is not None)
-        smalls = [m for m in take if m.get('small')]
-        why = (f'the row part{"s" if len(take) > 1 else ""} off {s}\'s {FACE_NAMES[f]} face'
-               + (f' no track passes between the pads of ({gaps} between them, a track and its clearances {need:.3f})'
-                  if gaps else '')
-               + ''.join(f"; a row of {m['nets']} small parts ({m['small']['refs'][0]}..{m['small']['refs'][-1]}) "
-                         f"on {m['small']['layer']}" for m in smalls)
-               + (': one group bus' if len(take) > 1 else ''))
-        rows.append(dict(src=s, dest='+'.join(m['dest'] for m in take), nets=sum(m['nets'] for m in take), why=why))
+        for m in take:
+            why = (f"a row of {m['nets']} small parts ({m['small']['refs'][0]}..{m['small']['refs'][-1]}) on {m['small']['layer']}, off {s}'s {FACE_NAMES[f]} face" if m.get('small') else
+                   f"a row part off {s}'s {FACE_NAMES[f]} face no track passes between the pads of ({m['gap']:.3f} mm between them, a track and its clearances {need:.3f})")
+            rows.append(dict(src=s, dest=m['dest'], nets=m['nets'], why=why))
     for b in sorted(rows, key=lambda b: (-b['nets'], b['src'], b['dest'])):
         owner.setdefault(b['src'], b['src'])
         groups.setdefault(b['src'], []).append(b)
@@ -7669,7 +7666,7 @@ def _rules_dict(r):
 
 # a bus: two parts sharing at least this many nets the whole route admits (make_bench.pair_nets)
 MIN_BUS_NETS = 8
-#: a part joins a face's group bus with this many nets or more, when a part of the group has MIN_BUS_NETS (bus_plan)
+#: a row part is a bus with this many nets or more, when one off the same face of the source has MIN_BUS_NETS (bus_plan)
 MIN_GROUP_NETS = MIN_BUS_NETS // 2
 # a net on both of a bus's parts and on no more parts than this is named as left to the router (more: a rail)
 LEFT_PARTS = 6

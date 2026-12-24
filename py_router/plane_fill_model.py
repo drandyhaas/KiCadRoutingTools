@@ -193,6 +193,15 @@ _PINCH_REACH = 0.25
 #: on necks within ~5 um of KiCad's threshold, mostly a join the model
 #: misses (one of 252 measured pinches the other way, 1 um under it).
 _KICAD_ARC_SURPLUS = 0.003
+#: Two centres this near each other each way (mm) are one place: a via and the
+#: end of the track on it, whose coordinates were rounded apart by a nanometre.
+_ONE_PLACE = 1.5e-6
+
+
+def _ends_at(g, x, y):
+    """Whether a recorded capsule (a disc is one of length 0) ends at (x, y)."""
+    return ((abs(g[1] - x) < _ONE_PLACE and abs(g[2] - y) < _ONE_PLACE)
+            or (abs(g[3] - x) < _ONE_PLACE and abs(g[4] - y) < _ONE_PLACE))
 
 
 def _dilate_disc(mask, radius_cells):
@@ -239,7 +248,10 @@ def _bridge_round_pinches(links, carves, clips, outer_rings, x0, y0, fc, er,
     line lies within er of a tip. A knock-out round about one of the two
     centres counts as that disc only where its nearest point to P is the
     centre (a track whose end it is, pointing away; a via's hole), so a track
-    running past P is an OTHER. That line is painted into `links` (the
+    running past P is an OTHER, and only up to the size the pinch was solved
+    with: a via a nanometre off the end of a thinner track is an OTHER too,
+    larger than the end's disc, and closes what that leaves open (the via has
+    a pinch of its own). That line is painted into `links` (the
     dilated core the labelling reads), where it meets the sampled fill on
     both sides, so every join it adds is one KiCad's fill makes.
 
@@ -372,11 +384,13 @@ def _bridge_round_pinches(links, carves, clips, outer_rings, x0, y0, fc, er,
         if not (wx0 <= px <= wx1 and wy0 <= py <= wy1):
             continue
         # A capsule (a disc is one of length 0) ending at one of the two
-        # centres, whose nearest point to P is that centre, lies within that
-        # disc's knock-out where it matters: its distance only grows across
-        # the centre line. Every other knock-out bounds `slack`.
-        da = math.hypot(px - xa, py - ya)
-        db = math.hypot(px - xb, py - yb)
+        # centres, whose nearest point to P is that centre, and no larger
+        # than the disc there, lies within that disc's knock-out where it
+        # matters: its distance only grows across the centre line. Every
+        # other knock-out bounds `slack`.
+        da = math.hypot(px - xa, py - ya) - _ONE_PLACE
+        db = math.hypot(px - xb, py - yb) - _ONE_PLACE
+        Ra, Rb = discs[keys[a]] + 1e-9, discs[keys[b]] + 1e-9
         slack = _PINCH_REACH
         for k in index.get((int(math.floor(px / cg)),
                             int(math.floor(py / cg))), ()):
@@ -385,13 +399,10 @@ def _bridge_round_pinches(links, carves, clips, outer_rings, x0, y0, fc, er,
             sk = gd - R - er
             if sk >= slack:
                 continue
-            if g[0] == 's' and g[5]:
-                ea = ((abs(g[1] - xa) < 1e-6 and abs(g[2] - ya) < 1e-6)
-                      or (abs(g[3] - xa) < 1e-6 and abs(g[4] - ya) < 1e-6))
-                eb = ((abs(g[1] - xb) < 1e-6 and abs(g[2] - yb) < 1e-6)
-                      or (abs(g[3] - xb) < 1e-6 and abs(g[4] - yb) < 1e-6))
-                if (ea and gd >= da - 1e-9) or (eb and gd >= db - 1e-9):
-                    continue
+            if g[0] == 's' and g[5] and (
+                    (R <= Ra and gd >= da and _ends_at(g, xa, ya))
+                    or (R <= Rb and gd >= db and _ends_at(g, xb, yb))):
+                continue
             slack = sk
             if slack <= ys:
                 break

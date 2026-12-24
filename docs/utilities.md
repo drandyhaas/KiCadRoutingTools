@@ -3126,9 +3126,33 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    poured before with them, nothing else touched (`--max-ripup 0`). The board is
    kept where neither its open nets nor its violations grow. It takes more vias
    than tracks did, as a designer's supplies do.
-8. **The finishing step**, on the board to ship: `route.py --rails-only` draws
-   the power tracks as wide as they fit.
-9. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
+8. **The switch nodes** (`autoroute.patch_switch_nodes`, `switch_patches.py`): the
+   net between a converter and its coil carries the converter's whole current
+   and no supply's name. The board has to prove a net to be one
+   (`placement.emc_roles.power_switch_nodes`): the chip calls the pin SW, LX, PH
+   or the like; or a transistor stands on it with the diode or the second
+   transistor that carries the current once it is off; or, where the chip's pins
+   have no names, a coil of a power coil's size, its far end held by a capacitor
+   to ground, and nothing that speaks of a radio: no coupling capacitor, no coil
+   of a few nH, no connector. The route steps lay such a net as any other, short
+   and straight: told its width, their search leads it round other pads to keep it.
+   On the finished board it gets a patch on the face where the chip and the coil
+   stand: the hull of their pads, no larger, with no via. Only where the other nets leave it
+   as wide at its neck as the next step makes a track at best; the others go to
+   that step as they are. The coil's other side gets one as well: from its pad to
+   those of its net on that face that stand no more than 2 mm from one another, the
+   output's capacitors, one plain hull unless another net's pad stands in it. Where
+   the output has a pour on another layer, the patch grows by the vias that lead
+   there: one for each mm2 of the pads it joins, up to eight, those that stand there
+   counted, each where the router would allow a via and where no pour of another net
+   is parted from a pad by it, or left hanging on a thread (read on KiCad's fill of
+   the board: without KiCad, no vias). The run names each patch, and each node left
+   with the reason.
+9. **The finishing step**, on the board to ship: `route.py --rails-only` draws
+   the power tracks as wide as they fit, and those of the switch nodes and of the
+   nets behind their coils, named to it (`--power-nets`). Its grade is on the patches too: where
+   the board with both grades worse, the step runs again without them.
+10. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the
    board, beneath the pours there. A pour that stands while a board is routed is
    filled again by every step that asks what it joins; laid when the last track
