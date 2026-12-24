@@ -525,6 +525,12 @@ def _foreign_ops(geo, guard_base, nc, hc, cm):
     return ops
 
 
+def _knock_reach(guard_base, nc, hc):
+    """How far from a foreign via's or track's copper (or a via's drill) its knock-outs say anything to a pour's core, the
+    deflate and a conservative model's margin aside: the widest clearance, and as far as a pinch is looked for."""
+    return max(guard_base, hc, *nc.values()) + _PINCH_REACH if nc else max(guard_base, hc) + _PINCH_REACH
+
+
 def _higher_pours(pcb_data, zone):
     """The pours of other nets on `zone`'s layer that KiCad fills before it,
     highest priority first."""
@@ -548,7 +554,20 @@ def _static_sig(pcb_data, zone):
     rules and outline, its edge gap, the board's outline, cut-outs and
     pour keep-outs. The updater stamps none of it again, so a model whose
     value has moved is built anew (a pad swapped to another net keeps its
-    old clearance otherwise)."""
+    old clearance otherwise). The board's part of it is read once a copper
+    state (_Copper.pads)."""
+    held = _copper(pcb_data)
+    if held.pads is None:
+        held.pads = _board_sig(pcb_data)
+    return hash((
+        held.pads, zone.net_id, zone.layer, zone.clearance,
+        zone.min_thickness, getattr(zone, 'pad_connection', None),
+        _rings_sig([zone.polygon] + list(getattr(zone, 'holes', None) or ())),
+        zone_edge_gap(pcb_data, zone.net_id, zone.layer)))
+
+
+def _board_sig(pcb_data):
+    """The board's part of _static_sig: its pads, outline, cut-outs and pour keep-outs."""
     pads = []
     for plist in (getattr(pcb_data, 'pads_by_net', None) or {}).values():
         for p in plist:
@@ -570,10 +589,7 @@ def _static_sig(pcb_data, zone):
         for ko in (getattr(bi, 'keepouts', None) or [])
         if not ko.get('copper_pour_allowed', True))
     return hash((
-        tuple(pads), zone.net_id, zone.layer, zone.clearance,
-        zone.min_thickness, getattr(zone, 'pad_connection', None),
-        _rings_sig([zone.polygon] + list(getattr(zone, 'holes', None) or ())),
-        zone_edge_gap(pcb_data, zone.net_id, zone.layer),
+        tuple(pads),
         _rings_sig(board_edge_geometry(bi, rect_ring=True)[1]),
         _rings_sig(getattr(bi, 'board_cutouts', None)),
         _rings_sig(getattr(bi, 'board_edge_contours', None)), kos))
@@ -705,23 +721,28 @@ def _narrow(c, n):
 
 class _Inc:
     """What ZoneFillModel.updated brings a model up to the board's copper
-    from: the rasters the labels were made of, the knock-outs they were
-    stamped from, and the values every foreign via and track was stamped
-    at."""
+    from: the rasters the labels were made of and the knock-outs they were
+    stamped from (the vias and tracks are the model's `_copper`)."""
     __slots__ = ('links', 'free', 'clip', 'c', 'first', 'static_ops',
-                 'index', 'geo', 'clips', 'outer_rings', 'er', 'fc', 'rho',
+                 'index', 'clips', 'outer_rings', 'er', 'fc', 'rho',
                  'guard_base', 'nc', 'hc', 'sig', 'above', 'above_sig')
 
     def __init__(self, **kw):
         for k, v in kw.items():
             setattr(self, k, v)
 
-    def lent(self):
-        """A copy an update may take while this one stays as it is: what an
-        update writes into is copied, what it replaces is shared."""
+    def copy(self):
+        """A copy an update may take while this one stays as it is, its
+        knock-outs not indexed yet."""
         got = _Inc(**{k: getattr(self, k) for k in self.__slots__})
         got.links, got.free = self.links.copy(), self.free.copy()
         got.c = self.c.copy()
+        return got
+
+    def lent(self):
+        """...and indexed: what an update writes into is copied, what it
+        replaces is shared."""
+        got = self.copy()
         got.index = self.index.lent()
         return got
 
@@ -1365,24 +1386,19 @@ class ZoneFillModel:
         # Foreign copper on this layer + every via/through barrel. `guard` is
         # rebound per object to the pairwise clearance and restored after each
         # loop (the closure reads the CURRENT binding).
-        f_vias, f_segs = _foreign_copper(pcb_data, net_id, layer)
-        _geo = {}       # what each was stamped at (see updated)
+        # The copper this model is stamped from is kept (_Copper), so a cached
+        # model can tell whether the board's has moved on (_model_is_current).
+        # A small pour is carved by what comes near it alone.
+        self._copper = _copper(pcb_data)
+        _reach = _knock_reach(guard_base, _nc, _hc) + _cm + _er
         _ops = []
-        for it in f_vias + f_segs:
-            _geo[id(it)] = _k = _copper_geo(it)
+        for _k in self._copper.near(net_id, layer, (x0, y0, gx1, gy1), _reach):
             _ops.extend(_foreign_ops(_k, guard_base, _nc, _hc, _cm))
         _carve_many(_ops)
         del _ops
         _n_dyn = len(_carves)
-        # The copper this model was stamped from, so a cached model can tell
-        # whether the board's copper has moved on since (_model_is_current).
-        # The objects are HELD, not just their ids: a freed object's id can be
-        # reused by a new one, which would read as "still stamped".
-        self._stamped = f_vias + f_segs
-        self._stamped_geo = _geo
-        self._copper_key = _copper_key(pcb_data)
         from kicad_parser import pad_joins_zone
-        for plist in pcb_data.pads_by_net.values():
+        for plist in (self._copper.pads_near(pcb_data, (x0, y0, gx1, gy1), _reach),):
             for p in plist:
                 if p.net_id == net_id and pad_joins_zone(p, zone):
                     continue
@@ -1648,7 +1664,7 @@ class ZoneFillModel:
             self._inc = _Inc(
                 links=_Bits(links), free=_Bits(free), clip=_Bits(clipmask),
                 c=_narrow(c, self._n), first=first,
-                static_ops=_carves[_n_dyn:], index=None, geo=_geo,
+                static_ops=_carves[_n_dyn:], index=None,
                 clips=_clips, outer_rings=_outer_rings, er=_er, fc=fc,
                 rho=rho, guard_base=guard_base, hc=_hc,
                 nc=_classes_over(_nc, guard_base),
@@ -1948,35 +1964,8 @@ class ZoneFillModel:
             grid = a.grid or (was.grid if was is not None else None)
             refilled.extend((b, a.gap + (grid[2] if grid else self.cell))
                             for b in boxes)
-        f_vias, f_segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
-        now = f_vias + f_segs
-        old, geo = inc.geo, {}
-        gone, new = [], []
-        for it in now:
-            k = _copper_geo(it)
-            geo[id(it)] = k
-            ko = old.get(id(it))
-            if ko != k:
-                if ko is not None:
-                    gone.append(ko)
-                new.append(k)
-        gone.extend(ko for i, ko in old.items() if i not in geo)
-        if gone and new:
-            # A knock-out is what its copper's VALUES make it (_foreign_ops),
-            # so copper that left and copper of the same values that came --
-            # another object for the same track or via: a board read again,
-            # a route laid back as it was -- changes nothing. Only the rest
-            # is stamped. (Value for value, so two alike count twice.)
-            from collections import Counter
-            left = Counter(gone)
-            came = []
-            for k in new:
-                if left.get(k, 0) > 0:
-                    left[k] -= 1
-                else:
-                    came.append(k)
-            if len(came) != len(new):
-                gone, new = list(left.elements()), came
+        was_, now = self._copper, _copper(pcb_data)
+        gone, new = ([k for k in ks if k[-1] != zone.net_id] for ks in now.diff(was_, zone.layer))
 
         def ops_of(keys):
             gx1, gy1 = x0 + fnx * fc, y0 + fny * fc
@@ -1989,16 +1978,26 @@ class ZoneFillModel:
                             and op[4] + m >= y0 and op[2] - m <= gy1):
                         out.append(op)
             return out
+        gone_ops, new_ops = ops_of(gone), ops_of(new)
+        if not gone_ops and not new_ops and not refilled:
+            # (nothing that changed reaches this pour: its fill is as it was)
+            m = self
+            if lend:
+                import copy
+                m, inc = copy.copy(self), inc.lent() if inc.index is not None else inc.copy()
+            m._copper, m._inc = now, inc
+            inc.above, inc.above_sig = above, above_sig
+            return m
         if inc.index is None:
             inc.index = _OpIndex(er)
             for op in inc.static_ops:
                 inc.index.add(op)
-            for op in ops_of(old.values()):
+            for op in ops_of(was_.near(zone.net_id, zone.layer, (x0, y0, x0 + fnx * fc, y0 + fny * fc),
+                                       _knock_reach(inc.guard_base, inc.nc, inc.hc) + er)):
                 inc.index.add(op)
             inc.static_ops = None
         if lend:
             inc = inc.lent()
-        gone_ops, new_ops = ops_of(gone), ops_of(new)
         for op in new_ops:
             inc.index.add(op)
         # The tiles a changed knock-out can change a label in: those its
@@ -2047,10 +2046,7 @@ class ZoneFillModel:
         m = copy.copy(self)
         m.__dict__.pop('_kept_memo', None)
         m.labels = self.labels.copy()
-        m._stamped = now
-        m._stamped_geo = geo
-        m._copper_key = _copper_key(pcb_data)
-        inc.geo = geo
+        m._copper = now
         inc.above, inc.above_sig = above, above_sig
         # (their windows on the two grids, as the build cuts them)
         ways = []
@@ -2297,18 +2293,18 @@ class IslandFillModel(ZoneFillModel):
 def kept_fill(pcb_data, zone, m):
     """The fill of `zone` (model `m`, on its grid) that KiCad's filler KEEPS:
     a bool mask, or None when the model holds no fill. Kept on the model for
-    the board's copper state (_copper_key): every lower pour on the layer asks
-    for it, and the islands its net's copper touches change only with that
-    copper (_kept_fill)."""
+    its net's copper on the layer (_Copper.own): every lower pour on the layer
+    asks for it, and the islands that copper touches change only with it
+    (_kept_fill)."""
     if m is None or not getattr(m, 'ok', False):
         return None
-    key = _copper_key(pcb_data)
+    own = _copper(pcb_data).own(pcb_data, zone)
     memo = getattr(m, '_kept_memo', None)
-    if memo is not None and _same_key(memo[0], key):
+    if memo is not None and memo[0] == own:
         return memo[1]
     fill = _kept_fill(pcb_data, zone, m)
     try:
-        m._kept_memo = (key, fill)
+        m._kept_memo = (own, fill)
     except AttributeError:
         pass
     return fill
@@ -2586,13 +2582,131 @@ def set_board_net_clearances(pcb_data, net_clearances):
     _MODELS_BY_ZONE_ID.clear()
 
 
-def _foreign_copper(pcb_data, net_id, layer):
-    """The copper a model of `net_id`'s zone on `layer` is carved by: every
-    foreign via (a barrel crosses every layer) and the foreign tracks on
-    `layer`. Returns (vias, segments) as lists."""
-    return ([v for v in pcb_data.vias if v.net_id != net_id],
-            [s for s in pcb_data.segments
-             if s.net_id != net_id and s.layer == layer])
+class _Copper:
+    """The board's vias and tracks as they stand at one copper key, read once for every model that asks: what each is
+    stamped from (_copper_geo), by layer, with its box; and how it differs from another such reading (`diff`, told once a
+    pair for all the pours of a layer). It holds the objects, not just their ids: a freed object's id can be reused by a
+    new one, which would read as the same."""
+    __slots__ = ('key', '_parts', '_ids', '_boxes', '_diffs', '_own', 'pads', '_pads', '__weakref__')
+
+    def __init__(self, pcb_data):
+        self.key = _copper_key(pcb_data)
+        # {None: the vias, a layer: its tracks}, each [(the object, its values)] in the board's order
+        self._parts = {None: [(v, _copper_geo(v)) for v in pcb_data.vias]}
+        for t in pcb_data.segments:
+            self._parts.setdefault(t.layer, []).append((t, _copper_geo(t)))
+        self._ids, self._boxes, self._diffs, self._own = {}, {}, {}, {}
+        self.pads = self._pads = None   # (_board_sig of the board then; its pads and their boxes)
+
+    def part(self, layer):
+        return self._parts.get(layer, ())
+
+    def ids(self, layer):
+        got = self._ids.get(layer)
+        if got is None:
+            got = self._ids[layer] = {id(it): k for it, k in self.part(layer)}
+        return got
+
+    def foreign(self, net_id, layer):
+        """how many vias and tracks a pour of `net_id` on `layer` is carved by"""
+        return sum(k[-1] != net_id for p in (None, layer) for _it, k in self.part(p))
+
+    def near(self, net_id, layer, box, reach):
+        """the values of the foreign vias and of the foreign tracks on `layer` whose copper (a via's drill too) comes
+        within `reach` of `box`, in the board's order"""
+        out = []
+        for p in (None, layer):
+            its = self.part(p)
+            if not its:
+                continue
+            got = self._boxes.get(p)
+            if got is None:
+                a = np.array([(k[1], k[2], k[1], k[2], max(k[3], k[4]) / 2.0) if p is None else
+                              (min(k[1], k[3]), min(k[2], k[4]), max(k[1], k[3]), max(k[2], k[4]), k[5] / 2.0)
+                              for _it, k in its], dtype=float)
+                got = self._boxes[p] = (a[:, :2] - a[:, 4:], a[:, 2:4] + a[:, 4:])
+            lo, hi = got
+            on = ((lo[:, 0] <= box[2] + reach) & (hi[:, 0] >= box[0] - reach)
+                  & (lo[:, 1] <= box[3] + reach) & (hi[:, 1] >= box[1] - reach))
+            out.extend(k for i in np.flatnonzero(on).tolist() for k in (its[i][1],) if k[-1] != net_id)
+        return out
+
+    def pads_near(self, pcb_data, box, reach):
+        """the board's pads whose copper or hole comes within `reach` -- and a pad's own clearance -- of `box`, in the
+        board's order"""
+        if self._pads is None:
+            pads = [p for plist in pcb_data.pads_by_net.values() for p in plist]
+            rows = []
+            for p in pads:
+                r = math.hypot(p.size_x, p.size_y) / 2.0
+                xs, ys = [p.global_x - r, p.global_x + r], [p.global_y - r, p.global_y + r]
+                for ring in getattr(p, 'polygons', None) or ():
+                    xs += [q[0] for q in ring]
+                    ys += [q[1] for q in ring]
+                if p.drill:
+                    (ax, ay), (bx, by), hr = pad_drill_capsule(p)
+                    xs += [ax - hr, ax + hr, bx - hr, bx + hr]
+                    ys += [ay - hr, ay + hr, by - hr, by + hr]
+                c = getattr(p, 'local_clearance', 0.0) or 0.0
+                rows.append((min(xs) - c, min(ys) - c, max(xs) + c, max(ys) + c))
+            self._pads = pads, np.array(rows, dtype=float).reshape(-1, 4)
+        pads, a = self._pads
+        on = ((a[:, 0] <= box[2] + reach) & (a[:, 2] >= box[0] - reach)
+              & (a[:, 1] <= box[3] + reach) & (a[:, 3] >= box[1] - reach))
+        return [pads[i] for i in np.flatnonzero(on).tolist()]
+
+    def diff(self, old, layer):
+        """(gone, new): the values of the vias and of the tracks on `layer` that `old`, another reading, has and this has
+        not, and the other way round. A knock-out is what its copper's VALUES make it (_foreign_ops), so copper that left
+        and copper of the same values that came -- another object for the same track or via: a board read again, a route
+        laid back as it was -- changes nothing. (Value for value, so two alike count twice.)"""
+        gone, new = [], []
+        for p in (None, layer):
+            memo = self._diffs.get((id(old), p))
+            if memo is None or memo[0]() is not old:
+                import weakref
+                a, b = old.ids(p), self.ids(p)
+                g = [k for i, k in a.items() if b.get(i) != k]
+                n = [k for i, k in b.items() if a.get(i) != k]
+                if g and n:
+                    from collections import Counter
+                    left = Counter(g)
+                    came = []
+                    for k in n:
+                        if left.get(k, 0) > 0:
+                            left[k] -= 1
+                        else:
+                            came.append(k)
+                    if len(came) != len(n):
+                        g, n = list(left.elements()), came
+                memo = self._diffs[id(old), p] = (weakref.ref(old), g, n)
+            gone += memo[1]
+            new += memo[2]
+        return gone, new
+
+    def own(self, pcb_data, zone):
+        """what the islands of `zone`'s fill are kept by, but for its pads: the values of its net's vias that reach its
+        layer and of its tracks there, and its net's other pours on it"""
+        k = (zone.net_id, zone.layer)
+        got = self._own.get(k)
+        if got is None:
+            from geometry_utils import via_on_layer
+            got = self._own[k] = ([g for v, g in self.part(None) if g[-1] == zone.net_id and via_on_layer(v, zone.layer)],
+                                  [g for _t, g in self.part(zone.layer) if g[-1] == zone.net_id])
+        return got, [id(o) for o in getattr(pcb_data, 'zones', None) or ()
+                     if o is not zone and getattr(o, 'net_id', None) == zone.net_id and getattr(o, 'layer', None) == zone.layer]
+
+
+def _copper(pcb_data):
+    """The board's copper as it stands now (_Copper), kept on the board while its copper key holds."""
+    got = getattr(pcb_data, '_fill_copper', None)
+    if got is None or not _same_key(got.key, _copper_key(pcb_data)):
+        got = _Copper(pcb_data)
+        try:
+            pcb_data._fill_copper = got
+        except Exception:                                       # noqa: BLE001
+            pass
+    return got
 
 
 def _copper_key(pcb_data):
@@ -2628,25 +2742,16 @@ def _model_is_current(pcb_data, zone, m):
     resized in place is the same object but no longer the copper the model
     was carved by. A model handed KiCad's own fill (IslandFillModel) or one
     that could not be built carries no stamp and is kept as it is."""
-    stamped = getattr(m, '_stamped_geo', None)
-    if stamped is None:
+    was = getattr(m, '_copper', None)
+    if was is None:
         return True
-    key = _copper_key(pcb_data)
-    if _same_key(m._copper_key, key):
+    now = _copper(pcb_data)
+    if was is now:
         return True
-    vias, segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
-    if len(vias) + len(segs) != len(stamped):
+    gone, new = now.diff(was, zone.layer)
+    if any(k[-1] != zone.net_id for k in gone) or any(k[-1] != zone.net_id for k in new):
         return False
-    # (The stamped objects are held in `_stamped`, so no id here can be a
-    # freed object's reused by new copper.)
-    get = stamped.get
-    for it in vias:
-        if get(id(it)) != _copper_geo(it):
-            return False
-    for it in segs:
-        if get(id(it)) != _copper_geo(it):
-            return False
-    m._copper_key = key
+    m._copper = now
     return True
 
 
@@ -2703,9 +2808,8 @@ def _left_behind(pcb_data, zone):
             if (e[0]() is None or e[0]() is pcb_data)
             and getattr(e[1], '_inc', None) is not None]
     if len(free) > 1:
-        vias, segs = _foreign_copper(pcb_data, zone.net_id, zone.layer)
-        n = len(vias) + len(segs)
-        free.sort(key=lambda e: abs(len(e[1]._stamped) - n))
+        n = _copper(pcb_data).foreign(zone.net_id, zone.layer)
+        free.sort(key=lambda e: abs(e[1]._copper.foreign(zone.net_id, zone.layer) - n))
     for e in free:
         if e[1].can_update(pcb_data, zone):
             ents.remove(e)
