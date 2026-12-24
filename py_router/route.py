@@ -5184,7 +5184,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         to_route_set = set(all_net_ids_to_route)
         # A TEARDROP zone is routing output on a signal net, not a pour: a
         # teardropped net stays rip-eligible (`pour_zones`, #1164).
-        zone_net_ids = {z.net_id for z in pour_zones(pcb_data.zones)}
+        from kicad_parser import plane_net_ids
+        zone_net_ids = plane_net_ids(pcb_data)
         seg_net_ids = {s.net_id for s in pcb_data.segments}
         for nid in sorted(seg_net_ids):
             if nid == 0 or nid in to_route_set:
@@ -5357,7 +5358,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         from net_queries import split_net_patterns, net_pattern_matches, board_net_names
         _pe_names = board_net_names(pcb_data)   # (a literal names the net it is: named_net)
         _pe_to_route = set(all_net_ids_to_route)
-        _pe_zone_nids = {z.net_id for z in pour_zones(pcb_data.zones)}
+        from kicad_parser import plane_net_ids
+        _pe_zone_nids = plane_net_ids(pcb_data)
         _pe_seen = set(existing_rippable)
         _pe_seg_count: Dict[int, int] = {}
         for _s in pcb_data.segments:
