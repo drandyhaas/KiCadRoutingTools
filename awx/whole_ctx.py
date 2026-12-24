@@ -4,9 +4,7 @@ lanes as the router and the audit take them.
 The whole-route tools read one bench from the environment, like the rest of the chain: BENCH (the board, fanned out:
 teeth and berths laid), NETS (N1,N2,.. or @FILE) and DEST (the destination part's reference). plan() reads it --
 braid.setup's reading of the board (its ends, layers, escape directions, pairs and taut paths, a board of the other
-pair chirality turned over, a pair one member), under the chain's stage environment (BRAID_EXACT_PAGES=0, which
-whole_route.py sets). The whole route's frame is built on
-it (whole_frame.py).
+pair chirality turned over, a pair one member). The whole route's frame is built on it (whole_frame.py).
 
 PlanLanes(ctx, frame) holds the whole route's lanes where the router and plan_audit's checks expect a corridor, and
 install(ctx, lanes, geo) puts a whole-route plan (a geometry, a polish or a snap: per-lane board polylines with
@@ -255,7 +253,7 @@ def passive_regions(ctx, skip, boxes, pitch):
     pass. Every part's pads but `skip` (the arrays) that stand on some routing layers only -- no hole, not every layer
     -- outside each of `boxes` (the arrays', grown to their stubs' ends), their islands (part_islands) joined into
     regions where they stand within `pitch` of each other on a layer they share, in a fixed order. whole_solve prices a
-    lane on a region's layer and caps the lanes it holds there; whole_ends holds the ends to the same regions"""
+    lane on a region's layer and caps the lanes it holds there"""
     import route_layers
     LAYN = route_layers.layers()
     NL = len(LAYN)
@@ -444,117 +442,6 @@ def board_in_frame():
 def bench_with(board, nets, dest):
     """plan() for a board, its nets and destination given (route_lanes --plan); never saved"""
     return _guard(_plan(board, nets, dest, True), nets, dest)
-
-
-def candidate(pcb, names, dest, plan, tracks=(), cfg=None, board=None):
-    """the bench a CANDIDATE's ends make, read as braid.setup reads a board with its plan sidecar beside it -- with
-    nothing written: the board `pcb` (parsed once) with the candidate's escape runs `tracks` ({start, end, width, layer,
-    net_id}, and its vias {via, net_id[, size, drill]}: whole_ends.state_plan's) added in memory, and `plan` the sidecar's keys (ends, tooth_layer,
-    dest_layer, tooth_dir, stub_dir, dest_cut, chi). The fields the whole frame and the solve read -- the ends (a
-    pair's at its legs' midpoints), the layers (a pair's its P leg's, its N leg's beside them), the escape directions,
-    the source part, the destination's cut, the copper, each lane's taut path -- as setup gives them
-    (tests/test_622_candidate_ctx.py holds them to it). So the ends model asks the whole solve of its own ends before
-    any of them is laid (whole_ends.solve_check). A plan made in the turned-over pair frame (chi -1) is read on the
-    board turned over as setup turns it -- the candidate's copper with it -- and its plan mirrored there"""
-    import copy
-    import braid as bd
-    import pairs as _pairs
-    from kicad_parser import Segment
-    chi = int(plan.get('chi') or 1)
-    names, prs = _pairs.members(list(names))
-    from coherent_nets import by_key, namer
-    byname = by_key(pcb)
-    for b_, (pn_, _nn) in prs.items():
-        byname[b_] = byname[pn_]
-    pcb2 = copy.copy(pcb)
-    pcb2.segments = list(pcb.segments) + [
-        Segment(start_x=float(t_['start'][0]), start_y=float(t_['start'][1]), end_x=float(t_['end'][0]),
-                end_y=float(t_['end'][1]), width=float(t_['width']), layer=t_['layer'], net_id=int(t_['net_id']))
-        for t_ in tracks if 'via' not in t_]
-    # (...and the vias its ends carry, {via: (x, y), net_id}: an end's stub on a via is a via end, its layer free --
-    # each once: a via the board already has there, a dog-bone's the end leaves from, is not added again, as the laid
-    # board's writer drops the re-emission)
-    have_ = {(v_.net_id, round(v_.x, 4), round(v_.y, 4)) for v_ in pcb.vias}
-    _vs = [t_ for t_ in tracks if 'via' in t_ and (int(t_['net_id']), round(float(t_['via'][0]), 4),
-                                                    round(float(t_['via'][1]), 4)) not in have_]
-    if _vs:
-        from kicad_parser import Via
-        import route_layers
-        _rl = route_layers.layers()
-        pcb2.vias = list(pcb.vias) + [Via(x=float(t_['via'][0]), y=float(t_['via'][1]),
-                                          size=float(t_.get('size') or bd.VIA_SIZE),
-                                          drill=float(t_.get('drill') or getattr(cfg, 'via_drill', 0.0)
-                                                      or bd.VIA_SIZE / 2),
-                                          layers=[_rl[0], _rl[-1]], net_id=int(t_['net_id'])) for t_ in _vs]
-    ctx = bd.Ctx()
-    ctx.chi, ctx.M = chi, None
-    CY = 0.0
-    if chi < 0:
-        # (THE PAIR'S FRAME, as setup takes it: the board turned over in memory about the engine's lattice line, the
-        # plan mirrored into it, its cuts and ways in mirrored as setup mirrors them)
-        CY = bd.mirror_axis(pcb2)
-        pcb2, ctx.M = bd.to_front_frame(pcb2, bd.dest_refs(dest)[0])
-        plan = bd.mirror_plan(plan, ctx.M)
-        byname = by_key(pcb2)
-        for b_, (pn_, _nn) in prs.items():
-            byname[b_] = byname[pn_]
-    my_ = (lambda y_: 2.0 * CY - float(y_)) if chi < 0 else float
-    ctx.pairs = prs
-    ctx.pages_first = bool(plan.get('pages_first'))
-    dc_ = plan.get('dest_cut')
-    if dc_ is None:
-        ctx.dest_cut = None
-    elif isinstance(dc_, (list, tuple)) and dc_[0] == 'P':
-        ctx.dest_cut = ('P', float(dc_[1]), my_(dc_[2]))
-    elif isinstance(dc_, (list, tuple)):
-        f_, v_ = dc_[0], float(dc_[1])
-        if chi < 0:
-            f_, v_ = {'N': 'S', 'S': 'N'}.get(f_, f_), (my_(v_) if f_ == 'E' else v_)
-        ctx.dest_cut = (f_, v_)
-    else:
-        ctx.dest_cut = my_(dc_)
-    ctx.dest_entry = {nm: (float(p_[0]), my_(p_[1])) for nm, p_ in plan['dest_entry'].items()} \
-        if plan.get('dest_entry') else None
-    ctx.src_cut = None if plan.get('src_cut') is None else my_(plan['src_cut'])
-    ctx.frame_cut = plan.get('frame_cut')
-    # (the nets whose ends' layers are HELD -- a group's model's, group_ends: the lanes that cross another bus's)
-    ctx.held_layers = frozenset(plan.get('held_layers') or ())
-    # (...and the layers each end has room on, where that model read them: a via end's layer is chosen among them)
-    ctx.end_layers = dict(plan.get('end_layers') or {})
-    pe = plan['ends']
-    # (each net's end at the destination part it reaches: DEST may name several, braid.net_dest)
-    # (the part a lane ends at: its own, or the one its copper goes on under to its own, the ends' `ends_at`)
-    at_ = plan.get('ends_at') or {}
-    ends = {nm: (tuple(pe[nm][0]), tuple(pe[nm][1]), at_.get(nm) or bd.net_dest(byname[nm][1], dest)) for nm in names if nm in pe}
-    for pr_ in prs.values():
-        for leg in pr_:
-            ends[leg] = (tuple(pe[leg][0]), tuple(pe[leg][1]), bd.net_dest(byname[leg][1], dest))
-    ctx.pair_ends = {}
-    for b_, (pn_, nn_) in prs.items():
-        (sp_, tp_, _), (sn_, tn_, _) = ends[pn_], ends[nn_]
-        ends[b_] = (_pairs.mid(sp_, sn_), _pairs.mid(tp_, tn_), ends[pn_][2])
-        ctx.pair_ends[b_] = ((sp_, sn_), (tp_, tn_))
-    ctx.pcb, ctx.byname, ctx.ends, ctx.plan = pcb2, byname, ends, plan
-    ctx.net_key = namer(pcb)                # (a net by the whole route's name for it, coherent_nets.net_keys)
-    ctx.kids = {byname[nm][0] for nm in names} | {byname[n][0] for pr_ in prs.values() for n in pr_}
-    # (in the run's order, as setup keys them: the frame takes its lanes in it. A pair's are its P leg's)
-    leg = lambda nm: prs[nm][0] if nm in prs else nm
-    ctx.tooth_layer = {nm: plan['tooth_layer'][leg(nm)] for nm in names}
-    ctx.dest_layer = {nm: plan['dest_layer'][leg(nm)] for nm in names}
-    ctx.tooth_dir = {nm: tuple(plan['tooth_dir'][leg(nm)]) for nm in names}
-    ctx.stub_dir = {nm: tuple(plan['stub_dir'][leg(nm)]) for nm in names}
-    ctx.pair_layers = {b_: (plan['tooth_layer'][nn_], plan['dest_layer'][nn_]) for b_, (_pn, nn_) in prs.items()}
-    ctx.src_ref = bd.sources(pcb2, names, byname, ends)
-    ctx.cfg = cfg if cfg is not None else bd.run_config(pcb2, board)
-    ctx.base_segments, ctx.base_vias = list(pcb2.segments), list(pcb2.vias)
-    # each lane's TAUT path as setup draws it: round the copper on the bundle's layer, the run's own nets free. The
-    # frame's reference reads it, and the solve's built-in via cuts at other parts' pads read the reference: drawn
-    # straight from tooth to berth, a lane's reference stood 0.2 mm off where the round's did, and the check said a
-    # plan the round's solve had none for (zynq LVDS K40: RX_D0 1.36 mm off C152.1 here, 1.15 there -- cut there alone)
-    bl_ = bd.bundle_layer_of(ctx.tooth_layer)
-    with contextlib.redirect_stdout(io.StringIO()):         # (taut_paths prints its TAUT VIOLATING lines)
-        ctx.paths = bd.db.taut_paths(names, ends, lambda nm: bd.build_obstacles(pcb2, byname[nm][0], ctx.kids, bl_))
-    return ctx
 
 
 def _plan(board, nets, dest, quiet):

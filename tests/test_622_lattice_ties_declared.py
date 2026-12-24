@@ -98,9 +98,9 @@ with tempfile.TemporaryDirectory() as td:
     with open(inp, 'w') as fh:
         fh.write(board())
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
-    env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1', GROUP_ENDS_LATTICE='1')
-    step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, 'bus.kicad_pcb'), '--src', 'U1', '--dest', 'U2', '--rounds', '1', '--json-out',
-          os.path.join(td, 'bus.json'), '--inproc'] + RULE, {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'U2.ends.pkl'))
+    env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
+    step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, 'bus.kicad_pcb'), '--src', 'U1', '--dest', 'U2', '--json-out',
+          os.path.join(td, 'bus.json'), '--inproc'] + RULE, {**env, 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'U2.ends.pkl'))
     step([os.path.join(AWX, 'group_ends.py'), caps, grp, f'--board={inp}'], env, 'the group\'s ends', os.path.join(grp, 'group.json'))
     was, fld = quiet(inp), quiet(evidence(os.path.join(grp, 'shared_field.kicad_pcb'), 'the field'))
 name = {i: n.name for i, n in fld.nets.items()}

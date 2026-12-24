@@ -166,10 +166,10 @@ try:
 
         def lay(board, out_, buses, *a, **kw):
             shutil.copy(board, out_)
-            json.dump(sj0, open(kw.get('json_out') or a[4], 'w'))
+            json.dump(sj0, open(kw.get('json_out') or a[3], 'w'))
             return 0, []
 
-        def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, fr_, sizes_, **kw):
+        def router_step(cur_, out_, js_, code_, sj_, grp_, router_, k_, inproc_, log_, sizes_, **kw):
             calls.append(('router', kw.get('lay_again', True), sorted(n for r_ in router_ for n in r_['names'])))
             g_ = group_sj()['grade'] if clean else sj_['grade']
             return out_, js_, 0, dict(sj_, grade=g_), {'group': 'U1', 'nets': 1}
@@ -228,7 +228,7 @@ try:
         said = []
         try:
             got = rb._router_step(lay_b, lay_b, lay_b[:-len('.kicad_pcb')] + '.summary.json', 0,
-                                  dict(group_sj(), field=lay_b), [('U1', 'U2')], router, None, True, said.append, 0, {},
+                                  dict(group_sj(), field=lay_b), [('U1', 'U2')], router, None, True, said.append, {},
                                   lay_again=False)
         finally:
             wr.run, rb.open_on, rb.board_grade, rb.plan_boxed_start, rb.pockets_full = saved

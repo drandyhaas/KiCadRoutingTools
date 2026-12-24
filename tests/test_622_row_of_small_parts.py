@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A bus that ends on a ROW OF SMALL PARTS, one pad each (awx/part_rows.py): the group's model has the row as one part with a lattice, and names the real ones to
+"""A bus that ends on a ROW OF SMALL PARTS, one pad each (awx/part_rows.py): the group's ends have the row as one part with a lattice, and names the real ones to
 every step after.
 
   python3 tests/test_622_row_of_small_parts.py
@@ -147,9 +147,7 @@ with contextlib.redirect_stdout(io.StringIO()):
 off = [(p.pad_number, q) for p in A_.pads for q in A_.sites_of(A_.ball[p.pad_number]) if not (0 <= q[0] < A_.ni and 0 <= q[1] < A_.nj)]
 check('1. ...a header\'s with wide-set pins too: no place beside a pin off its lattice', not off, off[:4])
 del b_.footprints['J9']
-dests_ = {'a': [f'R{n + 1}' for n in range(8)]}
-check('1. eight parts by themselves are no lattices, shown as a row they are one', LG.on_lattices(b_, dests_)[0] == {'a': False} and LG.on_lattices(v_, {'a': [rw[0].name]})[0] == {'a': True},
-      (LG.on_lattices(b_, dests_)[0], LG.on_lattices(v_, {'a': [rw[0].name]})[0]))
+check('1. eight parts by themselves are no lattices, shown as a row they are one', not any(LG.on_lattice(b_.footprints[f'R{n + 1}']) for n in range(8)) and LG.on_lattice(v_.footprints[rw[0].name]))
 
 
 def step(argv, env, what, want):
@@ -176,7 +174,7 @@ keep = os.environ.get('KEEP')               # (a folder to leave the boards in, 
 with tempfile.TemporaryDirectory() as td:
     td = keep or td
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
-    env.update(KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1', GROUP_ENDS_LATTICE='1')
+    env.update(KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     dest = '+'.join(f'R{n + 1}' for n in range(8))
     names = [nm for nm, _b in LANES]
     for face, what in (('B.Cu', '2. on the back'), ('F.Cu', '4. on the front')):
@@ -185,7 +183,7 @@ with tempfile.TemporaryDirectory() as td:
         inp, out = os.path.join(d, 'in.kicad_pcb'), os.path.join(d, 'out.kicad_pcb')
         with open(inp, 'w') as fh:
             fh.write(board(face))
-        said = step([os.path.join(AWX, 'route_bus.py'), inp, out, '--bus', f'U1:{dest}', '--rounds', '2', '--inproc', '--keep-work'] + RULE, env, f'the step, the row {face}', out)
+        said = step([os.path.join(AWX, 'route_bus.py'), inp, out, '--bus', f'U1:{dest}', '--inproc', '--keep-work'] + RULE, env, f'the step, the row {face}', out)
         grp = next(os.path.join(r_, 'group') for r_, ds, _f in os.walk(d) if 'group' in ds and os.path.isfile(os.path.join(r_, 'group', 'group.json')))
         logs = ''.join(open(os.path.join(r_, f), encoding='utf-8', errors='replace').read() for r_, _d, fs in os.walk(os.path.dirname(grp)) for f in fs if f.endswith('.log'))
         with open(os.path.join(grp, 'group.json')) as fh:
@@ -205,7 +203,7 @@ with tempfile.TemporaryDirectory() as td:
         if face == 'B.Cu':
             # (what the model hands to the steps after it in the same process: the board as it is, the real parts)
             with contextlib.redirect_stdout(io.StringIO()):
-                got = LG._solve(os.path.join(os.path.dirname(grp), 'caps'), inp, os.path.join(d, 'again'), 4, {}, starts=[0])
+                got = LG._solve(os.path.join(os.path.dirname(grp), 'caps'), inp, os.path.join(d, 'again'), {}, starts=[0])
             check('2. the board and the parts handed on for the field\'s walls are the real ones', got[2] == ['U1'] + [f'R{n + 1}' for n in range(8)] and 'R1' in got[1].footprints
                   and 'R1-R8' not in got[1].footprints, got[2])
         done, at_o = laid(out, names)

@@ -8,9 +8,8 @@ same as a short lane with no room for its change of layer, which still has both 
 So a round that left a net with no end but walled in one item fewer was laid over a round that gave every net its
 ends, and the group went a rung down from a field that did not need to.
 
-solve() is driven here through a scripted run: each round's lay (_solve), its walls (group_ends.field_walls), the
-searches from every start (_measure_starts) and the in-place answer (answer_in_place) stand in, so only the round
-loop's own decisions are tested.
+solve() is driven here through a scripted run: each round's lay (_solve), its walls (group_ends.field_walls) and the
+searches from every start (_measure_starts) stand in, so only the round loop's own decisions are tested.
 
   1. a round that gives every net its ends is laid over a later one that leaves a net without, though that one walls
      in fewer items and is worth less; the exit is 0, not NO_ROOM;
@@ -39,7 +38,6 @@ sys.path.insert(0, os.path.join(ROOT, 'awx'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
 import group_ends as ge  # noqa: E402
-import lattice_ends as FL  # noqa: E402
 import lattice_group as LG  # noqa: E402
 
 BAD, N = [], [0]
@@ -67,26 +65,23 @@ def cut(key, sites=((1.0, 2.0),)):
     return (key, 'N', 'sites', list(sites)) if sites else (key, 'N', 'island', 'none joins it')
 
 
-def run(script, one=False):
+def run(script):
     """solve() over SCRIPT -- [{'rc': 0 or 1, 'w': its worth, 'walls': [items], 'full': laid from a search from every
-    start}] in the order the loop lays them -- with every ring's in-place answer failing. Returns (the exit, the
-    round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console). `one`: the fields are the one search's; a round's 'apart'
-    {island: how many pieces more}"""
-    fin = lambda i: ((*[None] * 8, i),) if one else ('round', i)            # noqa: E731
+    start}] in the order the loop lays them. Returns (the exit, the
+    round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console). A round's 'apart' {island: how many pieces more}"""
+    fin = lambda i: ('round', i)            # noqa: E731
     state = {'i': -1, 'searches': 0, 'laid': None}
     out = tempfile.mkdtemp()
-    drw = (None, None, {}, [])
     bp = types.SimpleNamespace(nets={})
 
     def write_group(rc):
         with open(os.path.join(out, 'group.json'), 'w') as f:
             json.dump({'buses': {'B': dict({'plan': {}}, **({'without': ['n1']} if rc else {}))}}, f)
 
-    def solve_stub(cap_dir, board, out_, passes, ban, starts=None, laid=None, far=(), prev=None, **kw):
-        FL.CARRIED[0] = None
+    def solve_stub(cap_dir, board, out_, ban, starts=None, laid=None, far=(), prev=None, **kw):
         if isinstance(laid, tuple) and laid[0] != 'kept':
             # (the round worth the most, laid again as it stood)
-            state['laid'] = laid[0][8] if one else laid[1]
+            state['laid'] = laid[1]
             r_ = script[state['laid']]
         else:
             state['i'] += 1
@@ -95,16 +90,16 @@ def run(script, one=False):
                 raise AssertionError(f'round {state["i"]}: laid {"from a search" if laid else "again"}, scripted otherwise')
             state['laid'] = state['i']
         write_group(r_['rc'])
-        return r_['rc'], bp, ['A'], ['n1'], 0, list(r_['w']), fin(state['laid']), drw
+        return r_['rc'], bp, ['A'], ['n1'], 0, list(r_['w']), fin(state['laid']), []
 
-    def measure_stub(cap_dir, board, out_, passes, ban, far=()):
+    def measure_stub(cap_dir, board, out_, ban, far=()):
         state['searches'] += 1
         if state['i'] + 1 >= len(script) or not script[state['i'] + 1]['full']:
             raise AssertionError(f'a search from every start after round {state["i"]}, not scripted')
         r_ = script[state['i'] + 1]
         return {0: list(r_['w'])}, {0: ('kept',)}
 
-    def walls_stub(bp_, board, fld, refs, bus, every=None, rows=None, apart=None):
+    def walls_stub(bp_, board, fld, refs, bus, every=None, apart=None):
         apart.update(script[state['i']].get('apart', {}))
         got = list(script[state['i']]['walls'])
         for key_, _n, kind_, what_ in got:
@@ -112,11 +107,8 @@ def run(script, one=False):
                 every[key_] = [list(what_)]
         return got
 
-    def answer_stub(c_, fld, walls):
-        c_['moved'] = []
-        return [k_ for k_, _n, _l in c_['rings']]
-    saved = (LG._solve, LG._measure_starts, ge.field_walls, LG.answer_in_place)
-    LG._solve, LG._measure_starts, ge.field_walls, LG.answer_in_place = solve_stub, measure_stub, walls_stub, answer_stub
+    saved = (LG._solve, LG._measure_starts, ge.field_walls)
+    LG._solve, LG._measure_starts, ge.field_walls = solve_stub, measure_stub, walls_stub
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
@@ -125,7 +117,7 @@ def run(script, one=False):
         # (the loop asked for a lay the script has not: its decisions are not the ones tested for)
         rc = f'off the script: {e}'
     finally:
-        LG._solve, LG._measure_starts, ge.field_walls, LG.answer_in_place = saved
+        LG._solve, LG._measure_starts, ge.field_walls = saved
     return rc, state['laid'], state['searches'], buf.getvalue()
 
 
@@ -187,17 +179,17 @@ def field(w, apart=(), walls=(), full=False):
     return {'full': full, 'rc': 0, 'w': w, 'walls': list(walls), 'apart': dict(apart)}
 
 
-rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 120.0, 8, 0.0), {}, [])], one=True)
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 120.0, 8, 0.0), {}, [])])
 check('5. twelve vias are not paid for one island whole', laid == 0 and rc == 0, (laid, rc, text[-300:]))
-rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 109.0, 0, 0.0), {}, [])], one=True)
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 109.0, 0, 0.0), {}, [])])
 check('5. ...one is', laid == 1 and rc == 0, (laid, rc, text[-300:]))
-rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 108.0, 1, 0.0), {'P@1': 1}, [cut('P@1', ((3.0, 4.0),))])], one=True)
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 108.0, 1, 0.0), {'P@1': 1}, [cut('P@1', ((3.0, 4.0),))])])
 check('5. ...a round that gains nothing is the last, with a lesson left or not', laid == 0 and rc == 0 and 'round 3' not in text, (laid, rc, text[-300:]))
-rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 107.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])], one=True)
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 107.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])])
 check('5. ...one cut with no lesson counts as one cut', laid == 1 and rc == 0, (laid, rc, text[-300:]))
-rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 107.0, 0, 0.0), {'P@1': 1, 'P@2': 2}, [cut('P@1', ()), cut('P@2', ())])], one=True)
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 107.0, 0, 0.0), {'P@1': 1, 'P@2': 2}, [cut('P@1', ()), cut('P@2', ())])])
 check('5. ...and each piece as one', laid == 0 and rc == 0, (laid, rc, text[-300:]))
-rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {}, [pad('P1.1')], True), field((0, 120.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])], one=True)
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {}, [pad('P1.1')], True), field((0, 120.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])])
 check('5. ...a pad walled in outweighs both, as before', laid == 1 and rc == 0, (laid, rc, text[-300:]))
 
 # 6. the starts searched, four at once
@@ -222,7 +214,7 @@ def starts(worth):
     was, subprocess.Popen = subprocess.Popen, Popen
     try:
         with tempfile.TemporaryDirectory() as out:
-            seen, kept = LG._measure_starts('caps', 'board', out, 4, {})
+            seen, kept = LG._measure_starts('caps', 'board', out, {})
     finally:
         subprocess.Popen = was
     return asked, sorted(seen), kept

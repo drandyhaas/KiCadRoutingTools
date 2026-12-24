@@ -66,11 +66,6 @@ _COLUMNS = (("Group / bus / stage", 230), ("State", 90), ("Time", 56), ("Result"
 
 
 
-def _defaults():
-    import routing_defaults as d
-    return d
-
-
 class BusOptionsPanel(wx.Panel):
     """route_bus.py's own options, each control named after its plan param,
     and the python the step runs under (a setting of this machine, not of a
@@ -78,26 +73,7 @@ class BusOptionsPanel(wx.Panel):
 
     def __init__(self, parent):
         super().__init__(parent)
-        d = _defaults()
         grid = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
-        grid.Add(wx.StaticText(self, label="Rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.rounds = wx.SpinCtrl(self, min=1, max=50, initial=d.BUS_ROUNDS, size=(80, -1))
-        self.rounds.SetToolTip(
-            "--rounds: the group's rounds at most, with the menus finding its ends "
-            "(GROUP_ENDS_LATTICE=0). A round that leaves the board short of clean "
-            "(a net open, a violation, a ball walled in) sends what its buses found "
-            "back to the group's ends model, and the buses are routed again; the "
-            "best round's board is kept. On the ball lattice, the bus step's default, "
-            "a group runs one round whatever this says.")
-        grid.Add(self.rounds, 0)
-        grid.Add(wx.StaticText(self, label="Feedback rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.feedback_rounds = wx.SpinCtrl(self, min=0, max=50, initial=d.BUS_FEEDBACK_ROUNDS,
-                                           size=(80, -1))
-        self.feedback_rounds.SetToolTip(
-            "--feedback-rounds: a bus's own whole route, after a draw that leaves "
-            "nets open, runs up to this many rounds under its seed, the fanout fed "
-            "what the round before found (0: every round a draw).")
-        grid.Add(self.feedback_rounds, 0)
         self.fanout_track_width_check = wx.CheckBox(self, label="Fanout track width:")
         self.fanout_track_width_check.SetToolTip(
             "--fanout-track-width: the escapes' track under the arrays. Unticked: "
@@ -130,17 +106,6 @@ class BusOptionsPanel(wx.Panel):
                              "the CLI does without the flag.")
         grid.Add(self.pack, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
-        grid.Add(wx.StaticText(self, label="Round edits:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        edits = wx.BoxSizer(wx.HORIZONTAL)
-        self.round_edits = wx.TextCtrl(self, size=(150, -1))
-        self.round_edits.SetToolTip(
-            "--round-edits EDITS.json: what to ask of each bus's rounds (ends banned, "
-            "pinned or avoided, cuts, areas), per bus and round. Empty: none.")
-        edits.Add(self.round_edits, 1, wx.EXPAND)
-        self.round_edits_btn = wx.Button(self, label="...", size=(30, -1))
-        self.round_edits_btn.Bind(wx.EVT_BUTTON, self._browse_edits)
-        edits.Add(self.round_edits_btn, 0, wx.LEFT, 2)
-        grid.Add(edits, 0, wx.EXPAND)
         grid.Add(wx.StaticText(self, label="Python:"), 0, wx.ALIGN_CENTER_VERTICAL)
         py = wx.BoxSizer(wx.HORIZONTAL)
         self.bus_python = wx.TextCtrl(self, size=(150, -1))
@@ -157,13 +122,6 @@ class BusOptionsPanel(wx.Panel):
         grid.AddGrowableCol(1, 1)
         self.SetSizer(grid)
 
-    def _browse_edits(self, event):
-        dlg = wx.FileDialog(self, "Round edits file", wildcard="JSON (*.json)|*.json|All files|*",
-                            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST)
-        if dlg.ShowModal() == wx.ID_OK:
-            self.round_edits.SetValue(dlg.GetPath())
-        dlg.Destroy()
-
     def _browse_python(self, event):
         dlg = wx.FileDialog(self, "Python for the bus step", style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST)
         if dlg.ShowModal() == wx.ID_OK:
@@ -172,10 +130,8 @@ class BusOptionsPanel(wx.Panel):
 
     def options(self):
         """The options as bus_progress.build_argv takes them."""
-        return {'rounds': self.rounds.GetValue(), 'feedback_rounds': self.feedback_rounds.GetValue(),
-                'k': self.k.GetValue(), 'inproc': self.inproc.GetValue(),
-                'pack': self.pack.GetValue(),
-                'round_edits': self.round_edits.GetValue().strip()}
+        return {'k': self.k.GetValue(), 'inproc': self.inproc.GetValue(),
+                'pack': self.pack.GetValue()}
 
     def fanout_width(self):
         return (self.fanout_track_width.GetValue() if self.fanout_track_width_check.GetValue()
@@ -188,15 +144,12 @@ class BusOptionsPanel(wx.Panel):
 
     def set_config(self, cfg):
         try:
-            for name in ('rounds', 'feedback_rounds', 'k'):
-                if name in cfg:
-                    getattr(self, name).SetValue(int(cfg[name]))
+            if 'k' in cfg:
+                self.k.SetValue(int(cfg['k']))
             if 'inproc' in cfg:
                 self.inproc.SetValue(bool(cfg['inproc']))
             if 'pack' in cfg:
                 self.pack.SetValue(bool(cfg['pack']))
-            if 'round_edits' in cfg:
-                self.round_edits.SetValue(str(cfg['round_edits'] or ''))
             if 'fanout_track_width' in cfg:
                 self.fanout_track_width.SetValue(float(cfg['fanout_track_width']))
             if 'fanout_track_width_check' in cfg:
@@ -210,9 +163,7 @@ class BusOptionsPanel(wx.Panel):
     def reset_to_defaults(self):
         """Every run option to the CLI's default; the python is kept (it is
         this machine's, not a step's)."""
-        d = _defaults()
-        self.set_config({'rounds': d.BUS_ROUNDS, 'feedback_rounds': d.BUS_FEEDBACK_ROUNDS, 'k': 0,
-                         'inproc': False, 'pack': False, 'round_edits': '',
+        self.set_config({'k': 0, 'inproc': False, 'pack': False,
                          'fanout_track_width_check': False})
 
 
@@ -443,8 +394,8 @@ class BusTab(wx.Panel):
         gauges.Add(wx.StaticText(self, label="Group stages:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.progress_bar = wx.Gauge(self, range=100)
         self.progress_bar.SetToolTip("The groups' stages ended, of those that will run "
-                                     "(capture, ends model, routing, merge, grade per group "
-                                     "and round)")
+                                     "(capture, ends, routing, merge and grade, for each "
+                                     "group and each time it is laid)")
         gauges.Add(self.progress_bar, 1, wx.EXPAND)
         self.stage_count = wx.StaticText(self, label="", size=(110, -1))
         gauges.Add(self.stage_count, 0, wx.ALIGN_CENTER_VERTICAL)

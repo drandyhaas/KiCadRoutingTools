@@ -47,7 +47,7 @@ import connect as cn  # noqa: E402
 import corridor as cr  # noqa: E402
 import detect_buses as db  # noqa: E402
 import escape_moves as em  # noqa: E402
-from select_moves import pair_chirality  # noqa: E402
+from pairs import pair_chirality  # noqa: E402
 from bga_fanout.flip_frame import to_front_frame, other_layer, mirror_axis  # noqa: E402
 from flow_frame import dest_refs  # noqa: E402  DEST naming one part or several ('U4+U3')
 from coherent_nets import block_net_name  # noqa: E402  a block's net name as the parser names it
@@ -81,15 +81,6 @@ SWIM_TUBE = 1.2                # ribbon swimmer's band half-width: it
 VIA_NEED = VIA_SIZE / 2 + CLEAR + TRACK / 2 + 0.03   # a via's room to a
                                # neighbouring track centre, plus a cell
 LANE_MIN = TRACK + CLEAR + 0.02    # the least centreline pitch two lanes are PLANNED at (ring floor, block squeeze, a leg's room)
-# BRAID_EXACT_PAGES, and why it is read HERE (2026-09-15, session 13): a
-# pages-first plan sets `schedule.EXACT_PAGES = 1` by assignment, AFTER
-# schedule has read its own env -- so `BRAID_EXACT_PAGES=0` could not turn
-# the rule off on the only plans that have it, and the rule has never been
-# A/B'd. It is the other half of the same K51 finding: with the marker's two
-# rules off the board routes 98 with NOTHING open, with EXACT_PAGES alone it
-# routes 98 and leaves SDQ11 open. None = the plan decides (today's
-# behaviour, byte-identical); '0' forces it off; anything else forces it on.
-EXACT_PAGES_ENV = awx_settings.get('BRAID_EXACT_PAGES')
 import pairs as _pairs  # noqa: E402  the bus's differential pairs as members (#622, 2026-09-20)
 
 
@@ -98,9 +89,8 @@ def _prime_highs_threads():
 
     WHY THIS IS NOT THE OBVIOUS `setOptionValue('threads', 1)`: HiGHS
     builds ONE GLOBAL task scheduler at the first `run()` in a process and
-    silently ignores every later `threads` setting, and the solves this
-    chain makes (schedule.exact_pages) go through plain
-    `scipy.optimize.milp`, which has no threads option at all. Whichever
+    silently ignores every later `threads` setting, and scipy's own solves
+    (linprog, milp) have no threads option at all. Whichever
     runs FIRST fixes the pool; unpinned, HiGHS runs hardware_concurrency
     threads. In a container `hardware_concurrency` reports the HOST's
     cores, which vary across a cloud fleet -- machine-dependent behaviour,
@@ -141,30 +131,6 @@ def _prime_highs_threads():
 
 
 HIGHS_PRIMED = _prime_highs_threads()
-
-
-def _on_board(pcb, x, y, inset):
-    """(x, y) inside the board outline by at least `inset` -- the bounding
-    box, and the outline polygon when the board has one."""
-    bi = pcb.board_info
-    bb = bi.board_bounds
-    if bb is None:
-        return True
-    if not (bb[0] + inset <= x <= bb[2] - inset and bb[1] + inset <= y <= bb[3] - inset):
-        return False
-    poly = list(getattr(bi, 'board_outline', None) or [])
-    if len(poly) < 3:
-        return True
-    inside = False
-    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
-        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
-            inside = not inside
-        dx, dy = x2 - x1, y2 - y1
-        l2 = dx * dx + dy * dy
-        t = 0.0 if l2 < 1e-12 else max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / l2))
-        if math.hypot(x - x1 - t * dx, y - y1 - t * dy) < inset:
-            return False
-    return inside
 
 
 def sweep_round(path, cen):
@@ -247,7 +213,7 @@ _OBS_MEMO = {}
 # simply rebuilt.
 _OBS_BOARDS = []
 _OBS_KEEP_BOARDS = 2
-# (the memo is asked from the ends' worker threads too, whole_ends' pool: the boards' list and its eviction under a
+# (the memo may be asked from several threads: the boards' list and its eviction under a
 # lock, the eviction over a snapshot of the keys -- walked live, another thread's insert broke it, "dictionary changed
 # size during iteration")
 import threading as _threading
@@ -271,16 +237,6 @@ def _obs_remember(bkey):
             del _OBS_BOARDS[:-_OBS_KEEP_BOARDS]
             for k in [k for k in list(_OBS_MEMO) if _obs_board_of(k) in dead]:
                 _OBS_MEMO.pop(k, None)
-
-
-def forget_obstacles():
-    """Drop every memoised obstacle model (build_obstacles). A model is a
-    pure function of its key, so one asked for again is rebuilt; a step
-    that is done with its models and goes on to a large solve frees their
-    memory for it (joint_escape.plan_array: ~70 MB of zynq U1's)."""
-    with _OBS_LOCK:
-        _OBS_MEMO.clear()
-        del _OBS_BOARDS[:]
 
 
 def _source_stamp(pcb):
@@ -578,7 +534,7 @@ def bare_lane(pcb, nm, byname):
     """a net with no track at all (a via in its pad at most) and pads on two parts: on the ESCAPE fanout's field
     (dogbone_arrays) a net whose balls are both outer balls left to leave on their own layer, or one whose ball found
     no gap for its dog-bone -- no stub end to read, and the escape fanout lays both of its ends from the pads
-    (escape_plan.plan_state reads a lane by its pads; sdi_mipi_conv's SDI bus lost five of its 21 nets to the ladder,
+    (the ends read a lane by its pads; sdi_mipi_conv's SDI bus lost five of its 21 nets to the ladder,
     D0, D2 and D7 outer balls at both arrays)"""
     nid, net = byname[nm]
     return not any(s.net_id == nid for s in pcb.segments) and len({p.component_ref for p in net.pads}) >= 2
@@ -1362,11 +1318,11 @@ def _route_pair_legs(ctx, base, pid, nid_n, teeth, berths, ways, virt, log):
 
 def pair_chirality_of(pcb, names, byname, dest):
     """The pair's chirality as the fanout's plan computes it
-    (select_moves.pair_chirality on the same balls and the same array
+    (pairs.pair_chirality on the same balls and the same array
     boxes): the run's nets' pad on `dest` against their pad on the source
     array, the boxes those arrays' pads span. (`dest` naming several
     parts: each net's pad on the one it reaches, and the first's box --
-    the plan's own dgrid, fanout_from_plan.plan_state.)"""
+    the plan's own dgrid.)"""
     src, dst, refs = {}, {}, Counter()
     dests = dest_refs(dest)
     for nm in names:
@@ -1491,10 +1447,6 @@ def setup(board, names, dest, log, plan=None, pairs=False):
         # nets -- joint_lanes.foreign)
         import joint_lanes
         joint_lanes.foreign(pcb)
-    # (a group's ends: what its row parts' supply pins keep -- the place in each and its way into the strip -- copper of
-    # their own nets the lanes keep off: joint_lanes.kept)
-    import joint_lanes
-    joint_lanes.kept(pcb)
     byname = by_key(pcb)
     # (a bus step's pull pads, read off their nets for the step: each its lane's own copper -- own_pulls)
     own_pulls(pcb, byname)
@@ -1592,8 +1544,7 @@ def setup(board, names, dest, log, plan=None, pairs=False):
         log(f'pair frame: chirality -1, the board turned over about '
             f'y = {CY:.3f} for the braid (copper mirrored back on write)')
     planned = {nm for nm in names if plan and nm in plan.get('ends', {})}
-    ctx.pages_first = bool(plan and plan.get('pages_first'))
-    # the destination's far-face cut the ends model read its ends with (fanout_from_plan's sidecar, whole_ends), for
+    # the destination's far-face cut the group's ends were read with (the plan sidecar's), for
     # the whole route's frame to take (whole_frame.build) -- mirrored with the board when it is turned over
     ctx.dest_cut = None
     if plan and plan.get('dest_cut') is not None:
@@ -1602,7 +1553,7 @@ def setup(board, names, dest, log, plan=None, pairs=False):
             # (a GROUP's cut: the point on its walk, whole_frame.Group -- turned over, its y mirrored)
             ctx.dest_cut = ('P', float(dc_[1]), (2.0 * CY - float(dc_[2])) if chi < 0 else float(dc_[2]))
         elif isinstance(dc_, (list, tuple)):
-            # (a cut off the far face, whole_ends' winding: (face, its coordinate) -- turned over, north and south swap)
+            # (a cut off the far face, WINDING: (face, its coordinate) -- turned over, north and south swap)
             f_, v_ = dc_[0], float(dc_[1])
             if chi < 0:
                 f_, v_ = {'N': 'S', 'S': 'N'}.get(f_, f_), (2.0 * CY - v_ if f_ == 'E' else v_)
@@ -1625,26 +1576,6 @@ def setup(board, names, dest, log, plan=None, pairs=False):
     ctx.held_layers = frozenset((plan or {}).get('held_layers') or ())
     # (...and the layers each end has room on, where that model read them: a via end's layer is chosen among them)
     ctx.end_layers = dict((plan or {}).get('end_layers') or {})
-    if ctx.pages_first and EXACT_PAGES_ENV != '0':
-        # a PAGES-FIRST plan (its sidecar's `pages_first`): its two chains
-        # were chosen to cover every lane, so the schedule pages it exactly
-        import schedule as _sch
-        _sch.EXACT_PAGES = 1
-    else:
-        # RESET IT, do not merely decline to set it (review, 2026-09-17).
-        # There was no else-branch, so the flag was sticky: `plan_braid`
-        # is called in a LOOP in-process (judge_gate, pinch_gate,
-        # fanout_from_plan's judge), and a job whose plan carries the
-        # marker left EXACT_PAGES=1 behind for every job after it. Under
-        # judge_gate's Pool + imap_unordered, WHICH jobs inherit it
-        # depends on which worker takes which job -- a wall-clock race
-        # deciding how a board is scored.
-        import schedule as _sch
-        _sch.EXACT_PAGES = 0
-        if ctx.pages_first:
-            log('plan sidecar: pages-first, but BRAID_EXACT_PAGES=0 -- the '
-                'schedule chooses its own pages')
-
     # a pair member's ends are the MIDPOINTS of its legs' ends (the lane
     # is planned there); the legs' own ends are kept for the pair router
     _legs = [n for pr in _pairs_here.values() for n in pr]

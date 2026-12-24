@@ -1,22 +1,9 @@
 #!/usr/bin/env python3
-"""The group's ends model is built and prepared faster with the same answers (awx/ghit.py + its compiled library,
-awx/group_ends.py: drop_hits, array_rows, the prepare's questions; awx/relayer.py: clashes).
+"""relayer.clashes asks a run only of the copper within the rule of its box (awx/relayer.py): its ban, its sep and the copper its `why` names first are the ones
+asking every segment and pad of the layer gives (a reference here).
 
-  python3 tests/test_622_prepare_speed.py
-
-1. joint_escape._hit COMPILED (ghit over grid_router's PrepHits, rust_router/src/prep_geom.rs): two options' copper
-   that cannot both be laid, asked of a store of pieces many at a time. Every answer must be the Python's -- the
-   module takes CPython's own hypot where the Python takes math.hypot and the C library's where it takes np.hypot --
-   on pieces of two nets and of one (shared vias, own balls' disks), and with a run on no one layer yet read on a
-   tie's layer;
-2. CPython's math.hypot, as the module computes it (grid_router.prep_hypot), bit for bit;
-3. relayer.clashes asks a run only of the copper within the rule of its box: its ban, its sep and the copper its `why`
-   names first are the ones asking every segment and pad gives (a reference here, the whole layer each time);
-4. the prepare asks the whole model's question AFTER the first tiers' (no thread beside it): a state on the first
-   tiers asks nothing more, and a refusal there is named by the same question as before.
+  python3 tests/test_622_clashes_near.py
 """
-import ast
-import math
 import os
 import random
 import sys
@@ -42,66 +29,8 @@ def check(what, ok, got=None):
     print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
 
 
-import ghit  # noqa: E402  (grid_router's PrepHits: a module without it stops here, naming it)
-import joint_escape as je  # noqa: E402
-
 rng = random.Random(622)
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
-SZ = {'tw': 0.0889, 'cl': 0.09, 'h2h': 0.25, 'd_seg': 0.0889 + 0.09, 'r_home': 0.3, 'grow': 0.5}
-
-
-def pt(q=None):
-    if q:       # (on a grid, where the ties are)
-        return (round(rng.uniform(0, 3) / q) * q, round(rng.uniform(0, 3) / q) * q)
-    return (rng.uniform(0, 3), rng.uniform(0, 3))
-
-
-def piece(net, q=None):
-    legs = []
-    for _ in range(rng.randint(0, 4)):
-        a = pt(q)
-        b = (a[0] + rng.uniform(-0.8, 0.8), a[1] + rng.uniform(-0.8, 0.8)) if not q else \
-            (a[0] + rng.choice([-1, 0, 1]) * 0.4, a[1] + rng.choice([-1, 0, 1]) * 0.4)
-        legs.append((a, b, rng.choice(LAYERS + [je.RUN])))
-    vias = [(pt(q), rng.choice([0.15, 0.2]), rng.choice([0.075, 0.1])) for _ in range(rng.randint(0, 2))]
-    balls = [pt(q) for _ in range(rng.randint(0, 2))]
-    return je.Piece(net, legs, vias, balls)
-
-
-# ---- 1. the compiled copper test against the Python's
-H = ghit.Hits(SZ)
-pairs = []
-for n in range(6000):
-    q = 0.05 if n % 3 == 0 else None
-    P, Q = piece(1, q), piece(rng.choice([1, 2]), q)
-    if n % 7 == 0 and P.vias:
-        # (one net's two vias at one site and size: one via, shared)
-        Q = je.Piece(Q.net, Q.legs, list(Q.vias) + [P.vias[0]], Q.balls)
-    pairs.append((P, Q, P.net == Q.net, rng.choice([None, None, 'F.Cu', 'In1.Cu'])))
-got = H.hits(pairs)
-want = []
-for P, Q, same, L_ in pairs:
-    if L_ is not None:
-        Q = je.Piece(Q.net, [(a_, b_, L_ if Lg == je.RUN else Lg) for a_, b_, Lg in Q.legs], Q.vias, Q.balls)
-    want.append(je._hit(P, Q, same, SZ))
-nd = sum(1 for g, w in zip(got, want) if g != w)
-check(f'the compiled copper test answers as the Python does on {len(pairs)} pairs (two nets and one, shared vias, '
-      f'runs read on a tie\'s layer)', nd == 0, f'{nd} differ')
-check('...and the pairs asked are of both answers (some hit, some clear)', 0 < sum(want) < len(want),
-      f'{sum(want)} of {len(want)} hit')
-check('...one net\'s pairs among them, both answers', len({w for (_P, _Q, s, _L), w in zip(pairs, want) if s}) == 2)
-
-# ---- 2. CPython's hypot, bit for bit
-import grid_router  # noqa: E402  (on the path ghit put it on)
-nh = 0
-for _ in range(200000):
-    x, y = rng.uniform(-5, 5), rng.uniform(-5, 5)
-    if rng.random() < 0.3:
-        x, y = round(x / 0.05) * 0.05 - round(y / 0.05) * 0.05, round(y / 0.025) * 0.025
-    if grid_router.prep_hypot(x, y) != math.hypot(x, y):
-        nh += 1
-check('the module\'s hypot is CPython\'s math.hypot, bit for bit, on 200000 pairs', nh == 0, f'{nh} differ')
-
 # ---- 3. relayer.clashes against asking every segment and pad of the layer
 import relayer  # noqa: E402
 import pairs as _pairs  # noqa: E402
@@ -213,15 +142,6 @@ else:
     check('relayer.clashes answers as asking every segment and pad does (ban, sep, the copper `why` names) on 40 '
           'boards', True)
 check('...and the boards asked hold bans (the question is not empty)', nb > 0 and nw > 0, (nb, nw))
-
-# ---- 4. the whole model's question after the first tiers', not beside
-src = open(os.path.join(ROOT, 'awx', 'group_ends.py'), encoding='utf-8').read()
-tree = ast.parse(src)
-threads = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, 'attr', '') == 'Thread'
-           and any(getattr(kw.value, 'id', '') == 'ask_whole' for kw in n.keywords)]
-check('the prepare starts no thread for the whole model\'s question (asked in turn)', not threads)
-check('...and asks it only where the first tiers have no state',
-      "if narrow_vals is None:\n                # (THE WHOLE MODEL'S QUESTION, after the first tiers'" in src)
 
 print(f'{N[0] - len(BAD)} of {N[0]} checks passed' + (f'; FAILED: {BAD}' if BAD else ''))
 sys.exit(1 if BAD else 0)

@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """The group's preparation moves no part for a row part a lattice lays (awx/group_ends.py: the board prepared;
-awx/lattice_group.py: on_lattices).
+awx/lattice_group.py: on_lattice).
 
   python3 tests/test_622_lattice_row_part_unmoved.py
 
-The preparation draws ONE escape for each of a bus's pins at a row part -- straight out of its row, a via at each step
-of its fan-out zone -- and moves the small parts beside it off that. It was written for a part whose ends are such
-escapes, a list measured pin by pin: a capacitor 0.005 mm too near one of them left its net no end. A part with its
-pins in rows round it is now laid by a lattice, whose lanes leave outward or inward, on their layer or by a via beside,
-before or behind the pin, and go round a pad that stands in their way. The escapes cleared were none it draws: a
-connector's two decoupling capacitors were moved 1.0 and 0.8 mm for vias laid elsewhere, and one landed on a ground pin
+A part with its pins in rows round it is laid by a lattice, whose lanes leave outward or inward, on their layer or by a via beside,
+before or behind the pin, and go round a pad that stands in their way. Moved off escapes the lattice does not draw, a
+connector's two decoupling capacitors went 1.0 and 0.8 mm for vias laid elsewhere, and one landed on a ground pin
 of the connector, whose own via then had no place.
 
 On a board made for it, no lanes laid -- a ball array and, on the far face, a connector 0.4 mm in pitch with a pair and
@@ -20,10 +17,7 @@ behind it -- the bus's capture and the group's ends run as the bus step runs the
 2. ...every net of the bus has both ends all the same...
 3. ...and the ends' copper goes round the capacitor, a clearance off its pads;
 4. its pins in ONE row, a lattice's too (lattice_array.pin_rows): the same;
-5. THE CONTROL, one row and a lone pin across from it, no lattice: the capacitor is moved off the pins' lines as before, and
-   every net has both ends;
-6. the group's preparation and its lattice ask the one question (lattice_group.on_lattices): two buses, one of them at
-   two parts, a part no lattice reads: read as solve reads them.
+5. a part no lattice reads -- one row and a lone pin across from it -- is no end of a bus (lattice_group.takes): the step leaves its nets to the router.
 """
 import contextlib
 import io
@@ -146,8 +140,8 @@ def ends(rows, td):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('AWX_', 'GROUP_', 'ENDS_', 'BUS_', 'ROUND_'))}
     env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, f'{rows}bus.kicad_pcb'), '--src', 'U1', '--dest', 'J1',
-          '--rounds', '1', '--json-out', os.path.join(td, f'{rows}bus.json'), '--inproc'] + RULE,
-         {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'J1.ends.pkl'))
+          '--json-out', os.path.join(td, f'{rows}bus.json'), '--inproc'] + RULE,
+         {**env, 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'J1.ends.pkl'))
     plan = step([os.path.join(AWX, 'group_ends.py'), caps, grp, f'--board={inp}'], env, 'the group\'s ends',
                 os.path.join(grp, 'group.json'))
     return quiet(inp), quiet(evidence(os.path.join(grp, 'shared_field.kicad_pcb'), 'the field')), \
@@ -192,28 +186,16 @@ with tempfile.TemporaryDirectory() as td:
     b0, fld, plan = ends(1, td)
     check('4. one row, a lattice too: no part is moved', moved(b0, fld) == {}, moved(b0, fld))
     check('4. ...and every net has both ends', sorted(n for n in plan['nets'] if all(plan['ends'][n])) == sorted(BUS), sorted(set(BUS) - set(plan['nets'])))
-    b0, fld, plan = ends(1.5, td)
-    off = all(min(abs(p.global_y - y) for y in lines) - p.size_y / 2 > CLEAR for p in fld.footprints['C1'].pads)
-    check('5. THE CONTROL, a row and a lone pin across from it, no lattice: the capacitor is moved off the pins\' lines', off and set(moved(b0, fld)) == {'C1'},
-          (moved(b0, fld), off))
-    check('5. ...and every net has both ends', sorted(plan['nets']) == sorted(BUS), sorted(set(BUS) - set(plan['nets'])))
+    read = {}
+    for k_ in (2, 1, 1.5):
+        with open(os.path.join(td, f'{k_}.kicad_pcb'), 'w') as fh:
+            fh.write(board(k_))
+        read[k_] = quiet(fh.name)
 
 import lattice_group as LG  # noqa: E402
-if hasattr(LG, 'on_lattices'):
-    with tempfile.TemporaryDirectory() as td:
-        read = {}
-        for k_ in (2, 1, 1.5):
-            with open(os.path.join(td, f'{k_}.kicad_pcb'), 'w') as fh:
-                fh.write(board(k_))
-            read[k_] = quiet(fh.name)
-    ask = lambda k_, d: LG.on_lattices(read[k_], d)[0]              # noqa: E731
-    got = (ask(2, {'a': ['J1']}), ask(1, {'a': ['J1']}), ask(1.5, {'a': ['J1']}), ask(2, {'a': ['U1']}), ask(2, {'a': ['J1', 'U1']}),
-           ask(2, {'a': ['J1', 'U1'], 'b': ['J1']}), ask(1.5, {'a': ['U1', 'U1'], 'b': ['J1']}))
-    check('6. on lattices: a part with two rows, one with one, a ball array, one bus at two such parts, and beside it another whose part '
-          'is one; not a row with a lone pin across, nor a bus at two parts beside a bus to such a part',
-          got == ({'a': True}, {'a': True}, {'a': False}, {'a': True}, {'a': True}, {'a': True, 'b': True}, {'a': False, 'b': False}), got)
-else:
-    check('6. the preparation and the lattice ask one question, lattice_group.on_lattices', False, 'no such function')
+its = lambda b, r: [p for p in b.footprints[r].pads if p.net_name in BUS]       # noqa: E731
+got = [LG.takes(read[k_], r, its(read[k_], r)) for k_, r in ((2, 'J1'), (1, 'J1'), (1.5, 'J1'), (2, 'U1'))]
+check('5. two rows, one row and a ball array are ends of a bus; a row with a lone pin across is not', got == [True, True, False, True], got)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

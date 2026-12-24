@@ -1,7 +1,7 @@
 """ends_reescape.py OUT LANE [--avoid=LAYER] -- a CROWDED END's ball escaped again on the round's fanout bench (BENCH0,
 else BENCH): the loop stopped on LANE found too close, right past its own tooth, to copper nothing may move -- another
 net's track or pad on the tooth's layer, a locked via on every layer -- and the lane's ball takes another escape from
-its source menu (fanout_from_plan.plan_state): one whose first stretch past its exit stands clear of every other net's
+its source menu (fanout_from_plan.source_menu): one whose first stretch past its exit stands clear of every other net's
 copper on its layer by a lane's clearance and a margin, on the same face and within a millimetre of the old tooth (the
 solve's order was solved for that tooth: one moved further, or onto another face, crowded its neighbours there in
 turn), off LAYER when given, nearest the old tooth, on its layer where it can, fewest vias. Laid by
@@ -37,13 +37,13 @@ AVOID = next((a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--avoid=
 # (--spare=LANE,..: the lanes repaired after this one, whose surface teeth's ways straight on a run-out keeps clear of
 # where it can -- the human's fan: the first stub's via laid beside the next one's way out shut it)
 SPARE = [n_ for a in sys.argv[1:] if a.startswith('--spare=') for n_ in a.split('=', 1)[1].split(',') if n_]
-# (--run-out-only: the run-out via alone, no other escape of the ball's menu -- whole_route's lead-in vias)
+# (--run-out-only: the run-out via alone, no other escape of the ball's menu -- whole_route's backup vias)
 RUN_OUT_ONLY = '--run-out-only' in sys.argv[1:]
 out, lane = args[0], args[1]
 bench = awx_settings.get('BENCH0') or awx_settings.req('BENCH')
 names = [n for n in awx_settings.req('NETS').split(',') if n]
 pcb = parse_kicad_pcb(bench)
-st = ffp.plan_state(pcb, names)
+E, menu = ffp.source_menu(pcb, names, awx_settings.get('DEST') or '', lane)
 # ---- NOT ONTO ANOTHER BUS'S COPPER (negotiated buses: joint_lanes.foreign -- the lanes of the buses this one plans
 # round, and every bus's laid copper and ends, copper here as at every other stage). None of it is on the bench's
 # file: a run-out via cleared against the file alone stood on a lane another bus had laid on an inner layer, three
@@ -51,11 +51,11 @@ st = ffp.plan_state(pcb, names)
 if awx_settings.get('JOINT_FOREIGN'):
     import joint_lanes
     joint_lanes.foreign(pcb)
-byname, src_pad, sref = st['byname'], st['src_pad'], st['sref']
+byname, src_pad, sref = E.byname, E.src_pad, E.sref
 # (the ends told apart by EVERY part of a group's destination, as the realize reads DEST: by its first part alone, a
 # lane ending at another member had both free ends read as the source's, and the one farther from its own pad or
 # via -- its berth's stub -- was taken for the tooth, the lane then of no length)
-dest_all = '+'.join(st['dests']) if len(st.get('dests') or ()) > 1 else st['dref']
+dest_all = '+'.join(E.dests)
 bar = te.TRACK / 2 + te.CLEAR + MARGIN
 
 
@@ -100,13 +100,12 @@ def clears(m, nid):
     return ok, worst
 
 
-# (the SOURCE end -- the bench is fanned at both arrays: the two ends told apart by the destination, plan_state's)
+# (the SOURCE end -- the bench is fanned at both arrays: the two ends told apart by the destination)
 old = sr.measure_tooth(pcb, lane, src_pad[lane], byname, dest_ref=dest_all, which='src')
 if old is None:
     print(f'ends_reescape: {lane} has no tooth on the bench')
     sys.exit(2)
 nid = byname[lane][0]
-menu = st['smenu'].get(lane) or []
 print(f'ends_reescape: {lane} (tooth {old["tooth"]} {old["layer"]} {old["direction"]}), {len(menu)} escapes, '
       f'bar {bar:.3f}' + (f', off {AVOID}' if AVOID else ''))
 cands = []
@@ -262,7 +261,6 @@ if not cands:
     # data line, its surface tooth's layer unable to hold: a command line's B.Cu escape ran under its ball to the face,
     # and its menu held no via -- its two escapes both surface ones on F.Cu
     import copy
-    # (the bench as parsed: plan_state stood a locked via in for each ball site it reserves, on the board it read)
     pcb0 = parse_kicad_pcb(bench)
     run_ids = {byname[n_][0] for n_ in names if n_ in byname}
     short = {v_[0]: k_ for k_, v_ in byname.items()}
@@ -293,7 +291,7 @@ if not cands:
     import contextlib
     import io
     with contextlib.redirect_stdout(io.StringIO()):
-        menu2 = ffp.plan_state(pcb2, names)['smenu'].get(lane) or []
+        menu2 = ffp.source_menu(pcb2, names, awx_settings.get('DEST') or '', lane)[1]
     print(f'  none clears: {len(menu2)} escapes with the copper of {sorted(short.get(i_, i_) for i_ in movable_)} '
           f'near the ball taken off')
 
@@ -387,7 +385,7 @@ for _k, m, d in cands[:TRIES]:
     pads_ = dict(src_pad)
     for n_ in free.get(id(m), ()):
         pads_[n_] = next((p_ for p_ in pcb.footprints[sref].pads if p_.net_id == byname[n_][0]), None)
-    res = sr.realize(bench, {lane: m}, pads_, byname, sref, out, log=lambda s: print('  ' + s), guard_names=(),
+    res = sr.realize(bench, {lane: m}, pads_, byname, sref, out, log=lambda s: print('  ' + s),
                      free=[n_ for n_ in free.get(id(m), ()) if pads_.get(n_) is not None])
     if lane in (res.get('ok') or []) and not res.get('rejected'):
         # (off LAYER: an escape the engine laid back on it -- its ladder falls to the surface when the asked via

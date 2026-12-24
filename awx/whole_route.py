@@ -1,52 +1,40 @@
 #!/usr/bin/env python3
-"""whole_route.py K OUTDIR [ROUNDS] [--feedback-rounds F] -- the whole route on rung K, end to end, in Python.
-   whole_route.py --loop SOLVE.json OUTDIR [ROUNDS] -- the loop alone on a solve (the bench from BENCH / NETS / DEST).
+"""whole_route.py -- the whole route of one bus on its group's field, end to end (chain; route_bus.py runs it).
 
-Each stage is its own process, given its environment and its arguments by this driver.
+Each stage is its own process, or a script run in this one (INPROC), given its environment and its arguments by this
+driver.
 
-The chain: the fanout choosing every net's tooth and berth with the whole route's ends model
-(fanout_from_plan), the solve (whole_solve), the loop (below) and the route all at once (route_lanes),
-graded (check_connected, check_drc). A round that leaves nets open is followed by round 1 AGAIN under the next seed
-(cp_seed: every solve of the round searches under the step's seed plus the round less one) -- from the same board, the
-cap step again, nothing carried from the round before: another draw, not a repair of this one -- up to ROUNDS rounds
-(default 4), the first laid clean ending them. With --feedback-rounds F (default 0), up to F of them after each draw are
-FEEDBACK ROUNDS under its seed instead: the ends the round before's audits found crowded, its lanes over two vias and
-its open nets (whole_feedback) go back to the fanout (FEEDBACK=), which chooses again INCREMENTALLY from that round's
-board. A round whose solve has NO PLAN is followed by a feedback round whatever F (the lanes its solve found no room
-for, named), within the ROUNDS. BASE (default fb_t2q_pairs.kicad_pcb) is the bench, DEST (default DU1) its destination
-part, both from the environment.
+The chain: the bus's ends as its group's search laid them (bus_ends), the solve (whole_solve), the loop (below) and the
+route all at once (route_lanes), graded (check_connected, check_drc). ONE ROUND: the ends are the group's, and a round
+that leaves nets open is no start of a better one; what it leaves open is planned again by itself on the board it laid
+(mini_reroute), and is the group's router's after that.
 
 The loop, every step fed by a MEASUREMENT of the one before: geometry (whole_geo), polish
 (whole_polish), audit (whole_audit through whole_gate); side flips the polish could not avoid go to the geometry again
 on the same solve, or with cuts and findings to the solve again; a smooth plan that passes has its pairs laid first
 (whole_snap --pairs), the singles fitted round them (whole_polish; SNAP_KEEP where a single is short) and snapped
 (whole_snap), audited, gated and linted. A loop that is NOT CONVERGING stops (exit 3), and so does one whose findings
-stand at the ENDS (exit 4, the fanout's to change). Each stage goes through stage_cache.py, on by default here
+stand at the ENDS (exit 4: repaired where they stand, repair_ends). Each stage goes through stage_cache.py, on by default here
 (STAGE_CACHE=0 runs every stage).
 
-The chain never ends with nothing while a plan for some of the lanes can be laid: a round's solve keeps a plan it cannot
-prove (laid all the same), a loop that does not pass is laid from the plan it held (held_plan; a lane it cannot lay
-stays open), and a board the fanout's audit refuses, or a round that lays NOTHING or leaves nets OPEN, names its lanes
-(whole_feedback: the split pairs and the far face's teeth, the open nets, else the lanes the ends model names) and the
-next seed's round follows. The loop's last re-solve keeps a plan it cannot prove. When no round laid anything, the LAST
-RESORT is a partial plan on the last ends laid, the named lanes (then more) left out and open. The run's result is its best --
-the fewest open nets, then the fewest vias -- in OUTDIR/best.kicad_pcb (and its own rN/ or partialN/seq.kicad_pcb).
+The chain never ends with nothing while a plan for some of the lanes can be laid: the solve keeps a plan it cannot prove
+(laid all the same), and a loop that does not pass is laid from the plan it held (held_plan; a lane it cannot lay stays
+open). The loop's last re-solve keeps a plan it cannot prove. Where the round laid nothing, the LAST RESORT is a partial
+plan on its ends, the lanes its solve found no room for (then more) left out and open. The result is OUTDIR/best.kicad_pcb
+(and r1/ or partialN/seq.kicad_pcb).
 
 The last line is that result's grade:
   WHOLE K=.. round=.. lanes=../.. vias=.. copper=..mm connected=0|1 drc=N secs=.. open=..
-Exits 0 when it is connected and DRC-clean, 1 when nets are left open or a violation stands, 2 when nothing could be
-laid at all (no fanout board, or no plan even for half the lanes).
---loop exits 0 with OUTDIR/plan.json the snapped plan that passed, 1 when no round got there, 3 when it stopped not
-converging, 4 when it stopped at crowded ends.
+chain's status is 0 when it is connected and DRC-clean, 1 when nets are left open or a violation stands, 2 when nothing
+could be laid at all (no board of the ends, or no plan even for half the lanes). The loop's is 0 with OUTDIR/plan.json the
+snapped plan that passed, 1 when no round got there, 3 when it stopped not converging, 4 when it stopped at crowded ends.
 
 THE PACK, off by default (the setting BUS_PACK=1, route_bus --pack): after a round's lay, and its mini re-route where
 one ran, the laid lanes are packed -- each single lane pulled taut against its neighbour and laid again as octilinear
 copper (pack_lanes.py, pack.py), in rN/pack/ -- and the packed board graded as the lay is; it is the round's board only
 where it has no more nets open and no more violations than the lay, which stands otherwise (pack_lay).
 """
-KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 
-import argparse
 import atexit
 import collections
 import contextlib
@@ -91,7 +79,6 @@ class Log:
             self.f.flush()
 
 
-FANOUT_RAISES = 3   # a feedback round's fanout laying the round before's ends again: its findings raised, the fanout again
 INPROC = False      # --inproc: every stage in this process, as a routing call inside KiCad's own process will run them
 
 
@@ -120,16 +107,6 @@ def _stage_exit():
     if db is not None:
         db._memo_save(force=True)
         atexit.unregister(db._memo_report)
-    # ...and what a stage's process held and the next stage's never had, emptied: the cut phase's winding cuts judge
-    # prices at, the buses whose joint ends could not decide, the checks' memo (keyed with no seed, areas or finished
-    # buses) -- left, a round's ends were judged on an earlier round's cuts on another bench, and run in one process
-    # the chain chose otherwise than run as processes. (An array's last plan stays: the warm start checks it before it
-    # answers anything)
-    we = sys.modules.get('whole_ends')
-    if we is not None:
-        we.WIND_SEEN.clear()
-        we.JOINT_UNDECIDED.clear()
-        we._CHECK_MEMO.clear()
 
 
 def _inproc(argv, env, out_f, err_f):
@@ -249,13 +226,6 @@ def grep(path, pattern):
     """the lines of PATH matching the extended regex PATTERN"""
     r = re.compile(pattern)
     return [ln for ln in lines_of(path) if r.search(ln)]
-
-
-def source_board_named(fo_log):
-    """the source board a fanout's log names last -- its destination pass's '(source board: NAME, ...' line, on either
-    pass (fanout_from_plan.fanout_destination) -- or None"""
-    sb = [m for ln in lines_of(fo_log) for m in re.findall(r'source board: ([^,]+)', ln)]
-    return sb[-1] if sb else None
 
 
 def tail(path, n):
@@ -466,8 +436,8 @@ def audit_layer_cuts(audit, geo, bench=None, areas=None, own=None, cross=None):
     and the snap failed them there every round) is held off its layers where its laid path meets the area itself (its
     polygon: own_spans), not the area's box -- the area east of U15 is an L whose box reaches U15's berths. And on more
     than two, a PITCH finding at one lane's end (the geometry's `lanes`): the lane passing that end held off the
-    layer there. `own` {(x, y): the lanes that END there} (the loop's own_ends, whole_feedback --own) says which of
-    the two ends there, where the finding is at an array's ends -- the feedback's own test of a lane's end, the one the
+    layer there. `own` {(x, y): the lanes that END there} (the loop's own_ends, ends_findings --own) says which of
+    the two ends there, where the finding is at an array's ends -- ends_near's own test of a lane's end, the one the
     loop stops by; without it, an end within the cut's box of the place. `cross` {frozenset of two lanes} (the
     round's solve's crossings): with it, a TWIST is read -- two lanes found on top of each other (their centrelines
     nearer than half a track) that the solve never crossed -- and the one whose own end is the farther held off the
@@ -492,7 +462,7 @@ def audit_layer_cuts(audit, geo, bench=None, areas=None, own=None, cross=None):
             r = max(ARRAY_CUT_R, 3 * (R_.track / 2 + R_.clearance + R_.grid / 2))
             at_ = [any(math.hypot(e_[-2] - x, e_[-1] - y) <= r for e_ in ends_.get(n_, ()))
                    for n_ in (p.group(1), p.group(2))]
-            # (...at an array's ends, by the feedback's test of a lane's OWN end -- the face its end leaves by, to that
+            # (...at an array's ends, by ends_near's test of a lane's OWN end -- the face its end leaves by, to that
             # face's reach -- not this box alone: a lane to a part's far side crossed the approach of its near side's
             # last berth 1.4 mm short of that berth's tip, on its layer. Past the box, no cut was made; "at the
             # berths", the loop stopped; and the berth's lane shipped open in four lays of one bus)
@@ -797,12 +767,11 @@ def loop(solve, out, rounds, env, log, try_lay=None):
     no round got there, 3 when it stopped not converging, 4 when it stopped at crowded ends"""
     env = dict(env)
     # the braid's plan environment the planning reads (a pages-first sidecar's paging)
-    env.update(BRAID_EXACT_PAGES='0')
     # every expensive stage through stage_cache.py -- on here, a harness's cache (STAGE_CACHE=0 runs them all)
     env['STAGE_CACHE'] = env.get('STAGE_CACHE') or '1'
     env['TAUT_MEMO'] = env.get('TAUT_MEMO') or '1'
     # (the loop's directory its own: an earlier run's into it left plans, audits and the best round's record that this
-    # one read as its own -- the held plan, the feedback's hot files, the firm cuts known broken)
+    # one read as its own -- the held plan, the loop's hot files, the firm cuts known broken)
     # (...never with what this loop is to read still in it -- its solve, a seed's cuts, flips or history: a loop asked
     # to run again in the directory its own inputs stand in is refused, not run on what the clearing left)
     solve = os.path.abspath(solve)
@@ -854,7 +823,7 @@ def loop(solve, out, rounds, env, log, try_lay=None):
         return rc, stripped(so)
 
     def own_ends(plan, found, hot):
-        """{(x, y): the lanes at their OWN end there} of an audit's findings at the ends (whole_feedback --own on its
+        """{(x, y): the lanes at their OWN end there} of an audit's findings at the ends (ends_findings --own on its
         hot places, HOT): which of two lanes found short of their pitch there ENDS there and which only passes -- the
         layer cuts' reading (audit_layer_cuts). None with no fanout's sidecar beside the bench"""
         sc_ = env['BENCH'][:-len('.kicad_pcb')] + '.plan.json' if env['BENCH'].endswith('.kicad_pcb') \
@@ -864,7 +833,7 @@ def loop(solve, out, rounds, env, log, try_lay=None):
         gate(plan, found, '--hot', hot)
         if not os.path.isfile(hot):
             return None
-        rc, so = run(['whole_feedback.py', '--own', sc_, hot], env, err=err)
+        rc, so = run(['ends_findings.py', '--own', sc_, hot], env, err=err)
         ln = next((x_ for x_ in so.splitlines() if x_.startswith('OWN ')), None)
         if rc != 0 or ln is None:
             return None
@@ -1262,7 +1231,7 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             if not passes and addhot(p, O(f'p{i}.audit'), O(f'hp{i}.json')):
                 n += 1
             # a finding at the ENDS standing in two rounds running: the solve had its round and did not move it, the
-            # fanout must (whole_feedback --repeat; the fanout's sidecar beside BENCH) -- stopped here rather than
+            # fanout must (ends_findings --repeat; the fanout's sidecar beside BENCH) -- stopped here rather than
             # solving again and again. Not while the round has new side flips: a flip is the geometry's own answer
             sidecar = env['BENCH'][:-len('.kicad_pcb')] + '.plan.json' if env['BENCH'].endswith('.kicad_pcb') \
                 else env['BENCH'] + '.plan.json'
@@ -1274,7 +1243,7 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             answered = newflips or (nl_ > 2 and (bool(lcuts) or any(c_.get('twist') for c_ in vcuts)))
             hp, hp0 = O(f'hp{i}.json'), O(f'hp{i - 1}.json')
             if (not passes and not answered and os.path.isfile(hp) and os.path.isfile(sidecar)
-                    and run(['whole_feedback.py', '--now', sidecar, hp], env, to=unredirected)[0] == 0):
+                    and run(['ends_findings.py', '--now', sidecar, hp], env, to=unredirected)[0] == 0):
                 # ...and at once, when a finding there is one no solve moves (a pitch or a static clearance at the ends)
                 scored(2000 + f, i)
                 log(f"=== round {i}: ENDS CROWDED -- findings at the ends no solve moves: the fanout's to change")
@@ -1287,7 +1256,7 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             # two chain rounds -- each round 6.5 min)
             if (not passes and not newflips and i > 1 and os.path.isfile(hp0) and os.path.isfile(hp)
                     and os.path.isfile(sidecar)
-                    and run(['whole_feedback.py', '--repeat', sidecar, hp0, hp], env, to=unredirected)[0] == 0):
+                    and run(['ends_findings.py', '--repeat', sidecar, hp0, hp], env, to=unredirected)[0] == 0):
                 scored(2000 + f, i)
                 log(f"=== round {i}: ENDS CROWDED -- the same findings at the ends two rounds running: "
                     f"the fanout's to change")
@@ -1595,30 +1564,6 @@ def count_open(conn_log):
 LENGTH_ROWS = ('length-out-of-range', 'skew-out-of-range')
 
 
-def standing_hots(d, loopd):
-    """the hot files (written beside the audits, `.hard.fbhot.json`) of the findings that STAND in each of a round's
-    loops -- `d`/loop on the ends as given, `loopd` the one on repaired ends where there was one: a PITCH or a STATIC
-    finding (the ends' own doing) of the loop's last audit that its audit before had too, by its kind and its lanes;
-    a loop of one audit: that audit's"""
-    out = []
-    for ld_ in dict.fromkeys([os.path.join(d, 'loop'), loopd]):
-        hs = sorted(glob.glob(os.path.join(ld_, 'p*.fbhot.json')),
-                    key=lambda f: int(re.sub(r'\D', '', os.path.basename(f).split('.')[0]) or 0))
-        if not hs:
-            continue
-        key = lambda it: (it[2], tuple(sorted(it[3] if len(it) > 3 else ())))     # noqa: E731
-        last = [it for it in json.load(open(hs[-1])).get('hot', []) if it[2] in ('PITCH', 'STATIC')]
-        if len(hs) > 1:
-            before = {key(it) for it in json.load(open(hs[-2])).get('hot', [])}
-            last = [it for it in last if key(it) in before]
-        if last:
-            f = hs[-1][:-len('.fbhot.json')] + '.hard.fbhot.json'
-            with open(f, 'w') as fh_w_:
-                json.dump({'hot': last}, fh_w_)
-            out.append(f)
-    return out
-
-
 # THE BUS STEP'S OWN DRC GRADES AT KICAD'S TOLERANCE (check_drc --clearance-margin-mm, net_queries.
 # KICAD_DRC_EPSILON_MM: 500 nm on every pair), every check_drc the step runs: it never passes what KiCad's DRC fails.
 # A fraction of the clearance (--clearance-margin 0.1) passed a via end's run moved onto another layer with its path
@@ -1724,6 +1669,9 @@ def firm_known(path, add=()):
     return got
 
 
+WALL_RETRIES = 3            # (relay_ends) a relay that walls a ball: its run kept as laid and the relay asked again, so often
+
+
 def relay_ends(d, bench, J, say, name='fo_layers', env=None):
     """(more routing layers than two) the bench with every via end on the layer the round's solve chose for it
     (J['layers'], each lane's first and last run; a pair's every leg) -- relayer.py moving each stub's run from its via
@@ -1772,7 +1720,6 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
     # kept left the five balls walled: the run that closed a ball's last way out was another's)
     if moved:
         import route_bus
-        import fanout_from_plan as _ffp
         with contextlib.redirect_stdout(io.StringIO()):
             from kicad_parser import parse_kicad_pcb
             pcb_ = parse_kicad_pcb(bench)
@@ -1795,7 +1742,7 @@ def relay_ends(d, bench, J, say, name='fo_layers', env=None):
         # (a ball the round already took as walled -- no plan stood without the layers banned for it, WALLS_STAND: its
         # runs laid as planned, not asked again)
         stand_ = {k_ for k_ in ((env or {}).get('WALLS_STAND') or '').split(',') if k_}
-        for _w in range(_ffp.WALL_RETRIES):
+        for _w in range(WALL_RETRIES):
             walls_ = {k_: v_ for k_, v_ in route_bus.walls_made(
                 bench, out, refs_, list(full_.values()), [full_[n_] for n_ in moved if n_ in full_],
                 pads=True).items() if k_ not in stand_}
@@ -1905,7 +1852,7 @@ def audit_static_rows(aud):
 def crowded_rows(loopd, named, aud, i_stop):
     """(rows, from_stop, the stopping round's audit) for repair_ends: the static rows of `aud` -- the audit of the round
     the loop goes on from -- and, for a lane the stop NAMED (`named` [(lane, where)]) with no row there, its rows in
-    the STOPPING round's audit (loopd/p{i_stop}.audit), where the feedback found them: against copper no solve moves,
+    the STOPPING round's audit (loopd/p{i_stop}.audit), where ends_findings found them: against copper no solve moves,
     they stand on the bench whichever round's plan it lays. Read off the held round's alone, a pair that could not lay
     at a dive sent the loop on to a round whose two lanes met a plane's via at their teeth; the held round's audit
     had no row of either, nothing was moved, and a lane shipped open. `from_stop` the lanes read there"""
@@ -1923,7 +1870,7 @@ def crowded_rows(loopd, named, aud, i_stop):
 
 
 def lanes_of(tok, names):
-    """the lanes a finding's token names -- whole_feedback joins a finding's lanes with '/': the token split into the
+    """the lanes a finding's token names -- ends_findings joins a finding's lanes with '/': the token split into the
     fewest names of `names` (the bus's lanes). A lane's own name may hold a '/' -- coherent_nets.net_keys names a net
     whole where another net's name ends in its last part (SEL and GRP/SEL) -- and split at every '/' the lane
     named two lanes of no bus: the crowded ends' repair found no row of either, moved nothing, and the lane shipped
@@ -1963,14 +1910,14 @@ def repair_ends(d, loopd, env, nets, say):
     if PYR not in sys.path:
         sys.path.insert(0, PYR)
     from kicad_parser import parse_kicad_pcb
-    # (the lanes whole_feedback named at the stop: '  STATIC|DIVE LANE[/LANE] at the teeth|berths', by the bus's lane
+    # (the lanes ends_findings named at the stop: '  STATIC|DIVE LANE[/LANE] at the teeth|berths', by the bus's lane
     # names -- lanes_of: a lane's name may hold a '/')
     named = [(ln_, w_) for l_, w_ in re.findall(r'^  (?:STATIC|DIVE) (\S+) at the (teeth|berths)',
                                                  open(os.path.join(d, 'loop.log')).read(), re.M)
              for ln_ in lanes_of(l_, set(nets))]
     if not named:
         return None
-    # (the stopping round's audit: the round of the last hot file, whose findings whole_feedback read)
+    # (the stopping round's audit: the round of the last hot file, whose findings ends_findings read)
     hps = sorted(glob.glob(os.path.join(loopd, 'hp[0-9]*.json')), key=lambda f_: int(re.sub(r'\D', '', os.path.basename(f_))))
     i_ = re.sub(r'\D', '', os.path.basename(hps[-1])) if hps else None
     i_stop = i_
@@ -2012,15 +1959,15 @@ def repair_ends(d, loopd, env, nets, say):
         L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2
         t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L2))
         return math.hypot(a[0] + t * (b[0] - a[0]) - p[0], a[1] + t * (b[1] - a[1]) - p[1])
-    # (a lane's rows AT THE END whole_feedback named -- in the box of the run's ends there (every lane's teeth, or its
-    # berths, on the bench's sidecar) grown by the front of a face, whole_feedback.FRONT: its worst row anywhere nudged
+    # (a lane's rows AT THE END ends_findings named -- in the box of the run's ends there (every lane's teeth, or its
+    # berths, on the bench's sidecar) grown by the front of a face, ends_findings.FRONT: its worst row anywhere nudged
     # a tooth for a finding mid-route or at the other end, an exit 4 that moved nothing that was found)
     import braid as _bd_
     reach_ = 2 * _bd_.VIA_NEED + _bd_.LANE_MIN
     bxy_ = lambda q: (q[0], (2 * CY - q[1]) if CY is not None else q[1])     # noqa: E731
 
-    # (ends_near: whole_feedback's own test. A box of the ends grown by the front of a face, the repair's test before,
-    # stopped short of the feedback's beside a side face, where a finding counts within the width the face's lanes
+    # (ends_near: ends_findings's own test. A box of the ends grown by the front of a face, the repair's test before,
+    # stopped short of ends_near's beside a side face, where a finding counts within the width the face's lanes
     # stack to: a memory lane's tooth 1.3 mm from a flash part's pad beside the array was named at the teeth, the
     # repair found "no STATIC row of it there", and the loop ran again on the same ends to the same finding)
     import ends_near as _en
@@ -2147,11 +2094,7 @@ def repair_ends(d, loopd, env, nets, say):
         if rc_ == 0 and os.path.isfile(out_):
             cur = out_
             moved.append(lane)
-        elif tool == 'ends_reescape.py' and any('NO escape clears' in g_ for g_ in got):
-            blocked.append(lane)
         k += 1
-    if blocked:
-        put_blocked(os.path.join(os.path.dirname(d), BLOCKED_ENDS), side, blocked, say)
     if not moved:
         return None
     return cur, os.path.join(d, 'loop_ends')
@@ -2307,24 +2250,17 @@ def repair_berths(d, crowded_f, env, nets, say):
     return cur if moved else None
 
 
-def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
-    """THE LEAD-IN VIAS, before a solve: a single lane whose tooth is a SURFACE stub on the source's FAR face -- leaving
-    the array away from its destination, the lane run round the source's corner on a lead-in the solve has no change
-    on -- and whose berth is a surface escape on ANOTHER layer, so the lane changes layer somewhere whatever its plan:
-    that change on its lead-in, a via where its stub runs on clear of everything (ends_reescape --run-out-only, the
-    lanes still to come kept clear of where it can), the tooth that via and its layer the plan's. A human's lanes off a
-    far face change so, a millimetre or two out, before they turn. Laid before every solve that reads the bench -- a
-    round's, the last resort's -- so no plan is asked without it. The bench with them, or None.
-    `backup`: every lane of `singles` whose tooth is a surface stub, on any face and whatever its berth -- the lanes a
-    round's lay left OPEN, planned again by themselves (mini_reroute): held to the layer its stub was drawn on, each
-    was left open; its stub run on to a via, its layer is the plan's"""
+def backup_vias(d, bench, env, singles, say, tag='lead'):
+    """THE BACKUP VIAS of the lanes `singles` a lay left OPEN, planned again by themselves (mini_reroute): each whose tooth
+    is a SURFACE stub, held to the layer that stub was drawn on, has its stub run on clear of everything to a via
+    (ends_reescape --run-out-only, the lanes still to come kept clear of where it can), so its layer is the plan's. The
+    bench with them, or None"""
     try:
         side = json.load(open(os.path.splitext(bench)[0] + '.plan.json'))
     except (OSError, ValueError):
         return None
     ends, tl = side.get('ends') or {}, side.get('tooth_layer') or {}
-    td, dl, bs = side.get('tooth_dir') or {}, side.get('dest_layer') or {}, side.get('berth_sig') or {}
-    lanes = [n for n in singles if n in ends and n in tl and n in td]
+    lanes = [n for n in singles if n in ends and n in tl]
     if not lanes:
         return None
     sys.path.insert(0, PYR)
@@ -2336,24 +2272,9 @@ def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
     # were one key, and the lane GRP/SEL was read as the other net -- its tooth's via and run looked for on SEL)
     from coherent_nets import by_key
     nid = {k_: i_ for k_, (i_, _n) in by_key(pcb).items()}
-    # (the FAR face as the frame itself reads it -- whole_frame.build's tooth_face against the source's pad box grown to
-    # its teeth: the bench is in the bus's flow frame, its destination east, and a tooth whose escape leaves the box
-    # westward is a far-face lane with a lead-in round the corner. An angle to where the berths stand read a side
-    # face's teeth as far ones)
-    import whole_frame as _wf
-    dests_ = set((env.get('DEST') or '').split('+'))
-    refs_ = collections.Counter(p_.component_ref for n in lanes if nid.get(n) in pcb.nets
-                                for p_ in pcb.nets[nid[n]].pads if p_.component_ref not in dests_)
-    if not refs_:
-        return None
-    SB_ = _wf.grown(_wf.box_of(pcb, refs_.most_common(1)[0][0]), [tuple(v_[0]) for v_ in ends.values()])
     cand = []
     for n in lanes:
-        t_, d_ = ends[n][0], td[n]
-        if not backup and _wf.tooth_face(tuple(t_), SB_, d_) != 'W':
-            continue                                     # (not the far face)
-        if not backup and ((bs.get(n) or [None])[0] != 'surface' or dl.get(n) in (None, tl[n])):
-            continue                                     # (its berth no surface escape on another layer)
+        t_ = ends[n][0]
         i_ = nid.get(n)
         if i_ is None or any(v_.net_id == i_ and math.hypot(v_.x - t_[0], v_.y - t_[1]) < v_.size / 2 + 1e-6
                              for v_ in pcb.vias) or _relayer.run_to_via(pcb, i_, t_, tl[n]):
@@ -2370,37 +2291,9 @@ def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
         if rc_ == 0 and os.path.isfile(out_):
             cur = out_
             laid.append(lane)
-        say(f"  {'the backup via of a lane left open' if backup else 'lead-in via'}: {lane} -- "
+        say(f"  the backup via of a lane left open: {lane} -- "
             + (got[-1].split(': ', 1)[1][:170] if got else f'exit {rc_}'))
     return cur if laid else None
-
-
-BLOCKED_ENDS = 'blocked_ends.json'      # (the run's directory: the teeth no escape cleared -- put_blocked)
-
-
-def put_blocked(path, side, lanes, say=print):
-    """the teeth of `lanes` on the round's plan sidecar `side` -- teeth repair_ends found no escape of their ball's
-    clears (another net's copper on the tooth's way out it cannot move: an earlier bus's locked lane) -- added to the
-    run's BLOCKED_ENDS, every later round's ENDS_BLOCKED (whole_ends.round_feedback): each an end to avoid, priced as a
-    front with no room, for the rounds under another seed as for a feedback round"""
-    import pairs as _pairs
-    fb = json.load(open(path)) if os.path.isfile(path) else {'avoid': []}
-    have = {(it['lane'], json.dumps(it['points'])) for it in fb['avoid']}
-    prs = _pairs.pair_names(list(side.get('ends') or {}))
-    new = []
-    for lane in lanes:
-        legs = [l_ for l_ in (prs.get(lane) or (lane,)) if l_ in (side.get('ends') or {})]
-        if not legs:
-            continue
-        it = {'lane': lane, 'end': 0, 'points': [list(side['ends'][l_][0]) for l_ in legs],
-              'layer': (side.get('tooth_layer') or {}).get(legs[0]), 'blocked': True}
-        if (lane, json.dumps(it['points'])) not in have:
-            fb['avoid'].append(it)
-            new.append(lane)
-    if new:
-        with open(path, 'w') as fh_w_:
-            json.dump(fb, fh_w_, indent=1)
-        say(f"  blocked teeth, avoided by every later round: {', '.join(new)}")
 
 
 def ways_up(bench, board, logp, env, say):
@@ -2617,33 +2510,17 @@ def core_next(crowded_json, dr, legs):
     return list(dr) + [min(cnt, key=lambda ln: (ln not in crowded, -cnt[ln], ln))]
 
 
-def partial_drops(named, xs, lanes):
-    """the last resort's sets of lanes to leave out, each larger than the one before: the lanes the rounds named
-    (else the three most crossed), then the most crossed besides to a quarter of the lanes, then to half -- never every
-    lane. `xs` {lane: its crossings} (the ends model's), `lanes` the run's"""
+def partial_drops(named, lanes):
+    """the last resort's sets of lanes to leave out, each larger than the one before: the lanes the round's solve named
+    (else three), then more besides, by name, to a quarter of the lanes, then to half -- never every lane of `lanes`"""
     L = len(lanes)
-    by_x = [ln for ln in sorted(lanes, key=lambda ln: (-xs.get(ln, 0), ln)) if ln not in named]
+    rest = sorted(ln for ln in lanes if ln not in named)
     drops = []
     for size in (len(named) or 3, -(-L // 4), -(-L // 2)):
-        dr = list(named)[:L - 1] + by_x[:max(0, min(size, L - 1) - len(named))]
+        dr = list(named)[:L - 1] + rest[:max(0, min(size, L - 1) - len(named))]
         if dr and (not drops or len(dr) > len(drops[-1])):
             drops.append(dr)
     return drops
-
-
-def add_over(fb_path, over_nets):
-    """the lanes an UNPROVED plan leaves over two vias (whole_solve 'over_nets'), merged into a feedback round's findings
-    (FEEDBACK=, whole_ends 'over': each counted over by at least that much); the lanes it newly names"""
-    if not over_nets:
-        return []
-    fb = json.load(open(fb_path)) if os.path.isfile(fb_path) else {'pairs': [], 'avoid': []}
-    ov = fb.setdefault('over', {})
-    new = [n for n, k in sorted(over_nets.items()) if int(k) > int(ov.get(n, 0))]
-    for n in new:
-        ov[n] = int(over_nets[n])
-    with open(fb_path, 'w') as fh_w_:
-        json.dump(fb, fh_w_, indent=1)
-    return new
 
 
 def stage_env(env):
@@ -2652,7 +2529,6 @@ def stage_env(env):
     under the same)"""
     env.update(OMP_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
                TAUT_MEMO=env.get('TAUT_MEMO') or '1')
-    env.update(BRAID_EXACT_PAGES='0')
     return env
 
 
@@ -2895,7 +2771,7 @@ def joint_sync_(env, r, solve, say):
     # go round), and published, the other buses' stages planning round them from here
     gd = os.path.join(os.path.dirname(os.path.abspath(solve)), 'joint_geo')
     os.makedirs(gd, exist_ok=True)
-    genv = {**env, 'BRAID_EXACT_PAGES': '0',
+    genv = {**env,
             'STAGE_CACHE': env.get('STAGE_CACHE') or '1', 'TAUT_MEMO': env.get('TAUT_MEMO') or '1'}
     g0, p0 = os.path.join(gd, 'g0.json'), os.path.join(gd, 'p0.json')
     lanes = None
@@ -3188,12 +3064,11 @@ def joint_final(env, i=None):
     return sorted(out - {bus})
 
 
-def solve_on_laid(d, env, r, extra, say):
+def solve_on_laid(d, env, r, say):
     """(JOINT_DIR) THE ROUND'S SOLVE AGAIN ON THE OTHER BUSES' LAID COPPER, for a loop run again there (chain): the
-    round's first solve as the chain asks it (whole_solve on the fanout's bench, BENCH0, a plan it cannot prove kept;
-    `extra` the round's own edited cuts), the buses that have laid this round read as copper with those ended
-    (joint_final) -- into `d`/solve_final.json. (its path, the loop's seeds: none of the first loop's), or None where
-    it has no plan.
+    round's first solve as the chain asks it (whole_solve on the round's own bench, BENCH0, a plan it cannot prove kept),
+    the buses that have laid this round read as copper with those ended (joint_final) -- into `d`/solve_final.json. (its
+    path, the loop's seeds: none of the first loop's), or None where it has no plan.
     The first loop planned round the other buses' PLANS: its cuts were made where its lanes as then laid out met those
     lanes as then published, each in the lane's own route coordinate of that layout; the couplings it held were with
     those planned lanes; its history priced those places. Run again from its best solve with all of them held, the
@@ -3208,12 +3083,12 @@ def solve_on_laid(d, env, r, extra, say):
             os.remove(f_)
     fin = ','.join(joint_final({**env, 'JOINT_ROUND': str(r)}))
     run(['whole_solve.py', solve], {**env, 'BENCH': env.get('BENCH0') or env['BENCH'], 'SOLVE_UNPROVED': '1',
-                                    'JOINT_FOREIGN': 'finished', 'JOINT_FINISHED': fin, **extra}, log_path=logp)
+                                    'JOINT_FOREIGN': 'finished', 'JOINT_FINISHED': fin}, log_path=logp)
     for ln in grep(logp, r'whole_solve:|via ends, their|firm cuts broken'):
         say(ln[:200])
     if not os.path.isfile(solve):
         return None
-    return solve, {'SEED_CUTS': extra.get('CUTS') or '', 'SEED_FLIPS': '', 'SEED_HIST': ''}
+    return solve, {'SEED_CUTS': '', 'SEED_FLIPS': '', 'SEED_HIST': ''}
 
 
 def joint_lay_done(env, r):
@@ -3361,77 +3236,6 @@ def joint_loop_sync(env, pos, solve, say):
     return bool(ok_), (cuts_ if ok_ else None)
 
 
-def round_edits(env):
-    """{round: its edits}: this bus's section (ROUND_EDITS_BUS, SRC:DEST) of the ROUND EDITS file (ROUND_EDITS, route_bus
-    --round-edits) -- {} without one"""
-    f_ = env.get('ROUND_EDITS')
-    if not f_:
-        return {}
-    sec_ = json.load(open(f_)).get(env.get('ROUND_EDITS_BUS') or '') or {}
-    return {int(k_): v_ for k_, v_ in sec_.items()}
-
-
-def edit_frame(env, bench=None, frame='board'):
-    """(to_bench, to_plan, plan_layer): the ROUND EDITS' frame -- the BOARD's, as the agent driving the step reads it --
-    in the step's: a board point turned into the flow frame (ROUND_EDITS_TURN, route_bus: the bench's), and then, on a
-    round of pair chirality -1 (the bench's sidecar), turned over about the bench's mirror axis into the plan's; a board
-    layer's name in the plan (F.Cu and B.Cu swapped there, braid.setup). `frame` 'bench': the points are the bench's
-    already (a round's renders, frame_render, draw the bench), not turned"""
-    import flow_frame as ff
-    t_ = ((env.get('ROUND_EDITS_TURN') if frame != 'bench' else None) or '0,0,0').split(',')
-    q_, cx_, cy_ = int(float(t_[0])), float(t_[1]), float(t_[2])
-
-    def to_bench(p):
-        dx_, dy_ = ff._q(float(p[0]) - cx_, float(p[1]) - cy_, q_)
-        return cx_ + dx_, cy_ + dy_
-    cy2_, sw_ = None, (lambda L_: L_)
-    side_ = os.path.splitext(bench)[0] + '.plan.json' if bench else ''
-    if side_ and os.path.isfile(side_) and int(json.load(open(side_)).get('chi', 1)) < 0:
-        from bga_fanout.flip_frame import mirror_axis, other_layer
-        if PYR not in sys.path:
-            sys.path.insert(0, PYR)
-        from kicad_parser import parse_kicad_pcb
-        with contextlib.redirect_stdout(io.StringIO()):
-            cy2_ = 2 * mirror_axis(parse_kicad_pcb(bench))
-        sw_ = other_layer
-
-    def to_plan(p):
-        b_ = to_bench(p)
-        return (b_[0], cy2_ - b_[1]) if cy2_ is not None else b_
-    return to_bench, to_plan, sw_
-
-
-def round_edit_files(ed, d, env, bench):
-    """(cut file, flips file, areas file) -- each None where the round asks none -- of a round's ROUND EDITS `ed`, written
-    in the round's directory `d` in the plan's frame: each `areas` entry {"box" [x0, y0, x1, y1] or "poly" [[x, y]..],
-    "layers" [names], "lanes" [..] (every lane without)} and each `cuts` entry {"lane", "box" or "poly", "layers"} -- a
-    cut is an area of one lane: the solve holds it where the lane's reference route passes, the audit wherever the lane
-    goes -- turned from the board's frame (edit_frame); `raw_cuts` a cut file as the loop writes them (its frame, route u)
-    and `flips` [[lane, island]] as they are"""
-    if not ed:
-        return None, None, None
-    _to_bench, to_plan, plan_layer = edit_frame(env, bench, ed.get('frame') or 'board')
-
-    def area(a_, lanes):
-        b_ = a_.get('box')
-        pts_ = a_.get('poly') or [[b_[0], b_[1]], [b_[2], b_[1]], [b_[2], b_[3]], [b_[0], b_[3]]]
-        return {'poly': [[round(v_, 4) for v_ in to_plan(p_)] for p_ in pts_],
-                'layers': [plan_layer(L_) for L_ in a_['layers']], 'lanes': lanes}
-    ar_ = [area(a_, a_.get('lanes')) for a_ in ed.get('areas') or ()] + \
-          [area(c_, [c_['lane']]) for c_ in ed.get('cuts') or ()]
-    out_ = []
-    for nm_, obj_ in (('edits_cuts.json', ed.get('raw_cuts')), ('edits_flips.json', {'flips': ed['flips']} if
-                                                                ed.get('flips') else None),
-                      ('edits_areas.json', ar_ or None)):
-        f_ = None
-        if obj_:
-            f_ = os.path.join(d, nm_)
-            with open(f_, 'w') as fh_w_:
-                json.dump(obj_, fh_w_, indent=1)
-        out_.append(f_)
-    return tuple(out_)
-
-
 def pack_walls(lay, packed, nets):
     """(walled, near): the balls and pads ('REF.PAD') the pack WALLED IN -- route_bus.walled_grade's test, reached on
     the lay `lay` it packed and from nowhere on the packed board `packed`, the arrays the parts of the bus's nets `nets`
@@ -3476,14 +3280,14 @@ def pack_walls(lay, packed, nets):
     return list(g['walled']), near
 
 
-def chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
+def chain(K, o, base, dest, settings=None):
     """the chain (_chain), its stages run in this process (INPROC) answered from ITS MEMO where the same stage ran on the
     same inputs before (stage_memo, kept under OUTDIR/stage_memo for the chain and removed after it)"""
     import stage_memo
     if INPROC:
         stage_memo.reset(os.path.join(os.path.abspath(o), 'stage_memo'))
     try:
-        return _chain(K, o, R, base, dest, settings, F)
+        return _chain(K, o, base, dest, settings)
     finally:
         # (negotiated buses: this bus's whole route ended -- its last publication its copper's, final: joint_lanes)
         jd_, jb_ = awx_settings.get('JOINT_DIR'), (settings or {}).get('JOINT_BUS') or awx_settings.get('JOINT_BUS')
@@ -3498,23 +3302,16 @@ def chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             print(f"  the chain's memo: {k_} not kept ({v_[:160]})", flush=True)
 
 
-def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
-    """the chain on rung K in OUTDIR, ROUNDS at most: the exit code, the grade the last line printed. The bench and its destination
-    are `base` and `dest` when given (route_bus.py), else BASE and DEST from the environment; `settings` go over the
-    environment for every stage (route_bus.py's caches off). `R` rounds at most, of them up to `F` feedback rounds
-    after each draw (below)"""
+def _chain(K, o, base, dest, settings=None):
+    """the chain on the first K nets of the bench `base`'s ladder, to its part `dest`, in directory `o`: the exit code, the
+    grade the last line printed. `settings` go over the environment for every stage (route_bus.py's caches off)"""
     o = os.path.abspath(o)
     os.makedirs(o, exist_ok=True)
     t0 = time.time()
     secs = lambda: int(time.time() - t0)
     env = awx_settings.environ()
     env.update(settings or {})
-    if base:                                     # (BASE and DEST reach a stage only when given or set)
-        env['BASE'] = base
-    if dest:
-        env['DEST'] = dest
-    base = env.get('BASE') or 'fb_t2q_pairs.kicad_pcb'
-    dest = env.get('DEST') or 'DU1'
+    env.update(BASE=base, DEST=dest)
     stage_env(env)
     # (what this chain was asked -- its bench, its destination, the settings given over the environment -- kept for a
     # tool that runs a round's stage again as the chain ran it: whole_movie.py)
@@ -3527,49 +3324,12 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         env['JOINT_FOREIGN'] = 'all'
     nets_out = run(['coherent_nets.py', str(K), f'--board={base}'], env)[1]
     NETS = (nets_out.splitlines() or [''])[-1]
-    # (what the rounds named -- their open lanes, the ends their audits found crowded: whole_feedback -- read by the
-    # LAST RESORT alone, when no round laid anything)
-    FB = os.path.join(o, 'feedback.json')
-    if os.path.exists(FB):
-        os.remove(FB)
-    # (the teeth a round found no escape of their ball's clears -- repair_ends, put_blocked: the one thing a draw is
-    # handed of the rounds before it, every round's ENDS_BLOCKED)
-    BLOCKED = os.path.join(o, BLOCKED_ENDS)
-    if os.path.exists(BLOCKED):
-        os.remove(BLOCKED)
     # (an earlier run's results in this OUTDIR: its best board, and every round's laid boards -- route_bus takes the
     # best, else the last round's, and an earlier run's stood in for a run that laid nothing, graded as this one's)
     for f_ in glob.glob(os.path.join(o, 'best.*')) + glob.glob(os.path.join(o, 'ends.*')) \
             + glob.glob(os.path.join(o, 'r[0-9]*', 'seq*.kicad_*')):
         os.remove(f_)
     say = Log()
-    r = 0
-    # THE ROUNDS ARE DRAWS: the d-th draw searches under the step's seed plus d - 1 (cp_seed: every solve -- the
-    # fanout's joint ends and escape plans, the round's solve, the loop's re-solves) from the same board, the cap step
-    # again and nothing carried from the round before; the first round laid clean ends them, else the best one laid is
-    # kept. A round that left nets open was rarely the start of a better one (rounds fed back what it found cleaned 1 of
-    # 9 such rounds and made 4 worse), where another draw of the same board laid clean in 5 of 12 tries.
-    # Up to F FEEDBACK ROUNDS (route_bus --feedback-rounds, default none) follow each draw that leaves nets open, under
-    # its seed: what the round before found -- the ends its audits found crowded, the lanes its solve could not keep to
-    # two vias, its open nets (whole_feedback) -- goes back to the fanout (FEEDBACK=, its own file), which chooses again
-    # INCREMENTALLY from that round's board, the passives where the draw's cap step left them. A feedback round that has
-    # nothing new to say is the next draw instead
-    seed0 = int(env.get('BUS_SEED') or cp_seed.DEFAULT)
-    base0 = base
-    FBD = os.path.join(o, 'findings.json')
-    if os.path.exists(FBD):
-        os.remove(FBD)
-    draw, fed_left, prev = 0, 0, ''
-    # the ROUND EDITS: what the agent driving the step asked of its rounds after looking at the round before -- per
-    # round, `cuts` and `areas` (lanes kept off layers in a box or polygon: round_edit_files), `raw_cuts` (a cut file)
-    # and `flips` (side flips) the round's solve and loop start from, and `ban` / `pin` / `avoid` / `pairs` (ends by
-    # their lane and end, 0 the tooth and 1 the berth: whole_feedback --edits; a ban or a pin binds, an avoid is priced)
-    # that make it a feedback round, its fanout choosing again from the round before's board. In a file, so a replay
-    # runs the same rounds with no one looking
-    EDITS = round_edits(env)
-    # the best result of the rounds so far, by its open nets, then its vias (and a result with a violation after every
-    # clean one): the chain never ends with nothing when a round had a plan to lay
-    best = None
     nets_all = [n for n in NETS.split(',') if n]
     # (the board's nets by the whole route's names, coherent_nets.net_keys: each round's grade selects and reads its
     # nets by them)
@@ -3579,32 +3339,6 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
     from coherent_nets import net_keys
     with contextlib.redirect_stdout(io.StringIO()):
         keys_ = net_keys(parse_kicad_pcb(base if os.path.isabs(base) else os.path.join(HERE, base)))
-
-    def advance(d, base):
-        """a feedback round's base: the round before's realized source board (its fo.log names it), else `base` as it
-        was"""
-        was = base
-        sb = source_board_named(os.path.join(d, 'fo.log'))
-        if sb and os.path.isfile(os.path.join(d, sb)):
-            base = os.path.join(d, sb)
-        if base != was and 'BASE' in env:
-            env['BASE'] = base
-        return base
-
-    def ends_only(r, bench, planned):
-        """ENDS_ONLY: the round stops at its ENDS -- the fanout's escapes on the layers its first plan put them on (the
-        relayed bench; the fanout's own where the solve had no plan) -- handed on as OUTDIR/ends.kicad_pcb, and nothing
-        is cut, polished, snapped or laid. Where a bus leaves its array is settled there: over 25 recorded runs the
-        final routed board had 2 of 979 teeth at another place than the fanout's and 57 on another layer than the first
-        plan's, 420 on another than the fanout's alone. (the chain's status, its grade line)"""
-        for ext in ('.kicad_pcb', '.kicad_pro', '.kicad_dru'):
-            src_ = bench[:-len('.kicad_pcb')] + ext
-            if os.path.isfile(src_):
-                shutil.copyfile(src_, os.path.join(o, 'ends' + ext))
-        g = (f"ENDS K={K} round={r} secs={secs()} -- the ends only: the fanout's escapes, "
-             + ("on the layers of the first plan" if planned else "the solve with no plan for them"))
-        say(g)
-        return 0, g
 
     def lay(r, d, plan, bench, nets=None, tag='', quiet=False):
         """route_lanes all at once on PLAN, graded: the result (its key, open nets, violation, grade line, board), or
@@ -3639,14 +3373,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         # their own: they are the harness's grade, not the route, and a checker run as a script installs its
         # command-line banner -- the CMD / EXIT echo -- for its whole process)
         checker = lambda name: os.path.join('..', 'py_router', name)
-        # (ENDS_SHORT, the bus step's: pads the plan's lanes END SHORT of -- a pair laid to a gather, its last hop
-        # the router's after the group's lay (route_bus.short_view): the lay's connectivity is read with those pads
-        # off their nets. Read with them on, every round found such a pair open, planned it again by itself and
-        # told the group's model its ends were to avoid)
         seq_c = seq
-        if env.get('ENDS_SHORT'):
-            import route_bus as _rb
-            seq_c = _rb.short_view(seq, json.loads(env['ENDS_SHORT']), os.path.join(d, f'conn{tag}_short.kicad_pcb'))
         # (PULLED, the bus step's: a pull pad that carries copper of its own -- a ball of another array of the group,
         # with the way out the group's field gave it -- has that piece left out of the lanes' connectivity, as a row
         # of it against its own pad is left out of their violations below: route_bus.lane_view)
@@ -3740,7 +3467,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         return dict(res_p, bench=laid['bench'], nets=laid.get('nets'), plan=laid.get('plan'))
 
     def lane_legs():
-        """{lane: its nets} as the ends model makes lanes: a pair one lane named by its base (pairs.pair_names),
+        """{lane: its nets} as the ends make lanes: a pair one lane named by its base (pairs.pair_names),
         every other net its own"""
         import pairs as _pairs
         prs = _pairs.pair_names(nets_all)
@@ -3756,42 +3483,21 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 + (f" (with {', '.join(mates)})" if mates else ''))
         return keep
 
-    def last_resort(r):
-        """THE LAST RESORT, when no round laid anything: a PARTIAL plan on the last ends a fanout laid -- the solve,
-        its loop and the route all at once on the lanes LESS those the rounds named (whole_feedback --name: open, else
-        the ends model's over two, loaded, most crossed), then less the most crossed besides to a quarter of the lanes, then to
-        half; the lanes left out stay open (route_bus hands them on as they came). The first that lays anything is the
-        result: a run's open nets are never all of them while a plan for some can be laid. A board the fanout's audit
-        refused will do, the lanes it named left out with them (its split pairs, its teeth on the far face). None when
-        none does (or no round laid a fanout board at all)"""
-        bench, refused_ = None, []
-        for k in range(r, 0, -1):
-            d_ = os.path.join(o, f'r{k}')
-            if not os.path.isfile(os.path.join(d_, 'fo.plan.json')):
-                continue
-            if os.path.isfile(os.path.join(d_, 'fo.kicad_pcb')):
-                bench = os.path.join(d_, 'fo.kicad_pcb')
-            elif os.path.isfile(os.path.join(d_, 'fo.refused.kicad_pcb')) and \
-                    os.path.isfile(os.path.join(d_, 'fo.refused.json')):
-                bench = os.path.join(d_, 'fo.refused.kicad_pcb')
-                rj = json.load(open(os.path.join(d_, 'fo.refused.json')))
-                refused_ = [x[0] for x in rj.get('splits', [])] + list(rj.get('far', []))
-            if bench:
-                d0 = d_
-                break
-        if not bench:
+    def last_resort(d, crowded):
+        """THE LAST RESORT, when the round in directory `d` laid nothing: a PARTIAL plan on its ends -- the solve, its loop
+        and the route all at once on the lanes LESS those its solve found no room for, or its
+        ends' audit refused (`crowded`; none named: three), then
+        less more besides to a quarter of the lanes, then to half; the lanes left out stay open (route_bus hands them on
+        as they came). The first that lays anything is the result: a run's open nets are never all of them while a plan
+        for some can be laid. None when none does (or the round has no ends)"""
+        bench = os.path.join(d, 'fo.kicad_pcb')
+        if not os.path.isfile(bench):
+            bench = os.path.join(d, 'fo.refused.kicad_pcb')         # (the audit's, set aside: bus_ends)
+        if not (os.path.isfile(bench) and os.path.isfile(os.path.join(d, 'fo.plan.json'))):
             return None
         legs = lane_legs()
-        # (the lead-in vias on its bench as on a round's: a feedback round that laid its round's ends again, the
-        # bench taken here is its fanout's own, without them)
-        lead_ = leadin_vias(d0, bench, {**env, 'NETS': ','.join(nets_all), 'DEST': dest},
-                            [ln for ln, lg in legs.items() if lg == (ln,)], say, tag='lead_lr')
-        if lead_:
-            bench = lead_
-        xs = (json.load(open(os.path.join(d0, 'fo.plan.json'))).get('ends_model') or {}).get('x') or {}
-        named = [ln for ln in ((json.load(open(FB)).get('named') if os.path.isfile(FB) else None) or []) if ln in legs]
-        named = list(dict.fromkeys([ln for ln in refused_ if ln in legs] + named))
-        drops = partial_drops(named, xs, list(legs))
+        named = list(dict.fromkeys(ln for c_ in crowded for ln, lg in legs.items() if c_ == ln or c_ in lg))
+        drops = partial_drops(named, list(legs))
         j = 0
         while drops:
             dr = drops.pop(0)
@@ -3876,10 +3582,10 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             f"the laid board: {', '.join(lanes_)}"
             + (f' ({left} piece(s) of their ends not clear, or joined to nothing without those, left out)' if left else ''))
         # (THE BACKUP of a lane left open with its tooth held to the layer its surface stub was drawn on: the stub run
-        # on to a via -- leadin_vias, backup -- and its layer the plan's. A via the lane's plan did not ask, laid only
+        # on to a via -- backup_vias -- and its layer the plan's. A via the lane's plan did not ask, laid only
         # where the round's own choices left the lane open)
-        lead_m = leadin_vias(dj, bench_m, {**env, 'NETS': ','.join(sub_m), 'DEST': dest},
-                             [ln for ln in lanes_ if legs[ln] == (ln,)], say, tag='lead_m', backup=True)
+        lead_m = backup_vias(dj, bench_m, {**env, 'NETS': ','.join(sub_m), 'DEST': dest},
+                             [ln for ln in lanes_ if legs[ln] == (ln,)], say, tag='lead_m')
         if lead_m:
             bench_m = lead_m
         # (JOINT_QUIET: its loop's plans are of these lanes alone -- published as the bus's, the buses after it would
@@ -3923,131 +3629,36 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         joint_publish(env, None, f'round {r} laid, mini', board=res2['board'], nets=nets_all)
         return res2
 
-    for r in range(1, R + 1):
+    def the_round(r, d):
+        """round `r` of the bus in directory `d`: the group's ends handed on as its bench, the solve, its loop and the lay --
+        (the result of its lay or None, the lanes a solve with no plan found no room for)"""
         if env.get('JOINT_DIR') and env.get('JOINT_BUS'):
             # (negotiated buses: the round begun in step with the others -- which of them have ended, and what the
             # stages before the round's coupled solve read of them: joint_round_start)
             joint_round_start(env, r, say)
-        d = os.path.join(o, f'r{r}')
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, 'nets.lines'), 'w') as f:
             f.write(NETS.replace(',', '\n') + '\n')
-        ed_ = EDITS.get(r) or {}
-        # (`fed`: the round this one follows with its findings -- a feedback round -- else '' and a draw)
-        fed, prev = prev, ''
-        if fed:
-            say(f"=== fanout round {r}: round {r - 1}'s findings, under the same seed")
-        else:
-            draw += 1
-            fed_left = F
-            base = base0
-            if 'BASE' in env:
-                env['BASE'] = base0
-            if os.path.exists(FBD):
-                os.remove(FBD)
-            if draw > 1:
-                env['BUS_SEED'] = str(seed0 + draw - 1)
-            say(f"=== fanout round {r}" + (f": round 1 again under seed {seed0 + draw - 1}" if r > 1 else ''))
-        bus_events.emit('round', 'start', round=r, rounds=R, feedback=bool(fed), draw=draw)
-        # (an earlier run's fanout of this round: a fanout that fails leaves no board, and one left from before stood in)
+        say(f"=== round {r}")
+        bus_events.emit('round', 'start', round=r)
+        # (an earlier run's ends of this round: a stage that fails leaves no board, and one left from before stood in)
         for f_ in glob.glob(os.path.join(d, 'fo.*')) + glob.glob(os.path.join(d, 'fo_*')):
             os.remove(f_)
-        fenv = dict(env)
-        # (the run's nets, every round: a fanout never re-picks them off a later round's board -- K51's second round,
-        # re-picked, dropped its three pairs while their teeth stood on the board, and the solve found them split)
-        fenv['FANOUT_NETS'] = NETS
-        if os.path.isfile(BLOCKED):
-            fenv['ENDS_BLOCKED'] = BLOCKED
-        if fed:
-            if os.path.isfile(FBD):
-                fenv['FEEDBACK'] = FBD
-            fenv['INCREMENTAL'] = os.path.join(fed, 'fo.plan.json')
         bus_events.emit('fanout', 'start', round=r, log=os.path.join(d, 'fo.log'))
-        rc = run(['fanout_from_plan.py', os.path.join(d, 'fo.kicad_pcb'), str(K), f'--board={base}'], fenv,
+        rc = run(['bus_ends.py', os.path.join(d, 'fo.kicad_pcb'), base], {**env, 'FANOUT_NETS': NETS},
                  log_path=os.path.join(d, 'fo.log'))[0]
-        say(f"  fanout exit {rc} at {secs()} s")
+        say(f"  the group's ends handed on: exit {rc} at {secs()} s")
         bus_events.emit('fanout', 'end', round=r, exit=rc, secs=secs(), log=os.path.join(d, 'fo.log'))
-        for ln in grep(os.path.join(d, 'fo.log'), r'plan model'):
-            say(ln[:220])
         if not os.path.isfile(os.path.join(d, 'fo.kicad_pcb')):
-            # a board the FANOUT AUDIT refused (fanout_from_plan: a pair split by other lanes' ends) is a draw that
-            # failed: what it named recorded (the last resort leaves those lanes out), and the next seed's round -- or,
-            # a feedback round left, that round: the split pairs and the lanes between their tips, ends not to be
-            # chosen together again, freed incrementally, while the refusal names something new
-            # (the findings read off the SET-ASIDE sidecar, fo.refused.plan.json: whole_feedback reads the board beside
-            # its sidecar -- the plan frame's mirror axis, the nets' names -- and fo.kicad_pcb is no longer there)
-            refused = os.path.join(d, 'fo.refused.json')
-            side_r = os.path.join(d, 'fo.refused.plan.json')
-            if os.path.isfile(refused) and os.path.isfile(side_r):
-                for ln in grep(os.path.join(d, 'fo.log'), r'^REFUSED'):
-                    say('  ' + ln[:220])
-                say(stripped(run(['whole_feedback.py', '--refused', side_r, FB, refused],
-                                 {**env, 'FB_ROUND': str(r)}, err=sys.stderr)[1]))
-                if fed_left and r < R:
-                    fbl = stripped(run(['whole_feedback.py', '--refused', side_r, FBD, refused],
-                                       {**env, 'FB_ROUND': str(r)}, err=sys.stderr)[1])
-                    if re.search(r'whole_feedback: [1-9]', fbl):
-                        say("=== the fanout refused its board -- a feedback round frees the ends it named")
-                        base = advance(d, base)
-                        prev, fed_left = d, fed_left - 1
-                        continue
-                    say("  the refusal names nothing new for a feedback round")
-                say("=== the fanout refused its board -- the next seed's round")
-                continue
-            say("  no fanout board -- the rounds end here")
-            break
-
-        # a feedback round's fanout laying the round before's ends again (findings it priced but did not follow): the
-        # rest of the round would be the same -- so the findings named in that round are raised (whole_feedback --raise:
-        # their ends' prices doubled; the second time, the other ends of the lanes named too) and the fanout ALONE runs
-        # again, up to FANOUT_RAISES times; one that still lays the same ends is the next draw
-        def same_ends():
-            try:
-                return json.load(open(os.path.join(d, 'fo.plan.json'))) == \
-                    json.load(open(os.path.join(fed, 'fo.plan.json')))
-            except Exception:
-                return False
-        if fed and same_ends():
-            say(f"=== fanout round {r} laid round {r - 1}'s ends again")
-            for k_ in range(1, FANOUT_RAISES + 1):
-                fbr = stripped(run(['whole_feedback.py', '--raise', os.path.join(fed, 'fo.plan.json'), FBD]
-                                   + (['--widen'] if k_ == 2 else []), {**env, 'FB_ROUND': str(r - 1)},
-                                   err=sys.stderr)[1])
-                say('  ' + fbr)
-                if not re.search(r'whole_feedback: [1-9]', fbr):
-                    break
-                os.replace(os.path.join(d, 'fo.log'), os.path.join(d, f'fo.same{k_}.log'))
-                rc = run(['fanout_from_plan.py', os.path.join(d, 'fo.kicad_pcb'), str(K), f'--board={base}'], fenv,
-                         log_path=os.path.join(d, 'fo.log'))[0]
-                say(f"  fanout again, the findings raised: exit {rc} at {secs()} s")
-                for ln in grep(os.path.join(d, 'fo.log'), r'plan model'):
-                    say(ln[:220])
-                if not os.path.isfile(os.path.join(d, 'fo.kicad_pcb')) or not same_ends():
-                    break
-            if not os.path.isfile(os.path.join(d, 'fo.kicad_pcb')):
-                say("  no fanout board -- the next seed's round")
-                continue
-            if same_ends():
-                say(f"=== fanout round {r} laid round {r - 1}'s ends again, the findings raised -- the next seed's "
-                    f"round")
-                continue
+            # (ends the audit refused -- a pair split by other lanes' ends: the last resort lays the board set aside
+            # without the lanes it named)
+            for ln in grep(os.path.join(d, 'fo.log'), r'^REFUSED'):
+                say('  ' + ln[:220])
+            f_ = os.path.join(d, 'fo.refused.json')
+            rj = json.load(open(f_)) if os.path.isfile(f_) else {}
+            say("  no board of the ends to route on")
+            return None, [x[0] for x in rj.get('splits', [])] + list(rj.get('far', []))
         bench = os.path.join(d, 'fo.kicad_pcb')
-        # (the lead-in vias of the far face's surface teeth, before the round's first solve: leadin_vias)
-        lead_ = leadin_vias(d, bench, {**env, 'NETS': ','.join(nets_all), 'DEST': dest},
-                            [ln for ln, lg in lane_legs().items() if lg == (ln,)], say)
-        if lead_:
-            bench = lead_
-        # (the round's own edits, written in the board's frame and read in the round's: raw cuts for its first solve
-        # and its loop, flips for the loop's geometry, areas -- its cuts among them -- for the solve and every audit)
-        ecuts, eflips, eareas = round_edit_files(ed_, d, env, bench)
-        if eareas:
-            env['BUS_AREAS'] = eareas
-        else:
-            env.pop('BUS_AREAS', None)
-        if ecuts or eflips or eareas:
-            say(f"  round {r}'s edits: " + ', '.join(f'{len(v_)} {k_}' for k_, v_ in sorted(ed_.items())
-                                                     if k_ in ('cuts', 'areas', 'flips') and v_)
-                + (', raw cuts' if ecuts else ''))
         sub = solvable(bench, nets_all)
         env.update(BENCH=bench, NETS=','.join(sub), DEST=dest)
         solve = os.path.join(d, 'solve.json')
@@ -4067,19 +3678,15 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             # (the buses whose route ended before the round: this solve's and the coupled solve's model both read
             # their lanes, at their end, and no other's -- joint_round_start)
             jfin = {'JOINT_FOREIGN': 'finished', 'JOINT_FINISHED': env.get('JOINT_ENDED') or ''}
-        # (the round's edited cuts held by its first solve too, each breakable at a price, as the loop's re-solves hold
-        # theirs: CUTS_FIRM)
-        ecut_env = {'CUTS': ecuts, 'CUTS_FIRM': '1'} if ecuts else {}
         bus_events.emit('solve', 'start', round=r, log=os.path.join(d, 'solve.log'))
-        run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin, **ecut_env},
+        run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin},
             log_path=os.path.join(d, 'solve.log'))
         for ln in grep(os.path.join(d, 'solve.log'), r'whole_solve:|workers:|crowded:|rules core:|crossings core:'):
             say(ln[:200])
         jcuts = None
         # (the coupled solve's couplings held through the loop: joint_sync -- the env read at each loop's call, after
         # the relayer has put the relayed bench in it)
-        lenv = lambda: {**env, **({'SEED_CUTS': ','.join(f_ for f_ in (jcuts, ecuts) if f_)} if jcuts or ecuts else {}),
-                        **({'SEED_FLIPS': eflips} if eflips else {}),
+        lenv = lambda: {**env, **({'SEED_CUTS': jcuts} if jcuts else {}),
                         **({'JOINT_ROUND': str(r), 'JOINT_LOOP': '1'} if env.get('JOINT_DIR') else {})}
         crowded = json.load(open(crowded_f)).get('crowded') or [] if os.path.isfile(crowded_f) else []
         J, proved, rc, res, loopd = {}, False, None, None, os.path.join(d, 'loop')
@@ -4100,7 +3707,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             env['BENCH'] = bench
             env.pop('BENCH0', None)
             os.replace(crowded_f, crowded_f[:-len('.json')] + '0.json')
-            run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin, **ecut_env},
+            run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin},
                 log_path=os.path.join(d, 'solve_layers.log'))
             for ln in grep(os.path.join(d, 'solve_layers.log'), r'whole_solve:|workers:|crowded:|rules core:|crossings core:'):
                 say(ln[:200])
@@ -4117,7 +3724,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             env['BENCH'] = bench
             env.pop('BENCH0', None)
             os.replace(crowded_f, crowded_f[:-len('.json')] + '1.json')
-            run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin, **ecut_env},
+            run(['whole_solve.py', solve], {**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin},
                 log_path=os.path.join(d, 'solve_berths.log'))
             for ln in grep(os.path.join(d, 'solve_berths.log'), r'whole_solve:|workers:|crowded:|rules core:|crossings core:'):
                 say(ln[:200])
@@ -4125,8 +3732,6 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 jcuts = joint_sync({**env, 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1', **jfin}, r, solve, say, home=env)
             crowded = (json.load(open(crowded_f)).get('crowded') or [] if os.path.isfile(crowded_f) else []) or crowded
             no_plan = not os.path.isfile(solve)
-        if no_plan and env.get('ENDS_ONLY'):
-            return ends_only(r, bench, False)
         if no_plan:
             say("  no plan from the solve -- nothing for this round to lay"
                 + (f" (no room for the crossings of {', '.join(crowded)})" if crowded else ''))
@@ -4157,7 +3762,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 # (as the round's first solve: its edited cuts held, and a negotiated bus's coupled again -- solved
                 # alone, the walls' plan replaced the coupled one and dropped the round's edits)
                 run(['whole_solve.py', solve], {**env, 'BENCH': env['BENCH0'], 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1',
-                                                **jfin, **ecut_env}, log_path=os.path.join(d, f'solve_walls{_rs}.log'))
+                                                **jfin}, log_path=os.path.join(d, f'solve_walls{_rs}.log'))
                 if os.path.isfile(solve) and env.get('JOINT_DIR') and env.get('JOINT_BUS'):
                     jcuts = joint_sync({**env, 'BENCH': env['BENCH0'], 'SOLVE_UNPROVED': '1', 'SOLVE_CROWD': '1',
                                         **jfin}, r, solve, say, home=env)
@@ -4181,8 +3786,6 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 J = json.load(open(solve))
                 proved = J.get('proved', True)
                 bench = relayed(d, env['BENCH0'], J, env, say)
-            if env.get('ENDS_ONLY'):
-                return ends_only(r, bench, True)
             if not proved:
                 u = J.get('unproved') or {}
                 say(f"  the solve's plan is UNPROVED ({u.get('over')} over two vias against a bound of "
@@ -4361,11 +3964,11 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
                 if again_:
                     # (...from THE ROUND'S SOLVE AGAIN ON THAT COPPER -- solve_on_laid -- and none of the first
                     # loop's solve, cuts or history, which were made round those buses' plans)
-                    on_laid_ = solve_on_laid(d, env, r, ecut_env, say)
+                    on_laid_ = solve_on_laid(d, env, r, say)
                     if on_laid_ is None:
                         say("  no plan from the round's solve on the other buses' laid copper -- no loop again")
                     else:
-                        solve_, seeds_ = on_laid_[0], {**on_laid_[1], 'SEED_FLIPS': eflips or ''}
+                        solve_, seeds_ = on_laid_[0], {**on_laid_[1], 'SEED_FLIPS': ''}
                         loopf_ = os.path.join(d, 'loop_final')
                         say(f"  the loop again on the other buses' laid copper from {os.path.basename(solve_)}, the "
                             f"round's solve again on that copper, its "
@@ -4476,143 +4079,21 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             finally:
                 if turn_ is not None:
                     turn_()
-        del env['BENCH']
-        env.pop('VIA_ENDS', None)
-        env.pop('BENCH0', None)
-        env.pop('VBAN_WALLS', None)          # (a draw's own ends: its bans none of the next's)
-        env.pop('WALLS_STAND', None)
-        env.pop('WALLS_LAST', None)
-        env.pop('BUS_AREAS', None)           # (...its edit areas, in its frame, none of the next round's fanout's)
         bus_events.emit('lay', 'end', round=r, laid=res is not None, secs=secs(),
                         **({k_: res.get(k_) for k_ in ('lanes', 'open', 'drc')} if res else {}),
                         **(dict(vias=res['key'][2], copper_mm=res['key'][3]) if res else {}))
-        if res is not None and (best is None or res['key'] < best['key']):
-            best = res
-        # done: a plan laid with NO NET OPEN -- whether or not its loop passed, proved or not, and whatever its
-        # violations, which the step's own grade answers after the whole route: another round is for nets left open
-        # (a bus's solo run laid 0 open in each of four rounds, ~600 s each, every one with the same 0.030 mm graze of a
-        # cap pad, and the board the step shipped clean). A loop that did not pass names ends its audits found crowded,
-        # and the lay went round them; a later round changes those ends and can better only the vias or the copper, and
-        # on the synth handoff bench none did (11 of 117 cases went on after such a round, each one to the same grade),
-        # while a DDR bus's whole-array fanout, its second round laid clean, spent 360 s on a third. An UNPROVED plan
-        # laid is done too: a DDR3 bus went on after one in six runs, each second round 1000-1600 s for 2 to 11 fewer
-        # vias, the last for 12 more
-        if res is not None and res['open'] == 0:
-            break
-        # (what the round left open -- or, laying nothing, the lanes its solve's CROWD diagnosis found no room for --
-        # recorded for the LAST RESORT, which leaves them out when no round lays anything)
-        if res is None or res['open']:
-            say(stripped(run(['whole_feedback.py', '--name', os.path.join(d, 'fo.plan.json'), FB]
-                             + (res['open_nets'] if res else crowded),
-                             {**env, 'FB_ROUND': str(r), 'FB_CONN': os.path.join(d, 'conn.log')}, err=sys.stderr)[1]))
-        if (res is None or res['open']) and env.get('GROUP_ENDS') and rc is not None:
-            # (THE GROUP'S ENDS are not this step's to change -- its fanout stage lays the group's model's own each
-            # round: what this round's audits found crowded at the ends, and the nets it left open, are written for
-            # the model, as a round's findings are for its fanout -- `o`/group_findings.json, group_ends --feedback)
-            GF = os.path.join(o, 'group_findings.json')
-            ghots = []
-            # (the loop on the model's own ends, and the one on the ends this step repaired, where it did)
-            for ld_ in dict.fromkeys([os.path.join(d, 'loop'), loopd]):
-                for a in sorted(glob.glob(os.path.join(ld_, 'p*.audit'))) + \
-                        sorted(glob.glob(os.path.join(ld_, 'q*.audit'))):
-                    j, h = a[:-len('.audit')] + '.json', a[:-len('.audit')] + '.fbhot.json'
-                    run(['whole_gate.py', j, a, '--hot', h], env)
-                    ghots.append(h)
-                ghots += sorted(glob.glob(os.path.join(ld_, 'hs*.json')))
-            say('  for the group\'s model: ' + stripped(run(
-                ['whole_feedback.py', os.path.join(d, 'fo.plan.json'), GF] + ghots,
-                {**env, 'FB_ROUND': str(r)}, err=sys.stderr)[1]))
-            # (...and, in a file of their own, the findings that are THE ENDS' OWN and STOOD: a pitch or a static
-            # clearance at the ends -- what no solve moves, whole_feedback --now -- in a loop's last audit and the
-            # one before it. The model rules those ends out; the rest it prices. Every audit's findings ruled out
-            # together, a bus with three rounds of them had 17 ends and 8 pairs named, and no state)
-            hhots = standing_hots(d, loopd)
-            GH = os.path.join(o, 'group_findings_hard.json')
-            if os.path.exists(GH):
-                os.remove(GH)
-            if hhots:
-                say('  for the group\'s model, to rule out: ' + stripped(run(
-                    ['whole_feedback.py', os.path.join(d, 'fo.plan.json'), GH] + hhots,
-                    {**env, 'FB_ROUND': str(r)}, err=sys.stderr)[1]))
-            # (...and the ends of the nets the round left OPEN, each at the end where its trouble is: a net the route
-            # could not close on these ends has an end that does not serve it. Priced alone, a bus's eleven open
-            # nets had their ends wanted again and the model answered with the same state)
-            if res is not None and res['open']:
-                say('  for the group\'s model, to rule out: ' + stripped(run(
-                    ['whole_feedback.py', '--name', os.path.join(d, 'fo.plan.json'), GH] + res['open_nets'],
-                    {**env, 'FB_ROUND': str(r), 'FB_HOTS': ','.join(ghots), 'FB_CONN': os.path.join(d, 'conn.log')},
-                    err=sys.stderr)[1]))
-            say('  for the group\'s model: ' + stripped(run(
-                ['whole_feedback.py', '--name', os.path.join(d, 'fo.plan.json'), GF]
-                + (res['open_nets'] if res else crowded),
-                {**env, 'FB_ROUND': str(r), 'FB_HOTS': ','.join(ghots), 'FB_CONN': os.path.join(d, 'conn.log')},
-                err=sys.stderr)[1]))
-        # (the agent's edits for the next round naming ENDS: a feedback round from this one, whatever F -- with the
-        # findings of this round's own audits only where F or a solve with no plan asks for them)
-        ed_n = EDITS.get(r + 1) or {}
-        teeth_n = bool(ed_n.get('avoid') or ed_n.get('pairs') or ed_n.get('ban') or ed_n.get('pin'))
-        if (fed_left or no_plan or teeth_n) and r < R:
-            # ---- a FEEDBACK ROUND next -- and after a round whose solve had NO PLAN whatever F, within the R rounds: a
-            # draw under the next seed may choose the same ends and find the same no room (a memory bus's four draws
-            # chose the same ends, each solve with no room for one lane's crossings, and the bus was left 2 open; fed
-            # the lane the solve named, the next round closed it) -- its findings: the ends the audits found crowded (a
-            # loop that did not pass), and the lanes an unproved plan left over two vias, which the ends counted on
-            # keeping at two
-            nothing = True
-            if fed_left or no_plan:
-                hots = []
-                if rc is not None and rc != 0:
-                    for a in sorted(glob.glob(os.path.join(loopd, 'p*.audit'))) + \
-                            sorted(glob.glob(os.path.join(loopd, 'q*.audit'))):
-                        j, h = a[:-len('.audit')] + '.json', a[:-len('.audit')] + '.fbhot.json'
-                        run(['whole_gate.py', j, a, '--hot', h], env)
-                        hots.append(h)
-                    hots += sorted(glob.glob(os.path.join(loopd, 'hs*.json')))     # the snapped plans' places
-                new_over = add_over(FBD, J.get('over_nets') if J and not proved else None)
-                # (the round, so an end named again in a later one is raised, not added: whole_feedback)
-                fbl = stripped(run(['whole_feedback.py', os.path.join(d, 'fo.plan.json'), FBD] + hots,
-                                   {**env, 'FB_ROUND': str(r)}, err=sys.stderr)[1])
-                say(fbl)
-                if new_over:
-                    say(f"  the ends to count {', '.join(new_over)} over two vias: the solve could not keep them at two")
-                nothing = 'whole_feedback: 0 new' in fbl and not new_over
-                if (res is not None and res['open']) or (nothing and res is None):
-                    # a round that leaves nets OPEN names them to the fanout, whatever its audits found -- and one that
-                    # lays NOTHING with nothing new from its audits names the lanes the ends model names on these ends (its
-                    # nets over two, else its lanes loaded on the trunk, else its most crossed): their ends freed and to
-                    # be avoided -- an open net's at the end where its trouble is, by the round's findings and its
-                    # connectivity. A round with no plan names the lanes its solve's CROWD diagnosis found no room for
-                    fbn = stripped(run(['whole_feedback.py', '--name', os.path.join(d, 'fo.plan.json'), FBD]
-                                       + (res['open_nets'] if res else crowded),
-                                       {**env, 'FB_ROUND': str(r), 'FB_HOTS': ','.join(hots),
-                                        'FB_CONN': os.path.join(d, 'conn.log')}, err=sys.stderr)[1])
-                    say(fbn)
-                    nothing = nothing and not re.search(r'whole_feedback: [1-9]', fbn)
-            if teeth_n:
-                ef_ = os.path.join(d, 'edits_next.json')
-                # (a pin's point in the board's frame, turned into the bench's -- the sidecar's, the ends' menus')
-                tb_ = edit_frame(env, frame=ed_n.get('frame') or 'board')[0]
-                with open(ef_, 'w') as fh_w_:
-                    json.dump(dict(ed_n, pin=[dict(p_, at=list(tb_(p_['at']))) for p_ in ed_n.get('pin') or ()]), fh_w_, indent=1)
-                fbe = stripped(run(['whole_feedback.py', '--edits', os.path.join(d, 'fo.plan.json'), FBD, ef_],
-                                   {**env, 'FB_ROUND': str(r)}, err=sys.stderr)[1])
-                say(fbe)
-                nothing = nothing and not re.search(r'whole_feedback: [1-9]', fbe)
-            if not nothing:
-                base = advance(d, base)
-                prev, fed_left = d, max(0, fed_left - 1)
-                say(f"=== round {r} left nets open -- a feedback round, under the same seed")
-                continue
-            say("  the findings add nothing new: a feedback round would lay the same ends")
-        if r < R:
-            say(f"=== round {r} left nets open -- round 1 again under the next seed")
+        return res, crowded
+
+    # ONE ROUND: a round that leaves nets open is no start of a better one, and its ends are the group's search's
+    d = os.path.join(o, 'r1')
+    best, crowded = the_round(1, d)
     if best is None:
-        best = last_resort(r)
+        best = last_resort(d, crowded)
     if best is None:
-        g = f"WHOLE K={K} round={r} lanes=0/0 vias=0 copper=0mm connected=0 drc=0 secs={secs()} open={len(nets_all)}"
+        g = f"WHOLE K={K} round=1 lanes=0/0 vias=0 copper=0mm connected=0 drc=0 secs={secs()} open={len(nets_all)}"
         say(g)
         return 2, g
-    # the best round's board, where a caller finds it (route_bus, modal_whole): OUTDIR/best.kicad_pcb, with every
+    # its board, where a caller finds it (route_bus): OUTDIR/best.kicad_pcb, with every
     # sibling the round's board has (copy_board.SIBLING_EXTS) -- the .kicad_dru's rules and the brief too, which the
     # board route_bus grades and hands on would otherwise go without (#1316)
     sys.path.insert(0, PYR)
@@ -4622,7 +4103,7 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
         if os.path.isfile(src_):
             shutil.copyfile(src_, os.path.join(o, 'best' + ext))
     g = re.sub(r'secs=\d+', f'secs={secs()}', best['grade'])
-    say(('=== the best round: ' if best['open'] or best['drc'] else '') + g)
+    say(g)
     # the step's narrowed copper DISCLOSED as it ships: the run's nets' tracks on the best board narrower than the
     # narrowest width the step asks for (the escape's stubs) -- a lane's necked end stretches (braid.route_lane_necked),
     # the lay's own escalation pieces -- one fab ledger row per net (fab_tiers.replace_track_rows: the rows its
@@ -4648,36 +4129,3 @@ def _chain(K, o, R=4, base=None, dest=None, settings=None, F=0):
             + ', '.join(f'{r_[1]} {r_[4]:.2f} mm' for r_ in rows_))
     return (0 if best['open'] == 0 and best['drc'] == 0 else 1), g
 
-
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('first', metavar='K|SOLVE', help="the rung on the bench's ladder, or with --loop the solve JSON")
-    ap.add_argument('outdir', metavar='OUTDIR')
-    ap.add_argument('rounds', metavar='ROUNDS', nargs='?', type=int,
-                    help="the fanout rounds (default 4), or with --loop the loop's rounds (default 6)")
-    ap.add_argument('--feedback-rounds', type=int, default=0, metavar='F',
-                    help="after each draw that leaves nets open, up to F rounds under its seed fed its findings "
-                         "(default 0: every round a draw)")
-    ap.add_argument('--loop', action='store_true',
-                    help='the loop alone on a solve, the bench from BENCH / NETS / DEST as every whole_* stage reads it')
-    ap.add_argument('--inproc', action='store_true',
-                    help='every stage in this process rather than each in its own')
-    a = ap.parse_args()
-    # (before the run is spent: its solves and fanouts plan with ortools, each stage failing in a log of its own
-    # without it, #1355)
-    sys.path.insert(0, PYR)
-    from startup_checks import StartupCheckError, check_bus_dependencies
-    try:
-        check_bus_dependencies()
-    except StartupCheckError as e:
-        print(f'whole_route: {e}', file=sys.stderr)
-        sys.exit(2)
-    global INPROC
-    INPROC = a.inproc
-    if a.loop:
-        sys.exit(loop(a.first, os.path.abspath(a.outdir), a.rounds or 6, awx_settings.environ(), Log()))
-    sys.exit(chain(a.first, a.outdir, a.rounds or 4, F=a.feedback_rounds)[0])
-
-
-if __name__ == '__main__':
-    main()

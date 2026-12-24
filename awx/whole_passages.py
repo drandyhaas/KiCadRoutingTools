@@ -93,7 +93,7 @@ class Census:
     island of other parts' pads (whole_ctx.part_islands: pads no lane passes between, one box per island and layer set
     -- a header's row of holes one wall on every layer), other nets' vias (every layer) and tracks (their own) outside
     the arrays' boxes on their layers, and the board's edge. A GROUP's part stands on its pads' layers alone, as the
-    ends model and the solve have it (whole_frame.Group.open; whole_solve's dest_boxes): closed on every layer here, the
+    ends and the solve have it (whole_frame.Group.open; whole_solve's dest_boxes): closed on every layer here, the
     2-D geometry pushed every lane the plan laid under the part -- 2 to 3 mm deep under a PHY, under a connector -- out
     onto the box's edge, into the strip between the two parts, where they crossed and stood short of a pitch"""
 

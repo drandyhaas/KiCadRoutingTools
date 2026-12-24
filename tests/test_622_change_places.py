@@ -220,10 +220,9 @@ def made():
         with open(inp[:-len('pcb')] + 'pro', 'w') as f:
             json.dump({'board': {'design_settings': {'rules': {'min_hole_to_hole': SPEC['hole_to_hole']}}}}, f)
         env = {**FREE, 'ROUTE_LAYERS': 'F.Cu,B.Cu,In1.Cu,In2.Cu', 'KRT_NO_PCBNEW': '1', 'PYTHONDONTWRITEBYTECODE': '1'}
-        step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, 'bus.kicad_pcb'), '--src', 'U1', '--dest', 'J1', '--rounds', '1',
-              '--json-out', os.path.join(td, 'bus.json'), '--inproc', '--clearance-ceiling', str(SPEC['clearance']), '--fanout-track-width',
+        step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, 'bus.kicad_pcb'), '--src', 'U1', '--dest', 'J1', '--json-out', os.path.join(td, 'bus.json'), '--inproc', '--clearance-ceiling', str(SPEC['clearance']), '--fanout-track-width',
               str(SPEC['track']), '--track-width', str(SPEC['track']), '--via-drill', str(SPEC['via_drill']), '--via-size', str(SPEC['via_size'])],
-             {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps}, os.path.join(caps, 'J1.ends.pkl'))
+             {**env, 'ENDS_CAPTURE': caps}, os.path.join(caps, 'J1.ends.pkl'))
         say = step([os.path.join(AWX, 'group_ends.py'), caps, grp, f'--board={inp}'], env, os.path.join(grp, 'group.json'))
         with open(os.path.join(grp, 'group.json')) as f:
             G = json.load(f)

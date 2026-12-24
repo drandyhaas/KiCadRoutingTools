@@ -16,47 +16,24 @@ the other buses, every bus together, and a closing. Each line of the narration i
 read from the run's records; a panel that would list a log shows at most three large numbers. The scenes below that
 the cut leaves out (the check, the repair, the polish, the settled layout, the result, the coda) are built still.
 
-A bus step's run whose ends are its GROUP'S (route_bus under GROUP_ENDS: the group's directory, beside the bus's own
-run in SRC-DEST.bus/) opens with the group's ends, each array in a magnifier of its own: the BUSES the step found and
-its group, and each bus's ends model CAPTURED (the step's events, OUT.bus/events.jsonl); THE ONE MODEL of the arrays'
-fanout and every bus's ends -- the balls by what serves them (a bus's lane, another signal's escape, a plane's drop or
-strap: group.json), the menus by tier, the pattern first and widened where no state holds, and the START, its every
-lane end drawn as the model held it (group.log; checks.jsonl's states, each end's escape from its own signature); THE
-SEARCH as it ran (below); THE CHECK by each bus's own whole solve (its verdict and its
-console), the field's findings at the points they were found, THE REPAIR -- the lanes it freed, and why -- and the
-check again; and THE FIELD as laid (shared_field.kicad_pcb over prepared.kicad_pcb: the fanout's copper, the parts
-the nudge moved, the field's ties). Those scenes draw the run's own record -- but THE SEARCH, which the film runs
-again: the group's ends search (group_ends.py) from its recorded inputs -- its captures, its board and its flags
-(run.json), under the settings it ran under -- watched (_trace_group): every state it found, read as the step's
-own code reads a state (each lane's two ends and their layers, its change of layer, the model's crossings), and the
-objective split into its terms by the step's own objective_split. Its solves are bounded by deterministic batches, so
-the re-run is the run's search; --check compares its every model and state with the run's checks.jsonl. It costs a run
-of the search, once: kept in the bus's movie directory (trace_group.json). The film draws it at its own
-framing of the bus, as the short does: every bus's ends at both arrays, the ends each state moved ringed; each lane a
-straight line from its tooth to its berth, its two halves in its ends' layers' colours, a via's ring where the model
-counts a change of layer, a dot where the lines of two lanes the model counts crossing cross; and the terms of the
-objective counted down. Where the group's run.json is not kept, the search is drawn from the record: its every round's
-best on the model's own clock beside the state each solve ended on (checks.jsonl). The coda closes on
-the group's escalation as the step recorded it: a group left short of clean routed again a rung down the fab ladder,
-or, where its grade is clean and no net was delivered below the sizes asked for, that no rung was needed.
-
-A group whose ends were found ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1: lattice_group.solve in place of the menus and
-the model; group.json's status "the lattice's ends", no checks.jsonl) opens instead with the lattice's five scenes
-(lattice_scenes), each array in a magnifier of its own: THE LATTICE -- a point on every ball and one halfway between,
-the points free to a track on the pads' layer, the sites a via fits on, the edge, and one lane's end worked through
-(its escape from its ball, its via, its tooth on the edge and its layer, its berth at the other array); THE STARTS --
-each order the lanes are taken in, searched side by side by the processes that searched them, each start's worth as
-its process wrote it (starts/), the best kept; THE SEARCH of the start kept, as it ran -- the exact surface (CP-SAT's
-ways out on the pads' layer, the lanes it took), the first lay and the passes, the lane being laid again ringed, and
-its worth counted down as the search read it (what must not be; the vias and changes of layer it predicts, a dip two;
-crossings); WHAT IT REFUSES -- a change the gate took back for the supply ball it would have cut off, one for a kept
-via site, and the pads the laid field walled in (group.log) before it was searched and laid again; and THE FIELD it
-hands on (shared_field.kicad_pcb over prepared.kicad_pcb, and each bus's plan in group.json). Every state drawn is the
-search's own: the lattice's ends are run again from the group's recorded inputs, through group_ends.py as the step runs
-it, under the settings it ran under, each process of starts as _measure_starts spawns it, watched (_trace_lattice:
-every route put on an array, ripped, restored; the gate's refusals; each try's lane and each state's worth), and the
-re-run's group.json, its field's copper and its starts' worths are compared with the run's (--check; a film whose
-re-run differs is refused without --force). Kept in the bus's movie directory (trace_lattice.json and its events).
+A bus step's run (route_bus under GROUP_ENDS: the group's directory, beside the bus's own run in SRC-DEST.bus/) opens
+with its GROUP'S ENDS (lattice_scenes), each part in a magnifier of its own: THE LATTICE -- a point on every ball and
+one or more between, the points free to a track on the pads' layer, the places a via fits, the edge, and one lane's end
+worked through (its escape from its ball, its via, its tooth on the edge and its layer, its berth at the other part);
+THE STARTS -- each order the lanes are taken in, searched side by side by the processes that searched them, each
+start's worth as its process wrote it (starts/), the best kept; THE SEARCH of the start kept, as it ran -- everybody
+takes the cheapest way and what is shared grows dearer, then one owner a place and whoever is put off waits its turn,
+then the whole made cheaper --, the lane that has just taken its way ringed, and how many still wait, the lanes' vias
+and the pairs of lanes out of order counted; ONE PLACING of it, a lane that put another off and the way that one found
+then; and THE FIELD it hands on (shared_field.kicad_pcb over prepared.kicad_pcb, and each bus's plan in group.json),
+with the pads a first field walled in, where one did. Every state drawn is the search's own: the group's ends are run
+again from its recorded inputs, through group_ends.py as the step runs it, under the settings it ran under, each
+process of starts as _measure_starts spawns it, watched (_trace_lattice, _SearchTrace: every way a party takes and is
+put off, and what the search counts), and the re-run's group.json, its field's copper and its starts' worths are
+compared with the run's (--check; a film whose re-run differs is refused without --force). It costs a run of the
+search, once: kept in the bus's movie directory (trace_ends.json and its events). The coda closes on the group's
+escalation as the step recorded it: a group left short of clean routed again a rung down the fab ladder, or, where its
+grade is clean and no net was delivered below the sizes asked for, that no rung was needed.
 
 Then the bus's own run, in order, on the board -- the ENDS (its teeth and berths: the fanout's, or on the group's field
 the field's, and the two orders they fix), the TAUT STRINGS (each lane a string from its tooth to its berth, pulled
@@ -148,9 +125,8 @@ cuts fall on, and the film's own effects (whole_movie_sound.short_score), brough
 usage: whole_movie.py RUNDIR OUT.mp4 [--fps 30] [--workers 6] [--stills DIR [--at T1,T2,..]] [--human BOARD]
                      [--speed X] [--force] [--scenes] [--sound [--voice kokoro:NAME | SAY_VOICE] | --short]
        whole_movie.py RUNDIR --check
-The bench is the chain's: BASE (default fb_t2q_pairs.kicad_pcb) and DEST (default DU1) as whole_route.py reads them; a
-bus step's run gives its own, and BASE may then name the board from before the bus's ends were laid (the ends' scene
-shows them laid). Needs ffmpeg (libx264) for the mp4, on the PATH or under /opt/homebrew or /usr/local; --stills alone
+The bench and its destination are the run's own (a bus step's, or its chain.json); BASE may name another board, from
+before the bus's ends were laid (the ends' scene shows them laid), and DEST the destination. Needs ffmpeg (libx264) for the mp4, on the PATH or under /opt/homebrew or /usr/local; --stills alone
 writes PNGs.
 """
 KRT_TOOL = {'scope': [], 'kind': 'instrument'}   # #937: a research tool (awx), catalogued, shown at no door
@@ -304,7 +280,7 @@ def _chain_env(round_dir, dest, bench=None):
         env.pop(k, None)
     env.update(OMP_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1', OPENBLAS_NUM_THREADS='1',
                TAUT_MEMO=env.get('TAUT_MEMO', '1'),
-               BRAID_EXACT_PAGES='0', STAGE_CACHE=env.get('STAGE_CACHE', '1'),
+               STAGE_CACHE=env.get('STAGE_CACHE', '1'),
                BENCH=bench or os.path.join(round_dir, 'fo.kicad_pcb'), NETS=','.join(nets), DEST=dest)
     return env
 
@@ -748,203 +724,42 @@ def _trace_embed(round_dir, solve_path, gref, eref, out):
           f'the stage counted seen: {seen}, identical to the chain: {identical}')
 
 
-def _trace_group(gdir, out):
-    """THE GROUP'S ENDS SEARCH (group_ends.py) run again from its recorded inputs -- the captures, the board and the flags
-    of its run.json, under the settings it ran under (no event of its own appended: BUS_EVENTS is not given it) -- into
-    a directory of its own, watched: at every search on the tiers (tier_search) the model and main's
-    reading of it (its buses, their ends' option and layer variables, its rows, its prices) -- and at the first, the
-    state it starts from (a later search's hint is the state before it, only partly set) -- then every round's state
-    the search found better than its best so far -- each lane's tooth and berth as the step's
-    own code reads a state (an option and a layer at each end), its change of layer, the model's crossings, and the
-    objective split into its terms by the step's own objective_split. Then the run's checks.jsonl compared with the
-    one this re-run wrote, model by model and state by state: `identical` when every one is"""
-    sys.path.insert(0, HERE)
-    import runpy
-    import shutil
-    import tempfile
-    run = json.load(open(os.path.join(gdir, 'run.json')))
-    GE = os.path.join(HERE, 'group_ends.py')
-    work = tempfile.mkdtemp(prefix='whole_movie_group.')
-    rout = os.path.join(work, 'out')
-    args = list(run['argv'][1:])
-    args[1] = rout                                            # (the captures and the flags as run; the output here)
-    sys.argv = [GE] + args
-    t_start = time.time()
-    rec = {'states': [], 'sigs': [], 'searches': 0}
-    sig_ix = {}
-    cur = {}
-    live = out + '.states.jsonl'                               # (each state as it is read, while the re-run goes on)
-    lf = open(live, 'w')
+class _SearchTrace:
+    """THE ENDS' ONE SEARCH WATCHED (one_search.Search, as lattice_ends.solve_pair / solve_group start it), in one
+    process: every way a party takes and every way it is put off, in the order they happened, written as JSON lines --
 
-    def sig_id(sg):
-        if sg not in sig_ix:
-            sig_ix[sg] = len(rec['sigs'])
-            rec['sigs'].append(sg)
-            lf.write(json.dumps({'sig': sig_ix[sg], 'text': sg}) + '\n')
-        return sig_ix[sg]
+      ['A', a, {..}]                  part a's lattice as prepared: its lines, the points free to a track, its balls
+      ['B', start, laid, {bus: [its lanes]}]   a search begins (`laid`: another process's state put on, nothing searched)
+      ['C', stage], ['c', stage]      a stage of it begins, ends: rounds, turns, again, better, apart, go_on
+      ['P', party, way, [[a, leg, points, via], ..]]   a party takes a way, its copper on each part (the first time only)
+      ['R', party]                    ...and is taken off it
+      ['D', party, [parties]]         a placing of the turns, and whom it put off
+      ['N', left, vias, crossed]      how it stands: the parties without a place (in the rounds: that share one), the
+                                      lanes' vias, the lanes out of order on one layer
+      ['V', cost]                     what the whole costs, as `better` reads it
+      ['Z', worth]                    the search is done
+      ['L', line]                     a line it printed
 
-    def read(vals, label, kind):
-        """the state `vals` of the search's model, as the step's own code reads one"""
-        we = sys.modules['whole_ends']
-        sv = G_['StateRead'](cur['m'], vals)
-        c = cur['ctx']
-        buses, RL, NL = c['buses'], c['RL'], c['NL']
-        st = {'t': round(time.time() - t_start, 2), 'label': label, 'kind': kind, 'search': rec['searches'],
-              'obj': float(sv.ObjectiveValue()), 'buses': {}}
-        try:
-            st['split'] = G_['objective_split'](sv, buses, c['rows'], c['between_cost'], c['ride'], c['walls'],
-                                                c['fans'], c['chg'], c['plane'], c['far'])
-            st['split'].pop('lanes', None)
-        except Exception as e_:                               # noqa: BLE001
-            st['split'] = {'error': repr(e_)[:200]}
-        for b in buses:
-            lanes = {}
-            for l_ in b.J.lanes:
-                try:
-                    s_ = [next(i for i, v in b.J.xs[k_][l_].items() if sv.Value(v)) for k_ in (0, 1)]
-                    y_ = [next(q for q in range(NL) if sv.Value(b.J.y[k_][l_][q])) for k_ in (0, 1)]
-                except StopIteration:
-                    continue
-                ends = []
-                for k_ in (0, 1):
-                    o_ = (b.E.T, b.E.B)[k_][l_][s_[k_]]
-                    xy = [list(map(float, m_.exit_pt)) for m_ in o_[0]]
-                    ends.append([sig_id(str(we._opt_sig(o_))), RL[y_[k_]],
-                                 [sum(p[0] for p in xy) / len(xy), sum(p[1] for p in xy) / len(xy)] if xy else None])
-                ch_ = b.J.chg.get(l_)
-                lanes[str(l_)] = {'ends': ends, 'change': None if ch_ is None else int(ch_ if isinstance(ch_, int)
-                                                                                         else sv.Value(ch_))}
-            X_ = [[str(a_), str(c_)] for (a_, c_), x_ in b.J.X.items() if (x_ if isinstance(x_, int) else sv.Value(x_))]
-            st['buses'][b.name] = {'lanes': lanes, 'crosses': X_}
-        lf.write(json.dumps(st) + '\n')
-        lf.flush()
-        return st
-
-    from ortools.sat.python import cp_model
-    # (its functions, main not run yet: run_path hands back a copy of the module's names, and its functions read the
-    # module's own -- the search is replaced there)
-    G_ = runpy.run_path(GE, run_name='group_ends_film')['main'].__globals__
-    tier_search = G_['tier_search']
-
-    def searched(m, meta, log, *a_, **k_):
-        # (a search on the tiers: the model and main's reading of it, the caller's; the state it starts from)
-        L = sys._getframe(1).f_locals
-        rec['searches'] += 1
-        cur.update(m=m, best=None, nv=len(m.Proto().variables),
-                   ctx={k: L.get(k) for k in ('buses', 'rows', 'between_cost', 'ride', 'walls', 'fans', 'chg', 'plane',
-                                              'far', 'RL', 'NL')})
-        h = k_.get('hint', a_[1] if len(a_) > 1 else None) if rec['searches'] == 1 else None
-        if h is not None:
-            st = read(list(h), 'the state it starts from', 'start')
-            cur['best'] = st['obj']
-            rec['states'].append(st)
-        return tier_search(m, meta, log, *a_, **k_)
-    G_['tier_search'] = searched
-    solve0 = cp_model.CpSolver.Solve
-
-    def observed(self, model, solution_callback=None):
-        r = solve0(self, model, solution_callback)
-        f = sys._getframe(1)
-        if f.f_code.co_name == 'run' and f.f_code.co_filename.endswith('group_ends.py') and cur.get('m') is not None \
-                and r in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            # (a round of the search: its answer, kept where better than the search's best -- as the search keeps it)
-            vals = list(self.ResponseProto().solution)[:cur['nv']]
-            v_ = G_['StateRead'](cur['m'], vals).ObjectiveValue()
-            if cur['best'] is None or v_ < cur['best'] - 1e-6:
-                st = read(vals, f.f_locals.get('label') or '', 'round')
-                cur['best'] = st['obj']
-                rec['states'].append(st)
-        return r
-    cp_model.CpSolver.Solve = observed
-    buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf):
-            try:
-                G_['main']()
-            except SystemExit:
-                pass
-    finally:
-        cp_model.CpSolver.Solve = solve0
-        lf.close()
-    secs = time.time() - t_start
-
-    def recs(path):
-        """(the re-run's every model and state against the run's: the objective each model's state paid, and each
-        bus's ends -- each lane's two signatures and layers -- its crossings, its changes of layer)"""
-        out_ = []
-        for ln in open(path):
-            r_ = json.loads(ln)
-            if r_['rec'] == 'model':
-                out_.append(('model', json.dumps(r_.get('objective'), sort_keys=True)))
-            elif r_['rec'] == 'state':
-                out_.append(('state', r_['bus'], r_.get('crossings'), r_.get('changes'), r_.get('vias'),
-                             json.dumps({l_: [(v.get(e) or {}).get('sig') for e in ('tooth', 'berth')]
-                                         + [(v.get(e) or {}).get('layer') for e in ('tooth', 'berth')]
-                                         for l_, v in sorted((r_.get('lanes') or {}).items())}, sort_keys=True)))
-        return out_
-    a_ = recs(os.path.join(gdir, 'checks.jsonl'))
-    b_ = recs(os.path.join(rout, 'checks.jsonl')) if os.path.isfile(os.path.join(rout, 'checks.jsonl')) else []
-    first_diff = next((j for j, (x, y) in enumerate(zip(a_, b_)) if x != y), None)
-    rec.update(identical=bool(a_) and a_ == b_, records=[len(a_), len(b_)], first_diff=first_diff, secs=round(secs, 1),
-               log=[ln for ln in buf.getvalue().splitlines() if ln.startswith(('group ends:', '  the search'))][-40:])
-    with open(out, 'w') as fh_w_:
-        json.dump(rec, fh_w_)
-    shutil.rmtree(work, ignore_errors=True)
-    print(f'whole_movie: the group\'s ends search run again -- {len(rec["states"])} state(s) in {secs:.0f} s, its '
-          f'{len(a_)} recorded models and states ' + ('identical to the run' if rec['identical'] else
-                                                    f'NOT what the run recorded (first difference at record '
-                                                    f'{first_diff}; {len(b_)} records re-run)'))
-
-
-class _LatTrace:
-    """THE LATTICE'S ENDS WATCHED (GROUP_ENDS_LATTICE=1, lattice_group / lattice_ends), in one process: every change of
-    every array's state as the search makes it -- an array prepared (lattice_ends.prepare: its lattice, its balls), a
-    lane or another net's way put on it (put), taken off (rip), the array gone back to a state (restore), a change the
-    one gate refused and the supply balls it would have cut off (settle), a lane the route found no way for (route) --
-    the search's own stages as its closures start (why_, improve_, repair_, pair_fix, solve_array, choose_berths...),
-    the worths it read as they return (total, est), the exact surface's ways and the ones it took, and every line the
-    search printed, all in the order they happened (a list of events, written as JSON lines). It OBSERVES only: the
-    wrappers call the search's own functions and return their answers, the closures are watched by sys.monitoring, and
-    nothing here calls into the search -- so the search runs as the step ran it, which the comparison of its outputs
-    with the run's says"""
-    KEEP = {'solve_pair', 'solve_pair.<locals>.why_', 'solve_pair.<locals>.improve_', 'solve_pair.<locals>.repair_',
-            'solve_pair.<locals>.pair_fix', 'solve_pair.<locals>.do', 'solve_pair.<locals>.total',
-            'solve_pair.<locals>.est', '_solve', '_solve.<locals>.solve_array', '_solve.<locals>.choose_berths',
-            '_solve.<locals>.solve_array.<locals>.pair_fix', '_solve.<locals>.solve_array.<locals>.do',
-            '_solve.<locals>.solve_array.<locals>.est', '_solve.<locals>.again', '_solve.<locals>.whole'}
+    It OBSERVES only: the wrappers call the search's own functions and hand on their answers, and what they read of a
+    way they read off the way -- so the search runs as the step ran it, which the comparison of its outputs with the
+    run's says"""
+    STAGES = ('rounds', 'turns', 'again', 'better', 'apart', 'go_on')
 
     def __init__(self, path):
-        self.path, self.ev, self.aid, self.keep, self.mirror, self.rid, self.lay = path, [], {}, [], {}, {}, {}
-        self.n_route = 0
+        self.path, self.ev, self.aid, self.keep, self.rid = path, [], {}, [], {}
+        self.lay, self.search, self.placings = {}, None, 0
 
-    # ---------------------------------------------------------------- the arrays and their routes
-    def _a(self, R):
-        return self.aid.get(id(R))
+    @staticmethod
+    def name(k):
+        """a party as the events name it: a lane by its net, any other by '#' and its key"""
+        return k if isinstance(k, str) else '#' + '/'.join(str(v) for v in k)
 
-    def _pts(self, R, r):
-        li = self.lay[self._a(R)]
-        out = []
-        for L, p in r['pts']:
-            out += [li.get(L, -1), p[0], p[1]]
-        return out
-
-    def _route_rec(self, R, r):
-        """a route's serial, given at the first put of its object; its points written with it then"""
-        k = id(r)
-        if k in self.rid and self.rid[k][1] is r:
-            return self.rid[k][0], None
-        n = len(self.rid)
-        self.rid[k] = (n, r)
-        return n, [self._pts(R, r), list(r['via']) if r['via'] is not None else None, r['cost']]
-
-    def static(self, R, bus_pads, plane_nets):
-        """the array as prepare left it: its lattice, its points free to a track on each layer, its via sites, its balls
+    # ---------------------------------------------------------------- what is written
+    def static(self, R, pcb, bus_pads, plane_nets):
+        """the part as prepare left it: its lines, its points free to a track on each layer, its via places, its balls
         by kind -- a bus ball, a supply ball (a net that ties, its via kept), another signal's, none"""
-        a = len(self.aid)
-        self.aid[id(R)] = a
-        self.keep.append(R)
-        self.mirror[a] = {}
-        lay = list(dict.fromkeys(list(R.layers)))
+        a = self.aid[R.ref] = len(self.aid)
+        lay = list(dict.fromkeys([*R.layers, *(pcb.board_info.copper_layers or ())]))
         self.lay[a] = {L: i for i, L in enumerate(lay)}
         other_pads = {(p.component_ref, p.pad_number) for _n, pds in R.others.values() for p in pds}
         balls = []
@@ -956,190 +771,138 @@ class _LatTrace:
                     ('plane' if R.sup[b] in plane_nets else 'supply') if b in R.sup else
                     'other' if (p.component_ref, p.pad_number) in other_pads else 'none')
             balls.append([p.pad_number, b[0], b[1], p.net_id, kind])
-        q0 = R.xy((0, 0))
-        st = {'ref': R.ref, 'ni': R.ni, 'nj': R.nj, 'x0': q0[0], 'y0': q0[1], 'hx': R.hx, 'hy': R.hy, 'ptx': R.ptx,
-              'pty': R.pty, 'pad_layer': R.pad_layer, 'layers': lay, 'tight': bool(R.tight),
-              'free': {L: sorted([list(p) for p in R.free.get(L, ())]) for L in lay},
-              'site_ok': sorted([list(p) for p in R.site_ok]),
-              'balls': balls, 'un0': sorted([list(b) for b in R.un0]), 'inpad': sorted([list(b) for b in R.inpad]),
-              'kept': sorted([list(s) for s in R.resv.match]), 'others': len(R.others),
-              'nets': {str(n): nm for n, nm in sorted({(p.net_id, p.net_name) for p in R.pads if p.net_id})}}
-        self.ev.append(['A', a, st])
+        self.ev.append(['A', a, {
+            'ref': R.ref, 'X': [float(R.xy((i, 0))[0]) for i in range(R.ni)],
+            'Y': [float(R.xy((0, j))[1]) for j in range(R.nj)], 'ptx': float(R.ptx), 'pty': float(R.pty),
+            'pad_layer': R.pad_layer, 'layers': lay, 'free': {L: sorted(map(list, R.free.get(L, ()))) for L in lay},
+            'site_ok': sorted(map(list, R.site_ok)), 'balls': balls}])
 
-    def put(self, R, leg, r):
-        a = self._a(R)
-        if a is not None:
-            n, body = self._route_rec(R, r)
-            self.ev.append(['P', a, leg, n] + ([body] if body else []))
-            self.mirror[a][leg] = r
+    def pieces(self, slf, k, w):
+        """way w of party k as copper: [part, leg, [layer, i, j, ..] its points in turn, its via] on every part it has
+        some on -- a lane's (a pair's: each leg's) from its ball out at both ends, and under a part in front"""
+        out = []
 
-    def rip(self, R, leg, was):
-        a = self._a(R)
-        if a is not None and was is not None:
-            self.ev.append(['R', a, leg])
-            self.mirror[a].pop(leg, None)
+        def add(s, leg, pts, v):
+            a = self.aid.get(s.name)
+            if a is not None and (len(pts) or v is not None):
+                lay = self.lay[a]
+                P = [q for r, c in pts for q in (lay.get(s.rows[r], -1), *divmod(int(c), s.nj))]
+                out.append([a, leg, P, None if v is None else list(divmod(int(v), s.nj))])
+        if k in slf.lanes:
+            L_ = slf.lanes[k]
+            legs = [(L_, w[2])] + ([(L_.leg, w[5]['leg'][0])] if L_.legs == 2 else [])
+            for one, ends in legs:
+                for (s, _st, _m), (pts, v) in zip(one.ends, ends):
+                    add(s, one.key, pts, v)
+            if w[5]['thru'] is not None:
+                add(w[5]['thru'][0].side, k, w[5]['thru'][1], None)
+            return out
+        for s, (tr, v, *_c) in slf.cu[k][0]:
+            add(s, self.name(k), tr, v)
+        return out
 
-    def restore(self, R):
-        a = self._a(R)
-        if a is None:
+    def put(self, slf, k, w):
+        """a party takes way w: its copper written with the first event that names it"""
+        got = self.rid.get(id(w))
+        if got is not None and got[1] is w:
+            self.ev.append(['P', self.name(k), got[0]])
             return
-        m, now = self.mirror[a], R.routes
-        ch = []
-        for leg, r in now.items():
-            if m.get(leg) is not r:
-                n, body = self._route_rec(R, r)
-                ch.append([leg, n] + ([body] if body else []))
-        gone = [leg for leg in m if leg not in now]
-        self.mirror[a] = dict(now)
-        if ch or gone:
-            self.ev.append(['S', a, ch, gone])
+        n = len(self.keep)
+        self.keep.append(w)
+        self.rid[id(w)] = (n, w)
+        self.ev.append(['P', self.name(k), n, self.pieces(slf, k, w)])
 
-    def refused(self, R, cut):
-        a = self._a(R)
-        if a is not None:
-            self.ev.append(['X', a, sorted([list(b) for b in cut])])
-
-    def no_way(self, R, leg):
-        a = self._a(R)
-        if a is not None:
-            self.ev.append(['N', a, leg])
-
-    def kept(self, R):
-        a = self._a(R)
-        if a is not None:
-            self.ev.append(['K', a, sorted([list(s) for s in R.resv.match])])
+    def count(self, left=None):
+        """how the search stands"""
+        slf = self.search
+        if slf is None:
+            return
+        ws = [slf.way[k] for k in slf.lanes if slf.way.get(k) is not None]
+        vias = sum(w[1][0] != w[1][1] for w in ws) + sum(
+            q[e][1] is not None for w in ws for q in (w[2], *w[5].get('leg', ())[:1]) for e in (0, 1))
+        self.ev.append(['N', sum(slf.way.get(k) is None for k in slf.order) if left is None else left, vias,
+                        len(slf.crossed())])
 
     # ---------------------------------------------------------------- the hooks
-    def install(self, FL):
-        tr = self
-        put0, rip0, restore0, settle0, route0, prepare0 = FL.put, FL.rip, FL.restore, FL.settle, FL.route, FL.prepare
+    def install(self):
+        import bus_events
+        import lattice_ends as FL
+        import one_search as OS
+        tr, S = self, OS.Search
+        prepare0, pair0, group0, progress0 = FL.prepare, FL.solve_pair, FL.solve_group, bus_events.search_progress
+        set0, off0, seen0, total0 = S.set_, S.off, S.seen, S.total
 
         def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
             out = prepare0(R, pcb, layers, rules, bus_pads, plane_nets, sign)
-            tr.static(R, set(bus_pads), set(plane_nets))
+            tr.static(R, pcb, set(bus_pads), set(plane_nets))
             return out
 
-        def put(R, leg, r):
-            out = put0(R, leg, r)
-            tr.put(R, leg, r)
+        def lanes_of(cap):
+            return sorted(l_ for l_ in cap['st']['src_pad'] if l_ in cap['st']['dst_pad'])
+
+        def begin(start, laid, buses):
+            tr.aid, tr.lay, tr.search = {}, {}, None
+            tr.ev.append(['B', start, laid is not None, buses])
+
+        def solve_pair(cap, *a_, **k_):
+            if k_.get('group') is not None:
+                return pair0(cap, *a_, **k_)
+            begin(k_.get('start', 0), k_.get('laid'), {'': lanes_of(cap)})
+            out = pair0(cap, *a_, **k_)
+            tr.ev.append(['Z', [float(v) for v in out[1]]])
             return out
 
-        def rip(R, leg):
-            out = rip0(R, leg)
-            tr.rip(R, leg, out)
+        def solve_group(caps, *a_, **k_):
+            begin(k_.get('start', 0), k_.get('laid'), {b: lanes_of(cap) for b, cap in caps.items()})
+            out = group0(caps, *a_, **k_)
+            tr.ev.append(['Z', [float(v) for v in out[1]]])
             return out
 
-        def restore(R, sn):
-            out = restore0(R, sn)
-            tr.restore(R)
+        def search_progress(*a_, **k_):
+            feed = progress0(*a_, **k_)
+
+            def tell(doing, left, of):
+                tr.count(left if doing == 'looking for places' else None)
+                return feed(doing, left, of)
+            return tell
+
+        def set_(slf, k, w, cu=None):
+            tr.search = slf
+            out = set0(slf, k, w, cu)
+            tr.put(slf, k, w)
             return out
 
-        def settle(R, hold=()):
-            out = settle0(R, hold)
-            if not out[0]:
-                tr.refused(R, out[1])
+        def off(slf, k):
+            stood = slf.way.get(k) is not None
+            out = off0(slf, k)
+            if stood:
+                tr.ev.append(['R', tr.name(k)])
             return out
 
-        def route(R, leg, *a_, **k_):
-            out = route0(R, leg, *a_, **k_)
-            tr.n_route += 1
-            if out is None and sys._getframe(1).f_code.co_name == 'do':
-                tr.no_way(R, leg)
+        def seen(slf, k, w, put, n):
+            tr.placings += 1
+            tr.ev.append(['D', tr.name(k), [tr.name(o) for o in put]])
+            if n % 10 == 0:
+                tr.count()
+            return seen0(slf, k, w, put, n)
+
+        def total(slf):
+            out = total0(slf)
+            tr.ev.append(['V', float(out)])
             return out
-        FL.put, FL.rip, FL.restore, FL.settle, FL.route, FL.prepare = put, rip, restore, settle, route, prepare
-        # (the exact surface: its ways and the ones it took, read off its solver once it has answered)
-        from ortools.sat.python import cp_model
-        solve0 = cp_model.CpSolver.Solve
 
-        def observed(slf, model, solution_callback=None):
-            r_ = solve0(slf, model, solution_callback)
-            f = sys._getframe(1)
-            if f.f_code.co_name == 'solve_pair':
-                L_ = f.f_locals
-                Rs, cand, xv = L_['Rs'], L_['cand'], L_['xv']
-                ok_ = r_ in (cp_model.OPTIMAL, cp_model.FEASIBLE)
-                ways = []
-                for (leg, k), rs in cand.items():
-                    for i, r in enumerate(rs):
-                        ways.append([leg, k, tr._pts(Rs[k], r), int(ok_ and slf.Value(xv[(leg, k, i)]))])
-                tr.ev.append(['SURF', [tr._a(R) for R in Rs], slf.StatusName(r_), ways])
-            return r_
-        cp_model.CpSolver.Solve = observed
-        # (the search's closures, as they start and as they return)
-        mon = sys.monitoring
-        T_ = 4
-        mon.use_tool_id(T_, 'whole_movie')
-        want = {}
-        ev = self.ev
-
-        def wanted(code):
-            w_ = want.get(code)
-            if w_ is None:
-                w_ = want[code] = (os.path.basename(code.co_filename) in ('lattice_ends.py', 'lattice_group.py')
-                                   and code.co_qualname in _LatTrace.KEEP)
-            return w_
-
-        def on_start(code, off):
-            if not wanted(code):
-                return mon.DISABLE
-            q = code.co_qualname.split('.')[-1]
-            L_ = sys._getframe(1).f_locals
-            if q == 'do':
-                if L_.get('deep', 0) == 0:
-                    leg = L_.get('leg')
-                    ev.append(['D', leg if leg is not None else f'{L_["k"][0]}:{L_["k"][1]}',
-                               L_['k'] if leg is not None else None])
-            elif q == 'why_':
-                ev.append(['C', 'why', L_['tag']])
-                for R in L_['Rs']:
-                    tr.kept(R)
-            elif q == 'solve_pair':
-                ev.append(['C', 'pair', L_['start'], L_['laid'] is not None])
-            elif q == 'solve_array':
-                R = L_['R']
-                one = L_.get('one')
-                ev.append(['C', 'array', tr._a(R), L_['e'], L_['start'],
-                           str(L_['measure']) if L_['measure'] else None, [one[0][0], one[0][1], one[1]] if one else None])
-            elif q == 'choose_berths':
-                ev.append(['C', 'berths', L_['bus']])
-            elif q == '_solve':
-                ev.append(['C', 'solve', L_['starts'], L_['laid'] is not None, bool(L_['measure_only'])])
-            elif q in ('improve_', 'repair_', 'pair_fix', 'again', 'whole'):
-                ev.append(['C', q.rstrip('_')])
-            return None
-
-        def on_return(code, off, val):
-            if not wanted(code):
-                return mon.DISABLE
-            q = code.co_qualname.split('.')[-1]
-            if q == 'total':
-                if sys._getframe(2).f_code.co_name != 'est':
-                    ev.append(['T'] + [float(v) for v in val])
-            elif q == 'est':
-                ev.append(['E'] + [float(v) for v in val])
-            elif q == 'do':
-                L_ = sys._getframe(1).f_locals
-                if L_.get('deep', 0) == 0:
-                    ev.append(['d', bool(val)])
-            elif q == 'solve_array':
-                L_ = sys._getframe(1).f_locals
-                ev.append(['C', 'array_end', tr._a(L_['R'])])
-                tr.kept(L_['R'])
-            elif q == 'solve_pair':
-                ev.append(['C', 'pair_end', [float(v) for v in val[2]]])
-                tr.kept(val[0])
-                tr.kept(val[1])
-            elif q == '_solve':
-                ev.append(['C', 'solve_end'])
-            return None
-        mon.register_callback(T_, mon.events.PY_START, on_start)
-        mon.register_callback(T_, mon.events.PY_RETURN, on_return)
-        mon.set_events(T_, mon.events.PY_START | mon.events.PY_RETURN)
-
-    def stop(self):
-        mon = sys.monitoring
-        mon.set_events(4, 0)
-        mon.free_tool_id(4)
+        def staged(nm, fn):
+            def run(slf, *a_, **k_):
+                tr.ev.append(['C', nm])
+                out = fn(slf, *a_, **k_)
+                tr.count()
+                tr.ev.append(['c', nm])
+                return out
+            return run
+        FL.prepare, FL.solve_pair, FL.solve_group, bus_events.search_progress = prepare, solve_pair, solve_group, search_progress
+        S.set_, S.off, S.seen, S.total = set_, off, seen, total
+        for nm in self.STAGES:
+            setattr(S, nm, staged(nm, getattr(S, nm)))
 
     def write(self):
         with open(self.path, 'w') as f:
@@ -1176,15 +939,13 @@ def _lattice_env(run):
     env.update(OMP_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
     return env
 
-
 def _trace_lattice_measure(tfile, lg, args):
-    """a process of the lattice's starts (lattice_group.py --measure, as _measure_starts spawns it), run under the
+    """a process of the search's starts (lattice_group.py --measure, as _measure_starts spawns it), run under the
     trace: the script itself, as __main__, its console on to the log its parent gave it"""
     sys.path.insert(0, HERE)
     import runpy
-    import lattice_ends as FL
-    tr = _LatTrace(tfile)
-    tr.install(FL)
+    tr = _SearchTrace(tfile)
+    tr.install()
     sys.argv = [lg] + list(args)
     out0 = sys.stdout
     sys.stdout = _Tee(tr, out0)
@@ -1192,7 +953,6 @@ def _trace_lattice_measure(tfile, lg, args):
         runpy.run_path(lg, run_name='__main__')
     finally:
         sys.stdout = out0
-        tr.stop()
         tr.write()
 
 
@@ -1212,10 +972,9 @@ def _copper_of(path):
 
 
 def _trace_lattice(gdir, out):
-    """THE LATTICE'S ENDS (group_ends.py under GROUP_ENDS_LATTICE=1, lattice_group.solve) run again from the group's
-    recorded inputs -- the captures, the board and the flags of its run.json -- into a directory of its own, through
-    group_ends.py as the step ran it, watched (_LatTrace): this process's events (OUT.main.jsonl), and each process
-    of the starts', spawned as the step spawns them, four at once, each run under the trace too (OUT.start<i>.jsonl).
+    """THE GROUP'S ENDS (group_ends.py, lattice_group.solve) run again from the group's recorded inputs -- the captures,
+    the board and the flags of its run.json -- into a directory of its own, through group_ends.py as the step ran it,
+    each process of its starts spawned as the step spawns it and run watched (_SearchTrace: OUT.start<i>.jsonl).
     Then what the re-run wrote compared with what the run wrote: group.json (every bus's plan), the shared field's
     copper (by place, layer, size and net), and each start's worth (starts/<i>.json): `identical` when all are"""
     sys.path.insert(0, HERE)
@@ -1230,9 +989,6 @@ def _trace_lattice(gdir, out):
     args[1] = rout                                            # (the captures and the flags as run; the output here)
     sys.argv = [GE] + args
     t_start = time.time()
-    import lattice_ends as FL
-    tr = _LatTrace(out + '.main.jsonl')
-    tr.install(FL)
     # (the starts' processes, each run under the trace: lattice_group.py --measure ... as spawned, the film's own
     # entry in front of it)
     popen0 = subprocess.Popen
@@ -1250,19 +1006,14 @@ def _trace_lattice(gdir, out):
     G_ = runpy.run_path(GE, run_name='group_ends_film')['main'].__globals__
     logp = os.path.join(work, 'group.log')
     lf = open(logp, 'w')
-    out0 = sys.stdout
-    sys.stdout = _Tee(tr, lf)
     try:
-        try:
+        with contextlib.redirect_stdout(lf):
             G_['main']()
-        except SystemExit:
-            pass
+    except SystemExit:
+        pass
     finally:
-        sys.stdout = out0
         subprocess.Popen = popen0
         lf.close()
-        tr.stop()
-        tr.write()
     secs = time.time() - t_start
     # (what the re-run wrote, against what the run wrote)
     same = {}
@@ -1281,15 +1032,14 @@ def _trace_lattice(gdir, out):
     # (a start's worth: what must not be, its vias' worth, its crossings, its finer measure -- the last rounded as the
     # search's own est rounds it)
     same['starts'] = {k: v[:4] for k, v in sa.items()} == {k: v[:4] for k, v in sb.items()}
-    rec = {'identical': all(same.values()), 'same': same, 'secs': round(secs, 1), 'routes': tr.n_route,
-           'starts': sb, 'starts_run': sa, 'main': os.path.basename(tr.path),
+    rec = {'identical': all(same.values()), 'same': same, 'secs': round(secs, 1), 'starts': sb, 'starts_run': sa,
            'start_files': [os.path.basename(f) for f in traced],
            'field_counts': [sum(ca[0].values()), sum(ca[1].values()), sum((cb[0] or {}).values()), sum((cb[1] or {}).values())],
            'log': open(logp).read().splitlines()}
     with open(out, 'w') as fh_w_:
         json.dump(rec, fh_w_)
     shutil.rmtree(work, ignore_errors=True)
-    print(f'whole_movie: the lattice\'s ends run again through group_ends.py -- {len(tr.ev):,} events in {secs:.0f} s, '
+    print(f'whole_movie: the group\'s ends run again through group_ends.py in {secs:.0f} s, '
           f'{len(traced)} process(es) of starts traced; ' + ', '.join(f'{k} {"identical" if v else "NOT identical"}'
                                                                       for k, v in same.items()))
 
@@ -1348,8 +1098,7 @@ def load_story(a):
     S.nrounds = len(rs)
     rd = os.path.join(rdir, f'r{S.rn}')
     S.rd, S.loop = rd, os.path.join(rd, 'loop')
-    S.dest = os.environ.get('DEST', 'DU1')
-    S.base_path = os.environ.get('BASE', 'fb_t2q_pairs.kicad_pcb')
+    S.dest, S.base_path = os.environ.get('DEST'), os.environ.get('BASE')
     step, rec = bus_step(rdir), chain_record(rdir)
     if step:
         # (a bus step's run: its own destination, and the board it handed the round -- the bus's ends on it as an
@@ -1363,12 +1112,10 @@ def load_story(a):
     # (the run's name on the title card: a bus step's work directory, else the run's own -- its parent's where it is
     # a harness's OUT/run)
     S.tag = os.path.basename(step['work'] if step else os.path.dirname(rdir) if os.path.basename(rdir) == 'run' else rdir)
+    if not S.base_path or not S.dest:
+        raise SystemExit(f'whole_movie: {rdir} says neither its bench nor its destination -- BASE= and DEST= name them')
     if not os.path.isabs(S.base_path):
         S.base_path = os.path.join(HERE, S.base_path)
-    if S.rn > 1:        # the round's own input: the previous round's source board (whole_route.py's BASE for it)
-        sb = re.findall(r'source board: ([^,]+)', _read(os.path.join(rdir, f'r{S.rn - 1}', 'fo.log')))
-        if sb and os.path.isfile(os.path.join(rdir, f'r{S.rn - 1}', sb[-1].strip())):
-            S.base_path = os.path.join(rdir, f'r{S.rn - 1}', sb[-1].strip())
     rounds, passed = loop_rounds(rd)
     # (a loop stopped at CROWDED ENDS: the fanout's bench repaired where they stand and the loop run again on it,
     # loop_ends -- whole_route's repair_ends. Its round is the one that passed, and what the repair moved is told)
@@ -1460,21 +1207,13 @@ def load_story(a):
         print(f'whole_movie: round {passed} of {rd} run again -- ' + ', '.join(
             f'{k} {"identical to the chain" if v else "NOT what the chain wrote"}' for k, v in same.items())
             + ('' if not S.Et or S.Et['seen'] else '; a round of the 2-D geometry counted cell changes the hook did not all see'))
-        # (...and a bus step's group's ends search, run again from its recorded inputs: its every model and state)
+        # (...and the search of a bus step's group's ends, run again from its recorded inputs)
         G_ = load_group(rdir, step, rec)
-        gs_ = group_search(G_, mv) if G_ is not None and not G_.lattice else None
-        lt_ = lattice_search(G_, mv) if G_ is not None and G_.lattice else None
+        lt_ = lattice_search(G_, mv) if G_ is not None else None
         if lt_ is not None:
-            print('whole_movie: the lattice\'s ends run again through group_ends.py -- '
+            print('whole_movie: the group\'s ends run again through group_ends.py -- '
                   + ', '.join(f'{k} {"identical" if v else "NOT what the run wrote"}' for k, v in lt_['same'].items()))
-        if gs_ is not None:
-            print(f'whole_movie: the group\'s ends search run again -- {len(gs_["states"])} states read, the '
-                  f'run\'s {gs_["records"][0]} models and states ' + (
-                      'identical to the run' if gs_['identical'] else
-                      f'NOT what the run recorded (the re-run wrote {gs_["records"][1]}; the first difference at '
-                      f'record {gs_["first_diff"]})'))
-        raise SystemExit(0 if S.identical and (gs_ is None or gs_['identical']) and (lt_ is None or lt_['identical'])
-                         else 1)
+        raise SystemExit(0 if S.identical and (lt_ is None or lt_['identical']) else 1)
     if not S.identical and not a.force:
         raise SystemExit('whole_movie: a re-run did not reproduce the chain ('
                          + ', '.join(f'{k} {v}' for k, v in same.items())
@@ -1500,9 +1239,6 @@ def load_story(a):
     S.failed = [rounds[r] for r in sorted(rounds) if r < passed]
     # ---- the logs' numbers
     fo = _read(os.path.join(rd, 'fo.log'))
-    S.ends = [(m.group(1), int(m.group(3)), int(m.group(4))) for m in
-              re.finditer(r'whole ends: (on the teeth as laid|teeth moved \((\d+)\)): (\d+) vias predicted.*?(\d+) crossings', fo)]
-    S.grouped = bool(re.search(r'^group ends:', fo, re.M))      # (the ends laid before this step, by the group's model)
     llog_ = _read(os.path.join(rd, f'{S.loop_name}.log'))
     S.gate = {k: v for k, v in re.findall(r'^\s+(smooth|pairs held|snapped): (.*)$', llog_, re.M)
               if not v.startswith('LINT')}
@@ -1527,7 +1263,7 @@ def load_story(a):
     S.fo = _parse(os.path.join(rd, 'fo.kicad_pcb'))
     S.seq = _parse(os.path.join(rd, 'seq.kicad_pcb'))
     S.human = None
-    hp = a.human or os.path.join(HERE, 'fb_t2q_human.kicad_pcb')
+    hp = a.human
     if hp and os.path.isfile(hp):
         h = _parse(hp)
         same = all(r in h.footprints and abs(h.footprints[r].x - S.fo.footprints[r].x) < 1e-3 and
@@ -1536,209 +1272,33 @@ def load_story(a):
         if not same:
             print(f'whole_movie: {hp} does not place {S.src} and {S.dst} where the bench does -- no human comparison')
     S.G = load_group(rdir, step, rec)
-    S.Gt_search = group_search(S.G, mv) if S.G is not None and not S.G.lattice else None
-    S.Lt = lattice_search(S.G, mv) if S.G is not None and S.G.lattice else None
+    S.Lt = lattice_search(S.G, mv) if S.G is not None else None
     if S.Lt is not None and not S.Lt['identical'] and not a.force:
-        raise SystemExit('whole_movie: the lattice\'s ends run again did not reproduce the run ('
+        raise SystemExit('whole_movie: the group\'s ends run again did not reproduce the run ('
                          + ', '.join(f'{k} {v}' for k, v in S.Lt['same'].items())
                          + ') -- the film would show another search; --force films it anyway')
     S.N = load_negotiation(S, step)
     return S
 
 
-def group_search(G, mv):
-    """the group's ends search run again from its recorded inputs, watched (_trace_group), under the settings it ran
-    under: every state it found, its ends at both arrays -- run once, kept in the bus's movie directory beside
-    its own traces (trace_group.json); None where the group's run.json is not kept"""
-    tgr = os.path.join(mv, 'trace_group.json')
-    rj = os.path.join(G.dir, 'run.json')
-    if not os.path.isfile(tgr):
-        if not os.path.isfile(rj):
-            return None
-        env = dict(os.environ, **{k: v for k, v in (json.load(open(rj)).get('settings') or {}).items()
-                                  if k not in ('BUS_EVENTS', 'BUS_EVENTS_BUS')})
-        env.update(OMP_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
-        for k in ('BUS_EVENTS', 'BUS_EVENTS_BUS'):
-            env.pop(k, None)
-        subprocess.run([sys.executable, os.path.abspath(__file__), '--_trace', 'group', G.dir, tgr], env=env, check=True)
-    return json.load(open(tgr))
-
-
 def load_group(rdir, step, rec):
-    """THE GROUP'S ENDS as the bus step recorded them, or None (a run that is no bus step's, or one from before the
-    group's model -- the film then starts at the bus's own ends): the step's events (OUT.bus/events.jsonl: its plan,
-    the capture, every round of the model's search with the best it found), the model's every solve, state, check and
-    field (group_ends' checks.jsonl), its log (group.log), its result (group.json: every array's exits, drops and
-    straps) and the boards it measured and laid (prepared.kicad_pcb, shared_field.kicad_pcb). Every point is turned
-    into the bench's frame (ROUND_EDITS_TURN, as whole_route.edit_frame turns a board point) -- the film draws the bench;
-    a state's ends, which the model holds in each bus's own frame, by that frame's two source pads (Film._group)"""
+    """THE GROUP'S ENDS (lattice_group.solve) as the bus step recorded them, or None (a run that is no bus step's: the
+    film then starts at the bus's own ends): their log (group.log: each start's worth, the start chosen, each round the
+    field was laid, the pads the field walled in, the supply balls served, the field drawn), each start's worth as its
+    own process wrote it (starts/<i>.json), the result (group.json: every bus's plan), the boards the field was laid on
+    and laid (prepared.kicad_pcb, shared_field.kicad_pcb) and the step's events. The search's states are not recorded:
+    they come from the search run again, watched (lattice_search). Every point turned into the bench's frame
+    (BUS_TURN, the quarter turn route_bus gave the bus: G.tb)"""
     gdir = ((step or {}).get('settings') or {}).get('GROUP_ENDS')
-    if gdir and os.path.isfile(os.path.join(gdir, 'group.json')) and not os.path.isfile(os.path.join(gdir, 'checks.jsonl')):
-        try:
-            lat_ = json.load(open(os.path.join(gdir, 'group.json'))).get('status') == 'the lattice\'s ends'
-        except ValueError:
-            lat_ = False
-        if lat_:
-            return load_lattice(gdir, step, rec)
-    if not gdir or not os.path.isfile(os.path.join(gdir, 'checks.jsonl')) or not os.path.isfile(os.path.join(gdir, 'group.json')):
+    if not gdir or not os.path.isfile(os.path.join(gdir, 'group.json')):
         return None
     G = Story()
-    G.lattice = False
-    G.dir = gdir
-    G.work = os.path.dirname(gdir)                         # SRC-DEST.bus: the group's directory
-    G.out = os.path.dirname(G.work)                        # OUT.bus: the step's
-    sys.path.insert(0, HERE)
-    import flow_frame as ff
-    t_ = (((rec or {}).get('settings') or {}).get('ROUND_EDITS_TURN') or '0,0,0').split(',')
-    q_, cx_, cy_ = int(float(t_[0])), float(t_[1]), float(t_[2])
-
-    def tb(p):
-        dx_, dy_ = ff._q(float(p[0]) - cx_, float(p[1]) - cy_, q_)
-        return (cx_ + dx_, cy_ + dy_)
-    G.tb = tb
-    G.recs = [json.loads(ln) for ln in open(os.path.join(gdir, 'checks.jsonl')) if ln.strip()]
-    G.log = _read(os.path.join(G.work, 'group.log'))
-    G.json = json.load(open(os.path.join(gdir, 'group.json')))
-    G.ev = []
-    ep = os.path.join(G.out, 'events.jsonl')
-    if os.path.isfile(ep):
-        for ln in open(ep):
-            try:
-                G.ev.append(json.loads(ln))
-            except ValueError:
-                pass
-    G.ev = [e for e in G.ev if e.get('group') in (None, step.get('src'))]
-    ev1 = lambda st_, kd_: next((e for e in G.ev if e['stage'] == st_ and e['kind'] == kd_), None)
-    G.plan = (ev1('step', 'plan') or {}).get('buses') or []
-    # (the nets each bus routes, from its first start: the plan counts the nets between its two parts alone, the bus
-    # routes those with a pad on a third part too)
-    for b in G.plan:
-        e = next((e for e in G.ev if e['stage'] == 'bus' and e['kind'] == 'start'
-                  and e.get('bus') == f'{b["src"]}:{b["dest"]}' and e.get('bus_nets')), None)
-        b['routed'] = e['bus_nets'] if e else b['nets']
-    G.step_start = ev1('step', 'start') or {}
-    G.cap_end = [e for e in G.ev if e['stage'] == 'capture' and e['kind'] == 'end']
-    G.group_end = ev1('group', 'end')
-    e0 = ev1('ends', 'start')
-    G.t0 = e0['t'] if e0 else None                         # (the model's clock: checks.jsonl's t counts from here)
-    # every round's best, as the search reported it: a round starts with its first report, the best not yet found
-    G.rounds = []
-    cur = None
-    for e in G.ev:
-        if e['stage'] != 'ends' or e['kind'] != 'progress' or G.t0 is None:
-            continue
-        if e.get('best') is None:
-            if cur and cur['best'] is not None:
-                G.rounds.append(cur)
-            cur = {'t': e['t'] - G.t0, 'label': e.get('label') or '', 'best': None}
-        elif cur is not None:
-            cur['best'], cur['t'] = e['best'], e['t'] - G.t0
-    if cur and cur['best'] is not None:
-        G.rounds.append(cur)
-    # the model's solves, each with its state, and what the log says of it (the stretch it was, the search's line)
-    G.models = []
-    for r_ in G.recs:
-        if r_['rec'] == 'model':
-            G.models.append({'model': r_, 'states': {}})
-        elif r_['rec'] == 'state' and G.models:
-            G.models[-1]['states'][r_['bus']] = r_
-    labels, searches, sweep, lab = [], [], 1, 'the start'
-    search_ln = None
-    for ln in G.log.splitlines():
-        m = re.match(r"\s+the search's stretch (\d+) of (\d+)", ln)
-        if m:
-            lab = f'sweep {sweep}, stretch {m.group(1)} of {m.group(2)}'
-        if re.match(r"\s+the search's sweep (\d+):", ln):
-            sweep += 1
-        if re.match(r"\s+the repair's model", ln) or re.match(r'\s+the repair: ', ln):
-            lab = 'the repair'
-        if re.match(r"\s+the repair's state is dearer", ln):
-            lab = 'the repair\'s lanes searched again'
-        if re.match(r'\s+the search: ', ln):
-            search_ln = ln.strip()
-        if re.match(r'group ends: \[\w+\] in ', ln):
-            labels.append(lab)
-            searches.append(search_ln)
-            search_ln = None
-    if len(labels) == len(G.models):
-        for M_, l_, s_ in zip(G.models, labels, searches):
-            M_['label'], M_['search'] = l_, s_
-    else:
-        for j, M_ in enumerate(G.models):
-            M_['label'], M_['search'] = f'solve {j + 1}', None
-    for M_ in G.models:
-        o = M_['model']['objective']
-        # (the model's own value: the rest, in vias, and a change of layer at its weight -- the costly ends apart)
-        M_['value'] = sum(o['rest_vias'].values()) + o['changes'] * M_['model']['W_LEX'] / 1000
-        M_['costly'] = o['walls'] + o['fans'] + o['far_teeth']
-        m = re.search(r'with what the model does not count ([\d.]+)', M_['search'] or '')
-        M_['uncounted'] = float(m.group(1)) if m else None
-        m = re.search(r': ([\d.]+) \(\d+ s\)$', M_['search'] or '') if M_['label'] == 'the start' else None
-        M_['start_value'] = float(m.group(1)) if m else None
-        # (the search's own value of the state its rounds ended on -- "A -> B" -- on the scale of its start's)
-        m = re.search(r': [\d.]+ -> ([\d.]+),', M_['search'] or '')
-        M_['end_value'] = float(m.group(1)) if m else None
-    G.verdicts = [r_ for r_ in G.recs if r_['rec'] == 'verdict']
-    G.fields = [r_ for r_ in G.recs if r_['rec'] == 'field']
-    G.done = next((r_ for r_ in G.recs if r_['rec'] == 'done'), None)
-    # the check solves' own consoles
-    for v_ in G.verdicts:
-        v_['console'] = [ln.rstrip() for ln in _read(os.path.join(gdir, v_.get('solve_log') or '-')).splitlines() if ln.strip()]
-    # the log's own lines for each stage of the model, as it wrote them
-    lines = G.log.splitlines()
-    G.arrays = [ln.strip() for ln in lines if re.match(r'\s+\S+: \d+ bus balls, \d+ other signal balls', ln)]
-    G.tiers = [ln.strip() for ln in lines if re.match(r'\s+\S+: \d+ bus balls, their whole menus', ln)]
-    G.state_q = []
-    for ln in lines:
-        m = re.match(r'\s+round (\d+): (no state in the pattern.*|a state holding every rule.*)$', ln)
-        if m:
-            G.state_q.append((int(m.group(1)), m.group(2)))
-        if re.match(r"\s+the search's stretch 1 of", ln):
-            break
-    G.start_lines = []
-    for ln in lines:
-        if re.match(r'\s+(the start, |each bus\'s ends in turn|the search: the start alone)', ln):
-            G.start_lines.append(ln.strip())
-        if re.match(r"\s+the search's stretch 1 of", ln):
-            break
-    # (the field as the model's last state laid it: each array's other balls as that state served them -- the log says
-    # so after every solve, and the last is the field's -- then the fanout, the nudge, the field's measure and its ties)
-    G.field_lines = list({ln.strip().split(':')[0]: ln.strip() for ln in lines
-                          if re.match(r"\s+\S+'s other balls: ", ln)}.values())
-    last_ = lambda rx: next((ln.strip() for ln in reversed(lines) if re.match(rx, ln)), None)
-    G.field_lines += [ln for ln in (last_(r'\s+the arrays fanned out as chosen'), last_(r'\s+caps: '),
-                                    last_(r'\s+the field as laid'), last_(r'\s+field ties: ')) if ln]
-    G.lesson_lines = [ln.strip() for ln in lines if re.match(r'\s+type \S', ln)]
-    G.dearer = next((ln.strip() for ln in lines if "the repair's state is dearer" in ln), None)
-    G.repair_ln = next((ln.strip() for ln in lines if re.match(r'\s+the repair: ', ln)), None)
-    G.secs_line = next((ln.strip() for ln in lines if re.match(r'group ends: \d+ s in all', ln)), None)
-    # the boards: the one the menus were measured on, and the field as laid
-    G.prep = _parse(os.path.join(gdir, 'prepared.kicad_pcb')) if os.path.isfile(os.path.join(gdir, 'prepared.kicad_pcb')) else None
-    fp_ = os.path.join(gdir, 'shared_field.kicad_pcb')
-    G.field = _parse(fp_) if os.path.isfile(fp_) else None
-    tp_ = os.path.join(gdir, 'field_ties.json')
-    G.ties = json.load(open(tp_)) if os.path.isfile(tp_) else None
-    sp_ = os.path.join(G.out, 'summary.json')
-    G.summary = json.load(open(sp_)) if os.path.isfile(sp_) else {}
-    return G
-
-
-def load_lattice(gdir, step, rec):
-    """THE GROUP'S ENDS ON THE BALL LATTICE (GROUP_ENDS_LATTICE=1: lattice_group.solve, in place of the menus and the
-    model) as the bus step recorded them: its log (group.log: each start's worth, the start chosen, each round the field
-    was laid, the pads the field walled in, the supply balls served, the field drawn), each start's worth as its own
-    process wrote it (starts/<i>.json) and its console (starts/<i>.log), the result (group.json: every bus's plan) and
-    the boards it laid the field on and laid (prepared.kicad_pcb, shared_field.kicad_pcb), and the step's events.
-    Its search's states are not recorded: they come from the search run again, watched (lattice_search). Every point
-    turned into the bench's frame (G.tb), as load_group turns them"""
-    G = Story()
-    G.lattice = True
     G.dir = gdir
     G.work = os.path.dirname(gdir)
     G.out = os.path.dirname(G.work)
     sys.path.insert(0, HERE)
     import flow_frame as ff
-    t_ = (((rec or {}).get('settings') or {}).get('ROUND_EDITS_TURN') or '0,0,0').split(',')
+    t_ = (((rec or {}).get('settings') or {}).get('BUS_TURN') or '0,0,0').split(',')
     q_, cx_, cy_ = int(float(t_[0])), float(t_[1]), float(t_[2])
 
     def tb(p):
@@ -1746,7 +1306,6 @@ def load_lattice(gdir, step, rec):
         return (cx_ + dx_, cy_ + dy_)
     G.tb = tb
     G.log = _read(os.path.join(G.work, 'group.log'))
-    G.json = json.load(open(os.path.join(gdir, 'group.json')))
     G.ev = []
     ep = os.path.join(G.out, 'events.jsonl')
     if os.path.isfile(ep):
@@ -1764,16 +1323,15 @@ def load_lattice(gdir, step, rec):
         b['routed'] = e['bus_nets'] if e else b['nets']
     G.step_start = ev1('step', 'start') or {}
     G.group_end = ev1('group', 'end')
-    G.models, G.recs, G.rounds, G.fields, G.verdicts = [], [], [], [], []
-    # (every start's worth as its own process wrote it, and which process searched it)
-    G.starts, G.start_proc = {}, {}
+    # (every start's worth as its own process wrote it)
+    G.starts = {}
     sd_ = os.path.join(gdir, 'starts')
     if os.path.isdir(sd_):
         for f in sorted(os.listdir(sd_)):
             m = re.match(r'(\d+)\.json$', f)
             if m:
                 for k, v in json.load(open(os.path.join(sd_, f))).items():
-                    G.starts[int(k)], G.start_proc[int(k)] = v, int(m.group(1))
+                    G.starts[int(k)] = v
     # (the log's own lines: each start, the one chosen, the rounds of the field, what was drawn and read back)
     lines = G.log.splitlines()
     G.start_names = {}
@@ -1784,25 +1342,7 @@ def load_lattice(gdir, step, rec):
     m = next((m for ln in lines for m in [re.match(r'\s+the best of (\d+) starts, searched (\d+) at once: (\d+) \(.*?\)\s+\[([\d.]+) s\]', ln)] if m), None)
     G.n_starts, G.at_once, G.chosen, G.starts_secs = ((int(m.group(1)), int(m.group(2)), int(m.group(3)), float(m.group(4)))
                                                      if m else (len(G.starts), 1, None, None))
-    # (each laying of the field: its START line, its ends found, the pads it walled in)
-    G.lays = []
-    for ln in lines:
-        s_ = ln.strip()
-        if re.match(r'(PAIR OF ARRAYS|GROUP) ', s_):
-            m = re.search(r'ENDS FOUND IN ([\d.]+) s', s_)
-            G.lays.append({'line': s_, 'secs': float(m.group(1)) if m else None, 'walls': None, 'again': None,
-                           'worth': None})
-        elif G.lays and s_.startswith('the field walls in '):
-            G.lays[-1]['walls'] = s_
-        elif G.lays and s_.startswith('...the field laid again'):
-            G.lays[-1]['again'] = s_
-        m = re.match(r'START (\d+) \(.*?\): \(what must not be, vias \+ 2 x dips, crossings\) \(([^)]*)\)(.*)$', s_)
-        if m:
-            w_ = [float(v) for v in m.group(2).split(',')]
-            nxt_ = len(G.lays)          # (the START line before a laying's own line: that laying's worth)
-            G.__dict__.setdefault('lay_worth', {})[nxt_] = w_
-    for j, L_ in enumerate(G.lays):
-        L_['worth'] = getattr(G, 'lay_worth', {}).get(j)
+    # (the pads a field laid walled in)
     G.walled = []
     for ln in lines:
         s_ = ln.strip()
@@ -1813,11 +1353,6 @@ def load_lattice(gdir, step, rec):
                     sites = [(float(a), float(b)) for a, b in re.findall(r'\((-?[\d.]+), (-?[\d.]+)\)', m.group(4))]
                     G.walled.append({'ref': m.group(1), 'pad': m.group(2), 'net': m.group(3), 'what': m.group(4),
                                      'sites': sites})
-    G.supply = {}
-    for ln in lines:
-        m = re.match(r'\s+(\S+): (\d+) supply balls -- (\d+) vias \((\d+) finer, in a pad\), (\d+) stubs and straps, (\d+) left unserved', ln)
-        if m:
-            G.supply[m.group(1)] = tuple(int(m.group(k)) for k in range(2, 7))     # (the last laying's: the field's)
     G.bus_lines = {}
     for ln in lines:
         m = re.match(r'\s+(\S+): (\d+) of (\d+) nets with both ends; teeth by layer (\{.*?\}), berths (\{.*?\}), ends on two layers (\d+)', ln)
@@ -1829,25 +1364,23 @@ def load_lattice(gdir, step, rec):
     G.drawn = (int(m[-1].group(1)), int(m[-1].group(2))) if m else None
     m = [m for ln in lines for m in [re.search(r'EVERY OTHER BALL READ BACK OFF THE DRAWN COPPER: (\d+) of (\d+) joined', ln)] if m]
     G.read_back = (int(m[-1].group(1)), int(m[-1].group(2))) if m else None
-    G.secs_line = next((ln.strip() for ln in lines if re.match(r'group ends: \d+ s in all', ln)), None)
     G.prep = _parse(os.path.join(gdir, 'prepared.kicad_pcb')) if os.path.isfile(os.path.join(gdir, 'prepared.kicad_pcb')) else None
     fp_ = os.path.join(gdir, 'shared_field.kicad_pcb')
     G.field = _parse(fp_) if os.path.isfile(fp_) else None
-    G.ties = None
     sp_ = os.path.join(G.out, 'summary.json')
     G.summary = json.load(open(sp_)) if os.path.isfile(sp_) else {}
     return G
 
 
 def lattice_search(G, mv, force=False):
-    """the lattice's ends run again from the group's recorded inputs, watched (_trace_lattice), under the settings it
-    ran under: kept in the bus's movie directory beside its own traces (trace_lattice.json, and its events beside it),
+    """the group's ends run again from its recorded inputs, watched (_trace_lattice), under the settings it
+    ran under: kept in the bus's movie directory beside its own traces (trace_ends.json, and its events beside it),
     run again where a kept one did not reproduce the run; None where the group's run.json is not kept"""
-    tl = os.path.join(mv, 'trace_lattice.json')
+    tl = os.path.join(mv, 'trace_ends.json')
     rj = os.path.join(G.dir, 'run.json')
     if os.path.isfile(tl) and not force:
         t_ = json.load(open(tl))
-        if not t_.get('identical') or not all(os.path.isfile(os.path.join(mv, f)) for f in [t_['main']] + t_['start_files']):
+        if not t_.get('identical') or not all(os.path.isfile(os.path.join(mv, f)) for f in t_['start_files']):
             os.remove(tl)
     if not os.path.isfile(tl):
         if not os.path.isfile(rj):
@@ -2322,11 +1855,8 @@ class Film:
         self._camera()
         self._states()
         self._copper()
-        self.g = self._group() if S.G and not S.G.lattice else None
-        self.gsearch = group_search_prep(self) if self.g else None
-        # (the lattice's ends, where the group's were found on it: its search as the trace replays it)
-        self.lat = lattice_prep(self) if S.G is not None and S.G.lattice and getattr(S, 'Lt', None) else None
-        self.grp = self.g or self.lat
+        # (the group's ends: their search as the trace replays it)
+        self.lat = lattice_prep(self) if S.G is not None and getattr(S, 'Lt', None) else None
         self.neg = getattr(S, 'N', None)
         if self.neg:
             neg_prepare(self)
@@ -2387,8 +1917,8 @@ class Film:
         ends = collections.defaultdict(set)
         pools = [self.base_c, self.fo_c, self.seq_c, self.other_c] + ([self.human_c] if self.human_c else []) \
             + [v for v in self.routed.values()]
-        if self.grp is not None:
-            pools.append((self.grp.field_segs, []))
+        if self.lat is not None:
+            pools.append((self.lat.field_segs, []))
         if getattr(self.S, 'N', None) is not None:
             pools += list(self.S.N.copper.values())
         for segs, _v in pools:
@@ -2687,7 +2217,7 @@ class Film:
         self.fo_c = copper(S.fo, run)
         self.seq_c = copper(S.seq, run)
         self.human_c = copper(S.human, run) if S.human is not None else None
-        # the fanout's changes: stubs the ends model moved away (in the round's input, not in its fanout) and laid
+        # the fanout's changes: stubs moved away (in the round's input, not on its field) and laid
         self.stub_gone = minus(self.base_c[0], self.fo_c[0], _skey)
         self.stub_new = minus(self.fo_c[0], self.base_c[0], _skey)
         vkey = lambda v: (round(v[0] * 1000), round(v[1] * 1000), v[3])
@@ -2725,112 +2255,6 @@ class Film:
             self.mm_human = copper_len(self.human_c[0])
 
     # -------------------------------------------------------------- the group's ends
-    def _group(self):
-        """the group's ends made ready for drawing, in the bench's frame: each array's balls by what serves them, every
-        state the model's solves held (each lane's tooth and berth as the escape it took: its pieces and its via), the
-        field the model laid (its copper over the board it measured, the parts the nudge moved, the ties) -- all as the
-        run recorded them"""
-        import ast
-        S, G = self.S, self.S.G
-        tb = G.tb
-        g = Story()
-        # the two arrays' views (the source's and this bus's destination's): each its pads' box and a margin
-        g.views = []
-        for ref in (S.src, S.dst):
-            P = [(p.global_x, p.global_y) for p in S.fo.footprints[ref].pads]
-            xs, ys = [p[0] for p in P], [p[1] for p in P]
-            g.views.append((ref, (min(xs) - 1.4, min(ys) - 1.4, max(xs) + 1.4, max(ys) + 1.4)))
-        # each array's balls, by what the model serves them with: a bus's lane, another signal's escape, a plane's drop
-        # or strap (group.json)
-        g.balls = {'bus': [], 'other': [], 'plane': []}
-        for ref, A in (G.json.get('arrays') or {}).items():
-            for nm, e in (A.get('exits') or {}).items():
-                legs = e.get('legs') or []
-                if legs:
-                    g.balls['other' if e.get('bus') == 'other signals' else 'bus'].append(tb(legs[0][0]))
-            for d in (A.get('drops') or []) + (A.get('straps') or []):
-                g.balls['plane'].append(tb(d['at']))
-
-        import flow_frame as ff
-
-        def bus_frame(bn):
-            """a bus's ends model's frame onto this bench's: its states hold each bus's ends in that bus's own frame
-            (its whole route's flow frame), which group.json gives by two of the source's pads placed in it -- the
-            quarter turn and the shift that put them where this bench has them; where they do not fit, the board's
-            point turned as the bench is (tb)"""
-            B_ = (G.json.get('buses') or {}).get(bn) or {}
-            fr, fp_ = B_.get('frame') or {}, S.fo.footprints.get(B_.get('src') or S.src)
-            here = {p.pad_number: (p.global_x, p.global_y) for p in fp_.pads} if fp_ is not None else {}
-            two = [n_ for n_ in sorted(fr) if n_ in here]
-            if len(two) == 2:
-                (a0, a1), (b0, b1) = fr[two[0]], fr[two[1]]
-                (A0, A1), (B0, B1) = here[two[0]], here[two[1]]
-                for q in range(4):
-                    d_ = ff._q(b0 - a0, b1 - a1, q)
-                    if abs(d_[0] - (B0 - A0)) < 1e-3 and abs(d_[1] - (B1 - A1)) < 1e-3:
-                        return lambda p, q=q, a=(a0, a1), A=(A0, A1): tuple(
-                            v_ + w_ for v_, w_ in zip(A, ff._q(float(p[0]) - a[0], float(p[1]) - a[1], q)))
-            return tb
-
-        def end_geo(e, to):
-            """an end as the state holds it (its signature: each leg's kind, its via's site, its pieces), its points
-            put in the bench's frame by `to`"""
-            segs, vias = [], []
-            try:
-                legs = ast.literal_eval(e.get('sig') or '()')
-            except (ValueError, SyntaxError):
-                legs = ()
-            for leg in legs:
-                site, pieces = leg[5], leg[6]
-                for x0, y0, x1, y1, L in pieces:
-                    a, b = to((x0, y0)), to((x1, y1))
-                    segs.append((a[0], a[1], b[0], b[1], L))
-                if site is not None:
-                    vias.append(to(site))
-            return segs, vias
-        g.states = []
-        maps = {}
-        for M_ in G.models:
-            st, moved = {}, set()
-            for bn, rec in M_['states'].items():
-                to = maps[bn] = maps.get(bn) or bus_frame(bn)
-                for ln, v in (rec.get('lanes') or {}).items():
-                    for end in ('tooth', 'berth'):
-                        if v.get(end):
-                            st[(bn, ln, end)] = end_geo(v[end], to)
-                for ln, ends_ in (rec.get('moved') or {}).items():
-                    for end in ends_:
-                        moved.add((bn, ln, end))
-            g.states.append({'ends': st, 'moved': moved})
-        for bn in (G.json.get('buses') or {}):
-            maps[bn] = maps.get(bn) or bus_frame(bn)
-        g.maps, g.end_geo = maps, end_geo
-        # the field as laid: every net's copper on the field over the board its menus were measured on
-        g.field_segs, g.field_vias, g.moved_parts = [], [], []
-        if G.field is not None and G.prep is not None:
-            alln = lambda pcb: {n.name.split('/')[-1] for n in pcb.nets.values() if n.name}
-            fs, fv = copper(G.field, alln(G.field))
-            ps, pv = copper(G.prep, alln(G.prep))
-            vkey = lambda v: (round(v[0] * 1000), round(v[1] * 1000), v[3])
-            for s in minus(fs, ps, _skey):
-                a, b = tb(s[:2]), tb(s[2:4])
-                g.field_segs.append((a[0], a[1], b[0], b[1], s[4], s[5], s[6]))
-            for v in minus(fv, pv, vkey):
-                g.field_vias.append((*tb(v[:2]), v[2], v[3]))
-            for ref, fp in G.field.footprints.items():
-                q = G.prep.footprints.get(ref)
-                if q is not None and math.hypot(fp.x - q.x, fp.y - q.y) > 1e-3:
-                    g.moved_parts.append((ref, [(tb((p.global_x, p.global_y)), p.size_x, p.size_y) for p in q.pads],
-                                          [(tb((p.global_x, p.global_y)), p.size_x, p.size_y) for p in fp.pads]))
-        g.ties = []
-        for t_ in (G.ties or {}).get('tracks') or []:
-            a, b = tb(t_['start']), tb(t_['end'])
-            g.ties.append((a[0], a[1], b[0], b[1], t_.get('width', 0.1), t_['layer'], 'tie'))
-        g.plane_nets = {d['net'] for A in (G.json.get('arrays') or {}).values()
-                        for d in (A.get('drops') or []) + (A.get('straps') or [])}
-        return g
-
-
 # =============================================================================== drawing
 class Canvas:
     def __init__(self, film, base):
@@ -3977,7 +3401,7 @@ def embed_scenes(film, sc, draw_fanout, forces, P2):
 
 # ------------------------------------------------------------------------------- the group's ends' scenes
 GBALL = {'bus': (240, 242, 246), 'other': (120, 126, 136), 'plane': (150, 156, 166)}   # (by shape too: _ballmark)
-LESSON_C, FREED_C, MOVED_C = (250, 250, 250), (175, 180, 190), (255, 255, 255)
+LESSON_C, MOVED_C = (250, 250, 250), (255, 255, 255)
 
 
 def fit_view(box, view, title=True):
@@ -4056,532 +3480,6 @@ def side_table(C, box, title, rows, a=1.0, px=20, widths=None, bold_first=None):
         y += px + 14
 
 
-def _ring(d, Z, s, x, y, r_mm, col, w=2):
-    cx, cy = Z(x, y)
-    r = r_mm * s
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=col, width=int(w * SS))
-
-
-def group_scenes(film, sc):
-    """THE GROUP'S ENDS (group_ends.py, negotiated_buses.route_grouped), appended to sc, before the bus's own run: the
-    buses found and captured, the one model of the arrays' fanout and every bus's ends, its search, the checks by each
-    bus's own whole solve and the lessons of the laid field, and the field itself. Drawn from what the step recorded --
-    its events, the model's checks.jsonl, group.log, group.json and the boards it measured and laid -- never solved
-    again here: the model's search is not re-run (its CP-SAT runs on many workers, which no re-run reproduces byte for
-    byte), so nothing on these scenes is a re-run's, and nothing is drawn that the run did not write"""
-    S, G, g = film.S, film.S.G, film.g
-    TW = film.rules.get('TW', 0.1)
-    VD = film.rules.get('via', 0.25)
-    half = (BOARD[2] + BOARD[0]) / 2
-    boxes = [(BOARD[0], BOARD[1], half - 5, BOARD[3]), (half + 5, BOARD[1], BOARD[2], BOARD[3])]
-    st_ = lambda q: [(a, b, c, d_, TW, L, None) for a, b, c, d_, L in q]
-
-    def arrays(C, draw_fn, sub=lambda ref: ''):
-        """the two arrays, each in a magnifier of its own: draw_fn(d, Z, s, ref)"""
-        C.rect(BOARD, fill=BG)
-        for box, (ref, view) in zip(boxes, g.views):
-            vv = fit_view(box, view)
-            magnify(C, film, box, vv, lambda d, Z, s, ref=ref: draw_fn(d, Z, s, ref), f'{ref}  {sub(ref)}', frame=False)
-
-    def balls(d, Z, s, a_bus, a_other, a_plane, r=0.36):
-        for k, a in (('bus', a_bus), ('other', a_other), ('plane', a_plane)):
-            if a > 0.02:
-                for (x, y) in g.balls[k]:
-                    _ballmark(d, Z, s, x, y, k, mix(BODY, GBALL[k], a), r)
-
-    def state_draw(d, Z, s, j, alpha=1.0, hl=None, hl_col=MOVED_C, dim=None):
-        """state j's ends: each lane's escape as the model held it; `hl` ends ringed, `dim` the rest at that strength"""
-        ends = g.states[j]['ends']
-        for key, (segs, vias) in ends.items():
-            a = alpha * (dim if dim is not None and (not hl or key not in hl) else 1.0)
-            _mdraw(d, Z, s, st_(segs), vias, a, via_d=VD)
-        if hl:
-            for key in hl:
-                if key in ends and ends[key][0]:
-                    x, y = ends[key][0][-1][2:4]
-                    _ring(d, Z, s, x, y, 0.3, mix(BODY, hl_col, alpha), 2)
-
-    def card_lines(C, box, rows, px=14, a=1.0, title=None, mono=False):
-        C.card(box, alpha=0.95)
-        y = box[1] + 12
-        if title:
-            C.text(box[0] + 14, y, title, 16, mix(PANEL, ACCENT, a), bold=True)
-            y += 26
-        for txt, col in rows:
-            for w_ in C.wrap(txt, px, box[2] - box[0] - 28):
-                if y > box[3] - px - 6:
-                    return
-                C.text(box[0] + 14, y, w_, px, mix(PANEL, col, a), mono=mono)
-                y += px + 5
-            y += 3
-
-    clk = lambda t_s: f'{t_s:.0f} s'
-
-    # ------------------------------------------------------------------ the buses, the group, the capture
-    srcs = sorted({b['src'] for b in G.plan})
-    nb = {k: len(v) for k, v in g.balls.items()}
-
-    def buses(C, t, T_):
-        a1, a2, a3 = ease(span(t, 0.12, 0.3)), ease(span(t, 0.4, 0.55)), ease(span(t, 0.55, 0.7))
-        arrays(C, lambda d, Z, s, ref: balls(d, Z, s, a1, a2, a3))
-        rows = [(f'{pl(len(G.plan), "bus", "buses")} off {", ".join(srcs)}: one group', TEXT)]
-        rows += [(f'{b["src"]} to {b["dest"]}, {b["routed"]} nets', DIM) for b in G.plan]
-        card_lines(C, (BRAID[0], BRAID[1], BRAID[0] + 700, BRAID[3]), rows, 20)
-        a2 = ease(span(t, 0.35, 0.5))
-        bx = (BRAID[0] + 720, BRAID[1], BRAID[2], BRAID[3])
-        C.card(bx, alpha=0.95)
-        for j, (k, lab) in enumerate((('bus', 'bus balls'), ('other', 'other signals\' balls'), ('plane', 'plane balls'))):
-            x = bx[0] + 50 + j * (bx[2] - bx[0] - 80) / 3
-            cy = (bx[1] + bx[3]) / 2
-            _ballmark(C.d, lambda x_, y_: (x_ * SS, y_ * SS), 16 * SS / 0.36, x + 16, cy - 22, k, mix(PANEL, GBALL[k], a2))
-            C.text(x + 44, cy - 22, f'{nb[k]:,}', 40, mix(PANEL, TEXT, a2), bold=True, anchor='lm')
-            C.text(x, cy + 14, lab, 20, mix(PANEL, DIM, a2))
-    sc.append(Scene('buses', 'buses', 10, buses, [
-        (0, f'The bus step finds its buses, and the buses that leave one source array are ONE GROUP: '
-            f'{", ".join(b["src"] + " -> " + b["dest"] for b in G.plan)}. Their ends are chosen together.'),
-        (0.3, 'CAPTURE: each bus\'s ends model is captured by a short run of its own -- its frame, its cut, each array '
-              'left bare -- stopped as soon as it is written.'),
-        (0.55, 'The arrays\' balls: the bus\'s (gold), the other signals\' (grey), the plane balls (green). One model '
-               'will serve every one of them.')]))
-
-    # ------------------------------------------------------------------ the one model, and a state at all
-
-    # (one lane of the followed bus, its tooth and its berth named on the picture: the one in the middle of its teeth)
-    ex_ = None
-    if g.states:
-        e_ = g.states[0]['ends']
-        cand_ = [k for k in e_ if k[0] == S.dst and k[2] == 'tooth' and (k[0], k[1], 'berth') in e_ and e_[k][0]
-                 and e_[(k[0], k[1], 'berth')][0]]
-        if cand_:
-            k_ = sorted(cand_, key=lambda k: e_[k][0][-1][3])[len(cand_) // 2]
-            ex_ = (e_[k_], e_[(k_[0], k_[1], 'berth')])
-    n_lanes = len({(k[0], k[1]) for k in g.states[0]['ends']}) if g.states else 0
-    n_balls = sum(len(v) for v in g.balls.values())
-
-    def model(C, t, T_):
-        a_s = ease(span(t, 0.62, 0.8))
-        a_x = ease(span(t, 0.7, 0.8))
-
-        def draw(d, Z, s, ref):
-            balls(d, Z, s, 0.55 * (1 - a_s) + 0.15, 0.55, 0.55)
-            if a_s > 0.02:
-                state_draw(d, Z, s, 0, a_s)
-            if ex_ and a_x > 0.02:
-                for (segs, _v), name, here in ((ex_[0], 'tooth', S.src), (ex_[1], 'berth', S.dst)):
-                    if ref != here or not segs:
-                        continue
-                    x, y = segs[-1][2:4]
-                    L_ = segs[-1][4]
-                    cx, cy = Z(x, y)
-                    r = 0.55 * s
-                    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=mix(BODY, MOVED_C, a_x), width=3 * SS)
-                    d.text((cx + r + 6 * SS, cy - 4 * SS), name, font=font(22 * SS, True), fill=mix(BODY, TEXT, a_x),
-                           anchor='lb')
-                    if L_ in film.LN:
-                        d.text((cx + r + 6 * SS, cy + 2 * SS), f'on {L_}', font=font(20 * SS, True),
-                               fill=mix(BODY, layer_col(L_), a_x), anchor='lt')
-        arrays(C, draw)
-        big_numbers(C, BRAID, [(f'{n_balls:,}', 'balls on the arrays, every one served'),
-                               (f'{2 * n_lanes:,}', f'ends to choose: a tooth and a berth for each of {n_lanes} lanes'),
-                               (f'{len(G.plan)}', 'buses, one model, every rule hard')], ease(span(t, 0.05, 0.2)))
-    sc.append(Scene('model', 'ends model', 16, model, [
-        (0, 'THE GROUP\'S ENDS: one CP-SAT model chooses the arrays\' whole fanout -- every bus ball\'s tooth or berth, '
-            'every other signal\'s escape, every plane ball\'s drop -- together with every bus\'s ends.'),
-        (0.22, 'Each ball\'s moves come in tiers, the pattern a hand lays first; a ball is offered its whole menu only '
-               'where a refusal names it. Every rule is hard: where no state holds them all, the rules that cannot hold '
-               'together are named.'),
-        (0.6, 'A state at last, and from it the start: each bus\'s ends in turn, the costly ends first. Drawn: the '
-              'start\'s every lane end, its escape and its via, as the model held it.')]))
-
-    # ------------------------------------------------------------------ the search
-    nv = next((j for j, r_ in enumerate(G.recs) if r_['rec'] == 'verdict'), None)
-    t_chk = G.recs[nv]['t'] if nv is not None else (G.done or {}).get('secs', 1.0)
-    t_all = max([(G.done or {}).get('secs', 0.0)] + [r_['t'] for r_ in G.rounds] + [1.0])
-    m_t = [M_['model']['t'] for M_ in G.models]
-    line_v = []
-    for M_ in G.models:
-        v = M_['uncounted'] or M_['start_value']
-        if v is None:              # (a repair: no search's line -- its own solve's best, as the run reported it)
-            v = next((r_['best'] for r_ in reversed(G.rounds) if r_['t'] <= M_['model']['t'] + 0.5
-                      and r_['label'] == 'the model'), None)
-        line_v.append(v)
-    # (the chart's range: the states' own values and the rounds' near them -- a round's first answers, found before
-    # its solve has a state of the costly ends, stand thousands of times higher; those are counted off the top)
-    lv_ = [v for v in line_v if v] or [1.0]
-    vals = [r_['best'] for r_ in G.rounds if r_['best'] and r_['best'] > 0] + lv_
-    vlo, vhi = max(1.0, min(vals) * 0.9), max(lv_) * 1.8
-    n_top = sum(1 for r_ in G.rounds if r_['best'] and r_['best'] > vhi)
-    taken = re.findall(r'(\d+) of (\d+) states asked taken', G.log)
-    n_rounds = re.findall(r'the search: (\d+) rounds of (\d+) lanes', G.log)
-    rcol = lambda lab: ((250, 250, 250) if 'costly' in lab else (170, 175, 185) if 'rest held' in lab else
-                        (120, 125, 135) if lab == 'the model' else (210, 214, 222))
-
-    def chart(C, box, t_now, a=1.0, marks=True):
-        C.card(box, alpha=0.95)
-        gx0, gy0, gx1, gy1 = box[0] + 70, box[1] + 34, box[2] - 20, box[3] - 44
-        C.text(box[0] + 14, box[1] + 8, 'the model\'s search, on its own clock: each dot one round\'s best as the search '
-               'reported it; each gold square the state a solve ended on (vias\' worth, log scale)', 13, mix(PANEL, TEXT, a))
-        X = lambda ts: gx0 + ts / t_all * (gx1 - gx0)
-        Y = lambda v: gy1 - (math.log(max(v, vlo)) - math.log(vlo)) / (math.log(vhi) - math.log(vlo)) * (gy1 - gy0)
-        C.line([(gx0, gy0), (gx0, gy1), (gx1, gy1)], mix(PANEL, DIM, a), 1)
-        for v in (100, 200, 300, 400, 500, 700, 1000, 2000, 3000, 5000):
-            if vlo <= v <= vhi:
-                C.line([(gx0 - 4, Y(v)), (gx1, Y(v))], mix(PANEL, (44, 48, 58), a), 1)
-                C.text(gx0 - 8, Y(v), str(v), 11, mix(PANEL, DIM, a), anchor='rm')
-        step_ = 60 if t_all > 300 else 30
-        # (a long search: a label every few minutes, not a crowd of them)
-        step_ = next((c_ for c_ in (30, 60, 120, 300, 600, 1200, 3000) if c_ >= step_ and t_all / c_ <= 16), 6000)
-        for ts in range(0, int(t_all) + 1, step_):
-            C.text(X(ts), gy1 + 6, f'{ts} s', 11, mix(PANEL, DIM, a), anchor='ma')
-        if marks:
-            for r_ in G.recs:
-                if r_['rec'] in ('verdict', 'field') and r_['t'] <= t_now:
-                    x = X(r_['t'])
-                    ok = (r_['verdict'] or {}).get('plan') if r_['rec'] == 'verdict' else not r_.get('lessons')
-                    col = (150, 245, 120) if ok else LESSON_C
-                    C.line([(x, gy0), (x, gy1)], mix(PANEL, col, a * 0.7), 1)
-                    lab = (f'check {r_["check"]}: {"a plan" if ok else "refused"}' if r_['rec'] == 'verdict' else
-                           f'field: DRC {r_.get("drc_field")}, {pl(r_.get("lessons", 0), "lesson")}')
-                    C.text(x - 3, gy0 + (0 if r_['rec'] == 'verdict' else 16), lab, 11, mix(PANEL, col, a), anchor='ra')
-        top_ = 0
-        for r_ in G.rounds:
-            if r_['t'] <= t_now and r_['best'] and r_['best'] > 0:
-                if r_['best'] > vhi:
-                    top_ += 1
-                    continue
-                x, y = X(r_['t']), Y(r_['best'])
-                C.d.ellipse([(x - 2.4) * SS, (y - 2.4) * SS, (x + 2.4) * SS, (y + 2.4) * SS], fill=mix(PANEL, rcol(r_['label']), a))
-        if top_:
-            C.text(gx1, gy0 - 2, f'{top_} round(s)\' first answers above {vhi:.0f}, off the top', 11, mix(PANEL, DIM, a), anchor='rb')
-        # the state each solve ended on (the record keeps no state between: no line is drawn between them)
-        pts = [(X(tt), Y(v)) for tt, v in zip(m_t, line_v) if v and tt <= t_now]
-        for (x, y) in pts:
-            C.d.rectangle([(x - 4) * SS, (y - 4) * SS, (x + 4) * SS, (y + 4) * SS], fill=mix(PANEL, ACCENT, a))
-        x_ = X(min(t_now, t_all))
-        C.line([(x_, gy0), (x_, gy1)], mix(PANEL, (120, 126, 140), a), 1)
-        C.text(gx1, box[3] - 18, 'light grey: each bus\'s ends in turn   white: a round about a costly ball   grey: a round '
-               'of the search   dark grey: a repair\'s solve   square: a solve\'s state', 11, mix(PANEL, DIM, a), anchor='ra')
-
-    def which(t_now):
-        """the last of the model's states standing at t_now on its clock"""
-        return max([j for j, tt in enumerate(m_t) if tt <= t_now] or [0])
-
-    def search(C, t, T_):
-        t_now = ease(span(t, 0.04, 0.9)) * t_chk
-        j = which(t_now)
-        M_ = G.models[j]
-        hl = g.states[j]['moved'] if j else None
-        arrays(C, lambda d, Z, s, ref: state_draw(d, Z, s, j, 1.0, hl=hl))
-        chart(C, (BRAID[0], BRAID[1], BRAID[2] - 470, BRAID[3]), t_now)
-        sv = next(iter(M_['states'].values()), {})
-        rows = [(M_['label'], ACCENT),
-                (f'{sv.get("crossings", "?")} crossings, {sv.get("changes", "?")} lanes changing layer, '
-                 f'{sv.get("vias", "?")} fanout vias', TEXT),
-                (f'the model\'s own value {M_["value"]:.1f} vias\' worth' + (f' + {M_["costly"]} costly end(s)' if M_['costly'] else ''), TEXT),
-                (f'{sv.get("n_moved", 0)} lane(s) moved an end since the state before (ringed)' if j else
-                 'the start: each lane on its first tiers where a state allows', DIM)]
-        if M_['search']:
-            rows.append((M_['search'], DIM))
-        card_lines(C, (BRAID[2] - 460, BRAID[1], BRAID[2], BRAID[3]), rows, 14,
-                   title=f'state {j + 1} of {len(G.models)}, at {clk(m_t[j])}')
-    nr_ = sum(int(a_) for a_, _b in n_rounds)
-    tk_ = (sum(int(a_) for a_, _b in taken), sum(int(b_) for _a, b_ in taken))
-    D = film.gsearch
-    if D is None:
-        sc.append(Scene('search', 'search', 22, search, [
-            (0, 'THE SEARCH: the lanes are cut into stretches; each round frees a few lanes of a stretch, '
-                + (f'{n_rounds[0][1]}, ' if n_rounds else '') + 'and the balls near them, the rest held, and solves again. '
-                'Every solve is bounded by deterministic batches, never a clock.'),
-            (0.35, f'Each dot is one round\'s best ({nr_} rounds in all' + (f'; {tk_[0]} of the {tk_[1]} states asked were '
-                   'taken' if taken else '') + '). The objective comes down from the start to the state the search ends on.'),
-            (0.7, 'On the board, the ends of the state the search holds; the ends that moved since the state before are '
-                  'ringed.')]))
-    else:
-        # THE SEARCH AS IT RAN: the group's ends search run again, watched -- every state it found, drawn as the
-        # short draws it (draw_group_search): the ends at both arrays moving, the lines of what it minimises, its terms
-        n_ = len(D.st)
-        s0_, s1_ = D.st[0].get('split') or {}, D.st[-1].get('split') or {}
-        moved_ = sum(1 for j_ in range(1, n_) for key, v in D.lanes[j_].items()
-                     if D.lanes[j_ - 1].get(key) is not None and (D.lanes[j_ - 1][key][0], D.lanes[j_ - 1][key][1],
-                                                                 D.lanes[j_ - 1][key][3], D.lanes[j_ - 1][key][4])
-                     != (v[0], v[1], v[3], v[4]))
-
-        def gsearch(C, t, T_):
-            j_ = int(round(ease(span(t, 0.04, 0.92)) * (n_ - 1)))
-            C.obst(film.other_c[0])
-            draw_group_search(C, film, D, j_, j_ - 1 if j_ else None, BRAID)
-        terms_ = lambda sp, j_: (sp.get('walls'), sp.get('fans'), sp.get('changes'), D.nx[j_],     # noqa: E731
-                                 sp.get('plane_runs_vias') or 0.0)
-        a0_, a1_ = terms_(s0_, 0), terms_(s1_, n_ - 1)
-        sc.append(Scene('search', 'search', 22, gsearch, [
-            (0, f'THE SEARCH, as it ran: the group\'s ends search run again from its recorded inputs, the {n_} states '
-                f'it found one after another -- every bus\'s ends at both arrays, those a state moved ringed '
-                f'({moved_} ends moved over the search).'),
-            (0.25, 'What it minimises, lane by lane: a straight line from each tooth to its berth, coloured by its ends\' '
-                   'layers, a via\'s ring where the model counts a change of layer, a dot where the lines of two lanes '
-                   'it counts crossing cross.'),
-            (0.55, f'Its terms, from the state it starts from to its last: walled balls {a0_[0]} to {a1_[0]}, plane balls '
-                   f'fanned out {a0_[1]} to {a1_[1]}, lanes changing layer {a0_[2]} to {a1_[2]}, crossings {a0_[3]} to '
-                   f'{a1_[3]}, runs on a plane\'s layer {a0_[4]:.0f} to {a1_[4]:.0f} vias\' worth.')],
-            says=[(0, f'The search, as it ran: {n_:,} states it found, the ends moving at both arrays.'),
-                  (0.25, 'Each line joins a lane\'s two ends, in its layers\' colours; a ring is a change of layer, a dot '
-                         'a crossing the model counts.'),
-                  (0.55, f'Walled balls come down from {a0_[0]} to {a1_[0]}, plane balls fanned out from {a0_[1]} to '
-                         f'{a1_[1]}, and lanes changing layer from {a0_[2]} to {a1_[2]}.')],
-            cues=[(0.04 + 0.88 * k_ / max(1, n_ - 1), 'tick', 0.4) for k_ in range(1, n_)]))
-
-    # ------------------------------------------------------------------ the checks, the lessons, the repair
-    v1 = G.verdicts[0] if G.verdicts else None
-    f1 = G.fields[0] if G.fields else None
-    j_rep = next((j for j, M_ in enumerate(G.models) if M_['model'].get('how') == 'repair'), None)
-    j_pre = (j_rep - 1) if j_rep else len(G.models) - 1
-    free_ = G.models[j_rep]['model'].get('free') if j_rep is not None else {}
-    freed = {(bn, ln) for bn, d_ in (free_ or {}).items() for ln in d_}
-    why_n = collections.Counter(('named' if w_ == 'named' else 'crossed one named' if w_.startswith('crossed')
-                                 else 'let go, could not stand with the rest' if w_.startswith('let go') else w_)
-                                for d_ in (free_ or {}).values() for w_ in d_.values())
-    items = (f1 or {}).get('items') or []
-    lessons_at = [(tb_, it) for it in items for tb_ in [G.tb(it['closest_pt'])] if it.get('closest_pt')]
-    stuck_refs = sorted({it['pad_ref'].split('.')[0] for it in items if it.get('pad_ref')})
-    lesson_nets = {(it.get('net1') or '').split('/')[-1] for it in items}
-
-    def lesson_draw(d, Z, s, a):
-        for (x, y), it in lessons_at:
-            cx, cy = Z(x, y)
-            r = 0.22 * s
-            d.line([(cx - r, cy - r), (cx + r, cy + r)], fill=mix(BODY, LESSON_C, a), width=3 * SS)
-            d.line([(cx - r, cy + r), (cx + r, cy - r)], fill=mix(BODY, LESSON_C, a), width=3 * SS)
-        # (the part where the lesson found it is not drawn: the field it was laid on is not kept, only the finding's
-        # point -- the pads drawn are where the last field left them)
-
-    def check(C, t, T_):
-        ph = 0 if t < 0.25 else 1 if t < 0.5 else 2 if t < 0.75 else 3
-        if ph <= 1 or j_rep is None:
-            j = j_pre
-            hl = {k for k in g.states[j]['ends'] if k[1] in lesson_nets} if ph == 1 else None
-            arrays(C, lambda d, Z, s, ref: (state_draw(d, Z, s, j, 1.0, hl=hl, hl_col=LESSON_C, dim=0.45 if hl else None),
-                                            lesson_draw(d, Z, s, ease(span(t, 0.27, 0.33))) if ph == 1 else None))
-        elif ph == 2:
-            hl = {k for k in g.states[j_rep]['ends'] if (k[0], k[1]) in freed}
-            arrays(C, lambda d, Z, s, ref: state_draw(d, Z, s, j_rep, 1.0, hl=hl, hl_col=FREED_C, dim=0.4))
-        else:
-            j = len(G.models) - 1
-            arrays(C, lambda d, Z, s, ref: state_draw(d, Z, s, j, 1.0, hl=g.states[j]['moved'] or None))
-        wcol = lambda v: (150, 245, 120) if (v or {}).get('verdict', {}) and v['verdict'].get('plan') else LESSON_C
-        third = (BRAID[2] - BRAID[0]) / 3
-        b1 = (BRAID[0], BRAID[1], BRAID[0] + third - 8, BRAID[3])
-        b2 = (BRAID[0] + third, BRAID[1], BRAID[0] + 2 * third - 8, BRAID[3])
-        b3 = (BRAID[0] + 2 * third, BRAID[1], BRAID[2], BRAID[3])
-        if v1:
-            vd = v1.get('verdict') or {}
-            rows = [(f'{v1["bus"]}\'s own whole solve, on the board as the model fanned it out: '
-                     + ('A PLAN' if vd.get('plan') else 'NO PLAN') + f' [{vd.get("status", "?")}] in {v1["secs"]:g} s', wcol(v1))]
-            if vd.get('lanes'):
-                rows.append((f'lanes it named: {", ".join(vd["lanes"][:12])}', DIM))
-            rows += [(ln, DIM) for ln in v1['console'][:6]]
-            card_lines(C, b1, rows, 13, title='check 1: the whole solve')
-        if f1 and t > 0.25:
-            a = ease(span(t, 0.25, 0.32))
-            rows = [(f'the field laid and measured: DRC {f1.get("drc_field")} (the bare board {f1.get("drc_bare")}); '
-                     f'{pl(f1.get("lessons", 0), "lesson")}', LESSON_C if f1.get('lessons') else (150, 245, 120))]
-            rows += [(ln, DIM) for ln in G.lesson_lines[:4]]
-            if f1.get('moved'):
-                rows.append((f'parts the nudge moved: {", ".join(f1["moved"])}', DIM))
-            card_lines(C, b2, rows, 13, a=a, title='the field, measured')
-        if j_rep is not None and t > 0.5:
-            a = ease(span(t, 0.5, 0.57))
-            sv = next(iter(G.models[j_rep]['states'].values()), {})
-            rows = [(f'the repair: every lane held on its ends but {len(freed)}: '
-                     + ', '.join(f'{n_} {k_}' for k_, n_ in why_n.most_common()), FREED_C),
-                    (f'its state: {sv.get("crossings", "?")} crossings, {sv.get("changes", "?")} lanes changing layer, '
-                     f'{G.models[j_rep]["value"]:.1f} vias\' worth', TEXT)]
-            if G.dearer:
-                rows.append((G.dearer, DIM))
-            if t > 0.75:
-                jl_ = len(G.models) - 1
-                svl = next(iter(G.models[jl_]['states'].values()), {})
-                rows.append((f'searched again: {svl.get("crossings", "?")} crossings, {svl.get("changes", "?")} lanes '
-                             f'changing layer, {G.models[jl_]["value"]:.1f} vias\' worth', TEXT))
-                for v_ in G.verdicts[1:]:
-                    rows.append((f'check {v_["check"]}: ' + ('a plan' if (v_.get('verdict') or {}).get('plan') else 'no plan')
-                                 + f' in {v_["secs"]:g} s', wcol(v_)))
-                    rows += [(ln.strip(), DIM) for ln in v_['console'] if ln.strip().startswith(('check:', 'warm start'))]
-                for f_ in G.fields[1:]:
-                    rows.append((f'the field: DRC {f_.get("drc_field")}, {pl(f_.get("lessons", 0), "lesson")}',
-                                 (150, 245, 120) if not f_.get('lessons') else LESSON_C))
-            card_lines(C, b3, rows, 13, a=a, title='the repair, and the check again')
-    if v1:
-        sc.append(Scene('check', 'check', 22, check, [
-            (0, 'CHECKED: each bus\'s ends go to the bus\'s own whole solve, under its strict rules, on the board as the '
-                'model fanned it out. A refusal teaches the model, and it is solved again.'),
-            (0.25, 'The field is laid and measured too. ' + (
-                f'Here its DRC is {f1.get("drc_field")}, but {pl(len(items), "finding")}: '
-                + (f'{", ".join(stuck_refs)} left standing in lanes\' ways out (red X: where the finding was) -- a '
-                   'lesson for the model.'
-                   if stuck_refs else 'each a lesson for the model.') if f1 and items else
-                'Nothing in it is the model\'s to answer.')),
-            (0.5, 'THE REPAIR: every lane held on the ends it had but those the lesson named and those that cross one '
-                  '(cyan); a repair dearer than the state before has those lanes searched again.'),
-            (0.75, 'Checked again by the whole solve, and the field laid again and measured: '
-                   + ('clean.' if G.fields and not G.fields[-1].get('lessons') and not G.fields[-1].get('drc_field')
-                      else 'not clean.'))]))
-
-    # ------------------------------------------------------------------ the field
-    fan_ = re.findall(r'the arrays fanned out as chosen: (\d+) tracks and (\d+) vias', G.log)
-    fan_ = fan_[-1] if fan_ else None
-
-    def field(C, t, T_):
-        a = ease(span(t, 0.05, 0.4))
-
-        def draw(d, Z, s, ref):
-            _mdraw(d, Z, s, g.field_segs, [v[:2] for v in g.field_vias], a, via_d=VD)
-            for (x, y) in g.balls['plane']:
-                _ballmark(d, Z, s, x, y, 'plane', mix(BODY, GBALL['plane'], a * 0.8))
-            if g.ties:
-                _mdraw(d, Z, s, g.ties, (), a, via_d=VD)          # (the field's ties: copper of the field like the rest)
-        arrays(C, draw)
-        fd_ = (G.fields[-1] if G.fields else {}) or {}
-        big_numbers(C, BRAID, ([(f'{int(fan_[0]):,}', 'tracks of the field'), (f'{int(fan_[1]):,}', 'vias of the field')]
-                               if fan_ else []) + [(f'{fd_.get("drc_field", "?")}',
-                                                    'design rule violations, the field as laid')], ease(span(t, 0.05, 0.3)))
-    if g.field_segs:
-        sc.append(Scene('field', 'field', 14, field, [
-            (0, 'THE FIELD: the arrays are fanned out exactly as the model chose' + (
-                f' -- {fan_[0]} tracks and {fan_[1]} vias' if fan_ else '') + ': the bus lanes\' teeth and berths, the '
-                'other signals\' escapes, the plane balls\' drops (green).'),
-            (0.45, f'The cap nudge runs with each lane\'s way out held clear: '
-                   f'{pl(len(g.moved_parts), "part")} stand elsewhere on the field than on the board the menus were '
-                   f'measured on ({", ".join(r_ for r_, _o, _n in g.moved_parts)}; grey: where each stood).'),
-            (0.65, 'The field\'s ties: a pad on a poured net beneath the group\'s parts is tied before any lane is '
-                   'planned' + (' (magenta).' if g.ties else '.') + ' The field\'s DRC is measured again; every bus is '
-                   'routed on this board.')]))
-    group_sound(film, sc, locals())
-
-
-def group_sound(film, sc, v):
-    """the group's ends' scenes' narration and effects (--sound: whole_movie_sound.py), each line at the moment its
-    scene shows what it speaks of, every number read from the run's record as the captions read it. `v` is
-    group_scenes' own names (its counts, its states' times)"""
-    S, G, g = film.S, film.S.G, film.g
-    by = {s_.key: s_ for s_ in sc}
-    num = lambda n: f'{n:,}'
-    plw = lambda n, one, many=None: f'{num(n)} {one if n == 1 else (many or one + "s")}'
-    # ---- the buses, the group, the capture
-    if 'buses' in by:
-        nb, srcs = v['nb'], v['srcs']
-        bs = ', '.join(f'{spoken_bus(b["src"])} to {spoken_bus(b["dest"])}, {num(b["routed"])} nets' for b in G.plan)
-        secs_ = [e.get('secs') for e in G.cap_end if e.get('secs') is not None]
-        by['buses'].says = [
-            (0, f'The bus step finds its buses: {plw(len(G.plan), "bus", "buses")}, {bs}. The buses that leave one '
-                'source array are one group, and their ends are chosen together.', 0.3),
-            (0.3, 'First, each bus\'s ends model is captured by a short run of its own'
-                  + (f', here in {plw(max(secs_), "second")}.' if secs_ else '.'), 0.55),
-            (0.55, f'On the arrays: {num(nb["bus"])} bus balls in gold, {num(nb["other"])} other signals\' balls in grey, '
-                   f'and {num(nb["plane"])} plane balls in green. One model will serve every one of them.')]
-        by['buses'].cues = [(0.12, 'shimmer', 0.7), (0.3, 'swell', 0.3), (0.4, 'shimmer', 0.45), (0.55, 'shimmer', 0.9)]
-    # ---- the one model, a state at all, the start
-    if 'model' in by and G.models:
-        sq = G.state_q
-        k_ok = next((j for j, (_r, q) in enumerate(sq) if not q.startswith('no state')), None)
-        nno = len(sq) if k_ok is None else k_ok
-        ss = [(0, 'Then one CP-SAT model chooses the arrays\' whole fanout: every bus ball\'s tooth or berth, every other '
-                  'signal\'s escape, every plane ball\'s drop, together with every bus\'s ends.', 0.22),
-              (0.22, 'Each ball\'s moves come in tiers, the pattern a designer would lay coming first. Every rule is '
-                     'hard.', 0.3)]
-        if nno:
-            ss.append((0.3, ('In the first round, ' if nno == 1 else f'In the first {num(nno)} rounds, ')
-                       + 'no state holds every rule. The rules that cannot hold together are named, and the balls of '
-                         'their lanes are offered their whole menus.', 0.3 + 0.1 * nno if k_ok is not None else 0.6))
-        if k_ok is not None:
-            ss.append((0.3 + 0.1 * k_ok, f'In round {sq[k_ok][0]}, a state that holds every rule.', 0.6))
-        s0 = next(iter(G.models[0]['states'].values()), {})
-        ss.append((0.6, 'From it, the start: each bus\'s ends in turn, the costly ends first. Drawn, every lane\'s ends '
-                        f'as the model holds them: {plw(s0.get("crossings", 0), "crossing")}, and '
-                        f'{plw(s0.get("changes", 0), "lane")} changing layer.'))
-        by['model'].says = ss
-        by['model'].cues = [(0.05, 'swell', 0.3)] + [(0.3 + 0.1 * j, 'alert' if q.startswith('no state') else 'chord',
-                                                      0.5 if q.startswith('no state') else 1.0)
-                                                     for j, (_r, q) in enumerate(sq) if 0.3 + 0.1 * j < 0.6] \
-            + [(0.62, 'glide', 0.5, 0.8)]
-    # ---- the search
-    if 'search' in by and film.gsearch is None:
-        t_chk, m_t, line_v, j_pre = v['t_chk'], v['m_t'], v['line_v'], v['j_pre']
-        n_rounds, taken = v['n_rounds'], v['taken']
-        # (the scene's moment of a time on the model's clock: the inverse of its cursor, ease(span(t, .04, .9)) t_chk)
-        grid_ = np.linspace(0, 1, 2001)
-        clock_ = np.array([ease(span(t_, 0.04, 0.9)) * t_chk for t_ in grid_])
-        at_ = lambda tm: float(grid_[min(len(grid_) - 1, int(np.searchsorted(clock_, tm)))])
-        nr_ = sum(int(a_) for a_, _b in n_rounds)
-        tk_ = (sum(int(a_) for a_, _b in taken), sum(int(b_) for _a, b_ in taken))
-        jl_ = max([j for j, tt in enumerate(m_t) if tt <= t_chk] or [0])
-        # (the two values spoken are the search's own, its start's and its last stretch's before the check: the
-        # chart's squares add what the model does not count, which the start's value has not)
-        v0 = G.models[0]['start_value'] if G.models else None
-        v1 = G.models[jl_]['end_value'] if G.models else None
-        by['search'].says = [
-            (0, 'The search. The lanes are cut into stretches, and each round frees a few lanes'
-                + (f', {n_rounds[0][1]} of them,' if n_rounds else '') + ' and the balls near them, holds the rest, and '
-                'solves again.', 0.35),
-            (0.35, f'Each dot is one round\'s best: {num(nr_)} rounds in all'
-                   + (f', and {num(tk_[0])} of the {num(tk_[1])} states they asked for were taken.' if taken else '.'), 0.7),
-            (0.7, ('The state the search holds comes down from ' + f'{v0:,.0f} to {v1:,.0f} vias\' worth. '
-                   if v0 and v1 else '') + 'On the board, the ends that moved since the state before are ringed.')]
-        by['search'].cues = [(0.02, 'swell', 0.3)] \
-            + [(at_(r_['t']), 'tick', 0.6) for r_ in G.rounds if r_['t'] <= t_chk] \
-            + [(at_(tt), 'bell', min(1.0, j / max(1, jl_))) for j, tt in enumerate(m_t) if tt <= t_chk]
-    # ---- the check, the field's lessons, the repair, the check again
-    if 'check' in by and G.verdicts:
-        v1_, f1 = G.verdicts[0], (G.fields[0] if G.fields else None)
-        vd = v1_.get('verdict') or {}
-        ss = [(0, f'Then the check: {spoken_bus(v1_["bus"])}\'s own whole solve, under its strict rules, on the board as the '
-                  'model fanned it out. ' + (f'It finds a plan, in {plw(round(v1_["secs"]), "second")}.' if vd.get('plan')
-                                             else 'It finds none, and its refusal teaches the model.'), 0.25)]
-        items, stuck = v['items'], v['stuck_refs']
-        if f1 is not None:
-            ss.append((0.25, f'The field is laid and measured: {plw(f1.get("drc_field", 0), "design rule violation")}'
-                       + (f', but {plw(len(items), "finding")}: ' + spoken_parts(stuck)
-                          + (' is' if len(set(stuck)) == 1 else ' are') + ' left standing in lanes\' ways out, at the red marks. Each finding is a lesson for the '
-                            'model.' if items and stuck else
-                          f', and {plw(len(items), "finding")}, each a lesson for the model.' if items else
-                          ', and nothing for the model to answer.'), 0.5))
-        if v['j_rep'] is not None:
-            wn = v['why_n']
-            parts_ = [f'{num(wn[k_])} {w_}' for k_, w_ in (('named', 'named'), ('crossed one named', 'crossing one'),
-                                                          ('let go, could not stand with the rest', 'let go'))
-                      if wn.get(k_)]
-            ss.append((0.5, f'The repair holds every lane on the ends it had, but {num(len(v["freed"]))}: '
-                       + ', '.join(parts_) + '.' + (' Its state is dearer than the one before, so those lanes are '
-                                                    'searched again.' if G.dearer else ''), 0.75))
-        later = [('a plan' if (x_.get('verdict') or {}).get('plan') else 'no plan') for x_ in G.verdicts[1:]]
-        if later or G.fields[1:]:
-            ff_ = G.fields[-1] if len(G.fields) > 1 else None
-            ss.append((0.75, 'Checked again, the whole solve finds ' + (later[-1] if later else 'its answer')
-                       + ('; and the field, laid again, ' + ('has no finding and no violation.' if not ff_.get('lessons')
-                                                              and not ff_.get('drc_field') else 'is not clean.')
-                          if ff_ else '.')))
-        by['check'].says = ss
-        by['check'].cues = [(0.03, 'swell', 0.3), (0.06, 'chord' if vd.get('plan') else 'alert', 1.0)] \
-            + ([(0.28, 'alert', 0.5)] if items else []) + [(0.5, 'glide', 0.5, 0.72), (0.76, 'chord', 1.0)]
-    # ---- the field
-    if 'field' in by:
-        fan_ = v['fan_']
-        tie_ = re.findall(r'field ties: (\d+) of the (\d+) pad', G.log)
-        tie_drc = re.findall(r'field ties: .*DRC (\d+)', G.log)
-        by['field'].says = [
-            (0, 'The field: the arrays fanned out exactly as the model chose'
-                + (f', {plw(int(fan_[0]), "track")} and {plw(int(fan_[1]), "via")}' if fan_ else '')
-                + ': the bus lanes\' teeth and berths, the other signals\' escapes, and the plane balls\' drops.', 0.45),
-            (0.45, 'The cap nudge runs with every lane\'s way out held clear: '
-                   f'{plw(len(g.moved_parts), "part")} stand elsewhere than on the board the menus were measured on.',
-             0.65),
-            (0.65, ('Then the field\'s ties: ' + (f'{num(int(tie_[-1][0]))} of the {plw(int(tie_[-1][1]), "pad")} '
-                                                  'on a poured net beneath the parts tied before any lane is planned. '
-                                                  if tie_ else 'the pads on a poured net beneath the parts. '))
-             + (f'Measured again: {plw(int(tie_drc[-1]), "design rule violation")}. ' if tie_drc else '')
-             + 'Every bus is routed on this board.')]
-        by['field'].cues = [(0.05, 'glide', 0.4, 0.4), (0.45, 'slide', 0.5, 0.6), (0.66, 'mark', 0.5), (0.85, 'chord', 1.0)]
-
-
 # ------------------------------------------------------------------------------- the negotiation's scenes
 PHASE_C = {'fanout': (96, 102, 114), 'solve': (205, 209, 216), 'wait': (46, 50, 60), 'loop': (150, 155, 165),
            'lay': (245, 245, 245)}          # (a phase's grey on the negotiation's clock)
@@ -4604,7 +3502,7 @@ def neg_prepare(film):
     N.view = fit_view(NEG_BOARD, (min(xs) - 1.5, min(ys) - 1.5, max(xs) + 1.5, max(ys) + 1.5))
     N.peer_segs = [q for b in N.buses if b != N.me for q in N.copper.get(b, ([], []))[0]]
     N.peer_vias = [q for b in N.buses if b != N.me for q in N.copper.get(b, ([], []))[1]]
-    N.field = {b: [q for q in (film.g.field_segs if film.g else []) if q[6] in N.nets.get(b, ())] for b in N.buses}
+    N.field = {b: [q for q in (film.lat.field_segs if film.lat else []) if q[6] in N.nets.get(b, ())] for b in N.buses}
 
 
 def neg_view(C, film, draw, title, show=None, field=1.0):
@@ -4899,86 +3797,63 @@ def with_peers(film, fn):
     return fn2
 
 
-# =============================================================================== the lattice's ends (GROUP_ENDS_LATTICE=1)
-LAT_SAMPLES = 420           # the shown search's states drawn: sampled evenly over the moments between its tries
+# =============================================================================== the group's ends
+LAT_SAMPLES = 420           # the shown search's states drawn: sampled evenly over the ways its parties took
 LAT_START_SAMPLES = 48      # each start's states, in the starts' scene
-LAT_STAGE = {'first lay': 'the first lay: every lane in turn', 'improve 1': 'passes: each lane laid again',
-             'repair 1': 'repairs: a leg still in pushed through', 'improve 2': 'passes again',
-             'repair 2': 'repairs again', 'pairs': 'pairs with a defect laid together', 'improve 3': 'passes once more'}
+# the search's three parts, each its share of the scene: everybody at once, one owner a place, the whole made cheaper
+LAT_PARTS = (('rounds', 0.4), ('turns', 0.3), ('cheaper', 0.3))
+LAT_PART_OF = {'rounds': 'rounds', 'turns': 'turns', 'go_on': 'turns', 'again': 'cheaper', 'better': 'cheaper', 'apart': 'cheaper'}
+LAT_STAGE = {'rounds': 'everybody takes the cheapest way; what is shared grows dearer',
+             'turns': 'one owner a place: who is put off waits its turn',
+             'again': 'each lane laid again as things stand', 'better': 'the whole made cheaper, the dearest lane first',
+             'apart': 'a via of its own for each that hangs on another\'s copper'}
 
 
-class _LatPlay:
-    """one traced process's events (_LatTrace) replayed: every array's lattice as prepared, every route's points by its
-    serial, and each array's state -- the route each lane and each other net's way stands on -- event by event"""
+class _SearchPlay:
+    """one traced process's events (_SearchTrace) replayed: every part's lattice as prepared, every way's copper by its
+    serial, and the state -- the way each party stands on -- event by event"""
 
     def __init__(self, path):
         self.path = path
         self.ev = [json.loads(ln) for ln in open(path)]
-        self.static, self.body, self.m, self.i = {}, {}, {}, 0
+        # (a way's copper is written with the first event that names it, a part's lattice once: read whole, here)
+        self.body = {e[2]: e[3] for e in self.ev if e[0] == 'P' and len(e) > 3}
+        self.static = {}
+        self.m, self.i = {}, 0
 
     def to(self, j):
         """the state just before event j (the events replayed up to it)"""
         if j < self.i:
-            # (replayed from the first event again: a route's body, kept by its serial, is the same whenever it is read)
-            self.static, self.m, self.i = {}, {}, 0
-        ev, body, m = self.ev, self.body, self.m
-        while self.i < j:
-            e = ev[self.i]
-            self.i += 1
-            k = e[0]
-            if k == 'P':
-                if len(e) > 4:
-                    body[e[3]] = e[4]
-                m[e[1]][e[2]] = e[3]
-            elif k == 'R':
-                m[e[1]].pop(e[2], None)
-            elif k == 'S':
-                for c in e[2]:
-                    if len(c) > 2:
-                        body[c[1]] = c[2]
-                    m[e[1]][c[0]] = c[1]
-                for leg in e[3]:
-                    m[e[1]].pop(leg, None)
-            elif k == 'A':
-                self.static[e[1]] = e[2]
-                m[e[1]] = {}
-
-    def snap(self, aids):
-        return {a: dict(self.m.get(a, {})) for a in aids}
+            self.m, self.i = {}, 0
+        for e in self.ev[self.i:j]:
+            if e[0] == 'P':
+                self.m[e[1]] = e[2]
+            elif e[0] == 'R':
+                self.m.pop(e[1], None)
+            elif e[0] == 'B':
+                self.m = {}
+        self.i = max(self.i, j)
+        return dict(self.m)
 
     def segments(self):
-        """each search these events hold: {start, i0, i1, laid, aids} -- a bus between two arrays: solve_pair's call to
-        its return; a group's (the arrays laid in turn): each start of _solve's, from the one before it up to its
-        START line -- `laid` where its state was another process's, put on the arrays here and measured, not searched"""
-        out, solve_at, pairs_in = [], None, []
+        """each search these events hold: {start, i0, i1, laid, buses, static {part's number: its lattice}} -- `laid`:
+        its state another process's, put on the parts and measured, not searched"""
+        out = []
         for i, e in enumerate(self.ev):
-            if e[0] == 'C' and e[1] == 'solve':
-                solve_at, pairs_in, last = i, [], i
-            elif e[0] == 'C' and e[1] == 'pair':
-                pairs_in.append({'start': e[2], 'i0': i, 'laid': e[3]})
-            elif e[0] == 'C' and e[1] == 'pair_end' and pairs_in and 'i1' not in pairs_in[-1]:
-                pairs_in[-1]['i1'] = i
-                out.append(pairs_in[-1])
-            elif e[0] == 'L' and solve_at is not None and not pairs_in:
-                m = re.match(r'\s+START (\d+) \(', e[1])
-                if m:
-                    out.append({'start': int(m.group(1)), 'i0': last, 'i1': i, 'from': solve_at,
-                                'laid': 'its own process found it' in e[1]})
-                    last = i
-            elif e[0] == 'C' and e[1] == 'solve_end':
-                solve_at = None
-        for s_ in out:
-            a0 = s_.get('from', s_['i0'])
-            s_['aids'] = [e[1] for e in self.ev[a0:s_['i1']] if e[0] == 'A']
+            if e[0] == 'B':
+                out.append({'start': e[1], 'i0': i, 'i1': len(self.ev) - 1, 'laid': e[2], 'buses': e[3], 'static': {}})
+            elif e[0] == 'A' and out:
+                out[-1]['static'][e[1]] = e[2]
+            elif e[0] == 'Z' and out:
+                out[-1]['i1'] = i
         return out
 
 
-def _lat_boxes(statics, box=None):
-    """a magnifier for each array in the board's panel: the first (the source) on the left half, the rest on the right
-    in the columns that draw them largest -- each box's view its lattice and a margin (fit_view)"""
-    x0, y0, x1, y1 = box or BOARD
-    n = len(statics)
-    ext = [(s['ni'] * s['hx'], s['nj'] * s['hy']) for s in statics]
+def _lat_boxes(ext):
+    """a magnifier for each part (`ext`: its width and height as drawn) in the board's panel: the first (the source) on
+    the left half, the rest on the right in the columns that draw them largest"""
+    x0, y0, x1, y1 = BOARD
+    n = len(ext)
     if n == 1:
         return [(x0, y0, x1, y1)]
     half = (x0 + x1) / 2
@@ -5000,278 +3875,190 @@ def _lat_boxes(statics, box=None):
     return out
 
 
-def _lat_side(lat, st, i, j):
-    """the side of the array, as the film draws it (its frame may be the board's turned), a point of its edge is on"""
-    cx, cy = lat.pt(st, (st['ni'] - 1) / 2, (st['nj'] - 1) / 2)
-    x, y = lat.pt(st, i, j)
-    hx_, hy_ = (lat.pt(st, st['ni'] - 1, 0)[0] - lat.pt(st, 0, 0)[0], lat.pt(st, 0, st['nj'] - 1)[1] - lat.pt(st, 0, 0)[1])
-    ex_ = max(abs(hx_), abs(lat.pt(st, 0, st['nj'] - 1)[0] - lat.pt(st, 0, 0)[0])) / 2 or 1.0
-    ey_ = max(abs(hy_), abs(lat.pt(st, st['ni'] - 1, 0)[1] - lat.pt(st, 0, 0)[1])) / 2 or 1.0
-    dx, dy = (x - cx) / ex_, (y - cy) / ey_
-    return ('right' if dx > 0 else 'left') if abs(dx) >= abs(dy) else ('bottom' if dy > 0 else 'top')
-
-
 def lattice_prep(film):
-    """the lattice's ends made ready for drawing, in the bench's frame: each array's lattice, the search the film follows
-    (the chosen start's, in its own process: the state the field was laid from, or laid again from) sampled between its
-    tries, every start's search sampled for the starts' scene, an example of each thing the search refuses, and the
-    field as laid -- the states all the search's own (the re-run's trace, which reproduced the run's group.json, its
-    field's copper and its starts' worths), the numbers the run's own record's"""
+    """the group's ends made ready for drawing, in the bench's frame: each part's lattice, the search the film follows
+    (the chosen start's, in its own process: the state the field was laid from, or laid again from) sampled part by
+    part, every start's search sampled for the starts' scene, one placing that put others off, and the field as laid
+    -- the states all the search's own (the re-run's trace, which reproduced the run's group.json, its field's copper
+    and its starts' worths), the numbers the run's own record's"""
     G, Lt = film.S.G, film.S.Lt
     lat = Story()
-    lat.T, lat.G = Lt, G
+    lat.G = G
     tb = G.tb
     lat.TW = float(film.rules.get('TW', 0.1))
     lat.VD = float(film.rules.get('via', 0.25))
-    files = {int(re.search(r'start(\d+)\.jsonl$', f).group(1)): os.path.join(Lt['dir'], f) for f in Lt['start_files']}
-    plays = {p: _LatPlay(f) for p, f in files.items()}
-    main = _LatPlay(os.path.join(Lt['dir'], Lt['main']))
-    lat.plays, lat.main = plays, main
 
     def pt(st, i, j):
-        return tb((st['x0'] + i * st['hx'], st['y0'] + j * st['hy']))
+        return tb((st['X'][i], st['Y'][j]))
     lat.pt = pt
-    lat.geo = {}
+    geo_ = {}
 
-    def geo(play, st, rid):
-        """a route as drawn: its pieces (x0, y0, x1, y1, width, layer), its via, its points (layer, (x, y))"""
-        k = (id(play), rid)
-        g_ = lat.geo.get(k)
-        if g_ is None:
-            body = play.body[rid]
-            P, lay = body[0], st['layers']
-            pts = [(lay[P[q]], pt(st, P[q + 1], P[q + 2])) for q in range(0, len(P), 3)]
-            segs = [(a[0], a[1], b[0], b[1], lat.TW, L1) for (L1, a), (L2, b) in zip(pts, pts[1:]) if L1 == L2 and a != b]
-            g_ = lat.geo[k] = (segs, pt(st, *body[1]) if body[1] else None, pts)
-        return g_
-    lat.geo_of = geo
+    def geo(play, seg, rid, a):
+        """[(leg, its pieces (x0, y0, x1, y1, width, layer), its via, its points (layer, (x, y)))] of way `rid` on
+        part a: a lane's points in turn from its ball; any other party's joined where they are neighbours"""
+        k = (id(play), rid, a)
+        if k not in geo_:
+            st, got = seg['static'][a], []
+            lay = st['layers']
+            for a_, leg, P, via in play.body[rid]:
+                if a_ != a:
+                    continue
+                q = [(lay[P[n]] if P[n] >= 0 else None, P[n + 1], P[n + 2]) for n in range(0, len(P), 3)]
+                own = not leg.startswith('#')
+                segs = []
+                for (L1, i1, j1), (L2, i2, j2) in zip(q, q[1:]):
+                    if L1 == L2 and L1 and (i1, j1) != (i2, j2) and (own or max(abs(i1 - i2), abs(j1 - j2)) <= 1):
+                        segs.append((*pt(st, i1, j1), *pt(st, i2, j2), lat.TW, L1))
+                got.append((leg, segs, pt(st, *via) if via else None, [(L, pt(st, i, j)) for L, i, j in q]))
+            geo_[k] = got
+        return geo_[k]
+    lat.geo = geo
     # ---- every start's search, in the process that searched it
     lat.starts = {}
-    for p, pl_ in plays.items():
-        for s_ in pl_.segments():
+    for f in Lt['start_files']:
+        play = _SearchPlay(os.path.join(Lt['dir'], f))
+        for s_ in play.segments():
             if not s_['laid']:
-                s_['proc'] = p
-                lat.starts[s_['start']] = (pl_, s_)
-    chosen = G.chosen if G.chosen in lat.starts else (min(lat.starts) if lat.starts else None)
-    lat.chosen = chosen
-    if chosen is None:
+                lat.starts[s_['start']] = (play, s_)
+    if not lat.starts:
         return None
-    play, seg = lat.starts[chosen]
-    lat.play, lat.seg = play, seg
-    ev = play.ev
-    # ---- the search followed: its moments between tries (each top-level lane laid again: the state the caller kept)
-    i0, i1 = seg['i0'], seg['i1']
-    marks = [j for j in range(i0, i1) if ev[j][0] == 'D'] + [i1]
-    pick = sorted({marks[int(round(q * (len(marks) - 1) / (LAT_SAMPLES - 1)))] for q in range(LAT_SAMPLES)}) \
-        if len(marks) > LAT_SAMPLES else marks
-    play.to(i0)
-    lat.aids = list(seg['aids'])
-    single = any(ev[j][0] == 'C' and ev[j][1] == 'pair' for j in range(i0, i1 + 1))
-    lat.single = single
-    # (what each moment shows beside the state: the stage, the lane about to be tried, the worth the search read of the
-    # state as it stood -- each array's own est, summed -- its refusals so far)
-    why_at = {}
-    nxt = None
-    for j in range(i1, i0 - 1, -1):
-        e = ev[j]
-        if e[0] == 'C' and e[1] == 'why':
-            nxt = e[2]
-        why_at[j] = nxt
-    lat.samples = []
-    worth, cur_a, cur_e, n_x, n_xc, n_n, n_d, n_pass, again_ = {}, None, None, 0, 0, 0, 0, 0, False
-    last_e = None
-    pk = set(pick)
-    tot = None
-    tots = []
-    surf = None
-    for j in range(i0, i1 + 1):
-        e = ev[j]
-        k = e[0]
-        if j in pk:
-            play.to(j)
-            if single:
-                stage = LAT_STAGE.get(why_at.get(j), why_at.get(j) or 'the last repairs')
-            else:
-                R_ = play.static.get(cur_a)
-                stage = ((f'{R_["ref"]}, ' + ('the source' if cur_e == 0 else 'a destination')
-                          + (': the arrays in turn again' if again_ else '')) if R_ else 'the lanes laid')
-            lat.samples.append({'j': j, 'state': play.snap(lat.aids), 'stage': stage,
-                                'leg': e[1] if k == 'D' else None, 'aid': cur_a,
-                                # (a bus between two arrays: the pair's worth; a group's: the worth of the array
-                                # being laid, as its own search reads it -- the group's whole is measured once a
-                                # start ends, and the START line has it)
-                                'worth': (worth.get(0) if single else worth.get(cur_a)),
-                                'refused': n_x, 'cut': n_xc, 'noway': n_n, 'tried': n_d, 'pass': n_pass, 'total': tot})
-        if k == 'E':
-            last_e = e[1:]
-            if j + 1 <= i1 and ev[j + 1][0] == 'D':
-                worth[cur_a if not single else 0] = last_e
-        elif k == 'D':
-            n_d += 1
-        elif k == 'X':
-            n_x += 1
-            n_xc += 1 if e[2] else 0
-        elif k == 'N':
-            n_n += 1
-        elif k == 'T':
-            tot = e[1:]
-            tots.append(tot)
-            n_pass += 1
-        elif k == 'C' and e[1] == 'array':
-            if not e[5] and not e[6]:
-                cur_a, cur_e = e[2], e[3]
-        elif k == 'C' and e[1] == 'again':
-            again_ = True
-        elif k == 'SURF':
-            surf = e
-    lat.tots = tots
-    play.to(i1)
-    lat.final = play.snap(lat.aids)
-    lat.static = {a: play.static[a] for a in lat.aids}
-    lat.refs = [lat.static[a]['ref'] for a in lat.aids]
-    lat.worth_end = G.starts.get(chosen) or (seg.get('worth'))
-    # (the exact surface: every way out on the pads' layer it was offered, and the ones it took)
-    lat.surf = None
-    if surf is not None:
-        ways = []
-        for leg, k_, P, took in surf[3]:
-            a = surf[1][k_]
-            st = lat.static.get(a)
-            if st is None:
-                continue
-            pts = [(st['layers'][P[q]], pt(st, P[q + 1], P[q + 2])) for q in range(0, len(P), 3)]
-            ways.append((a, leg, [(p[0], p[1], q[0], q[1], lat.TW, L1) for (L1, p), (L2, q) in zip(pts, pts[1:])
-                                  if L1 == L2], took))
-        lat.surf = {'status': surf[2], 'ways': ways, 'took': sorted({w[1] for w in ways if w[3]}),
-                    'n': len(ways)}
-    # ---- the views: each array's lattice and a margin, in a magnifier of its own
-    lat.boxes = _lat_boxes([lat.static[a] for a in lat.aids])
-    lat.views = {}
-    for a, box in zip(lat.aids, lat.boxes):
-        st = lat.static[a]
-        c = [pt(st, i, j) for i in (0, st['ni'] - 1) for j in (0, st['nj'] - 1)]
-        mg = 1.2 * max(st['hx'], st['hy'])
-        v = (min(q[0] for q in c) - mg, min(q[1] for q in c) - mg, max(q[0] for q in c) + mg, max(q[1] for q in c) + mg)
-        lat.views[a] = fit_view(box, v)
-    # ---- the starts: each one's search sampled, its source array's states
-    lat.start_samples = {}
-    for s_, (pl_, sg_) in sorted(lat.starts.items()):
-        a0 = sg_['aids'][0] if sg_['aids'] else None
-        mk = [j for j in range(sg_['i0'], sg_['i1']) if pl_.ev[j][0] == 'D'] + [sg_['i1']]
-        pk_ = sorted({mk[int(round(q * (len(mk) - 1) / (LAT_START_SAMPLES - 1)))] for q in range(LAT_START_SAMPLES)}) \
-            if len(mk) > LAT_START_SAMPLES else mk
-        out_ = []
-        for j in pk_:
-            pl_.to(j)
-            out_.append(pl_.snap([a0])[a0])
-        lat.start_samples[s_] = {'aid': a0, 'static': pl_.static.get(a0), 'states': out_, 'proc': sg_['proc'],
-                                 'n': len(mk), 'play': pl_}
-    # (each process's starts in turn, as it searched them: a start's share of its process's time, by its tries)
-    lat.proc_starts = collections.defaultdict(list)
-    for s_, v in sorted(lat.start_samples.items(), key=lambda kv: (kv[1]['proc'], lat.starts[kv[0]][1]['i0'])):
-        lat.proc_starts[v['proc']].append(s_)
-    # (the bus the film follows -- the group's featured bus, featured_bus -- among the group's: its legs are KEY:NET,
-    # KEY its destination as group.json names it; a lone bus's legs are its own. And the nets of its lanes its ends
-    # make cross another, each with how many: the film's own solve's crossing pairs)
+    lat.chosen = chosen = G.chosen if G.chosen in lat.starts else min(lat.starts)
+    play, seg = lat.play, lat.seg = lat.starts[chosen]
+    ev, i0, i1 = play.ev, seg['i0'], seg['i1']
+    lat.static = seg['static']
+    lat.aids = list(lat.static)
+    # (the bus the film follows -- the group's featured bus, featured_bus -- among the group's. And the nets of its
+    # lanes its ends make cross another, each with how many: the film's own solve's crossing pairs)
+    bus_of = {l_: b for b, ls in seg['buses'].items() for l_ in ls}
     bkey = (film.S.dest or '').replace('+', '_')
-    lat.mine = lambda leg: ':' not in str(leg) or str(leg).split(':')[0] == bkey               # noqa: E731
+    lat.lanes = set(bus_of)
+    lat.mine = lambda leg: leg in bus_of and (len(seg['buses']) == 1 or bus_of[leg] == bkey)               # noqa: E731
     lat.crossing = collections.Counter(n_ for pr in (film.S.T.get('windows') or {}) for ln_ in str(pr).split('|')
                                        for n_ in film.S.legs.get(ln_, [ln_]))
-    # ---- what it refuses, an example each, from the search followed: a change the gate took back for the supply ball
-    # it would have cut off -- the lane, the ball -- and one it took back for a kept via site it would have taken; the
-    # followed bus's own where it has one
-    found = {}
-    for j in range(i0, i1):
+    # ---- the search followed: the moments a party has just taken a way, part by part, each part its share of them
+    marks, how, stage, stand, cost = collections.defaultdict(list), {}, 'rounds', [0, 0, 0], None
+    n_place, n_off, times, tried = 0, 0, collections.Counter(), 0
+    costs = []
+    for j in range(i0, i1 + 1):
         e = ev[j]
-        if e[0] != 'X':
+        if e[0] == 'C':
+            stage = e[1] if e[1] in LAT_STAGE else stage
+        elif e[0] == 'N':
+            stand = e[1:]
+        elif e[0] == 'V':
+            cost, tried = e[1], tried + (stage == 'better')
+            costs.append(e[1])
+        elif e[0] == 'D':
+            n_place, n_off = n_place + 1, n_off + len(e[2])
+            times[e[1]] += 1
+        # (in the turns a placing: what stands put on again as they begin is no way taken)
+        if e[0] == ('D' if LAT_PART_OF[stage] == 'turns' else 'P'):
+            marks[LAT_PART_OF[stage]].append(j + 1)
+            how[j + 1] = {'stage': stage, 'party': e[1], 'stand': stand, 'cost': cost, 'placings': n_place}
+    lat.n_place, lat.n_off, lat.costs = n_place, n_off, costs
+    lat.hardest = times.most_common(1)[0] if times else None
+    # (the counts first drawn are the first it read, not the nothing before them)
+    first = next((e[1:] for e in ev[i0:i1] if e[0] == 'N'), stand)
+    lat.samples, lat.parts, at = [], [], 0.0
+    whole = sum(w_ for nm, w_ in LAT_PARTS if marks[nm])
+    for nm, w_ in LAT_PARTS:
+        mk = marks[nm]
+        if not mk:
             continue
-        pj = next((q for q in range(j - 1, i0, -1) if ev[q][0] == 'P' and ev[q][1] == e[1]), None)
-        if pj is None or str(ev[pj][2]).startswith(('#', 'x#')):
+        n_ = max(2, int(LAT_SAMPLES * w_ / whole))
+        pick = sorted({mk[int(round(q * (len(mk) - 1) / (n_ - 1)))] for q in range(n_)}) if len(mk) > n_ else mk
+        k0 = len(lat.samples)
+        for j in pick:
+            h = how[j]
+            lat.samples.append(dict(h, state=play.to(j), stand=h['stand'] if any(h['stand']) else first))
+        lat.parts.append((nm, at, at + w_ / whole, k0, len(lat.samples)))
+        at += w_ / whole
+    lat.final = play.to(i1)
+    last = next((e[1:] for e in reversed(ev[i0:i1]) if e[0] == 'N'), stand)
+    if lat.samples:
+        lat.samples.append({'stage': lat.samples[-1]['stage'], 'party': None, 'state': lat.final, 'stand': last,
+                            'cost': costs[-1] if costs else None, 'placings': n_place})
+        nm, t0, t1, k0, _k1 = lat.parts[-1]
+        lat.parts[-1] = (nm, t0, t1, k0, len(lat.samples))
+    lat.worth_end = G.starts.get(chosen)
+    # ---- the views: each part's lattice and a margin, in a magnifier of its own
+    corners = lambda st: [pt(st, i, j) for i in (0, -1) for j in (0, -1)]                    # noqa: E731
+    lat.boxes = _lat_boxes([tuple(max(v) - min(v) for v in zip(*corners(lat.static[a]))) for a in lat.aids])
+
+    def view(st, box):
+        c = corners(st)
+        mg = 0.6 * max(st['ptx'], st['pty'])
+        return fit_view(box, (min(q[0] for q in c) - mg, min(q[1] for q in c) - mg, max(q[0] for q in c) + mg,
+                              max(q[1] for q in c) + mg))
+    lat.view = view
+    lat.views = {a: view(lat.static[a], box) for a, box in zip(lat.aids, lat.boxes)}
+    # ---- the starts: each one's search sampled, its source's states
+    lat.start_samples = {}
+    for s_, (pl_, sg_) in sorted(lat.starts.items()):
+        mk = [j + 1 for j in range(sg_['i0'], sg_['i1']) if pl_.ev[j][0] == 'P'] or [sg_['i1']]
+        pk_ = sorted({mk[int(round(q * (len(mk) - 1) / (LAT_START_SAMPLES - 1)))] for q in range(LAT_START_SAMPLES)}) \
+            if len(mk) > LAT_START_SAMPLES else mk
+        lat.start_samples[s_] = {'aid': next(iter(sg_['static'])), 'seg': sg_, 'play': pl_,
+                                 'states': [pl_.to(j) for j in pk_] + [pl_.to(sg_['i1'])]}
+    # ---- a placing that put others off: the lane that took its way, the lanes it put off, the state before, and the
+    # first in which each of them has a way again -- the followed bus's own where there is one, few put off, near the
+    # middle of the turns
+    lat.turn = None
+    ds = [j for j in range(i0, i1) if ev[j][0] == 'D' and ev[j][1] in lat.lanes and ev[j][2]]
+    best = None
+    for n_, j in enumerate(ds):
+        k, put = ev[j][1], [o for o in ev[j][2] if o in lat.lanes]
+        if not put or len(put) < len(ev[j][2]):
             continue
-        k_ = ('cut' if e[2] else 'site', lat.mine(ev[pj][2]))
-        if k_ in found:
-            continue
-        play.to(j)
-        found[k_] = {'j': j, 'aid': e[1], 'leg': ev[pj][2], 'rid': ev[pj][3], 'state': play.snap([e[1]])[e[1]]}
-        if e[2]:
-            found[k_]['cut'] = [tuple(b) for b in e[2]]
-        if ('cut', True) in found and ('site', True) in found:
-            break
-    lat.ex_cut = found.get(('cut', True)) or found.get(('cut', False))
-    lat.ex_site = found.get(('site', True)) or found.get(('site', False))
-    n_ = lat.samples[-1] if lat.samples else {}
-    lat.n_refused, lat.n_cut, lat.n_noway, lat.n_tried = n_.get('refused', 0), n_.get('cut', 0), n_.get('noway', 0), n_.get('tried', 0)
-    lat.noway_legs = len({ev[j][2] for j in range(i0, i1) if ev[j][0] == 'N'})
-    # (the console of the search followed: its own lines, as it printed them -- room, fronts, by pass)
-    lat.console = [ev[j][1] for j in range(i0, i1 + 1) if ev[j][0] == 'L']
-    for j in range(i1, min(len(ev), i1 + 200)):
-        if ev[j][0] == 'L':
-            lat.console.append(ev[j][1])
-        if ev[j][0] == 'C' and ev[j][1] in ('pair', 'solve_end'):
-            break
-    lat.by_pass = {}
-    for ln in lat.console:
-        m = re.match(r'\s+(\S+): (\d+) legs of \d+ bus\(es\); \(must-not-be, vias, same-layer crossings\) by pass: (.*)$', ln)
-        if m:
-            lat.by_pass.setdefault(m.group(1), []).append([tuple(float(x) for x in g_.split(','))
-                                                            for g_ in re.findall(r'\(([^)]*)\)', m.group(3))])
+        c_ = (not all(map(lat.mine, [k] + put)), len(put), abs(n_ - len(ds) / 2))
+        if best is None or c_ < best[0]:
+            best = (c_, j, k, put)
+    if best is not None:
+        _c, j, k, put = best
+        # (back over the events of this placing alone: its own way, and the ones it put off)
+        j0 = j
+        while j0 > i0 and ev[j0 - 1][0] in 'PR' and ev[j0 - 1][1] in {k, *put}:
+            j0 -= 1
+        again = next((q for q in range(j + 1, i1) if all(o in play.to(q) for o in put)), None)
+        before, after = play.to(j0), play.to(j + 1)
+        if again is not None and all(o in before for o in put):
+            lat.turn = {'lane': k, 'put': put, 'before': before, 'after': after, 'again': play.to(again)}
     # ---- the worked example: a lane of the followed bus, in the search's last state, that leaves the source through a
     # via onto another layer -- one its ends make cross another lane, where any does
     a_s = lat.aids[0]
     st_s = lat.static[a_s]
     cand = []
-    for leg, rid in lat.final[a_s].items():
-        if str(leg).startswith(('#', 'x#')) or not lat.mine(leg):
-            continue
-        body = play.body.get(rid)
-        if not body or not body[1]:
-            continue
-        L_x = st_s['layers'][body[0][-3]]
-        if L_x == st_s['pad_layer']:
-            continue
-        lays_ = [st_s['layers'][body[0][q]] for q in range(0, len(body[0]), 3)]
-        n_top, n_in = sum(1 for L_ in lays_ if L_ == st_s['pad_layer']), sum(1 for L_ in lays_ if L_ == L_x)
-        cand.append(((not lat.crossing.get(str(leg).split(':')[-1]), not (n_top >= 3 and n_in >= 4)),
-                     len(body[0]) // 3, str(leg), rid))
-    cand.sort()
-    cand = [c[1:] for c in cand if c[0] == cand[0][0]]   # (crossing, both runs to be seen: the best such, where any are)
-    nx_most = max((lat.crossing.get(c[1].split(':')[-1], 0) for c in cand), default=0)
-    cand = [c for c in cand if lat.crossing.get(c[1].split(':')[-1], 0) == nx_most]   # (...those crossing the most)
+    for k, rid in lat.final.items():
+        for leg, segs, via, pts in geo(play, seg, rid, a_s):
+            if not lat.mine(leg) or via is None or not pts or pts[-1][0] in (None, st_s['pad_layer']):
+                continue
+            n_top, n_in = sum(1 for L_, _p in pts if L_ == st_s['pad_layer']), sum(1 for L_, _p in pts if L_ == pts[-1][0])
+            cand.append((-lat.crossing.get(leg, 0), not (n_top >= 3 and n_in >= 4), len(pts), leg, rid))
     lat.example = None
     if cand:
-        n0, leg, rid = cand[(3 * len(cand)) // 4]
-        segs, via, pts = geo(play, st_s, rid)
-        P = play.body[rid][0]
-        face = _lat_side(lat, st_s, P[-2], P[-1])
-        other = None
-        for a in lat.aids[1:]:
-            r2 = lat.final[a].get(leg)
-            if r2 is not None:
-                st2 = lat.static[a]
-                s2, v2, p2 = geo(play, st2, r2)
-                P2 = play.body[r2][0]
-                f2 = _lat_side(lat, st2, P2[-2], P2[-1])
-                other = {'aid': a, 'segs': s2, 'via': v2, 'pts': p2, 'layer': st2['layers'][P2[-3]], 'face': f2,
-                         'ref': st2['ref']}
-        nm_ = str(leg).split(':')[-1]
-        pad_ = next((b[0] for b in st_s['balls'] if (b[1], b[2]) == (P[1], P[2])), None)
-        # (...and the lanes its ends make it cross, as the search left them at each array: drawn thin beside it)
+        cand.sort()
+        cand = [c for c in cand if c[:2] == cand[0][:2]]
+        leg, rid = cand[(3 * len(cand)) // 4][3:]
+
+        def end_on(a, rid_, leg_):
+            """a lane's way out on part a: {its pieces, via, points, the layer it leaves on, the side it leaves by}"""
+            st = lat.static[a]
+            for g_, segs, via, pts in geo(play, seg, rid_, a):
+                if g_ == leg_ and pts:
+                    return {'aid': a, 'segs': segs, 'via': via, 'pts': pts, 'layer': pts[-1][0],
+                            'face': _lat_side(lat, st, pts[-1][1]), 'ref': st['ref']}
+            return None
+        other = next((e_ for a in lat.aids[1:] for e_ in [end_on(a, rid, leg)] if e_), None)
+        # (...and the lanes its ends make it cross, as the search left them at each part: drawn thin beside it)
         lane_of = {n_: ln_ for ln_, legs_ in film.S.legs.items() for n_ in legs_}
-        me_ = lane_of.get(nm_, nm_)
+        me_ = lane_of.get(leg, leg)
         xl_ = sorted({o_ for pr in (film.S.T.get('windows') or {}) for o_ in str(pr).split('|')
                       if me_ in str(pr).split('|') and o_ != me_})
-        across = []
-        for o_ in xl_[:3]:
-            for n_ in film.S.legs.get(o_, [o_]):
-                k_ = n_ if ':' not in str(leg) else f'{str(leg).split(":")[0]}:{n_}'
-                for a in lat.aids:
-                    r_ = lat.final[a].get(k_)
-                    if r_ is not None and play.body.get(r_):
-                        s3, v3, p3 = geo(play, lat.static[a], r_)
-                        across.append({'aid': a, 'segs': s3, 'via': v3, 'pts': p3})
-        lat.example = {'leg': nm_, 'segs': segs, 'via': via, 'pts': pts, 'layer': st_s['layers'][P[-3]], 'face': face,
-                       'layer0': st_s['layers'][P[0]], 'crosses': len(xl_), 'across': across,
-                       'pad': pad_, 'other': other, 'n': len(P) // 3}
+        rid_of = {g_[0]: rid_ for rid_ in lat.final.values() for a in lat.aids for g_ in geo(play, seg, rid_, a)}
+        across = [e_ for o_ in xl_[:3] for n_ in film.S.legs.get(o_, [o_]) if n_ in rid_of
+                  for a in lat.aids for e_ in [end_on(a, rid_of[n_], n_)] if e_]
+        ex = end_on(a_s, rid, leg)
+        lat.example = dict(ex, leg=leg, layer0=ex['pts'][0][0], crosses=len(xl_), across=across, other=other)
     # ---- the field as laid (shared_field.kicad_pcb over prepared.kicad_pcb), in the bench's frame
     lat.field_segs, lat.field_vias = [], []
     if G.field is not None and G.prep is not None:
@@ -5284,55 +4071,42 @@ def lattice_prep(film):
             lat.field_segs.append((a[0], a[1], b[0], b[1], s[4], s[5], s[6]))
         for v in minus(fv, pv, vkey):
             lat.field_vias.append((*tb(v[:2]), v[2], v[3]))
-    # (the pads the field walled in, each a site left to its own net: where they stand)
-    lat.walled = []
-    for w_ in G.walled:
-        fp_ = (G.prep.footprints.get(w_['ref']) if G.prep is not None else None)
-        pd_ = next((p for p in fp_.pads if p.pad_number == w_['pad']), None) if fp_ else None
-        at_ = tb((pd_.global_x, pd_.global_y)) if pd_ else None
-        # (the array it stands in: the one whose lattice's centre is nearest)
-        in_ = None
-        if at_ is not None:
-            in_ = min(lat.aids, key=lambda a: math.dist(at_, pt(lat.static[a], (lat.static[a]['ni'] - 1) / 2,
-                                                                 (lat.static[a]['nj'] - 1) / 2)))
-        lat.walled.append(dict(w_, at=at_, aid=in_, sites_b=[tb(s_) for s_ in w_['sites']]))
-    w_last = next((s_['worth'] for s_ in reversed(lat.samples) if s_['worth']), None)
-    print(f'whole_movie: the lattice\'s search followed -- start {chosen} (process {seg["proc"]}), '
-          f'{len(lat.samples)} states drawn of {lat.n_tried:,} lanes tried; its worth as the search last read it '
-          f'{[round(v, 2) for v in w_last] if w_last else None}, the run\'s {[round(v, 2) for v in (lat.worth_end or [])[:3]]}; '
-          f'{lat.n_refused:,} changes the gate took back ({lat.n_cut:,} for a ball cut off), '
-          f'{lat.n_noway:,} tries with no way out; example lane {(lat.example or {}).get("leg")}')
+    print(f'whole_movie: the ends\' search followed -- start {chosen}, {len(lat.samples)} states drawn of '
+          f'{sum(map(len, marks.values())):,} ways taken; {n_place:,} placings, {n_off:,} put off; the whole '
+          + (f'{costs[0]:.1f} -> {costs[-1]:.1f}' if costs else 'not read') + f'; its worth {(lat.worth_end or [])[:3]}; '
+          f'example lane {(lat.example or {}).get("leg")}, placing {(lat.turn or {}).get("lane")}')
     return lat
 
 
-def _lat_balls(d, Z, s, st, lat, a=1.0, kinds=('bus', 'supply', 'plane', 'other'), hl=None):
-    """an array's balls by their kind's shape: a bus ball a ring, another signal's a thin ring, a supply ball a dot"""
-    r = 0.36 * min(st['hx'], st['hy']) / 0.4
-    for pad, i, j, _n, kind in st['balls']:
+def _lat_side(lat, st, p):
+    """the side of a part's lattice, as the film draws it (its frame may be the board's turned), a point of its edge is
+    on"""
+    c = [lat.pt(st, i, j) for i in (0, -1) for j in (0, -1)]
+    x0, x1, y0, y1 = min(q[0] for q in c), max(q[0] for q in c), min(q[1] for q in c), max(q[1] for q in c)
+    dx, dy = (2 * p[0] - x0 - x1) / ((x1 - x0) or 1.0), (2 * p[1] - y0 - y1) / ((y1 - y0) or 1.0)
+    return ('right' if dx > 0 else 'left') if abs(dx) >= abs(dy) else ('bottom' if dy > 0 else 'top')
+
+
+def _lat_balls(d, Z, s, st, lat, a=1.0, kinds=('bus', 'supply', 'plane', 'other')):
+    """a part's balls by their kind's shape: a bus ball a ring, another signal's a thin ring, a supply ball a dot"""
+    r = 0.45 * min(st['ptx'], st['pty'])
+    for _pad, i, j, _n, kind in st['balls']:
         if kind not in kinds or a < 0.02:
             continue
         x, y = lat.pt(st, i, j)
         k = 'plane' if kind in ('supply', 'plane') else kind
-        _ballmark(d, Z, s, x, y, k, mix(BODY, GBALL[k], a * (1.0 if not hl or pad in hl else 0.3)), r)
+        _ballmark(d, Z, s, x, y, k, mix(BODY, GBALL[k], a), r)
 
 
-def _lat_state(d, Z, s, lat, play, st, state, a=1.0, others=0.45, hl=None, dim=None, only=None):
-    """an array's state: every other net's way, faint and thin, then every lane in its layers' colours, its via a ring;
-    `hl` lanes drawn wider, the rest at `dim`; `only` the lanes drawn"""
+def _lat_state(d, Z, s, lat, play, seg, aid, state, a=1.0, others=0.45, hl=(), dim=None):
+    """a state on part `aid`: every other party's copper, faint and thin, then every lane in its layers' colours, its
+    via a ring; the parties `hl` drawn wider, the rest at `dim`"""
     ob, ov, bs, bv, hs, hv = [], [], [], [], [], []
-    for leg, rid in state.items():
-        if only is not None and leg not in only:
-            continue
-        segs, via, _p = lat.geo_of(play, st, rid)
-        if str(leg).startswith(('#', 'x#')):
-            ob += segs
-            ov += [via] if via else []
-        elif hl and leg in hl:
-            hs += segs
-            hv += [via] if via else []
-        else:
-            bs += segs
-            bv += [via] if via else []
+    for k, rid in state.items():
+        for leg, segs, via, _p in lat.geo(play, seg, rid, aid):
+            to = (hs, hv) if k in hl else (ob, ov) if leg.startswith('#') else (bs, bv)
+            to[0].extend(segs)
+            to[1].extend([via] if via else [])
     w_ = max(1.0, lat.TW * s / SS)
     if others:
         _mdraw(d, Z, s, ob, ov, a * others, w_px=max(1.0, 0.6 * w_), via_d=lat.VD * 0.8)
@@ -5341,12 +4115,11 @@ def _lat_state(d, Z, s, lat, play, st, state, a=1.0, others=0.45, hl=None, dim=N
         _mdraw(d, Z, s, hs, hv, a, w_px=1.8 * w_, via_d=lat.VD * 1.1, via_col=(255, 255, 255))
 
 
-def _lat_view(C, film, lat, draw_fn, title=lambda st: st['ref'], aids=None, views=None):
-    """each array of the search followed in its magnifier: draw_fn(d, Z, s, aid, static) -- at its whole lattice, or
+def _lat_view(C, film, lat, draw_fn, title=lambda st: st['ref'], views=None):
+    """each part of the search followed in its magnifier: draw_fn(d, Z, s, aid, static) -- at its whole lattice, or
     at views[aid]"""
     C.rect(BOARD, fill=BG)
-    for a in (aids or lat.aids):
-        box = lat.boxes[lat.aids.index(a)]
+    for a, box in zip(lat.aids, lat.boxes):
         st = lat.static[a]
         magnify(C, film, box, (views or {}).get(a, lat.views[a]),
                 lambda d, Z, s, a=a, st=st: draw_fn(d, Z, s, a, st), title(st), frame=False)
@@ -5368,23 +4141,29 @@ def _lat_zoom(lat, a, pts, f):
 
 
 def lattice_scenes(film, sc):
-    """THE LATTICE'S ENDS (GROUP_ENDS_LATTICE=1, lattice_group.solve), appended to sc, before the bus's own run: what the
-    lattice is, the starts searched side by side and the best chosen, the chosen start's search as it ran, what it
-    refuses, and the field it hands on. Every state drawn is the search's own -- the re-run's trace (_trace_lattice,
-    through group_ends.py as the step ran it, its outputs compared with the run's) -- and every number is read from
-    the run's record (group.log, starts/, group.json) or that trace; what neither holds is not drawn"""
+    """THE GROUP'S ENDS (group_ends.py, lattice_group.solve), appended to sc, before the bus's own run: what the lattice
+    is, the starts searched side by side and the best chosen, the chosen start's search as it ran, one placing of it
+    that put another lane off, and the field it hands on. Every state drawn is the search's own -- the re-run's trace
+    (_trace_lattice, its outputs compared with the run's) -- and every number is read from the run's record (group.log,
+    starts/, group.json) or that trace; what neither holds is not drawn"""
     G, lat = film.S.G, film.lat
-    play = lat.play
+    play, seg = lat.play, lat.seg
     a_s = lat.aids[0]
     st_s = lat.static[a_s]
     plw = lambda n, one, many=None: f'{n:,} {one if n == 1 else (many or one + "s")}'      # noqa: E731
     fmt = lambda v: f'{v:,.1f}'.rstrip('0').rstrip('.') if isinstance(v, float) else f'{v:,}'  # noqa: E731
-    pts_n = st_s['ni'] * st_s['nj']
+    pts_n = len(st_s['X']) * len(st_s['Y'])
     free_n = len(st_s['free'].get(st_s['pad_layer'], ()))
     sites_n = len(st_s['site_ok'])
     pitch = st_s['ptx']
+    # (the lattice's lines to a ball pitch: the ones between two balls)
+    steps_ = sorted(b - a for a, b in zip(st_s['X'], st_s['X'][1:]))
+    between_ = max(1, int(round(pitch / steps_[len(steps_) // 2])) - 1) if steps_ else 1
     ex = lat.example
     W_C = (255, 255, 255)
+
+    def ring(d, x, y, rr, w=3):
+        d.ellipse([x - rr, y - rr, x + rr, y + rr], outline=W_C, width=w * SS)
 
     # ------------------------------------------------------------------ the lattice
     def lattice(C, t, T_):
@@ -5392,30 +4171,30 @@ def lattice_scenes(film, sc):
         a5 = span(t, 0.52, 0.8)
 
         def draw(d, Z, s, a, st):
-            pl_ = st['pad_layer']
+            pl_, h_ = st['pad_layer'], min(st['ptx'], st['pty']) / 2
             dim_ = 1.0 - 0.65 * ease(span(t, 0.5, 0.56))
             if a2 > 0.02:
                 # (the points a track's centre may stand on, on the pads' layer: a dot each, in its colour)
                 col = mix(BODY, layer_col(pl_), 0.75 * a2 * dim_)
-                r = max(1.2 * SS, 0.045 * s * min(st['hx'], st['hy']) / 0.25)
+                r = max(1.2 * SS, 0.045 * s * h_ / 0.25)
                 for i, j in st['free'].get(pl_, ()):
                     x, y = Z(*lat.pt(st, i, j))
                     d.ellipse([x - r, y - r, x + r, y + r], fill=col)
             if a3 > 0.02:
-                # (the sites a via fits on: a small white square each)
+                # (the places a via fits on: a small white square each)
                 col = mix(BODY, (235, 235, 235), a3 * dim_)
-                r = max(1.5 * SS, 0.06 * s * min(st['hx'], st['hy']) / 0.25)
+                r = max(1.5 * SS, 0.06 * s * h_ / 0.25)
                 for i, j in st['site_ok']:
                     x, y = Z(*lat.pt(st, i, j))
                     d.rectangle([x - r, y - r, x + r, y + r], outline=col, width=max(1, SS))
             _lat_balls(d, Z, s, st, lat, a1 * (0.45 if a5 > 0 else 1.0))
             if a4 > 0.02:
                 # (the edge: a lane's way out ends on it, by one of the four faces)
-                c0, c1 = Z(*lat.pt(st, 0, 0)), Z(*lat.pt(st, st['ni'] - 1, st['nj'] - 1))
+                c0, c1 = Z(*lat.pt(st, 0, 0)), Z(*lat.pt(st, -1, -1))
                 d.rectangle([min(c0[0], c1[0]), min(c0[1], c1[1]), max(c0[0], c1[0]), max(c0[1], c1[1])],
                             outline=mix(BODY, (200, 204, 212), a4 * (0.5 + 0.5 * dim_)), width=2 * SS)
             if ex and a5 > 0:
-                for x_ in ex.get('across', ()):
+                for x_ in ex['across']:
                     if x_['aid'] == a:
                         _mdraw(d, Z, s, x_['segs'], [x_['via']] if x_['via'] else [], ease(span(t, 0.62, 0.7)),
                                w_px=max(1.4, 0.55 * lat.TW * s / SS), via_d=lat.VD * 0.9, via_col=(200, 204, 212))
@@ -5425,44 +4204,42 @@ def lattice_scenes(film, sc):
                     segs = [(p[0], p[1], q[0], q[1], lat.TW, L1) for (L1, p), (L2, q) in zip(P[:n_], P[1:n_ + 1]) if L1 == L2]
                     _mdraw(d, Z, s, segs, [e_['via']] if e_['via'] and n_ >= len(P) * 0.5 else [], 1.0,
                            w_px=max(2.4, lat.TW * s / SS), via_d=lat.VD * 1.2, via_col=W_C)
-                    bx, by = Z(*P[0][1])
-                    rr = 0.42 * s * min(st['hx'], st['hy']) / 0.4
-                    d.ellipse([bx - rr, by - rr, bx + rr, by + rr], outline=W_C, width=3 * SS)
+                    rr = 0.42 * s * h_ / 0.4
+                    ring(d, *Z(*P[0][1]), rr)
                     if n_ >= len(P) - 1:
                         qx, qy = Z(*P[-1][1])
-                        d.ellipse([qx - rr, qy - rr, qx + rr, qy + rr], outline=W_C, width=3 * SS)
+                        ring(d, qx, qy, rr)
                         lab = 'its tooth' if a == a_s else 'its berth'
-                        # (the label outside the array, by the side the end is on)
+                        # (the label outside the part, by the side the end is on)
                         g_ = 2 * rr + 8 * SS
-                        ox, oy, h_ = {'right': (g_, 0, 'l'), 'left': (-g_, 0, 'r'), 'top': (0, -g_ - 22 * SS, 'm'),
-                                      'bottom': (0, g_ + 22 * SS, 'm')}[e_['face']]
-                        d.text((qx + ox, qy + oy - 2 * SS), lab, font=font(20 * SS, True), fill=W_C, anchor=h_ + 'b')
+                        ox, oy, h_a = {'right': (g_, 0, 'l'), 'left': (-g_, 0, 'r'), 'top': (0, -g_ - 22 * SS, 'm'),
+                                       'bottom': (0, g_ + 22 * SS, 'm')}[e_['face']]
+                        d.text((qx + ox, qy + oy - 2 * SS), lab, font=font(20 * SS, True), fill=W_C, anchor=h_a + 'b')
                         d.text((qx + ox, qy + oy + 2 * SS), f'on {e_["layer"]}', font=font(18 * SS, True),
-                               fill=layer_col(e_['layer']), anchor=h_ + 't')
-        # (the example: each array's magnifier closes in on the lane's way out there, and back out at the rule)
+                               fill=layer_col(e_['layer']), anchor=h_a + 't')
+        # (the example: each part's magnifier closes in on the lane's way out there, and back out at the rule)
         zf = ease(span(t, 0.5, 0.58)) * (1.0 - ease(span(t, 0.8, 0.86)))
         zv = {}
         if ex and zf > 0:
-            xp_ = lambda a: [p[1] for x_ in ex.get('across', ()) if x_['aid'] == a for p in x_['pts']]   # noqa: E731
-            zv[a_s] = _lat_zoom(lat, a_s, [p[1] for p in ex['pts']] + xp_(a_s), zf)
-            if ex['other']:
-                zv[ex['other']['aid']] = _lat_zoom(lat, ex['other']['aid'],
-                                                   [p[1] for p in ex['other']['pts']] + xp_(ex['other']['aid']), zf)
-        _lat_view(C, film, lat, draw, title=lambda st: f'{st["ref"]}: {st["ni"]} x {st["nj"]} points, {st["ptx"]:.2f} mm pitch',
+            for e_ in (ex, ex['other']):
+                if e_:
+                    a = e_['aid']
+                    zv[a] = _lat_zoom(lat, a, [p[1] for x_ in (e_, *ex['across']) if x_['aid'] == a for p in x_['pts']], zf)
+        _lat_view(C, film, lat, draw, title=lambda st: f'{st["ref"]}: {len(st["X"])} x {len(st["Y"])} points, {st["ptx"]:.2f} mm pitch',
                   views=zv)
-        big_numbers(C, BRAID, [(f'{pitch:.2f} mm', f'{st_s["ref"]}\'s pitch: a point on every ball, one halfway between'),
+        big_numbers(C, BRAID, [(f'{pitch:.2f} mm', f'{st_s["ref"]}\'s pitch: a point on every ball, {between_} between two'),
                                (f'{free_n:,}', f'points a track may stand on, of {pts_n:,}, on {st_s["pad_layer"]}'),
-                               (f'{sites_n:,}', 'sites a via fits on')], ease(span(t, 0.03, 0.15)))
+                               (f'{sites_n:,}', 'places a via fits')], ease(span(t, 0.03, 0.15)))
     ex_say = []
     if ex:
         ex_say = [(0.5, f'Take {spoken(ex["leg"])}: from its ball on {ex["layer0"]}, one via onto {ex["layer"]}, out '
                         f'the {ex["face"]} edge: its tooth.'
                         + (f' At {spoken(ex["other"]["ref"])}, its berth is on {ex["other"]["layer"]}.' if ex['other']
                            else '')
-                        + (f' Its ends put it across {plw(ex["crosses"], "other lane")}, drawn thin.' if ex.get('across')
+                        + (f' Its ends put it across {plw(ex["crosses"], "other lane")}, drawn thin.' if ex['across']
                            else ''), 0.8)]
     sc.append(Scene('lat_lattice', 'lattice', 16, lattice, [], says=[
-        (0, f'{spoken(st_s["ref"])}\'s ends are found on a lattice, a point on every ball and one between: small dots '
+        (0, f'{spoken(st_s["ref"])}\'s ends are found on a lattice, a point on every ball and {between_} between: small dots '
             'are free to a track, squares fit a via.', 0.5)] + ex_say + [
         (0.82, 'So every lane\'s end: from its ball, at most one via, to the edge.')],
         cues=[(0.03, 'shimmer', 0.6), (0.2, 'shimmer', 0.4), (0.3, 'tick', 0.5), (0.42, 'swell', 0.4), (0.52, 'zip', 0.6),
@@ -5472,253 +4249,149 @@ def lattice_scenes(film, sc):
     starts_ = sorted(lat.start_samples)
     wv = {s_: G.starts.get(s_) for s_ in starts_}
     best = lat.chosen
-    nproc = len(lat.proc_starts)
     cols = len(starts_)
     sbox = [(BOARD[0] + k * (BOARD[2] - BOARD[0]) / cols + (4 if k else 0), BOARD[1],
              BOARD[0] + (k + 1) * (BOARD[2] - BOARD[0]) / cols - (4 if k < cols - 1 else 0), BOARD[3])
             for k in range(cols)]
-    sv = {}
-    for k, s_ in enumerate(starts_):
-        st = lat.start_samples[s_]['static']
-        c = [lat.pt(st, i, j) for i in (0, st['ni'] - 1) for j in (0, st['nj'] - 1)]
-        mg = 1.2 * max(st['hx'], st['hy'])
-        sv[s_] = fit_view(sbox[k], (min(q[0] for q in c) - mg, min(q[1] for q in c) - mg, max(q[0] for q in c) + mg,
-                                    max(q[1] for q in c) + mg))
-    # (a process's starts one after another, each its share of the window by its tries)
-    win = {}
-    for p, ss in lat.proc_starts.items():
-        tot_ = sum(lat.start_samples[s_]['n'] for s_ in ss) or 1
-        acc = 0.0
-        for s_ in ss:
-            w_ = lat.start_samples[s_]['n'] / tot_
-            win[s_] = (0.08 + 0.62 * acc, 0.08 + 0.62 * (acc + w_))
-            acc += w_
-    pord = {p: k + 1 for k, p in enumerate(sorted(lat.proc_starts))}
+    sv = {s_: lat.view(lat.start_samples[s_]['seg']['static'][lat.start_samples[s_]['aid']], sbox[k])
+          for k, s_ in enumerate(starts_)}
 
     def starts(C, t, T_):
         C.rect(BOARD, fill=BG)
         a_end = ease(span(t, 0.74, 0.84))
+        f = span(t, 0.08, 0.7)
         for k, s_ in enumerate(starts_):
             d_ = lat.start_samples[s_]
-            st = d_['static']
-            w0, w1 = win.get(s_, (0.08, 0.7))
-            f = span(t, w0, w1)
             sts = d_['states']
             state = sts[min(len(sts) - 1, int(f * (len(sts) - 1) + 0.5))] if f > 0 else {}
             dim_ = 1.0 - 0.6 * a_end if s_ != best else 1.0
 
-            def draw(d, Z, s, st=st, state=state, dim_=dim_):
-                _lat_balls(d, Z, s, st, lat, 0.5 * dim_, kinds=('bus',))
-                _lat_state(d, Z, s, lat, d_['play'], st, state, a=dim_, others=0.3)
-            magnify(C, film, sbox[k], sv[s_], draw, f'start {s_}, in process {pord.get(d_["proc"], "?")}', frame=False)
+            def draw(d, Z, s, d_=d_, state=state, dim_=dim_):
+                _lat_balls(d, Z, s, d_['seg']['static'][d_['aid']], lat, 0.5 * dim_, kinds=('bus',))
+                _lat_state(d, Z, s, lat, d_['play'], d_['seg'], d_['aid'], state, a=dim_, others=0.3)
+            magnify(C, film, sbox[k], sv[s_], draw, f'start {s_}', frame=False)
             if s_ == best and a_end > 0.02:
                 C.rect(sbox[k], outline=mix(BG, (255, 255, 255), a_end), width=3, r=8)
         rows = []
         for s_ in starts_:
-            w_ = wv.get(s_) or []
-            done = span(t, *win.get(s_, (0.08, 0.7))) >= 1.0
+            w_ = (wv.get(s_) or []) if f >= 1.0 else []
             rows.append([f'start {s_}' + ('  (the best)' if s_ == best and a_end > 0.5 else ''),
-                         G.start_names.get(s_, ''), f'process {pord.get(lat.start_samples[s_]["proc"], "?")}',
-                         fmt(int(w_[0])) if done and w_ else '...', fmt(round(w_[1], 1)) if done and w_ else '...',
-                         fmt(int(w_[2])) if done and w_ else '...'])
+                         G.start_names.get(s_, ''), fmt(int(w_[0])) if w_ else '...',
+                         fmt(round(w_[1], 1)) if w_ else '...', fmt(int(w_[2])) if w_ else '...'])
         side_table(C, BRAID, 'each start\'s worth, least first: what must not be, then the vias and changes of layer it '
-                   'predicts (a dip two), then crossings', rows, px=17, widths=[0.16, 0.38, 0.14, 0.1, 0.1, 0.1],
+                   'predicts (a dip two), then crossings', rows, px=17, widths=[0.18, 0.46, 0.12, 0.12, 0.12],
                    bold_first=f'start {best}  (the best)')
     w_b = wv.get(best) or [0, 0, 0]
     sc.append(Scene('lat_starts', 'starts', 12, starts, [], says=[
-        (0, f'The order the lanes are taken in matters, so the search starts {len(starts_)} ways, {nproc} at once'
+        (0, f'The order the lanes are taken in matters, so the search starts {len(starts_)} ways, side by side'
             + (f'; all took {G.starts_secs:.0f} seconds.' if G.starts_secs else '.'), 0.6),
         (0.62, f'Least is best: what must not be, then vias, then crossings. Start {best} wins: '
                f'{fmt(round(w_b[1], 1))} vias\' worth, {plw(int(w_b[2]), "crossing")}.')],
-        cues=[(0.08, 'swell', 0.4)] + [(win[s_][1], 'tick', 0.4 + 0.1 * k) for k, s_ in enumerate(starts_) if s_ in win]
-        + [(0.76, 'chord', 0.8)]))
+        cues=[(0.08, 'swell', 0.4), (0.7, 'tick', 0.6), (0.76, 'chord', 0.8)]))
 
     # ------------------------------------------------------------------ the search followed
     smp = lat.samples
-    surf = lat.surf
-    t_s0 = 0.16 if surf else 0.02
-    tt_ = lat.tots
-    lab3 = ['what must not be: a leg not out, a pair split, a ball walled in, an end with no room', 'vias and changes of layer it predicts, '
-            'a dip two', 'crossings on one layer']
+    LEFT = {'rounds': 'parties that still share a place, or have none', 'turns': 'parties waiting for a place',
+            'cheaper': 'what the whole costs, in vias: a try is kept only where it costs less'}
 
     def search(C, t, T_):
-        if surf and t < t_s0:
-            # (the exact surface: every way out on the pads' layer it was offered, faint; the lanes it took, lit)
-            a_w, a_t = ease(span(t, 0.0, 0.06)), ease(span(t, 0.07, 0.14))
-
-            def draw(d, Z, s, a, st):
-                _lat_balls(d, Z, s, st, lat, 0.5, kinds=('bus',))
-                faint = [q for w_ in surf['ways'] if w_[0] == a for q in w_[2]]
-                _mdraw(d, Z, s, faint, (), 0.35 * a_w, w_px=1.0)
-                if a_t > 0.02:
-                    took = [q for w_ in surf['ways'] if w_[0] == a and w_[3] for q in w_[2]]
-                    _mdraw(d, Z, s, took, (), a_t)
-            _lat_view(C, film, lat, draw)
-            big_numbers(C, BRAID, [(f'{surf["n"]:,}', f'ways out on {st_s["pad_layer"]} offered, no via'),
-                                   (f'{len(surf["took"]):,}', 'lanes chosen exactly to stay on it at both ends'),
-                                   ('', f'CP-SAT, one worker: {surf["status"].lower()}')], a_w)
-            return
-        f = span(t, t_s0, 0.97)
-        k = min(len(smp) - 1, int(f * (len(smp) - 1) + 0.5))
+        f = span(t, 0.02, 0.97)
+        nm, t0, t1, k0, k1 = next((p for p in lat.parts if f < p[2]), lat.parts[-1])
+        k = min(k1 - 1, k0 + int(span(f, t0, t1) * (k1 - 1 - k0) + 0.5))
         s_ = smp[k]
-        leg = s_['leg']
 
         def draw(d, Z, s, a, st):
             _lat_balls(d, Z, s, st, lat, 0.45)
-            _lat_state(d, Z, s, lat, play, st, s_['state'][a], others=0.4)
-            if leg is not None and (lat.single or a == s_['aid']):
-                r2 = s_['state'][a].get(leg)
-                if r2 is not None:
-                    _segs, _v, P = lat.geo_of(play, st, r2)
-                    x, y = Z(*P[0][1])
-                    rr = 0.5 * s * min(st['hx'], st['hy']) / 0.4
-                    d.ellipse([x - rr, y - rr, x + rr, y + rr], outline=W_C, width=2 * SS)
+            _lat_state(d, Z, s, lat, play, seg, a, s_['state'], others=0.4)
+            if s_['party'] in lat.lanes:
+                for _leg, _s, _v, P in lat.geo(play, seg, s_['state'].get(s_['party']), a) if s_['party'] in s_['state'] else ():
+                    if P:
+                        ring(d, *Z(*P[0][1]), 0.6 * s * min(st['ptx'], st['pty']), 2)
         _lat_view(C, film, lat, draw)
-        last_ = k == len(smp) - 1 and t >= 0.97
-        if lat.single or not last_:
-            w_ = s_['worth'] or [0, 0, 0]
-            at_ = '' if lat.single else f'at {lat.static[s_["aid"]]["ref"]}: ' if s_['aid'] in lat.static else ''
-        else:
-            # (the group's whole, measured when the start ended: the run's own record of it)
-            w_, at_ = lat.worth_end or [0, 0, 0], 'the whole: '
+        left, vias, crossed = s_['stand']
+        # (the whole's cost is read once every lane has been laid again)
+        dear = nm == 'cheaper' and s_['cost'] is not None
         big_numbers(C, (BRAID[0], BRAID[1], BRAID[2], BRAID[3] - 40),
-                    [(fmt(int(w_[0])), at_ + lab3[0]), (fmt(round(w_[1], 1)), at_ + lab3[1]),
-                     (fmt(int(w_[2])), at_ + lab3[2])], 1.0)
-        C.text(BRAID[0] + 20, BRAID[3] - 30, f'{s_["stage"]}   ·   lanes tried {s_["tried"]:,}   ·   changes the gate '
-               f'took back {s_["refused"]:,}   ·   tries with no way out {s_["noway"]:,}', 17, DIM)
-    first_t, last_t = (tt_[0], tt_[-1]) if tt_ else (None, None)
-    # (the array whose passes are told: the followed bus's own destination where it is an array of the lattice, else
-    # the source)
-    ref_bp = film.S.dest if film.S.dest in lat.by_pass else st_s['ref']
-    bp_ = lat.by_pass.get(ref_bp)
-    say_s = []
-    if surf:
-        say_s.append((0, f'Start {best}\'s search, as it ran. First, CP-SAT picks the lanes that can stay on '
-                         f'{st_s["pad_layer"]} at both ends: {len(surf["took"])} of them.', t_s0))
-        say_s.append((t_s0, 'Then each other lane, and pass after pass; a change is kept only if the whole is no worse.',
-                      0.6))
-    else:
-        say_s.append((0, f'Start {best}\'s search, as it ran: each array in turn, then again; a change is kept only if '
-                         'the whole is no worse.', 0.6))
+                    [(f'{s_["cost"]:,.1f}' if dear else fmt(left), LEFT[nm if dear or nm == 'rounds' else 'turns']), (fmt(vias), 'vias at the lanes\' ends'),
+                     (fmt(crossed), 'pairs of lanes out of order on one layer')], 1.0)
+        C.text(BRAID[0] + 20, BRAID[3] - 30, LAT_STAGE[s_['stage']]
+               + (f'   ·   {plw(s_["placings"], "placing")}' if s_['placings'] else ''), 17, DIM)
+    at = {nm: 0.02 + 0.95 * t0 for nm, t0, _t1, _k0, _k1 in lat.parts}
+    say_s = [(0, f'Start {best}\'s search, as it ran. Everybody takes the cheapest way, sharing places; a shared place grows '
+                 'dearer, round after round.')]
+    if 'turns' in at and lat.n_place:
+        say_s.append((at['turns'], f'Then one owner a place: a party may put others off, and they wait their turn. '
+                                   f'{plw(lat.n_place, "placing")}, and everybody has a way.' if not lat.samples[-1]['stand'][0]
+                      else f'Then one owner a place: a party may put others off, and they wait their turn: '
+                           f'{plw(lat.n_place, "placing")}.'))
+    if 'cheaper' in at and lat.costs:
+        c0, c1 = lat.costs[0], lat.costs[-1]
+        say_s.append((at['cheaper'], 'Then the whole is made cheaper, the dearest lane first'
+                      + (f': from {c0:,.0f} to {c1:,.0f} vias\' worth.' if round(c1) < round(c0) else
+                         ': no try costs less.' if abs(c1 - c0) < 1e-6 else '.')))
+    sc.append(Scene('lat_search', 'search', 20, search, [], says=say_s,
+                    cues=[(0.0, 'shimmer', 0.4)] + [(0.02 + 0.95 * q / 10, 'tick', 0.3) for q in range(1, 10)]
+                    + [(0.97, 'chord', 0.7)]))
 
-    def went(a, b, one=False):                  # (how a count went, in words: it fell, it rose, or it stayed)
-        v_ = ('falls', 'rises', 'stays') if one else ('fall', 'rise', 'stay')
-        return (f'{v_[0]} from {fmt(a)} to {fmt(b)}' if b < a else f'{v_[1]} from {fmt(a)} to {fmt(b)}' if b > a else
-                f'{v_[2]} at {fmt(a)}')
+    # ------------------------------------------------------------------ one placing: who is put off waits its turn
+    tn = lat.turn
+    if tn:
+        many = len(tn['put']) > 1
+        who = f'{len(tn["put"])} other lanes' if many else spoken(tn['put'][0])
 
-    def went_x(x0, x1, v0, v1):                 # (crossings after the vias; ones that rose for fewer vias, said so)
-        return f'crossings {went(x0, x1)}' + (', since vias count first' if x1 > x0 and v1 < v0 else '')
-    if first_t and last_t:
-        # (the search's own totals: the vias and changes of layer it predicts, crossings, lanes that must dip)
-        v0_, v1_ = int(first_t[0]), int(last_t[0])
-        say_s.append((0.62, f'Vias and changes of layer {went(v0_, v1_)}; '
-                            + went_x(int(first_t[1]), int(last_t[1]), v0_, v1_)
-                            + f'; dips {went(int(first_t[2]), int(last_t[2]))}.'))
-    elif bp_:
-        # (the array's worth after each pass, as the log prints it: what must not be, vias + 2 x dips, crossings)
-        h0, h1 = bp_[0][0], bp_[-1][-1]
-        v0_, v1_ = round(h0[1]), round(h1[1])
-        say_s.append((0.62, f'At {spoken(ref_bp)}, the vias\' worth {went(v0_, v1_, one=True)}; '
-                            + went_x(int(h0[2]), int(h1[2]), v0_, v1_) + '.', 0.95))
-    # (the group's whole worth at the end is the start's, said in the scene before; here it is on screen)
-    sc.append(Scene('lat_search', 'search', 20 if lat.single else 16, search, [], says=say_s,
-                    cues=([(0.0, 'shimmer', 0.4), (0.08, 'shimmer', 0.8)] if surf else [])
-                    + [(t_s0 + (0.97 - t_s0) * q / 10, 'tick', 0.3) for q in range(1, 10)] + [(0.97, 'chord', 0.7)]))
+        def turn(C, t, T_):
+            ph = 0 if t < 0.3 else 1 if t < 0.62 else 2
+            state, hl = ((tn['before'], tn['put']), (tn['after'], [tn['lane']]), (tn['again'], tn['put']))[ph]
 
-    # ------------------------------------------------------------------ what it refuses
-    exc, exs = lat.ex_cut, lat.ex_site
-    walls = [w_ for w_ in lat.walled if w_['at'] is not None]
-
-    def refuse(C, t, T_):
-        ph = 0 if t < 0.36 else (1 if t < 0.66 or not walls else 2)
-        ex_ = exc if ph == 0 else (exs if ph == 1 else None)
-        if ph == 1 and not walls and exs is None:
-            ex_ = exc
-        a_ = ease(span(t, (0.0, 0.36, 0.66)[ph], (0.0, 0.36, 0.66)[ph] + 0.08))
-
-        def draw(d, Z, s, a, st):
-            if ex_ is not None and a == ex_['aid']:
-                _lat_balls(d, Z, s, st, lat, 0.45)
-                _lat_state(d, Z, s, lat, play, st, ex_['state'], others=0.35, hl={ex_['leg']}, dim=0.35)
-                for b in ex_.get('cut', ()):
-                    x, y = Z(*lat.pt(st, *b))
-                    rr = 0.55 * s * min(st['hx'], st['hy']) / 0.4
-                    d.ellipse([x - rr, y - rr, x + rr, y + rr], outline=mix(BODY, W_C, a_), width=3 * SS)
-                    d.line([(x - rr, y - rr), (x + rr, y + rr)], fill=mix(BODY, W_C, a_), width=2 * SS)
-                    d.line([(x - rr, y + rr), (x + rr, y - rr)], fill=mix(BODY, W_C, a_), width=2 * SS)
-            elif ph == 2:
+            def draw(d, Z, s, a, st):
                 _lat_balls(d, Z, s, st, lat, 0.4)
-                _lat_state(d, Z, s, lat, play, st, lat.final[a], others=0.35, dim=0.5)
-                for w_ in [w_ for w_ in walls if w_['aid'] == a]:
-                    for sx, sy in w_['sites_b']:
-                        x, y = Z(sx, sy)
-                        rr = 0.45 * s * min(st['hx'], st['hy']) / 0.4
-                        d.rectangle([x - rr, y - rr, x + rr, y + rr], outline=mix(BODY, W_C, a_), width=3 * SS)
-                    x, y = Z(*w_['at'])
-                    rr = 0.6 * s * min(st['hx'], st['hy']) / 0.4
-                    d.ellipse([x - rr, y - rr, x + rr, y + rr], outline=mix(BODY, W_C, a_), width=2 * SS)
-                    d.text((x + rr + 4 * SS, y), f'{w_["ref"]}.{w_["pad"]}', font=font(18 * SS, True),
-                           fill=mix(BODY, W_C, a_), anchor='lm')
-            else:
-                _lat_balls(d, Z, s, st, lat, 0.3)
-        # (each example closer up: its array's magnifier on the lane and the balls it concerns)
-        zf = ease(span(t, (0.0, 0.36, 0.66)[ph], (0.0, 0.36, 0.66)[ph] + 0.1))
-        zv = {}
-        if ex_ is not None:
-            st_x = lat.static[ex_['aid']]
-            P_ = lat.geo_of(play, st_x, ex_['rid'])[2]
-            zv[ex_['aid']] = _lat_zoom(lat, ex_['aid'], [p[1] for p in P_] + [lat.pt(st_x, *b) for b in ex_.get('cut', ())], zf)
-        elif ph == 2:
-            for w_ in walls:
-                zv[w_['aid']] = _lat_zoom(lat, w_['aid'], [w_['at']] + list(w_['sites_b']), zf)
-        _lat_view(C, film, lat, draw, views=zv)
-        big_numbers(C, BRAID, [(f'{lat.n_cut:,}', 'changes taken back: a ball kept a via would lose it'),
-                               (f'{lat.n_refused - lat.n_cut:,}', 'taken back: a ball\'s kept via site, none other free'),
-                               (f'{len(lat.walled):,}', 'pads the laid field walled in, their sites given back')], 1.0)
-    say_r = []
-    if exc:
-        nm_l = str(exc['leg']).split(':')[-1]
-        st_x = lat.static[exc['aid']]
-        bp_ = [next((b[0] for b in st_x['balls'] if (b[1], b[2]) == tuple(c)), None) for c in exc['cut']]
-        bn_ = [b for b in bp_ if b]
-        bs_ = (f'ball {" and ".join(spoken(b) for b in bn_)}' if len(bn_) <= 2 else f'{len(bn_)} balls')
-        say_r.append((0, f'Here {spoken(nm_l)}\'s new way would cut {bs_} off '
-                         'from every via: taken back.', 0.2))
-    say_r.append((0.2 if exc else 0, f'One gate: no ball kept a via may lose it. It took back '
-                                     f'{plw(lat.n_refused, "change")}.', 0.66))
-    if walls:
-        w0 = walls[0]
-        say_r.append((0.66, f'The laid field walled in {spoken(w0["ref"])} pad {spoken(w0["pad"])}: its site goes to its '
-                            'own net, and the field is laid again.'))
-    else:
-        say_r.append((0.4, 'The laid field walls in no pad.'))
-    sc.append(Scene('lat_refuse', 'refused', 12 if walls else 9, refuse, [], says=say_r,
-                    cues=[(0.04, 'alert', 0.5), (0.36, 'alert', 0.4)] + ([(0.66, 'mark', 0.6)] if walls else [])))
+                _lat_state(d, Z, s, lat, play, seg, a, state, others=0.3, hl=hl, dim=0.35)
+                for k in hl:
+                    for _leg, _s, _v, P in lat.geo(play, seg, state[k], a) if k in state else ():
+                        if P:
+                            ring(d, *Z(*P[0][1]), 0.6 * s * min(st['ptx'], st['pty']))
+            # (each part's magnifier closes in on the lanes it is about)
+            zf, zv = ease(span(t, 0.0, 0.12)), {}
+            for a in lat.aids:
+                P_ = [q[1] for k, st_ in [(k, st_) for st_ in (tn['before'], tn['after'], tn['again']) for k in (tn['lane'], *tn['put'])]
+                      if k in st_ for _leg, _s, _v, P in lat.geo(play, seg, st_[k], a) for q in P]
+                if P_:
+                    zv[a] = _lat_zoom(lat, a, P_, zf)
+            _lat_view(C, film, lat, draw, views=zv)
+            big_numbers(C, BRAID, [(fmt(lat.n_place), 'placings in the turns'), (fmt(lat.n_off), 'times a party was put off'),
+                                   (fmt(lat.hardest[1]) if lat.hardest else '0', 'placings of the one placed most often')], 1.0)
+        sc.append(Scene('lat_turn', 'search', 10, turn, [], says=[
+            (0, f'One placing. Here {who} {"stand" if many else "stands"} where {spoken(tn["lane"])} wants to go.'),
+            (0.3, f'It takes its cheapest way, and {who} {"are" if many else "is"} put off.'),
+            (0.62, f'{who[0].upper() + who[1:]} {"find" if many else "finds"} another way. Each time a party has to be placed it '
+                   'counts for more, so one with few ways comes to keep its place.')],
+            cues=[(0.04, 'mark', 0.4), (0.3, 'alert', 0.4), (0.62, 'chord', 0.6)]))
 
     # ------------------------------------------------------------------ the field handed on
     fs_ = lat.field_segs
     fv_ = lat.field_vias
+    dr_ = G.drawn or (len(fs_), len(fv_))
 
     def field(C, t, T_):
         a_ = ease(span(t, 0.05, 0.4))
 
         def draw(d, Z, s, a, st):
             _lat_balls(d, Z, s, st, lat, 0.4)
-            _mdraw(d, Z, s, [(q[0], q[1], q[2], q[3], q[4], q[5]) for q in fs_], [(v[0], v[1]) for v in fv_], a_,
-                   via_d=lat.VD)
+            _mdraw(d, Z, s, [q[:6] for q in fs_], [v[:2] for v in fv_], a_, via_d=lat.VD)
         _lat_view(C, film, lat, draw)
-        dr_ = G.drawn or (len(fs_), len(fv_))
         rb_ = G.read_back
         big_numbers(C, BRAID, [(f'{dr_[0]:,}', 'tracks drawn: the lanes\' ends, the supply balls\' stubs and straps'),
                                (f'{dr_[1]:,}', 'vias'),
                                (f'{rb_[0]:,} of {rb_[1]:,}' if rb_ else '', 'other balls read back joined to a via')],
                     ease(span(t, 0.3, 0.45)))
-    bl_ = G.bus_lines
-    nb_ = sum(v['with'] for v in bl_.values())
+    nb_ = sum(v['with'] for v in G.bus_lines.values())
+    w0 = G.walled[0] if G.walled else None
     sc.append(Scene('lat_field', 'field', 9, field, [], says=[
-        (0, 'It hands every bus\'s solve the shared field'
-            + (f', {G.drawn[0]:,} tracks and {G.drawn[1]:,} vias' if G.drawn else '')
-            + f', and its plan: {nb_:,} nets with both ends.')],
+        (0, f'It hands every bus\'s solve the shared field, {dr_[0]:,} tracks and {dr_[1]:,} vias, and its plan: {nb_:,} nets '
+            'with both ends.')] + ([
+        (0.55, f'The first field laid walled in {plw(len(G.walled), "pad")}, {spoken(w0["ref"])} pad {spoken(w0["pad"])}'
+               f'{" among them" if len(G.walled) > 1 else ""}: a place is kept for its via, and the field is laid again.')]
+            if w0 else []),
         cues=[(0.05, 'swell', 0.6), (0.45, 'shimmer', 0.6)]))
     # (each scene's caption its narration)
     for s_ in sc:
@@ -5727,13 +4400,13 @@ def lattice_scenes(film, sc):
 
 
 def cut_film(film, sc):
-    """THE FILM'S CUT, five minutes at most: a cold open on the copper, the group's ends -- its buses, the model and the
-    END it chooses (a tooth, a berth), the search as it ran, the field -- then ONE bus end to end (its ends, strings,
+    """THE FILM'S CUT, five minutes at most: a cold open on the copper, the group's ends -- the
+    lattice they are found on and one lane's (a tooth, a berth), the search as it ran, the field -- then ONE bus end to end (its ends, strings,
     frame, solve, geometry, snap, audit and lay), its loop told plainly, the negotiation with the other buses, every
     bus together, and a closing. The scenes kept, in that order, with their lengths and their narration: every number
     read from the run's record, each line its caption too"""
     S, T = film.S, film.S.T
-    G, N, g, D = getattr(S, 'G', None), film.neg, film.g, film.gsearch
+    G, N = getattr(S, 'G', None), film.neg
     by = {s_.key: s_ for s_ in sc}
     nl, nn = len(film.M), len(S.nets)
     n_cross = len(T['windows'])
@@ -5765,31 +4438,6 @@ def cut_film(film, sc):
         by['open'] = Scene('open', None, 7, opening, [], cues=[(0, 'swell', 0.6)])
         say('open', [(0, f'{len(N.buses)} buses, {nets_all} nets, routed off one array, every lane planned whole '
                          f'before any copper is laid.')])
-    # ------------------------------------------------------------------ the group's ends
-    if g and G:
-        say('buses', [(0, f'They all leave one array, {spoken(S.src)}, so they are one group, and their ends are '
-                          'chosen together.'),
-                      (0.45, 'White rings are bus balls; grey rings, other signals\'; grey dots, plane balls.')], secs=8)
-        say('model', [(0, 'One CP-SAT model chooses them all at once: a solver that searches for the cheapest choice '
-                          'that keeps every rule.'),
-                      (0.62, 'Its first answer: each lane\'s END, where it leaves its ball and on which layer -- its '
-                             'TOOTH at the source, its BERTH at the destination.')], secs=10)
-        if D is not None:
-            s0_, s1_ = D.st[0].get('split') or {}, D.st[-1].get('split') or {}
-            say('search', [(0, f'The search, as it ran: {plw(len(D.st), "answer")} it found, the ends moving at both '
-                               'arrays.'),
-                           (0.25, 'Each line joins a lane\'s tooth to its berth, in their layers\' colours; a ring is a '
-                                  'change of layer, a dot a crossing.'),
-                           (0.55, f'Balls walled in with no way out fall from {s0_.get("walls")} to {s1_.get("walls")}, '
-                                  f'plane balls fanned out instead of dropped from {s0_.get("fans")} to '
-                                  f'{s1_.get("fans")}, lanes changing layer from {s0_.get("changes")} to '
-                                  f'{s1_.get("changes")}.')], secs=20)
-        fan_ = re.findall(r'the arrays fanned out as chosen: (\d+) tracks and (\d+) vias', G.log)
-        fd_ = (G.fields[-1] if G.fields else {}) or {}
-        say('field', [(0, 'The FIELD: all that fanout copper, laid as the model chose'
-                          + (f' -- {int(fan_[-1][0]):,} tracks, {int(fan_[-1][1]):,} vias' if fan_ else '')
-                          + (f', {plw(fd_.get("drc_field"), "violation")}' if fd_.get('drc_field') is not None else '')
-                          + '. Every bus is routed on it.')], secs=9)
     # ------------------------------------------------------------------ one bus, end to end
     say('ends', [(0, f'Now one bus, {spoken_bus(S.src)} to {spoken_bus(S.dst)}, end to end: {nl} lanes, from their teeth to '
                      'their berths.'),
@@ -5952,7 +4600,7 @@ def cut_film(film, sc):
     by['closing'].captions = []                 # (its words are on its card)
     # ------------------------------------------------------------------ the order
     order = (['open'] if 'open' in by else ['title', 'bench']) \
-        + ['buses', 'model', 'search', 'field', 'lat_lattice', 'lat_starts', 'lat_search', 'lat_refuse', 'lat_field',
+        + ['lat_lattice', 'lat_starts', 'lat_search', 'lat_turn', 'lat_field',
            'ends', 'strings', 'frame', 'solve', 'geometry', 'start', 'cells', 'points',
            'rounds', 'hop', 'slide', 'snap', 'audit', 'route', 'loop', 'negotiate', 'couplings', 'coupled', 'others',
            'together', 'closing']
@@ -6019,16 +4667,12 @@ def build_scenes(film, speed=1.0):
         cues=[(0.1, 'shimmer', 0.5)]))                    # (the balls lit)
 
     # ------------------------------------------------------------------ the group's ends (a bus step's run)
-    if film.g:
-        group_scenes(film, sc)
-    elif film.lat:
+    if film.lat:
         lattice_scenes(film, sc)
     if film.neg:
         neg_scene_start(film, sc)
 
     # ------------------------------------------------------------------ the ends
-    e0 = next((e for e in S.ends if e[0].startswith('on the teeth')), None)
-    e1 = next((e for e in S.ends if e[0].startswith('teeth moved')), None)
     # the wiring diagram's crossings: where each pair of lanes whose two orders disagree cross, straight from launch
     # rank to final rank (the k-th drawn from t = 0.8 + 0.16 k / n_cross)
     xa_, xb_ = film.bx(T['S_FACE']), film.bx(max(T['end'].values()))
@@ -6093,34 +4737,21 @@ def build_scenes(film, speed=1.0):
     cap_e = [(0, f'The ends. Each net leaves {S.src} through a short stub (its TOOTH) and arrives at {S.dst} through '
                  f'another (its BERTH). ' + ('Here are the teeth as this round started.' if film.stub_kept
                                              else 'Here is the board before any of them is laid.'))]
-    if film.grp:
+    if film.lat:
         cap_e = [(0, f'ON THE FIELD: {S.dst}\'s own whole route. Its teeth at {S.src} and its berths at {S.dst} are the '
                      'group\'s, as the field laid them: this run fans nothing out and chooses no end again.')]
-    elif S.grouped:
-        cap_e.append((0.26, 'These ends were chosen before this step, by a model that chooses the ends of every bus on '
-                            'these arrays together and lays them: this step fans nothing out and chooses no end again.'))
-    if e0 and e1:
-        cap_e.append((0.26, f'The ends model searches the fanout\'s escape menus, judged by the whole route\'s own '
-                            f'estimate: with the teeth as they were, {e0[1]} vias and {e0[2]} crossings predicted; '
-                            f'moving {e1[0].split("(")[1].rstrip(")")} teeth, {e1[1]} vias and {e1[2]} crossings.'))
-    if not S.grouped:
-        cap_e.append((0.5, f'...and every berth at {S.dst} with them. The fanout lays exactly what the model chose, and '
-                           f'it is judged as laid.'))
+    else:
+        cap_e.append((0.26, 'These ends were chosen before this step, by one search for the ends of every bus on these '
+                            'arrays together, and laid: this step fans nothing out and chooses no end again.'))
     cap_e.append((0.72, 'The ends decide the braid: the teeth\'s order round the source and the berths\' order round '
                         'the destination fix every crossing -- two lanes whose orders disagree must cross once.'))
-    if film.grp:
+    if film.lat:
         say_e = [(0, f'On the field, {spoken_bus(S.dst)}\'s own whole route begins. Its teeth and berths are the group\'s, as the '
                      'field laid them; this run chooses no end again.')]
     else:
         say_e = [(0, 'Each lane leaves by a short stub, its tooth, and arrives by another, its berth.')]
-        if e0 and e1:
-            say_e.append((0.26, 'The ends model searches the fanout\'s escapes, judged by the whole route\'s own '
-                                'estimate.'))
-        elif S.grouped:
-            say_e.append((0.26, 'These ends were chosen earlier, by one model for every bus on these arrays together. '
-                                'This step keeps them.'))
-        if not S.grouped:
-            say_e.append((0.5, 'The berths are chosen with them, and the fanout lays exactly what the model chose.'))
+        say_e.append((0.26, 'These ends were chosen earlier, by one search for every bus on these arrays together. '
+                            'This step keeps them.'))
     say_e.append((0.72, f'The two orders, round the source and round the destination, fix every crossing: {n_cross:,} '
                         'pairs of lanes must cross.'))
     # (the stubs moved away fade, the new teeth and berths come in, the orders are numbered, the wiring diagram, and
@@ -6131,7 +4762,7 @@ def build_scenes(film, speed=1.0):
         + [(0.7, 'shimmer', 0.4), (0.74, 'swell', 0.5)] \
         + [(0.8 + 0.16 * k / n_cross, 'tick', k / len(xdots)) for k in range(1, len(xdots) + 1)]
     # (on the group's field nothing of the ends changes in this run: the scene is the orders and their crossings)
-    sc.append(Scene('ends', 'ends', 11 if film.grp else 16, ends, cap_e, says=say_e, cues=cue_e))
+    sc.append(Scene('ends', 'ends', 11 if film.lat else 16, ends, cap_e, says=say_e, cues=cue_e))
 
     def draw_fanout(C, alpha=0.9):
         C.obst(film.other_c[0])
@@ -7086,15 +5717,11 @@ def build_scenes(film, speed=1.0):
             'only when complete and clean with nothing waived; the lint checks what the snap promised.'),
         (0.55, 'A failing round sends its findings back -- side flips to the geometry, cuts and history (the places '
                'it was short, priced) to the solve, among them a cut for a via the geometry moved across another lane '
-               '-- and the loop runs again; ' + (
-                   'findings that stand at the ENDS stop it, and go back to the group\'s model with the next round of '
-                   'the group.' if film.g else 'findings that stand at the ENDS stop it.' if film.lat else
-                   'trouble at the ends goes back to the fanout.')
+               '-- and the loop runs again; ' 'findings that stand at the ENDS stop it.'
                + (f' Here the loop passed in round {S.lr}: nothing went back.' if not S.failed else ''))],
         says=[(0, 'The audit checks the plan exactly as the router will get it, and the gate passes it only when it is '
                   'complete and clean.'),
               (0.55, 'A failing round sends its findings back: side flips to the geometry, cuts and history to the solve. '
-                     + ('Findings that stand at the ends would go back to the group\'s model. ' if film.g else '')
                      + (f'Here the loop passed in round {S.lr}, with nothing waived.' if not S.failed else
                         f'This loop passed in round {S.lr}.'))],
         # (the card; its four rows in turn; the plan passes)
@@ -7189,7 +5816,7 @@ def build_scenes(film, speed=1.0):
 
     # ------------------------------------------------------------------ the escalation (a bus step's group): what ran
     esc_txt, esc_clean, esc_ge, esc_count = '', False, {}, 0
-    if film.grp:
+    if film.lat:
         ge_ = esc_ge = S.G.group_end or {}
         dr_ = (S.G.summary.get('design_rules') or {})
         esc_count = dr_.get('count') or 0
@@ -7208,12 +5835,8 @@ def build_scenes(film, speed=1.0):
         boxes = [('ends', 'fanout'), ('strings', 'pulled taut'), ('frame', 'trunk, rings'), ('solve', 'CP-SAT'),
                  ('geometry', 'cells, LP rounds' if S.Et else 'LP'), ('polish', 'LP rounds'), ('snap', 'grid search'),
                  ('audit', 'gate, lint'), ('lay', 'router')]
-        if film.g:
-            # (a bus step's: the group's ends first -- each bus captured, one model, each bus's check, the field)
-            boxes = [('capture', 'each bus'), ('ends model', 'one CP-SAT'), ('check', 'whole solve'),
-                     ('field', 'laid, measured')] + boxes[1:]
-        elif film.lat:
-            # (a bus step's, its ends on the lattice: the lattice, its starts side by side, the field laid and read)
+        if film.lat:
+            # (a bus step's: the lattice its group's ends are found on, its starts side by side, the field laid and read)
             boxes = [('lattice', 'the arrays'), ('starts', 'side by side'), ('field', 'laid, read back')] + boxes[1:]
         nb_ = len(boxes)
         gap = 22 if nb_ <= 9 else 14
@@ -7236,35 +5859,20 @@ def build_scenes(film, speed=1.0):
             C.text((xa + xb) / 2, y0 + 96 + dy, lab, 16, mix(BG, (255, 110, 60), a), anchor='ma')
         back(ix['audit'], ix['solve'], 'cuts + history: the solve again', 50)
         back(ix['polish'], ix['geometry'], 'side flips', 20)
-        if film.g:
-            back(ix['check'], ix['ends model'], 'a refusal: a lesson', 20)
-            back(ix['field'], ix['ends model'], 'a finding of the field: a lesson', 50)
-            back(ix['audit'], ix['ends model'], 'ends crowded: the group\'s model again, the next round of the group', 120)
-        elif film.lat:
+        if film.lat:
             back(ix['field'], ix['starts'], 'a walled pad: banned, the field laid again', 50)
         else:
             back(ix['audit'], ix['ends'], 'ends crowded: the fanout again', 120)
         C.text(W / 2, 250, 'the whole route', 48, mix(BG, TEXT, a), bold=True, anchor='mm')
         C.text(W / 2, 320, 'each stage fed a MEASUREMENT of the one before -- a plan is routed only once the router\'s '
                'own rules say it can be', 22, mix(BG, DIM, a), anchor='mm')
-        if film.grp:
+        if film.lat:
             C.text(W / 2, 800, 'a group left short of clean is routed again a rung down the fab ladder -- the lanes\' track, '
                    'the escapes\' track and the via together, the buses that failed alone', 20, mix(BG, DIM, a), anchor='mm')
             C.text(W / 2, 836, esc_txt, 20, mix(BG, (150, 245, 120) if esc_clean else (255, 170, 60), a), anchor='mm')
     sc.append(Scene('coda', None, 6, coda, [],
                     says=[(0, 'Each stage measures the one before, and a plan is routed only when the router\'s own rules '
                               'allow it.')] + ([
-                        (0.3, 'A refusal of the check, or a finding of the field, teaches the group\'s model; and a '
-                              'round of the group that leaves the board short of clean sends what its buses found at '
-                              'their ends back to it.'),
-                        (0.6, 'And a group left short of clean is routed again a rung down the fab ladder: the lanes\' '
-                              'track, the escapes\' track and the via together; and where only some of its buses failed, those '
-                              'buses alone are routed again. '
-                              + ('This group was clean at the sizes asked for, so no rung was needed.'
-                                 if esc_clean and not esc_count else
-                                 f'This group\'s grade: {esc_ge.get("open", "unknown")} open, '
-                                 f'{esc_ge.get("drc", "unknown")} violations, {esc_ge.get("walled", "unknown")} walled.'))]
-                        if film.g else [
                         (0.3, 'A pad the laid field walls in is banned, and the field is laid again.'),
                         (0.6, 'And a group left short of clean is routed again a rung down the fab ladder. '
                               + ('This group was clean at the sizes asked for, so no rung was needed.'
@@ -7273,7 +5881,7 @@ def build_scenes(film, speed=1.0):
                                  f'{esc_ge.get("drc", "unknown")} violations, {esc_ge.get("walled", "unknown")} walled.'))]
                         if film.lat else []),
                     cues=[(0, 'swell', 0.6)] + ([(0.3, 'shimmer', 0.5), (0.6, 'chord' if esc_clean else 'alert', 1.0)]
-                                                if film.grp else [])))
+                                                if film.lat else [])))
     sc[:] = cut_film(film, sc)
     for s in sc:
         s.secs *= speed
@@ -7303,170 +5911,6 @@ def _quant(t, q):
     return round(t / q) * q
 
 
-def group_search_prep(film):
-    """the group's ends search as it ran (the re-run's trace, S.Gt_search: every state it found) made ready for
-    drawing, or None: each state's lanes -- each lane's two ends, the bus's frame turned onto the bench's, their
-    layers, its change of layer -- the model's crossings counted, the objective's top tier's price"""
-    S, g = film.S, film.g
-    GS = getattr(S, 'Gt_search', None)
-    if not (g and GS and len(GS.get('states') or []) > 1 and getattr(g, 'maps', None)):
-        return None
-    D = Story()
-    # (the states the search found: its first search's start, then every round's -- not a later search's start, the
-    # hint it is handed, only partly set (a trace kept before the tracer left those out has them); nor a round that
-    # only reports again the lanes of the state before it)
-    st_, sig_ = [], None
-    for j_, x_ in enumerate(GS['states']):
-        if x_['kind'] == 'start' and j_:
-            continue
-        k_ = json.dumps(x_['buses'], sort_keys=True)
-        if k_ != sig_:
-            st_.append(x_)
-            sig_ = k_
-    D.sigs, D.st, D.geo = GS['sigs'], st_, {}
-    D.W_TOP = next((M_['model'].get('W_TOP') for M_ in S.G.models if M_['model'].get('W_TOP')), None)
-    D.lanes = []
-    for st in D.st:
-        out = {}
-        for bn, B_ in st['buses'].items():
-            to = g.maps.get(bn) or S.G.tb
-            for ln, v in B_['lanes'].items():
-                e = v['ends']
-                out[(bn, ln)] = (e[0][0], e[0][1], to(e[0][2]) if e[0][2] else None,
-                                 e[1][0], e[1][1], to(e[1][2]) if e[1][2] else None, v.get('change'))
-        D.lanes.append(out)
-    D.nx = [sum(len(B_['crosses']) for B_ in st['buses'].values()) for st in D.st]
-    return D
-
-
-def _gs_end(film, D, bn, sid, layer):
-    """an end of a state, its pieces and its via in the bench's frame -- a via's run on the layer the state took
-    (joint_escape's RUN: the layer is the model's choice)"""
-    key = (bn, sid, layer)
-    if key not in D.geo:
-        segs, vias = film.g.end_geo({'sig': D.sigs[sid]}, film.g.maps.get(bn) or film.S.G.tb)
-        TW = film.rules.get('TW', 0.1)
-        D.geo[key] = ([(a, b, c, d_, TW, layer if L == '*run*' else L, None) for a, b, c, d_, L in segs],
-                      [(x, y, film.rules['via'], None) for x, y in vias])
-    return D.geo[key]
-
-
-def _seg_cross(p, q, r, t):
-    """where the segment p-q meets the segment r-t, or None"""
-    d = (q[0] - p[0]) * (t[1] - r[1]) - (q[1] - p[1]) * (t[0] - r[0])
-    if abs(d) < 1e-12:
-        return None
-    u = ((r[0] - p[0]) * (t[1] - r[1]) - (r[1] - p[1]) * (t[0] - r[0])) / d
-    v = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d
-    return (p[0] + u * (q[0] - p[0]), p[1] + u * (q[1] - p[1])) if 0 <= u <= 1 and 0 <= v <= 1 else None
-
-
-def _pict(C, kind, x, y, col=TEXT):
-    """a term of the group's objective as a pictogram, centred at (x, y), drawn from the marks the frame itself uses:
-    a walled ball (a ball's ring, crossed), a plane ball fanned out (a dot, its escape), a change of layer (a via's
-    ring on a lane), a crossing (two lanes, the dot), a run on a plane's layer (a lane over the plane), an end on a far
-    face (a lane to a wall), a way round the arrays (a lane round a ball)"""
-    d, Z = C.d, lambda a, b: ((x + a) * SS, (y + b) * SS)
-    w = int(2 * SS)
-    if kind == 'walls':
-        d.ellipse([*Z(-11, -11), *Z(11, 11)], outline=col, width=w)
-        d.line([Z(-8, -8), Z(8, 8)], fill=col, width=w)
-        d.line([Z(-8, 8), Z(8, -8)], fill=col, width=w)
-    elif kind == 'fans':
-        d.ellipse([*Z(-14, -5), *Z(-4, 5)], fill=(150, 156, 166))
-        d.line([Z(-4, 0), Z(14, -10)], fill=col, width=w)
-    elif kind == 'changes':
-        d.line([Z(-16, 0), Z(16, 0)], fill=(150, 156, 166), width=w)
-        d.ellipse([*Z(-6, -6), *Z(6, 6)], outline=col, width=w)
-    elif kind == 'crossings':
-        d.line([Z(-14, -10), Z(14, 10)], fill=(150, 156, 166), width=w)
-        d.line([Z(-14, 10), Z(14, -10)], fill=(150, 156, 166), width=w)
-        d.ellipse([*Z(-4, -4), *Z(4, 4)], fill=col)
-    elif kind == 'plane':
-        d.rectangle([*Z(-16, 3), *Z(16, 10)], fill=(90, 96, 108))
-        d.line([Z(-16, -4), Z(16, -4)], fill=col, width=w)
-    elif kind == 'far':
-        d.line([Z(10, -12), Z(10, 12)], fill=(150, 156, 166), width=int(3 * SS))
-        d.line([Z(-16, 0), Z(6, 0)], fill=col, width=w)
-    elif kind == 'ride':
-        d.ellipse([*Z(-5, 0), *Z(5, 10)], fill=(150, 156, 166))
-        d.arc([*Z(-14, -9), *Z(14, 19)], 180, 360, fill=col, width=w)
-
-
-def draw_group_search(C, film, D, j, jp, cbox, words=True):
-    """state j of the group's ends search on the board: each lane a straight line from its tooth to its berth, its two
-    halves in its ends' layers' colours, a via's ring at its middle where the model counts a change of layer, a dot
-    where the lines of two lanes the model counts crossing cross (a crossing the model counts and these lines do not
-    show is counted all the same); every bus's ends at both arrays as the state holds them, the ends moved since state
-    jp ringed; and in `cbox` the objective, term by term as the step's own objective_split reads it"""
-    st, L_ = D.st[j], D.lanes[j]
-    Lp = D.lanes[jp] if jp is not None else None
-    pts = {}
-    for key, (s0, l0, p0, s1, l1, p1, ch) in L_.items():
-        if p0 is None or p1 is None:
-            continue
-        pts[key] = (p0, p1)
-        mid = ((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2)
-        C.wline([p0, mid], mix(BODY, layer_col(l0), 0.55), 1.2)
-        C.wline([mid, p1], mix(BODY, layer_col(l1), 0.55), 1.2)
-        if ch:
-            C.wring(*mid, 0.12, mix(BODY, VIA_COL, 0.7), 1.2)
-    for bn, B_ in st['buses'].items():
-        for a_, c_ in B_['crosses']:
-            A_, Q_ = pts.get((bn, a_)), pts.get((bn, c_))
-            x_ = _seg_cross(A_[0], A_[1], Q_[0], Q_[1]) if A_ and Q_ else None
-            if x_ is not None:
-                C.wdot(*x_, 2.2, mix(BODY, TEXT, 0.85))
-    for key, (s0, l0, p0, s1, l1, p1, ch) in L_.items():
-        for sid, lay in ((s0, l0), (s1, l1)):
-            segs, vias = _gs_end(film, D, key[0], sid, lay)
-            C.segs(segs)
-            C.cvias(vias)
-    if Lp is not None:
-        for key, (s0, l0, p0, s1, l1, p1, ch) in L_.items():
-            q = Lp.get(key)
-            for e_, (sid, lay, pt) in enumerate(((s0, l0, p0), (s1, l1, p1))):
-                if q is not None and (q[3 * e_], q[3 * e_ + 1]) != (sid, lay) and pt is not None:
-                    C.wring(*pt, 0.3, MOVED_C, 2)
-    C.card(cbox, alpha=0.92)
-    sp = st.get('split') or {}
-    rv = sp.get('rest_vias') or {}
-    costly = (sp.get('walls') or 0) + (sp.get('fans') or 0)
-    rest = (st['obj'] - costly * D.W_TOP) / 1000 if D.W_TOP else None
-    if not words:
-        # (no words: each term its pictogram and its number, the value last)
-        terms = [('walls', f'{sp.get("walls", "?")}'), ('fans', f'{sp.get("fans", "?")}'),
-                 ('changes', f'{sp.get("changes", "?")}'), ('crossings', f'{D.nx[j]}'),
-                 ('plane', f'{sp.get("plane_runs_vias", 0):.0f}'), ('far', f'{sp.get("far_teeth", "?")}'),
-                 ('ride', f'{rv.get("ride", 0):.0f}')]
-        cw = (cbox[2] - cbox[0] - 300) / len(terms)
-        yc = (cbox[1] + cbox[3]) / 2
-        for n_, (kind, val) in enumerate(terms):
-            x = cbox[0] + 40 + n_ * cw
-            _pict(C, kind, x, yc)
-            C.text(x + 26, yc, val, 30, TEXT, bold=True, anchor='lm')
-        if rest is not None:
-            C.text(cbox[2] - 24, yc, (f'{costly} + ' if costly else '') + f'{rest:,.0f}', 30, ACCENT, bold=True,
-                   anchor='rm')
-        return
-    cells = [('walled balls', f'{sp.get("walls", "?")}'), ('plane balls fanned out', f'{sp.get("fans", "?")}'),
-             ('lanes changing layer', f'{sp.get("changes", "?")}'), ('crossings', f'{D.nx[j]}'),
-             ('runs on a plane\'s layer', f'{sp.get("plane_runs_vias", 0):.1f} vias'),
-             ('ends on a far face', f'{sp.get("far_teeth", "?")}'),
-             ('ways round the arrays', f'{rv.get("ride", 0):.1f} vias')]
-    x = cbox[0] + 18
-    C.text(x, cbox[1] + 12, 'the objective, as the model counts it', 15, DIM)
-    C.text(cbox[2] - 18, cbox[1] + 12, st.get('label') or '', 15, DIM, anchor='ra')
-    cw = (cbox[2] - cbox[0] - 300) / len(cells)
-    for n_, (lab, val) in enumerate(cells):
-        C.text(x + n_ * cw, cbox[1] + 42, val, 28, TEXT, bold=True)
-        C.text(x + n_ * cw, cbox[1] + 80, lab, 14, DIM)
-    if rest is not None:
-        C.text(cbox[2] - 18, cbox[1] + 42, (f'{costly} costly + ' if costly else '') + f'{rest:,.1f}', 28, ACCENT,
-               bold=True, anchor='ra')
-        C.text(cbox[2] - 18, cbox[1] + 80, 'its value, in vias', 14, DIM, anchor='ra')
-
-
 def short_clips(film, secs=SHORT_SECS):
     """THE SHORT: about `secs` of the run's moments, each an excerpt of the film cut tighter -- no words, no captions,
     no cards, something moving from its first frame to its last. Every clip is drawn at ONE framing, the film's own of
@@ -7474,11 +5918,8 @@ def short_clips(film, secs=SHORT_SECS):
     board; a cut changes what is drawn, never where the camera is. The moments are the run's own and so is their choice
     (the same run gives the same short): each stage the run recorded is a candidate --
 
-      search   the group's ends model searching (a bus step's group), on the model's own clock: every state a solve
-               ended on, its ends at both arrays, the ones it moved ringed, and the rounds between them as the film's
-               chart of the search draws their bests -- its worth the states the search held, its share of the beats
-               its rounds besides; or, ends found on the lattice, the kept start's search as it ran (lattice_prep),
-               every lane's way out at each array, the lane being laid again ringed;
+      search   the search of the group's ends (a bus step's group), as it ran (lattice_prep): every lane's way out at each
+               part, the lane that has just taken its way ringed -- its worth the states drawn of it;
       strings  each lane a straight string pulled taut round the copper -- the strings that bend;
       solve    CP-SAT's plans one after another, each lane in its references' slot (a negotiated bus's last, the coupled
                solve's) -- the plans;
@@ -7520,27 +5961,9 @@ def short_clips(film, secs=SHORT_SECS):
 
     cands = []
     # ------------------------------------------------------------------ the group's search
-    D = getattr(film, 'gsearch', None)
-    if D is not None:
-        # THE SEARCH AS IT RAN (the group's ends search run again, watched): drawn as the film draws it
-        # (draw_group_search), its card along the frame's edge the bus leaves free
-        vy0, vy1 = film.X(0, film.view[1])[1] / SS, film.X(0, film.view[3])[1] / SS
-        cbox = (40, H - 132, W - 40, H - 16) if H - vy1 >= 110 or vy0 < 110 else (40, 16, W - 40, 132)
-
-        def c_search(beats):
-            # (the states sampled evenly over the search, the first and the last kept, a step each on the quarter beats)
-            idx = thin(list(range(len(D.st))), 4 * beats)
-            t0s = starts(beats, len(idx), per=4)
-
-            def fn(C, t, T_):
-                k, _f = stepper(t, t0s)
-                C.obst(film.other_c[0])
-                draw_group_search(C, film, D, idx[k], idx[max(0, k - 1)] if k else None, cbox, words=False)
-            return Clip('search', 'search', beats, fn, cues=[(t0s[k], 'tick', 0.4) for k in range(1, len(idx))])
-        cands.append((0, 'search', 1 + math.log2(len(D.st)), c_search, 1 + math.log2(len(D.st))))
-    elif getattr(film, 'lat', None) is not None and len(film.lat.samples) > 1:
-        # THE LATTICE'S SEARCH AS IT RAN (the chosen start's, run again and watched, lattice_prep): its states on the
-        # board at the film's framing, every lane in its layers' colours, the lane being laid again ringed
+    if getattr(film, 'lat', None) is not None and len(film.lat.samples) > 1:
+        # THE ENDS' SEARCH AS IT RAN (the chosen start's, run again and watched, lattice_prep): its states on the board
+        # at the film's framing, every lane in its layers' colours, the lane that has just taken its way ringed
         lat = film.lat
 
         def c_search(beats):
@@ -7553,85 +5976,16 @@ def short_clips(film, secs=SHORT_SECS):
                 s_ = lat.samples[idx[k]]
                 segs, vias = [], []
                 for a in lat.aids:
-                    st = lat.static[a]
-                    for leg, rid in s_['state'][a].items():
-                        if str(leg).startswith(('#', 'x#')):
-                            continue
-                        sg_, v_, _p = lat.geo_of(lat.play, st, rid)
-                        segs += [q + (None,) for q in sg_]
-                        vias += [(v_[0], v_[1], VD, None)] if v_ else []
-                        if leg == s_['leg'] and (lat.single or a == s_['aid']):
-                            C.wring(*_p[0][1], 0.45, MOVED_C, 2)
+                    for k_, rid in s_['state'].items():
+                        for _leg, sg_, v_, P_ in lat.geo(lat.play, lat.seg, rid, a) if k_ in lat.lanes else ():
+                            segs += [q + (None,) for q in sg_]
+                            vias += [(v_[0], v_[1], VD, None)] if v_ else []
+                            if k_ == s_['party'] and P_:
+                                C.wring(*P_[0][1], 0.45, MOVED_C, 2)
                 C.segs(segs)
                 C.cvias(vias)
             return Clip('search', 'search', beats, fn, cues=[(t0s[k], 'tick', 0.4) for k in range(1, len(idx))])
         cands.append((0, 'search', 1 + math.log2(len(lat.samples)), c_search, 1 + math.log2(len(lat.samples))))
-    elif film.g and len(film.g.states) > 1:
-        g, G = film.g, S.G
-        st_ = lambda q: [(a, b, c, d_, TW, L, None) for a, b, c, d_, L in q]   # noqa: E731
-        # (the search on the model's own clock: every state a solve ended on -- its ends at both arrays, the ones it
-        # moved ringed -- and between them the rounds, each one's best as the search reported it, drawn as the film's
-        # chart draws them: no ends are recorded for a round, so a round moves no end on the board)
-        m_t = [M_['model']['t'] for M_ in G.models]
-        r_t = [r_['t'] for r_ in G.rounds if r_['best'] and r_['best'] > 0]
-        t_all = max(m_t + r_t + [1.0])
-        line_v = [M_['uncounted'] or M_['start_value'] for M_ in G.models]
-        lv_ = [v for v in line_v if v] or [1.0]
-        vals = [r_['best'] for r_ in G.rounds if r_['best'] and r_['best'] > 0] + lv_
-        vlo, vhi = max(1.0, min(vals) * 0.9), max(lv_) * 1.8
-        rcol = lambda lab: ((250, 250, 250) if 'costly' in lab else (170, 175, 185) if 'rest held' in lab else  # noqa: E731
-                            (120, 125, 135) if lab == 'the model' else (210, 214, 222))
-        # (the chart below the bus where the frame has room for it, else above it)
-        vy0, vy1 = film.X(0, film.view[1])[1] / SS, film.X(0, film.view[3])[1] / SS
-        cbox = (60, H - 150, W - 60, H - 24) if H - vy1 >= 140 or vy0 < 140 else (60, 24, W - 60, 150)
-
-        def c_search(beats):
-            # (every state, and the rounds sampled evenly between them, a step each on the quarter beats)
-            steps = 4 * beats
-            ev_ = sorted((t_, 0, j_) for j_, t_ in enumerate(m_t))
-            if len(ev_) > steps:
-                ev_ = thin(ev_, steps)
-            else:
-                ev_ = sorted(ev_ + [(t_, 1, -1) for t_ in thin(sorted(r_t), steps - len(ev_))])
-            t0s = starts(beats, len(ev_), per=4)
-            jat = []
-            for _t, kind_, j_ in ev_:
-                jat.append(j_ if kind_ == 0 else (jat[-1] if jat else 0))
-
-            def fn(C, t, T_):
-                C.obst(film.other_c[0])
-                k, f = stepper(t, t0s)
-                j = jat[k]
-                ends = g.states[j]['ends']
-                for segs, vias in ends.values():
-                    C.segs(st_(segs))
-                    C.cvias([(x, y, VD, None) for x, y in vias])
-                for key in (g.states[j]['moved'] if j else ()):
-                    if key in ends and ends[key][0]:
-                        C.wring(*ends[key][0][-1][2:4], 0.3, MOVED_C, 2)
-                # the film's chart of the search, its clock run to this step's moment
-                now = ev_[k][0] + (ev_[k + 1][0] - ev_[k][0]) * f if k + 1 < len(ev_) else ev_[k][0]
-                C.card(cbox, alpha=0.92)
-                gx0, gy0, gx1, gy1 = cbox[0] + 20, cbox[1] + 14, cbox[2] - 20, cbox[3] - 14
-                Xc = lambda ts: gx0 + ts / t_all * (gx1 - gx0)                                        # noqa: E731
-                Yc = lambda v: gy1 - (math.log(max(v, vlo)) - math.log(vlo)) / (math.log(vhi) - math.log(vlo)) \
-                    * (gy1 - gy0)                                                                     # noqa: E731
-                C.line([(gx0, gy0), (gx0, gy1), (gx1, gy1)], DIM, 1)
-                for r_ in G.rounds:
-                    if r_['t'] <= now and r_['best'] and vlo <= r_['best'] <= vhi:
-                        x, y = Xc(r_['t']), Yc(r_['best'])
-                        C.d.ellipse([(x - 2.4) * SS, (y - 2.4) * SS, (x + 2.4) * SS, (y + 2.4) * SS],
-                                    fill=rcol(r_['label']))
-                for tt, v in zip(m_t, line_v):
-                    if v and tt <= now:
-                        x, y = Xc(tt), Yc(v)
-                        C.d.rectangle([(x - 4) * SS, (y - 4) * SS, (x + 4) * SS, (y + 4) * SS], fill=ACCENT)
-                C.line([(Xc(min(now, t_all)), gy0), (Xc(min(now, t_all)), gy1)], (120, 126, 140), 1)
-            # (a soft tick on each state the search ends a solve on)
-            return Clip('search', 'search', beats, fn,
-                        cues=[(t0s[k], 'tick', 0.4) for k in range(1, len(ev_)) if ev_[k][1] == 0])
-        # (its worth the states the search held; its share of the beats, its rounds besides)
-        cands.append((0, 'search', 1 + math.log2(len(g.states)), c_search, 1 + math.log2(len(g.states) + len(r_t))))
 
     # ------------------------------------------------------------------ the taut strings
     if film.strings:
@@ -7984,8 +6338,6 @@ def main():
     if len(sys.argv) > 2 and sys.argv[1] == '--_trace':
         if sys.argv[2] == 'solve':
             _trace_solve(sys.argv[3], sys.argv[4])
-        elif sys.argv[2] == 'group':
-            _trace_group(sys.argv[3], sys.argv[4])
         elif sys.argv[2] == 'lattice':
             _trace_lattice(sys.argv[3], sys.argv[4])
         elif sys.argv[2] == 'lattice_measure':
@@ -8002,7 +6354,7 @@ def main():
     ap.add_argument('--workers', type=int, default=max(1, (os.cpu_count() or 2) - 2))
     ap.add_argument('--stills', help='write PNG stills into this directory (at --at seconds, or one per scene)')
     ap.add_argument('--at', help='comma list of times (s) for --stills')
-    ap.add_argument('--human', help='the human\'s board, drawn at the end (default fb_t2q_human.kicad_pcb beside this script)')
+    ap.add_argument('--human', help='the human\'s board, drawn at the end')
     ap.add_argument('--speed', type=float, default=1.0, help='scale every scene\'s length')
     ap.add_argument('--title', default='The whole route', help='the title card\'s title')
     ap.add_argument('--force', action='store_true', help='film a run whose re-runs do not reproduce the chain\'s files')

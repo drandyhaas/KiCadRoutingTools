@@ -18,7 +18,6 @@ import pad_agents as PA
 import round_room
 import route_layers
 import rules
-import select_moves
 import whole_ctx
 import whole_passages
 
@@ -229,7 +228,7 @@ def rim_of(x, s):
 def lane_pads(x, S, bars, lines, legs):
     """THE PADS OF OTHER PARTS ON THE LANES' OWN NETS that are neither of the lane's ends, as parties: `legs` {leg: (its lane's key, 1 for a pair's second)}. One that sees its lane's
     sides by a straight track hangs on its lane (OS.Hang), however far on ground the search knows (pad_agents.ground); off it the track is laid blind, and what laying it saves is the
-    via the steps after would need to come back to that lane: no farther there than that via is worth (select_moves.VIA_MM). Any other pad -- a drilled one too -- is a net that goes
+    via the steps after would need to come back to that lane: no farther there than that via is worth (rules.VIA_MM). Any other pad -- a drilled one too -- is a net that goes
     on elsewhere: for all of them the lane keeps ONE way out to a rim (OS.Out), and pays for that alone: what its end costs there, and how much farther off the pad that point is than
     the best. Not one under a lane's own ball that the via in it joins (via_in_ball), or one its own copper joins already"""
     import field_ties
@@ -255,7 +254,7 @@ def lane_pads(x, S, bars, lines, legs):
         sides = [S[b.component_ref] for b in x.pads[l]]
         for s in dict.fromkeys(sides):
             reach[s] = np.full(s.n, OS.SHUT)
-            may = np.flatnonzero(PA.outside(at, xy[s], known) < select_moves.VIA_MM) if L is not None else np.zeros(0, int)
+            may = np.flatnonzero(PA.outside(at, xy[s], known) < rules.VIA_MM) if L is not None else np.zeros(0, int)
             for c in may[copper.seen(at, np.array(xy[s])[may], p.net_id, L)].tolist():
                 reach[s][c] = FL.STEP_MM * max(0.0, RE.pad_gap(p, xy[s][c], far=np.inf))
                 ways.append((float(reach[s][c]), s, c, None, xy[s][c], ()))

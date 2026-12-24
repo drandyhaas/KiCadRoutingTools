@@ -666,11 +666,6 @@ def space_of(names) -> Optional[float]:
     return max((s for _b, p, n, s, *_w in declared() if s and p in have and n in have), default=None)
 
 
-def width_of(p, n) -> Optional[float]:
-    """how wide a net class asks the legs of pair (p, n); None where none does"""
-    return next((w for _b, p_, n_, _s, *ws in declared() for w in ws if w and (p_, n_) == (p, n)), None)
-
-
 def members(names: Sequence[str]) -> Tuple[List[str], Dict[str, Tuple[str, str]]]:
     """The run's member list with each pair's two legs replaced by ONE
     member named after the pair (at the P leg's position), and the pairs
@@ -1135,3 +1130,28 @@ def intra_ok(segs, vias, p_id: int, n_id: int, track: float, via_size: float,
             if d_ < need_vv and not (v.net_id == w.net_id and d_ < 1e-6):     # (one net's barrel met twice: one)
                 return f'barrels {d_:.3f} < {need_vv + tol:.3f} mm apart at ({v.x:.2f},{v.y:.2f})'
     return None
+
+
+def pair_chirality(src_pads: Dict[str, Pt], dst_pads: Dict[str, Pt],
+                   src_box, dst_box) -> int:
+    """+1 or -1: which side of the source -> destination axis the PAIR's
+    own BALLS lie on -- the run's nets' pads on both arrays, nothing else
+    on the board -- as the sign of their moment about it. The selector
+    is handed (menu and face order, sort ties, a quarter-turn axis, a
+    crossing test that counts a shared endpoint on one side only), so a
+    board and its mirror got different plans; the pair's chirality flips
+    exactly under the mirror (+1395 against -1395 on the origin board
+    and the board turned over at K28), so the selector runs every pair
+    in its +1 frame and the mirror gets the mirror of the
+    plan. Balls, not teeth: the teeth move as the plan's rounds re-fan
+    the source, and at K15 the teeth's moment changed sign at round 1
+    (+373 -> -156) and mirrored the bench against itself mid-loop; the
+    balls are the same on every realized board. A pair whose balls
+    balance exactly is +1 by convention. Read off the pair alone so a
+    board with three or more arrays gives every pair its own frame."""
+    sc = ((src_box[0] + src_box[2]) / 2, (src_box[1] + src_box[3]) / 2)
+    dc = ((dst_box[0] + dst_box[2]) / 2, (dst_box[1] + dst_box[3]) / 2)
+    ax, ay = dc[0] - sc[0], dc[1] - sc[1]
+    pts = list(src_pads.values()) + list(dst_pads.values())
+    mom = sum(ax * (y - sc[1]) - ay * (x - sc[0]) for x, y in pts)
+    return -1 if mom < 0 else 1

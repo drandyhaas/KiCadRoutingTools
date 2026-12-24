@@ -22,8 +22,8 @@
    name, is named in the decision (left_open), not refused; a bus's own grade
    line, written before the group's buses are merged, is not read; a ball it
    reads walled in is said; a net's length rules flagged on that board are not a violation of the step's (the chain
-   without it tunes no length either), a copper violation beside them is. The command is the plan skill's: the step's
-   default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via;
+   without it tunes no length either), a copper violation beside them is. The command is the plan skill's:
+   --inproc, the chain's clearance ceiling and track, the bus's via;
    with --board-rules, bus_clearance's clearance and --escalation board, no ceiling.
 3b. `bus_clearance` on a board with a wider net class (flat_hierarchy: Default 0.2, Wide 0.4, four nets in
    it): the chain's clearance without --board-rules; with it, the widest class of a net with a pad on the
@@ -272,7 +272,7 @@ def test_bus_step():
         expect(h is None and ch.cur == 'in' and ch.decisions[-1]['kept'] is False,
                "a failed step: not kept, the chain stays on the board before it")
         args = ch.calls[0][2]
-        want = ['--rounds', str(AP.routing_defaults.BUS_ROUNDS), '--inproc', '--clearance-ceiling', '0.09', '--track-width', '0.1',
+        want = ['--inproc', '--clearance-ceiling', '0.09', '--track-width', '0.1',
                 '--fanout-track-width', '0.1', '--via-size', '0.25', '--via-drill', '0.15']
         expect(args[:2] == ['{IN}', '{OUT}'] and args[2:] == want,
                f"the command is the plan skill's bus step ({args})")

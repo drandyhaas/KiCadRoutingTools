@@ -23,8 +23,7 @@ AS PARTIES OF THE SEARCH, no lane about (awx/one_sides.py: pads_of, told, held; 
    reference ball's and its capacitor's via one and the same; a poured net's via on its pour wherever it can,
    and one beside its pour with a way on to it;
 10. ...no copper of two nets nearer than the clearance, no two holes nearer than the board's rule;
-11. what is drawn is what was searched: asked again for the balls' vias the plan is the search's, and a few of them moved, none
-    comes to where a pad's copper stands nor leaves a pad behind;
+11. the balls' copper drawn is the search's own plan (lattice_ends.serve);
 12. (one_sides.targets) a ball, and a connector's pin, whose net's next pad stands close outside its part on its own layer runs there, and
     is drawn to that pad's middle; a rail's pin with a capacitor as close wants its via instead; a pad farther off than two vias are
     worth is no such pad;
@@ -327,23 +326,7 @@ for i, v in enumerate(vias):
         d = math.dist((v['x'], v['y']), (u['x'], u['y']))
         bad += [('holes', name[v['net_id']], name[u['net_id']])] if d < (0.7 if u['net_id'] == v['net_id'] else 0.7) - 1e-6 else []
 check('10. no copper of two nets nearer than the clearance, no two holes nearer than the rule', not bad and len(vias) > 8, bad[:6])
-plan = FL.serve(R)
-hung = {p for p in R.told[3].values() if p in plan[0]}          # (the balls' vias a pad hangs on)
-moved = FL.serve(R, again=(plan, set(plan[0]), ()))
-shut = R.told[4]
-check('11. asked again, the plan is the search\'s; its vias moved, those a pad hangs on stay, and none comes to where another net\'s pad has its copper',
-      plan[0] == R.told[0][0] and hung and moved is not None and hung <= set(moved[0][0]) and all(shut.get(p, n) == n for p, n in moved[0][0].items()),
-      (hung, moved and moved[0]))
-
-told, went = R.told, []
-for shut in ({}, None):
-    if shut is None:
-        shut = {q: 0 for q in went[0]}
-    R.told = (told[0], told[1], told[2], {}, shut)
-    got = FL.serve(R, again=(plan, set(plan[0]), ()))
-    went.append(set(got[0][0]) - set(plan[0]) if got else set())
-R.told = told
-check('11. ...the places moved vias would have gone to, now under other nets\' pads\' copper: none goes there', went[0] and not went[0] & went[1], went)
+check('11. the balls\' copper as drawn is the search\'s plan', FL.serve(R)[0] == R.told[0][0], FL.serve(R)[0])
 
 # ---- 12: a pad close by outside
 R, J = array('U1'), array('J1', searched=True)

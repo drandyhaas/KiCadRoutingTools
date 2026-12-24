@@ -23,13 +23,6 @@ VIA_DRILL = 0.3  # mm
 FAB_TIER = 'auto'        # 'standard' | 'advanced' | 'auto'
 ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 
-# The bus step (awx/route_bus.py): its --rounds and --feedback-rounds, read by
-# its argparse, by autoroute's bus step (which passes them), and by the GUI's
-# Bus tab, which runs the step as a child process and passes a flag only where
-# its control differs from these. The plan skill's bus step leaves both unset.
-BUS_ROUNDS = 2
-BUS_FEEDBACK_ROUNDS = 0
-
 # Whether the full-route ways run the bus step, EXPERIMENTAL, on every board
 # where it finds a bus: autoroute's step 2a (its --bus-step / --no-bus-step
 # default, and the Autorouter tab's box), and the plan checker's R21, which then

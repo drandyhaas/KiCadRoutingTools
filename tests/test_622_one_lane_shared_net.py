@@ -153,12 +153,11 @@ with tempfile.TemporaryDirectory() as td:
     for bus in (BUS2, BUS3):
         caps = os.path.join(td, 'caps_' + bus[1])
         os.makedirs(caps)
-        env = {**os.environ, 'GROUP_ENDS_LATTICE': '1', 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps,
+        env = {**os.environ, 'ENDS_CAPTURE': caps,
                'GROUP_BUSES': json.dumps([list(BUS2), list(BUS3)]), 'PYTHONDONTWRITEBYTECODE': '1'}
         env.pop('AWX_RULES', None)
         run_utils.check([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'awx', 'route_bus.py'), path,
-                         os.path.join(td, f'out_{bus[1]}.kicad_pcb'), '--src', bus[0], '--dest', bus[1], '--rounds', '1',
-                         '--inproc', '--clearance-ceiling', '0.1', '--track-width', '0.1', '--fanout-track-width',
+                         os.path.join(td, f'out_{bus[1]}.kicad_pcb'), '--src', bus[0], '--dest', bus[1], '--inproc', '--clearance-ceiling', '0.1', '--track-width', '0.1', '--fanout-track-width',
                          '0.1', '--via-size', '0.45', '--via-drill', '0.2'], accept=True, env=env,
                         cwd=os.path.join(ROOT, 'awx'))
         with open(run_utils.evidence(os.path.join(caps, bus[1] + '.ends.pkl'), 'the bus\'s ends capture'), 'rb') as f:

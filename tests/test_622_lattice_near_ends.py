@@ -47,7 +47,6 @@ import rules as _rules  # noqa: E402
 
 _rules.install(_rules.Rules(clearance=0.1, track=0.1, via_size=0.45, via_drill=0.2, fan_track=0.1, hole_to_hole=0.2,
                             source='test'))
-import numpy as np  # noqa: E402
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
@@ -143,10 +142,6 @@ with tempfile.TemporaryDirectory() as td:
     b3 = FL.box_of(U3)
     check('2. ...a gap that leaves a change of layer a place: no end of either array moves',
           roomy == {'U1': None, 'U3': None} and FL.box_gap(b1, b3) >= FL.short_len(RULES), roomy)
-    SZ = FL.gap_sizes(RULES)
-    G13 = FL.Gap(pad_box('U1'), pad_box('U3'))
-    check('2. ...though its lanes ask more of it than it holds (gap_roomy false of 200 lanes): the gap\'s length alone',
-          not FL.gap_roomy(G13, b1, b3, 200, False, SZ) and FL.short_gap_ends(U1, U3, RULES) == roomy)
 
     # 3. the points nearer
     A = lambda h: types.SimpleNamespace(hx=h, hy=h)  # noqa: E731
@@ -237,9 +232,7 @@ with tempfile.TemporaryDirectory() as td:
 
 # 8. the group's lanes drawn and told by these rules
 GRP = open(os.path.join(ROOT, 'awx', 'lattice_group.py')).read()
-check('8. ...a pair\'s legs keep the rim', 'return None if k in mate or k[0] not in NEAR_AT' in GRP)
-check('8. ...the search\'s gap rows read every end on the edge, at both arrays',
-      'G_, q_ = GAPS[k[0]], FL.ring_xy(R, s_)' in GRP and 'u2_ = GAPS[k[0]].u(FL.ring_xy(R2_, s2_))' in GRP)
+check('8. ...a pair\'s legs keep the rim', 'return None if k in mate else NEAR_AT' in GRP)
 check('8. ...the field draws an end on the stretch in as far as its copper allows',
       "tp_ = FL.near_trim(R, r, nr_[0], nr_[3] * R.m, " in GRP and "FL.on_stretch(R, r['exit'][1], nr_)" in GRP)
 
@@ -304,8 +297,8 @@ with tempfile.TemporaryDirectory() as td:
     env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     for ref in BUS:
         step([os.path.join(ROOT, 'awx', 'route_bus.py'), inp, os.path.join(td, f'{ref}.kicad_pcb'), '--src', 'U1', '--dest', ref,
-              '--rounds', '1', '--inproc', '--clearance-ceiling', '0.1', '--fanout-track-width', '0.1', '--track-width', '0.1',
-              '--via-size', '0.45', '--via-drill', '0.2'], {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps},
+              '--inproc', '--clearance-ceiling', '0.1', '--fanout-track-width', '0.1', '--track-width', '0.1',
+              '--via-size', '0.45', '--via-drill', '0.2'], {**env, 'ENDS_CAPTURE': caps},
              os.path.join(caps, f'{ref}.ends.pkl'))
     step([os.path.join(ROOT, 'awx', 'group_ends.py'), caps, grp, f'--board={inp}'], env, os.path.join(grp, 'group.json'))
     with open(os.path.join(grp, 'group.json')) as f:

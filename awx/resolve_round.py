@@ -27,7 +27,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('round_dir', help='a whole_route.py round: OUTDIR/rN')
     ap.add_argument('out_dir')
-    ap.add_argument('--dest', default=None, help='the destination part (default: DEST, else DU1)')
+    ap.add_argument('--dest', default=None, help='the destination part (default: DEST, else U1)')
     ap.add_argument('--set', action='append', default=[], metavar='K=V', help='a setting for the solve')
     a = ap.parse_args()
     rd = os.path.abspath(a.round_dir)
@@ -37,7 +37,7 @@ def main():
             sys.exit(f'resolve_round: {f} is missing -- ROUND_DIR must be a whole_route.py round (OUTDIR/rN)')
     os.makedirs(a.out_dir, exist_ok=True)
     env = whole_route.stage_env(dict(os.environ))
-    env.update(BENCH=board, NETS='@' + nets, DEST=a.dest or env.get('DEST') or 'DU1', SOLVE_UNPROVED='1')
+    env.update(BENCH=board, NETS='@' + nets, DEST=a.dest or env.get('DEST') or 'U1', SOLVE_UNPROVED='1')
     for kv in a.set:
         k, _, v = kv.partition('=')
         env[k] = v

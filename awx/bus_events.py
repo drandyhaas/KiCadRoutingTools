@@ -3,18 +3,17 @@ the step while it runs (the GUI's Bus tab, a person with `tail -f`).
 
 One JSON object a line, appended to the file the BUS_EVENTS setting names. The step sets it (run: <OUT stem>.bus/
 events.jsonl, started empty) unless the caller already did, and every stage's process inherits it with the rest of the
-step's settings, so the capture processes, the group's model and each bus's own process all write to the one file.
+step's settings, so the capture processes, the group's ends and each bus's own process all write to the one file.
 With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness.
 
     {"v": 1, "t": <epoch s>, "pid": <process>, "stage": "solve", "kind": "end", "group": "U1", "bus": "U1:U2",
      "phase": "capture", ...payload}
 
-  stage, kind  what happened: a stage's "start" and "end", or another kind of its own (stage "ends", kind "solve": one
-               solve of the group's model). The step's stages and their payloads: docs/bus-routing.md, "Progress
+  stage, kind  what happened: a stage's "start" and "end", or another kind of its own. The step's stages and their payloads: docs/bus-routing.md, "Progress
                events"
   group        the source part: each source's buses are one group (route_bus.route_buses)
   bus          "SRC:DEST" as --bus names it (DEST may be U4+U3), or null for the group's own events
-  phase        "capture" in a bus's ends-model capture (route_bus under ENDS_ONLY), whose process is stopped as soon as
+  phase        "capture" in a bus's capture (route_bus under ENDS_CAPTURE), whose process is stopped as soon as
                its capture stands; absent otherwise
 
 A long CP-SAT solve says how far it has come (solver_progress: kind "progress", the best plan's cost and the bound the
@@ -84,7 +83,7 @@ _GROUP = [None]            # (for_group: the group this process works for)
 
 
 def for_group(src):
-    """This process works for the group of buses off SRC (the group's ends model): its events that name no bus and no
+    """This process works for the group of buses off SRC (the group's ends): its events that name no bus and no
     group carry it"""
     _GROUP[0] = src
 
@@ -103,7 +102,7 @@ def emit(stage, kind, group=_FROM_SETTINGS, bus=_FROM_SETTINGS, **payload):
         group = (bus or own).split(':', 1)[0] if (bus or own) else _GROUP[0]
     rec = {'v': V, 't': round(time.time(), 3), 'pid': os.getpid(), 'stage': stage, 'kind': kind,
            'group': group, 'bus': bus}
-    if bus and awx_settings.get('ENDS_ONLY'):
+    if bus and awx_settings.get('ENDS_CAPTURE'):
         rec['phase'] = 'capture'
     rec.update(payload)
     try:

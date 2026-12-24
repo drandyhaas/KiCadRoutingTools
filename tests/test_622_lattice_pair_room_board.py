@@ -143,8 +143,8 @@ with tempfile.TemporaryDirectory() as td:
     env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     # (the bus's capture, as the step launches each bus's: negotiated_buses' job)
     step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, 'bus.kicad_pcb'), '--src', 'U1', '--dest', 'J1',
-          '--rounds', '1', '--json-out', os.path.join(td, 'bus.json'), '--inproc'] + RULE,
-         {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'J1.ends.pkl'))
+          '--json-out', os.path.join(td, 'bus.json'), '--inproc'] + RULE,
+         {**env, 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'J1.ends.pkl'))
     # (...and the group's ends on it)
     step([os.path.join(AWX, 'group_ends.py'), caps, grp, f'--board={inp}'], env, 'the group\'s ends',
          os.path.join(grp, 'group.json'))

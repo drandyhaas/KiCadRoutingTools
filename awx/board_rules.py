@@ -8,7 +8,7 @@ disagree about one board).
   the audit and the lay held lanes to the clearance alone there, and the router refused what they had passed.
 - pad_more / pad_off: how much farther than the clearance a pad keeps another net's copper (its own clearance: a
   fiducial's, a test pad's), a hole with no copper its wall; cutouts / edge_clear: the holes routed in the board and how
-  far copper keeps off them. The router's map and the ends model held both; every stage between held neither, and a lane
+  far copper keeps off them. The router's map and the bus's ends held both; every stage between held neither, and a lane
   planned through a slot beside its part was found to have no way only when it was laid.
 - standing_holes: how far a NEW via's centre keeps from the holes already on the board, where that is more than the copper
   round them asks: the one bar the polish places a plan's vias by and the audit holds them to.
@@ -119,23 +119,3 @@ def standing_holes(ctx):
         got = ctx.__dict__['_standing_holes'] = (ctx.base_vias, out)
     return got[1]
 
-
-def fan_via_at(pcb, fp, rules=None):
-    """(via, drill) the escape fanout lays under footprint `fp`: the rules' via, stepped down the fab ladder where the
-    array's plane pours could not pass between two of them a pitch apart -- the engine's own choice for every via of
-    that part's fanout (bga_fanout: plane_lattice.plane_web_via, at the fanout's clearance, on the run's escalation
-    rungs). The plan prices its moves' vias at it: priced at the via asked, a 0.65 mm array's via-in-pad 0.325 off the
-    next column's run read as a conflict the engine's 0.3 mm via clears, and a strobe pair's teeth had no state free of
-    one -- the teeth as laid kept, two pairs' legs on two layers and no pair body between them"""
-    rules = rules or _rules.active()
-    memo = pcb.__dict__.setdefault('_fan_via_at', {})
-    key = (getattr(fp, 'reference', None), rules.via_size, rules.via_drill, rules.clearance,
-           tuple(sorted(_rules.rung_floors(rules).items())))
-    if key not in memo:
-        from list_nets import escalation_rungs
-        from plane_lattice import plane_web_via
-        w = plane_web_via(fp, pcb, rules.via_size, rules.via_drill, rules.clearance,
-                          escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4,
-                                           extra_floors=_rules.rung_floors(rules) or None))
-        memo[key] = (w['via'], w['drill']) if w is not None and w['threads'] else (rules.via_size, rules.via_drill)
-    return memo[key]

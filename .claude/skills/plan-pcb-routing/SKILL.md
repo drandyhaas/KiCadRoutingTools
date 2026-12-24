@@ -1969,7 +1969,7 @@ the nets between a BALL ARRAY and another part:
   passes between its pins) and a two-sided edge connector (fingers on both faces)
   are the router's.
 
-Each source's buses are one GROUP: every bus's ends chosen in one model with the
+Each source's buses are one GROUP: every bus's ends found by one search with the
 arrays' fanout -- every ball of the source and of each ball-array destination
 served -- and every bus routed on that field at the same time, their solves
 coupled. The lanes run on EVERY copper layer, the planes' included (a run on a
@@ -1997,26 +1997,27 @@ python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
   a group of four buses off one large array can take two. It is the slowest step
   of the chain; it uses four threads a bus at most. Its progress is in
   `<out stem>.bus/events.jsonl` as it runs, one JSON event a line (the
-  captures, each solve of the group's model, each bus's fanout, solve, loop and
+  captures, the search of the group's ends as it goes, each bus's solve, loop and
   lay, each bus's grade): `tail` it rather than wait on the log.
 - **In a GUI plan (the AI tab's RESULT)** the step is
   `{"action": "bus", "buses": ["U1:U2", ...], "params": {...}}`: omit `buses`
   for the buses the step finds (the CLI's bare call), and carry the sizes and
   options as params (`clearance_ceiling`, `track_width`, `via_size`,
-  `via_drill`, `hole_to_hole_clearance`, `fanout_track_width`, `rounds`). The
+  `via_drill`, `hole_to_hole_clearance`, `fanout_track_width`). The
   GUI runs it on its Bus tab as the CLI's own command, in a child process, and
   applies the output to the board before the next step; it goes where Step 1a
   goes in the chain.
 
 **Every ball of a bus array leaves the step served** -- escaped, dropped to its
-plane, or strapped: the group's model plans every ball of the source and of each
+plane, or strapped: the group's search lays every ball of the source and of each
 ball-array destination with the buses, so `route.py` is never left a bare ball
 inside a field the lanes fill (it cannot reach one: "boxed in by static
 obstacles", no rip or retry authority applies). Do NOT run `bga_fanout.py` on a
 bus's arrays after the step; the parts no bus touches are fanned out whole with
-`bga_fanout.py` before `route.py` (Step 1b), as always. The log's group lines say
-what the model served (`group ends: [OPTIMAL] ... 0 walled balls, 0 plane balls
-fanned out`); check the BOARD it hands on all the same (`walled=` below).
+`bga_fanout.py` before `route.py` (Step 1b), as always. The group's log
+(`<out stem>.bus/SRC-DEST.bus/group.log`) says what the search served (`EVERY OTHER BALL READ
+BACK OFF THE DRAWN COPPER: .. of .. joined`); check the BOARD it hands on all the same
+(`walled=` below).
 
 **What it hands on, and how to check it.** The last line of its log is the
 grade -- `BUS U1->U2 K=.. lanes=../.. vias=.. ... | on the board: ...
@@ -2044,7 +2045,7 @@ them. So:
   them from `kicad_routing_tools.protected_nets` in OUT's `.kicad_pro` and
   pass each as `"!<net>"` in `--nets`;
 - the cap pass (Step 1c) runs once after those fanouts, as always (the bus
-  step already moved the passives beneath its own arrays);
+  step lays its field round the passives where they stand);
 - `route_diff.py` (Step 2a) gets only the pairs the bus did NOT hand on:
   a multipoint pair (a DDR clock to two channels and its termination parts)
   is no bus lane, and the bus's own pairs are already routed;
@@ -2058,83 +2059,17 @@ pads past the protected bus. A non-zero `walled=` names balls of the arrays
 (not the bus's) that no later step can reach past the locked lanes: report
 those nets as open, do not spend `route.py` rounds on them.
 
-**Round 1 left lanes open? Review it, and record ROUND EDITS for the rounds
-after it (`--round-edits`).** A bus is meant to close in round 1, and a
-failure that is general belongs in the router, not in an edit. Where round 1
-leaves a few lanes open for a reason particular to the board -- a tooth or
-berth the ends put where a part or another net's copper crowds it, a pinch
-between two parts, a stretch the lanes should stay out of -- review round 1
-from its outputs on disk and write those judgements down as DATA, as a layout
-engineer marks up a first pass. The file is part of the recorded step, so a
-replay of the plan (a stress test, an A/B) runs the same later rounds with
-no one looking.
-
-1. **Read round 1** in `OUT.bus/SRC-DEST.bus/run/r1/` (kept where a bus was
-   left unrouted, else with `--keep-work`): the step's log
-   (`crowded ends: LANE at the teeth: ...`, `whole_feedback: ... the lanes
-   named: ...`), `loop.log` (each loop round's audit counts and the cuts it
-   made, `firm cuts broken`), `loop/pN.audit` (every finding: lane, layer,
-   how far short of its bar, against what, at which point -- in the PLAN's
-   frame), `fo.log` (the fanout: the teeth, berths and escapes). Look at the
-   lanes in question before deciding anything:
-
-   ```bash
-   python3 -X utf8 awx/frame_render.py OUT.bus/SRC-DEST.bus OUT.bus/SRC-DEST.bus/run/r1 \
-       r1.png X0,Y0,X1,Y1 --sizes CLR,TRK,FTRK,VIA,DRILL --dest DEST \
-       --plan OUT.bus/SRC-DEST.bus/run/r1/loop/g2.json --lanes NET_A,NET_B
-   ```
-
-   It draws the round's BENCH, which may be turned from the board: points read
-   off it go in a section with `"frame": "bench"`.
-
-2. **Write the edits file**, one section per bus (`"SRC:DEST"`, as in its
-   `--bus`) and round (`"2"` is the round after round 1). `end` 0 is a lane's
-   tooth at the source, 1 its berth at the destination; points and layers are
-   the BOARD's unless the section says `"frame": "bench"`:
-
-   ```json
-   {"U1:U2": {"2": {
-     "ban":   [{"lane": "NET_A", "end": 0}],
-     "pin":   [{"lane": "NET_B", "end": 1, "at": [x, y], "layer": "In1.Cu"}],
-     "avoid": [{"lane": "NET_C", "end": 0}],
-     "pairs": [[{"lane": "NET_D", "end": 0}, {"lane": "NET_E", "end": 0}]],
-     "cuts":  [{"lane": "NET_F", "box": [x0, y0, x1, y1], "layers": ["F.Cu"]}],
-     "areas": [{"poly": [[x, y], [x, y], [x, y]], "layers": ["F.Cu", "In1.Cu"]}],
-     "flips": [["NET_H", "ISLAND"]]}}}
-   ```
-
-   - `ban` -- that end's PLACE taken out of the lane's options, on every layer
-     (`"layer"` names one, `"laid"` the layer it was laid on), and the ends
-     chosen again without it. **This is the edit that moves a tooth or a
-     berth.** Measured: a bus round 1 left with two lanes open closed in round
-     2 with two of its teeth banned, and the recorded file replayed that round
-     2 identically.
-   - `pin` -- the end held to its options nearest `at` (on `layer`).
-   - `avoid`, `pairs` -- PRICED feedback: an end to keep away from, two ends not
-     to choose together. The ends rank walled balls and via changes above
-     them, so an `avoid` on its own does not move a tooth -- `ban` or `pin`
-     does.
-   - `cuts` (one lane) and `areas` (every lane, or those its `"lanes"` names)
-     -- lanes kept off those layers in the box or polygon: the solve holds
-     them off along their routes there, firm, and every audit treats the area
-     as a keep-out.
-   - `raw_cuts` (a cut file as the loop writes them, in its own frame) and
-     `flips` (`[lane, island]`) seed the round's solve and loop as they are.
-
-   `pin`, `cuts` and `areas` have not yet been measured closing a bus.
-
-3. **Rerun the step from the same input**, with the file:
-   `--round-edits OUT_round_edits.json` (the step's default two rounds reach
-   round 2; leave `--rounds` unset). Round 1 runs as
-   before; edits to its ends make round 2 a feedback round from round 1. An
-   edit naming a lane round 1 did not lay is skipped, and the log says so
-   (`whole_feedback: no lane NET on the sidecar -- ...`). Keep the file beside
-   the plan's script (Step 9) and name it in the recorded command, so the
-   replay finds it.
-
-Report a bus that needed edits as such: round 1 closing on its own is still
-the goal, and an edit that would apply on every board is a router fix to make
-instead.
+**The step left lanes open?** It has gone down the fab ladder by itself
+(`--escalation`, default `fab`), so the nets it names are for the rest of the
+chain: `route.py --nets "*"` routes them round the locked lanes. To see why one
+stayed open, run the step again with `--keep-work` and read
+`OUT.bus/SRC-DEST.bus/`: `group.log` (the search: what it left out, the ends
+it found), and in the bus's `solo/DEST/bus.bus/run/r1/` (`neg/DEST/...` in a
+group of several) `loop.log` (each loop round's audit counts and cuts) and
+`loop/pN.audit` (every finding: lane, layer, how far short of its bar, against
+what, at which point). Name it in your report with that cause. (`--rounds`,
+`--feedback-rounds` and `--round-edits` of older recorded chains are taken and
+do nothing.)
 
 **Known limits (it is experimental):** a bus's pairs run at the step's own
 pitch, not the net class's diff-pair gap (DDR 0.093/0.093 on h616_lpddr4,
@@ -4235,7 +4170,7 @@ next to the board, so the exact tuned choices replay with no LLM:
    (`--bus` as its `buses`, in order); the GUI runs it on the Bus tab as a
    child process -- the same command -- waits for it and applies its output
    before the next step. The converter refuses a `--find` line (it routes
-   nothing) and a `--src`/`--dest` one (a debugging aid), by name. A command
+   nothing) and a `--src`/`--dest` one (name the bus with `--bus`), by name. A command
    its own tool would refuse is named as REJECTED, with every command
    upstream of it that only fed it. Env-only
    knobs (the Step 2c plan/attraction stack) do not survive into the JSON —
