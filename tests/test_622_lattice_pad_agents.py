@@ -389,6 +389,16 @@ shut = lambda w: runs_[w] is None or not runs_[w][k_] and not (runs_[w] & ~free_
 check('12. ...by no way that passes too near a via or a track that stands there; one of its own net is none to it',
       free_[k_] and shut('a via') and shut('a track across it') and runs_['a via of its own net'] is not None and np.array_equal(runs_['a via of its own net'], free_),
       {w: None if v is None else int(v.sum()) for w, v in runs_.items()})
+# (a pad of its net on the back, nearer than that one: right beneath it, or beside it)
+twin = copy.copy(pcb.footprints['H1'].pads[0])
+twin.component_ref, twin.layers, runs_ = 'H1B', ['B.Cu', 'B.Mask'], {}
+pcb.footprints['H1B'] = _t.SimpleNamespace(pads=[twin], layer='B.Cu')
+for what_, by_ in (('beneath', 0.15), ('beside', 0.7)):
+    twin.global_y = FRONT['H1'][1] + by_
+    runs_[what_] = SI.targets(x, S, {'J1': gap}, rim, [(S[r.ref], bars, *map(np.asarray, lines[r.ref])) for r in x.Rs])['U1'].get(of(3, 0))
+del pcb.footprints['H1B']
+check('12. ...a pad of its net on the back right beneath that one is the same place, though it stands nearer; one beside it is another, and a via its way there',
+      runs_['beneath'] is not None and np.array_equal(runs_['beneath'].run, g_.run) and runs_['beside'] is None, runs_)
 
 # (the ball's pad moved onto the lattice of the other part, between its pins: a party there itself, whose via is its own to find)
 pad_ = pcb.footprints['H1'].pads[0]
@@ -468,7 +478,12 @@ finally:
     OS.Side.place = was_
 check('14. ...and where no via may stand in that ball the pad beneath it hangs on its lane like any other, the lane asked for none there',
       'CC.1' in shut_ and shut_['CC.1'].lane == 'u' and float(more_.min()) < OS.SHUT and int((more_ < OS.SHUT).sum()) > 1, (sorted(shut_), float(more_.min())))
-h = hangs['C7.1']
+h, R.far_keep = hangs['C7.1'], frozenset({'C7.1'})
+with contextlib.redirect_stdout(io.StringIO()):
+    held_ = {a.key[1]: a for a in SI.lane_pads(x14, S, SI.side_bars(RULES), lines, {'a': ('a', 0), 'j': ('j', 0), 'u': ('u', 0)})}
+R.far_keep = frozenset()
+check('14. ...one the field laid before walled in is left to no later step: it hangs on its lane', h.later == len(h.ways) - 1 and held_['C7.1'].later is None
+      and len(held_['C7.1'].ways) == len(h.ways) - 1 and held_['CE.1'].later is not None, (h.later, held_['C7.1'].later))
 ball_ = S['U1'].R.ball['A1']
 c0 = ball_[0] * S['U1'].nj + ball_[1]
 # (the lane out of its ball by the side of the array, on its pads' layer: two steps, and its other end nowhere)

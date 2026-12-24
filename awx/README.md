@@ -537,7 +537,9 @@ or is short of room to again round it, off the poured layer there or round.
 raster, and a ball the route grid alone walls in -- a way through an exact fit
 no grid point lies in -- is asked again, its way asked as the grid asks it: to
 the rest of its net, no exit by the view's edge, a grid's screen margin to
-spare (`ball_channel`'s `far` and `spare`). The plan keeps such a way only
+spare (`ball_channel`'s `far` and `spare`). So is a ball left as laid because
+its way out to its view's edge asked no lane to move: past that edge the way
+comes to nothing. The plan keeps such a way only
 inside the cage's view (`kept_ways`); a farther one, and a pour's, is the
 lay's (`tests/test_622_pour_cut_walled.py`).
 
