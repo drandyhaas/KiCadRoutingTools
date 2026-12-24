@@ -24,6 +24,8 @@ import math
 
 import numpy as np
 
+import whole_frame
+
 
 def keepout_pieces(pcb, layn, pmin):
     """[(its index, its label, its layers of `layn`, its boxes)] for each of the board's KEEP-OUT areas that keeps
@@ -231,9 +233,11 @@ class Census:
             for i_, j_ in zip(np.concatenate((idx_[:1], idx_[cut_ + 1])).tolist(),
                               np.concatenate((idx_[cut_], idx_[-1:])).tolist()):
                 a_, b_ = float(OS[i_]), float(OS[j_])
-                if oc_ is not None and not ((a_ + b_) / 2 - oc_) * (0.0 - oc_) > 0:
+                own_ = (a_, b_) if oc_ is None else whole_frame.own_side(a_, b_, oc_)
+                if own_ is None:
                     continue                                # (a ring's room is on its spine's side of the part)
-                runs.append((a_, b_, lab(i_ - 1), lab(j_ + 1)))
+                runs.append((*own_, lab(i_ - 1) if own_[0] == a_ else 'centre',
+                             lab(j_ + 1) if own_[1] == b_ else 'centre'))
         return runs
 
     def room(self, run):

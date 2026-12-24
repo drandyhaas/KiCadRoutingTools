@@ -1721,6 +1721,16 @@ def ring_room(ctx, F):
                             (walk_of(ctx.pcb, F), 'dest ' + '+'.join(F.dests), None)])
 
 
+def own_side(a, b, oc):
+    """(from, to) of a free run a..b across a ring's column, THE PART ON THE RING'S OWN SIDE of the destination: its
+    centre stands at offset `oc`, the ring's spine at 0. None where the run lies beyond the centre. Taken whole or not at
+    all, by where its middle lies, a column that passes ahead of the destination, free far out to both sides, had no
+    room, and every lane of the ring was driven off its layer there"""
+    if oc < 0.0:
+        return (max(a, oc), b) if b > oc else None
+    return (a, min(b, oc)) if a < oc else None
+
+
 def lane_room(ctx, F):
     """Columns for a PLAN'S LANES, layer by layer, as the embedding and the geometry will hold them: the arrays' boxes grown
     to where their stubs end, the source's on every layer, a group's part on its own pads' layers alone"""

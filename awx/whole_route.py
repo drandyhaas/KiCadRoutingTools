@@ -2100,11 +2100,23 @@ def repair_ends(d, loopd, env, nets, say):
     return cur, os.path.join(d, 'loop_ends')
 
 
+def repaired(rc, d, loopd, env, sub, say):
+    """(the repaired bench, the directory for a loop on it) for a loop that stopped with exit RC, or None. AT CROWDED ENDS
+    (4) the ends are repaired where they stand (repair_ends), and where that moves nothing a small part in the lanes' way
+    is moved a short way off them (repair_passives). A loop that did NOT CONVERGE (3) gets no second one: on eight that
+    did not, four buses of three boards, it never passed, 70 to 730 s each; the bus is laid from the round the first
+    loop held"""
+    if rc != 4:
+        return None
+    rep_ = repair_ends(d, loopd, env, sub, say)
+    return repair_passives(d, loopd, env, say) if rep_ is None else rep_
+
+
 PASSIVE_MOVES = 3              # parts repair_passives moves for a stopped loop at most
 
 
 def repair_passives(d, loopd, env, say):
-    """A loop that stopped WITHOUT PASSING (not converging, or at crowded ends repair_ends moved nothing for) on a
+    """A loop that stopped AT CROWDED ENDS repair_ends moved nothing for, on a
     finding against a MOVABLE PASSIVE's pad -- a lane, or a pair's dive, too close to a pad of a two-pad C/R/FB part by
     an array, in its last two rounds' audits (smooth, pairs held, pairs laid again) -- has that part moved a short way
     off the copper the lane needs there (ends_passive, which moves only what the cap step itself would), PASSIVE_MOVES
@@ -3807,11 +3819,9 @@ def _chain(K, o, base, dest, settings=None):
             # ...stopped at crowded ends: the fanout bench repaired where they stand (repair_ends) and the loop run again
             # on it, from where the stopped loop got (loop_seeds: its best round's solve, every cut it held) -- the
             # round's lay, and the next round's feedback, from the new loop
-            rep_ = repair_ends(d, loopd, env, sub, say) if rc == 4 else None
-            if rep_ is None and rc in (3, 4):
-                # (...and a loop stopped on a part's pad in its lanes' way, at the ends or not: the part moved a short
-                # way off them, and the loop run again on it as on repaired ends)
-                rep_ = repair_passives(d, loopd, env, say)
+            # (...or on a part's pad in its lanes' way: the part moved a short way off them, and the loop run again on it
+            # as on repaired ends)
+            rep_ = repaired(rc, d, loopd, env, sub, say)
             if rep_ is not None:
                 solve_, seeds_ = loop_seeds(loopd)
                 b0_, loopd = rep_
