@@ -3396,14 +3396,7 @@ def _chain(K, o, base, dest, settings=None):
         # their own: they are the harness's grade, not the route, and a checker run as a script installs its
         # command-line banner -- the CMD / EXIT echo -- for its whole process)
         checker = lambda name: os.path.join('..', 'py_router', name)
-        # (ENDS_SHORT, the bus step's: pads the plan's lanes END SHORT of -- a pair laid to a gather, its last hop
-        # the router's after the group's lay (route_bus.short_view): the lay's connectivity is read with those pads
-        # off their nets. Read with them on, every round found such a pair open, planned it again by itself and
-        # told the group its ends were to avoid)
         seq_c = seq
-        if env.get('ENDS_SHORT'):
-            import route_bus as _rb
-            seq_c = _rb.short_view(seq, json.loads(env['ENDS_SHORT']), os.path.join(d, f'conn{tag}_short.kicad_pcb'))
         # (PULLED, the bus step's: a pull pad that carries copper of its own -- a ball of another array of the group,
         # with the way out the group's field gave it -- has that piece left out of the lanes' connectivity, as a row
         # of it against its own pad is left out of their violations below: route_bus.lane_view)

@@ -504,14 +504,6 @@ def every_net(group):
     return {n for b in g.values() for n in ((b.get('plan') or {}).get('nets') or ())}
 
 
-def short_pads(group, dest):
-    """{net: (part, pad number)} of bus `dest`'s nets whose lanes END SHORT of their pads on the group's field (its
-    directory `group`): a pair laid to a gather (gather_berths), the hop from each tip to that pad the
-    router's"""
-    g = json.load(open(os.path.join(group, 'group.json'))).get('buses') or {}
-    return {n_: tuple(v_) for n_, v_ in (((g.get(bus_key(dest)) or {}).get('plan') or {}).get('short') or {}).items()}
-
-
 def layers_free(group, dest):
     """the group (its directory `group`) left the layers of bus `dest`'s ends to the bus's own solve, but
     the lanes its plan holds (`held_layers`: they cross another bus's lane, or run along one under an array)"""

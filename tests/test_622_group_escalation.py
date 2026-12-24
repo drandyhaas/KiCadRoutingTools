@@ -483,10 +483,7 @@ with tempfile.TemporaryDirectory() as td:
           first(group_sj(td, NETS, {'DP2_N'}, drc=1)) is None and first(group_sj(td, NETS, {'DP2_N'}, walled=1)) is None)
     sj = group_sj(td, NETS, {'DP2_N'})
     sj['grade']['open'].append('ELSEWHERE')
-    sj['buses'][0]['summary'] = os.path.join(td, 'short.summary.json')
-    json.dump({'routed': ['DP1_P'], 'short': {'DP1_P': 'gather'}}, open(sj['buses'][0]['summary'], 'w'))
-    check('19. ...not one with an open net no bus has, though a bus\'s short net makes up the count',
-          sum(r_['nets'] for r_ in rb.bus_leftovers(pcb19, sj, 'U1')) >= len(sj['grade']['open']) and first(sj) is None)
+    check('19. ...not one with an open net no bus has', first(sj) is None)
     real_arr = rb.is_array
     rb.is_array = lambda fp: fp.reference == 'U1'
     try:

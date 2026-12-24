@@ -4094,14 +4094,6 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     # copper on it is its ends: nothing stripped, nothing fanned out, no end chosen again (bus_ends.hand_on hands the
     # chain the group's own plan)
     group, n_cut = awx_settings.get('GROUP_ENDS'), 0
-    # (the nets the group ends SHORT of their pads -- a pair laid to a gather: group_ends.short_pads)
-    short_ = {}
-    if group:
-        import group_ends as _ge
-        short_ = _ge.short_pads(group, dest)
-    if short_:
-        log(f'  {len(short_)} net(s) laid to a gather short of their pads, the last hop the router\'s after the '
-            f'group\'s lay: ' + ', '.join(f'{n_} ({r_}.{k_})' for n_, (r_, k_) in sorted(short_.items())))
     if group:
         log(f'  the group\'s ends ({group}): the bus\'s copper on the board is its teeth and berths, kept as laid')
     else:
@@ -4184,7 +4176,6 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
                              settings={**(settings or {}), **STEP_SETTINGS, _rules.SETTING: _rules.as_setting(run_rules),
                                        'BUS_TURN': f'{q},{cx},{cy}',
                                        **jsync,
-                                       **({'ENDS_SHORT': json.dumps(sorted(short_.values()))} if short_ else {}),
                                        # (PULLED: the pull pads read off their nets for the step, each with its net --
                                        # a lay's violations are counted less its nets' own copper on them, and the
                                        # bench every stage reads holds each its lane's own copper: braid.own_pulls)
@@ -4219,9 +4210,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     summary = dict(board=board, out=out, src=src, dest=dest, k=K, rules=_rules_dict(run_rules),
                    routed=[], refused=dict(refused), grade=None, secs=None, exit=None,
                    pulled={short(n): sorted(f'{p.component_ref}.{p.pad_number}' for p in v)
-                           for n, v in pulled.items() if n in set(names)},
-                   # (the nets laid to a gather short of their pads: the router's last hop, bus_leftovers)
-                   short={n_: f'{r_}.{k_}' for n_, (r_, k_) in sorted(short_.items())})
+                           for n, v in pulled.items() if n in set(names)})
 
     def finish(code, why, g=None, routed=()):
         # a bus the step does not hand on clean is not handed on at all: OUT is the board as it came
@@ -4258,11 +4247,8 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     checker = lambda name: os.path.join(HERE, '..', 'py_router', name)
     # ...and so does one the whole route left OPEN (its best round short of every lane, exit 1): the step hands on what
     # it laid connected, never nothing for the sake of a few nets, and the rest of the chain routes those
-    # (a net laid to a gather is whole when its lane is: its pad's hop is the router's -- the checks below read the
-    # board without those pads, short_view)
     pulled_of = {f'{p_.component_ref}.{p_.pad_number}': short(p_.net_name) for p_ in pull_pads}
-    conn_pcb = lane_view(short_view(routed_pcb, sorted(short_.values()), os.path.join(work, 'routed_short.kicad_pcb')),
-                         pulled_of, os.path.join(work, 'routed_lanes.kicad_pcb'))
+    conn_pcb = lane_view(routed_pcb, pulled_of, os.path.join(work, 'routed_lanes.kicad_pcb'))
     if rc != 0:
         wr.run([checker('check_connected.py'), conn_pcb, '--nets'] + net_patterns(nets, keys), awx_settings.environ(),
                log_path=os.path.join(work, 'conn_open.log'), own_process=True)
@@ -4339,9 +4325,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     put_others = set()
     for _ in range(6):
         pats = net_patterns(nets, keys)
-        conn_pcb = lane_view(short_view(routed_pcb, sorted(short_.values()),
-                                        os.path.join(work, 'routed_short.kicad_pcb')),
-                             pulled_of, os.path.join(work, 'routed_lanes.kicad_pcb'))
+        conn_pcb = lane_view(routed_pcb, pulled_of, os.path.join(work, 'routed_lanes.kicad_pcb'))
         env_c = awx_settings.environ()
         ask_cc = beside(lambda conn_pcb=conn_pcb, pats=pats, env_c=env_c: wr.run(
             [checker('check_connected.py'), conn_pcb, '--nets'] + pats, env_c,
@@ -7800,13 +7784,7 @@ def bus_leftovers(pcb, sj, group):
             if names:
                 out.append(dict(src=r['src'], dest=r['dest'], group=group, nets=len(names), names=names, legs=[]))
             continue
-        # (...and the nets it laid to a GATHER short of their pads -- a pair whose legs end on parts apart,
-        # group_ends.gather_berths: their last hop is the router's by plan, open in no grade before it)
-        try:
-            short_ = set(json.load(open(r['summary'])).get('short') or {}) if r.get('summary') else set()
-        except (OSError, ValueError):
-            short_ = set()
-        names = sorted(((_bus_nets(r) or set()) & open_) | (short_ & set(_bus_nets(r) or set())))
+        names = sorted((_bus_nets(r) or set()) & open_)
         if names:
             out.append(dict(src=r['src'], dest=r['dest'], group=group, nets=len(names), names=names, legs=[]))
     return out
@@ -8167,23 +8145,6 @@ def attach_pulls(path, held, refs, log=print):
         + (f' ({", ".join(lens)})' if attached else '')
         + (f'; left to the rest of the chain: {"; ".join(why)}' if why else ''))
     return [h for h in held if h not in attached], attached
-
-
-def short_view(path, pads, out):
-    """the board `path` with the pads `pads` [(part, pad number)] off their nets, written to `out` (its project
-    beside it): what a connectivity check reads of a bus whose lanes END SHORT of those pads (group_ends.
-    gather_berths) -- such a net is whole when its copper is one piece from its ball, the hop to the pad the
-    router's. `path` itself where it names no pad"""
-    import types
-    if not pads:
-        return path
-    txt, _held = unpull(open(path, encoding='utf-8').read(),
-                        [types.SimpleNamespace(component_ref=r_, pad_number=k_) for r_, k_ in pads])
-    with open(out, 'w', encoding='utf-8') as f:
-        f.write(txt)
-    import fanout_from_plan as fp
-    fp.copy_pro(path, out)
-    return out
 
 
 def lane_view(path, pulled, out):

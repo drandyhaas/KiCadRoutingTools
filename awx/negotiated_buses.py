@@ -752,13 +752,7 @@ def route_on_field(board, field, out, buses, k=None, inproc=False, log=print, js
         nets_ = []
         for b, x in zip(buses, boards):
             j_ = json.load(open(x[1])) if x else {}
-            # (a net laid to a gather short of its pad has nothing of the bus's to join there: its last hop is the
-            # router's, graded with the router's nets after it -- route_bus.bus_leftovers)
-            sh_ = set(j_.get('short') or {})
-            all_ = list(j_.get('routed') or []) + list(j_.get('refused') or {})
-            nets_.append((b[0], b[1].split('+'), [n_ for n_ in all_ if n_ not in sh_]))
-            if sh_:
-                nets_.append((b[0], [], [n_ for n_ in all_ if n_ in sh_]))
+            nets_.append((b[0], b[1].split('+'), list(j_.get('routed') or []) + list(j_.get('refused') or {})))
         # (A BUS THAT WROTE NO BOARD -- its process ended before its summary -- graded all the same: its nets, as the
         # group's model gave them, on its own parts of the merged board, where nothing of its lanes is laid: open
         # wherever its pads there are not one piece. Graded without them, two clean buses beside one that died were
