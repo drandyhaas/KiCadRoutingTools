@@ -32,8 +32,12 @@ def keepout_pieces(pcb, layn, pmin):
     tracks off a routing layer (plan_audit.keepout_areas, in its order: the index is the audit's, the label the name
     the audit gives it), as the pieces a lane goes round: the box round an area that fills more than half of it (a
     logo's blob, a rounded square: straight sides for the lanes to stand along), a sparser shape in slabs `pmin` deep.
-    One reading for everything that lays lanes -- the census (the solve's passages, the embedding's fixed copper) and
-    the frame geometry's static copper"""
+    An area whose box holds a notch or a hollow several lanes wide is first cut into the few parts that leave it open
+    (shape_parts), each a piece of its own, its label the area's with the part's number: whole, an area that runs along two
+    sides of a pair of arrays covered both of them and all between, and every lane the ends had put on its layer was
+    taken off it, or sent round the box and across the others.
+    One reading for everything that lays lanes -- the census (the solve's passages, the embedding's fixed copper), the
+    frame geometry's static copper and the solve's regions"""
     import plan_audit as _pa
     from shapely.geometry import Polygon, box as _sbox
     out = []
@@ -42,20 +46,55 @@ def keepout_pieces(pcb, layn, pmin):
         g_ = Polygon(P_, [h_ for h_ in H_]).buffer(0)
         if not la_ or g_.is_empty:
             continue
-        gx0, gy0, gx1, gy1 = g_.bounds
-        if 2 * g_.area > (gx1 - gx0) * (gy1 - gy0):
-            out.append((i_, f'keepout K{i_}', la_, [(gx0, gy0, gx1, gy1)]))
-            continue
-        n_ = max(1, int(math.ceil((gy1 - gy0) / pmin)))
-        bxs_ = []
-        for j_ in range(n_):
-            sl_ = g_.intersection(_sbox(gx0, gy0 + (gy1 - gy0) * j_ / n_, gx1, gy0 + (gy1 - gy0) * (j_ + 1) / n_))
-            for part in getattr(sl_, 'geoms', [sl_]):
-                if not part.is_empty and part.area > 0:
-                    bxs_.append(tuple(part.bounds))
-        if bxs_:
-            out.append((i_, f'keepout K{i_}', la_, bxs_))
+        parts = shape_parts(g_, 2 * pmin)
+        for k_, g_ in enumerate(parts):
+            lab_ = f'keepout K{i_}' + (f':{k_ + 1}' if len(parts) > 1 else '')
+            gx0, gy0, gx1, gy1 = g_.bounds
+            if 2 * g_.area > (gx1 - gx0) * (gy1 - gy0):
+                out.append((i_, lab_, la_, [(gx0, gy0, gx1, gy1)]))
+                continue
+            n_ = max(1, int(math.ceil((gy1 - gy0) / pmin)))
+            bxs_ = []
+            for j_ in range(n_):
+                sl_ = g_.intersection(_sbox(gx0, gy0 + (gy1 - gy0) * j_ / n_, gx1, gy0 + (gy1 - gy0) * (j_ + 1) / n_))
+                for part in getattr(sl_, 'geoms', [sl_]):
+                    if not part.is_empty and part.area > 0:
+                        bxs_.append(tuple(part.bounds))
+            if bxs_:
+                out.append((i_, lab_, la_, bxs_))
     return out
+
+
+ROUND = (math.sqrt(2) - 1) / (math.sqrt(2) + 1)       # the widest round place in a corner of the box round a disc, in the disc's radius
+
+
+def shape_parts(g, room):
+    """the shape `g` in the parts whose boxes leave its notches and hollows open: whole, where its box adds no round place of radius
+    `room`, nor one wider than the corners of a round shape its size; else cut in two, straight across, at the corner of it that leaves
+    the parts' boxes the least to cover, and each part the same"""
+    from shapely.geometry import box as _box
+    out, todo = [], [g]
+    while todo:
+        q = todo.pop()
+        x0, y0, x1, y1 = b = q.bounds
+        wide = max(room, 1.05 * ROUND * min(x1 - x0, y1 - y0) / 2)
+        best = None
+        if not _box(*b).difference(q).buffer(-wide).is_empty:
+            c = np.concatenate([np.asarray(r.coords)[:, :2] for p in getattr(q, 'geoms', [q]) for r in (p.exterior, *p.interiors)])
+            for k, (lo, hi) in enumerate(((x0, x1), (y0, y1))):
+                at = np.unique(c[:, k])
+                at = at[(at > lo + 1e-3) & (at < hi - 1e-3)]
+                for v in at[np.unique(np.linspace(0, len(at) - 1, min(len(at), 24)).round().astype(int))] if len(at) else ():
+                    two = (_box(x0, y0, v, y1), _box(v, y0, x1, y1)) if k == 0 else (_box(x0, y0, x1, v), _box(x0, v, x1, y1))
+                    parts = [p for h in two for r in (q.intersection(h),) for p in getattr(r, 'geoms', [r]) if p.area > 1e-9]
+                    cost = sum((p.bounds[2] - p.bounds[0]) * (p.bounds[3] - p.bounds[1]) for p in parts)
+                    if best is None or cost < best[0] - 1e-9:
+                        best = (cost, parts)
+        if best is None:
+            out.append(q)
+        else:
+            todo += best[1]
+    return sorted(out, key=lambda q: q.bounds)
 
 
 def island_boxes(ctx, skip, layn, clr):
@@ -134,9 +173,7 @@ class Census:
         self.islands = isl
         # ...and the board's KEEP-OUT areas (plan_audit.keepout_areas: the rule areas with tracks not allowed and the
         # mask artwork, as the router stamps them): no copper, but no lane's way on their layers either -- each a piece
-        # on those layers, named as the audit names it: the box round an area that fills more than half of it (a
-        # logo's blob, a rounded square: straight sides for the lanes read out of it to stand along), a sparser shape
-        # in slabs a lane pitch deep. Unknown to the census, the strip between an array's face and an area a
+        # on those layers, named as the audit names it (keepout_pieces). Unknown to the census, the strip between an array's face and an area a
         # millimetre in front of it read as open board: the geometry laid lanes out through the area, the audit found
         # one, the loop cut that lane off the layer there, the next round's layout sent the lane beside it through,
         # and the loop ended not converging
