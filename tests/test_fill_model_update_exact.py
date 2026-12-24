@@ -27,7 +27,8 @@ step of a sequence of added, removed and moved copper:
      too equals a fresh build
   E. a pinch between two round knock-outs that KiCad's fill keeps open is
      joined, and unjoined when a third comes between them, as in a fresh
-     build
+     build; and so is the neck the end of a thin track leaves open when a
+     via lands a nanometre off that end
   F. the rim labelling refuses what it cannot show from one window: a
      piece cut in two, pieces joined to the rim differently (two of one
      component, and two of two), and a component whose first cell goes;
@@ -272,6 +273,26 @@ def run_board(name, layer):
         step('E. the pair ripped',
              lambda: (pcb.vias.remove(va), pcb.vias.remove(vb)))
         step('E. the third ripped', lambda: pcb.vias.remove(vc))
+        # the end of a thinner track in the first one's place, and that via
+        # come back a nanometre off it
+        rt = r - 0.075
+        end = seg(px, py, round(px - 1.2, 4), py, round(2 * (rt - zc), 4))
+        vd = via(round(px + rt + gap + r, 4), py)
+        on = via(px, round(py + 1e-6, 6))
+
+        def held_open():
+            f = model._inc.fc
+            return bool(model._inc.links.all()[
+                int((px + rt + gap / 2.0 - model.x0) / f), int((py - model.y0) / f)])
+        step('E. a track end and a via a neck apart',
+             lambda: (pcb.segments.append(end), pcb.vias.append(vd)))
+        check('E. the neck between them is open', held_open())
+        step('E. a via a nanometre off the track end', lambda: pcb.vias.append(on))
+        check('E. it closes the neck', not held_open())
+        step('E. that via ripped', lambda: pcb.vias.remove(on))
+        check('E. the neck is open again', held_open())
+        step('E. the track and the other via ripped',
+             lambda: (pcb.segments.remove(end), pcb.vias.remove(vd)))
 
     # H. a neck across a tile border
     fc = model._inc.fc
