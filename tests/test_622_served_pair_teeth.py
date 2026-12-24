@@ -27,6 +27,9 @@ T4 ONLY A SERVED ARRAY: on the board as the step was given it (a group that laid
 T5 NOBODY SHUT IN: a ball let out flat between two legs, its track ending past the array's last row with no via: a tooth
    whose legs come together over that end leaves it no place for a via and is refused; one whose legs run on, or come
    together a via's room farther out, is not; nor is one where the end had no way on before.
+T6 ONE WAY OUT A LEG: the field runs a served ball's net on from its via to the array's edge. B's tooth from the vias is
+   the same with such ways on standing in its lines, and they are gone: each leg has one end, the tooth's; what the
+   ball and its via have stays, and so does the way on of a pair with no tooth.
 """
 import contextlib
 import io
@@ -212,6 +215,39 @@ def main():
                   f'T1: the board with the teeth grades as clean as the field ({n1} vs {n0} violations)')
         else:
             check(False, 'T1: no tooth was laid at all')
+
+    # ---- T6
+    if rec and rec.get('board') and b_:
+        edge, laid_ = Y0 + N * PITCH, []
+        for n, (i, j), L in ((3, (4, 4), b_['layer']), (4, (4, 5), b_['layer']), (11, (6, 6), 'In1.Cu')):
+            x, y = ball(i, j)[0] - 0.4, ball(i, j)[1] + 0.4
+            while y < edge - 1e-6:          # (a step of the lattice at a time, as the search draws it)
+                y2 = min(y + 0.4, edge)
+                laid_.append('\t(segment\n\t\t(start %.3f %.3f)\n\t\t(end %.3f %.3f)\n\t\t(width %s)\n\t\t(layer "%s")\n\t\t(net %d)\n\t\t(uuid "on-%d-%.1f")\n\t)\n'
+                             % (x, y, x, y2, TRACK, L, n, n, y))
+                y = y2
+        field2, teeth2 = os.path.join(work, 'field2.kicad_pcb'), os.path.join(work, 'teeth2.kicad_pcb')
+        text = board_text()
+        with open(field2, 'w') as f:
+            f.write(text[:text.rstrip().rfind(')')] + ''.join(laid_) + ')\n')
+        with open(field2[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as f:
+            f.write(DRU)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rec2 = sp.lay_teeth(field2, teeth2, before=pre, arrays=['U1'], sizes=dict(clearance=CLEAR, track_width=TRACK, via_size=VIA, via_drill=DRILL), log=lambda *a, **k: None)
+        b2 = {tuple(t['legs']): t for t in rec2['teeth']}.get(('SB_P', 'SB_N'))
+        check(b2 is not None and (b2['kind'], b2['layer'], b2['tips']) == (b_['kind'], b_['layer'], b_['tips']),
+              f'T6: ways on in its lines: the tooth is the one it was (got {b2})')
+        p2 = parse(teeth2)
+        ids = {n.name: i for i, n in p2.nets.items()}
+        for k, nm in enumerate(('SB_P', 'SB_N')):
+            segs = [s for s in p2.segments if s.net_id == ids[nm]]
+            at = [(round(x, 3), round(y, 3)) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+            v = next(v for v in p2.vias if v.net_id == ids[nm])
+            x, y = ball(4, 4 + k)
+            free = {q for q in at if at.count(q) == 1 and q not in ((round(v.x, 3), round(v.y, 3)), (round(x, 3), round(y, 3)))}
+            check(b2 and free == {tuple(round(c, 3) for c in b2['tips'][k])} and any(s.uuid.startswith('s-') for s in segs) and not any(s.uuid.startswith('on-') for s in segs),
+                  f'T6: {nm} has one end, the tooth\'s, and its ball\'s own track ({sorted(free)})')
+        check(sum(s.uuid.startswith('on-11') for s in p2.segments) == sum('"on-11' in t for t in laid_) > 0, 'T6: the way on of a pair with no tooth stays')
 
     # ---- T2
     import autoroute as ar
