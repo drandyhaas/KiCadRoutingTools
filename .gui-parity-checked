@@ -1,4 +1,18 @@
-9092225410b59483364da058dfd0a56a4670a894 2026-12-23 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+4eb11cfe4a4d6ab2e47a784c6415e8299cce1dc9 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 4eb11cfe4: 909222541..HEAD is keep-way-out (a routed pair leaves the
+nets still to be routed a way on), fill-keeps-all-islands, frame-carries-pad-outlines,
+the removal of the crate's unused kernels, keepout-by-its-shape, kept-way-may-go and
+film-faithful (the films; the pose of a 3D model that stands in for another file).
+(A) Flags: none added, removed or re-defaulted.
+(B) Engine params: none. ways_on is inside batch_route_diff_pairs and its reroute loop;
+  the fill model, the turned frame's pad outlines and heights.py are shared modules.
+(C) Results: no key added or changed.
+(D) The Bus tab reads the step's own router as a stage (bus_progress), from events the
+  step sent already.
+GATES RUN on the same tree but for kept-way-may-go (awx/one_search.py):
+tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+
+9092225410b59483364da058dfd0a56a4670a894 2026-12-23
 Follow-up through 909222541: 4a6ee15d0..HEAD is main 15ae4801e (plan-leftovers: the
 route step's plan places its last routes one at a time) and the removal of the bus
 step's older ends and of its rounds.

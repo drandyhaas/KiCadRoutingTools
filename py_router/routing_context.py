@@ -338,6 +338,12 @@ def build_diff_pair_obstacles(
     if add_own_stubs_func:
         add_own_stubs_func(obstacles, pcb_data, p_net_id, n_net_id, config, extra_clearance)
 
+    # The ways on of nets still to be routed that this pair would shut, held
+    # while it is routed again (ways_on.leave_ways_on)
+    if getattr(pcb_data, '_held_ways', None):
+        from ways_on import stamp_held_ways
+        stamp_held_ways(obstacles, pcb_data, config, extra_clearance)
+
     return obstacles, all_stubs
 
 

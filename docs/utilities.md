@@ -413,7 +413,11 @@ python3 -X utf8 py_placer/place_simple.py board.kicad_pcb preview.png \
   glb` of the board's footprints, each staged at a position of its own so the
   measurement does not depend on where the parts stand (#1734), cached by
   the footprints' models in `~/.cache/krt_heights`), else off an IPC-7351 name (`CAPC1005X55N` is
-  0.55 mm tall). A part may stand inside a COVER's occupancy -- a module on
+  0.55 mm tall). A model the board names but does not have, found by its file
+  name in the installed library, is another file with axes of its own: it is
+  stood on the part by its pads (`py_router/model_pose.py`), never by the
+  rotation the board gives, which would tip it over and read its length as its
+  height. A part may stand inside a COVER's occupancy -- a module on
   headers, a shield can, a part whose body stands off the board -- where the
   cover's model is over it at least its height plus 0.5 mm higher (and at
   least 1.5 mm: every lower underside the corpus showed was a model's offset
@@ -1910,6 +1914,7 @@ and the net. Every stress run makes one (`<rundir>/routing.mp4`, through
 python3 py_router/route_movie.py RUNDIR                       # RUNDIR/routing.mp4
 python3 py_router/route_movie.py RUNDIR --final kept.kicad_pcb # the lineage of the board the run kept
 python3 py_router/route_movie.py step1.kicad_pcb step2.kicad_pcb final.kicad_pcb -o run.mp4
+python3 py_router/route_movie.py routed.kicad_pcb              # an Autorouter run, from its output board
 ```
 
 - A run dir plays the LINEAGE of its final board -- the boards a replay of its
@@ -1924,14 +1929,29 @@ python3 py_router/route_movie.py step1.kicad_pcb step2.kicad_pcb final.kicad_pcb
   frame is the chain's input board, the first board `redo_commands.sh` reads,
   when it can be found. Pours are drawn faint, so a track over a plane on its
   own layer still reads.
+- An Autorouter run (`autoroute.py`, or the plugin's Autorouter tab) is played
+  from its work folder, `<output>.autoroute`: give the folder, or the output
+  board beside it. Its `plan.json` says which steps led to the board that
+  shipped. The tries it did not keep (a narrower size that joined no more, a
+  fanout done another way) are in the folder and not in the movie. `--final`
+  names one of them to see it.
 - Where a step left a `<board>_routetrace.json`, its copper plays one router
-  event per frame: new copper flashes white, restored copper cyan, and ripped
-  copper red and dashed before it goes. `route.py` and `route_diff.py` write
-  that file beside their output when `KICAD_ROUTE_TRACE=1` (the stress
-  harness sets it; it records, and changes no copper).
-- Whatever else a step changed -- a plane pour, the route step's plane
-  finalize, any step with no trace -- then lands net by net, until the frame
-  is the board that step wrote.
+  event per frame, and the caption says what it is: **laid as planned** (the
+  route step planned its nets together, and this one, or the supply pads' vias,
+  is laid as that plan has it), **routed** (by itself), **ripped** (red and
+  dashed before it goes) or **put back** (cyan). New copper flashes white.
+  `route.py` and `route_diff.py` write that file beside their output when
+  `KICAD_ROUTE_TRACE=1` (the stress harness sets it; it records, and changes no
+  copper). Set it for `autoroute.py` too to see each net laid.
+- Whatever a step changed beyond its events (its closing passes: the plane
+  finalize, the closing repair, the clean-ups; or all of a step with no trace)
+  then follows, told apart by comparing the board before with the board the step
+  wrote: **taken off** (red), **drawn again** another way, **made wider** (the
+  finishing step's power tracks), **laid**, a few nets a frame. A track only cut
+  into other pieces changes without a word. The last frame of a step is the
+  board that step wrote. The closing repair's tries are not shown one by one:
+  the copper it ended with is.
+- A step's first frame names the parts it moved and the nets it poured.
 - `-o` — the movie (default `RUNDIR/routing.mp4`, or `<last board>_routing.mp4`).
   An `.mp4` needs `ffmpeg` on PATH; without it, or with `-o x.gif`, it is a GIF,
   which holds every frame in memory (the stress harness films only with
@@ -1941,7 +1961,8 @@ python3 py_router/route_movie.py step1.kicad_pcb step2.kicad_pcb final.kicad_pcb
   a frame.
 - `--sound` — the movie with a sound track (`awx/film_sound.py`, over
   `awx/whole_movie_sound.py`, the whole-route film's sound): each step announced
-  (its name and, from its trace, its router events), a tick for each track laid,
+  (its name and, from its trace, how many nets were laid as planned, routed,
+  ripped and put back), a tick for each track laid,
   a blip for a restore, a snap for a rip, a pluck as each net of an untraced step
   lands, a bell at each new stage, and the whole-route film's music under it,
   ducked under the voice and brought to -16 LUFS. Each step holds its last frame
@@ -2041,7 +2062,12 @@ A film of one whole-route run (a research tool of the experimental bus
 step), each stage explained on the board as the run took it. RUNDIR is
 `whole_route.py`'s OUTDIR, or a bus step's own run (`route_bus.py`'s
 `BUS.bus/run`, under the group's directory: `SRC-DEST.bus/solo/DEST/`, or
-`SRC-DEST.bus/neg/DEST/` for a bus of a negotiated group).
+`SRC-DEST.bus/neg/DEST/` for a bus of a negotiated group). The step must have
+been run with `--keep-work`: without it a step that routed every bus keeps its
+board and its logs only, and the film says so. The Bus tab's runs have no such
+option; run the same command from a terminal to film one. Of a group of
+several buses the film follows one, whichever bus's run is named: the one with
+the most crossings, then lanes, then changes of layer, said on the console.
 
 ```bash
 python3 awx/whole_movie.py RUNDIR OUT.mp4 [--fps 30] [--workers 4]
@@ -2063,7 +2089,10 @@ python3 awx/whole_movie.py RUNDIR OUT.mp4 --short                # a short of th
   cells, points, rounds and a via hopping and sliding, where the loop ran
   it), the snap, the audit and the lay; then its loop told plainly (each
   failed round's places short, the round that passed), the negotiation with
-  the other buses, every bus together, and a closing. Every line of the
+  the other buses, every bus together; what the step lays last, once its buses
+  are merged (the nets its own router joined, pads beside its parts tied, the starts
+  of pairs no bus routes, the pairs' legs as wide as their net class asks); and
+  a closing on the board the step hands on. Every line of the
   narration is also its scene's caption, every number read from the run's
   records, and a panel that would list a log shows at most three large
   numbers instead (a lane's share of the vias and copper among them). The
@@ -2146,7 +2175,7 @@ recorded inputs (the captures, the board and the flags in the group's
 `run.json`, under the settings it ran under), each start in a process of its
 own as the step starts it, and watches the search: every way a party takes
 and every time it is put off. The search is exact arithmetic on one thread, so
-the re-run is the run's: `--check` compares its `group.json`, its field's
+the re-run is the run's, and its parts are drawn in the order they ran: `--check` compares its `group.json`, its field's
 copper and its starts' worths with the run's. It costs a run of the search (5 s
 for a bus of 39 nets, 27 s for a group of two buses and 62), once: the trace is
 kept in the bus's movie directory (`trace_ends.json`). The film's scenes and

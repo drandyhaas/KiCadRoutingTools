@@ -1534,7 +1534,7 @@ class Search(Parties, Pairs, Buses):
         if a.tie is not None and w[5] is None:
             return self.tied_own(k, w)
         if w[4] is None:
-            return min(x for x, tr, v, needs in a.choices if (tuple(tr), v, needs) == (tuple(w[1]), w[2], w[3]))
+            return min(self.among(a, w))
         low = w[5] is not None and len(w[5]) > 2
         if a.goal is not None and w[5] is None:
             (r, c), at = w[4][-1], np.broadcast_to(a.goal.left, (a.side.nl, len(a.side.edge)))
@@ -1543,6 +1543,11 @@ class Search(Parties, Pairs, Buses):
             on = float((a.goal.low[w[5][2]][0] if low else a.goal.run)[w[5][1]]) if w[5] is not None else 0.0
         return (self.owes(k) if a.tie is not None else 0.0) + self.walked(a.side, w[4], a.start) + on \
             + (self.VIA + (0.0 if np.isscalar(a.more) else float(a.more[w[2]])) + (self.owed(k, a.goal, True, low) if a.goal is not None else 0.0) if w[2] is not None else 0.0)
+
+    @staticmethod
+    def among(a, w):
+        """[what it costs] of way w among those party a may choose of; none: it is no longer one of them"""
+        return [x for x, tr, v, needs in a.choices if (tuple(tr), v, needs) == (tuple(w[1]), w[2], w[3])]
 
     @staticmethod
     def walked(s, pts, start):
@@ -1831,7 +1836,7 @@ class Search(Parties, Pairs, Buses):
 
     def go_on(self, told):
         """FROM THE WAYS A SEARCH BEFORE LEFT (`told`: handed_on), a place more kept or ruled out since: every party keeps its way and its count where that way still
-        may be -- its via on a place its net may have, its first track one it still has --, and those who lost theirs, or stand in somebody's now, are laid again
+        may be -- its via on a place its net may have, and the way one it may still choose --, and those who lost theirs, or stand in somebody's now, are laid again
         in turn, as in the turns. Then the whole made cheaper round them. False: not all found one"""
         import io
         import pickle
@@ -1854,6 +1859,8 @@ class Search(Parties, Pairs, Buses):
                     return False
                 s = a.ways[w[6]][1]
                 return w[2] is None or s is None or bool(s.place(a.net)[w[2]])
+            if not isinstance(a, On) and a.tie is None and w[4] is None and not self.among(a, w):
+                return False
             return isinstance(a, On) or w[2] is None or bool(a.side.place(a.net)[w[2]])
         old = {k: way[k] for k in self.order if k in way and may(k, way[k])}
         self.p.update({k: v for k, v in p.items() if k in self.p})

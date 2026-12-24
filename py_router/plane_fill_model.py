@@ -2098,7 +2098,10 @@ def _kept_fill(pcb_data, zone, m):
     island split there would read as two, one of them touching nothing. Read
     this way such a piece is kept whole when KiCad keeps it; an island kept
     wrongly only takes more fill away from a pour below it. An island
-    touching another pour of the same net on the layer is kept too."""
+    touching another pour of the same net on the layer is kept too. AND WHERE
+    EVERY ISLAND of the pour touches nothing, KiCad removes none (measured on
+    10.0.6, one piece and two, on one layer and two): a pour over no copper of
+    its net stands whole, and the ones below give way to it."""
     if m is None or not getattr(m, 'ok', False):
         return None
     fill = m.labels > 0
@@ -2166,6 +2169,9 @@ def _kept_fill(pcb_data, zone, m):
                     cx_, cy_, a[:, 0], a[:, 1], np.roll(a[:, 0], -1),
                     np.roll(a[:, 1], -1)).T
                 hit[np.unique(lab[i0:i1, j0:j1][ins])] = True
+    hit[0] = False
+    if not hit.any():
+        return fill
     if mode == 2:
         area_min = getattr(zone, 'island_area_min', 0.0) or 0.0
         hit |= np.bincount(lab.ravel(), minlength=n + 1) * cell * cell \

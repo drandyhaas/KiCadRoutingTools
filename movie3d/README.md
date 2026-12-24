@@ -114,8 +114,18 @@ STEP or VRML model (https only, at most 40 MB, a zip read in memory), and a
 VRML `Switch` is kept as a `Group` of the choice it shows, since kicad-cli's
 GLB export cannot read one and fails the whole board on it.
 make_movie runs no agent: it draws whatever has been recorded, names the
-models still missing, and keeps the box for a found model that does not sit
-on its footprint.
+models still missing, and keeps the box for a found model that does not fit
+its part.
+
+**A model that is not the very file the board names** -- one found by its file
+name in another library folder, or on the web -- has axes of its own, so the
+offset and rotation the board gives are not for it. Its pose is read off the
+part (`py_router/model_pose.py`): the pose the KiCad library's own footprint
+gives the file, laid over the part's pads by number; else the model stood on
+the board, its legs on the pads and its body inside the drawn outline. One
+that fits no way is a box, and `record:` gives the reason. The board's own
+files are drawn as the board has them; `record:` names those that do not stand
+on their pads (a connector may hang over the edge on purpose).
 
 ## What it shows
 
@@ -183,9 +193,13 @@ With `--route` or `--route-chain`, the placed seed's routes follow, as
 place_movie's 2D flow plays them:
 
 1. The fast route plays: one router event per frame. New copper is lit white
-   (cyan when the router restored it). A ripped track turns magenta, then
+   (cyan when the router put it back). A ripped track turns magenta, then
    goes; the 2D movie uses red, but F.Cu is red here. Whatever else a step
-   changed (a pour, the fanout, a step with no trace) then lands net by net.
+   changed (the fanout, a step with no trace, a step's closing passes) then
+   follows as in the 2D movie, in the same words: taken off, drawn again, made
+   wider, laid. A small part a step moved (the clearance step pulls capacitors
+   off the fanout) stands at its new place from that step on, and a net it
+   poured is poured from there.
 2. The camera pulls back to every judged seed's board side by side, each at
    its placement with its fast route and labelled with its score (blocking |
    vias | mm). The grid lies along the camera's screen axes, in the
@@ -236,16 +250,14 @@ view across the board's long side wins a near tie.
   ships is pointed at its `.step` twin, a still-missing model is found by
   its file name in the library, and failing that it takes the one the
   make-3d-movie skill found on the web (`find_models.py`, one per
-  footprint). One model file kicad-cli cannot read fails the whole export,
-  so when it fails with found models staged, the board is exported without
-  them, and then with a half of them at a time, a half that fails halved
-  again (one export per try, a few seconds each), until the ones it cannot
-  read are known: only their parts are boxes, and `record:` names each
-  such model with its parts. When the board does not export even without
-  the found models, every part is a box and `record:` gives the reason.
+  footprint). Such a stand-in is posed by the part (`py_router/model_pose.py`),
+  from the library's own footprint or, when that has other pads, from the
+  model's surface, which kicad-cli exports once per file
+  (`~/.cache/krt_models`). One that fits no way, or that kicad-cli cannot
+  read (it would fail the whole export), is left out: its part is a box and
+  `record:` says why.
   The GLB is cached in `movie3d/cache/<key>/` (gitignored), keyed by the staged board, kicad-cli's version and each found model file's size and time, so a
-  re-render or another seed does not export again (nor look for an
-  unreadable model again). kicad-cli writes no
+  re-render or another seed does not export again. kicad-cli writes no
   metallic factor, and glTF's default of 1 makes every model a black mirror,
   so the page sets each model material's metalness to 0.15.
 - `route3d.py` plays a route_placed.py or judge_seeds.py chain as
@@ -277,6 +289,8 @@ Blender path was not carried over, and the turn over is this page's own.
 
 ## Limits
 
+- A routing run is not filmed in 3D by itself: only the flow's own routes are.
+  `py_router/route_movie.py` films a run, or an Autorouter's, in 2D.
 - The seed grid shows each judged seed's fast route as it ended, not played.
   Only the filmed seed's and the best seed's routes play.
 - A part whose model is missing from the installed library, and not found

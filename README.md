@@ -1062,7 +1062,7 @@ Key functions in `py_tools/analyze_power_paths.py` (used by `/analyze-power-nets
 | `memory_debug.py` | Memory usage statistics and debugging |
 | `route_render.py` | PNG still of a board from its geometry: the frame every picture and movie is drawn on |
 | `route_trace.py` | With `KICAD_ROUTE_TRACE=1`, records each track and via as the router lays, rips and restores it (`<output>_routetrace.json`), for `route_movie.py` |
-| `route_movie.py` | Movie of a routing run, step by step |
+| `route_movie.py` | Movie of a routing run, or an Autorouter's, step by step |
 
 ## Performance
 
