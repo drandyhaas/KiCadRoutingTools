@@ -2251,24 +2251,17 @@ def repair_berths(d, crowded_f, env, nets, say):
     return cur if moved else None
 
 
-def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
-    """THE LEAD-IN VIAS, before a solve: a single lane whose tooth is a SURFACE stub on the source's FAR face -- leaving
-    the array away from its destination, the lane run round the source's corner on a lead-in the solve has no change
-    on -- and whose berth is a surface escape on ANOTHER layer, so the lane changes layer somewhere whatever its plan:
-    that change on its lead-in, a via where its stub runs on clear of everything (ends_reescape --run-out-only, the
-    lanes still to come kept clear of where it can), the tooth that via and its layer the plan's. A human's lanes off a
-    far face change so, a millimetre or two out, before they turn. Laid before every solve that reads the bench -- a
-    round's, the last resort's -- so no plan is asked without it. The bench with them, or None.
-    `backup`: every lane of `singles` whose tooth is a surface stub, on any face and whatever its berth -- the lanes a
-    round's lay left OPEN, planned again by themselves (mini_reroute): held to the layer its stub was drawn on, each
-    was left open; its stub run on to a via, its layer is the plan's"""
+def backup_vias(d, bench, env, singles, say, tag='lead'):
+    """THE BACKUP VIAS of the lanes `singles` a lay left OPEN, planned again by themselves (mini_reroute): each whose tooth
+    is a SURFACE stub, held to the layer that stub was drawn on, has its stub run on clear of everything to a via
+    (ends_reescape --run-out-only, the lanes still to come kept clear of where it can), so its layer is the plan's. The
+    bench with them, or None"""
     try:
         side = json.load(open(os.path.splitext(bench)[0] + '.plan.json'))
     except (OSError, ValueError):
         return None
     ends, tl = side.get('ends') or {}, side.get('tooth_layer') or {}
-    td, dl, bs = side.get('tooth_dir') or {}, side.get('dest_layer') or {}, side.get('berth_sig') or {}
-    lanes = [n for n in singles if n in ends and n in tl and n in td]
+    lanes = [n for n in singles if n in ends and n in tl]
     if not lanes:
         return None
     sys.path.insert(0, PYR)
@@ -2280,24 +2273,9 @@ def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
     # were one key, and the lane GRP/SEL was read as the other net -- its tooth's via and run looked for on SEL)
     from coherent_nets import by_key
     nid = {k_: i_ for k_, (i_, _n) in by_key(pcb).items()}
-    # (the FAR face as the frame itself reads it -- whole_frame.build's tooth_face against the source's pad box grown to
-    # its teeth: the bench is in the bus's flow frame, its destination east, and a tooth whose escape leaves the box
-    # westward is a far-face lane with a lead-in round the corner. An angle to where the berths stand read a side
-    # face's teeth as far ones)
-    import whole_frame as _wf
-    dests_ = set((env.get('DEST') or '').split('+'))
-    refs_ = collections.Counter(p_.component_ref for n in lanes if nid.get(n) in pcb.nets
-                                for p_ in pcb.nets[nid[n]].pads if p_.component_ref not in dests_)
-    if not refs_:
-        return None
-    SB_ = _wf.grown(_wf.box_of(pcb, refs_.most_common(1)[0][0]), [tuple(v_[0]) for v_ in ends.values()])
     cand = []
     for n in lanes:
-        t_, d_ = ends[n][0], td[n]
-        if not backup and _wf.tooth_face(tuple(t_), SB_, d_) != 'W':
-            continue                                     # (not the far face)
-        if not backup and ((bs.get(n) or [None])[0] != 'surface' or dl.get(n) in (None, tl[n])):
-            continue                                     # (its berth no surface escape on another layer)
+        t_ = ends[n][0]
         i_ = nid.get(n)
         if i_ is None or any(v_.net_id == i_ and math.hypot(v_.x - t_[0], v_.y - t_[1]) < v_.size / 2 + 1e-6
                              for v_ in pcb.vias) or _relayer.run_to_via(pcb, i_, t_, tl[n]):
@@ -2314,7 +2292,7 @@ def leadin_vias(d, bench, env, singles, say, tag='lead', backup=False):
         if rc_ == 0 and os.path.isfile(out_):
             cur = out_
             laid.append(lane)
-        say(f"  {'the backup via of a lane left open' if backup else 'lead-in via'}: {lane} -- "
+        say(f"  the backup via of a lane left open: {lane} -- "
             + (got[-1].split(': ', 1)[1][:170] if got else f'exit {rc_}'))
     return cur if laid else None
 
@@ -3519,11 +3497,6 @@ def _chain(K, o, base, dest, settings=None):
         if not (os.path.isfile(bench) and os.path.isfile(os.path.join(d, 'fo.plan.json'))):
             return None
         legs = lane_legs()
-        # (the lead-in vias on its bench as on the round's)
-        lead_ = leadin_vias(d, bench, {**env, 'NETS': ','.join(nets_all), 'DEST': dest},
-                            [ln for ln, lg in legs.items() if lg == (ln,)], say, tag='lead_lr')
-        if lead_:
-            bench = lead_
         named = list(dict.fromkeys(ln for c_ in crowded for ln, lg in legs.items() if c_ == ln or c_ in lg))
         drops = partial_drops(named, list(legs))
         j = 0
@@ -3610,10 +3583,10 @@ def _chain(K, o, base, dest, settings=None):
             f"the laid board: {', '.join(lanes_)}"
             + (f' ({left} piece(s) of their ends not clear, or joined to nothing without those, left out)' if left else ''))
         # (THE BACKUP of a lane left open with its tooth held to the layer its surface stub was drawn on: the stub run
-        # on to a via -- leadin_vias, backup -- and its layer the plan's. A via the lane's plan did not ask, laid only
+        # on to a via -- backup_vias -- and its layer the plan's. A via the lane's plan did not ask, laid only
         # where the round's own choices left the lane open)
-        lead_m = leadin_vias(dj, bench_m, {**env, 'NETS': ','.join(sub_m), 'DEST': dest},
-                             [ln for ln in lanes_ if legs[ln] == (ln,)], say, tag='lead_m', backup=True)
+        lead_m = backup_vias(dj, bench_m, {**env, 'NETS': ','.join(sub_m), 'DEST': dest},
+                             [ln for ln in lanes_ if legs[ln] == (ln,)], say, tag='lead_m')
         if lead_m:
             bench_m = lead_m
         # (JOINT_QUIET: its loop's plans are of these lanes alone -- published as the bus's, the buses after it would
@@ -3687,11 +3660,6 @@ def _chain(K, o, base, dest, settings=None):
             say("  no board of the ends to route on")
             return None, [x[0] for x in rj.get('splits', [])] + list(rj.get('far', []))
         bench = os.path.join(d, 'fo.kicad_pcb')
-        # (the lead-in vias of the far face's surface teeth, before the round's first solve: leadin_vias)
-        lead_ = leadin_vias(d, bench, {**env, 'NETS': ','.join(nets_all), 'DEST': dest},
-                            [ln for ln, lg in lane_legs().items() if lg == (ln,)], say)
-        if lead_:
-            bench = lead_
         sub = solvable(bench, nets_all)
         env.update(BENCH=bench, NETS=','.join(sub), DEST=dest)
         solve = os.path.join(d, 'solve.json')

@@ -37,7 +37,7 @@ AVOID = next((a.split('=', 1)[1] for a in sys.argv[1:] if a.startswith('--avoid=
 # (--spare=LANE,..: the lanes repaired after this one, whose surface teeth's ways straight on a run-out keeps clear of
 # where it can -- the human's fan: the first stub's via laid beside the next one's way out shut it)
 SPARE = [n_ for a in sys.argv[1:] if a.startswith('--spare=') for n_ in a.split('=', 1)[1].split(',') if n_]
-# (--run-out-only: the run-out via alone, no other escape of the ball's menu -- whole_route's lead-in vias)
+# (--run-out-only: the run-out via alone, no other escape of the ball's menu -- whole_route's backup vias)
 RUN_OUT_ONLY = '--run-out-only' in sys.argv[1:]
 out, lane = args[0], args[1]
 bench = awx_settings.get('BENCH0') or awx_settings.req('BENCH')
