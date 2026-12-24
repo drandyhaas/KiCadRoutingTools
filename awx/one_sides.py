@@ -8,6 +8,7 @@ import types
 import numpy as np
 
 import board_rules
+import bus_events
 import change_places
 import lane_ways
 import lattice_array as RE
@@ -1314,6 +1315,7 @@ def search_group(xs, told=None):
     print(f'  ONE SEARCH: {len(lanes)} lanes ({len(two)} of them pairs), other parties ' + ', '.join(f'{r} {len(s.agents)}' for r, s in S.items())
           + f', pads of other parts {sum(isinstance(a, OS.Pad) for a in pads)}, {sum(isinstance(a, OS.On) for a in pads)} with a way on to find; read in {time.time() - t0:.1f} s', flush=True)
     search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads)
+    search[0].tell = bus_events.search_progress('ends', f'order {x.start + 1}')
     for x_ in xs:
         way_round(x_).search = search[0]
     ok = search[0].run(told)

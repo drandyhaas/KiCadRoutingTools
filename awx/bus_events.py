@@ -19,6 +19,7 @@ With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness
 
 A long CP-SAT solve says how far it has come (solver_progress: kind "progress", the best plan's cost and the bound the
 search has proved, from the solver's own progress lines -- the gap between them closes as the search proves its plan).
+The search of the group's ends says what it is doing, and how many lanes and balls still wait for a place (search_progress).
 
 A process routing one bus says so once (for_bus: the BUS_EVENTS_BUS setting, beside its other settings), and its
 events -- and its stages' -- carry that bus unless they name another. An appended line is ONE os.write on a descriptor
@@ -171,6 +172,21 @@ def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SET
         st['last'], st['best'] = now, best
         emit(stage, 'progress', bus=bus, label=label, best=None if best is None else round(best / scale, 1),
              bound=round(lo / scale, 1) if math.isfinite(lo) else None, secs=round(now - st['t0']))
+    return feed
+
+
+def search_progress(stage, label, every=2.0, bus=None):
+    """What a search that lays its parties one by one says of how far it is (one_search.Search.tell): a callable (what it
+    is doing, how many parties still wait for a place, of how many) -> a "progress" event of STAGE, LABEL its name: a new
+    thing it does at once, else at most one every EVERY seconds. Nothing here touches the search"""
+    st = {'t0': time.time(), 'last': -math.inf, 'doing': None}
+
+    def feed(doing, left, of):
+        now = time.time()
+        if not awx_settings.get(ENV) or doing == st['doing'] and now - st['last'] < every:
+            return
+        st['last'], st['doing'] = now, doing
+        emit(stage, 'progress', bus=bus, label=label, doing=doing, left=int(left), of=int(of), secs=round(now - st['t0']))
     return feed
 
 

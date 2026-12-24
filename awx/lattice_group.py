@@ -32,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+import bus_events  # noqa: E402
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import part_rows as PT  # noqa: E402
@@ -725,6 +726,7 @@ def _solve(cap_dir, board, out, passes, ban, starts=None, measure_only=False, la
             if (bus, pn) in pads and (bus, nn) in pads:
                 mate[(bus, pn)], mate[(bus, nn)] = (bus, nn), (bus, pn)
     sref = next(iter(caps.values()))['st']['sref']
+    bus_events.for_group(sref)          # (a start's own process says how far it is)
     # (each lane's ball's place across its bus's trunk -- the line from the source's middle to the middle of the bus's
     # other ends -- at each end: the starts' orders)
     acr = {}

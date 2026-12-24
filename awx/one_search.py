@@ -924,6 +924,7 @@ class Search(Parties, Pairs, Buses):
 
     def __init__(self, sides, lanes, gap_of, order, via=1.0, log=print, pads=()):
         self.sides, self.log, self.VIA = sides, log, via
+        self.tell = lambda doing, left, of: None        # (how far it is, to whoever follows the step: bus_events.search_progress)
         self.hard = self.eps = via                      # (each time a party is put off, and each fight over a place, is worth ONE VIA more)
         self.lanes = {k.key: k for k in lanes}
         self.others = {a.key: a for s in sides for a in s.agents}
@@ -1301,6 +1302,7 @@ class Search(Parties, Pairs, Buses):
                         s.Hv[v] += 1.0 / len(s.Ov[v])
             nl = sum(k in self.lanes for k in hot)
             self.log(f'  ONE SEARCH round {r}: sharing {nl} lanes, {len(hot) - nl} others; with no way {len(none)}; {self.told()}; {time.time() - self.t0:.0f} s', flush=True)
+            self.tell('looking for places', len(hot) + len(none), len(self.order))
             todo = {*hot, *none}
             if not nl and not none:
                 # (no lane shares: what the others still do is settled in a few turns, the lanes standing)
@@ -1444,6 +1446,7 @@ class Search(Parties, Pairs, Buses):
                 qs, since, back, self.stuck = [collections.deque(d) for d in best[1]], n, back + 1, True
             if n % 100 == 0:
                 self.hist.append((n, sum(m)))
+                self.tell('looking for places', sum(m), len(self.order))
             if n % say == 0:
                 self.log(f'  ONE SEARCH placing {n}: {sum(m)} wait ({sum(x in self.lanes for x in qs[0])} lanes), fewest {sum(low)}; '
                          f'hardest {max(self.p.values()):.0f}; {self.told()}; {time.time() - self.t0:.0f} s', flush=True)
@@ -1576,6 +1579,7 @@ class Search(Parties, Pairs, Buses):
                 break
             tried[k] = kept, pays[k], {k}
             n += 1
+            self.tell('making it cheaper', sum(map(again, mine)), len(mine))
             was = dict(self.way)
             self.forget(1.0)
             lean = self.hang(k)

@@ -337,7 +337,12 @@ def progress_text(ev):
     """A solve's progress event as text: its best plan's cost and the bound the
     search has proved (vias' worth), and how far apart they are -- 0 % is a
     plan proved best. The gap is the solver's own measure, not a share of the
-    time: a solve can stand at a gap a long while and then close it."""
+    time: a solve can stand at a gap a long while and then close it.
+    The search of the group's ends says instead what it is doing and how many
+    lanes and balls still wait, one order of them beside the others."""
+    if ev.get('left') is not None:
+        t = f", {_fmt_secs(ev['secs'])}" if ev.get('secs') is not None else ''
+        return f"{ev.get('label') or 'the search'}: {ev.get('doing')}, {ev['left']} of {ev.get('of')} still to go{t}"
     best, bound, secs = ev.get('best'), ev.get('bound'), ev.get('secs')
     label = ev.get('label') or 'the solve'
     t = f", {_fmt_secs(secs)}" if secs is not None else ''
