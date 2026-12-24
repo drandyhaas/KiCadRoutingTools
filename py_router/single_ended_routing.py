@@ -1867,6 +1867,22 @@ def _touches_terminal(s, term_pts):
     return False
 
 
+def _inflight_dist(pcb_data, net_id, s):
+    """From the centre line of `s` to the nearest edge of other nets' copper in flight on its layer: laid by a phase-3
+    retry and not in pcb_data before its caller commits it (plane_pad_tap.push_inflight_copper)"""
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance, via_on_layer
+    d = 1e9
+    for segs, vias in getattr(pcb_data, '_inflight_copper', None) or ():
+        for o in segs:
+            if o.net_id != net_id and o.layer == s.layer:
+                d = min(d, segment_to_segment_distance(s.start_x, s.start_y, s.end_x, s.end_y, o.start_x, o.start_y,
+                                                       o.end_x, o.end_y) - o.width / 2.0)
+        for v in vias:
+            if v.net_id != net_id and via_on_layer(v, s.layer):
+                d = min(d, point_to_segment_distance(v.x, v.y, s.start_x, s.start_y, s.end_x, s.end_y) - v.size / 2.0)
+    return d
+
+
 @_queries_copper
 def _terminal_room(s, term_pts, pcb_data, net_id, config):
     """The room terminal segment `s` has, for `_neck_terminal_grazes` and the
@@ -1875,8 +1891,8 @@ def _terminal_room(s, term_pts, pcb_data, net_id, config):
     `own_l` is the moving net's clearance on `s.layer`; `d` the nearest
     foreign EDGE on that layer -- pad or track/via, whichever is closer, the
     net's own protected sense copper included; `edge_room` the gap past the
-    board-edge clearance; `sense_d` the sense-copper distance alone (its RAW
-    distance joins the short test). A graze is ``max(own_l - (d - w/2),
+    board-edge clearance; `sense_d` the distance to the sense copper and to
+    the copper in flight alone (RAW: it joins the short test). A graze is ``max(own_l - (d - w/2),
     w/2 - edge_room) > 0``."""
     # #436: measure against the moving net's own class floor, folding each
     # foreign object's class excess, so a terminal grazing a wider
@@ -1907,6 +1923,8 @@ def _terminal_room(s, term_pts, pcb_data, net_id, config):
     from sense_branch import terminal_sense_dist
     sense_d = terminal_sense_dist(pcb_data, net_id, s.start_x, s.start_y,
                                   s.end_x, s.end_y, s.layer, s.width / 2.0)
+    # (and what a retry has laid and not committed yet, which pcb_data does not show)
+    sense_d = min(sense_d, _inflight_dist(pcb_data, net_id, s))
     d = min(d, sense_d)
     # #1519: the board edge is a neighbour too. Its room is the gap past
     # the edge clearance, folded in beside the foreign room.
@@ -5090,6 +5108,22 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
         _release_unblock_via_rings(obstacles, rings)
 
 
+def _unblock_via_weld(cell, pad_layer, vias, stub_segments, coord, layer_names):
+    """(x, y, layer) of the via among an unblock's VIAS that a path which begins or ends on CELL is welded to, or None
+    where the pad it unblocked (on the layer of index PAD_LAYER) is the place to weld to.
+
+    The via is joined to its pad already. One OFF the pad (#535) by the stub laid with it, round whatever lies between:
+    welded to the pad's centre the path got a second join, a straight connector no map was asked about, across what the
+    stub had gone round. One IN the pad by the pad's own copper: on another layer the connector ran under a pad that is
+    not there, to a via of the net's at the pad's centre, across whatever stood between the two."""
+    for v in vias:
+        if coord.to_grid(v.x, v.y) == (cell[0], cell[1]) and (cell[2] != pad_layer or any(
+                math.hypot(x - v.x, y - v.y) < v.size / 2.0 for s in stub_segments
+                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))):
+            return v.x, v.y, layer_names[cell[2]]
+    return None
+
+
 def _uncommit_unblock_copper(pcb_data, vias, segments) -> None:
     """Take back the unblock copper _route_with_via_unblock committed to
     pcb_data (#803) for a route its caller then DISCARDS. By identity only:
@@ -7079,6 +7113,11 @@ def _route_multipoint_main_impl(
         elif tuple(path[-1]) in _seeded:
             _end_orig = (*coord.to_float(path[-1][0], path[-1][1]),
                          layer_names[path[-1][2]])
+        if main_unblock_vias:
+            _start_orig = _unblock_via_weld(path[0], pad_a[2], main_unblock_vias, main_unblock_segments, coord,
+                                            layer_names) or _start_orig
+            _end_orig = _unblock_via_weld(path[-1], pad_b[2], main_unblock_vias, main_unblock_segments, coord,
+                                          layer_names) or _end_orig
     # Barrel-in-fill completion (#562), Phase-1 parity with the tap edges.
     path, _fill_end = _trim_after_fill_via(path, coord, layer_names,
                                            pcb_data, net_id)
@@ -8096,8 +8135,8 @@ def _route_multipoint_taps_impl(
             _ex, _ey = _tgt_isl[path[-1]]
             end_original = (_ex, _ey, path_end_layer)
         else:
-            end_original = (tgt_x, tgt_y,
-                            _tap_target_layer(tgt_pad, layer_names, path_end_layer))
+            end_original = (_unblock_via_weld(path[-1], tgt_pad[2], unblock_vias, unblock_segments, coord, layer_names)
+                            or (tgt_x, tgt_y, _tap_target_layer(tgt_pad, layer_names, path_end_layer)))
         # Barrel-in-fill completion (#562): the edge is done at the first via
         # piercing the landing region -- truncate the tail before emission.
         path, _fill_end = _trim_after_fill_via(path, coord, layer_names,

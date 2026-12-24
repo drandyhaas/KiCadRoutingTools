@@ -25,7 +25,10 @@ Checks:
      (hands_off_nets) -- excluded, not ripped.
   4. #1621: the same, the set only STASHED on the board by the route step
      (protected_nets.stash_hands_off), as the live finalize shares it.
-  5. negated_net_names reads '!'-patterns as the step's selection does: an
+  5. route.py over the same board: its in-run finalize rips the blocker at
+     the default --max-ripup, and nothing at --max-ripup 0 (the main pass
+     kept from ripping it first).
+  6. negated_net_names reads '!'-patterns as the step's selection does: an
      exclusion names its nets; an active-low literal that names a net does
      not negate it.
 
@@ -35,6 +38,7 @@ import contextlib
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -43,7 +47,7 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
-from run_utils import evidence                                  # noqa: E402
+from run_utils import evidence, tool                                  # noqa: E402
 from synth import RoutingBoard                                  # noqa: E402
 
 failures = []
@@ -135,7 +139,27 @@ def main():
         check("not ripped", 'blocked by NET_S - ripping' not in con and segs == 6,
               f"{segs} NET_S segment(s)")
 
-        print("5. negated_net_names")
+        print("5. route.py's own finalize, by --max-ripup")
+        from kicad_parser import parse_kicad_pcb
+        got = {}
+        for n in ('3', '0'):
+            inp, out = (os.path.join(tmp, f'cli{n}_{k}.kicad_pcb') for k in ('in', 'out'))
+            with open(inp, 'w', encoding='utf-8') as fh:
+                fh.write(board('NET_S', False))
+            p = subprocess.run([sys.executable, tool('route.py'), inp, out, '--nets', 'VCC', '--same-net-pad-clearance', '0.2',
+                                '--max-ripup', n], env={**os.environ, 'KICAD_RIP_PREEXISTING': '0'}, capture_output=True, text=True, encoding='utf-8', errors='replace')
+            check(f"--max-ripup {n}: the step ends", p.returncode == 0, (p.stdout + p.stderr)[-400:] if p.returncode else '')
+            pcb = parse_kicad_pcb(evidence(out, 'the routed output'))
+            bid = next(i for i, m in pcb.nets.items() if m.name == 'NET_S')
+            got[n] = ('blocked by NET_S - ripping' in p.stdout,
+                      sorted((round(s.start_x, 3), round(s.start_y, 3), round(s.end_x, 3), round(s.end_y, 3)) for s in pcb.segments if s.net_id == bid))
+        if not got['3'][0]:
+            print("  [BROKEN TEST] the finalize never ripped NET_S at the default")
+            return 1
+        check("--max-ripup 0: nothing ripped", not got['0'][0])
+        check("its copper is intact", len(got['0'][1]) == 6, f"{len(got['0'][1])} NET_S segment(s), 6 in")
+
+        print("6. negated_net_names")
         from protected_nets import negated_net_names
         names = ['/RF', '/RF2', 'GND', '!RESET', 'RESET', '/X']
         check("'!/RF*' negates both RF nets",

@@ -56,14 +56,15 @@ src = open(os.path.join(ROOT, 'py_router', 'single_ended_routing.py'),
            encoding='utf-8').read()
 fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)
           and n.name == '_route_multipoint_taps_impl')
-pad_end = [n for n in ast.walk(fn) if isinstance(n, ast.Assign)
+# (the pad's point is what is left where the path does not end on an unblock via)
+pad_end = [v for n in ast.walk(fn) if isinstance(n, ast.Assign)
            and any(isinstance(t, ast.Name) and t.id == 'end_original' for t in n.targets)
-           and isinstance(n.value, ast.Tuple)
-           and ast.unparse(n.value.elts[0]) == 'tgt_x']
+           for v in ast.walk(n.value) if isinstance(v, ast.Tuple)
+           and ast.unparse(v.elts[0]) == 'tgt_x']
 check("the tap edge's pad-target connector is judged on the target's layer",
-      len(pad_end) == 1 and isinstance(pad_end[0].value.elts[2], ast.Call)
-      and ast.unparse(pad_end[0].value.elts[2].func) == '_tap_target_layer',
-      ast.unparse(pad_end[0].value) if pad_end else 'assignment not found')
+      len(pad_end) == 1 and isinstance(pad_end[0].elts[2], ast.Call)
+      and ast.unparse(pad_end[0].elts[2].func) == '_tap_target_layer',
+      ast.unparse(pad_end[0]) if pad_end else 'assignment not found')
 
 # What the tap caller passes as the original's layer. On main there is no
 # helper: the caller passes the path's own layer, which is what runs here.

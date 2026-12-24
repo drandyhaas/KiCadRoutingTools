@@ -8,7 +8,7 @@ Implementation: `rip_up_reroute.py` (rip/restore), `blocking_analysis.py` (who i
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--max-ripup` | 3 | Maximum number of blockers ripped up at once for one failing net |
+| `--max-ripup` | 3 | Maximum number of blockers ripped up at once for one failing net; 0 rips nothing, the in-run plane finalize included |
 | `--ripup-abandon-metric` | `stranded` | How a multipoint tap rip-up decides keep-retry vs abandon (see [Abandon metrics](#abandon-metrics)) |
 | `--ripup-blocker-select` | `count` | Which blocker the rip-up ladder targets first: `count`, `near-target`, `bidir`, `mincut` or `cost` (see [Blocker selection algorithms](#blocker-selection-algorithms)). Also on `route_diff.py`, `route_planes.py`, `repair_planes.py`. Env override (route.py): `KICAD_RIPUP_BLOCKER_SELECT` |
 | `--ripped-route-avoidance-radius` | 1.0 | Soft-penalty radius around a ripped net's former corridor (mm) |
