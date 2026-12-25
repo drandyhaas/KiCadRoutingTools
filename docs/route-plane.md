@@ -87,7 +87,7 @@ When specifying multiple nets, each net is paired with its corresponding plane l
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--zone-clearance` | follows `--clearance` | Zone (pour) clearance from other copper in mm. When omitted it follows the routed clearance, stepping down toward the fab floor when the pour could not otherwise thread a BGA's via lattice (`plane_lattice.py`); the value used is recorded so the DRC floor drops with it |
+| `--zone-clearance` | follows `--clearance` | Zone (pour) clearance from other copper in mm. When omitted it follows the routed clearance, stepping down toward the fab floor when the pour could not otherwise thread a BGA's via lattice (`plane_lattice.py`); the value used is recorded so the DRC floor drops with it. On an outer layer a pad of another net may be open in the solder mask farther than that, and the pour would lie bare in its opening: the clearance is then raised by a tenth at most, else the pour is cut out round such pads (`pour_last.clear_of_openings`) |
 | `--min-thickness` | 0.1 | Minimum zone copper thickness in mm |
 | `--board-edge-clearance` | board `min_copper_edge_clearance`, else 0.5 | Zone inset from the board edge in mm |
 | `--thermal-vias` / `--no-thermal-vias` | on | Via array over exposed/thermal pads (#487): an SMD plane-net pad at least `--thermal-pad-min` on both axes that is the exposed pad or tab of an active part (U/Q/D/T/VR/IC/PS/LED), not a large passive or connector pad |

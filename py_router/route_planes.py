@@ -4340,6 +4340,31 @@ def create_plane(
     _pvpr962(_via_in_pad962, "plane stitching vias")
     create_plane.last_via_in_pad = _via_in_pad962
 
+    # A pour inside the opening of another net's pad in the solder mask ships bare a bridge away from the pad (KiCad's
+    # solder_mask_bridge), and KiCad's fill keeps the pour's clearance from the pad alone. Here, before the dry_run/write
+    # split, for both fronts: the pours this run lays keep out of them as the one laid last does (pour_last).
+    if any(not zd.get('keepout') and zd['layer'] in ('F.Cu', 'B.Cu') for zd in all_zone_data):
+        from fix_kicad_drc_settings import read_project_mask_clearance
+        from pour_last import clear_of_openings
+        _to_mask, _sexprs, _data = read_project_mask_clearance(input_file), [], []
+        for _sexpr, _zd in zip(all_zone_sexprs, all_zone_data):
+            _parts, _keep = [(_zd['polygon_points'], [])], _zd.get('clearance')
+            if not _zd.get('keepout'):
+                _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask)
+            if _keep == _zd.get('clearance') and not any(_holes for _o, _holes in _parts) and len(_parts) == 1:
+                _sexprs.append(_sexpr)
+                _data.append(_zd)
+                continue
+            print(f"  {_zd['net_name']} on {_zd['layer']}: kept out of other nets' pads' openings in the solder mask: "
+                  f"clearance {_keep:g} mm, {sum(len(_holes) for _o, _holes in _parts)} cut-out(s), {len(_parts)} piece(s)")
+            for _outline, _holes in _parts:
+                _data.append(dict(_zd, polygon_points=_outline, holes=_holes, clearance=_keep))
+                _sexprs.append(generate_zone_sexpr(
+                    net_id=_zd['net_id'], net_name=_zd['net_name'], layer=_zd['layer'], polygon_points=_outline, holes=_holes,
+                    clearance=_keep, min_thickness=_zd['min_thickness'], direct_connect=not _zd.get('thermal_relief'),
+                    use_net_name=pcb_uses_name_nets(pcb_data), priority=_zd.get('priority') or 0))
+        all_zone_sexprs[:], all_zone_data[:] = _sexprs, _data
+
     # NPTH slot edge keepouts (#448): KiCad's DRC grades copper proximity to a
     # milled NPTH SLOT as copper_edge_clearance, but its zone filler pulls fill
     # back from the slot at only the hole clearance -- so any plane zone poured
