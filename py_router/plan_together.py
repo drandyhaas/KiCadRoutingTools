@@ -502,6 +502,43 @@ def _base_blocked(base, layers_on, nL, I0, J0, W, H):
     return blk, vblk
 
 
+def net_pieces(pcb, nid, layers, tracks, vias):
+    """THE PIECES OF THE NET `nid`, AS THE GRADE COUNTS THEM (check_connected, no pour read): [(its pads, the points of
+    its copper {((x, y), index in `layers`)}), ...] in the order of the pads; copper with no pad on it is none. `tracks`
+    (its drawn copper too) and `vias`: the net's.
+
+    What the grade calls joined, the plan has nothing to join: pads whose copper meets -- the barrels in an exposed
+    pad, the ring of them in a mounting pad --, a track that ends on another's body, a hair from its end or beside a
+    via's centre. Read by the ends that coincide alone, each barrel of a ring was a piece, and the plan joined them
+    round the hole with a track on the pad; a net its pair had joined got a second track beside the first."""
+    from check_connected import check_net_connectivity
+    from connectivity import UnionFind
+    from geometry_utils import via_copper_layers
+    pads = [q for q in pcb.nets[nid].pads if q.pad_type != 'np_thru_hole']
+    graph = check_net_connectivity(nid, tracks, vias, pads, return_graph=True, pcb_data=pcb)['graph']
+    joined = UnionFind()
+    for a, b in graph['edges']:
+        joined.union(a, b)
+    at = lambda x, y, on: {((round(x, 3), round(y, 3)), li) for li, name in enumerate(layers) if on(name)}  # noqa: E731
+    out = {}
+    for i, q in enumerate(pads):
+        node = graph['pad_index_repr'].get(i)
+        pads_, seen = out.setdefault(('alone', i) if node is None else joined.find(node), ([], set()))
+        pads_.append(q)
+        seen |= at(q.global_x, q.global_y, lambda name: _on(q.layers, name))
+    for i, s in enumerate(tracks):
+        piece = out.get(joined.find(2 * i))       # (a track's two ends are the graph's points 2i and 2i + 1)
+        if piece and not getattr(s, 'graphic', False):
+            for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                piece[1].update(at(x, y, lambda name: name == s.layer))
+    for i, v in enumerate(vias):
+        piece = out.get(joined.find(graph['via_index_repr'].get(i, -1)))
+        if piece:
+            on = via_copper_layers(v, layers)
+            piece[1].update(at(v.x, v.y, lambda name: name in on))
+    return list(out.values())
+
+
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
                 start_reach=None, whole=None, exits=0.0, taps=None, cut=None, cut_every=False, tap_pads=(),
                 cut_sure=False, joins=(), verdict=False, small=None):
@@ -519,9 +556,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     seconds, small ({net id: the places, on the grid, of vias that only `small`'s size fits}). `search`: 'py' for this module's own search (the crate's
     plan_search is the same search, and is used where the crate has it)."""
     from routing_config import REFERENCE_GRID_STEP
-    from connectivity import endpoint_reaches_pad
-    from geometry_utils import via_copper_layers
-    from check_drc import filled_graphic_shapes, point_to_pad_distance
+    from check_drc import point_to_pad_distance
     t0 = time.time()
     log = log or (lambda *_a: None)
     layers = list(config.layers)
@@ -568,19 +603,15 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # round, as a pad on no pour is -- to another layer its net pours on.
     taps = {n: v for n, v in (taps or {}).items() if n not in want}
     tapn = set(taps)
-    segs, vias = collections.defaultdict(list), collections.defaultdict(list)
+    segs, vias, drawn = (collections.defaultdict(list) for _ in range(3))
     for s in pcb.segments:
-        if s.net_id in want | tapn and not getattr(s, 'graphic', False):
-            segs[s.net_id].append(s)
+        if s.net_id in want | tapn:
+            (drawn if getattr(s, 'graphic', False) else segs)[s.net_id].append(s)
     for v in pcb.vias:
         if v.net_id in want | tapn:
             vias[v.net_id].append(v)
     K = lambda x, y: (round(x, 3), round(y, 3))  # noqa: E731
     lidx = {name: i for i, name in enumerate(layers)}
-    areas = collections.defaultdict(list)         # (a net's drawn, filled areas on the layers routed)
-    for sh in filled_graphic_shapes(pcb, [s for s in pcb.segments if s.net_id in want | tapn and getattr(s, 'graphic', False)
-                                          and s.layer in lidx]):
-        areas[sh.net_id].append(sh)
 
     def tap_start(nid, pads_, seen, zl, more=()):
         """a supply pad's via as a route to find: from the piece `pads_` (its copper's points `seen`) to a layer of
@@ -688,69 +719,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         net = pcb.nets.get(nid)
         if net is None:
             continue
-        link = collections.defaultdict(list)
-        for s in segs[nid]:
-            a, b = K(s.start_x, s.start_y), K(s.end_x, s.end_y)
-            li = lidx.get(s.layer, -1)
-            link[a, li].append((b, li)); link[b, li].append((a, li))
+        pieces = net_pieces(pcb, nid, layers, segs[nid] + drawn[nid], vias[nid])
         via_at = {K(v.x, v.y) for v in vias[nid]}
-        # (A DRAWN AREA OF THE NET JOINS what stands in it on its layer: its pads, vias and track ends)
-        for sh in areas.get(nid, ()):
-            li, hw = lidx[sh.layer], max(m.width for m in sh.members) / 2.0
-            at_ = [(q.global_x, q.global_y) for q in net.pads if q.pad_type != 'np_thru_hole' and _on(q.layers, sh.layer)] \
-                + [(v.x, v.y) for v in vias[nid] if sh.layer in via_copper_layers(v, layers)] \
-                + [p_ for s in segs[nid] if s.layer == sh.layer for p_ in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
-            on_ = sorted({K(*p_) for p_ in at_ if sh.contains(*p_) or sh.boundary_distance(*p_) <= hw})
-            for a, b in zip(on_, on_[1:]):
-                link[a, li].append((b, li)); link[b, li].append((a, li))
-        # (THE PAD'S COPPER, not its centre alone: a track's end or a via of the net ON the pad --
-        # connectivity.endpoint_reaches_pad, the one predicate the graders read -- joins it wherever it stands on it. Read
-        # at the pad's centre only, a fanout's stub that left a ball 2 um off its centre, and a via in a ball's pad 3 um
-        # off it, were no copper of the ball's: its piece the pad alone, walled in by the array round it, and the net
-        # read "no way" every round -- 23 nets of one board left to the router's search that way, 9 of them shipped open)
-        ends_ = collections.defaultdict(list)        # (a 1 mm cell -> [(x, y, radius, layer names, its points)])
-        for s in segs[nid]:
-            if s.layer in lidx:
-                for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
-                    ends_[int(x // 1.0), int(y // 1.0)].append((x, y, s.width / 2.0, [s.layer],
-                                                                [(K(x, y), lidx[s.layer])]))
-        for v in vias[nid]:
-            ends_[int(v.x // 1.0), int(v.y // 1.0)].append((v.x, v.y, v.size / 2.0, via_copper_layers(v, layers),
-                                                            [(K(v.x, v.y), li) for li in range(nL)]))
-
-        def on_pad(q):
-            """the points of the net's track ends and vias that stand on the pad `q`'s copper, on a layer it has"""
-            r_ = max(q.size_x, q.size_y) / 2.0 + 1.0
-            out_ = []
-            for ci in range(int((q.global_x - r_) // 1.0), int((q.global_x + r_) // 1.0) + 1):
-                for cj in range(int((q.global_y - r_) // 1.0), int((q.global_y + r_) // 1.0) + 1):
-                    for x, y, rad, lys, pts in ends_.get((ci, cj), ()):
-                        if endpoint_reaches_pad(x, y, rad, lys, q):
-                            out_ += pts
-            return out_
-
-        def reach(q):
-            got, todo = set(), [(K(q.global_x, q.global_y), li) for li in range(nL) if _on(q.layers, layers[li])]
-            todo += on_pad(q)
-            while todo:
-                st = todo.pop()
-                if st in got:
-                    continue
-                got.add(st)
-                todo += link.get(st, ())
-                if st[0] in via_at:
-                    todo += [(st[0], k) for k in range(nL)]
-            return got
-        pieces, left = [], [q for q in net.pads if q.pad_type != 'np_thru_hole']
-        while left:
-            q = left.pop(0)
-            got = reach(q)
-            # (another pad of the net the piece's copper stands on, ON THAT PAD'S LAYER: a pad on the far face
-            # beneath a ball is no pad of the ball's piece)
-            same = [r for r in left if any(_on(r.layers, layers[li]) and abs(r.global_x - x) <= r.size_x / 2 + 1e-6
-                                           and abs(r.global_y - y) <= r.size_y / 2 + 1e-6 for (x, y), li in got)]
-            left = [r for r in left if not any(r is t for t in same)]
-            pieces.append(([q] + same, got))
         if nid in tapn:
             zl = [(lidx[L], where) for L, where in taps[nid] if L in lidx and LC[lidx[L]] > 0]
             at_via = lambda seen: any(pt in via_at for pt, _li in seen)                    # noqa: E731
