@@ -6824,6 +6824,17 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,
                               pcb_data, config, sorted(sweep_scope_ids or []))
     dead_end_input_segments = _cleanup.input_strip_segments if _cleanup is not None else []
+    # The passes tell the run's copper from the input's by the routes' own
+    # lists. What rides the swap lists -- a swapped stub's connector, the
+    # supply pads' taps and the route parts the plan laid -- is on none of
+    # them, so a piece a pass took off it came back as the input's, to be
+    # stripped there, and stayed on the list that adds it to the output.
+    _took = {id(x) for x in list(dead_end_input_segments)
+             + list(getattr(_cleanup, 'input_strip_vias', None) or [])}
+    _mine = {id(x) for x in all_swap_segments + all_swap_vias if id(x) in _took}
+    if _mine:
+        for _list in (dead_end_input_segments, _cleanup.input_strip_vias, all_swap_segments, all_swap_vias):
+            _list[:] = [x for x in _list if id(x) not in _mine]
 
     # Issue #220: the output writer copies the INPUT FILE verbatim, then adds the
     # write-list results and strips `segments_to_remove`. So an in-scope net's
