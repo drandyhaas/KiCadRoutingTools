@@ -24,7 +24,10 @@ the lattice did neither, and autoroute read a fanout that said nothing as one wh
    with a scripted chain whose fanout writes real boards): a fanout whose summary says nothing of its ends, its ends
    on the grid, routes the board on the coarse grid -- before, the board went to the fine one ("no fanout says where
    its escapes end"); a fanout whose summary says every end is on the grid, one end off it on its board, routes it on
-   the fine grid, the end named.
+   the fine grid, the end named. A fanout nothing was wanted of leaves the board on the coarse grid: every net on the
+   part a plane's (it asks for no net and escapes none), or every pin with its way on the board already (it counts
+   their nets as escaped and lays nothing) -- both were read as a fanout that failed. One that failed, no net of those
+   asked escaped, still routes the board on the fine grid.
 
     python3 tests/test_qfn_lattice_grid_tips.py
 """
@@ -243,14 +246,15 @@ def pairs_flush(td):
 
 class Chain:
     """run_plan's chain, scripted: every step writes its board -- a copy of the one before, the fanout's that copy and
-    one track of the part's net (TIP: its end) -- and the fanout says SAID of its ends (None: nothing)"""
+    one track of the part's net (TIP: its end; None: no track) -- and the fanout says SAID of its ends (None: nothing)
+    and COUNTS of its nets"""
 
-    def __init__(self, src, work, ref, tip, said):
+    def __init__(self, src, work, ref, tip, said, counts):
         import autoroute as AP
         self.__class__ = type('Scripted', (Chain, AP.ChainEvents), {})
         self.cur, self.calls, self.steps, self.frame = src, [], [], None
         self.work, self.baseline, self.env = work, None, {}
-        self.ref, self.tip, self.said = ref, tip, said
+        self.ref, self.tip, self.said, self.counts = ref, tip, said, counts
 
     def run(self, kind, args, tag, parent=None, hold=False):
         from copy_board import copy_board
@@ -258,7 +262,11 @@ class Chain:
         self.calls.append((kind, tag, list(args), parent))
         self.steps.append({'tag': tag, 'ok': True, 'result': 'ran'})
         out = os.path.join(self.work, f'{tag}.kicad_pcb')
-        if kind == 'qfn':
+        if kind == 'qfn' and self.tip is None:
+            with contextlib.redirect_stdout(io.StringIO()):
+                copy_board(self.cur, out)
+            s = dict(self.counts)
+        elif kind == 'qfn':
             from kicad_writer import add_tracks_and_vias_to_pcb
             pcb = parse(self.cur)
             p = next(q for q in pcb.footprints[self.ref].pads if q.net_id and len(pcb.nets[q.net_id].pads) > 1)
@@ -267,7 +275,7 @@ class Chain:
             with contextlib.redirect_stdout(io.StringIO()):
                 add_tracks_and_vias_to_pcb(self.cur, out, tr, [], [],
                                            net_id_to_name={i: n.name for i, n in pcb.nets.items()})
-            s = {'escaped': 10, 'failed': 0}
+            s = dict(self.counts)
             if self.said is not None:
                 s['off_grid_ends'] = list(self.said)
         else:
@@ -375,25 +383,36 @@ def route_grid(td):
         x, y = p.global_x + dx / L * 1.5, p.global_y + dy / L * 1.5
         return (round(round(x / GRID) * GRID + d, 6), round(round(y / GRID) * GRID + d, 6))
     pcbc = parse(raw)
-    cases = [('its summary silent, every end on the grid', lambda p: out_to(p, 0.0), None, AP.GRID_COARSE),
-             ('its summary says every end on the grid, one end off it on its board', lambda p: out_to(p, 0.03), [],
-              AP.GRID_FINE)]
+    laid = {'requested': 10, 'escaped': 10, 'failed': 0}
+    cases = [('its summary silent, every end on the grid', lambda p: out_to(p, 0.0), None, laid, AP.GRID_COARSE, ''),
+             ('its summary says every end on the grid, one end off it on its board', lambda p: out_to(p, 0.03), [], laid,
+              AP.GRID_FINE, f'{ref}.'),
+             ('no net asked for, every one a plane\'s', None, None, {'requested': 0, 'escaped': 0, 'failed': 0},
+              AP.GRID_COARSE, ''),
+             ('every pin with its way on the board already, nothing laid', None, None, dict(laid, had_their_way=10),
+              AP.GRID_COARSE, ''),
+             ('a fanout that failed', None, None, {'requested': 10, 'escaped': 0, 'failed': 10}, AP.GRID_FINE,
+              'left a board to read')]
     saved = (AP.Chain, AP.route_passes)
     try:
-        for what, tip, said, grid in cases:
+        for what, tip, said, counts, grid, why in cases:
             work = tempfile.mkdtemp(dir=td)
             a = json.loads(json.dumps(a0))
             a['parts'] = [tuple(x) for x in a['parts']]
             made = []
-            AP.Chain = lambda *a_, **k_: (made.append(Chain(raw, work, ref, tip, said)), made[-1])[1]
+            AP.Chain = lambda *a_, **k_: (made.append(Chain(raw, work, ref, tip, said, counts)), made[-1])[1]
             AP.route_passes = lambda ch, *a_, **k_: (ch, ch.cur, None)
             with contextlib.redirect_stdout(io.StringIO()):
                 ch, _final, _g = AP.run_plan(raw, 'out', a, work, effort_factor=2.0)
             said_ = [d for d in ch.decisions if d['tag'] == 'route']
             ok(f'{what}: the board routes on {grid:g} mm', a['grid'] == grid and said_,
                (a['grid'], said_[-1]['why'] if said_ else None))
-            if grid == AP.GRID_FINE and said_:
-                ok('...the end named', f'{ref}.' in said_[-1]['why'], said_[-1]['why'])
+            if why and said_:
+                ok('...and says why', why in said_[-1]['why'], said_[-1]['why'])
+            fan_ = [d for d in ch.decisions if d['tag'] == f'fanout_{ref}']
+            if counts.get('had_their_way'):
+                ok('...the fanout\'s line says how many had their way', '10 of them had their way already' in fan_[-1]['why'],
+                   fan_[-1]['why'])
             shutil.rmtree(work, ignore_errors=True)
     finally:
         AP.Chain, AP.route_passes = saved

@@ -61,8 +61,8 @@ it in a shuffled order.
    both): the stub fanout, path `stubs`, fallback `via-in-pad`, and the very copper `--method stubs` lays with the same
    flags -- the lattice lays no via in a pad. The witness: the same step without them is laid by the lattice.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
-   --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
-   record taken out of the project the same step tries the lattice again.
+   --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). With that record taken out
+   of the project the copper itself says it. Both steps count the nets as escaped and as having had their way.
 """
 import contextlib
 import io
@@ -308,8 +308,12 @@ def second_step(td, spec, laid):
         json.dump(pj, fh, indent=2)
     js2 = fanout(bare, os.path.join(td, 'norecord_out.kicad_pcb'), spec, '--method', 'lattice')
     r2 = path_of(js2, ref)
-    ok('witness: without the record the step tries the lattice again', r2.get('path') != 'already-laid'
-       and r2.get('lattice_secs') is not None, js2.get('fanout_paths'))
+    ok('without the record the copper says it: nothing laid again', r2.get('path') == 'already-laid'
+       and copper(os.path.join(td, 'norecord_out.kicad_pcb'))[1:] == copper(laid)[1:], js2.get('fanout_paths'))
+    # (either way the step counts the nets whose way stands on the board, and says it laid nothing for them)
+    ok('...and both steps say how many nets had their way', js['escaped'] == js['had_their_way'] > 0
+       and js2['escaped'] == js2['had_their_way'] > 0 and js['failed'] == js2['failed'] == 0,
+       [(j['escaped'], j['had_their_way'], j['failed']) for j in (js, js2)])
 
 
 def pad_override(raw, spec):

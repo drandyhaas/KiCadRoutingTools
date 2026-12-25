@@ -583,7 +583,9 @@ qfn_fanout/
 The fanned board is written to `--output` (passed through unchanged, project
 and all, when nothing was drawn), and the run ends with a `JSON_SUMMARY:` line:
 `requested` / `escaped` / `failed` / `unescaped_nets` (a stub-less via-in-pad
-escape counts as escaped), `clearance`, `track_width`, `escape_method`,
+escape counts as escaped, and so does a net whose pins had their way on the
+board already: `had_their_way`, how many of the escaped the run laid nothing
+for), `clearance`, `track_width`, `escape_method`,
 `via_size`, `via_drill`, `layer`, `drc_grazes` (a `check_drc` pass over the
 output at `--clearance`: `pad_via`, `via_segment`, `pad_segment`,
 `segment_segment`, `total`; #179), `min_clearance_used`, `allow_via_in_pad`

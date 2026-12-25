@@ -1674,19 +1674,26 @@ def bus_grade_fields(line):
                                 'walled') if k in got}
 
 
+def _had_their_way(d):
+    """What to say after a fanout's count of escaped nets D of those it laid
+    nothing for: their pins had their way on the board already."""
+    n = int(d.get('had_their_way') or 0)
+    return f" ({n} of them had their way already)" if n else ''
+
+
 def step_summary(kind, text, summary, summary_min):
     """(summary dict, one-line result) for a finished step of tool KIND, from
     its log TEXT and the JSON_SUMMARY / JSON_SUMMARY_MIN it printed: the
     numbers a reader needs to judge the step, not the whole summary."""
     s = summary or {}
     if kind in ('bga', 'qfn'):
-        d = {k: s[k] for k in ('requested', 'escaped', 'failed', 'escape_method',
-                               'via_size', 'via_drill') if k in s}
+        d = {k: s[k] for k in ('requested', 'escaped', 'had_their_way', 'failed',
+                               'escape_method', 'via_size', 'via_drill') if k in s}
         d['grazes'] = rung_grazes(s)
         d['unescaped_nets'] = len(s.get('unescaped_nets') or ())
         if not s:
             return d, 'no fanout summary printed'
-        return d, (f"escaped {d.get('escaped', 0)}/{d.get('requested', 0)}, "
+        return d, (f"escaped {d.get('escaped', 0)}/{d.get('requested', 0)}{_had_their_way(d)}, "
                    f"{d.get('failed', 0)} dropped, {d['grazes']} graze(s)")
     if kind == 'bus':
         buses = [dict(bus=f"{b.get('src')}->{b.get('dest')}", exit=b.get('exit'),
@@ -2939,16 +2946,21 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                'rung_names': names}
         best = fan_ladder(ch, fan)
         fan['best'] = best if best and best['escaped'] > 0 else None
+        # (a part nothing was wanted of -- every net on it a plane's or the
+        # bus step's -- is done, not failed)
+        fan['idle'] = bool(best) and not best['escaped'] and not best['failed']
         fans.append(fan)
         if fan['best']:
             ch.accept(best['out'])
             fanned = True
             ch.decide(f'fanout_{ref}', True,
                       f"kept rung {best['rung']} ({names[best['rung']]}): escaped "
-                      f"{best['escaped']}, {best['failed']} dropped, "
+                      f"{best['escaped']}{_had_their_way(best)}, {best['failed']} dropped, "
                       f"{best['grazes']} graze(s)", board=best['out'])
         else:
             ch.decide(f'fanout_{ref}', False,
+                      "no pin of it wanted a fanout: every net on it is a plane's or "
+                      "the bus step's" if fan['idle'] else
                       'no rung escaped a ball; the route step routes the part '
                       'from its pads' if best else
                       'no rung produced a board; the route step routes the part '
@@ -2957,11 +2969,12 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     # 3b. the grid the board routes on: the coarse one when every fine-pitch
     # part's escapes end on it, else the fine one -- read off the board each
     # fanout wrote (fanout_tips_off_grid), whatever its method, and off what
-    # its summary says besides
+    # its summary says besides. A part nothing was wanted of has no escape to
+    # end anywhere; only one whose fanout failed leaves the question open
     if a.get('lattice_parts'):
         off, unsaid = [], []
         for f in fans:
-            if f['ref'] in a['lattice_parts']:
+            if f['ref'] in a['lattice_parts'] and not f['idle']:
                 og = (f['best'] or {}).get('off_grid')
                 seen = fanout_tips_off_grid(f['input'], f['best']['out'], [f['ref']], GRID_COARSE) \
                     if f['best'] else None
@@ -3091,9 +3104,10 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
     """Run FAN's fanout ladder (or the RUNGS of it named) until a rung escapes
     every ball and leaves no graze; returns the rung that escaped most, then
     grazed least (#1685), the earliest of equals, as {'escaped', 'failed',
-    'grazes', 'out', 'rung', 'unescaped' (the nets of its balls it did not
-    escape)}, or None when no rung produced a board. HOLD names
-    the parts the fanout keeps off as if locked (bga_fanout --immovable-refs)."""
+    'grazes', 'out', 'rung', 'had_their_way' (the escaped nets it laid nothing
+    for), 'unescaped' (the nets of its balls it did not escape)}, or None when
+    no rung produced a board. HOLD names the parts the fanout keeps off as if
+    locked (bga_fanout --immovable-refs)."""
     ref = fan['ref']
     best = None
     for i in (range(len(fan['ladder'])) if rungs is None else rungs):
@@ -3109,6 +3123,7 @@ def fan_ladder(ch, fan, rungs=None, hold=(), tag=''):
         if best is None or (escaped, -grazes) > (best['escaped'], -best['grazes']):
             best = {'escaped': escaped, 'failed': failed, 'grazes': grazes,
                     'out': out, 'rung': i,
+                    'had_their_way': int((s or {}).get('had_their_way') or 0),
                     'unescaped': list((s or {}).get('unescaped_nets') or ()),
                     # the escapes off --grid-step, or None when the run did
                     # not say (a via-drop, a grid array)

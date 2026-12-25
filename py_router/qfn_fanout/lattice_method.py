@@ -1056,7 +1056,7 @@ def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0):
                                  dive_pins={}, finished={})
 
 
-def _finished(ctx, board, ref):
+def _finished(QF, board, ref):
     """THE PINS OF PART `ref` WHOSE WAY OUT THE BOARD CARRIES ALREADY ({pin: its net's name}): the stub fanout's own question
     (qfn_fanout.pads_with_their_way, #1834), read off the copper. The bus step lays a row part of its buses whole -- every
     pin's way past the part's rim, a supply pin's to its via, a bus's lanes all the way --, and a fanout after it has
@@ -1067,7 +1067,7 @@ def _finished(ctx, board, ref):
     cu = list(board.board_info.copper_layers)
     pads = [p for p in fp.pads if p.net_id and p.pad_type != 'np_thru_hole']
     layer = next((l_ for p in pads for l_ in p.layers if l_ in cu), cu[0])
-    return {p.pad_number: p.net_name for p in ctx.QF.pads_with_their_way(board, fp, pads, layer)}
+    return {p.pad_number: p.net_name for p in QF.pads_with_their_way(board, fp, pads, layer)}
 
 
 def _wants_nothing(board, ref, finished):
@@ -2353,7 +2353,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     if ref in laid:
         note_path(ref, 'already-laid', 'the lattice laid this part in an earlier step (the qfn_lattice_parts record)'
                   + (f" with its partners {', '.join(laid[ref]['partners'])}" if isinstance(laid[ref], dict)
-                     and laid[ref].get('partners') else '') + '; nothing laid again', secs=0.0)
+                     and laid[ref].get('partners') else '') + '; nothing laid again', secs=0.0,
+                  finished=_finished(QF, pcb_data, ref))
         _say(ref)
         return [], [], []
     if via_span:
@@ -2379,7 +2380,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     ctx.prog = prog
     # ---- THE PINS WHOSE WAY OUT THE BOARD CARRIES ALREADY (_finished), read before this step's own joins and dives: no
     # lane for them; a part with no other pin that joins anything is laid nothing
-    ctx.finished = {ref: _finished(ctx, pcb_data, ref)}
+    ctx.finished = {ref: _finished(QF, pcb_data, ref)}
     if _wants_nothing(pcb_data, ref, ctx.finished[ref]):
         note_path(ref, 'already-laid', 'every pin of it that joins anything has its way out on the board already; nothing laid',
                   secs=time.time() - t0, finished=ctx.finished[ref])
@@ -2401,7 +2402,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
                   flush=True)
             group = partner_group(pcb_data, ref, exclude=set(out_))
         # (...and each partner's own pins that have their way already; one with no other is none of the group's)
-        ctx.finished.update({r: _finished(ctx, board0, r) for r in group if r != ref})
+        ctx.finished.update({r: _finished(QF, board0, r) for r in group if r != ref})
         done_ = {r for r in group if r != ref and _wants_nothing(board0, r, ctx.finished[r])}
         if done_:
             group = partner_group(pcb_data, ref, exclude=set(out_) | done_)

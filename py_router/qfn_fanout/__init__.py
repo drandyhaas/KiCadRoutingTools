@@ -3989,13 +3989,13 @@ def main():
     eff_clearance = _ledger.effective(args.clearance)
     # A stub-less via-in-pad escape emits a via but no track, so vias count as
     # escapes too -- tracks alone undercounts and grades those pads as failed.
-    escaped_net_ids = ({t['net_id'] for t in tracks if t.get('net_id') is not None}
-                       | {v['net_id'] for v in vias if v.get('net_id') is not None})
+    laid_net_ids = ({t['net_id'] for t in tracks if t.get('net_id') is not None}
+                    | {v['net_id'] for v in vias if v.get('net_id') is not None})
     # #1804/#1834: and a net whose selected pads already had their escape
     # (the via-drop or the surface fan left them out), so a re-run counts the
     # same nets as the first
     _served = served_pad_net_names()
-    escaped_net_ids |= {nid for nid, net in pcb_data.nets.items() if net.name in _served}
+    escaped_net_ids = laid_net_ids | {nid for nid, net in pcb_data.nets.items() if net.name in _served}
     # A net is UNESCAPED only while one of its pads has no copper. The engine
     # also names nets whose stubs escaped but end too close to a neighbour's
     # (the GUI's "stubs too close" list), or a multi-pad net with one pad's
@@ -4126,6 +4126,9 @@ def main():
         'component': args.component,
         'requested': requested,
         'escaped': escaped,
+        # ...of them, the nets this run laid nothing for: their pins had their
+        # way on the board already
+        'had_their_way': escaped - len(laid_net_ids - {nid for nid, net in pcb_data.nets.items() if net.name in _un}),
         'failed': len(unescaped),
         'unescaped_nets': unescaped,
         'flagged_escaped_nets': flagged_escaped,

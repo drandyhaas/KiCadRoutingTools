@@ -888,7 +888,9 @@ Use the printed flags as-is:
   in `requested`; #122, #1342). A net counts in `failed`/`unescaped_nets` only
   while one of its balls/pads has NO escape copper: a multi-ball rail whose one
   given-up escape's ball is still served (another route, a strap, a via) has
-  escaped. `qfn_fanout.py` lists escaped nets it flagged -- chiefly stub tips that
+  escaped. `had_their_way` (`qfn_fanout.py`) is how many of the `escaped` it laid
+  nothing for, their pins having their way on the board already: equal to
+  `escaped`, the part needed no fanout. `qfn_fanout.py` lists escaped nets it flagged -- chiefly stub tips that
   end too close to a neighbour's (its `endpoint pairs too close` WARNING) -- as
   `flagged_escaped_nets`, not as failures. `requested` counts only the pads a
   `--nets` pattern SELECTED, so also read `unmatched` (#1641): one entry per
