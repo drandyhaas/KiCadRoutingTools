@@ -1155,7 +1155,9 @@ runs every step with it (`autoroute.py`, the Autorouter tab); `route.py` by hand
 
 Every route is
 priced for the ground it shares with the others' and found again while it shares any, the price of sharing rising
-round by round. The rounds end when three in a row found no fewer routes on shared ground, and the routes left are placed
+round by round. A way across another route's track is shared ground like any other: in the first round it costs half of
+two vias, so the routes cross where they like, and the rounds settle which of the two goes under. The rounds end when three
+in a row found no fewer routes on shared ground, and the routes left are placed
 one at a time: the route in turn may stand on another's ground at a price, lifts it, and the lifted one waits for its turn,
 its ground dearer each time it has been placed. What the plan keeps is laid in place of a search, ahead
 of the nets left to the search, and no lap of the run rips it. The run prints

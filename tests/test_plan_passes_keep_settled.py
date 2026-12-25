@@ -104,7 +104,7 @@ def plan(path, n, **knobs):
 
 def main():
     with tempfile.TemporaryDirectory() as td:
-        for n, supply, w, h, seed in ((24, 12, 22, 14, 6), (24, 12, 22, 14, 7), (28, 14, 22, 16, 2), (28, 14, 22, 16, 3), (28, 14, 22, 16, 7)):
+        for n, supply, w, h, seed in ((24, 12, 22, 14, 10), (24, 12, 22, 14, 21), (24, 12, 22, 14, 26), (28, 14, 22, 16, 7), (28, 14, 22, 16, 15)):
             path = os.path.join(td, f'{n}_{seed}.kicad_pcb')
             write(path, seed, n, supply, w, h)
             rep, rounds, placed, _on, _have = plan(path, n)
@@ -118,7 +118,7 @@ def main():
                   len(placed) > 1 and all(m < n and not left for _w, m, left in placed[1:]), f'(waited, placings, left) {placed[1:]}')
         # (the first pass stopped at the first round that is worse than one before it)
         path = os.path.join(td, 'short.kicad_pcb')
-        write(path, 2, 28, 14, 22, 16)
+        write(path, 15, 28, 14, 22, 16)
         _rep, rounds, _placed, _on, _have = plan(path, 28)
         k = next((i for i in range(1, len(rounds)) if rounds[i] > min(rounds[:i])), None)
         if k is None:

@@ -50,8 +50,11 @@ Here every net's whole route is found with all the others' before any is laid:
   on the board, the net's own included).
 - THE ROUTES ARE NEGOTIATED: a route is priced for each cell it takes within a track pitch of another route (a via for
   the routes in its reach), and for each cell that was shared in a round before. A route is found again while it
-  shares a cell. The price of sharing grows a round at a time, so two routes that each want the other's ground give
-  way where it costs them least; the history sends them round ground that stays contested.
+  shares a cell. TO CROSS ANOTHER'S TRACK IS TO SHARE THE CELLS ROUND IT, no more: in the first round that costs half of
+  what the way under it costs, two vias (CROSSING), so a route crosses where it likes and the rounds settle which of the two
+  goes under. The price grows by a third from round to round (RISE), so two routes that each want the other's ground
+  give way where it costs them least; the history sends them round ground that stays contested. So some nineteen routes of
+  twenty come to stand on ground of their own, and the last are placed one at a time:
 - WHO IS LEFT IS PLACED (place). The rounds move every route on shared ground at once, and the last dozen can go round and
   round: ten routes for forty rounds, a third of a plan's time. So the rounds end once a few of them found no fewer, and
   those left wait in a queue. The first is found on the ground as it stands; it may stand on another's at that one's price,
@@ -191,11 +194,17 @@ STALL_LATE = 8         # ...and a pass after the first (the supply pads' vias fo
                        # them) where this many found no fewer routes on shared ground than the pass before left
 # What a route pays for standing on another's ground, by what it takes to part the two (the module's text):
 SQUEEZE = 5            # a via among another route's tracks costs 1/SQUEEZE of a via for each such route
+CROSSING = 0.5         # the way across another route's track costs, in the first round, so much of the way under it, two vias.
+                       # Above 1 no route crosses another, not even for a round, so no round asks which of the two goes
+                       # under: it is the one found later. (A step onto another's line cost 600 steps a cell: over a quarter
+                       # more signal vias on 24 boards, the nets between two parts diving under one another in a row.) Far
+                       # below 1 the rounds only get longer: at a twelfth two thirds more search, for ways 1 % cheaper
+RISE = 1.3             # ...and each round so much of the round before
 PLACE = 10.0           # ...and in the placing a step on another route's ground costs this many steps more, times how often
                        # that route has been placed: a crossing about as much as a way 3 mm longer
 TURNS = 10             # a supply's route placed this often in a pass, a signal's twice this, that still needs another's ground is left
-CROSS = 600            # a step onto another route's line costs CROSS cells within its pitch
 LANE = 10              # ground of a LANE (copper laid before, which gives way only if laid again) costs LANE times a route's
+CROSS = 600            # ...and a step onto its line so many cells within its pitch: nothing crosses what does not move
 KEPT = set()           # the names of the nets the run routed by its plan: no lap of it rips one (a top-level
                        # batch_route empties it as it starts: the GUI runs every step in one process)
 TAP_REACH = 1.0        # (mm) how far from its pad a supply pad's via may stand
@@ -1137,8 +1146,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     TNEAR = np.zeros(N, dtype=np.int16)               # (routes with a track, on any layer, within a via's reach of it)
     VNEAR_S, TNEAR_S = np.zeros(N, dtype=np.int16), np.zeros(N, dtype=np.int16)              # (...and the two for the floor's via there)
     LREACH, LTN, LVN = ([0] * (nL * N), [0] * N, [0] * N) if soft else (None, None, None)   # (the same, of lanes)
-    # what the search is charged, from those: a cell SQUEEZE for each route in reach and SQUEEZE * CROSS for each
-    # route whose line it is on; a via 1 for each route whose track it would stand among, 2 for each via too near
+    # what the search is charged, from those: a cell SQUEEZE for each route in reach; a via 1 for each route whose track it
+    # would stand among, 2 for each via too near
     USE = [0] * (nL * N) if fast is None else None
     VUSE = [0] * N if fast is None else None
     hist = {}
@@ -1592,7 +1601,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         """A SEARCH'S WINDOW: the box of a leg's targets and of its sources NEAR them -- those within WIN_MM of the
         nearest --, WIN_MM wider each side (or WIN_SPAN of its longer side): (i0, j0, i1, j1). The plan's way for a leg
         lies within it, or the leg is the router's -- as a route the rounds cannot settle is. Unbounded, a leg with no
-        way, or one whose least way crosses another route's line (CROSS), searched the whole board first: twelve such
+        way, or one whose least way crossed what it might not, searched the whole board first: twelve such
         searches were 43 s of a 342-route round's 66 s, and the same ten or so, each a whole board's worth, 45 s of
         every round after.
         (...and of the sources NEAR the targets, not all of them: a leg's sources are all of its net's copper -- a
@@ -1765,23 +1774,22 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         sixty pads cost a memory's lane"""
         return not s.get('tap') and (len(s['tparts']) >= MAX_PADS or s['nid'] in wide and len(s['tparts']) > 1)
 
-    TABLES = (('stamp', USE_A), ('core', USE_A), ('vstamp', VUSE_A), ('tn', VUSE_A), ('vstamp_s', VUSE_SA), ('tn_s', VUSE_SA)) \
+    TABLES = (('stamp', USE_A), ('vstamp', VUSE_A), ('tn', VUSE_A), ('vstamp_s', VUSE_SA), ('tn_s', VUSE_SA)) \
         if fast is not None else ()
     in_turn = [False]                             # (the rounds are over: who waits is placed)
 
     def weight(s):
-        """what a route's ground costs another: (a cell within its pitch, one of its line, a place too near one of its vias,
-        one among its tracks). In the rounds its line is hardly crossed; in the placing it is lifted, and each time it has
-        been placed its ground is dearer"""
+        """what a route's ground costs another: (a cell within its pitch, a place too near one of its vias, one among its
+        tracks). In the placing it is lifted, and each time it has been placed its ground is dearer"""
         q_ = 1 if yields(s) else SQUEEZE
         if not in_turn[0]:
-            return q_, q_ * CROSS, 2, 1, 2, 1
+            return q_, 2, 1, 2, 1
         p_ = s.get('placed', 0) + 1
-        return q_ * p_, 0, 2 * p_, p_, 2 * p_, p_
+        return q_ * p_, 2 * p_, p_, 2 * p_, p_
 
     def stamp(s, sign):
         if sign > 0:
-            st, core, vst, tn, vst_s, tn_s = [], [], [], [], [], []
+            st, vst, tn, vst_s, tn_s = [], [], [], [], []
             st_x, vst_x, tn_x, vat = [], [], [], set()
             tiny = s.get('tiny') or ()
             for p in _legs(s['path']):
@@ -1810,14 +1818,6 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                             a_, q0 = int(CF[u]), u - idx
                             st_x += past(X_TT[a_], u, CF, q0, q0 + N)
                             tn_x += past(X_TV[a_], idx, VF, 0, N)
-                # (the route's LINE: its cells, and the two beside a diagonal step, so that no route steps across it
-                # but onto it)
-                core.append(P)
-                d = P[1:] - P[:-1]
-                m = ~isv[1:] & (P[:-1] // N == P[1:] // N) & ((np.abs(d) == W + 1) | (np.abs(d) == W - 1))
-                pr, dm = P[:-1][m], d[m]
-                core.append(pr + np.where((dm == W + 1) | (dm == 1 - W), 1, -1))
-                core.append(pr + np.where(dm > 0, W, -W))
             if vat:
                 for at_, on_, run_, small__ in ((vat.difference(tiny), vs_all, vv_a, vv_ma), (vat.intersection(tiny), vs_all_s, vv_ma, vv_sa)):
                     V = np.fromiter(at_, dtype=np.int64, count=len(at_))
@@ -1825,7 +1825,6 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     vst.append((V[:, None] + run_[None, :]).reshape(-1))
                     vst_s.append((V[:, None] + small__[None, :]).reshape(-1))
             s['stamp'] = _within(st, st_x, nL * N)
-            s['core'] = _within(core, (), nL * N)
             s['vstamp'] = _within(vst, vst_x, N)
             s['tn'] = _within(tn, tn_x, N)
             s['vstamp_s'] = _within(vst_s, vst_x, N)
@@ -1847,14 +1846,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         else:
             for u in s['stamp'].tolist():
                 USE[u] += sign * SQUEEZE
-            for u in s.get('core', NOTHING).tolist():
-                USE[u] += sign * SQUEEZE * CROSS
             for i in s.get('vstamp', NOTHING).tolist():
                 VUSE[i] += sign * 2
             for i in s.get('tn', NOTHING).tolist():
                 VUSE[i] += sign
         if sign < 0:
-            s['stamp'] = s['core'] = s['vstamp'] = s['tn'] = s['vstamp_s'] = s['tn_s'] = NOTHING
+            s['stamp'] = s['vstamp'] = s['tn'] = s['vstamp_s'] = s['tn_s'] = NOTHING
             s['vat'] = set()
 
     def shared(s, lanes_too=True):
@@ -1892,7 +1889,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # first price, a route asked again for a supply via beside it leant on its neighbours, those on theirs, and the
     # settled plan came undone: 2 routes on shared ground, then 45, 146, 190 in three rounds of the pass after, which
     # had eight to rebuild what forty had made.
-    price = [0.5]
+    price = [CROSSING * 2.0 * via_mm / (SQUEEZE * (2 * int((track + clearance - 1e-9) / h) + 1) * h)]     # (over the cells across a track)
 
     def farther(s):
         """A SUPPLY PAD WITH NO PLACE FOR A VIA within TAP_REACH, `s`, asked once more: to its net's pours within WIN_MM, or
@@ -1977,7 +1974,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 best = (n_on, pf, [(s, s['path'], s['full'], s.get('tiny')) for s in pool])
             log(f"  plan round {rep['rounds']}: {len(todo)} route(s) found, {n_sh} shared cell(s), "
                 f'{n_on} route(s) on shared ground, {time.time() - t0:.1f} s')
-            pf *= 1.3
+            pf *= RISE
         if best is not None:
             price[0] = best[1]
             for s, path, full, tiny in best[2]:

@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory() as td:
                           grid_step=0.05)
     nets = [ids[n] for n in ('A', 'B', 'C', 'D')]
     base = quiet(build_base_obstacle_map, pcb, cfg, nets)
-    routes, rep = pt.plan_routes(pcb, cfg, nets, base, rounds=1)
+    routes, rep = pt.plan_routes(pcb, cfg, nets, base)
     check('1. the whole plan: B alone has no way', sorted(rep['boxed']) == ['B'] and len(routes) == 3,
           f'boxed {rep["boxed"]}, {len(routes)} route(s)')
     base = quiet(build_base_obstacle_map, pcb, cfg, nets)
