@@ -282,7 +282,7 @@ check('8. the ends\' walled_on selects on the raster', src_wo.count('grid=False'
       src_wo.count('grid=False'))
 src_fw = inspect.getsource(ge.field_walls)
 check('8. ...the field\'s lessons\' own test asks the grid',
-      'drop=gone):' in src_fw and 'grid=False' not in src_fw)
+      'drop=gone, far=far):' in src_fw and 'grid=False' not in src_fw)
 src_rb = inspect.getsource(rb)
 wf = src_rb[src_rb.index('    def ways_for('):src_rb.index('    def boxed_ways(')]
 check('8. the router step\'s ways_for hands a wall of the grid\'s alone on, before a way is sought',
