@@ -38,7 +38,7 @@ class FlatGroups:
 
     def __init__(self, pcb, track, clearance):
         from shapely.strtree import STRtree
-        from route_planes import _pad_copper_shape, _shape_geom
+        from geometry_utils import pad_copper_shape, shape_geom
         self.layers = [l for l in (pcb.board_info.copper_layers or ())]
         self.outer = [self.layers[0], self.layers[-1]] if self.layers else []
         self.band = track / 2.0 + clearance - 1e-3
@@ -46,7 +46,7 @@ class FlatGroups:
         self.at = {}
         for layer in self.outer:
             pads = [p for fp in pcb.footprints.values() for p in copper_pads(fp.pads) if _on(p, layer)]
-            shapes = [_shape_geom(*_pad_copper_shape(p)) for p in pads]
+            shapes = [shape_geom(*pad_copper_shape(p)) for p in pads]
             self.at[layer] = (pads, shapes, STRtree(shapes))
 
     def _clear(self, a, b, layer):
