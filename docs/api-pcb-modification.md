@@ -182,9 +182,13 @@ the routing pipeline applies both so the model and the output file agree.
 > `--json-out` and in the GUI's results says what it was given: `hairs` (tracks
 > with an end moved by less than a grid step), `lines` (drawn from point to
 > point), `longest_mm`, `furthest_aside_mm`, the `corners` its ways have, and
-> `left`, the tracks no such way was found for. A pass that feeds it lines is
-> to be mended itself: `close_soft_joints` lays its connectors clean at once,
-> one into a pad straight through the pad's nearest side.
+> `left`, the tracks no such way was found for. A track that lies on another
+> net's pad, track or via (`clean_angles.contacts`) is never turned, which would
+> hide where it came from: it is left as it was drawn, its row says `on` what it
+> lies, `shorts` counts such tracks, and the log names each in a line of its own.
+> A pass that feeds it lines is to be mended itself: `close_soft_joints` lays its
+> connectors clean at once, one into a pad straight through the pad's nearest
+> side.
 
 > **#1261 -- KiCad-locked copper is read-only to every cleanup pass.** A
 > `(locked yes)` segment or via, or copper a `sense:` group holds (#1279) --

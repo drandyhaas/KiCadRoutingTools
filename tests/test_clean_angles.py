@@ -13,11 +13,12 @@ turned with it; a joint was closed by the line from a via to the middle of a pad
   4. turn_odd_tracks: a tilted leg between two others is turned, its ends and the end of a track that joins it halfway stay, the
      other nets keep their clearance; a locked track, one the board came with and one no longer than the step are left alone.
   5. ...beside a pad the line is short of its clearance to, the way stands no nearer; between two neighbours that leave no such
-     way the track is left, and told.
+     way the track is left, and told; one that lies ON another net's pad, track or via is left whatever way there is, and what it
+     lies on is named.
   6. close_soft_joints: a via against the end of a finger is joined by one short piece at a right angle.
   7. route._late_clean_angles, in the written file and in the plugin's results: the run's track is given its way, one the input
      had at the same angle is not touched, and the summary says what the pass was given; a file with nothing of the run's to
-     turn is not written again.
+     turn is not written again; a track over another net's pad stands in the summary's count and in a line of its own in the log.
 
     python3 tests/test_clean_angles.py
 """
@@ -31,7 +32,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
-from clean_angles import Room, clean_way, clean_way_into, clean_ways, is_clean, turn_odd_tracks   # noqa: E402
+from clean_angles import Room, clean_way, clean_way_into, clean_ways, contacts, is_clean, turn_odd_tracks   # noqa: E402
 from improvement_gate import copper_signature                                                    # noqa: E402
 from kicad_parser import BoardInfo, parse_kicad_pcb                                              # noqa: E402
 from pcb_modification import close_soft_joints                                                   # noqa: E402
@@ -94,12 +95,23 @@ def late(tmp):
     def turn(**kw):
         with contextlib.redirect_stdout(io.StringIO()):
             return _late_clean_angles(run, kw.get('file'), kw.get('gui', False), kw.get('rd'), kw.get('model'), was, {'OLD', 'NEW'}, config)
-    told = {'given': 1, 'hairs': 0, 'lines': 1, 'longest_mm': 15.0, 'furthest_aside_mm': 0.3, 'corners': {1: 1}, 'left': []}
+    told = {'given': 1, 'hairs': 0, 'lines': 1, 'longest_mm': 15.0, 'furthest_aside_mm': 0.3, 'corners': {1: 1}, 'left': [], 'shorts': 0}
     got = turn(file=files['output'])
     expect(got == told and look(parse_kicad_pcb(files['output'])) == (True, 2, True), f'the written file: {got}')
     stamp = os.stat(files['output']).st_mtime_ns
     expect(turn(file=files['output']) is None and turn(file=files['input']) is None and os.stat(files['output']).st_mtime_ns == stamp,
            'nothing of the run\'s left to turn: no summary, the file as it was')
+    b.pad('E', 12, 15.2, 'OLD')
+    b.seg(5, 15, 20, 15.31, 'NEW', w=0.2)
+    short = os.path.join(tmp, 'short.kicad_pcb')
+    with open(short, 'w', encoding='utf-8') as fh:
+        fh.write(b.text())
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        got = _late_clean_angles(parse_kicad_pcb(short), short, False, None, None, was, {'NEW'}, config)
+    row = (got or {}).get('left', [{}])[0]
+    expect(got['shorts'] == len(got['left']) == 2 and row.get('on') == ['pad E.1 of OLD'] and 'SHORT: ' in said.getvalue() and 'lies on pad E.1 of OLD' in said.getvalue(),
+           f'over a pad of another net: counted, and said loudly ({got["shorts"]}, {row})')
     mine = [s for s in run.segments if run.nets[s.net_id].name == 'NEW']
     rd = {'results': [{'net_id': mine[0].net_id, 'new_segments': list(mine), 'new_vias': []}]}
 
@@ -178,6 +190,16 @@ def main():
     turned, left = turn_odd_tracks(b, config, {1}, 0.1)
     now = min((Room(b, config)(1, p.start_x, p.start_y, p.end_x, p.end_y, 'F.Cu', 0.1) for _s, ps in turned for p in ps), default=None)
     expect(was < -0.005 and turned and not left and now >= was - 2e-4, f'{1000 * was:.0f} microns short before, {1000 * (now or 0):.0f} after')
+
+    over = tilted()
+    for what, kw in (('pad X.1 of N2', dict(pads=[*ends, make_pad(2, 1.5, 0.2, ref='X', size_x=0.2, size_y=0.2)])),
+                     ('a track of N2', dict(segments=[make_seg(1.5, -1.0, 1.5, 1.0, width=0.1, net_id=2)])),
+                     ('a via of N2', dict(vias=[make_via(1.5, 0.3, size=0.45, drill=0.2, net_id=2)]))):
+        b = board([over, *kw.get('segments', ())], pads=kw.get('pads', ends), vias=kw.get('vias', ()))
+        got = turn_odd_tracks(b, config, {1}, 0.1)
+        expect(got == ([], [over]) and over in b.segments and contacts(b, over) == [what], f'on {what}: left as it was drawn, and named ({contacts(b, over)})')
+    b = board([over], pads=[*ends, make_pad(2, 1.5, 0.39, ref='X', size_x=0.2, size_y=0.2)])
+    expect(contacts(b, over) == [], 'beside a pad it is short of, not on it: no contact')
 
     line = tilted()
     b = board([line, *beside(0.215)], pads=ends)

@@ -2608,12 +2608,14 @@ def _late_clean_angles(pcb_data, output_file, return_results, results_data,
     drawn from point to point. Same plumbing as _late_kicad_dangling_split1217.
     Returns the summary's `clean_angles`, or None where there was none:
     {'given', 'hairs', 'lines': tracks, 'longest_mm', 'furthest_aside_mm',
-    'corners': {corners: ways}, 'left': [the tracks no way was found for]}."""
+    'corners': {corners: ways}, 'left': [the tracks no way was found for],
+    'shorts': those of them that lie on another net's copper, their row saying
+    'on' what: not turned, whatever drew it, and named loudly}."""
     import copy as _copy
     import math
     from collections import Counter
     from dataclasses import replace
-    from clean_angles import aside, is_clean, turn_odd_tracks
+    from clean_angles import aside, contacts, is_clean, turn_odd_tracks
     from improvement_gate import copper_item_key
     try:
         step, rd = config.grid_step, None
@@ -2678,14 +2680,17 @@ def _late_clean_angles(pcb_data, output_file, return_results, results_data,
                   aside(s.start_x, s.start_y, s.end_x, s.end_y))
                  for s in [h for h, _ps in turned] + kept]
         hairs = sum(a < step for _l, a in given)
+        on = [contacts(board, s) for s in kept]
         rec = {'given': len(given), 'hairs': hairs, 'lines': len(given) - hairs,
                'longest_mm': round(max(l for l, _a in given), 2),
                'furthest_aside_mm': round(max(a for _l, a in given), 3),
                'corners': dict(sorted(Counter(len(ps) - 1 for _h, ps in turned).items())),
                'left': [{'net': pcb_data.nets[s.net_id].name, 'layer': s.layer,
                          'from': [round(s.start_x, 3), round(s.start_y, 3)],
-                         'to': [round(s.end_x, 3), round(s.end_y, 3)]}
-                        for s in kept]}
+                         'to': [round(s.end_x, 3), round(s.end_y, 3)],
+                         **({'on': o} if o else {})}
+                        for s, o in zip(kept, on)],
+               'shorts': sum(map(bool, on))}
         print(f"  Clean angles (end of run): {n} of {len(given)} track(s) at no "
               f"multiple of 45 degrees given a way at 0, 45 and 90 ({hairs} "
               f"with an end moved by less than a grid step, {len(given) - hairs} "
@@ -2694,6 +2699,11 @@ def _late_clean_angles(pcb_data, output_file, return_results, results_data,
               + (f"; {len(kept)} LEFT, no such way found: " + ', '.join(
                   f"{r['net']} on {r['layer']} {tuple(r['from'])} to {tuple(r['to'])}"
                   for r in rec['left'][:4]) if kept else ""))
+        for s, r in zip(kept, rec['left']):
+            if 'on' in r:
+                print(f"  {RED}SHORT: the {s.width:g} mm track of {r['net']} on {r['layer']} "
+                      f"from {tuple(r['from'])} to {tuple(r['to'])} lies on {', '.join(r['on'])}: "
+                      f"left as it was drawn{RESET}")
         return rec
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (end-of-run clean angles skipped: {type(_e).__name__}: {_e})")
