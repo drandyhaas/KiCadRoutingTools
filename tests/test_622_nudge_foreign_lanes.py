@@ -10,7 +10,8 @@ standing order puts behind this one. The tool runs here as the whole route runs 
 3. ...with another bus's PLANNED lane there too, though that bus stands behind this one in the order;
 4. and with lanes about it on every side it stays where it is (exit 3);
 5. a track of its own ending at it is in the lane's way on the lane's layer alone (counted on every layer, a supply via's track across the point refused it every step);
-6. a via that stands in a part's pad of its net stays in that pad."""
+6. a via that stands in a part's pad of its net stays in that pad;
+7. a track that follows it runs at 0, 45 and 90 degrees, from the end that stayed to the via's new place."""
 import json
 import math
 import os
@@ -96,6 +97,18 @@ with tempfile.TemporaryDirectory() as td:
            '    (pad "1" smd rect (at -0.28 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "SUPPLY") (uuid "p2")))\n')
     rc, at = moved(td, [], joint=False, more=pad)
     check('6. in a pad of its net it goes no way out of it', rc == 0 and at[0] <= 0.02 and abs(at[1]) <= 0.3 and alone[0] > 0.02, (rc, at, alone))
+
+with tempfile.TemporaryDirectory() as td:
+    own = ''.join(f'  (segment (start {X} {Y}) (end {X + dx} {Y + dy}) (width {TRACK}) (layer "{L}") (net 1) (uuid "s{L}"))\n'
+                  for dx, dy, L in ((0, 2, 'In2.Cu'), (1.5, 1.5, 'B.Cu')))
+    rc, at = moved(td, [], joint=False, more=own, on=',In1.Cu')
+    pcb = parse_kicad_pcb(os.path.join(td, 'out.kicad_pcb'))
+    d = [(abs(s.end_x - s.start_x), abs(s.end_y - s.start_y)) for s in pcb.segments]
+    check('7. its tracks at 0, 45 and 90 degrees', rc == 0 and len(d) > 2 and all(min(x, y) < 1e-6 or abs(x - y) < 1e-6 for x, y in d), (rc, at, d))
+    for L, far in (('In2.Cu', (X, Y + 2)), ('B.Cu', (X + 1.5, Y + 1.5))):
+        ends = [(round(x, 4), round(y, 4)) for s in pcb.segments if s.layer == L for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+        odd = sorted(p for p in set(ends) if ends.count(p) == 1)
+        check(f'7. ...from the via to the end that stayed, on {L}', odd == sorted([(round(X + at[0], 4), round(Y + at[1], 4)), far]), (odd, at))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
