@@ -1894,6 +1894,8 @@ EPS_JOIN = 1e-3
 # the protection a router bus's net carries once route.py has connected it (#521): no later step's rip takes it, and
 # the chain's fanouts leave its pads alone (autoroute.bus_handoff reads every net the step protected)
 ROUTER_PROTECT = 'router bus'
+# (route.py's setting of its improvement gate: '0' keeps a run whatever its copper cut)
+ROUTE_GATE = 'KICAD_IMPROVEMENT_GATE'
 # the step's sizes route.py is given for the router buses' nets: the ones the chain's route passes give it
 ROUTER_SIZES = ('clearance', 'clearance_ceiling', 'track_width', 'via_size', 'via_drill')
 # the hold a ball's kept way carries while route.py routes round it (_router_step): no rip takes it; lifted after
@@ -1915,7 +1917,7 @@ def router_args(pcb, sizes):
     A POUR STAYS JOINED TO ITS LOADS BY ROUTE.PY'S OWN GUARD (#1260): its plane nets are no nets of the call, so an
     island the call could only cut is an obstacle to it (its pour barriers), and a pour its copper cut nonetheless --
     an island it was let across, a routed net's escape inside it -- is named by its audit of the board it ships
-    (`pour_cuts`), and that run is thrown away as one its improvement gate threw away is (_router_step). Kept off the
+    (`pour_cuts`) and judged by the step's grade, as a pour the lanes cut is (_router_step). Kept off the
     inner pours instead, on a board whose two inner layers are both poured the router left one of a row part's three
     leftover nets open on the surfaces and the group was laid again a rung down at the advanced tier's sizes; across
     the planes route.py joined all three, the group clean at the sizes asked for"""
@@ -2737,7 +2739,7 @@ def _clean_grade(g, open_ok=(), walled_ok=(), before=None):
         and not (g.get('router') or {}).get('open') and not off(g) - off(before)
 
 
-def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walled_ok=()):
+def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walled_ok=(), judge=None):
     """THE LOADS A GROUP'S LANES CUT OFF THEIR SUPPLY ISLAND, TIED WHERE THEY STAND (cuts_first): on a copy of the
     group's board STEP_OUT (its summary SJ; BOARD the board the group came in with), each load given ITS WAY INTO THE
     ISLAND -- the shortest run of tie track, measured against the copper as it stands, from its pad to the fill of
@@ -2752,7 +2754,8 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walle
 
     KEPT where the board then grades clean (board_grade: nothing open, no violation, nothing walled) -- open, at most,
     the nets of `open_ok`, and walled in the pads of `walled_ok`, the router's to route on the tied board next
-    (cheap_first). Returns (OUT, its summary's
+    (cheap_first). `judge` (path, tag): the grade of a tied board in board_grade's place -- a router round's own, for
+    the loads that round's routes cut (_router_step's cuts_tied). Returns (OUT, its summary's
     path, its summary) of the kept board, its summary the group's with the new `grade` and `cut_ties` {cut, rung,
     tracks, vias, ways, secs}; None where no try left the board clean (the escalation's)"""
     import field_ties
@@ -2769,6 +2772,8 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walle
     bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
     router = [(b_['src'], b_['dest'].split('+'), b_['nets']) for b_ in (sj.get('router') or {}).get('buses') or ()]
     names_ = sorted({n_ for _s, _d, ns_ in bus for n_ in ns_})
+    grade = judge or (lambda path, tag: board_grade(board, path, bus, os.path.join(os.path.dirname(step_out), 'cuts'),
+                                                    log=lambda *a_: None, tag=tag, field=sj.get('field'), router=router))
     key_of = {c: c.split(' ', 1)[0] for c in cut}
     net_of = {c: c.split(' ', 1)[1][1:-1] for c in cut}
     keys = [key_of[c] for c in cut]
@@ -2812,8 +2817,7 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walle
             # process starts with -- a finer track, a via half the width -- three loads' ties that reached none of
             # them graded clean, one load with no copper laid for it at all)
             with _installed(rules0):
-                g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'cuts'),
-                                log=lambda *a_: None, tag=f'cuts{i}', field=sj.get('field'), router=router)
+                g = grade(out_b, f'cuts{i}')
             # A TIE THAT CUTS ANOTHER RAIL'S LOAD OFF ITS ISLAND IS NOT THROWN AWAY FOR IT: that load is tied too, by
             # its own way, and the board graded again (_tie_gate, the supply ties' gate as well). A capacitor's way
             # into its island ran across the one channel the capacitor beside it, of another rail, had to its own;
@@ -2830,8 +2834,7 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walle
                 if i > i0:
                     field_ties.floors_to_drawn(out_b, tracks, vs)
                 with _installed(rules0):
-                    g = board_grade(board, out_b, bus, os.path.join(os.path.dirname(step_out), 'cuts'),
-                                    log=lambda *a_: None, tag=f'cuts{i}g{lap_}', field=sj.get('field'), router=router)
+                    g = grade(out_b, f'cuts{i}g{lap_}')
             key = _group_key(dict(grade=g))
             clean = _clean_grade(g, open_ok, walled_ok, g0)
             said = (f'{", ".join(keys)} tied at {at_} -- {len(tracks)} tracks, {len(vs)} vias'
@@ -2852,7 +2855,8 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walle
                    f'the router\'s next -- kept' if g['open'] or g['walled']['walled'] else
                    ' -- kept, no fab escalation') + f' ({int(time.time() - t0)} s)')
             return out_b, js_new, sj_new
-    log(f'route_bus: supply cuts: no tie left the board clean ({int(time.time() - t0)} s) -- the fab escalation')
+    log(f'route_bus: supply cuts: no tie left the board clean ({int(time.time() - t0)} s)'
+        + ('' if judge else ' -- the fab escalation'))
     return None
 
 
@@ -3370,6 +3374,13 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     layer -- and its place is held for the round after all the same, once a pad, its way to it kept as a pocket's
     pads' are; of two rounds that grade alike the one that takes fewer such places stands. A round clean by itself
     ends the rounds as it always did, whatever place it took.
+    A POUR ITS ROUTES CUT IS JUDGED AS ONE THE LANES CUT IS, by the round's grade: a ball or a load left with no way
+    back into its pour is walled in, one with a way is a later step's to join. A run that joined every net is thrown
+    away for neither -- not by this step, and where route.py's own improvement gate threw it away for the pour alone it
+    is asked again with that gate set aside --, and THE LOADS IT CUT OFF THEIR ISLAND ARE TIED WHERE THEY STAND by the
+    function that ties the lanes' (cuts_tied: _cut_ties). The lanes of a group had cut 21 balls off their pours and
+    stood; the route of its last two nets took five pads more off theirs, was thrown away for them, and a bus was laid
+    again a rung down, 1439 s, that left a net open. Kept, it stands after three rounds, 253 s.
     ROUTE.PY IS ASKED BEFORE A ROUND IS THROWN AWAY OR ANOTHER IS LAID (asked_alone): a pad the grade names walled in,
     on a board with no net open and no violation, has its net routed by itself as the board stands; joined, and the
     board clean with it, it was no wall and the round stands. The walls tests read a raster, or a pocket at the sizes
@@ -3461,18 +3472,24 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             doc_ = {}
         gate_ = doc_.get('improvement_gate') or {}
         if isinstance(gate_, dict) and gate_.get('verdict') == 'reject':
-            log(f'  route.py\'s improvement gate threw its run away ({os.path.join(work, tag + ".log")}): '
-                + '; '.join(f'{k_} {gate_[k_]}' for k_ in ('lost', 'worsened', 'fragmented') if gate_.get(k_)))
+            why = '; '.join(f'{k_} {gate_[k_]}' for k_ in ('lost', 'worsened', 'fragmented') if gate_.get(k_))
+            # (...but ONE THROWN AWAY FOR A POUR ITS COPPER CUT, AND FOR NOTHING ELSE, is this step's to judge, as a cut
+            # of its own lanes is (below): asked again with the gate set aside, the same routes laid and kept)
+            if gate_.get('rejected_on_excluded_plane_nets_alone') and (env or {}).get(ROUTE_GATE) != '0':
+                log(f'  route.py\'s improvement gate threw its run away for a pour it cut alone '
+                    f'({os.path.join(work, tag + ".log")}): {why} -- routed again with the gate set aside')
+                return route(inp, out, which, f'{tag}_ungated', env={**(env or {}), ROUTE_GATE: '0'})
+            log(f'  route.py\'s improvement gate threw its run away ({os.path.join(work, tag + ".log")}): {why}')
             mute.append(f'{tag} (its improvement gate)')
-        # (...and A RUN THAT CUT A POUR, as route.py's own audit names one (#1260: an island of a plane net outside
-        # its nets left with more pads off it than the board came with) -- thrown away the same way, the board as it
-        # came: nothing in the call repairs a pour of a net it does not route, and a load cut off its plane ships open)
+        # (A POUR ITS COPPER CUT, as route.py's own audit names one (#1260: an island of a plane net outside its nets
+        # left with more pads off it than the board came with), IS JUDGED AS A POUR THE LANES CUT IS -- by the round's
+        # grade: a ball or a load with no way back into its pour is walled in, and tied where it stands (cuts_tied);
+        # one with a way is a later step's to join. Thrown away for one ground ball with a way back, a run that had
+        # joined the last net of a group sent its bus to be laid again at finer sizes, 311 s for a repair of 45)
         elif doc_.get('pour_cuts'):
             log(f'  route.py\'s pour guard names a pour its run cut ({os.path.join(work, tag + ".log")}): '
                 + '; '.join(f"{c_['net']} {c_['open_pads_before']} -> {c_['open_pads_after']} pad(s) off it"
-                            for c_ in doc_['pour_cuts']) + ' -- its run thrown away')
-            copy_(inp, out)
-            mute.append(f'{tag} (a pour it cut)')
+                            for c_ in doc_['pour_cuts']) + ' -- the round\'s grade says which have no way back')
         return out
 
     def opens(path, which):
@@ -3847,8 +3864,41 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             f'stands, nothing else moved -- {line}; the board clean, the round stands with it')
         return cur, g_j, key_j, joins
 
+    def cuts_tied(r, g, out):
+        """THE LOADS A ROUND'S ROUTES CUT OFF THEIR SUPPLY ISLAND, TIED WHERE THEY STAND, by the function that ties the
+        ones the lanes cut (_cut_ties), on the round's board OUT with its routes: where round R left no net open and no
+        violation, and its grade G names nothing walled in but such loads and what the group's lay had walled in. A
+        tied board is judged as a round's is (graded). (board, grade, key), the ties' record in the grade
+        (`cut_ties`); None where nothing is cut or no tie leaves the board clean: the pads stand walled in, answered as
+        any other is"""
+        # (...but the loads themselves, the lanes' own cuts among them: a tie that frees one of them not is none)
+        had = set(((lay['sj'].get('grade') or {}).get('walled') or {}).get('walled') or ()) \
+            - {c_.split(' ', 1)[0] for c_ in g['walled'].get('supply_cut') or ()}
+        sj_r = dict(lay['sj'], grade=g, router=dict(buses=[dict(src=s_, dest='+'.join(ds_), nets=ns_)
+                                                           for s_, ds_, ns_ in parts]))
+        if router_round_key(g, g['boxed'])[:2] != (0, 0) or not cuts_first(sj_r, (), had):
+            return None
+        keys_g = {}
+
+        def judged(path, tag):
+            g_, keys_g[path] = graded(f'{r}_{tag}', path, lay)
+            return g_
+        got = _cut_ties(board, out, out[:-len('.kicad_pcb')] + '.summary.json', sj_r, grp, log, sizes, (), had, judged)
+        if got is None or tuple(keys_g[got[0]][:2]) != (0, 0):
+            return None
+        return got[0], dict(got[2]['grade'], cut_ties=got[2]['cut_ties']), keys_g[got[0]]
+
+    def answered(r, out, g, key):
+        """round R's board OUT, its grade G and its key AS THEY STAND ONCE WHAT CAN BE ANSWERED WHERE IT STANDS IS: the
+        loads its routes cut off their island tied (cuts_tied), then the pads still named walled in asked of route.py by
+        themselves (asked_alone, whose joins are the last of the four) -- before the round is thrown away or another is
+        laid; as they came where route.py gave no verdict"""
+        if not mute:
+            out, g, key = cuts_tied(r, g, out) or (out, g, key)
+        return (asked_alone(r, g, out) if not mute else None) or (out, g, key, ())
+
     def said(r, g, out, joins=()):
-        rec = dict(round=r, joined=list(joins),
+        rec = dict(round=r, joined=list(joins), cut_ties=g.get('cut_ties'),
                    first=list(first) if r > 1 else [], on_field=list(on_field), relaid=lay is not lay0,
                    ways=[w_['ball'] for w_ in ball_ways] if r > 1 else [],
                    net_ways=[w_['ball'] for w_ in net_ways] if r > 1 else [],
@@ -3882,7 +3932,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
 
     out1 = attempt(1, step_out, [])
     g1, key1 = graded(1, out1, lay)
-    out1, g1, key1, joins = (asked_alone(1, g1, out1) if not mute else None) or (out1, g1, key1, ())
+    out1, g1, key1, joins = answered(1, out1, g1, key1)
     said(1, g1, out1, joins)
     best = dict(key=key1, round=1, out=out1, grade=g1, lay=lay)
     keys_r = [key1]                  # (each round's key, in order: router_rounds_end)
@@ -4025,7 +4075,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         out_r = attempt(r, base_r, [n for n in first if n not in on_field], alone=None if kept else alone,
                         ways_json=wj)
         g_r, key_r = graded(r, out_r, lay)
-        out_r, g_r, key_r, joins = (asked_alone(r, g_r, out_r) if not mute else None) or (out_r, g_r, key_r, ())
+        out_r, g_r, key_r, joins = answered(r, out_r, g_r, key_r)
         said(r, g_r, out_r, joins)
         keys_r.append(key_r)
         if key_r < best['key']:

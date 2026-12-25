@@ -772,9 +772,17 @@ price the chain's route steps give it after a bus step
 route.py's own guard (#1260): the plane nets are no nets of its call, so an
 island the call could only cut is an obstacle to it, and a pour its copper
 cut nonetheless -- an island it was let across, a routed net's escape inside
-it -- is named by its audit (`pour_cuts`), and that run is thrown away as
-one its improvement gate threw away is: its board the lay as it came, the
-run named (`tests/test_622_cheap_repairs_in_turn.py` 8-10).
+it -- is named by its audit (`pour_cuts`) and judged as a pour the lanes cut
+is, by the step's own grade: a ball or a load with no way back into its pour
+is walled in, one with a way is a later step's to join. The loads the routes
+cut off their island are tied where they stand by the function that ties the
+lanes' (`_cut_ties`), and a run route.py's own improvement gate threw away
+for the pour alone is asked again with that gate set aside. The step judged
+its lanes more mildly than its router: 21 balls the lanes of a group had cut
+stood, and for five pads more that the route of its last two nets took off
+their pours that route was thrown away and a bus laid again at finer sizes,
+1439 s, where it stands now after 253 s
+(`tests/test_622_cheap_repairs_in_turn.py` 8-14).
 A net left open is reserved first in a round after: routed alone
 before the others or, where the lanes took its way, found on the group's
 field and kept there while the group is laid again. The round that stands
