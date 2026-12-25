@@ -456,7 +456,8 @@ it (back to the first pad, surviving via or junction), and the net routes clear
 of the pad (`pad_contact.rip_pad_contacts`). KiCad-locked and sense-held copper
 and protected nets stay, under the #521 rules: naming a protected net exactly
 in `--nets` lifts it. A pad with no net and a net tie's partner pad are not
-contacts. The copper is not given back if the reroute fails: an open net is
+contacts, nor for a track the pad of another part that one of its own net lies
+on in the board as given (`PCBData.overlaid_pads`; the run names those). The copper is not given back if the reroute fails: an open net is
 named by the run's own tally, and is not a short. The rips are
 `pad_contact_rips` in `--json-out` and the `JSON_SUMMARY`.
 

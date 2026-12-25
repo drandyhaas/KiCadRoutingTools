@@ -555,6 +555,8 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
                 item["unverified_rule"] = v["unverified_rule"]     # #1706
         if v.get("contact_finger") or v.get("finger_band"):
             item["finger"] = True          # #1116 / #2022: KiCad has no such check
+        if v.get("accepted") == "forced-contact":
+            item["forced"] = re.sub(r"~\d+(?=\.)", "", v["pad_ref"], count=1), v["net1"].replace("{slash}", "/")
         if v.get("owner"):
             item["owner"] = v["owner"]     # #995 footprint-own-copper
         # The part whose graphic copper the row names ("Polygon(U2)"), so
@@ -827,6 +829,19 @@ def _drop_kicad_own_copper(kicad, cd_own):
                 continue
         keep.append(kv)
     return keep, dropped
+
+
+def _drop_kicad_forced(kicad, cd):
+    """Drop the KiCad items check_drc published as `forced-contact`: a track on
+    the pad of another part that a pad of its net lies on as the board is given
+    (PCBData.overlaid_pads). KiCad names both, the track and that pad. The net
+    on another pad of that part, or another net on this one, matches no row and
+    stays kicad_only. Returns (remaining_kicad, n_dropped)."""
+    forced = {c["forced"] for c in cd if c.get("forced")}
+    keep = [kv for kv in kicad if not (
+        kv["type"] in ("shorting_items", "clearance") and "track" in kv["kinds"]
+        and any((pad, net) in forced for pad in kv.get("pads", ()) for net in kv["nets"]))]
+    return keep, len(kicad) - len(keep)
 
 
 #: how far KiCad's anchor for a pad pair may sit from either pad (#1628): it
@@ -1313,6 +1328,16 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
                      "pairs": rows}
     except Exception as e:  # noqa: BLE001 -- reporting channel, not a gate
         courtyard = {"error": str(e)[:150], "kicad": len(court_items)}
+    # #962: the unrouted input doubles as check_drc's --baseline, so a
+    # footprint-graphic graze a PART MOVE created is graded (not accepted) and
+    # cannot consume KiCad's matching finding below.
+    left_out = []
+    cd = run_check_drc(board, clearance, netclasses=True,
+                       baseline=baseline if baseline and os.path.exists(baseline) else None,
+                       left_out=left_out)
+    # Before the input's items are taken off: the two pads' own item stands at
+    # the same point, and one for one it would take the track's.
+    kicad, _k_forced = _drop_kicad_forced(kicad, cd)
     pre = web_pre = thermal_pre = dangling_pre = 0
     court_new, base_capped = court_items, set()
     if baseline and os.path.exists(baseline):
@@ -1347,13 +1372,6 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
                                                             base_thermal)
             dangling_items, dangling_pre = _subtract_baseline(dangling_items,
                                                               base_dangling)
-    # #962: the unrouted input doubles as check_drc's --baseline, so a
-    # footprint-graphic graze a PART MOVE created is graded (not accepted) and
-    # cannot consume KiCad's matching finding below.
-    left_out = []
-    cd = run_check_drc(board, clearance, netclasses=True,
-                       baseline=baseline if baseline and os.path.exists(baseline) else None,
-                       left_out=left_out)
     try:
         from fix_kicad_drc_settings import read_project_edge_clearance
         _final_edge = read_project_edge_clearance(board)
@@ -1428,7 +1446,7 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
                    and c.get("accepted") != "footprint-own-copper"]
         cd, _cd_sub = _subtract_baseline(cd, cd_base or [])
         cd_pre += _cd_sub
-    kicad_intentional = checkdrc_intentional = 0
+    kicad_intentional, checkdrc_intentional = _k_forced, 0
     # Static footprint-geometry conditions (#450 kbic65): a hole_clearance
     # item whose participants are ALL pads is placement/footprint design
     # (overlapping alternative-layout switch footprints: a PTH pad's copper
