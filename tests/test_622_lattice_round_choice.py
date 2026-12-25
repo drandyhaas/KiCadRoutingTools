@@ -65,12 +65,16 @@ def cut(key, sites=((1.0, 2.0),)):
     return (key, 'N', 'sites', list(sites)) if sites else (key, 'N', 'island', 'none joins it')
 
 
-def run(script):
+ASKED = []          # (each round of the last run: the pads that have a via of their own, the state it goes on from)
+
+
+def run(script, own=()):
     """solve() over SCRIPT -- [{'rc': 0 or 1, 'w': its worth, 'walls': [items], 'full': laid from a search from every
     start}] in the order the loop lays them. Returns (the exit, the
     round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console). A round's 'apart' {island: how many pieces more}"""
     fin = lambda i: ('round', i)            # noqa: E731
     state = {'i': -1, 'searches': 0, 'laid': None}
+    ASKED.clear()
     out = tempfile.mkdtemp()
     bp = types.SimpleNamespace(nets={})
 
@@ -89,6 +93,7 @@ def run(script):
             if r_['full'] != (laid is not None):
                 raise AssertionError(f'round {state["i"]}: laid {"from a search" if laid else "again"}, scripted otherwise')
             state['laid'] = state['i']
+            ASKED.append((set(far), prev))
         write_group(r_['rc'])
         return r_['rc'], bp, ['A'], ['n1'], 0, list(r_['w']), fin(state['laid']), []
 
@@ -112,7 +117,7 @@ def run(script):
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            rc = LG.solve('caps', 'board.kicad_pcb', out, below=True)
+            rc = LG.solve('caps', 'board.kicad_pcb', out, below=True, **({'own': own} if own else {}))
     except AssertionError as e:
         # (the loop asked for a lay the script has not: its decisions are not the ones tested for)
         rc = f'off the script: {e}'
@@ -225,6 +230,15 @@ got = starts([not_, whole, not_, not_, whole])
 check('6. one of the first four whole: the fifth is not searched', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]) and got[2][1] == 'state 1', got)
 got = starts([not_, not_, not_, not_, whole])
 check('6. none of them whole: it is', got[:2] == ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]) and got[2][4] == 'state 4', got)
+
+# 6. the balls a lay's lanes shut in have a via of their own on the field that lay had: the search goes on from its best round once no other lesson is left, and a field without them is laid no more
+rc, laid, searches, text = run([field((0, 100.0, 0, 0.0), walls=[pad('P1.1')], full=True), field((0, 90.0, 0, 0.0)), field((0, 95.0, 0, 0.0))], own=['A.7'])
+check('6. a round of their own after the others, on from the last', ASKED == [(set(), None), ({'P1.1'}, ('round', 0)), ({'P1.1', 'A.7'}, ('round', 1))], ASKED)
+check('6. ...it is laid, dearer than the one without them or not', laid == 2 and rc == 0 and searches == 1, (laid, rc, searches))
+rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 120.0, 8, 0.0), {}, []), field((0, 110.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])], own=['A.7'])
+check('6. ...on from the round worth the most, the one that lay had, not the last', ASKED[-1] == ({'A.7'}, ('round', 0)) and laid == 2, (ASKED, laid))
+rc, laid, searches, text = run([field((0, 100.0, 0, 0.0), full=True), field((0, 112.0, 0, 0.0), {'P@1': 1}, [cut('P@1')]), field((0, 113.0, 0, 0.0))], own=['A.7'])
+check('6. ...and an island its vias cut has its own lesson, though the field without them was worth more', len(ASKED) == 3 and laid == 2, (ASKED, laid, text[-300:]))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 if BAD:
