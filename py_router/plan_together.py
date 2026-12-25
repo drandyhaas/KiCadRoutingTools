@@ -248,29 +248,6 @@ def _column(a):
     return memoryview(a.astype(least))
 
 
-def _spread(m, disc):
-    """the cells of the layers `m` [layers, rows, columns] within the disc of a set one: scipy's binary_dilation by `disc`
-    [1, k, k], a row of the disc at a time (each a run of cells about its middle), a fifth of the time and less"""
-    k, out, rows = disc.shape[1] // 2, np.zeros_like(m), {}
-    for dj in range(-k, k + 1):
-        w = int(disc[0, dj + k].sum())
-        if w:
-            rows.setdefault(w // 2, []).append(dj)
-    for w, at in rows.items():
-        wide = m.copy()
-        for d in range(1, w + 1):
-            wide[:, :, d:] |= m[:, :, :-d]
-            wide[:, :, :-d] |= m[:, :, d:]
-        for dj in at:
-            if dj > 0:
-                out[:, dj:] |= wide[:, :-dj]
-            elif dj < 0:
-                out[:, :dj] |= wide[:, -dj:]
-            else:
-                out |= wide
-    return out
-
-
 class _Regions:
     """THE BOARD'S RULE REGIONS ON THE PLAN'S GRID (the module's text): a `.kicad_dru` clearance or track_width rule
     scoped by a rule area or by a part's courtyard (area_clearance), where it sets a clearance above the run's or a
@@ -938,12 +915,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     VOWN_LIST = VOWN
     if fast is not None:
         INZ_A = np.ascontiguousarray(inz.reshape(-1), dtype=np.uint8)
-        INZ2 = INZ_A.reshape(H, W)
-        WIN_A = np.zeros_like(INZ_A)      # (a search's window of the board: INZ inside it, 0 out -- search_leg's)
-        WIN2 = WIN_A.reshape(H, W)
         USE_A, VUSE_A = np.zeros(nL * N, dtype=np.int32), np.zeros(N, dtype=np.int32)
-        VUSE_AT = VUSE_A                 # (the vias' table a search reads: this, or none -- search_leg_in)
-        VUSE_SA, NONE_A = np.zeros(N, dtype=np.int32), np.zeros(N, dtype=np.int32)    # (the floor's via's, and none)
+        VUSE_SA = np.zeros(N, dtype=np.int32)                                         # (the floor's via's)
         HIST_A, VHIST_A = np.zeros(nL * N, dtype=np.float64), np.zeros(N, dtype=np.float64)
     # A NET OF A WIDTH OF ITS OWN is found at the run's track, so that it has a way wherever a track has one, and is drawn
     # at its width where that fits (plan_run). Where it does not -- nearer the board's walls, another planned net's
@@ -965,7 +938,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 k_ = int(math.ceil(r_))
                 d_ = np.arange(-k_, k_ + 1)
                 tight[w_] = (near_, _paint(pcb, want | tapn, layers, w_, clearance, h, I0, J0, W, H, rg=RG),
-                             (d_[:, None] ** 2 + d_[None, :] ** 2 <= r_ * r_ + 1e-9)[None])
+                             (d_[:, None] ** 2 + d_[None, :] ** 2 <= r_ * r_ + 1e-9)[None], r_)
     # ...AND ITS ROOM IS GROUND TOO (`room`): where such a route lies, the cells nearer it than its width keeps, and the
     # places of vias, are dearer to every other net by as much, so that what is laid beside it stands off by its width where
     # that costs little
@@ -1653,77 +1626,33 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     picked = set()                      # (the places of the vias of the ways found that have the floor's size)
 
     def search_leg_in(nid, pf, src, tgt, txy, win):
-        """search_leg_wide -- with the small via (search_own), each place at the cheaper of the two: the run's via where the
-        board has room for it, the floor's at SMALL vias more, each at the price of the routes in ITS reach"""
-        nonlocal VUSE_AT
-        if fast is None:
-            way = search_leg_wide(nid, pf, src, tgt, txy, win)
-            picked.update(i_ for i_ in (own_vias(way) if way else ()) if VOWN_LIST[i_] not in (0, nid))
-            return way
-        at = np.s_[win[1]:win[3] + 1, win[0]:win[2] + 1]
-        V2 = VHIST_A.reshape(H, W)
-        room_ = VROOM_A is not None and VROOM_A.reshape(H, W)[at] > 0
-        if room_ is not False and room_.any():
-            # (a via in another net's room is dearer: NECK)
-            had = V2[at].copy()
-            V2[at] += room_ * max(VIA_NECK.values())
-            try:
-                return search_leg_sized(nid, pf, src, tgt, txy, win, at, V2)
-            finally:
-                V2[at] = had
-        return search_leg_sized(nid, pf, src, tgt, txy, win, at, V2)
-
-    def search_leg_sized(nid, pf, src, tgt, txy, win, at, V2):
-        nonlocal VUSE_AT
-        if VOWN_A is not VOWN_SA:
-            return search_leg_wide(nid, pf, src, tgt, txy, win)
-        big = VOWN_RUN.reshape(H, W)[at]
-        was = V2[at].copy()
-        run_ = np.where((big == 0) | (big == nid), (1.0 + was) * (1.0 + pf * VUSE_A.reshape(H, W)[at]), INF)
-        less = (1.0 + was + SMALL) * (1.0 + pf * VUSE_SA.reshape(H, W)[at])
-        V2[at] = np.minimum(run_, less) - 1.0
-        VUSE_AT = NONE_A
-        try:
-            way = search_leg_wide(nid, pf, src, tgt, txy, win)
-        finally:
-            V2[at] = was
-            VUSE_AT = VUSE_A
+        """the leg within its window; `picked`: which of its vias are the floor's, where the net may have that (search_own)"""
+        way = search_leg_at(nid, pf, src, tgt, txy, win)
         for i_ in own_vias(way) if way else ():
-            y, x = i_ // W - win[1], i_ % W - win[0]
-            (picked.add if less[y, x] < run_[y, x] else picked.discard)(i_)
+            if fast is None:
+                its = VOWN_LIST[i_] not in (0, nid)
+            elif VOWN_A is VOWN_SA:
+                v = VHIST_A[i_] + (max(VIA_NECK.values()) if VROOM_A is not None and VROOM_A[i_] > 0 else 0.0)
+                its = VOWN_RUN[i_] not in (0, nid) or (1.0 + v + SMALL) * (1.0 + pf * VUSE_SA[i_]) < (1.0 + v) * (1.0 + pf * VUSE_A[i_])
+            else:
+                continue
+            (picked.add if its else picked.discard)(i_)
         return way
 
-    def search_leg_wide(nid, pf, src, tgt, txy, win):
-        """search_leg_at, a step dearer (NECK) where a net of a width of its own has no room for it, and to every net in the
-        room another such net's route has"""
-        if ROOM_A is None:
-            return search_leg_at(nid, pf, src, tgt, txy, win)
-        at = np.s_[:, win[1]:win[3] + 1, win[0]:win[2] + 1]
-        dear = ROOM_A.reshape(nL, H, W)[at] > 0
-        if nid in wide:
-            near_, theirs, disc = tight[wide[nid]]
-            own_ = theirs[at]
-            dear = near_[at] | ((own_ != 0) & (own_ != nid)) | _spread(dear | (USE_A.reshape(nL, H, W)[at] > 0), disc)
-        elif not dear.any():
-            return search_leg_at(nid, pf, src, tgt, txy, win)
-        H3 = HIST_A.reshape(nL, H, W)
-        was = H3[at].copy()
-        H3[at] += NECK * dear
-        try:
-            return search_leg_at(nid, pf, src, tgt, txy, win)
-        finally:
-            H3[at] = was
-
     def search_leg_at(nid, pf, src, tgt, txy, win):
+        """the leg found, by the crate's search where it is there. That one reads what makes ground dear to the net besides:
+        a step costs NECK more in the room another net's wide route has, and where a net of a width of its own has none for it
+        (`tight`), a via as much more in such a room; and where the net may have the floor's via, each place stands at the
+        cheaper of the two, the run's where it fits, the floor's at SMALL vias more, each at the price of the routes in ITS
+        reach"""
         wi0, wj0, wi1, wj1 = win
         if fast is not None:
-            # (the board's cells outside the window read as off the board for this search, and put back after)
-            WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = INZ2[wj0:wj1 + 1, wi0:wi1 + 1]
-            try:
-                return fast(OWN_A, VOWN_A, USE_A, VUSE_AT, HIST_A, VHIST_A, WIN_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
-                            pf, list(src), list(tgt), list(txy), [], win)
-            finally:
-                WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = 0
+            near_, theirs, _disc, r_ = tight[wide[nid]] if nid in wide else (None,) * 4
+            return fast(OWN_A, VOWN_A, USE_A, VUSE_A, HIST_A, VHIST_A, INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
+                        pf, list(src), list(tgt), list(txy), [], win,
+                        room=None if ROOM_A is None else (ROOM_A, NECK, VROOM_A, max(VIA_NECK.values())),
+                        tight=None if near_ is None else (near_.reshape(-1), theirs.reshape(-1), r_),
+                        small=(VOWN_RUN, VUSE_SA, SMALL) if VOWN_A is VOWN_SA else None)
 
         def hf(idx):
             j, i = divmod(idx, W)
@@ -2169,10 +2098,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         rep['placed'] = tuple(a + b for a, b in zip(rep.get('placed', (0, 0)), (first, n)))
 
     def dear_at(nid, P):
-        """of the cells `P`, where a step of the net costs NECK more (search_leg_wide), its own route lifted"""
+        """of the cells `P`, where a step of the net costs NECK more (search_leg_at), its own route lifted"""
         out = ROOM_A[P] > 0
         if nid in wide:
-            near_, theirs, disc = tight[wide[nid]]
+            near_, theirs, disc, _r = tight[wide[nid]]
             li, j, i = P // N, P % N // W, P % W
             own_, k_ = theirs[li, j, i], disc.shape[1] // 2
             dj, di = np.nonzero(disc[0])
