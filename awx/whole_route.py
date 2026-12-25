@@ -1090,10 +1090,13 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             b_ = relay_ends(out, env['BENCH0'], json.load(open(s2)), log, name=f'bench{i + 1}', env=env)
             # (...the bench of an earlier round of this loop where the relay laid it alike -- its plan's ends on the
             # same layers, a re-solve that gave the plan back: the stages of this round then read the very board that
-            # round's read, and the memo answers them from it -- not one alike but for its new copper's uuids)
+            # round's read, and the memo answers them from it -- not one alike but for its new copper's uuids. The
+            # FIRST round's too, which the chain relayed before the loop: a loop whose second round had its first
+            # round's plan again laid that round's pairs a second time after it stopped, 95 s, as five other buses
+            # waited for its lanes)
             if b_ == O(f'bench{i + 1}.kicad_pcb'):
-                b_ = next((b0_ for b0_ in (O(f'bench{k_}.kicad_pcb') for k_ in range(2, i + 1))
-                           if os.path.isfile(b0_) and same_board(b0_, b_)), b_)
+                b_ = next((b0_ for b0_ in (benches.get(str(k_)) for k_ in range(1, i + 1))
+                           if b0_ and os.path.isfile(b0_) and same_board(b0_, b_)), b_)
             env['BENCH'] = b_
 
     def held_dives(i):
