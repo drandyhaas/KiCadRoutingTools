@@ -101,9 +101,9 @@ def add_gnd_vias_to_existing_board(
         print(note)
     _return_net_for = model.return_net_for
 
-    # The signal vias: neither ground (every domain) nor power (a rail name,
-    # power pins on two parts, or a pour -- list_nets.power_net_evidence). A
-    # supply rail's via needs no return via of its own.
+    # The signal vias: neither ground (every domain) nor power (a supply, or a
+    # net with a pour -- list_nets.power_net_evidence). A supply's via needs
+    # no return via of its own.
     signal_vias = model.signal_vias()
 
     if not signal_vias:

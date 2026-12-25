@@ -218,13 +218,14 @@ def plan(pcb, rails, clearance, width, edge):
     """([(net id, layer, outline)], the first above the rest, [what is said of each rail]) for the RAILS (net ids) of the
     finished board PCB"""
     from kicad_parser import pour_zones
-    from list_nets import power_name_kind
+    from list_nets import board_grounds
     from plane_split_raster import octagon
     from scipy import ndimage
     from shapely.geometry import Polygon
     copper = pcb.board_info.copper_layers
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
-    ground = lambda z: power_name_kind(z.net_name) == 'gnd'                                  # noqa: E731
+    grounds = board_grounds(pcb)
+    ground = lambda z: z.net_name in grounds                                                 # noqa: E731
     layers = [l for l in copper[1:-1] if not any(z.layer == l and ground(z) for z in zones)]
     x0, y0, x1, y1 = pcb.board_info.board_bounds
     if not layers or not rails:
