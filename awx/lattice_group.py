@@ -309,7 +309,7 @@ def solve(cap_dir, board, out, below=False, own=()):
 
     def said_bad(c_):
         return f'{c_["w"][0]}' + (', a bus net with no end' if c_['rc'] else '')
-    last = WALL_ROUNDS + (3 if own else 0)          # (the lay's lesson its own round, and one or two for the islands its vias cut)
+    last = WALL_ROUNDS + bool(own)
     for rnd in range(last + 1):
         seen, laid = None, None
         if full and STARTS > 1 and STARTS_AT_ONCE > 1:
@@ -398,7 +398,7 @@ def solve(cap_dir, board, out, below=False, own=()):
               + (f'; it rings in or cuts {len(ring)} with vias to move: ' + ', '.join(f'{k_} ({n_})' for k_, n_, _l in ring)
                  if ring else '') + f'  [{time.time() - t0:.1f} s]', flush=True)
         prev, full = cur, False
-        if not (new or pads_) and ring and min(rounds[since:], key=lambda c_: (key_of(c_), c_['rnd'])) is cur:
+        if not (new or pads_) and ring and min(rounds, key=lambda c_: (key_of(c_), c_['rnd'])) is cur:
             # (no pad's lesson left to lay the field again for, and no round before it worth more: the balls it rings in, by the search whole -- the
             # drops of its balls go on from there, and a via moved under them stood on another's way on --, and the places go back to the pour in
             # the same queue, from the field as it stands)
@@ -407,9 +407,9 @@ def solve(cap_dir, board, out, below=False, own=()):
                 if key_ in left_ and kind_ == 'sites':
                     new.update({(round(x_, 3), round(y_, 3)): by_name.get(net_, 0) for x_, y_ in what_
                                 if (round(x_, 3), round(y_, 3)) not in ban})
-        if own and (not (new or pads_) or rnd >= WALL_ROUNDS):
+        if own and (not (new or pads_) or rnd == last - 1):
             # (THE BALLS THE LANES SHUT IN: a round of their own, on the field worth the most so far, which is the one that lay had)
-            prev = min(rounds, key=lambda c_: (key_of(c_), c_['rnd']))         # (what comes after is judged among itself: a via more each is no worse field)
+            prev = min(rounds, key=lambda c_: (key_of(c_), c_['rnd']))
             new, pads_, own, since, ban, far, chosen = {}, own, set(), len(rounds), dict(prev['ban']), set(prev['far']), prev['start']
             print(f'  the balls the lanes of the lay before shut in ({", ".join(sorted(pads_))}): a via of their own each, on the field of round {prev["rnd"]}', flush=True)
         if not (new or pads_) or rnd == last:

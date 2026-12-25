@@ -237,8 +237,6 @@ check('6. a round of their own after the others, on from the last', ASKED == [(s
 check('6. ...it is laid, dearer than the one without them or not', laid == 2 and rc == 0 and searches == 1, (laid, rc, searches))
 rc, laid, searches, text = run([field((0, 108.0, 0, 0.0), {'P@1': 1}, [cut('P@1')], True), field((0, 120.0, 8, 0.0), {}, []), field((0, 110.0, 0, 0.0), {'P@1': 1}, [cut('P@1', ())])], own=['A.7'])
 check('6. ...on from the round worth the most, the one that lay had, not the last', ASKED[-1] == ({'A.7'}, ('round', 0)) and laid == 2, (ASKED, laid))
-rc, laid, searches, text = run([field((0, 100.0, 0, 0.0), full=True), field((0, 112.0, 0, 0.0), {'P@1': 1}, [cut('P@1')]), field((0, 113.0, 0, 0.0))], own=['A.7'])
-check('6. ...and an island its vias cut has its own lesson, though the field without them was worth more', len(ASKED) == 3 and laid == 2, (ASKED, laid, text[-300:]))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 if BAD:
