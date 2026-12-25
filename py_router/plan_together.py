@@ -528,7 +528,7 @@ def net_pieces(pcb, nid, layers, tracks, vias):
         seen |= at(q.global_x, q.global_y, lambda name: _on(q.layers, name))
     for i, s in enumerate(tracks):
         piece = out.get(joined.find(2 * i))       # (a track's two ends are the graph's points 2i and 2i + 1)
-        if piece and not getattr(s, 'graphic', False):
+        if piece:
             for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)):
                 piece[1].update(at(x, y, lambda name: name == s.layer))
     for i, v in enumerate(vias):
@@ -603,10 +603,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # round, as a pad on no pour is -- to another layer its net pours on.
     taps = {n: v for n, v in (taps or {}).items() if n not in want}
     tapn = set(taps)
-    segs, vias, drawn = (collections.defaultdict(list) for _ in range(3))
+    segs, vias = collections.defaultdict(list), collections.defaultdict(list)
     for s in pcb.segments:
-        if s.net_id in want | tapn:
-            (drawn if getattr(s, 'graphic', False) else segs)[s.net_id].append(s)
+        if s.net_id in want | tapn:            # (its drawn copper too: a stroke conducts from end to end, and a way may use it)
+            segs[s.net_id].append(s)
     for v in pcb.vias:
         if v.net_id in want | tapn:
             vias[v.net_id].append(v)
@@ -719,7 +719,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         net = pcb.nets.get(nid)
         if net is None:
             continue
-        pieces = net_pieces(pcb, nid, layers, segs[nid] + drawn[nid], vias[nid])
+        pieces = net_pieces(pcb, nid, layers, segs[nid], vias[nid])
         via_at = {K(v.x, v.y) for v in vias[nid]}
         if nid in tapn:
             zl = [(lidx[L], where) for L, where in taps[nid] if L in lidx and LC[lidx[L]] > 0]
