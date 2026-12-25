@@ -151,6 +151,9 @@ def main():
     got = clean_way((0.0017, 0.0), (0.0, 0.054), exact, 0.05)
     expect(got is not None and len(got) == 2 and got[0][0] == (0.0017, 0.0) and got[-1][1] == (0.0, 0.054) and all(exact(*p, *q) for p, q in got),
            f'the short line does not fit, a way exactly along the directions does: that ({got})')
+    # (nearer than eight_ways.HAIR to a direction there is one line and no other way: a run ended here, for a joint a few nanometres out)
+    got = [clean_way((0.0, 0.0), (x, y + d), fits, 0.1) for d in (5e-7, 2e-6, 5e-5, 9.9e-5) for x, y in ((0.3, 0.0), (0.3, 0.3), (0.05, 0.0)) for fits in (lambda *_q: True, lambda *_q: False)]
+    expect([g and len(g) for g in got] == [1, None] * 12, f'two ends a few nanometres out of line: that line, or none ({got[:4]})')
     expect(clean_way((0.0, 0.0), (2.0, 0.2), lambda *_q: False, 0.1) is None, 'nothing fits: no way')
 
     print('3. into a pad')
