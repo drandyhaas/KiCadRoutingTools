@@ -52,6 +52,7 @@ import collections
 import copy
 import heapq
 import math
+from dataclasses import replace
 
 RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
 NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
@@ -267,10 +268,10 @@ def _mask_openings(board):
     net) as an array)}"""
     import numpy as np
     from paste_apertures import mask_openings
-    out = {}
+    out, more = {}, getattr(board.board_info, 'mask_to_copper_clearance', 0.0) or 0.0     # (the project's distance off one)
     for o in mask_openings(board):
-        if o.margin > 0.0:
-            out.setdefault(o.layer[0] + '.Cu', []).append(o)
+        if o.margin + more > 0.0:
+            out.setdefault(o.layer[0] + '.Cu', []).append(replace(o, margin=o.margin + more))
     return {L: (got, np.array([(*o.centre, o.reach, o.net_id) for o in got], dtype=float)) for L, got in out.items()}
 
 
@@ -577,15 +578,13 @@ def thin_supplies(pcb, asked, input_file=None):
     """{net: {'asked_mm', 'under_mm', 'length_mm', 'narrowest_mm'}}, the most millimetres first: the supplies of PCB
     (list_nets.net_roles) that lie in tracks alone, no pour of theirs on it, and narrower than ASKED(name) mm, for more
     than one neck's length in all (pad_neck_zone_mm). Not counted is what is narrow on purpose: a neck at a pad
-    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids). A net of fewer pads than
-    its parts are asked from (list_nets.SUPPLY_PADS) is one by its NAME alone."""
+    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids)."""
     from kicad_parser import pour_zones
-    from list_nets import SUPPLY_PADS, net_roles, power_name_kind
+    from list_nets import net_roles
     from routing_common import power_branch_ids
     roles = net_roles(pcb)
     poured = {z.net_id for z in pour_zones(pcb.zones) if not z.in_footprint}
-    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and roles.get(n.name, (None,))[0] == 'supply'
-            and len(n.pads) >= (3 if power_name_kind(n.name) else SUPPLY_PADS)}
+    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and len(n.pads) > 2 and roles.get(n.name, (None,))[0] == 'supply'}
     for s in pcb.segments:
         if s.net_id in laid and not getattr(s, 'graphic', False):
             laid[s.net_id].append(s)

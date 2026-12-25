@@ -3615,7 +3615,7 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
                         pad.global_y < symin - pm or pad.global_y > symax + pm):
                     continue
                 # per-pad override (#326) REPLACES the pair value (KiCad, measured)
-                pc = (config.pad_override_clearance(_cv, pad) if _cv is not None
+                pc = (config.pad_override_clearance(_cv, pad, layer=seg.layer) if _cv is not None
                       else config.pad_pair_clearance(pad, seg.net_id, seg.layer,
                                                      other_type='track'))
                 hit, overlap, _ = check_pad_segment_overlap(

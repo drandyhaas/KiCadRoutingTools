@@ -128,7 +128,8 @@ pass is graded: open nets as check_connected reports them (the KiCad
 cross-check off, so the grade is deterministic) and real violations as
 check_drc reports them. A pass is kept when it ranks above the best board so
 far, completion first: fewer open nets, then fewer violations at the same open
-count. The first pass that is not kept ends the passes. A further pass
+count, then fewer joins lacking at the same of both (_improves). The first pass
+that is not kept ends the passes. A further pass
 starts only while the router iterations spent, plus the last pass's again,
 stay within --effort-factor times the first pass's -- a forecast from counts
 the router reproduces exactly, not a cap on the pass itself -- and not at all
@@ -1007,8 +1008,8 @@ def ship_by_supplies(ch, a, board, grade):
     if not got or not got['open'] or not others:
         return out, got
     reach = supplies_reach(board, a['track'])
-    left = [(sum(n not in reach for n in g['open_nets']), g['open'], g['drc'], i) for i, (g, _b) in enumerate(others)]
-    for nth, (beyond, _open, _drc, i) in enumerate(sorted(left), 2):
+    left = [(sum(n not in reach for n in g['open_nets']), g['open'], g['drc'], g.get('joins', 0), i) for i, (g, _b) in enumerate(others)]
+    for nth, (beyond, _open, _drc, _joins, i) in enumerate(sorted(left), 2):
         if beyond >= got['open']:
             break
         g, b = others[i]
@@ -1568,7 +1569,9 @@ _CONN_PROBE = (
     "with contextlib.redirect_stdout(io.StringIO()):\n"
     "    issues = run_connectivity_check(sys.argv[2], quiet=True)\n"
     "print('AUTOROUTE_OPEN: ' + json.dumps(sorted({i['net_name'] for i in issues"
-    " if i.get('net_name')})))\n")
+    " if i.get('net_name')})))\n"
+    "print('AUTOROUTE_JOINS: %d' % sum(max(1, (i.get('num_components') or 2) - 1) for i in issues"
+    " if i.get('net_name')))\n")
 
 
 #: Prints ways_on.no_way's answer, {net: why no order of routing closes it}, one JSON object on its own line; run in a
@@ -1829,23 +1832,29 @@ class Chain(ChainEvents):
         self.frame = None
 
     def open_nets(self, board, kicad=False):
-        """The nets check_connected reports open on BOARD, or None when it could not say. Its KiCad cross-check, which takes
-        KiCad's own fill for a pour where our model of one is too coarse to see a pad in it, is asked with KICAD only"""
+        """(the nets check_connected reports open on BOARD, the joins they still lack: a net in three pieces lacks two), or
+        None when it could not say. Its KiCad cross-check, which takes KiCad's own fill for a pour where our model of one is
+        too coarse to see a pad in it, is asked with KICAD only"""
         env = _child_env()
         if not kicad:
             env['KICAD_NO_GRADE_RECONCILE'] = '1'
         r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _CONN_PROBE, HERE, board],
                            capture_output=True, text=True, env=env)
         m = re.search(r'^AUTOROUTE_OPEN: (\[.*\])$', r.stdout, re.M)
-        return json.loads(m.group(1)) if r.returncode == 0 and m else None
+        if r.returncode or not m:
+            return None
+        nets, j = json.loads(m.group(1)), re.search(r'^AUTOROUTE_JOINS: (\d+)$', r.stdout, re.M)
+        return nets, int(j.group(1)) if j else len(nets)
 
     def grade(self, board, before=None):
-        """{'open': n, 'open_nets': [...], 'drc': n} for BOARD, or None when a
-        checker could not grade it.
+        """{'open': n, 'open_nets': [...], 'joins': n, 'drc': n} for BOARD, or
+        None when a checker could not grade it.
 
         open: the nets check_connected reports unrouted or broken, every one
         (no capped name list, no pad counts), with its KiCad cross-check off
-        so the same board always grades the same. drc: check_drc's real
+        so the same board always grades the same. joins: what they lack
+        together (open_nets), the last word between two boards (_improves).
+        drc: check_drc's real
         violations at the board's recorded floors (else the chain's
         clearance), the chain's input as baseline.
 
@@ -1855,22 +1864,23 @@ class Chain(ChainEvents):
         there is then asked of KiCad's fill, where there is a KiCad: a step is
         not refused for what only our coarser model of a pour sees, and none
         after it for what the one before it was already asked."""
-        open_nets = self.open_nets(board)
-        if open_nets is None:
+        said = self.open_nets(board)
+        if said is None:
             print(f"  grade: check_connected failed on {os.path.basename(board)}",
                   flush=True)
             return None
+        open_nets, joins = said
         if before and set(open_nets) - set(before['open_nets']):
             asked = self.open_nets(board, kicad=True)
-            if asked is not None and len(asked) < len(open_nets):
-                print(f"  grade: {', '.join(sorted(set(open_nets) - set(asked)))} open by our model of a pour, joined by KiCad's fill",
+            if asked is not None and len(asked[0]) < len(open_nets):
+                print(f"  grade: {', '.join(sorted(set(open_nets) - set(asked[0])))} open by our model of a pour, joined by KiCad's fill",
                       flush=True)
-                open_nets = asked
+                open_nets, joins = asked
         d = self.check_drc(board)
         if d is None:
             return None
         ungraded = ungraded_rule_names(d)
-        return {'open': len(open_nets), 'open_nets': open_nets, 'drc': int(d['violations']),
+        return {'open': len(open_nets), 'open_nets': open_nets, 'joins': joins, 'drc': int(d['violations']),
                 'drc_by_type': dict(d.get('by_type') or {}),
                 'drc_items': _named_items(d),
                 # #2060: what the count is not -- the .kicad_dru rules it
@@ -3004,7 +3014,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                                'copper to clear the caps off')
 
     # 5. diff pairs first, but for a pair the bus step handed on routed
-    rip, reroute = [], []
+    rip, reroute, laid = [], [], None
     bus_nets = set(h['nets']) if h else set()
     pairs = [n for i in range(0, len(a['pair_nets']) - 1, 2) for n in a['pair_nets'][i:i + 2]
              if not {a['pair_nets'][i], a['pair_nets'][i + 1]} & bus_nets]
@@ -3024,8 +3034,10 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         ch.accept(out)
         if out:
             rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
+            singles = {n for n in pairs if a['globs'].get(n) in rip}
+            laid = dict(before=pair_in, laid=[p for p in zip(pairs[::2], pairs[1::2]) if not singles & {*p}])
 
-    return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
+    return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute, pairs=laid)
 
 
 def fanout_tips_off_grid(before, after, refs, grid):
@@ -3324,8 +3336,13 @@ def refan(ch, fans, decap):
 def _improves(g, best):
     """G ranks above BEST completion first: fewer open nets, then, at the same
     open count, fewer DRC violations. A pass that closes nets at the cost of
-    new violations is kept, and its violations are disclosed by the grade."""
-    return (g['open'], g['drc']) < (best['open'], best['drc'])
+    new violations is kept, and its violations are disclosed by the grade.
+
+    At the same nets and the same violations, the board whose open nets lack
+    fewer joins: one pass left a supply in three pieces, ten of its pads on
+    the second, the pass after it joined those and left one pad off, and
+    both read "1 open". Counted by nets alone, the first one shipped."""
+    return tuple(g.get(k, 0) for k in ('open', 'drc', 'joins')) < tuple(best.get(k, 0) for k in ('open', 'drc', 'joins'))
 
 
 def route_rungs(a):
@@ -3396,7 +3413,21 @@ def _later_args(args, given=None):
     return args
 
 
-def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=()):
+def pairs_in_the_way(said, nets, pairs):
+    """[(P, N)]: of the PAIRS those that stand in the way of one of the NETS, by the route step's own word (SAID: the 'blockers' of its
+    summaries): for each net the pair that stands highest among what its failed searches ran into. That record names the walls first, the
+    one met most before the others, and after them every net with copper near the net's ends; a pair only there is a neighbour, no wall."""
+    from routing_diagnostics import WALLS_NAMED
+    of, out = {n: p for p in pairs for n in p}, []
+    for net in nets:
+        at = [(k, x['net']) for b in said if b.get('net') == net for k, x in enumerate(b.get('blocked_by') or ())
+              if x.get('net') in of and not (x.get('preexisting') and k >= WALLS_NAMED)]
+        if at and of[min(at)[1]] not in out:
+            out.append(of[min(at)[1]])
+    return out
+
+
+def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=(), pairs=None):
     """6. route every net at the chain's first size rung, and once more on the
     result while nets are open and the effort stays within budget
     (ROUTE_PASSES). Only the first pass keeps signals off
@@ -3413,7 +3444,16 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     exactly as the one before it (rung_repeats, and the same arguments but
     the ceiling) is not run. The REROUTE nets are first
     ripped and routed again on their own. Returns (chain, best board or None,
-    its grade or None)."""
+    its grade or None).
+
+    A PAIR IS NOT WORTH A NET. PAIRS: {'laid': the nets (P, N) of each pair the
+    pair step laid coupled, 'before': the board that step was given}. No pass
+    moves a routed pair. Where a net was open after every pass so far, at the
+    narrowest sizes too, and the route step names a pair in its way
+    (pairs_in_the_way), the last pass would meet the same pair again: it goes
+    on from the best board of all without that pair instead, whose two nets
+    are routed as singles. That board ships only with fewer open nets; as
+    many, and the pair stays."""
     rungs = route_rungs(a)
     tags = route_tags(a)
 
@@ -3439,9 +3479,11 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             b += ['--net-priority', *a['net_priority']]
         if a['congested']:
             b += ['--max-ripup', '5']
-        if rip:
-            b += ['--rip-existing-nets', *rip]
+        if rip or alone:
+            b += ['--rip-existing-nets', *rip, *alone]
         return b
+    alone = []                         # (the nets of the pairs taken up for an open one)
+    said = []                          # (what stands in the way of the nets left open, as each pass named it: its 'blockers')
 
     groups = a.get('route_groups') or []
 
@@ -3457,16 +3499,18 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.last_iterations summed over its calls and the current board back
         where the pass started, as for one call."""
         if not groups:
-            out, _, _ = ch.run('route', args, tag, hold=True)
+            out, summary, _ = ch.run('route', args, tag, hold=True)
+            said.extend((summary or {}).get('blockers') or ())
             return out
         start, out, its = ch.cur, None, None
         for j, nets in enumerate(groups):
             last = j == len(groups) - 1
-            o, _, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
-                             + ([] if last else ['--defer-audits']),
-                             tag if j == 0 else f'{tag}_g{j + 1}',
-                             parent=None if j == 0 else tag,
-                             hold=j == len(groups) - 1)
+            o, summary, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
+                                   + ([] if last else ['--defer-audits']),
+                                   tag if j == 0 else f'{tag}_g{j + 1}',
+                                   parent=None if j == 0 else tag,
+                                   hold=j == len(groups) - 1)
+            said.extend((summary or {}).get('blockers') or ())
             if ch.last_iterations is not None:
                 its = (its or 0) + ch.last_iterations
             if o:
@@ -3534,12 +3578,30 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if '--clearance-ceiling' in b:
             b[b.index('--clearance-ceiling') + 1] = None
         return b
+
+    def repeats(k):
+        """whether rung K would route exactly as the one before it"""
+        return k and rungs[k - 1].get('priced') == rungs[k].get('priced') and runs_as(k) == runs_as(k - 1) and rung_repeats(
+            start, rungs[k - 1], rungs[k], a)
+
+    def without_pairs(board, nets):
+        """BOARD without the pairs named in the way of the NETS, their own nets now single ones to route; None where none is named, or none of
+        them was laid by the pair step"""
+        named = pairs_in_the_way(said, sorted(nets), (pairs or {}).get('laid') or ())
+        own = [n for p in named for n in p]
+        out = take_up_laid(ch, pairs['before'], board, own, 'pairs_as_singles', 'diffpairs', said=lambda _nets, _t, _v: (
+            f"{', '.join('/'.join(p) for p in named)}: in the way of a net open after every pass; the last pass goes on from the best "
+            f"board without {'it, its' if len(named) == 1 else 'them, their'} nets routed as singles")) if named else board
+        if out == board:
+            return None
+        alone[:] = [a['globs'][n] for n in own if n in a['globs']]
+        return out
     done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
+    stuck = None                       # (the nets open after every pass so far)
     for k, r in enumerate(rungs):
         layer_costs = rung_costs(a, r, L, costs)
         crossing = [str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in layer_costs]
-        if k and rungs[k - 1].get('priced') == r.get('priced') and runs_as(k) == runs_as(k - 1) and rung_repeats(
-                start, rungs[k - 1], r, a):
+        if repeats(k):
             why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
                    f"class is at or under {r['clearance']:g} mm already")
             print(f"  {r['name']} sizes not routed: {why}", flush=True)
@@ -3574,6 +3636,11 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"--effort-factor {effort_factor:g} x the rung's "
                                      f"first pass's {first}")
                     break
+            # (the last pass of all, with a net open after every one before it: without the pair in its way)
+            freed = without_pairs(best[1], stuck or ()) if k and i == ROUTE_PASSES - 1 and best and best[0] and all(
+                repeats(j) for j in range(k + 1, len(rungs))) else None
+            if freed:
+                ch.cur, base = freed, base_for(r)
             args = base + ['--layers', *L, '--layer-costs', *(crossing if i else layer_costs)]
             if i:
                 args = _later_args(args, getattr(ch, 'env', None))
@@ -3603,8 +3670,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             # from the step's start again, so it is compared with the best of
             # THESE sizes, and the board ships only if it ranks above the best
             # of every rung.
-            ref = rung_best if k else best
-            if ref is not None and ref[0] is not None and not _improves(g, ref[0]):
+            stuck = {*(g.get('open_nets') or ())} & (stuck if stuck is not None else {*(g.get('open_nets') or ())})
+            ref = rung_best if k and not freed else best
+            if ref is not None and ref[0] is not None and not (g['open'] < ref[0]['open'] if freed else _improves(g, ref[0])):
                 print(f"  not kept: no better than {os.path.basename(ref[1])} "
                       f"({ref[0]['open']} open, {ref[0]['drc']} DRC)", flush=True)
                 ch.end_step(result=f"{g['open']} open, {g['drc']} DRC: not kept",

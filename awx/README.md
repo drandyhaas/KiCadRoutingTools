@@ -266,7 +266,10 @@ it open.
 **The buses** are the step's own choice (`route_bus.bus_plan`, at the
 chain's sizes). A bus is the nets between a ball array (`is_array`: balls
 past the outer two rings, on two nets or more -- a QFN's interior is its
-exposed pad) and another part, the nets the ladder admits (`find_buses`):
+exposed pad, and the pad's openings for solder paste, drawn as pads with no
+copper and no net, are no balls, nor are pads half as long again as wide: pins,
+which a chip turned by 45 degrees has on a slanted grid) and another part, the
+nets the ladder admits (`find_buses`):
 
 - to **another ball array**, `MIN_BUS_NETS` (8) nets or more -- the larger
   array the source;
@@ -399,13 +402,13 @@ Each bus's process ends its own log (in its group's directory under
 several) with its grade:
 
 ```
-BUS U1->U2 K=.. round=.. lanes=../.. vias=.. copper=..mm connected=0|1 drc=N secs=.. | on the board: ... walled=.. secs=..
+BUS U1->U2 K=.. round=.. lanes=../.. vias=.. copper=..mm connected=0|1 drc=N secs=.. | on the board: ... secs=..
 ```
 
 and the step's own log grades the board each group hands on (`board_grade`:
 the group's ends left N open, its DRC, N walled on the board).
 
-`walled=` counts the arrays' other balls the step walled in (#1348): reachable
+Walled are the arrays' other balls the step walled in (#1348): reachable
 on the board as it came, and from nowhere once the locked lanes are laid, at
 the finest a later step draws (`_cage_rung`: the fab ladder's last via and
 clearance, and the track route.py's last retry ends at, the fab floor of the
@@ -762,7 +765,11 @@ of a pair among the nets a round follows only one that joined every net and
 broke no rule (`rounds_go_on`): where the pair router had no way for it
 route.py lays a pair as two nets, and what
 joins them against odds takes them apart, where the rung lays them side by
-side (`tests/test_622_walled_pad_routed.py` 6, 7). The board stands only
+side (`tests/test_622_walled_pad_routed.py` 6, 7). A small part's pad walled
+in on a pair's leg is the router's as well where a bus of the group has laid
+that leg: no pair is left to lay there, one short track is (1 there). For one
+such pad the router was not asked for seven nets left open beside it, and the
+group went two rungs down. The board stands only
 where it then grades clean by the step's own grade (nets open, violations,
 balls walled in, the pockets the router's routes fill); else what the two
 laid is thrown away and the escalation goes on from the lay. Either fault
@@ -774,6 +781,13 @@ out, none of them of a poured net, and route.py, given the pocket's nets
 together as the board stands, leaves one apart. Each of the pads has a way
 by itself, so the walls tests pass them; no repair answers the pocket, and
 the escalation is asked at once (15 and 16 there).
+**The pads' mask openings give way before the sizes do** (`_ladder`): the
+lanes keep out of the solder-mask opening of another net's pad as every step
+does (`py_router/mask_openings.py`, read through `board_rules.pad_ask`). An
+opening is no copper, so no net stays open for one and none is laid finer
+for one: where the openings of eight pads or more ask for more room than the
+clearance, the first rung is the group's own sizes with none of them kept
+(`tests/test_622_group_escalation.py` 21).
 **The router crosses the planes at the chain's price** (`router_args`):
 route.py is given every copper layer, an inner one carrying a pour at the
 price the chain's route steps give it after a bus step
@@ -1380,6 +1394,11 @@ cuts), which the lay after it reads. A group has one round.
   end on a via, the layers no part blocks so near before its exit that no via
   fits between (the plan's `end_layers`: the solve keeps that end off every
   other layer; none open, nothing is told).
+- **Four starts, side by side** (`lattice_group.Forks`): the ends are searched
+  from four orders of the lanes, each in a process of its own, and the best is
+  laid. One that ends by an error is named on the step's console, with what it
+  said last, and the best of the others is taken; only where every one fails
+  does the group end (`tests/test_622_group_one_queue.py` 11).
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test of the field as laid): the sites its lesson names are left to
   that pad's own net and the field is laid again, the search going on from
@@ -1467,14 +1486,15 @@ its straight start alone, on the pads' layer, and its front -- the way straight
 on to the boundary -- is kept from every other way's track on that layer and
 every other net's via, so the route joins it to the pads in front on its own
 layer. A via there took the room in front a neighbouring pin needed for its own.
-A rail's way out of a power net (`list_nets.power_net_evidence`) that the
-lattice laid on the pads' layer alone, with no via, and that ends short of its
-net's pads (farther than a track and a clearance from each) is planned as before
-but not drawn (`lattice_qfn.RAIL_VIA`, `QfnLanes.rail_stops`, `rails`'
-`stopped`): the run is left to the route and the planes, its pads bare, rather
-than parked in the room in front with nothing to drop to. A way that ends at its
-cap is drawn, and on a board with no copper layer between its outer two every
-rail's way is drawn (no inner plane for the bare pins to come to).
+A ground's way out that the lattice laid on the pads' layer alone, with no via,
+and that ends short of its net's pads (farther than a track and a clearance from
+each) is planned as before but not drawn (`lattice_qfn.RAIL_VIA`,
+`QfnLanes.rail_stops`, `rails`' `stopped`): the run is left to the route and the
+ground's pour, its pads bare, rather than parked in the room in front with
+nothing to drop to. Any other supply's way is drawn as far as it goes, for no
+pour comes to its pins. A way that ends at its cap is drawn, and on a board with
+no copper layer between its outer two every ground's way is drawn (no inner
+plane for the bare pins to come to).
 
 - **The plan's places** (`lattice_plan.plan`, `lattice_qfn.PLAN_TARGETS`). Before
   anything is laid, the order on each layer is planned from the destinations.

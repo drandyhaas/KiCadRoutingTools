@@ -352,25 +352,40 @@ class Pairs:
         ends, its places on the rims, the hands, what the single stretches cost)"""
         P, g = self.lanes[k], self.gap_of[k]
         sides = [end[0] for end in P.ends]
+        shut, g.shut = g.shut, g.shut and not bare          # (what no layer says of another: the ground's too, shut to the lanes for now or not -- its front shuts it below)
         rows = [sorted(set(p) & set(n)) for p, n in zip(g.rows(P), g.rows(P.leg))]
-        got = [[self.asked_end(end, L, L.net, w, bare, r) for end, w, r in zip(L.ends, P.walk, rows)] for L in (P, P.leg)]
+        g.shut = shut
+
+        def walks():
+            """(the legs each by itself, [end] what it takes to trace the two back walking together, [end] {hand: [row, edge point] the least they cost to there})"""
+            got, told, rims = [[self.asked_end(end, L, L.net, w, bare, r) for end, w, r in zip(L.ends, P.walk, rows)] for L in (P, P.leg)], [], []
+            for e, (s, W) in enumerate(zip(sides, P.walk)):
+                walked = W.settle(*((q[4], q[1], q[3]) for q in (got[0][e], got[1][e])), rows=rows[e])
+                told.append(W.take())
+                at = {}
+                for h, (q, _j) in W.rim.items():
+                    D = np.full((4, s.nl, s.ni, s.nj), SHUT)
+                    D[:, rows[e]] = np.stack(walked[h])
+                    a, b = W.edge // s.nj, W.edge % s.nj
+                    at[h] = D[np.maximum(q, 0), :, a, b].T
+                rims.append(at)
+            return got, told, rims
+        # (with nobody there both are the same all search long: what they cost to the edge is kept, and what was asked of a place to come out)
+        bare_ = self._bare.get((k, str(rows))) if bare else None
+        got, told, rims = walks() if bare_ is None else (None, None, bare_[0])
+        done = {} if bare_ is None else bare_[1]
+        if bare and bare_ is None:
+            self._bare[k, str(rows)] = rims, done
         st, under = ({}, {}) if bare else (self.standing(k), self.unders(k))
         passes = None if bare else lambda sh, at, line=None: self.beside(sh, [], k, at, line) + (self.meeting(k, line) if line is not None and self.several else 0.0)
         fN = g.ends(P.leg)
-        F, told = [], []
+        F = []
         for e, (s, W) in enumerate(zip(sides, P.walk)):
-            walked = W.settle(*((q[4], q[1], q[3]) for q in (got[0][e], got[1][e])), rows=rows[e])
-            told.append(W.take())
-            at, f = {}, np.stack([fN[e][L] for L in s.lay])
-            for h, (q, j) in W.rim.items():
-                D = np.full((4, s.nl, s.ni, s.nj), SHUT)
-                D[:, rows[e]] = np.stack(walked[h])
-                a, b = W.edge // s.nj, W.edge % s.nj
-                at[h] = np.where(q[None] >= 0, np.minimum(D[np.maximum(q, 0), :, a, b].T + f[:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT)
-            F.append(at)
+            f = np.stack([fN[e][L] for L in s.lay])
+            F.append({h: np.where(q[None] >= 0, np.minimum(rims[e][h] + f[:, np.maximum(j, 0)] + W.far[np.maximum(q, 0)], SHUT), SHUT) for h, (q, j) in W.rim.items()})
         C = g.choice(P, st, under, passes, None if bare else self.at_least(k))
         hands = {hs: C.put(F[0][hs[0]], F[1][hs[1]], cross=hs[0] != hs[1], mate=[W.rim[h][1] for W, h in zip(P.walk, hs)]) for hs in ((1, 1), (-1, -1), (1, -1), (-1, 1))}
-        got_, done, kept = {}, {}, (Kept(), Kept())
+        got_, seen, kept = {}, set(), (Kept(), Kept())
         while True:             # (every question makes one place at one end dearer or answers: there are so many and no more)
             best = None
             for hs, h in hands.items():
@@ -387,8 +402,12 @@ class Pairs:
             for e, i in ((0, a), (1, b)):
                 r = sides[e].row[kind[e]]
                 key = e, r, i, hs[e]
-                if key not in done:
-                    done[key] = self.together(sides[e], P.walk[e], got[0][e], got[1][e], told[e], r, i, hs[e], kept[e])
+                if key not in seen:
+                    seen.add(key)
+                    if key not in done:
+                        if got is None:
+                            got, told, _rims = walks()
+                        done[key] = self.together(sides[e], P.walk[e], got[0][e], got[1][e], told[e], r, i, hs[e], kept[e])
                     if done[key][0] > 1e-9:
                         for h in hands:
                             if h[e] == hs[e]:
@@ -438,11 +457,13 @@ class Pairs:
         return *out, got
 
     def held_to(self, s, q, pts, v, r):
-        """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself"""
+        """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself -- but from none in the middle of a long
+        first step out of its ball (one_sides.starts): that step is one piece, its copper and its price asked for whole"""
         D = q[8] if len(q) > 6 else q[4]
-        k = max((k for k, x in enumerate(pts) if x == (0, v)), default=0) if r else 0
+        k, first = max((k for k, x in enumerate(pts) if x == (0, v)), default=0) if r else 0, self.begun(pts, q[0])
+        within = range(1, len(first[2]) if first else 1)
         # (of two ways on as cheap the one that leaves later: along the copper that stands)
-        seeds = {c: float(D[a][c]) - 1e-4 * n for n, (a, c) in enumerate(pts[k:]) if a == r and D[a][c] < NONE}
+        seeds = {c: float(D[a][c]) - 1e-4 * n for n, (a, c) in enumerate(pts[k:]) if a == r and D[a][c] < NONE and k + n not in within}
         E = np.full_like(D, SHUT)
         E[r] = s.through(seeds, r, q[5], q[3])
         return [*q[:4], E, q[5], seeds, (list(pts), v), D]

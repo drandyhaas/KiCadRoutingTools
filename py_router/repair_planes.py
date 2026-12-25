@@ -588,7 +588,8 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                     else:
                         keep_segs.append(s)
                 for v in rvias:
-                    vd = {'x': v.x, 'y': v.y, 'size': v.size}
+                    vd = {'x': v.x, 'y': v.y, 'size': v.size,
+                          'drill': v.drill}
                     if _restored_piece_collides(None, vd, new_vias, new_segs,
                                                 via_size, clr, config=tap_config,
                                                 piece_net=blocker,
@@ -3117,7 +3118,8 @@ def _repair_planes_all(
                     _cli = find_kicad_cli()
                     if not _cli:
                         return False
-                    _links = kicad_unconnected(_tmp.name, _cli)
+                    _links = kicad_unconnected(_tmp.name, _cli,
+                                               project_from=input_file)
                 try:
                     os.unlink(_tmp.name)
                 except OSError:

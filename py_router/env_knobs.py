@@ -474,8 +474,6 @@ def refresh() -> None:
     # change)", and that screen has not run on main's corpus. KICAD_POCKET_RIP=1
     # arms it for the A/B.
     g['POCKET_RIP'] = _opt_in('KICAD_POCKET_RIP')
-    g['BUS_CORRIDOR_PROBE_VIA_MULT'] = _f('KICAD_BUS_CORRIDOR_PROBE_VIA_MULT', 20.0)
-    g['BUS_MAX_CORRIDOR_LAYER_CHANGES'] = _i('KICAD_BUS_MAX_CORRIDOR_LAYER_CHANGES', 1)
     g['TAP_RELOCATION_MAX'] = _i('KICAD_TAP_RELOCATION_MAX', 2)
     g['SEAM_SE_RATIO'] = _f('KICAD_SEAM_SE_RATIO', 1.3)
     g['SEAM_SE_MAX'] = _i('KICAD_SEAM_SE_MAX', 16)
@@ -562,8 +560,7 @@ def refresh() -> None:
         'file': _s('KICAD_GLOBAL_PLAN_FILE', ''),
         # THE NET'S OWN WAY IN THE PLAN AS ITS LANE (global_plan.plan_lane_path, lane_price): what a step off it costs
         # the net, in steps on the lane (0 = the plan's ways are no lanes). Free within lane_free mm of the way on the
-        # way's layer there, the price rising over lane_ramp mm to the full one. A bus's corridor is priced the same
-        # way, at routing_defaults.LANE_COST where this is 0.
+        # way's layer there, the price rising over lane_ramp mm to the full one.
         'lane_cost': _f('KICAD_GLOBAL_PLAN_LANE_COST', 0.0),
         'lane_free': _f('KICAD_GLOBAL_PLAN_LANE_FREE', 0.2),
         'lane_ramp': _f('KICAD_GLOBAL_PLAN_LANE_RAMP', 1.0),
@@ -660,7 +657,6 @@ def refresh() -> None:
     # --- strings -------------------------------------------------------------
     g['HYBRID_LEG_DEBUG'] = _s('KICAD_HYBRID_LEG_DEBUG')   # truthy; '2' = verbose
     g['LEDGER_TRACE'] = _s('KICAD_LEDGER_TRACE')
-    g['STOP_AFTER'] = _s('KICAD_STOP_AFTER')
     g['STOP_FILE'] = _s('KICAD_STOP_FILE')
     g['DUMP_BATCH_KWARGS'] = _s('KICAD_DUMP_BATCH_KWARGS')  # dump file path
     # raw override for underpad outer-ring count ('' = keep the caller's

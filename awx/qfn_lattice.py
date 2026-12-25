@@ -125,7 +125,7 @@ def draw(Q, rules, cu):
         if r is None:
             continue
         if Q.rail_stops(nm_):
-            continue            # (a power rail's way with no via, short of its net's pads, stops at its pad: RAIL_VIA)
+            continue            # (a ground's way with no via, short of its net's pads, stops at its pad: RAIL_VIA)
         pts = [(L, R.xy(p)) for L, p in r['pts']]
         st = R.pad_stub(pad_)
         if st is not None:

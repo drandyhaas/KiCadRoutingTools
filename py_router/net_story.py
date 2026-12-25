@@ -1,13 +1,13 @@
 """Per-net routing "story" dump (KICAD_NET_STORY=1).
 
 One JSON file per routing run telling the complete journey of every net:
-its bus membership and corridor, its place in the routing order, every
+its place in the routing order, every
 recorded event (initial route, failures with named blockers, who ripped
 it and when, reroutes, rescue rungs fired), its multipoint edge structure
 and Phase-3 tap outcomes, and the costs it paid (iterations, length,
 vias, per-layer copper). Assembled at end of run from state the engine
-already tracks -- state.net_history (record_net_event), routed_results,
-the bus maps -- plus a few story-only recordings added for this dump.
+already tracks -- state.net_history (record_net_event), routed_results --
+plus a few story-only recordings added for this dump.
 
 Enable with KICAD_NET_STORY=1; batch_route writes
 <output_basename>_netstory.json next to the output board. The dump is
@@ -67,37 +67,14 @@ def dump_net_story(state, output_file: str) -> str:
         'board': output_file,
         'nets': {},
         # Whole-run context the per-net entries reference
-        'bus_groups': {},
         'phase3_order': [nm for nm in getattr(state, 'story_phase3_order', [])],
     }
 
-    b2g = getattr(state, 'bus_net_to_group', None) or {}
-    corridors = getattr(state, 'bus_corridors', None) or {}
-    for nid, bg in b2g.items():
-        gname = bg.name
-        if gname not in story['bus_groups']:
-            story['bus_groups'][gname] = {
-                'members_in_physical_order': [
-                    _net_name(pcb_data, m) for m in bg.net_ids],
-                'clique_endpoint': getattr(bg, 'clique_endpoint', None),
-                'corridor_planned': gname in corridors,
-                'corridor_points': len(corridors.get(gname, [])),
-            }
-
     all_ids = set(getattr(state, 'net_history', {}) or {})
     all_ids |= set(getattr(state, 'routed_results', {}) or {})
-    all_ids |= set(b2g)
 
     for nid in sorted(all_ids):
         entry: Dict[str, Any] = {'net_id': nid}
-        if nid in b2g:
-            bg = b2g[nid]
-            entry['bus'] = {
-                'group': bg.name,
-                'position': (bg.net_ids.index(nid)
-                             if nid in bg.net_ids else None),
-                'corridor_planned': bg.name in corridors,
-            }
         events = (getattr(state, 'net_history', {}) or {}).get(nid, [])
         entry['events'] = [
             {'seq': e.get('sequence'), 'event': e.get('event'),

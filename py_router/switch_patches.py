@@ -145,6 +145,7 @@ def _others(pcb, layer, net_id, window, clearance, classes):
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
     from kicad_parser import pad_drill_capsule
+    from mask_openings import pad_asks
     from paste_apertures import pad_on_copper_side
     from geometry_utils import pad_copper_shape, shape_geom
     own = classes.get(net_id, 0.0)
@@ -165,7 +166,7 @@ def _others(pcb, layer, net_id, window, clearance, classes):
                 if r > 0:
                     take(LineString([(x1, y1), (x2 + 1e-6, y2)]).buffer(r), gap(0))
             elif p.net_id != net_id and pad_on_copper_side(p, layer):
-                take(shape_geom(*pad_copper_shape(p)), gap(p.net_id, getattr(p, 'local_clearance', 0.0)))
+                take(shape_geom(*pad_copper_shape(p)), gap(p.net_id, pad_asks(p, layer)))
     for v in pcb.vias:
         if v.net_id != net_id and via_on_layer(v, layer) and not far(v.x, v.y, v.x, v.y, v.size / 2 + gap(v.net_id)):
             take(Point(v.x, v.y).buffer(v.size / 2), gap(v.net_id))

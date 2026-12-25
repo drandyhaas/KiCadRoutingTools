@@ -61,6 +61,7 @@ import time
 from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
+import mask_openings
 import routing_defaults as defaults
 from geometry_utils import UnionFind
 from routing_state import record_net_event
@@ -1391,6 +1392,18 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
 # round the way, under it or about it. (Measured on an exchange of seven nets: 1.5 a net, vias and length together.)
 GIVE_WAY_VIAS = 1.0
 _VIA_TIMES = 1000          # (the multiplier of a via's own price below: a track over the same cell pays 1/1000 of it)
+
+
+def attempt_edge_at_last(pcb_data, net_id, gap, config, net_clearances, **kw):
+    """`_attempt_edge` for a caller with no later question to ask: where no way
+    keeps off the mask openings of the other nets' pads, once more without them
+    (mask_openings). Returns (result, cfg_used, whether it took the second)"""
+    got = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, **kw)
+    if got[0] is not None or not mask_openings.bind(pcb_data, config):
+        return (*got, False)
+    with mask_openings.lifted(pcb_data):
+        got = _attempt_edge(pcb_data, net_id, gap, config, net_clearances, **kw)
+    return (*got, got[0] is not None)
 
 
 def _price_lifted(obstacles, cfg, net_id, lifted, window):
@@ -2865,6 +2878,11 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                                    single_ended_nets)
     if not candidates:
         return None
+    # LAST OF ALL (ask 3) a gap is asked without the mask openings of the other
+    # nets' pads: they are no copper, no net stays open for one, and their room
+    # is still free, for every other net keeps off it (mask_openings). The run
+    # names the nets that went through one.
+    last_ask = 3 if mask_openings.bind(pcb_data, config) else 2
 
     print(f"\nPer-net fine-parameter rescue (#331/#371): "
           f"{len(candidates)} candidate net(s)")
@@ -3285,7 +3303,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
         used_widths = []
         stepped_vias = []   # (via the edge's rung drew, vias it shipped)
         notes = []          # the below-nominal clearances the kept gaps routed at
-        seen = {}           # gap key -> the asks it had in vain (1-3), or 'undone' (a way that joined nothing)
+        seen = {}           # gap key -> the asks it had in vain (1-4), or 'undone' (a way that joined nothing)
         # A FAR WAY IS KEPT ONLY WHERE IT CLOSES ITS NET. Its own window bounds
         # the ground a gap's way takes; a far way -- the far window's, or a
         # move's -- takes ground well past its gap, where the ways of other
@@ -3331,7 +3349,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     break
                 # (the far ways' turn: each gap asked from the ask after the
                 # last it had in vain)
-                turn = 2
+                turn = last_ask
                 failed_gaps = {k for k, v in seen.items() if v == 'undone'}
                 continue
             gaps.sort(key=lambda g: g[1][0])
@@ -3387,18 +3405,25 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                                                      net_clearances,
                                                      island_points=_isl, stats=_gst,
                                                      fit_gap=True)
-                    if result is not None:
-                        poured = {n: _net_component_info(pcb_data, n)[0]
-                                  for n in _pour_nets_reached(
-                                      pcb_data, net_id, result['new_segments'],
-                                      result.get('new_vias') or [])}
-                else:
+                elif ask == 2:
                     # No way in either window: where another net's route of
                     # this run takes the only one, a transaction moves it
                     # (_exchange_gap, which checks the pours itself).
                     exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
                     if exch is not None:
                         result, used_cfg, moved = exch
+                else:
+                    with mask_openings.lifted(pcb_data):
+                        for _far in (False, True):
+                            if result is None:
+                                result, used_cfg = _attempt_edge(
+                                    pcb_data, net_id, gap, config, net_clearances,
+                                    island_points=_isl, stats=_gst, fit_gap=_far)
+                if ask in (1, 3) and result is not None:
+                    poured = {n: _net_component_info(pcb_data, n)[0]
+                              for n in _pour_nets_reached(
+                                  pcb_data, net_id, result['new_segments'],
+                                  result.get('new_vias') or [])}
                 if result is None:
                     ask += 1
                     seen[key] = ask

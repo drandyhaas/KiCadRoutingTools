@@ -273,6 +273,7 @@ and for none of the polarity or graze codes.
 | `no-route` | Failed with no iterations and no blocked cells. An **intra-pair clearance** rejection reports this code too (no code of its own): P and N would sit closer than the clearance between them, after necking; the step's log says `intra-pair clearance` | For intra-pair: the terminal's geometry (its pads or fanout stubs), not a smaller gap, which is floored at the clearance |
 | `endpoint-resolution-failure` | The router found no usable endpoints for the pair | Check that the pair's pads (or fanout stubs) exist on the routed `--layers` |
 | `ripped-not-restored` (stage `casualty-reconcile`) | Another pair's route ripped it, and neither its reroute nor its restore landed (`casualty`) | Re-run route_diff on this pair alone (`--nets P N`) |
+| `shuts-others-in` (stage `give-way`, `outcome` `deferred`) | The pair was laid coupled and taken up again at the end of the step: it kept the nets of `blocking_nets` from the only way they have past what no later step moves, and they would have shipped open | None needed: its two nets route single-ended. To keep it coupled as well, give those nets another way (a fanout, a layer, more room between the parts) and re-run the pair step |
 | `fanout-self-overlap` (`outcome` `skipped`) | The fanout's stubs overlap themselves (#242) | Fix the fanout, then re-run the pair step |
 
 ## Step 4: Output the Retry Command

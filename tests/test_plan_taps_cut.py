@@ -36,6 +36,9 @@ process on the parsed board. The controls plan the nets alone (KICAD_PLAN_TAPS=0
    sliver one pad stands over): it is asked no join -- its pad is its net's own search's, as before. A join asked
    for every such sliver laid one of thirty-five millimetres for a gap of four, across the one corridor of a net
    the plan does not see.
+9. THE JOINS FOLLOW ONE ANOTHER: a pour two tracks part in three, one piece behind the other. The near one is joined to
+   the main body, the far one to the near one, not over it to the main body.
+10. A step whose nets ALL have a pour is planned too: its pads get their vias by the plan, two that stand together one.
 """
 import contextlib
 import io
@@ -306,6 +309,26 @@ with tempfile.TemporaryDirectory() as td:
     check('8. ...and the third piece, one pad standing in it, is asked none: a sliver was never the pour\'s own ground',
           join == ['R at R1.1 piece'] and not any('X1' in ln for ln in said8),
           f'{join}' + ('' if join == ['R at R1.1 piece'] else ' -- a join is asked for a sliver one pad stands over'))
+
+    # ---- 9. three pieces one behind the other
+    pads_ = [(ref, x, y, 'R', 'th', 0.8, 0.8) for ref, x in (('L', 4.0), ('M', 11.0), ('Q', 17.0)) for ref, y in ((ref + '1', 5.0), (ref + '2', 8.0))]
+    pads_ += [('WP', 18.5, 18.5, 'W', 'F.Cu', 0.4, 0.4), ('S1', 3.0, 16.0, 'S', 'F.Cu', 0.4, 0.4), ('S2', 6.0, 16.0, 'S', 'F.Cu', 0.4, 0.4),
+              ('T1', 3.0, 3.0, 'T', 'F.Cu', 0.4, 0.4), ('T2', 6.0, 3.0, 'T', 'F.Cu', 0.4, 0.4)]
+    p9 = os.path.join(td, 'three_pieces.kicad_pcb')
+    write_board(p9, pads_, [('R', 'In1.Cu', FULL)], tracks=[('W', 'In1.Cu', x, 0.5, x, 19.5, 0.3) for x in (8.0, 14.0)])
+    taps, routes, lines = plan(p9, ['S', 'T'])
+    mm = {k: sum(dist(s[:2], s[2:4]) for s in tr) for k, (tr, _v) in taps.items()}
+    left = {k: min([min(s[0], s[2]) for s in tr] or [99]) for k, (tr, _v) in taps.items()}
+    check('9. the near piece is joined to the main body, the far one to the near one', sorted(taps) == ['R at M1.1 piece', 'R at Q1.1 piece']
+          and left['R at M1.1 piece'] < 8.0 < left['R at Q1.1 piece'] and max(mm.values()) < 8.0, f'{mm}, their left ends at x {left}')
+
+    # ---- 10. a step with no net but poured ones
+    p10 = os.path.join(td, 'poured_alone.kicad_pcb')
+    write_board(p10, [('C1', 9.6, 10.0, 'R', 'F.Cu', 0.4, 0.4), ('C2', 10.4, 10.0, 'R', 'F.Cu', 0.4, 0.4), ('C3', 15.0, 5.0, 'R', 'F.Cu', 0.4, 0.4)], [('R', 'In1.Cu', FULL)])
+    taps, routes, lines = plan(p10, ['R'])
+    vias = {v for _t, vs in taps.values() for v in vs}
+    check('10. every net has a pour: the pads get their vias by the plan, two that stand together one', sorted(taps) == ['R at C1.1', 'R at C2.1', 'R at C3.1']
+          and len(vias) == 2 and not routes, f'{taps}; ' + '; '.join(lines))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -432,7 +432,7 @@ def _kicad_grade(pcb, clearance, baseline=None):
     _none = {"kicad_drc": None, "kicad_only": None, "checkdrc_only": None,
              "kicad_connection_width": None, "checkdrc_reconciled": None,
              "checkdrc_preexisting": None, "drc_keepout": None,
-             "left_out": None}
+             "mask_openings": None, "left_out": None}
     try:
         sys.path.insert(0, str(REPO / "tests" / "stress"))
         from kicad_drc_compare import KICAD_CLI, compare_board_data
@@ -467,6 +467,10 @@ def _kicad_grade(pcb, clearance, baseline=None):
                 # it (one arm after another shipped a track through a part's
                 # no-tracks area at drc_real 0).
                 "drc_keepout": (data.get("keepout") or {}).get("check_drc"),
+                # tracks and vias in the mask opening of another net's pad, on
+                # both sides (KiCad: part of its solder_mask_bridge): in no
+                # count above
+                "mask_openings": data.get("mask_openings"),
                 "left_out": {
                     "kicad": data.get("kicad_unclassified_new") or {},
                     "check_drc": data.get("checkdrc_left_out") or {},

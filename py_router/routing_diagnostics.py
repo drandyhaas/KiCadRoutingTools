@@ -520,6 +520,10 @@ def off_grid_lever(pcb_data, net_id, config, name=None) -> str:
             f"not move them.")
 
 
+#: How many of the names of `preexisting_blocker_hint` are walls the search ran into; after them come the nets near the net's ends.
+WALLS_NAMED = 6
+
+
 def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
                               routed_net_ids=(), rip_existing_names=None,
                               return_names=False, anchors=None):
@@ -597,7 +601,7 @@ def preexisting_blocker_hint(blocked_cells, config, pcb_data, net_id,
             continue
         tally = None
         for _ in range(8):
-            if len(names) >= 6:
+            if len(names) >= WALLS_NAMED:
                 break
             if tally is None:
                 tally = frontier_block_counts(cell_set, pcb_data, config,

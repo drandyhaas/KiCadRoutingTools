@@ -97,10 +97,10 @@ def summary_grade(out):
     for b in s.get('buses') or []:
         g = b.get('grade') or ''
         on = g.split('| on the board:', 1)[-1]
-        nums = {k: v for k, v in re.findall(r'(lanes|vias|copper|connected|drc|walled)=(\S+)', on)}
+        nums = {k: v for k, v in re.findall(r'(lanes|vias|copper|connected|drc)=(\S+)', on)}
         lanes = re.search(r'lanes=(\S+)', g)
         buses.append((f"{b['src']}:{b['dest']}", lanes.group(1) if lanes else None,
-                      {k: nums.get(k) for k in ('vias', 'copper', 'connected', 'drc', 'walled')}))
+                      {k: nums.get(k) for k in ('vias', 'copper', 'connected', 'drc')}))
     gj = json.load(open(b['group'], encoding='utf-8')).get('grade') if s.get('buses') else None
     group = (len(gj['open']), gj['drc']['n'], len(gj['walled']['walled'])) if gj else None
     return s.get('exit'), buses, group
@@ -311,7 +311,7 @@ def main():
         check("Apply is armed", tab.apply_btn.IsEnabled())
         gui_sum = summary_grade(tab.output)
         print(f"  tab: {gui_secs:.0f} s, status {gui_sum[0]}, buses {gui_sum[1]}, group {gui_sum[2]}", flush=True)
-        check("the step's own grade is the CLI run's (status, each bus's lanes/vias/copper/connected/drc/walled, "
+        check("the step's own grade is the CLI run's (status, each bus's lanes/vias/copper/connected/drc, "
               "the group's open/drc/walled)", gui_sum == cli_sum, f"tab {gui_sum} cli {cli_sum}")
         cli_g, gui_g = grade(cli_out), grade(tab.output)
         print(f"  check_connected / check_drc: CLI {len(cli_g[0])} issue(s), {cli_g[1]} DRC; "

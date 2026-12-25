@@ -178,6 +178,13 @@ class Spine:
         s, o = self.project(np.array([p[0]]), np.array([p[1]]))
         return float(s[0]), float(o[0])
 
+    def boxes(self, rects) -> List[Tuple[float, float, float, float]]:
+        """[(s from, s to, o from, o to)] the box in this frame of every board box (x0, y0, x1, y1, ...): of its four corners, those of
+        all of them projected at once (a field's tracks are thousands of boxes, and a call for each corner costs by the call)"""
+        R = np.array([r[:4] for r in rects], dtype=float).reshape(-1, 4)
+        s, o = self.project(R[:, [0, 0, 2, 2]], R[:, [1, 3, 1, 3]])
+        return list(zip(s.min(1).tolist(), s.max(1).tolist(), o.min(1).tolist(), o.max(1).tolist()))
+
     def lane_line(self, so: Sequence[Tuple[float, float]], fixed=()) -> List[Tuple[float, float, float]]:
         """Board polyline of a lane given by its COLUMN points so [(s, o)], s increasing: [(x, y, s)], each column on
         its own leg, and at each corner of the spine the lane's two legs MEET: a lane on the corner's outer side at the
@@ -457,6 +464,38 @@ def rows_met(met, near):
         if len(row) > 1:
             rows.append(sorted(row))
     return rows
+
+
+def gap_pairs(box, who, win, across):
+    """THE PAIRS OF ISLANDS WITH A GAP BETWEEN THEM THAT LANES MAY BE TOLD TO PASS (whole_geo's static sides): [(a, b)] in the islands' order. `box`
+    {island: (from, to along the lanes, from, to across them)}. Two stand so ACROSS the lanes (`across`), one above the other: their spans along
+    the lanes overlap, b is above a by their middles (two discs side by side, slanted to the frame, have boxes that overlap across where the
+    copper leaves a gap) and its low side less than `win` past a's high one; or ALONG them, b beginning after a ends, less than `win` on, their
+    boxes overlapping across. No third island stands between the two.
+    ONLY OF TWO THAT SOME LANE MEETS BOTH (`who` {island: the lanes that meet it}): a gap is asked what it holds of the lanes told to pass between
+    its two islands, and no lane that does not meet both of them ever is. Every pair measured, a field's thousands of pieces were millions of
+    pairs, most of the time a bus's geometry took, for a few hundred gaps a lane was at"""
+    at = list(box)
+    B = np.array([box[i][:4] for i in at], dtype=float).reshape(-1, 4).T
+    (u0, u1), (v0, v1) = (B[:2], B[2:]) if across else (B[2:], B[:2])       # (u: the way both must stand in; v: from the one to the other)
+    on = {}
+    for k, i in enumerate(at):
+        for n in who.get(i, ()):
+            on.setdefault(n, []).append(k)
+    out = []
+    for k, i in enumerate(at):
+        pair = np.zeros(len(at), dtype=bool)
+        for n in who.get(i, ()):
+            pair[on[n]] = True
+        pair &= np.minimum(u1, u1[k]) > np.maximum(u0, u0[k])
+        pair &= (v0 - v1[k] < win) & (v0 + v1 > v0[k] + v1[k] if across else v0 > v1[k])
+        pair[k] = False
+        for j in np.flatnonzero(pair):
+            third = ((u0 < min(u1[k], u1[j])) & (u1 > max(u0[k], u0[j])) & (v0 >= v1[k] - 1e-9) & (v1 <= v0[j] + 1e-9))
+            third[k] = third[j] = False
+            if not third.any():
+                out.append((i, at[j]))
+    return out
 
 
 def push_along(along, lanes, side, order, cost, barred, holds, pushed, rounds=50):

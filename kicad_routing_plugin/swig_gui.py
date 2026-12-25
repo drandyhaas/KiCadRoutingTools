@@ -1327,11 +1327,10 @@ class RoutingDialog(wx.Dialog):
 
         # Ordering strategy
         grid.Add(wx.StaticText(parent, label="Ordering Strategy:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.ordering_strategy = wx.Choice(parent, choices=["mps", "inside_out", "original", "bus"])
+        self.ordering_strategy = wx.Choice(parent, choices=["mps", "inside_out", "original"])
         self.ordering_strategy.SetSelection(0)
         self.ordering_strategy.SetToolTip("Net ordering strategy: mps (minimum planar subset), "
-                                          "inside_out, original order, or bus (detected bus groups "
-                                          "first, members middle-out, rest by mps)")
+                                          "inside_out, or original order")
         grid.Add(self.ordering_strategy, 0, wx.EXPAND)
 
         # Direction dropdown
@@ -1581,7 +1580,8 @@ class RoutingDialog(wx.Dialog):
         self.mask_keepouts.SetValue(defaults.MASK_KEEPOUTS)
         self.mask_keepouts.SetToolTip(
             "Keep new copper out from under F.Mask/B.Mask graphics and footprint mask "
-            "shapes on the same side (pad openings excepted). On by default; the artwork "
+            "shapes on the same side (pad openings excepted), and out of the mask openings "
+            "of other nets' pads where a net has another way. On by default; the artwork "
             "is read from the saved board file.")
         options_inner.Add(self.mask_keepouts, 0, wx.ALL, 3)
 
@@ -1903,36 +1903,6 @@ class RoutingDialog(wx.Dialog):
         self.mps_segment_intersection = wx.CheckBox(options_scroll, label="MPS segment intersection")
         self.mps_segment_intersection.SetToolTip("Force MPS to use segment intersection for crossing detection")
         options_inner.Add(self.mps_segment_intersection, 0, wx.ALL, 3)
-
-        options_inner.AddSpacer(10)
-
-        # Bus routing options
-        bus_label = wx.StaticText(options_scroll, label="Bus Routing:")
-        bus_label.SetFont(bus_label.GetFont().Bold())
-        options_inner.Add(bus_label, 0, wx.LEFT | wx.TOP, 3)
-
-        self.bus_enabled = wx.CheckBox(options_scroll, label="Enable bus routing")
-        self.bus_enabled.SetToolTip("Auto-detect and route parallel groups of nets together")
-        options_inner.Add(self.bus_enabled, 0, wx.ALL, 3)
-
-        bus_detect_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        bus_detect_sizer.Add(wx.StaticText(options_scroll, label="Detection radius:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
-        r = defaults.PARAM_RANGES['bus_detection_radius']
-        self.bus_detection_radius = wx.SpinCtrlDouble(options_scroll, min=r['min'], max=r['max'],
-                                                       initial=defaults.BUS_DETECTION_RADIUS, inc=r['inc'])
-        self.bus_detection_radius.SetDigits(r['digits'])
-        self.bus_detection_radius.SetToolTip("Max endpoint distance to form bus group (mm)")
-        bus_detect_sizer.Add(self.bus_detection_radius, 1, wx.EXPAND)
-        options_inner.Add(bus_detect_sizer, 0, wx.EXPAND | wx.ALL, 3)
-
-        bus_min_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        bus_min_sizer.Add(wx.StaticText(options_scroll, label="Min nets:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
-        r = defaults.PARAM_RANGES['bus_min_nets']
-        self.bus_min_nets = wx.SpinCtrl(options_scroll, min=r['min'], max=r['max'],
-                                         initial=defaults.BUS_MIN_NETS)
-        self.bus_min_nets.SetToolTip("Minimum number of nets to form a bus group")
-        bus_min_sizer.Add(self.bus_min_nets, 1, wx.EXPAND)
-        options_inner.Add(bus_min_sizer, 0, wx.EXPAND | wx.ALL, 3)
 
         options_inner.AddSpacer(10)
 
@@ -2499,7 +2469,7 @@ class RoutingDialog(wx.Dialog):
             closure used to hand-maintain a ~30-key subset that had fallen 53
             keys behind _build_routing_config: 25 same-named controls (crossing
             penalty, the MPS ordering toggles, proximity/attraction costs,
-            length/time-match tolerances, bus routing, ...) plus a dozen more
+            length/time-match tolerances, ...) plus a dozen more
             behind differently-named controls (keepout, length_match_groups,
             time_matching, schematic_dir, direction, swappable nets, ...) were
             silently ignored for diff pairs while route_diff.py passed all of
@@ -3310,9 +3280,6 @@ class RoutingDialog(wx.Dialog):
         self.class_track_widths.SetValue(False)
         self.smoothing.SetValue(True)
         self.mps_segment_intersection.SetValue(False)
-        self.bus_enabled.SetValue(False)
-        self.bus_detection_radius.SetValue(defaults.BUS_DETECTION_RADIUS)
-        self.bus_min_nets.SetValue(defaults.BUS_MIN_NETS)
         self.no_crossing_layer_check.SetValue(False)
         self.can_swap_to_top.SetValue(False)  # match creation default + CLI/engine (off)
         self.crossing_penalty.SetValue(defaults.CROSSING_PENALTY)
@@ -3739,10 +3706,6 @@ class RoutingDialog(wx.Dialog):
             'smoothing': self.smoothing.GetValue(),
             'force_reroute': self.force_reroute.GetValue(),
             'mps_segment_intersection': self.mps_segment_intersection.GetValue(),
-            # Bus routing options
-            'bus_enabled': self.bus_enabled.GetValue(),
-            'bus_detection_radius': self.bus_detection_radius.GetValue(),
-            'bus_min_nets': self.bus_min_nets.GetValue(),
             # Crossing/swap options
             'no_crossing_layer_check': self.no_crossing_layer_check.GetValue(),
             'can_swap_to_top_layer': self.can_swap_to_top.GetValue(),
@@ -4301,9 +4264,6 @@ class RoutingDialog(wx.Dialog):
                     class_track_widths=config.get('class_track_widths', False),
                     smoothing=config.get('smoothing', True),
                     mps_segment_intersection=config.get('mps_segment_intersection', False),
-                    bus_enabled=config.get('bus_enabled', False),
-                    bus_detection_radius=config.get('bus_detection_radius', 5.0),
-                    bus_min_nets=config.get('bus_min_nets', 2),
                     guide_corridor_enabled=config.get('guide_corridor_enabled', False),
                     guide_corridor_layer=config.get('guide_corridor_layer', 'User.1'),
                     guide_corridor_spacing=config.get('guide_corridor_spacing', 0.0),

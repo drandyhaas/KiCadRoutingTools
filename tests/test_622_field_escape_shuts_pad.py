@@ -42,7 +42,7 @@ from kicad_parser import parse_kicad_pcb  # noqa: E402
 BAD, N = [], [0]
 PITCH, SITE = 0.5, 0.25
 X0, Y0 = 20.0, 20.0             # (the site the pads are laid out from: between four balls, amid the array)
-NETS = ['', 'B0', 'VX', 'E']
+NETS = ['', 'B0', 'VX', 'E', 'G']   # (G: one more ball inside the array on a net, by which it is a ball array)
 
 
 def check(what, ok, got=None):
@@ -86,7 +86,7 @@ def board(kind, escape=True, field=True, poured=True):
     for i in range(12):
         for j in range(12):
             x, y = SITE + PITCH * (i - 6), SITE + PITCH * (j - 6)
-            net = 3 if (round(x, 3), round(y, 3)) == ball else 1 if (i, j) == (0, 0) else 0
+            net = 3 if (round(x, 3), round(y, 3)) == ball else {(0, 0): 1, (9, 9): 4}.get((i, j), 0)
             balls.append(pad(f'{"ABCDEFGHJKLM"[j]}{i + 1}', x, y, net, 'U1', sx=0.23, sy=0.23, shape='circle'))
     items = [footprint('U1', X0, Y0, balls),
              footprint('C1', X0, Y0 + dy, [pad('1', 0, 0, 2, 'C1', 'B.Cu'), pad('2', 0, 0.68, 0, 'C1', 'B.Cu')],

@@ -324,11 +324,6 @@ _PARAM_CONTROL_ALIASES = {
     'fab_overrides': 'fab_overrides_path',
     # #856: the opt-in severity relaxation checkbox (Options tab).
     'relax_drc_severities': 'relax_drc_severities_check',
-    # route.py --bus: plans converted BEFORE manifest_to_plan mapped it carry
-    # the fallthrough name `bus`; the control is the Advanced-options checkbox
-    # bus_enabled. New conversions emit bus_enabled directly (same shape as
-    # #237's fab_overrides above).
-    'bus': 'bus_enabled',
     # The same shape for more route.py flags, found by the parity gate's
     # route.py flag enumeration: the flag's name is not its control's name.
     'can_swap_to_top_layer': 'can_swap_to_top',

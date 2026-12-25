@@ -775,7 +775,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [Net Ordering](docs/net-ordering.md) | MPS algorithm, inside-out ordering, strategy comparison |
 | [Rip-Up and Reroute](docs/rip-up-reroute.md) | Blocking analysis, progressive N+1 escalation, reroute loop |
 | [Length Matching](docs/length-matching.md) | Trombone meanders, via barrel lengths, DDR auto-grouping, time matching |
-| [Bus Routing](docs/bus-routing.md) | Bus detection and filter, corridor planning, middle-out ordering, corridor attraction; the topo bus step |
+| [Bus Routing](docs/bus-routing.md) | The topo bus step: which nets are a bus, how it is planned and laid, what it hands on, the Bus tab |
 | [Guide Corridor](docs/configuration.md#guide-corridor-options-preferred-route) | User-layer guide paths, waypoints, best-effort following |
 | [Power/Ground Planes](docs/route-plane.md) | Copper zones with automatic via placement |
 | [Utilities](docs/utilities.md) | Every checker (DRC, connectivity, completion, hygiene, pads), the fanout generators, placement tools, renderers, the DRC-settings fixer |
@@ -1006,7 +1006,6 @@ One-line summaries below (all of these modules live in `py_router/`); the
 | `net_ordering.py` | MPS, inside-out, and original net ordering strategies |
 | `net_queries.py` | Net queries (diff pair detection, MPS ordering, power net detection, chip pad positions) |
 | `connectivity.py` | Stub endpoints, connected groups, multi-point net detection, MST edges |
-| `bus_detection.py` / `bus_corridor.py` | Bus groups of nets with clustered endpoints, and one planned centerline per bus (`--bus`) |
 | `diff_xnet.py` | AC-coupled differential pairs (XNets) through series caps (#196) |
 
 Key functions in `net_queries.py`:

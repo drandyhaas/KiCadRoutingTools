@@ -143,7 +143,10 @@ def analyze_pad(pad: Pad, layout: QFNLayout) -> PadInfo:
     center. Using the pad's lead direction (rather than the bbox-edge normal)
     makes the escape correct for footprints whose pads are not perpendicular to
     their edge (e.g. parts authored at a 45 deg internal orientation); for the
-    usual QFP it is identical to the edge normal.
+    usual QFP it is identical to the edge normal. A SQUARE pad has no long axis:
+    on an edge it escapes along the edge normal. Taken as lying along the board's
+    x, the square pads of two of a part's four sides were led out along their own
+    row, into the next pad, and up to a quarter of its pins got no escape.
 
     Interior pads (no bbox edge within tolerance) are classified 'center' and,
     since issue #410, carry the same real long-axis escape direction instead of
@@ -179,6 +182,12 @@ def analyze_pad(pad: Pad, layout: QFNLayout) -> PadInfo:
     # vector, so the `< 0` test below keeps the positive long-axis direction --
     # a deterministic fallback.
     ax, ay = _pad_long_axis_global(pad)
+    if side != 'center' and abs(pad.size_x - pad.size_y) < 1e-6:
+        # (a square pad: of its two axes the one that stands on the edge)
+        nx, ny = local_to_global(0.0, 0.0, layout.fp_rotation,
+                                 *((1.0, 0.0) if side in ('left', 'right') else (0.0, 1.0)))
+        if abs(ax * nx + ay * ny) < abs(-ay * nx + ax * ny) - 1e-6:
+            ax, ay = -ay, ax
     out_x = pad.global_x - layout.center_global_x
     out_y = pad.global_y - layout.center_global_y
     if ax * out_x + ay * out_y < 0:

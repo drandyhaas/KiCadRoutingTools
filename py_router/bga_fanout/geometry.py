@@ -12,6 +12,7 @@ from typing import List, Tuple, Optional, Dict
 
 from bga_fanout.types import BGAGrid, Channel
 from bga_fanout.constants import POSITION_TOLERANCE
+from mask_openings import keep as mask_keep
 
 # Reference prefixes place_fanout_clearance treats as movable passives (keep in
 # sync with its --cap-prefix default): an unlocked <=2-copper-pad part with one
@@ -170,7 +171,8 @@ def via_clears_pad_rects(x: float, y: float, v_half: float, clearance: float,
         # A pad's clearance override above `clearance` is the pair clearance
         # KiCad grades the via against (#1317); raise-only. So is its net's
         # class (#1529).
-        c = max(clearance, lc, cls)
+        # And the opening of its mask, on whichever side.
+        c = max(clearance, lc, cls, mask_keep(p))
         if point_to_pad_distance(x, y, p) < v_half + c - 1e-9:
             return False
     return True

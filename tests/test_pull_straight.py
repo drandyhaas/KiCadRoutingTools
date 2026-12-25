@@ -9,11 +9,11 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 
 1. each lane is two bends at the end, no longer than it was, its ends where they were, the board without a violation; one
    round does not do that: L1 has room only when L2 has moved, and so on down to L6;
-2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); of a pair whose two go no way together
-   (D_P, D_N; test_pairs_pulled_straight.py has those that do); of a net with a
-   pour (Z), held as matched (M), of a declared impedance (I), or in a length window of the board's rules that it keeps (H);
+2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); of a net with a pour (Z), held as matched
+   (M), of a declared impedance (I), or in a length window of the board's rules that it keeps (H);
 3. it goes: of a lane that the bus step has locked and the project's records hold as one (B), locked again when it is
-   straight; of a net out of its length window (O), which nobody matched;
+   straight; of a net out of its length window (O), which nobody matched; of either track of a pair whose two go no way together
+   (D_P, D_N; test_pairs_pulled_straight.py has those that do);
 4. without --given a locked track is the user's: B stays;
 5. nothing else of the file changes, and a board asked again is left as it is;
 6. autoroute.pull_straight: the board with the straight tracks ships where neither open nets nor violations grow; else, or
@@ -24,7 +24,8 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 8. autoroute's grade of the straight board: a net that only our model of a pour sees open, KiCad's fill does not, and the board
    before did not have open, is joined; one that KiCad sees open too is open, and so is any without a KiCad to ask. Each step
    on the finished board asks so (the supplies poured, the tracks pulled straight, the power tracks drawn wide, the ground
-   poured), and its board ships; the passes of the router do not ask.
+   poured), and its board ships; the passes of the router do not ask;
+9. on a board that the chain moved into a frame of its own no corner stands on a round coordinate: its tracks are pulled the same.
 """
 import json
 import math
@@ -125,9 +126,10 @@ def main():
         PS.ROUNDS = rounds
         first = ways_of(one)
         check('1. one round leaves lanes in steps', first['L6'][0] <= 2 and first['L1'][0] > 2, f'{[first[n][0] for n in LANES]}')
-        for n in ('W', 'G', 'K', 'D_P', 'D_N', 'Z', 'M', 'I', 'H'):
+        for n in ('W', 'G', 'K', 'Z', 'M', 'I', 'H'):
             check(f'2. {n} stays as it is', now[n] == was[n] and was[n][0] > 5, f'{was[n][0]} -> {now[n][0]} corners')
         check('3. B is straight, and locked as it was', now['B'][0] <= 2 and was['B'][3] and now['B'][3], f"{was['B'][0]} -> {now['B'][0]}")
+        check('3. D_P and D_N are straight, each by itself', now['D_P'][0] <= 2 and now['D_N'][0] <= 2, f"{was['D_P'][0]} -> {now['D_P'][0]}, {now['D_N'][0]}")
         check('3. O is straight', now['O'][0] <= 2 and not now['O'][3], f"{was['O'][0]} -> {now['O'][0]}")
         alone, _said = step(done, os.path.join(td, 'alone.kicad_pcb'))
         alone = ways_of(alone)
@@ -138,6 +140,14 @@ def main():
         check('5. nothing but tracks changes', [l for l in rest(done) if l.strip()] == [l for l in (new[:k] + ')').split('\n') if '(segment' not in l and l.strip()])
         again, said = step(out, os.path.join(td, 'again.kicad_pcb'), '--given', given)
         check('5. asked again, it changes nothing', ways_of(again) == now and 'in 1 round(s)' in said, said[-300:])
+        moved = [f[:-len('.kicad_pcb')] + '_moved.kicad_pcb' for f in (done, given)]
+        for f, to in zip((done, given), moved):
+            r = subprocess.run([sys.executable, tool('board_frame.py'), f, to, '--shift', '-0.04086', '0.02223'], capture_output=True, text=True)
+            check('9. the board moves', r.returncode == 0 and 'shifted by' in r.stdout, (r.stdout + r.stderr)[-300:])
+        off, _said = step(moved[0], os.path.join(td, 'off.kicad_pcb'), '--given', moved[1])
+        off = {n: (w[0], round(w[1], 3)) for n, w in ways_of(off).items()}
+        check('9. moved off round coordinates, every track is pulled as it is on them', off == {n: (w[0], round(w[1], 3)) for n, w in now.items()},
+              f'{[(n, off[n], now[n][:2]) for n in now if off[n] != (now[n][0], round(now[n][1], 3))]}')
         import autoroute as AP
         old = {'open': 1, 'drc': 0}
         for why, made, grade, want in (

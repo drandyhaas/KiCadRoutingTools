@@ -21,6 +21,7 @@ WHAT IS A WALL is asked twice:
             many (MOST_VIAS) that it had not: a net left open is worse than vias. Its length is no matter. Else the first stands, and
             the run says what it cuts off -- but where it was laid by taking up others (`ripped`) and cuts one of those apart for good,
             it is no route: one that was laid would be lost for it
+  shut_in_by      the nets a laid pair keeps for good from their only way at the end of its run: the pair is taken up again for them (diff_pair_loop.give_way)
 
 A net with a pour of its own is left out there: its pads are joined by the pour, or by the taps of the steps that lay it.
 
@@ -38,6 +39,7 @@ import numpy as np
 import routing_defaults as defaults
 from grid_router import GridObstacleMap, GridRouter
 from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through
+from mask_openings import lifted
 from obstacle_cache import _cache_cells_and_vias, add_net_obstacles_from_cache, precompute_net_obstacles, remove_net_obstacles_from_cache
 from routing_config import GridCoord
 
@@ -179,6 +181,18 @@ class _Ground:
         on.add_static_blocked_cells_batch(np.array([(i, j, k) for i, j in side for k in range(len(w.layers))], np.int32))
         return on, view, config, at, lambda cells: [c for c in cells if i0 <= c[0] <= i1 and j0 <= c[1] <= j1]
 
+    def pockets(self, net_id):
+        """[(a piece of the net that stands in a pocket, the closed cells round it)]: last_word's first half"""
+        self.in_step()
+        its, router = self.of.pieces(net_id), self.of.router(net_id)
+
+        def pocket(p):
+            path, seen, closed = router.route_with_frontier(self.map, p.ends, [c for q in its if q is not p for c in q.ends], LOOK)
+            return (p, closed) if path is None and seen < LOOK else None
+        if len(its) < 2:
+            return []
+        return [q for q in self._asked(net_id, self.map, lambda: [pocket(p) for p in its]) if q and not self._comes_out(net_id, q[0], its)]
+
     def last_word(self, net_id):
         """([(a piece of the net, the closed cells round it)], (a piece, one it never meets, the closed cells between) or None): WHAT NO ORDER OF ROUTING
         JOINS, past what no later step moves; neither where all its pieces may meet. A piece in a pocket: a search from it alone ends before it has seen
@@ -186,15 +200,10 @@ class _Ground:
         two rooms with a wall between them, a slot across the board, pairs from edge to edge: asked of a net without a pour, on the run's grid and
         in the widest window the rescue looks in"""
         from net_keepouts import stamp
-        self.in_step()
+        shut = self.pockets(net_id)
         w, its, router = self.of, self.of.pieces(net_id), self.of.router(net_id)
-
-        def pocket(p):
-            path, seen, closed = router.route_with_frontier(self.map, p.ends, [c for q in its if q is not p for c in q.ends], LOOK)
-            return (p, closed) if path is None and seen < LOOK else None
         if len(its) < 2:
             return [], None
-        shut = [q for q in self._asked(net_id, self.map, lambda: [pocket(p) for p in its]) if q and not self._comes_out(net_id, q[0], its)]
         if shut or net_id in w.poured or self._asked(net_id, self.map, lambda: self._rooms(self.map, router, its)) is None:
             return shut, None
         # (the map here holds a via a little farther off a pad than the router does, and has walls that are none to this one net: the router's own is asked)
@@ -519,8 +528,11 @@ class WaysOn:
         return [n for n in sorted(set(self.net_at[_off(self.at, segments, vias) <= REACH].tolist()) - set(but)) if self.pieces(n)]
 
     # ---- the question
-    def apart(self, net_id, good=True):
-        """[[the pieces of the net that can still meet], ..] past what no later step moves (`good`) or past all copper: one group unless the board cuts it apart, none where it is whole"""
+    def apart(self, net_id, good=True, afresh=False):
+        """[[the pieces of the net that can still meet], ..] past what no later step moves (`good`) or past all copper: one group unless the board cuts it apart, none where it is whole.
+        `afresh`: whatever was found of it before, for copper may have been taken up since"""
+        for ground in (self.stands, self.good) if afresh else ():
+            ground.found.pop(net_id, None)
         its = self.pieces(net_id)
         return [[its[i] for i in sorted(g)] for g in (self.good if good else self.stands).ways(net_id)[0]] if its else []
 
@@ -619,16 +631,18 @@ def no_way(board, nets, track, via, drill, clearance, grid):
     config = GridRouteConfig(track_width=track, via_size=via, via_drill=drill, clearance=clearance, grid_step=grid, layers=list(pcb.board_info.copper_layers),
                              board_edge_clearance=effective_board_edge_clearance(board, 0.0))
     install_layer_clearances(config, None, board, pcb, net_keepouts=True)
-    ways = WaysOn(pcb, config)
-    for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
-        shut, rooms = ways.good.last_word(n)
-        shut = [(p, closed) for p, closed in shut if p.pads]
-        if shut:
-            why = [f"{_pin(p)} {_said(*walls(ways, n, p, closed))}" for p, closed in shut[:NAMED]]
-            out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '')
-        elif rooms and rooms[0].pads and rooms[1].pads:
-            a, b, closed = rooms
-            out[pcb.nets[n].name] = f"{_pin(a)} and {_pin(b)} stand in rooms that do not meet" + (f': between them {its}' if (its := walls(ways, n, a, closed)[1]) else '')
+    with lifted(pcb):                   # (another pad's mask opening is no wall: a gap with no other way is closed through one)
+        ways = WaysOn(pcb, config)
+        for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
+            shut, rooms = ways.good.last_word(n)
+            shut = [(p, closed) for p, closed in shut if p.pads]
+            if shut:
+                why = [f"{_pin(p)} {_said(*walls(ways, n, p, closed))}" for p, closed in shut[:NAMED]]
+                out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '')
+            elif rooms and rooms[0].pads and rooms[1].pads:
+                a, b, closed = rooms
+                out[pcb.nets[n].name] = f"{_pin(a)} and {_pin(b)} stand in rooms that do not meet" + (
+                    f': between them {its}' if (its := walls(ways, n, a, closed)[1]) else '')
     return out
 
 
@@ -709,17 +723,21 @@ def _coupled(result, pair, config):
     return meets_coupled_floor(got['coupled_mm'], max(got['length_p_mm'], got['length_n_mm']), config.track_width + config.diff_pair_gap)
 
 
+def asker(state):
+    """the run's WaysOn, made when it is first asked for"""
+    if 'ways_on' not in state.__dict__:
+        # (the pairs laid, and those still to come, which will be laid from the stubs they have. A pair's member laid as a single is no pair: a later step may take it up)
+        state.__dict__['ways_on'] = WaysOn(state.pcb_data, state.config, state.net_obstacles_cache, lambda: {*state.remaining_net_ids, *(
+            n for n, r in state.routed_results.items() if not (r or {}).get('se_member_fallback'))})
+    return state.__dict__['ways_on']
+
+
 def leave_ways_on(state, pair, config, result, again, ripped=()):
     """`result`, a pair's route about to be laid -- or the one `again()` finds, the same routing asked once more with the ways held that `result` would cut (above).
     `ripped`: the nets taken up to lay it; a failed route where it shuts one of them in for good"""
     if not _whole(result) or not state.net_obstacles_cache or result.get('ways_asked'):
         return result
-    ways = state.__dict__.get('ways_on')
-    if ways is None:
-        # (the pairs laid, and those still to come, which will be laid from the stubs they have. A pair's member laid as a single is no pair: a later step may take it up)
-        ways = state.__dict__['ways_on'] = WaysOn(state.pcb_data, state.config, state.net_obstacles_cache, lambda: {*state.remaining_net_ids, *(
-            n for n, r in state.routed_results.items() if not (r or {}).get('se_member_fallback'))})
-    pcb, (segments, vias) = state.pcb_data, _copper(result)
+    ways, pcb, (segments, vias) = asker(state), state.pcb_data, _copper(result)
     own = {pair.p_net_id, pair.n_net_id, *(o.net_id for o in (*segments, *vias))}
     cut = ways.cut_by(segments, vias, own)
     if not cut:
@@ -772,5 +790,28 @@ def leave_ways_on(state, pair, config, result, again, ripped=()):
 
 def nets_cut_apart(state):
     """{net: {'by': a pair's P net, 'why': why it was laid all the same}}: the nets a pair of this run cut apart for good and that still are, on the board as it is now"""
-    ways, told = state.__dict__.get('ways_on'), state.__dict__.get('cut_apart') or {}
-    return {state.pcb_data.nets[n].name: {'by': by, 'why': why} for n, (by, why) in told.items() if len(ways.apart(n)) > 1}
+    told = state.__dict__.get('cut_apart') or {}
+    return {state.pcb_data.nets[n].name: {'by': by, 'why': why} for n, (by, why) in told.items() if len(asker(state).apart(n, afresh=True)) > 1}
+
+
+def shut_in_by(state, pair, result, away):
+    """[the nets that no later step joins, as the board stands, and one would without the route `result` that a pair of the run has], of those near it: a piece of theirs
+    stands in a pocket past what none moves, on the rescue's finer grid too. `away`(): the context in which that route is off the board. None of them is a net that other
+    copper keeps from its way as well, an escape of a net still to be routed: later steps lay such copper again, and joined nets that stood so. Nor one with two pieces in
+    two rooms that do not meet: a step that lays a track off every grid has joined two such"""
+    if not state.net_obstacles_cache:
+        return []
+    ways, (segments, vias) = asker(state), _copper(result)
+
+    def shut(n):
+        return len(ways.apart(n, afresh=True)) > 1 and bool(ways.good.pockets(n))
+    # (no pair is still to come: the stubs of one that was given up are a single's now, like any escape)
+    stays, ways.stays = ways.stays, lambda: {n for n, r in state.routed_results.items() if not (r or {}).get('se_member_fallback')}
+    try:
+        near = [n for n in ways.near(segments, vias, {pair.p_net_id, pair.n_net_id, *(o.net_id for o in (*segments, *vias))}) if shut(n)]
+        if near:
+            with away():
+                near = [n for n in near if not shut(n)]
+    finally:
+        ways.stays = stays
+    return near

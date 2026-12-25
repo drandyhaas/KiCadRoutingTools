@@ -413,8 +413,7 @@ def describe(ev):
             return f"{g('nets')} nets, K={g('k')}"
         if kind == 'graded':
             return (f"on the board: vias {g('vias')}, copper {g('copper_mm')} mm, "
-                    f"{'connected' if ev.get('connected') else 'NOT connected'}, DRC {g('drc')}, "
-                    f"{g('walled')} walled")
+                    f"{'connected' if ev.get('connected') else 'NOT connected'}, DRC {g('drc')}")
         if kind == 'end':
             if ev.get('phase') == 'capture':
                 return 'capture run ended'
@@ -657,7 +656,7 @@ class RunModel:
                 b.update(state='running', nets=ev.get('nets'), work=ev.get('work'))
                 b['details'].append(describe(ev))
             elif kind == 'graded':
-                b['grade'] = {k: ev.get(k) for k in ('vias', 'copper_mm', 'connected', 'drc', 'walled')}
+                b['grade'] = {k: ev.get(k) for k in ('vias', 'copper_mm', 'connected', 'drc')}
                 b['details'].append(describe(ev))
             elif kind == 'end':
                 b['exit'] = ev.get('exit')
@@ -735,7 +734,7 @@ class RunModel:
         gr = b.get('grade') or {}
         if gr:
             parts.append(f"vias {gr.get('vias')}, copper {gr.get('copper_mm')} mm, "
-                         f"open {lay.get('open', '?')}, DRC {gr.get('drc')}, walled {gr.get('walled')}")
+                         f"open {lay.get('open', '?')}, DRC {gr.get('drc')}")
         elif lay:
             parts.append(f"vias {lay.get('vias')}, copper {lay.get('copper_mm')} mm, "
                          f"open {lay.get('open')}, DRC {lay.get('drc')}")

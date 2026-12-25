@@ -27,6 +27,7 @@ import numpy as np
 import eight_ways
 import lattice_array as RE
 import route_layers
+from board_rules import pad_ask
 
 
 def _off(c, a, Q):
@@ -168,7 +169,7 @@ class _Copper:
         for p, r, on in self.pads:
             if p.net_id == net or layer not in on:
                 continue
-            need = max(bar, self.half + (p.local_clearance or 0.0) - 1e-6)
+            need = max(bar, self.half + pad_ask(p, layer) - 1e-6)
             if seg_dist((p.global_x, p.global_y), a, b) - r < need \
                     and segment_to_pad_copper_distance(a[0], a[1], b[0], b[1], p) < need:
                 return False
@@ -198,7 +199,7 @@ class _Copper:
             bar = self.half + self.clr - 1e-6
             its = [(v.x, v.y, v.size / 2, v.size / 2, bar, None) for v in self.vias if v.net_id != net] \
                 + [(x, y, r, r, need, None) for x, y, r, need in self.holes] \
-                + [(p.global_x, p.global_y, r, -1.0 if getattr(p, 'polygons', None) else min(p.size_x, p.size_y) / 2 - 0.005, max(bar, self.half + (p.local_clearance or 0.0) - 1e-6), p)
+                + [(p.global_x, p.global_y, r, -1.0 if getattr(p, 'polygons', None) else min(p.size_x, p.size_y) / 2 - 0.005, max(bar, self.half + pad_ask(p, layer) - 1e-6), p)
                    for p, r, ls in self.pads if p.net_id != net and layer in ls]
             self._stands = (net, layer), (np.array([t[:5] for t in its], float).reshape(-1, 5), [t[5] for t in its])
         return self._stands[1]

@@ -2682,8 +2682,14 @@ class _Copper:
 
     def __init__(self, pcb_data):
         self.key = _copper_key(pcb_data)
-        # {None: the vias, a layer: its tracks}, each [(the object, its values)] in the board's order
-        self._parts = {None: [(v, _copper_geo(v)) for v in pcb_data.vias]}
+        # {None: the through vias, a layer: its tracks, and the blind and buried vias that reach it}, each [(the object,
+        # its values)] in the board's order
+        from geometry_utils import PARTIAL_VIA_TYPES, via_copper_layers
+        self._parts = {None: []}
+        for v in pcb_data.vias:
+            partial = getattr(v, 'via_type', None) in PARTIAL_VIA_TYPES
+            for layer in via_copper_layers(v, pcb_data.board_info.copper_layers) if partial else (None,):
+                self._parts.setdefault(layer, []).append((v, _copper_geo(v)))
         for t in pcb_data.segments:
             self._parts.setdefault(t.layer, []).append((t, _copper_geo(t)))
         self._ids, self._boxes, self._diffs, self._own = {}, {}, {}, {}
@@ -2712,7 +2718,7 @@ class _Copper:
                 continue
             got = self._boxes.get(p)
             if got is None:
-                a = np.array([(k[1], k[2], k[1], k[2], max(k[3], k[4]) / 2.0) if p is None else
+                a = np.array([(k[1], k[2], k[1], k[2], max(k[3], k[4]) / 2.0) if k[0] == 'v' else
                               (min(k[1], k[3]), min(k[2], k[4]), max(k[1], k[3]), max(k[2], k[4]), k[5] / 2.0)
                               for _it, k in its], dtype=float)
                 got = self._boxes[p] = (a[:, :2] - a[:, 4:], a[:, 2:4] + a[:, 4:])
@@ -2781,9 +2787,8 @@ class _Copper:
         k = (zone.net_id, zone.layer)
         got = self._own.get(k)
         if got is None:
-            from geometry_utils import via_on_layer
-            got = self._own[k] = ([g for v, g in self.part(None) if g[-1] == zone.net_id and via_on_layer(v, zone.layer)],
-                                  [g for _t, g in self.part(zone.layer) if g[-1] == zone.net_id])
+            here = [g for p in (None, zone.layer) for _it, g in self.part(p) if g[-1] == zone.net_id]
+            got = self._own[k] = [g for g in here if g[0] == 'v'], [g for g in here if g[0] == 's']
         return got, [id(o) for o in getattr(pcb_data, 'zones', None) or ()
                      if o is not zone and getattr(o, 'net_id', None) == zone.net_id and getattr(o, 'layer', None) == zone.layer]
 
