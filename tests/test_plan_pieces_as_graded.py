@@ -90,7 +90,7 @@ def board(path, pads, tracks=(), vias=(), pour=None, drawn=(), shut=None):
 def plan(path, nets, poured=()):
     """the plan of `nets` on the board, the pads of `poured` with it -> (the board, its ids by name, {net: its result}, what it printed)"""
     old = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith('KICAD_PLAN')}
-    os.environ.update(KICAD_PLAN_TOGETHER='1', KICAD_PLAN_TAPS='1', KICAD_PLAN_TAPS_CUT='3')
+    os.environ.update(KICAD_PLAN_TOGETHER='1')
     env_knobs.refresh()
     said = io.StringIO()
     try:

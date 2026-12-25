@@ -106,11 +106,11 @@ place for a via lies between two lanes takes the smaller one and nothing larger.
 which found that place under the plan's own tracks. In the rounds only such a net has it, in the placing every one, where
 it is cheaper; the run says so as for any narrowing. Not under a policy or a rule that forbids it.
 
-THE SUPPLY PADS (KICAD_PLAN_TAPS, with the plan). A pad of a poured net that no via joins to a pour of its net needs
-one, and laid after the signals it stands where a signal ran: one of the two is given up. So such a pad's via is a
+THE SUPPLY PADS. A pad of a poured net that no via joins to a pour of its net, and that stands on no layer the net pours
+on, needs one, and laid after the signals it stands where a signal ran: one of the two is given up. So such a pad's via is a
 route of the plan too (plan_routes' `taps`), from the pad to a layer its net pours on within TAP_REACH, and a via and
-a signal give way to one another before either is laid. 1: the pads on no layer their net pours on. 2: of a net poured
-on an inner layer too, the pads of its outer pours as well.
+a signal give way to one another before either is laid. (KICAD_PLAN_TAPS=0, for a step that runs the plan for its own
+ends: the nets alone.)
 
 TAPS OF ONE NET ARE NO FOES (siblings): each is found with its net's other taps near it lifted, a step on their copper
 costing KIN of a step and a via at theirs next to nothing, so two pins side by side share one way out and one via. Each on
@@ -118,20 +118,18 @@ ground of its own, two such pins ran two tracks a pitch apart round the corner o
 signal pin between them. AND A PAD WITH NO PLACE FOR A VIA WITHIN TAP_REACH has a way further off (farther): to its net's pour
 within WIN_MM, or to any copper of its net a via joins to it.
 
-THE PADS THE PLAN'S OWN ROUTES STRAND (KICAD_PLAN_TAPS_CUT, with the taps). At level 1 of the taps a pad on a layer
+THE PADS THE PLAN'S OWN ROUTES STRAND. A pad on a layer
 its net pours on is left to that pour -- and the routes the plan lays across the pour part the pad's ground from the
 rest. Measured: a pad in a row of a small part's pads, the pour reaching it by the strip along the row alone, and the
 route from the next pad of the row laid along that strip. The plane step finds the pad on an island when every route
 stands, takes routes up to give it a via, and a route taken up could not always be put back: the board shipped with a
-signal open for a supply pad. With the knob the plan judges its own routes after its rounds (cut_judge: the plane
-step's own reading of the fill, made of the board with the plan's copper added) and the rounds run again from what
-it gives, a pass at a time:
-  1  an island of pads the pour joined before the plan, with no via and no place left for one that keeps the spacing
-     from every route, is given a via to another layer its net pours on, an inner one first; the routes give way to
-     it. An island with such a place is the router's search's to join, as it is without the plan.
-  2  ...and an island no pour joined before the plan either (a pad an earlier step left a stub and no via).
-  3  the same on the fill that is SURE to be made (no channel thinner than the fill's least width credited: the
-     default reading credited a patch KiCad's own fill left out), and four more:
+signal open for a supply pad. So the plan judges its own routes after its rounds (cut_judge: the plane
+step's own reading of the fill, made of the board with the plan's copper added, on the fill that is SURE to be made -- no
+channel thinner than the fill's least width credited: the default reading credited a patch KiCad's own fill left out) and
+the rounds run again from what it gives, a pass at a time:
+     - an island of pads, with no via and no place left for one that keeps the spacing
+       from every route, is given a via to another layer its net pours on, an inner one first; the routes give way to
+       it. An island with such a place is the router's search's to join, as it is without the plan;
      - a via the plan gave a pad, which the plan's own routes then fenced off its pour -- a track either side of it
        on the pour's own layer, the strip between closed at both ends -- is found again outside them. Measured: the
        pad read as joined, so no step repaired it, and KiCad reported it open;
@@ -540,8 +538,8 @@ def net_pieces(pcb, nid, layers, tracks, vias):
 
 
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
-                start_reach=None, whole=None, exits=0.0, taps=None, cut=None, cut_every=False, tap_pads=(),
-                cut_sure=False, joins=(), verdict=False, small=None):
+                start_reach=None, whole=None, exits=0.0, taps=None, cut=None, tap_pads=(),
+                joins=(), verdict=False, small=None):
     """Whole routes for the nets `net_ids` of `pcb`, found together (the module's text), on the base obstacle map
     `base` (built without those nets), at the run's sizes, layers, layer costs and via cost (`config`).
 
@@ -580,8 +578,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # Laid after the signals, a pad's via stood where a signal ran and one of the two was given up; here each gives
     # way to the other before either is laid.
     # ...AND THE PADS THE ROUTES CUT OFF THEIR POUR (`cut`: a judge of the routes as they stand -> the islands of the
-    # poured nets [(net id, the pads of one island, all joined before the plan)] -- pads joined to one another and
-    # not to their net with the routes laid --, and where each pour is its net's main body then). A pad on a layer
+    # poured nets [(net id, the pads of one island)] -- pads joined to one another and
+    # not to their net with the routes laid --, and where each pour is its net's main body then, before the plan too). A pad on a layer
     # its net pours on is left to that pour, and the routes laid across the pour part its ground from the rest: the
     # plane step found the pad on an island afterwards and took a route up to give it a via. Here, after the rounds,
     # an island of such pads with no via and no way of its own left to one (a way that keeps the spacing from every
@@ -589,9 +587,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # one, on that pour's main body as the routes leave it -- and the rounds run again from those vias: the routes
     # they stand among give way, or the via does. A pass at a time while a pass names an island, since the routes
     # found again may cut off another. An island with a way of its own is the router's search's to join, as it is
-    # without the plan; so is one no pour joined before the plan, unless `cut_every`.
-    # `cut_sure`: the pours are read as the fill that is SURE to be made (no channel thinner than the fill's own
-    # least width credited: the judge's third answer), and three more are asked of a pass:
+    # without the plan. Three more are asked of a pass:
     # - a via the plan gave a pad, standing on ground the routes have cut off its pour (a track either side of it
     #   on the pour's own layer fences its patch of the plane), is found again, to the pour as the routes leave it;
     # - an island of a net with ONE pour, on that pour's layer, is given copper of its own layer: a track to the
@@ -734,7 +730,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     if not any((q.component_ref, q.pad_number) in tap_pads for q in pads_):
                         continue
                     z_ = other_pours(pads_, zl)[1]
-                    if not z_ and cut_sure:
+                    if not z_:
                         # (a net with one pour, which did not hold: copper to the other copper of its net)
                         more = rest_of(nid, pads_)
                     if not z_ and not more:
@@ -1829,7 +1825,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     def farther(s):
         """A SUPPLY PAD WITH NO PLACE FOR A VIA within TAP_REACH, `s`, asked once more: to its net's pours within WIN_MM, or
         to any copper of the net that a via or a plated hole joins to them, wherever it is. False where that was asked"""
-        if not cut_sure or not s.get('tap') or s.get('join') or s.get('reach'):
+        if not s.get('tap') or s.get('join') or s.get('reach'):
             return False
         zl, pts, own_v, more = s['tap']
         joined = {(pt, li) for pads_, seen in tap_pieces[s['nid']][1]
@@ -2278,26 +2274,24 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     for lap in range(CUT_PASSES + 1 if cut is not None and tap_pieces else 0):
         # (the routes judged are those that will be laid: a net's route, whole or as far as it reaches)
         full = [s for s in starts if s['path'] and (s['full'] or not s.get('tap'))]
-        found, where, sure, sure0 = cut({s['nid']: legs_of(s, s['path']) for s in full if not s.get('tap')},
-                                        [(s['nid'], s['name'], legs_of(s, s['path'])) for s in full if s.get('tap')])
+        found, where, sure0 = cut({s['nid']: legs_of(s, s['path']) for s in full if not s.get('tap')},
+                                  [(s['nid'], s['name'], legs_of(s, s['path'])) for s in full if s.get('tap')])
         new, own_way, n_isl, again, laid = [], [], 0, [], []
-        if cut_sure:
-            where = sure
-            for s in full:
-                # (a via of the plan's on ground the plan's copper cut off: where its way ends was on the main body
-                # of the pour it was found to before the plan, and is not with the routes laid)
-                if not s.get('tap') or s.get('again', 0) >= 2:
-                    continue
-                u = s['path'][-1]
-                x, y, li = np.array([(u % N % W + I0) * h]), np.array([(u % N // W + J0) * h]), u // N
-                lay = {l_ for l_, _w in s['tap'][0]}
+        for s in full:
+            # (a via of the plan's on ground the plan's copper cut off: where its way ends was on the main body
+            # of the pour it was found to before the plan, and is not with the routes laid)
+            if not s.get('tap') or s.get('again', 0) >= 2:
+                continue
+            u = s['path'][-1]
+            x, y, li = np.array([(u % N % W + I0) * h]), np.array([(u % N // W + J0) * h]), u // N
+            lay = {l_ for l_, _w in s['tap'][0]}
 
-                def on(ws):
-                    return any(bool(w_.contains_xy(x, y)[0]) for L, w_ in ws.get(s['nid']) or ()
-                               if lidx.get(L) in lay and (lidx[L] == li or li not in lay))
-                if lay and on(sure0) and not on(where):
-                    again.append((s, [(lidx[L], w_) for L, w_ in where.get(s['nid']) or () if lidx.get(L) in lay]))
-        for nid, cpads, was in found:
+            def on(ws):
+                return any(bool(w_.contains_xy(x, y)[0]) for L, w_ in ws.get(s['nid']) or ()
+                           if lidx.get(L) in lay and (lidx[L] == li or li not in lay))
+            if lay and on(sure0) and not on(where):
+                again.append((s, [(lidx[L], w_) for L, w_ in where.get(s['nid']) or () if lidx.get(L) in lay]))
+        for nid, cpads in found:
             zl, pieces, via_at = tap_pieces.get(nid) or ((), (), ())
             pcs = [pc for pc in pieces if any(q is c for q in pc[0] for c in cpads)]
             if not pcs:
@@ -2310,23 +2304,21 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             # (the net's pours as the routes leave them: the island's own layers', and the others')
             zl = [(lidx[L], w_) for L, w_ in where.get(nid) or () if any(lidx.get(L) == li for li, _w in zl)]
             thru = any(q.drill for q in pads_) or any(pt in via_at for pt, _li in seen)
-            if thru and cut_sure:
+            if thru:
                 # (its via stands in every pour of the net and joins it to none: a route closed the last way of the pour
                 # to it. Its copper, on any layer, to the pour beyond the cut)
                 own = True
             else:
                 mine, zl = other_pours(pads_, zl)
-                own = cut_sure and not zl
+                own = not zl
                 if own:
                     zl = mine           # (a net with one pour: copper of its own layer, to the pour beyond the cut)
-                if not mine or thru:
-                    continue            # (no pad of a pour's layer; joined to every layer)
+                if not mine:
+                    continue            # (no pad of a pour's layer)
             if not zl:
                 continue                # (no pour to reach)
-            if not was and not cut_every:
-                continue                # (not joined before the plan)
             # (a net with one pour: to the pour beyond the cut, or to the copper of its net that is joined)
-            s = tap_start(nid, pads_, seen, zl, rest_of(nid, pads_, [q for n_, cp, _w in found if n_ == nid
+            s = tap_start(nid, pads_, seen, zl, rest_of(nid, pads_, [q for n_, cp in found if n_ == nid
                                                                       for q in cp]) if own else ())
             ready(s)
             # (a way of its own: one found with every route's ground at the price of a wall, that shares none)
@@ -2553,11 +2545,10 @@ def draw_wide(pcb_data, config, results, taps=()):
         results[n]['new_segments'] = [p for s in results[n]['new_segments'] for p in new.get(id(s), (s,))]
 
 
-def tap_nets(pcb, tap_ids, mode=1, model_of=None, pieces=False):
+def tap_nets(pcb, tap_ids, model_of=None, pieces=False):
     """THE NETS WHOSE PADS' VIAS THE PLAN LAYS {net id: [(a layer it pours on, where its pour is its own: an object
     with contains_xy(xs, ys), or None for anywhere)]} of the poured nets among `tap_ids`: a zone's outline less the
-    zones of other nets drawn over it on its layer at a higher priority. `mode` 2: of a net poured on an inner layer
-    too, the inner layers alone -- its outer pours are cut by every track laid across them. `model_of` (board, zone)
+    zones of other nets drawn over it on its layer at a higher priority. `model_of` (board, zone)
     -> the zone's fill model, in place of the board's own. `pieces`: a pour's own ground is its main body AND every
     other piece of its fill that two or more of the net's pads stand over -- a pour in two large pieces joins the
     pads over the second to one another, and a via there is a via; a sliver one pad or none stands over is none."""
@@ -2567,8 +2558,6 @@ def tap_nets(pcb, tap_ids, mode=1, model_of=None, pieces=False):
     import shapely
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
-    cu = list(pcb.board_info.copper_layers)
-    outer = {cu[0], cu[-1]} if len(cu) > 2 else set()
 
     class Where:
         # (inside the outline, and on the main body of the fill: the zone's outline holds islands too -- round an
@@ -2658,8 +2647,6 @@ def tap_nets(pcb, tap_ids, mode=1, model_of=None, pieces=False):
         if not g.is_empty:
             f = (model_of or get_zone_model)(pcb, z)
             out[z.net_id].append((z.layer, Where(g.buffer(0), f, stood_over(f, z.net_id) if pieces else ())))
-    if mode >= 2:
-        out = {n: ([lw for lw in v if lw[0] not in outer] or v) for n, v in out.items()}
     return dict(out)
 
 
@@ -2685,14 +2672,14 @@ def tap_results(config, tap_routes, small=None):
     return out
 
 
-def cut_judge(pcb_data, config, taps, want_sure=False):
+def cut_judge(pcb_data, config, taps):
     """THE JUDGE OF THE PADS A PLAN'S ROUTES CUT OFF THEIR POUR (plan_routes' `cut`), for the poured nets `taps`: -> a
-    function (the routes, the supply pads' vias, as plan_routes holds them) -> ([(net id, the pads of one island,
-    all joined before the plan)] -- the pads of those nets not joined to their net with the plan's copper laid, by
-    island: the pads joined to one another --, {net id: [(a layer it pours on, where its pour is its main body
-    then)]} as tap_nets gives it, and -- `want_sure` -- the same of the fill that is SURE to be made, the model that
-    credits no channel thinner than the fill's least width, which KiCad's own fill may leave out: with the plan's
-    copper laid, and of the board before it). The reading is
+    function (the routes, the supply pads' vias, as plan_routes holds them) -> ([(net id, the pads of one island)] -- the
+    pads of those nets not joined to their net with the plan's copper laid, by
+    island: the pads joined to one another --, {net id: [(a layer it pours on, where its pour is its own ground
+    then)]} as tap_nets gives it, of the fill that is SURE to be made, the model that
+    credits no channel thinner than the fill's least width, which KiCad's own fill may leave out, and the same of the board
+    before the plan). The islands' reading is
     the one the plane step makes of the finished board (check_net_connectivity, over the fill each pour has round
     the copper), made here of a view of the board with the plan's copper added, before any of it is laid."""
     from plane_fill_model import CopperView, ZoneFillModel, fill_hole_clearance, get_zone_model
@@ -2717,7 +2704,6 @@ def cut_judge(pcb_data, config, taps, want_sure=False):
                             and abs(p.global_y - y) < 1e-3:
                         out.setdefault((nid, isle.get(loc, loc)), []).append(p)
         return out
-    before = {(nid, id(p)) for (nid, _i), ps in loose(pcb_data).items() for p in ps}
     sure0 = {}                                    # (the sure fill before the plan, made at the first judging)
 
     def sure(board, zone):
@@ -2728,11 +2714,10 @@ def cut_judge(pcb_data, config, taps, want_sure=False):
         add = list(route_results(config, routes).values()) + tap_results(config, tap_routes)
         view = CopperView(pcb_data, list(pcb_data.segments) + [s for r in add for s in r['new_segments']],
                           list(pcb_data.vias) + [v for r in add for v in r['new_vias']])
-        if want_sure and not sure0:
-            sure0.update(tap_nets(pcb_data, list(taps), 1, model_of=sure, pieces=True))
-        return ([(nid, ps, not any((nid, id(p)) in before for p in ps)) for (nid, _i), ps in loose(view).items()],
-                tap_nets(view, list(taps), 1),
-                tap_nets(view, list(taps), 1, model_of=sure, pieces=True) if want_sure else {}, sure0)
+        if not sure0:
+            sure0.update(tap_nets(pcb_data, list(taps), model_of=sure, pieces=True))
+        return ([(nid, ps) for (nid, _i), ps in loose(view).items()],
+                tap_nets(view, list(taps), model_of=sure, pieces=True), sure0)
     return cut
 
 
@@ -2894,16 +2879,13 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
     # taps it at its own width)
     held = {n for n in tap_ids if hasattr(config, 'custom_track_min')
             and (config.custom_track_min(n)[0] or 0.0) > config.track_width + 1e-9}
-    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in held], env_knobs.PLAN_TAPS,
-                    pieces=env_knobs.PLAN_TAPS_CUT >= 3) if env_knobs.PLAN_TAPS else {}
+    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in held], pieces=True) if env_knobs.PLAN_TAPS else {}
     base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
     small, small_ = plan_small(pcb_data, config, ids + sorted(taps), ncl) if not env_knobs.PLAN_ONLY else (None, None)
     found = {} if env_knobs.PLAN_ONLY else None
     routes, rep = plan_routes(pcb_data, config, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS, dbg=found,
                               log=print if config.verbose else None, taps=taps,
-                              cut=cut_judge(pcb_data, config, taps, env_knobs.PLAN_TAPS_CUT >= 3)
-                              if taps and env_knobs.PLAN_TAPS_CUT else None,
-                              cut_every=env_knobs.PLAN_TAPS_CUT >= 2, cut_sure=env_knobs.PLAN_TAPS_CUT >= 3,
+                              cut=cut_judge(pcb_data, config, taps) if taps else None,
                               tap_pads=_named_pads() if taps else (),
                               joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured),
                               small=small,

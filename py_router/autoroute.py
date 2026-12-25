@@ -748,7 +748,7 @@ def plan_env():
 
 def bus_chain_env():
     """The bus chain's settings (awx_settings.CHAIN_ENV): what the steps after a
-    kept bus step run with, each an opt-in of the shared router."""
+    kept bus step run with."""
     _awx()
     import awx_settings
     return dict(awx_settings.CHAIN_ENV)

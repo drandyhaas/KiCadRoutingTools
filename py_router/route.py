@@ -5553,7 +5553,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         from plan_together import plan_run
         plan_run(pcb_data, config, single_ended_nets, net_clearances=net_clearances,
                  tap_ids=list(all_net_ids_to_route))
-        # The supply pads' vias the plan found with the routes (KICAD_PLAN_TAPS) are this run's copper outside any
+        # The supply pads' vias the plan found with the routes are this run's copper outside any
         # net's result, as a stub's layer-swap via is: laid on the board now -- before the run's maps and its record
         # of the input's copper, so every map holds them and no sync takes them off -- and shipped through the same
         # channel, which the writers of both fronts emit and every removal of the run's own copper reaches.

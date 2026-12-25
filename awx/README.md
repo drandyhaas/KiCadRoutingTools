@@ -850,8 +850,7 @@ and at its sizes, ended before it routes; a net with no way in it is walled
 in for that step, whatever a finer measure reads) and a place for the via
 of every supply pad it had one for (`plan_boxed_start`'s `pads`: the route
 step gives the supply pads their vias in that same plan, so the pass asks
-the plan with the chain's own settings for them
-(`awx_settings.CHAIN_PLAN_PADS`, which `CHAIN_ENV` holds); a rail's
+the plan for them too; a rail's
 tie through the one gap two capacitor pads of another rail had for a via
 left that rail open at the end of the chain, on a board every other measure
 passed), and the chain's own fanouts keep every escape they had

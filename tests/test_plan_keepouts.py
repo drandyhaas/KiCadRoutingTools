@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A route run's plan asks the keep-outs that bind some nets and not others (py_router/plan_together.py, with
-KICAD_PLAN_TOGETHER=1 KICAD_PLAN_TAPS=1).
+KICAD_PLAN_TOGETHER=1).
 
   python3 tests/test_plan_keepouts.py
 
@@ -44,7 +44,7 @@ TRACK = CLEAR = 0.15
 STEP = 0.1
 FULL = [(0.5, 0.5), (19.5, 0.5), (19.5, 19.5), (0.5, 19.5)]
 FRONT = (1, 5, 5, 5)             # the layers' prices: the front cheap (a signal stays on it)
-KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
+KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
          'KICAD_PLAN_ROUNDS', 'KICAD_PLAN_MAX_PADS')
 
 
@@ -93,7 +93,7 @@ def region(name, box, nets, tracks=False, vias=False, layers=None):
 
 def plan(path, signals, keepouts=(), costs=FRONT, **config):
     """The route step's plan of the board at `path` (plan_together.plan_run) with `keepouts` attached to the board as
-    the run attaches its own, KICAD_PLAN_TOGETHER=1 KICAD_PLAN_TAPS=1 in the environment -> (the supply pads'
+    the run attaches its own, KICAD_PLAN_TOGETHER=1 in the environment -> (the supply pads'
     copper {name: result}, the signals' routes {net: result}, the plan's own lines, the parsed board)."""
     import env_knobs
     import plan_together as pt
@@ -101,7 +101,7 @@ def plan(path, signals, keepouts=(), costs=FRONT, **config):
     from net_keepouts import attach
     from routing_config import GridRouteConfig
     old = {k: os.environ.pop(k, None) for k in KNOBS}
-    os.environ.update({'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_TAPS': '1'})
+    os.environ.update({'KICAD_PLAN_TOGETHER': '1'})
     env_knobs.refresh()
     try:
         buf = io.StringIO()

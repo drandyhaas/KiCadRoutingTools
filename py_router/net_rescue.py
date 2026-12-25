@@ -452,14 +452,14 @@ def _net_component_info(pcb_data, net_id):
 
 def _gap_tries(parts):
     """The gap tries a net in `parts` parts is given: RESCUE_MAX_EDGES_PER_NET,
-    or with KICAD_RESCUE_TRIES_BY_PARTS=1 a count of the net's own, 2(k-1)
+    or in a run that plans its nets together (KICAD_PLAN_TOGETHER) a count of the net's own, 2(k-1)
     for k parts -- each part but the main one joined once, and each asked
     once in vain. The fixed bound stops a 16-part rail at 8 parts with every
     try a join. 2(k-1) is never fewer than 8 from 5 parts up, and below 5
     parts the tries end by themselves first: between two joins each part is
     asked at most once (a gap that failed is not asked again), so a net of k
     parts is asked at most k(k-1)/2 times."""
-    if env_knobs.RESCUE_TRIES_BY_PARTS:
+    if env_knobs.RESCUE_BY_PARTS:
         return 2 * (parts - 1)
     return defaults.RESCUE_MAX_EDGES_PER_NET
 
@@ -2400,7 +2400,7 @@ def _replan(pcb_data, config, nets, net_clearances, taps=()):
     if taps:
         # (a pad on a layer its net pours on is left to that pour unless it is named)
         pads = {t['tap'].rpartition(' at ')[2].split(' ')[0].rpartition('.') for t in taps}
-        kw = dict(taps=PT.tap_nets(pcb_data, poured, max(1, env_knobs.PLAN_TAPS), pieces=env_knobs.PLAN_TAPS_CUT >= 3),
+        kw = dict(taps=PT.tap_nets(pcb_data, poured, pieces=True),
                   tap_pads={(ref, num) for ref, _dot, num in pads})
     base = PT.plan_base(pcb_data, config, list(nets) + poured, net_clearances)
     small, small_ = PT.plan_small(pcb_data, config, list(nets) + poured, net_clearances)
@@ -2682,7 +2682,7 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
     routes = {n for n in _planned() if any(_plan_copper(state, n))}
 
     def _taps():
-        """the supply pads' vias of the run's plan (KICAD_PLAN_TAPS) a gap may take up: those on the board as the plan
+        """the supply pads' vias of the run's plan a gap may take up: those on the board as the plan
         laid them -- what this pass laid in the place of one it took up stands"""
         on = {id(o) for o in pcb_data.segments} | {id(o) for o in pcb_data.vias}
         return [t for t in getattr(config, '_planned_taps', None) or ()

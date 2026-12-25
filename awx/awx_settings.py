@@ -14,16 +14,9 @@ gives every stage the same policy, so what an early stage's import read is what 
 import contextlib
 import os
 
-#: THE CHAIN'S ROUTE STEP GIVES THE SUPPLY PADS THEIR VIAS IN THE PLAN IT MAKES OF ITS NETS: the two settings of the
-#: shared router that say so. chain_after_bus.CHAIN_ENV holds them, read from here, and the bus step's ask of that
-#: plan for the pads reads them here too (route_bus.plan_boxed_start) -- what the route step will ask of a board, the
-#: bus step asks, by one definition
-CHAIN_PLAN_PADS = {'KICAD_PLAN_TAPS': '1', 'KICAD_PLAN_TAPS_CUT': '3'}
-
 #: THE CHAIN'S PLAN: what every step autoroute runs has. The route step plans a run's nets together, with the vias of the
-#: supply pads its routes would strand (KICAD_PLAN_TOGETHER, CHAIN_PLAN_PADS); the rescue gives a net in k parts 2(k-1)
-#: gap tries (KICAD_RESCUE_TRIES_BY_PARTS). One already set in the environment is kept as it is
-CHAIN_PLAN = {'KICAD_PLAN_TOGETHER': '1', **CHAIN_PLAN_PADS, 'KICAD_RESCUE_TRIES_BY_PARTS': '1'}
+#: supply pads its routes would strand (plan_together). One already set in the environment is kept as it is
+CHAIN_PLAN = {'KICAD_PLAN_TOGETHER': '1'}
 
 #: THE BUS CHAIN'S SETTINGS: what the steps after a kept bus step run with beside it -- the route passes after a rung's
 #: first may rip any copper the earlier passes laid, from a budget of 3,000,000 iterations (KICAD_AUTOROUTE_LATER_RIP /
