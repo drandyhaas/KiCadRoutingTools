@@ -25,7 +25,12 @@ signal on the front.
 9. a signal through the middle of one group, a way round its end: a corridor joins the two halves, no pad is left out;
 10. a corridor goes round the end of a track at 45 degrees, not through it: two cells of its grid that only have their
    corners on either side of the track are no neighbours; and round vias of the layer's own supply on the straight way;
-11. the grid's cells inside a polygon with a hole are those whose centre it holds.
+11. the grid's cells inside a polygon with a hole are those whose centre it holds;
+12. a pad's way out is the via in it, or the track to a via no more than REACH_MM off, through the next pad of the net too;
+   no longer way is one, nor a track that leads to no via;
+13. a pad the block's body does not reach keeps its way out: one in a corner of the layer that signals close, the via outside
+   the block; and one in the midst of a group with a ring of signals round it, the block keeping off that via. The way out
+   of a pad over the body goes with the rest.
 """
 import contextlib
 import io
@@ -55,18 +60,18 @@ def cap(ref, x, y, ids):
             f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n' + pad(1, 0, 'R') + pad(2, 1, 'GND') + '\t)\n')
 
 
-def board(path, wall=(), sheet_vias=None, ground='In1.Cu', lock=False, own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3))):
+def board(path, wall=(), sheet_vias=None, ground='In1.Cu', lock=False, own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3)), vias=((30, 9), (30, 32)), far=()):
     box = [(0.5, 0.5), (59.5, 0.5), (59.5, 39.5), (0.5, 39.5)]
     pads = [(f'U{i}{k}', x + 1.2 * k, y + 2.5, 'R', 'F.Cu', 0.6, 0.6) for i, (x, y) in enumerate(GROUPS) for k in range(3)]
     at = sheet_vias if sheet_vias is not None else [(x, y) for x in range(4, 58, 9) for y in (4, 20, 37)]
-    pads += [(f'V{k}', x, y, 'V', 'th', 0.6, 0.6) for k, (x, y) in enumerate(at)]
+    pads += [(f'V{k}', x, y, 'V', 'th', 0.6, 0.6) for k, (x, y) in enumerate(at)] + [(f'U9{k}', x, y, 'R', 'F.Cu', 0.6, 0.6) for k, (x, y) in enumerate(far)]
     pads += [('G1', 3, 38, 'GND', 'th', 0.6, 0.6), ('S1', 20, 3, 'S', 'F.Cu', 0.6, 0.6), ('S2', 40, 3, 'S', 'F.Cu', 0.6, 0.6)]
     tracks = [*own, ('S', 'F.Cu', 20, 3, 40, 3, 0.2), *wall]
     writer()(path, pads, [('GND', ground, box), ('V', 'In2.Cu', box)], w=60, h=40, tracks=tracks)
     t = open(path, encoding='utf-8').read()
     ids = {n: int(i) for i, n in re.findall(r'\(net (\d+) "([^"]+)"\)', t)}
     more = ''.join(cap(f'C{i}{k}', x + 1.7 * (k + (k > 0)), y, ids) for i, (x, y) in enumerate(GROUPS) for k in range(3 if i else 2))
-    more += ''.join(f'\t(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {ids["R"]} "R") (uuid "{uuid.uuid4()}"))\n' for x, y in ((30, 9), (30, 32)))
+    more += ''.join(f'\t(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {ids["R"]}) (uuid "{uuid.uuid4()}"))\n' for x, y in vias)
     if lock:
         more += f'\t(segment (start 8 8) (end 8 10.5) (width 0.3) (locked yes) (layer "F.Cu") (net {ids["R"]} "R") (uuid "{uuid.uuid4()}"))\n'
     end = t.rindex(')')
@@ -91,7 +96,7 @@ def main():
         check('1. one block, above the sheet, compact', len(got) == 1 and got[0].layer == 'In2.Cu' and got[0].priority > max(z.priority for z in pcb.zones if z.net_name != 'R')
               and all(g.contains(Point(x, y)) for x, y in GROUPS) and 120 < g.area < 420, f'{[(z.layer, z.priority) for z in got]} {g.area:.0f} mm2')
         lines = lambda t: sorted(l for l in t.split('\n') if ('(segment' in l or '(via' in l))     # noqa: E731
-        other = [l for l in lines(was) if '"R"' not in l and f'(net {next(i for i, n in pcb.nets.items() if n.name == "R")})' not in l]
+        other = [l for l in lines(was) if f'(net {next(i for i, n in pcb.nets.items() if n.name == "R")})' not in l]
         check("2. R's copper gone, every other piece there", lines(now) == other and len(other) == len(lines(was)) - 4 and said['rails'] == ['R'] and said['poured'] == ['GND', 'V']
               and now[:now.index('(segment')] == was[:was.index('(segment')], f"{len(lines(was))} -> {len(lines(now))}, {said['rails']} {said['poured']}")
         was, now, pcb, said = run(td, 'walled', wall=wall)
@@ -124,6 +129,29 @@ def main():
     shape = Polygon([(2, 2), (17, 4.1), (12.3, 18), (9, 8), (3, 15)], [[(6, 5), (8, 5), (7, 7)]])
     holds = np.array([[shape.contains(Point(x, y)) for y in r.Y[60:380:7]] for x in r.X[30:390:7]])
     check('11. the cells inside a polygon', (r.inside(shape, (30, 390, 60, 380))[::7, ::7] == holds).all() and 0 < holds.sum() < holds.size, f'{holds.sum()} of {holds.size}')
+    with tempfile.TemporaryDirectory() as td:
+        f = os.path.join(td, 'ways.kicad_pcb')
+        writer()(f, [('P1', 10, 10, 'R', 'F.Cu', 0.3, 0.3), ('P2', 10, 10.4, 'R', 'F.Cu', 0.3, 0.3), ('P3', 10, 14, 'R', 'F.Cu', 0.6, 0.6), ('P4', 10, 18, 'R', 'F.Cu', 0.6, 0.6),
+                     ('P5', 10, 22, 'R', 'F.Cu', 0.6, 0.6), ('Q', 20, 20, 'S', 'F.Cu', 0.6, 0.6)], [], w=30, h=30,
+                 tracks=[('R', 'F.Cu', *t, 0.1) for t in ((10, 10, 10.5, 10), (10, 10.4, 10, 10), (10, 18, 13, 18), (10, 22, 10.5, 22), (10.5, 10, 14, 10))])
+        t = open(f, encoding='utf-8').read()
+        n = re.search(r'\(net (\d+) "R"\)', t)[1]
+        vias = ''.join(f'\t(via (at {x} {y}) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net {n}) (uuid "v{k}"))\n' for k, (x, y) in enumerate(((10.5, 10), (10.3, 14.2), (13, 18), (14, 10))))
+        open(f, 'w', encoding='utf-8').write(t[:t.rindex(')')] + vias + ')\n')
+        got = SB.ways_out(read(f), int(n))
+    check('12. the ways out', sorted((p.component_ref, v.uuid, [(s.start_x, s.start_y, s.end_x, s.end_y) for s in way]) for p, v, way in got)
+          == [('P1', 'v0', [(10, 10, 10.5, 10)]), ('P2', 'v0', [(10, 10.4, 10, 10), (10, 10, 10.5, 10)]), ('P3', 'v1', [])], f"{[(p.component_ref, v.uuid, len(way)) for p, v, way in got]}")
+    with tempfile.TemporaryDirectory(prefix='supply_blocks_') as td:
+        far = [('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'F.Cu', 57, 36, 57, 36.8, 0.1), ('R', 'F.Cu', 57, 36.8, 50, 30, 0.1), ('R', 'F.Cu', 50, 11.5, 50, 12.2, 0.1)]
+        corner = [('S', 'In2.Cu', 53, 39.4, 53, 33, 0.2), ('S', 'In2.Cu', 53, 33, 59.4, 33, 0.2)]
+        was, now, pcb, said = run(td, 'far pad', far=((57, 36),), own=far, vias=((57, 36.8), (50, 12.2)), wall=corner)
+        here = lambda t: [x for x in ('(start 57 36)', '(start 57 36.8)', '(start 50 11.5)', '(at 57 36.8)', '(at 50 12.2)') if x in t]     # noqa: E731
+        check('13. of its copper the way out stays that ends outside the block', len(here(was)) == 5 and here(now) == ['(start 57 36)', '(at 57 36.8)'], f"{here(now)}, {said['said'][-1]}")
+        ring = [('S', 'In2.Cu', *a, *b, 0.2) for a, b in (((48.4, 10.4), (51.6, 10.4)), ((51.6, 10.4), (51.6, 13.6)), ((51.6, 13.6), (48.4, 13.6)), ((48.4, 13.6), (48.4, 10.4)))]
+        was, now, pcb, said = run(td, 'pocket', own=far, vias=((57, 36.8), (50, 12.2)), wall=ring)
+        z = next(z for z in pcb.zones if z.net_name == 'R')
+        off = Polygon(z.polygon, z.holes).distance(Point(50, 12.2))
+        check('13. and in a pocket of the block, which keeps off the via', here(now) == ['(start 50 11.5)', '(at 50 12.2)'] and 0.3 < off < 0.4, f"{here(now)}, {off:.2f} mm off, {said['said'][-1]}")
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], layer_costs=[1.0, -1.0, -1.0, 1.0], clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1, power_widths={'R': 0.4})

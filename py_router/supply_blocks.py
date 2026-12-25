@@ -20,11 +20,16 @@ goes round the vias of the layer's own supply where that is not far.
 A layer that is one supply's SHEET (a pour of half the board and more) may be cut into: the block lies above it, and parts
 vias of the sheet from it, those inside the block and those behind it. No other pour loses ground to a block.
 
+WHAT STAYS of a rail that gets a block are the ways out of the pads its body does not reach: the track to a via, REACH_MM
+long at most, and the via. The fan-out planned them beside their neighbours'; without its own such a pin is shut in by the
+via the pin beside it is given next. The block keeps off those vias: nothing of its net touches it, so the route step gives
+every pad over it a via of its own.
+
 WHAT IT COSTS is track: the least tree that joins the pads its body does not reach, and what the sheet's own least tree
 grows by. The block goes to the layer where that is least, and is laid where it is less than the rail's own tracks, which
 it takes away; else the rail stays in tracks.
 
-OUT is the board with the blocks above every other pour and those rails' tracks and vias gone: to be routed (route.py
+OUT is the board with the blocks above every other pour and those rails' other tracks and vias gone: to be routed (route.py
 --nets RAILS POURED --max-ripup 0): the other poured nets too, the ground among them, since the rails' new vias can part a
 pad of theirs from its pour. The last line, JSON_SUMMARY, holds {"rails": [...], "poured": [...]}; no rail: OUT is IN.
 """
@@ -160,6 +165,13 @@ class Raster:
             out.append((best, [m for m, s in at.items() if best in s]))
             at = {m: s for m, s in at.items() if best not in s}
 
+    def near(self, mask, w, x, y, reach):
+        """whether a cell of MASK, a mask of window W, lies within REACH of (X, Y)"""
+        disc = _disc(reach)
+        k, i, j = len(disc) // 2, int((x - self.x0) / CELL_MM) - w[0], int((y - self.y0) / CELL_MM) - w[2]
+        a0, a1, b0, b1 = max(0, i - k), min(mask.shape[0], i + k + 1), max(0, j - k), min(mask.shape[1], j + k + 1)
+        return a0 < a1 and b0 < b1 and bool(mask[a0:a1, b0:b1][disc[a0 - i + k:a1 - i + k, b0 - j + k:b1 - j + k]].any())
+
     def body(self, mask, w, points):
         """(the piece of MASK, a mask of window W, that most of POINTS reach; [which of them do])"""
         lab, got = self.pieces(mask, w, points)
@@ -212,6 +224,48 @@ class Raster:
         return ways
 
 
+def ways_out(pcb, net_id):
+    """[(pad, via, [tracks])]: the way out of each pad of net NET_ID that has one: the shortest over its net's tracks to a
+    via, no longer than REACH_MM; a via in the pad is one, with no track"""
+    import heapq
+    from check_connected import _point_in_pad
+    vias = [v for v in pcb.vias if v.net_id == net_id]
+    ways, ends = collections.defaultdict(list), collections.defaultdict(list)
+    for s in pcb.segments:
+        if s.net_id == net_id and not s.graphic and not s.arc:
+            a, b = ((s.layer, round(x, 3), round(y, 3)) for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
+            ways[a].append((b, math.dist(a[1:], b[1:]), s))
+            ways[b].append((a, math.dist(a[1:], b[1:]), s))
+    pads = [p for p in pcb.pads_by_net.get(net_id, ()) if p.pad_type != 'np_thru_hole' and not p.drill]
+    of = {i: [k for k in ways if k[0] in p.layers and _point_in_pad(k[1], k[2], p, 1e-3)] for i, p in enumerate(pads)}
+    for i, ks in of.items():
+        for k in ks:
+            ends[k].append(i)
+    out = []
+    for i, p in enumerate(pads):
+        inside = [v for v in vias if _point_in_pad(v.x, v.y, p, v.size / 2)]
+        if inside:
+            out += [(p, v, []) for v in inside]
+            continue
+        queue, seen, count = [(0.0, c, k, ()) for c, k in enumerate(of[i])], set(), len(of[i])
+        while queue:
+            mm, _c, k, way = heapq.heappop(queue)
+            if mm > REACH_MM:
+                break
+            if k in seen:
+                continue
+            seen.add(k)
+            via = next((v for v in vias if math.dist((v.x, v.y), k[1:]) <= v.size / 2), None)
+            if via:
+                out.append((p, via, list(way)))
+                break
+            near = [(q, d, way + (s,)) for q, d, s in ways[k]] + [(q, math.dist(q[1:], k[1:]), way) for j in ends[k] for q in of[j]]
+            for q, d, w in near:
+                count += 1
+                heapq.heappush(queue, (mm + d, count, q, w))
+    return out
+
+
 def _tree_mm(points, parts):
     """the length of the least tree that joins POINTS, those of one of PARTS ([[which of them]]) joined already"""
     from scipy.sparse.csgraph import minimum_spanning_tree
@@ -257,6 +311,15 @@ class Sheet:
         self.room.centre[self.layer], self.tree = left, None
 
 
+def _part_of(raster, outline, w, body):
+    """the part of OUTLINE that BODY, a mask of window W, lies in: what is cut out of it may have parted it"""
+    from shapely.geometry import Point
+    if outline.geom_type == 'Polygon':
+        return outline
+    i, j = np.argwhere(body)[0]
+    return min(outline.geoms, key=Point(raster.X[w[0] + i], raster.Y[w[2] + j]).distance)
+
+
 def _block(raster, layer, points, width, shy=()):
     """([which of POINTS reach the block's body], its outline, its window, the body) of the block for POINTS on LAYER, or
     None where fewer than SHARE of them would. SHY: what its corridors keep from (Raster.corridors)"""
@@ -291,13 +354,13 @@ def _block(raster, layer, points, width, shy=()):
 
 
 def plan(pcb, rails, clearance, width, edge):
-    """([(net id, layer, outline)], the first above the rest, [what is said of each rail]) for the RAILS (net ids) of the
-    finished board PCB"""
+    """([(net id, layer, [outline, its holes ..], the copper of the net that stays)], the first above the rest, [what is said
+    of each rail]) for the RAILS (net ids) of the finished board PCB"""
     from kicad_parser import pour_zones
     from list_nets import board_grounds
     from plane_split_raster import octagon
     from scipy import ndimage
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
     copper = pcb.board_info.copper_layers
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
     grounds = board_grounds(pcb)
@@ -336,7 +399,7 @@ def plan(pcb, rails, clearance, width, edge):
         if not best:
             said.append(f"{name}: left in tracks, no layer has a piece of room that {SHARE:.0%} of its {of} pads reach")
             continue
-        (costs, _s, area), l, (on, outline, w, _piece), taken, parted, left = best
+        (costs, _s, area), l, (on, outline, w, body), taken, parted, left = best
         cut = f", {parted} via(s) of {pcb.nets[sheets[l].net].name} parted from the sheet" if parted > 0 else ''
         if costs >= own:
             said.append(f"{name}: left in tracks, {own:.0f} mm of them: a block on {l} would leave {costs:.0f} mm to lay{cut}")
@@ -344,13 +407,23 @@ def plan(pcb, rails, clearance, width, edge):
         raster.take(l, w, taken)
         if left is not None:
             sheets[l].cut(left)
-        out.append((n, l, [(round(x, 4), round(y, 4)) for x, y in list(outline.exterior.coords)[:-1]]))
+        served = {points[n][i] for i in on}
+        stay = [(via, way) for pad, via, way in ways_out(pcb, n) if (round(pad.global_x, 3), round(pad.global_y, 3)) not in served
+                and not raster.near(body, w, via.x, via.y, (via.size + width) / 2 + CELL_MM)]
+        for via in {id(v): v for v, _way in stay}.values():
+            at, disc = raster.cells('disc', (via.x, via.y, via.size / 2))
+            for k in layers:
+                raster.take(k, at, disc)
+            # (in a pocket of the outline that the body does not reach: no ground of the block touches it)
+            outline = _part_of(raster, outline.difference(Point(via.x, via.y).buffer(via.size / 2 + CELL_MM)), w, body)
+        rings = [[(round(x, 4), round(y, 4)) for x, y in list(ring.coords)[:-1]] for ring in (outline.exterior, *outline.interiors)]
+        out.append((n, l, rings, [c for via, way in stay for c in (via, *way)]))
         said.append(f"{name}: {l}, {len(on)} of {of} pads at its body, {area:.0f} mm2, {costs:.0f} mm of track to lay where there were {own:.0f}{cut}")
     return out, said
 
 
-def without_copper(text, names):
-    """The board's text less the tracks and vias of the nets NAMES"""
+def without_copper(text, names, stay=()):
+    """The board's text less the tracks and vias of the nets NAMES, but for those whose uuid is in STAY"""
     from kicad_parser import find_matching_paren
     ids = {m[1] for n in names for m in [re.search(r'\(net (\d+) "%s"\)' % re.escape(n), text)] if m}
     out, i = [], 0
@@ -358,7 +431,7 @@ def without_copper(text, names):
         start = text.index('(', m.start())
         end = find_matching_paren(text, start)
         net = re.search(r'\(net (?:"((?:[^"\\]|\\.)*)"|(\d+))', text[start:end])
-        if net and (net[1] in names or net[2] in ids):
+        if net and (net[1] in names or net[2] in ids) and not any(u in stay for u in re.findall(r'\(uuid "([^"]+)"\)', text[start:end])):
             out.append(text[i:m.start()])
             i = end
     return ''.join(out) + text[i:]
@@ -404,15 +477,15 @@ def main():
     edge = max(read_project_edge_clearance(args.input) or 0.0, fab_edge_floor(args.input))
     blocks, more = plan(pcb, [ids[n] for n in names if n not in held], clearance, width, edge)
     said += more
-    rails = [pcb.nets[n].name for n, _l, _o in blocks]
+    rails = [pcb.nets[n].name for n, _l, _o, _s in blocks]
     text = open(args.input, encoding='utf-8').read()
     if blocks:
-        text = without_copper(text, set(rails))
+        text = without_copper(text, set(rails), {c.uuid for *_b, stay in blocks for c in stay if c.uuid})
         top = max((z.priority or 0 for z in zones), default=0)
-        add = ''.join('\n' + generate_zone_sexpr(n, pcb.nets[n].name, l, outline, clearance=clearance, min_thickness=width,
+        add = ''.join('\n' + generate_zone_sexpr(n, pcb.nets[n].name, l, rings[0], holes=rings[1:], clearance=clearance, min_thickness=width,
                                                  direct_connect=like is None or like.pad_connection != 'thermal',
                                                  use_net_name=pcb_uses_name_nets(pcb), priority=top + len(blocks) - i)
-                      for i, (n, l, outline) in enumerate(blocks))
+                      for i, (n, l, rings, _s) in enumerate(blocks))
         end = text.rstrip().rindex(')')
         text = text[:end].rstrip() + add + '\n' + text[end:]
     with open(args.output, 'w', encoding='utf-8', newline='') as f:
