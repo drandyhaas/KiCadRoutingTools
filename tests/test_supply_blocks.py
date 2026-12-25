@@ -17,7 +17,8 @@ signal on the front.
 5. the first inner layer free of ground, the wall on the second: the block goes to the first;
 6. a locked track of R: R is left as it is;
 7. autoroute.lay_supplies: the board with the supplies laid again ships where neither open nets nor violations grow; else,
-   where no supply finds a place, or a step fails, the board as it was; the route names R and V alone and rips nothing;
+   where no supply finds a place, or a step fails, the board as it was; the route names R and V alone and rips nothing; a
+   supply that ends open with its pour stays in its tracks, and the step is done again for the others;
 8. autoroute.ship_by_supplies: where the best board still has a net open after that, the best boards of the other starts go
    through the step too, those with the fewest open nets that are neither a supply it may pour nor a poured net first, as
    long as these are fewer than what is open; the fewest open ships, of as many the first; nothing is asked where nothing
@@ -170,11 +171,15 @@ def main():
         check('13. and in a pocket of the block, which the route step sees clear of the via', here(now) == ['(start 50 11.5)', '(at 50 12.2)'] and not touched,
               f"{here(now)}, {off:.2f} mm off, {said['said'][-1]}")
     import autoroute as AP
-    was = {'open': 1, 'drc': 0}
+
+    def G(*nets, drc=0):
+        return {'open': len(nets), 'open_nets': list(nets), 'drc': drc}
+
+    was = G('S')
     a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], layer_costs=[1.0, -1.0, -1.0, 1.0], clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1, power_widths={'R': 0.4})
     for why, blocks, routed, grade, want in (
-            ('as good', {'rails': ['R'], 'poured': ['V']}, 'new', {'open': 1, 'drc': 0}, 'new'), ('a net more open', {'rails': ['R'], 'poured': []}, 'new', {'open': 2, 'drc': 0}, 'old'),
-            ('a violation more', {'rails': ['R'], 'poured': []}, 'new', {'open': 1, 'drc': 1}, 'old'), ('no supply', {'rails': [], 'poured': []}, 'new', was, 'old'),
+            ('as good', {'rails': ['R'], 'poured': ['V']}, 'new', G('S'), 'new'), ('a net more open', {'rails': ['R'], 'poured': []}, 'new', G('S', 'Q'), 'old'),
+            ('a violation more', {'rails': ['R'], 'poured': []}, 'new', G('S', drc=1), 'old'), ('no supply', {'rails': [], 'poured': []}, 'new', was, 'old'),
             ('the route failed', {'rails': ['R'], 'poured': []}, None, None, 'old'), ('the blocks failed', None, 'new', was, 'old')):
         asked = []
 
@@ -192,8 +197,26 @@ def main():
                 and args[args.index('--power-nets-widths') + 1] == '0.4' and args[args.index('--layer-costs') + 2] == '3.0'
         check(f'7. {why}: {want} ships', ok, f'{got} {args if why == "as good" else ""}')
 
-    def G(*nets, drc=0):
-        return {'open': len(nets), 'open_nets': list(nets), 'drc': drc}
+    def laps(*grades, rails=('R', 'T')):
+        """(what ships, what each lap was told to leave in tracks, its steps' tags) of a board whose S is open, the laps after one another graded GRADES"""
+        tags, left = [], []
+
+        def step(kind, args, tag, hold=False, parent=None):
+            tags.append(tag)
+            if kind == 'supply_blocks':
+                left.append(args[args.index('--leave') + 1:] if '--leave' in args else [])
+                return 'blocks', {'rails': [r for r in rails if r not in left[-1]], 'poured': ['V']}, None
+            return f'lap{len(left)}', None, None
+        after = iter(grades)
+        ch = SimpleNamespace(cur=None, run=step, grade=lambda b: next(after), end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
+        with contextlib.redirect_stdout(io.StringIO()):
+            return AP.lay_supplies(ch, a, 'old', G('S'))[0], left, tags
+    got = laps(G('S', 'T'), G('S'))
+    check('7. a supply ends open with its pour: it stays in tracks, the step is done again for the others',
+          got == ('lap2', [[], ['T']], ['supplies', 'route_supplies', 'supplies_again', 'route_supplies_again']), got)
+    got = laps(G('S', 'T'), G('S', 'R'), G('S'), rails=('R', 'T', 'U'))[:2], laps(G('S', 'R', 'T'))[:2], laps(G('S', 'V'))[:2]
+    check('7. ...and so on; not where none would be left, nor where a net it did not pour is the open one',
+          got == (('lap3', [[], ['T'], ['T', 'R']]), ('old', [[]]), ('old', [[]])), got)
 
     def ships(first, others, after):
         """(what ships, its open nets, the boards the step was run on in turn): FIRST and OTHERS (name, grade); AFTER {name: grade}; R and V in reach"""

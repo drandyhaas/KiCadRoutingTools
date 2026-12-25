@@ -920,22 +920,25 @@ def finish_rails(ch, a, board, grade):
     return out, got
 
 
-def lay_supplies(ch, a, board, grade, nth=''):
+def lay_supplies(ch, a, board, grade, nth='', leave=()):
     """THE SUPPLIES THAT LIE IN TRACKS, POURED (supply_blocks.py): each gets a block of an inner layer of BOARD, the
     finished one, where its signals leave room, and route.py lays those supplies alone again, a pad into its pour by a via
     of its own; no other net's copper is touched (--max-ripup 0). The nets poured before go with them: a new via can part
     a pad of theirs from its pour, and only a net in the step's scope is joined again. (the board to go on with, its grade): that one, or
-    BOARD where no supply finds a place, a step failed, or it grades worse. NTH: what the steps' tags end in on a board tried
-    after the first (ship_by_supplies)"""
+    BOARD where no supply finds a place, a step failed, or it grades worse. A supply that ends open with its pour, and was
+    whole in its tracks, stays in them (LEAVE), and the step is done again for the others. NTH: what the steps' tags end in on
+    a board tried after the first (ship_by_supplies)"""
     ch.cur = board
-    planned = (lambda tag: tag) if nth else (lambda tag: None)
-    out, said, _ = ch.run('supply_blocks', ['{IN}', '{OUT}', '--track', str(a['track'])], f'supplies{nth}', parent=planned('supplies'), hold=True)
+    planned = (lambda tag: tag) if nth or leave else (lambda tag: None)
+    nth, first = nth + '_again' * bool(leave), not nth and not leave
+    out, said, _ = ch.run('supply_blocks', ['{IN}', '{OUT}', '--track', str(a['track']), *(['--leave', *leave] if leave else [])],
+                          f'supplies{nth}', parent=planned('supplies'), hold=True)
     rails, poured = ((said or {}).get(k) or [] for k in ('rails', 'poured'))
     ch.end_step(result=(f"poured: {', '.join(rails)}" if rails else 'no supply to pour') if out else None)
     if out:
         ch.decide('supplies', bool(rails), '; '.join((said or {}).get('said') or ()) or 'every supply designers pour has a pour')
     if not out or not rails:
-        if not nth:
+        if first:
             ch.started.add('route_supplies')
             emit('AUTOROUTE_STEP', {'tag': 'route_supplies', 'tool': 'route', 'parent': None, 'state': 'skipped',
                                     't': round(time.time(), 3), 'reason': 'no supply was poured'})
@@ -955,7 +958,11 @@ def lay_supplies(ch, a, board, grade, nth=''):
         return board, grade
     said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
-    ch.end_step(result=said + (': kept' if kept else ': not kept, the supplies stay in tracks'), grade=got, kept=kept)
+    lost = [n for n in rails if n in got['open_nets'] and n not in grade['open_nets']] if got and grade and not kept else []
+    ch.end_step(result=said + (': kept' if kept else f": not kept, {', '.join(lost)} finds no way" if lost and len(lost) < len(rails)
+                               else ': not kept, the supplies stay in tracks'), grade=got, kept=kept)
+    if lost and len(lost) < len(rails):
+        return lay_supplies(ch, a, board, grade, nth, [*leave, *lost])
     return (out, got) if kept else (board, grade)
 
 

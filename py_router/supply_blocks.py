@@ -1,13 +1,13 @@
 """The supplies of a finished board that lie in tracks: each gets a block of an inner layer, as a designer pours it.
 
-    python3 py_router/supply_blocks.py IN.kicad_pcb OUT.kicad_pcb [--track MM]
+    python3 py_router/supply_blocks.py IN.kicad_pcb OUT.kicad_pcb [--track MM] [--leave NET ..]
 
 A chain pours the grounds and one rail or two before it routes, and lays every other supply as tracks: forty pads of a
 core supply on nine vias. Poured before the routing they would be filled again by every step and cost the arrays' lanes
 their room; on the finished board the room is known, and a block that takes what the signals left costs them nothing.
 
 WHICH: the supplies designers pour by the board's layers and the net's pads (poured_supplies), that have no pour. Not one
-with copper that is locked or held (its copper is laid again).
+with copper that is locked or held (its copper is laid again), and none that --leave names.
 
 WHERE. The board is read with those rails' tracks and vias out of it, on one raster a layer (CELL_MM): the room of a pour
 of the least width, clear of the copper there, the pours there, the board's edge and the printed antennas. For each rail,
@@ -529,6 +529,7 @@ def main():
     p.add_argument('input')
     p.add_argument('output')
     p.add_argument('--track', type=float, default=RD.TRACK_WIDTH, help='the width of the tracks, in mm, that could join a small supply on its own face')
+    p.add_argument('--leave', nargs='+', default=[], metavar='NET', help='supplies that stay in their tracks, by name')
     args = p.parse_args()
     pcb = parse_kicad_pcb(args.input)
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
@@ -536,6 +537,8 @@ def main():
     names, why, poured = may_pour(pcb, args.track)
     held = {pcb.nets[c.net_id].name for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c) and c.net_id in pcb.nets}
     said = supplies_lines([n for n in names if n not in held], why) + [f'{n}: left as it is, some of its copper is locked or held' for n in names if n in held]
+    said += [f'{n}: left as it is, as asked' for n in names if n in args.leave and n not in held]
+    held.update(args.leave)
     ids = {n.name: i for i, n in pcb.nets.items()}
     edge = max(read_project_edge_clearance(args.input) or 0.0, fab_edge_floor(args.input))
     blocks, more = plan(pcb, [ids[n] for n in names if n not in held], clearance, width, edge)
