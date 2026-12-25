@@ -2407,8 +2407,9 @@ def _replan(pcb_data, config, nets, net_clearances, taps=()):
     routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, small=small, **kw)
     small = (*small_, rep['small']) if small_ else None
     asked = {t['tap'] for t in taps}
-    again = PT.tap_results(config, [t for t in rep.pop('tap_routes', []) if t[1] in asked], small)
-    found = PT.route_results(config, routes, small)
+    joints = PT._idle_joints(pcb_data, config, small)
+    again = PT.tap_results(config, [t for t in rep.pop('tap_routes', []) if t[1] in asked], small, joints)
+    found = PT.route_results(config, routes, small, joints)
     PT.draw_wide(pcb_data, config, found, again)
     for r in list(found.values()) + again:
         pcb_data.segments.extend(r['new_segments'])

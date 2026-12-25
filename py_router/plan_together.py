@@ -73,9 +73,10 @@ planned pad by pad (THE SUPPLY PADS, below); one poured on the outer layers alon
 clearance of its own, or of a width an impedance asks or a rule of the board holds, is not planned (the router lays it at
 its own sizes); nor is a net a rule of the board keeps off a layer (net_keepouts.banned_layers)
 or a keep-away rule prices (keep_away): the router's search holds the first by the net's own layer costs and prices
-the second on its own cost map, and the plan has neither. Whatever is kept is asked the keep-outs once more AS DRAWN
-(net_keepouts.audit_items, the judge of the run's last audit and of check_drc): a route with a track or a via inside
-a region closed to its net is left to the search, a supply pad's via to the plane step.
+the second on its own cost map, and the plan has neither. Whatever is kept is asked the keep-outs once more AS DRAWN, the
+board's and those that bind its net alone (check_drc.copper_keepout_gate, what the router's own ends are asked): a route with
+a track or a via in one is left to the search, a supply pad's via to the plane step. The piece from a pad's middle to the
+way's end, which the base map does not ask, is not drawn there where the way ends on the pad anyway (_idle_joints).
 
 EVERY OTHER NET IS IN THE PLAN FROM ITS FIRST ROUND, a supply without a pour and a net of sixty pads as much as a signal.
 Left out of it, such a net was the search's, after the planned routes: over the recorded chains of thirty boards the plan
@@ -554,7 +555,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     seconds, small ({net id: the places, on the grid, of vias that only `small`'s size fits}). `search`: 'py' for this module's own search (the crate's
     plan_search is the same search, and is used where the crate has it)."""
     from routing_config import REFERENCE_GRID_STEP
-    from check_drc import point_to_pad_distance
+    from check_drc import copper_keepout_gate, point_to_pad_distance
     t0 = time.time()
     log = log or (lambda *_a: None)
     layers = list(config.layers)
@@ -978,7 +979,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
 
     tables = _Tables()
     bound_here = bool(getattr(pcb, '_net_keepouts', None))
-    drawn_in = _keepout_judge(pcb)
+    drawn_in = copper_keepout_gate(pcb)
+    joints = _idle_joints(pcb, config)
 
     def keep_off(nid):
         """the keep-outs that bind the net, closed to it for the block"""
@@ -2215,10 +2217,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 (rep['taps']['left'] if s.get('tap') else rep['close']).append(s['name'])
                 continue
             if drawn_in is not None:
-                # ...and keeps out of every region closed to its net, and off every layer closed to its tracks: judged
-                # of the copper the run would lay for it, as the run's own last audit judges the board it ships
-                res = tap_results(config, [(s['nid'], s['name'], legs)])[0] if s.get('tap') \
-                    else route_results(config, {s['nid']: legs})[s['nid']]
+                # ...and keeps out of every area closed to it, and off every layer closed to its tracks: judged of the
+                # copper the run would lay for it, as the run's own last audit judges the board it ships
+                res = tap_results(config, [(s['nid'], s['name'], legs)], joints=joints)[0] if s.get('tap') \
+                    else route_results(config, {s['nid']: legs}, joints=joints)[s['nid']]
                 if drawn_in(res['new_segments'], res['new_vias']):
                     stamp(s, -1)
                     (rep['taps']['left'] if s.get('tap') else rep['keepout']).append(s['name'])
@@ -2409,13 +2411,14 @@ def _legs(path):
     return out
 
 
-def _shape(way, e, g, f=None):
+def _shape(way, e, g, f=None, idle=None):
     """a way as drawn: (straight runs [((x1, y1), (x2, y2), layer index)], vias [(x, y)]), mm; `e`, `f`: the points
-    of the net's own copper it begins at and arrives at (None: the cell's own)"""
+    of the net's own copper it begins at and arrives at (None: the cell's own). `idle` (_idle_joints): is the piece from such
+    a point to the way's end left out"""
     pts = [(x * g, y * g) for x, y, _li in way]
-    runs, vias = [], []
-    if e is not None and math.hypot(e[0] - pts[0][0], e[1] - pts[0][1]) > 1e-6:
-        runs.append(((e[0], e[1]), pts[0], way[0][2]))
+    runs, vias, joints = [], [], []
+    for at, end, li in ((e, pts[0], way[0][2]), (f, pts[-1], way[-1][2])):
+        joints.append([((at[0], at[1]), end, li)] if at is not None and math.hypot(at[0] - end[0], at[1] - end[1]) > 1e-6 else [])
     i = 0
     while i < len(way) - 1:
         (x1, y1, l1), (x2, y2, l2) = way[i], way[i + 1]
@@ -2428,9 +2431,31 @@ def _shape(way, e, g, f=None):
             j += 1
         runs.append((pts[i], pts[j], l1))
         i = j
-    if f is not None and math.hypot(f[0] - pts[-1][0], f[1] - pts[-1][1]) > 1e-6:
-        runs.append((pts[-1], (f[0], f[1]), way[-1][2]))
-    return runs, vias
+    first, last = ([r for r in one if idle is None or not idle(r[2], r[1], r[0], vias)] for one in joints)
+    return first + runs + [(b, a, li) for a, b, li in last], vias
+
+
+def _idle_joints(pcb, config, small=None):
+    """THE PIECE FROM A PAD'S OWN POINT TO THE WAY'S END IN AN AREA THE BOARD CLOSES TO TRACKS: -> a function (net id) -> what
+    _shape's `idle` asks. The way keeps out of such an area, by the base map, and a pad's middle a hair from it may stand in
+    one: where the way's end lies on the pad already the piece joins nothing, and is not drawn. The router's own question of
+    its own such pieces (single_ended_routing). None on a board with no such area"""
+    from check_drc import copper_keepout_gate
+    gate = copper_keepout_gate(pcb)
+    if gate is None:
+        return lambda nid: None
+    from kicad_parser import Via
+    from single_ended_routing import _bridge_adds_nothing_in_keepout
+    from via_span import via_layer_pair
+
+    def of(nid):
+        def idle(li, end, at, vias):
+            return _bridge_adds_nothing_in_keepout(
+                pcb, nid, config, config.layers[li], end, at, gate=gate, path_vias=[
+                    Via(x=x, y=y, size=v_, drill=d_, layers=via_layer_pair(config), net_id=nid)
+                    for x, y in vias for v_, d_ in (_via_at(config, small, nid, x, y),)])
+        return idle
+    return of
 
 
 def _box_apart(a, b, c, d, r):
@@ -2454,32 +2479,6 @@ def _seg_dist(a, b, c, d):
     return min(pt(a, c, d), pt(b, c, d), pt(c, a, b), pt(d, a, b))
 
 
-def _keepout_judge(pcb):
-    """THE KEEP-OUTS THAT BIND A NET, ASKED OF COPPER AS DRAWN: -> a function (tracks, vias) -> True where one of them
-    enters a region closed to its net, or is a track on a layer closed to its net's tracks. The judge is
-    net_keepouts.audit_items -- the run's own last audit of the board it ships, and check_drc's -- so what the plan
-    keeps and what those report cannot differ. None on a board with no such keep-out."""
-    kos = [ko for ko in getattr(pcb, '_net_keepouts', None) or () if not ko.get('edge_band')]
-    if not kos:
-        return None
-    from net_keepouts import audit_items
-    boxes = [None if ko.get('layer_ban') else (min(p[0] for p in ko['polygon']), min(p[1] for p in ko['polygon']),
-                                                max(p[0] for p in ko['polygon']), max(p[1] for p in ko['polygon']))
-             for ko in kos]
-
-    def enters(segs, vias):
-        pts = [(x, y, s.width / 2.0) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))] \
-            + [(v.x, v.y, v.size / 2.0) for v in vias]
-        if not pts:
-            return False
-        x0, y0 = min(x - r for x, _y, r in pts), min(y - r for _x, y, r in pts)
-        x1, y1 = max(x + r for x, _y, r in pts), max(y + r for _x, y, r in pts)
-        near = [ko for ko, b in zip(kos, boxes)
-                if b is None or not (b[2] < x0 or b[0] > x1 or b[3] < y0 or b[1] > y1)]
-        return bool(near) and next(audit_items(pcb, segs, vias, near), None) is not None
-    return enters
-
-
 def _via_at(config, small, nid, x, y):
     """(size, drill) of a planned net's via: the run's, or the fab floor's (`small`: its size and drill, and plan_routes'
     report of the places only it fits, {net id: {(gx, gy)}})"""
@@ -2498,9 +2497,10 @@ def small_via(pcb_data, config):
     return got if got and got[0] < config.via_size - 1e-9 else None
 
 
-def route_results(config, routes, small=None):
+def route_results(config, routes, small=None, joints=lambda nid: None):
     """The planned routes as route results: {net id: a result as the router's own -- new_segments, new_vias, path,
-    iterations 0, planned True}: a track a straight run of a leg on one layer, a via where a leg changes layer."""
+    iterations 0, planned True}: a track a straight run of a leg on one layer, a via where a leg changes layer. `joints`:
+    _idle_joints"""
     from kicad_parser import Segment, Via
     from via_span import via_layer_pair, via_kind
     out = {}
@@ -2508,7 +2508,7 @@ def route_results(config, routes, small=None):
     for nid, legs in routes.items():
         runs, vs = [], []
         for way, e, f in legs:
-            r_, v_ = _shape(way, e, g, f)
+            r_, v_ = _shape(way, e, g, f, joints(nid))
             runs += r_
             vs += v_
         segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
@@ -2650,7 +2650,7 @@ def tap_nets(pcb, tap_ids, model_of=None, pieces=False):
     return dict(out)
 
 
-def tap_results(config, tap_routes, small=None):
+def tap_results(config, tap_routes, small=None, joints=lambda nid: None):
     """the supply pads' vias the plan kept as route results, as route_results makes a net's: [a result -- its
     tracks at the run's own track width, the plan's pitch --, 'tap': what it joins]"""
     from kicad_parser import Segment, Via
@@ -2659,7 +2659,7 @@ def tap_results(config, tap_routes, small=None):
     for nid, name, legs in tap_routes:
         runs, vs = [], []
         for way, e, f in legs:
-            r_, v_ = _shape(way, e, g, f)
+            r_, v_ = _shape(way, e, g, f, joints(nid))
             runs += r_
             vs += v_
         segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=config.track_width,
@@ -2891,7 +2891,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                               small=small,
                               verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
     small = (*small_, rep['small']) if small_ else None
-    config._planned_taps = tap_results(config, rep.pop('tap_routes', []), small)
+    joints = _idle_joints(pcb_data, config, small)
+    config._planned_taps = tap_results(config, rep.pop('tap_routes', []), small, joints)
     seen_ = set()
     for t in config._planned_taps:
         # (two taps of a net that take one way: their copper drawn once)
@@ -2915,7 +2916,7 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
         with open(env_knobs.PLAN_ONLY, 'w', encoding='utf-8') as f:
             json.dump(out, f)
         raise SystemExit(0)
-    config._planned_routes = route_results(config, routes, small)
+    config._planned_routes = route_results(config, routes, small, joints)
     if small and any(small[2].values()):
         from dataclasses import replace
         from net_rescue import _note_rungs

@@ -1192,8 +1192,9 @@ How routes give way:
   the plan's routes, none of which moves for it; then it is the search's. The line says so.
 
 What it holds: the clearances and widths of rule regions, a via's keep-out at its exact reach, the drill hole-to-hole
-floor, and the keep-outs that bind some nets and not others (net-filtered keep-outs, an edge connector's finger
-strip, a net's own edge floor). What it keeps is judged once more as drawn by the audit the run ends with. Two bare
+floor, the areas the board closes to tracks or vias, and the keep-outs that bind some nets and not others (net-filtered
+keep-outs, an edge connector's finger strip, a net's own edge floor). What it keeps is judged once more as drawn, by the
+gate the router's own ends are asked (`check_drc.copper_keepout_gate`). Two bare
 pads of a net left to the search within 2 mm of one another on one layer keep the straight way between them clear.
 
 **The supply pads the plan's own routes strand.** A pad on a layer its net pours on is left to that pour, and the routes
