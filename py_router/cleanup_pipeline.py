@@ -716,6 +716,9 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
         if 'pour_check_s' in _sm_stats:
             print(f"{label}Octolinear smoothing: pour check {_sm_stats['pour_check_s']:.2f} s "
                   f"on the {_sm_stats.get('pour_fill')} fill")
+        if _sm_stats.get('nets_skipped_large'):
+            print(f"{label}Octolinear smoothing: skipped "
+                  f"{_sm_stats['nets_skipped_large']} net(s) over the segment cap")
         strip.extend(_sm_strip)
         if _sm_n:
             print(f"{label}Octolinear smoothing: collapsed "
