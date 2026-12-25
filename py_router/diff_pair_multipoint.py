@@ -641,6 +641,13 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
     leg). Returns up to max_candidates orderings, best first - legs are routed
     sequentially with side constraints, so if one ordering fails the next may
     still succeed (a reversed chain constrains different ends).
+
+    A chain and its reverse are as long as each other, but not to the last bit
+    of a sum taken the other way round, and that bit is the interpreter's own:
+    sum() compensates since Python 3.12, and KiCad brings an older one. Which
+    end a chain was started from, and so its copper, differed between the
+    command line and the plugin. Lengths are compared to a nanometre, and
+    between equals the terminals' own order decides.
     """
     n = len(terminals)
     if n <= 2:
@@ -655,6 +662,7 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
         perps.append((-ay / length, ax / length) if length > 1e-6 else (0.0, 0.0))
 
     WRAP_PENALTY = 25.0  # mm-equivalent cost for a forced wrap-around leg
+    NM = 6               # decimals (mm)
 
     def chain_score(order):
         score = sum(math.hypot(centers[a][0] - centers[b][0],
@@ -666,11 +674,11 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
             cx, cy = centers[i]
             prev_c = centers[order[k - 1]]
             next_c = centers[order[k + 1]]
-            s_prev = px * (prev_c[0] - cx) + py * (prev_c[1] - cy)
-            s_next = px * (next_c[0] - cx) + py * (next_c[1] - cy)
+            s_prev = round(px * (prev_c[0] - cx) + py * (prev_c[1] - cy), NM)
+            s_next = round(px * (next_c[0] - cx) + py * (next_c[1] - cy), NM)
             if s_prev * s_next > 0:
                 score += WRAP_PENALTY
-        return score
+        return round(score, NM)
 
     if n <= 7:
         orders = sorted(permutations(range(n)), key=chain_score)
@@ -682,12 +690,12 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
             left = set(range(n)) - {start}
             while left:
                 last = order[-1]
-                nxt = min(left, key=lambda j: math.hypot(
-                    centers[last][0] - centers[j][0], centers[last][1] - centers[j][1]))
+                nxt = min(sorted(left), key=lambda j: round(math.hypot(
+                    centers[last][0] - centers[j][0], centers[last][1] - centers[j][1]), NM))
                 order.append(nxt)
                 left.remove(nxt)
             orders.append(tuple(order))
-        orders = sorted(set(orders), key=chain_score)
+        orders = sorted(sorted(set(orders)), key=chain_score)
 
     return [[terminals[i] for i in order] for order in orders[:max_candidates]]
 

@@ -17,7 +17,11 @@ everything else runs on straight.
    a diagonal: of random ones, the way is as long, keeps its ends and is clear, and
    nowhere do two pieces that run alike have one between them that could stand
    before or after them.
-3. Whole arrays laid by each method, of one pitch and of two, their balls off the
+3. What the search's lattice says of a straight run from node to node is what the
+   nodes on it say, in all eight directions: read half a cell on, a diagonal that
+   falls on one axis and rises on the other was read one cell beside itself, and a
+   run was laid 0.0085 mm into a ball's clearance.
+4. Whole arrays laid by each method, of one pitch and of two, their balls off the
    search lattice, with and without pairs side by side, one behind the other and
    deep inside: no ball fails, no piece longer than a grid step stands at any
    other angle, the copper of two nets keeps its clearance, and every single
@@ -39,7 +43,7 @@ sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import eight_ways                                                         # noqa: E402
 from bga_fanout import generate_bga_fanout                                # noqa: E402
 from bga_fanout.geometry import calculate_jog_end                         # noqa: E402
-from bga_fanout.underpad import _fewer_turns                              # noqa: E402
+from bga_fanout.underpad import _fewer_turns, _Occ                        # noqa: E402
 from geometry_utils import (off_eight_directions,                         # noqa: E402
                             point_to_segment_distance as point_gap,
                             segment_to_segment_distance as piece_gap)
@@ -135,7 +139,30 @@ def stairs():
     check('less than half as many pieces', after < before / 2, (before, after))
 
 
-# ---- 3: whole arrays
+# ---- 4: whole arrays
+def runs():
+    print('3. a straight run on the search lattice')
+    rng, res, wrong, near = random.Random(3), 1.0 / 32, [], []
+    occ = _Occ((0.0, 0.0, 8.0, 8.0), res, ['F.Cu'])
+    balls = [(x + 1e-7, y - 1e-7) for x in range(1, 8) for y in range(1, 8)]
+    for x, y in balls:
+        occ.block_layer(0, x, y, 0.34)
+    for _ in range(4000):
+        a, k = (rng.randrange(256), rng.randrange(256)), rng.randrange(1, 60)
+        d = rng.choice([(1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)])
+        b = (a[0] + k * d[0], a[1] + k * d[1])
+        if not (0 <= b[0] < 256 and 0 <= b[1] < 256):
+            continue
+        said = occ.seg_clear(0, occ.xy(*a), occ.xy(*b))
+        if said != all(not occ.blocked(0, a[0] + i * d[0], a[1] + i * d[1]) for i in range(k + 1)):
+            wrong.append((a, d, k))
+        if said:
+            near.append(min(point_gap(*c, *occ.xy(*a), *occ.xy(*b)) for c in balls))
+    check('it is clear where the nodes on it are, blocked where one is', not wrong, f'{len(wrong)}, e.g. {wrong[:3]}')
+    check('a clear one stands off the balls but for the half cell between two nodes',
+          min(near) > 0.34 - 0.001, f'{min(near):.4f} of 0.34')
+
+
 def array(n, pitch, at, pairs):
     """An n x n array of balls, each of a net of its own with a pad far off, and the pairs
     ((column, row) of P, the same of N) in it."""
@@ -167,7 +194,7 @@ PAIRS = [((2, 0), (3, 0)), ((5, 0), (5, 1)), ((0, 4), (1, 4)), ((3, 3), (4, 3)),
 
 
 def arrays():
-    print('3. whole arrays')
+    print('4. whole arrays')
     track, clearance, gap, grid = 0.1, 0.1, 0.12, 0.1
     for method in ('channel', 'underpad', 'dogbone'):
         for pitch in ((0.8, 0.8), (0.65, 0.8), (0.8, 1.0)):
@@ -209,6 +236,7 @@ def arrays():
 def main():
     jogs()
     stairs()
+    runs()
     arrays()
     print(f'FAIL: {len(FAILS)} check(s)' if FAILS else 'PASS')
     return 1 if FAILS else 0

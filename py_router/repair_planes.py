@@ -596,7 +596,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                         keep_vias.append(v)
                 from pcb_modification import drop_orphan_restore_pieces
                 dropped += drop_orphan_restore_pieces(
-                    keep_segs, keep_vias, blocker, pcb_data)
+                    keep_segs, keep_vias, blocker, pcb_data, whole=rsegs)
                 if not keep_segs and not keep_vias:
                     # Nothing restorable: honest full rip for the reconnect pass.
                     if blocker not in ripped_net_ids:
@@ -668,7 +668,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                              pcb_data, _own, clr, config=tap_config, near=near)]
             dropped = (len(rsegs) - len(keep_segs)) + (len(rvias) - len(keep_vias))
             dropped += drop_orphan_restore_pieces(
-                keep_segs, keep_vias, blocker, pcb_data)
+                keep_segs, keep_vias, blocker, pcb_data, whole=rsegs)
             if not keep_segs and not keep_vias:
                 # Nothing restorable: honest full rip for the reconnect pass.
                 if blocker not in ripped_net_ids:

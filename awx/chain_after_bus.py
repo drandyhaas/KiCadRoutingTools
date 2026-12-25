@@ -31,7 +31,8 @@ on, the route passes) is autoroute's, unchanged.
 
 --sizes: the chain's sizes (the clearance every step is given as its ceiling, the track, the working via and drill)
 in place of autoroute's own, as one size rung; route.py's own escalation narrows a net below them only where it cannot
-complete. Without it the sizes are autoroute's.
+complete. Without it the sizes are autoroute's, read off PRE_BUS (SIZES), as autoroute --bus-step reads them off its
+input: BUS's project has its minimums lowered to the smallest via the bus step drew, for its copper's grade, and stays so.
 
 --grade GRADE.json: OUT graded board-wide when the chain ends -- open nets by check_connected (zone-aware, the KiCad
 cross-check off), copper DRC by check_drc at the board's recorded floors (--clearance-margin 0.1), and KiCad's own DRC
@@ -61,6 +62,9 @@ import awx_settings  # noqa: E402  (beside this file; it reads nothing as it is 
 #: The bus chain's settings (the module's text), each an opt-in of the shared router: awx_settings.CHAIN_ENV, the one
 #: definition autoroute's own bus-step chain reads too.
 CHAIN_ENV = awx_settings.CHAIN_ENV
+
+#: The chain's sizes in autoroute's analysis of a board (autoroute.analyze), each read off the board's own minimums.
+SIZES = ('clearance', 'track', 'via', 'drill', 'fine_via', 'fine_drill', 'pair_gap', 'pair_width', 'size_rungs')
 
 #: KiCad DRC types counted as copper violations in the grade.
 COPPER = {'clearance', 'shorting_items', 'tracks_crossing', 'track_width', 'via_diameter', 'hole_clearance',
@@ -214,6 +218,18 @@ def main(argv=None):
             print(f"CHAIN_AFTER_BUS: sizes given: clearance {sizes[0]:g}, track {sizes[1]:g}, via {sizes[2]:g}/"
                   f"{sizes[3]:g} (autoroute's own fine via {a['fine_via']:g}/{a['fine_drill']:g} for fine-pitch "
                   f"escapes)", flush=True)
+        else:
+            # (...at THE SIZES OF THE BOARD BEFORE THE BUS STEP. Read off the bus step's own, whose minimums are the
+            # smallest via it drew, a few vias in pads on a finer rung set the size of every via after them: on five
+            # boards 1387 were drilled finer than asked for, and finer than the boards' own minimum)
+            with contextlib.redirect_stdout(sys.stderr):
+                was = _analyze(pre, True, plane_cost, **kw)
+            on_bus = {k: a[k] for k in SIZES if a[k] != was[k]}
+            a.update({k: was[k] for k in SIZES})
+            print(f"CHAIN_AFTER_BUS: sizes of the board before the bus step: clearance {a['clearance']:g}, track "
+                  f"{a['track']:g}, via {a['via']:g}/{a['drill']:g}"
+                  + (f" -- not the bus step's own, its minimums lowered to what it drew: "
+                     f"{', '.join(f'{k} {v}' for k, v in on_bus.items())}" if on_bus else ''), flush=True)
         # (the frame of the arrays the bus step served, which the chain after it routes in: autoroute.field_frame,
         # at the chain's sizes and the field's own via)
         from kicad_parser import parse_kicad_pcb

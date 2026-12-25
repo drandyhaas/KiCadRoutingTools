@@ -253,6 +253,24 @@ class _Occ:
     def xy(self, ix, iy):
         return (self.x0 + ix * self.res, self.y0 + iy * self.res)
 
+    def cells_along(self, p, q):
+        """The cells to ask about for a straight run p->q. From node to node in
+        one of the eight directions, the nodes it runs through: sampled between
+        them, where `cell` takes the lower node of both axes, a diagonal that
+        falls on one axis and rises on the other read the diagonal beside it,
+        and stood 0.7 of a cell nearer a pad than its answer. Else a sample
+        every half cell."""
+        (x0, y0), (x1, y1) = p, q
+        a, b, c, d = ((x0 - self.x0) / self.res, (y0 - self.y0) / self.res,
+                      (x1 - self.x0) / self.res, (y1 - self.y0) / self.res)
+        n = int(max(abs(x1 - x0), abs(y1 - y0)) / (self.res * 0.5)) + 1
+        nodes = [round(v) for v in (a, b, c, d)]
+        i, j = nodes[2] - nodes[0], nodes[3] - nodes[1]
+        if all(abs(v - w) < 1e-6 for v, w in zip((a, b, c, d), nodes)) and (not i or not j or abs(i) == abs(j)):
+            k = max(abs(i), abs(j), 1)
+            return [(nodes[0] + i * t // k, nodes[1] + j * t // k) for t in range(k + 1)]
+        return [self.cell(x0 + (x1 - x0) * t / n, y0 + (y1 - y0) * t / n) for t in range(n + 1)]
+
     def inside(self, ix, iy):
         return 0 <= ix < self.nx and 0 <= iy < self.ny
 
@@ -773,13 +791,9 @@ class _Occ:
     def seg_soft_hits(self, li, p, q, net_id, exempt=None):
         """Number of sampled cells on the centerline p->q that lie in a
         foreign-net soft keep-out on layer li (0 = the run leaves every
-        movable passive's pad fully clear). Same sampling as seg_clear."""
-        (x0, y0), (x1, y1) = p, q
-        n = int(max(abs(x1 - x0), abs(y1 - y0)) / (self.res * 0.5)) + 1
+        movable passive's pad fully clear). The cells seg_clear asks."""
         hits = 0
-        for i in range(n + 1):
-            t = i / n
-            ix, iy = self.cell(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+        for ix, iy in self.cells_along(p, q):
             if not self.inside(ix, iy):
                 continue
             if exempt is not None and (ix, iy) in exempt:
@@ -796,14 +810,9 @@ class _Occ:
         the track edge clears the obstacle edge - same contract astar relies on).
         Cells in `exempt` (a set of (ix, iy), e.g. the ball's own home keepout)
         are ignored, but never an owned stamp (`owned_foreign`, read for
-        `net_id`). Samples finely so no blocked cell between endpoints is
-        missed.
+        `net_id`). Asks every cell along the run (`cells_along`).
         """
-        (x0, y0), (x1, y1) = p, q
-        n = int(max(abs(x1 - x0), abs(y1 - y0)) / (self.res * 0.5)) + 1
-        for i in range(n + 1):
-            t = i / n
-            ix, iy = self.cell(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+        for ix, iy in self.cells_along(p, q):
             if not self.inside(ix, iy):
                 continue
             if self.owned is not None and self.owned_foreign(li, ix, iy, net_id):
