@@ -21,10 +21,11 @@ A layer that is one supply's SHEET (a pour of half the board and more) may be cu
 vias of the sheet from it, those inside the block and those behind it. No other pour loses ground to a block: its outline
 ends at theirs.
 
-WHAT STAYS of a rail that gets a block are the ways out of the pads its body does not reach: the track to a via, REACH_MM
-long at most, and the via. The fan-out planned them beside their neighbours'; without its own such a pin is shut in by the
-via the pin beside it is given next. The block keeps off those vias: nothing of its net touches it, so the route step gives
-every pad over it a via of its own.
+WHAT STAYS of a rail that gets a block is the copper of the pads its body does not reach: the way out of each -- the track to
+a via, REACH_MM long at most, and the via -- and the straight joins between two of them that stand next to each other, or to a
+pad the body does reach. The fan-out and the route planned it beside their neighbours'; without its own such a pin is shut in
+by the via, or the track, that the pin beside it is given next. The block keeps CLEAR_MM off that copper: nothing of its net
+touches it, so the route step gives every pad over it a via of its own.
 
 WHAT IT COSTS is track: the least tree that joins the pads its body does not reach, and what the sheet's own least tree
 grows by. The block goes to the layer where that is least, and is laid where it is less than the rail's own tracks, which
@@ -51,6 +52,11 @@ CELL_MM = 0.05
 LINK_MM, RIM_MM, HALF_MM = 5.0, 1.5, 1.5
 #: a pad this near (mm) to a body gets into it by a via of its own
 REACH_MM = 1.0
+#: old copper between two pads is laid anew where it is longer than this many straight lines
+DETOUR = 1.5
+#: the ground of a block to the copper of its own net that stays (mm): the route step reads a pour off a raster, and takes a
+#: via or a track that stands a cell or two from it, across a corner too, for one that touches it
+CLEAR_MM = 0.35
 #: a rail is poured where this share of its pads reaches one body
 SHARE = 0.6
 #: cells of the raster to a side of one of the corridors' grid
@@ -225,46 +231,76 @@ class Raster:
         return ways
 
 
-def ways_out(pcb, net_id):
-    """[(pad, via, [tracks])]: the way out of each pad of net NET_ID that has one: the shortest over its net's tracks to a
-    via, no longer than REACH_MM; a via in the pad is one, with no track"""
+def what_stays(pcb, net_id, served, bad=lambda copper: False):
+    """The copper of net NET_ID that stays beside its block, [via or track]: of each pad that stands at none of the points
+    SERVED the way out -- the shortest over its net's copper to a via, no longer than REACH_MM; a via in the pad is one, with
+    no track -- and, of each link of the least tree over those pads and the ones served, which are one node of it, what joins
+    the two now, where that is no longer than DETOUR straight lines. BAD(via or track): it cannot stay, no way goes over it"""
     import heapq
     from check_connected import _point_in_pad
-    vias = [v for v in pcb.vias if v.net_id == net_id]
-    ways, ends = collections.defaultdict(list), collections.defaultdict(list)
-    for s in pcb.segments:
-        if s.net_id == net_id and not s.graphic and not s.arc:
-            a, b = ((s.layer, round(x, 3), round(y, 3)) for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))
-            ways[a].append((b, math.dist(a[1:], b[1:]), s))
-            ways[b].append((a, math.dist(a[1:], b[1:]), s))
-    pads = [p for p in pcb.pads_by_net.get(net_id, ()) if p.pad_type != 'np_thru_hole' and not p.drill]
-    of = {i: [k for k in ways if k[0] in p.layers and _point_in_pad(k[1], k[2], p, 1e-3)] for i, p in enumerate(pads)}
-    for i, ks in of.items():
-        for k in ks:
-            ends[k].append(i)
-    out = []
+    from geometry_utils import point_to_segment_distance, via_on_layer
+    vias = [v for v in pcb.vias if v.net_id == net_id and not bad(v)]
+    tracks = [s for s in pcb.segments if s.net_id == net_id and not s.graphic and not s.arc and not bad(s)]
+    pads = [p for p in pcb.pads_by_net.get(net_id, ()) if p.pad_type != 'np_thru_hole']
+    ways = collections.defaultdict(list)            # node: [(its neighbour, mm, the copper between them)]
+
+    def join(a, b, mm, copper=None):
+        ways[a].append((b, mm, copper))
+        ways[b].append((a, mm, copper))
+    ends = {}
+    for s in tracks:
+        ends[id(s)] = a, b = [(s.layer, round(x, 3), round(y, 3)) for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+        join(a, b, math.dist(a[1:], b[1:]), s)
+    at = {e for ab in ends.values() for e in ab}
+    for s in tracks:                                # an end on another track, between that one's ends
+        a, b = ends[id(s)]
+        for e in at:
+            if e[0] == s.layer and e not in (a, b) and math.dist(e[1:], a[1:]) + math.dist(e[1:], b[1:]) <= math.dist(a[1:], b[1:]) + 1e-3 \
+                    and point_to_segment_distance(e[1], e[2], s.start_x, s.start_y, s.end_x, s.end_y) <= 2e-3:
+                join(e, a, math.dist(e[1:], a[1:]), s)
+                join(e, b, math.dist(e[1:], b[1:]), s)
+    for i, v in enumerate(vias):
+        for e in at:
+            if math.dist((v.x, v.y), e[1:]) <= v.size / 2 and via_on_layer(v, e[0]):
+                join(('via', i), e, math.dist((v.x, v.y), e[1:]), v)
     for i, p in enumerate(pads):
-        inside = [v for v in vias if _point_in_pad(v.x, v.y, p, v.size / 2)]
-        if inside:
-            out += [(p, v, []) for v in inside]
-            continue
-        queue, seen, count = [(0.0, c, k, ()) for c, k in enumerate(of[i])], set(), len(of[i])
+        for e in at:
+            if (p.drill or e[0] in p.layers) and _point_in_pad(e[1], e[2], p, 1e-3):
+                join(('pad', i), e, 0.0)
+        for k, v in enumerate(vias):
+            if _point_in_pad(v.x, v.y, p, v.size / 2):
+                join(('pad', i), ('via', k), 0.0, v)
+
+    def ways_from(i):
+        """{node: (mm, the copper on the way)} of all that hangs together with pad I"""
+        queue, seen, count = [(0.0, 0, ('pad', i), ())], {}, 0
         while queue:
             mm, _c, k, way = heapq.heappop(queue)
-            if mm > REACH_MM:
-                break
             if k in seen:
                 continue
-            seen.add(k)
-            via = next((v for v in vias if math.dist((v.x, v.y), k[1:]) <= v.size / 2), None)
-            if via:
-                out.append((p, via, list(way)))
-                break
-            near = [(q, d, way + (s,)) for q, d, s in ways[k]] + [(q, math.dist(q[1:], k[1:]), way) for j in ends[k] for q in of[j]]
-            for q, d, w in near:
-                count += 1
-                heapq.heappush(queue, (mm + d, count, q, w))
-    return out
+            seen[k] = mm, way
+            for q, d, copper in ways[k]:
+                if q not in seen:
+                    count += 1
+                    heapq.heappush(queue, (mm + d, count, q, way + ((copper,) if copper and copper not in way else ())))
+        return seen
+    left = [i for i, p in enumerate(pads) if (round(p.global_x, 3), round(p.global_y, 3)) not in served]
+    at_block = [i for i in range(len(pads)) if i not in left]
+    apart = lambda i, k: math.hypot(pads[i].global_x - pads[k].global_x, pads[i].global_y - pads[k].global_y)     # noqa: E731
+    stay, of_tree, todo = {}, list(at_block), set(left)
+    while todo:
+        straight, i, k = min((apart(i, k), i, k) for i in todo for k in of_tree) if of_tree else (0.0, min(todo), None)
+        todo.discard(i)
+        of_tree.append(i)
+        seen = ways_from(i)
+        out = min(((mm, q[1]) for q, (mm, _w) in seen.items() if q[0] == 'via' and mm <= REACH_MM), default=None)
+        if out and not pads[i].drill:
+            stay.update({id(c): c for c in seen['via', out[1]][1]})
+        ends_at = at_block if k in at_block else [k]
+        now = min((seen['pad', q] for q in ends_at if ('pad', q) in seen), key=lambda t: t[0], default=None)
+        if now and now[0] <= DETOUR * straight:
+            stay.update({id(c): c for c in now[1]})
+    return list(stay.values())
 
 
 def _tree_mm(points, parts):
@@ -310,6 +346,26 @@ class Sheet:
     def cut(self, left):
         """a block is laid: LEFT is its room now"""
         self.room.centre[self.layer], self.tree = left, None
+
+
+def _shape(c, more=0.0):
+    """a via or a track, MORE mm wider on every side"""
+    from shapely.geometry import LineString, Point
+    return (Point(c.x, c.y).buffer(c.size / 2 + more) if hasattr(c, 'drill')
+            else LineString([(c.start_x, c.start_y), (c.end_x, c.end_y)]).buffer(c.width / 2 + more))
+
+
+def _meets(raster, c, layer, w, body, width, laid):
+    """whether the via or the track C meets the block with BODY, a mask of window W, on LAYER, or one LAID before,
+    [(layer, outline)]: a via the body alone, for a block goes round it; a track cuts what it meets in two"""
+    via = hasattr(c, 'drill')
+    if not via and any(k == c.layer and o.intersects(_shape(c)) for k, o in laid):
+        return True
+    if not via and c.layer != layer:
+        return False
+    a, b, r = ((c.x, c.y), (c.x, c.y), c.size) if via else ((c.start_x, c.start_y), (c.end_x, c.end_y), c.width)
+    n = 1 + int(math.dist(a, b) / (r / 2))
+    return any(raster.near(body, w, a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, (r + width) / 2 + CLEAR_MM) for i in range(n + 1))
 
 
 def _part_of(raster, outline, w, body):
@@ -364,7 +420,7 @@ def plan(pcb, rails, clearance, width, edge):
     from list_nets import board_grounds
     from plane_split_raster import octagon
     from scipy import ndimage
-    from shapely.geometry import Point, Polygon
+    from shapely.geometry import Polygon
     from shapely.ops import unary_union
     copper = pcb.board_info.copper_layers
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
@@ -388,7 +444,7 @@ def plan(pcb, rails, clearance, width, edge):
         for r in [raster] + [s.room for k, s in sheets.items() if k == l]:
             r.take(l, w, r.inside(poly, w))
     points = {n: sorted({(round(p.global_x, 3), round(p.global_y, 3)) for p in pcb.pads_by_net[n] if p.pad_type != 'np_thru_hole'}) for n in rails}
-    out, said = [], []
+    out, said, laid = [], [], []
     for n in sorted(rails, key=lambda n: (octagon(points[n], RIM_MM).area, n)):
         name, of, best = pcb.nets[n].name, len(points[n]), None
         own = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n)
@@ -413,17 +469,18 @@ def plan(pcb, rails, clearance, width, edge):
         raster.take(l, w, taken)
         if left is not None:
             sheets[l].cut(left)
-        served = {points[n][i] for i in on}
-        stay = [(via, way) for pad, via, way in ways_out(pcb, n) if (round(pad.global_x, 3), round(pad.global_y, 3)) not in served
-                and not raster.near(body, w, via.x, via.y, (via.size + width) / 2 + CELL_MM)]
-        for via in {id(v): v for v, _way in stay}.values():
-            at, disc = raster.cells('disc', (via.x, via.y, via.size / 2))
-            for k in layers:
-                raster.take(k, at, disc)
+        stay = what_stays(pcb, n, {points[n][i] for i in on}, lambda c: _meets(raster, c, l, w, body, width, laid))
+        for c in stay:
+            (at, on_it), its = (raster.cells('disc', (c.x, c.y, c.size / 2)), layers) if hasattr(c, 'drill') else (
+                raster.cells('capsule', (c.start_x, c.start_y, c.end_x, c.end_y, c.width / 2)), [k for k in layers if k == c.layer])
+            for k in its:
+                raster.take(k, at, on_it)
             # (in a pocket of the outline that the body does not reach: no ground of the block touches it)
-            outline = _part_of(raster, outline.difference(Point(via.x, via.y).buffer(via.size / 2 + CELL_MM)), w, body)
+            if l in its:
+                outline = _part_of(raster, outline.difference(_shape(c, CLEAR_MM)), w, body)
+        laid.append((l, outline))
         rings = [[(round(x, 4), round(y, 4)) for x, y in list(ring.coords)[:-1]] for ring in (outline.exterior, *outline.interiors)]
-        out.append((n, l, rings, [c for via, way in stay for c in (via, *way)]))
+        out.append((n, l, rings, stay))
         said.append(f"{name}: {l}, {len(on)} of {of} pads at its body, {area:.0f} mm2, {costs:.0f} mm of track to lay where there were {own:.0f}{cut}")
     return out, said
 

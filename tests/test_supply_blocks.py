@@ -26,11 +26,11 @@ signal on the front.
 10. a corridor goes round the end of a track at 45 degrees, not through it: two cells of its grid that only have their
    corners on either side of the track are no neighbours; and round vias of the layer's own supply on the straight way;
 11. the grid's cells inside a polygon with a hole are those whose centre it holds;
-12. a pad's way out is the via in it, or the track to a via no more than REACH_MM off, through the next pad of the net too;
-   no longer way is one, nor a track that leads to no via;
+12. what stays: of a pad the block does not serve the via in it, or the track to a via no more than REACH_MM off, through the
+   next pad of the net too; and the tracks that join such pads with each other or with one it serves;
 13. a pad the block's body does not reach keeps its way out: one in a corner of the layer that signals close, the via outside
-   the block; and one in the midst of a group with a ring of signals round it, the block keeping off that via. The way out
-   of a pad over the body goes with the rest;
+   the block; and one in the midst of a group with a ring of signals round it, the route step's own picture of the block clear
+   of that via. The way out of a pad over the body goes with the rest;
 14. two smaller pours of another net under a group, one across its rim, one in the midst of it: the block takes no ground of
    theirs, nor any within the clearance, goes round the second whole, and reaches every pad all the same.
 """
@@ -81,6 +81,7 @@ def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False,
 
 
 def main():
+    from plane_fill_model import get_zone_model
     from shapely.geometry import Point, Polygon, box
 
     def run(td, name, **kw):
@@ -142,14 +143,19 @@ def main():
         f = os.path.join(td, 'ways.kicad_pcb')
         writer()(f, [('P1', 10, 10, 'R', 'F.Cu', 0.3, 0.3), ('P2', 10, 10.4, 'R', 'F.Cu', 0.3, 0.3), ('P3', 10, 14, 'R', 'F.Cu', 0.6, 0.6), ('P4', 10, 18, 'R', 'F.Cu', 0.6, 0.6),
                      ('P5', 10, 22, 'R', 'F.Cu', 0.6, 0.6), ('Q', 20, 20, 'S', 'F.Cu', 0.6, 0.6)], [], w=30, h=30,
-                 tracks=[('R', 'F.Cu', *t, 0.1) for t in ((10, 10, 10.5, 10), (10, 10.4, 10, 10), (10, 18, 13, 18), (10, 22, 10.5, 22), (10.5, 10, 14, 10))])
+                 tracks=[('R', 'F.Cu', *t, 0.1) for t in ((10, 10, 10.5, 10), (10, 10.4, 10, 10), (10, 18, 13, 18), (10, 22, 10.5, 22), (10.5, 10, 14, 10), (10, 18, 10, 22))])
         t = open(f, encoding='utf-8').read()
         n = re.search(r'\(net (\d+) "R"\)', t)[1]
         vias = ''.join(f'\t(via (at {x} {y}) (size 0.45) (drill 0.2) (layers "F.Cu" "B.Cu") (net {n}) (uuid "v{k}"))\n' for k, (x, y) in enumerate(((10.5, 10), (10.3, 14.2), (13, 18), (14, 10))))
         open(f, 'w', encoding='utf-8').write(t[:t.rindex(')')] + vias + ')\n')
-        got = SB.ways_out(read(f), int(n))
-    check('12. the ways out', sorted((p.component_ref, v.uuid, [(s.start_x, s.start_y, s.end_x, s.end_y) for s in way]) for p, v, way in got)
-          == [('P1', 'v0', [(10, 10, 10.5, 10)]), ('P2', 'v0', [(10, 10.4, 10, 10), (10, 10, 10.5, 10)]), ('P3', 'v1', [])], f"{[(p.component_ref, v.uuid, len(way)) for p, v, way in got]}")
+        p, at = read(f), {'P1': (10, 10), 'P2': (10, 10.4), 'P3': (10, 14), 'P4': (10, 18), 'P5': (10, 22)}
+        name = lambda c: c.uuid if hasattr(c, 'drill') else (c.start_x, c.start_y, c.end_x, c.end_y)                             # noqa: E731
+        stays = lambda *pads, **k: sorted(map(name, SB.what_stays(p, int(n), {a for q, a in at.items() if q not in pads}, **k)), key=str)     # noqa: E731
+        got = {q: stays(q) for q in at}
+    check('12. what stays of a pad: its way out, or its track to a pad the block serves',
+          got == {'P1': [(10, 10, 10.5, 10), (10, 10.4, 10, 10), 'v0'], 'P2': [(10, 10, 10.5, 10), (10, 10.4, 10, 10), 'v0'], 'P3': ['v1'], 'P4': [(10, 18, 10, 22)], 'P5': [(10, 18, 10, 22)]}, f'{got}')
+    got = stays('P4', 'P5'), stays('P3', 'P4', bad=lambda c: name(c) == (10, 18, 10, 22)), stays()
+    check('12. of two their track, not the longer one to a via; nothing over copper that cannot stay; nothing of a net it serves whole', got == ([(10, 18, 10, 22)], ['v1'], []), f'{got}')
     with tempfile.TemporaryDirectory(prefix='supply_blocks_') as td:
         far = [('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'F.Cu', 57, 36, 57, 36.8, 0.1), ('R', 'F.Cu', 57, 36.8, 50, 30, 0.1), ('R', 'F.Cu', 50, 11.5, 50, 12.2, 0.1)]
         corner = [('S', 'In2.Cu', 53, 39.4, 53, 33, 0.2), ('S', 'In2.Cu', 53, 33, 59.4, 33, 0.2)]
@@ -159,8 +165,10 @@ def main():
         ring = [('S', 'In2.Cu', *a, *b, 0.2) for a, b in (((48.4, 10.4), (51.6, 10.4)), ((51.6, 10.4), (51.6, 13.6)), ((51.6, 13.6), (48.4, 13.6)), ((48.4, 13.6), (48.4, 10.4)))]
         was, now, pcb, said = run(td, 'pocket', own=far, vias=((57, 36.8), (50, 12.2)), wall=ring)
         z = next(z for z in pcb.zones if z.net_name == 'R')
-        off = Polygon(z.polygon, z.holes).distance(Point(50, 12.2))
-        check('13. and in a pocket of the block, which keeps off the via', here(now) == ['(start 50 11.5)', '(at 50 12.2)'] and 0.3 < off < 0.4, f"{here(now)}, {off:.2f} mm off, {said['said'][-1]}")
+        off, via = Polygon(z.polygon, z.holes).distance(Point(50, 12.2)), next(v for v in pcb.vias if (v.x, v.y) == (50, 12.2))
+        touched = get_zone_model(pcb, z).query_component(via.x, via.y, size=via.size)
+        check('13. and in a pocket of the block, which the route step sees clear of the via', here(now) == ['(start 50 11.5)', '(at 50 12.2)'] and not touched,
+              f"{here(now)}, {off:.2f} mm off, {said['said'][-1]}")
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], layer_costs=[1.0, -1.0, -1.0, 1.0], clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1, power_widths={'R': 0.4})
