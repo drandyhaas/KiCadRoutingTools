@@ -1890,7 +1890,7 @@ ROUTE_GATE = 'KICAD_IMPROVEMENT_GATE'
 ROUTER_SIZES = ('clearance', 'clearance_ceiling', 'track_width', 'via_size', 'via_drill')
 # the hold a ball's kept way carries while route.py routes round it (_router_step): no rip takes it; lifted after
 WAY_HOLD = 'router way'
-# ...and the one the legs of the board's pairs carry while it routes the net of a pad walled in (walled_nets)
+# ...and the one the legs of the board's pairs carry while it routes a net of none of them
 PAIR_HOLD = 'router pair'
 
 
@@ -3404,12 +3404,12 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     parts = [(r['src'], r['dest'].split('+'), [n for n in r['names'] if n in full]) for r in router]
     args = router_args(pcb, sizes)
     secs = collections.Counter()
-    # (A NET OF A PAD THE LAY WALLED IN IS ROUTED BY MOVING WHAT WALLS IT, and route.py lays what it takes up again a
-    # net at a time: the legs of the board's pairs are no such net -- the chain's pair step lays the two side by side.
-    # Held while it routes, lifted after)
+    # (A NET WITH NO WAY ROUND WHAT STANDS IS ROUTED BY MOVING IT, and route.py lays what it takes up again a net at a
+    # time, to its far pad: the legs of the board's pairs are no such net -- the chain's pair step lays the two side by
+    # side. Held while it routes, lifted after. Held for the net of a pad the lay walled in alone, one leftover net had
+    # a leg of a pair that had its escape only taken up and laid by itself, 44 mm of it, the other leg left behind)
     pairs_ = pairs_of(full)
-    hold = {full[n]: PAIR_HOLD for legs in pairs_ for n in legs if n not in nets} \
-        if any(r.get('walled') for r in router) else {}
+    hold = {full[n]: PAIR_HOLD for legs in pairs_ for n in legs if n not in nets}
     pair_in = not lay_again and any(set(legs) <= set(nets) for legs in pairs_)
     mute = []                   # (route.py calls that wrote no board: no verdict, and no lesson to draw from one)
     field = sj.get('field')

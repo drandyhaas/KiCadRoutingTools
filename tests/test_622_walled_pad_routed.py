@@ -19,8 +19,7 @@ net the lay left open is.
 4. the group's lay with a pad walled in alone: the router asked of its net, the group not laid again, no rung;
    ...left walled in: the escalation;
 5. _router_step for such a net: route.py's board holds the legs of the board's pairs (none is taken up and laid by
-   itself), and the board it leaves holds them no more, a net protected before still as it was; for a leftover alone
-   nothing is held;
+   itself), and the board it leaves holds them no more, a net protected before still as it was; so for a leftover;
 6. ...the group not laid again: a net open after a round and not joined by itself on the lay ends the rounds, no lay
    asked for; with a pair among its nets, both legs, a round that leaves one of them open is the last (a rung lays the
    two coupled), with one leg alone they go on;
@@ -265,7 +264,8 @@ try:
           held.get('HELD') == 'bus' and held.get('DP_N') == 'bus' and 'DP_P' not in held and held.get('SIG'), held)
     left = [dict(src='U1', dest='U2', group='U1', nets=1, names=['B1'], legs=[])]
     rec, runs, held, _said = step(left, {'B1'})
-    check('5. ...a leftover alone: nothing held', len(runs) == 1 and not runs[0][1], runs)
+    check('5. ...a leftover alone: both legs held as well, and no more after',
+          len(runs) == 1 and {'DP_P', 'DP_N'} <= set(runs[0][1]) and not {'DP_P', 'DP_N'} & set(held), (runs, held))
     row = [dict(src='U1', dest='J1', group='U1', nets=2, names=['DP_P', 'DP_N'], legs=[])]
     rec, runs, held, said = step(row, {'DP_P'})
     check('6. a pair among the nets, one leg left open: the first round alone',
