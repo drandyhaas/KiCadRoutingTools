@@ -13,11 +13,15 @@ WHERE. The board is read with those rails' tracks and vias out of it, on one ras
 of the least width, clear of the copper there, the pours there, the board's edge and the printed antennas. For each rail,
 the least extended first, each inner layer that carries no ground pour is asked for the piece of room most of its pads
 reach (REACH_MM: a via of the pad's own). Its block is what a designer draws: an octagon round each group of those pads,
-corridors between the groups along the shortest ways through that piece. It goes to the layer where most pads reach the
-body, SHARE of them at least, else the rail stays in tracks.
+corridors along the shortest ways through that piece between what hangs together inside the octagons: a group that the
+signals of the layer cut in two is two. SHARE of the pads reach its body at least, else that layer has none.
 
-A layer that is one supply's SHEET (a pour of half the board and more) may be cut into: the block lies above it, and may
-part one via of the sheet from its body for every PAYS pads it takes up. No other pour loses ground to a block.
+A layer that is one supply's SHEET (a pour of half the board and more) may be cut into: the block lies above it, and parts
+vias of the sheet from it, those inside the block and those behind it. No other pour loses ground to a block.
+
+WHAT IT COSTS is track: the least tree that joins the pads its body does not reach, and what the sheet's own least tree
+grows by. The block goes to the layer where that is least, and is laid where it is less than the rail's own tracks, which
+it takes away; else the rail stays in tracks.
 
 OUT is the board with the blocks above every other pour and those rails' tracks and vias gone: to be routed (route.py
 --nets RAILS POURED --max-ripup 0): the other poured nets too, the ground among them, since the rails' new vias can part a
@@ -42,8 +46,6 @@ LINK_MM, RIM_MM, HALF_MM = 5.0, 1.5, 1.5
 REACH_MM = 1.0
 #: a rail is poured where this share of its pads reaches one body
 SHARE = 0.6
-#: the pads a block takes up for each via of the sheet it cuts off
-PAYS = 5
 #: cells of the raster to a side of one of the corridors' grid
 COARSE = 4
 
@@ -55,9 +57,10 @@ def _disc(r):
 
 
 class Raster:
-    """The board's inner layers on one grid. `centre[layer]`: where a pour of WIDTH can be centred, whatever its net."""
+    """The board's inner layers on one grid. `centre[layer]`: where a pour of WIDTH can be centred, whatever its net, the
+    tracks and vias of the nets WITHOUT gone; a pour of OWN, where one is named: no copper of its own is in its way."""
 
-    def __init__(self, pcb, layers, clearance, width, edge, without=()):
+    def __init__(self, pcb, layers, clearance, width, edge, without=(), own=None):
         import shapely
         from pour_last import ANTENNA_CLEAR, printed_antennas
         from route_planes import _layer_geometry
@@ -69,6 +72,7 @@ class Raster:
         self.Y = y0 + (np.arange(self.shape[1]) + 0.5) * CELL_MM
         self.whole = (0, self.shape[0], 0, self.shape[1])
         self.gap = clearance + width / 2 + CELL_MM / 2
+        without = {*without, own}
         bare = copy.copy(pcb)
         bare.vias = [v for v in pcb.vias if v.net_id not in without]
         antennas = [g.buffer(ANTENNA_CLEAR) for g in printed_antennas(pcb)]
@@ -78,7 +82,7 @@ class Raster:
             if off is None:
                 off = ~self.inside(g['board'].buffer(-edge), self.whole)
             taken = off.copy()
-            shapes = [(k, s) for _n, k, s in g['copper']] + [(k, s) for k, s, _c in g['holes']]
+            shapes = [(k, s) for n, k, s in g['copper'] if n != own] + [(k, s) for k, s, _c in g['holes']]
             shapes += [('capsule', (s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2)) for s in pcb.segments
                        if s.layer == l and s.net_id not in without]
             for kind, shape in shapes:
@@ -112,9 +116,18 @@ class Raster:
         return w, (x - ax - t * dx) ** 2 + (y - ay - t * dy) ** 2 <= r * r
 
     def inside(self, poly, w):
-        import shapely
-        shapely.prepare(poly)
-        return shapely.contains_xy(poly, *np.meshgrid(self.X[w[0]:w[1]], self.Y[w[2]:w[3]], indexing='ij'))
+        """which cells of window W have their centre in POLY: along each row a ring's crossings turn it on and off"""
+        X, Y = self.X[w[0]:w[1]], self.Y[w[2]:w[3]]
+        turns = np.zeros((len(X), len(Y) + 1), np.uint8)
+        for part in getattr(poly, 'geoms', [poly]):
+            for ring in ([part.exterior, *part.interiors] if part.geom_type == 'Polygon' and not part.is_empty else ()):
+                xy = np.asarray(ring.coords)
+                for (ax, ay), (bx, by) in zip(xy[:-1, :2], xy[1:, :2]):
+                    i0, i1 = np.searchsorted(X, (min(ax, bx), max(ax, bx)))
+                    if i0 < i1:
+                        at = np.searchsorted(Y, ay + (X[i0:i1] - ax) * ((by - ay) / (bx - ax)))
+                        turns[np.arange(i0, i1), at] ^= 1
+        return np.bitwise_xor.accumulate(turns[:, :-1], axis=1).astype(bool)
 
     def take(self, layer, w, mask):
         """MASK of window W is a pour's ground now: no other's within the clearance"""
@@ -126,56 +139,61 @@ class Raster:
         near[i0 - a0:i1 - a0, j0 - b0:j1 - b0] = ~mask
         self.centre[layer][a0:a1, b0:b1] &= ndimage.distance_transform_edt(near) * CELL_MM >= self.gap
 
-    def body(self, mask, w, points):
-        """(the piece of MASK, a mask of window W, that most of POINTS reach; [which of them do])"""
+    def pieces(self, mask, w, points, reach=REACH_MM):
+        """(MASK, a mask of window W, by its pieces' numbers; [(a piece's number, [which of POINTS come within REACH of
+        it])], the piece most of them reach first, each point with the first it reaches; one that reaches none is in none)"""
         from scipy import ndimage
         lab, n = ndimage.label(mask, structure=np.ones((3, 3)))
-        k, disc, at = int(REACH_MM / CELL_MM), _disc(REACH_MM), []
-        for x, y in points if n else ():
+        k, disc, at = int(reach / CELL_MM), _disc(reach), {}
+        for m, (x, y) in enumerate(points if n else ()):
             i, j = int((x - self.x0) / CELL_MM) - w[0], int((y - self.y0) / CELL_MM) - w[2]
             a0, a1, b0, b1 = max(0, i - k), min(lab.shape[0], i + k + 1), max(0, j - k), min(lab.shape[1], j + k + 1)
             on = lab[a0:a1, b0:b1][disc[a0 - i + k:a1 - i + k, b0 - j + k:b1 - j + k]] if a0 < a1 and b0 < b1 else np.zeros(0, int)
-            at.append({q for q in np.unique(on).tolist() if q})
-        count = collections.Counter(q for s in at for q in s)
-        if not count:
-            return np.zeros(mask.shape, bool), []
-        best = max(count, key=lambda q: (count[q], -q))
-        return lab == best, [i for i, s in enumerate(at) if best in s]
+            at[m] = {q for q in np.unique(on).tolist() if q}
+        out = []
+        while True:
+            count = collections.Counter(q for s in at.values() for q in s)
+            if not count:
+                return lab, out
+            best = max(count, key=lambda q: (count[q], -q))
+            out.append((best, [m for m, s in at.items() if best in s]))
+            at = {m: s for m, s in at.items() if best not in s}
 
-    def corridors(self, room, w, groups):
-        """[[(x, y)]]: the shortest ways through ROOM, a mask of window W, that join the GROUPS of points"""
+    def body(self, mask, w, points):
+        """(the piece of MASK, a mask of window W, that most of POINTS reach; [which of them do])"""
+        lab, got = self.pieces(mask, w, points)
+        return (lab == got[0][0], got[0][1]) if got else (np.zeros(mask.shape, bool), [])
+
+    def corridors(self, room, w, parts):
+        """[[(x, y)]]: the shortest ways through ROOM, a mask of window W, that join its PARTS, masks of it"""
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import dijkstra
         n = COARSE
         nx, ny = room.shape[0] // n, room.shape[1] // n
-        free = room[:nx * n, :ny * n].reshape(nx, n, ny, n).any(axis=(1, 3))
+        fine = lambda mask: mask[:nx * n, :ny * n].reshape(nx, n, ny, n).transpose(0, 2, 1, 3)   # noqa: E731 -- [i, j, a, b]
+        cell = fine(room)
+        free = cell.any(axis=(2, 3))
         ids = np.full(free.shape, -1)
         ids[free] = np.arange(int(free.sum()))
         a, b, cost = [], [], []
+        near = lambda s, t: (s & t).any(-1) | (s[..., 1:] & t[..., :-1]).any(-1) | (s[..., :-1] & t[..., 1:]).any(-1)    # noqa: E731
         for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
-            p = ids[:nx - di, max(0, -dj):ny - max(0, dj)]
-            q = ids[di:, max(0, dj):ny - max(0, -dj)]
-            on = (p >= 0) & (q >= 0)
+            here, there = np.s_[:nx - di, max(0, -dj):ny - max(0, dj)], np.s_[di:, max(0, dj):ny - max(0, -dj)]
+            p, q, s, t = ids[here], ids[there], cell[here], cell[there]
+            # two cells are neighbours where their fine cells touch: a track at 45 degrees passes between two that do not
+            on = (near(s[..., -1, :], t[..., 0, :]) if not dj else near(s[..., -1], t[..., 0]) if not di
+                  else s[..., -1, -1] & t[..., 0, 0] if dj > 0 else s[..., -1, 0] & t[..., 0, -1])
             a.append(p[on])
             b.append(q[on])
             cost.append(np.full(int(on.sum()), math.hypot(di, dj)))
         size = int(free.sum())
         graph = csr_matrix((np.concatenate(cost), (np.concatenate(a), np.concatenate(b))), shape=(size, size))
-        r = int(math.ceil(REACH_MM / CELL_MM / n))
-
-        def cells(points):
-            out = set()
-            for x, y in points:
-                i, j = int((x - self.x0) / CELL_MM - w[0]) // n, int((y - self.y0) / CELL_MM - w[2]) // n
-                near = ids[max(0, i - r):max(0, i + r + 1), max(0, j - r):max(0, j + r + 1)]
-                out |= set(near[near >= 0].tolist())
-            return sorted(out)
-        left = [c for c in map(cells, groups) if c]
+        left = [c for c in (ids[fine(m).any(axis=(2, 3))] for m in parts) if len(c)]
         have, where, ways = left.pop(0) if left else [], np.argwhere(free), []
         while left:
             dist, prev, _src = dijkstra(graph, directed=False, indices=have, min_only=True, return_predecessors=True)
             k = min(range(len(left)), key=lambda q: float(dist[left[q]].min()))
-            end = min(left[k], key=lambda q: dist[q])
+            end = int(left[k][np.argmin(dist[left[k]])])
             group = left.pop(k)
             if not np.isfinite(dist[end]):
                 continue
@@ -184,13 +202,58 @@ class Raster:
                 way.append(int(prev[way[-1]]))
             ways.append([(self.x0 + (w[0] + (where[q][0] + 0.5) * n) * CELL_MM, self.y0 + (w[2] + (where[q][1] + 0.5) * n) * CELL_MM)
                          for q in way])
-            have = have + way + group
+            have = np.concatenate([have, way, group])
         return ways
 
 
+def _tree_mm(points, parts):
+    """the length of the least tree that joins POINTS, those of one of PARTS ([[which of them]]) joined already"""
+    from scipy.sparse.csgraph import minimum_spanning_tree
+    from scipy.spatial.distance import cdist
+    near = 1e-6                                 # (nothing, to the tree, is no edge at all)
+    d = cdist(points, points) + near
+    for part in parts:
+        d[np.ix_(part, part)] = near
+    return float(minimum_spanning_tree(d).sum())
+
+
+class Sheet:
+    """A supply's pour of most of a layer and what stands on it: its vias and plated pads. ROOM: the raster of its layer
+    for a pour of its own."""
+
+    def __init__(self, pcb, net_id, layer, room):
+        vias = [v for v in pcb.vias if v.net_id == net_id]
+        self.net, self.layer, self.room = net_id, layer, room
+        self.at = [(v.x, v.y) for v in vias] + [(p.global_x, p.global_y) for p in pcb.pads_by_net.get(net_id, ()) if p.drill]
+        self.touch = min((v.size for v in vias), default=0.4) / 2
+        self.on, self.tree = None, None
+
+    def ask(self):
+        """(how many of its vias stand on its body, the length of the least tree that joins the rest to it)"""
+        if not self.at:
+            return 0, 0.0
+        got = self.room.pieces(self.room.centre[self.layer], self.room.whole, self.at, self.touch)[1]
+        return len(got[0][1]) if got else 0, _tree_mm(self.at, [m for _q, m in got])
+
+    def under(self, w, ground):
+        """(vias parted, mm its tree grows by, the room left) of a block with GROUND, a mask of window W, above it"""
+        was = self.room.centre[self.layer]
+        if self.tree is None:
+            self.on, self.tree = self.ask()
+        self.room.centre[self.layer] = was.copy()
+        self.room.take(self.layer, w, ground)
+        on, tree = self.ask()
+        left, self.room.centre[self.layer] = self.room.centre[self.layer], was
+        return self.on - on, tree - self.tree, left
+
+    def cut(self, left):
+        """a block is laid: LEFT is its room now"""
+        self.room.centre[self.layer], self.tree = left, None
+
+
 def _block(raster, layer, points, width):
-    """(how many of POINTS reach the block's body, its outline, its window, the body) of the block for POINTS on LAYER,
-    or None where fewer than SHARE of them would"""
+    """([which of POINTS reach the block's body], its outline, its window, the body) of the block for POINTS on LAYER, or
+    None where fewer than SHARE of them would"""
     from plane_split_raster import mitred_band, octagon
     from route_planes import _clusters
     from shapely.geometry import Point, Polygon
@@ -202,16 +265,23 @@ def _block(raster, layer, points, width):
     piece, on = raster.body(room, w, points)
     if len(on) < SHARE * len(points):
         return None
-    groups = sorted(_clusters([points[i] for i in on], LINK_MM), key=lambda g: -len(g))
-    shapes = [octagon(g, RIM_MM) for g in groups]
-    if len(groups) > 1:
-        shapes += [mitred_band(way, HALF_MM) if len(way) > 1 else Point(way[0]).buffer(HALF_MM) for way in raster.corridors(piece, w, groups)]
+    shapes, parts = [], []
+    for g in sorted(_clusters([points[i] for i in on], LINK_MM), key=lambda g: -len(g)):
+        shapes.append(octagon(g, RIM_MM))
+        v = raster.window(*shapes[-1].bounds)
+        at = np.s_[v[0] - w[0]:v[1] - w[0], v[2] - w[2]:v[3] - w[2]]
+        lab, got = raster.pieces(piece[at] & raster.inside(shapes[-1], v), v, g)
+        for q, _on in got:
+            parts.append(np.zeros(piece.shape, bool))
+            parts[-1][at] = lab == q
+    if len(parts) > 1:
+        shapes += [mitred_band(way, HALF_MM) if len(way) > 1 else Point(way[0]).buffer(HALF_MM) for way in raster.corridors(piece, w, parts)]
     whole = unary_union(shapes).buffer(0)
     outline = Polygon(max(getattr(whole, 'geoms', [whole]), key=lambda g: g.area).exterior).simplify(2 * CELL_MM)
     piece, on = raster.body(room & raster.inside(outline.buffer(-width / 2), w), w, points)
     if len(on) < SHARE * len(points):
         return None
-    return len(on), outline, w, piece
+    return on, outline, w, piece
 
 
 def plan(pcb, rails, clearance, width, edge):
@@ -230,39 +300,45 @@ def plan(pcb, rails, clearance, width, edge):
     if not layers or not rails:
         return [], []
     raster = Raster(pcb, layers, clearance, width, edge, without=set(rails))
-    sheets = {}                 # {layer: [the sheet's net, its vias, how many of them reach its body]}
+    sheets, rest = {}, []
     for z in sorted((z for z in zones if z.layer in layers), key=lambda z: -(z.priority or 0)):
         poly = Polygon(z.polygon, [h for h in z.holes if len(h) > 2]).buffer(0)
         if poly.area >= (x1 - x0) * (y1 - y0) / 2 and z.layer not in sheets:
-            at = [(v.x, v.y) for v in pcb.vias if v.net_id == z.net_id] + [(p.global_x, p.global_y) for p in pcb.pads_by_net.get(z.net_id, ()) if p.drill]
-            sheets[z.layer] = [z.net_id, at, len(raster.body(raster.centre[z.layer], raster.whole, at)[1])]
+            sheets[z.layer] = Sheet(pcb, z.net_id, z.layer, Raster(pcb, [z.layer], clearance, width, edge, without=set(rails), own=z.net_id))
         else:
-            w = raster.window(*poly.bounds)
-            raster.take(z.layer, w, raster.inside(poly, w))
+            rest.append((z.layer, poly))
+    for l, poly in rest:
+        w = raster.window(*poly.bounds)
+        for r in [raster] + [s.room for k, s in sheets.items() if k == l]:
+            r.take(l, w, r.inside(poly, w))
     points = {n: sorted({(round(p.global_x, 3), round(p.global_y, 3)) for p in pcb.pads_by_net[n] if p.pad_type != 'np_thru_hole'}) for n in rails}
     out, said = [], []
     for n in sorted(rails, key=lambda n: (octagon(points[n], RIM_MM).area, n)):
-        name, of, why = pcb.nets[n].name, len(points[n]), []
-        got = [(b[0], l in sheets, -b[1].area, l, b) for l in layers for b in (_block(raster, l, points[n], width),) if b]
-        for on, _s, _a, l, (_k, outline, w, piece) in sorted(got, key=lambda r: r[:3], reverse=True):
-            before = raster.centre[l].copy() if l in sheets else None
-            raster.take(l, w, ndimage.binary_dilation(piece, _disc(width / 2 + CELL_MM / 2)))
-            lost = 0
-            if l in sheets:
-                net, at, had = sheets[l]
-                now = len(raster.body(raster.centre[l], raster.whole, at)[1])
-                lost = had - now
-                if lost * PAYS > on:
-                    raster.centre[l] = before
-                    why.append(f"on {l} its block would part {lost} of {had} vias from {pcb.nets[net].name}'s sheet")
-                    continue
-                sheets[l][2] = now
-            out.append((n, l, [(round(x, 4), round(y, 4)) for x, y in list(outline.exterior.coords)[:-1]]))
-            said.append(f"{name}: {l}, {on} of {of} pads at its body, {outline.area:.0f} mm2"
-                        + (f", {lost} via(s) of {pcb.nets[sheets[l][0]].name} parted from the sheet" if lost > 0 else '') + ''.join('; ' + w_ for w_ in why))
-            break
-        else:
-            said.append(f"{name}: left in tracks, " + ('; '.join(why) or f"no layer has a piece of room that {SHARE:.0%} of its {of} pads reach"))
+        name, of, best = pcb.nets[n].name, len(points[n]), None
+        own = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n)
+        for l in layers:
+            b = _block(raster, l, points[n], width)
+            if not b:
+                continue
+            taken = ndimage.binary_dilation(b[3], _disc(width / 2 + CELL_MM / 2))
+            parted, grows, left = sheets[l].under(b[2], taken) if l in sheets else (0, 0.0, None)
+            costs = _tree_mm(points[n], [b[0]]) + grows
+            key = (round(costs, 3), l not in sheets, b[1].area)
+            if best is None or key < best[0]:
+                best = key, l, b, taken, parted, left
+        if not best:
+            said.append(f"{name}: left in tracks, no layer has a piece of room that {SHARE:.0%} of its {of} pads reach")
+            continue
+        (costs, _s, area), l, (on, outline, w, _piece), taken, parted, left = best
+        cut = f", {parted} via(s) of {pcb.nets[sheets[l].net].name} parted from the sheet" if parted > 0 else ''
+        if costs >= own:
+            said.append(f"{name}: left in tracks, {own:.0f} mm of them: a block on {l} would leave {costs:.0f} mm to lay{cut}")
+            continue
+        raster.take(l, w, taken)
+        if left is not None:
+            sheets[l].cut(left)
+        out.append((n, l, [(round(x, 4), round(y, 4)) for x, y in list(outline.exterior.coords)[:-1]]))
+        said.append(f"{name}: {l}, {len(on)} of {of} pads at its body, {area:.0f} mm2, {costs:.0f} mm of track to lay where there were {own:.0f}{cut}")
     return out, said
 
 
