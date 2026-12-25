@@ -188,14 +188,16 @@ def merge(out, boards, log=print, field=None):
             pbb = parse_kicad_pcb(b)
         ids = {i for i, n in pbb.nets.items() if n.name in names}
         if fvias:
-            for old_, new_, net_ in field_via_moves(fvias, pbb, open(b, encoding='utf-8').read()):
+            for old_, new_, net_, gone_, laid_ in field_via_moves(fvias, pbb, open(b, encoding='utf-8').read()):
                 # (one already moved on OUT -- by the first bus, on its own board, or by a bus before this one: its
                 # first move stands, and this one is said)
                 if f'(uuid "{old_}")' not in txt:
                     log(f'  merged: {j["dest"]} moved a {net_} via another bus had moved -- the first move stands')
                     continue
                 txt = mb.walk_blocks(txt, 'via', lambda blk, u=old_: f'(uuid "{u}")' in blk)
-                add.append(new_)
+                if gone_:
+                    txt = mb.walk_blocks(txt, 'segment', lambda blk, us=gone_: any(f'(uuid "{u}")' in blk for u in us))
+                add += [new_, *laid_]
                 nudged.append(f'{net_} ({j["dest"]})')
 
         def grab(block, ids=ids, names=names):
@@ -240,23 +242,34 @@ def merge(out, boards, log=print, field=None):
 
 def field_vias(field_pcb, names):
     """{uuid: via} of the shared field's own copper: its vias of the nets none of the buses routes (`names`, full
-    names), and {uuid} of every via the field has (to tell a via a bus added from one it kept)"""
+    names); {uuid} of every via the field has (to tell a via a bus added from one it kept); the nets' names; {uuid: track} of the same nets"""
     nm = {i: n.name for i, n in field_pcb.nets.items()}
     return ({v.uuid: v for v in field_pcb.vias if nm.get(v.net_id) and nm[v.net_id] not in names},
-            {v.uuid for v in field_pcb.vias}, nm)
+            {v.uuid for v in field_pcb.vias}, nm,
+            {s.uuid: s for s in field_pcb.segments if nm.get(s.net_id) and nm[s.net_id] not in names})
 
 
 def field_via_moves(fvias, pcb, txt):
-    """[(the field via's uuid, the bus's via block, net)]: each via of the shared field's own copper (field_vias) that a
+    """[(the field via's uuid, the bus's via block, net, {uuid} of the field's tracks that ended at it, [the blocks of the tracks laid to its new place])]:
+    each via of the shared field's own copper (field_vias) that a
     bus's board -- `pcb`, its text `txt` -- has no more, a via of the same net standing within FIELD_NUDGE of it there
     that the field has not: the bus MOVED it (ends_nudge gives a crowded end its room so, the via's uuid new). Its lanes
     were laid beside the via's new place; the field's, read off another board, stood across them. The nearest such via
-    for each, each taken once"""
+    for each, each taken once. ITS TRACKS GO WITH IT: left where the field had them, they ended beside a via moved further than its own radius, and what
+    hung on them -- a supply's ball -- was cut off"""
     import make_bench as mb
-    own, every, fname = fvias
+    own, every, fname, tracks = fvias
     nm = {i: n.name for i, n in pcb.nets.items()}
     have = {v.uuid for v in pcb.vias}
     new = [v for v in pcb.vias if v.uuid not in every and nm.get(v.net_id)]
+    here = {s.uuid for s in pcb.segments}
+    ends = lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))              # noqa: E731
+    at = lambda s, q: any(math.dist(p, q) < 5e-3 for p in ends(s))             # noqa: E731
+
+    def block(token, u):
+        got = []
+        mb.walk_blocks(txt, token, lambda blk: (got.append(blk) if f'(uuid "{u}")' in blk else None) and False)
+        return got
     out, taken = [], set()
     for u, v in sorted(own.items()):
         if u in have:
@@ -266,11 +279,19 @@ def field_via_moves(fvias, pcb, txt):
         if not near:
             continue
         w = min(near, key=lambda w_: (math.hypot(w_.x - v.x, w_.y - v.y), w_.uuid))
-        got = []
-        mb.walk_blocks(txt, 'via', lambda blk, u_=w.uuid: (got.append(blk) if f'(uuid "{u_}")' in blk else None) and False)
+        got = block('via', w.uuid)
         if got:
             taken.add(w.uuid)
-            out.append((u, got[0], fname[v.net_id]))
+            net = fname[v.net_id]
+            gone = {k for k, s in tracks.items() if fname[s.net_id] == net and k not in here and at(s, (v.x, v.y))}
+            # (from its new place on, by the tracks of its net the field has not)
+            left, tips, laid = [s for s in pcb.segments if nm.get(s.net_id) == net and s.uuid not in tracks], [(w.x, w.y)], []
+            while tips:
+                q = tips.pop()
+                on = [s for s in left if at(s, q)]
+                left, laid = [s for s in left if s not in on], laid + on
+                tips += [p for s in on for p in ends(s) if math.dist(p, q) >= 5e-3]
+            out.append((u, got[0], net, gone, [b_ for s in laid for b_ in block('segment', s.uuid)]))
     return out
 
 
