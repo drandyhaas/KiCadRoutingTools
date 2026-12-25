@@ -421,9 +421,9 @@ def identify_target_pads(
 
 
 def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
-                                      exclude_net_id: int):
+                                      own_net_ids):
     """``[(layer, runs)]``: the interior cells of every FILLED copper
-    graphic foreign to ``exclude_net_id`` (#1545), as the routing map stamps
+    graphic foreign to all of ``own_net_ids`` (#1545), as the routing map stamps
     them (#1181, `obstacle_map.build_base_obstacle_map`) and in the form it
     stamps them: column runs ``(K, 3)`` [gx, gy_lo, gy_hi]
     (`obstacle_map.filled_graphic_interior_runs`, which keeps a board-level
@@ -431,7 +431,8 @@ def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
 
     The perimeter is stamped with the other segments; the interior was free
     to these maps, so a tap or last-resort via landed wholly inside a filled
-    graphic of another net. A shape is the net's own copper when it carries
+    graphic of another net, and a wide strap of a cut plane with its vias
+    under a part's drawn tab. A shape is the net's own copper when it carries
     that net, or when its owner's own pads lift it for that net
     (`check_drc.filled_graphic_lift_nets`).
     """
@@ -447,9 +448,9 @@ def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
     clip = getattr(pcb_data.board_info, 'board_bounds', None)
     out = []
     for sh in shapes:
-        if sh.net_id and sh.net_id == exclude_net_id:
+        if sh.net_id and sh.net_id in own_net_ids:
             continue
-        if own and exclude_net_id in filled_graphic_lift_nets(sh, own, fps):
+        if own and not set(own_net_ids).isdisjoint(filled_graphic_lift_nets(sh, own, fps)):
             continue
         runs = filled_graphic_interior_runs(pcb_data, coord, sh, clip)
         if len(runs):
@@ -601,7 +602,7 @@ def build_via_obstacle_map(
     # #1545: a filled graphic's interior; a via spans the stack, so a shape
     # on any copper layer blocks it.
     for _layer, _runs in _foreign_filled_graphic_interiors(
-            pcb_data, coord, exclude_net_id):
+            pcb_data, coord, {exclude_net_id}):
         if _layer.endswith('.Cu'):
             obstacles.add_blocked_via_spans_batch(_runs)
     if verbose:
@@ -1491,7 +1492,7 @@ def build_routing_obstacle_map(
     # #1545: a filled graphic's interior on this layer.
     from obstacle_map import _interior_run_rows
     for _layer, _runs in _foreign_filled_graphic_interiors(
-            pcb_data, coord, exclude_net_id):
+            pcb_data, coord, {exclude_net_id}):
         if _layer == route_layer:
             obstacles.add_blocked_cell_spans_batch(
                 _interior_run_rows(_runs, layer_idx))

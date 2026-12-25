@@ -23,12 +23,12 @@ from geometry_utils import UnionFind
 from bresenham_utils import walk_line
 from obstacle_map import (add_board_edge_obstacles, add_user_keepout_obstacles,
                           add_rule_area_keepout_obstacles,
-                          _batch_cells_one_layer, _batch_vias,
+                          _batch_cells_one_layer, _batch_vias, _interior_run_rows,
                           block_track_cells_near_drills, resolve_hole_clearance,
                           block_track_cells_near_override_pad_holes, _pad_has_copper,
                           block_via_cells_near_npth_floors, via_floor_npth_holes)
 from plane_obstacle_builder import (
-    _precompute_circle_offsets,
+    _precompute_circle_offsets, _foreign_filled_graphic_interiors,
     _batch_block_circles_via, _batch_block_circles_cell
 )
 
@@ -3906,6 +3906,13 @@ def build_base_obstacles(
         if seg.net_id in exclude_net_ids:
             continue
         _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, cushion)
+
+    # The inside of a filled graphic of another net; its outline is among the segments
+    for _layer, _runs in _foreign_filled_graphic_interiors(pcb_data, coord, exclude_net_ids):
+        if _layer in layer_map:
+            obstacles.add_blocked_cell_spans_batch(_interior_run_rows(_runs, layer_map[_layer]))
+        if _layer.endswith('.Cu'):
+            obstacles.add_blocked_via_spans_batch(_runs)
 
     # Block pads from non-plane nets on their respective layers
     # (plane net pads are excluded here - they're anchors; other plane nets' pads
