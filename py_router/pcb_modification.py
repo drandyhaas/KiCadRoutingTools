@@ -14,7 +14,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 from kicad_parser import PCBData, Segment, Via, is_immutable_copper
 from routing_utils import pos_key, POSITION_DECIMALS
 import eight_ways
-from geometry_utils import point_to_segment_distance, segments_intersect, via_on_layer
+from geometry_utils import off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
 from via_span import HELD_OUTSIDE_SPAN
 
 # Read once at import: both are checked inside per-segment cleanup loops (hot).
@@ -9743,7 +9743,9 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # longer parallel to its partner in KiCad's integer test, and the pair
     # read 1.8 mm coupled of 15.5 mm. The shorter neighbour's end now moves
     # the whole bridge (at most 0.01 mm where the ends sit on the bridge's,
-    # as routed), turning it by at most asin(bridge / its length).
+    # as routed), turning it by at most asin(bridge / its length). Where that
+    # would take it off the one of the eight directions it runs in, by more
+    # than rounding leaves, the bridge stays and nothing moves.
     def seg_len(s):
         return math.sqrt((s.end_x - s.start_x)**2 + (s.end_y - s.start_y)**2)
 
@@ -9760,6 +9762,14 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
         if seg_len(a) > seg_len(b):
             return end_at(a, seg.start_x, seg.start_y)
         return end_at(b, seg.end_x, seg.end_y)
+
+    def aside(other, ax=None, ay=None, x=None, y=None):
+        """How far other's end stands beside the nearest of the eight
+        directions, with its end at (ax, ay) moved to (x, y)."""
+        a, b = (other.start_x, other.start_y), (other.end_x, other.end_y)
+        if ax is not None:
+            a, b = ((x, y) if abs(p[0] - ax) < 0.005 and abs(p[1] - ay) < 0.005 else p for p in (a, b))
+        return off_eight_directions(b[0] - a[0], b[1] - a[1])
 
     def touching(seg, ax, ay):
         """Other segments with an endpoint at (ax, ay)."""
@@ -9793,6 +9803,11 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
             # T-tap) - drop it without disturbing the neighbors
             continue
         weld_x, weld_y = weld_point(seg, start_touch[0], end_touch[0])
+        if any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9
+               for ax, ay, other in ((seg.start_x, seg.start_y, start_touch[0]),
+                                     (seg.end_x, seg.end_y, end_touch[0]))):
+            kept_segments.append(seg)
+            continue
         for ax, ay, others in ((seg.start_x, seg.start_y, start_touch),
                                (seg.end_x, seg.end_y, end_touch)):
             for other in others:
