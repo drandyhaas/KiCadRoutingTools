@@ -55,7 +55,7 @@ WALL_CANDS = 10     # (field_walls) the field's vias nearest such a pad asked of
 def walled_on(before, after, refs, bus, prot, balls=False):
     """(the walls' nets of `after`, the rung, ['REF.PAD']): the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads, `after`'s copper the copper near) that the step's own cage test
-    (route_bus._caged_on, at the fab ladder's finest rung: the grade's question, the far one too, on the raster: a
+    (route_bus._caged_on, at the finest a later step draws: the grade's question, the far one too, on the raster: a
     remedy's selection, its lessons' own test the route grid's too) finds walled in on `after` and free on `before`
     (both parsed).
     The walls are the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones. `balls`: the
@@ -106,7 +106,7 @@ def shut_in(before, after, refs, bus, rung):
 def ways_on(before, after, refs, bus, prot):
     """['REF.PAD'] THE SUPPLY PADS LEFT NO WAY: of the pads later routes must reach beside the arrays `refs` and beneath
     them (route_bus._cage_pads, `after`'s copper the copper near), each a supply pad (route_bus._supply_pad) that reaches no via site and no via of its net
-    on `after` and did on `before` (both parsed; route_bus._ways_closed, at the fab ladder's finest rung). The walls
+    on `after` and did on `before` (both parsed; route_bus._ways_closed, at the finest a later step draws). The walls
     are walled_on's: the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones"""
     import route_bus as rb
     bus, prot = set(bus), set(prot)
@@ -230,7 +230,7 @@ def shut_by_escapes(f, pad, sets, refs, held, walls, rung, reach):
 def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
-    (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
+    (route_bus._caged, at the finest a later step draws) finds walled in on the laid `field` and free on the bare board
     `bare` (parsed; its path `bare_path`, its project's protected nets walls as the bus step's grade reads them). The
     walls are the bus's nets (`bus`, full names), the poured nets and the protected -- under an array, the lattice of
     the plane balls' drops, each a via on a site between four balls: two vias a pitch apart leave less room than a

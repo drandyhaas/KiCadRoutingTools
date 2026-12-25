@@ -206,6 +206,9 @@ class Rules:
     #: centre to centre of a pair's two legs where the project's net class of the run's pairs asks more than the run's own gap (pairs.space_of): a
     #: bus has one, its pairs' widest. 0: the run's own
     pair_space: float = 0.0
+    #: the run's own lane track, on a rung of its fab escalation (route_bus._ladder): the steps after the bus step draw at the run's sizes, whatever rung a group of its
+    #: buses took (route_bus._cage_rung). 0: the run is at its own sizes, `track`
+    run_track: float = 0.0
     source: str = 'awx/rules.py constants'
     notes: tuple = ()
 
@@ -358,7 +361,7 @@ resolves its own and supplies them to every stage; without it every stage
 has the constants."""
 
 _NUMBERS = ('clearance', 'track', 'via_size', 'via_drill', 'grid', 'hole_to_hole', 'edge_clearance', 'fan_track',
-            'lane_pitch', 'exit_pitch', 'track_floor', 'via_floor', 'drill_floor', 'ring_floor', 'pair_space')
+            'lane_pitch', 'exit_pitch', 'track_floor', 'via_floor', 'drill_floor', 'ring_floor', 'pair_space', 'run_track')
 
 
 def rung_floors(rules=None):
