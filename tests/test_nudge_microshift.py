@@ -9,6 +9,8 @@ Three shapes, mirroring the real stress-corpus defects:
     near end anchored by its own via (butterstick CATG vs SDMMC0.DAT1).
   * CAP: a graze needing more than max_shift must be left alone -- the pass is
     a micrometre-scale touch-up, never a wild move.
+Every track it leaves longer than a grid step (twice max_shift) runs at a
+multiple of 45 degrees: the moved piece goes over in a jog, it is not tilted.
 
     python3 tests/test_nudge_microshift.py
 """
@@ -71,6 +73,14 @@ def _comps(pcb, nid):
     return r.get('num_components')
 
 
+def _tilted(segs, step=0.05):
+    """The tracks longer than `step` whose end stands over 1 um beside each of the eight directions."""
+    from eight_ways import straight
+    return [(s.start_x, s.start_y, s.end_x, s.end_y) for s in segs
+            if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) > step
+            and not straight((s.start_x, s.start_y), (s.end_x, s.end_y), 1e-3)]
+
+
 def _vertex_fixture(pad_x=115.47):
     """Ottercast shape: pad-escape stub joined by copper overlap to a necked
     terminal seg whose start vertex grazes the foreign pad at `pad_x`."""
@@ -123,6 +133,7 @@ def run():
             if min(math.hypot(ex - ox, ey - oy) for ox, oy in originals) > 0.025 + 1e-6:
                 ok = False
     check("vertex: no endpoint moved farther than max_shift", ok)
+    check("vertex: no track is tilted", added and not _tilted(added))
 
     # --- BOW: mid-segment graze vs a foreign via (butterstick CATG shape) ----
     CLR2 = 0.0889
@@ -148,6 +159,7 @@ def run():
                  for s in pcb2.segments if s.net_id == 1)
     check("bow: graze cleared", worst2 >= 0)
     check("bow: connectivity preserved", _comps(pcb2, 1) == comps0)
+    check("bow: no track is tilted", added2 and not _tilted(added2))
     check("bow: own via endpoint did not move",
           any(abs(s.start_x - 167.3) < 1e-6 and abs(s.start_y - 84.2) < 1e-6
               for s in pcb2.segments if s.net_id == 1))
@@ -183,6 +195,7 @@ def run():
                  for s in pcbH.segments if s.net_id == 1)
     check("hole: graze cleared", worstH >= 0)
     check("hole: connectivity preserved", _comps(pcbH, 1) == compsH)
+    check("hole: no track is tilted", addedH and not _tilted(addedH))
 
     # --- HOLE CAP: a hole graze beyond max_shift is left alone ----------------
     npth2 = _pad('J4', 100.0, 100.0, 0.5, 0.5, 2, '/OTHER')

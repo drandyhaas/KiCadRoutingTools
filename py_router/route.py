@@ -2593,6 +2593,113 @@ def _late_kicad_dangling_split1217(pcb_data, output_file, return_results,
         return 0
 
 
+def _late_clean_angles(pcb_data, output_file, return_results, results_data,
+                       write_model, input_signature, scope_names, config):
+    """Every track the run laid, or cut, at no multiple of 45 degrees gets a
+    way at 0, 45 and 90 degrees between its two ends, on the board this run
+    SHIPS (clean_angles.turn_odd_tracks). The passes after the search move an
+    end or a corner by some microns, off a graze or onto the via that stays,
+    and each turned the whole leg with it: this runs after the last of them.
+    A track the board came with (told from the run's by VALUE) stays as it
+    was drawn, and so does locked or held copper.
+
+    What it was given is told, so that a pass that feeds it is seen: a hair
+    is a track with an end moved by less than a grid step, a line one that was
+    drawn from point to point. Same plumbing as _late_kicad_dangling_split1217.
+    Returns the summary's `clean_angles`, or None where there was none:
+    {'given', 'hairs', 'lines': tracks, 'longest_mm', 'furthest_aside_mm',
+    'corners': {corners: ways}, 'left': [the tracks no way was found for]}."""
+    import copy as _copy
+    import math
+    from collections import Counter
+    from dataclasses import replace
+    from clean_angles import aside, is_clean, turn_odd_tracks
+    from improvement_gate import copper_item_key
+    try:
+        step, rd = config.grid_step, None
+        if return_results:
+            rd = results_data if results_data is not None else {}
+            segs = pcb_data.segments
+            vias = pcb_data.vias
+            if write_model is not None:
+                segs_by_net, vias_by_net = write_model(rd)
+                segs = [x for _l in segs_by_net.values() for x in _l]
+                vias = [x for _l in vias_by_net.values() for x in _l]
+            name_of = {nid: n.name for nid, n in pcb_data.nets.items()}
+        elif output_file and os.path.isfile(output_file):
+            # (the file is read as a board only where it has such a track the
+            # input had not: its lines are measured first)
+            given = Counter(k[2:4] for c in (input_signature or {}).values()
+                            for k in c.elements() if k[0] == 's')
+            with open(output_file, 'r', encoding='utf-8') as _f:
+                found = re.findall(r'\(segment\s+\(start\s+(\S+)\s+([^\s)]+)\)\s+'
+                                   r'\(end\s+(\S+)\s+([^\s)]+)\)', _f.read())
+            fresh = False
+            for row in found:
+                x1, y1, x2, y2 = map(float, row)
+                if not is_clean(x1, y1, x2, y2, step):
+                    a, b = (round(x1, 4), round(y1, 4)), (round(x2, 4), round(y2, 4))
+                    given[min(a, b), max(a, b)] -= 1
+                    fresh = fresh or given[min(a, b), max(a, b)] < 0
+            if not fresh:
+                return None
+            from kicad_parser import parse_kicad_pcb
+            written = parse_kicad_pcb(output_file)
+            segs, vias = written.segments, written.vias
+            name_of = {nid: n.name for nid, n in written.nets.items()}
+        else:
+            return None
+        # (judged by the run's rules, so in the run's net ids: a written
+        # board may number its nets apart)
+        ids = {n.name: nid for nid, n in pcb_data.nets.items()}
+        own = {id(s): replace(s, net_id=ids.get(name_of.get(s.net_id), 0)) for s in segs}
+        ship = {id(m): s for s in segs for m in (own[id(s)],)}
+        board = _copy.copy(pcb_data)
+        board.segments = list(own.values())
+        board.vias = [replace(v, net_id=ids.get(name_of.get(v.net_id), 0)) for v in vias]
+        board._foreign_seg_arr_cache = board._foreign_via_arr_cache = None
+        left = {n: Counter(c) for n, c in (input_signature or {}).items()}
+        readonly = set()
+        for s in segs:
+            c, k = left.get(name_of.get(s.net_id)), copper_item_key(s)
+            if c and c[k] > 0:
+                c[k] -= 1
+                readonly.add(id(own[id(s)]))
+        turned, kept = turn_odd_tracks(
+            board, config, {ids[n] for n in scope_names if n in ids}, step,
+            skip=lambda s: id(s) in readonly)
+        if not turned and not kept:
+            return None
+        pairs = [(ship[id(h)], [replace(p, net_id=ship[id(h)].net_id) for p in ps])
+                 for h, ps in turned]
+        n = len(_ship_pieces(pcb_data, output_file, rd, pairs, name_of,
+                             'clean_angles', 'Clean angles'))
+        given = [(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y),
+                  aside(s.start_x, s.start_y, s.end_x, s.end_y))
+                 for s in [h for h, _ps in turned] + kept]
+        hairs = sum(a < step for _l, a in given)
+        rec = {'given': len(given), 'hairs': hairs, 'lines': len(given) - hairs,
+               'longest_mm': round(max(l for l, _a in given), 2),
+               'furthest_aside_mm': round(max(a for _l, a in given), 3),
+               'corners': dict(sorted(Counter(len(ps) - 1 for _h, ps in turned).items())),
+               'left': [{'net': pcb_data.nets[s.net_id].name, 'layer': s.layer,
+                         'from': [round(s.start_x, 3), round(s.start_y, 3)],
+                         'to': [round(s.end_x, 3), round(s.end_y, 3)]}
+                        for s in kept]}
+        print(f"  Clean angles (end of run): {n} of {len(given)} track(s) at no "
+              f"multiple of 45 degrees given a way at 0, 45 and 90 ({hairs} "
+              f"with an end moved by less than a grid step, {len(given) - hairs} "
+              f"drawn from point to point; up to {rec['longest_mm']:g} mm long, "
+              f"{rec['furthest_aside_mm']:g} aside)"
+              + (f"; {len(kept)} LEFT, no such way found: " + ', '.join(
+                  f"{r['net']} on {r['layer']} {tuple(r['from'])} to {tuple(r['to'])}"
+                  for r in rec['left'][:4]) if kept else ""))
+        return rec
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (end-of-run clean angles skipped: {type(_e).__name__}: {_e})")
+        return None
+
+
 def _rail_strap(output_file, input_file, names):
     """pour_cost.narrowest_strap of the written board over the poured nets
     ``names``: its row, None when no piece of pour with loads of its own hangs
@@ -10657,7 +10764,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # before the sweep, the #962 via stamp and the #1069 re-grade, so all of
     # them read the collapsed board. Outermost run only, both fronts.
     _finished1525 = set()
-    _rail_widths = None
+    _rail_widths = _clean_angles = None
     _branch_memo = {}
     if final_reconcile and not skip_routing and not _ckpt_stop and quick < 2:
         # #1217: split the tracks KiCad-dangling joints land on FIRST, so the
@@ -10717,6 +10824,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             {pcb_data.nets[_n].name for _n in sweep_scope_ids
              if _n in pcb_data.nets},
             keep_input_copper)
+        # After the last pass that lays copper or moves an end, before the
+        # split below reads the joints.
+        _clean_angles = _late_clean_angles(
+            pcb_data, output_file, return_results, locals().get('results_data'),
+            _gui_write_model, _input_sig1069,
+            {pcb_data.nets[_n].name for _n in sweep_scope_ids
+             if _n in pcb_data.nets},
+            config)
+        if _clean_angles and return_results and locals().get('results_data') is not None:
+            results_data['clean_angles'] = _clean_angles
         # #1217 again: KiCad's count reads the ENDPOINTS of the tracks around
         # a joint, and each removal above can take one. (The orphan sweep
         # below removes only copper no joint touches: an island touching a
@@ -11591,6 +11708,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _merged['pour_cuts'] = _pour_cuts
             if _merged is not None and _rail_widths:
                 _merged['rail_widths'] = _rail_widths
+            if _merged is not None and _clean_angles:
+                _merged['clean_angles'] = _clean_angles
             # #1842: the step's via span, whatever summary came last
             _vs1842 = via_span_summary(config, pcb_data)
             if _merged is not None and _vs1842:

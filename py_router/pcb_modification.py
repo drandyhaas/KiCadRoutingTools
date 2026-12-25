@@ -6,12 +6,14 @@ self-intersecting or redundant segments.
 """
 from __future__ import annotations
 
+import itertools
 import math
 import os
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from kicad_parser import PCBData, Segment, Via, is_immutable_copper
 from routing_utils import pos_key, POSITION_DECIMALS
+import eight_ways
 from geometry_utils import point_to_segment_distance, segments_intersect, via_on_layer
 from via_span import HELD_OUTSIDE_SPAN
 
@@ -699,8 +701,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     the gap (< a track width), so it is always tiny. Uses check_drc's exact
     soft-joint definition/tolerance so detection and repair agree. The bridge is
     only added when it clears every OTHER net's copper (it lives inside the two
-    overlapping caps, so it normally does). Returns the number of bridges added.
+    overlapping caps, so it normally does). Every connector laid here longer
+    than a grid step runs at 0, 45 or 90 degrees (clean_angles): where only a
+    line at another angle fits, none is laid. Returns the number of joints
+    closed.
     """
+    from clean_angles import clean_way, clean_way_into
     import math
     from collections import defaultdict
     from routing_constants import SOFT_JOINT_MIN_GAP
@@ -709,6 +715,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                                        _seg_foreign_via_dist, _seg_foreign_hole_dist)
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
     clr = config.clearance if clearance is None else clearance
+    step = getattr(config, 'grid_step', None) or 0.1
     # NPTH holes are graded at the higher NPTH-to-track fab floor, not the
     # routing clearance (#370 B2; mirrors the microshift's #308 term).
     #
@@ -854,6 +861,11 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             [Segment(start_x=x1, start_y=y1, end_x=x2, end_y=y2, width=w,
                      layer=layer, net_id=nid)]))
 
+    def laid(pieces, width, layer, nid):
+        return [Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1],
+                        width=width, layer=layer, net_id=nid) for p, q in pieces]
+
+    joints = 0
     new_conns = []
     for (net_id, layer), ends in dangles.items():
         used = set()
@@ -873,11 +885,18 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 cap = (wi + wj) / 2.0
                 if SOFT_JOINT_MIN_GAP < gap < cap - 1e-6:
                     w = min(wi, wj)
-                    if not (inside_flank((oi, oj), xi, yi, xj, yj, w)
-                            or clears(net_id, xi, yi, xj, yj, layer, w)):
+                    got = clean_way(
+                        (xi, yi), (xj, yj),
+                        lambda *q: (inside_flank((oi, oj), *q, w)
+                                    or clears(net_id, *q, layer, w)), step)
+                    # (else along the line of the track the ends stand in, as
+                    # that track runs: it lays no copper)
+                    if got is None and inside_flank((oi, oj), xi, yi, xj, yj, w):
+                        got = [((xi, yi), (xj, yj))]
+                    if got is None:
                         continue
-                    new_conns.append(Segment(start_x=xi, start_y=yi, end_x=xj,
-                                             end_y=yj, width=w, layer=layer, net_id=net_id))
+                    new_conns += laid(got, w, layer, net_id)
+                    joints += 1
                     used.add(i); used.add(j)
                     break
 
@@ -887,7 +906,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     # the pad, electrically credited only through other copper. Neither party
     # is a segment dangle (the via anchors its own termini; the pad has no
     # free end), so the cap-overlap pass above never sees this joint class.
-    # Firm it the soft-joint way: a short stub from via center to pad center
+    # Firm it the soft-joint way: a short stub from via center into the pad
     # (both ends deep inside own copper), same clears() gate, never moving
     # the via. Joints already served by a DIRECT stub (an existing segment
     # with one endpoint on the barrel and the other inside the pad -- every
@@ -937,13 +956,13 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 w2 = min(max(_vp_tw, _cm), p.size_x, p.size_y, 2 * vr)
                 if w2 < _cm - 1e-9:
                     continue
-                if not clears(vp_net, vx, vy, p.global_x, p.global_y,
-                              vp_layer, w2):
+                got = clean_way_into(
+                    vx, vy, p, w2, (p.global_x, p.global_y),
+                    lambda *q: clears(vp_net, *q, vp_layer, w2), step)
+                if got is None:
                     continue  # bridge would graze foreign copper: leave for DRC
-                via_pad_conns.append(Segment(
-                    start_x=vx, start_y=vy,
-                    end_x=p.global_x, end_y=p.global_y,
-                    width=w2, layer=vp_layer, net_id=vp_net))
+                via_pad_conns += laid(got, w2, vp_layer, vp_net)
+                joints += 1
 
     # Terminal corner-graze web (issue #416): a degree-1 free end whose cap
     # overlaps a same-net pad only near a CORNER joins through a sub-floor copper
@@ -1013,10 +1032,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             by = round(target.global_y + tlx * ssn + tly * cc, 4)
             if math.hypot(bx - ex, by - ey) < 1e-4:
                 continue
-            if not clears(s.net_id, ex, ey, bx, by, s.layer, w):
+            got = clean_way((ex, ey), (bx, by),
+                            lambda *q: clears(s.net_id, *q, s.layer, w), step)
+            if got is None:
                 continue  # connector would graze foreign copper: leave for DRC
-            web_conns.append(Segment(start_x=ex, start_y=ey, end_x=bx, end_y=by,
-                                     width=w, layer=s.layer, net_id=s.net_id))
+            web_conns += laid(got, w, s.layer, s.net_id)
+            joints += 1
             break  # one connector firms the joint; move to the next segment
 
     # Off-centre via end (#1235, #1583): a track that ends inside a same-net
@@ -1025,10 +1046,11 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     # centre, so the pair it belongs to ships a skew the router never saw.
     # Firm it the soft-joint way, with copper inside the via's own disc only:
     # the track is cut back to where it enters the via's copper (E) and a
-    # bridge runs from E straight to the centre, at the track's width on its
+    # bridge runs from E to the centre, at the track's width on its
     # layer -- the line KiCad 10.0.4+ measures such a run on (pad entry to
     # centre), and a track ending at the centre for 10.0.3, so both read the
-    # copper's own length, which the path measure charges (`_net_track_graph`).
+    # copper's own length, which the path measure charges (`_net_track_graph`),
+    # within the 8 % an elbow adds to a bit no longer than the via's radius.
     # The track's run up to E is never moved (moving the ends changed the
     # routing downstream, #1235). An end the cut cannot take -- copper this
     # run did not lay, held copper, a vertex another segment shares, a
@@ -1072,8 +1094,10 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             te = -b - math.sqrt(max(disc, 0.0))
             if 1e-6 < te < L - 1e-6:
                 bx, by = ox + ux * te, oy + uy * te
-        if (math.hypot(bx - v.x, by - v.y) + w / 2.0 > r + 1e-6
-                and not clears(s.net_id, bx, by, v.x, v.y, s.layer, w)):
+        inside = math.hypot(bx - v.x, by - v.y) + w / 2.0 <= r + 1e-6
+        got = clean_way((bx, by), (v.x, v.y),
+                        lambda *q: inside or clears(s.net_id, *q, s.layer, w), step)
+        if got is None:
             continue
         done_ends.add(key)
         if (bx, by) != (ex, ey):
@@ -1081,8 +1105,8 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 s.start_x, s.start_y = bx, by
             else:
                 s.end_x, s.end_y = bx, by
-        centre_conns.append(Segment(start_x=bx, start_y=by, end_x=v.x, end_y=v.y,
-                                    width=w, layer=s.layer, net_id=s.net_id))
+        centre_conns += laid(got, w, s.layer, s.net_id)
+        joints += 1
 
     if new_conns or web_conns or via_pad_conns or centre_conns:
         for c in new_conns + web_conns + via_pad_conns + centre_conns:
@@ -1101,7 +1125,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
         if centre_conns:
             results.append({'new_segments': centre_conns, 'new_vias': [],
                             'cleanup': 'via_centre_bridge'})
-    return len(new_conns) + len(web_conns) + len(via_pad_conns) + len(centre_conns)
+    return joints
 
 
 # ---------------------------------------------------------------------------
@@ -8015,6 +8039,19 @@ def _trusted_foreign_seg_cache(fn):
     return run
 
 
+def _shifted_end(seg, start, end, to, step):
+    """The ways SEG runs once the end it has at a vertex (START, END: which of the two, or both) stands at TO, each a
+    list of segments: as it is where it is no longer than STEP or runs at a multiple of 45 degrees still, else in two
+    pieces that do, the short one at the end that stays first."""
+    a = to if start else (seg.start_x, seg.start_y)
+    b = to if end else (seg.end_x, seg.end_y)
+    ways = [[a, b]]
+    if math.dist(a, b) > step:
+        ways = sorted(eight_ways.ways(a, b), key=lambda w: math.dist(*(w[-2:] if start else w[:2])))
+    return [[Segment(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1], width=seg.width, layer=seg.layer, net_id=seg.net_id)
+             for u, v in zip(w, w[1:])] for w in ways]
+
+
 @_trusted_foreign_seg_cache
 def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                              clearance: float = 0.1,
@@ -8045,6 +8082,10 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
         only takes a soft joint out of close_soft_joints' in-flank reach.
       * BOW (closest approach mid-segment): split at the approach and offset a
         short middle section perpendicular, away from the offender.
+
+    Neither leaves a track longer than a grid step at an angle of its own: a
+    track whose end moves goes over at 45 degrees at its other end, or at this
+    one, and runs parallel to its old line; so does a bow's middle section.
 
     Every candidate is verified to clear ALL foreign copper (pad/track/via)
     and the board edge at its own width, and to not worsen the net's
@@ -8197,6 +8238,7 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
             segs_by_net[s.net_id].append(s)
 
     MARGIN = 0.004   # displacement beyond the exact shortfall
+    step = getattr(config, 'grid_step', None) or 2.0 * max_shift
     removed_ids = set()
     original_to_remove = []
     added_segments = []
@@ -8312,15 +8354,11 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                         d = (shortfall + MARGIN) * m
                         if d > max_shift:
                             continue
-                        nx, ny = round(px + awx * d, 4), round(py + awy * d, 4)
-                        new = [Segment(
-                            start_x=nx if vk(g.start_x, g.start_y) == vk(px, py) else g.start_x,
-                            start_y=ny if vk(g.start_x, g.start_y) == vk(px, py) else g.start_y,
-                            end_x=nx if vk(g.end_x, g.end_y) == vk(px, py) else g.end_x,
-                            end_y=ny if vk(g.end_x, g.end_y) == vk(px, py) else g.end_y,
-                            width=g.width, layer=g.layer, net_id=net_id)
-                            for g in incident]
-                        candidates.append((incident, new))
+                        to = round(px + awx * d, 4), round(py + awy * d, 4)
+                        ways = [_shifted_end(g, vk(g.start_x, g.start_y) == vk(px, py),
+                                             vk(g.end_x, g.end_y) == vk(px, py), to, step) for g in incident]
+                        for new in itertools.product(*ways):
+                            candidates.append((incident, [g for way in new for g in way]))
 
                 def bow_candidates():
                     # Clamp the bow inside the segment: a graze near one end
@@ -8328,28 +8366,26 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                     # a bow when the near vertex can't move.
                     if seg_len < 1e-6 or not (0.02 < t < 0.98):
                         return
-                    half = min(max(required, 0.15),
-                               t * seg_len * 0.9, (1.0 - t) * seg_len * 0.9)
-                    if half < 0.02:
-                        return
                     dxu = (s.end_x - s.start_x) / seg_len
                     dyu = (s.end_y - s.start_y) / seg_len
                     cxp = s.start_x + (s.end_x - s.start_x) * t
                     cyp = s.start_y + (s.end_y - s.start_y) * t
+                    side = math.copysign(1.0, awy * dxu - awx * dyu)
                     for m in (1.0, 1.8, 3.0):
                         h = (shortfall + MARGIN) * m
                         if h > max_shift:
                             continue
-                        q1 = (round(cxp - dxu * half + awx * h, 4),
-                              round(cyp - dyu * half + awy * h, 4))
-                        q2 = (round(cxp + dxu * half + awx * h, 4),
-                              round(cyp + dyu * half + awy * h, 4))
-                        pts = [(s.start_x, s.start_y), q1, q2, (s.end_x, s.end_y)]
-                        new = [Segment(start_x=pts[i][0], start_y=pts[i][1],
-                                       end_x=pts[i + 1][0], end_y=pts[i + 1][1],
+                        # (over to its line and back at 45 degrees to the track)
+                        half = min(max(required, 0.15), t * seg_len - h, (1.0 - t) * seg_len - h)
+                        if half < 0.02:
+                            continue
+                        pts = [(s.start_x, s.start_y),
+                               *((round(cxp + dxu * al - dyu * side * off, 4), round(cyp + dyu * al + dxu * side * off, 4))
+                                 for al, off in ((-half - h, 0.0), (-half, h), (half, h), (half + h, 0.0))),
+                               (s.end_x, s.end_y)]
+                        new = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
                                        width=s.width, layer=s.layer, net_id=net_id)
-                               for i in range(3)
-                               if (pts[i][0], pts[i][1]) != (pts[i + 1][0], pts[i + 1][1])]
+                               for a, b in zip(pts, pts[1:]) if a != b]
                         candidates.append(([s], new))
 
                 # Preference: slide the endpoint nearest the approach, then a

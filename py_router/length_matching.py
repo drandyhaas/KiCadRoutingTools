@@ -4414,8 +4414,6 @@ def apply_meanders_to_diff_pair(
     n_start = result.get('n_start')
     p_end = result.get('p_end')
     n_end = result.get('n_end')
-    src_stub_dir = result.get('src_stub_dir')
-    tgt_stub_dir = result.get('tgt_stub_dir')
 
     coord = GridCoord(config.grid_step)
     amplitude = amplitude_override if amplitude_override is not None else config.meander_amplitude
@@ -4450,7 +4448,7 @@ def apply_meanders_to_diff_pair(
         if bump_count == 0:
             continue
 
-        from diff_pair_routing import create_parallel_path_from_float, _float_path_to_geometry, _calculate_parallel_extension, _process_via_positions, layer_pair_spacing
+        from diff_pair_routing import create_parallel_path_from_float, _float_path_to_geometry, _pair_ends, _process_via_positions, layer_pair_spacing
 
         # Unified path: always regenerate full P/N paths from modified centerline,
         # at each layer's own pitch (the router's builders do the same).
@@ -4472,37 +4470,23 @@ def apply_meanders_to_diff_pair(
                 p_sign, n_sign, spacing_mm
             )
 
-        # Recalculate extensions for source and target connectors
-        p_src_route = p_float_path[0][:2] if p_float_path else p_start
-        n_src_route = n_float_path[0][:2] if n_float_path else n_start
-        src_p_ext, src_n_ext = _calculate_parallel_extension(
-            p_start, n_start, p_src_route, n_src_route,
-            src_stub_dir, p_sign
-        )
-
-        p_tgt_route = p_float_path[-1][:2] if p_float_path else p_end
-        n_tgt_route = n_float_path[-1][:2] if n_float_path else n_end
-        tgt_p_ext, tgt_n_ext = _calculate_parallel_extension(
-            p_end, n_end, p_tgt_route, n_tgt_route,
-            tgt_stub_dir, p_sign
-        )
+        # The ways from the terminals to the path's ends, planned again: the
+        # meanders leave the ends where they were
+        ways = _pair_ends(p_start, n_start, p_end, n_end, p_float_path, n_float_path, layer_names, config, pcb_data,
+                          p_net_id, n_net_id)
 
         # Convert paths to segments with proper connector handling
         new_segments = []
         new_vias = []
 
         p_segs, p_vias_new, _ = _float_path_to_geometry(
-            p_float_path, p_net_id, p_start, p_end, p_sign,
-            src_stub_dir, tgt_stub_dir, src_p_ext, tgt_p_ext,
-            config, layer_names
+            p_float_path, p_net_id, ways[0][0], ways[1][0], config, layer_names
         )
         new_segments.extend(p_segs)
         new_vias.extend(p_vias_new)
 
         n_segs, n_vias_new, _ = _float_path_to_geometry(
-            n_float_path, n_net_id, n_start, n_end, n_sign,
-            src_stub_dir, tgt_stub_dir, src_n_ext, tgt_n_ext,
-            config, layer_names
+            n_float_path, n_net_id, ways[0][1], ways[1][1], config, layer_names
         )
         new_segments.extend(n_segs)
         new_vias.extend(n_vias_new)
