@@ -45,6 +45,11 @@ checks run without a KiCad.
 19. another net's track on an inner layer is kept clear of, and so is the last neck of the ground to a pad;
 20. a patch keeps its room when the one before it grows by its vias.
 
+ANOTHER NET'S POUR ON THE PATCH'S FACE, a strip of ground between two pads of it, no via at either.
+
+23. the strip passes between the coil and its capacitor: the output's patch would part the two pads, and is left out with
+    its vias, the reason said, while the node's stays; beside them it parts nothing, and both are laid.
+
 THE CHAIN.
 
 21. autoroute.analyze: the node is named, with a power net's width, and is NO power net of the route steps, whose search
@@ -315,6 +320,14 @@ def main():
             rows.append([(o['net'], o['pads'], o['laid'] > 0) for o in said['outputs']])
         check('20. the next patch keeps its room', rows == [[('VOUT', 4, True)], [('VOUT', 4, False), ('VOUT2', 2, False)], [('VOUT', 4, False), ('VOUT2', 2, False)]]
               and there[1] == there[2] is not None, f'{rows} {there[1:]}')
+        got = {}
+        for x in (19.7, 25.0):
+            strip = pour('GND', 'F.Cu', [(x - 0.7, 4), (x + 0.7, 4), (x + 0.7, 16), (x - 0.7, 16)])
+            ends = ''.join(part(f'J{k}', 'synth:P', 'synth', x, y, [('1', 'GND', '', 0, 0, 0.6, 0.6)]) for k, y in ((7, 4.6), (8, 15.4)))
+            pcb, said, new, g = field(f'strip at {x}', [far], more=ends + stands, zones=strip)
+            got[x] = (g is not None, len(new) > 0, [p['net'] for p in said['patches']], [o['net'] for o in said['outputs']], said['left'])
+        check("23. a patch that parts another net's pour on its face is left out, by itself, with its vias", got[25.0] == (True, True, ['LX'], ['VOUT'], {})
+              and got[19.7][:4] == (False, False, ['LX'], []) and got[19.7][4] == {'VOUT at L1': 'a patch would part a pad of GND from its pour'}, f'{got}')
         import autoroute as AP
         seen = {}
         for name, kw in (('node', {}), ('none', dict(pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH'))), ('filter', dict(coil_to='N7', more=two('C4', 'Capacitor_SMD:C_0805', '22u', 21, 12.4, 'N7', 'GND', 0.8, 1.8))),
