@@ -223,6 +223,23 @@ def _on(layers_of, name):
     return name in layers_of or '*.Cu' in layers_of
 
 
+def _reach(r, h, steps=True):
+    """THE CELLS {(di, dj)} ROUND A PLACE THAT KEEP LESS THAN `r` (mm) FROM IT, on a grid of `h`: those nearer, and with `steps`
+    those between which a diagonal step passes nearer -- two cells just past the reach, the line from one to the other
+    inside it. A via's reach of 7.80 cells has such a pair at 7.81: the routes stood clear of one another cell by cell, and of
+    a board's 110 planned nets 34 fell when they were judged as drawn, each a micrometre too near a via."""
+    k = int(r / h) + 2
+    far = lambda i, j: math.hypot(i, j) * h >= r - 1e-9                                                     # noqa: E731
+    all_ = [(i, j) for i in range(-k, k + 1) for j in range(-k, k + 1)]
+    out = {c for c in all_ if not far(*c)}
+    for i, j in all_ if steps else ():
+        for a in (1, -1):
+            # (the foot of the perpendicular on the step (i, j) - (i + a, j + 1) lies between its ends, and how far it is)
+            if far(i, j) and far(i + a, j + 1) and 0 < -(i * a + j) < 2 and abs(i - a * j) / SQ2 * h < r - 1e-6:
+                out |= {(i, j), (i + a, j + 1)}
+    return out
+
+
 def _column(a):
     """the table `a` to be read a cell at a time: its values flat, in the least numbers that hold them, storage of its own. (A
     list takes eight bytes a cell, and a large board has tens of millions)"""
@@ -292,9 +309,9 @@ class _Regions:
         ks = range(self.K)
         return max(max(self.tt(a, b), self.vt(a, b), self.vv(a, b)) for a in ks for b in ks)
 
-    def rings(self, fn, base, h, W):
+    def rings(self, fn, base, h, W, steps=True):
         """{a: [(b, the offsets past `base` and inside fn(a, b))]}: what a pair of classes (a, b) reaches past the
-        plain reach `base`, as flat cell offsets"""
+        plain reach `base`, as flat cell offsets (_reach)"""
         out = {}
         for a in range(self.K):
             rows = []
@@ -302,9 +319,7 @@ class _Regions:
                 r = fn(a, b)
                 if r <= base + 1e-12:
                     continue
-                k = int(r / h) + 1
-                offs = [dj * W + di for di in range(-k, k + 1) for dj in range(-k, k + 1)
-                        if base - 1e-9 <= math.hypot(di, dj) * h < r - 1e-9]
+                offs = [dj * W + di for di, dj in _reach(r, h, steps) - _reach(base, h, steps)]
                 if offs:
                     rows.append((b, offs))
             out[a] = rows
@@ -1080,11 +1095,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # Two routes are compared cell to cell at the track pitch (what is kept is checked as drawn, at the end). A via
     # keeps its own reach from a track, and from another route's via the larger of the copper's and the holes' spacing.
     sep = track + clearance
-    ks = int(sep / h) + 1
-    tr_off = [dj * W + di for di in range(-ks, ks + 1) for dj in range(-ks, ks + 1) if math.hypot(di, dj) * h < sep - 1e-9]
+    tr_off = [dj * W + di for di, dj in sorted(_reach(sep, h))]
     r_vs = via / 2.0 + clearance + track / 2.0
     kv = int(r_vs / h) + 1
-    vs_off = [dj * W + di for di in range(-kv, kv + 1) for dj in range(-kv, kv + 1) if math.hypot(di, dj) * h < r_vs - 1e-9]
+    vs_off = [dj * W + di for di, dj in sorted(_reach(r_vs, h))]
     r_vv = max(via + clearance, (getattr(config, 'via_drill', 0.0) or 0.0)
                + (getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0))
     if start_reach is not None:
@@ -1099,7 +1113,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # IN A RULE REGION two pieces keep the region's clearance, a track at the width it is drawn at there (RG): the
     # offsets past the plain reaches that a pair of classes takes, and the places near enough a region to ask them
     if RG is not None:
-        X_TT, X_VT, X_VV = RG.rings(RG.tt, sep, h, W), RG.rings(RG.vt, r_vs, h, W), RG.rings(RG.vv, r_vv, h, W)
+        X_TT, X_VT, X_VV = RG.rings(RG.tt, sep, h, W), RG.rings(RG.vt, r_vs, h, W), RG.rings(RG.vv, r_vv, h, W, steps=False)
         X_TV = RG.rings(lambda a_, b_: RG.vt(b_, a_), r_vs, h, W)     # (a track's cell, class first, to a via place)
         kn = int(RG.widest() / h) + 2
         any_ = RG.vcls > 0
@@ -1775,14 +1789,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     tr_a, vs_a, vv_a = (np.asarray(o_, dtype=np.int64) for o_ in (tr_off, vs_off, vv_off))
     # EACH VIA KEEPS ITS OWN SIZE'S ROOM: the run's, or the fab floor's (`small`) where a route has that (`tiny`, its
     # places) -- from a track, from the run's via and from the floor's. (In a rule region the floor's keeps the run's room)
-    def ring(r):
-        k_ = int(r / h) + 1
-        return np.asarray([dj * W + di for di in range(-k_, k_ + 1) for dj in range(-k_, k_ + 1)
-                           if math.hypot(di, dj) * h < r - 1e-9], dtype=np.int64)
+    def ring(r, steps=False):
+        return np.asarray([dj * W + di for di, dj in sorted(_reach(r, h, steps))], dtype=np.int64)
     vs_sa, vv_ma, vv_sa = vs_a, vv_a, vv_a
     if small is not None and RG is None:
         h2h, drill = (getattr(config, k_, 0.0) or 0.0 for k_ in ('hole_to_hole_clearance', 'via_drill'))
-        vs_sa = ring(small[0] / 2.0 + clearance + track / 2.0)
+        vs_sa = ring(small[0] / 2.0 + clearance + track / 2.0, steps=True)
         vv_ma = ring(max((via + small[0]) / 2.0 + clearance, (drill + small[2]) / 2.0 + h2h))
         vv_sa = ring(max(small[0] + clearance, small[2] + h2h))
     vs_all, vs_all_s = ((np.arange(nL, dtype=np.int64)[:, None] * N + a_[None, :]).reshape(-1)      # (a via: on every layer)
