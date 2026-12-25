@@ -6019,6 +6019,40 @@ def _grid_config(a, rung, g):
                            grid_step=g, layers=list(a.layers))
 
 
+def _copper_joined(segs, vias):
+    """joined(x, y, r) -> [the pieces of one net's copper `segs`, `vias` joined to a pad there, `r` from its middle to its edge]: a segment with an end
+    on it, a via whose middle is, and so on from each of those -- a segment's two ends, a via as far as its ring -- by a thousandth of a
+    millimetre. EACH POINT COME TO IS ASKED ONCE, of all pieces at once by arrays: what is joined does not hang on the order it is found
+    in. Every piece left asked again of every point found so far, for as long as one more was found, a net of a thousand pieces took a billion
+    distances in one grade of a board, most of that grade's time"""
+    import numpy as np
+    E = np.array([(s.start_x, s.start_y, s.end_x, s.end_y) for s in segs], dtype=float).reshape(-1, 4)
+    C = np.array([(v.x, v.y) for v in vias], dtype=float).reshape(-1, 2)
+
+    def joined(x, y, r):
+        out, todo = [], [(x, y, r)]
+        s_left, v_left = np.ones(len(segs), dtype=bool), np.ones(len(vias), dtype=bool)
+        while todo:
+            x, y, r = todo.pop()
+            on = lambda ex, ey, x=x, y=y, r=r: math.hypot(ex - x, ey - y) <= r + 1e-3           # noqa: E731
+            # (the boxes a hair wider: the distance decides)
+            box = np.abs(E - (x, y, x, y)) <= r + 1e-3 + 1e-6
+            for i in np.flatnonzero(s_left & ((box[:, 0] & box[:, 1]) | (box[:, 2] & box[:, 3]))):
+                s = segs[i]
+                if on(s.start_x, s.start_y) or on(s.end_x, s.end_y):
+                    s_left[i] = False
+                    out.append(s)
+                    todo += [(s.start_x, s.start_y, 1e-3), (s.end_x, s.end_y, 1e-3)]
+            for i in np.flatnonzero(v_left & (np.abs(C - (x, y)) <= r + 1e-3 + 1e-6).all(axis=1)):
+                v = vias[i]
+                if on(v.x, v.y):
+                    v_left[i] = False
+                    out.append(v)
+                    todo.append((v.x, v.y, v.size / 2.0))
+        return out
+    return joined
+
+
 def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
     """those of `ask` (indices of `balls`, pads of one net on one part) from which the route step's search finds no way
     to the pads `to` on its own map of the box `box` at the grid `g` (_on_route_grid: the walls those of `a`, the box's
@@ -6060,6 +6094,7 @@ def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
     if own_v:
         obs.add_free_vias_batch([co.to_grid(v.x, v.y) for v in own_v])
     own_s = [s_ for s_ in walls.segments if s_.net_id == nid]
+    joined, along = _copper_joined([s_ for s_ in own_s if s_.layer in layers], own_v), {}        # (along: {a segment: its cells})
 
     def cells(p):
         """(gx, gy, layer) the route step starts from at pad `p`: the cell its centre rounds to and its free grid points
@@ -6071,27 +6106,16 @@ def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
         out = {(*co.to_grid(p.global_x, p.global_y), li) for li in on}
         out |= {(i, j, li) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1) for li in on
                 if abs(i * g - p.global_x) <= hx and abs(j * g - p.global_y) <= hy and not obs.is_blocked(i, j, li)}
-        left, vs, at = list(own_s), list(own_v), [(p.global_x, p.global_y, max(hx, hy))]
-        grew = True
-        while grew:
-            grew = False
-            for s_ in list(left):
-                ends = ((s_.start_x, s_.start_y), (s_.end_x, s_.end_y))
-                if s_.layer in layers and any(math.hypot(e[0] - q[0], e[1] - q[1]) <= q[2] + 1e-3
-                                              for e in ends for q in at):
-                    left.remove(s_)
-                    grew = True
+        for s_ in joined(p.global_x, p.global_y, max(hx, hy)):
+            if hasattr(s_, 'start_x'):
+                if id(s_) not in along:
                     n_ = max(1, int(math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y) / (g / 2.0)))
-                    out |= {(*co.to_grid(s_.start_x + (s_.end_x - s_.start_x) * t / n_,
-                                          s_.start_y + (s_.end_y - s_.start_y) * t / n_), layers.index(s_.layer))
-                            for t in range(n_ + 1)}
-                    at += [(e[0], e[1], 1e-3) for e in ends]
-            for v in list(vs):
-                if any(math.hypot(v.x - q[0], v.y - q[1]) <= q[2] + 1e-3 for q in at):
-                    vs.remove(v)
-                    grew = True
-                    out |= {(*co.to_grid(v.x, v.y), li) for li in range(len(layers))}
-                    at.append((v.x, v.y, v.size / 2.0))
+                    along[id(s_)] = {(*co.to_grid(s_.start_x + (s_.end_x - s_.start_x) * t / n_,
+                                                  s_.start_y + (s_.end_y - s_.start_y) * t / n_), layers.index(s_.layer))
+                                     for t in range(n_ + 1)}
+                out |= along[id(s_)]
+            else:
+                out |= {(*co.to_grid(s_.x, s_.y), li) for li in range(len(layers))}
         return sorted(out)
     in_box = lambda cs: [c_ for c_ in cs if i0 <= c_[0] <= i1 and j0 <= c_[1] <= j1]        # noqa: E731
     tgt = in_box(sorted({c_ for o in to for c_ in cells(o)}))
