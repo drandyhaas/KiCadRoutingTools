@@ -110,7 +110,7 @@ def main():
         def step(kind, args, tag, hold=False, parent=None):
             asked.append((kind, args))
             return ('blocks' if blocks else None, blocks, None) if kind == 'supply_blocks' else (routed, None, None)
-        ch = SimpleNamespace(cur=None, run=step, grade=lambda b: grade, end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
+        ch = SimpleNamespace(cur=None, run=step, grade=lambda b, before=None: grade, end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
         with contextlib.redirect_stdout(io.StringIO()):
             got = AP.lay_supplies(ch, a, 'old', was)
         args = asked[-1][1] if asked[-1][0] == 'route' else None

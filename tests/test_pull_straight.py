@@ -21,8 +21,9 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 7. autoroute.unlock_lanes: the bus step's locks come off the finished board (B), one that the given board has stays, a lane's
    (K) as well, and so does one on a net that is no lane (G, locked by hand here);
 8. autoroute's grade of the straight board: a net that only our model of a pour sees open, KiCad's fill does not, and the board
-   before did not have open, is joined; one that KiCad sees open too is open, and so is any without a KiCad to ask; no other
-   grade asks KiCad.
+   before did not have open, is joined; one that KiCad sees open too is open, and so is any without a KiCad to ask. Each step
+   on the finished board asks so (the supplies poured, the tracks pulled straight, the power tracks drawn wide, the ground
+   poured), and its board ships; the passes of the router do not ask.
 """
 import json
 import math
@@ -188,6 +189,21 @@ def main():
             finally:
                 AP.subprocess.run = real
             check(f'8. {what}', got['open_nets'] == want and got['open'] == len(want) and len(asked) == times and not asked[0], f'{got["open_nets"]} {asked}')
+        was = {'open': 0, 'open_nets': [], 'drc': 0}
+        a = dict(grounds=['GND'], layers=['F.Cu', 'B.Cu'], layer_costs=[1.0, 1.0], clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1)
+        ch.end_step = ch.decide = lambda *_a, **_kw: None
+        ch.run = lambda kind, args, tag, hold=False, parent=None: (done, {'rails': ['V'], 'poured': []} if kind == 'supply_blocks' else None, None)
+        for what, ship in (('the supplies poured', lambda: AP.lay_supplies(ch, a, 'old', was)), ('pulled straight', lambda: AP.pull_straight(ch, 'old', was)),
+                           ('the power tracks wide', lambda: AP.finish_rails(ch, a, 'old', was)), ('the ground poured', lambda: AP.pour_ground(ch, a, 'old', was))):
+            for kicad, want in (([], (done, [])), (['V'], ('old', []))):
+                AP.subprocess.run = lambda argv, env=None, kicad=kicad, **_kw: SimpleNamespace(
+                    returncode=0, stderr='', stdout='AUTOROUTE_OPEN: ' + json.dumps(['V'] if 'KICAD_NO_GRADE_RECONCILE' in env else kicad) + '\n')
+                try:
+                    board, grade = ship()
+                finally:
+                    AP.subprocess.run = real
+                check(f'8. {what}, a net open by our model{" and by KiCad" if kicad else " alone"}: {"the board before ships" if kicad else "it ships"}',
+                      (board, grade['open_nets']) == want, f'{board} {grade}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

@@ -909,7 +909,7 @@ def finish_rails(ch, a, board, grade):
     if not out:
         ch.end_step()
         return board, grade
-    got = ch.grade(out)
+    got = ch.grade(out, before=grade)
     said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     if grade and (not got or got['open'] > grade['open'] or got['drc'] > grade['drc']):
         ch.end_step(result=said + ': not kept', grade=got, kept=False)
@@ -949,7 +949,7 @@ def lay_supplies(ch, a, board, grade, nth=''):
         '--power-nets', *nets, '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in rails + poured], '--max-ripup', '0',
         '--layers', *a['layers'], '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]],
         f'route_supplies{nth}', parent=planned('route_supplies'), hold=True)
-    got = ch.grade(out) if out else None
+    got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
         return board, grade
@@ -1061,7 +1061,7 @@ def pour_ground(ch, a, board, grade):
     as it was where the step failed or its board grades worse"""
     ch.cur = board
     out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', *_exact_args('--net', a['grounds'][:1])], 'ground', hold=True)
-    got = ch.grade(out) if out else None
+    got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
         return board, grade
@@ -1805,11 +1805,12 @@ class Chain(ChainEvents):
         violations at the board's recorded floors (else the chain's
         clearance), the chain's input as baseline.
 
-        BEFORE: the grade of the board this one was made of, by a step that
-        moves tracks and joins nothing. A net open here and not there is then
-        asked of KiCad's fill, where there is a KiCad: that step has asked it
-        of every pour it moved a track beside, and is not refused for what
-        only the coarser model sees."""
+        BEFORE: the grade of the board this one was made of, by a step on the
+        finished board (its supplies poured, its tracks pulled straight, its
+        power tracks drawn wide, the ground poured). A net open here and not
+        there is then asked of KiCad's fill, where there is a KiCad: a step is
+        not refused for what only our coarser model of a pour sees, and none
+        after it for what the one before it was already asked."""
         open_nets = self.open_nets(board)
         if open_nets is None:
             print(f"  grade: check_connected failed on {os.path.basename(board)}",
