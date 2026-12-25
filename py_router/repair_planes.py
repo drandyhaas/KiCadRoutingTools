@@ -1564,8 +1564,6 @@ def _repair_planes_all(
     # redundant: Andy's bitaxe Q2 shredded-stub opens).
     _tapped_pads = []
     total_pads_repaired = 0
-    # The nets the last word, the ordinary router, made whole
-    made_whole: List[str] = []
     failed_repair_pads: List[str] = []
 
     # Extract per-zone clearances and min_thickness from PCB file
@@ -3312,7 +3310,6 @@ def _repair_planes_all(
                 _gate_oracle_links[0] = None   # state changed; re-query for later nets
                 _r3b = _check3()
                 if _r3b.get('connected'):
-                    made_whole.append(_nname)
                     print(f"  {GREEN}[{_nname}] guaranteed-join gate: net now "
                           f"fully connected{RESET}")
                 else:
@@ -3926,11 +3923,8 @@ def _repair_planes_all(
 
     if dry_run:
         print("\nDry run - no output file written")
-    elif total_routes > 0 or total_pads_repaired > 0 or made_whole or ripped_net_ids \
-            or partial_ids or inplace_reconnected_ids:
-        # (what the last word laid of a net it left open is not asked for: it goes
-        # round the whole board for one gap of several, and KiCad's check, which
-        # looks at that net again, joins it with a strap a few millimetres long)
+    elif all_new_segments or all_new_vias or file_strip_segments or file_strip_vias \
+            or ripped_net_ids or partial_ids or inplace_reconnected_ids:
         print(f"\nWriting output to {output_file}...")
         # Strip the ripped signal nets' copper from the output - they are left
         # unrouted for a subsequent route.py pass to reconnect (#141 reverted).

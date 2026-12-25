@@ -3166,11 +3166,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    there: one for each mm2 of the pads it joins, up to eight, those that stand there
    counted, each where the router would allow a via and where no pour of another net
    is parted from a pad by it, or left hanging on a thread (read on KiCad's fill of
-   the board: without KiCad, no vias). The run names each patch, and each node left
-   with the reason.
+   the board: without KiCad, no vias). So does the input: the supply pin with the
+   shortest loop from the switching pad over it to a capacitor to ground, that
+   capacitor, and those of its net beside them; designers lay that joint 0.3 mm wide
+   and more on every second board. The run names each patch, and each node left with
+   the reason.
 9. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit, and those of the switch nodes and of the
-   nets behind their coils, named to it (`--power-nets`). Its grade is on the patches too: where
+   nets behind their coils and at their inputs, named to it (`--power-nets`). Its grade is on the patches too: where
    the board with both grades worse, the step runs again without them.
 10. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the
