@@ -1191,11 +1191,15 @@ def widen_link_legs(route_points, used_width, pcb_data, net_id, config,
     return out
 
 
-def off_policy_neck_refusal(legs, extra_conn, used_width, pcb_data, net_id,
+def neck_refusal(legs, extra_conn, used_width, pcb_data, net_id,
                             config) -> str:
-    """Why ``--escalation off`` forbids this link's copper, else ''.
+    """Why this link's copper may not be as narrow as it is, else ''.
 
-    Under ``off`` a net's copper keeps its own width (get_net_track_width on
+    No piece of it goes below the track width a rule of the board asks of the
+    net on its layer (rule_width_bounds): the link stays open instead, as a net
+    of the route step does.
+
+    Under ``--escalation off`` a net's copper keeps its own width (get_net_track_width on
     each layer), with the one exception fab_tiers documents: a neck of at
     most PAD_ENTRY_NECK_MM of path at a pad entry. A link's under-width
     copper must therefore total no more than that and lie within it of one
@@ -1204,11 +1208,15 @@ def off_policy_neck_refusal(legs, extra_conn, used_width, pcb_data, net_id,
     ``(x1, y1, x2, y2, layer, width)``; ``extra_conn`` ``(p1, p2, layer)``
     at ``used_width``."""
     from fab_tiers import may_narrow
-    if may_narrow():
-        return ''
     from routing_defaults import PAD_ENTRY_NECK_MM
     pieces = list(legs) + [(p1[0], p1[1], p2[0], p2[1], l, used_width)
                            for p1, p2, l in extra_conn]
+    for *_ends, l, w in pieces:
+        least = config.rule_width_bounds(net_id, l, w)
+        if w < least - 1e-6:
+            return f"{w:g} mm wide on {l}, where a rule of the board asks for {least:g} mm"
+    if may_narrow():
+        return ''
     narrow = []
     for x1, y1, x2, y2, l, w in pieces:
         try:
@@ -3279,7 +3287,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                           f"(copper would violate clearance, #2004)")
                     _esc2 = None
                 if _esc2 and not _esc2.get('failed'):
-                    _off2 = off_policy_neck_refusal(
+                    _off2 = neck_refusal(
                         [(_s.start_x, _s.start_y, _s.end_x, _s.end_y,
                           _s.layer, _s.width)
                          for _s in (_esc2.get('new_segments') or [])],
@@ -3566,8 +3574,13 @@ def oracle_reconnect(board_file: str, net_names, config,
                         net_id, config.layers[0]))
                 except Exception:                           # noqa: BLE001
                     _net_w = used_width
+                # (nor less than a rule of the board asks for: neck_refusal)
+                _least = max(config.rule_width_bounds(net_id, l, 0.0)
+                             for l in config.layers)
+                _net_w = max(_net_w, _least)
                 narrow = result
-                for w in sorted({0.2, 0.4, 0.8, round(_net_w, 4)}):
+                for w in sorted({0.2, 0.4, 0.8, round(_net_w, 4),
+                                 round(_least, 4)}):
                     if w <= used_width:
                         continue
                     # +1.0 = the #268 stamp-shell quantization guard (see the
@@ -3842,7 +3855,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                               f"({_ws.end_x:.2f},{_ws.end_y:.2f}) on {al} "
                               f"(#648)")
                 if _esc and not _esc.get('failed'):
-                    _off3 = off_policy_neck_refusal(
+                    _off3 = neck_refusal(
                         [(_s.start_x, _s.start_y, _s.end_x, _s.end_y,
                           _s.layer, _s.width)
                          for _s in (_esc.get('new_segments') or [])],
@@ -4150,7 +4163,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                       f"apart, #572)")
                 failed += 1
                 continue
-            _off = off_policy_neck_refusal(_legs, _extra_conn, used_width,
+            _off = neck_refusal(_legs, _extra_conn, used_width,
                                            pcb_data, net_id, config)
             if _off:
                 print(f"    {net_name}: ({ax:.2f},{ay:.2f})<->({bx:.2f},{by:.2f})"
