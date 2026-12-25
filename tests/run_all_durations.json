@@ -235,7 +235,7 @@
 "test_1391_length_window_target.py": 199.6,
 "test_1392_exempt_facing_clause.py": 1.2,
 "test_1393_repeated_net_flags.py": 1.6,
-"test_1394_ladder_failure_message.py": 236.4,
+"test_1394_ladder_failure_message.py": 2.1,
 "test_1395_rip_override_reaches_finalize.py": 79.4,
 "test_1397_check_join_keep_staged_records.py": 0.8,
 "test_1398_plane_repair_hashseed.py": 26.8,

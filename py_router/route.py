@@ -6165,7 +6165,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                              pcb_data, [nid], config.clearance,
                              config=config)]
             from pcb_modification import drop_orphan_restore_pieces
-            drop_orphan_restore_pieces(keep_segs, keep_vias, nid, pcb_data)
+            drop_orphan_restore_pieces(keep_segs, keep_vias, nid, pcb_data,
+                                       whole=saved.get('new_segments') or [])
             if not keep_segs and not keep_vias:
                 continue
             dropped = (len(saved.get('new_segments') or []) - len(keep_segs)
