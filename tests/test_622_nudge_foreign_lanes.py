@@ -8,7 +8,9 @@ standing order puts behind this one. The tool runs here as the whole route runs 
 1. alone, the via steps off the point the shortest way, straight from it;
 2. with another bus's LAID lane there it goes another way, clear of that lane;
 3. ...with another bus's PLANNED lane there too, though that bus stands behind this one in the order;
-4. and with lanes about it on every side it stays where it is (exit 3)."""
+4. and with lanes about it on every side it stays where it is (exit 3);
+5. a track of its own ending at it is in the lane's way on the lane's layer alone (counted on every layer, a supply via's track across the point refused it every step);
+6. a via that stands in a part's pad of its net stays in that pad."""
 import json
 import math
 import os
@@ -43,15 +45,15 @@ BOARD = f"""(kicad_pcb (version 20241229) (generator "pcbnew") (generator_versio
 """
 
 
-def moved(td, lanes, laid=True, order='THIS,OTHER', joint=True):
-    """(exit code, where the via stands then) of the tool on the board with another bus's `lanes` [(x0, y0, x1, y1, layer)] published"""
+def moved(td, lanes, laid=True, order='THIS,OTHER', joint=True, more='', on=''):
+    """(exit code, where the via stands then) of the tool on the board with another bus's `lanes` [(x0, y0, x1, y1, layer)] published; `more`: what else the board holds, `on`: the finding's layer"""
     jd = os.path.join(td, 'joint')
     os.makedirs(os.path.join(jd, 'lanes'), exist_ok=True)
     with open(os.path.join(jd, 'lanes', 'OTHER.json'), 'w') as f:
         json.dump({'bus': 'OTHER', 'stage': 'plan', 'laid': laid, 'vias': [], 'pieces': [[*q, 'THEIRS', TRACK] for q in lanes]}, f)
     bench, out = os.path.join(td, 'bench.kicad_pcb'), os.path.join(td, 'out.kicad_pcb')
     with open(bench, 'w', encoding='utf-8') as f:
-        f.write(BOARD)
+        f.write(BOARD.rstrip()[:-1] + more + ')\n')
     with open(os.path.join(td, 'bench.plan.json'), 'w') as f:
         json.dump({'ends': {}, 'tooth_dir': {}, 'tooth_layer': {}}, f)
     if os.path.isfile(out):
@@ -61,7 +63,7 @@ def moved(td, lanes, laid=True, order='THIS,OTHER', joint=True):
            **({'JOINT_DIR': jd, 'JOINT_BUS': 'THIS', 'JOINT_PEERS': 'THIS,OTHER', 'JOINT_ORDER': order, 'JOINT_TURN': '0,0.0,0.0',
                'JOINT_FOREIGN': 'all'} if joint else {})}
     # (the finding: a lane's point 0.05 mm too near on the via's west side)
-    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'awx', 'ends_nudge.py'), out, 'MINE', f'{X - 0.38},{Y}', f'--via-at={X},{Y}'],
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'awx', 'ends_nudge.py'), out, 'MINE', f'{X - 0.38},{Y}' + on, f'--via-at={X},{Y}'],
                        env=env, capture_output=True, text=True, timeout=120)
     if r.returncode not in (0, 3) or 'Traceback' in r.stderr:
         raise SystemExit('BROKEN TEST: the tool did not run\n' + (r.stdout + r.stderr)[-1500:])
@@ -85,6 +87,15 @@ with tempfile.TemporaryDirectory() as td:
     ring = [(X + s * 0.4, Y - 5, X + s * 0.4, Y + 5, 'In1.Cu') for s in (1, -1)] + [(X - 5, Y + s * 0.4, X + 5, Y + s * 0.4, 'In2.Cu') for s in (1, -1)]
     rc, at = moved(td, ring)
     check('4. with lanes about it on every side it stays', rc == 3 and at is None, (rc, at))
+    own = f'  (segment (start {X} {Y}) (end {X - 2} {Y}) (width {TRACK}) (layer "In2.Cu") (net 1) (uuid "s1"))\n'
+    rc, at = moved(td, [], joint=False, more=own, on=',In1.Cu')
+    check('5. its own track on another layer than the lane\'s: it steps off the point as alone', rc == 0 and at == alone, (rc, at, alone))
+    rc, at = moved(td, [], joint=False, more=own, on=',In2.Cu')
+    check('5. ...on the lane\'s own layer the track has to come off the point with it: a longer step', rc == 0 and math.hypot(*at) > 2 * math.hypot(*alone), (rc, at))
+    pad = (f'  (footprint "C" (layer "F.Cu") (uuid "f1") (at {X} {Y}) (property "Reference" "C1" (at 0 0 0) (layer "F.SilkS") (uuid "p1"))\n'
+           '    (pad "1" smd rect (at -0.28 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "SUPPLY") (uuid "p2")))\n')
+    rc, at = moved(td, [], joint=False, more=pad)
+    check('6. in a pad of its net it goes no way out of it', rc == 0 and at[0] <= 0.02 and abs(at[1]) <= 0.3 and alone[0] > 0.02, (rc, at, alone))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
