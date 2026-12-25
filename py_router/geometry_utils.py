@@ -591,3 +591,42 @@ def via_end_layers(via):
             and len(layers) >= 2):
         return layers[0], layers[-1]
     return "F.Cu", "B.Cu"
+
+
+# A pad's copper as the pours' steps and the readers of a converter's nets model it (here and not in route_planes, whose
+# imports a process that only reads a board would hold on to: autoroute's own, through the whole chain).
+
+def pad_copper_shape(pad):
+    """A pad's copper as the split models it: ('disc', (x, y, r)) for a round pad, else ('box', (x0, y0, x1, y1)) --
+    a pad tilted off the axes by its bounding box. None for an NPTH, which has no copper"""
+    if getattr(pad, 'pad_type', '') == 'np_thru_hole':
+        return None
+    hx, hy = pad.size_x / 2.0, pad.size_y / 2.0
+    rot = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
+    if rot:
+        c, s = abs(math.cos(rot)), abs(math.sin(rot))
+        hx, hy = hx * c + hy * s, hx * s + hy * c
+    if getattr(pad, 'shape', '') == 'circle':
+        return 'disc', (pad.global_x, pad.global_y, hx)
+    return 'box', (pad.global_x - hx, pad.global_y - hy, pad.global_x + hx, pad.global_y + hy)
+
+
+def grow_shape(kind, shp, d):
+    """A 'box' (x0, y0, x1, y1), 'disc' (x, y, r) or 'capsule' (x1, y1, x2, y2, r) grown by d"""
+    if kind == 'box':
+        return kind, (shp[0] - d, shp[1] - d, shp[2] + d, shp[3] + d)
+    if kind == 'disc':
+        return kind, (shp[0], shp[1], shp[2] + d)
+    return kind, shp[:4] + (shp[4] + d,)
+
+
+def shape_geom(kind, shp):
+    """The shape as a shapely geometry"""
+    from shapely.geometry import LineString, Point, box
+    if kind == 'box':
+        return box(*shp)
+    if kind == 'disc':
+        return Point(shp[0], shp[1]).buffer(shp[2], 8)
+    x1, y1, x2, y2, r = shp
+    line = Point(x1, y1) if (abs(x2 - x1) + abs(y2 - y1)) < 1e-9 else LineString([(x1, y1), (x2, y2)])
+    return line.buffer(r, 8)

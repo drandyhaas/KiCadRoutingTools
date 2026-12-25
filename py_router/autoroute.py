@@ -699,12 +699,12 @@ def switch_node_nets(pcb):
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
     from list_nets import board_grounds
     from placement.emc_roles import power_switch_nodes
-    from route_planes import _pad_copper_shape, _shape_geom
+    from geometry_utils import pad_copper_shape, shape_geom
     from switch_patches import input_pads
     nodes, grounds = power_switch_nodes(pcb), board_grounds(pcb)
     near = [n['net'] for n in nodes]
     far = dict.fromkeys([pcb.nets[p.net_id].name for n in nodes for p in pcb.footprints[n['inductor']].pads if p.net_id]
-                        + [pcb.nets[i[0]].name for i in input_pads(pcb, nodes, lambda p: _shape_geom(*_pad_copper_shape(p)))])
+                        + [pcb.nets[i[0]].name for i in input_pads(pcb, nodes, lambda p: shape_geom(*pad_copper_shape(p)))])
     return near, [n for n in far if n and n not in near and n not in grounds]
 
 

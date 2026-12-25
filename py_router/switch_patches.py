@@ -146,7 +146,7 @@ def _others(pcb, layer, net_id, window, clearance, classes):
     from geometry_utils import via_on_layer
     from kicad_parser import pad_drill_capsule
     from paste_apertures import pad_on_copper_side
-    from route_planes import _pad_copper_shape, _shape_geom
+    from geometry_utils import pad_copper_shape, shape_geom
     own = classes.get(net_id, 0.0)
     gap = lambda n, more=0.0: max(clearance, own, classes.get(n, 0.0), more or 0.0)          # noqa: E731
     left, low, right, high = window.bounds
@@ -165,7 +165,7 @@ def _others(pcb, layer, net_id, window, clearance, classes):
                 if r > 0:
                     take(LineString([(x1, y1), (x2 + 1e-6, y2)]).buffer(r), gap(0))
             elif p.net_id != net_id and pad_on_copper_side(p, layer):
-                take(_shape_geom(*_pad_copper_shape(p)), gap(p.net_id, getattr(p, 'local_clearance', 0.0)))
+                take(shape_geom(*pad_copper_shape(p)), gap(p.net_id, getattr(p, 'local_clearance', 0.0)))
     for v in pcb.vias:
         if v.net_id != net_id and via_on_layer(v, layer) and not far(v.x, v.y, v.x, v.y, v.size / 2 + gap(v.net_id)):
             take(Point(v.x, v.y).buffer(v.size / 2), gap(v.net_id))
@@ -444,7 +444,7 @@ def patches(pcb, board, at_least, via=None):
     from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
     from placement.emc_roles import power_switch_nodes
-    from route_planes import _pad_copper_shape, _shape_geom
+    from geometry_utils import pad_copper_shape, shape_geom
     said = {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}
     nodes = power_switch_nodes(pcb)
     if not nodes or not pcb.board_info.board_bounds:
@@ -455,7 +455,7 @@ def patches(pcb, board, at_least, via=None):
     drawn = {(s.net_id, s.layer) for s in pcb.segments if s.graphic}
     held = {c.net_id for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c)}
     faces = (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1])
-    shape = lambda p: _shape_geom(*_pad_copper_shape(p))                                     # noqa: E731
+    shape = lambda p: shape_geom(*pad_copper_shape(p))                                     # noqa: E731
     shapes = lambda pads: [shape(p) for p in pads]                                           # noqa: E731
     hulls = lambda parts: outline([g for ps in parts if ps for g in _sides(shapes(ps))])     # noqa: E731
     plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') for p in pads)     # noqa: E731
