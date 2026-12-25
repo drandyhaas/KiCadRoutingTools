@@ -35,6 +35,7 @@ import numpy as np
 
 import whole_ctx
 import braid as bd
+import end_poses
 import pairs as _pairs
 import plan_audit as _pa
 from fab_tiers import min_via_center_distance
@@ -101,7 +102,7 @@ POSE_TRIES = 4                                             # a pair's pose combi
 POSE_KEEP = 12                                             # ...of the so many best poses an end ("the dozen")
 POSE_HEADS = 3                                             # ...and where none can, the poses added of each heading the dozen lack
 W_SCALE = TW + CL                                          # the audit measures a turn over this much lane
-DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+DIRS = end_poses.DIRS
 
 # ------------------------------------------------------------------ the plan's lanes: polyline, layers, vias in order
 LANE = {}
@@ -483,72 +484,24 @@ def room_left(c):
     return ok
 
 
-def pair_end_cands(n, end, W, esc):
-    """lane n's end connectors at one end (0 its tooth, 1 its berth), shortest first: (length, pose cell (i, j),
-    heading index (walking into the lane), the end as the plan records it -- pose, heading, layer, the P and N legs
-    from the tips to the pose's legs, the router's own straight onto the pose included)"""
+def pair_end(n, end, W, esc, off):
+    """lane n's end connectors at one end (0 its tooth, 1 its berth), the best of them asked for (end_poses.EndPoses): on
+    the band's cells its layer leaves free, each heading walking into the lane"""
     tips = ctx.pair_ends[n][end]
     L = LANE[n]['lays'][0] if end == 0 else LANE[n]['lays'][-1]
-    pn, nn = prs[n]
-    nets = (ctx.byname[pn][0], ctx.byname[nn][0])
-    m = _pairs.mid(tips[0], tips[1])
-    el = math.hypot(*esc)
-    e = (esc[0] / el, esc[1] / el)
-    floor_ = _pairs.handover_setback(cfg)                 # the router takes over this far past the legs' ends
-    reach = end_reach(tips)
-    i0, j0, band, bad = W['i0'], W['j0'], W['band'], W['bad']
+    nets = [ctx.byname[nm][0] for nm in prs[n]]
+    back, reach = _pairs.handover_setback(cfg), end_reach(tips)
     # (each candidate's legs and their clearance of the board's FIXED copper are the same every time the lane is laid --
-    # its first try, its wide one, each sweep: kept, only the clearance of the copper placed since asked again. The
-    # legs' geometry and that clearance were 87 of a pair snap's 123 profiled seconds at zynq LVDS K47)
-    memo = END_LEGS.setdefault((n, end, L, esc), {})
-    cand = []
-    for (ii, jj) in np.argwhere(band):
-        i, j = int(ii) + i0, int(jj) + j0
-        x, y = i * g, j * g
-        ahead = (x - m[0]) * e[0] + (y - m[1]) * e[1]
-        if ahead < max(floor_, g) or math.hypot(x - m[0], y - m[1]) > reach or bad[L][ii, jj]:
-            continue
-        for k in range(8):
-            got = memo.get((i, j, k), False)
-            if got is False:
-                got = None
-                hx, hy = DIRS[k]
-                hl = math.hypot(hx, hy)
-                u = (hx / hl, hy / hl)
-                if u[0] * e[0] + u[1] * e[1] >= -1e-9:
-                    q = (x - u[0] * floor_, y - u[1] * floor_)
-                    legs = _pairs.end_legs(tips, e, q, u, HALF, TW + CL, g, reach)
-                    if legs is not None:
-                        full = []
-                        for pts, net in zip(legs, nets):
-                            E_ = pts[-1]
-                            full.append(list(pts) + ([(E_[0] + u[0] * floor_, E_[1] + u[1] * floor_)] if floor_ > 0
-                                                     else []))
-                        if all(leg_static_clear(pts, L, net, static_near(n, end)) for pts, net in zip(full, nets)):
-                            ln = sum(math.hypot(b_[0] - a_[0], b_[1] - a_[1]) for pts in full
-                                     for a_, b_ in zip(pts, pts[1:]))
-                            dm = max(math.hypot(p_[0] - m[0], p_[1] - m[1]) for pts in full for p_ in pts)
-                            got = (ln, u, legs, full, dm)
-                memo[(i, j, k)] = got
-            if got is not None:
-                cand.append((i, j, k, x, y, got))
-    # ...and their clearance of the copper placed since, measured against what stands within their reach alone: every
-    # point of every candidate's legs lies within dmax of the tips' midpoint, so copper farther than dmax and the
-    # widest bar from it meets none of them (placed_near)
-    out = []
-    if cand:
-        dmax = max(c_[5][4] for c_ in cand)
-        near = placed_near(m, dmax + max(TW + CL + g / 2, TW + CL, VR + TW / 2 + CL) + 1e-6)
-        for i, j, k, x, y, (ln, u, legs, full, _dm) in cand:
-            if not all(leg_placed_clear(pts, L, n, near) for pts in full):
-                continue
-            out.append((ln, (i, j), k, {'pose': [x, y], 'heading': [u[0], u[1]], 'layer': L,
-                                        'legs': [[list(p_) for p_ in pts] for pts in legs],
-                                        'handover': [list(pts[-1]) for pts in legs]}))
-    return sorted(out, key=lambda c_: (c_[0], c_[1], c_[2]))
+    # its first try, its wide one, each sweep: kept, only the clearance of the copper placed since asked again, and of
+    # that alone which stands within their reach: placed_near)
+    fixed = static_near(n, end)
+    near = placed_near(_pairs.mid(*tips), end_poses.farthest(tips, HALF, back, reach) + max(TW + CL + g / 2, VR + TW / 2 + CL) + 1e-6)
+    return end_poses.EndPoses(tips, esc, L, np.argwhere(W['band'] & ~W['bad'][L]) + (W['i0'], W['j0']), g, HALF, TW + CL, back, reach, off,
+                              lambda pts, leg: leg_static_clear(pts, L, nets[leg], fixed), lambda pts: leg_placed_clear(pts, L, n, near),
+                              END_LEGS.setdefault((n, end, L, esc), {}))
 
 
-END_LEGS = {}        # (lane, end, layer, escape) -> {(i, j, heading): (length, heading, legs, full, reach) or None}
+END_LEGS = {}        # (lane, end, layer, escape) -> what its poses' legs are, the board's fixed copper round them (EndPoses.kept)
 POSE_OFF = {}        # (lane, x, y): a pose's distance from the lane's smooth line (route's rank of the end connectors)
 
 
@@ -1159,22 +1112,21 @@ def _route(n, strict=True, wide=False, neck=False):
     ends_out = None
     headed = ''                                 # (a pair laid onto a pose of a heading its dozen lacked says so)
     if no90:
-        cands = [pair_end_cands(n, 0, W, (a_out[0], a_out[1])), pair_end_cands(n, 1, W, (-a_in[0], -a_in[1]))]
         # ...ordered by their legs' length AND how far each pose stands off the plan's own line: a pose short of where
         # the plan lands the pair took the singles' room beside it (SDQS0's at its tips, 0.2 short of its landing, at
-        # K28: SDQM0 pressed into SDQ13's berth). Ranked over EVERY candidate before the dozen per end are kept: the
-        # dozen shortest were all at the tips
+        # K28: SDQM0 pressed into SDQ13's berth). The dozen best per end by both, of every candidate: the dozen shortest
+        # were all at the tips
         Pt = [tuple(p_) for p_ in P]
 
-        def off(c_):
+        def off(x_, y_):
             # (a pose's distance from the lane's smooth line: the same every time it is asked, kept -- POSE_OFF)
-            key_ = (n, c_[3]['pose'][0], c_[3]['pose'][1])
+            key_ = (n, x_, y_)
             if key_ not in POSE_OFF:
-                POSE_OFF[key_] = _pairs.poly_dist([tuple(c_[3]['pose'])] * 2, Pt)
+                POSE_OFF[key_] = _pairs.poly_dist([(x_, y_)] * 2, Pt)
             return POSE_OFF[key_]
-        rank = lambda c_: c_[0] + 2.0 * off(c_)
-        allc = [sorted(cands[k_], key=rank) for k_ in (0, 1)]
-        cands = [allc[k_][:POSE_KEEP] for k_ in (0, 1)]
+        poses = [pair_end(n, 0, W, (a_out[0], a_out[1]), off), pair_end(n, 1, W, (-a_in[0], -a_in[1]), off)]
+        rank = lambda c_: c_[4]
+        cands = [p_.best(POSE_KEEP) for p_ in poses]
         combos = sorted(((rank(c0) + rank(c1), x0, x1)
                          for x0, c0 in enumerate(cands[0]) for x1, c1 in enumerate(cands[1])))
         path = None
@@ -1219,8 +1171,8 @@ def _route(n, strict=True, wide=False, neck=False):
         # south, its line arriving at 45 degrees -- laid onto a pose heading south-west). Only the pose pairs holding
         # one of them are searched, in rank order, a pose struck off once one search finds no start reaches it (or it
         # reaches no end): each pose pair is a search of 2-3 s, and TX_D4's was the 137th in rank
-        more = [allc[k_][:POSE_KEEP] + [c_ for h_ in sorted({c_[2] for c_ in allc[k_]} - {c_[2] for c_ in allc[k_][:POSE_KEEP]})
-                                 for c_ in [c_ for c_ in allc[k_] if c_[2] == h_][:POSE_HEADS]] for k_ in (0, 1)]
+        more = cands if path is not None else [
+            cands[k_] + [c_ for h_ in range(8) if all(c_[2] != h_ for c_ in cands[k_]) for c_ in poses[k_].best(POSE_HEADS, h_)] for k_ in (0, 1)]
         # (an end with no candidate pose has no pose pair to search: the pair router panics on an empty list of starts
         # or ends, and the snap died with it -- zynq LVDS, TX_FRAME's 12 x 0 poses, the round laid nothing)
         if path is None and more[0] and more[1] and (len(more[0]) > len(cands[0]) or len(more[1]) > len(cands[1])):
