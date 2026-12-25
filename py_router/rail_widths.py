@@ -51,6 +51,8 @@ import heapq
 import math
 
 RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
+NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
+                    # clearance to the bit; asked for a hair more, every such track was drawn a whole rung narrower)
 
 
 def _node(x, y):
@@ -356,7 +358,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
     from KiCad and the same board read from its file are drawn alike. `pours` False: for a
     count of the room, which asks neither other nets' pours nor whether a joint would only touch"""
     import numpy as np
-    from area_clearance import WIDEN_SPARE, _hole_room, foreign_holes, room_width_of, split_segment
+    from area_clearance import _hole_room, foreign_holes, room_width_of, split_segment
     from fix_kicad_drc_settings import connection_width_floor
     from keep_away import band_meter
     from kicad_parser import is_immutable_copper
@@ -411,7 +413,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
             q = at_width(piece, top)
             need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
             room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
-                              _mask_room(openings, nid, piece, top)) - WIDEN_SPARE) - more
+                              _mask_room(openings, nid, piece, top)) + NM) - more
             line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
             for w in sorted({top, *_widths(want, config.track_width)}, reverse=True):
                 if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
