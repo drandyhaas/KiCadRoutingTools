@@ -496,7 +496,8 @@ def may_fork(one_thread):
 class Forks:
     """THE STARTS SEARCHED FROM ONE READING OF THE BOARD, STARTS_AT_ONCE side by side: the board read, this process goes on as so many copies of itself (go), each with a start of its
     own; each one's console in OUT/starts/<start>.log, its worth and its state, as _measure_starts' processes leave them, beside it. The process itself waits, and has the best one's
-    state (`best`) put on the arrays it has read. Four processes that each read the board held four boards, and a fifth reading put the best one's state on"""
+    state (`best`) put on the arrays it has read. Four processes that each read the board held four boards, and a fifth reading put the best one's state on.
+    A START THAT ENDS BY AN ERROR is said (start_lost), and the others go on: each has whole ends of its own"""
 
     def __init__(self, out):
         self.wd, self.mine, self.seen, self.best, self.chosen = os.path.join(out, 'starts'), None, {}, None, None
@@ -545,9 +546,12 @@ class Forks:
             for pid, i in its.items():
                 rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
                 if rc:
-                    raise SystemExit(f'lattice_group: the copy of start {i} ended {rc} -- {os.path.join(self.wd, f"{i}.log")}')
+                    start_lost(i, rc, os.path.join(self.wd, f'{i}.log'))
+                    continue
                 with open(os.path.join(self.wd, f'{i}.pkl'), 'rb') as f:
                     self.seen[i], kept[i] = pickle.load(f)
+        if not self.seen:
+            raise SystemExit(f'lattice_group: every start ended by an error -- {self.wd}')
         for s_ in sorted(self.seen):
             print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(self.seen[s_][:3])}', flush=True)
         gc.unfreeze()
@@ -564,6 +568,13 @@ class Forks:
             json.dump({str(self.mine): list(worth)}, f)
         sys.stdout.flush()
         os._exit(0)
+
+
+def start_lost(i, rc, log):
+    """start `i` ended by an error (`rc`), its console `log`: said so that the step's own console has it too (negotiated_buses hands on what begins so), with what it said last"""
+    with open(log, errors='replace') as f:
+        last = ([ln.strip() for ln in f if ln.strip()] or ['nothing said'])[-1]
+    print(f'group ends: START {i} ({START_NAMES[i]}) ENDED BY AN ERROR ({rc}), the best of the others is taken: {last[:120]} -- {os.path.basename(os.path.dirname(log))}/{os.path.basename(log)}', flush=True)
 
 
 def _still():
@@ -605,7 +616,8 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
             rc_ = p_.wait()
             log_.close()
             if rc_:
-                raise SystemExit(f'lattice_group: a process of starts ended {rc_} -- {log_.name}')
+                start_lost(i, rc_, log_.name)
+                continue
             with open(res) as f:
                 seen.update({int(k_): v_ for k_, v_ in json.load(f).items()})
             with open(res[:-len('.json')] + '.pkl', 'rb') as f:
@@ -614,6 +626,8 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
                 kept[k_['start']] = k_['state']
             if i not in seen:
                 raise SystemExit(f'lattice_group: start {i} was not searched -- {log_.name}')
+    if not seen:
+        raise SystemExit(f'lattice_group: every start ended by an error -- {wd}')
     return seen, kept
 
 

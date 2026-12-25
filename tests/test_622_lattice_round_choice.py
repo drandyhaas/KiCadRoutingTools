@@ -218,20 +218,21 @@ import pickle  # noqa: E402
 import subprocess  # noqa: E402
 
 
-def starts(worth):
+def starts(worth, dead=()):
     asked = []
 
     class Popen:
         def __init__(self, argv, **_kw):
             res, start = argv[argv.index('--measure') + 3], int(argv[-1])
             asked.append(start)
+            self.rc = int(start in dead)
             with open(res, 'w') as f:
                 json.dump({str(start): worth[start]}, f)
             with open(res[:-4] + 'pkl', 'wb') as f:
                 pickle.dump({'start': start, 'state': f'state {start}'}, f)
 
         def wait(self):
-            return 0
+            return self.rc
     was, subprocess.Popen = subprocess.Popen, Popen
     try:
         with tempfile.TemporaryDirectory() as out:
@@ -246,6 +247,14 @@ got = starts([not_, whole, not_, not_, whole])
 check('6. one of the first four whole: the fifth is not searched', got[:2] == ([0, 1, 2, 3], [0, 1, 2, 3]) and got[2][1] == 'state 1', got)
 got = starts([not_, not_, not_, not_, whole])
 check('6. none of them whole: it is', got[:2] == ([0, 1, 2, 3, 4], [0, 1, 2, 3, 4]) and got[2][4] == 'state 4', got)
+with contextlib.redirect_stdout(io.StringIO()) as told:
+    got = starts([not_, whole, not_, not_, whole], dead=(2,))
+check('6. one ended by an error: said, and the others go on', got[1] == [0, 1, 3] and sorted(got[2]) == [0, 1, 3] and 'group ends: START 2 ' in told.getvalue(), (got, told.getvalue()))
+try:
+    said = starts([not_] * 5, dead=range(5))
+except SystemExit as err:
+    said = str(err)
+check('6. ...every one of them: no ends, and it says so', 'every start ended by an error' in str(said), said)
 
 # 6. the balls a lay's lanes shut in have a via of their own on the field that lay had: the search goes on from its best round once no other lesson is left, and a field without them is laid no more
 rc, laid, searches, text = run([field((0, 100.0, 0, 0.0), walls=[pad('P1.1')], full=True), field((0, 90.0, 0, 0.0)), field((0, 95.0, 0, 0.0))], own=['A.7'])
