@@ -98,7 +98,7 @@ def small_supplies(pcb, signs, roles):
         if not i or not n.name or n.name in leave or len(pads) < 3 or not n.name.startswith('Net-(') and names_a_signal(n.name):
             continue
         caps, brings, behind, passes, ends, pins = 0, [], False, False, 0, []
-        for ref in sorted({p.component_ref for p in pads}):
+        for ref in sorted({p.component_ref for p in pads} & pcb.footprints.keys()):      # (a pad put on the board by itself has no part)
             fp, here = pcb.footprints[ref], [p for p in pads if p.component_ref == ref]
             far = {p.net_id for p in copper_pads(fp.pads) if p.net_id > 0} - {i}
             if is_decoupling_cap(fp, ref):
