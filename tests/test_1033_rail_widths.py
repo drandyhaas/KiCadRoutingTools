@@ -10,8 +10,10 @@ before it was drawn at the run's track, with room for the whole width beside it,
 1. a thin track with room is drawn at the net's width, whole; a net not asked stays as it is;
 2. ONE tight spot is a neck and no more: wide, narrow, wide, no piece shorter than the width asked for, and the widened
    copper clean under check_drc. CONTROL: the whole track at the width breaks the clearance there;
-3. what a wide track keeps its distance from: another net's track, pad, via, class clearance, a hole, the board's edge.
-   CONTROL: moved away, the same track is wide;
+3. what a wide track keeps its distance from: another net's track, pad, via, class clearance, a via's hole (at the rule the
+   board ships with, `via_hole`; inside a routing step its ring and the clearance are that rule), the board's edge.
+   CONTROL: moved away, the same track is wide. AND A NEIGHBOUR AT EXACTLY THE CLEARANCE leaves the whole width: asked for a
+   hair more, a track beside one on its own grid was drawn a rung narrower;
 4. another net's pour is not parted: a rail on the pour's own layer beside the last channel to a via of that pour is
    drawn as wide as the channel allows. CONTROL: beside a wider one, the width. Nor is the channel left a thread that
    KiCad just pours: it keeps a spare over the pour's least width. CONTROL: with no spare asked, the width. Nor, where
@@ -79,7 +81,7 @@ def parsed(b, td, name='b', dru=None):
         return parse_kicad_pcb(path)
 
 
-def widened(b, td, asked=('RAIL',), skip=None, pcb=None, dru=None, stats=None, **cfg):
+def widened(b, td, asked=('RAIL',), skip=None, pcb=None, dru=None, stats=None, via_hole=None, **cfg):
     """(the board after the pass, {net name: [(x0, x1, width)]}, the pairs)"""
     p = pcb or parsed(b, td, dru=dru)
     ids = {n.name: i for i, n in p.nets.items()}
@@ -92,7 +94,7 @@ def widened(b, td, asked=('RAIL',), skip=None, pcb=None, dru=None, stats=None, *
         config.rules = DesignRules.from_project(p, os.path.join(td, 'b.kicad_pcb'))
         config.area_clearance = derive(config.rules, p, config)
     view = copy.copy(p)
-    pairs = rw.widen_rails(view, config, [ids[n] for n in asked], skip=skip, stats=stats)
+    pairs = rw.widen_rails(view, config, [ids[n] for n in asked], skip=skip, stats=stats, via_hole=via_hole)
     out = {}
     for s in view.segments:
         out.setdefault(p.nets[s.net_id].name, []).append(
@@ -151,7 +153,7 @@ for what, lay, cfg in (
         ('a pad', lambda b, d: b.pad('R1', 10, 10 + 0.15 + d, 'OTHER', sx=0.3, sy=0.3), {}),
         ('a via', lambda b, d: b.via(10, 10 + 0.25 + d, 'OTHER', size=0.5, drill=0.3), {}),
         ('a class clearance', lambda b, d: b.seg(10, 10.05 + d + 0.12, 10, 12, 'OTHER', w=THIN), {'cls': 0.22}),
-        ('a hole', lambda b, d: b.via(10, 10.15 + d + 0.07, 'OTHER', size=0.32, drill=0.3), {'hole_clearance': 0.2}),
+        ("a via's hole", lambda b, d: b.via(10, 10.15 + d + 0.07, 'OTHER', size=0.32, drill=0.3), {'hole_clearance': 0.2, 'via_hole': 0.2}),
         ('the board edge', None, {})):
     res = []
     for d in (0.2, 0.6):                            # the room of a track 0.2 wide; far off
@@ -167,6 +169,15 @@ for what, lay, cfg in (
         res.append(widened(b, td, pcb=p, **kw)[1]['RAIL'])
     tight = min(w for *_x, w in res[0])
     ok(tight < WANT and res[1] == [(5.0, 15.0, WANT)], f'3. {what}: {tight:g} beside it; wide once it is away')
+
+b = rail()
+b.via(10, 10.15 + 0.2 + 0.07, 'OTHER', size=0.32, drill=0.3)
+got = widened(b, td, hole_clearance=0.2)[1]['RAIL']
+ok(got == [(5.0, 15.0, WANT)], f"3. ...a via's hole in a routing step, which ships its ring's rule: {got}")
+b = rail()
+b.seg(5, 10 + WANT / 2 + GAP + THIN / 2, 15, 10 + WANT / 2 + GAP + THIN / 2, 'OTHER', w=THIN)
+got = widened(b, td)[1]['RAIL']
+ok(got == [(5.0, 15.0, WANT)], f'3. ...a neighbour at exactly the clearance: {got}')
 
 # ---- 4
 def beside_a_pour(mouth, back=8):

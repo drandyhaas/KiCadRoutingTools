@@ -431,13 +431,13 @@ def test_run_plan():
         expect(AP._later_args(['--x'], {}) == ['--x'], "...and as given with none")
         real = saved[0].__new__(saved[0])          # (the real Chain: AP.Chain is the script here)
         real.env = dict(want)
-        os.environ['KICAD_RESCUE_TRIES_BY_PARTS'] = '0'
+        os.environ['KICAD_AUTOROUTE_LATER_ITERATIONS'] = '7'
         try:
             got = real.child_env()
         finally:
-            del os.environ['KICAD_RESCUE_TRIES_BY_PARTS']
+            del os.environ['KICAD_AUTOROUTE_LATER_ITERATIONS']
         expect(got.get('KICAD_PLAN_TOGETHER') == want['KICAD_PLAN_TOGETHER']
-               and got.get('KICAD_RESCUE_TRIES_BY_PARTS') == '0',
+               and got.get('KICAD_AUTOROUTE_LATER_ITERATIONS') == '7',
                "a step's environment carries the chain's settings, one the environment sets kept as it is")
 
         # the planes: forbidden in the plan, priced in every step after a kept bus step
