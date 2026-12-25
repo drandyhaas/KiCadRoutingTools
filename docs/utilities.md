@@ -3109,7 +3109,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    ends with more open nets for the price. After a kept bus step every step
    prices the planes at 3.0, the first pass too (`autoroute.costs_after_bus`):
    the bus step's lanes cross the planes, and it hands on balls whose only way
-   out does. While nets stay open, the whole step
+   out does. The route passes then have the ground planes at 6.0
+   (`autoroute.GROUND_AFTER_BUS_COST`), but for those of `route_shut` and of the
+   narrower sizes. While nets stay open, the whole step
    is routed again from the board it started on at each narrower size rung
    (`route_floor`, with passes of its own), the skill's
    congestion escalation; a narrower rung ships only when it ranks above the
@@ -3241,7 +3243,7 @@ Options:
                      skill's route step uses 3.0), trading reference integrity
                      for routability. After a kept bus step, whose lanes cross
                      the planes, a negative price is 3.0 in every step that
-                     follows.
+                     follows, and 6.0 on the ground planes in the route passes.
   --board-rules      Route to the board's own declared rules: its Default
                      net class's clearance, track width, via and diff-pair
                      gap/width, each held at its Board Setup minimums (the via
