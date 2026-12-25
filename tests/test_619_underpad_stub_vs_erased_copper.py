@@ -177,6 +177,14 @@ def _fanout(pcb, ref, net_filter=None, layer=None, vip=False):
             allow_via_in_pad=vip)
 
 
+def _tally(pcb, ref, tracks, vias, dropped):
+    """(stubs, vias, dropped): a stub is the tracks from a pad's middle to its
+    via, one or two end to end, counted where it starts."""
+    pads = {(round(p.global_x, 4), round(p.global_y, 4)) for p in pcb.footprints[ref].pads}
+    return (sum((round(t['start'][0], 4), round(t['start'][1], 4)) in pads for t in tracks),
+            len(vias), len(dropped))
+
+
 def _erased(pcb, ref):
     """The sets the ENGINE erased on the run that just happened."""
     return getattr(qfn_fanout, 'LAST_ERASED_SETS', {})
@@ -413,7 +421,7 @@ def test_gate_live_but_rejects_nothing():
               f"really runs here (a board with none makes it a constant True "
               f"and guards nothing)",
               any(live), f"erased v/s/p = {live[0]}/{live[1]}/{live[2]}")
-        got = (len(tracks), len(vias), len(dropped))
+        got = _tally(pcb, ref, tracks, vias, dropped)
         check(f"{name} {ref}: escape tally unchanged at {expect} -- the gate "
               f"does not over-reject",
               got == expect, f"got {got}")
@@ -426,7 +434,7 @@ def test_halves_are_independent_and_not_additive():
         _gate(arm)
         pcb = parse_kicad_pcb(U2BOARD)
         tracks, vias, dropped = _fanout(pcb, "U2")
-        got = (len(tracks), len(vias), len(dropped))
+        got = _tally(pcb, "U2", tracks, vias, dropped)
         gp = _pairs(pcb, tracks, "U2")
         check(f"arm={arm:8}: tally {expect}", got == expect, f"got {got}")
         check(f"arm={arm:8}: residual via/seg/pad = "
@@ -446,7 +454,7 @@ def test_measured_boards():
     for board, ref, expect, pre in BOARD_ROWS:
         pcb = parse_kicad_pcb(board)
         tracks, vias, dropped = _fanout(pcb, ref)
-        got = (len(tracks), len(vias), len(dropped))
+        got = _tally(pcb, ref, tracks, vias, dropped)
         gp = _pairs(pcb, tracks, ref)
         name = os.path.basename(board).replace('.kicad_pcb', '')
         check(f"{name} {ref}: no emitted stub sits inside erased copper's "
@@ -515,14 +523,14 @@ def test_layer_scope_decision():
     # read the mount layer, and this configuration is one of only two places in
     # the repo that can tell the difference -- every board in the corpus sweep
     # runs escape layer == footprint.layer, where the distinction is invisible.
-    check("cross-layer tally pinned at 16 tracks / 14 vias / 26 dropped "
+    check("cross-layer tally pinned at 15 stubs / 14 vias / 26 dropped "
           "(15 / 13 / 27 at 0.1 alone: #1328 re-runs the part at 0.095, where "
           "Net-(U2A-DATA_6) escapes; 14 / 13 / 28 before PadFreeMap). "
           "Filtering erased segments by the ESCAPE layer instead of the stub's "
           "layer selects a DIFFERENT set (25 vs 17 pairs on this board) and "
           "moves this number -- which is what makes this a real check",
-          (len(t_x), len(v_x), len(d_x)) == (16, 14, 26),
-          f"got {(len(t_x), len(v_x), len(d_x))}")
+          _tally(pcb, "U2", t_x, v_x, d_x) == (15, 14, 26),
+          f"got {_tally(pcb, 'U2', t_x, v_x, d_x)}")
 
 
 # -------------------------------------------------------------------- 8 -----
@@ -628,7 +636,7 @@ NOOP_ROWS = [
 ]
 
 # Each half alone on routed_output U2, and the pairs it leaves behind.
-# (arm, tally t/v/d, residual pairs via/seg/pad)
+# (arm, tally stubs/v/d, residual pairs via/seg/pad)
 # Every arm escapes one more pad since the stub measures pads exactly
 # (bga_fanout.reroute.PadFreeMap): Net-(U2A-DATA_23)'s 0.67 mm F.Cu stub to an
 # existing via clears U2.68 by 0.188 mm at a 0.1 rule, and the pad-stamped
@@ -636,14 +644,17 @@ NOOP_ROWS = [
 # 'seg' and 'all' escape one more again (#1328): a part whose under-pad escape
 # drops pads is re-run down the clearance ladder, and at 0.095 Net-(U2A-DATA_6)
 # (U2.46) escapes; the 0.1 tallies were (17, 15, 25) and (15, 13, 27).
+# One stub fewer in every arm since a pad joined to a via beside it by TWO
+# tracks counts as served (pad_has_via_escape): the reuse branch led a second
+# stub to that via.
 ARM_ROWS = [
-    ('off',     (28, 26, 14), (7, 32, 0)),
-    ('via',     (21, 19, 21), (0, 13, 0)),   # via contacts gone, 13 seg remain
-    ('seg',     (18, 16, 24), (2, 0, 0)),    # seg contacts gone,  2 via remain
-    ('all',     (16, 14, 26), (0, 0, 0)),
+    ('off',     (27, 26, 14), (7, 32, 0)),
+    ('via',     (20, 19, 21), (0, 13, 0)),   # via contacts gone, 13 seg remain
+    ('seg',     (17, 16, 24), (2, 0, 0)),    # seg contacts gone,  2 via remain
+    ('all',     (15, 14, 26), (0, 0, 0)),
 ]
 
-# (board, ref, post-fix tally t/v/d, pre-fix pairs via/seg/pad)
+# (board, ref, post-fix tally stubs/v/d, pre-fix pairs via/seg/pad)
 # The last two changed ONLY because of the pad half -- their erased via and
 # segment sets are both empty, so they are the evidence that half earns its
 # place. It was pre-registered as a withdrawal candidate on a 5-board sample
@@ -654,7 +665,7 @@ ARM_ROWS = [
 # (U2.46) at 0.095, orangecrab U3 FPGA_RESET (U3.V17) at 0.09, rp2350 U6
 # /RP2354A/1V1 (U6.50) at 0.09. Their 0.1 tallies follow each row.
 BOARD_ROWS = [
-    (U2BOARD, "U2", (16, 14, 26), (7, 32, 0)),   # (15, 13, 27); (14, 13, 28) before PadFreeMap
+    (U2BOARD, "U2", (15, 14, 26), (7, 32, 0)),   # (16, 14, 26) before a two-track stub served its pad
     (ORANGE, "U7", (2, 0, 4), (3, 0, 4)),
     # (33, 33, 62) before #1342: its 6 escapes and 4 drops on single-pad
     # (NC) nets are no longer fanned at all.

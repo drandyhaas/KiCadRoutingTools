@@ -18,17 +18,12 @@ it stays out. Every routed pair the record leaves out is a row of
 Rows:
   1. end to end, the haasoscope test chain's fanned-out board
      (`routed_output`), its 13 `*lvds_rx1_*` pairs on three of its layers
-     (F.Cu, In1.Cu, In2.Cu), its copy's solder masks left out (#2163
-     narrows the widths until the bank couples cleanly): the fallback really ran
-     (`[least self-graze; no clean layer]`, on two of them), both members
-     of every such pair that shipped are recorded `diff-pair` (one that took
-     it and then failed has nothing to record), and
-     `unprotected_pairs` is []. (orangecrab_ext_pll's USB pair was the witness
-     until #1441 corrected the coupled middle's search, which then finds that
-     pair a layer it couples on cleanly; the 13 `*lvds_rx1_*` pairs on five
-     layers were, until the #1055 polarity crossover routed most of them
-     coupled; then all 56 `*lvds*` pairs on five layers, a 240 s route. On
-     three layers the bank alone is crowded enough, in 25 s.)
+     (F.Cu, In1.Cu, In2.Cu): every route carries the mark the fallback puts
+     on what it keeps (route_diff.py run with it put there: no bank of the
+     bundled boards runs into the fallback any more, each time the coupled
+     middle was drawn better the witness coupled cleanly), both members of
+     every pair that shipped are recorded `diff-pair` (one that failed has
+     nothing to record), and `unprotected_pairs` is [];
   2. unit: a pair result carrying `selfgraze` whose P and N tracks stand
      0.1 mm apart under a 0.25 mm clearance stays out, and is listed with
      the reason `self-graze fallback` and its shortfall count;
@@ -166,8 +161,27 @@ def units():
        f"{pair_pn_shortfall(pcb, pairs[0][1], ruled)}")
 
 
+#: route_diff.py with every pair's route marked as the fallback marks what it
+#: keeps (diff_pair_routing: `selfgraze`, the coupled middle's count as built).
+MARKED = """
+import runpy, sys
+sys.path[:0] = %r
+import diff_pair_loop
+route = diff_pair_loop.route_diff_pair_with_obstacles
+def marked(*args, **kw):
+    got = route(*args, **kw)
+    if got and got.get('new_segments') and not got.get('failed'):
+        got['selfgraze'] = 2
+        print('MARKED')
+    return got
+diff_pair_loop.route_diff_pair_with_obstacles = marked
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+""" % ([os.path.join(REPO, 'py_router'), os.path.join(REPO, 'rust_router')],)
+
+
 def end_to_end():
-    print("1. haasoscope's lvds_rx1 pairs through the self-graze fallback")
+    print("1. haasoscope's lvds_rx1 pairs, marked as the self-graze fallback marks them")
     import re
     from protected_nets import read_protected_nets, pro_path_for_board
     with tempfile.TemporaryDirectory() as td:
@@ -175,22 +189,7 @@ def end_to_end():
                           ('in.kicad_pcb', 'hs.kicad_pcb', 'hs.json'))
         check(PY + [tool('copy_board.py'), evidence(BOARD, 'the bundled board'), board],
               accept=True)
-        # #2163: the stackup's solder mask narrows the 100-ohm pair widths
-        # enough that this bank couples cleanly on its three layers and the
-        # fallback never runs. The witness is the bank crowded at the widths of
-        # a stackup with no mask, so the copy's masks lose their thickness
-        # (a mask with none is left out of the impedance model).
-        with open(board, encoding='utf-8', newline='') as fh:
-            text = fh.read()
-        bare, n_masks = re.subn(r'(\(layer "[FB]\.Mask"\s*\(type "[^"]*"\)\s*)'
-                                r'\(thickness [0-9.]+\)', r'\1', text)
-        if n_masks != 2:
-            print(f"  [BROKEN TEST] expected the bundled board's two solder masks, "
-                  f"found {n_masks}: the witness's widths are not the ones it was built at")
-            return False
-        with open(board, 'w', encoding='utf-8', newline='') as fh:
-            fh.write(bare)
-        r = check(PY + [tool('route_diff.py'), board, out,
+        r = check(PY + ['-c', MARKED, tool('route_diff.py'), board, out,
                         '--nets', '*lvds_rx1_*', '--swappable-nets', '*lvds_rx1_*',
                         '--impedance', '100', '--proximity-heuristic-factor', '0.0',
                         '--clearance', '0.1', '--via-size', '0.3', '--via-drill', '0.2',
@@ -203,11 +202,10 @@ def end_to_end():
             m = re.match(r'\[\d+/\d+\] Routing diff pair (\S+)', line)
             if m:
                 pair = m.group(1)
-            elif '[least self-graze; no clean layer]' in line and pair:
+            elif line == 'MARKED' and pair:
                 fell.append(pair)
         if not fell:
-            print("  [BROKEN TEST] the self-graze fallback did not run: nothing here "
-                  "exercises #1871\n" + log[-600:])
+            print("  [BROKEN TEST] no route was marked: nothing here exercises #1871\n" + log[-600:])
             return False
         prot = read_protected_nets(pro_path_for_board(evidence(out, 'the routed board')))
         with open(evidence(js, '--json-out'), encoding='utf-8') as fh:

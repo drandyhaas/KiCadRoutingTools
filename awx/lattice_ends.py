@@ -25,6 +25,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
         sys.path.insert(0, _p)
 import lattice_array as RE  # noqa: E402
 import change_places  # noqa: E402
+import eight_ways  # noqa: E402
 import end_front  # noqa: E402
 import numpy as np  # noqa: E402
 import route_layers  # noqa: E402
@@ -1538,10 +1539,10 @@ def pads_copper(R, rules):
     if R.told is None:
         return tracks, vias
     w = rules['fan_track']
-    for _k, net, L, at, to, v, _b in R.told[1]:
-        if math.dist(at, to) > 1e-6:
-            tracks.append({'start': tuple(at), 'end': tuple(to), 'width': w, 'layer': L, 'net_id': net})
+    for _k, net, L, track, v, _b in R.told[1]:
+        tracks += eight_ways.tracks(track, w, L, net)
         if v is not None and v not in had:
+            to = track[-1]
             R.vias[v] = '+%d' % net
             vias.append({'x': to[0], 'y': to[1], 'size': rules['via_size'], 'drill': rules['via_drill'], 'layers': ['F.Cu', 'B.Cu'], 'net_id': net})
     for net, pts in R.told[2]:
@@ -1568,7 +1569,7 @@ def supply_copper(R, rules, plan=None):
     for b in sorted(own):
         st_ = R.pad_stub(pad_at[b]) if drawn(b) and b in pad_at else None
         if st_ is not None:
-            tracks.append({'start': st_[0], 'end': st_[1], 'width': rules['fan_track'], 'layer': pl, 'net_id': R.sup[b]})
+            tracks += eight_ways.tracks(st_, rules['fan_track'], pl, R.sup[b])
     # (the vias, each once: on a site a poured net's ball stands by)
     for b, t in sorted(own.items()):
         if not (drawn(b) and is_site(b, t)):
@@ -1580,7 +1581,7 @@ def supply_copper(R, rules, plan=None):
             sz = R.inpad[b] if t == b else (rules['via_size'], rules['via_drill'])
             vias.append({'x': q[0], 'y': q[1], 'size': sz[0], 'drill': sz[1], 'layers': ['F.Cu', 'B.Cu'], 'net_id': net})
         if t != b:
-            tracks.append({'start': tuple(R.xy(b)), 'end': tuple(R.xy(t)), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
+            tracks += eight_ways.tracks([R.xy(b), R.xy(t)], rules['fan_track'], pl, net)
     # (the straps)
     for b, t in sorted(own.items()):
         if not drawn(b) or is_site(b, t):
@@ -1600,16 +1601,14 @@ def supply_copper(R, rules, plan=None):
             vq = R.xy(side[0])
             n_ = math.hypot(pm[0] - vq[0], pm[1] - vq[1]) or 1.0
             pm2 = (pm[0] + dl * (pm[0] - vq[0]) / n_, pm[1] + dl * (pm[1] - vq[1]) / n_)
-            tracks.append({'start': tuple(pa), 'end': pm2, 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
-            tracks.append({'start': pm2, 'end': tuple(pb), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
+            tracks += eight_ways.tracks([pa, pm2, pb], rules['fan_track'], pl, net)
         elif pts_ != line:
-            q = [tuple(pa), tuple(R.xy(pts_[0])), tuple(R.xy(pts_[-1])), tuple(pb)]
-            tracks += [{'start': q1, 'end': q2, 'width': rules['fan_track'], 'layer': pl, 'net_id': net} for q1, q2 in zip(q, q[1:])]
+            tracks += eight_ways.tracks([pa, R.xy(pts_[0]), R.xy(pts_[-1]), pb], rules['fan_track'], pl, net)
         else:
-            tracks.append({'start': tuple(pa), 'end': tuple(pb), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
+            tracks += eight_ways.tracks([pa, pb], rules['fan_track'], pl, net)
     R.ver = next(_VER)          # (the vias and straps marked above: the state is no longer the lanes' alone)
     for b, (b2, net) in sorted(getattr(R, 'ties', {}).items()):
-        tracks.append({'start': tuple(R.xy(b)), 'end': tuple(R.xy(b2)), 'width': rules['fan_track'], 'layer': pl, 'net_id': net})
+        tracks += eight_ways.tracks([R.xy(b), R.xy(b2)], rules['fan_track'], pl, net)
     left = [b for b in pending if drawn(b)]
     if left and WHY:
         num = {R.ball[p.pad_number]: p.pad_number for p in R.pads}
@@ -1701,10 +1700,10 @@ def read_back(Rs, tracks, vias):
                     bare.add((R.ref, p.pad_number))
                 if b in (getattr(R, 'cutout_drawn', None) or ()):
                     out_.add((R.ref, p.pad_number))
-        for k, net, L, at, to, _v, stands in (R.told[1] if getattr(R, 'told', None) is not None else ()):
+        for k, net, L, track, _v, stands in (R.told[1] if getattr(R, 'told', None) is not None else ()):
             # (...and the pads of other parts the search served here, one by a barrel the board has, one on a lane's own net by its lane: joined to
             # that lane's pin, its via or its own no end of it)
-            ref, num_ = k.rsplit('.', 1)
+            (ref, num_), at, to = k.rsplit('.', 1), track[0], track[-1]
             if isinstance(stands, tuple):
                 hung.append((ref, num_, at[0], at[1], 0.0, L, net))
                 pins.append((R.ref, stands[0], *stands[1:], net))
@@ -2366,7 +2365,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     """ONE BUS FROM ITS SOURCE TO ITS PARTS: the bus of capture `cap` on the board `Bp` (parsed), every part of it a lattice (an array's, a row part's),
     its lanes laid by the one search (one_sides.search_pair). The state is left in the arrays, which are returned (the source's, then the parts'):
     each lane's route under its name there.
-    `ban` {(x, y): net}: the points no via of another net may stand on (a walled pad's lesson). `start`: the order the lanes are taken in -- 0 by name,
+    `ban` {(x, y): net}: the points no via of another net may stand on (a walled pad's lesson); a way kept for a pour among them (lattice_array.leave_ways). `start`: the order the lanes are taken in -- 0 by name,
     1 by their balls' place across the trunk at the source, 2 the same the other way, 3 by their place at the destination, 4 by the capture's rivers.
     `laid` (the arrays' states: state()): a search of this start made elsewhere on the same captures and board -- the arrays are prepared as the search
     prepares them and that state put on them, nothing searched. `prev` (the same): the state a round before laid with less kept (`far`) or ruled out
@@ -2446,6 +2445,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
         prepare(A, pcb, layers, rules, bus_pads, plane_nets, 1.0)
     for B in Bs:
         prepare(B, pcb, layers, rules, bus_pads, plane_nets, -1.0)
+    RE.leave_ways(fresh, ban_pts)
     if len(Bs) > 1:
         # (ONE ORDER FOR THE LANES OF SEVERAL PARTS: each end's place round the box they stand in together, at the point of
         # it nearest the end)

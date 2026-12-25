@@ -687,11 +687,10 @@ python3 py_router/check_pads.py kicad_files/board.kicad_pcb                 # wh
 python3 py_router/check_pads.py kicad_files/board.kicad_pcb --component U23 # one footprint
 python3 py_router/check_pads.py kicad_files/board.kicad_pcb --cross-footprint  # also across parts
 
-# Flag long non-orthonormal tracks. An on-grid router emits only 0/45/90-degree
-# segments; the only legitimate non-orthonormal segment is a short (<=1 grid cell)
-# terminal connector to an off-grid pad/ball. Anything longer is a routing defect
-# (it can cut diagonally across foreign copper). qfn_fanout escape stubs are
-# excluded automatically; bga_fanout's short stub-end jogs clear the 0.25mm default.
+# Tracks longer than a grid step that run at no multiple of 45 degrees: joined, not
+# routed, and no DRC names them. The one piece that may is the last bit from the grid
+# to the middle of an off-grid pad, shorter than a step. autoroute.py counts them on
+# the board it ships. --baseline leaves out the tracks the input came with.
 python3 py_tools/check_orthonormal.py kicad_files/output.kicad_pcb
 
 # Copper hygiene (read-only): dangling stubs, same-net soft joints, redundant
@@ -981,6 +980,7 @@ One-line summaries below (all of these modules live in `py_router/`); the
 | `keep_away.py` | Pairwise keep-away between net groups (#1146): the per-net band cost and the in-band report; the design brief's `keep_away` rules, read for the router and the placement grade alike (#1253) |
 | `bresenham_utils.py` | Bresenham line-walking utilities for grid-based segment operations |
 | `geometry_utils.py` | Shared geometry calculations (point-to-segment distance, segment intersection, UnionFind) |
+| `eight_ways.py` | A track between any two points in the eight directions: a diagonal run and a straight one, in either order; a hair aside as a jog in the middle of the step |
 | `routing_constants.py` | Shared constants (default layer stack, power net patterns, tolerances) |
 | `terminal_colors.py` | ANSI color codes for terminal output |
 

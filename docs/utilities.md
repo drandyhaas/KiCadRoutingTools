@@ -2740,18 +2740,19 @@ Options:
   --output, -o        Output PCB file (default: kicad_files/qfn_fanout_test.kicad_pcb)
   --layer, -l         Routing layer (default: the layer the component is mounted on)
   --width, --track-width, -w  Track width in mm (default: 0.1)
-  --extension         Extension past pad edge before bend in mm (default: 0.05)
+  --extension         How far past the pad's edge the straight escape runs before
+                      a stub may turn, in mm (default: 0.05)
   --clearance         Min clearance to other-net copper in mm (default: the
                       board's Default net-class clearance, else 0.1, capped by
-                      --clearance-ceiling). A fan that would graze is
-                      shortened; a straight escape that cannot clear is retried
+                      --clearance-ceiling). A stub that would graze is
+                      cut back; a straight escape that cannot clear is retried
                       at lower clearances when --escalation allows, and
                       dropped only when none clears (#1328)
   --nets, -n          Net patterns to include
-  --grid-step         Routing grid step in mm (default: 0.1). Fanned stub ends
-                      are snapped to this grid so the router gets on-grid
-                      terminals; MATCH the --grid-step you pass to route.py
-  --escape-method     stub (default) = surface 45-degree fan; underpad = drop a
+  --grid-step         Routing grid step in mm (default: 0.1). Fanned stubs end
+                      on this grid so the router gets on-grid terminals; MATCH
+                      the --grid-step you pass to route.py
+  --escape-method     stub (default) = surface stubs; underpad = drop a
                       through-via just past each pad and escape on an inner layer
                       (issue #164), for crowded fine-pitch edges. With --nets,
                       either method via-drops the interior (under-body) pads the
@@ -3666,14 +3667,16 @@ python3 py_router/check_weird.py routed.kicad_pcb --thorough
 
 ## Non-Orthonormal Segment Checker (`check_orthonormal.py`)
 
-Flags track segments that run at an angle other than a multiple of 45° **and**
-are longer than about one grid cell. An on-grid router emits only 0/45/90°
-segments; the one legitimate non-orthonormal segment is the **short** terminal
-connector that joins an on-grid path to an off-grid pad/ball/fanout-stub end
-(≤ ~1 grid cell). Any *longer* skewed segment is a routing defect — a terminal
-connector or merged terminal that spanned many cells and can cut straight
-across foreign copper (issues #157/#159). This finds them directly in the
-output, independent of DRC.
+Lists the tracks that run at an angle other than a multiple of 45° **and** are
+longer than a grid step. The router's moves, and every escape and join, run in
+the eight directions; the one piece that need not is the last bit between the
+grid and the middle of a pad that stands off it, which is shorter than a step.
+A longer one was joined and not routed: it can cut across the ways of other
+nets (issues #157/#159), and no DRC names it, because KiCad allows any angle.
+
+`autoroute.py` counts them on the board it ships (`odd_angle_tracks` in
+`AUTOROUTE_SUMMARY`, and in its last line when there is one), and
+`check_complete.py --authored-from` does not call a board with one done.
 
 ### Usage
 
@@ -3681,26 +3684,25 @@ output, independent of DRC.
 python3 py_tools/check_orthonormal.py board.kicad_pcb [OPTIONS]
 
 Options:
-  --grid-step FLOAT     Router grid step in mm (default: 0.05)
-  --max-len FLOAT       Flag non-orthonormal segments longer than this (mm).
-                        Default: 5 × grid-step (0.25mm at 0.05 grid) — clears the
-                        legitimate ≤~0.15mm bga_fanout stub-end jogs
-  --angle-tol FLOAT     Degrees off a 45° multiple still considered orthonormal
-                        (default: 1.0, absorbs float noise)
-  --max-list INT        Max segments to list (default: 40)
-  --include-stub-pads   Also flag skewed segments that terminate at a pad (by default
-                        these bga/qfn fanout stubs are excluded)
-  --pad-tol FLOAT       Distance in mm for an endpoint to count as on a pad (default: 0.06)
+  --grid-step FLOAT     Step of the grid the board was routed on, in mm; a track no
+                        longer than this is not reported (default: 0.1)
+  --aside FLOAT         How far beside its direction a track's end may stand, in mm
+                        (default: 0.005, what rounding leaves)
+  --baseline BOARD      The board the run was given: a track that lies in it as it is
+                        its author's and is not reported
+  --max-list INT        Most tracks to list (default: 40)
 ```
+
+Exit code 1 when a track is reported, 0 when none is.
 
 ### Examples
 
 ```bash
-# Default (0.05mm grid)
+# A routed board
 python3 py_tools/check_orthonormal.py routed.kicad_pcb
 
-# Match a 0.1mm routing grid
-python3 py_tools/check_orthonormal.py routed.kicad_pcb --grid-step 0.1
+# ...whose input had tracks of its own
+python3 py_tools/check_orthonormal.py routed.kicad_pcb --baseline board.kicad_pcb
 ```
 
 ## Impedance Audit (`check_impedance.py`)

@@ -10,7 +10,10 @@ field and grazing a neighbour. It must:
   - shift to (just inside) the pad edge along the route direction,
   - stay inside the pad copper (so the track still attaches),
   - never launch past the route's first point (short connectors),
-  - leave non-pad (stub) launch points untouched.
+  - leave non-pad (stub) launch points untouched,
+  - stay in the hole of a plated pad that has no ring on the inner layers
+    (KiCad's `remove_unused_layers`): between the hole and the ring's edge there
+    is no copper there, and a leg that ended there joined nothing.
 
 Run:
     python3 tests/test_diff_pad_end_launch.py
@@ -26,6 +29,7 @@ sys.path.insert(0, ROOT_DIR)
 sys.path.insert(0, os.path.join(ROOT_DIR, 'py_router'))  # #522
 sys.path.insert(0, os.path.join(ROOT_DIR, 'py_tools'))  # #522
 
+from connectivity import copper_reaches_pad_hole
 from kicad_parser import Pad, PCBData
 from routing_config import GridRouteConfig
 from diff_pair_routing import _pad_edge_launch
@@ -107,6 +111,29 @@ def main():
     check("circle pad launch stays inside the circle (not the bbox corner)",
           math.hypot(x, y) <= R + 1e-6, f"r={math.hypot(x, y):.3f} (R={R})")
     check("circle pad launch actually moved", (x * x + y * y) > 1e-6)
+
+    # 7. A header pin whose rings are on the two faces only: on the inner layers the
+    # pad is its hole, and the leg must end in it. Where every layer has the ring,
+    # or the pair runs on the faces alone, it launches from the ring's edge.
+    def launched(mode, layers, **slot):
+        pin = Pad('J2', '12', 0.0, 0.0, 0, 0, 1.0, 1.0, 'oval', ['*.Cu', '*.Mask'], NET, '/PAIR_N',
+                  drill=0.7, pad_type='thru_hole', unconnected_layer_mode=mode, **slot)
+        c = _cfg()
+        c.track_width, c.layers = 0.1, layers
+        x, y, _ = _pad_edge_launch(_pcb([pin]), NET, 0.0, 0.0, 0.0, 5.0, c)
+        return pin, x, y
+    four, faces = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], ['F.Cu', 'B.Cu']
+    for mode in ('remove_except_start_end', 'remove_all'):
+        pin, x, y = launched(mode, four)
+        check(f"a pin without inner rings ({mode}): the leg ends in its hole",
+              copper_reaches_pad_hole(x, y, 0.0, pin) and y > 0.0, f"y={y:.3f} (hole 0.35)")
+    pin, x, y = launched('remove_all', four, drill_w=0.7, drill_h=0.4)
+    check("...a slot, left across its width", copper_reaches_pad_hole(x, y, 0.0, pin) and y > 0.0,
+          f"y={y:.3f} (half the slot's width 0.2)")
+    for what, mode, layers in (('a ring on every layer', 'keep_all', four),
+                               ('its rings on the two faces, the pair on them', 'remove_except_start_end', faces)):
+        pin, x, y = launched(mode, layers)
+        check(f"{what}: it launches from the ring's edge as before", abs(y - 0.45) < 1e-6, f"y={y:.3f}")
 
     passed = sum(1 for _, ok in results if ok)
     total = len(results)

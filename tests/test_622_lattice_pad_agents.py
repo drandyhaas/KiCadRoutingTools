@@ -64,6 +64,7 @@ import one_search as OS  # noqa: E402
 import one_sides as SI  # noqa: E402
 import pad_agents as PA  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
+import eight_ways  # noqa: E402
 import field_ties  # noqa: E402
 
 BAD, NCHK = [], [0]
@@ -202,20 +203,27 @@ check('1. a pad beside a ball of its net: its cheapest way a place of that ball,
 check('2. a reference ball and its capacitor: the one place the ball has is the pad\'s first way',
       [s for s in FL.sites_of(R, of(6, 1)) if R.valid(s, nid['REF'])] == [first['C2'][1]] and first['C2'][3] == {of(6, 1)}, first['C2'])
 c3 = A['C3']
+longer = lambda a, q: float(eight_ways.length(a, q)) - math.dist(a, q)          # noqa: E731
 check('3. a ground pad with no ground ball near: a via of its own, at a via more than its track',
       c3.places and not first['C3'][3] and FL.VIA <= first['C3'][0] < 2 * FL.VIA, first['C3'])
 check('3. ...and the far ground balls\' places are ways of its too, at the length of the track alone',
-      any(b_ for _p, _s, _q, b_ in c3.places) and all(p > 2 * FL.VIA - 1e-9 and abs(p - FL.STEP_MM * RE.pad_gap(pcb.footprints['C3'].pads[0], q, far=99.0)) < 1e-5
-                                                      for p, _s, q, b_ in c3.places if b_), [c for c in c3.places if c[3]][:3])
-check('4. two pads of a rail side by side: tied to each other', [k for _p, k in A['C4'].ties] == ['C5.1'] and [k for _p, k in A['C5'].ties] == ['C4.1'],
+      any(b_ for _p, _s, _q, b_, _v in c3.places) and all(p > first['C3'][0] and abs(p - FL.STEP_MM * (RE.pad_gap(pcb.footprints['C3'].pads[0], q, far=99.0) + longer(c3.at, q))) < 1e-5
+                                                          for p, _s, q, b_, _v in c3.places if b_), [c for c in c3.places if c[3]][:3])
+check('4. two pads of a rail side by side: tied to each other', [k for _p, k, _v in A['C4'].ties] == ['C5.1'] and [k for _p, k, _v in A['C5'].ties] == ['C4.1'],
       (A['C4'].ties, A['C5'].ties))
 wall = PADS['W1'][0]
-check('5. no way of a pad passes another net\'s pad: none beyond it, though the ball of its net stands there',
-      A['C6'].places and all(q[0] > wall for _p, _s, q, _b in A['C6'].places)
-      and math.dist(ball_xy(1, 6), PADS['C6'][:2]) < FL.VIA / FL.STEP_MM + 0.2, [q for _p, _s, q, _b in A['C6'].places][:4])
+off_w1 = lambda a, b: min(RE.pad_gap(pcb.footprints['W1'].pads[0], (a[0] + (b[0] - a[0]) * k / 200, a[1] + (b[1] - a[1]) * k / 200)) for k in range(201))        # noqa: E731
+legs_ = [(u, w, q) for _p, _s, q, _b, v in A['C6'].places for u, w in zip([A['C6'].at, *([v] if v else [])], [*([v] if v else []), q])]
+check('5. no way of a pad passes over another net\'s pad: none to a place beyond it but by a turn round it, though the ball of its net stands there',
+      A['C6'].places and all(off_w1(u, w) >= RULES['fan_track'] / 2 + RULES['clearance'] - 1e-3 for u, w, _q in legs_)
+      and not any(q[0] < wall and v is None for _p, _s, q, _b, v in A['C6'].places)
+      and math.dist(ball_xy(1, 6), PADS['C6'][:2]) < FL.VIA / FL.STEP_MM + 0.2, [q for _p, _s, q, _b, _v in A['C6'].places][:4])
 check('6. a lane\'s pad, a joined one, one of a net with no other pad: none of them a party; one on its own layer\'s pour is',
       not {'C7', 'C8', 'C9'} & set(A) and 'CA' in A and {'C1', 'C2', 'C3', 'C4', 'C5', 'C6'} <= set(A), sorted(A))
 check('6. ...the ways of a pad cheapest first', all(a.places == sorted(a.places, key=lambda c: (c[0], c[1])) for a in A.values()))
+turned = [(a.at, v, q) for a in A.values() for _p, _s, q, _b, v in a.places]
+check('6. ...each by a diagonal run and a straight one, a place by both orders where both are clear', all(eight_ways.straight(u, w) for a_, v, q in turned for u, w in zip([a_, *([v] if v else [])], [*([v] if v else []), q]))
+      and any(q == q2 and v != v2 for (_a, v, q), (_a2, v2, q2) in zip(turned, turned[1:])), turned[:3])
 cop = PA._Copper(pcb, RULES, (X0 - 1, Y0 - 1, X0 + N * P, Y0 + N * P))
 cop.segs = [(types.SimpleNamespace(net_id=nid['WALL'], layer='B.Cu', start_x=X0 + 1.1, start_y=Y0 + 2.3, end_x=X0 + 3.4, end_y=Y0 + 3.1), 0.06)]
 rnd = np.random.default_rng(3)
@@ -227,7 +235,12 @@ for r in ('C1', 'C3', 'C4', 'C6', 'S2', 'W5'):
         fast = cop.seen((q.global_x, q.global_y), aim, q.net_id, layer)
         same &= fast.tolist() == [cop.clear((q.global_x, q.global_y), tuple(t), q.net_id, layer) for t in aim]
         open__ += int(fast.sum())
-check('6. ...all tracks out of a pad asked at once are answered as each alone is', same and 200 < open__ < 6000, open__)
+        T, ok_ = cop.ways((q.global_x, q.global_y), aim, q.net_id, layer)
+        for k_ in (0, 1):
+            # (one that needs no turn is one way, the first)
+            same &= ok_[k_].tolist() == [not (k_ and np.allclose(v, t)) and cop.clear((q.global_x, q.global_y), tuple(v), q.net_id, layer) and cop.clear(tuple(v), tuple(t), q.net_id, layer)
+                                         for v, t in zip(T[k_], aim)]
+check('6. ...all tracks out of a pad asked at once are answered as each alone is, straight and by either turn', same and 200 < open__ < 6000, open__)
 
 # (vias of its net the board has: one in the area, one far outside it, behind copper nobody here has read)
 at3 = pcb.footprints['C3'].pads[0]
@@ -235,7 +248,7 @@ there = [types.SimpleNamespace(x=at3.global_x + dx, y=at3.global_y + dy, size=0.
 pcb.vias += there
 got = next(a for a in PA.pad_agents(pcb, R, RULES, lanes, R.valid, balls, FL.STEP_MM, FL.VIA) if a.key == 'C3.1').barrels
 del pcb.vias[-2:]
-check('6. ...a via the board has is a way only where the copper on the way to it is read', [q for _p, q in got] == [(there[0].x, there[0].y)], got)
+check('6. ...a via the board has is a way only where the copper on the way to it is read', [q for _p, q, _v in got] == [(there[0].x, there[0].y)], got)
 
 J = array('J1')
 balls = {}
@@ -243,7 +256,7 @@ for b, n in J.sup.items():
     balls.setdefault(n, []).append((b, FL.sites_of(J, b)))
 B = {a.key.split('.')[0]: a for a in PA.pad_agents(pcb, J, RULES, lanes, J.valid, balls, FL.STEP_MM, FL.VIA)}
 check('7. behind the connector the rail\'s pad, no pin of the rail near, has a via of its own; the ground pad a pin\'s to share',
-      set(B) == {'K1', 'K2'} and B['K1'].places and not any(b_ for _p, _s, _q, b_ in B['K1'].places) and B['K2'].places[0][3] == {J.ball['25']},
+      set(B) == {'K1', 'K2'} and B['K1'].places and not B['K1'].places[0][3] and B['K2'].places[0][3] == {J.ball['25']},
       {k: a.places[:1] for k, a in B.items()})
 check('7. ...the ground pad\'s via ends the matter, the rail\'s has its net still to be routed on', B['K2'].poured and not B['K1'].poured)
 # ---- as parties of the search
@@ -353,18 +366,20 @@ for q in x.Rs:
     SI.agents_of(S[q.ref], (), goals[q.ref])
 search = OS.Search(list(S.values()), [], {}, [], log=lambda *a, **k: None)
 ok = search.rounds() or search.turns()
-ends = {}
+ends, legs_ = {}, []
 for q in x.Rs:
     with contextlib.redirect_stdout(io.StringIO()):
         SI.write_back(S[q.ref], search, {})
     for b in goals[q.ref]:
         pad_ = next(p for p in pcb.footprints[q.ref].pads if q.ball[p.pad_number] == b)
         r_ = q.routes.get('#%d.%s' % (pad_.net_id, pad_.pad_number))
-        ends[name[pad_.net_id]] = r_ and (r_['via'], [tuple(round(v, 3) for v in p) for p in r_['on']])
+        ends[name[pad_.net_id]] = r_ and (r_['via'], tuple(round(v, 3) for v in r_['on'][-1]))
+        legs_ += [] if not r_ else [(b_[0] - a_[0], b_[1] - a_[1]) for a_, b_ in zip([q.xy(r_['exit'][1]), *r_['on']], r_['on'])]
 rail = search.way[('J1', J.ball['1'])]
 check('12. ...each laid flat, written out to the pad\'s middle, and the rail\'s pin on a via of its own or its neighbour\'s',
-      ok and ends == {'HOPA': (None, [tuple(round(v, 3) for v in FRONT['H1'][:2])]), 'HOPJ': (None, [tuple(round(v, 3) for v in FRONT['H3'][:2])])}
+      ok and ends == {'HOPA': (None, tuple(round(v, 3) for v in FRONT['H1'][:2])), 'HOPJ': (None, tuple(round(v, 3) for v in FRONT['H3'][:2]))}
       and (rail[2] is not None or rail[3] is not None), (ok, ends, rail and rail[2:4]))
+check('12. ...in the eight directions a track runs in, each by one turn at most', 2 <= len(legs_) <= 4 and all(min(abs(a_), abs(b_), abs(abs(a_) - abs(b_))) < 1e-6 for a_, b_ in legs_), legs_)
 
 # (what stands on the board beside the straight way to that pad: a via of another net's, a track, a via of its own net's)
 import types as _t  # noqa: E402
@@ -399,6 +414,30 @@ for what_, by_ in (('beneath', 0.15), ('beside', 0.7)):
 del pcb.footprints['H1B']
 check('12. ...a pad of its net on the back right beneath that one is the same place, though it stands nearer; one beside it is another, and a via its way there',
       runs_['beneath'] is not None and np.array_equal(runs_['beneath'].run, g_.run) and runs_['beside'] is None, runs_)
+
+# (the pad farther out than it stands aside, and a via of another net's where the way there that runs diagonally first turns: the straight run first)
+pad_ = pcb.footprints['H1'].pads[0]
+was_ = pad_.global_x, pad_.global_y
+pad_.global_y = min(p[1] for p in e_) - 3.0
+turns_ = {}
+for what_ in ('free', 'a via at the turn'):
+    y = copy.copy(x)
+    y.A, y.Bs = array('U1'), [J]
+    y.Rs = [y.A, J]
+    S_ = {q.ref: SI.read_array(q, LAYERS) for q in y.Rs}
+    n_ = SI.targets(y, S_, {'J1': gap}, rim, [(S_[r.ref], bars, *map(np.asarray, lines[r.ref])) for r in y.Rs])['U1'][of(3, 0)]
+    if what_ == 'free':
+        k_ = next(k for k, u in enumerate(e_) if n_.run[k] < OS.NONE and 0.9 < abs(u[0] - pad_.global_x) < 2.5 and u[1] == min(p[1] for p in e_))
+        at_ = n_.turn[None][k_]
+        pcb.vias = [*vias_, _t.SimpleNamespace(x=float(at_[0]), y=float(at_[1]), size=0.2, drill=0.1, net_id=999, layers=['F.Cu', 'B.Cu'])]
+    turns_[what_] = float(n_.run[k_]), tuple(round(float(v), 6) for v in n_.turn[None][k_])
+    line_ = [e_[k_], *n_.drawn((0.0, k_))]
+pcb.vias = vias_
+(run0_, turn0_), (run1_, turn1_) = turns_['free'], turns_['a via at the turn']
+check('12. ...diagonally first, or straight first where something stands on that way, as long',
+      abs(turn0_[0] - pad_.global_x) < 1e-6 and abs(turn1_[0] - e_[k_][0]) < 1e-6 and run0_ == run1_ < OS.NONE
+      and len(line_) == 3 and line_[-1] == (pad_.global_x, pad_.global_y), (turns_, e_[k_], line_))
+pad_.global_x, pad_.global_y = was_
 
 # (the ball's pad moved onto the lattice of the other part, between its pins: a party there itself, whose via is its own to find)
 pad_ = pcb.footprints['H1'].pads[0]
@@ -522,10 +561,10 @@ for what, v in (('flat', None), ('by a via', line_[2][1])):
     with contextlib.redirect_stdout(io.StringIO()):
         lost = [FL.read_back([R], q, vi + v2) for q in (tr + t2 + more, tr + more, t2 + more)]
     R.sup, R.told = sup, keep
-    got[what] = w[2] is not None, lost, [q[5] is not None for q in keep[1] if q[0] == 'C7.1'], len(SI.held(S['U1'], s14)[0])
+    got[what] = w[2] is not None, lost, [q[4] is not None for q in keep[1] if q[0] == 'C7.1'], len(SI.held(S['U1'], s14)[0])
     if v is None:
         s14.set_(tp.key, s14.ask(tp.key))
-        same = s14.way[tp.key][2], [q[5] for q in SI.told(S['U1'], s14)[1] if q[0] == tp.key[1]]
+        same = s14.way[tp.key][2], [q[4] for q in SI.told(S['U1'], s14)[1] if q[0] == tp.key[1]]
         s14.off(tp.key)
         # (a lane that comes out at the rim by itself has its way out; one that stops a step short of it, one of its own)
         s14.off(h.key)
@@ -567,10 +606,10 @@ check('14. one on the lane\'s own layer hangs on its track, and is drawn with no
 check('14. on the other face it has a via of its own to a lane that has none, and none to one that has; drawn it is joined to the lane\'s pin; without its track, '
       'or without the lane\'s, it is said to be lost', got == {'flat': (True, [[], [('C7', '1')], [('C7', '1')]], [True], 1), 'by a via': (False, [[], [('C7', '1')], [('C7', '1')]], [False], 0)}, got)
 # ---- 18: a pad's track, and a via of another net on no lattice, come to on another layer: each is in the other's way
-i_ = max(range(len(h.ways)), key=lambda i: math.dist(h.at, h.ways[i][4]))
-to_ = h.ways[i_][4]
-mid_ = tuple((u + v) / 2 for u, v in zip(h.at, to_))
-side_ = (-(to_[1] - h.at[1]) / math.dist(h.at, to_), (to_[0] - h.at[0]) / math.dist(h.at, to_))
+i_ = max(range(len(h.ways)), key=lambda i: max(math.dist(p, q) for p, q in zip(h.track(i), h.track(i)[1:])))
+from_, to_ = max(zip(h.track(i_), h.track(i_)[1:]), key=lambda t: math.dist(*t))
+mid_ = tuple((u + v) / 2 for u, v in zip(from_, to_))
+side_ = (-(to_[1] - from_[1]) / math.dist(from_, to_), (to_[0] - from_[0]) / math.dist(from_, to_))
 bar_, far_layer = h.cast[0][1][2], 'F.Cu' if h.layer != 'F.Cu' else 'B.Cu'
 seen_ = {}
 for what, off in (('on it', 0.0), ('a hair too near', bar_ - 0.01), ('clear of it', bar_ + 0.01)):
@@ -582,7 +621,7 @@ for what, off in (('on it', 0.0), ('a hair too near', bar_ - 0.01), ('clear of i
     s18.set_(z.key, wz, [(S['U1'], ([], None, None, (np.zeros(0, int), np.zeros(0, int)), np.zeros(0, int)))])
     one_ = s18.crosses(h.key, wh)
     s18.off(z.key)
-    s18.lines[h.layer][h.key] = (h.net, [(h.at, to_)])
+    s18.lines[h.layer][h.key] = (h.net, list(zip(h.track(i_), h.track(i_)[1:])))
     seen_[what] = one_ == {z.key}, s18.crosses(z.key, wz) == {h.key}
 check('18. a pad\'s track keeps off another net\'s via that stands on no lattice, on whatever layer it is come to, and such a via off the track',
       seen_ == {'on it': (True, True), 'a hair too near': (True, True), 'clear of it': (False, False)}, seen_)

@@ -281,6 +281,17 @@ def without_copper(text, names):
     return ''.join(out) + text[i:]
 
 
+def may_pour(pcb, track):
+    """(the supplies of PCB designers pour that have no pour, what is said of its other nets, the nets that have one): the
+    first this step may pour, and a chain lays them and the last again after it. TRACK: the width of the tracks, in mm, that
+    could join a small supply on its own face"""
+    from kicad_parser import pour_zones
+    from pour_last import like_the_largest
+    from poured_supplies import poured_supplies
+    poured = {z.net_name for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2}
+    return *poured_supplies(pcb, len(pcb.board_info.copper_layers), track, like_the_largest(pcb)[0], skip=poured), poured
+
+
 def main():
     try:
         from redo_record import record_invocation
@@ -294,7 +305,7 @@ def main():
     from kicad_parser import is_immutable_copper, parse_kicad_pcb, pcb_uses_name_nets, pour_zones
     from kicad_writer import generate_zone_sexpr
     from pour_last import like_the_largest
-    from poured_supplies import poured_supplies, supplies_lines
+    from poured_supplies import supplies_lines
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('input')
     p.add_argument('output')
@@ -303,7 +314,7 @@ def main():
     pcb = parse_kicad_pcb(args.input)
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
     clearance, width, like = like_the_largest(pcb)
-    names, why = poured_supplies(pcb, len(pcb.board_info.copper_layers), args.track, clearance, skip={z.net_name for z in zones})
+    names, why, poured = may_pour(pcb, args.track)
     held = {pcb.nets[c.net_id].name for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c) and c.net_id in pcb.nets}
     said = supplies_lines([n for n in names if n not in held], why) + [f'{n}: left as it is, some of its copper is locked or held' for n in names if n in held]
     ids = {n.name: i for i, n in pcb.nets.items()}
@@ -326,7 +337,7 @@ def main():
     if os.path.abspath(args.output) != os.path.abspath(args.input):
         copy_siblings(args.input, args.output)
     print('\n'.join('  ' + s for s in said))
-    print('JSON_SUMMARY: ' + json.dumps({'rails': rails, 'poured': sorted({z.net_name for z in zones}), 'said': said}), flush=True)
+    print('JSON_SUMMARY: ' + json.dumps({'rails': rails, 'poured': sorted(poured), 'said': said}), flush=True)
     return 0
 
 

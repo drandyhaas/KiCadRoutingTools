@@ -46,8 +46,8 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
 6. It is graded there: the nets handed on connected (check_connected), no violation on a bus net and the whole
    board no worse than it came (check_drc, each board at its own project's floor; the rows of the board's .kicad_dru
    length and skew rules are named, not counted -- the bus is laid untuned, #1363). The arrays' other balls the step
-   WALLED IN -- reachable on the board as it came, and from nowhere past the locked lanes at the fab ladder's finest
-   rung -- are named (walled_grade: the BUS line's walled=, the summary's 'walled'); each such net ships open.
+   WALLED IN -- reachable on the board as it came, and from nowhere past the locked lanes at the finest
+   a later step draws -- are named (walled_grade: the BUS line's walled=, the summary's 'walled'); each such net ships open.
 7. Handed on only clean: OUT is the routed board, its routed nets protected in its project (#521: route.py's rip
    candidacy and the plane finalize leave them alone, as do the nets the board came with protected -- an earlier
    bus's), the open ones left to the chain's A* -- else OUT is the board as it came, and A* routes the whole bus.
@@ -177,7 +177,7 @@ def escalation_ladder(run_rules, board):
         # (the rung's pitches its own sizes', as the run's are its own: rules.pitches)
         lp, ep_ = _rules.pitches(w, run_rules.clearance)
         out.append(dataclasses.replace(run_rules, track=w, fan_track=fw, via_size=v, via_drill=dr, lane_pitch=lp,
-                                       exit_pitch=ep_, source=f'the fab escalation, rung {len(out) + 1}',
+                                       exit_pitch=ep_, run_track=run_rules.run_track or w0, source=f'the fab escalation, rung {len(out) + 1}',
                                        notes=past + held))
     return out
 
@@ -1239,38 +1239,86 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     return step_out, step_json, code, sj_, got, recs
 
 
-def _lay_taught(lay, work, name, env, log):
+def let_out_flat(routed, walled, refs, names=()):
+    """['REF.PAD'] of the pads `walled` in on the group's board ROUTED: the balls and pins of the group's parts `refs`, of a net with no pour, whose own copper comes to no
+    via: let out on the layer they stand on. (The field was open where they left; the lanes went on past them on either side.) WITH THEM, where there is one, THOSE THAT HANG BY A SPOT
+    (`names`: the buses' nets, full): let out flat too, and left no way at the fab's standard via, the one the chain plans with. The finest is its last retry's, when all else is laid: a third
+    ball of such a group had one place for it, 0.04 by 0.08 mm, a later step's track went over it, and its net shipped open with the other two freed"""
+    from kicad_parser import parse_kicad_pcb
+    its = [k.split('.', 1) for k in walled if k.split('.', 1)[0] in refs]
+    if not its:
+        return []
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(routed)
+    poured = {z.net_id for z in pcb.zones or () if z.net_id}
+    pads = [(f'{r}.{n}', next((p for p in pcb.footprints[r].pads if p.pad_number == n), None)) for r, n in its if r in pcb.footprints]
+    flat = lambda p: p.net_id not in poured and not (p.drill or 0) and not _via_on_copper(pcb, p)        # noqa: E731
+    got = [k for k, p in pads if p is not None and flat(p)]
+    if got and names:
+        import fab_tiers as ft
+        rung = _cage_rung(pcb)
+        its = {r: [p.pad_number for p in ps if flat(p)] for r, ps in _cage_balls(pcb, sorted(refs), set(names)).items()}
+        wide = (rung[0], max(rung[1], ft.fab_floors(len(pcb.board_info.copper_layers))['via_diameter']), rung[2])
+        got += [k for k in _caged_on(pcb, its, _fixed_nets(pcb, routed, names), wide, reach=_cage_reach(pcb, names), sites=_array_sites(pcb, refs)) if k not in got]
+    return got
+
+
+def _nets_of(sj, routed):
+    """the full names of the nets the buses of a group's summary SJ routed, on the group's board ROUTED"""
+    from coherent_nets import net_keys
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(routed)
+        its = {n for r in sj.get('buses') or () for n in _bus_nets(r) or ()}
+        keys = net_keys(pcb)
+    return {n.name for n in pcb.nets.values() if n.name and keys.get(n.name, n.name) in its}
+
+
+def _lay_taught(lay, work, name, env, log, refs=()):
     """A GROUP LAID (`lay(tag)`: _lay_group's of one group, into WORK/TAG.kicad_pcb) AND, WHERE ITS LAY TEACHES IT,
-    LAID AGAIN WITH THE LESSON: a pocket the lanes left with fewer ways out than pads, whose poured nets' pads had no
+    LAID AGAIN WITH THE LESSON, once: a pocket the lanes left with fewer ways out than pads, whose poured nets' pads had no
     tie inside it at any rung (_pocket_ties' `first`), has those pads tied BEFORE the lanes -- a via beside each, on
     the board the group's ends and lanes are read on (the setting TIES_FIRST, added to the run's `env`: group_ends,
     field_ties.lay_rails) -- and the group is laid again, whole, at the same sizes, round them. Named walled in and
     handed on, the pocket's nets met in the chain with one way between them: the route step gave it to whichever it
-    asked first, and another shipped open. The lay made again stands where it grades better (nets open, violations,
+    asked first, and another shipped open. AND A BALL OF THE GROUP'S PARTS THAT THE LANES SHUT IN AND NO REMEDY OF THE LAY FREED, no rung either, where it had been let
+    out on its own layer (let_out_flat; `refs` the parts): it gets a via of its own in the next field (the setting OWN_VIA: lattice_group.solve's `own`). The field sees no fault in
+    such a ball, the lanes that close its corridor are not laid yet: two supply balls left side by side between two lanes, four more beneath them, and both nets
+    shipped open on a board with no rung left. The lay made again stands where it grades better (nets open, violations,
     pads walled in: _group_key), else the first as it was; a pocket it still leaves over-full is named in its grade,
-    and nothing is laid a third time. Returns the lay that stands, its summary with `ties_first` {pads, first, again:
+    and nothing is laid a third time. Returns the lay that stands, its summary with `ties_first` / `own_via` {pads, first, again:
     the two lays' keys, kept} where the group was laid again"""
     import awx_settings
     got = lay(name)
-    first = (got[3].get('pocket_ties') or {}).get('first') if os.path.isfile(got[0]) else None
-    if not first:
+    if not os.path.isfile(got[0]):
         return got
-    lesson = os.path.join(work, f'{name}.ties_first.json')
-    with open(lesson, 'w', encoding='utf-8') as f:
-        json.dump(first, f)
-    log(f'route_bus: pockets: {len(first)} pad(s) of poured nets in a pocket the lanes left over-full, no tie inside '
-        f'it at any rung ({", ".join(first)}) -- tied before the lanes, and the group laid again at the same sizes')
+    first = (got[3].get('pocket_ties') or {}).get('first')
+    flat = let_out_flat(got[0], ((got[3].get('grade') or {}).get('walled') or {}).get('walled') or (), set(refs))
+    flat = flat and let_out_flat(got[0], flat, set(refs), _nets_of(got[3], got[0]))
+    if not first and not flat:
+        return got
+    if first:
+        log(f'route_bus: pockets: {len(first)} pad(s) of poured nets in a pocket the lanes left over-full, no tie inside '
+            f'it at any rung ({", ".join(first)}) -- tied before the lanes, and the group laid again at the same sizes')
+    if flat:
+        log(f'route_bus: {len(flat)} ball(s) let out on their own layer and shut in by the lanes, freed by no remedy ({", ".join(flat)}) -- '
+            f'{"a via of its own" if len(flat) == 1 else "a via of their own each"}, and the group laid again')
+    lessons = {k: its for k, its in (('ties_first', first), ('own_via', flat)) if its}
+    files = {k: os.path.join(work, f'{name}.{k}.json') for k in lessons}
+    for k, its in lessons.items():
+        with open(files[k], 'w', encoding='utf-8') as f:
+            json.dump(its, f)
     t0 = time.time()
-    with awx_settings.given(dict(env, TIES_FIRST=lesson)):
+    with awx_settings.given(dict(env, **{k.upper(): p for k, p in files.items()})):
         again = lay(name + '.again')
     key0, key1 = _group_key(got[3]), _group_key(again[3])
     stands = os.path.isfile(again[0]) and key1 < key0
-    log(f'route_bus: pockets: the group laid again grades {key1} (nets open, violations, walled) against {key0} -- '
+    log(f'route_bus: {"pockets: " if first else ""}the group laid again grades {key1} (nets open, violations, walled) against {key0} -- '
         + ('it stands' if stands else 'not kept, the first lay stands') + f' ({int(time.time() - t0)} s)')
     if stands:
         got = again
     num = lambda key: [None if v == math.inf else v for v in key]       # noqa: E731
-    sj = dict(got[3], ties_first=dict(pads=first, first=num(key0), again=num(key1), kept=stands))
+    sj = dict(got[3], **{k: dict(pads=its, first=num(key0), again=num(key1), kept=stands) for k, its in lessons.items()})
     with open(got[1], 'w', encoding='utf-8') as f:
         json.dump(sj, f, indent=1)
     return got[:3] + (sj,) + tuple(got[4:])
@@ -1428,7 +1476,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
             def lay(tag):
                 return _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, log)
             # ...AND LAID AGAIN WITH WHAT ITS LAY TEACHES, where it teaches anything (_lay_taught)
-            step_out, step_json, code, sj_, got, recs = _lay_taught(lay, work, name, env_, log)
+            step_out, step_json, code, sj_, got, recs = _lay_taught(lay, work, name, env_, log, [s] + [r_ for _s, d_ in grp for r_ in d_.split('+')])
             routers += recs
             codes.append(code)
             for r_ in got or [dict(src=s, dest=g_[1], exit=None, grade=None, summary=None) for g_ in grp]:
@@ -2896,7 +2944,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     track of its own layer to the first place past the gap a via of the chain's fits (pocket_ways.way_out: the
     chain's search does not take a gap that is an exact fit, and the step's own walls test, which asks the search's
     question, names the pad walled in once the tie stands on the pocket's one via site). The step's walls tests ask
-    each pad alone, at the fab ladder's finest rung, and pass such a part: each pad has its way, the same one.
+    each pad alone, at the finest a later step draws, and pass such a part: each pad has its way, the same one.
     Handed on so, the chain's route step gives that way to whichever net it asks first, and the other ships open.
 
     At the sizes the group stands at, then on each rung of the fab ladder below them FOR THOSE TIES ALONE, the
@@ -3060,6 +3108,20 @@ def router_round_key(grade, boxed=()):
     that round stood. A net with no way in that plan ships open as an open one does"""
     return (len(grade['open']) + len(grade['router']['open']) + len(boxed),
             math.inf if grade['drc']['n'] is None else grade['drc']['n'], len(grade['walled']['walled']))
+
+
+def rounds_go_on(key, pair):
+    """WHETHER A ROUND MORE MAY FOLLOW a router round of the key `key` (router_round_key's): what it taught is asked then
+    (router_lessons and the pads beside it). Any nets' may. `pair` -- BOTH LEGS OF A PAIR ARE AMONG THE NETS and the
+    group is not laid again (_router_step) --: only a round that JOINED EVERY NET, LEFT NONE WITHOUT A WAY AND BROKE NO
+    RULE. A pad it shut in keeps its way for the round after as any does, and the pair is laid round it: 40 s of
+    route.py and the grade, where a rung down laid a bus of 74 nets again, finer, for a pad or two -- 560 to 880 s on
+    four runs that had joined a pair of that bus so, past the hour on three more.
+    A ROUND THAT LEAVES A NET OPEN OR BREAKS A RULE IS THE PAIR'S LAST: route.py lays it as two nets, each its own way,
+    and what joins them against such odds takes them apart, where a rung down lays the bus that left the pair with its
+    legs side by side -- three pairs of one bus joined so in a third round, one leg of a pair 28 mm and the other 40,
+    where that bus alone laid again in 90 s had them at 14 and 22 mm"""
+    return not pair or tuple(key[:2]) == (0, 0)
 
 
 def router_lessons(last, first, on_field, tried, tried_n):
@@ -3289,10 +3351,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     pieces not found are named in the round's log and record (take_up_found), and the rounds go on.
     `lay_again` False (the cheap repair tried before the fab escalation, _lay_group): the group is not laid again -- the
     rounds go on while a lesson asks route.py alone, and end where a net does not connect even by itself (the lanes
-    took its way), or after as many rounds in a row no better than the best as the lanes' own loop allows. ITS FIRST
-    ROUND ALONE WHERE A PAIR IS AMONG THE NETS, both legs: route.py lays it as two nets, each its own way, and a rung
-    down lays the bus that left it with its legs side by side -- three pairs of one bus joined so in a third round, one
-    leg of a pair 28 mm and the other 40, where that bus alone laid again in 90 s had them at 14 and 22 mm.
+    took its way), or after as many rounds in a row no better than the best as the lanes' own loop allows. WHERE A PAIR
+    IS AMONG THE NETS, both legs, they go on only from a round that joined every net and broke no rule (rounds_go_on).
     The round that stands is the least by router_round_key: the fewest nets open -- the
     buses' and the router buses' together, and the nets its routes left no way --, then the fewest violations, then
     the fewest balls walled in; of two alike the earlier.
@@ -3346,7 +3406,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     pairs_ = pairs_of(full)
     hold = {full[n]: PAIR_HOLD for legs in pairs_ for n in legs if n not in nets} \
         if any(r.get('walled') for r in router) else {}
-    one_round = not lay_again and any(set(legs) <= set(nets) for legs in pairs_)
+    pair_in = not lay_again and any(set(legs) <= set(nets) for legs in pairs_)
     mute = []                   # (route.py calls that wrote no board: no verdict, and no lesson to draw from one)
     field = sj.get('field')
     # (the group laid again on its field: a run of the whole group, whose field the summary names -- not a rung that
@@ -3454,7 +3514,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         """THE WAYS OUT of `balls` ('REF.PAD') that the router buses' routes wall in on OUT (routed from LAY_BOARD):
         each found between those routes as kept_ways finds one between a plan's lanes (ball_channel: the copper
         route.py laid the soft walls, every other wall hard -- the buses' lanes, the protected, the pours, the pads),
-        and recorded as kept_ways lays it: the fab ladder's finest track and a raster cell either side wide -- where it
+        and recorded as kept_ways lays it: the finest track a later step draws and a raster cell either side wide -- where it
         asks a route to move (lanes_to_move: a way through room the routes already leave frees the ball of no wall of
         theirs). A ball the route grid alone walls -- free to the raster, near and far (_caged_on's `grid`) -- is
         handed on before a way is sought: a way kept on the raster adds no point of the grid. ([way], [ball with none],
@@ -3529,7 +3589,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         """THE WAYS OUT OF THE POCKETS the routes on OUT closed at `pads` (pocket_fill's, and those the walls test names
         in a pocket: walled_grade's `pocket`), ON THE GROUP'S LAY, where they had them: each such pocket's pads -- those
         of an over-full pocket (pockets_full), else the part's bare pads on the pad's layer -- asked together there
-        (pocket_ways.ask, at the sizes the chain routes at, else at the walls test's, the fab ladder's finest), the way
+        (pocket_ways.ask, at the sizes the chain routes at, else at the walls test's, the finest a later step draws), the way
         of each that finds one recorded as kept_ways lays it -- that rung's track, its via at the way's end -- but a
         pad's of the router's own nets, whose way the routes are. `places`: the pads whose last place for a via the
         routes took (places_taken), each its way to that place, at the chain's sizes alone. ([way], [pad with none])"""
@@ -3824,7 +3884,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     best = dict(key=key1, round=1, out=out1, grade=g1, lay=lay)
     keys_r = [key1]                  # (each round's key, in order: router_rounds_end)
     r = 1
-    while not mute and not one_round:
+    while not mute and rounds_go_on(keys_r[-1], pair_in):
         new, walls, boxed = router_lessons(rounds[-1], first, on_field, tried, tried_n)
         # (the pads of a pocket the routes closed: those they left with no way out of one at the chain's sizes, and
         # those the walls test names in one)
@@ -4480,7 +4540,7 @@ def plane_grade(pcb, board, routed, log=print):
 
 def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, stands=False):
     """(#1348) the balls of the step's arrays `refs` on no bus net (`names`) that the step WALLED IN: from the ball, a
-    track of the fab ladder's finest rung reaches the rest of its net on the board as it came and not as routed. The
+    track of the finest size a later step draws reaches the rest of its net on the board as it came and not as routed. The
     lanes are handed on locked, so no later step reaches such a ball, at any size, and its net ships open -- and no
     other check of the step's sees it: the bus's grade is its own nets', and the board's DRC finds no violation in a
     ball nothing reaches. Measured: imx6ulz's U2.F1 (VMEM), escaped by a stub to the array's face, a DDR lane on In2.Cu
@@ -4505,11 +4565,13 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
     A PAD LEFT NO VIA SITE OF ITS OWN is walled too (_sites_closed: its first join one via, every site within a via's
     reach of its copper under the step's copper, and not so on the board as it came), named apart (`no_site`).
     A SUPPLY PAD LEFT NO WAY -- of the pads, or a row part's own pin: no via site its layer reaches, no via of its net
-    (_ways_closed), and not so on the board as it came -- is named apart (`no_way`) and not counted with them; so is one shut in by every other net's copper together, some of
-    it a later step's to move (`shut`, asked with `stands`).
+    (_ways_closed), and not so on the board as it came -- is named apart (`no_way`) and not counted with them.
+    ONE SHUT IN BY EVERY OTHER NET'S COPPER TOGETHER, some of it a later step's to move (asked with `stands`), IS WALLED too, and named apart (`by_all`): route.py is asked for its net first
+    (walled_nets), and takes up what it may. Let pass as free once a later step had moved another net's escape, four of seven such pads on twenty-eight boards ended open, and no board had
+    another net open. A poured net's is its pour's to join: named (`shut`), not counted.
     `pads` False: the arrays' balls alone, their cages alone.
     {balls, pads, rung, walled: ['REF.PAD'], by_field: ['REF.PAD'], no_site: ['REF.PAD'], no_way: ['REF.PAD'],
-    shut: ['REF.PAD'], secs}"""
+    by_all: ['REF.PAD'], shut: ['REF.PAD'], secs}"""
     from kicad_parser import parse_kicad_pcb
     t0 = time.time()
     bus = set(names)
@@ -4609,8 +4671,8 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
             was_w = set(_ways_closed(b_in, _by_ref(now_w), _fixed_nets(b_in, board, bus), rung))
             no_way = [k for k in now_w if k not in was_w]
     # (AND WHO IS SHUT IN AS THE COPPER STANDS, every other net's a wall, and not so on the board as it came: free above only by what a later step
-    # takes up first -- another ball's escape beside it. NAMED, not counted)
-    shut = []
+    # takes up first -- another ball's escape beside it. COUNTED, but for a poured net's, which its pour's steps join)
+    shut, by_all = [], []
     if stands:
         all_ = {o.net_id for o in [*b_out.segments, *b_out.vias]} | fixed_out
         known = {*walled, *no_way, *now, *now_p}
@@ -4619,6 +4681,10 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
         b_in = on(board)
         was_a = set(_caged_on(b_in, _by_ref(shut), {o.net_id for o in [*b_in.segments, *b_in.vias]} | _fixed_nets(b_in, board, bus), rung, reach=reach))
         shut = [k for k in shut if k not in was_a]
+        poured_ = {z_.net_id for z_ in (b_out.zones or ()) if z_.net_id}
+        id_ = {f'{r}.{p.pad_number}': p.net_id for r in {*asked, *pads_} for p in b_out.footprints[r].pads}
+        by_all = [k for k in shut if id_[k] not in poured_]
+        walled, shut = walled + by_all, [k for k in shut if id_[k] in poured_]
     if field and walled:
         balls_ = {f'{r}.{n}' for r, ns in asked.items() for n in ns}
         on_field = caged_of(field, [k for k in walled if k in balls_ and k not in sited], balls=True) | \
@@ -4634,13 +4700,16 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
             on_field |= set(_pocketed(f_in, _by_ref(pocket), _fixed_nets(f_in, field, bus), rung))
         by_field = sorted(k for k in walled if k in on_field)
     out = dict(balls=sum(len(v) for v in asked.values()), pads=sum(len(v) for v in pads_.values()), rung=list(rung),
-               walled=walled, by_field=by_field, no_site=sited, pocket=pocket, no_way=no_way, shut=shut,
+               walled=walled, by_field=by_field, no_site=sited, pocket=pocket, no_way=no_way, by_all=by_all, shut=shut,
                secs=round(time.time() - t0, 1))
     nets_ = {f'{r}.{p.pad_number}': p.net_name for r in list(asked) + list(pads_) for p in b_out.footprints[r].pads}
-    caged_k = [k for k in walled if k not in sited and k not in pocket]
+    caged_k = [k for k in walled if k not in sited and k not in pocket and k not in by_all]
     if caged_k:
-        log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the fab ladder\'s finest): '
+        log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the finest a later step draws): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in caged_k) + ' -- each net ships open past the locked lanes')
+    if by_all:
+        log(f'  WALLED IN by the step, by other nets\' escapes with its own copper, as all of it stands at {rung[0]}/{rung[1]}/{rung[2]}: '
+            + ', '.join(f'{k} ({nets_.get(k)})' for k in by_all))
     if sited:
         log(f'  WALLED IN by the step, no via site of its own within {_site_reach(rung):g} mm of its copper at '
             f'{rung[1]}/{rung[2]} (its first join one via): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in sited))
@@ -4655,7 +4724,7 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
         log(f'  NO WAY left by the step, a supply pad that reaches no via site at {rung[0]}/{rung[1]}/{rung[2]} and no '
             f'via of its net (named, not counted): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in no_way))
     if shut:
-        log(f'  SHUT IN AS THE COPPER STANDS at {rung[0]}/{rung[1]}/{rung[2]}, free where a later step moves another net\'s escape first (named, not '
+        log(f'  SHUT IN AS THE COPPER STANDS at {rung[0]}/{rung[1]}/{rung[2]}, a poured net\'s, its pour\'s steps\' to join (named, not '
             f'counted): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in shut))
     return out
 
@@ -5143,6 +5212,14 @@ def _seg_pt(p, a, b):
     return p[0] - ax - t * dx, p[1] - ay - t * dy
 
 
+def served_by_pour(pieces, ask):
+    """of the pads `ask` ('REF.PAD'), which a net's pour joins to the rest of the net: `pieces` [(its pads, its islands' area)] (_pieces). A pad on the net's main piece -- the
+    largest --, or on one another pad stands on that is not asked: the later steps join a piece by any pad of it that has a way out. A SCRAP with nothing on it but the pads asked,
+    each of which no track leaves, is joined to nothing: a ball's drop between two lanes on the pour's layer stood on 0.8 mm2 of the ground, read as joined to it, and shipped open"""
+    main = max(range(len(pieces)), key=lambda i: (pieces[i][1], len(pieces[i][0]), -i), default=None)
+    return {k for i, (pads, area) in enumerate(pieces) if area > 0 and (i == main or pads - set(ask)) for k in pads & set(ask)}
+
+
 def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
     """the PLANE BALLS of the step's arrays `refs` on the board `routed`, POURED FOR REAL: its zones filled by KiCad's
     own filler (kicad_exact_fill.refill_islands_ex), each ball on a net with a pour read as joined to an island of it
@@ -5158,7 +5235,7 @@ def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
     left 19 of its ground's 20 pieces cut off, every ball read joined. A pour already in pieces before the step is
     pieces after it too, which the chain joins: only a piece the step split counts.
     ...and of the pads `ask` ('REF.PAD', any part's: a row part's pin too, which the plane balls leave out), those the
-    same fill joins to a pour of their net: `on_pour`.
+    same fill joins to the REST of their net (served_by_pour): `on_pour`.
     {balls, joined, off: ['REF.PAD (net)'], cut: ['REF.PAD (net)'], islands: {net: count}, on_pour: ['REF.PAD'], secs};
     with no KiCad to pour with, {skipped: why}"""
     import kicad_exact_fill as kf
@@ -5215,9 +5292,8 @@ def plane_balls_grade(routed, refs, log=print, board=None, ask=()):
         cut += [f'{p_.component_ref}.{p_.pad_number} ({nm_})' for i_ in gone_ for r in refs if r in pcb.footprints for p_ in pcb.footprints[r].pads
                 if f'{p_.component_ref}.{p_.pad_number}' in cl[i_][0]]
     cut = sorted(set(cut))
-    on_ = {k_ for cl_ in pieces.values() for ps_, a_ in cl_ if a_ > 0 for k_ in ps_}
     out = dict(balls=n, joined=n - len(off) - len(cut), off=sorted(off), cut=cut, islands=islands,
-               on_pour=sorted(k_ for k_ in set(ask) if k_ in on_), secs=round(time.time() - t0, 1))
+               on_pour=sorted(k_ for cl_ in pieces.values() for k_ in served_by_pour(cl_, set(ask))), secs=round(time.time() - t0, 1))
     log(f'  plane balls, poured for real: {n - len(off) - len(cut)} of {n} joined to their net\'s pour'
         + (f' -- ON NO POUR: {", ".join(sorted(off)[:12])}{" ..." if len(off) > 12 else ""}' if off else '')
         + (f' -- CUT OFF by the step\'s copper: {", ".join(cut[:12])}{" ..." if len(cut) > 12 else ""}' if cut else '')
@@ -5314,17 +5390,17 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     # seconds idle before it began, and longer where a group's ties ran the route step's plan beside it)
     walled = walled_grade(board, routed, refs, names, log, field=field, stands=True)
     plane_balls = plane_balls_grade(routed, refs, log, board=board, ask=walled.get('walled') or ())
-    # (a ball JOINED TO A POUR of its net is served: it needs no way out, and is not walled in -- the walls' grade
-    # asks for a track from the ball out of its window, and named a plane ball whose drop stood among a bus's lanes,
-    # on its pour all the while. Joined as the fill reads it, each pad asked: a row part's pin, which the plane balls
-    # leave out, was excused by its net's having a pour at all -- a connector's ground pins on the outer layer, the
-    # ground poured inside, shipped open)
+    # (a ball JOINED BY A POUR TO THE REST OF ITS NET is served: it needs no way out, and is not walled in -- the walls'
+    # grade asks for a track from the ball out of its window, and named a plane ball whose drop stood among a bus's
+    # lanes, on its pour all the while. Joined as the fill reads it, each pad asked: a row part's pin, which the plane
+    # balls leave out, was excused by its net's having a pour at all -- a connector's ground pins on the outer layer,
+    # the ground poured inside, shipped open. A scrap of the pour is no join: served_by_pour)
     if walled.get('walled') and plane_balls.get('on_pour') is not None:
         on_p = set(plane_balls['on_pour'])
         on_pour = [k_ for k_ in walled['walled'] if k_ in on_p]
         if on_pour:
             walled = dict(walled, walled=[k_ for k_ in walled['walled'] if k_ not in on_pour], on_pour=on_pour)
-            log(f'  not walled in, joined to a pour of their net: {", ".join(on_pour)}')
+            log(f'  not walled in, joined to the rest of their net by its pour: {", ".join(on_pour)}')
     # (...and every plane ball of the arrays on a pour of its net, poured for real: a run on a plane's layer is the
     # step's to lay only where it cuts no ball off its pour -- measured where KiCad is there to pour, part of the
     # verdict there)
@@ -5373,17 +5449,20 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
 
 
 def _cage_rung(pcb):
-    """(track, via, clearance) the widths a cage is tested at: the finest rung of the fab ladder for `pcb` under the
-    step's escalation policy -- the narrowest copper a later step may lay -- and, where the policy has no rung (off:
-    nothing is narrowed), the run's own sizes"""
+    """(track, via, clearance) the sizes a cage is asked at: THE FINEST A LATER STEP DRAWS -- the clearance and the via of the fab ladder's last rung (autoroute's floor pass),
+    and the track of route.py's last retry of a net (net_rescue's terminal escalation), which narrows it to the fab floor of the board's layer count
+    (plane_pad_tap.fab_floor_clearance_track) and no further. Asked with the last rung's own track, which no later step lays, a supply ball let out between two lanes was free
+    by a door between them that nobody could pass: neither the step's word nor a remedy named it, and its net shipped open. The run's own track where that is
+    the narrower (`run_track`: whatever rung the group is on); its own sizes whole where the policy has no rung (off: nothing is narrowed)"""
     from list_nets import escalation_rungs
+    from plane_pad_tap import fab_floor_clearance_track
     import rules as _rules
+    r = _rules.active()
     rungs = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4, extra_floors=_rules.rung_floors() or None)
     if not rungs:
-        r = _rules.active()
         return r.track, r.via_size, r.clearance
-    finest = rungs[-1]
-    return finest['track_width'], finest['via_diameter'], finest['clearance']
+    finest, (_clear, floor) = rungs[-1], fab_floor_clearance_track(pcb)
+    return max(finest['track_width'], min(r.run_track or r.track, floor)), finest['via_diameter'], finest['clearance']
 
 
 def _cage_balls(pcb, refs, bus):
@@ -5479,7 +5558,7 @@ def _site_via(sites):
     return lambda o: not hasattr(o, 'start_x') and any(b[0] <= o.x <= b[2] and b[1] <= o.y <= b[3] for b in sites)
 
 
-def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=None, grid=True):
+def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=None, grid=True, far=True):
     """['REF.PAD'] of `keys` ({ref: [pad number]}) caged on `pcb` with `fixed`'s copper the walls (`near`: {ref: the
     board _cropped round it}, reused; `drop`: ids of copper of `pcb` no wall, whatever its net -- what a remedy takes
     away). THE ONE CAGE QUESTION, the step's grade's and its remedies' alike: a ball free in its view whose net has a
@@ -5491,7 +5570,7 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
     Selected by the grid, a group's field named two pads beside a transceiver walled that the chain then joined,
     and the field laid again twice for them put a bus a rung down, 2500 s more; a memory bus's ways loop kept a way
     for a capacitor the raster read free, and the plan that way changed walled six balls in the lay.
-    THE FAR QUESTION IS ASKED WHEREVER THE NET'S OTHER PAD IS: the view's edge is a way out, so a ball whose net's
+    THE FAR QUESTION IS ASKED (`far`) WHEREVER THE NET'S OTHER PAD IS: the view's edge is a way out, so a ball whose net's
     pad stands inside the view was free in it by a way out to the edge that went nowhere -- a memory's calibration
     ball, its resistor 3 mm off, boxed in by the bus's lanes on both layers, free in the grade and in every remedy,
     and the route step found no way for it. Asked by the grade alone, the remedies could not see such a wall, and a
@@ -5537,7 +5616,7 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
                 # from its net, and the net shipped open past the locked lanes
                 q = by_num[n]
                 far_ = [o for o in (pcb.nets[q.net_id].pads if q.net_id in pcb.nets else ()) if o.component_ref != r]
-                if not far_ or q.net_id in poured_:
+                if not far or not far_ or q.net_id in poured_:
                     continue
                 asked[(q.net_id, r)].append((q, far_))
     if asked:
@@ -7097,7 +7176,7 @@ def _piece_of(pieces, pad, view, step):
 
 def _pieces_with_way(pcb, nid, pc, view, step, rung, fixed):
     """THE CAGE QUESTION ASKED OF A PIECE OF POUR: the pieces of net `nid`'s pour (`pc`, _pour_pieces' over `view` at
-    `step`) other than the main one from which a track of the fab ladder's finest rung `rung` reaches the main piece --
+    `step`) other than the main one from which a track of `rung`, the finest a later step draws, reaches the main piece --
     on any layer, the layers joined wherever a via of the rung fits on every one -- past the copper no later step moves
     (`fixed`'s nets, locked or held copper, another bus's published lanes, every pad: _walls), the net's own copper
     and fill its own to cross. A piece with such a way is the route step's to join, on another layer if need be; one
@@ -7287,7 +7366,7 @@ def _pour_cut_made(b_in, b_out, refs, bus, segs, vias, rung, fixed):
     return out
 
 
-def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None):
+def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None, straight=False):
     """THE WAY OF A CUT PIECE OF POUR BACK TO ITS NET'S MAIN PIECE ACROSS THE FEWEST LANES (route_lanes.lift_walls: a
     plane ball the lanes cut off its pour, _pour_cut_made): on the layers ball `pad`'s net pours on, from the piece it
     stands on to the main piece (_pour_pieces over the bus's view, `bus` its nets), over the cells a strip of the
@@ -7298,7 +7377,9 @@ def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None):
     off the poured layer at the crossing, or round. A ring of lanes and berths round half an array leaves its piece
     no way between the lanes short of a corridor along the bundle, millimetres long and short of room all along; across
     the one lane on the poured layer that closes the ring, the way is a few tenths. `spare` the room a cell of it keeps
-    past the strip as laid, else a raster cell.
+    past the strip as laid, else a raster cell. `straight`: the SHORTEST way there is with the copper of `soft` gone, what
+    it crosses nothing dearer (the field's question: a run of its is laid again elsewhere, and one is less than the two a
+    way between them pushes apart).
     {'lines', 'vias': [], 'lanes': those it crosses or is short of room to, nearest the piece first, 'short', 'end':
     'net', 'width': the strip's width}; None where the ball's piece is its main one, or there is no such way"""
     import heapq
@@ -7351,7 +7432,7 @@ def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None):
         start.append(lab == r0)
         tgt.append(mains)
         ok.append((Dh >= width / 2.0) | o | start[-1] | mains)
-        price.append(np.where(o | start[-1] | mains, 0.01,
+        price.append(np.where(o | start[-1] | mains, 0.01, 1.0 if straight else
                               1.0 + CHANNEL_SHORT * np.clip((need - D) / (need + clearance), 0.0, 1.0)
                               + np.where(Dl <= -0.5, CHANNEL_CROSS, 0.0)))
         own.append(o | start[-1] | mains)

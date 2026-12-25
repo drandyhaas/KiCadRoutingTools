@@ -407,7 +407,9 @@ the group's ends left N open, its DRC, N walled on the board).
 
 `walled=` counts the arrays' other balls the step walled in (#1348): reachable
 on the board as it came, and from nowhere once the locked lanes are laid, at
-the fab ladder's finest rung -- each one's net ships open. The walls are the
+the finest a later step draws (`_cage_rung`: the fab ladder's last via and
+clearance, and the track route.py's last retry ends at, the fab floor of the
+board's layer count) -- each one's net ships open. The walls are the
 copper no later step moves: the bus's, the nets an earlier step protected, a
 pour's, locked copper and the pads. Another net's escape is no wall, as the
 route step takes it up and lays it again -- save a via on an array's sites,
@@ -418,6 +420,12 @@ the eight drops and escapes round one ball's via passed a field whose route
 step found no way for that ball's net, and it shipped open
 (`tests/test_622_site_vias_wall_balls.py`; a poured net's ball is its
 pour's). They are named in the log and in the summary's `walled`.
+
+A pad that ALL the copper shuts in as it stands, the other nets' escapes
+with the bus's, is walled too, named apart (`by_all`): route.py is asked for
+its net first, and takes up what it may. The field asks the same of each ball
+in its own view (`group_ends.shut_in`) and is laid again with a site beside
+it left to its own net. A poured net's is named and left to its pour's steps.
 
 A pad beside the arrays LEFT IN A POCKET is walled in too, named apart
 (`pocket`; `route_bus._pocketed`). The cage test asks whether a pad reaches
@@ -440,8 +448,8 @@ for a way: a capacitor's pad under an array, the field's inner teeth across
 its one free site, and a connector's ground pin, a lane's via just behind its
 inner end and the lane's run over the pin on the other face, each passed
 every test of the step and shipped open. Such a pad, no copper of its net
-joining it, is asked for a via site its own layer reaches at the fab
-ladder's finest rung -- a point of the route step's tap grid where a via
+joining it, is asked for a via site its own layer reaches at the finest
+a later step draws -- a point of the route step's tap grid where a via
 fits on every layer -- or a via of its own net it reaches, within the cage's
 view: in a small view round the pad first, the whole view only where that
 finds none, so a few hundred pads take a few seconds. It is asked of the
@@ -525,7 +533,7 @@ the grade and by the remedies alike: its piece of pour (`_pour_pieces`: the
 net's pour read on the raster as the filler leaves it -- inside its zones,
 its minimum width and clearance clear of other copper -- joined through its
 own vias, the pieces on the view's edge the main one) is off the main one, and
-no track of the fab ladder's finest rung joins the two on any layer
+no track of the finest size a later step draws joins the two on any layer
 (`_pieces_with_way`, the cage question asked of the piece). A piece the route
 step can join on another layer is its to join, and no wall. The grade counts
 such a ball of `plane_balls_grade`'s `cut` walled (`pour_cut_walled`); the
@@ -564,7 +572,10 @@ development routes under -- the route step's plan and its supply-pad vias, the
 later route passes' leave to rip and their search budget, and the rescue's
 tries from a net's own count of parts, each an opt-in of the shared router
 (`awx_settings.CHAIN_ENV`; `autoroute.py --bus-step` gives the steps after a
-kept bus step the same settings, so its own run is this chain). `--grade` grades OUT board-wide: open nets,
+kept bus step the same settings, so its own run is this chain). Its sizes are
+read off PRE_BUS, as `autoroute.py --bus-step` reads them off its input: BUS's
+project has its minimums lowered to the smallest via the step drew, for its
+copper's grade (`tests/test_622_chain_sizes_before_bus.py`). `--grade` grades OUT board-wide: open nets,
 `check_drc`, and KiCad's own DRC after a refill -- the violations PRE_BUS
 already carries (a pad the placement put inside the board's edge rule) counted
 apart (`kc_preexisting`, `kc_copper_preexisting`) and left out of `kc_copper`,
@@ -742,12 +753,17 @@ faults are nets the router takes and supply loads its lanes cut off their
 island -- either or both, no violation, no other ball walled in -- has the
 cut loads tied first (`_cut_ties`, below, told the router's nets: its board
 is kept where it grades clean but for them), and then those nets routed by
-the router's first round on the tied board. The board stands only where it
-then grades clean by the step's own grade (nets open, violations, balls
-walled in, the pockets the router's routes fill); else what the two laid is
-thrown away and the escalation goes on from the lay. Either fault alone is
-asked as before: the ties alone where `cuts_first` names the loads, the
-router alone where `router_first` names the nets
+the router's rounds on the tied board, none of which lays the group again:
+a pad its routes shut in keeps its way for the round after. With both legs
+of a pair among the nets a round follows only one that joined every net and
+broke no rule (`rounds_go_on`): route.py lays a pair as two nets, and what
+joins them against odds takes them apart, where the rung lays them side by
+side (`tests/test_622_walled_pad_routed.py` 6, 7). The board stands only
+where it then grades clean by the step's own grade (nets open, violations,
+balls walled in, the pockets the router's routes fill); else what the two
+laid is thrown away and the escalation goes on from the lay. Either fault
+alone is asked as before: the ties alone where `cuts_first` names the
+loads, the router alone where `router_first` names the nets
 (`tests/test_622_cheap_repairs_in_turn.py`).
 **The router crosses the planes at the chain's price** (`router_args`):
 route.py is given every copper layer, an inner one carrying a pour at the
@@ -882,7 +898,7 @@ are named in the log (`tests/test_622_supply_ties_packs.py`,
 `tests/test_622_tie_gate.py`, `tests/test_622_tie_takeout_remnants.py`).
 
 **The pockets** (`route_bus._pocket_ties`, `pocket_ways.py`), after the
-ties. The walls tests ask each pad alone, at the fab ladder's finest rung,
+ties. The walls tests ask each pad alone, at the finest a later step draws,
 and a way out serves one net: a capacitor between two lanes of its layer,
 one gap a track wide at the strip's end and no place inside for a via of
 the chain's, has a way for each of its two pads -- the same one -- and the
@@ -934,6 +950,15 @@ only where it grades strictly better -- nets open, violations, pads walled
 in; a pocket it still leaves over-full is named in its grade, and nothing
 is laid a third time. A pocket the board came with is named and teaches
 nothing (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`).
+
+It teaches a second thing (`let_out_flat`, handed on by the setting
+`OWN_VIA`). A supply ball let out on its own layer is free in the field; the
+lanes then run on past its stub on either side, others beneath, and where no
+remedy of the lay and no rung finds it a way it is walled in at the end. Such
+a ball, and with it those of the group that have room for the finest via
+alone, gets a via of its own in the next field: a round of its own on the
+field that lay had (`lattice_group.solve`'s `own`), so that the lanes find it
+as they knew it but for those balls (`tests/test_622_lay_teaches_the_field.py`).
 
 #### Each source's buses, one group
 
@@ -1036,7 +1061,12 @@ alone on its array a group of one:
    loop's, as before, and so is a held round's lay whose every open lane is
    one that round names itself: the loop, every lane free, could not lay it,
    and the loop again is what laid such a lane
-   (`tests/test_622_router_left.py` 1-4).
+   (`tests/test_622_router_left.py` 1-4). Where it does not, THE BETTER OF THE
+   TWO LAYS STANDS, by the lay's own key (nets open, violations, vias,
+   copper): the held plan's lay and the loop again's
+   (`tests/test_622_held_lay_stands.py`). The first set aside for good, a
+   memory bus with one lane open shipped the loop again's lay with two, and
+   was laid a third time a rung down the fab ladder.
 3. **Merged.** OUT is the first bus's board with each other bus's nets'
    copper taken from its own board: those it routed, and those it put back
    as they came, whose escapes keep only the pieces its lanes still clear; a
@@ -1289,6 +1319,14 @@ cuts), which the lay after it reads. A group has one round.
   ball's via, or hang on its own net's lane. A ball let out flat, on its own
   layer, into a pocket the lanes close takes a via instead
   (`one_sides.shut_outside`).
+- **Every track runs in the eight directions** (`py_router/eight_ways.py`),
+  also where no lattice leads it: from a pad of another part to its via, from
+  a ball to its net's next pad close by, from one part's lattice over to the
+  next, from a pair's pads to where the router takes over. Such a way is one
+  diagonal run and one straight one. A pad has either order as a way of its
+  own; each is asked what it stands in, and stands in everybody's way, as it
+  is drawn. Where neither is clear there is no way: nothing is laid at the
+  angle two points happen to stand at (`tests/test_622_eight_ways.py`).
 - **Four orders at once**, each in a process of its own, a fifth only where
   none of the four lays everybody (`lattice_group._measure_starts`); the
   sight lines are read once for all of them. The state worth the most is laid:
@@ -1298,6 +1336,9 @@ cuts), which the lay after it reads. A group has one round.
 
 **The field, and what it teaches**
 
+- **A track a hair off the via beside it** runs straight, the hair a jog in
+  the middle of the lattice's step, and so do a pair's two legs drawn nearer
+  each other than the lattice has them.
 - **An independent reading.** The state is written back to the arrays and
   audited there (`lattice_ends.settle`, `audit`), and the drawn copper is
   read back (`read_back`): a ball the drawing cuts off is named, whatever the
@@ -1528,7 +1569,8 @@ fanout for their nets alone, kept where each net's stubs clear the lattice's
 copper. The step's `--nets`, `--escape-method`, `--allow-via-in-pad`,
 `--power-nets` and `--layer` are the stub fanout's and are not read; the step
 names the ones it was given. Its `--grid-step` is read: every lane's tip off
-that grid moves onto the nearest grid point whose short jog clears
+that grid moves onto the nearest grid point its line reaches clear by one last
+short piece at 45 degrees
 (`lattice_method._grid_tips`; a pair's two flush stubs as one), and the tips
 left off it are published as the stub fanout's are (`off_grid_ends`). A lane whose destination is a
 far-side pad under the part's pins dives at its pin instead (a via in its pad

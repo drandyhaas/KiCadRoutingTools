@@ -24,6 +24,7 @@ import os
 import env_knobs
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import eight_ways
 import routing_defaults as defaults
 from kicad_parser import parse_kicad_pcb, Pad, Footprint, PCBData, find_components_by_type
 from net_queries import matches_net_filter, board_net_names
@@ -569,8 +570,9 @@ def connect_adjacent_same_net_pads(
 
                 # Mark route2 as connecting to route1
                 # Set route2's exit to route1's pad position
-                # This creates a short link between the two pads
-                route2.stub_end = route1.pad_pos
+                # This creates a short link between the two pads, by one turn
+                # where they stand at no multiple of 45°
+                route2.stub_end = eight_ways.turn_of(route2.pad_pos, route1.pad_pos)[0]
                 route2.exit_pos = route1.pad_pos
                 route2.channel = None  # No channel needed
                 route2.is_edge = True  # Treat as edge (direct connection)
@@ -2417,8 +2419,9 @@ def _strap_unescaped_extras(footprint: Footprint, pcb_data: PCBData,
             _block_outside_field(routing_obs)
 
             def _straight_strap(ball):
-                """#1217: the exact straight segment to a same-net anchor
-                ball, nearest first, when it clears every other net's
+                """#1217: the exact segment to a same-net anchor ball (two where
+                the balls stand at no multiple of 45 degrees), nearest first,
+                when it clears every other net's
                 copper as check_drc prices it. The 0.05-grid A* alone missed
                 rp2350's C4 -> D5 diagonal, which has 23 um of slack against
                 D4's via and grades clean."""
@@ -2427,17 +2430,18 @@ def _strap_unescaped_extras(footprint: Footprint, pcb_data: PCBData,
                 bx, by = ball.global_x, ball.global_y
                 for ax, ay in sorted(anchors, key=lambda a: (a[0] - bx) ** 2
                                      + (a[1] - by) ** 2):
-                    seg = Segment(start_x=ax, start_y=ay, end_x=bx, end_y=by,
-                                  width=track_width, layer=ball_layer,
-                                  net_id=net_id)
-                    if (stub_clear_of_foreign_tracks([seg], ball_layer, net_id,
-                                                     pcb_data, cfg, set())[0]
-                            and stub_clear_of_foreign_pads([seg], ball_layer,
-                                                           net_id, pcb_data,
-                                                           cfg, set())[0]):
-                        return [{'start': (ax, ay), 'end': (bx, by),
-                                 'width': track_width, 'layer': ball_layer,
-                                 'net_id': net_id}]
+                    for way in eight_ways.ways((ax, ay), (bx, by)):
+                        segs = [Segment(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1],
+                                        width=track_width, layer=ball_layer, net_id=net_id)
+                                for u, v in zip(way, way[1:])]
+                        if (stub_clear_of_foreign_tracks(segs, ball_layer, net_id,
+                                                         pcb_data, cfg, set())[0]
+                                and stub_clear_of_foreign_pads(segs, ball_layer,
+                                                               net_id, pcb_data,
+                                                               cfg, set())[0]):
+                            return [{'start': u, 'end': v,
+                                     'width': track_width, 'layer': ball_layer,
+                                     'net_id': net_id} for u, v in zip(way, way[1:])]
                 return None
 
             pending = list(net_balls)
@@ -2823,11 +2827,13 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
                               f"c0={c0:.3f} run=[{lo:.2f},{hi:.2f}] band={c}")
                     if c is None:
                         continue
+                    # onto the band's own line at 45 degrees
+                    turn = (bx if horiz else by) + sgn * abs(c - (by if horiz else bx))
                     if horiz:
-                        j = (along0, c)
+                        j = (turn, c)
                         e = (end, c)
                     else:
-                        j = (c, along0)
+                        j = (c, turn)
                         e = (c, end)
                     _ok1 = _seg_clear(bx, by, j[0], j[1], nid, lay, p)
                     _ok2 = _ok1 and _seg_clear(j[0], j[1], e[0], e[1], nid, lay, p)

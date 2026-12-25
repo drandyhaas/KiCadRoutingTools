@@ -6,8 +6,8 @@ to its net (`_far_caged`): in a box round the ball, its net's far pads and its
 part. That box's edge is NO way out. So a ball whose only way runs round the
 far end of the bus's own lanes read walled when that end stood past the box's
 edge, and free when the same lanes ended inside it -- ways of the same kind and
-length. A ball the grade reads walled fails the bus step, though a track of the
-fab ladder's finest rung reaches its net. A ball caged in its own box is
+length. A ball the grade reads walled fails the bus step, though a track of the finest
+size a later step draws reaches its net. A ball caged in its own box is
 therefore asked once more in the box that also holds the bus's copper.
 
 On synthetic boards, no routing: a 3x3 array whose middle ball is on SIG, R1's

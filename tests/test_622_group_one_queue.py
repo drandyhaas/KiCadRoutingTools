@@ -14,7 +14,8 @@ The array in the middle, one connector far to its east, the other close on its w
 7. a pad far off every part gets no track: its lane keeps a way out;
 8. a net between the two connectors, none of the array's (a pair's two as near each other as their class asks): where the two stand so near that their lattices lie over each other, a lane of its own in the same queue,
    drawn whole from pin to pin, clear of all else; a couple of such nets side by side;
-9. laid again with a place ruled out since: the search goes on from the ways it left, and only those that lost theirs, and what hangs on them, are laid again.
+9. laid again with a place ruled out since: the search goes on from the ways it left, and only those that lost theirs, and what hangs on them, are laid again;
+10. every track of the field, whoever's, runs in one of the eight directions.
 """
 import contextlib
 import io
@@ -39,6 +40,7 @@ from kicad_parser import parse_kicad_pcb  # noqa: E402
 from run_utils import evidence  # noqa: E402
 from check_connected import check_net_connectivity  # noqa: E402
 from check_drc import run_drc  # noqa: E402
+import eight_ways  # noqa: E402
 
 BAD, NCHK = [], [0]
 N, PITCH = 6, 0.8                       # the array: N x N balls
@@ -67,6 +69,13 @@ def check(what, ok, got=None):
     if not ok:
         BAD.append(what)
     print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def straight(fld):
+    """(whether every track on `fld` runs in one of the eight directions, those that do not)"""
+    off = [(fld.nets[s.net_id].name, s.layer, *(round(v, 3) for v in (s.start_x, s.start_y, s.end_x, s.end_y))) for s in fld.segments if not s.graphic
+           if not eight_ways.straight((s.start_x, s.start_y), (s.end_x, s.end_y), 1e-3)]
+    return bool(fld.segments) and not off, off[:4]
 
 
 def board(BUS=BUS, across={}, X_OF=X_OF):
@@ -195,7 +204,7 @@ with tempfile.TemporaryDirectory() as td:
     mm = 2 * sum(Q.own(('pad', k)) for k in hang) - 2 * own          # (a millimetre is half a via; the search's to the pad's rim, the worth's to its middle)
     for x in xs:
         for R in x.Rs:
-            R.told = (R.told[0], [t for t in R.told[1] if not isinstance(t[6], tuple)], R.told[2], *R.told[3:])
+            R.told = (R.told[0], [t for t in R.told[1] if not isinstance(t[5], tuple)], R.told[2], *R.told[3:])
     w0 = SI.worth_of(xs)[0]
     for x in xs:
         x.Bs[0].loose = ['R1.1'] if 'A1' in x.legs else []
@@ -276,6 +285,7 @@ with tempfile.TemporaryDirectory() as td:
     check('8. ...the two of a pair drawn as near as its class asks on the way over, not as the pins stand', 0.35 - 1e-3 <= min(near) < 0.37 and sorted(near)[len(near) // 3] < 0.38, (min(near), sorted(near)[::12]))
     mine = [r for r in rows if set(ACROSS) & {r.get('net1'), r.get('net2')}]
     check('8. ...with nothing of another net nearer than the clearance', not mine, mine[:3])
+    check('10. every track of the field runs in one of the eight directions', *straight(fld))
 with tempfile.TemporaryDirectory() as td:
     said, plans, grp, caps, inp = group(td, board(BUS, ACROSS))
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -283,6 +293,7 @@ with tempfile.TemporaryDirectory() as td:
     pins = {f'{q.component_ref}.{q.pad_number}': any(s.net_id == q.net_id and abs(s.start_x - q.global_x) < 0.5 and abs(s.start_y - q.global_y) < 0.5 for s in fld.segments)
             for n in fld.nets.values() if n.name in ACROSS for q in n.pads}
     check('8. ...their pins, no lanes\' now, let out by ways of their own, and those drawn', len(pins) == 6 and all(pins.values()), pins)
+    check('10. ...of this one too', *straight(fld))
     check('8. ...and with the array between them no lanes of the search\'s', 'between two of the parts' not in said and all(set(p['ends']) <= set(BUS) for p in plans.values()), said[-300:])
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')

@@ -52,8 +52,9 @@ except ImportError:
     print('SKIP: scipy is not installed (the cage test labels its raster with it)')
     sys.exit(77)
 
+import dataclasses  # noqa: E402
 import rules as _rules  # noqa: E402
-_rules.install_defaults()
+_rules.install(dataclasses.replace(_rules.DEFAULT, track=0.1))        # (the run's own track is the finest a later step draws here: route_bus._cage_rung)
 import route_bus as rb  # noqa: E402
 import kept_ways as kw  # noqa: E402
 import route_lanes as rl  # noqa: E402
@@ -75,7 +76,7 @@ HEAD = ('(kicad_pcb (version 20241229) (generator "synth") (generator_version "9
         '(38 "B.Mask" user) (44 "Edge.Cuts" user))\n  (setup (pad_to_mask_clearance 0))')
 EDGE = ('  (gr_rect (start 0 0) (end 50 40) (layer "Edge.Cuts") (stroke (width 0.1) (type solid)) '
         '(fill none) (uuid "edge"))')
-TRACK, VIA, CLEAR = 0.1, 0.25, 0.1
+TRACK, VIA, CLEAR = _rules.active().track, 0.25, 0.1
 RUNG = (TRACK, VIA, CLEAR)
 
 

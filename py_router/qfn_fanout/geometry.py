@@ -1,174 +1,332 @@
 """
-Geometry calculations for QFN/QFP fanout routing.
+Geometry of a QFN/QFP stub: where a pin's escape would end, and its way there.
 
-Functions for calculating fanout stub positions and angles.
+EVERY PIECE RUNS AT A MULTIPLE OF 45 DEGREES, AND A ROW TURNS LIKE A BUNDLE. A
+pin leaves its pad straight, to the CORNER just past the pad. The pins about the
+middle of a row go straight on; the ones toward its ends turn 45 degrees
+outward, the nearer the end the earlier, so that their diagonals run no closer
+than the pins stand (`fan_aim`). A stub ends on the routing grid, and where
+something stands in its way it is cut back on its own lane (`escape`), so that
+what stops one pin leaves its neighbours alone.
 """
 from __future__ import annotations
 
 import math
-from typing import Tuple
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
 
+from eight_ways import corners, straight, ways
 from qfn_fanout.types import QFNLayout, PadInfo
 
+Point = Tuple[float, float]
 
-def calculate_fanout_stub(pad_info: PadInfo, layout: QFNLayout,
-                          straight_length: float, max_diagonal_length: float,
-                          grid_step: float = 0.0,
-                          angle_ref_off: float = 0.0,
-                          max_angle_tan: float = 1.0,
-                          ) -> Tuple[Tuple[float, float], Tuple[float, float]]:
-    """
-    Calculate fanout stub with two segments: straight then an angled fan.
+EPS = 1e-6
 
-    Returns (corner_pos, end_pos):
-    - corner_pos: where the straight segment ends and the angled fan begins
-    - end_pos: final fanned-out endpoint
 
-    Works entirely in GLOBAL board coordinates from the pad's escape vector
-    (pad_info.escape_direction, the pad's outward long axis) and the along-edge
-    tangent perpendicular to it, so it is correct for any board rotation or
-    internal pad orientation. The straight segment escapes along the lead; the
-    angled fan spreads tips toward the corners (length grows with distance from
-    the edge midpoint).
+@dataclass(frozen=True)
+class PinFrame:
+    """A pin's escape measured from `corner`, the end of the straight piece that
+    takes it just past its pad: `out`, the one of the eight directions it leaves
+    in, and `aside`, square to it, toward the end of its row the pin stands
+    nearer. `pad_depth` is how far the corner is from the pad's middle.
 
-    Fan angle increases with edge position (issue #200): a pad at the edge
-    midpoint escapes nearly straight, and the angle ramps up to a full 45 deg
-    at the outermost (corner) pad. A uniform 45 deg fan keeps every adjacent
-    stub parallel, so neighbouring tips stay only pitch/sqrt(2) apart -- too
-    tight on a fine-pitch edge to drop an escape via between them (the
-    placement-side root cause behind #197 on watchy: USB_D+ boxed 0.225 mm from
-    USB_DET). Ramping the angle makes adjacent stubs *diverge* instead of
-    running parallel, which spreads the tips apart (USB_D+/USB_DET now ~0.40 mm)
-    while the corner pad still reaches its full 45 deg spread.
+    `turned`: the part stands at an angle that is no multiple of 45 degrees. The
+    piece out of the pad runs along the pin, only as far as it takes to clear the
+    pad; `out` is the direction of the eight nearest the pin's own, and everything
+    past the corner runs in them."""
+    pad_pos: Point
+    corner: Point
+    out: Point
+    aside: Point
+    pad_depth: float
+    turned: bool
 
-    `angle_ref_off` is the largest |along-edge offset| among the pads on this
-    side; the angle ramp is normalized by it so the OUTERMOST pad (not the
-    notional bbox corner, which sits beyond the last pad) hits exactly 45 deg.
-    When 0 (caller didn't supply it) the ramp falls back to edge_position. The
-    fan *length* still scales with edge_position (bbox-relative) so corner stubs
-    don't over-extend toward the adjacent edge.
+    def at(self, depth: float, aside: float) -> Point:
+        """The point DEPTH out of the corner and ASIDE of it."""
+        return (self.corner[0] + self.out[0] * depth + self.aside[0] * aside,
+                self.corner[1] + self.out[1] * depth + self.aside[1] * aside)
 
-    `max_angle_tan` (`fan_angle_tan`) scales the whole ramp down where the pitch
-    cannot take a 45 deg fan: a fan leaning past it passes its neighbour's
-    straight escape within clearance. Below 1.0 the tip also lands on the grid
-    point nearest the ideal end that the fan reaches without leaning past it
-    (`_lattice_tip`), as plain rounding can turn a short fan into a steep jog.
-    """
+    def of(self, q: Point) -> Tuple[float, float]:
+        """(depth, aside) of point Q."""
+        vx, vy = q[0] - self.corner[0], q[1] - self.corner[1]
+        return (vx * self.out[0] + vy * self.out[1],
+                vx * self.aside[0] + vy * self.aside[1])
+
+
+def eighth(dx: float, dy: float) -> Point:
+    """The unit vector of the one of the eight directions nearest (dx, dy)."""
+    a = round(math.atan2(dy, dx) / (math.pi / 4)) * (math.pi / 4)
+    return math.cos(a), math.sin(a)
+
+
+def along_edge(pad_info: PadInfo, layout: QFNLayout) -> float:
+    """How far along its row a pin stands from the package's middle, signed on
+    the tangent (-y, x) of its escape direction."""
+    ux, uy = pad_info.escape_direction
+    return ((pad_info.pad.global_x - layout.center_global_x) * -uy
+            + (pad_info.pad.global_y - layout.center_global_y) * ux)
+
+
+def turn_step(pitch: float, stride: float) -> float:
+    """How much further out a pin turns than the one a PITCH nearer the row's end:
+    (sqrt(2) - 1) pitches, at which their diagonals run a pitch apart as the pins
+    do, taken up to the grid (STRIDE: a grid step the way the pins go out) so that
+    every two run alike."""
+    return math.ceil((math.sqrt(2) - 1) * pitch / stride - EPS) * stride
+
+
+def fan_aim(pad_info: PadInfo, layout: QFNLayout, straight_length: float,
+            max_diagonal_length: float, row_end: float = 0.0, grid_step: float = 0.0,
+            ) -> Tuple[PinFrame, float, float]:
+    """A pin's frame, and the tip its row would have it end on: how far DEPTH out
+    of its corner and how far ASIDE along the row.
+
+    The straight piece is STRAIGHT_LENGTH long, along the pin. The tip's depth
+    past it grows with the pin's distance from the middle of the row, to
+    MAX_DIAGONAL_LENGTH / sqrt(2) at the package's corner. ROW_END is the offset
+    of the side's outermost pin (0 = the package's half edge): that pin turns at
+    its corner and runs its whole depth at 45 degrees, and each pin nearer the
+    middle turns `turn_step` further out than the one before it. A pin whose tip
+    lies nearer than its turn goes straight: the middle of the row.
+
+    So two neighbours a pitch p apart run at least p apart on their diagonals as
+    on their straight pieces, at any pitch, and there is as much room between a
+    tip and the next stub (#200: a fan whose pins all turned at one depth ran
+    p / sqrt(2) apart, too near for an escape via between two of them).
+
+    Works in GLOBAL coordinates from the pad's escape vector (its outward long
+    axis), so it holds for any turn of the part."""
     pad = pad_info.pad
-    pad_x, pad_y = pad.global_x, pad.global_y
-    side = pad_info.side
-
-    if side == 'center':
-        return ((pad_x, pad_y), (pad_x, pad_y))
-
-    # Escape vector (global, unit) and along-edge tangent perpendicular to it.
-    esc_x, esc_y = pad_info.escape_direction
-    tan_x, tan_y = -esc_y, esc_x
-
-    # Corner point: end of straight segment (escape past the pad).
-    corner_x = pad_x + esc_x * straight_length
-    corner_y = pad_y + esc_y * straight_length
-
-    # Signed offset along the edge from the package center (projection on tangent).
-    off = (pad_x - layout.center_global_x) * tan_x + (pad_y - layout.center_global_y) * tan_y
-    half_edge = (layout.width if side in ('top', 'bottom') else layout.height) / 2
+    ux, uy = pad_info.escape_direction
+    off = along_edge(pad_info, layout)
+    side = 1.0 if off >= 0 else -1.0
+    half_edge = (layout.width if pad_info.side in ('top', 'bottom') else layout.height) / 2
     edge_position = min(abs(off) / half_edge, 1.0) if half_edge > 0 else 0.0
+    depth = edge_position * max_diagonal_length / math.sqrt(2)
 
-    # Diagonal length: 0 at center, max_diagonal_length at corners. A near-zero
-    # fan collapses to the straight escape (end == corner).
-    diagonal_length = edge_position * max_diagonal_length
-    fan_dir = 1.0 if off >= 0 else -1.0
-    if diagonal_length < 0.01:
-        end_x, end_y = corner_x, corner_y
-    else:
-        # Escape (outward) component is the full diagonal; the along-edge
-        # component is scaled by the angle ramp so the fan angle goes from ~0
-        # at the edge midpoint to a full 45 deg at the outermost pad (issue
-        # #200). Normalize by the side's outermost pad offset when available so
-        # the corner pad reaches a true 45 deg, not the ~37 deg the bbox-half
-        # normalization would give (the last pad is inset from the bbox corner).
-        if angle_ref_off > 0:
-            angle_pos = min(abs(off) / angle_ref_off, 1.0)
-        else:
-            angle_pos = edge_position
-        diag_component = diagonal_length / math.sqrt(2)
-        tan_component = diag_component * angle_pos * min(1.0, max_angle_tan)
-        end_x = corner_x + esc_x * diag_component + fan_dir * tan_x * tan_component
-        end_y = corner_y + esc_y * diag_component + fan_dir * tan_y * tan_component
-
-    # Land the stub end on the routing grid (issue #149) so the router gets an
-    # on-grid terminal and a foreign track on the nearest cell can't graze this
-    # end by a sub-cell amount. Grid anchored at the origin. (Center pads return
-    # early above with no stub, so there is nothing off-grid to snap there.)
-    if grid_step > 0 and max_angle_tan < 1.0:
-        fan_dir = 1.0 if off >= 0 else -1.0
-        q = _lattice_tip((corner_x, corner_y), (end_x, end_y), (esc_x, esc_y),
-                         (fan_dir * tan_x, fan_dir * tan_y), grid_step, max_angle_tan)
-        if q is not None:
-            end_x, end_y = q
-    elif grid_step > 0:
-        ideal_x, ideal_y = end_x, end_y
-        end_x = round(ideal_x / grid_step) * grid_step
-        end_y = round(ideal_y / grid_step) * grid_step
-
-        # Direction-preserving snap (issue #200): near the edge midpoint the
-        # along-edge displacement is much smaller than grid_step, so plain
-        # rounding can pull the tip ACROSS the corner toward the neighbour --
-        # reversing the bend (e.g. an inner stub leaning into its neighbour
-        # instead of away). Keep the snapped tip on the fan_dir side of the
-        # corner: if it crossed, pick the nearest of the four grid points
-        # bracketing the ideal end whose along-edge offset from the corner is
-        # still non-negative in fan_dir.
-        if diagonal_length >= 0.01:
-            ftx, fty = fan_dir * tan_x, fan_dir * tan_y
-            def _toff(x, y):
-                return (x - corner_x) * ftx + (y - corner_y) * fty
-            if _toff(end_x, end_y) < -1e-9:
-                gx0 = math.floor(ideal_x / grid_step)
-                gy0 = math.floor(ideal_y / grid_step)
-                best = None
-                best_d = None
-                for gx in (gx0, gx0 + 1):
-                    for gy in (gy0, gy0 + 1):
-                        cx, cy = gx * grid_step, gy * grid_step
-                        if _toff(cx, cy) < -1e-9:
-                            continue
-                        d = (cx - ideal_x) ** 2 + (cy - ideal_y) ** 2
-                        if best_d is None or d < best_d:
-                            best_d, best = d, (cx, cy)
-                if best is not None:
-                    end_x, end_y = best
-
-    return ((corner_x, corner_y), (end_x, end_y))
+    pad_pos = (pad.global_x, pad.global_y)
+    corner = (pad_pos[0] + ux * straight_length, pad_pos[1] + uy * straight_length)
+    turned = not straight(pad_pos, corner)
+    ox, oy = eighth(ux, uy)
+    step = turn_step(layout.pad_pitch, math.hypot(*grid_vector((ox, oy), grid_step or 1e-3)))
+    aside = max(0.0, depth - step * ((row_end or half_edge) - abs(off)) / layout.pad_pitch)
+    if turned:
+        # the same tip, measured in the direction of the eight nearest the way to it
+        vx, vy = ux * depth - uy * side * aside, uy * depth + ux * side * aside
+        if math.hypot(vx, vy) > EPS:
+            ox, oy = eighth(vx, vy)
+            side = 1.0 if ox * vy - oy * vx >= 0 else -1.0
+        depth, aside = vx * ox + vy * oy, (ox * vy - oy * vx) * side
+    return PinFrame(pad_pos=pad_pos, corner=corner, out=(ox, oy),
+                    aside=(-oy * side, ox * side), pad_depth=straight_length,
+                    turned=turned), depth, aside
 
 
-def fan_angle_tan(pitch: float, need: float) -> float:
-    """tan of the steepest fan a pad may take beside a neighbour PITCH away
-    whose straight escape needs NEED (track width + clearance) between
-    centrelines: a fan leaning at angle a passes the neighbour's bend at
-    pitch * cos(a), so cos(a) >= need / pitch. 1.0 (45 deg) when the pitch
-    allows that, 0.0 when only straight escapes fit."""
-    if pitch <= need:
-        return 0.0
-    return min(1.0, math.sqrt(pitch * pitch - need * need) / need)
+def escape_way(frame: PinFrame, tip: Point, bend: float) -> List[Point]:
+    """The points of the way from the pad's middle to TIP that bends at depth
+    BEND: straight out, diagonally as far aside as the tip stands, straight out."""
+    depth, aside = frame.of(tip)
+    rest = depth - bend - abs(aside)
+    b = frame.at(bend, 0.0)
+    # (measured back from the tip, so that the last piece runs straight to it)
+    e = (tip[0] - frame.out[0] * rest, tip[1] - frame.out[1] * rest)
+    return run_through([frame.pad_pos] + ([frame.corner] if bend >= -EPS or frame.turned else [])
+                       + [b, e, tip])
 
 
-def _lattice_tip(corner, ideal, esc, fan_tan, grid, max_tan, reach=3):
-    """The grid point nearest IDEAL that a fan from CORNER reaches leaning no
-    further than MAX_TAN: past the corner along ESC, on the fan's side of the
-    escape line (FAN_TAN, the unit along-edge direction the fan leans) or on
-    it. None when no grid point within REACH cells of IDEAL qualifies."""
-    cx, cy = corner
+def drop_ways(pad_pos: Point, axis: Point, q: Point, clear: float) -> List[List[Point]]:
+    """The ways of a track from a pad's middle to Q, a via on the grid beside the
+    pin's AXIS (its escape direction, or against it), each as its points: along the
+    axis, then the hair between the two in one diagonal at the via. A part turned by
+    an angle between the eight runs along the pin only as far as it takes to clear
+    the pad, CLEAR from its middle, and on in the eight, by either of the two ways
+    there are."""
+    vx, vy = q[0] - pad_pos[0], q[1] - pad_pos[1]
+    along = vx * axis[0] + vy * axis[1]
+    if along < 0:
+        axis, along = (-axis[0], -axis[1]), -along
+    turned = not straight((0.0, 0.0), axis)
+    run = min(along, clear) if turned else along - abs(axis[0] * vy - axis[1] * vx)
+    if run < EPS:
+        return ways(pad_pos, q)
+    c = (pad_pos[0] + axis[0] * run, pad_pos[1] + axis[1] * run)
+    return [run_through([pad_pos] + w) for w in ways(c, q)]
+
+
+def run_through(pts: List[Point]) -> List[Point]:
+    """The corners of the way through PTS, its two ends exactly as given."""
+    return corners(pts)[:-1] + [pts[-1]]
+
+
+class Reach:
+    """How far a track runs clear from START in the direction WAY, asked of
+    `clears(a, b)` for as few pieces as it takes: a piece clear is clear any
+    shorter, one that is not is not any longer."""
+
+    def __init__(self, start: Point, way: Point, clears):
+        self.start, self.way, self.clears = start, way, clears
+        self.clear, self.shut = 0.0, float('inf')
+
+    def _try(self, length: float) -> bool:
+        return self.clears(self.start, (self.start[0] + self.way[0] * length,
+                                        self.start[1] + self.way[1] * length))
+
+    def ok(self, length: float) -> bool:
+        if length <= self.clear + 1e-9:
+            return True
+        if length >= self.shut - 1e-9:
+            return False
+        if self._try(length):
+            self.clear = length
+            return True
+        self.shut = length
+        for _ in range(6):
+            mid = (self.clear + self.shut) / 2
+            if self._try(mid):
+                self.clear = mid
+            else:
+                self.shut = mid
+        return False
+
+
+def grid_vector(way: Point, step: float) -> Point:
+    """The shortest step from one grid point to another in WAY, one of the eight
+    directions."""
+    return tuple(math.copysign(step, v) if abs(v) > 0.5 else 0.0 for v in way)
+
+
+def grid_points(q: Point, step: float, reach: int = 2) -> List[Point]:
+    """The grid points round Q, REACH steps either way."""
+    gx0, gy0 = round(q[0] / step), round(q[1] / step)
+    return [(round(gx * step, 9), round(gy * step, 9))
+            for gx in range(gx0 - reach, gx0 + reach + 1)
+            for gy in range(gy0 - reach, gy0 + reach + 1)]
+
+
+def lane_tip(frame: PinFrame, depth: float, aside: float, grid_step: float) -> Point:
+    """The grid point a turning pin ends on, DEPTH out and ASIDE by its row: one
+    whose diagonal leaves the pin's line where the row has it turn or as little
+    further out as the grid lets it -- the same for every pin of the row, so the
+    lanes keep their spacing --, and of those the one nearest as far aside."""
+    q = frame.at(depth, aside)
+    if not grid_step or grid_step <= 0:
+        return q
     best = None
-    gx0, gy0 = round(ideal[0] / grid), round(ideal[1] / grid)
-    for gx in range(gx0 - reach, gx0 + reach + 1):
-        for gy in range(gy0 - reach, gy0 + reach + 1):
-            qx, qy = gx * grid, gy * grid
-            d = (qx - cx) * esc[0] + (qy - cy) * esc[1]
-            lat = (qx - cx) * fan_tan[0] + (qy - cy) * fan_tan[1]
-            if d < -1e-9 or lat < -1e-9 or lat > max(d, 0.0) * max_tan + 1e-9:
-                continue
-            key = ((qx - ideal[0]) ** 2 + (qy - ideal[1]) ** 2, d, lat)
-            if best is None or key < best[0]:
-                best = (key, (qx, qy))
-    return best[1] if best else None
+    for p in grid_points(q, grid_step):
+        d, a = frame.of(p)
+        late = (d - a) - (depth - aside)
+        if a < EPS or late < -EPS:
+            continue
+        key = (round(late, 6), round(abs(a - aside), 6), -round(d, 6), p)
+        if best is None or key < best:
+            best = key
+    return best[-1] if best else q
+
+
+def escape(frame: PinFrame, depth: float, aside: float, grid_step: float,
+           width: float, past_pad: float, clears, tip_ok
+           ) -> Tuple[Optional[List[Point]], bool]:
+    """The way of a pin whose row would have it end DEPTH out and ASIDE
+    (`fan_aim`), as its points from the pad's middle, and whether it gets there;
+    None where nothing but the straight escape to the corner clears.
+    `clears(a, b)` says whether a piece past the corner does, `tip_ok(q)` whether
+    the escape may end at Q; WIDTH is the track's, PAST_PAD how far the corner
+    stands past the pad.
+
+    The pin keeps to its lane: its diagonal is cut back, grid point by grid point,
+    to the last it clears to. Where the straight piece is shut before the turn it
+    turns earlier, if that takes it past what stands there -- of the turns the
+    stubs beside it leave, the one that gets furthest -- and else it ends straight,
+    before it. A diagonal shorter than the track is wide is none.
+
+    A straight stub ends on the grid line beside the pin's own: the hair between
+    the two is one diagonal inside the pad, so that the track leaves the pad
+    straight, on the grid."""
+    step = grid_step if grid_step and grid_step > 0 else 0.1
+    ov, dv = grid_vector(frame.out, step), None
+    ahead = Reach(frame.corner, frame.out, clears)
+    turn, best = depth, None
+
+    def cut_back(tip):
+        """(aside, tip) of the last point on TIP's diagonal the diagonal clears to."""
+        d, a = frame.of(tip)
+        run = Reach(frame.at(d - a, 0.0), diagonal, clears)
+        while a >= width - EPS:
+            if run.ok(a * math.sqrt(2)) and tip_ok(tip):
+                return a, tip
+            tip = (round(tip[0] - dv[0], 9), round(tip[1] - dv[1], 9))
+            a = frame.of(tip)[1]
+        return None
+    if aside >= width - EPS:
+        diagonal = ((frame.out[0] + frame.aside[0]) / math.sqrt(2),
+                    (frame.out[1] + frame.aside[1]) / math.sqrt(2))
+        dv = grid_vector(eighth(*diagonal), step)
+        tip = lane_tip(frame, depth, aside, grid_step)
+        d, a = frame.of(tip)
+        turn, by = max(d - a, 0.0), math.hypot(*ov)
+        k = 0
+        while turn - k * by >= -EPS:
+            bend = max(turn - k * by, 0.0)
+            got = cut_back((round(tip[0] - k * ov[0], 9), round(tip[1] - k * ov[1], 9))) \
+                if ahead.ok(bend) else None
+            if got is not None and k == 0:
+                return escape_way(frame, got[1], bend), got[0] >= a - EPS
+            if got is not None and (best is None or got[0] > best[0] + EPS):
+                best = (*got, bend)
+            k += 1
+
+    cut = _straight_end(frame, turn, step if grid_step else 0.0, width, past_pad,
+                        ahead, clears, tip_ok)
+    if best is not None and (cut is None or frame.of(best[1])[0] > frame.of(cut[0])[0] + EPS):
+        return escape_way(frame, best[1], best[2]), False
+    if cut is None:
+        return None, False
+    return escape_way(frame, *cut), aside < width - EPS and frame.of(cut[0])[0] >= depth - step
+
+
+def _straight_end(frame: PinFrame, depth: float, grid_step: float, width: float,
+                  past_pad: float, ahead: Reach, clears, tip_ok
+                  ) -> Optional[Tuple[Point, float]]:
+    """The furthest end of a straight stub, up to DEPTH out, that clears, with the
+    depth its way bends at: on the grid line nearest the pin's own, else on the
+    one on its other side. None where neither has one past the pad."""
+    if not grid_step:
+        n = int(math.ceil(depth / 0.1 - EPS))
+        for k in range(n):
+            d = depth * (1.0 - k / n)
+            if ahead.ok(d) and tip_ok(frame.at(d, 0.0)):
+                return frame.at(d, 0.0), d
+        return None
+    ov = grid_vector(frame.out, grid_step)
+    lines = {}
+    for p in grid_points(frame.at(depth, 0.0), grid_step):
+        d, a = frame.of(p)
+        if abs(a) < grid_step - EPS and d <= depth + grid_step / 2 + EPS:
+            key = (round(abs(a), 6), a < -EPS)
+            if key not in lines or d > lines[key][0]:
+                lines[key] = (d, p)
+    for key in sorted(lines)[:2]:
+        tip = lines[key][1]
+        hair = key[0]
+        # (a track's half width inside the pad's end; a part turned by an angle
+        # between the eight takes its hair past the corner, at the tip)
+        bend = max(-(past_pad + width / 2 + hair), -frame.pad_depth)
+        first = escape_way(frame, frame.at(bend + hair, -hair if key[1] else hair), bend)
+        inside = hair >= EPS and not frame.turned
+        if inside and not all(clears(p, q) for p, q in zip(first, first[1:])):
+            continue
+        run = Reach(first[-1], frame.out, clears) if inside else ahead
+        while True:
+            d, a = frame.of(tip)
+            if d <= -past_pad + EPS:
+                break
+            if inside:
+                ok = run.ok(d - (bend + hair))
+            elif hair < EPS:
+                ok = d <= 0 or run.ok(d)
+            else:
+                ok = d >= hair and run.ok(d - hair) and clears(frame.at(d - hair, 0.0), tip)
+            if ok and tip_ok(tip):
+                return tip, (bend if inside else d if hair < EPS else d - hair)
+            tip = (round(tip[0] - ov[0], 9), round(tip[1] - ov[1], 9))
+    return None

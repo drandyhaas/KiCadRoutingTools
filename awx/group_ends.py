@@ -55,7 +55,7 @@ WALL_CANDS = 10     # (field_walls) the field's vias nearest such a pad asked of
 def walled_on(before, after, refs, bus, prot, balls=False):
     """(the walls' nets of `after`, the rung, ['REF.PAD']): the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads, `after`'s copper the copper near) that the step's own cage test
-    (route_bus._caged_on, at the fab ladder's finest rung: the grade's question, the far one too, on the raster: a
+    (route_bus._caged_on, at the finest a later step draws: the grade's question, the far one too, on the raster: a
     remedy's selection, its lessons' own test the route grid's too) finds walled in on `after` and free on `before`
     (both parsed).
     The walls are the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones. `balls`: the
@@ -90,10 +90,23 @@ def walled_on(before, after, refs, bus, prot, balls=False):
     return ff, rung, [k for k in now if k not in was]
 
 
+def shut_in(before, after, refs, bus, rung):
+    """['REF.PAD']: the balls of the arrays `refs` on no net of `bus` and none that pours that no track of `rung` leads out of their own view on `after`, EVERY net's copper there a
+    wall (route_bus._caged_on), and did on `before` (both parsed)"""
+    import route_bus as rb
+
+    def now(pcb, keys):
+        return rb._caged_on(pcb, keys, {o.net_id for o in [*pcb.segments, *pcb.vias, *(pcb.zones or [])] if o.net_id}, rung, far=False)
+    poured = {z.net_id for z in (after.zones or []) if z.net_id}
+    got = now(after, {r: [p.pad_number for p in ps if p.net_id not in poured] for r, ps in rb._cage_balls(after, refs, bus).items()})
+    was = set(now(before, rb._by_ref(got))) if got else set()
+    return [k for k in got if k not in was]
+
+
 def ways_on(before, after, refs, bus, prot):
     """['REF.PAD'] THE SUPPLY PADS LEFT NO WAY: of the pads later routes must reach beside the arrays `refs` and beneath
     them (route_bus._cage_pads, `after`'s copper the copper near), each a supply pad (route_bus._supply_pad) that reaches no via site and no via of its net
-    on `after` and did on `before` (both parsed; route_bus._ways_closed, at the fab ladder's finest rung). The walls
+    on `after` and did on `before` (both parsed; route_bus._ways_closed, at the finest a later step draws). The walls
     are walled_on's: the bus's nets (`bus`, full names), the protected ones (`prot`) and the poured ones"""
     import route_bus as rb
     bus, prot = set(bus), set(prot)
@@ -217,7 +230,7 @@ def shut_by_escapes(f, pad, sets, refs, held, walls, rung, reach):
 def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
-    (route_bus._caged, at the fab ladder's finest rung) finds walled in on the laid `field` and free on the bare board
+    (route_bus._caged, at the finest a later step draws) finds walled in on the laid `field` and free on the bare board
     `bare` (parsed; its path `bare_path`, its project's protected nets walls as the bus step's grade reads them). The
     walls are the bus's nets (`bus`, full names), the poured nets and the protected -- under an array, the lattice of
     the plane balls' drops, each a via on a site between four balls: two vias a pitch apart leave less room than a
@@ -228,7 +241,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     'sites' -- the fewest of the field's vias of other nets round it (WALL_CANDS nearest within WALL_NEAR, one, else
     WALL_VIAS of them, the nearest first; no bus net's, no locked one) whose sites, left to no other net's drop, free it
     (`what`: their centres) -- the balls dropped there take another site, share a via of their net or are strapped;
-    None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below). A SUPPLY PAD THE FIELD
+    None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below); 'runs' -- a way for its pour (off_pour). A SUPPLY PAD THE FIELD
     LEAVES NO WAY (ways_on: no via site its layer reaches, no via of its net) is None too -- it keeps a place for its own
     via. And each supply island the field's vias cut (island_cuts).
     `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
@@ -252,7 +265,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
         hx, hy = p.size_x / 2, p.size_y / 2
         return math.hypot(max(abs(o.x - p.global_x) - hx, 0.0), max(abs(o.y - p.global_y) - hy, 0.0)) - o.size / 2
 
-    def lessons(k, walls, sites=None):
+    def lessons(k, walls, sites=None, far=True):
         """the pad `k`'s lessons, each as it is asked for: (the pad, the sites of the fewest of the field's vias of
         other nets round it -- `walls`' nets, no bus net's, no locked one -- whose moving frees it, how many were
         asked), the first the fewest and nearest; no set that holds one given before. With `sites`
@@ -279,14 +292,14 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
                 if any(g_ <= gone for g_ in given):
                     continue
                 # (the grade's own question, the far one too)
-                if not rb._caged_on(f, {r: [n]}, walls, rung, near={r: crop}, reach=reach, sites=sites, drop=gone):
+                if not rb._caged_on(f, {r: [n]}, walls, rung, near={r: crop}, reach=reach, sites=sites, drop=gone, far=far):
                     given.append(gone)
                     yield pad, [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_], nc
         yield pad, None, nc
 
-    def lesson(k, walls, sites=None, rest=None):
+    def lesson(k, walls, sites=None, rest=None, far=True):
         """the first of lessons(); `rest` (a list, filled): the lesson given, then those after it as they are asked"""
-        it = lessons(k, walls, sites)
+        it = lessons(k, walls, sites, far)
         pad, hit, nc = next(it)
         if rest is not None and hit:
             rest.append(itertools.chain([hit], (h_ for _p, h_, _n in it if h_)))
@@ -311,6 +324,8 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
                    (k, pad.net_name, 'ball', f'no {WALL_VIAS} of the {nc} vias round its own free it'))
         if every is not None and rest:
             every[k] = rest[0]
+    for k, net_, way in off_pour(bare, f, refs, bus, prot, ff, rung, reach, sites):
+        out.append((k, net_, 'runs', way) if way else (k, net_, 'ball', 'its drop stands on a scrap of its pour, and no way leads across the runs beside it to the rest'))
     # (...AND A PAD THE FIELD'S COPPER, ALL OF IT, WALLS IN, THAT NO MOVE OF A FEW OF ITS OTHER NETS' VIAS FREES: the
     # walls above are the copper no later step moves -- the bus's, the protected nets', the poured nets' -- and the
     # other nets' copper the field laid, their balls' escapes, is a later route's to move. Under an array it is not
@@ -333,6 +348,19 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
                                                f'{nc} vias of other nets round it free it'))
         elif shut_by_escapes(f, pad, (h_ for _p, h_, _n in lessons(k, fa) if h_), refs, ff, fa, rung, reach):
             out.append((k, pad.net_name, 'sites', hit))
+    # (...AND A BALL OR A PIN THAT ALL OF THE FIELD'S COPPER SHUTS IN, in its own view: what stands round it then is not the bus's alone, and the step's grade let it pass as free
+    # once a later step moves another net's escape. No later step did: over twenty-eight finished boards every net left open was one so excused, of seven pads four. Its lesson
+    # is a walled ball's: the sites of the fewest vias round it, whoever's but the bus's, left to no other net's)
+    named = {k_ for k_, *_r in out}
+    for k in shut_in(bare, f, refs, bus, rung):
+        if k in named:
+            continue
+        rest = []
+        pad, hit, nc = lesson(k, fa, None, rest, far=False)
+        out.append((k, pad.net_name, 'sites', hit) if hit else
+                   (k, pad.net_name, 'ball', f'all of the field\'s copper shuts it in, and no {WALL_VIAS} of the {nc} vias round it free it'))
+        if every is not None and rest:
+            every[k] = rest[0]
     # (...AND A SUPPLY PAD THE FIELD LEAVES NO WAY -- no via site its layer reaches, no via of its net: ways_on. Its pour
     # is on another layer and its way to it a via, and the cage test reads the view's edge as a way out: a capacitor's
     # rail pad under an array, the field's inner teeth of three lanes across its one free site, passed every test of
@@ -349,6 +377,47 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     if every is not None:
         every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
     return out + cuts
+
+
+def off_pour(bare, f, refs, bus, prot, fixed, rung, reach, sites):
+    """THE BALLS OF A POURED NET THAT THE FIELD'S RUNS SHUT OFF THEIR POUR: each stands, by its drop, on a scrap of the pour, a piece other than its main one
+    (route_bus.pour_cut), and the step's grade's cage test finds it walled in -- a ground ball's drop on the ground's layer between two runs, the drops above and below it
+    another net's, had no other way either, and its net shipped open. No via at such a cut parts the two pieces; the runs do. Each one's lesson is A WAY FOR ITS POUR: the shortest
+    one from the scrap to the main piece across runs of the bus alone (route_bus.pour_channel) -- one run, straight across --, on which no other net's track may stand in the
+    next round (lattice_array.leave_ways). (`fixed`, `rung`, `reach`, `sites`: the cage test's.) [('REF.PAD', its net, (layer, [(x, y)], how near a track may not come) or None)]"""
+    import route_bus as rb
+    import rules as _rules
+    poured = {z.net_id for z in (f.zones or []) if z.net_id}
+    asked = {r: [p.pad_number for p in ps if p.net_id in poured] for r, ps in rb._cage_balls(f, refs, bus).items()}
+    now = rb._caged_on(f, asked, fixed, rung, reach=reach, sites=sites)
+    if not now:
+        return []
+    fb = {i for i, n in bare.nets.items() if n.name in bus | prot} | {z.net_id for z in (bare.zones or []) if z.net_id}
+    was = set(rb._caged_on(bare, rb._by_ref(now), fb, rung, reach=reach, sites=rb._array_sites(bare, refs)))
+    balls = collections.defaultdict(list)
+    for k in now:
+        if k not in was:
+            r, n = k.split('.', 1)
+            p = next(p_ for p_ in f.footprints[r].pads if p_.pad_number == n)
+            balls[p.net_id].append(p)
+    view, step = rb._pour_view(f, bus, refs)
+    if not balls or view is None:
+        return []
+    off, _pieces = rb.pour_cut(f, balls, view, step, rung)
+    soft = {id(s): f.nets[s.net_id].name for s in f.segments if s.net_id in f.nets and f.nets[s.net_id].name in bus and not s.locked}
+    out = []
+    for p in (p_ for ps in balls.values() for p_ in ps):
+        k = f'{p.component_ref}.{p.pad_number}'
+        if k not in off:
+            continue
+        ch = rb.pour_channel(f, p, fixed, rung, soft, bus, refs=refs, straight=True)
+        ls = {L for _a, _b, L in ch['lines']} if ch else set()
+        way = None
+        if len(ls) == 1:
+            pts = [ch['lines'][0][0]] + [b for _a, b, _L in ch['lines']]
+            way = (ls.pop(), [(round(x, 3), round(y, 3)) for x, y in pts], round(ch['width'] / 2 + rung[2] + _rules.active().fan_track / 2, 4))
+        out.append((k, p.net_name, way))
+    return out
 
 
 def island_cuts(bare, f, bus, apart=None):
@@ -592,6 +661,11 @@ def main():
         if awx_settings.get('TIES_FIRST'):
             with open(awx_settings.get('TIES_FIRST'), encoding='utf-8') as fh_t_:
                 first_ = list(json.load(fh_t_))
+        # (...and THE BALLS THAT LAY'S LANES SHUT IN, let out on their own layer: a via of their own, OWN_VIA, read here for the same reason)
+        own_ = []
+        if awx_settings.get('OWN_VIA'):
+            with open(awx_settings.get('OWN_VIA'), encoding='utf-8') as fh_t_:
+                own_ = list(json.load(fh_t_))
         with awx_settings.given(genv):
             ends_ = {sref} | {d_ for cap in caps.values() for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}
 
@@ -611,7 +685,7 @@ def main():
         import lattice_group as lg_
         # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
         # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
-        rc_ = lg_.solve(cap_dir, board, out, below=any(
+        rc_ = lg_.solve(cap_dir, board, out, own=own_, below=any(
             a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags))
         lane_ways.forget()
         log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')

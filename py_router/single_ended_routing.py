@@ -32,6 +32,7 @@ from connectivity import (
 )
 from obstacle_map import get_same_net_through_hole_positions, same_net_partial_via_spans
 from bresenham_utils import walk_line
+import eight_ways
 from geometry_utils import simplify_path
 from area_clearance import (has_track_minimum as _area_has_track_minimum,
                             narrow_tracks as _area_narrow_tracks, track_minimum_at as _area_track_minimum)
@@ -1848,11 +1849,20 @@ def _hard_terminal_why(entry):
     An entry is ``(segment, raw edge distance, short_by)``: `short_by` is None
     for a physical overlap and the clearance shortfall (mm) for a graze that
     only a narrower terminal could clear under ``--escalation off`` (#1159 --
-    a 0.5 mm gap is not an overlap)."""
-    s, d_raw, short_by = entry
+    a 0.5 mm gap is not an overlap). A fourth item, 'narrowest', says that no
+    width the terminal may have clears it, 'far' that the segment is a line
+    of `raw edge distance` mm nobody looked for (_far_bridge)."""
+    s, d_raw, short_by = entry[:3]
+    if entry[3:] == ('far',):
+        return (f"a straight line of {d_raw:.2f}mm on {s.layer} from the route's end to its "
+                f"terminal, which no search asked for", "it")
     if short_by is None:
-        return (f"terminal copper on {s.layer} would OVERLAP a foreign track/via "
+        return (f"terminal copper on {s.layer} would OVERLAP a foreign track, via or pad "
                 f"(edge dist {d_raw:.3f}mm < floor half-width)", "a short")
+    if entry[3:] == ('narrowest',):
+        return (f"terminal copper on {s.layer} runs {short_by * 1000:.1f}um inside a "
+                f"foreign object's clearance at its narrowest, nearer than the "
+                f"net's own pad or stub stands", "a clearance violation")
     return (f"terminal copper on {s.layer} is {short_by * 1000:.1f}um inside a "
             f"foreign object's or the board edge's clearance and --escalation "
             f"off forbids necking it",
@@ -1979,6 +1989,127 @@ def terminal_graze(segments, term_pts, pcb_data, net_id, config):
     return worst
 
 
+def _bare_points(s, pcb_data, net_id):
+    """The points of terminal segment `s`, 0.02 mm apart, that lie in no pad
+    of its own net on its layer. In such a pad the track adds no copper: what
+    comes near there comes near the pad, where the footprint has it."""
+    from check_drc import point_to_pad_distance
+    from net_queries import expand_pad_layers
+    own = [p for p in (getattr(pcb_data, 'pads_by_net', None) or {}).get(net_id, ())
+           if getattr(p, 'pad_type', '') != 'np_thru_hole'
+           and s.layer in expand_pad_layers(p.layers, [s.layer])]
+    n = max(2, int(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / 0.02) + 1)
+    pts = [(s.start_x + (s.end_x - s.start_x) * i / n,
+            s.start_y + (s.end_y - s.start_y) * i / n) for i in range(n + 1)]
+    return [q for q in pts
+            if not any(point_to_pad_distance(*q, p) <= 1e-9 for p in own)]
+
+
+def _far_from(cell, x, y, coord):
+    """Whether grid cell (gx, gy, ..) stands farther from the exact point
+    (x, y) than the corners of the grid square that holds the point."""
+    gx, gy = coord.to_float(cell[0], cell[1])
+    return math.hypot(gx - x, gy - y) > math.sqrt(2.0) * coord.grid_step + 1e-6
+
+
+def _weld_point(cell, terminal, pcb_data, net_id, coord, layer_names):
+    """Where a path that ends on `cell`, a cell its terminal's copper does not
+    list, is joined: to the `terminal` (x, y, layer) it was sent to, or, where
+    that stands far from the cell and the cell in a pad of the net on its
+    layer, on that pad as it stands there."""
+    from check_drc import point_to_pad_distance
+    from net_queries import expand_pad_layers
+    if not _far_from(cell, terminal[0], terminal[1], coord):
+        return terminal
+    (x, y), layer = coord.to_float(cell[0], cell[1]), layer_names[cell[2]]
+    on = any(getattr(p, 'pad_type', '') != 'np_thru_hole' and layer in expand_pad_layers(p.layers, layer_names)
+             and point_to_pad_distance(x, y, p) <= 1e-9 for p in pcb_data.pads_by_net.get(net_id, ()))
+    return (x, y, layer) if on else terminal
+
+
+def _far_bridge(segments, path, end, coord, exact, pcb_data, net_id, config):
+    """The `hard` entry for the line a converter laid from the END (0 or -1)
+    of `path` to the `exact` point (x, y) of its terminal, where that is no
+    last bit to a point off the grid but a way nobody looked for: the point
+    stands far from the cell, and more than a grid step of the line lies in
+    no pad of the net. None where it is short, or was not laid."""
+    if not exact or not _far_from(path[end], exact[0], exact[1], coord):
+        return None
+    layer, (x, y) = config.layers[path[end][2]], coord.to_float(path[end][0], path[end][1])
+    laid = [s for s in segments if s.layer == layer and _touches_terminal(s, [exact[:2]])]
+    beside = simplify_path(path)[1 if end == 0 else -2] if len(path) > 1 else None
+    if not laid or (beside is not None and beside[2] == path[end][2] and _exact_end_on_terminal_leg(
+            coord.to_float(beside[0], beside[1]), (x, y), exact[:2])):
+        return None
+    line = Segment(start_x=x, start_y=y, end_x=exact[0], end_y=exact[1], width=laid[0].width,
+                   layer=layer, net_id=net_id)
+    if 0.02 * len(_bare_points(line, pcb_data, net_id)) <= coord.grid_step:
+        return None
+    return line, math.hypot(exact[0] - x, exact[1] - y), None, 'far'
+
+
+def _pads_as_checked(s, pcb_data, net_id):
+    """`pcb_data` with those pads near terminal segment `s` that check_drc
+    holds a track of the net to: not an unplated hole's, whose size is a mask
+    opening without copper, and not one that a footprint ties to a pad of
+    the net (net_tie_pad_groups) where `s` touches it on that pad -- a sense
+    pad in the corner of the current pad it is tied to has no other way
+    out."""
+    import copy
+    from check_drc import _net_tie_span_waived, _pad_has_no_copper
+    x, y = (s.start_x + s.end_x) / 2, (s.start_y + s.end_y) / 2
+    reach = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / 2 + _FOREIGN_PAD_WINDOW
+    tied = pcb_data.net_tie_exempt_pad_ids(net_id)
+    board = copy.copy(pcb_data)
+    board.pads_by_net = {nid: [
+        p for p in pads
+        if (getattr(p, 'polygons', None) or max(abs(p.global_x - x), abs(p.global_y - y)) <= reach + p.size_x + p.size_y)
+        and not _pad_has_no_copper(p) and not (id(p) in tied and _net_tie_span_waived(pcb_data, s, net_id, p, 0.0))]
+        for nid, pads in pcb_data.pads_by_net.items()}
+    return board
+
+
+def _bare_pad_dist(s, pcb_data, net_id, need):
+    """RAW distance from terminal segment `s`, where it lies in no pad of its
+    own (_bare_points), to the nearest pad (_pads_as_checked) or unplated hole
+    of another net; where that is `need` or more, some distance no less than
+    it."""
+    line = (s.start_x, s.start_y, s.end_x, s.end_y)
+    d = min(_seg_foreign_pad_dist(pcb_data, net_id, *line, s.layer),
+            _seg_foreign_hole_dist(pcb_data, net_id, *line))
+    if d >= need:
+        return d
+    board = _pads_as_checked(s, pcb_data, net_id)
+    return min((min(_seg_foreign_pad_dist(board, net_id, *q, *q, s.layer),
+                    _seg_foreign_hole_dist(pcb_data, net_id, *q, *q))
+                for q in _bare_points(s, pcb_data, net_id)), default=1e9)
+
+
+def _nearer_than_its_end(s, term_pts, pcb_data, net_id, config, own_l, half):
+    """How far (mm) terminal segment `s`, `half` its width at the narrowest it
+    may have, comes inside the clearance `own_l` of another net's copper
+    where it lies in no pad of its own and nearer than the terminal it
+    starts from stands: 0.0 where it does not. A stub's tip or a pad placed
+    that near is no route's to mend. Asked of the last bit alone, from an
+    exact end off the grid to the grid, both of them in `term_pts`: a leg on
+    the grid is the search's, which has asked the map."""
+    ends, coord = ((s.start_x, s.start_y), (s.end_x, s.end_y)), GridCoord(config.grid_step)
+    if (not all(any(abs(x - tx) < 1e-6 and abs(y - ty) < 1e-6 for tx, ty in term_pts) for x, y in ends)
+            or all(on_grid_point(x, y, *coord.to_grid(x, y), coord) for x, y in ends)):
+        return 0.0
+    nc = getattr(config, 'net_clearances', None) or None
+
+    def short_by(board):
+        def near(x, y):
+            rules = dict(base_clearance=own_l, net_clearances=nc, config=config)
+            return min(_seg_foreign_pad_dist(board, net_id, x, y, x, y, s.layer, **rules),
+                       _seg_foreign_seg_dist(pcb_data, net_id, x, y, x, y, s.layer, **rules))
+        d = min((near(*q) for q in _bare_points(s, pcb_data, net_id)), default=1e9)
+        by = own_l + half - d
+        return 0.0 if by <= NECK_GRAZE_TOL or d >= min(near(*q) for q in ends) - 1e-4 else by
+    return short_by(pcb_data) and short_by(_pads_as_checked(s, pcb_data, net_id))
+
+
 @_queries_copper
 def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=None,
                           area_neck=True):
@@ -1993,17 +2124,21 @@ def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=No
     ~15um) -- OR the board edge, when the terminal is a fanout stub end inside
     the wider route's edge band (#1519; see `_terminal_board_edge_dist`).
     Narrowing the offending terminal segment restores clearance without
-    moving the centreline, so connectivity is preserved; a graze the floor width
-    still can't clear is left for the DRC report. Only segments touching a terminal
+    moving the centreline, so connectivity is preserved. Only segments touching a terminal
     point are considered (the A* body keep-outs already enforce clearance mid-route).
 
     Returns ``(necked, hard)``; each `hard` entry is ``(segment, raw edge
     distance, short_by)`` (see `_hard_terminal_why`). `hard` lists terminal segments whose RAW
-    geometric centreline sits closer than floor/2 to foreign track/via copper:
-    even at the fab-floor width the copper physically OVERLAPS the foreign net
+    geometric centreline sits closer than floor/2 to foreign track or via
+    copper, or, where they lie in no pad of their own, to a foreign pad or
+    hole: even at the fab-floor width the copper physically OVERLAPS the foreign net
     -- a shipped SHORT no neck can fix (ux pf8/pf9: a GND terminal bridge into
     C61 slashed across SDRAM_A2's In1.Cu trunk; the neck took it to the 0.0889
-    floor and the crossing shipped). Callers at route-attempt boundaries treat
+    floor and the crossing shipped). And a last bit, from the exact end to
+    the grid, that the floor width still leaves inside a clearance, nearer
+    than either of its ends stands (_nearer_than_its_end): a graze the terminal has where
+    it stands is left for the DRC report. Both are necked all the same, for a
+    caller that reads no `hard`. Callers at route-attempt boundaries treat
     a non-empty `hard` as route failure -- an honest failure beats a shipped
     short -- while clearance-only grazes stay in the neck regime. The hard test
     uses RAW distances (no #436 class excess, no #326 pad-override adjustment):
@@ -2049,7 +2184,7 @@ def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=No
             s_floor = max(min(floor, _joined_track_width(pcb_data, net_id, s,
                                                          term_pts, segments)),
                           _area_track_minimum(config, s))
-            # Hard test BEFORE necking, on the RAW track/via distance: a
+            # Hard test BEFORE necking, on the RAW distance: a
             # centreline within floor/2 of a foreign copper EDGE overlaps it
             # at any emittable width -- a physical short, not a graze.
             d_raw = min(_seg_foreign_seg_dist(pcb_data, net_id, s.start_x,
@@ -2058,6 +2193,14 @@ def _neck_terminal_grazes(segments, term_pts, pcb_data, net_id, config, floor=No
             if d_raw < s_floor / 2.0 - 1e-6:
                 hard.append((s, d_raw, None))
                 continue
+            d_pad = _bare_pad_dist(s, pcb_data, net_id, s_floor / 2.0 - 1e-6)
+            if d_pad < s_floor / 2.0 - 1e-6:
+                hard.append((s, d_pad, None))
+            elif own_l + s_floor / 2.0 - d > NECK_GRAZE_TOL:
+                inside = _nearer_than_its_end(s, term_pts, pcb_data, net_id, config,
+                                              own_l, s_floor / 2.0)
+                if inside:
+                    hard.append((s, min(d_raw, d_pad), inside, 'narrowest'))
             new_w = max(s_floor, 2.0 * allowed_half)
             if new_w < s.width - 1e-9:
                 # --escalation off: a graze that only a narrower terminal can
@@ -2084,7 +2227,8 @@ def _neck_route_terminal_grazes(segments, path, coord, start_original, end_origi
     a grazing terminal to full/base width, undoing the neck (issue #212).
 
     Returns the `hard` list from _neck_terminal_grazes: terminal copper that
-    physically OVERLAPS a foreign track/via even at the fab floor. Callers must
+    physically OVERLAPS a foreign track, via or pad even at the fab floor, and
+    before it the lines to a far terminal (_far_bridge). Callers must
     treat a non-empty return as edge/route FAILURE (shipped-short class, ux
     pf9) -- the neck alone cannot fix a crossing."""
     if pcb_data is None or not path:
@@ -2097,7 +2241,9 @@ def _neck_route_terminal_grazes(segments, path, coord, start_original, end_origi
         term_pts.append((end_original[0], end_original[1]))
     _necked, _hard = _neck_terminal_grazes(segments, term_pts, pcb_data,
                                            net_id, config)
-    return _hard
+    far = [_far_bridge(segments, path, end, coord, exact, pcb_data, net_id, config)
+           for end, exact in ((0, start_original), (-1, end_original))]
+    return [h for h in far if h] + _hard
 
 
 def _exact_end_on_terminal_leg(n, f, o, tol=1e-6):
@@ -2113,9 +2259,9 @@ def _exact_end_on_terminal_leg(n, f, o, tol=1e-6):
     return abs((o[0] - n[0]) * dy - (o[1] - n[1]) * dx) / math.sqrt(L2) <= tol
 
 
-def _straight_where_no_neck_may(exact, cell, beyond, layer, pcb_data, net_id, config):
-    """Whether a terminal leg runs from its EXACT end straight to the point
-    `beyond` its grid `cell`, the cell left out: over the cell it comes inside
+def _straight_where_no_neck_may(way, cell, layer, pcb_data, net_id, config):
+    """Whether a terminal leg runs its `way` [(x, y), ..] from its exact end to the point
+    beyond its grid `cell`, the cell left out: over the cell it comes inside
     the clearance of what stands beside it, the neck that clears it
     (`_neck_terminal_grazes`) is narrower than the track_width minimum of the
     rule area there, and the straight leg keeps the clearance at that minimum,
@@ -2126,6 +2272,7 @@ def _straight_where_no_neck_may(exact, cell, beyond, layer, pcb_data, net_id, co
         return False
     from net_queries import kicad_grades_shortfall
     w = config.get_net_track_width(net_id, layer)
+    exact, beyond = way[0], way[-1]
 
     def piece(a, b):
         """(how far a piece from a to b comes inside the clearance, drawn as the area has it; the area's minimum there; its width)"""
@@ -2137,7 +2284,7 @@ def _straight_where_no_neck_may(exact, cell, beyond, layer, pcb_data, net_id, co
     # (the width _neck_terminal_grazes would take it to)
     if not any(by > NECK_GRAZE_TOL and wide - 2.0 * by - 2e-4 < low - 1e-9 for by, low, wide in over):
         return False
-    return not kicad_grades_shortfall(piece(exact, beyond)[0])
+    return not any(kicad_grades_shortfall(piece(a, b)[0]) for a, b in zip(way, way[1:]))
 
 
 def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
@@ -2156,7 +2303,11 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     runs through), where the stub would only double back along the leg.
 
     ...and a terminal whose grid cell stands inside the clearance of other
-    copper that no neck may clear there (_straight_where_no_neck_may)."""
+    copper that no neck may clear there (_straight_where_no_neck_may).
+
+    The leg to the exact end runs at multiples of 45 degrees unless it is no
+    longer than a grid step: its corner goes into PATH and PTS beside the end
+    (PATH's cell there names the layer alone)."""
     if original is None or len(path) < 2:
         return False
     if path[term_idx][2] != path[neighbor_idx][2]:
@@ -2178,14 +2329,24 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     # on this layer (the base, with the foreign class excess folded per pad).
     _base, _ncl = _pair_floor(config, net_id, ol)
     margin = _base + config.get_net_track_width(net_id, ol) / 2.0
+    def lay(way):
+        """the terminal leg along WAY (the exact end's last point to the neighbour), its corner into the path"""
+        pts[term_idx] = (ox, oy)
+        for corner in way[1:-1]:
+            at = max(term_idx, neighbor_idx)
+            path.insert(at, path[term_idx])
+            pts.insert(at, corner)
+        return True
+
+    ways = ([[(ox, oy), pts[neighbor_idx]]] if math.dist((ox, oy), pts[neighbor_idx]) <= config.grid_step
+            else eight_ways.ways((ox, oy), pts[neighbor_idx]))
     if _pt_foreign_pad_dist(pcb_data, net_id, fx, fy, ol,
                             base_clearance=_base,
                             net_clearances=_ncl, config=config) >= margin:
-        if not _straight_where_no_neck_may((ox, oy), (fx, fy), pts[neighbor_idx], ol,
-                                           pcb_data, net_id, config):
-            return False  # grid cell already clear -> nothing to fix
-        pts[term_idx] = (ox, oy)
-        return True
+        for way in ways:
+            if _straight_where_no_neck_may(way, (fx, fy), ol, pcb_data, net_id, config):
+                return lay(way)
+        return False  # grid cell already clear -> nothing to fix
     if _pt_foreign_pad_dist(pcb_data, net_id, ox, oy, ol,
                             base_clearance=_base,
                             net_clearances=_ncl, config=config) < margin:
@@ -2199,12 +2360,13 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     # caller's short connecting stub run out to the exact point instead.
     if math.hypot(nx - fx, ny - fy) > 1.5 * config.grid_step:
         return False  # long terminal segment -> keep grid end + short stub
-    if _seg_foreign_pad_dist(pcb_data, net_id, ox, oy, nx, ny, ol,
-                             base_clearance=_base,
-                             net_clearances=_ncl, config=config) < margin - 1e-6:
-        return False  # merged terminal segment would graze -> keep grid + stub
-    pts[term_idx] = (ox, oy)
-    return True
+    for way in ways:
+        if all(_seg_foreign_pad_dist(pcb_data, net_id, *a, *b, ol,
+                                     base_clearance=_base,
+                                     net_clearances=_ncl, config=config) >= margin - 1e-6
+               for a, b in zip(way, way[1:])):
+            return lay(way)
+    return False  # merged terminal segment would graze -> keep grid + stub
 
 
 def print_route_stats(stats: dict, print_prefix: str = "  "):
@@ -3977,6 +4139,8 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
         term_pts.append((end_original[0], end_original[1]))
     _necked157, _hard157 = _neck_terminal_grazes(new_segments, term_pts,
                                                  pcb_data, net_id, config)
+    _hard157 = [h for h in (_far_bridge(new_segments, path, end, coord, exact, pcb_data, net_id, config)
+                            for end, exact in ((0, start_original), (-1, end_original))) if h] + _hard157
     # #589: a plan probe's result is a hint, never shipped copper -- its
     # terminals legitimately overlap future nets' stubs (the probe map
     # excluded them), so the short gate must not veto the prediction.
@@ -4782,7 +4946,7 @@ def _pad_via_conflict_cells(pcb_data, pad, config, coord, layer_names):
     return cells
 
 
-def _net_pad_near(pcb_data, net_id, cells, coord):
+def _net_pad_near(pcb_data, net_id, cells, coord, layer_names):
     """The net's SMD pad that one of the grid `cells` sits inside (a boxed
     endpoint), or None. Tight in-pad test so a tap source on a mid-trace point
     (not a pad) returns None and never gets a spurious via.
@@ -4793,20 +4957,29 @@ def _net_pad_near(pcb_data, net_id, cells, coord):
     so the #189 via-in-pad unblock silently never fired for a pad the
     placement machinery could in fact tap (a hand-routed 0.45/0.2 via-in-pad
     connects it trivially)."""
-    pads = _net_pads_near(pcb_data, net_id, cells, coord)
+    pads = _net_pads_near(pcb_data, net_id, cells, coord, layer_names)
     return pads[0] if pads else None
 
 
-def _net_pads_near(pcb_data, net_id, cells, coord):
+def _net_pads_near(pcb_data, net_id, cells, coord, layer_names):
     """All of the net's SMD pads that some grid cell in `cells` sits inside,
-    nearest-first. The via-in-pad second rung iterates these: the closest pad
+    on a layer the pad has copper on, nearest-first. The via-in-pad second rung iterates these: the closest pad
     (e.g. a cap pad crowded by its neighbours) may refuse a via while another
-    endpoint pad of the same side (ottercast C69.1) accepts one."""
+    endpoint pad of the same side (ottercast C69.1) accepts one.
+
+    A cell of a side's own pour may lie UNDER a pad on another layer, and that
+    pad is not the side's: it can be the pad the route comes from. Taken for
+    the side's boxed pad, a via in it was an arrival, and the route a hop
+    inside the pad it had started in, joined to the far side by a straight
+    line across whatever stood between."""
+    from net_queries import expand_pad_layers
     found = {}
+    pads = [(p, set(expand_pad_layers(p.layers, layer_names)))
+            for p in pcb_data.pads_by_net.get(net_id, []) if not getattr(p, 'drill', 0)]
     for cell in cells:
         x, y = coord.to_float(cell[0], cell[1])
-        for p in pcb_data.pads_by_net.get(net_id, []):
-            if getattr(p, 'drill', 0):
+        for p, on in pads:
+            if layer_names[cell[2]] not in on:
                 continue
             if (abs(p.global_x - x) <= p.size_x / 2 + 0.05 and
                     abs(p.global_y - y) <= p.size_y / 2 + 0.05):
@@ -4982,7 +5155,7 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
         new_sources, new_targets = sources, targets
         # backward probe (from targets) exhausted -> the TARGET pad is boxed
         if bwd_i and bwd_i < lim:
-            pad = _net_pad_near(pcb_data, net_id, targets, coord)
+            pad = _net_pad_near(pcb_data, net_id, targets, coord, layer_names)
             if _dbg:
                 print(f"      UNBLOCK: bwd stuck ({bwd_i}<{lim}), target pad="
                       f"{pad.component_ref}.{pad.pad_number}" if pad else
@@ -5000,7 +5173,7 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
                 placed.append((via, vgx, vgy, pli, pad, stub_segs))
         # forward probe (from sources) exhausted -> the SOURCE pad is boxed
         if fwd_i and fwd_i < lim:
-            pad = _net_pad_near(pcb_data, net_id, sources, coord)
+            pad = _net_pad_near(pcb_data, net_id, sources, coord, layer_names)
             r = (_place_shrunk_via_in_pad(pad, obstacles, config, pcb_data, net_id, coord, layer_names,
                                           pending_vias=_pending_now(pending_vias, placed))
                  if pad is not None else None)
@@ -5045,7 +5218,7 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
             else:
                 side_cells = None
             if side_cells is not None:
-                for pad2 in _net_pads_near(pcb_data, net_id, side_cells, coord):
+                for pad2 in _net_pads_near(pcb_data, net_id, side_cells, coord, layer_names):
                     r2 = _place_shrunk_via_in_pad(pad2, obstacles, config, pcb_data,
                                                   net_id, coord, layer_names,
                                                   pending_vias=_pending_now(pending_vias, placed))
@@ -7230,6 +7403,8 @@ def _route_multipoint_main_impl(
                                             layer_names) or _start_orig
             _end_orig = _unblock_via_weld(path[-1], pad_b[2], main_unblock_vias, main_unblock_segments, coord,
                                           layer_names) or _end_orig
+        _start_orig = _weld_point(path[0], _start_orig, pcb_data, net_id, coord, layer_names)
+        _end_orig = _weld_point(path[-1], _end_orig, pcb_data, net_id, coord, layer_names)
     # Barrel-in-fill completion (#562), Phase-1 parity with the tap edges.
     path, _fill_end = _trim_after_fill_via(path, coord, layer_names,
                                            pcb_data, net_id)
@@ -8248,7 +8423,8 @@ def _route_multipoint_taps_impl(
             end_original = (_ex, _ey, path_end_layer)
         else:
             end_original = (_unblock_via_weld(path[-1], tgt_pad[2], unblock_vias, unblock_segments, coord, layer_names)
-                            or (tgt_x, tgt_y, _tap_target_layer(tgt_pad, layer_names, path_end_layer)))
+                            or _weld_point(path[-1], (tgt_x, tgt_y, _tap_target_layer(tgt_pad, layer_names, path_end_layer)),
+                                           pcb_data, net_id, coord, layer_names))
         # Barrel-in-fill completion (#562): the edge is done at the first via
         # piercing the landing region -- truncate the tail before emission.
         path, _fill_end = _trim_after_fill_via(path, coord, layer_names,
@@ -8270,7 +8446,7 @@ def _route_multipoint_taps_impl(
         # passes rebuild widths and would otherwise restore a grazing terminal leg to
         # base/power width, undoing the graze-neck applied during conversion.
         _hard_tap = _neck_route_terminal_grazes(segments, path, coord,
-                                                (tap_x, tap_y), (tgt_x, tgt_y),
+                                                (tap_x, tap_y), end_original[:2],
                                                 pcb_data, net_id, ecfg)
         # ...and the keep-out backstop (#1777), failed the same way.
         _ko_tap = None if _hard_tap else _route_keepout_refusal(
