@@ -6148,6 +6148,67 @@ def _walls(crop, fixed, own, immutable, sites=None):
 WALL_NEAR = 1.6         # mm from a ball: copper this near is a candidate wall of it (two pitches of a 0.8 mm array)
 
 
+def _nets_near(segs, vias, copper):
+    """THE NETS WHOSE COPPER `segs`, `vias` STANDS NEAR A PAD'S WAY OUT (walls_made's: the copper a remedy moved): near(p) -> {net id: how near} of
+    those within WALL_NEAR of pad `p`'s way out, its own net's left out, in the order their pieces are come to. `copper`: every segment of the board.
+    THE WAY OUT: the places the pad leaves by -- itself, and the ends of the copper that runs on from it, its escape's stub, piece by piece (its
+    via stands on one of them), within the cage's view of it. What walls a ball in stands across the END of its way out: a ball in an array's
+    second row leaves by a stub two pitches long, lanes across that end were past WALL_NEAR of the pad, the ball was not asked about, and it
+    shipped walled in.
+    ASKED OF ALL PIECES AT ONCE, by arrays, and the distance taken only to those whose box is near: each pad's way out held against each piece of a
+    large bus, one after the other, was a quarter of what laying its lanes took"""
+    import numpy as np
+    col = lambda items, *names: (np.array([getattr(o, k) for o in items], dtype=float) for k in names)        # noqa: E731
+    sx, sy, ex, ey = col(segs, 'start_x', 'start_y', 'end_x', 'end_y')
+    vx, vy = col(vias, 'x', 'y')
+    wide, high = WALL_NEAR + np.abs(ex - sx), WALL_NEAR + np.abs(ey - sy)
+    by_net, ends_of = collections.defaultdict(list), {}
+    for s in copper:
+        by_net[s.net_id].append(s)
+
+    def way_out(p):
+        pts, r0 = [(p.global_x, p.global_y)], max(p.size_x, p.size_y) / 2
+        own = by_net.get(p.net_id) if p.net_id else None
+        if not own:
+            return pts
+        if p.net_id not in ends_of:
+            ends_of[p.net_id] = np.array([(s.start_x, s.start_y, s.end_x, s.end_y) for s in own], dtype=float)
+        seen = (np.abs(ends_of[p.net_id] - (p.global_x, p.global_y, p.global_x, p.global_y)) < CAGE_VIEW).all(axis=1)
+        left = [own[i] for i in np.flatnonzero(seen)]
+        grew = True
+        while grew and left:
+            grew = False
+            for s in list(left):
+                ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
+                if any(math.hypot(q[0] - e[0], q[1] - e[1]) <= (r0 if i == 0 else 1e-3)
+                       for i, q in enumerate(pts) for e in ends):
+                    pts += ends
+                    left.remove(s)
+                    grew = True
+        return pts
+
+    def dist(q, s):
+        ax, ay, dx, dy = s.start_x, s.start_y, s.end_x - s.start_x, s.end_y - s.start_y
+        L = dx * dx + dy * dy
+        t = 0.0 if L == 0 else max(0.0, min(1.0, ((q[0] - ax) * dx + (q[1] - ay) * dy) / L))
+        return math.hypot(q[0] - ax - t * dx, q[1] - ay - t * dy)
+
+    def near(p):
+        d = {}
+        for q in dict.fromkeys(way_out(p)):
+            for i in np.flatnonzero((np.abs(sx - q[0]) < wide) & (np.abs(sy - q[1]) < high)):
+                x, n = dist(q, segs[i]), segs[i].net_id
+                if x < WALL_NEAR and x < d.get(n, 9e9):
+                    d[n] = x
+            # (the box a hair wider than WALL_NEAR: the distance decides)
+            for i in np.flatnonzero((np.abs(vx - q[0]) < WALL_NEAR + 1e-6) & (np.abs(vy - q[1]) < WALL_NEAR + 1e-6)):
+                x, n = math.hypot(vias[i].x - q[0], vias[i].y - q[1]), vias[i].net_id
+                if x < WALL_NEAR and x < d.get(n, 9e9):
+                    d[n] = x
+        return {n: x for n, x in d.items() if n != p.net_id}
+    return near
+
+
 def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=False, grid=True, pour=False,
                cut=None):
     """{'REF.PAD': [net]} the balls of `refs` on no bus net (`bus`, full names) that the board `after` walls in and
@@ -6178,53 +6239,7 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
     segs = [s for s in b_out.segments if s.net_id in mv]
     vias = [v for v in b_out.vias if v.net_id in mv]
 
-    def dist(q, s):
-        ax, ay, dx, dy = s.start_x, s.start_y, s.end_x - s.start_x, s.end_y - s.start_y
-        L = dx * dx + dy * dy
-        t = 0.0 if L == 0 else max(0.0, min(1.0, ((q[0] - ax) * dx + (q[1] - ay) * dy) / L))
-        return math.hypot(q[0] - ax - t * dx, q[1] - ay - t * dy)
-
-    own_net = collections.defaultdict(list)
-    for s in b_out.segments:
-        own_net[s.net_id].append(s)
-
-    def way_out(p):
-        """the places ball `p` leaves by: its pad, and the ends of the copper that runs on from it -- its escape's
-        stub, piece by piece (its via stands on one of them) -- within the cage's view of it. What walls a ball in
-        stands across the END of its way out: a ball in an array's second row leaves by a stub two pitches long,
-        lanes across that end were past WALL_NEAR of the pad, the ball was not asked about, and it shipped walled
-        in"""
-        pts, r0 = [(p.global_x, p.global_y)], max(p.size_x, p.size_y) / 2
-        left = [s for s in own_net.get(p.net_id, ()) if p.net_id
-                and max(abs(s.start_x - p.global_x), abs(s.start_y - p.global_y),
-                        abs(s.end_x - p.global_x), abs(s.end_y - p.global_y)) < CAGE_VIEW]
-        grew = True
-        while grew and left:
-            grew = False
-            for s in list(left):
-                ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
-                if any(math.hypot(q[0] - e[0], q[1] - e[1]) <= (r0 if i == 0 else 1e-3)
-                       for i, q in enumerate(pts) for e in ends):
-                    pts += ends
-                    left.remove(s)
-                    grew = True
-        return pts
-
-    def near_nets(p):
-        """{net id: distance} of the moved nets' copper within WALL_NEAR of ball `p`'s way out (way_out)"""
-        d = {}
-        for q in way_out(p):
-            for s in segs:
-                if abs(s.start_x - q[0]) < WALL_NEAR + abs(s.end_x - s.start_x) and \
-                        abs(s.start_y - q[1]) < WALL_NEAR + abs(s.end_y - s.start_y):
-                    x = dist(q, s)
-                    if x < WALL_NEAR and x < d.get(s.net_id, 9e9):
-                        d[s.net_id] = x
-            for v in vias:
-                x = math.hypot(v.x - q[0], v.y - q[1])
-                if x < WALL_NEAR and x < d.get(v.net_id, 9e9):
-                    d[v.net_id] = x
-        return {k: x for k, x in d.items() if k != p.net_id}
+    near_nets = _nets_near(segs, vias, b_out.segments)
     fixed = _fixed_nets(b_out, after, bus)
     asked_ = dict(_cage_balls(b_out, refs, bus))
     pads_ = {}
