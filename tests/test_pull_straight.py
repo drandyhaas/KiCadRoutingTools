@@ -24,7 +24,8 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 8. autoroute's grade of the straight board: a net that only our model of a pour sees open, KiCad's fill does not, and the board
    before did not have open, is joined; one that KiCad sees open too is open, and so is any without a KiCad to ask. Each step
    on the finished board asks so (the supplies poured, the tracks pulled straight, the power tracks drawn wide, the ground
-   poured), and its board ships; the passes of the router do not ask.
+   poured), and its board ships; the passes of the router do not ask;
+9. on a board that the chain moved into a frame of its own no corner stands on a round coordinate: its tracks are pulled the same.
 """
 import json
 import math
@@ -138,6 +139,14 @@ def main():
         check('5. nothing but tracks changes', [l for l in rest(done) if l.strip()] == [l for l in (new[:k] + ')').split('\n') if '(segment' not in l and l.strip()])
         again, said = step(out, os.path.join(td, 'again.kicad_pcb'), '--given', given)
         check('5. asked again, it changes nothing', ways_of(again) == now and 'in 1 round(s)' in said, said[-300:])
+        moved = [f[:-len('.kicad_pcb')] + '_moved.kicad_pcb' for f in (done, given)]
+        for f, to in zip((done, given), moved):
+            r = subprocess.run([sys.executable, tool('board_frame.py'), f, to, '--shift', '-0.04086', '0.02223'], capture_output=True, text=True)
+            check('9. the board moves', r.returncode == 0 and 'shifted by' in r.stdout, (r.stdout + r.stderr)[-300:])
+        off, _said = step(moved[0], os.path.join(td, 'off.kicad_pcb'), '--given', moved[1])
+        off = {n: (w[0], round(w[1], 3)) for n, w in ways_of(off).items()}
+        check('9. moved off round coordinates, every track is pulled as it is on them', off == {n: (w[0], round(w[1], 3)) for n, w in now.items()},
+              f'{[(n, off[n], now[n][:2]) for n in now if off[n] != (now[n][0], round(now[n][1], 3))]}')
         import autoroute as AP
         old = {'open': 1, 'drc': 0}
         for why, made, grade, want in (

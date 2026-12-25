@@ -309,7 +309,7 @@ def pulled(stretch, asks):
             return False
         return may_lie(poly[max(a - 1, 0):a] + points + poly[b + 1:b + 2], poly[max(a - 1, 0):b + 2]) is not None
     now, legs = [(q, k) for k, q in enumerate(line)], None
-    for a, (b, points, _mm) in sorted(octolinear_ways(line, lies).items()):
+    for a, (b, points, _mm) in sorted(octolinear_ways(line, lies, to_the_nm=True).items()):
         # (asked piece by piece above, each beside the line as it was: now beside the ways already taken)
         x, y = (next(k for k, q in enumerate(now) if q[1] == c) for c in (a, b))
         new = now[:x + 1] + [(q, None) for q in points[1:-1]] + now[y:]
@@ -415,7 +415,7 @@ def pull(pcb, board, given=None):
     while rounds < ROUNDS:
         _n, _nets, _gone, _new, said = smooth_octolinear_chains(
             laid, pcb, nets, clearance=config.clearance, keep_input_copper=True, net_clearances=config.net_clearances,
-            board_edge_clearance=config.board_edge_clearance, config=config)
+            board_edge_clearance=config.board_edge_clearance, config=config, to_the_nm=True)
         rounds += 1
         spans += said['spans']
         together = pull_pairs(pcb, config, pairs, beside)
