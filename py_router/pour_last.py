@@ -56,7 +56,7 @@ SPOKE_REACH = 1.0
 #: mm the pour stays from a contact finger, sideways the finger beside it: the gaps between two are closed
 FINGER_RIM = 0.5
 
-#: mm a drawing of the mask is grown by to reach the pads it opens
+#: mm a pour stays from what is drawn in the mask with another net's copper in it
 MASK_PAD_RIM = 0.05
 
 #: Cut-outs nearer than this (mm) are one: the ground between two balls of an array joins nothing on a finished board
@@ -109,6 +109,32 @@ def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
         else:
             cut.append((o.pad, need))
     return kept, cut
+
+
+def mask_cutouts(opened):
+    """[shape] of the cut-outs round the pads OPENED (mask_needs')"""
+    from geometry_utils import grow_shape, pad_copper_shape, shape_geom
+    # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
+    return [shape_geom(*grow_shape(*pad_copper_shape(p), m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m))) for p, m in opened]
+
+
+def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0):
+    """([(outline, [cut-out])], the clearance it keeps): the pour OUTLINE of NET_ID that stands on the outer LAYER while the
+    board is routed, kept out of the openings of other nets' pads in the solder mask by the rule a pour laid last keeps
+    (mask_needs). The gap between two cut-outs stays pour: it is a way of the net. Where they part the outline, each piece
+    with a pad of the net in it, or, with a pad in none, the largest"""
+    from shapely.geometry import MultiPoint, Polygon
+    from shapely.ops import unary_union
+    from paste_apertures import pad_on_copper_side
+    keep, opened = mask_needs(pcb, layer, net_id, clearance, to_mask) if layer in ('F.Cu', 'B.Cu') else (clearance, [])
+    if not opened:
+        return [(outline, [])], keep
+    left = Polygon(outline).buffer(0).difference(unary_union(mask_cutouts(opened)))
+    stands = MultiPoint([(p.global_x, p.global_y) for p in pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, layer)])
+    parts = [g for g in getattr(left, 'geoms', [left]) if not g.is_empty]
+    ring = lambda r: [(round(x, 4), round(y, 4)) for x, y in list(r.coords)[:-1]]        # noqa: E731
+    return [(ring(g.exterior), [ring(r) for r in g.interiors])
+            for g in [g for g in parts if g.intersects(stands)] or [max(parts, key=lambda g: g.area)]], keep
 
 
 def printed_antennas(pcb):
@@ -190,15 +216,20 @@ def bared_drawings(pcb, layer):
     from shapely import STRtree
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
-    from mask_artwork import board_mask_artwork
+    from mask_artwork import extract_mask_artwork
     from paste_apertures import pad_on_copper_side
-    from route_planes import _pad_copper_shape, _shape_geom
-    # (each comes with the pads it opens cut out of it: closed again)
-    drawn = [Polygon(Polygon(a['polygon'], a['holes']).buffer(MASK_PAD_RIM, join_style=2).exterior)
-             for a in board_mask_artwork(pcb) if layer in a['layers']]
+    from geometry_utils import pad_copper_shape, shape_geom
+    path = getattr(pcb, 'source_path', '') or ''
+    if not os.path.isfile(path):
+        return []
+    # (as it is drawn: what a router keeps out of, board_mask_artwork, has the pads it opens cut out of it, and half a mm
+    # round them, where a pour has its clearance and no more)
+    with open(path, encoding='utf-8') as f:
+        drawn = [Polygon(a['polygon'], a['holes']).buffer(MASK_PAD_RIM, join_style=2)
+                 for a in extract_mask_artwork(f.read()) if layer in a['layers']]
     if not drawn:
         return []
-    copper = [(i, _shape_geom(*_pad_copper_shape(p))) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]
+    copper = [(i, shape_geom(*pad_copper_shape(p))) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]
     copper += [(s.net_id, LineString([(s.start_x, s.start_y), (s.end_x, s.end_y)]).buffer(s.width / 2)) for s in pcb.segments
                if s.layer == layer and not s.graphic]
     copper += [(v.net_id, Point(v.x, v.y).buffer(v.size / 2)) for v in pcb.vias if via_on_layer(v, layer)]
@@ -225,12 +256,10 @@ class KeepOff:
         """(the clearance a pour of NET_ID on LAYER keeps, CLEARANCE its own, [shape] it stays out of, [shape] round the
         tracks of declared impedance)"""
         from shapely.geometry import Polygon
-        from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
         keep, off = clearance, list(self.everywhere)
         if layer in ('F.Cu', 'B.Cu'):
             keep, opened = mask_needs(self.pcb, layer, net_id, clearance, self.to_mask)
-            # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
-            off += [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m))) for p, m in opened]
+            off += mask_cutouts(opened)
             if layer not in self.bared:
                 self.bared[layer] = bared_drawings(self.pcb, layer)
             off += [d for d, nets in self.bared[layer] if nets - {net_id}]
@@ -258,7 +287,7 @@ def ground_zones(pcb, net_name, board=''):
     from geometry_utils import via_on_layer
     from kicad_parser import pour_zones
     from paste_apertures import pad_on_copper_side
-    from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
+    from geometry_utils import grow_shape, pad_copper_shape, shape_geom
     net_id = next((i for i, n in pcb.nets.items() if n.name == net_name), None)
     box = pcb.board_info.board_bounds
     if not net_id or not box:
@@ -278,7 +307,7 @@ def ground_zones(pcb, net_name, board=''):
         stands = MultiPoint([(p.global_x, p.global_y) for p in pads if p.zone_connection != 'thermal']
                             + [(v.x, v.y) for v in pcb.vias if v.net_id == net_id and via_on_layer(v, layer)])
         keep, off, beside = keep_off.on(layer, net_id, clearance)
-        cut = unary_union(off + [_shape_geom(*_grow_shape(*_pad_copper_shape(p), SPOKE_REACH)) for p in spokes])
+        cut = unary_union(off + [shape_geom(*grow_shape(*pad_copper_shape(p), SPOKE_REACH)) for p in spokes])
         # (the ground between two such tracks is what a coplanar one is sized for: their cut-outs are not run together)
         left = sheet.difference(unary_union([cut, cut.buffer(CUTOUT_GAP / 2).buffer(-CUTOUT_GAP / 2), *beside]))
         for part in getattr(left, 'geoms', [left]):

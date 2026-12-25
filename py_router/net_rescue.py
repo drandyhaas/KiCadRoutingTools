@@ -452,14 +452,14 @@ def _net_component_info(pcb_data, net_id):
 
 def _gap_tries(parts):
     """The gap tries a net in `parts` parts is given: RESCUE_MAX_EDGES_PER_NET,
-    or with KICAD_RESCUE_TRIES_BY_PARTS=1 a count of the net's own, 2(k-1)
+    or in a run that plans its nets together (KICAD_PLAN_TOGETHER) a count of the net's own, 2(k-1)
     for k parts -- each part but the main one joined once, and each asked
     once in vain. The fixed bound stops a 16-part rail at 8 parts with every
     try a join. 2(k-1) is never fewer than 8 from 5 parts up, and below 5
     parts the tries end by themselves first: between two joins each part is
     asked at most once (a gap that failed is not asked again), so a net of k
     parts is asked at most k(k-1)/2 times."""
-    if env_knobs.RESCUE_TRIES_BY_PARTS:
+    if env_knobs.RESCUE_BY_PARTS:
         return 2 * (parts - 1)
     return defaults.RESCUE_MAX_EDGES_PER_NET
 
@@ -790,6 +790,7 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
     another board object -- or another rung's, at a different via size -- would
     answer for the wrong map on a cache hit.)"""
     from collections import OrderedDict
+    from obstacle_cache import open_overlaid_cells, overlaid_cells
     from obstacle_map import build_base_obstacle_map
 
     cache = getattr(parent_pcb, '_rescue_map_cache', None)
@@ -810,7 +811,8 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
                                                net_clearances=net_clearances)
         entry = (pristine,
                  (getattr(board, '_graphic_own_pad_lift', None) or {}).get(net_id),
-                 (getattr(board, '_graphic_own_pad_via_lift', None) or {}).get(net_id))
+                 (getattr(board, '_graphic_own_pad_via_lift', None) or {}).get(net_id),
+                 overlaid_cells(pristine, board, net_id, cfg, {}))
         # Stale-epoch entries can never hit again; drop them first, then LRU.
         for k in [k for k in cache if k[2] != epoch]:
             del cache[k]
@@ -819,13 +821,14 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
             cache.popitem(last=False)
     else:
         cache.move_to_end(key)
-    pristine, _op_cells, _op_vias = entry
+    pristine, _op_cells, _op_vias, _on_pads = entry
     obstacles = pristine.clone_fresh()
     # No restore: the clone is this attempt's own map and is discarded with it.
     if _op_cells is not None and len(_op_cells):
         obstacles.remove_blocked_cell_spans_batch(_op_cells)
     if _op_vias is not None and len(_op_vias):
         obstacles.remove_blocked_via_spans_batch(_op_vias)
+    open_overlaid_cells(obstacles, _on_pads)
     return obstacles
 
 
@@ -2400,15 +2403,16 @@ def _replan(pcb_data, config, nets, net_clearances, taps=()):
     if taps:
         # (a pad on a layer its net pours on is left to that pour unless it is named)
         pads = {t['tap'].rpartition(' at ')[2].split(' ')[0].rpartition('.') for t in taps}
-        kw = dict(taps=PT.tap_nets(pcb_data, poured, max(1, env_knobs.PLAN_TAPS), pieces=env_knobs.PLAN_TAPS_CUT >= 3),
+        kw = dict(taps=PT.tap_nets(pcb_data, poured, pieces=True),
                   tap_pads={(ref, num) for ref, _dot, num in pads})
     base = PT.plan_base(pcb_data, config, list(nets) + poured, net_clearances)
     small, small_ = PT.plan_small(pcb_data, config, list(nets) + poured, net_clearances)
     routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, small=small, **kw)
     small = (*small_, rep['small']) if small_ else None
     asked = {t['tap'] for t in taps}
-    again = PT.tap_results(config, [t for t in rep.pop('tap_routes', []) if t[1] in asked], small)
-    found = PT.route_results(config, routes, small)
+    joints = PT._idle_joints(pcb_data, config, small)
+    again = PT.tap_results(config, [t for t in rep.pop('tap_routes', []) if t[1] in asked], small, joints)
+    found = PT.route_results(config, routes, small, joints)
     PT.draw_wide(pcb_data, config, found, again)
     for r in list(found.values()) + again:
         pcb_data.segments.extend(r['new_segments'])
@@ -2682,7 +2686,7 @@ def plan_gives_way(state, single_ended_nets, net_clearances=None, cancel_check=N
     routes = {n for n in _planned() if any(_plan_copper(state, n))}
 
     def _taps():
-        """the supply pads' vias of the run's plan (KICAD_PLAN_TAPS) a gap may take up: those on the board as the plan
+        """the supply pads' vias of the run's plan a gap may take up: those on the board as the plan
         laid them -- what this pass laid in the place of one it took up stands"""
         on = {id(o) for o in pcb_data.segments} | {id(o) for o in pcb_data.vias}
         return [t for t in getattr(config, '_planned_taps', None) or ()

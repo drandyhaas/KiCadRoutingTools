@@ -51,6 +51,7 @@ from kicad_parser import parse_kicad_pcb, PCBData, Segment, Via, pcb_uses_name_n
 from kicad_writer import (generate_segment_sexpr, generate_gr_line_sexpr,
                           generate_via_sexpr, via_net_name)
 from geometry_utils import PARTIAL_VIA_TYPES
+from net_queries import expand_pad_layers
 from routing_config import GridRouteConfig
 from plane_io import extract_zones
 from plane_region_connector import (route_disconnected_regions,
@@ -118,11 +119,12 @@ def plane_tap_launch_layers(pad, zone_layers, routing_layers) -> List[str]:
 
 def pad_floating_entries(disconnected_pads, pad) -> int:
     """How many still-disconnected entries the authoritative check reports
-    for `pad`, across all layers."""
+    for `pad`, across all layers it has."""
     px, py = round(pad.global_x, 3), round(pad.global_y, 3)
-    return sum(1 for (x, y, _l, ref) in (disconnected_pads or [])
+    return sum(1 for (x, y, layer, ref) in (disconnected_pads or [])
                if ref == pad.component_ref
-               and round(x, 3) == px and round(y, 3) == py)
+               and round(x, 3) == px and round(y, 3) == py
+               and layer in expand_pad_layers(pad.layers, [layer]))
 
 
 def pad_repair_rejected(before_dp, after_dp, pad, legacy=False) -> bool:
@@ -1332,6 +1334,9 @@ def _repair_planes_all(
         # two P_1.35_DRAM tap vias to 0.402 mm from a U11 ball's via (needs
         # 0.45).
         hole_to_hole_clearance=hole_to_hole_clearance,
+        # The pours of other nets the calling route step is not to cut (#1260):
+        # its sub-runs here were told, the taps and the joins were not.
+        pour_barriers=list((route_knobs or {}).get('pour_barriers') or []),
     )
     # #658: the finalize/repair legs previously routed with UNIFORM layer
     # costs -- the chain's --layer-costs never reached this engine, so
@@ -2016,12 +2021,14 @@ def _repair_planes_all(
                                    file_strip_segments, file_strip_vias),
                             records=(_copper_provenance,),
                             ghosts=corridor_ghosts) if live else None
-                        n0, p0 = len(ripped_net_ids), len(partial_restores)
+                        # (this tap's own list: a net ripped for an earlier
+                        # pad, and still to be joined, is its victim again)
+                        taken, p0 = [], len(partial_restores)
                         rr = _tap_pad_with_ripup(
                             pad, pad_layer, net_id, pcb_data, tap_config, config,
                             max_search_radius, via_size, via_drill, max_rip_nets,
                             plane_net_ids | barred, first_failure,
-                            ripped_net_ids, verbose,
+                            taken, verbose,
                             distant_trace_radius=distant_radius,
                             shared_via_maps=shared_maps,
                             partial_restores=(partial_restores
@@ -2030,11 +2037,11 @@ def _repair_planes_all(
                             plane_oracle=plane_oracle,
                             corridor_ghosts=corridor_ghosts,
                             write_lists=(all_new_segments, all_new_vias))
+                        ripped_net_ids.extend(n for n in taken if n not in ripped_net_ids)
                         if not live:
                             return rr
                         off = list(dict.fromkeys(
-                            ripped_net_ids[n0:]
-                            + [e[0] for e in partial_restores[p0:]]))
+                            taken + [e[0] for e in partial_restores[p0:]]))
                         if rr is None:
                             if off:
                                 was.restore()
@@ -3383,8 +3390,11 @@ def _repair_planes_all(
                 else:
                     cands = plane_tap_launch_layers(p, net_zone_layers,
                                                     routing_layers)
-                pad_by_key[(round(p.global_x, 3), round(p.global_y, 3),
-                            p.component_ref)] = (p, cands)
+                # (by layer: a part's pads can share a point on two faces)
+                for pl in expand_pad_layers(p.layers,
+                                            pcb_data.board_info.copper_layers):
+                    pad_by_key[(round(p.global_x, 3), round(p.global_y, 3),
+                                pl, p.component_ref)] = (p, cands)
             # Relax the board-edge clearance for this forced last-resort tap: the
             # pad being repaired is already placed at the edge, so a via INSIDE it
             # is no closer to the edge than the pad itself (the fab accepts that),
@@ -3408,11 +3418,11 @@ def _repair_planes_all(
             # this pad's count -- see pad_repair_made_progress.
             _cur_dp = res.get('disconnected_pads') or []
             _sweep_pads = res.get('disconnected_pads', [])
-            for _sw_idx, (fx, fy, _flayer, fref) in enumerate(_sweep_pads):
+            for _sw_idx, (fx, fy, flayer, fref) in enumerate(_sweep_pads):
                 if cancel_check and cancel_check():
                     print("    (cancelled)")
                     break
-                pp = pad_by_key.get((round(fx, 3), round(fy, 3), fref))
+                pp = pad_by_key.get((round(fx, 3), round(fy, 3), flayer, fref))
                 if pp is None:
                     continue
                 pad, pad_cands = pp
@@ -3918,8 +3928,8 @@ def _repair_planes_all(
 
     if dry_run:
         print("\nDry run - no output file written")
-    elif total_routes > 0 or total_pads_repaired > 0 or ripped_net_ids \
-            or partial_ids or inplace_reconnected_ids:
+    elif all_new_segments or all_new_vias or file_strip_segments or file_strip_vias \
+            or ripped_net_ids or partial_ids or inplace_reconnected_ids:
         print(f"\nWriting output to {output_file}...")
         # Strip the ripped signal nets' copper from the output - they are left
         # unrouted for a subsequent route.py pass to reconnect (#141 reverted).

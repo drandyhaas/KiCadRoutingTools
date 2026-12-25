@@ -153,9 +153,22 @@ copper layers' own thickness). Returns `0.0` if the board has no stackup
 section or either layer is missing from it. Used for accurate length/time
 matching.
 
-`pcb.net_tie_exempt_pad_ids(net_id)` is the other method: the `id()`s of the
+`pcb.net_tie_exempt_pad_ids(net_id)` is the second method: the `id()`s of the
 pads that `net_id`'s copper may ignore because a footprint's
 `net_tie_groups` ties them to one of its pads (see `Footprint` below).
+
+`pcb.overlaid_pads(net_id)` is the third: `{id(theirs): ([ours, ...], theirs)}`,
+the pads of OTHER parts that pads of `net_id` lie on as the board is given
+(copper on copper, on a layer both are on), where a track across them joins no
+two circuits: theirs has no net, or one of a single pin (a pin not connected),
+or a net that `net_tie_groups` join to ours. A module's footprint without nets over the header
+it plugs into, a net tie of a Kelvin line on the shunt's pad. A **track** of
+`net_id` may leave across that one pad: the obstacle map opens it where our pad
+has no free cell of its own, `check_drc` accepts and names the contact
+(`forced-contact`), the route step's end lists it (`forced_contacts`) and does
+not rip it. No via, no other pad of that part and no other copper of that net.
+Where the two are circuits the board keeps apart (two capacitors placed on each
+other), the pad stays shut and `check_pads.pads_shorted_as_drawn` names it.
 
 ## Dataclasses
 
@@ -167,7 +180,7 @@ pads that `net_id`'s copper may ignore because a footprint's
 | `pad_number` | str | Pad identifier (`'1'`, `'H2'`; may be empty). `''` for a pad that cannot carry a number -- an NPTH hole, or an SMD/connector pad with no copper layer (an aperture) -- whatever the file wrote, as pcbnew's reader blanks it (`PAD::CanHaveNumber`) |
 | `global_x`, `global_y` | float | Absolute board position (footprint rotation applied) |
 | `local_x`, `local_y` | float | Position relative to footprint origin (before rotation) |
-| `size_x`, `size_y` | float | Pad dimensions in board space. A KiCad 9 `(padstack ...)` pad is the per-axis MAX over the copper layers it is ON (within the board's copper): an entry for a layer the pad has no copper on does not count (both parse paths) |
+| `size_x`, `size_y` | float | Pad dimensions in board space. A KiCad 9 `(padstack ...)` pad is the per-axis MAX over the copper layers it is ON (within the board's copper): an entry for a layer the pad has no copper on does not count (both parse paths). Where the base shape at that size does not hold every layer's copper -- a layer drawn as a custom shape, a rect under an oval -- the pad reads as `custom`: `polygons` has the outlines of all its layers and the size boxes them. `layer_copper` has the copper of each layer that differs, `pad_on_layer(pad, layer)` the pad as it stands there |
 | `shape` | str | `'circle'`, `'rect'`, `'roundrect'`, `'oval'`, `'trapezoid'`, `'custom'` |
 | `layers` | List[str] | Layers the pad is on, as the SET pcbnew loads (`canonical_pad_layers`): `'*.Cu'` = every copper layer; `F&B.Cu` reads as `'F.Cu', 'B.Cu'` and `*.Adhes` / `*.Fab` / `*.CrtYd` / `*In.Cu` as their members; `*.Mask` / `*.Paste` / `*.SilkS` stay wildcards (two explicit members collapse to one); a **plated** through-hole pad is on every copper layer of the board whatever the file lists. File order is kept otherwise. Both parse paths give the same set |
 | `net_id` | int | Net ID (0 = unconnected) |
@@ -176,7 +189,7 @@ pads that `net_id`'s copper may ignore because a footprint's
 | `drill` | float | Drill diameter (0 for SMD, > 0 for through-hole). Oval/slot drills (`(drill oval w h)`) report `max(w, h)` so they keep `> 0` / through-hole semantics. Read in exponent form too: `(drill 1e-06)` is 1 nm, not 1 mm. |
 | `drill_w`, `drill_h` | float | A slot drill's size in the PAD frame (`0` = round). Use `pad_drill_capsule` / `pad_drill_circles` ([helpers](#pad-and-copper-helpers)) for the real slot geometry, not `drill` |
 | `hole_x`, `hole_y` | Optional[float] | The drill position when the pad's copper is OFFSET from it (`(drill (offset x y))`, castellated-module paddles); `None` = the hole is at `global_x`/`global_y`. `global_x`/`global_y` is always the COPPER centre |
-| `polygons` | Optional[List[List[Tuple]]] | A custom pad's real copper outline(s), or a chamfered-rect or trapezoid pad's outline, GLOBAL mm (see below); `None` for ordinary pads, which `size_x`/`size_y` model exactly |
+| `polygons` | Optional[List[List[Tuple]]] | A custom pad's real copper outline(s), or a chamfered-rect or trapezoid pad's outline, or those of a padstack's layers (`size_x`), GLOBAL mm (see below); `None` for ordinary pads, which `size_x`/`size_y` model exactly |
 | `pinfunction` | str | Pin function from the schematic (`'TX'`, `'~RESET'`) |
 | `pintype` | str | Pin electrical type (`'passive'`, `'input'`, `'power_in'`) |
 | `pad_type` | str | Pad kind: `'smd'`, `'thru_hole'`, `'np_thru_hole'`, `'connect'`. NPTH pads carry **no copper** (their size is just the mask opening, even when `layers` lists `*.Cu`), so copper-clearance checks skip them; only their drill hole matters. |

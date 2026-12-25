@@ -30,6 +30,12 @@ An `edge_clearance` rule that binds some nets harder than others (#1678,
 `derive_edge_bands`) takes the same stamp: the board's static edge band is the
 lowest floor over the nets, and a net above it gets the rest while it routes.
 
+Two kinds come from the board itself, with no rule to name them: a card edge's
+finger strip (#1116, #2022, `derive_mating_keepouts`), and the straight ways
+between a converter and its coil (`derive_converter_ways`), which are a wish and no
+rule: the runs that finish what a route run left open do not hold them, and no
+report blames copper found in one (`graded`).
+
 A region is stamped into the obstacle map only while a net it binds routes:
 `stamp()` wraps the single-ended and diff-pair route entries, adds the cells
 (the same rasterisation and clearance band `add_rule_area_keepout_obstacles`
@@ -60,6 +66,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import OrderedDict
+import math
 import os
 from itertools import combinations
 from types import SimpleNamespace
@@ -72,6 +79,12 @@ import numpy as np
 #: micro_via, buried_via, pad, zone, text, graphic, hole, footprint) name
 #: nothing a routing step places, so they are left to KiCad's DRC.
 _ROUTED_TOKENS = {'track': 'track', 'via': 'via', 'through_via': 'via'}
+
+#: A converter and its coil farther apart than this (mm) have no way held free
+CONVERTER_WAY_MM = 4.0
+#: ... and one is held this wide (mm) where the pads are narrower: a power
+#: track's width, the least neck of the patch laid there (switch_patches)
+CONVERTER_WAY_WIDTH_MM = 0.3
 
 #: A condition naming more rule areas than this is not modelled: the union
 #: check below walks every subset of them.
@@ -937,6 +950,168 @@ def derive_mating_keepouts(pcb_data) -> List[dict]:
     return derive_contact_fingers(pcb_data) + derive_finger_bands(pcb_data)
 
 
+def _way_round(one, other, stands, room: float, field):
+    """The shortest line in the shape FIELD from the pad shape ONE to the pad
+    shape OTHER that keeps ROOM from each of the shapes STANDS; None where there
+    is none."""
+    import shapely
+    from shapely.geometry import LineString
+    shut = shapely.union_all([s.buffer(room, join_style=2) for s in stands])
+
+    def spots(shape):
+        ring = shape.exterior
+        ends = np.asarray(ring.coords)
+        sides = [i for i, d in enumerate(np.hypot(*np.diff(ends, axis=0).T)) if d > 0.05]
+        return [(ends[i] + ends[i + 1]) / 2 for i in sides] + [
+            np.asarray(ring.interpolate(t).coords[0]) for t in np.arange(0.0, ring.length, 0.1)]
+    a, b = spots(one), spots(other)
+    corners = [c for c in shapely.get_coordinates(shut) if field.intersects(shapely.points(c))]
+    at = np.asarray(a + b + corners)
+    i, j = np.triu_indices(len(at), 1)
+    lines = shapely.linestrings(np.stack([at[i], at[j]], axis=1))
+    inner = shut.buffer(-1e-3)
+    shapely.prepare(inner)
+    shapely.prepare(field)
+    free = shapely.covers(field, lines) & ~shapely.intersects(inner, lines)
+    step = np.full((len(at), len(at)), math.inf)
+    step[i[free], j[free]] = step[j[free], i[free]] = shapely.length(lines[free])
+    far = np.where(np.arange(len(at)) < len(a), 0.0, math.inf)
+    back, left = np.full(len(at), -1), np.ones(len(at), dtype=bool)
+    while True:
+        k = int(np.argmin(np.where(left, far, math.inf)))
+        if not left[k] or not math.isfinite(far[k]):
+            return None
+        if len(a) <= k < len(a) + len(b):
+            break
+        left[k] = False
+        better = left & (far[k] + step[k] < far - 1e-9)
+        far[better], back[better] = far[k] + step[k][better], k
+    line = []
+    while k >= 0:
+        line.append(tuple(at[k]))
+        k = int(back[k])
+    return LineString(line)
+
+
+def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
+    """The short ways a converter's current takes on the face its parts stand
+    on: from the capacitor at its input to its pins there, the first place at the
+    chip; from its switching pads (or a transistor's, and its diode's) to the
+    coil; and from the coil to the nearest pad of what it feeds. Each is closed
+    to the tracks and vias of every other net and kept CLEARANCE from them. The
+    whole current goes there, and a designer draws these before any signal
+    (switch_patches lays its patches there last). A signal's track or a neighbour
+    pin's via took the millimetre between the pads, and the current went round it
+    on a tenth of a millimetre.
+
+    A way is straight and as wide as the pads face each other,
+    CONVERTER_WAY_WIDTH_MM at least. Where another net's copper, a hole or an
+    earlier way of another net stands in that, it is the shortest way round them,
+    of that least width. None on two faces, or longer than CONVERTER_WAY_MM. A
+    search and a tap hold it as any region; it is a wish of the router all the
+    same, no rule of the board: the runs that finish what a route run has left
+    open do not hold it, and copper found in it on the finished board is no fault
+    to report (`graded`)."""
+    import _placer_path  # noqa: F401  (placement lives in py_placer/)
+    from shapely.geometry import LineString, Point, Polygon
+    from geometry_utils import via_on_layer
+    from kicad_parser import pad_drill_capsule
+    from list_nets import power_name_kind
+    from paste_apertures import pad_on_copper_side
+    from placement.emc_roles import power_switch_nodes
+    from geometry_utils import pad_copper_shape, shape_geom
+    from switch_patches import input_pads, output_pads
+    shape = lambda p: shape_geom(*pad_copper_shape(p))                    # noqa: E731
+    line = lambda xa, ya, xb, yb, r: LineString([(xa, ya), (xb + 1e-6, yb)]).buffer(r)   # noqa: E731
+    names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
+
+    def stands_in(way, nid, face):
+        x0, y0, x1, y1 = way.bounds
+
+        def near(xa, ya, xb, yb, r):
+            return (min(xa, xb) - r <= x1 and max(xa, xb) + r >= x0
+                    and min(ya, yb) - r <= y1 and max(ya, yb) + r >= y0)
+        for ko in out:
+            if ko and face in ko['layers'] and names[nid] in ko['nets']:
+                yield Polygon(ko['polygon'])
+        for s in pcb_data.segments:
+            if s.net_id != nid and s.layer == face and near(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2):
+                yield line(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2)
+        for v in pcb_data.vias:
+            if v.net_id != nid and near(v.x, v.y, v.x, v.y, v.size / 2) and via_on_layer(v, face):
+                yield Point(v.x, v.y).buffer(v.size / 2)
+        for fp in pcb_data.footprints.values():
+            for o in fp.pads:
+                if not near(o.global_x, o.global_y, o.global_x, o.global_y,
+                            math.hypot(o.size_x, o.size_y) + (o.drill or 0)):
+                    continue
+                if o.pad_type == 'np_thru_hole':
+                    (xa, ya), (xb, yb), r = pad_drill_capsule(o)
+                    yield line(xa, ya, xb, yb, r)
+                elif o.net_id != nid and pad_on_copper_side(o, face):
+                    yield shape(o)
+
+    def between(nid, face, ones, others):
+        """the way between the nearest two pads of the two sides, or None"""
+        from shapely.ops import nearest_points
+        near = [(shape(p).distance(shape(q)), k, p, q) for k, (p, q) in
+                enumerate((p, q) for p in ones for q in others)]
+        far, _k, one, other = min(near, default=(0.0, 0, None, None))
+        if not 0.0 < far <= CONVERTER_WAY_MM:
+            return None
+        a, b = shape(one), shape(other)
+        p, q = nearest_points(a, b)
+        ux, uy = (q.x - p.x) / far, (q.y - p.y) / far
+        # (across the way: where the two pads face each other)
+        lo, hi = -math.inf, math.inf
+        for g in (a, b):
+            t = [(y - p.y) * ux - (x - p.x) * uy for x, y in g.exterior.coords]
+            lo, hi = max(lo, min(t)), min(hi, max(t))
+        half, mid = max(hi - lo, CONVERTER_WAY_WIDTH_MM) / 2, (lo + hi) / 2
+        way = Polygon([(p.x + ux * t - uy * s, p.y + uy * t + ux * s) for t, s in
+                       ((0.0, mid - half), (far, mid - half), (far, mid + half), (0.0, mid + half))])
+        room = way.buffer(clearance - 1e-3)
+        if any(room.intersects(o) for o in stands_in(room, nid, face)):
+            half = CONVERTER_WAY_WIDTH_MM / 2
+            field = a.union(b).convex_hull.buffer((CONVERTER_WAY_MM - far) / 2)
+            bent = _way_round(a, b, list(stands_in(field, nid, face)), half + clearance - 1e-3, field)
+            if bent is None or bent.length > CONVERTER_WAY_MM:
+                return None
+            way = bent.buffer(half, cap_style=2, join_style=2)
+        return {'name': f"way from {one.component_ref} to {other.component_ref}", 'rule': None,
+                'polygon': list(way.exterior.coords)[:-1], 'holes': [], 'layers': {face},
+                'tracks_allowed': False, 'vias_allowed': False,
+                'nets': frozenset(names.values()) - {names[nid]}, 'clearance': clearance,
+                'converter_way': True}
+
+    out: List[Optional[dict]] = []
+    ids = {name: nid for nid, name in names.items()}
+    nodes = power_switch_nodes(pcb_data)
+
+    def on(ref, net, face):
+        return [p for p in pcb_data.footprints[ref].pads if p.net_id == net and p.pad_type != 'np_thru_hole'
+                and pad_on_copper_side(p, face)]
+    for net, face, _chip, pins, cap in input_pads(pcb_data, nodes, shape):
+        out.append(between(net, face, [cap], pins))
+    for node in nodes:
+        nid, coil = ids[node['net']], node['inductor']
+        fed = {p.net_id for p in pcb_data.footprints[coil].pads if p.net_id in names
+               and power_name_kind(names[p.net_id]) != 'gnd'} - {ids[n['net']] for n in nodes}
+        for face in ('F.Cu', 'B.Cu'):
+            # (from the coil to the parts that carry its current, the chip, or the transistor and its diode, by the
+            # least tree, as the patch joins them)
+            has = {ref: on(ref, nid, face) for ref in dict.fromkeys([coil, node['part'], *node['parts']])}
+            have, rest = has.pop(coil), {ref: pads for ref, pads in has.items() if pads}
+            while have and rest:
+                _d, ref = min((shape(p).distance(shape(q)), ref) for ref, pads in rest.items() for p in pads for q in have)
+                out.append(between(nid, face, rest[ref], have))
+                have = have + rest.pop(ref)
+            for net in sorted(fed):
+                out.append(between(net, face, on(coil, net, face), [
+                    p for p in output_pads(pcb_data, coil, net, face, shape) if p.component_ref != coil]))
+    return [ko for ko in out if ko]
+
+
 def binds(ko: dict, net_name: str) -> bool:
     """True when keep-out `ko` forbids its items to net `net_name`."""
     return net_name in ko.get('nets', ())
@@ -1387,6 +1562,12 @@ def via_site_filter(pcb_data, net_id: int, via_size: float, layers=None):
         return next(audit_items(view, (), (via,), near), None) is None
 
     return allowed
+
+
+def graded(pcb_data) -> List[dict]:
+    """The regions of the run that a rule of the board makes, for the report on
+    a routed board: all but the ways held free to a converter's coil."""
+    return [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if not ko.get('converter_way')]
 
 
 def audit(pcb_data, segments, vias,

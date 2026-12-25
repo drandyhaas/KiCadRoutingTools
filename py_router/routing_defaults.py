@@ -85,6 +85,11 @@ TRACK_PROXIMITY_DISTANCE = 2.0  # mm
 # band is not priced.
 KEEP_AWAY_COST = 0.5
 KEEP_AWAY_FREE = 1.5  # mm
+# A track that leaves its pad across another part's pad lying on it
+# (PCBData.overlaid_pads): a mm there counts as this many more. Crossing the
+# foreign pad must cost more than going round it, half its outline, does: a
+# Kelvin line leaves the shunt it is tied to at its near edge, not its far one.
+OVERLAID_PAD_COST = 5.0
 BGA_PROXIMITY_RADIUS = 7.0  # mm
 BGA_PROXIMITY_COST = 0.2
 

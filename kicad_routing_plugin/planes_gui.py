@@ -1842,6 +1842,10 @@ class PlanesTab(wx.Panel):
                 outline.NewOutline()
                 for x, y in zone_data['polygon_points']:
                     outline.Append(mm_to_iu(x), mm_to_iu(y))
+                for ring in zone_data.get('holes') or ():
+                    hole = outline.NewHole()
+                    for x, y in ring:
+                        outline.Append(mm_to_iu(x), mm_to_iu(y), -1, hole)
 
                 # Fill priority: overlapping zones MUST differ, or KiCad has no
                 # defined winner for the contested area and tie-breaks on KIID

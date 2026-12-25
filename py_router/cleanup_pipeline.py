@@ -646,7 +646,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
     _de_segs, _de_vias, _de_strip = sweep_dead_ends(
         results, pcb_data, scope_net_ids,
         protect_net_ids=protect_net_ids,
-        keep_input_copper=keep_input_copper)
+        keep_input_copper=keep_input_copper, cut_tails=True)
     counts['dead_ends_swept'] = _de_segs
     counts['dead_end_vias'] = _de_vias
     _trace('sweep')
@@ -874,7 +874,6 @@ def file_only_copper(output_file, pcb_data, scope_net_ids):
     Returns (segments, vias) from the WRITTEN file, or ([], []) if it cannot be
     re-parsed -- an audit must never break a run.
     """
-    from collections import Counter
     from kicad_parser import parse_kicad_pcb
     try:
         written = parse_kicad_pcb(output_file)
@@ -892,8 +891,34 @@ def file_only_copper(output_file, pcb_data, scope_net_ids):
             out.setdefault(n, []).append(o)
         return out
 
-    b_s, f_s = _by_name(pcb_data, 'segments'), _by_name(written, 'segments')
-    b_v, f_v = _by_name(pcb_data, 'vias'), _by_name(written, 'vias')
+    return _copper_not_held(
+        _by_name(pcb_data, 'segments'), _by_name(pcb_data, 'vias'),
+        _by_name(written, 'segments'), _by_name(written, 'vias'), scope)
+
+
+def change_set_only_copper(segs_by_net, vias_by_net, pcb_data, scope_net_ids):
+    """file_only_copper for the plugin, whose target is no file: the copper it
+    would build ({net id: segments}, {net id: vias}, route._write_model_copper)
+    that `pcb_data` does not have, as the change-set's own objects. A track the
+    clean-up took off the board stayed in a list the run adds copper by where
+    the pass looked at the nets' results alone, and shipped: up to 97 tracks and
+    2 vias a route step with the joint plan on."""
+    held_s, held_v = {}, {}
+    for s in pcb_data.segments:
+        if not getattr(s, 'graphic', False):
+            held_s.setdefault(s.net_id, []).append(s)
+    for v in pcb_data.vias:
+        held_v.setdefault(v.net_id, []).append(v)
+    ships = {n: [s for s in its if not getattr(s, 'graphic', False)]
+             for n, its in segs_by_net.items()}
+    return _copper_not_held(held_s, held_v, ships, vias_by_net,
+                            set(scope_net_ids or ()))
+
+
+def _copper_not_held(b_s, b_v, f_s, f_v, scope):
+    """The segments and vias of `f_s` / `f_v` ({net: [..]}) that `b_s` / `b_v`
+    do not have, net by net over `scope`."""
+    from collections import Counter
     segs, vias = [], []
     for name in scope:
         # MULTISET, not set: a net legitimately carrying two identical stacked

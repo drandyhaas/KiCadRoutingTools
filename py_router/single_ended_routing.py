@@ -1894,6 +1894,21 @@ def _inflight_dist(pcb_data, net_id, s):
     return d
 
 
+def _leaving(pcb_data, net_id):
+    """`pcb_data` for a track of the net on its way out of its own pad: without
+    the pads of other parts that one of its own lies on as the board is given
+    (PCBData.overlaid_pads). Asked at the pad's end alone: a pass that looks for
+    another way for a track finds those pads in it, across them is no way to
+    choose."""
+    over = getattr(pcb_data, 'overlaid_pads', lambda _n: {})(net_id)
+    if not over:
+        return pcb_data
+    import copy
+    board = copy.copy(pcb_data)
+    board.pads_by_net = {n: [p for p in pads if id(p) not in over] for n, pads in pcb_data.pads_by_net.items()}
+    return board
+
+
 @_queries_copper
 def _terminal_room(s, term_pts, pcb_data, net_id, config):
     """The room terminal segment `s` has, for `_neck_terminal_grazes` and the
@@ -1923,8 +1938,8 @@ def _terminal_room(s, term_pts, pcb_data, net_id, config):
     # #498: a .kicad_dru layer rule replaces the pair clearance on s.layer.
     own_l = (config.layer_clearance(s.layer, own)
              if hasattr(config, 'layer_clearance') else own)
-    d = min(_seg_foreign_pad_dist(pcb_data, net_id, s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
-                                  base_clearance=own_l, net_clearances=nc,
+    d = min(_seg_foreign_pad_dist(_leaving(pcb_data, net_id), net_id, s.start_x, s.start_y, s.end_x, s.end_y,
+                                  s.layer, base_clearance=own_l, net_clearances=nc,
                                   config=config),
             _seg_foreign_seg_dist(pcb_data, net_id, s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
                                   net_clearances=nc, base_clearance=own_l,
@@ -2054,7 +2069,7 @@ def _pads_as_checked(s, pcb_data, net_id):
     opening without copper, and not one that a footprint ties to a pad of
     the net (net_tie_pad_groups) where `s` touches it on that pad -- a sense
     pad in the corner of the current pad it is tied to has no other way
-    out."""
+    out -- nor another part's that a pad of the net lies on (_leaving)."""
     import copy
     from check_drc import _net_tie_span_waived, _pad_has_no_copper
     x, y = (s.start_x + s.end_x) / 2, (s.start_y + s.end_y) / 2
@@ -2065,7 +2080,7 @@ def _pads_as_checked(s, pcb_data, net_id):
         p for p in pads
         if (getattr(p, 'polygons', None) or max(abs(p.global_x - x), abs(p.global_y - y)) <= reach + p.size_x + p.size_y)
         and not _pad_has_no_copper(p) and not (id(p) in tied and _net_tie_span_waived(pcb_data, s, net_id, p, 0.0))]
-        for nid, pads in pcb_data.pads_by_net.items()}
+        for nid, pads in _leaving(pcb_data, net_id).pads_by_net.items()}
     return board
 
 
@@ -5148,7 +5163,11 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
 
     # Each placed unblock via holds the retry searches hole-to-hole off its
     # drill (_register_unblock_via); the rings come off on every exit.
+    # What it was placed at -- a finer clearance, a smaller via -- goes on the
+    # run's books as it is placed, and off them where no via is laid.
     rings = []
+    from clearance_ledger import undo_from_here
+    nothing_laid = undo_from_here(pcb_data.board_info)
     try:
         _dbg = _unblock_debug()
         placed = []  # (via, vgx, vgy, pad_layer_idx)
@@ -5184,6 +5203,7 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
                 new_sources = list(sources) + [(vgx, vgy, li) for li in range(len(layer_names))]
                 placed.append((via, vgx, vgy, pli, pad, stub_segs))
         if not placed:
+            nothing_laid()
             return res + ([], [])
 
         # Cap the retry's full A* at the same budget as the stuck threshold we trigger
@@ -5253,6 +5273,7 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
             cache = pcb_data._via_unblock_failed
             for (_v, _gx, _gy, _pli, pad, _ss) in placed:
                 cache.add((net_id, round(pad.global_x, 3), round(pad.global_y, 3)))
+            nothing_laid()
             return res + ([], [])  # unblock didn't help; report the original failure
         # Keep only the vias the retry actually used: the new path must terminate on
         # the via cell at a NON-pad layer (it reached the pad through the via). Drop
@@ -5966,6 +5987,11 @@ def _tap_bare_pours(pcb_data, net_id, config):
     step to be welded into its plane (route_planes, #562); the taps weld
     one per group, and the region then joins the groups over it as their
     own copper would, and is fill the ladder offers every other terminal.
+    A tap's via stands no farther than FINE_TAP_SEARCH_RADIUS from its pad: a
+    group with no place for one there is another terminal, which the route
+    joins to the fill or to the pad next to it, whichever is shorter. Only
+    where no group over a region has a place that near is ONE tapped from
+    farther off.
     A probe route (``plan_probe``) and a via span narrower than the stack
     (the tap drills a through via) tap nothing."""
     if getattr(config, 'plan_probe', False) or getattr(config, 'via_span', None):
@@ -5989,11 +6015,14 @@ def _tap_bare_pours(pcb_data, net_id, config):
             groups = {}
             for i, p in enumerate(pads):
                 groups.setdefault(comps.get(i, i), []).append(p)
-            for group in groups.values():
-                _tap_one(pcb_data, net_id, cfg, z, m, label, group,
-                         segs_out, vias_out, tap_pad_with_escalation,
-                         inflight_copper_dicts, _tap_copper,
-                         _rd.PLANE_MAX_SEARCH_RADIUS)
+            tap = lambda group, radius: _tap_one(                  # noqa: E731
+                pcb_data, net_id, cfg, z, m, label, group, segs_out,
+                vias_out, tap_pad_with_escalation, inflight_copper_dicts,
+                _tap_copper, radius)
+            if not any([tap(g, _rd.FINE_TAP_SEARCH_RADIUS)
+                        for g in groups.values()]):
+                any(tap(g, _rd.PLANE_MAX_SEARCH_RADIUS)
+                    for g in groups.values())
     finally:
         _remove_copper(pcb_data, segs_out, vias_out)
     return segs_out, vias_out

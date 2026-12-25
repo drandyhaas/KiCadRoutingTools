@@ -15,6 +15,8 @@ And what does stand on an island still counts:
    bare island of the other (the pad alone is left to be reached, the island is not joined).
 5. From another layer an island with a pad is told as that layer's to join, and is no region there: a join seeded from the
    wrong layer lies on the wrong layer.
+6. A connector's two pads at one place, one on each face, are two pieces of copper: the island round the one is not joined
+   by the other's fill.
 
     python3 tests/test_region_anchor_layers.py
 """
@@ -94,6 +96,10 @@ expect(regions('F.Cu', ring + walled, pads=[back])[0] == 2, 'a pad on no fill of
 print('5. from the other layer')
 expect(regions('B.Cu', ring, pads=[front])[0] == 1 and LAYERS == ('F.Cu',), f"no region there, the pad's layer told ({LAYERS})")
 expect(regions('B.Cu', ring)[0] == 1 and LAYERS == (), f'a bare island: no layer told ({LAYERS})')
+
+print('6. a pad on each face at one place')
+expect(regions('F.Cu', ring, pads=[front, back])[0] == 2, "the front pad's island is to be joined")
+expect(regions('F.Cu', ring, pads=[front, back], vias=[make_via(24.2, 9.0, net_id=GND)])[0] == 1, 'with a via in them: joined')
 
 print('\nPASS' if not FAILS else f'\n{len(FAILS)} FAILED')
 sys.exit(1 if FAILS else 0)

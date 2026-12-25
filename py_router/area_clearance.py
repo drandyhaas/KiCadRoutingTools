@@ -1267,24 +1267,6 @@ def composed_builder(layers_of=None, via_band: bool = False):
     return deco
 
 
-def compose_route_stamp(fn, obstacles, config, layers, clearance, **kwargs):
-    """`fn(obstacles, ..., clearance=..., config=...)` -- a stamp priced at an
-    explicit ``clearance`` (a plane connector's routed connection) -- composed
-    over the area rules: ``clearance`` outside the areas, each area's rule
-    value inside it. ``layers`` names the map's layer indices."""
-    area = getattr(config, 'area_clearance', None)
-    if area is None:
-        return fn(obstacles, clearance=clearance, config=config, **kwargs)
-    names = list(layers)
-    fcfg = config if names == list(config.layers) else replace(config, layers=names)
-    fn(area.outside(obstacles, fcfg), clearance=clearance,
-       config=area.outside_config(config), **kwargs)
-    for i, r in enumerate(area.regions):
-        fn(area.inside(obstacles, fcfg, i),
-           clearance=clearance if r.value is None else r.value,
-           config=area.region_config(config, i), **kwargs)
-
-
 def compose_via_placement(area, config, layers, outer, inner):
     """#1843: `obstacle_cache.ViaPlacementObstacleData` composed as
     `build_via_obstacle_map` / `build_routing_obstacle_map` compose their
@@ -2357,11 +2339,14 @@ def _probe(seg, width):
     return p
 
 
-def foreign_holes(pcb_data, net_id) -> list:
+def foreign_holes(pcb_data, net_id, via_less: float = 0.0) -> list:
     """[(x, y, drill)]: the holes a track of ``net_id`` keeps the board's
     copper-to-hole floor from: a foreign via's or plated pad's drill, any
-    non-plated drill."""
-    holes = [(v.x, v.y, v.drill) for v in getattr(pcb_data, 'vias', None) or ()
+    non-plated drill. ``via_less``: a via's is kept that much less than the
+    floor (its drill given so much smaller), for a caller that holds it at the
+    rule the board ships with (obstacle_map.shipped_hole_rule), as the router's
+    own tracks do."""
+    holes = [(v.x, v.y, v.drill - 2.0 * via_less) for v in getattr(pcb_data, 'vias', None) or ()
              if v.net_id != net_id and getattr(v, 'drill', 0)]
     for pads in (getattr(pcb_data, 'pads_by_net', None) or {}).values():
         for p in pads:

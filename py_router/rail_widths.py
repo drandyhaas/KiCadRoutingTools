@@ -24,7 +24,10 @@ ANOTHER NET'S POUR IS NOT PARTED for it, NOR SQUEEZED TO A THREAD: a wide track 
 by a ball's via that can be the last channel of the pour to it. Each widening is asked of pour_guard.PourSplitCheck, as
 each straightened chain of the smoothing is; where it would, the track is raised piece by piece, each as far as leaves
 every pad on its pour. (Measured without it: one ground ball off its plane, a net open that was whole.) Nor does it
-leave a new web of the pour narrower than the board is graded at.
+leave a new web of the pour narrower than the board is graded at. That guard reads KiCad's fill where there is one, and a
+chain's grade reads our model of it, which loses a web that KiCad just pours: so at the end the model is asked too, about
+every poured net, and the tracks it costs a pad go back to their width (`_back_for_the_pours`). A whole board's power
+tracks had been left thin for one such web: 4 in 717 chains.
 
 NO JOINT IS MADE of two ends that only touch: two free ends of a net a hair apart overlap once their tracks are wide,
 and such a joint reads as one and is none (check_drc's segment-endpoint-gap). NOR OF A TRACK THAT ONLY GRAZES other
@@ -51,6 +54,8 @@ import heapq
 import math
 
 RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
+NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
+                    # clearance to the bit; asked for a hair more, every such track was drawn a whole rung narrower)
 
 
 def _node(x, y):
@@ -348,19 +353,52 @@ def _grazing(board, net_id, swap, web):
     return out
 
 
-def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
+def _back_for_the_pours(board, before, pairs):
+    """PAIRS (widen_rails') without the tracks whose width leaves a pad of a poured net off its pour, in the fill model
+    that check_connected grades on. BEFORE: the board's tracks as they were. Of the other nets' tracks on the pour's
+    layers the fewest go back, found by halves: the last one of the shortest row of them that has to, and again"""
+    from kicad_parser import pour_zones
+    from plane_fill_model import CopperView
+    from pour_guard import audit_pour_cuts, open_pads_by_net
+    key = lambda s: ('arc', s.arc) if getattr(s, 'arc', 0) else id(s)       # noqa: E731  (an arc's chords go together)
+    layers = {}
+    for z in pour_zones(board.zones):
+        if z.net_id:
+            layers.setdefault(board.nets[z.net_id].name, set()).add(z.layer)
+
+    def drawn(back):
+        swap = {id(s): ps for s, ps in pairs if key(s) not in back}
+        return [p for s in before for p in swap.get(id(s), (s,))]
+    back = set()
+    for row in audit_pour_cuts(board, (before, board.vias), board, (drawn(back), board.vias), sorted(layers)):
+        name, had = row['net'], row['open_pads_before']
+        parts = lambda more: open_pads_by_net(board, (drawn(back | set(more)), board.vias), [name])[name] > had  # noqa: E731,B023
+        may = list(dict.fromkeys(key(s) for s, _ps in pairs if s.layer in layers[name] and board.nets[s.net_id].name != name))
+        while parts(()) and not parts(may):
+            lo, hi = 0, len(may)                            # (without the first LO it is parted still, without the first HI whole)
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if parts(may[:mid]) else (lo, mid)
+            back.add(may[hi - 1])
+            may = may[:hi - 1]
+    return [(s, ps) for s, ps in pairs if key(s) not in back] if back else pairs
+
+
+def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_hole=None):
     """THE TRACKS OF `net_ids` ON `board`, EACH AS WIDE AS IT FITS up to config.get_net_track_width (the module's text):
     [(track, its pieces)], the tracks that change. `board.segments` is left holding the pieces (pass a view), in the net
     ids `config` reads. `skip(track)`: leave it as it is. `stats` (a dict): 'pour_held', the tracks drawn narrower than
     fits, or as they were, for another net's pour. The nets go by name and their tracks by place, so that a board read
     from KiCad and the same board read from its file are drawn alike. `pours` False: for a
-    count of the room, which asks neither other nets' pours nor whether a joint would only touch"""
+    count of the room, which asks neither other nets' pours nor whether a joint would only touch. `via_hole`: the rule for
+    copper to a via's hole the board ships with, where the caller writes none (None: the one a routing step writes,
+    obstacle_map.shipped_hole_rule)"""
     import numpy as np
-    from area_clearance import WIDEN_SPARE, _hole_room, foreign_holes, room_width_of, split_segment
+    from area_clearance import _hole_room, foreign_holes, room_width_of, split_segment
     from fix_kicad_drc_settings import connection_width_floor
     from keep_away import band_meter
     from kicad_parser import is_immutable_copper
-    from obstacle_map import resolve_hole_clearance
+    from obstacle_map import resolve_hole_clearance, shipped_hole_rule
     from paste_apertures import track_mask_margin
     from pcb_modification import track_clears_fn
     from pour_guard import PourSplitCheck
@@ -376,7 +414,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
     openings = _mask_openings(board)
     pours = (PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)), web=web)
              if pours else None)
-    pairs, held = [], 0
+    pairs, held, before = [], 0, list(board.segments)
     for nid in sorted(net_ids, key=lambda n: board.nets[n].name):
         own = sorted((s for s in board.segments if s.net_id == nid and not getattr(s, 'graphic', False)),
                      key=lambda s: (s.layer, *sorted((_node(s.start_x, s.start_y), _node(s.end_x, s.end_y))), s.width))
@@ -389,7 +427,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
         pad_at = _pad_nodes(board, nid, own)
         caps = _pad_reach(own, pad_at, reach)
         band = band_meter(board, config, nid)
-        holes = np.asarray(foreign_holes(board, nid), dtype=float).reshape(-1, 3) if hole > 0.0 else None
+        # (a via's hole at the rule the board ships with, as the router's own tracks keep it: its ring and the clearance
+        # stand between them. At the board's declared floor a supply was refused its width beside every via)
+        holes = (np.asarray(foreign_holes(board, nid, max(0.0, hole - (shipped_hole_rule(config) if via_hole is None else via_hole))),
+                            dtype=float).reshape(-1, 3) if hole > 0.0 else None)
 
         def at_width(piece, w):
             q = copy.copy(piece)
@@ -411,7 +452,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
             q = at_width(piece, top)
             need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
             room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
-                              _mask_room(openings, nid, piece, top)) - WIDEN_SPARE) - more
+                              _mask_room(openings, nid, piece, top)) + NM) - more
             line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
             for w in sorted({top, *_widths(want, config.track_width)}, reverse=True):
                 if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
@@ -521,6 +562,12 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
         if swap:
             board.segments = [p for s in board.segments for p in swap.get(id(s), (s,))]
             board._foreign_seg_arr_cache = None
+    kept = _back_for_the_pours(board, before, pairs) if pairs and pours is not None and pours.zones else pairs
+    if len(kept) < len(pairs):
+        held += len(pairs) - len(kept)
+        pairs, swap = kept, {id(s): ps for s, ps in kept}
+        board.segments = [p for s in before for p in swap.get(id(s), (s,))]
+        board._foreign_seg_arr_cache = None
     if stats is not None:
         stats['pour_held'] = held
     return pairs

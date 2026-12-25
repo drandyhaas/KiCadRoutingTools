@@ -3343,6 +3343,8 @@ def _ladder_failure_text(result, pcb_data=None) -> str:
                                          if gap is not None else '')
     if result.get('pn_crossing'):
         return 'P/N tracks cross'
+    if result.get('graze_area'):
+        return result['graze_area']
     if result.get('connector_graze'):
         nid = result.get('graze_net_id')
         net = (getattr(pcb_data, 'nets', None) or {}).get(nid) if nid is not None else None
@@ -3534,10 +3536,17 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
     grazed the partner's pad; on the view P passing the pad N will own still
     grazes.
 
-    Returns (kind, obj, segment, overlap_mm) where kind is 'pad', 'via' or 'track',
-    or None.
+    Asked last: the areas where the board allows no track (`_keepout_gate`, as
+    every other track is asked). The pair map keeps the CENTRELINE out of one,
+    but the ways from the pads to it are laid here: from a wide pad's edge one ran
+    5 mm straight through a part's area.
+
+    Returns (kind, obj, segment, overlap_mm) where kind is 'pad', 'via', 'track'
+    or 'area' (its obj has no net and says why), or None.
     """
+    from types import SimpleNamespace
     from check_drc import check_pad_segment_overlap, check_via_segment_overlap
+    from single_ended_routing import _keepout_gate
     from geometry_utils import via_on_layer
 
     own = (p_net_id, n_net_id)
@@ -3647,6 +3656,12 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
                                   o.start_x, o.start_y, o.end_x, o.end_y)
             if d < need:
                 return ('track', o, seg, need - d)
+    gate = _keepout_gate(pcb_data)
+    if gate is not None and gate(segments=pair_segs):
+        for seg in pair_segs:
+            why = gate(segments=[seg])
+            if why:
+                return ('area', SimpleNamespace(net_id=None, why=why), seg, 0.0)
     return None
 
 
@@ -4205,6 +4220,8 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
 
     def _graze_reason(gz):
         kind, obj, _seg, ov = gz
+        if kind == 'area':
+            return obj.why
         return (f"grazes foreign {kind} (net {_net_nm(getattr(obj, 'net_id', None))}) "
                 f"by {ov * 1000:.0f}um")
 
@@ -7031,6 +7048,11 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
     # (not tight-but-legal packing). Honest minimum: don't emit a known short.
     graze = _connector_grazes_foreign_copper(result.get('new_segments', []),
                                              swap_view, p_net_id, n_net_id, config)
+    if graze and graze[0] == 'area':
+        # no net stands in the way, so there is none to take out: the pair tries its other ways and orders
+        print(f"  {graze[1].why} - rejecting pair route")
+        return {'failed': True, 'iterations': result.get('iterations', 0), 'connector_graze': True,
+                'graze_net_id': None, 'graze_area': graze[1].why}
     if graze:
         kind, obj, seg, overlap = graze
         if kind == 'pad':

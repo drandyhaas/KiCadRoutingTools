@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Before the autorouter routes the board once more it asks whether a net still open has a way at all (ways_on.no_way).
+
+  python3 tests/test_no_way.py
+
+A designer sets a resistor into the no-tracks area of a radio module's antenna, a pair runs past both ends of a pin: such a net stays open
+whatever is routed first, and the route step ran up to eight passes over the whole board for it. On small made-up boards:
+
+1. A POCKET: a pad shut in by what no pass moves -- protected copper, locked copper, a net with a pour, a keep-out -- has no way; the same
+   walls of an ordinary net are none, a later pass may lay them elsewhere; a stub in the pocket is of its pad's piece; a gap in the wall is
+   a way;
+2. THE FINER GRID has the last word: a via that fits only off the run's grid is a way, one that fits nowhere is not;
+2b. TWO ROOMS with a wall across the whole board between them never meet, however large they are: copper no pass moves on every layer, or a
+   slot; not where one layer is left, a gap is in the wall on either grid, or a pass may move the wall. Of a net with a pour it is not
+   asked;
+3. WHAT IS NO WALL TO THE NET: what its own part draws round its pad;
+4. A POUR: the pads it joins are one piece, one it does not reach is asked;
+5. THE WORDS: the area a pad stands in, by its part or its name; else the walls, those that close the most first, a few of them;
+6. A BOARD FILE: the nets asked for alone, each with why;
+7. THE ROUTE PASSES stop where no open net has a way, and go on while one has; asked of the board the step starts from, at its finest sizes;
+   with --finish before the first pass; a question that fails stops nothing; no net is asked twice.
+"""
+import contextlib
+import io
+import os
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
+import autoroute as AP  # noqa: E402
+import ways_on as WO  # noqa: E402
+from kicad_parser import BoardInfo, Footprint, Net, Pad, PCBData, Segment, Via, Zone  # noqa: E402
+from routing_config import GridRouteConfig  # noqa: E402
+
+BAD, N = [], [0]
+F, B = 'F.Cu', 'B.Cu'
+NAMES = {0: '', 1: 'ASKED', 2: 'WALL', 3: 'LEFT', 4: 'RIGHT'}
+
+
+def check(what, ok, got=None):
+    N[0] += 1
+    if not ok:
+        BAD.append(what)
+    print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
+
+
+def pad(ref, x, y, net, number='1', layers=(F,), drill=0.0, size=(0.15, 0.15)):
+    return Pad(component_ref=ref, pad_number=number, global_x=x, global_y=y, local_x=0, local_y=0, size_x=size[0], size_y=size[1], shape='rect',
+               layers=list(layers), net_id=net, net_name=NAMES[net], drill=drill, pad_type='thru_hole' if drill else 'smd')
+
+
+def ring(x, y, r, net, layer=F, gap=0.0, **kw):
+    """four tracks round (x, y), its east side open by `gap`"""
+    at = [(x - r, y - r, x + r, y - r), (x - r, y + r, x + r, y + r), (x - r, y - r, x - r, y + r)]
+    at += [(x + r, y - r, x + r, y - gap / 2), (x + r, y + gap / 2, x + r, y + r)] if gap else [(x + r, y - r, x + r, y + r)]
+    return [Segment(*a, 0.1, layer, net, **kw) for a in at]
+
+
+def board(segments=(), vias=(), more=(), zones=(), keepouts=(), protected=()):
+    """net 1 on U1.1 at (5, 5) and, far off, on J1.1"""
+    pads = [pad('U1', 5, 5, 1), pad('J1', 15, 15, 1), pad('J2', 2, 17, 2), pad('J2', 4, 17, 2, '2'), *more]
+    by, nets, parts = {}, {n: Net(n, name) for n, name in NAMES.items()}, {}
+    for p in pads:
+        by.setdefault(p.net_id, []).append(p)
+        nets[p.net_id].pads.append(p)
+        parts.setdefault(p.component_ref, Footprint(p.component_ref, 'made:up', p.global_x, p.global_y, 0.0, F)).pads.append(p)
+    info = BoardInfo(layers={0: F, 31: B}, copper_layers=[F, B], board_bounds=(0, 0, 20, 20), board_outline=[(0, 0), (20, 0), (20, 20), (0, 20)],
+                     keepouts=list(keepouts))
+    pcb = PCBData(board_info=info, nets=nets, footprints=parts, vias=list(vias), segments=list(segments), pads_by_net=by, zones=list(zones))
+    pcb._protection_map_memo = {NAMES[n]: 'pair' for n in protected}
+    return pcb
+
+
+def asked(pcb, net=1, grid=0.1, edge=0.0):
+    """(the pads of its pieces in a pocket, what is said of them)"""
+    ways, shut, _rooms = last_word(pcb, net, grid, edge)
+    return [[f'{q.component_ref}.{q.pad_number}' for q, _on in p.pads] for p, _closed in shut], [WO._said(*WO.walls(ways, net, p, closed)) for p, closed in shut]
+
+
+def rooms(pcb, net=1, grid=0.1, edge=0.0):
+    """(a pad in each of two rooms that never meet, what stands between), None where there are none"""
+    ways, shut, got = last_word(pcb, net, grid, edge)
+    return ('a pocket', shut) if shut else got and ({got[k].pads[0][0].component_ref for k in (0, 1)}, WO.walls(ways, net, got[0], got[2])[1])
+
+
+def last_word(pcb, net, grid, edge):
+    c = GridRouteConfig()
+    c.layers, c.grid_step, c.track_width, c.clearance, c.via_size, c.via_drill, c.board_edge_clearance = [F, B], grid, 0.1, 0.1, 0.45, 0.2, edge
+    ways = WO.WaysOn(pcb, c)
+    return ways, *ways.good.last_word(net)
+
+
+def area(x0, y0, x1, y1, layers=(F, B), **kw):
+    return dict(polygon=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], holes=[], layers=set(layers), tracks_allowed=False, vias_allowed=False,
+                copper_pour_allowed=False, **{'owner': '', 'name': '', **kw})
+
+
+# ---- 1  (the ring stands so near its pad that no via of the finest size fits in it)
+R = 0.24
+check('1. nothing round it: no pocket', asked(board()) == ([], []), asked(board()))
+its, words = asked(board(ring(5, 5, R, 2), protected=[2]))
+check('1. a protected net round the pad: a pocket', its == [['U1.1']], its)
+check('1. ...of an ordinary net: none', asked(board(ring(5, 5, R, 2)))[0] == [])
+check('1. ...locked: a pocket', asked(board(ring(5, 5, R, 2, locked=True)))[0] == [['U1.1']])
+check('1. ...of a net with a pour: a pocket', asked(board(ring(5, 5, R, 2), zones=[Zone(2, 'WALL', B, [(1, 16), (6, 16), (6, 19), (1, 19)])]))[0] == [['U1.1']])
+check('1. ...with a gap a track goes through: none', asked(board(ring(5, 5, 0.6, 2, gap=0.5), protected=[2]))[0] == [])
+check('1. ...wide enough for a via: none', asked(board(ring(5, 5, 0.6, 2), protected=[2]))[0] == [])
+two = asked(board([*ring(5, 5, R, 2), *ring(15, 15, R, 2)], protected=[2]))
+check('1. both ends of the net in pockets: both', two[0] == [['U1.1'], ['J1.1']], two[0])
+stub = asked(board([Segment(5, 5, 5.1, 5, 0.1, F, 1), *ring(5, 5, R, 2)], protected=[2]))
+check('1. a stub in the pocket with its pad: the same pocket', stub[0] == [['U1.1']], stub[0])
+
+# ---- 2  (a pin between two of its row, shut at both its ends on its layer: out by a via in the pin alone. The row stands 0.03 off the grid)
+def row(pitch):                                                              # noqa: E302
+    pins = [pad('U1', 8.03 + k * pitch, 8, n, str(k + 5), size=(0.23, 0.66)) for k, n in ((-1, 3), (0, 1), (1, 4))]
+    return board([Segment(6, 8 + y, 10, 8 + y, 0.1, F, 2) for y in (-0.55, 0.55)], more=[*pins, pad('J3', 12, 3, 3), pad('J3', 14, 3, 4, '2')], protected=[2])
+
+
+check('2. a via fits between the pins, off the run\'s grid alone: a way', asked(row(0.40))[0] == [], asked(row(0.40)))
+near = asked(row(0.34))
+check('2. ...pins closer still: none', near[0] == [['U1.5']], near[0])
+
+# ---- 2b  (net 1's pads stand at (5, 5) and (15, 15): the wall runs from edge to edge between them)
+across = lambda *layers, gap=0.0, at=9.0, **kw: [Segment(*a, 0.3, L, 2, **kw) for L in layers                                          # noqa: E731
+                                                 for a in ([(-0.2, 10, at, 10), (at + gap, 10, 20.2, 10)] if gap else [(-0.2, 10, 20.2, 10)])]
+r = rooms(board(across(F, B), protected=[2]))
+check('2b. a wall of protected copper across the board on both layers: two rooms', r == ({'U1', 'J1'}, 'WALL (protected)'), r)
+check('2b. ...on one of them: none', rooms(board(across(F), protected=[2])) is None)
+check('2b. ...of an ordinary net: none', rooms(board(across(F, B))) is None)
+check('2b. ...with a gap a track goes through: none', rooms(board(across(F, B, gap=0.9), protected=[2])) is None)
+for gap, way in ((0.60, True), (0.56, False)):          # (0.3 for the wall's own ends, 0.269 for the finest track with its clearance on both sides)
+    r = rooms(board(across(F, B, gap=gap, at=9.05), protected=[2]))
+    check(f"2b. ...a gap of {gap} between the wall's middles, half a step off the run's grid: {'a way on the finer one' if way else 'none'}", (r is None) == way, r)
+slot = board()
+slot.board_info.board_cutouts = [[(-1, 9.5), (21, 9.5), (21, 10.5), (-1, 10.5)]]
+r = rooms(slot, edge=0.3)
+check('2b. a slot across the board', r == ({'U1', 'J1'}, "the board's edge"), r)
+r = rooms(board(across(F, B), zones=[Zone(1, 'ASKED', B, [(2, 2), (8, 2), (8, 8), (2, 8)])], protected=[2]))
+check('2b. not asked of a net with a pour', r is None, r)
+few, many = [(3, y, 0) for y in range(9)], [(5, y, 0) for y in range(4, 6)] + [(9, 0, 1)]
+check('2b. the closed cells where two rooms come nearest', sorted(WO._nearest(few, many)) == [(3, y, 0) for y in range(2, 8)], sorted(WO._nearest(few, many)))
+
+# ---- 3
+own = board(ring(5, 5, 0.1, 0, graphic=True, owner_ref='U1'))
+check('3. what its own part draws on the pad\'s edge is no wall', asked(own)[0] == [], asked(own))
+other = board(ring(5, 5, R, 0, graphic=True, owner_ref='U9'))
+check('3. ...what another part draws is', asked(other)[0] == [['U1.1']] and asked(other)[1] == ['is walled in by the drawn copper of U9'], asked(other))
+
+# ---- 4
+poured = [Zone(1, 'ASKED', B, [(8, 8), (18, 8), (18, 18), (8, 18)])]
+tht = [pad('J5', 10, 10, 1, layers=('*.Cu',), drill=0.4, size=(0.8, 0.8)), pad('J6', 12, 16, 1, layers=('*.Cu',), drill=0.4, size=(0.8, 0.8))]
+p4 = board(ring(5, 5, R, 2), more=tht, zones=poured, protected=[2])
+c4 = GridRouteConfig()
+c4.layers, c4.grid_step = [F, B], 0.1
+pieces = WO.WaysOn(p4, c4).pieces(1)
+check('4. the pads a pour joins are one piece', sorted(len(p.pads) for p in pieces) == [1, 1, 2], [[q.component_ref for q, _on in p.pads] for p in pieces])
+check('4. ...one shut away from it is named', asked(p4)[0] == [['U1.1']], asked(p4)[0])
+
+# ---- 5
+check('5. walls: the net and why it stays', words == ['is walled in by WALL (protected)'], words)
+check('5. ...the pins of a row in one word, before other walls', near[1] == ['is walled in by the pads U1.4, U1.6 and WALL (protected)']
+      or near[1] == ['is walled in by the pads U1.6, U1.4 and WALL (protected)'], near[1])
+k = asked(board(keepouts=[area(3, 3, 7, 7, owner='U7')]))
+check('5. a pad in a part\'s no-tracks area', k == ([['U1.1']], ['stands in the no-tracks area of U7']), k)
+k = asked(board(keepouts=[area(3, 3, 7, 7, name='antenna')]))
+check('5. ...in one the board names', k == ([['U1.1']], ["stands in the no-tracks area 'antenna'"]), k)
+k = asked(board(keepouts=[area(3, 3, 7, 7, layers=(B,), owner='U7')]))
+check('5. ...an area of the other layer alone shuts nothing in', k == ([], []), k)
+bare = asked(board(more=[pad('H1', 5, 5, 3, '', size=(3.0, 3.0), layers=('*.Cu',), drill=2.0), pad('H2', 18, 3, 3)]))
+check('5. a pad without a number', bare[1] == ['is walled in by the pad H1 without a number'], bare[1])
+bare = asked(board(more=[pad('H1', 5, 5, 0, '', size=(3.0, 3.0), layers=('*.Cu',), drill=2.0)]))
+check('5. ...one of no net, lying on the pad as the board is given, is no wall: a track may cross it', bare == ([], []), bare)
+
+# ---- 6
+TEXT = '''(kicad_pcb (version 20241229) (generator "made_up")
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))
+  (net 0 "") (net 1 "SHUT") (net 2 "FREE")
+  (footprint "made:up" (layer "F.Cu") (at 5 5) (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.5 0) (size 0.4 0.4) (layers "F.Cu") (net 1 "SHUT"))
+    (pad "2" smd rect (at 8 0) (size 0.4 0.4) (layers "F.Cu") (net 2 "FREE")))
+  (footprint "made:up" (layer "F.Cu") (at 15 15) (property "Reference" "R2" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at -0.5 0) (size 0.4 0.4) (layers "F.Cu") (net 1 "SHUT"))
+    (pad "2" smd rect (at 0.5 0) (size 0.4 0.4) (layers "F.Cu") (net 2 "FREE")))
+  (footprint "made:radio" (layer "F.Cu") (at 4 4) (property "Reference" "U3" (at 0 0) (layer "F.SilkS"))
+    (zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (name "") (hatch full 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)
+      (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))
+      (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 2 2) (xy 8 2) (xy 8 8) (xy 2 8)))))
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+)
+'''
+SIZES = dict(track=0.1, via=0.45, drill=0.2, clearance=0.1, grid=0.1)
+SAID = {'SHUT': 'R1.1 at (4.50, 5.00) stands in the no-tracks area of U3'}
+with tempfile.TemporaryDirectory() as tmp:
+    at = os.path.join(tmp, 'board.kicad_pcb')
+    with open(at, 'w') as fh:
+        fh.write(TEXT)
+    with contextlib.redirect_stdout(io.StringIO()):
+        got, free = WO.no_way(at, ['SHUT', 'FREE'], **SIZES), WO.no_way(at, ['FREE'], **SIZES)
+    check('6. of a board file\'s nets those with no way, and why', got == SAID and free == {}, (got, free))
+
+    # ---- 7
+    ch = AP.Chain(at, tmp)
+    first, ran = ch.no_way(at, ['SHUT', 'FREE'], SIZES), AP.subprocess.run
+    AP.subprocess.run = lambda *_a, **_k: 1 / 0
+    try:
+        again = ch.no_way(at, ['FREE', 'SHUT'], SIZES)
+    finally:
+        AP.subprocess.run = ran
+    check('7. the chain asks a child, each net once', first == again == SAID, (first, again))
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        none = AP.Chain(at, tmp).no_way(os.path.join(tmp, 'no such board'), ['SHUT'], SIZES)
+    check('7. a question that fails answers nothing and says so', none == {} and 'could not be asked' in said.getvalue(), said.getvalue())
+
+
+class Scripted(AP.ChainEvents):
+    """each pass's open nets by its tag (a pass no one planned leaves '?'); `ways`: the nets no order closes"""
+
+    def __init__(self, leaves, ways):
+        self.leaves, self.ways, self.cur, self.steps, self.last_iterations, self.asked = leaves, ways, 'start', [], 10, []
+
+    def grade(self, board):
+        nets = self.leaves.get(board, ['?'])
+        return {'open': len(nets), 'open_nets': list(nets), 'drc': 0}
+
+    def run(self, kind, args, tag, **kw):
+        self.steps.append({'tag': tag, 'ok': True})
+        return tag, {}, {}
+
+    def accept(self, out):
+        self.cur = out
+
+    def no_way(self, board, nets, sizes):
+        self.asked.append((board, list(nets), sizes))
+        return {n: 'shut in' for n in nets if n in self.ways}
+
+
+def passes(leaves, ways, **kw):
+    a = dict(clearance=0.12, track=0.12, via=0.45, drill=0.2, grid=0.1, power_nets=[], congested=False, globs={},
+             size_rungs=[dict(name='standard', clearance=0.12, track=0.12), dict(name='floor', clearance=0.09, track=0.1)])
+    ch = Scripted(leaves, ways)
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        _, best, _grade = AP.route_passes(ch, a, [F, B], ['1', '1'], **kw)
+    return ch, [s['tag'] for s in ch.steps if s['tag'] != 'input'], best, said.getvalue()
+
+
+ch, ran, best, said = passes({'route': ['A', 'B']}, 'AB')
+check('7. no open net has a way: one pass', ran == ['route'] and best == 'route', (ran, best))
+check('7. ...each named with why, and the passes not run say so', 'no order of routing closes A: shut in' in said
+      and all('A, B' in ch.skipped.get(t, '') for t in ('route_p2', 'route_floor', 'route_floor_p2')), (said, ch.skipped))
+check('7. asked of the board the step starts from, at the finest sizes of its rungs', ch.asked == [('start', ['A', 'B'], dict(
+    track=0.1, clearance=0.09, via=0.45, drill=0.2, grid=0.1))], ch.asked)
+some = {'route': ['A', 'B'], 'route_p2': ['A', 'B'], 'route_floor': ['A'], 'route_floor_p2': ['A']}
+ch, ran, best, said = passes(some, 'A')
+check('7. one has a way: the passes go on until the others alone are left', ran == ['route', 'route_p2', 'route_floor'] and best == 'route_floor', (ran, best))
+check('7. ...and a net is named once', said.count('closes A:') == 1, said)
+ch, ran, best, said = passes({'start': ['A']}, 'A', finish=True)
+check('7. --finish on a board whose open nets have none: no pass', ran == [] and best == 'start' and 'A' in ch.skipped.get('route', ''), (ran, best))
+ch, ran, best, said = passes({'start': ['A', 'B'], 'route': ['A']}, 'A', finish=True)
+check('7. ...one has: the pass runs', ran == ['route'] and best == 'route', (ran, best))
+
+print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
+sys.exit(1 if BAD else 0)

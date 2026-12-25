@@ -1146,27 +1146,44 @@ keeps a way. A finger alone on its net leads nowhere and keeps none. On by defau
 every corpus board with a card edge (9 boards) shipped 2 nets fewer open with all of these than without (each of two
 boards 1 -> 0, the same in three A/Bs) and none more, in 15% less time over the 9.
 
-**Planning the nets together (opt-in, `KICAD_PLAN_TOGETHER=1`).** Routed one after another, each net takes the way
-that is best for it alone, and on a crowded board some stay open whatever the order. With the variable set, `route.py`
-first finds whole routes for the run's nets with one another in view (`py_router/plan_together.py`). Every route is
+### Planning the nets together
+
+Routed one after another, each net takes the way
+that is best for it alone, and on a crowded board some stay open whatever the order. With `KICAD_PLAN_TOGETHER=1` `route.py`
+first finds whole routes for the run's nets with one another in view (`py_router/plan_together.py`). The autorouter
+runs every step with it (`autoroute.py`, the Autorouter tab); `route.py` by hand and the Route tab do where the variable is set.
+
+Every route is
 priced for the ground it shares with the others' and found again while it shares any, the price of sharing rising
 round by round. The rounds end when three in a row found no fewer routes on shared ground, and the routes left are placed
 one at a time: the route in turn may stand on another's ground at a price, lifts it, and the lifted one waits for its turn,
 its ground dearer each time it has been placed. What the plan keeps is laid in place of a search, ahead
-of the nets left to the search, and no lap of the run rips it. Off by default. The run prints
+of the nets left to the search, and no lap of the run rips it. The run prints
 `Plan: N of M net(s) routed by a plan made of them together`.
 
 What is planned:
 
 - Every net of the run, a supply or a reference without a pour and a net of many pads among them, but for: a net with
-  a pour (its pads are planned with `KICAD_PLAN_TAPS`, below), a net with a clearance of its own above the run's, a
+  a pour (its pads are planned, below), a net with a clearance of its own above the run's, a
   net held to a width along its whole route (an impedance's, or a `.kicad_dru` minimum above the run's track), a net a
-  `.kicad_dru` rule keeps off a layer, and a net a keep-away rule prices. Those are the search's.
-- A power net is found at the run's track, ground too narrow for its width costing it more, and drawn at its width
-  where that fits, narrower down to the run's track where not.
+  `.kicad_dru` rule keeps off a layer, and a net a keep-away rule prices. Those are the search's. (So a keep-away rule
+  with every net on one side, `/CLK:*:0.5`, leaves the plan none: on two boards it cost 77 and 126 vias of some 500.
+  Name the nets that matter.)
+- A power net, and the ties of a net with a pour, at the run's track, ground too narrow for its width costing it three
+  steps more a step, and drawn at its width where that fits, narrower down to the run's track where not. The room its width
+  needs is held for it: a step of another net in it, or a via, costs that net as much more. The supplies' trees are found
+  first, as if alone; at their turn the legs that another route stands on are found again. At the end each route in a
+  supply's room, and each supply with a route beside it, is asked once more for free ground.
 - A net or a supply pad with no way at the run's via is asked again with the smallest via the fab tier allows
   (`--fab-tier`, `--escalation`). A route that is placed takes at each via the cheaper of the two, the small one costing
   two of the run's, and each via keeps the room of its own size.
+- The pads of a net with a pour: a piece of its copper that no via or plated hole joins to its pours, and that stands on
+  no layer they are on, is given a way to a layer its net pours on, within 1 mm of its pad, or to
+  a via of the net there; with no place within 1 mm, a way of up to 5 mm, or to copper of its net that is joined. A plane
+  closed to the routes (`--layer-costs` below 0, the ground planes in the autorouter's first pass) takes its own net's
+  vias all the same. Vias
+  of one net may share a way and a via. The run prints
+  `Plan: N of M supply pad(s) with no via given one by the same plan`; the vias it keeps are laid before the run routes.
 
 How routes give way:
 
@@ -1182,30 +1199,44 @@ How routes give way:
   the plan's routes, none of which moves for it; then it is the search's. The line says so.
 
 What it holds: the clearances and widths of rule regions, a via's keep-out at its exact reach, the drill hole-to-hole
-floor, and the keep-outs that bind some nets and not others (net-filtered keep-outs, an edge connector's finger
-strip, a net's own edge floor). What it keeps is judged once more as drawn by the audit the run ends with. Two bare
+floor, the areas the board closes to tracks or vias, and the keep-outs that bind some nets and not others (net-filtered
+keep-outs, an edge connector's finger strip, a net's own edge floor). What it keeps is judged once more as drawn, by the
+gate the router's own ends are asked (`check_drc.copper_keepout_gate`). Two bare
 pads of a net left to the search within 2 mm of one another on one layer keep the straight way between them clear.
 
-`KICAD_PLAN_TAPS` (opt-in, default 0) plans the supply pads' vias with the routes: a piece of a poured net's copper
-that no via or plated hole joins to its pours is given a way to a layer its net pours on, within 1 mm of its pad, or to
-a via of the net there. Vias of one net may share a way and a via. With `KICAD_PLAN_TAPS_CUT=3` a pad with no place
-within 1 mm is given a way of up to 5 mm, or to copper of its net that is joined. `1` asks it of the pads on no layer
-their net pours on; `2` too of a net poured on an inner layer and an outer one, its inner layers alone. The run prints
-`Plan: N of M supply pad(s) with no via given one by the same plan`; the vias it keeps are laid before the run routes.
+**The supply pads the plan's own routes strand.** A pad on a layer its net pours on is left to that pour, and the routes
+laid across the pour can part the pad's ground from the rest; the plane step then finds the pad on an island when every
+route stands, and a via for it means taking a route up, which could not always be put back. So the plan judges its own
+routes after its rounds, by the plane step's reading of the
+fill -- the fill that is sure to be made, no channel thinner than the fill's least width credited --, and runs its rounds
+again from what it gives, a pass at a time:
 
-Four more variables serve a step that runs the plan for its own ends, as the bus step does: `KICAD_PLAN_MAX_PADS` (the
-most pads a planned net may have), `KICAD_PLAN_ROUNDS` (the plan's rounds), `KICAD_PLAN_ONLY=<file>` (the plan's
-report written there as JSON and the run ended before it routes: the nets planned, those with no way, those left on
-another's ground, under `ways` the way found for each net, its legs' corners `[x, y, layer]`, and under `taps_boxed`
-the supply pads with no place for a via, `NET at REF.PAD`), and with it `KICAD_PLAN_BOXED_ONLY=1` (the nets with no way
-alone, each net's first leg searched once). A report asked for this way answers for the nets of at most six pads
-without a power width, at the run's own via.
+- an island of pads with no via and no place left for one that keeps the
+  spacing from every route is given a via to another layer its net pours on (an inner one first), and the routes
+  give way to it. An island that has such a place is left to the router's search;
+- a via the plan gave a pad that the plan's own routes then fenced off its pour (a
+  track either side of it on the pour's own layer) is found again outside them;
+- a pad of a net with one pour,
+  which has no other layer to take a via to, is given copper of its own layer to the pour beyond the cut or to the
+  other copper of its net, and so is a pad with a via of its own that a route closed off from its pour;
+- a via may land on any piece of its net's pour that two or more of the net's pads
+  stand over, not on the largest alone, and such a piece is itself joined to the pour's main body: a route from the net's
+  copper standing in the
+  piece to the main body, or to copper of the net standing in one, negotiated with the signals as a pad's via is
+  (`Plan: N of M piece(s) of a pour off its main body joined to it by the same plan`; a join is named
+  `NET at PART.PAD piece`).
+
+The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. The vias a pass asks
+for are placed as the routes left by the rounds are, the other routes standing.
+`KICAD_PLAN_TAPS_PADS="PART.PAD, PART.PAD"` names pads outright: each has its copper from the plan's first round.
+It is what a second run of the same step is given for the pads the first left stranded after all its routes, the
+search's too, which the plan cannot foresee.
 
 **The plan gives way to a net it walls in.** The planned routes are laid first and no lap of the run rips one, so a
 net searched after them whose only way one of them takes has none. Each net still open once the run's loop is done (but a net
 with a pour, which the plane finalize joins by its pour) is asked with the planned routes near each of its gaps taken
 off the board (`net_rescue.plan_gives_way`), and with them the vias the plan gave the supply pads
-(`KICAD_PLAN_TAPS`) -- a net the plan itself laid only in part as well, the part laid staying. A net with a width of
+-- a net the plan itself laid only in part as well, the part laid staying. A net with a width of
 its own is asked before the rescue, which would join it narrowed; every other net after it, when only what a planned
 route walls in is left. Where every gap has a way at the run's own grid and sizes -- the net's own width; after the
 rescue at the rescue's finer grid too -- the planned nets those ways cross are taken up whole, the ways laid, and the
@@ -1220,33 +1251,13 @@ the plan, which no lap rips. The run prints `Plan gives way to NET: ...` for eac
 net(s) asked ... K joined whole`, and the open nets it did not ask with the reason. The plan's own time is counted in
 the run's `[setup] base obstacle map` line, which the plan runs inside.
 
-`KICAD_PLAN_TAPS_CUT` (opt-in, default 0, with `KICAD_PLAN_TAPS`) adds the supply pads the plan's own routes
-strand. A pad on a layer its net pours on is left to that pour, and the routes laid across the pour can part the
-pad's ground from the rest; the plane step then finds the pad on an island when every route stands, and a via for
-it means taking a route up, which could not always be put back -- the board shipped with a signal open for a supply
-pad. With the variable set the plan judges its own routes after its rounds, by the plane step's reading of the
-fill, and runs its rounds again from what it gives, a pass at a time:
-
-- `1` -- an island of pads the pour joined before the plan, with no via and no place left for one that keeps the
-  spacing from every route, is given a via to another layer its net pours on (an inner one first), and the routes
-  give way to it. An island that has such a place is left to the router's search, as without the plan.
-- `2` -- also an island no pour joined before the plan (a pad an earlier step left with a stub and no via).
-- `3` -- the same, read off the fill that is sure to be made (no channel thinner than the fill's least width
-  credited), and more: a via the plan gave a pad that the plan's own routes then fenced off its pour (a
-  track either side of it on the pour's own layer) is found again outside them; a pad of a net with one pour,
-  which has no other layer to take a via to, is given copper of its own layer to the pour beyond the cut or to the
-  other copper of its net, and so is a pad with a via of its own that a route closed off from its pour; and a via may land on any piece of its net's pour that two or more of the net's pads
-  stand over, not on the largest alone (a pour in two large pieces left the pads over the second with no via).
-  Such a piece is itself joined to the pour's main body by the plan: a route from the net's copper standing in the
-  piece to the main body, or to copper of the net standing in one, negotiated with the signals as a pad's via is
-  (`Plan: N of M piece(s) of a pour off its main body joined to it by the same plan`; a join is named
-  `NET at PART.PAD piece`).
-
-The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. The vias a pass asks
-for are placed as the routes left by the rounds are, the other routes standing.
-`KICAD_PLAN_TAPS_PADS="PART.PAD, PART.PAD"` names pads outright: each has its copper from the plan's first round.
-It is what a second run of the same step is given for the pads the first left stranded after all its routes, the
-search's too, which the plan cannot foresee.
+Five more variables serve a step that runs the plan for its own ends, as the bus step does: `KICAD_PLAN_MAX_PADS` (the
+most pads a planned net may have), `KICAD_PLAN_TAPS=0` (the nets alone, no via for a supply pad), `KICAD_PLAN_ROUNDS` (the plan's rounds), `KICAD_PLAN_ONLY=<file>` (the plan's
+report written there as JSON and the run ended before it routes: the nets planned, those with no way, those left on
+another's ground, under `ways` the way found for each net, its legs' corners `[x, y, layer]`, and under `taps_boxed`
+the supply pads with no place for a via, `NET at REF.PAD`), and with it `KICAD_PLAN_BOXED_ONLY=1` (the nets with no way
+alone, each net's first leg searched once). A report asked for this way answers for the nets of at most six pads
+without a power width, at the run's own via.
 
 ### Proximity Penalty Options
 
@@ -1259,7 +1270,7 @@ search's too, which the plan cannot foresee.
 | `--bga-proximity-cost` | 0.2 | Cost penalty at BGA edge (mm equivalent) |
 | `--track-proximity-distance` | 2.0 | Radius around routed tracks to penalize on same layer (mm) |
 | `--track-proximity-cost` | 0.0 | Cost penalty near routed tracks (0 = disabled) |
-| `--keep-away AGG:VICTIM:GAP` | (off) | Soft keep-away between two net groups (#1146), repeatable. While a net of one side routes, cells where its track would sit closer than GAP mm (edge to edge, same layer) to the other side's copper -- pads, tracks, vias and pours (a pour's band from its zone outline, #2070) -- cost `--keep-away-cost`. `AGG:VICTIM:GAP:adjacent` also prices the other side's copper on the copper layers next to the routed one, in plan view. Each side is comma-separated net patterns as in `--nets` and/or net classes as `class=NAME` (`!class=NAME` takes one out), e.g. `class=Digital:class=Audio:0.5`. `route.py` and `route_diff.py`. The board's design brief may declare rules too (its `keep_away` list, #1253); they are added to these with no flag. See [Keep-away](api-routing-config.md#pairwise-keep-away-keep_away--keep_away_free--keep_away_cost) |
+| `--keep-away AGG:VICTIM:GAP` | (off) | Soft keep-away between two net groups (#1146), repeatable. While a net of one side routes, cells where its track would sit closer than GAP mm (edge to edge, same layer) to the other side's copper -- pads, tracks, vias and pours (a pour's band from its zone outline, #2070) -- cost `--keep-away-cost`. `AGG:VICTIM:GAP:adjacent` also prices the other side's copper on the copper layers next to the routed one, in plan view. Each side is comma-separated net patterns as in `--nets` and/or net classes as `class=NAME` (`!class=NAME` takes one out), e.g. `class=Digital:class=Audio:0.5`. `route.py` and `route_diff.py`. The board's design brief may declare rules too (its `keep_away` list, #1253); they are added to these with no flag. A net under such a rule is not in the plan of all nets (`KICAD_PLAN_TOGETHER`), so name the nets that matter and not `*`. See [Keep-away](api-routing-config.md#pairwise-keep-away-keep_away--keep_away_free--keep_away_cost) |
 | `--keep-away-free` | 1.5 | Within this distance of the routed net's own pads the keep-away band is not priced (mm) |
 | `--keep-away-cost` | 0.5 | Cost per cell inside a keep-away band (mm equivalent; 0 = measure and report only) |
 | `--vertical-attraction-radius` | 1.0 | Radius for cross-layer track attraction (mm) |

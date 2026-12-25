@@ -9,7 +9,8 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 
 1. each lane is two bends at the end, no longer than it was, its ends where they were, the board without a violation; one
    round does not do that: L1 has room only when L2 has moved, and so on down to L6;
-2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); of a pair (D_P, D_N); of a net with a
+2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); of a pair whose two go no way together
+   (D_P, D_N; test_pairs_pulled_straight.py has those that do); of a net with a
    pour (Z), held as matched (M), of a declared impedance (I), or in a length window of the board's rules that it keeps (H);
 3. it goes: of a lane that the bus step has locked and the project's records hold as one (B), locked again when it is
    straight; of a net out of its length window (O), which nobody matched;
