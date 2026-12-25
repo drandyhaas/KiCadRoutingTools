@@ -240,7 +240,7 @@ def to_pour(S, net):
 def rim_of(x, s):
     """[row of lay, edge point] what a way that ends at side s's edge pays for the place, as a lane's own end does: SHUT where the lanes' route may
     not stand for what is on the board already -- legal by the rule and a hair inside that route's own bar, it is an end nobody can go on
-    from --, what stands straight ahead of it, and the run on a plane's layer (planes)"""
+    from --, what stands straight ahead of it, and the run on a plane's layer (off_planes)"""
     if not hasattr(x, 'rims'):
         x.rims = {}
     if s.name not in x.rims:
@@ -248,7 +248,7 @@ def rim_of(x, s):
         may = round_room.Beside(x.pcb, x.layers, *planned(x.rules), edge=board_rules.edge_clear(x.pcb), skip={R.ref},
                                 nets=set(x.nid.values())).spare([s.xy(int(c)) for c in s.edge])[0] < 0
         at, ahead = [divmod(int(c), s.nj) for c in s.edge], AHEAD
-        x.rims[s.name] = np.array([[(OS.SHUT if m else 0.0) + (ahead[x.front_at(R, L, q)] if x.front_at else 0.0) + FL.VIA * planes(x)[L][0]
+        x.rims[s.name] = np.array([[(OS.SHUT if m else 0.0) + (ahead[x.front_at(R, L, q)] if x.front_at else 0.0) + FL.VIA * off_planes(x)[L][0]
                                     for m, q in zip(may[:, x.layers.index(L)], at)] for L in s.lay])
     return x.rims[s.name]
 
@@ -803,9 +803,7 @@ def solid_ground(kinds):
 
 
 def planes(x):
-    """{layer: (flat, a mm)} what the lanes' route charges a run on a plane's layer, in vias (route_layers); x.ground: the layers of solid ground. A NET THAT IS NO
-    LANE PAYS IT TOO, where it runs on to a pad close by and where it leaves its part for a later step to take up (rim_of): laid at its length alone, two such ways on a
-    split supply layer cut the core's island and another's in two, their loads off the balls, and fifteen others had 340 mm of the ground planes"""
+    """{layer: (flat, a mm)} what the lanes' route charges a run on a plane's layer, in vias (route_layers); x.ground: the layers of solid ground; x.short: the same for a net that is no lane (off_planes)"""
     if getattr(x, 'plane', None) is None:
         kinds = route_layers.plane_kinds(x.pcb, x.layers)
         x.ground = solid_ground(kinds)
@@ -813,7 +811,17 @@ def planes(x):
         inner = route_layers.inner_signal(kinds)
         x.plane = {L: (one * (route_layers.gnd_run_vias(inner) if k == 'gnd' else route_layers.pwr_run_vias(inner) if k == 'pwr' else 0.0),
                        one * bool(inner) * (route_layers.pwr_vias_per_mm() if k == 'pwr' else 0.0)) for L, k in kinds.items()}
+        x.short = x.plane if inner else dict.fromkeys(x.plane, (0.0, 0.0))
     return x.plane
+
+
+def off_planes(x):
+    """what A NET THAT IS NO LANE pays for a run on a plane's layer, as `planes`: where it runs on to a pad close by and where it leaves its part for a later step to take up
+    (rim_of) -- what a lane pays, where an inner layer carries no plane. Laid at its length alone, two such ways on a split supply layer cut the core's island and another's in
+    two, their loads off the balls, and fifteen others had 340 mm of the ground planes. Where every inner layer is a plane's, nothing: it had the outer layers alone to go to,
+    took the lanes' room there, and lanes and the later steps' nets went onto the planes for it: on five finished boards 150 mm more signal track there than without, and 24 vias"""
+    planes(x)
+    return x.short
 
 
 def ways_on(x, B):
@@ -1879,7 +1887,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             low = {}
             for L in s.rows[1:s.nl] if end is not None else ():
                 on, turn[L] = ways(end[1], L)
-                on = np.minimum(on * (1 + FL.VIA * planes(x)[L][1] / FL.STEP_MM) + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
+                on = np.minimum(on * (1 + FL.VIA * off_planes(x)[L][1] / FL.STEP_MM) + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
                 if on.min() < OS.NONE:
                     low[L] = on
             if run.min() >= OS.NONE and not low:
