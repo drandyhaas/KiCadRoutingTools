@@ -22,7 +22,11 @@ WHAT IS A WALL is asked twice:
             the run says what it cuts off -- but where it was laid by taking up others (`ripped`) and cuts one of those apart for good,
             it is no route: one that was laid would be lost for it
 
-A net with a pour of its own is left out: its pads are joined by the pour, or by the taps of the steps that lay it."""
+A net with a pour of its own is left out there: its pads are joined by the pour, or by the taps of the steps that lay it.
+
+  no_way    the same question put to a whole board before a route step's next pass (autoroute): the nets of which some piece stands in a
+            pocket that no order of routing opens, or two in rooms that never meet, and what the walls are. A net with a pour is asked
+            too, with its pour"""
 from collections import defaultdict
 from contextlib import contextmanager
 from copy import copy
@@ -37,12 +41,17 @@ from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_throug
 from obstacle_cache import _cache_cells_and_vias, add_net_obstacles_from_cache, precompute_net_obstacles, remove_net_obstacles_from_cache
 from routing_config import GridCoord
 
-REACH = 2.0         # (mm: a net is asked about the copper this near one of its pads or ends)
+REACH = 2.0         # (mm: a net is asked about the copper this near one of its pads or ends; a way that comes this far out of a pocket is one)
 LOOK = 5000         # (cells: a search that ends before it has seen this many has seen all of the room it is in...)
 FAR = 400000        # (...and one that has seen this many stands in no pocket: its net is let be)
 MOST_VIAS = 3       # (on one track of a pair that goes another way to leave a net its own)
+ROOM = 4000000      # (...asked for the last word a room is searched to its end, up to this many: more would take the memory of a route pass)
 TRIES = 3           # (as many choices of the ways it is to leave a pair is asked with)
 LAUNCH = 1.0        # (mm: where a route comes out of its own pads and stubs it cannot give way; farther on it can move aside)
+LONG = 400.0        # (mm2: a window larger than this is not looked at on the finer grid: a piece that long stands in no pocket)
+SAMPLE = 400        # (closed cells looked at for what closes them, spread over the pocket's rim)
+NAMED = 3           # (as many pockets of a net are told, and as many...
+WALLS = 6           # ...pads, and other walls, of a pocket)
 
 
 def later_sizes(pcb_data, track, via, drill, clearance, floors=None):
@@ -148,30 +157,124 @@ class _Ground:
                     return path and [tuple(c) for c in path]
         return ()
 
-    def _finer(self, net_id, me, rest, more):
-        """a way between those two groups of its pieces on the rescue's finer grid, in the window it retries their gap in, told on the run's: a fit too exact for any
-        point of the run's grid holds one of that. With the copper `more` (tracks, vias) laid as well. None where there is none either"""
-        from net_keepouts import stamp
-        from net_rescue import _closest_pair, gap_window
+    def _window(self, net_id, cx, cy, half, half_y, step, more=((), ()), lifted=False):
+        """(a map of its own of what is a wall to that net in a window of the board on a grid of `step`, with the copper `more` laid as well; the window's
+        board; its config; its grid; what of a list of cells lies in it). Its sides are walls: past them stands none of the copper. `lifted`: the map the
+        rescue routes this one net on, which has what is no wall to it taken off (what its own part draws round its pad), and no hole rule, which the
+        rescue's last rung drops"""
+        from net_rescue import _pristine_rescue_map
         from obstacle_map import build_base_obstacle_map
         from plane_pad_tap import make_local_window
-        w, its = self.of, self.of.pieces(net_id)
-        gap = _closest_pair(*([q for i in g for q in its[i].at] for g in (me, rest)))
-        cx, cy, half, half_y, step = gap_window(gap, w.config)
-        if step >= w.config.grid_step:
-            return None
+        w = self.of
         stays = w.held | set(w.stays()) | {net_id}
         view = copy(w.pcb)
         view.segments, view.vias = ([o for o in its_ if not self.good or o.net_id in stays or o.net_id not in w.asked or is_immutable_copper(o)] + list(new)
                                     for its_, new in zip((w.pcb.segments, w.pcb.vias), more))
         view = make_local_window(view, cx, cy, half, half_y)
-        config, at = replace(w.config, grid_step=step), GridCoord(step)
-        on, (x0, y0, x1, y1) = build_base_obstacle_map(view, config, [net_id]), view.board_info.board_bounds
+        config, at = replace(w.config, grid_step=step, **({'hole_rules': None} if lifted else {})), GridCoord(step)
+        on = _pristine_rescue_map(view, SimpleNamespace(), config, net_id, None, None) if lifted else build_base_obstacle_map(view, config, [net_id])
+        x0, y0, x1, y1 = view.board_info.board_bounds
         (i0, j0), (i1, j1) = at.to_grid(x0, y0), at.to_grid(x1, y1)
-        # (the window's sides are walls: past them stands none of the copper)
         side = [(i, j) for i in range(i0 - 1, i1 + 2) for j in (j0 - 1, j1 + 1)] + [(i, j) for i in (i0 - 1, i1 + 1) for j in range(j0, j1 + 1)]
         on.add_static_blocked_cells_batch(np.array([(i, j, k) for i, j in side for k in range(len(w.layers))], np.int32))
-        inside = lambda cells: [c for c in cells if i0 <= c[0] <= i1 and j0 <= c[1] <= j1]          # noqa: E731
+        return on, view, config, at, lambda cells: [c for c in cells if i0 <= c[0] <= i1 and j0 <= c[1] <= j1]
+
+    def last_word(self, net_id):
+        """([(a piece of the net, the closed cells round it)], (a piece, one it never meets, the closed cells between) or None): WHAT NO ORDER OF ROUTING
+        JOINS, past what no later step moves; neither where all its pieces may meet. A piece in a pocket: a search from it alone ends before it has seen
+        another piece of the net, on the run's grid and, where a gap or a via may fit that the run's grid rounds away, REACH round it on the finest. Or
+        two rooms with a wall between them, a slot across the board, pairs from edge to edge: asked of a net without a pour, on the run's grid and
+        in the widest window the rescue looks in"""
+        from net_keepouts import stamp
+        self.in_step()
+        w, its, router = self.of, self.of.pieces(net_id), self.of.router(net_id)
+
+        def pocket(p):
+            path, seen, closed = router.route_with_frontier(self.map, p.ends, [c for q in its if q is not p for c in q.ends], LOOK)
+            return (p, closed) if path is None and seen < LOOK else None
+        if len(its) < 2:
+            return [], None
+        shut = [q for q in self._asked(net_id, self.map, lambda: [pocket(p) for p in its]) if q and not self._comes_out(net_id, q[0], its)]
+        if shut or net_id in w.poured or self._asked(net_id, self.map, lambda: self._rooms(self.map, router, its)) is None:
+            return shut, None
+        # (the map here holds a via a little farther off a pad than the router does, and has walls that are none to this one net: the router's own is asked)
+        x0, y0, x1, y1 = w.pcb.board_info.board_bounds
+        on, view, config, _grid, _inside = self._window(net_id, (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, w.config.grid_step, lifted=True)
+        with stamp(on, view, (net_id,), config), _ends_marked(on, (p.cells for p in its)):
+            rooms = self._rooms(on, router, its)
+        return [], None if rooms is None or self._joined(net_id, *rooms[:2]) else (rooms[0][0], rooms[1][0], _nearest(*rooms[2:]))
+
+    @staticmethod
+    def _rooms(on, router, its):
+        """(pieces that meet, the others, none of which they do, the closed cells round the room of each), None where all meet or a room has no end in sight"""
+        ends = lambda g: [c for p in g for c in p.ends]                                         # noqa: E731
+        groups = [[p] for p in its]
+        while len(groups) > 1:
+            # (the smallest room ends soonest: each group is asked with a small budget before one is with the whole)
+            for most, me in ((most, g) for most in (LOOK, FAR, ROOM) for g in groups):
+                rest = [p for g in groups if g is not me for p in g]
+                path, seen, closed = router.route_with_frontier(on, ends(me), ends(rest), most)
+                if path is not None:
+                    met = next(g for g in groups if g is not me and any(tuple(c) in p.cells for c in (path[0], path[-1]) for p in g))
+                    groups = [g for g in groups if g is not me and g is not met] + [me + met]
+                    break
+                if seen < most:
+                    return me, rest, closed, router.route_with_frontier(on, ends(rest), [], ROOM)[2]
+            else:
+                return None
+        return None
+
+    def _joined(self, net_id, me, rest):
+        """whether those two groups of pieces may meet on the finer grid, in the widest window the rescue looks in: they do, or the search has no end in
+        sight"""
+        from net_keepouts import stamp
+        from net_rescue import _closest_pair, gap_window
+        w = self.of
+        gap = _closest_pair(*([q for p in g for q in p.at] for g in (me, rest)))
+        cx, cy, half, half_y, step = gap_window(gap, w.config, fit_gap=True)
+        on, view, config, grid, inside = self._window(net_id, cx, cy, half, half_y, step, lifted=True)
+        cells = [[tuple(map(inside, w.cells(p, grid))) for p in g] for g in (me, rest)]
+        with stamp(on, view, (net_id,), config), _ends_marked(on, (all_ for g in cells for all_, _some in g)):
+            a, b = ([c for _all, some in g for c in some] for g in cells)
+            path, seen, _closed = w.router(net_id).route_with_frontier(on, a, b, ROOM)
+        return path is not None or seen >= ROOM
+
+    def _comes_out(self, net_id, piece, its):
+        """whether a route comes out of that piece's pocket on the rescue's finer grid: to another piece of the net, or REACH from its pads"""
+        from net_keepouts import stamp
+        w, step = self.of, min(self.of.config.grid_step, defaults.RESCUE_GRID_STEP)
+        at = np.array([(q.global_x, q.global_y) for q, _on in piece.pads] or piece.at, float)
+        (x0, y0), (x1, y1) = at.min(0) - REACH, at.max(0) + REACH
+        # (the ground beside a window's side is closed as beside the board's edge: the window is that much wider)
+        side = max(w.config.board_edge_clearance, w.config.clearance) + w.config.track_width + 4 * step
+        half, half_y = (x1 - x0) / 2 + side, (y1 - y0) / 2 + side
+        if 4 * half * half_y > LONG:
+            return True
+        on, view, config, grid, inside = self._window(net_id, (x0 + x1) / 2, (y0 + y1) / 2, half, half_y, step, lifted=True)
+        (i0, j0), (i1, j1) = grid.to_grid(x0, y0), grid.to_grid(x1, y1)
+        ring = [(i, j) for i in range(i0, i1 + 1) for j in (j0, j1)] + [(i, j) for i in (i0, i1) for j in range(j0 + 1, j1)]
+        all_, mine = map(inside, w.cells(piece, grid))
+        others = [tuple(map(inside, w.cells(p, grid))) for p in its if p is not piece]
+        with stamp(on, view, (net_id,), config):
+            out = [(i, j, k) for i, j in inside(ring) for k in range(len(w.layers)) if not on.is_blocked(i, j, k)]
+            out += [c for _all, some in others for c in some]
+            if not out:
+                return False
+            with _ends_marked(on, [all_] + [a for a, _some in others]):
+                path, seen, _closed = w.router(net_id).route_with_frontier(on, mine, out, FAR)
+        return path is not None or seen >= FAR
+
+    def _finer(self, net_id, me, rest, more):
+        """a way between those two groups of its pieces on the rescue's finer grid, in the window it retries their gap in, told on the run's: a fit too exact for any
+        point of the run's grid holds one of that. With the copper `more` (tracks, vias) laid as well. None where there is none either"""
+        from net_keepouts import stamp
+        from net_rescue import _closest_pair, gap_window
+        w, its = self.of, self.of.pieces(net_id)
+        gap = _closest_pair(*([q for i in g for q in its[i].at] for g in (me, rest)))
+        cx, cy, half, half_y, step = gap_window(gap, w.config)
+        if step >= w.config.grid_step:
+            return None
+        on, view, config, at, inside = self._window(net_id, cx, cy, half, half_y, step, more)
         ends = [[(inside(all_), inside(some)) for i in g for all_, some in (w.cells(its[i], at),)] for g in (me, rest)]
         with stamp(on, view, (net_id,), config), _ends_marked(on, (all_ for g in ends for all_, _some in g)):
             some = [[c for _all, some in g for c in some] for g in ends]
@@ -269,6 +372,23 @@ class _Ground:
         return path
 
 
+def _nearest(cells, others):
+    """those of `cells` that `others` come nearest to, a step of the grid more in each round"""
+    if not cells or not others:
+        return cells
+    a, b = np.array(cells), np.array(others)
+    low, high = np.minimum(a.min(0), b.min(0)) - 1, np.maximum(a.max(0), b.max(0)) + 2
+    mine, theirs = (np.zeros(high - low, bool) for _ in 'ab')
+    mine[tuple((a - low).T)], theirs[tuple((b - low).T)] = True, True
+    while not (mine & theirs).any():
+        for axis in (0, 1):
+            grown = theirs.copy()
+            grown[(slice(None),) * axis + (slice(1, None),)] |= theirs[(slice(None),) * axis + (slice(None, -1),)]
+            grown[(slice(None),) * axis + (slice(None, -1),)] |= theirs[(slice(None),) * axis + (slice(1, None),)]
+            theirs = grown
+    return [tuple(int(v) for v in c) for c in np.argwhere(mine & theirs) + low]
+
+
 class WaysOn:
     """...of the nets of `cache` (a run's obstacle cache: a net routed or ripped since has another entry) or, without one, of every net of the board. `stays`(): the nets
     whose copper no later step moves, besides the protected and the poured ones"""
@@ -284,6 +404,7 @@ class WaysOn:
         self.nets = [n for n, pads in pcb_data.pads_by_net.items() if n and len(pads) > 1 and (cache is None or n in cache)]
         self.asked = set(self.nets)
         poured, names = {z.net_id for z in getattr(pcb_data, 'zones', None) or () if z.net_id}, cached_protection_map(pcb_data)
+        self.poured = poured
         self.held = poured | {n for n in self.nets if pcb_data.nets[n].name in names}
         self.stands, self.good = _Ground(self, False), _Ground(self, True)
         self._base, self._pads, self._pieces = None, {}, {}
@@ -334,7 +455,8 @@ class WaysOn:
         from connectivity import UnionFind, via_copper_layers
         pads = list(self.pcb.pads_by_net.get(net_id, ()))
         segs, vias = ([o for o in its if o.net_id == net_id] for its in (self.pcb.segments, self.pcb.vias))
-        got = check_net_connectivity(net_id, segs, vias, pads, return_graph=True, pcb_data=self.pcb)
+        pours = [z for z in getattr(self.pcb, 'zones', None) or () if z.net_id == net_id]
+        got = check_net_connectivity(net_id, segs, vias, pads, pours, return_graph=True, pcb_data=self.pcb)
         if got['connected']:
             return []
         g, uf, step = got['graph'], UnionFind(), self.config.grid_step
@@ -383,6 +505,12 @@ class WaysOn:
             out.update((*c, layer) for c in rim for layer in on)
             some.update((*c, layer) for c in rim[::max(1, len(rim) // 12)] for layer in on)
         return out, sorted(some)
+
+    def staying(self, item):
+        """a track or via no later step moves, in words: its net's name and why it stays"""
+        name = self.pcb.nets[item.net_id].name if item.net_id in self.pcb.nets else 'no net'
+        poured = item.net_id in {z.net_id for z in getattr(self.pcb, 'zones', None) or ()}
+        return f"{name} ({'locked' if is_immutable_copper(item) else 'a net with a pour' if poured else 'protected'})"
 
     def near(self, segments, vias, but=()):
         """[the nets not whole with a pad or an end within REACH of that copper], none of `but`"""
@@ -477,6 +605,91 @@ def stamp_held_ways(obstacles, pcb_data, config, extra_clearance=0.0):
             obstacles.set_layer_proximity_batch(np.stack([cells[:, 2], cells[:, 0], cells[:, 1], np.full(len(cells), price)], 1).astype(np.int32))
             its = replace(its, blocked_cells=its.blocked_cells[:0], blocked_cell_spans=its.blocked_cell_spans[:0])
         add_net_obstacles_from_cache(obstacles, its)
+
+
+def no_way(board, nets, track, via, drill, clearance, grid):
+    """{net: why, in words}: OF THOSE NETS OF A BOARD FILE, THE ONES NO ORDER OF ROUTING CLOSES. Asked of the board a route step starts from, before another pass of the step: a piece of the net stands in a pocket past
+    what no pass moves -- pads, keep-outs, the board's edge, locked copper, that of protected nets and of poured ones -- at the finest sizes a pass at
+    these draws. The copper a pass lays itself is not on that board, and its other tracks count for nothing: the next pass may lay them elsewhere"""
+    from fix_kicad_drc_settings import effective_board_edge_clearance
+    from kicad_dru import install_layer_clearances
+    from kicad_parser import parse_kicad_pcb
+    from routing_config import GridRouteConfig
+    pcb, nets, out = parse_kicad_pcb(board), set(nets), {}
+    config = GridRouteConfig(track_width=track, via_size=via, via_drill=drill, clearance=clearance, grid_step=grid, layers=list(pcb.board_info.copper_layers),
+                             board_edge_clearance=effective_board_edge_clearance(board, 0.0))
+    install_layer_clearances(config, None, board, pcb, net_keepouts=True)
+    ways = WaysOn(pcb, config)
+    for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
+        shut, rooms = ways.good.last_word(n)
+        shut = [(p, closed) for p, closed in shut if p.pads]
+        if shut:
+            why = [f"{_pin(p)} {_said(*walls(ways, n, p, closed))}" for p, closed in shut[:NAMED]]
+            out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '')
+        elif rooms and rooms[0].pads and rooms[1].pads:
+            a, b, closed = rooms
+            out[pcb.nets[n].name] = f"{_pin(a)} and {_pin(b)} stand in rooms that do not meet" + (f': between them {its}' if (its := walls(ways, n, a, closed)[1]) else '')
+    return out
+
+
+def _pin(piece):
+    p = piece.pads[0][0]
+    return f'{p.component_ref}.{p.pad_number} at ({p.global_x:.2f}, {p.global_y:.2f})'
+
+
+def _said(areas, its):
+    return f'stands in {areas}' if areas else f'is walled in by {its}' if its else 'is walled in'
+
+
+def walls(ways, net_id, piece, closed):
+    """(the no-tracks areas a pad of the piece stands in, what closes those cells round its room), in words, what closes the most of them first"""
+    from check_drc import point_to_pad_distance
+    from net_keepouts import _binding, _expand_layers
+    from net_queries import expand_pad_layers
+    from obstacle_map import point_in_polygon, point_to_polygon_edge_distance, point_to_segment_distance
+    pcb, c = ways.pcb, ways.config
+    info, half, held = pcb.board_info, c.track_width / 2, ways.held | set(ways.stays())
+    areas = [(k, set(_expand_layers(k.get('layers'), c.layers))) for k in [*(info.keepouts or ()), *(pcb._net_keepouts[i] for i in _binding(pcb, (net_id,)))]
+             if not k.get('tracks_allowed', True) and not k.get('edge_band') and not k.get('part_clearance')]
+    called = lambda k: (f"the rule '{k['rule']}'" if k.get('rule') else f"the no-tracks area of {k['owner']}" if k.get('owner') else       # noqa: E731
+                        f"the no-tracks area '{k['name']}'" if k.get('name') else 'a no-tracks area')
+    within = lambda x, y, k: point_in_polygon(x, y, k['polygon']) and not any(point_in_polygon(x, y, h) for h in k.get('holes') or ())       # noqa: E731
+    on_it = sorted({called(k) for q, on in piece.pads for k, names in areas if within(q.global_x, q.global_y, k) and any(c.layers[i] in names for i in on)})
+    x0, y0, x1, y1 = min(x for x, _y in piece.at), min(y for _x, y in piece.at), max(x for x, _y in piece.at), max(y for _x, y in piece.at)
+    cells = sorted(closed)[::max(1, len(closed) // SAMPLE)]
+    at = [(*ways.coord.to_float(i, j), c.layers[k]) for i, j, k in cells]
+    if at:
+        x0, y0, x1, y1 = min(x0, *(p[0] for p in at)), min(y0, *(p[1] for p in at)), max(x1, *(p[0] for p in at)), max(y1, *(p[1] for p in at))
+    near = lambda x, y, r=0.0: x0 - 1 - r <= x <= x1 + 1 + r and y0 - 1 - r <= y <= y1 + 1 + r               # noqa: E731
+    its = []            # (its words, its layers, how far off it a track's middle has to stay, the distance to it)
+    for p in (p for n, pads in pcb.pads_by_net.items() if n != net_id for p in pads):
+        if near(p.global_x, p.global_y, max(p.size_x, p.size_y)):
+            its.append((f'pad {p.component_ref}' + (f'.{p.pad_number}' if p.pad_number else ' without a number'), set(c.layers if p.drill else expand_pad_layers(p.layers, c.layers)), half + max(c.clearance, p.local_clearance),
+                        lambda x, y, p=p: point_to_pad_distance(x, y, p)))
+    for s in pcb.segments:
+        if s.net_id != net_id and (s.graphic or s.net_id in held or is_immutable_copper(s)) and (near(s.start_x, s.start_y, 5) or near(s.end_x, s.end_y, 5)):
+            words = f'the drawn copper of {s.owner_ref}' if s.graphic and s.owner_ref else 'drawn copper' if s.graphic else ways.staying(s)
+            its.append((words, {s.layer}, half + s.width / 2 + c.clearance, lambda x, y, s=s: point_to_segment_distance(x, y, s.start_x, s.start_y, s.end_x, s.end_y)))
+    for v in pcb.vias:
+        if v.net_id != net_id and (v.net_id in held or is_immutable_copper(v)) and near(v.x, v.y, v.size):
+            its.append((ways.staying(v), set(c.layers), half + v.size / 2 + c.clearance, lambda x, y, v=v: float(np.hypot(v.x - x, v.y - y))))
+    b = info.board_bounds
+    rings = [r for r in [*(info.board_outlines or ([info.board_outline] if info.board_outline else [])), *(info.board_cutouts or ())] if r] or (
+        [[(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]] if b else [])
+    count = defaultdict(int)
+    for x, y, layer in at:
+        found = [(-1.0, called(k)) for k, names in areas if layer in names and within(x, y, k)]
+        found += [(far(x, y) - due, words) for words, names, due, far in its if layer in names]
+        found += [(point_to_polygon_edge_distance(x, y, r) - half - max(c.board_edge_clearance, c.clearance), "the board's edge") for r in rings]
+        found = [f for f in found if f[0] <= c.grid_step]
+        if found:
+            count[min(found)[1]] += 1
+    most = sorted(count, key=lambda k: (-count[k], k))
+    most = [k for k in most if count[k] * 10 >= count[most[0]]]
+    pads = [k[4:] for k in most if k.startswith('pad ')]
+    its = [('the pads ' if len(pads) > 1 else 'the pad ') + ', '.join(pads[:WALLS])] if pads else []
+    its += [k for k in most if not k.startswith('pad ')][:WALLS]
+    return ' and '.join(on_it), ' and '.join(filter(None, [', '.join(its[:-1]), its[-1]])) if its else ''
 
 
 def _copper(result):

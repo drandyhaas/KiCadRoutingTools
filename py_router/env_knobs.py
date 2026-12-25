@@ -110,11 +110,6 @@ def refresh() -> None:
     # for A/B.
     g['INRUN_FLOOR_SYNC'] = _s('KICAD_INRUN_FLOOR_SYNC', '1') != '0'
     g['NET_RESCUE'] = _s('KICAD_NET_RESCUE', '1') != '0'
-    # KICAD_RESCUE_TRIES_BY_PARTS=1: the net rescue and the whole-net retries give a net in k parts 2(k-1) gap tries
-    # (net_rescue._gap_tries) -- each part but the main one joined once and asked once in vain -- in place of
-    # routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when every try
-    # joins one. Opt-in.
-    g['RESCUE_TRIES_BY_PARTS'] = _opt_in('KICAD_RESCUE_TRIES_BY_PARTS')
     # KICAD_FINGER_EXITS: each finger of a mating edge connector keeps its EXIT -- its column, a millimetre
     # inward from its inner end -- free of other nets' vias (net_keepouts.derive_finger_bands 'exit'): a via at one
     # face's finger tip walls the facing finger on the other face, whose only way off is straight in. With it its
@@ -542,20 +537,17 @@ def refresh() -> None:
     # which no other net's route decides. The report's `boxed` is the whole plan's; its other keys are empty (no
     # supply pad's via is asked).
     g['PLAN_BOXED_ONLY'] = _opt_in('KICAD_PLAN_BOXED_ONLY')
-    # ...and THE SUPPLY PADS' VIAS planned with them (plan_together.plan_run, `taps`): 1 the pads on no layer their
-    # net pours on, 2 those of a net poured on an inner layer too whose own layer's pour is an outer one. Opt-in.
-    g['PLAN_TAPS'] = _i('KICAD_PLAN_TAPS', 0)
-    # ...and of the pads left to a pour of their own layer, THOSE THE PLAN'S ROUTES CUT OFF IT (plan_together.
-    # cut_judge), where no way is left them to a via among the routes: each given a via by the same plan, the routes
-    # found again round it. 1 the pads the pour joined before the plan, 2 those it did not join either, 3 as 2 on the
-    # fill that is sure to be made (no marginal channel credited), and: a via of the plan the routes fenced off its
-    # pour found again; a pad of a net with one pour given copper of its own layer to the pour beyond the cut; a via
-    # may land on any piece of its net's pour that two or more of the net's pads stand over. Opt-in, with
-    # KICAD_PLAN_TAPS.
-    g['PLAN_TAPS_CUT'] = _i('KICAD_PLAN_TAPS_CUT', 0)
+    # ...and =0, THE NETS ALONE, without the supply pads' vias that are planned with them (plan_together.plan_run,
+    # `taps`).
+    g['PLAN_TAPS'] = _s('KICAD_PLAN_TAPS', '1') != '0'
+    # A run that plans its nets together, but for such a step's: the net rescue and the whole-net retries give a net in
+    # k parts 2(k-1) gap tries (net_rescue._gap_tries) -- each part but the main one joined once and asked once in vain
+    # -- in place of routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when
+    # every try joins one.
+    g['RESCUE_BY_PARTS'] = g['PLAN_TOGETHER'] and not g['PLAN_MAX_PADS']
     # ...and THE PADS NAMED TO THE PLAN, as PART.PAD with commas or spaces between: those an earlier pass of the same
     # step found on an island of their layer's pour after all its routes -- each given a via by the plan from its
-    # first round. With KICAD_PLAN_TAPS.
+    # first round.
     g['PLAN_TAPS_PADS'] = _s('KICAD_PLAN_TAPS_PADS')
     # THE CHAIN'S OWN (autoroute.route_passes, _later_args), each off unless set:
     # - KICAD_AUTOROUTE_LATER_RIP=1: a route pass after a rung's first may rip any copper the passes before it laid

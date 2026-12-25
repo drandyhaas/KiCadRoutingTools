@@ -12,6 +12,8 @@ boards are drawn here, four copper layers, and the plan is the route step's own,
 2. A track that ends on another's body, one that ends a hair from another's end and one that ends beside a via's centre join
    what they reach: nothing for the plan to join. (Control: the track ended short of the other leaves two pieces.)
 3. An exposed pad that stands on barrels of its poured net is given no via. (Control: with no barrel in it, it is.)
+4. A net's drawn copper is copper of its pieces from end to end: a stroke drawn through a strip where no track may stand
+   carries its net across, joined at its two ends. (Control: without the stroke the net has no way.)
 """
 import contextlib
 import io
@@ -27,6 +29,7 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'rust_router'))
 import env_knobs                                                         # noqa: E402
 import plan_together as pt                                               # noqa: E402
+from art_terminals import add_art_terminals                              # noqa: E402
 from kicad_parser import parse_kicad_pcb                                 # noqa: E402
 from routing_config import GridRouteConfig                               # noqa: E402
 
@@ -43,10 +46,10 @@ def check(what, ok, detail=''):
     print(('ok   ' if ok else 'FAIL ') + what + (f' -- {detail}' if detail else ''))
 
 
-def board(path, pads, tracks=(), vias=(), pour=None):
+def board(path, pads, tracks=(), vias=(), pour=None, drawn=(), shut=None):
     """a 20 x 20 mm board: `pads` [(ref, x, y, net, size, drill)], round and plated with a drill, square on the front with
     none, those of one ref one part's; `tracks` [(net, layer, x1, y1, x2, y2)]; `vias` [(net, x, y)]; `pour`: a net poured on
-    In1.Cu all over"""
+    In1.Cu all over; `drawn`: strokes with a net, as `tracks`; `shut` (x1, x2): no track or via between them, on any layer"""
     U = lambda: str(uuid.uuid4())                                        # noqa: E731
     nid = {n: i + 1 for i, n in enumerate(sorted({p[3] for p in pads}))}
     L = ['(kicad_pcb', '\t(version 20241229)', '\t(generator "pcbnew")', '\t(generator_version "9.0")',
@@ -68,6 +71,12 @@ def board(path, pads, tracks=(), vias=(), pour=None):
         L.append(f'\t(segment (start {x1} {y1}) (end {x2} {y2}) (width {TRACK}) (layer "{layer}") (net {nid[net]}) (uuid "{U()}"))')
     for net, x, y in vias:
         L.append(f'\t(via (at {x} {y}) (size {VIA}) (drill {DRILL}) (layers "F.Cu" "B.Cu") (net {nid[net]}) (uuid "{U()}"))')
+    for net, layer, x1, y1, x2, y2 in drawn:
+        L.append(f'\t(gr_line (start {x1} {y1}) (end {x2} {y2}) (stroke (width 0.2) (type solid)) (layer "{layer}") (net {nid[net]}) (uuid "{U()}"))')
+    if shut:
+        L.append(f'\t(zone (net 0) (net_name "") (layers "F.Cu" "In1.Cu" "In2.Cu" "B.Cu") (uuid "{U()}") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)'
+                 ' (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+                 f' (polygon (pts (xy {shut[0]} -1) (xy {shut[1]} -1) (xy {shut[1]} 21) (xy {shut[0]} 21))))')
     if pour:
         L.append(f'\t(zone (net {nid[pour]}) (net_name "{pour}") (layer "In1.Cu") (uuid "{U()}") (hatch edge 0.5) (connect_pads yes (clearance 0.15))'
                  ' (min_thickness 0.15) (fill yes (thermal_gap 0.2) (thermal_bridge_width 0.3))'
@@ -81,13 +90,14 @@ def board(path, pads, tracks=(), vias=(), pour=None):
 def plan(path, nets, poured=()):
     """the plan of `nets` on the board, the pads of `poured` with it -> (the board, its ids by name, {net: its result}, what it printed)"""
     old = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith('KICAD_PLAN')}
-    os.environ.update(KICAD_PLAN_TOGETHER='1', KICAD_PLAN_TAPS='1', KICAD_PLAN_TAPS_CUT='3')
+    os.environ.update(KICAD_PLAN_TOGETHER='1')
     env_knobs.refresh()
     said = io.StringIO()
     try:
         with contextlib.redirect_stdout(said):
             pcb = parse_kicad_pcb(path)
             ids = {n.name: i for i, n in pcb.nets.items()}
+            add_art_terminals(pcb)               # (as a route run does: a terminal for each drawn island)
             cfg = GridRouteConfig(layers=list(LAYERS), clearance=CLEAR, track_width=TRACK, via_size=VIA, via_drill=DRILL, grid_step=0.1)
             pt.plan_run(pcb, cfg, [(n, ids[n]) for n in nets], tap_ids=[ids[n] for n in poured])
         return pcb, ids, {n: (getattr(cfg, '_planned_routes', None) or {}).get(ids[n]) for n in nets}, said.getvalue()
@@ -151,6 +161,17 @@ with tempfile.TemporaryDirectory() as tmp:
         board(f, [('U1', 10, 10, 'G', 3.0, 0)] + extra + [('R1', 4, 4, 'A', 0.6, 0), ('R2', 14, 4, 'A', 0.6, 0)] + OTHER, pour='G')
         pcb, ids, got, said = plan(f, ['A', 'B'], ['G'])
         check(what, asked(said) == n, said.strip().split('\n')[-1])
+
+    print('4. a stroke drawn through a strip where no track may stand')
+    two = [('R1', 4, 10, 'A', 0.6, 0), ('R2', 16, 10, 'A', 0.6, 0), ('Q1', 3, 17, 'B', 0.6, 0), ('Q2', 7, 17, 'B', 0.6, 0),
+           ('Q3', 3, 3, 'C', 0.6, 0), ('Q4', 7, 3, 'C', 0.6, 0)]
+    for what, drawn, way in (('its net is carried across', [('A', 'F.Cu', 8, 10, 12, 10)], True), ('(control: with none, the net has no way)', [], False)):
+        board(f, two, drawn=drawn, shut=(9, 11))
+        pcb, ids, got, said = plan(f, ['A', 'B', 'C'])
+        segs = (got['A'] or {}).get('new_segments') or []
+        ends = {(round(x, 2), round(y, 2)) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))}
+        check(what, bool(segs) == way and (not way or {(8.0, 10.0), (12.0, 10.0)} <= ends), sorted(ends))
+        check('   and no track of it stands in the strip', not any(min(s.start_x, s.end_x) < 11 and max(s.start_x, s.end_x) > 9 for s in segs))
 
 print(f'{N[0] - len(BAD)}/{N[0]} passed')
 sys.exit(1 if BAD else 0)

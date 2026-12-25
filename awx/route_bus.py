@@ -2026,7 +2026,7 @@ def plan_boxed_start(path, pads=False, verdict=False):
 
     With `pads`, THE SUPPLY PADS THAT PLAN FINDS NO PLACE FOR A VIA are asked with the nets, 'NET at REF.PAD' (the
     answer's `pads()`, once the answer is in): the chain's route step gives the supply pads their vias in that same
-    plan (awx_settings.CHAIN_PLAN_PADS, which chain_after_bus.CHAIN_ENV holds: one definition), and the plan asked
+    plan (plan_together), and the plan asked
     without them read a board as fine on which a rail's tie ran through the one gap two capacitor pads of another
     rail had for a via -- the route step's plan then had no via for either, the plane step no strap, and the net
     shipped open. What the route step will ask of the board, the step that lays the rails' ties asks.
@@ -2056,8 +2056,8 @@ def plan_boxed_start(path, pads=False, verdict=False):
             '--clearance-ceiling', f'{R.clearance:g}', '--track-width', f'{R.track:g}',
             '--via-size', f'{R.via_size:g}', '--via-drill', f'{R.via_drill:g}']
     env = dict(awx_settings.environ(), KICAD_PLAN_TOGETHER='1', KICAD_PLAN_ROUNDS='1', KICAD_PLAN_ONLY=rep)
-    if pads:
-        env.update(awx_settings.CHAIN_PLAN_PADS)
+    if not pads:
+        env['KICAD_PLAN_TAPS'] = '0'
     if verdict:
         env['KICAD_PLAN_BOXED_ONLY'] = '1'
 

@@ -2357,11 +2357,14 @@ def _probe(seg, width):
     return p
 
 
-def foreign_holes(pcb_data, net_id) -> list:
+def foreign_holes(pcb_data, net_id, via_less: float = 0.0) -> list:
     """[(x, y, drill)]: the holes a track of ``net_id`` keeps the board's
     copper-to-hole floor from: a foreign via's or plated pad's drill, any
-    non-plated drill."""
-    holes = [(v.x, v.y, v.drill) for v in getattr(pcb_data, 'vias', None) or ()
+    non-plated drill. ``via_less``: a via's is kept that much less than the
+    floor (its drill given so much smaller), for a caller that holds it at the
+    rule the board ships with (obstacle_map.shipped_hole_rule), as the router's
+    own tracks do."""
+    holes = [(v.x, v.y, v.drill - 2.0 * via_less) for v in getattr(pcb_data, 'vias', None) or ()
              if v.net_id != net_id and getattr(v, 'drill', 0)]
     for pads in (getattr(pcb_data, 'pads_by_net', None) or {}).values():
         for p in pads:
