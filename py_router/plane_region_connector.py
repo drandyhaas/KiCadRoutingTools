@@ -472,28 +472,15 @@ def _anchor_key(x, y):
     return round(x, POSITION_DECIMALS), round(y, POSITION_DECIMALS)
 
 
-def _anchor_layers(pcb_data, net_id, layers):
-    """{_anchor_key: the ones of `layers`, in their order, on which the net's
-    vias and pads at that place have copper}."""
+def _conductors(pcb_data, net_id, layers):
+    """The net's own copper by what touches what, the pour aside, as the
+    connectivity check reads it: ([(via or pad, x, y, the ones of `layers`, in
+    their order, it has copper on, conductor: None for a pad without copper)],
+    [(segment, conductor)]), copper art left out. A pad on each face at one
+    place are two items, and two conductors where nothing joins them."""
+    from check_connected import check_net_connectivity
     from geometry_utils import via_on_layer
     from kicad_parser import pad_is_plated_through
-    on: Dict[Tuple[float, float], Set[str]] = {}
-    for v in pcb_data.vias:
-        if v.net_id == net_id:
-            on.setdefault(_anchor_key(v.x, v.y), set()).update(
-                l for l in layers if via_on_layer(v, l))
-    for p in pcb_data.pads_by_net.get(net_id, []):
-        whole = pad_is_plated_through(p) or '*.Cu' in (p.layers or ())
-        on.setdefault(_anchor_key(p.global_x, p.global_y), set()).update(
-            l for l in layers if whole or l in (p.layers or ()))
-    return {k: [l for l in layers if l in s] for k, s in on.items()}
-
-
-def _conductors(pcb_data, net_id):
-    """The net's own copper by what touches what, the pour aside, as the
-    connectivity check reads it: ({_anchor_key of a via or pad: conductor},
-    [(segment, conductor)]), copper art left out."""
-    from check_connected import check_net_connectivity
     segs = [s for s in pcb_data.segments if s.net_id == net_id]
     vias = [v for v in pcb_data.vias if v.net_id == net_id]
     pads = list(pcb_data.pads_by_net.get(net_id, []))
@@ -502,18 +489,15 @@ def _conductors(pcb_data, net_id):
     uf = UnionFind()
     for a, b in graph.get('edges') or ():
         uf.union(a, b)
-    at = {}
-    for items, repr_, where in (
-            (pads, graph.get('pad_index_repr') or {}, lambda p: (p.global_x, p.global_y)),
-            (vias, graph.get('via_index_repr') or {}, lambda v: (v.x, v.y))):
-        for i in sorted(repr_):
-            k = _anchor_key(*where(items[i]))
-            if k in at:             # (two at one place: one conductor)
-                uf.union(at[k], repr_[i])
-            at[k] = repr_[i]
-    return ({k: uf.find(r) for k, r in at.items()},
-            [(s, uf.find(2 * i)) for i, s in enumerate(segs)
-             if not getattr(s, 'graphic', False)])
+    of_pad, of_via = graph.get('pad_index_repr') or {}, graph.get('via_index_repr') or {}
+    items = [(p, p.global_x, p.global_y,
+              [l for l in layers if l in (p.layers or ()) or '*.Cu' in (p.layers or ())
+               or pad_is_plated_through(p)], uf.find(of_pad[i]) if i in of_pad else None)
+             for i, p in enumerate(pads)]
+    items += [(v, v.x, v.y, [l for l in layers if via_on_layer(v, l)], uf.find(of_via[i]))
+              for i, v in enumerate(vias)]
+    return items, [(s, uf.find(2 * i)) for i, s in enumerate(segs)
+                   if not getattr(s, 'graphic', False)]
 
 
 def _labels_along(m, seg):
@@ -652,8 +636,9 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
     n_islands = len({_colo_uf.find(_ck) for _ck in cells_by_comp})
 
     _layer_order = [plane_layer] + [l for l in zone_layers if l != plane_layer]
-    _on = _anchor_layers(pcb_data, net_id, _layer_order)
-    _conductor_of, _net_segs = _conductors(pcb_data, net_id)
+    _net_items, _net_segs = _conductors(pcb_data, net_id, _layer_order)
+    # {_anchor_key: {conductor of a via or pad there: its layers}}
+    _at: Dict[Tuple[float, float], Dict[object, List[str]]] = {}
     _islands_of: Dict[int, Set[tuple]] = {}
 
     def _touch(conductor, key):
@@ -670,19 +655,17 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
         for m in models_by_layer.get(s.layer, []):
             for lb in _labels_along(m, s):
                 _touch(_c, (id(m), lb))
-    for v in pcb_data.vias:
-        if v.net_id == net_id:
-            _k = _anchor_key(v.x, v.y)
-            for layer in _on.get(_k, ()):
-                _touch(_conductor_of.get(_k), _comp_key_at(
-                    layer, v.x, v.y, size=v.size))
-    for p in pcb_data.pads_by_net.get(net_id, []):
-        _k = _anchor_key(p.global_x, p.global_y)
-        for layer in _on.get(_k, ()):
-            _touch(_conductor_of.get(_k), _comp_key_at(
-                layer, p.global_x, p.global_y,
-                size=0.7 if pad_is_plated_through(p) else 0.15))
-    _islands_of.pop(None, None)
+    for _item, _x, _y, _its, _c in _net_items:
+        if _c is None:
+            continue
+        _here = _at.setdefault(_anchor_key(_x, _y), {})
+        _here[_c] = [l for l in _layer_order if l in _its or l in _here.get(_c, ())]
+        _size = (_item.size if isinstance(_item, Via) else
+                 0.7 if pad_is_plated_through(_item) else 0.15)
+        for layer in _its:
+            _touch(_c, _comp_key_at(layer, _x, _y, size=_size))
+    for _item, _x, _y, _its, _c in _net_items:
+        _at.setdefault(_anchor_key(_x, _y), {None: _its})
     for _ik in _islands_of.values():
         _il = sorted(_ik)
         for _k2 in _il[1:]:
@@ -700,21 +683,19 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
     singletons: Dict[object, List[Tuple[float, float]]] = {}
     _off_fill = []
     for (ax, ay) in anchor_points:
-        _k = _anchor_key(ax, ay)
-        if _k in _conductor_of:
-            _ik = _islands_of.get(_conductor_of[_k])
-        else:       # (a point with no copper known: what fill lies there)
-            _ik = {k for k in (_comp_key_at(layer, ax, ay, size=0.15)
-                               for layer in _on.get(_k, _layer_order))
-                   if k is not None}
-        if not _ik:
-            _off_fill.append((ax, ay))
-            continue
-        g = groups.setdefault(uf.find(min(_ik)), {'anchors': [], 'cells': set()})
-        # (a join is seeded on the primary layer: at a point with copper there)
-        if plane_layer in _on.get(_k, _layer_order):
-            g['anchors'].append((ax, ay))
-    for (ax, ay) in _off_fill:
+        # (a point with no copper known, None: what fill lies there)
+        for _c, _its in _at.get(_anchor_key(ax, ay), {None: _layer_order}).items():
+            _ik = _islands_of.get(_c) if _c is not None else {
+                k for k in (_comp_key_at(layer, ax, ay, size=0.15) for layer in _its)
+                if k is not None}
+            if not _ik:
+                _off_fill.append((ax, ay, _c))
+                continue
+            g = groups.setdefault(uf.find(min(_ik)), {'anchors': [], 'cells': set()})
+            # (a join is seeded on the primary layer: at a point with copper there)
+            if plane_layer in _its:
+                g['anchors'].append((ax, ay))
+    for (ax, ay, _c) in _off_fill:
         for layer in _layer_order:
             k = _comp_key_at(layer, ax, ay, size=0.15)
             if k is not None and uf.find(k) in groups:
@@ -722,8 +703,7 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
                     groups[uf.find(k)]['anchors'].append((ax, ay))
                 break
         else:
-            singletons.setdefault(_conductor_of.get(_anchor_key(ax, ay), (ax, ay)),
-                                  []).append((ax, ay))
+            singletons.setdefault((ax, ay) if _c is None else _c, []).append((ax, ay))
     # Attach coarse cells to their group (plane layer only, as before).
     for ck, cset in cells_by_comp.items():
         root = uf.find(ck)
