@@ -119,9 +119,10 @@ supply pin's via sites. The lattice lays no lane for it and keeps its lanes off 
 coming back for it, met the lattice's lanes and its own copper there.
 
 THE LANES' ENDS ON THE ROUTE'S GRID (_grid_tips): the step's ``--grid-step`` is read as the stub fanout reads it -- every
-tip of the lattice's copper off that grid moves onto the nearest grid point whose short jog clears (a pair's two flush
-stubs as one), and the tips the step leaves off it, its stubs' included, are read off the copper laid (_note_grid) and
-published as the stub fanout's are: JSON_SUMMARY ``off_grid_ends``, ``fanout_paths``' ``grid_ends``.
+tip of the lattice's copper off that grid moves onto a grid point beside it by one step at 45 degrees (a pair's two flush
+stubs as one), the steps of lanes a clearance apart one behind the other, and the tips the step leaves off it, its
+stubs' included, are read off the copper laid (_note_grid) and published as the stub fanout's are: JSON_SUMMARY
+``off_grid_ends``, ``fanout_paths``' ``grid_ends``.
 
 Each part's path is said on a ``QFN_FANOUT_PATH`` line and published in ``LAST_PARTS`` (JSON_SUMMARY
 ``fanout_paths``): ``lattice``, ``lattice+stubs``, ``stubs`` (with its ``fallback``: unmodelled / error / audit /
@@ -658,7 +659,10 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
         + [('s', s, _seg_box(s), True) for s in segs] + [('v', v, _via_box(v), True) for v in vs]
     reach = max([clr(0, 0), hole_to_hole] + [v.size for v in vs] + [getattr(p, 'local_clearance', 0.0) or 0.0 for p in b_pads]
                 + ([rules.reach] if rules is not None else [])) + 0.5
-    grid = _boxes([r[2] for r in table], reach / 2)
+    # (tracks of one net alone: none of them is asked against another)
+    n_board = len(b_segs) + len(b_vias) + len(b_pads)
+    alone = not vs and len({s.net_id for s in segs}) == 1
+    grid = _boxes([r[2] for r in (table[:n_board] if alone else table)], reach / 2)
 
     def margin(c):
         return EPS / c if c > 0 else 0.0
@@ -719,7 +723,6 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
         return (f'{what[ka]} of net {net_a} within {c:g} mm of '
                 f'{"a new" if nb else "the board"} {what[kb]} of net {net_b}' + (f' on {oa.layer}' if ka == 's' else '')), c, False
 
-    n_board = len(b_segs) + len(b_vias) + len(b_pads)
     seen = set()
     for i in range(n_board, len(table)):
         a = table[i]
@@ -746,7 +749,8 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
         for k_, s in enumerate(segs):
             if gate.segment_refused(s.start_x, s.start_y, s.end_x, s.end_y, s.width):
                 say(f'track of net {s.net_id} on {s.layer} within {edge:g} mm of the board edge', s.net_id, k_)
-                break
+                if limit is not None:
+                    break
         for k_, v in enumerate(vs):
             if gate.via_refused(v.x, v.y, v.size):
                 say(f'via of net {v.net_id} within {edge:g} mm of the board edge', v.net_id, len(segs) + k_)
@@ -1737,20 +1741,68 @@ def _dives(ctx, board, refs):
     return tracks, vias, out
 
 
+#: A lane's step onto its grid line stands at its end or back from it, in grid steps: how far back at most, and how far
+#: one place is from the next. How much shorter (or longer) a lane may end that finds no such place, in grid steps,
+#: tried in turn. And how many places a lane of a bundle are tried before the best settling found is taken.
+STEP_BACK, STEP_APART = 10.0, 0.5
+END_SHORTER = (0, 1, 2, 4, 8, -1, -3)
+SETTLE_TRIES = 200
+
+
+def settle_places(order, places, meet, tries=SETTLE_TRIES):
+    """One place for each of ORDER, no two that meet: PLACES[k] = [(cost, whether it is moved at all)], the best first
+    and its last the end as it was laid, which every other's last clears; ``meet(k, i, l, j)``: whether k at its place i
+    meets l at its place j. Depth first, each at the first place that clears those before it: the first settling that
+    moves every one that has a place is taken, else the one that moves the most, the cheapest, of what TRIES places for
+    each of them show. Returns {k: its place}"""
+    picked, left = {}, tries * len(order)
+    best = ((len(order), 0.0), {k: len(places[k]) - 1 for k in order})
+    least = sum(len(places[k]) == 1 for k in order)
+
+    def go(n, stay, cost):
+        nonlocal best, left
+        if (stay, cost) >= best[0]:
+            return
+        if n == len(order):
+            best = ((stay, cost), dict(picked))
+            return
+        k = order[n]
+        for i, (c, moves) in enumerate(places[k]):
+            left -= 1
+            if left < 0 or best[0][0] <= least:
+                break
+            if not any(meet(k, i, l, picked[l]) for l in order[:n]):
+                picked[k] = i
+                go(n + 1, stay + (not moves), cost + c)
+        picked.pop(k, None)
+    go(0, 0, 0.0)
+    return best[1]
+
+
 def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
     """THE LANES' ENDS ON THE ROUTE'S GRID (the step's ``--grid-step``, as the stubs end on it: qfn_fanout.geometry.escape).
     The lattice runs on a lattice of its own part's pitch, and its lanes end -- the tips the route after takes each net
     on from -- off the route's grid; the route reaches such an end only by a connector from the grid point beside it,
     which it cannot know is clear, and a chain that finds one routes the whole board on its finer grid. So every TIP of
     the lattice's copper -- an end of a track of `tracks` that no other copper of its net meets (qfn_fanout.copper_tips)
-    -- off the grid is moved onto the grid point nearest it, within one grid step, whose way clears: the tip's track
-    runs on in its own line, and the hair between that and the point is its last piece, turned 45 degrees (at both
-    ends, where the track is too short for that: eight_ways.ways), at the track's width, kept where it clears the
-    board, the rest of the copper and every other such end at the clearances `c_of` grades (clearance_refusals, the
-    board's .kicad_dru rules) and the point lies inside no pad of its net. A PAIR LEFT TO THE ROUTE (`pairs`: its two
-    nets' ids) keeps its two stubs flush: its two tips move as one, to points at one depth along their way out. A tip
-    no such point clears keeps its end, and is named.
+    -- off the grid is moved onto a grid point beside it: the tip's track runs on in its own line, steps over to the
+    point's by one piece at 45 degrees and runs out on that (turned at both ends where it is too short for one step:
+    eight_ways.ways), at the track's width.
+
+    WHERE EACH STEPS OVER is settled for all of them together. Lanes laid a clearance apart may not step over side by
+    side: two diagonals stand nearer than the lines they join. So a step stands at the lane's end or up to STEP_BACK
+    grid steps back from it, one lane's after the other's (settle_places, the ends taken from either side). The point is
+    within one grid step of the tip; a lane that finds no such place may take one two grid steps aside and end shorter
+    or a little longer (END_SHORTER), and where that does not do, its whole bundle.
+
+    A PAIR LEFT TO THE ROUTE (`pairs`: its two nets' ids) keeps its two stubs flush: its two tips move as one, to points
+    at one depth along their way out. What is laid clears the board, the rest of the copper and every other such end at
+    the clearances `c_of` grades (clearance_refusals, the board's .kicad_dru rules), and the point lies inside no pad of
+    its net. A tip that finds no place keeps its end, and is named.
     Returns (tracks, the tips left off the grid as 'REF.PAD', the tips moved); (tracks, None, 0) with no grid step"""
+    from check_connected import _point_in_pad
+    from geometry_utils import segment_to_segment_distance
+    from net_queries import KICAD_DRC_EPSILON_MM as EPS, pad_on_layer
     from qfn_fanout.geometry import run_through
     QF = ctx.QF
     g = float(ctx.a.get('grid_step') or 0.0)
@@ -1763,107 +1815,210 @@ def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
     idx = {id(s): i for i, s in enumerate(segs)}
     tips = [(idx[id(s)], pt) for s, pt in QF.copper_tips(full, segs)]
     n_ends = collections.Counter(i for i, _pt in tips)
-    off = [(i, pt) for i, pt in tips if n_ends[i] == 1 and not QF.on_grid(pt, g)]
-    if not off:
+    tip_of = {i: pt for i, pt in tips if n_ends[i] == 1 and not QF.on_grid(pt, g)}
+    if not tip_of:
         return tracks, [], 0
-    from check_connected import _point_in_pad
-    from net_queries import pad_on_layer
     own = collections.defaultdict(list)
     for fp in board.footprints.values():
         for p in fp.pads:
             if p.net_id:
                 own[p.net_id].append(p)
 
-    def shape(i, pt):
-        """the tip's track: (its far end, the way out (a unit vector))"""
-        t = tracks[i]
-        far = tuple(t['start'] if (abs(t['end'][0] - pt[0]) < 1e-9 and abs(t['end'][1] - pt[1]) < 1e-9) else t['end'])
-        L = math.hypot(pt[0] - far[0], pt[1] - far[1])
-        return far, ((pt[0] - far[0]) / L, (pt[1] - far[1]) / L)
+    def clr(na, nb):
+        return max(c_of(na), c_of(nb))
 
-    def cands(i, pt):
-        """the grid points the tip may move to, nearest first: within one grid step, ahead of the track's far end, in no
-        pad of its net"""
-        t = tracks[i]
-        far, u = shape(i, pt)
-        gx0, gy0 = math.floor(pt[0] / g), math.floor(pt[1] / g)
+    def shape(i):
+        """the tip's track: (its far end, the way out (a unit vector), its length)"""
+        t, pt = tracks[i], tip_of[i]
+        far = tuple(t['start'] if math.dist(t['end'], pt) < 1e-9 else t['end'])
+        L = math.dist(far, pt)
+        return far, ((pt[0] - far[0]) / L, (pt[1] - far[1]) / L), L
+
+    def points(i, wide, less):
+        """[(how far from the tip, the grid point)] the tip may move to, nearest first: within WIDE grid steps of the
+        tip, or of where it stands with the lane LESS mm shorter, ahead of its track's far end, in no pad of its net"""
+        t, pt = tracks[i], tip_of[i]
+        far, u, L = shape(i)
+        x, y = pt[0] - u[0] * less, pt[1] - u[1] * less
         out = []
-        for gx in range(gx0 - 1, gx0 + 3):
-            for gy in range(gy0 - 1, gy0 + 3):
+        for gx in range(math.floor(x / g) - wide, math.ceil(x / g) + wide + 1):
+            for gy in range(math.floor(y / g) - wide, math.ceil(y / g) + wide + 1):
                 q = (round(gx * g, 9), round(gy * g, 9))
-                d = math.hypot(q[0] - pt[0], q[1] - pt[1])
-                if d > g + 1e-9 or (q[0] - far[0]) * u[0] + (q[1] - far[1]) * u[1] <= 1e-6:
+                if math.dist(q, (x, y)) > wide * g + 1e-9 or (q[0] - far[0]) * u[0] + (q[1] - far[1]) * u[1] <= 1e-6:
                     continue
                 if any(pad_on_layer(p, t['layer']) and _point_in_pad(q[0], q[1], p) for p in own[t['net_id']]):
                     continue
-                out.append((d, q))
-        return [q for _d, q in sorted(out)]
-    # ---- the groups that move as one: a pair left to the route, its two tips' ways out the same; every other tip alone
-    by_net = {tracks[i]['net_id']: (i, pt) for i, pt in off}
+                out.append((math.dist(q, pt), q))
+        return sorted(out)
+
+    def ways(i, q):
+        """the tip's ways to Q, the step over at its end first and further back each: [its points]"""
+        far, u, L = shape(i)
+        x, y = q[0] - far[0], q[1] - far[1]
+        aside = -x * u[1] + y * u[0]
+        on = x * u[0] + y * u[1] - abs(aside)
+        if on <= 0:
+            return [run_through(w) for w in eight_ways.ways(far, q)]
+        if abs(aside) <= eight_ways.HAIR:
+            return [run_through([far, (round(far[0] + u[0] * on, 6), round(far[1] + u[1] * on, 6)), q])]
+        out, n = [], (-math.copysign(1.0, aside) * u[1], math.copysign(1.0, aside) * u[0])
+        for k in range(int(STEP_BACK / STEP_APART) + 1):
+            s = on - k * STEP_APART * g
+            if s < 0:
+                break
+            a_ = (far[0] + u[0] * s, far[1] + u[1] * s)
+            b_ = (a_[0] + (u[0] + n[0]) * abs(aside), a_[1] + (u[1] + n[1]) * abs(aside))
+            out.append(run_through([far] + [(round(v[0], 6), round(v[1], 6)) for v in (a_, b_)] + [q]))
+        return out
+
+    def pieces(i, way):
+        return [dict(tracks[i], start=a_, end=b_) for a_, b_ in zip(way, way[1:])]
+    # ---- what moves as one: a pair left to the route, its two tips' ways out the same; every other tip alone
+    by_net = {tracks[i]['net_id']: i for i in tip_of}
     groups, done = [], set()
     for a_, b_ in pairs:
         if a_ in by_net and b_ in by_net:
-            (ia, pa), (ib, pb) = by_net[a_], by_net[b_]
-            ua, ub = shape(ia, pa)[1], shape(ib, pb)[1]
+            ia, ib = by_net[a_], by_net[b_]
+            ua, ub = shape(ia)[1], shape(ib)[1]
+            pa, pb = tip_of[ia], tip_of[ib]
             # (flush: one way out, the two ends at one depth along it -- a pair whose legs must cross, each cut at its
             # own first bend, moves as two tips)
             if abs(ua[0] * ub[0] + ua[1] * ub[1] - 1.0) < 1e-6 \
                     and abs((pa[0] - pb[0]) * ua[0] + (pa[1] - pb[1]) * ua[1]) < 1e-6:
-                ca, cb = cands(ia, pa), cands(ib, pb)
-                combos = sorted(((math.hypot(qa[0] - pa[0], qa[1] - pa[1]) + math.hypot(qb[0] - pb[0], qb[1] - pb[1]),
-                                  (qa, qb)) for qa in ca for qb in cb
-                                 if abs((qa[0] - qb[0]) * ua[0] + (qa[1] - qb[1]) * ua[1]) < 1e-6), key=lambda c_: c_[0])
-                groups.append(([ia, ib], [c_[1] for c_ in combos]))
+                groups.append((ia, ib))
                 done |= {ia, ib}
-    for i, pt in off:
-        if i not in done:
-            groups.append(([i], [(q,) for q in cands(i, pt)]))
-    tip_of = dict(off)
+    groups += [(i,) for i in tip_of if i not in done]
+    fixed = _with_copper(board, [t for j, t in enumerate(tracks) if j not in tip_of], vias)
 
-    def moved(gi, k):
-        """group gi at its candidate k: {track index: its pieces, to the candidate}"""
-        out = {}
-        for i, q in zip(groups[gi][0], groups[gi][1][k]):
-            far, u = shape(i, tip_of[i])
-            on = (q[0] - far[0]) * u[0] + (q[1] - far[1]) * u[1] - abs((q[0] - far[0]) * u[1] - (q[1] - far[1]) * u[0])
-            way = [far, (round(far[0] + u[0] * on, 6), round(far[1] + u[1] * on, 6)), q] if on > 0 else eight_ways.ways(far, q)[0]
-            way = run_through(way)
-            out[i] = [dict(tracks[i], start=a_, end=b_) for a_, b_ in zip(way, way[1:])]
+    def meets(A, B):
+        """whether two lots of tracks stand too near each other, or across"""
+        for a_ in A:
+            for b_ in B:
+                if a_.layer != b_.layer or a_.net_id == b_.net_id:
+                    continue
+                c = clr(a_.net_id, b_.net_id)
+                if ctx.rules is not None:
+                    c = ctx.rules.seg_seg(a_, b_, c)
+                need = c + (a_.width + b_.width) / 2 - EPS
+                if min(a_.start_x, a_.end_x) - max(b_.start_x, b_.end_x) >= need or min(b_.start_x, b_.end_x) - max(a_.start_x, a_.end_x) >= need \
+                        or min(a_.start_y, a_.end_y) - max(b_.start_y, b_.end_y) >= need or min(b_.start_y, b_.end_y) - max(a_.start_y, a_.end_y) >= need:
+                    continue
+                if segment_to_segment_distance(a_.start_x, a_.start_y, a_.end_x, a_.end_y, b_.start_x, b_.start_y, b_.end_x, b_.end_y) < need:
+                    return True
+        return False
+
+    def places(grp, wide=1, less=0.0):
+        """[(cost, its tracks, the same as the parser's)] of a group: every way to every point that clears what does not move, nearest first; the ends as they were laid last"""
+        out = []
+        if len(grp) == 1:
+            i = grp[0]
+            for d, q in points(i, wide, less):
+                out += [(d, pieces(i, w)) for w in ways(i, q)]
+        else:
+            ia, ib = grp
+            u = shape(ia)[1]
+            for (da, qa), (db, qb) in sorted(((x, y) for x in points(ia, wide, less) for y in points(ib, wide, less)
+                                              if abs((x[1][0] - y[1][0]) * u[0] + (x[1][1] - y[1][1]) * u[1]) < 1e-6),
+                                             key=lambda c_: c_[0][0] + c_[1][0]):
+                wa, wb = ways(ia, qa), ways(ib, qb)
+                for ka in range(len(wa)):
+                    out += [(da + db, pieces(ia, wa[ka]) + pieces(ib, wb[kb])) for kb in sorted(range(len(wb)), key=lambda k: abs(k - ka))[:9]]
+        items = [as_items(ts, [])[0] for _d, ts in out]
+        if len(grp) == 2:
+            keep = [k for k, s in enumerate(items) if not meets([x for x in s if x.net_id == tracks[grp[0]]['net_id']],
+                                                                [x for x in s if x.net_id == tracks[grp[1]]['net_id']])]
+            out, items = [out[k] for k in keep], [items[k] for k in keep]
+        # (each piece asked once, and none that runs in the lane as it was laid)
+        key = lambda x: (x['net_id'], x['start'], x['end'])
+        was = {tracks[i]['net_id']: shape(i) for i in grp}
+
+        def laid(x):
+            far, u, L = was[x['net_id']]
+            dx, dy = x['end'][0] - far[0], x['end'][1] - far[1]
+            return x['start'] == far and abs(dx * u[1] - dy * u[0]) < 2e-6 and 0 <= dx * u[0] + dy * u[1] <= L + 1e-9
+        asked = {key(x): x for _d, ts in out for x in ts if not laid(x)}
+        shut = set()
+        for net in was:
+            mine = [x for k, x in asked.items() if k[0] == net]
+            shut |= {key(mine[r_['ia']]) for r_ in clearance_refusals(fixed, mine, [], clr, ctx.h2h, ctx.edge, limit=None, named=True,
+                                                                     rules=ctx.rules) if r_.get('ia') is not None}
+        ok = [k for k, (_d, ts) in enumerate(out) if not any(key(x) in shut for x in ts)]
+        return [(out[k][0], out[k][1], items[k]) for k in ok] + [(0.0, None, [segs[i] for i in grp])]
+
+    # (how near two boxes of tracks stand where the tracks may meet)
+    reach = max([clr(0, 0)] + [c_of(tracks[i]['net_id']) for i in tip_of]) + max(tracks[i]['width'] for i in tip_of) \
+        + (ctx.rules.reach if ctx.rules is not None else 0.0)
+
+    def box(k, P):
+        """round every place of a group"""
+        b_ = [_seg_box(s) for _c, _ts, ss in P[k] for s in ss]
+        return min(q[0] for q in b_), min(q[1] for q in b_), max(q[2] for q in b_), max(q[3] for q in b_)
+
+    def apart(p, q):
+        return p[0] > q[2] + reach or p[2] < q[0] - reach or p[1] > q[3] + reach or p[3] < q[1] - reach
+
+    def settled(ks, P):
+        """the groups KS settled at the places P[k]: {k: its place}, the better of the two orders along the bundle"""
+        def side(k):
+            (x, y), u = tip_of[groups[k][0]], shape(groups[k][0])[1]
+            return round(u[0], 3), round(u[1], 3), y * u[0] - x * u[1]
+        B, known = {k: box(k, P) for k in ks}, {}
+
+        def meet(k, i, l, j):
+            if apart(B[k], B[l]):
+                return False
+            key = (k, i, l, j)
+            if key not in known:
+                known[key] = meets(P[k][i][2], P[l][j][2])
+            return known[key]
+        cost = {k: [(c, ts is not None) for c, ts, _s in P[k]] for k in ks}
+        order = sorted(ks, key=side)
+        found = [settle_places(o, cost, meet) for o in (order, order[::-1])]
+        return min(found, key=lambda f: (sum(P[k][i][1] is None for k, i in f.items()), sum(P[k][i][0] for k, i in f.items())))
+    P = {k: places(grp) for k, grp in enumerate(groups)}
+
+    def bundles():
+        """the groups that any place of whose may meet one of another's, together"""
+        B, left, out = {k: box(k, P) for k in P}, set(P), []
+        while left:
+            one = [min(left)]
+            left -= set(one)
+            for k in one:
+                hit = sorted(l for l in left if not apart(B[k], B[l]))
+                left -= set(hit)
+                one += hit
+            out.append(sorted(one))
         return out
-
-    def clr(na, nb):
-        return max(c_of(na), c_of(nb))
-    at = {gi: 0 for gi in range(len(groups)) if groups[gi][1]}
-    kept = {}
-    while at:
-        trial = dict(kept)
-        trial.update({gi: moved(gi, k) for gi, k in at.items()})
-        pieces = [(gi, t) for gi, mv in trial.items() for ts in mv.values() for t in ts]
-        owner = [gi for gi, _t in pieces]
-        gone = {i for mv in trial.values() for i in mv}
-        chk = _with_copper(board, [t for j, t in enumerate(tracks) if j not in gone], vias)
-        blamed = set()
-        for r_ in clearance_refusals(chk, [t for _gi, t in pieces], [], clr, ctx.h2h, ctx.edge, limit=None, named=True,
-                                     rules=ctx.rules):
-            for ix in (r_.get('ia'), r_.get('ib') if r_.get('b_new') else None):
-                if ix is not None and ix < len(owner) and owner[ix] in at:
-                    blamed.add(owner[ix])
-        for gi in list(at):
-            if gi in blamed:
-                at[gi] += 1
-                if at[gi] >= len(groups[gi][1]):
-                    del at[gi]
-            else:
-                kept[gi] = trial[gi]
-                del at[gi]
-    out, done = [], set()
-    for mv in kept.values():
-        for i, ts in mv.items():
-            done.add(i)
-            out += ts
-    out = [t for j, t in enumerate(tracks) if j not in done] + out
-    still = [(segs[i], tip_of[i]) for i in tip_of if i not in done]
-    return out, QF.tip_names(board, still, refs), len(done)
+    pick = {}
+    for ks in bundles():
+        pick.update(settled(ks, P))
+        # ---- a lane that finds no place: two grid steps aside, shorter, longer; then its whole bundle so
+        for whole in (False, True):
+            for n in END_SHORTER:
+                short = [k for k in ks if P[k][pick[k]][1] is None]
+                if not short:
+                    break
+                Q = {**P, **{k: places(groups[k], 1 if n else 2, n * g) for k in (ks if whole else short)}}
+                new = settled(ks, Q)
+                if sum(Q[k][i][1] is None for k, i in new.items()) < len(short):
+                    P = Q
+                    pick.update(new)
+    # ---- as one: whatever the places' own measure did not see
+    while True:
+        moved = {k: P[k][i][1] for k, i in pick.items() if P[k][i][1] is not None}
+        flat = [(k, x) for k, ts in moved.items() for x in ts]
+        gone = {i for k in moved for i in groups[k]}
+        bad = clearance_refusals(_with_copper(board, [t for j, t in enumerate(tracks) if j not in gone], vias),
+                                 [x for _k, x in flat], [], clr, ctx.h2h, ctx.edge, limit=None, named=True, rules=ctx.rules)
+        blamed = {flat[ix][0] for r_ in bad for ix in (r_.get('ia'), r_.get('ib') if r_.get('b_new') else None)
+                  if ix is not None and ix < len(flat)}
+        if not blamed:
+            break
+        for k in blamed:
+            pick[k] = len(P[k]) - 1
+    out = [t for j, t in enumerate(tracks) if j not in gone] + [x for _k, x in flat]
+    still = [(segs[i], pt) for i, pt in tip_of.items() if i not in gone]
+    return out, QF.tip_names(board, still, refs), len(gone)
 
 
 def _left_pairs(ctx, reps):
