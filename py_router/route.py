@@ -11632,7 +11632,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # log alone takes them from this line
     _shipped_audit = {k: v for k, v in (('net_keepouts', _nk_shipped),
                                         ('rule_area_keepouts', _ra_shipped),
-                                        ('tap_vias', _tap_vias1896))
+                                        ('tap_vias', _tap_vias1896),
+                                        ('rail_widths', _rail_widths or None),
+                                        ('clean_angles', _clean_angles or None))
                       if v is not None}
     if _shipped_audit:
         print('JSON_SHIPPED_AUDIT: ' + json.dumps(_shipped_audit))

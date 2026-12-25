@@ -75,7 +75,12 @@ class TestRepairSoftJointScope(unittest.TestCase):
 
     def test_own_net_joint_still_bridged(self):
         new = _segs(self.after, '/GND') - _segs(self.before, '/GND')
-        self.assertTrue(any(95.175 in (s[0], s[2]) and 94.3 in (s[0], s[2]) for s in new), new)
+        # (from the via's middle straight into the pad, C5.2, by the side it stands beside)
+        def in_pad(x, y):
+            return abs(x - 94.3) < 0.575 - 1e-6 and abs(y - 76.2) < 0.7
+        joints = [s for s in new for a, b in ((s[:2], s[2:4]), (s[2:4], s[:2]))
+                  if a == (95.175, 76.17) and in_pad(*b) and (a[0] == b[0] or a[1] == b[1])]
+        self.assertTrue(joints, new)
 
 
 if __name__ == '__main__':
