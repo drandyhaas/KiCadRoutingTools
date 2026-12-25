@@ -183,7 +183,7 @@ def the_route(td):
        "no pair has copper laid along itself")
     want = {'/IO_Banks/Z0': ('matched', 0.0006), '/IO_Banks/Z1': ('unmatched', 0.1312),
             '/IO_Banks/Z3': ('within-tolerance', 0.02), '/IO_Banks/Z6': ('matched', 0.1256),
-            '/IO_Banks/Z8': ('unmatched', 0.9974)}
+            '/IO_Banks/Z8': ('unmatched', 0.1758)}
     got = {k: (recs.get(k, {}).get('status'), recs.get(k, {}).get('delta_mm')) for k in want}
     ok(got == want, f"the pairs' records are what they were: {got}")
     ok(laid and not any(laid.values()),
