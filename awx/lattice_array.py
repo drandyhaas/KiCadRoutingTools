@@ -44,10 +44,24 @@ def pad_gap(p, q, reach=None, far=1.0):
     return point_to_pad_distance(q[0], q[1], p)
 
 
+def leave_ways(arrays, ban):
+    """the points of `arrays` (Array, prepared) on a layer within reach of a way kept there for a pour, no track's: `ban` {((x, y), (x, y), layer, reach): net} among its places for a via
+    (leave_sites) -- a ball's drop that the runs beside it shut off its pour (group_ends.off_pour). Array.kept {layer: the points}"""
+    for (a, b, L, reach) in (k for k in ban or {} if len(k) == 4):
+        for R in arrays:
+            d = np.array([b[0] - a[0], b[1] - a[1]])
+            P = np.array([[R.xy((i, j)) for j in range(R.nj)] for i in range(R.ni)]) - a
+            t = np.clip(P @ d / max(float(d @ d), 1e-12), 0.0, 1.0)
+            hit = {(int(i), int(j)) for i, j in zip(*np.nonzero(np.hypot(*(P - t[..., None] * d).transpose(2, 0, 1)) < reach - 1e-6))} & R.free.get(L, set())
+            if hit:
+                R.free[L] -= hit
+                R.__dict__.setdefault('kept', {}).setdefault(L, set()).update(hit)
+
+
 def leave_sites(arrays, ban):
     """each site of `arrays` (Array) at a point of `ban` {(x, y): net} -- the points no via of another net may stand
     on, the walled pads' and cut islands' lessons -- left to a via of that net alone (Array.leave_to)"""
-    for (bx_, by_), bn_ in (ban or {}).items():
+    for (bx_, by_), bn_ in ((k_, n_) for k_, n_ in (ban or {}).items() if len(k_) == 2):
         for R_ in arrays:
             for i_ in range(R_.ni):
                 for j_ in range(R_.nj):

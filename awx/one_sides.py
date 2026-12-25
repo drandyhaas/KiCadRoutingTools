@@ -84,6 +84,7 @@ def read_array(R, layers):
         return ok
     S = OS.Side(R.ref, ni, nj, lambda c: R.xy(divmod(int(c), nj)), lay, rows, go, [i * nj + j for i, j in R.t], cls, tt, tv, vv, place, push)
     S.R = R
+    S.kept = {(S.row[L], i * nj + j) for L, ps in getattr(R, 'kept', {}).items() for i, j in ps}
     S.joins = bool(getattr(R, 'searched', False))
     S.free0 = lr['free'][R.pad_layer] != 0
     S.cut0 = lr['cut'][R.pad_layer]

@@ -368,6 +368,14 @@ def solve(cap_dir, board, out, below=False):
                 # part's pad to keep)
                 said.append(f'{key_} ({net_}): NO WAY KEPT -- {what_}')
                 continue
+            if kind_ == 'runs':
+                # (a ball's drop the runs shut off its pour: a way for the pour kept on its layer, RE.leave_ways)
+                L_, pts_, near_ = what_
+                fresh = {(a_, b_, L_, near_): by_name.get(net_, 0) for a_, b_ in zip(pts_, pts_[1:]) if (a_, b_, L_, near_) not in ban}
+                said.append(f'{key_} ({net_}): its drop shut off its pour by the runs beside it -- a way for the pour on {L_} ' + ' to '.join(f'({x_:.2f}, {y_:.2f})' for x_, y_ in pts_)
+                            + (' kept' if fresh else ' kept already, walled all the same'))
+                new.update(fresh)
+                continue
             if kind_ != 'sites':
                 # (no other net's vias to move: the pad keeps a place for a via of its own -- beneath an array a
                 # site of its net's, FL.prepare)
@@ -400,7 +408,8 @@ def solve(cap_dir, board, out, below=False):
             break
         ban.update(new)
         far |= pads_
-        print(f'  ...the field laid again where it walls them with {len(new)} more site(s) left to those pads\' own nets'
+        print(f'  ...the field laid again where it walls them with {sum(len(k_) == 2 for k_ in new)} more site(s) left to those pads\' own nets'
+              + (f', {sum(len(k_) == 4 for k_ in new)} way(s) kept for their pours' if any(len(k_) == 4 for k_ in new) else '')
               + (f' and {len(pads_)} pad(s)\' own via places kept' if pads_ else '') + f' (round {rnd + 2})', flush=True)
     best = min(rounds, key=lambda c_: (key_of(c_), c_['rnd']))
     if best is not cur:
@@ -456,7 +465,7 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
     os.makedirs(lane_ways.KEPT[0], exist_ok=True)
     jb = os.path.join(wd, 'ban.json')
     with open(jb, 'w') as f:
-        json.dump({'ban': [[x_, y_, n_] for (x_, y_), n_ in sorted(ban.items())], 'far': sorted(far)}, f)
+        json.dump({'ban': [[*at_, n_] for at_, n_ in sorted(ban.items(), key=lambda t_: (len(t_[0]), t_[0]))], 'far': sorted(far)}, f)
     seen, kept = {}, {}
     for at in range(0, STARTS, STARTS_AT_ONCE):
         if any(w_[0] == 0 for w_ in seen.values()):
@@ -485,7 +494,8 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
 
 def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None,
            claim=None):
-    """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on;
+    """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on, and {((x, y), (x, y), layer, reach): net} the
+    ways kept for a net's pour, no other's track nearer (lattice_array.leave_ways);
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
     parsed, the arrays' references, the bus nets' full names, the start laid, its worth, its state as `laid` takes it)
     -- or, `measure_only`, {start: its worth} and nothing laid, the best start and its state left in `keep`
@@ -955,7 +965,7 @@ if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
         fp_.PAIR_EXIT_REACH = ge_.EXIT_REACH
         with open(jb_) as f_:
             d_ = json.load(f_)
-        ban_ = {(x_, y_): n_ for x_, y_, n_ in d_['ban']}
+        ban_ = {tuple(tuple(q_) if isinstance(q_, list) else q_ for q_ in at_): n_ for *at_, n_ in d_['ban']}
         keep_ = {}
         import lane_ways as lw_
         lw_.KEPT[:] = os.path.join(os.path.dirname(res_), 'ways'), int(sts_.split(',')[0]) % STARTS_AT_ONCE, STARTS_AT_ONCE

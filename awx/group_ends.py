@@ -228,7 +228,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     'sites' -- the fewest of the field's vias of other nets round it (WALL_CANDS nearest within WALL_NEAR, one, else
     WALL_VIAS of them, the nearest first; no bus net's, no locked one) whose sites, left to no other net's drop, free it
     (`what`: their centres) -- the balls dropped there take another site, share a via of their net or are strapped;
-    None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below). A SUPPLY PAD THE FIELD
+    None -- no such sites free it (`what`: why); 'ball' -- so for a ball of an array (below); 'runs' -- a way for its pour (off_pour). A SUPPLY PAD THE FIELD
     LEAVES NO WAY (ways_on: no via site its layer reaches, no via of its net) is None too -- it keeps a place for its own
     via. And each supply island the field's vias cut (island_cuts).
     `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
@@ -311,6 +311,8 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
                    (k, pad.net_name, 'ball', f'no {WALL_VIAS} of the {nc} vias round its own free it'))
         if every is not None and rest:
             every[k] = rest[0]
+    for k, net_, way in off_pour(bare, f, refs, bus, prot, ff, rung, reach, sites):
+        out.append((k, net_, 'runs', way) if way else (k, net_, 'ball', 'its drop stands on a scrap of its pour, and no way leads across the runs beside it to the rest'))
     # (...AND A PAD THE FIELD'S COPPER, ALL OF IT, WALLS IN, THAT NO MOVE OF A FEW OF ITS OTHER NETS' VIAS FREES: the
     # walls above are the copper no later step moves -- the bus's, the protected nets', the poured nets' -- and the
     # other nets' copper the field laid, their balls' escapes, is a later route's to move. Under an array it is not
@@ -349,6 +351,47 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     if every is not None:
         every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
     return out + cuts
+
+
+def off_pour(bare, f, refs, bus, prot, fixed, rung, reach, sites):
+    """THE BALLS OF A POURED NET THAT THE FIELD'S RUNS SHUT OFF THEIR POUR: each stands, by its drop, on a scrap of the pour, a piece other than its main one
+    (route_bus.pour_cut), and the step's grade's cage test finds it walled in -- a ground ball's drop on the ground's layer between two runs, the drops above and below it
+    another net's, had no other way either, and its net shipped open. No via at such a cut parts the two pieces; the runs do. Each one's lesson is A WAY FOR ITS POUR: the shortest
+    one from the scrap to the main piece across runs of the bus alone (route_bus.pour_channel) -- one run, straight across --, on which no other net's track may stand in the
+    next round (lattice_array.leave_ways). (`fixed`, `rung`, `reach`, `sites`: the cage test's.) [('REF.PAD', its net, (layer, [(x, y)], how near a track may not come) or None)]"""
+    import route_bus as rb
+    import rules as _rules
+    poured = {z.net_id for z in (f.zones or []) if z.net_id}
+    asked = {r: [p.pad_number for p in ps if p.net_id in poured] for r, ps in rb._cage_balls(f, refs, bus).items()}
+    now = rb._caged_on(f, asked, fixed, rung, reach=reach, sites=sites)
+    if not now:
+        return []
+    fb = {i for i, n in bare.nets.items() if n.name in bus | prot} | {z.net_id for z in (bare.zones or []) if z.net_id}
+    was = set(rb._caged_on(bare, rb._by_ref(now), fb, rung, reach=reach, sites=rb._array_sites(bare, refs)))
+    balls = collections.defaultdict(list)
+    for k in now:
+        if k not in was:
+            r, n = k.split('.', 1)
+            p = next(p_ for p_ in f.footprints[r].pads if p_.pad_number == n)
+            balls[p.net_id].append(p)
+    view, step = rb._pour_view(f, bus, refs)
+    if not balls or view is None:
+        return []
+    off, _pieces = rb.pour_cut(f, balls, view, step, rung)
+    soft = {id(s): f.nets[s.net_id].name for s in f.segments if s.net_id in f.nets and f.nets[s.net_id].name in bus and not s.locked}
+    out = []
+    for p in (p_ for ps in balls.values() for p_ in ps):
+        k = f'{p.component_ref}.{p.pad_number}'
+        if k not in off:
+            continue
+        ch = rb.pour_channel(f, p, fixed, rung, soft, bus, refs=refs, straight=True)
+        ls = {L for _a, _b, L in ch['lines']} if ch else set()
+        way = None
+        if len(ls) == 1:
+            pts = [ch['lines'][0][0]] + [b for _a, b, _L in ch['lines']]
+            way = (ls.pop(), [(round(x, 3), round(y, 3)) for x, y in pts], round(ch['width'] / 2 + rung[2] + _rules.active().fan_track / 2, 4))
+        out.append((k, p.net_name, way))
+    return out
 
 
 def island_cuts(bare, f, bus, apart=None):
