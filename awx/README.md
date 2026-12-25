@@ -572,7 +572,10 @@ development routes under -- the route step's plan and its supply-pad vias, the
 later route passes' leave to rip and their search budget, and the rescue's
 tries from a net's own count of parts, each an opt-in of the shared router
 (`awx_settings.CHAIN_ENV`; `autoroute.py --bus-step` gives the steps after a
-kept bus step the same settings, so its own run is this chain). `--grade` grades OUT board-wide: open nets,
+kept bus step the same settings, so its own run is this chain). Its sizes are
+read off PRE_BUS, as `autoroute.py --bus-step` reads them off its input: BUS's
+project has its minimums lowered to the smallest via the step drew, for its
+copper's grade (`tests/test_622_chain_sizes_before_bus.py`). `--grade` grades OUT board-wide: open nets,
 `check_drc`, and KiCad's own DRC after a refill -- the violations PRE_BUS
 already carries (a pad the placement put inside the board's edge rule) counted
 apart (`kc_preexisting`, `kc_copper_preexisting`) and left out of `kc_copper`,
