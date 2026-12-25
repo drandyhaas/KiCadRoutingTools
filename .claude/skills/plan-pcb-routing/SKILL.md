@@ -381,7 +381,7 @@ edge-escape duty, while a negative cost on it is refused outright.
 **Staggered multi-row no-lead packages (AQFN) - use via-in-pad (#500).** An
 AQFN (e.g. `Nordic_AQFN-73-1EP_7x7mm_P0.5mm`, on osprey_kb / hex_gateway /
 mikoto_nrf52840) puts its pads in TWO OR MORE staggered rows per side. The
-surface 45-degree stub fan reaches only the outermost row, so the default
+surface stub fan reaches only the outermost row, so the default
 silently drops the rest. Measured on osprey_kb U1 (78 pads, 39 nets):
 
 | command | escaped | time |
@@ -408,7 +408,7 @@ body), or `bga_fanout.py` reports a pitch that is half the name's `P<pitch>mm`.
 
 **Crowded fine-pitch QFN edge (surface fan has no room):** if a `qfn_fanout`
 stub (especially a diff pair) is boxed in by a neighbour pair and a foreign
-track and the surface 45° fan drops it, use `qfn_fanout.py --escape-method
+track and the surface fan drops it, use `qfn_fanout.py --escape-method
 underpad --via-size 0.45 --via-drill 0.25` (#164). It drops a through-via just
 past each pad and escapes on an inner/back layer — straight out past the lateral
 congestion instead of fanning into it (adjacent vias are staggered to clear).
@@ -931,8 +931,8 @@ Use the printed flags as-is:
   classes the output project is written with, #1529) reports sub-clearance grazes the
   escape left in the output: `via_segment` / `pad_via` are the #130 classes (an
   escape via too close to a foreign track or pad), `segment_segment` is the #179
-  class (two escape **stubs** grazing — typically the 45° fans of two adjacent pads
-  of a tight-pitch diff pair, e.g. 0.4 mm-pitch QFN, clipping at the wrist),
+  class (two escape **stubs** grazing — typically those of two adjacent pads
+  of a tight-pitch diff pair, e.g. 0.4 mm-pitch QFN),
   `segment_crossing` is two tracks of different nets crossing on one layer (a
   short no size step clears: report it as a fanout defect), `other` is every
   remaining row, and `total` is all of them. Every class counts only violations that copper THIS
@@ -3109,7 +3109,9 @@ net's stub on a pad at least as wide as the rail is laid at the rail's width
 wherever it fits and at `--width` where it does not; a rail wider than the pad
 leaves its stubs at `--width`.
 
-Creates two-segment stubs (straight + 45° fan) for each pad. A stub that
+Creates a stub for each pad, every piece at 0, 45 or 90 degrees: the pins
+about the middle of a row go straight out, the ones toward its ends turn 45
+degrees outward, the nearer the end the earlier. A stub that
 reaches a same-net pad on its way out (a pin's own decoupling cap beside it)
 ends on that pad rather than running past it (#1332); the run prints
 `Same-net pads: N stub(s) end on a same-net pad they reach`. On a crowded
@@ -3133,10 +3135,11 @@ lower `--clearance` by hand; read `escalated` first.
 
 Like `bga_fanout.py`, `qfn_fanout.py` ends with a `JSON_SUMMARY` carrying
 `drc_grazes` (graded at the floor it writes back). **Parse it after the fanout:** if
-`drc_grazes.segment_segment > 0` the 45° escape stubs of two adjacent tight-pitch
-pads (often a diff pair) are grazing at the wrist — re-run with a thinner
-`--width` toward the fab floor until it's 0 (issue #179; see the `drc_grazes`
-bullet under Step 1). All pads keep escaping (`failed` stays 0).
+`drc_grazes.segment_segment > 0` the escape stubs of two adjacent tight-pitch
+pads (often a diff pair) graze each other: the pitch leaves no room for the
+width and the clearance — re-run with a thinner `--width` toward the fab floor
+until it's 0 (issue #179; see the `drc_grazes` bullet under Step 1). All pads
+keep escaping (`failed` stays 0).
 
 **Pins on the routing grid: a fine-pitch QFN goes onto the grid, the board
 does not go down to it.** A four-sided part at <=0.5 mm pitch used to put
@@ -3153,9 +3156,9 @@ every step of the chain on `--grid-step 0.05`. Make the choices
    before, when the part is locked off the grid (ask the user to move it --
    one whose place is mechanical is theirs to move), when it is a grid array
    (`bga_fanout.py`), or when its pitch is not whole 0.1 mm steps.
-2. **Fan it out with `--grid-step 0.1`.** Where the pitch cannot take a
-   45-degree fan beside the track width plus clearance, the fan is capped
-   (`Fan angle capped at N deg`) and each tip still lands on the grid.
+2. **Fan it out with `--grid-step 0.1`.** Two stubs never run closer than their
+   pins stand, so a pitch that takes the straight escapes takes the whole
+   fan-out, and each stub ends on the grid.
 3. **Read `JSON_SUMMARY.off_grid_ends`.** Empty: every later step (diff
    pairs, route) runs at `--grid-step 0.1`. Any entry: those steps at 0.05.
 

@@ -2740,18 +2740,19 @@ Options:
   --output, -o        Output PCB file (default: kicad_files/qfn_fanout_test.kicad_pcb)
   --layer, -l         Routing layer (default: the layer the component is mounted on)
   --width, --track-width, -w  Track width in mm (default: 0.1)
-  --extension         Extension past pad edge before bend in mm (default: 0.05)
+  --extension         How far past the pad's edge the straight escape runs before
+                      a stub may turn, in mm (default: 0.05)
   --clearance         Min clearance to other-net copper in mm (default: the
                       board's Default net-class clearance, else 0.1, capped by
-                      --clearance-ceiling). A fan that would graze is
-                      shortened; a straight escape that cannot clear is retried
+                      --clearance-ceiling). A stub that would graze is
+                      cut back; a straight escape that cannot clear is retried
                       at lower clearances when --escalation allows, and
                       dropped only when none clears (#1328)
   --nets, -n          Net patterns to include
-  --grid-step         Routing grid step in mm (default: 0.1). Fanned stub ends
-                      are snapped to this grid so the router gets on-grid
-                      terminals; MATCH the --grid-step you pass to route.py
-  --escape-method     stub (default) = surface 45-degree fan; underpad = drop a
+  --grid-step         Routing grid step in mm (default: 0.1). Fanned stubs end
+                      on this grid so the router gets on-grid terminals; MATCH
+                      the --grid-step you pass to route.py
+  --escape-method     stub (default) = surface stubs; underpad = drop a
                       through-via just past each pad and escape on an inner layer
                       (issue #164), for crowded fine-pitch edges. With --nets,
                       either method via-drops the interior (under-body) pads the
