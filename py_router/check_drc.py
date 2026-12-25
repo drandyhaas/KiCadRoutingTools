@@ -6783,8 +6783,9 @@ def _keepout_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
 
     check_drc's own class: kicad-cli 10.0.0 reported no `items_not_allowed`
     for a track through a tracks-not-allowed rule area when we measured it
-    (10.0.3 and 10.0.7 report one row per track inside, #1591), so
-    kicad_drc_compare keeps these on a labelled channel of their own."""
+    (10.0.3 and 10.0.7 report one row per track inside, #1591).
+    kicad_drc_compare counts these rows and pairs them with KiCad's, where its
+    release lists any."""
     _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
                  violations, accepted, tol, quiet)
     _finger_band_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,

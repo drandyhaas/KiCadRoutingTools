@@ -1351,7 +1351,13 @@ they interoperate with `--compare` and `--regrade`.
   `diff_pairs_coupled` (negative is better except diff-pairs) — never raw `drc`
   (counts pre-existing input copper) and never `conn` alone (a net that loses its
   copper entirely moves from the conn bucket to the unrouted bucket, so `conn`
-  can drop while the board got worse). A baseline covering only some sets (e.g.
+  can drop while the board got worse). `drc_real` holds clearances, shorts and
+  copper where the board allows none (`drc_keepout` of it), each minus the
+  input's; what it does not hold is in the row's `left_out`, kind by kind
+  (`kicad_drc_compare.py`'s head says why each is set aside): a `drc_real` of 0
+  with something in `left_out` is not a clean board. A row graded before
+  `drc_keepout` existed hides such copper: grade that arm again
+  (`modal_sweep/regrade_arm.py`) before comparing. A baseline covering only some sets (e.g.
   `ab_dp250` = sets 6-11) reports on the sets it has. Boards whose **chain broke**
   are listed separately and are a release blocker — they can never show up as a
   DRC delta, because a broken chain has no final board to grade.
