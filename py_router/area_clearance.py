@@ -1267,24 +1267,6 @@ def composed_builder(layers_of=None, via_band: bool = False):
     return deco
 
 
-def compose_route_stamp(fn, obstacles, config, layers, clearance, **kwargs):
-    """`fn(obstacles, ..., clearance=..., config=...)` -- a stamp priced at an
-    explicit ``clearance`` (a plane connector's routed connection) -- composed
-    over the area rules: ``clearance`` outside the areas, each area's rule
-    value inside it. ``layers`` names the map's layer indices."""
-    area = getattr(config, 'area_clearance', None)
-    if area is None:
-        return fn(obstacles, clearance=clearance, config=config, **kwargs)
-    names = list(layers)
-    fcfg = config if names == list(config.layers) else replace(config, layers=names)
-    fn(area.outside(obstacles, fcfg), clearance=clearance,
-       config=area.outside_config(config), **kwargs)
-    for i, r in enumerate(area.regions):
-        fn(area.inside(obstacles, fcfg, i),
-           clearance=clearance if r.value is None else r.value,
-           config=area.region_config(config, i), **kwargs)
-
-
 def compose_via_placement(area, config, layers, outer, inner):
     """#1843: `obstacle_cache.ViaPlacementObstacleData` composed as
     `build_via_obstacle_map` / `build_routing_obstacle_map` compose their

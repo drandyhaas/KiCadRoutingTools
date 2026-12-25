@@ -38,8 +38,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from grid_router import GridObstacleMap, GridRouter
 from single_ended_routing import _track_margin_for_width
-from area_clearance import (composed_builder as _area_composed_builder,
-                            compose_route_stamp as _area_compose_route_stamp)
+from area_clearance import composed_builder as _area_composed_builder
 import routing_defaults as defaults
 
 
@@ -2889,7 +2888,7 @@ def route_disconnected_regions(
     if narrow_track_width is None:
         narrow_track_width = config.track_width
     narrow_obstacles = None       # lazily-built map stamped at narrow_track_width
-    routes_added_replay = []      # connections added this loop, replayed onto it
+    strap_vias = []               # the new vias of the straps laid in this loop
     if widen_map_width is not None and widen_map_width >= min_track_width - 1e-9:
         widen_map_width = None
     widen_obstacles = None
@@ -2907,11 +2906,7 @@ def route_disconnected_regions(
                 track_width=widen_map_width,
                 track_via_clearance=track_via_clearance,
                 hole_to_hole_clearance=hole_to_hole_clearance)
-            for (_rp, _vp, _tw) in routes_added_replay:
-                add_route_to_obstacles(
-                    widen_obstacles, _rp, _vp, layer_map, _tw,
-                    config.clearance, track_via_clearance, config,
-                    hole_to_hole_clearance)
+            keep_vias_apart(widen_obstacles, strap_vias, config, hole_to_hole_clearance)
         return widen_obstacles
     plane_router = GridRouter(
         via_cost=config.via_cost_units(),
@@ -3097,8 +3092,8 @@ def route_disconnected_regions(
         # at exactly 0.127). The base map's keep-outs are stamped at
         # min_track_width, so a narrower attempt needs a map stamped at the
         # narrow width -- built lazily once per net and kept in sync with the
-        # connections already added this loop. A narrow bridge beats a split
-        # plane.
+        # vias of the straps already laid in this loop. A narrow bridge beats a
+        # split plane.
         if result is None and narrow_track_width < min_track_width - 1e-9:
             if narrow_obstacles is None:
                 print(f"{YELLOW}narrow-map{RESET} ", end="", flush=True)
@@ -3110,11 +3105,7 @@ def route_disconnected_regions(
                     track_width=narrow_track_width,
                     track_via_clearance=track_via_clearance,
                     hole_to_hole_clearance=hole_to_hole_clearance)
-                for (_rp, _vp, _tw) in routes_added_replay:
-                    add_route_to_obstacles(
-                        narrow_obstacles, _rp, _vp, layer_map, _tw,
-                        config.clearance, track_via_clearance, config,
-                        hole_to_hole_clearance)
+                keep_vias_apart(narrow_obstacles, strap_vias, config, hole_to_hole_clearance)
             print(f"{YELLOW}narrow-width {narrow_track_width:.3f}{RESET} ",
                   end="", flush=True)
             result, track_width, open_space_via, _ = _try_route_between_regions(
@@ -3284,20 +3275,10 @@ def route_disconnected_regions(
 
         print(f"{GREEN}OK{RESET} width={track_width:.2f}mm, length={route_length:.1f}mm, {len(route_points)-1} seg(s){layer_info}{via_info}{open_info}")
 
-        # Incrementally add this route to base obstacles for subsequent routes
-        add_route_to_obstacles(
-            base_obstacles, route_points, via_positions, layer_map,
-            track_width, config.clearance, track_via_clearance, config,
-            hole_to_hole_clearance
-        )
-        routes_added_replay.append((route_points, via_positions, track_width))
-        for _m in (narrow_obstacles, widen_obstacles):
+        strap_vias.extend(via_positions)
+        for _m in (base_obstacles, narrow_obstacles, widen_obstacles):
             if _m is not None:
-                add_route_to_obstacles(
-                    _m, route_points, via_positions, layer_map,
-                    track_width, config.clearance, track_via_clearance, config,
-                    hole_to_hole_clearance
-                )
+                keep_vias_apart(_m, via_positions, config, hole_to_hole_clearance)
 
         # Keep track of route for debug output
         previous_routes.append([(p[0], p[1]) for p in route_points])
@@ -4220,72 +4201,19 @@ def base_map_stamp(pcb_data, config, *args):
     return (cfg_fp, board_fp, more, args), keep
 
 
-def add_route_to_obstacles(
-    obstacles: GridObstacleMap,
-    route_points: List[Tuple[float, float, str]],
-    via_positions: List[Tuple[float, float]],
-    layer_map: Dict[str, int],
-    track_width: float,
-    clearance: float,
-    via_clearance: float,
-    config: GridRouteConfig,
-    hole_to_hole_clearance: float = 0.3
-):
-    """Add a completed route (segments and vias) to the obstacle map for subsequent routes to avoid."""
-    if getattr(config, 'area_clearance', None) is not None:
-        # #1843: `clearance` outside the rule areas, each area's value inside
-        return _area_compose_route_stamp(
-            add_route_to_obstacles, obstacles, config,
-            sorted(layer_map, key=layer_map.get), clearance,
-            route_points=route_points, via_positions=via_positions,
-            layer_map=layer_map, track_width=track_width,
-            via_clearance=via_clearance,
-            hole_to_hole_clearance=hole_to_hole_clearance)
-    coord = GridCoord(config.grid_step)
-    num_layers = len(layer_map)
-    cushion = config.grid_step / 2  # half-cell discretization margin (issue #173)
-
-    # Block segments on their layers and also block vias along segments.
-    # Exact capsule keep-out from the TRUE float route points (issue #173),
-    # shared with route.py's obstacle builder -- no grid snapping of the
-    # newly-routed connection geometry, which is exactly the off-grid copper
-    # that the old bresenham stamp under-covered sub-cell.
-    route_expansion_mm = track_width + clearance + cushion
-    via_seg_expansion_mm = config.via_size / 2 + track_width / 2 + clearance + cushion
-
-    for i in range(len(route_points) - 1):
-        p1, p2 = route_points[i], route_points[i + 1]
-        # Only block if on same layer (segments)
-        if p1[2] == p2[2]:
-            layer_idx = layer_map.get(p1[2], 0)
-            cells = segment_blocked_cells_array(p1[0], p1[1], p2[0], p2[1],
-                                                route_expansion_mm, coord.grid_step)
-            _batch_cells_one_layer(obstacles, cells, layer_idx)
-            # Also block vias along this segment
-            vias = segment_blocked_cells_array(p1[0], p1[1], p2[0], p2[1],
-                                               via_seg_expansion_mm, coord.grid_step)
-            _batch_vias(obstacles, vias)
-
-    # Newly-placed connection vias (all config.via_size) block TRACK routing at
-    # via_size/2 + our_track_half + clearance, new-VIA placement at copper
-    # clearance (via_size + clearance), and drill placement at hole-to-hole.
-    # (issue #173 parity: was a flat via_clearance constant for track + hole-to-
-    # hole only, with no copper via-via placement clearance.)
-    track_keepout_mm = config.via_size / 2 + track_width / 2 + clearance + cushion
-    via_copper_keepout_mm = config.via_size + clearance + cushion
-    hole_clearance_radius = coord.to_grid_dist_safe(hole_to_hole_clearance + config.via_drill)
-
+def keep_vias_apart(obstacles: GridObstacleMap, via_positions: List[Tuple[float, float]],
+                    config: GridRouteConfig, hole_to_hole_clearance: float):
+    """Close the places round a strap's new vias to the vias of the straps
+    after it: two drilled holes keep their distance whatever net they are of.
+    Nothing else of a strap is in the way of the next one, which is copper of
+    the same net and may end on it or cross it. (Kept off it as from another
+    net's, the next join found the small piece of pour the strap had landed on
+    closed on every side.)"""
     if via_positions:
-        via_grid_centers = [coord.to_grid(vx, vy) for vx, vy in via_positions]
-        # Block track routing around vias on all layers
-        via_cell_offsets = _precompute_circle_offsets((track_keepout_mm / coord.grid_step) ** 2)
-        for layer_idx in range(num_layers):
-            _batch_block_circles_cell(obstacles, via_grid_centers, via_cell_offsets, layer_idx)
-        # Block new-via placement: copper clearance AND drill hole-to-hole.
-        via_copper_offsets = _precompute_circle_offsets((via_copper_keepout_mm / coord.grid_step) ** 2)
-        _batch_block_circles_via(obstacles, via_grid_centers, via_copper_offsets)
-        hole_offsets = _precompute_circle_offsets(hole_clearance_radius * hole_clearance_radius)
-        _batch_block_circles_via(obstacles, via_grid_centers, hole_offsets)
+        coord = GridCoord(config.grid_step)
+        radius = coord.to_grid_dist_safe(hole_to_hole_clearance + config.via_drill)
+        _batch_block_circles_via(obstacles, [coord.to_grid(vx, vy) for vx, vy in via_positions],
+                                 _precompute_circle_offsets(radius * radius))
 
 
 def route_plane_connection_wide(

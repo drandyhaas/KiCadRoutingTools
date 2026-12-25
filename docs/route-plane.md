@@ -1050,4 +1050,4 @@ Increasing `--max-iterations` can help with complex routes. Reducing `--analysis
 - `route_plane_connection_wide()` - Multi-point A* routing between regions
 - `find_open_space_point()` - Finds cell with maximum clearance from obstacles
 - `build_base_obstacles()` - Builds obstacle map for routing
-- `add_route_to_obstacles()` - Incrementally updates obstacles after each route
+- `keep_vias_apart()` - After each strap, keeps the next one's vias a drill distance off its own
