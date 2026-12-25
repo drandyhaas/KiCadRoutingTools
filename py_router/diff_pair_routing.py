@@ -332,15 +332,12 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
 
     For a candidate setback launch point, the P and N tracks sit at +-spacing
     perpendicular to the launch direction; each terminal runs a short connector
-    to its offset launch point. This returns False if either connector would
-    clip the *partner* terminal's escape via (the gap the obstacle map misses),
-    so the setback search rejects that candidate and picks a clearing one.
-    Returns None when there are no escape vias to avoid. The connector is one
-    of the leg's ways (`eight_ways.ways`): it clips a via where all do.
+    to its offset launch point, one of the leg's ways (`eight_ways.ways`). This
+    returns False where no two of them, P's and N's, are clear of each other on
+    to the pair's own tracks, or where each of a leg's would clip the *partner*
+    terminal's escape via (the obstacle map holds neither): the setback search
+    passes over such a start and picks a clearing one.
     """
-    if not escape_vias:
-        return None
-
     # A via this close to a terminal IS that terminal's own launch via (it need
     # not sit exactly on the stub tip) -- the connector legitimately starts on
     # it, so don't count it as a graze of its own leg.
@@ -371,6 +368,9 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
         return False
 
     def check(lx, ly, dx, dy, layer=None):
+        # (the pair sets out at the multiple of 45 degrees nearest to that)
+        turn = round(math.atan2(dy, dx) / (math.pi / 4)) * (math.pi / 4)
+        dx, dy = math.cos(turn), math.sin(turn)
         px, py = -dy, dx  # perpendicular
         off_a = (lx + px * spacing_mm, ly + py * spacing_mm)
         off_b = (lx - px * spacing_mm, ly - py * spacing_mm)
@@ -384,8 +384,19 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
             legs = ((p_term, off_a), (n_term, off_b))
         else:
             legs = ((p_term, off_b), (n_term, off_a))
-        return not (_leg_grazes(*legs[0], p_net_id, layer)
-                    or _leg_grazes(*legs[1], n_net_id, layer))
+        if _leg_grazes(*legs[0], p_net_id, layer) or _leg_grazes(*legs[1], n_net_id, layer):
+            return False
+        if not _nets:
+            return True
+        # (no nearer than the pair's clearance, or than the terminals stand)
+        apart = min(_via_clr(p_net_id, n_net_id, layer) + config.track_width,
+                    math.hypot(p_term[0] - n_term[0], p_term[1] - n_term[1])) - 1e-4
+        on = [(off[0] + 4.0 * spacing_mm * dx, off[1] + 4.0 * spacing_mm * dy) for _term, off in legs]
+
+        def clear(*ways):
+            p, n = ([*way, o] for way, o in zip(ways, on))
+            return all(_seg_seg_distance(*a, *b, *c, *d) >= apart for a, b in zip(p, p[1:]) for c, d in zip(n, n[1:]))
+        return _joint_ways(*legs, *on, clear) is not None
     return check
 
 
@@ -699,9 +710,10 @@ def _find_open_positions(center_x, center_y, dir_x, dir_y, layer_idx, setback,
         if obstacles.is_blocked(probe_gx, probe_gy, layer_idx):
             return None
         # Reject if a per-half offset connector from this launch would clip a
-        # partner escape via (the own-net via the obstacle map excludes) -- #165.
+        # partner escape via (the own-net via the obstacle map excludes) -- #165,
+        # or the two could not run clear of each other. The route starts on the grid.
         if offset_check is not None and not offset_check(
-                x, y, dx, dy, layer=current_layer):
+                *coord.to_float(gx, gy), dx, dy, layer=current_layer):
             return None
         return (gx, gy, dx, dy, x, y)
 
@@ -1018,6 +1030,10 @@ def _detect_polarity(simplified_path, coord,
 
 _TAN = math.tan(math.radians(22.5))
 
+#: (mm) A shorter piece is dropped when a route is laid and the shorter track
+#: beside it moved onto the other (`add_route_to_pcb_data`), which would tilt it.
+_PIECE = 0.01
+
 
 def _turn(a, b, c):
     """The turn at B on the way A, B, C in eighths of a circle, 0 to 4 (back)."""
@@ -1032,12 +1048,16 @@ def _joint_ways(p_ends, n_ends, p_on, n_on, clear):
     P_ENDS[0] to P_ENDS[1] and N's likewise, each going on to the points P_ON /
     N_ON (none: it ends there). The softest corners first (a turn of 90 degrees
     or more costs more than any number of 45s), the first for which
-    CLEAR(p_way, n_way) holds; None where none does."""
+    CLEAR(p_way, n_way) holds; None where none does. A way that turns within
+    _PIECE of where it starts starts at the turn: two ends that near are joined."""
     price = (0, 1, 10, 100, 1000)
 
     def of(ends, on):
         out = []
         for w in eight_ways.ways(*ends):
+            if len(w) > 2 and math.dist(w[1], w[2]) <= _PIECE:
+                continue                # (the other way has that piece where it starts)
+            w = w[1:] if len(w) > 2 and math.dist(w[0], w[1]) <= _PIECE else w
             q = w + ([on[:2]] if on is not None else [])
             out.append((sum(price[_turn(*q[k:k + 3])] for k in range(len(q) - 2)), w))
         return out
@@ -4990,23 +5010,28 @@ def _collapse_leg_attach_join(leg_segs, attach_xy, config, pcb_data, net_id, par
         return leg_segs  # corner already clears the partner -> nothing to fix
     # The relocated segment must clear the partner by the full intra-pair floor,
     # or we'd just trade one graze for another (the butterstick D4
-    # tilt-into-partner case).
-    after = _seg_to_seglist_min_edge(pen.start_x, pen.start_y, ax, ay, w, pen.layer, partner_segs)
-    if after < intra - 1e-6 or after <= before + 1e-9:
-        return leg_segs  # collapse doesn't help (or makes it worse)
-    if pcb_data is not None:
-        from single_ended_routing import _seg_foreign_pad_dist, _pair_floor
-        # #1136: a FOREIGN pad at the clearance check_drc grades the pair at
-        # on this layer (the base, with each pad's class excess folded in).
-        # The intra-pair floor above is #1134's and stays as it is.
-        _base, _ncl = _pair_floor(config, net_id, pen.layer)
-        fmargin = _base + w / 2.0
-        if _seg_foreign_pad_dist(pcb_data, net_id, pen.start_x, pen.start_y,
-                                 ax, ay, pen.layer, base_clearance=_base,
-                                 net_clearances=_ncl, config=config) < fmargin - 1e-6:
-            return leg_segs  # collapsed segment would graze a foreign pad
-    pen.end_x, pen.end_y = ax, ay
-    del leg_segs[-1]
+    # tilt-into-partner case). It runs to the near-end at multiples of 45
+    # degrees, in two pieces, unless it is no longer than a grid step.
+    a, b = (pen.start_x, pen.start_y), (ax, ay)
+    for way in ([[a, b]] if math.dist(a, b) <= config.grid_step else eight_ways.ways(a, b)):
+        its = _way_segments(way, net_id, pen.layer, pen.width)
+        after = min((_seg_to_seglist_min_edge(s.start_x, s.start_y, s.end_x, s.end_y, w, pen.layer, partner_segs)
+                     for s in its), default=0.0)
+        if after < intra - 1e-6 or after <= before + 1e-9:
+            continue        # collapse doesn't help (or makes it worse)
+        if pcb_data is not None:
+            from single_ended_routing import _seg_foreign_pad_dist, _pair_floor
+            # #1136: a FOREIGN pad at the clearance check_drc grades the pair at
+            # on this layer (the base, with each pad's class excess folded in).
+            # The intra-pair floor above is #1134's and stays as it is.
+            _base, _ncl = _pair_floor(config, net_id, pen.layer)
+            fmargin = _base + w / 2.0
+            if any(_seg_foreign_pad_dist(pcb_data, net_id, s.start_x, s.start_y,
+                                         s.end_x, s.end_y, pen.layer, base_clearance=_base,
+                                         net_clearances=_ncl, config=config) < fmargin - 1e-6 for s in its):
+                continue    # collapsed segment would graze a foreign pad
+        leg_segs[-2:] = its
+        break
     return leg_segs
 
 

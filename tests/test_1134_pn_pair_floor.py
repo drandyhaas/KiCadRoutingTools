@@ -221,7 +221,7 @@ def test_collapse_join_intra_floor():
     assert len(got) == 2, 'flat: the corner clears 0.2, the join stays'
     got = _collapse_leg_attach_join(leg(), (5.04, 0.62), cls, None, 1,
                                     partner)
-    assert len(got) == 1 and abs(got[0].end_y - 0.62) < 1e-9, \
+    assert abs(got[-1].end_y - 0.62) < 1e-9 and not any(abs(s.end_y - 0.5) < 1e-9 for s in got), \
         'class 0.35: the corner grazes the partner, the join collapses'
 
 
