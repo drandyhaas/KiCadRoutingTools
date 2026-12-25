@@ -384,7 +384,8 @@ class _Exchange:
 def pull_pairs(pcb, config, pairs, free):
     """The PAIRS {(P's net id, N's): the gap their class gives them} pulled straight on the board PCB, of the tracks in FREE {id: the track}, which is kept in step: (how
     many stretches of both members moved, how many ways of one alone). Where the two go together, both or neither (`pulled`); the rest of either by itself, as a single track
-    is, where the two come out no more different in length. Neither where something is the worse for it (_Exchange)."""
+    is, where the two come out no more different in length, and no less of their way at the least gap a pair may be drawn at, be their class's a wider one. Neither where
+    something is the worse for it (_Exchange)."""
     from kicad_parser import Segment
     asks, board = [_BesidePartner(pcb, config) for _ in range(2)], _Exchange(pcb, config, free)
     together = alone = 0
@@ -404,7 +405,7 @@ def pull_pairs(pcb, config, pairs, free):
             together += board.lay(ids, {abs(side) - width, pairs[ids]}, [(i_, layer, width, [s for s in w if id(s) not in stay], x) for i_, w, x in zip(ids, was, new)])
         for i_, its in zip(ids, runs):
             for run in its:
-                alone += sum(board.lay(ids, {pairs[ids]}, [(i_, *run[:2], was, new)], level=True) for was, new in _alone(run, beside, i_, board.clears))
+                alone += sum(board.lay(ids, {pairs[ids], config.clearance}, [(i_, *run[:2], was, new)], level=True) for was, new in _alone(run, beside, i_, board.clears))
     return together, alone
 
 
