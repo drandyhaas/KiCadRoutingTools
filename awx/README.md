@@ -1953,7 +1953,9 @@ once, proved optimal in its vias.
    layer only where it saves that much, and between plans of one price the
    planes tie (4) moves its runs off them. The group's
    ends price the same layers (`route_layers.run_price`), a power plane's
-   run flat at `VIA_MM`'s length (they lay no run) (below);
+   run flat at `VIA_MM`'s length (they lay no run) (below), and so they do
+   the short nets laid beside the lanes: a ball's way on to a pad close by,
+   and its way out of its part for a later step (`one_sides.planes`);
 3. **history** congestion, below a via: every place an earlier round's audit
    found the plan short (`whole_gate --hot`), priced by how many audits found
    it so -- a crossing there a lane pitch square of copper, a change a via's
