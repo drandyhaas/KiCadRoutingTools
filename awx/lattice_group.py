@@ -243,12 +243,13 @@ def takes(pcb, ref, pads):
     return on_lattice((PT.split(pcb, two) if two else pcb).footprints[ref])
 
 
-def solve(cap_dir, board, out, below=False, own=()):
+def solve(cap_dir, board, out, below=False, own=(), copies=False):
     """the group's ends on the lattice: CAP_DIR's captures (DEST.ends.pkl, each bus as its own run read it),
     BOARD the board the group's step prepared; written to
     OUT/shared_field.kicad_pcb and OUT/group.json. Returns 0, or group_ends.NO_ROOM (handed_on). `own` ['REF.PAD']: balls and pins of the parts that a lay before this one let
     out on their own layer and shut in with its lanes (route_bus._lay_taught): once no other lesson is left, that is on the field that lay had, each gets a via of its own and the
     search goes on from there: so the field stays the one the lanes are known to go through, but for them. (Given from the start it was another field, dearer pours cut in it.)
+    `copies` (may_fork): the starts searched by copies of this process, the board read once for them all (Forks), and not each by a process of its own; they end alike.
 
     A LANE THE FIELD GIVES NO END AT THESE SIZES -- a bus net with no end at one of its arrays, named in group.json
     (a bus's 'without') -- is the group's escalation's to answer where it has a rung below these sizes (`below`: the
@@ -317,7 +318,7 @@ def solve(cap_dir, board, out, below=False, own=()):
     last = WALL_ROUNDS + bool(own)
     for rnd in range(last + 1):
         seen, laid = None, None
-        forks = Forks(out) if full and STARTS > 1 and STARTS_AT_ONCE > 1 and may_fork() else None
+        forks = Forks(out) if copies and full and STARTS > 1 and STARTS_AT_ONCE > 1 else None
         if forks is None and full and STARTS > 1 and STARTS_AT_ONCE > 1:
             # (THE STARTS, SIDE BY SIDE: each searched in a process of its own; each process keeps the state of its
             # best, and the best of them all is laid here FROM THAT STATE -- put on the arrays as this process prepares
@@ -473,10 +474,10 @@ def handed_on(out, rc, below):
     return 0
 
 
-def may_fork():
-    """whether this process may go on as several copies of itself (Forks): not on Windows; and on a Mac only with one thread a library -- Accelerate's threads do not live on in a
-    copy, and the first product of two matrices there ends it (negotiated_buses starts group_ends.py so)"""
-    return hasattr(os, 'fork') and (sys.platform != 'darwin' or os.environ.get('VECLIB_MAXIMUM_THREADS') == '1')
+def may_fork(one_thread):
+    """whether a process may go on as several copies of itself (Forks): not on Windows; and on a Mac only where its libraries have one thread each (`one_thread`; negotiated_buses
+    starts group_ends.py so) -- Accelerate's threads do not live on in a copy, and the first product of two matrices there ends it"""
+    return hasattr(os, 'fork') and (sys.platform != 'darwin' or one_thread)
 
 
 class Forks:
@@ -740,6 +741,10 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
             else:
                 Rs_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
                                         prev=prev if laid is None else None, forks=forks)
+            start_ = start_ if forks is None else forks.chosen if forks.mine is None else forks.mine
+            seen_[start_] = list(w_)
+            print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
+                  + ('  -- its state as its own process found it, put on the arrays here' if laid is not None or forks is not None and forks.mine is None else ''), flush=True)
             if forks is not None and forks.mine is not None:
                 forks.done(w_, tuple(FL.state(R_) for R_ in Rs_))
         except BaseException:
@@ -748,10 +753,6 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
             traceback.print_exc()           # (a copy never goes on past its search)
             sys.stderr.flush()
             os._exit(1)
-        start_ = start_ if forks is None else forks.chosen
-        seen_[start_] = list(w_)
-        print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
-              + ('  -- its state as its own process found it, put on the arrays here' if laid is not None or forks is not None else ''), flush=True)
         if best_ is None or w_ < best_[0]:
             best_ = (w_, start_, Rs_, own_)
     if measure_only:

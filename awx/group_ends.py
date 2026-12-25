@@ -681,6 +681,8 @@ def main():
         if awx_settings.get('OWN_VIA'):
             with open(awx_settings.get('OWN_VIA'), encoding='utf-8') as fh_t_:
                 own_ = list(json.load(fh_t_))
+        # (...and whether this process's libraries have one thread each, as the step starts it: its own setting too)
+        one_ = awx_settings.get('VECLIB_MAXIMUM_THREADS') == '1'
         with awx_settings.given(genv):
             ends_ = {sref} | {d_ for cap in caps.values() for d_ in (cap['st'].get('dests') or [cap['st']['dref']])}
 
@@ -700,7 +702,7 @@ def main():
         import lattice_group as lg_
         # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
         # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
-        rc_ = lg_.solve(cap_dir, board, out, own=own_, below=any(
+        rc_ = lg_.solve(cap_dir, board, out, own=own_, copies=lg_.may_fork(one_), below=any(
             a.startswith('--rungs-below=') and a.split('=', 1)[1] for a in flags))
         lane_ways.forget()
         log(f'group ends: {time.time() - t_all:.0f} s in all -> {os.path.join(out, "group.json")} (the lattice)')
