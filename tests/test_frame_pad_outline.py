@@ -9,7 +9,8 @@ the empty place was guarded and the pad itself stood open.
 
 Turning a board is an isometry: the distance from any point to any pad is the same before and after, measured at the
 point's own place in the frame. Held here for a custom pad drawn to one side of its anchor, a chamfered pad, a padstack
-whose back copper is smaller, and a plain pad (the control), in the flip, a quarter turn and a turn of 30 degrees."""
+whose back copper is smaller, one whose back copper is a custom shape, and a plain pad (the control), in the flip, a quarter
+turn and a turn of 30 degrees."""
 import math
 import os
 import random
@@ -57,6 +58,9 @@ def board(turn):
     (pad "3" smd rect (at 1 -2 20) (size 1.1 0.5) (layers "F.Cu" "F.Mask"))
     (pad "4" thru_hole oval (at -1 3 20) (size 2.4 1.5) (drill 0.8) (layers "*.Cu" "*.Mask")
       (padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 1.5 1.5)) (layer "B.Cu" (shape rect) (size 2 1.2))))
+    (pad "5" thru_hole oval (at 3 3 20) (size 2 1) (drill 0.6) (layers "*.Cu" "*.Mask")
+      (padstack (mode custom) (layer "B.Cu" (shape custom) (size 1.4 1.2) (options (anchor rect))
+        (primitives (gr_poly (pts (xy 0 -0.6) (xy 1.5 -0.2) (xy 1.1 0.6) (xy 0 0.6)) (width 0) (fill yes))))))
   )
   (gr_rect (start 0 0) (end 40 30) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
 )
@@ -76,7 +80,7 @@ with tempfile.TemporaryDirectory() as td:
             got, fn = to_front_frame(pcb, 'U1')
             layer = other_layer
         for p, q in zip(pcb.footprints['Q1'].pads, got.footprints['Q1'].pads):
-            if p.pad_number in '12' and not p.polygons or p.pad_number == '4' and not p.layer_copper:
+            if p.pad_number in '125' and not p.polygons or p.pad_number in '45' and not p.layer_copper:
                 raise SystemExit(f'BROKEN TEST: pad {p.pad_number} came without the copper of its own it is here for')
             worst = 0.0
             for L in ('F.Cu', 'B.Cu'):

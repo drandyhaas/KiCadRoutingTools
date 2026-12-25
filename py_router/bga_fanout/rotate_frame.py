@@ -333,7 +333,8 @@ def transform_pad_copper(pad, before, fn, turn=0.0, swapped=False, layer_fn=None
         pad.layer_copper = {
             (L if layer_fn is None else layer_fn(L)):
             ((sy, sx) if swapped else (sx, sy)) + (shape, _fold_angle(way * tilt + turn), rratio)
-            for L, (sx, sy, shape, tilt, rratio) in stack.items()}
+            + tuple([[fn(x, y) for (x, y) in poly] for poly in polys] for polys in own)
+            for L, (sx, sy, shape, tilt, rratio, *own) in stack.items()}
 
 
 def transform_graphic_shapes(segments, fn):
