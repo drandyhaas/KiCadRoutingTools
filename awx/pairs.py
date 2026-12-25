@@ -16,11 +16,14 @@ pitch is the rules' track plus the pair gap.
 """
 import bisect
 import math
+import os
 import re
+import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
-import eight_ways
-import rules as _rules
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router'))
+import eight_ways  # noqa: E402
+import rules as _rules  # noqa: E402
 
 Pt = Tuple[float, float]
 
