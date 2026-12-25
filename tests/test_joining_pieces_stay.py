@@ -13,6 +13,8 @@ One rule for all (pcb_modification._put_back_joints), asked of every pass:
   2. the pour repair's own cleanup, on a chain with a dead end behind the step;
   3. a route laid onto copper its net already has;
   4. what may go as before: a step inside a pad that holds both its ends, a hair with nothing at one end, the second of two alike.
+  5. of a chain only what leads from one track to another: a piece laid along a track joins nothing, and a tail beside it was
+     cut level with its end instead of at the joint.
 
     python3 tests/test_joining_pieces_stay.py
 """
@@ -26,8 +28,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 from kicad_parser import BoardInfo                                                      # noqa: E402
-from pcb_modification import (add_route_to_pcb_data, cleanup_plane_taps_grazing,        # noqa: E402
-                              prune_redundant_cycles)
+from pcb_modification import (_put_back_joints, _soft_joint_pairs,                      # noqa: E402
+                              add_route_to_pcb_data, cleanup_plane_taps_grazing,
+                              prune_redundant_cycles, trim_dangles_past_body_anchor)
 from synth import make_net, make_pad, make_pcb, make_seg                                # noqa: E402
 
 FAILS = []
@@ -125,10 +128,27 @@ def may_go():
     expect(not there(pcb, step), 'a hair with nothing at its other end')
 
 
+def along():
+    print('5. a piece laid along a track joins nothing')
+    wide, up = track((2.0, 6.0), (6.0, 2.0), 0.3), track((5.045, 2.7), (5.045, 3.4), 0.127)
+    on, over = track((4.951, 3.049), (5.0, 3.0), 0.3), track((5.0, 3.0), (5.045, 3.0), 0.3)
+    kept, gone = _put_back_joints([wide, up], [on, over], [], [])
+    expect([t is over for t in kept[2:]] == [True] and gone == [on],
+           'the piece from the one track to the other goes back, the one along the first does not')
+    pads = [pad((2.0, 6.0), 'P1'), pad((6.0, 2.0), 'P2'), pad((5.045, 2.7), 'P3', 0.2)]
+    for what, tracks, want in (('with it the tail is cut level with its end', [wide, up, on, over], True),
+                               ('without it, at the joint', [wide, up, over], False)):
+        pcb = board([track((t.start_x, t.start_y), (t.end_x, t.end_y), t.width) for t in tracks], pads)
+        quiet(trim_dangles_past_body_anchor, [{'new_segments': pcb.segments}], pcb, {1})
+        soft = _soft_joint_pairs(pcb.segments, [], pads)
+        expect(bool(soft) == want, f'{what}: {len(soft)} pair(s) of ends apart that touch by their caps')
+
+
 if __name__ == '__main__':
     cycles()
     repair()
     laid()
     may_go()
+    along()
     print(f'\n{len(FAILS)} FAILED' if FAILS else '\nPASS')
     sys.exit(1 if FAILS else 0)
