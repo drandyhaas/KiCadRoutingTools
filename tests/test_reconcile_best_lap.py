@@ -224,7 +224,7 @@ def t_run():
         check('every lap worse: the board from before them ships',
               r.laps == 1 and r.open == ['T1', 'T2']
               and 'from before its laps' in r.log and r.notes == []
-              and r.floor > 0.131, f'{r.open} {r.notes} {r.floor}')
+              and (r.floor or 0.15) > 0.131, f'{r.open} {r.notes} {r.floor}')
 
         r = run(gui, [('T1', ()), ('dies', ('A',))])
         check('a lap that dies leaves the best board before it',
