@@ -8,13 +8,12 @@ One lane's prices are settled along the straight runs of a lattice (one_search.S
 on. The search takes the cheapest way and, of ways that cost the same, the first: a price that differs in its last bit is another way and another
 board. So every answer is held against numpy's byte for byte:
 
-1. one lane: open ground, walls, prices that tie, a surcharge by the way a point is entered, some rows of many, steps of its own;
+1. one lane: open ground, walls, prices that tie and prices a hair apart, a surcharge by the way a point is entered, some rows of many, steps of its own;
 2. two legs: one row and several, offsets that are none, straight ways and turns in every direction;
 3. a router without the loops: numpy, and the run says so;
 4. arrays that do not fit are refused, never read past.
 """
 import os
-import random
 import subprocess
 import sys
 import tempfile
@@ -54,14 +53,18 @@ def same(a, b):
     return a.shape == b.shape and np.ascontiguousarray(a).tobytes() == np.ascontiguousarray(b).tobytes()
 
 
-def side(rng, ni, nj, rows, whole):
-    """a one_search.Side of a random lattice as far as _relax reads it; `whole`: prices of whole numbers, on which many ways tie"""
+def prices(rng, kind):
+    """a maker of prices: whole numbers, on which many ways tie; any; or all but a hair from one another, where a way is cheaper by a ten thousandth"""
+    return [lambda *n: rng.integers(1, 5, n).astype(float), lambda *n: rng.random(n) * 3 + 0.1, lambda *n: 1.0 + rng.random(n) * 1e-4][kind]
+
+
+def side(rng, ni, nj, rows, price):
+    """a one_search.Side of a random lattice as far as _relax reads it"""
     s = object.__new__(OS.Side)
     s.ni, s.nj = ni, nj
-    price = (lambda *n: rng.integers(1, 4, n).astype(float)) if whole else (lambda *n: rng.random(n) * 3 + 0.1)
     s.go = price(4, rows, ni, nj)
     s.go[rng.random(s.go.shape) < 0.08] = OS.SHUT
-    return s, price
+    return s
 
 
 def lanes():
@@ -71,7 +74,8 @@ def lanes():
         rng = np.random.default_rng(seed)
         ni, nj, rows = int(rng.integers(1, 40)), int(rng.integers(1, 60)), int(rng.integers(1, 5))
         # (all rows are asked only where the steps have no more rows than the prices)
-        s, price = side(rng, ni, nj, rows + (int(rng.integers(0, 3)) if seed % 3 else 0), seed % 2 == 0)
+        price = prices(rng, seed // 3 % 3)
+        s = side(rng, ni, nj, rows + (int(rng.integers(0, 3)) if seed % 3 else 0), price)
         T = np.where(rng.random((rows, ni, nj)) < rng.choice([0.0, 0.1, 0.4]), price(rows, ni, nj) * rng.choice([1.0, 50.0]), 0.0)
         at = [slice(None), slice(0, 1), sorted(rng.choice(rows, int(rng.integers(1, rows + 1)), replace=False).tolist())][seed % 3]
         d0 = np.full((len(range(rows)[at]) if isinstance(at, slice) else len(at), ni, nj), OS.SHUT)
@@ -98,8 +102,8 @@ def pairs():
         w = object.__new__(OP.Walk)
         w.wide, w.ok = 2 * m, [bool(x) for x in rng.random(4) < 0.85]
         shape = (int(rng.integers(1, 4)), int(rng.integers(1, 30)), int(rng.integers(1, 40)))
-        price = (lambda: rng.integers(1, 5, shape).astype(float)) if seed % 2 else (lambda: rng.random(shape) * 4 + 0.2)
-        cost = lambda: np.where(rng.random(shape) < 0.1, OP.SHUT, price())            # noqa: E731
+        price = prices(rng, seed % 3)
+        cost = lambda: np.where(rng.random(shape) < 0.1, OP.SHUT, price(*shape))            # noqa: E731
         init = [np.where(rng.random(shape) < 0.02, np.floor(rng.random(shape) * 20), OP.SHUT) if ok else np.full(shape, OP.SHUT) for ok in w.ok]
         run = [[(k, cost()) for k in rng.choice(4, int(rng.integers(0, 3)), replace=False).tolist()] for _q in range(4)]
         turns = [(q, q2, (int(rng.integers(-2 * m, 2 * m + 1)), int(rng.integers(-2 * m, 2 * m + 1))), cost(), (), ())
@@ -154,7 +158,6 @@ def main():
     if EK.settle_rows is None:
         print('SKIP: ' + EK.SAYS)
         return 77
-    random.seed(0)
     lanes()
     pairs()
     older_router()
