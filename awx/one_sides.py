@@ -1009,7 +1009,7 @@ def under(x, S, B, qb, front, sides):
             free = np.zeros(v.shape, bool)
             for o, b in ((o, b) for o, b, on_ in turn if on_ == L):
                 free[o, b] = True
-            link[L] = np.where(free, FL.STEP_MM * eight_ways.in_eight(d, 0.0), OS.SHUT)
+            link[L] = np.where(free, FL.STEP_MM * eight_ways.length(d, 0.0), OS.SHUT)
         # (the way in is asked what a lane's own end is: may the lanes' route stand there for what is on the board already, and what
         # stands straight ahead of it)
         rim = round_room.Beside(x.pcb, x.layers, *planned(x.rules), edge=board_rules.edge_clear(x.pcb), skip={C.ref}, nets=set(x.nid.values())).spare(xy)[0] < 0
@@ -1101,7 +1101,7 @@ class Over:
         self.W, self.like, self.P, self.Q, self.turn = self, dict.fromkeys(layers), P, Q, turn
         self.mm = {L: np.full((len(P), len(Q)), lane_ways.NONE) for L in layers}
         for L, p, q in turn:
-            self.mm[L][p, q] = eight_ways.in_eight(P[p], Q[q])
+            self.mm[L][p, q] = eight_ways.length(P[p], Q[q])
 
     def passages(self, _k):
         return np.zeros((0, 4)), None, None, np.zeros(0)
@@ -1172,7 +1172,7 @@ def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     g = OS.Gap(*sides, run, lambda _lane: zero, np.zeros(len(edges[0])), {L: np.zeros(len(edges[1])) for L in sides[1].lay}, dive=DIVE,
                must=FL.FRONT2, short=True, under=FL.VIA, passing=Passing(W, every_side), ground=x.ground, bus=bus, edges=edges)
     g.passing.many = g.passing.tells = True
-    g.second = np.where(d <= d.min(1, keepdims=True) + step + 1e-6, FL.STEP_MM * eight_ways.in_eight(at[0][:, None], at[1][None]), OS.SHUT)
+    g.second = np.where(d <= d.min(1, keepdims=True) + step + 1e-6, FL.STEP_MM * eight_ways.length(at[0][:, None], at[1][None]), OS.SHUT)
     g.ways = tuple(float(np.sign(q[ax] + q[ax + 2] - p[ax] - p[ax + 2])) if k == ax else 0.0 for k in (0, 1))
     return g
 
@@ -1799,7 +1799,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                 q = U + d * (0.05 / np.maximum(np.hypot(d[..., 0], d[..., 1]), 0.05))[..., None]
                 ok &= ~((q[..., 0] >= rim[0] - 1e-6) & (q[..., 0] <= rim[2] + 1e-6) & (q[..., 1] >= rim[1] - 1e-6) & (q[..., 1] <= rim[3] + 1e-6))
                 # (asked from the pad on: where both are clear the one that leaves the edge by its diagonal run)
-                return np.where(ok.any(0), FL.STEP_MM * eight_ways.in_eight(U, t), OS.SHUT), np.where(ok[1][:, None], T[1], T[0])
+                return np.where(ok.any(0), FL.STEP_MM * eight_ways.length(U, t), OS.SHUT), np.where(ok[1][:, None], T[1], T[0])
             run, turn = ways(t, pl)
             run, turn = np.minimum(run + rim_of(x, s)[0], OS.SHUT), {None: turn}
             # (one that stands on the lattice of another part is a party there: its via is its own to find)
@@ -1837,7 +1837,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             room = None if end is None else np.hypot(*np.meshgrid(*[np.array([s.xy(c)[k] for c in cs]) - end[1][k] for k, cs in ((0, range(0, s.n, s.nj)), (1, range(s.nj)))],
                                                                   indexing='ij')).ravel() >= RE.via_pitch(x.rules['via_size'], x.rules['clearance'], x.rules) - 1e-6
             out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, (2 if theirs else 3) * FL.VIA, sides, x.along(t) - x.GP.face, theirs, low, room,
-                                                         np.minimum(FL.STEP_MM * eight_ways.in_eight(np.array(pts), t) + rim_of(x, s), OS.SHUT)[:s.nl], turn)
+                                                         np.minimum(FL.STEP_MM * eight_ways.length(np.array(pts), t) + rim_of(x, s), OS.SHUT)[:s.nl], turn)
     return out
 
 

@@ -24,9 +24,9 @@ import math
 
 import numpy as np
 
+import eight_ways
 import lattice_array as RE
 import route_layers
-from eight_ways import in_eight, turns
 
 
 def _off(c, a, Q):
@@ -182,7 +182,7 @@ class _Copper:
         """([2, q, 2], [2, q]): where a track of `net` on `layer` from `a` to each of the points Q turns, its diagonal run first and its straight one first (eight_ways.turns), and
         whether it is clear so; one that needs no turn is one way, the first, its turn the point itself"""
         Q = np.asarray(Q, float).reshape(-1, 2)
-        T, one = turns(a, Q)
+        T, one = eight_ways.turns(a, Q)
         ok = np.zeros((2, len(Q)), bool)
         for k, on in enumerate((np.arange(len(Q)), np.flatnonzero(~one))):
             if len(on):
@@ -249,7 +249,7 @@ def each_way(copper, a, Q, net, layer):
     if not len(Q):
         return []
     T, ok = copper.ways(a, Q, net, layer)
-    more = in_eight(Q, a) - np.hypot(*(Q - np.asarray(a, float)).T)
+    more = eight_ways.length(Q, a) - np.hypot(*(Q - np.asarray(a, float)).T)
     return [(int(q), None if np.abs(T[k, q] - Q[q]).max() < 1e-9 else tuple(T[k, q].tolist()), float(more[q])) for q in range(len(Q)) for k in (0, 1) if ok[k, q]]
 
 

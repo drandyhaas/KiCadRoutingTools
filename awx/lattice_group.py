@@ -146,11 +146,31 @@ def legs_closed(Bp, rules, tracks, vias, legs, mate, nid, ends):
             no.append(f'{name(k)} at {"the source" if e == 0 else "its part"}')
             continue
         tracks[:] = rest + [{'start': tuple(a), 'end': tuple(b), 'width': w, 'layer': L, 'net_id': n, 'leg': (x, e)} for x, ts in zip((k, m), new) for L, a, b, n in ts]
-        for x, pts in zip((k, m), got):
+        for x, pts, was in zip((k, m), got, (P, N)):
             ends[x][e] = (tuple(pts[-1][1]), *ends[x][e][1:])
+            tracks += followed(rest, nid[x], was, pts, w)
         did += 1
     if did or no:
         print(f'  legs of pairs drawn as near each other in the arrays as their class asks: {did} ends' + (f'; as the lattice has them, something stands between: {", ".join(no)}' if no else ''), flush=True)
+
+
+def followed(rest, net, was, now, width):
+    """[the tracks] that take each track of `net` among `rest` that ended on its leg as that `was` drawn, [(layer, (x, y))], on to where it stands `now`: a pad that hangs on it"""
+    def nearest(q, pts, L):
+        got = (math.inf, None)
+        for (L1, a), (L2, b) in zip(pts, pts[1:]):
+            if L1 == L2 == L:
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                t = min(1.0, max(0.0, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / ((dx * dx + dy * dy) or 1.0)))
+                p = (a[0] + t * dx, a[1] + t * dy)
+                got = min(got, (math.dist(p, q), p))
+        return got
+    out = []
+    for q, L in sorted({(tuple(t[e]), t['layer']) for t in rest if t['net_id'] == net for e in ('start', 'end')}):
+        (d0, _p), (d1, p) = nearest(q, was, L), nearest(q, now, L)
+        if d0 < 1e-6 < d1 < math.inf:
+            out += eight_ways.tracks([q, p], width, L, net)
+    return out
 
 
 def straight_runs(pts):

@@ -195,7 +195,6 @@ balls = {}
 for b, n in R.sup.items():
     balls.setdefault(n, []).append((b, FL.sites_of(R, b)))
 A = {a.key.split('.')[0]: a for a in PA.pad_agents(pcb, R, RULES, lanes, R.valid, balls, FL.STEP_MM, FL.VIA)}
-in_eight_ = lambda a, b: min(abs(b[0] - a[0]), abs(b[1] - a[1]), abs(abs(b[0] - a[0]) - abs(b[1] - a[1]))) < 1.01 * eight_ways.HAIR         # noqa: E731
 of = lambda c, r: R.ball[f'{chr(65 + r)}{c + 1}']                           # noqa: E731
 first = {k: a.places[0] if a.places else None for k, a in A.items()}
 
@@ -204,7 +203,7 @@ check('1. a pad beside a ball of its net: its cheapest way a place of that ball,
 check('2. a reference ball and its capacitor: the one place the ball has is the pad\'s first way',
       [s for s in FL.sites_of(R, of(6, 1)) if R.valid(s, nid['REF'])] == [first['C2'][1]] and first['C2'][3] == {of(6, 1)}, first['C2'])
 c3 = A['C3']
-longer = lambda a, q: float(eight_ways.in_eight(a, q)) - math.dist(a, q)          # noqa: E731
+longer = lambda a, q: float(eight_ways.length(a, q)) - math.dist(a, q)          # noqa: E731
 check('3. a ground pad with no ground ball near: a via of its own, at a via more than its track',
       c3.places and not first['C3'][3] and FL.VIA <= first['C3'][0] < 2 * FL.VIA, first['C3'])
 check('3. ...and the far ground balls\' places are ways of its too, at the length of the track alone',
@@ -223,7 +222,7 @@ check('6. a lane\'s pad, a joined one, one of a net with no other pad: none of t
       not {'C7', 'C8', 'C9'} & set(A) and 'CA' in A and {'C1', 'C2', 'C3', 'C4', 'C5', 'C6'} <= set(A), sorted(A))
 check('6. ...the ways of a pad cheapest first', all(a.places == sorted(a.places, key=lambda c: (c[0], c[1])) for a in A.values()))
 turned = [(a.at, v, q) for a in A.values() for _p, _s, q, _b, v in a.places]
-check('6. ...each by a diagonal run and a straight one, a place by both orders where both are clear', all(in_eight_(u, w) for a_, v, q in turned for u, w in zip([a_, *([v] if v else [])], [*([v] if v else []), q]))
+check('6. ...each by a diagonal run and a straight one, a place by both orders where both are clear', all(eight_ways.straight(u, w) for a_, v, q in turned for u, w in zip([a_, *([v] if v else [])], [*([v] if v else []), q]))
       and any(q == q2 and v != v2 for (_a, v, q), (_a2, v2, q2) in zip(turned, turned[1:])), turned[:3])
 cop = PA._Copper(pcb, RULES, (X0 - 1, Y0 - 1, X0 + N * P, Y0 + N * P))
 cop.segs = [(types.SimpleNamespace(net_id=nid['WALL'], layer='B.Cu', start_x=X0 + 1.1, start_y=Y0 + 2.3, end_x=X0 + 3.4, end_y=Y0 + 3.1), 0.06)]

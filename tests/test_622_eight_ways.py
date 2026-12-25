@@ -6,7 +6,7 @@
 A pad of another part, a net's next pad close by, the way from one lattice over to the next, the first piece of a pair from its pads: each was one straight track from point to point,
 at whatever angle the two happened to stand. This pins:
 
-1. eight_ways.turn_of, turns, in_eight: two ways between two points, a diagonal run and a straight one in either order, of one length; one where the line between them is one of the eight
+1. eight_ways.straight, turn_of, turns, length: two ways between two points, a diagonal run and a straight one in either order, of one length; one where the line between them is one of the eight
    directions itself;
 2. eight_ways.drawn, tracks: a step a hair off its direction runs straight but for a jog in its middle, one track a straight run, its ends where they were;
 3. pairs.end_legs: a pair's legs from its tips to where the router takes over, each piece in one of the eight directions, no turn over 45 degrees, no nearer each other than they may;
@@ -34,7 +34,7 @@ def check(what, got, want=True):
 
 def eight(pts):
     """whether each piece of the way through `pts` runs in one of the eight directions"""
-    return all(min(abs(b[0] - a[0]), abs(b[1] - a[1]), abs(abs(b[0] - a[0]) - abs(b[1] - a[1]))) < 1e-4 + 1e-9 for a, b in zip(pts, pts[1:]))
+    return all(EW.straight(a, b, 1.001 * EW.HAIR) for a, b in zip(pts, pts[1:]))
 
 
 def long(pts):
@@ -44,8 +44,9 @@ def long(pts):
 # ---- 1
 u, t = (1.0, 2.0), (4.0, 1.0)
 check('1. two ways, the diagonal first and the straight first', EW.turn_of(u, t), [(2.0, 1.0), (3.0, 2.0)])
-check('1. ...both as long as in_eight says', [round(long([u, v, t]) - float(EW.in_eight(u, t)), 9) for v in EW.turn_of(u, t)], [0.0, 0.0])
+check('1. ...both as long as length says', [round(long([u, v, t]) - float(EW.length(u, t)), 9) for v in EW.turn_of(u, t)], [0.0, 0.0])
 check('1. none to turn where the line is one of the eight itself', [EW.turn_of((0, 0), q) for q in ((3, 0), (0, -2), (2, -2))], [[(3, 0)], [(0, -2)], [(2, -2)]])
+check('1. which lines run in one of them', [EW.straight((1, 1), q) for q in ((1, 5), (-3, 1), (4, -2), (4, 2), (4, 1.01))], [True, True, True, False, False])
 T = np.array([(4.0, 1.0), (1.0, 5.0), (2.5, 3.5), (0.3, 7.0), (-2.0, 1.5)])
 at, one = EW.turns(u, T)
 check('1. the same to many points at once', [[tuple(at[k, i]) for k in ((0,) if one[i] else (0, 1))] for i in range(len(T))], [[tuple(map(float, v)) for v in EW.turn_of(u, q)] for q in T.tolist()])

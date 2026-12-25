@@ -40,6 +40,7 @@ from kicad_parser import parse_kicad_pcb  # noqa: E402
 from run_utils import evidence  # noqa: E402
 from check_connected import check_net_connectivity  # noqa: E402
 from check_drc import run_drc  # noqa: E402
+import eight_ways  # noqa: E402
 
 BAD, NCHK = [], [0]
 N, PITCH = 6, 0.8                       # the array: N x N balls
@@ -73,7 +74,7 @@ def check(what, ok, got=None):
 def straight(fld):
     """(whether every track on `fld` runs in one of the eight directions, those that do not)"""
     off = [(fld.nets[s.net_id].name, s.layer, *(round(v, 3) for v in (s.start_x, s.start_y, s.end_x, s.end_y))) for s in fld.segments if not s.graphic
-           for dx, dy in ((abs(s.end_x - s.start_x), abs(s.end_y - s.start_y)),) if min(dx, dy, abs(dx - dy)) > 1e-3]
+           if not eight_ways.straight((s.start_x, s.start_y), (s.end_x, s.end_y), 1e-3)]
     return bool(fld.segments) and not off, off[:4]
 
 
