@@ -7893,12 +7893,16 @@ LEFT_PARTS = 6
 
 def is_array(fp):
     """A ball array: its pads on a grid (bga_fanout's analyze_bga_grid), three rows and three columns at least, and
-    balls past the outer two rings on two nets or more -- a QFN's interior is its exposed pad, on one net"""
+    balls past the outer two rings on two nets or more -- a QFN's interior is its exposed pad, on one net. A pad with
+    no copper is no ball, and one with no net tells of none: the openings for solder paste over an exposed pad, drawn
+    as pads of their own on the paste layer alone, were a second net beside its ground, and such a chip, its pins on
+    four sides, was the centre of a bus as a ball array, for which the search of the ends has no lattice"""
     from bga_fanout.grid import analyze_bga_grid
     g = analyze_bga_grid(fp)
     if g is None or len(g.rows) < 3 or len(g.cols) < 3:
         return False
-    deep = {p.net_id for p in fp.pads if p.pad_type != 'np_thru_hole'
+    deep = {p.net_id for p in fp.pads if p.net_id and p.pad_type != 'np_thru_hole'
+            and any(L.endswith('.Cu') for L in (getattr(p, 'layers', None) or ['.Cu']))
             and min(p.global_x - g.min_x, g.max_x - p.global_x) > 2 * g.pitch_x
             and min(p.global_y - g.min_y, g.max_y - p.global_y) > 2 * g.pitch_y}
     return len(deep) >= 2

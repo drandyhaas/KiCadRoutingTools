@@ -266,7 +266,9 @@ it open.
 **The buses** are the step's own choice (`route_bus.bus_plan`, at the
 chain's sizes). A bus is the nets between a ball array (`is_array`: balls
 past the outer two rings, on two nets or more -- a QFN's interior is its
-exposed pad) and another part, the nets the ladder admits (`find_buses`):
+exposed pad, and the pad's openings for solder paste, drawn as pads with no
+copper and no net, are no balls) and another part, the nets the ladder admits
+(`find_buses`):
 
 - to **another ball array**, `MIN_BUS_NETS` (8) nets or more -- the larger
   array the source;
