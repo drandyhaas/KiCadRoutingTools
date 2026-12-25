@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Every net of the run in its plan from the first round (py_router/plan_together.py, KICAD_PLAN_TOGETHER=1 with
-KICAD_PLAN_TAPS=1 and KICAD_PLAN_TAPS_CUT=3, as the chain after a bus step sets them).
+"""Every net of the run in its plan from the first round (py_router/plan_together.py, KICAD_PLAN_TOGETHER=1,
+as every step of the autorouter runs).
 
   python3 tests/test_plan_every_net.py
 
@@ -48,7 +48,7 @@ from routing_config import GridRouteConfig                               # noqa:
 
 BAD, N = [], [0]
 TRACK = CLEAR = 0.15
-KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
+KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
          'KICAD_PLAN_ROUNDS', 'KICAD_PLAN_MAX_PADS')
 
 
@@ -89,7 +89,7 @@ def plan(path, nets, layers=('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'), taps=(), via=(
     """the plan of `nets` on the board -> (the board, {net: its planned result}, {tap: its copper}, what it searched
     [(net, how many of its pads the search was asked for)])"""
     old = {k: os.environ.pop(k, None) for k in KNOBS}
-    os.environ.update(KICAD_PLAN_TOGETHER='1', KICAD_PLAN_TAPS='1', KICAD_PLAN_TAPS_CUT='3')
+    os.environ.update(KICAD_PLAN_TOGETHER='1')
     env_knobs.refresh()
     try:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -259,7 +259,7 @@ def main():
         r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'route.py'), b, b[:-10] + '_o.kicad_pcb',
                             '--nets', 'K', 'Y', '--track-width', str(TRACK), '--clearance', str(CLEAR), '--via-size', '0.5',
                             '--via-drill', '0.3', '--grid-step', '0.1'], capture_output=True, text=True,
-                           env=dict(os.environ, KICAD_PLAN_TOGETHER='1', KICAD_PLAN_TAPS='1', KICAD_PLAN_TAPS_CUT='3'))
+                           env=dict(os.environ, KICAD_PLAN_TOGETHER='1'))
         took = [ln.strip() for ln in r.stdout.splitlines() if 'Routed by the plan' in ln or 'Plan not taken' in ln or ln.startswith('Plan: ')]
         check('8. a planned route a tenth of a micron nearer its pad\'s neighbour than the clearance: taken', r.returncode == 0
               and sum('Routed by the plan' in ln for ln in took) == 2 and not any('not taken' in ln for ln in took), '; '.join(took)[:300])
