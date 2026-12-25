@@ -572,7 +572,10 @@ development routes under -- the route step's plan and its supply-pad vias, the
 later route passes' leave to rip and their search budget, and the rescue's
 tries from a net's own count of parts, each an opt-in of the shared router
 (`awx_settings.CHAIN_ENV`; `autoroute.py --bus-step` gives the steps after a
-kept bus step the same settings, so its own run is this chain). `--grade` grades OUT board-wide: open nets,
+kept bus step the same settings, so its own run is this chain). Its sizes are
+read off PRE_BUS, as `autoroute.py --bus-step` reads them off its input: BUS's
+project has its minimums lowered to the smallest via the step drew, for its
+copper's grade (`tests/test_622_chain_sizes_before_bus.py`). `--grade` grades OUT board-wide: open nets,
 `check_drc`, and KiCad's own DRC after a refill -- the violations PRE_BUS
 already carries (a pad the placement put inside the board's edge rule) counted
 apart (`kc_preexisting`, `kc_copper_preexisting`) and left out of `kc_copper`,
@@ -750,12 +753,17 @@ faults are nets the router takes and supply loads its lanes cut off their
 island -- either or both, no violation, no other ball walled in -- has the
 cut loads tied first (`_cut_ties`, below, told the router's nets: its board
 is kept where it grades clean but for them), and then those nets routed by
-the router's first round on the tied board. The board stands only where it
-then grades clean by the step's own grade (nets open, violations, balls
-walled in, the pockets the router's routes fill); else what the two laid is
-thrown away and the escalation goes on from the lay. Either fault alone is
-asked as before: the ties alone where `cuts_first` names the loads, the
-router alone where `router_first` names the nets
+the router's rounds on the tied board, none of which lays the group again:
+a pad its routes shut in keeps its way for the round after. With both legs
+of a pair among the nets a round follows only one that joined every net and
+broke no rule (`rounds_go_on`): route.py lays a pair as two nets, and what
+joins them against odds takes them apart, where the rung lays them side by
+side (`tests/test_622_walled_pad_routed.py` 6, 7). The board stands only
+where it then grades clean by the step's own grade (nets open, violations,
+balls walled in, the pockets the router's routes fill); else what the two
+laid is thrown away and the escalation goes on from the lay. Either fault
+alone is asked as before: the ties alone where `cuts_first` names the
+loads, the router alone where `router_first` names the nets
 (`tests/test_622_cheap_repairs_in_turn.py`).
 **The router crosses the planes at the chain's price** (`router_args`):
 route.py is given every copper layer, an inner one carrying a pour at the
@@ -943,6 +951,15 @@ in; a pocket it still leaves over-full is named in its grade, and nothing
 is laid a third time. A pocket the board came with is named and teaches
 nothing (`tests/test_622_pocket_ways.py`, `tests/test_622_pocket_room.py`).
 
+It teaches a second thing (`let_out_flat`, handed on by the setting
+`OWN_VIA`). A supply ball let out on its own layer is free in the field; the
+lanes then run on past its stub on either side, others beneath, and where no
+remedy of the lay and no rung finds it a way it is walled in at the end. Such
+a ball, and with it those of the group that have room for the finest via
+alone, gets a via of its own in the next field: a round of its own on the
+field that lay had (`lattice_group.solve`'s `own`), so that the lanes find it
+as they knew it but for those balls (`tests/test_622_lay_teaches_the_field.py`).
+
 #### Each source's buses, one group
 
 Buses that leave one array in different directions -- a star round it --
@@ -1044,7 +1061,12 @@ alone on its array a group of one:
    loop's, as before, and so is a held round's lay whose every open lane is
    one that round names itself: the loop, every lane free, could not lay it,
    and the loop again is what laid such a lane
-   (`tests/test_622_router_left.py` 1-4).
+   (`tests/test_622_router_left.py` 1-4). Where it does not, THE BETTER OF THE
+   TWO LAYS STANDS, by the lay's own key (nets open, violations, vias,
+   copper): the held plan's lay and the loop again's
+   (`tests/test_622_held_lay_stands.py`). The first set aside for good, a
+   memory bus with one lane open shipped the loop again's lay with two, and
+   was laid a third time a rung down the fab ladder.
 3. **Merged.** OUT is the first bus's board with each other bus's nets'
    copper taken from its own board: those it routed, and those it put back
    as they came, whose escapes keep only the pieces its lanes still clear; a

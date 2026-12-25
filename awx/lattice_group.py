@@ -240,10 +240,12 @@ def takes(pcb, ref, pads):
     return on_lattice((PT.split(pcb, two) if two else pcb).footprints[ref])
 
 
-def solve(cap_dir, board, out, below=False):
+def solve(cap_dir, board, out, below=False, own=()):
     """the group's ends on the lattice: CAP_DIR's captures (DEST.ends.pkl, each bus as its own run read it),
     BOARD the board the group's step prepared; written to
-    OUT/shared_field.kicad_pcb and OUT/group.json. Returns 0, or group_ends.NO_ROOM (handed_on).
+    OUT/shared_field.kicad_pcb and OUT/group.json. Returns 0, or group_ends.NO_ROOM (handed_on). `own` ['REF.PAD']: balls and pins of the parts that a lay before this one let
+    out on their own layer and shut in with its lanes (route_bus._lay_taught): once no other lesson is left, that is on the field that lay had, each gets a via of its own and the
+    search goes on from there: so the field stays the one the lanes are known to go through, but for them. (Given from the start it was another field, dearer pours cut in it.)
 
     A LANE THE FIELD GIVES NO END AT THESE SIZES -- a bus net with no end at one of its arrays, named in group.json
     (a bus's 'without') -- is the group's escalation's to answer where it has a rung below these sizes (`below`: the
@@ -282,7 +284,7 @@ def solve(cap_dir, board, out, below=False):
     import contextlib
     import io
     import group_ends as ge
-    ban, far, rc, chosen = {}, set(), 1, None
+    ban, far, rc, chosen, own, since = {}, set(), 1, None, set(own), 0
     prev = None         # (the last round taken: its state, worth, walled pads, and what it was laid with)
     rounds = []         # (every round laid)
     full, n_full = True, 0      # (this round searched from every start; how often after the first)
@@ -307,7 +309,8 @@ def solve(cap_dir, board, out, below=False):
 
     def said_bad(c_):
         return f'{c_["w"][0]}' + (', a bus net with no end' if c_['rc'] else '')
-    for rnd in range(WALL_ROUNDS + 1):
+    last = WALL_ROUNDS + bool(own)
+    for rnd in range(last + 1):
         seen, laid = None, None
         if full and STARTS > 1 and STARTS_AT_ONCE > 1:
             # (THE STARTS, SIDE BY SIDE: each searched in a process of its own; each process keeps the state of its
@@ -350,7 +353,7 @@ def solve(cap_dir, board, out, below=False):
             # (THE ROUND LEFT MORE THAT MUST NOT BE -- a bus net with no end, a lane with no way out, a pair apart --
             # than the field it was laid from: not taken. Searched again from every start with every place kept so far,
             # while that is allowed)
-            again_ = n_full < FULL_AGAIN and rnd < WALL_ROUNDS
+            again_ = n_full < FULL_AGAIN and rnd < last
             print(f'  the field laid again where it walls leaves more that must not be ({said_bad(cur)} against '
                   f'{said_bad(prev)}) -- not taken'
                   + ('; the field searched again from every start with the places kept so far' if again_ else ''), flush=True)
@@ -404,13 +407,19 @@ def solve(cap_dir, board, out, below=False):
                 if key_ in left_ and kind_ == 'sites':
                     new.update({(round(x_, 3), round(y_, 3)): by_name.get(net_, 0) for x_, y_ in what_
                                 if (round(x_, 3), round(y_, 3)) not in ban})
-        if not (new or pads_) or rnd == WALL_ROUNDS:
+        if own and (not (new or pads_) or rnd == last - 1):
+            # (THE BALLS THE LANES SHUT IN: a round of their own, on the field worth the most so far, which is the one that lay had)
+            prev = min(rounds, key=lambda c_: (key_of(c_), c_['rnd']))
+            new, pads_, own, since, ban, far, chosen = {}, own, set(), len(rounds), dict(prev['ban']), set(prev['far']), prev['start']
+            print(f'  the balls the lanes of the lay before shut in ({", ".join(sorted(pads_))}): a via of their own each, on the field of round {prev["rnd"]}', flush=True)
+        if not (new or pads_) or rnd == last:
             break
         ban.update(new)
         far |= pads_
         print(f'  ...the field laid again where it walls them with {sum(len(k_) == 2 for k_ in new)} more site(s) left to those pads\' own nets'
               + (f', {sum(len(k_) == 4 for k_ in new)} way(s) kept for their pours' if any(len(k_) == 4 for k_ in new) else '')
               + (f' and {len(pads_)} pad(s)\' own via places kept' if pads_ else '') + f' (round {rnd + 2})', flush=True)
+    rounds = rounds[since:] or rounds           # (a field without the lay's lesson is the one it had)
     best = min(rounds, key=lambda c_: (key_of(c_), c_['rnd']))
     if best is not cur:
         # (the field worth the most is a round's before the last: laid again as it stood)

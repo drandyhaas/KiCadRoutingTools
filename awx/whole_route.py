@@ -3978,6 +3978,11 @@ def _chain(K, o, base, dest, settings=None):
                             say(f"  the plan the loop held, laid on the copper of {', '.join(again_)}: "
                                 f"{h0_['open']} open, every one a lane the held round names itself "
                                 f"({', '.join(ln for ln, _ in lanes0_)}) -- the loop again, no mini re-route")
+                            # (...and that lay is weighed against the loop again's below, as the lay of a plan that passed
+                            # is. Compared with nothing, a memory bus's lay with one lane open gave way to the loop
+                            # again's with two: the group's router joined one of the two, and all 21 lanes were laid a
+                            # third time a rung down the fab ladder, 1326 s in all. It joins the first lay's one in 7 s)
+                            first_ = h0_
                     if h0_ is not None and h0_['open'] and h0_['drc'] == 0 and MINI_REROUTE and not own0_:
                         try:
                             m0_ = mini_reroute(r, d, h0_)
@@ -4091,8 +4096,10 @@ def _chain(K, o, base, dest, settings=None):
                         # the other buses went on reading this one's last plan, not its copper)
                         joint_publish(env, None, f'round {r} laid', board=res['board'], nets=nets_all)
                 if first_ is not None and (res is None or first_['key'] < res['key']):
-                    # (...the plan that passed, as it laid on that copper, where the loop again's lay is no better)
-                    say(f"  the loop again's lay is worse than the lay of the plan that passed "
+                    # (...the plan that passed, or the plan the loop held, as it laid on that copper, where the loop
+                    # again's lay is no better)
+                    say(f"  the loop again's lay is worse than the lay of the plan "
+                        f"{'that passed' if loop0_[1] == 0 else 'the loop held'} "
                         f"({res['open'] if res else 'no board'} open against {first_['open']}) -- that lay stands")
                     res, (loopd, rc) = lay_as_round(d, first_), loop0_
                     say(res['grade'])

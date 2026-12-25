@@ -2048,16 +2048,39 @@ def _far_bridge(segments, path, end, coord, exact, pcb_data, net_id, config):
     return line, math.hypot(exact[0] - x, exact[1] - y), None, 'far'
 
 
+def _pads_as_checked(s, pcb_data, net_id):
+    """`pcb_data` with those pads near terminal segment `s` that check_drc
+    holds a track of the net to: not an unplated hole's, whose size is a mask
+    opening without copper, and not one that a footprint ties to a pad of
+    the net (net_tie_pad_groups) where `s` touches it on that pad -- a sense
+    pad in the corner of the current pad it is tied to has no other way
+    out."""
+    import copy
+    from check_drc import _net_tie_span_waived, _pad_has_no_copper
+    x, y = (s.start_x + s.end_x) / 2, (s.start_y + s.end_y) / 2
+    reach = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) / 2 + _FOREIGN_PAD_WINDOW
+    tied = pcb_data.net_tie_exempt_pad_ids(net_id)
+    board = copy.copy(pcb_data)
+    board.pads_by_net = {nid: [
+        p for p in pads
+        if (getattr(p, 'polygons', None) or max(abs(p.global_x - x), abs(p.global_y - y)) <= reach + p.size_x + p.size_y)
+        and not _pad_has_no_copper(p) and not (id(p) in tied and _net_tie_span_waived(pcb_data, s, net_id, p, 0.0))]
+        for nid, pads in pcb_data.pads_by_net.items()}
+    return board
+
+
 def _bare_pad_dist(s, pcb_data, net_id, need):
     """RAW distance from terminal segment `s`, where it lies in no pad of its
-    own (_bare_points), to the nearest pad or unplated hole of another net;
-    where that is `need` or more, some distance no less than it."""
+    own (_bare_points), to the nearest pad (_pads_as_checked) or unplated hole
+    of another net; where that is `need` or more, some distance no less than
+    it."""
     line = (s.start_x, s.start_y, s.end_x, s.end_y)
     d = min(_seg_foreign_pad_dist(pcb_data, net_id, *line, s.layer),
             _seg_foreign_hole_dist(pcb_data, net_id, *line))
     if d >= need:
         return d
-    return min((min(_seg_foreign_pad_dist(pcb_data, net_id, *q, *q, s.layer),
+    board = _pads_as_checked(s, pcb_data, net_id)
+    return min((min(_seg_foreign_pad_dist(board, net_id, *q, *q, s.layer),
                     _seg_foreign_hole_dist(pcb_data, net_id, *q, *q))
                 for q in _bare_points(s, pcb_data, net_id)), default=1e9)
 
@@ -2076,15 +2099,15 @@ def _nearer_than_its_end(s, term_pts, pcb_data, net_id, config, own_l, half):
         return 0.0
     nc = getattr(config, 'net_clearances', None) or None
 
-    def near(x, y):
-        rules = dict(base_clearance=own_l, net_clearances=nc, config=config)
-        return min(_seg_foreign_pad_dist(pcb_data, net_id, x, y, x, y, s.layer, **rules),
-                   _seg_foreign_seg_dist(pcb_data, net_id, x, y, x, y, s.layer, **rules))
-    d = min((near(*q) for q in _bare_points(s, pcb_data, net_id)), default=1e9)
-    short_by = own_l + half - d
-    if short_by <= NECK_GRAZE_TOL or d >= min(near(*q) for q in ends) - 1e-4:
-        return 0.0
-    return short_by
+    def short_by(board):
+        def near(x, y):
+            rules = dict(base_clearance=own_l, net_clearances=nc, config=config)
+            return min(_seg_foreign_pad_dist(board, net_id, x, y, x, y, s.layer, **rules),
+                       _seg_foreign_seg_dist(pcb_data, net_id, x, y, x, y, s.layer, **rules))
+        d = min((near(*q) for q in _bare_points(s, pcb_data, net_id)), default=1e9)
+        by = own_l + half - d
+        return 0.0 if by <= NECK_GRAZE_TOL or d >= min(near(*q) for q in ends) - 1e-4 else by
+    return short_by(pcb_data) and short_by(_pads_as_checked(s, pcb_data, net_id))
 
 
 @_queries_copper

@@ -31,6 +31,8 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
 15. the pads of a net no pour joins (OS.Tie) hang on each other: one goes out toward the net's pads elsewhere, the others end on what stands of it, a bare pad with no
     via among it; none goes out where the net has no pad elsewhere; one that finds no way to the rest goes out itself and pays for the join left to the later steps;
     a pad of another part has its one via and its way on hangs like a ball.
+16. a ball that ended on a neighbour's via is laid again when that via has moved away.
+17. a ball that is to have a via of its own (the lanes shut it in where it went out on its own layer) does not keep that way when the search goes on.
 """
 import os
 import sys
@@ -887,6 +889,22 @@ stale = s.adrift('A')
 ok = s.turns(lim=100)
 check('16. a ball whose neighbour\'s via moved away from under it is laid again, not kept on copper that is not there', stale and ok and not any(s.adrift(k) for k in s.way) and apart(s)
       and (s.way['A'][2] is not None or s.meets_at(s.others['A'].side, s.way['A'][3], s.way['A'][4][-1])), (stale, ok, s.way))
+
+# ---- 17: balls the lanes of a lay before shut in where they went out on their own layer
+s, ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+before, told = s.way['A'], s.handed_on()
+s, _ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+s.others['A'].flat = s.others['B'].flat = False
+s.better = lambda only=None: None
+ok2 = s.go_on(told)
+out = [s.way[k] for k in roots(s)]
+check('17. a ball that is to have a via of its own does not keep its way out on its own layer: the search that goes on lays it again, with a via, the other on its copper',
+      ok and before[2] is None and before[3] is None and ok2 and len(out) == 1 and out[0][2] is not None and apart(s), (before, s.way))
+s, ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+told, was = s.handed_on(), {k: w[4] for k, w in s.way.items()}
+s, _ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+s.better = lambda only=None: None
+check('17. ...with none named every way is kept', s.go_on(told) and {k: w[4] for k, w in s.way.items()} == was, (was, s.way))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
