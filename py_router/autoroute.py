@@ -3014,7 +3014,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                                'copper to clear the caps off')
 
     # 5. diff pairs first, but for a pair the bus step handed on routed
-    rip, reroute = [], []
+    rip, reroute, laid = [], [], None
     bus_nets = set(h['nets']) if h else set()
     pairs = [n for i in range(0, len(a['pair_nets']) - 1, 2) for n in a['pair_nets'][i:i + 2]
              if not {a['pair_nets'][i], a['pair_nets'][i + 1]} & bus_nets]
@@ -3034,8 +3034,10 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         ch.accept(out)
         if out:
             rip, reroute = pair_step_followups(ch, a, pair_in, out, s, before, pairs=pairs)
+            singles = {n for n in pairs if a['globs'].get(n) in rip}
+            laid = dict(before=pair_in, laid=[p for p in zip(pairs[::2], pairs[1::2]) if not singles & {*p}])
 
-    return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute)
+    return route_passes(ch, a, L, costs, effort_factor, rip=rip, reroute=reroute, pairs=laid)
 
 
 def fanout_tips_off_grid(before, after, refs, grid):
@@ -3411,7 +3413,21 @@ def _later_args(args, given=None):
     return args
 
 
-def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=()):
+def pairs_in_the_way(said, nets, pairs):
+    """[(P, N)]: of the PAIRS those that stand in the way of one of the NETS, by the route step's own word (SAID: the 'blockers' of its
+    summaries): for each net the pair that stands highest among what its failed searches ran into. That record names the walls first, the
+    one met most before the others, and after them every net with copper near the net's ends; a pair only there is a neighbour, no wall."""
+    from routing_diagnostics import WALLS_NAMED
+    of, out = {n: p for p in pairs for n in p}, []
+    for net in nets:
+        at = [(k, x['net']) for b in said if b.get('net') == net for k, x in enumerate(b.get('blocked_by') or ())
+              if x.get('net') in of and not (x.get('preexisting') and k >= WALLS_NAMED)]
+        if at and of[min(at)[1]] not in out:
+            out.append(of[min(at)[1]])
+    return out
+
+
+def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=(), pairs=None):
     """6. route every net at the chain's first size rung, and once more on the
     result while nets are open and the effort stays within budget
     (ROUTE_PASSES). Only the first pass keeps signals off
@@ -3428,7 +3444,16 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     exactly as the one before it (rung_repeats, and the same arguments but
     the ceiling) is not run. The REROUTE nets are first
     ripped and routed again on their own. Returns (chain, best board or None,
-    its grade or None)."""
+    its grade or None).
+
+    A PAIR IS NOT WORTH A NET. PAIRS: {'laid': the nets (P, N) of each pair the
+    pair step laid coupled, 'before': the board that step was given}. No pass
+    moves a routed pair. Where a net was open after every pass so far, at the
+    narrowest sizes too, and the route step names a pair in its way
+    (pairs_in_the_way), the last pass would meet the same pair again: it goes
+    on from the best board of all without that pair instead, whose two nets
+    are routed as singles. That board ships only with fewer open nets; as
+    many, and the pair stays."""
     rungs = route_rungs(a)
     tags = route_tags(a)
 
@@ -3454,9 +3479,11 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             b += ['--net-priority', *a['net_priority']]
         if a['congested']:
             b += ['--max-ripup', '5']
-        if rip:
-            b += ['--rip-existing-nets', *rip]
+        if rip or alone:
+            b += ['--rip-existing-nets', *rip, *alone]
         return b
+    alone = []                         # (the nets of the pairs taken up for an open one)
+    said = []                          # (what stands in the way of the nets left open, as each pass named it: its 'blockers')
 
     groups = a.get('route_groups') or []
 
@@ -3472,16 +3499,18 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.last_iterations summed over its calls and the current board back
         where the pass started, as for one call."""
         if not groups:
-            out, _, _ = ch.run('route', args, tag, hold=True)
+            out, summary, _ = ch.run('route', args, tag, hold=True)
+            said.extend((summary or {}).get('blockers') or ())
             return out
         start, out, its = ch.cur, None, None
         for j, nets in enumerate(groups):
             last = j == len(groups) - 1
-            o, _, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
-                             + ([] if last else ['--defer-audits']),
-                             tag if j == 0 else f'{tag}_g{j + 1}',
-                             parent=None if j == 0 else tag,
-                             hold=j == len(groups) - 1)
+            o, summary, _ = ch.run('route', args[:2] + ['--nets', *nets] + args[4:]
+                                   + ([] if last else ['--defer-audits']),
+                                   tag if j == 0 else f'{tag}_g{j + 1}',
+                                   parent=None if j == 0 else tag,
+                                   hold=j == len(groups) - 1)
+            said.extend((summary or {}).get('blockers') or ())
             if ch.last_iterations is not None:
                 its = (its or 0) + ch.last_iterations
             if o:
@@ -3549,12 +3578,30 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if '--clearance-ceiling' in b:
             b[b.index('--clearance-ceiling') + 1] = None
         return b
+
+    def repeats(k):
+        """whether rung K would route exactly as the one before it"""
+        return k and rungs[k - 1].get('priced') == rungs[k].get('priced') and runs_as(k) == runs_as(k - 1) and rung_repeats(
+            start, rungs[k - 1], rungs[k], a)
+
+    def without_pairs(board, nets):
+        """BOARD without the pairs named in the way of the NETS, their own nets now single ones to route; None where none is named, or none of
+        them was laid by the pair step"""
+        named = pairs_in_the_way(said, sorted(nets), (pairs or {}).get('laid') or ())
+        own = [n for p in named for n in p]
+        out = take_up_laid(ch, pairs['before'], board, own, 'pairs_as_singles', 'diffpairs', said=lambda _nets, _t, _v: (
+            f"{', '.join('/'.join(p) for p in named)}: in the way of a net open after every pass; the last pass goes on from the best "
+            f"board without {'it, its' if len(named) == 1 else 'them, their'} nets routed as singles")) if named else board
+        if out == board:
+            return None
+        alone[:] = [a['globs'][n] for n in own if n in a['globs']]
+        return out
     done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
+    stuck = None                       # (the nets open after every pass so far)
     for k, r in enumerate(rungs):
         layer_costs = rung_costs(a, r, L, costs)
         crossing = [str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in layer_costs]
-        if k and rungs[k - 1].get('priced') == r.get('priced') and runs_as(k) == runs_as(k - 1) and rung_repeats(
-                start, rungs[k - 1], r, a):
+        if repeats(k):
             why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
                    f"class is at or under {r['clearance']:g} mm already")
             print(f"  {r['name']} sizes not routed: {why}", flush=True)
@@ -3589,6 +3636,11 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                                      f"--effort-factor {effort_factor:g} x the rung's "
                                      f"first pass's {first}")
                     break
+            # (the last pass of all, with a net open after every one before it: without the pair in its way)
+            freed = without_pairs(best[1], stuck or ()) if k and i == ROUTE_PASSES - 1 and best and best[0] and all(
+                repeats(j) for j in range(k + 1, len(rungs))) else None
+            if freed:
+                ch.cur, base = freed, base_for(r)
             args = base + ['--layers', *L, '--layer-costs', *(crossing if i else layer_costs)]
             if i:
                 args = _later_args(args, getattr(ch, 'env', None))
@@ -3618,8 +3670,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             # from the step's start again, so it is compared with the best of
             # THESE sizes, and the board ships only if it ranks above the best
             # of every rung.
-            ref = rung_best if k else best
-            if ref is not None and ref[0] is not None and not _improves(g, ref[0]):
+            stuck = {*(g.get('open_nets') or ())} & (stuck if stuck is not None else {*(g.get('open_nets') or ())})
+            ref = rung_best if k and not freed else best
+            if ref is not None and ref[0] is not None and not (g['open'] < ref[0]['open'] if freed else _improves(g, ref[0])):
                 print(f"  not kept: no better than {os.path.basename(ref[1])} "
                       f"({ref[0]['open']} open, {ref[0]['drc']} DRC)", flush=True)
                 ch.end_step(result=f"{g['open']} open, {g['drc']} DRC: not kept",

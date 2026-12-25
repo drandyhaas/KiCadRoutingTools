@@ -196,7 +196,7 @@ def main():
         a['planes'], a['moves'] = [], {}
         seen = {}
 
-        def stop(ch, a_, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=()):
+        def stop(ch, a_, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=(), pairs=None):
             seen['board'], seen['ch'] = ch.cur, ch
             return ch, ch.cur, None
         ar.bus_step = lambda ch, a_: h
