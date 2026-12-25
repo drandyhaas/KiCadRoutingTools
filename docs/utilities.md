@@ -3104,7 +3104,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    grid serves fine-pitch parts, deeper rip-up
    congested boards; the members of any pair `route_diff.py` could not couple
    are rippable, so the stubs it left do not block their partners. The first
-   pass keeps signals off the ground planes; while nets stay open, a second one on
+   pass keeps signals off the ground planes, which take the vias of the grounds' own
+   pads in the same plan; while nets stay open, a second one on
    its result
    may cross them at 3.0 (`autoroute.PLANE_FALLBACK_COST`), so a plane carries
    only what could not route without it. An inner layer whose pours are supplies'

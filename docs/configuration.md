@@ -1177,7 +1177,9 @@ What is planned:
   two of the run's, and each via keeps the room of its own size.
 - The pads of a net with a pour: a piece of its copper that no via or plated hole joins to its pours, and that stands on
   no layer they are on, is given a way to a layer its net pours on, within 1 mm of its pad, or to
-  a via of the net there; with no place within 1 mm, a way of up to 5 mm, or to copper of its net that is joined. Vias
+  a via of the net there; with no place within 1 mm, a way of up to 5 mm, or to copper of its net that is joined. A plane
+  closed to the routes (`--layer-costs` below 0, the ground planes in the autorouter's first pass) takes its own net's
+  vias all the same. Vias
   of one net may share a way and a via. The run prints
   `Plan: N of M supply pad(s) with no via given one by the same plan`; the vias it keeps are laid before the run routes.
 

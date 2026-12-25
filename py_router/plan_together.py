@@ -118,7 +118,10 @@ THE SUPPLY PADS. A pad of a poured net that no via joins to a pour of its net, a
 on, needs one, and laid after the signals it stands where a signal ran: one of the two is given up. So such a pad's via is a
 route of the plan too (plan_routes' `taps`), from the pad to a layer its net pours on within TAP_REACH, and a via and
 a signal give way to one another before either is laid. (KICAD_PLAN_TAPS=0, for a step that runs the plan for its own
-ends: the nets alone.)
+ends: the nets alone.) A PLANE CLOSED TO THE ROUTES (a layer cost below 0: the autorouter's first pass keeps the signals
+off the ground planes) takes its own net's vias all the same (plan_routes' `shut`). Read as no layer at all, it left the
+most numerous supply pads of a board to the plane step, after every signal, and most of the nets a planned pass left open
+were that ground.
 
 TAPS OF ONE NET ARE NO FOES (siblings): each is found with its net's other taps near it lifted, a step on their copper
 costing KIN of a step and a via at theirs next to nothing, so two pins side by side share one way out and one via. Each on
@@ -197,6 +200,7 @@ JOIN_MM = 2.0          # (mm) two pads of a net left to the search this near on 
 MAX_PADS = 6           # a tree of more pads gives way first, and a leg of it is asked for this many less one at a time
 CUT_PASSES = 4         # the most passes that give a via to the supply pads the routes cut off their pour
 WALL = 1.0e6           # another route's ground, priced for a search asked for a way that keeps off every route
+SHUT = 100.0           # a step along a plane no route may take, of its own net's vias alone, costs so many steps
 KIN = 0.1              # a step on the copper of its own net's other tap costs a supply pad's way so much of a step
 SMALL = 1.0            # a via at a place the run's own via does not fit costs so much of a via more
 NECK = 3.0             # a step where a net of a width of its own has no room for it costs so much of a step more, and so does
@@ -620,6 +624,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             vias[v.net_id].append(v)
     K = lambda x, y: (round(x, 3), round(y, 3))  # noqa: E731
     lidx = {name: i for i, name in enumerate(layers)}
+    # A PLANE CLOSED TO THE ROUTES (`shut`: a layer of a cost below 0 that a net of `taps` pours on) takes that net's vias
+    # all the same: the ground of its pour is that net's alone (OWN), and a step along it is dearer than any way about
+    shut = sorted({lidx[L] for v in taps.values() for L, _w in v if L in lidx and LC[lidx[L]] <= 0})
+    LC_TAP = [SHUT * cmin if li in shut else c for li, c in enumerate(LC)]
 
     def tap_start(nid, pads_, seen, zl, more=()):
         """a supply pad's via as a route to find: from the piece `pads_` (its copper's points `seen`) to a layer of
@@ -730,7 +738,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         pieces = net_pieces(pcb, nid, layers, segs[nid], vias[nid])
         via_at = {K(v.x, v.y) for v in vias[nid]}
         if nid in tapn:
-            zl = [(lidx[L], where) for L, where in taps[nid] if L in lidx and LC[lidx[L]] > 0]
+            zl = [(lidx[L], where) for L, where in taps[nid] if L in lidx]
             at_via = lambda seen: any(pt in via_at for pt, _li in seen)                    # noqa: E731
             tap_pieces[nid] = (zl, pieces, via_at)
             for pads_, seen in pieces:
@@ -820,6 +828,12 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     pad_net = np.where(own_pad, vown, 0)            # (the net whose own pad it is: no other's reach on the place)
     vown[in_pad] = -1
     own[blk] = -1
+    for nid, li, where in sorted(((nid, lidx[L], where) for nid, v in taps.items() for L, where in v if lidx.get(L) in shut),
+                                 key=lambda t: t[:2]):
+        # (on the board alone: a row of cells at a time, a large board's cells being millions)
+        for j in range(M, H - M):
+            ok = True if where is None else where.contains_xy((np.arange(M, W - M) + I0) * h, np.full(W - 2 * M, (j + J0) * h))
+            own[li, j, M:W - M][ok] = nid
     if exits > 0:
         # THE WAY OUT OF EVERY OTHER ESCAPE kept: ahead of a track's loose end (no pad, via or track of its net at
         # it) of a net not planned here, `exits` mm on along the track, is closed to these routes on its layer and
@@ -1662,7 +1676,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             # (the board's cells outside the window read as off the board for this search, and put back after)
             WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = INZ2[wj0:wj1 + 1, wi0:wi1 + 1]
             try:
-                return fast(OWN_A, VOWN_A, USE_A, VUSE_AT, HIST_A, VHIST_A, WIN_A, LC, W, nid, h, cmin, via_mm * cmin,
+                return fast(OWN_A, VOWN_A, USE_A, VUSE_AT, HIST_A, VHIST_A, WIN_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
                             pf, list(src), list(tgt), list(txy), [], win)
             finally:
                 WIN2[wj0:wj1 + 1, wi0:wi1 + 1] = 0
@@ -1689,7 +1703,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 best, best_end = gu, u
                 continue
             li, idx = divmod(u, N)
-            lc = LC[li]
+            lc = (LC_TAP if nid in tapn else LC)[li]
             for d, sl, o1, o2 in MOVES:
                 v = u + d
                 o = OWN[v]
@@ -1711,7 +1725,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if vo == 0 or vo == nid:
                 gv = gu + via_mm * cmin * (1.0 + hist.get(('v', idx), 0.0)) * (1.0 + pf * VUSE[idx])
                 hv = hf(idx)
-                for k in routable:
+                for k in routable + shut if nid in tapn else routable:
                     v = k * N + idx
                     if k != li and gv < g.get(v, INF) and (OWN[v] == 0 or OWN[v] == nid):
                         g[v] = gv

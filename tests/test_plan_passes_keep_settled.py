@@ -104,7 +104,7 @@ def plan(path, n, **knobs):
 
 def main():
     with tempfile.TemporaryDirectory() as td:
-        for n, supply, w, h, seed in ((24, 12, 22, 14, 5), (24, 12, 22, 14, 6), (28, 14, 22, 16, 2), (28, 14, 22, 16, 7), (28, 14, 22, 16, 9)):
+        for n, supply, w, h, seed in ((24, 12, 22, 14, 6), (24, 12, 22, 14, 7), (28, 14, 22, 16, 2), (28, 14, 22, 16, 3), (28, 14, 22, 16, 7)):
             path = os.path.join(td, f'{n}_{seed}.kicad_pcb')
             write(path, seed, n, supply, w, h)
             rep, rounds, placed, _on, _have = plan(path, n)
