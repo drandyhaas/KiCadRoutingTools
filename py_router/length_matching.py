@@ -5077,6 +5077,25 @@ def _splice_into_legs(result, old_segments, new_segments, all_segments):
     result['new_segments'] = [s for lr in legs for s in lr['new_segments']] + extra
 
 
+def _hold_the_legs_pieces(result, pcb_data):
+    """Give a multipoint pair's own list the pieces its legs hold now.
+
+    The write list, and so the post-route cleanup, has the legs' dicts; the
+    merged list of `routed_results` is a copy taken when the pair was laid. A
+    pass that writes a run anew (merge_collinear_segments: the whole chain of
+    a joint in line) leaves the old pieces in it, which the board no longer
+    has: a meander put in for one of those lies beside the run that replaced
+    it."""
+    legs = result.get('leg_results') if result.get('is_multipoint') else None
+    if not legs:
+        return
+    held = [s for lr in legs for s in lr.get('new_segments') or []]
+    known = {id(s) for s in held}
+    board = {id(s) for s in pcb_data.segments}
+    result['new_segments'] = held + [s for s in result.get('new_segments') or []
+                                     if id(s) in board and id(s) not in known]
+
+
 def intra_pair_on(config, p_net_id) -> bool:
     """Is the pair whose P net is `p_net_id` matched P to N this run (#1503):
     the pairs `config.intra_pair_tolerances` names when the engine set it
@@ -5290,6 +5309,7 @@ def rematch_intra_pairs_on_shipped_copper(reports, diff_pair_ids, routed_results
         print(f"\n{rec['pair']}: the post-route cleanup left the skew at "
               f"{before:.3f}mm, over its {tol}mm tolerance")
         cfg = intra_pair_config(config, pair.p_net_id, tol, pair_geom)
+        _hold_the_legs_pieces(result, pcb_data)
         old_segments = list(result.get('new_segments') or [])
         old_legs = [(lr, list(lr.get('new_segments') or []))
                     for lr in (result.get('leg_results') or [])]
