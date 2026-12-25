@@ -1129,8 +1129,11 @@ def run_reroute_loop(
                             retry_result = route_diff_pair_with_obstacles(pcb_data, ripped_pair, config, retry_obstacles, base_obstacles, unrouted_stubs)
 
                             if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
-                                retry_result = leave_ways_on(state, ripped_pair, config, retry_result, lambda: route_afresh(
-                                    state, ripped_pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
+                                retry_result = leave_ways_on(
+                                    state, ripped_pair, config, retry_result, lambda: route_afresh(
+                                        state, ripped_pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                                    ripped={i for _n, _saved, ids, _in in ripped_items for i in ids or ()})
+                            if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
                                 print(f"  REROUTE RETRY SUCCESS (N={N}): {len(retry_result['new_segments'])} segments, {len(retry_result['new_vias'])} vias")
                                 results.append(retry_result)
                                 successful += 1

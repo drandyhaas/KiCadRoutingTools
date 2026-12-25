@@ -17,11 +17,11 @@ small made-up board, a walled lane with a stub's end in it:
 4. THE SIZES are the finest a later step draws; where nothing may be narrowed, the step's own;
 5. the maps are left as they were, and follow a net routed or ripped since;
 6. THE WAY HELD is clear of where the pair comes out of its own ends;
-7. THE SECOND TRY: taken where it is whole and cuts fewer apart; not where there is none, it cuts as many, it takes more than two
-   vias more, or it is no longer coupled; whatever vias it takes, where the first cut a net apart for good; the ways are held while it
-   is asked and never after;
+7. THE SECOND TRY: taken where it is whole and cuts fewer apart; not where there is none, it cuts as many, one of its tracks comes to
+   a fourth via, or it is no longer coupled; the ways are held while it is asked and never after; what it still cuts for good is told;
+   a route laid by taking up others is a failed one where it shuts one of those in for good, and a route asked once is not asked again;
 8. held, a way closes the coupled run's map, from the pair's own half width farther off; on a hybrid's legs' it has a price, more in all than
-   the vias the pair may take to go round, and no via stands on it; not held, the maps are as before;
+   the vias a track of the pair may take to go round, and no via stands on it; not held, the maps are as before;
 9. every place that lays a coupled or hybrid pair asks.
 """
 import os
@@ -228,20 +228,24 @@ check('6. a way as copper: a straight run in one piece, a via where it changes l
 PAIR = DiffPairNet(base_name='X', p_net_id=3, n_net_id=4, p_net_name='P', n_net_name='N')
 
 
-def pairs(y0, y1, vias=0, gap=0.2):
-    """a pair crossing the lane at x = 7 from y0 to y1"""
-    return {'new_segments': [seg(7, y0, 7, y1, 3), seg(7 + gap, y0, 7 + gap, y1, 4)], 'new_vias': [Via(7, 3.5 + 0.1 * k, 0.45, 0.2, [F, B], 3) for k in range(vias)]}
+def pairs(y0, y1, vias=(0, 0), gap=0.2):
+    """a pair crossing the lane at x = 7 from y0 to y1, with so many vias on each of its tracks"""
+    return {'new_segments': [seg(7, y0, 7, y1, 3), seg(7 + gap, y0, 7 + gap, y1, 4)],
+            'new_vias': [Via(7 + gap * t, 3.5 + 0.1 * k, 0.45, 0.2, [F, B], 3 + t) for t in (0, 1) for k in range(vias[t])]}
 
 
 CUTS, CLEAR = pairs(4.8, 5.2), pairs(2.4, 4.3)
 CASES = [('a whole route that cuts nothing apart is taken', CLEAR, True), ('none', None, False), ('a failed one', {**CLEAR, 'failed': True}, False), ('one the graze check turned down', {**CLEAR, 'connector_graze': True}, False),
-         ('one that cuts the same net apart', pairs(4.79, 5.21), False), ('one with two vias more', pairs(2.4, 3.3, vias=2), True), ('one with three', pairs(2.4, 3.3, vias=3), False), ('one no longer coupled', pairs(2.4, 4.3, gap=2.0), False)]
+         ('one that cuts the same net apart', pairs(4.79, 5.21), False), ('one with two vias on each track', pairs(2.4, 3.3, vias=(2, 2)), True), ('one with three', pairs(2.4, 3.3, vias=(3, 3)), True),
+         ('one with four on one track', pairs(2.4, 3.3, vias=(4, 0)), False), ('one no longer coupled', pairs(2.4, 4.3, gap=2.0), False)]
 
 
-def second(pcb, other, routed={}, to_come=()):
+def second(pcb, other, routed={}, to_come=(), ripped=()):
     w = ways(pcb)
+    for r in (CUTS, other):                     # (each run of these asks anew)
+        isinstance(r, dict) and r.pop('ways_asked', None)
     state, held = types.SimpleNamespace(pcb_data=pcb, config=w.config, net_obstacles_cache=w.cache, routed_results=routed, remaining_net_ids=list(to_come)), []
-    return WO.leave_ways_on(state, PAIR, w.config, CUTS, lambda: held.append([h[0] for h in pcb._held_ways]) or (other() if callable(other) else other)), held, state
+    return WO.leave_ways_on(state, PAIR, w.config, CUTS, lambda: held.append([h[0] for h in pcb._held_ways]) or (other() if callable(other) else other), ripped=ripped), held, state
 
 
 for what, other, taken in CASES:
@@ -258,10 +262,16 @@ WO.leave_ways_on(state, PAIR, w.config, ringed, lambda: places.append({(round(s.
 check('7. a pair that finds no way past the ways held is asked with others', len(places) == WO.TRIES and len({frozenset(p) for p in places}) == WO.TRIES, len(places))
 pcb = board()
 pcb._protection_map_memo = {'WALL': 'bus'}
-three = pairs(2.4, 3.3, vias=3)
-check('7. three vias more where the first cut a net apart for good', second(pcb, three)[0] is three)
-check('7. ...as by a pair laid before, or the stubs of one still to come', second(board(), three, routed={2: {}})[0] is three and second(board(), three, to_come=[2])[0] is three)
-check('7. ...not by a member laid as a single, which a later step may take up', second(board(), three, routed={2: {'se_member_fallback': True}})[0] is CUTS)
+four = pairs(2.4, 3.3, vias=(4, 0))
+check('7. ...nor one with four on a track where the first cut a net apart for good', second(pcb, four)[0] is CUTS)
+told = lambda *a, **k: set(second(*a, **k)[2].cut_apart)                                                    # noqa: E731
+check('7. what stays, and is told: a pair laid before, the stubs of one still to come', told(board(), None, routed={2: {}}) == {1} and told(board(), None, to_come=[2]) == {1})
+lost = second(board(), None, routed={2: {}}, ripped={1})[0]
+check('7. a route that shuts in for good one it took up is none', lost.get('failed') is True and not lost['blocked_cells_forward'] and lost is not CUTS)
+check('7. ...one that leaves it a way, or cuts it as it stands alone, is', second(board(), CLEAR, routed={2: {}}, ripped={1})[0] is CLEAR and second(board(), None, ripped={1})[0] is CUTS)
+out, held, state = second(board(), None)
+check('7. a route asked once is not asked again', WO.leave_ways_on(state, PAIR, state.config, out, lambda: 1 / 0) is out and len(held) >= 1)
+check('7. ...not a member laid as a single, which a later step may take up', told(board(), None, routed={2: {'se_member_fallback': True}}) == set())
 pcb = board()
 pcb._protection_map_memo = {'WALL': 'bus'}
 out, _held, state = second(pcb, None)
@@ -310,7 +320,7 @@ check('8. ...and is gone once it is let go', maps(0.0).content_digest() == free)
 # ---- 9
 src = {f: open(os.path.join(ROOT, 'py_router', f)).read() for f in ('diff_pair_loop.py', 'diff_pair_multipoint.py', 'reroute_loop.py')}
 count = {f: len(re.findall(r'= leave_ways_on\(', t)) for f, t in src.items()}
-check('9. every place that lays a coupled or hybrid pair asks', count == {'diff_pair_loop.py': 3, 'diff_pair_multipoint.py': 2, 'reroute_loop.py': 3}, count)
+check('9. every place that lays a coupled or hybrid pair asks', count == {'diff_pair_loop.py': 5, 'diff_pair_multipoint.py': 2, 'reroute_loop.py': 3}, count)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

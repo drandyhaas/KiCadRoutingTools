@@ -17,8 +17,10 @@ WHAT IS A WALL is asked twice:
   WaysOn    asked about a board: apart(net) the groups its pieces fall in, cut_by(copper) what some copper cuts apart. It keeps the
             ways it has found, and asks again only of the nets whose way the copper lies across
   leave_ways_on   a routed pair that cuts some apart is routed once more with their ways held (stamp_held_ways), and gives way to that
-            route where it is whole, cuts fewer apart, is coupled as the first was and has at most MORE_VIAS more -- or cuts fewer for
-            good, whatever vias it takes. Its length is no matter. Else the first stands, and the run says what it cuts off
+            route where it is whole, cuts fewer apart, is coupled as the first was, and neither of its two tracks comes to a via too
+            many (MOST_VIAS) that it had not: a net left open is worse than vias. Its length is no matter. Else the first stands, and
+            the run says what it cuts off -- but where it was laid by taking up others (`ripped`) and cuts one of those apart for good,
+            it is no route: one that was laid would be lost for it
 
 A net with a pour of its own is left out: its pads are joined by the pour, or by the taps of the steps that lay it."""
 from collections import defaultdict
@@ -38,7 +40,7 @@ from routing_config import GridCoord
 REACH = 2.0         # (mm: a net is asked about the copper this near one of its pads or ends)
 LOOK = 5000         # (cells: a search that ends before it has seen this many has seen all of the room it is in...)
 FAR = 400000        # (...and one that has seen this many stands in no pocket: its net is let be)
-MORE_VIAS = 2       # (what a pair may pay for leaving a way: one more change of layer)
+MOST_VIAS = 3       # (on one track of a pair that goes another way to leave a net its own)
 TRIES = 3           # (as many choices of the ways it is to leave a pair is asked with)
 LAUNCH = 1.0        # (mm: where a route comes out of its own pads and stubs it cannot give way; farther on it can move aside)
 
@@ -69,8 +71,8 @@ def _off(points, segments, vias):
 
 def crossing_price(config):
     """what a step over a track costs, on either side of the bargain -- a way over a pair's own way out, a pair's leg over a way held --, that one crossing is dearer than
-    the vias a pair may take to go round"""
-    return round((MORE_VIAS + 1) * config.via_cost_units() * config.grid_step / (2 * (config.track_width + config.clearance)))
+    the vias a track of the pair may take to go round"""
+    return round(MOST_VIAS * config.via_cost_units() * config.grid_step / (2 * (config.track_width + config.clearance)))
 
 
 def _crossings(path, obstacles):
@@ -494,9 +496,10 @@ def _coupled(result, pair, config):
     return meets_coupled_floor(got['coupled_mm'], max(got['length_p_mm'], got['length_n_mm']), config.track_width + config.diff_pair_gap)
 
 
-def leave_ways_on(state, pair, config, result, again):
-    """`result`, a pair's route about to be laid -- or the one `again()` finds, the same routing asked once more with the ways held that `result` would cut (above)"""
-    if not _whole(result) or not state.net_obstacles_cache:
+def leave_ways_on(state, pair, config, result, again, ripped=()):
+    """`result`, a pair's route about to be laid -- or the one `again()` finds, the same routing asked once more with the ways held that `result` would cut (above).
+    `ripped`: the nets taken up to lay it; a failed route where it shuts one of them in for good"""
+    if not _whole(result) or not state.net_obstacles_cache or result.get('ways_asked'):
         return result
     ways = state.__dict__.get('ways_on')
     if ways is None:
@@ -527,8 +530,9 @@ def leave_ways_on(state, pair, config, result, again):
         else:
             tracks, more = _copper(other)
             left = ways.cut_by(tracks, more, own)
+            on = lambda its: max((sum(v.net_id == n for v in its) for n in (pair.p_net_id, pair.n_net_id)))     # noqa: E731
             why = (f'its other way cuts that of {names(left)}' if count(left) >= count(cut) else
-                   f'its other way takes {len(more) - len(vias)} more vias' if len(more) > len(vias) + MORE_VIAS and count(left)[0] == count(cut)[0] else
+                   f'its other way takes {on(more)} vias on one track' if on(more) > max(MOST_VIAS, on(vias)) else
                    'its other way is not coupled' if _coupled(result, pair, config) and not _coupled(other, pair, config) else None)
             if why:
                 whys.append(why)
@@ -544,7 +548,12 @@ def leave_ways_on(state, pair, config, result, again):
         _count, out, left = best
         why = f'its other way still cuts that of {names(left)}'
         print(f'  The pair laid another way, that of {names(cut)} left open' + (f'; still cut: {names(left)}' if left else ''))
+    lost = [c for c in left if c[2] and c[0] in ripped]
+    if lost:
+        print(f'  The pair would shut in {names(lost)}, taken up to lay it: not laid')
+        return {'failed': True, 'iterations': result.get('iterations', 0), 'blocked_cells_forward': [], 'blocked_cells_backward': []}
     told.update({n: (pcb.nets[pair.p_net_id].name, why) for n, _way, good in left if good})
+    out['ways_asked'] = True                    # (a caller that took others up asks before it lets them go, and again with every route it lays)
     return out
 
 
