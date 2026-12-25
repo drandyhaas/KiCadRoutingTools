@@ -1,4 +1,26 @@
-10df1065f2e49b2fa39ecae85623fef9f93cb802 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+6ff1d85ded9b0125cb3fed857dd422c7e38cb928 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 6ff1d85de: fc10aef4f..HEAD is round-45: every track at 0, 45 or 90 degrees (the new
+py_router/eight_ways.py and clean_angles.py, both fan-out engines, the pairs' legs, the taps and
+straps, autoroute's patches), a net whose reroute fails gets its free old route back
+(rip_restore.py), and the bus step's ends and lanes (awx/).
+(A) Flags: none added, removed or changed on the routing CLIs. py_tools/check_orthonormal.py lost
+  --max-len, --angle-tol, --pad-tol and --include-stub-pads and gained --aside and --baseline; it is
+  a checker with no GUI control. check_complete.py asks for slanted tracks where it is given
+  --authored-from.
+(B) Engine params: none. The turning pass runs INSIDE batch_route (route.py _late_clean_angles), at
+  the end of a run on both fronts: over the written file on the CLI, over the results the GUI
+  applies with return_results. Fan-outs, pairs, taps and planes draw the two pieces themselves, in
+  the shared engine functions.
+(C) Results: results_data gains clean_angles (given, hairs, lines, longest_mm, furthest_aside_mm,
+  corners, left, shorts), as the CLI's summary does; the GUI prints the engine's lines and reads no
+  key of it.
+(D) Two GUI texts reworded (the fanout tab's extension and inner-layer tooltips); defaults alike.
+(E) Equal ways are chosen alike under every Python (route.py start order of tied chains, 3.9 against
+  3.14): the plan-clearance gate had read the difference as a parity fault.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped. Suite on Modal: 1898 passed, 0 failed.
+
+10df1065f2e49b2fa39ecae85623fef9f93cb802 2026-12-24
 Follow-up through 10df1065f: 27940be70..HEAD is cut-at-its-widest (the pour model reads the board once,
 a pour gives way at the upper one's widest), four-lane-fixes (the bus step), patch-keeps-the-pours
 (autoroute's converter patches), supply-layer-at-a-price and ground-dearer-after-a-bus (what the
