@@ -345,8 +345,9 @@ def solve(cap_dir, board, out, below=False, own=()):
         ring = [(k_, n_, more[k_]) for k_, n_, kind_, _w in got if kind_ == 'sites' and k_ in more]
         # (...of the islands those that leave a LOAD on another piece than their balls: once the lanes are laid across its ways to them the step's grade counts it as a pad
         # walled in, and sends the group a rung finer for it. A piece with nothing but balls on it is a join the later steps make, and no reason to lay the field again:
-        # two such rounds of 1300 s, for one piece that was cut all the same, took a group of seven buses past its hour)
-        ring, left = [r_ for r_ in ring if r_[0] not in apart or r_[0] in loads], [k_ for k_, _n, _l in ring if k_ in apart and k_ not in loads]
+        # two such rounds of 1300 s, for one piece that was cut all the same, took a group of seven buses past its hour. Its lesson goes with the others where they are)
+        left = [] if any(k_ not in apart or k_ in loads for k_, _n, _l in ring) else [k_ for k_, _n, _l in ring]
+        ring = [] if left else ring
         cur = {'fin': fin, 'w': list(w_got), 'far': set(far), 'ban': dict(ban), 'start': chosen, 'rnd': rnd + 1,
                'rc': rc, 'Bp': Bp, 'refs': refs, 'bus': bus_names, 'got': got,
                'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'},
