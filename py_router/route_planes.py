@@ -40,6 +40,7 @@ exit_on_error_if_main(__name__)
 # These imports are guaranteed to work after startup_checks passes
 import numpy as np
 
+from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, shape_geom as _shape_geom
 from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through
 from kicad_writer import (generate_zone_sexpr, generate_gr_line_sexpr,
                           zone_overlap_priorities)
@@ -1143,43 +1144,6 @@ def _background_net(seeds_by_net, pads_by_net, board_bounds):
         ys = [p[1] for p in pts]
         return (_m.hypot(max(xs) - min(xs), max(ys) - min(ys)) / bdiag * len(pts), len(pts))
     return max(seeds_by_net, key=score)
-
-
-def _pad_copper_shape(pad):
-    """A pad's copper as the split models it: ('disc', (x, y, r)) for a round pad, else ('box', (x0, y0, x1, y1)) --
-    a pad tilted off the axes by its bounding box. None for an NPTH, which has no copper"""
-    import math as _m
-    if getattr(pad, 'pad_type', '') == 'np_thru_hole':
-        return None
-    hx, hy = pad.size_x / 2.0, pad.size_y / 2.0
-    rot = _m.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
-    if rot:
-        c, s = abs(_m.cos(rot)), abs(_m.sin(rot))
-        hx, hy = hx * c + hy * s, hx * s + hy * c
-    if getattr(pad, 'shape', '') == 'circle':
-        return 'disc', (pad.global_x, pad.global_y, hx)
-    return 'box', (pad.global_x - hx, pad.global_y - hy, pad.global_x + hx, pad.global_y + hy)
-
-
-def _grow_shape(kind, shp, d):
-    """A 'box' (x0, y0, x1, y1), 'disc' (x, y, r) or 'capsule' (x1, y1, x2, y2, r) grown by d"""
-    if kind == 'box':
-        return kind, (shp[0] - d, shp[1] - d, shp[2] + d, shp[3] + d)
-    if kind == 'disc':
-        return kind, (shp[0], shp[1], shp[2] + d)
-    return kind, shp[:4] + (shp[4] + d,)
-
-
-def _shape_geom(kind, shp):
-    """The shape as a shapely geometry"""
-    from shapely.geometry import LineString, Point, box
-    if kind == 'box':
-        return box(*shp)
-    if kind == 'disc':
-        return Point(shp[0], shp[1]).buffer(shp[2], 8)
-    x1, y1, x2, y2, r = shp
-    line = Point(x1, y1) if (abs(x2 - x1) + abs(y2 - y1)) < 1e-9 else LineString([(x1, y1), (x2, y2)])
-    return line.buffer(r, 8)
 
 
 def _layer_geometry(pcb_data, layer, zone_clearance, edge_clearance):
@@ -4339,6 +4303,31 @@ def create_plane(
     _asim962(_stamps962)
     _pvpr962(_via_in_pad962, "plane stitching vias")
     create_plane.last_via_in_pad = _via_in_pad962
+
+    # A pour inside the opening of another net's pad in the solder mask ships bare a bridge away from the pad (KiCad's
+    # solder_mask_bridge), and KiCad's fill keeps the pour's clearance from the pad alone. Here, before the dry_run/write
+    # split, for both fronts: the pours this run lays keep out of them as the one laid last does (pour_last).
+    if any(not zd.get('keepout') and zd['layer'] in ('F.Cu', 'B.Cu') for zd in all_zone_data):
+        from fix_kicad_drc_settings import read_project_mask_clearance
+        from pour_last import clear_of_openings
+        _to_mask, _sexprs, _data = read_project_mask_clearance(input_file), [], []
+        for _sexpr, _zd in zip(all_zone_sexprs, all_zone_data):
+            _parts, _keep = [(_zd['polygon_points'], [])], _zd.get('clearance')
+            if not _zd.get('keepout'):
+                _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask)
+            if _keep == _zd.get('clearance') and not any(_holes for _o, _holes in _parts) and len(_parts) == 1:
+                _sexprs.append(_sexpr)
+                _data.append(_zd)
+                continue
+            print(f"  {_zd['net_name']} on {_zd['layer']}: kept out of other nets' pads' openings in the solder mask: "
+                  f"clearance {_keep:g} mm, {sum(len(_holes) for _o, _holes in _parts)} cut-out(s), {len(_parts)} piece(s)")
+            for _outline, _holes in _parts:
+                _data.append(dict(_zd, polygon_points=_outline, holes=_holes, clearance=_keep))
+                _sexprs.append(generate_zone_sexpr(
+                    net_id=_zd['net_id'], net_name=_zd['net_name'], layer=_zd['layer'], polygon_points=_outline, holes=_holes,
+                    clearance=_keep, min_thickness=_zd['min_thickness'], direct_connect=not _zd.get('thermal_relief'),
+                    use_net_name=pcb_uses_name_nets(pcb_data), priority=_zd.get('priority') or 0))
+        all_zone_sexprs[:], all_zone_data[:] = _sexprs, _data
 
     # NPTH slot edge keepouts (#448): KiCad's DRC grades copper proximity to a
     # milled NPTH SLOT as copper_edge_clearance, but its zone filler pulls fill

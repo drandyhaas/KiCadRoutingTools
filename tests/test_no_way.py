@@ -167,8 +167,10 @@ k = asked(board(keepouts=[area(3, 3, 7, 7, name='antenna')]))
 check('5. ...in one the board names', k == ([['U1.1']], ["stands in the no-tracks area 'antenna'"]), k)
 k = asked(board(keepouts=[area(3, 3, 7, 7, layers=(B,), owner='U7')]))
 check('5. ...an area of the other layer alone shuts nothing in', k == ([], []), k)
-bare = asked(board(more=[pad('H1', 5, 5, 0, '', size=(3.0, 3.0), layers=('*.Cu',), drill=2.0)]))
+bare = asked(board(more=[pad('H1', 5, 5, 3, '', size=(3.0, 3.0), layers=('*.Cu',), drill=2.0), pad('H2', 18, 3, 3)]))
 check('5. a pad without a number', bare[1] == ['is walled in by the pad H1 without a number'], bare[1])
+bare = asked(board(more=[pad('H1', 5, 5, 0, '', size=(3.0, 3.0), layers=('*.Cu',), drill=2.0)]))
+check('5. ...one of no net, lying on the pad as the board is given, is no wall: a track may cross it', bare == ([], []), bare)
 
 # ---- 6
 TEXT = '''(kicad_pcb (version 20241229) (generator "made_up")

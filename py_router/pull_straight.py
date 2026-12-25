@@ -12,8 +12,11 @@ bus step's lanes above all, is never asked. Here every net is laid and none need
   the next;
 - a way is changed for one that is shorter, or as long with fewer corners, at 0, 45 and 90 degrees, clear of all that the
   router keeps clear of (pcb_modification.track_clears_fn), and that parts no other net's pour from a pad;
+- the two tracks of a PAIR are pulled together, where both run the same way at one distance (pull_pairs): the line half way
+  between them is pulled as a single track is, and both are drawn from it, or neither. The gap between them stays, and so does
+  the difference of their lengths. Where only one of them turns, at the ways into its pads, both stay;
 - vias, pads and joints stay where they are, and so does the copper whose shape was asked for: the tracks of the board the run
-  was GIVEN, locked or held ones among them, both nets of a pair, matched groups and nets of a declared impedance
+  was GIVEN, locked or held ones among them, matched groups and nets of a declared impedance
   (protected_nets), a net with a pour, and one that a length or skew rule of the board holds and that keeps to it now. A lock
   the GIVEN board has not is the run's own, on a lane the later steps are to leave where it is: the lane is pulled, and what
   comes for it is locked as it was. Without --given every lock is the user's.
@@ -30,6 +33,11 @@ ROUNDS = 12
 
 #: Why protected_nets holds a net whose way is to be kept but whose shape nobody asked for: a lane of the bus step
 LANES = ('bus', 'router bus')
+
+#: (mm between the middles) Two members of a pair farther apart than this do not go together
+BESIDE = 1.0
+#: (mm) What two distances may differ by and be one, and how far two members have to run beside each other where a stretch begins and ends
+SAME, BEGIN = 1e-3, 0.02
 
 
 def rules_of(pcb, board):
@@ -59,15 +67,15 @@ def left_alone(pcb, board):
     from kicad_parser import pour_zones
     from net_queries import find_differential_pairs
     from protected_nets import impedance_reapplies, read_for_pcb_data, read_impedance_for_pcb_data
-    out = {z.net_id: 'a pour' for z in pour_zones(pcb.zones)}
+    out = {i: 'a pair' for q in find_differential_pairs(pcb, ['*']).values() for i in (q.p_net_id, q.n_net_id)}
+    out.update((z.net_id, 'a pour') for z in pour_zones(pcb.zones))
     broken = []
     for grade in (_length_rule_pass, _pair_rule_pass):
         grade(board, pcb, None, broken, True)
     broken = {v.get('net1') for v in broken}
     out.update((i, 'a length or skew rule') for i in _skew_bound_net_ids(pcb) | _length_window_net_ids(pcb)
                if pcb.nets[i].name not in broken)
-    out.update((i, 'a pair') for q in find_differential_pairs(pcb, ['*']).values() for i in (q.p_net_id, q.n_net_id))
-    kept = {n for n, why in read_for_pcb_data(pcb, board).items() if why not in LANES}
+    kept = {n for n, why in read_for_pcb_data(pcb, board).items() if why not in (*LANES, 'diff-pair')}
     kept |= {n for n, spec in read_impedance_for_pcb_data(pcb, board).items() if impedance_reapplies(spec)}
     out.update((i, 'matched or of a declared impedance') for i, n in pcb.nets.items() if n.name in kept)
     return out
@@ -83,33 +91,336 @@ def corners(segments):
     return sum(len(a) == 2 and abs(math.pi - abs(a[0] - a[1]) % (2 * math.pi)) > math.radians(3) for a in at.values())
 
 
+def own_runs(pcb, net_id, free):
+    """The tracks of one net that may move ({id: the track} in FREE) as runs: (layer, width, [its corners], [the tracks of each straight
+    piece between two of them]). A run ends where other copper of the net stands: a via, a pad, a third track, another width, a
+    track that stays; a piece that such copper stands on anywhere else is in none."""
+    from check_drc import point_to_pad_distance, segment_to_segment_distance
+    from geometry_utils import point_to_segment_distance
+    from kicad_parser import Segment
+    key = lambda x, y: (round(x, 3), round(y, 3))                                                           # noqa: E731
+    segs = [s for s in pcb.segments if s.net_id == net_id and not s.graphic]
+    vias = [v for v in pcb.vias if v.net_id == net_id]
+    stops, at = {key(v.x, v.y) for v in vias}, {}
+    for s in segs:
+        for x, y in {key(s.start_x, s.start_y), key(s.end_x, s.end_y)}:
+            at.setdefault((s.layer, (x, y)), []).append(s)
+    pads = {s.layer: [q for q in pcb.pads_by_net.get(net_id, ()) if s.layer in q.layers or '*.Cu' in q.layers] for s in segs}
+    loose = lambda s: id(s) in free and s.width > 0 and key(s.start_x, s.start_y) != key(s.end_x, s.end_y)  # noqa: E731
+
+    def on(p, s):
+        """the one track a run goes on in from the end P of the track S"""
+        its = at[s.layer, p]
+        o = next((o for o in its if o is not s), None) if len(its) == 2 else None
+        return o if o is not None and loose(o) and o.width == s.width and p not in stops \
+            and not any(point_to_pad_distance(*p, q) <= s.width / 2 for q in pads[s.layer]) else None
+
+    def held(points, run):
+        """[whether other copper of the net stands on that track of the run, and at neither end of the run]"""
+        s, w, mine = run[0], run[0].width, set(map(id, run))
+        ends = [Segment(*q, *q, w, s.layer, net_id) for q in (points[0], points[-1])]
+        hands = [(lambda t, v=v: point_to_segment_distance(v.x, v.y, t.start_x, t.start_y, t.end_x, t.end_y), (v.size + w) / 2) for v in vias]
+        hands += [(lambda t, o=o: segment_to_segment_distance(t, o), (o.width + w) / 2) for o in segs if o.layer == s.layer and id(o) not in mine]
+
+        def to_pad(q):
+            def off(t):
+                n = max(1, int(math.hypot(t.end_x - t.start_x, t.end_y - t.start_y) / 0.05))
+                return min(point_to_pad_distance(t.start_x + (t.end_x - t.start_x) * k / n, t.start_y + (t.end_y - t.start_y) * k / n, q) for k in range(n + 1))
+            return off, w / 2 + 1e-9
+        hands += [to_pad(q) for q in pads[s.layer]]
+        hands = [(off, r) for off, r in hands if min(off(e) for e in ends) >= r]
+        return [any(off(t) < r for off, r in hands) for t in run]
+    done, out = set(), []
+    for s in segs:
+        if not loose(s) or id(s) in done:
+            continue
+        run, points = [s], [(s.start_x, s.start_y), (s.end_x, s.end_y)]
+        for back in (False, True):
+            t = s
+            while True:
+                p = points[0 if back else -1]
+                t = on(key(*p), t)
+                if t is None or any(t is x for x in run):
+                    break
+                far = (t.end_x, t.end_y) if key(t.start_x, t.start_y) == key(*p) else (t.start_x, t.start_y)
+                run.insert(0 if back else len(run), t)
+                points.insert(0 if back else len(points), far)
+        done.update(map(id, run))
+        ways, tracks = [], []
+        for p, q, t, stays in [*zip(points, points[1:], run, held(points, run)), (None, None, None, True)]:
+            if stays:
+                if tracks:
+                    out.append((s.layer, s.width, ways, tracks))
+                ways, tracks = [], []
+                continue
+            u, v = _way(*ways[-2:]) if tracks else None, _way(p, q)
+            if u and u[0] * v[0] + u[1] * v[1] > 1 - 1e-9:
+                ways[-1] = q
+                tracks[-1].append(t)
+            else:
+                ways += [q] if tracks else [p, q]
+                tracks.append([t])
+    return out
+
+
+def _way(a, b):
+    """the direction from A to B, of length 1; that of 0, 45, 90 .. degrees itself where B lies on it but for a rounding"""
+    x, y = b[0] - a[0], b[1] - a[1]
+    k = round(math.atan2(y, x) / (math.pi / 4))
+    d = math.cos(k * math.pi / 4), math.sin(k * math.pi / 4)
+    n = math.hypot(x, y) or 1.0
+    return d if abs(d[0] * y - d[1] * x) <= SAME else (x / n, y / n)
+
+
+def stretches(ps, ns):
+    """Where two members of a pair go together: [(layer, width, P's run, its first piece, N's run, its first piece, the pieces, how far
+    N lies to the left of P)], the same directions piece by piece at one distance. A run of N that is walked the other way comes turned."""
+    found = []
+    for a, (layer, width, pa, _t) in enumerate(ps):
+        ways = [_way(*q) for q in zip(pa, pa[1:])]
+        for b, (l_, w_, pb, _t) in enumerate(ns):
+            if l_ != layer or abs(w_ - width) > 1e-6:
+                continue
+            for turned in (False, True):
+                pb_ = pb[::-1] if turned else pb
+                others = [_way(*q) for q in zip(pb_, pb_[1:])]
+
+                def beside(k, l):
+                    """how far the piece K of P and L of N run beside each other"""
+                    (dx, dy), p = ways[k], pa[k]
+                    along = lambda r: dx * (r[0] - p[0]) + dy * (r[1] - p[1])                               # noqa: E731
+                    return min(along(pa[k + 1]), along(pb_[l + 1])) - max(0.0, along(pb_[l]))
+                for i in range(len(ways)):
+                    for j in range(len(others)):
+                        side, m = None, 0
+                        while i + m < len(ways) and j + m < len(others):
+                            (dx, dy), (ex, ey), p, q = ways[i + m], others[j + m], pa[i + m], pb_[j + m]
+                            off = dx * (q[1] - p[1]) - dy * (q[0] - p[0])
+                            if dx * ex + dy * ey < 1 - 1e-9 or not width < abs(off) <= BESIDE or side is not None and abs(off - side) > SAME:
+                                break
+                            side, m = off if side is None else side, m + 1
+                        while m > 1 and beside(i + m - 1, j + m - 1) < BEGIN:
+                            m -= 1
+                        if m > 1 and beside(i, j) >= BEGIN:
+                            found.append((m, a, i, b, j, turned, side))
+    out, used = [], set()
+    for m, a, i, b, j, turned, side in sorted(found, key=lambda f: (-f[0], f[1:])):
+        last = len(ns[b][3]) - 1
+        its = {('P', a, i + k) for k in range(m)} | {('N', b, last - j - k if turned else j + k) for k in range(m)}
+        if its & used:
+            continue
+        used |= its
+        n = (*ns[b][:2], ns[b][2][::-1], ns[b][3][::-1]) if turned else ns[b]
+        out.append((ps[a][0], ps[a][1], ps[a], i, n, j, m, side))
+    return out
+
+
+def legs_beside(line, side):
+    """P's and N's corners, half SIDE to the right and to the left of LINE (N on the left where SIDE is positive); None where a piece of
+    one would go back, or the line turns by more than 90 degrees"""
+    ways, legs = [_way(*q) for q in zip(line, line[1:])], ([], [])
+    for k, (x, y) in enumerate(line):
+        (dx, dy), (ex, ey) = ways[max(k - 1, 0)], ways[min(k, len(ways) - 1)]
+        turn = 1 + dx * ex + dy * ey
+        if turn < 1 - 1e-6:
+            return None
+        ox, oy = -(dy + ey) / turn, (dx + ex) / turn
+        for leg, h in zip(legs, (-side / 2, side / 2)):
+            leg.append((x + h * ox, y + h * oy))
+    if any((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1] <= 0 for leg in legs for p, q, d in zip(leg, leg[1:], ways)):
+        return None
+    return legs
+
+
+class _BesidePartner:
+    """What the router asks of a track (pcb_modification.track_clears_fn), for one member of a pair: of the board without the
+    partner, which goes the same way at the pair's own distance; and of what the partner has elsewhere, that the track comes no
+    nearer to it than the rule lets the two, or than it was."""
+
+    def __init__(self, pcb, config):
+        from copy import copy
+        from pcb_modification import track_clears_fn
+        self.pcb, self.config, self.board = pcb, config, copy(pcb)
+        self.clears, _base = track_clears_fn(self.board, config, config.clearance, config.net_clearances, config.board_edge_clearance)
+
+    def of(self, net_id, partner, layer, width, was, partner_was):
+        """the question may_lie(a, b) for a piece of a track of NET_ID, in place of its tracks WAS beside the partner's PARTNER_WAS"""
+        from check_drc import check_pad_segment_overlap, check_via_segment_overlap, segment_to_segment_distance
+        from geometry_utils import via_on_layer
+        from kicad_parser import Segment
+        pcb, board, config = self.pcb, self.board, self.config
+        for name in [n for n in vars(board) if n.startswith('_foreign_')]:
+            delattr(board, name)
+        board.segments = [s for s in pcb.segments if s.net_id != partner]
+        board.vias = [v for v in pcb.vias if v.net_id != partner]
+        board.pads_by_net = {i: its for i, its in pcb.pads_by_net.items() if i != partner}
+        board._foreign_seg_arr_trust = True             # (its copper is not touched again)
+        gone = {id(s) for s in partner_was}
+        rule = config.pair_clearance(net_id, partner, layer, kind='track')
+        tracks = [(o, min([rule] + [segment_to_segment_distance(o, s) - (o.width + s.width) / 2 for s in was]))
+                  for o in pcb.segments if o.net_id == partner and o.layer == layer and id(o) not in gone]
+        vias = [v for v in pcb.vias if v.net_id == partner and via_on_layer(v, layer)
+                and not any(check_via_segment_overlap(v, s, rule, 0.0)[0] for s in was)]
+        pads = [(q, config.pad_pair_clearance(q, net_id, layer, other_type='track')) for q in pcb.pads_by_net.get(partner, ())
+                if layer in q.layers or '*.Cu' in q.layers]
+        pads = [(q, r) for q, r in pads if not any(check_pad_segment_overlap(q, s, r, config.layers, 0.0)[0] for s in was)]
+        asked = {}
+
+        def may_lie(a, b):
+            if (a, b) not in asked:
+                new = Segment(*a, *b, width, layer, net_id)
+                asked[a, b] = (self.clears(*a, *b, layer, net_id, width)
+                               and all(segment_to_segment_distance(o, new) - (o.width + width) / 2 >= r - 1e-4 for o, r in tracks)
+                               and not any(check_via_segment_overlap(v, new, rule - 1e-4, 0.0)[0] for v in vias)
+                               and not any(check_pad_segment_overlap(q, new, r - 1e-4, config.layers, 0.0)[0] for q, r in pads))
+            return asked[a, b]
+        return may_lie
+
+
+def pulled(stretch, asks):
+    """(P's corners, N's corners) of a stretch when the line half way between its two members is pulled straight, or None. ASKS: the
+    question may_lie(a, b) for a piece of P's track, and of N's. Both keep the ends they have and the direction they have there. No
+    corner of more than 45 degrees comes in: the two are farther apart round it."""
+    from pcb_modification import _SMOOTH_DEGENERATE_LEG, octolinear_ways
+    _layer, _width, p, i, n, j, m, side = stretch
+    pp, pn = p[2][i:i + m + 1], n[2][j:j + m + 1]
+    middle = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)                                            # noqa: E731
+
+    def end(a, b, d):
+        """the line's end square to where the later of the two starts, in the direction D from there"""
+        t = max(a[0] * d[0] + a[1] * d[1], b[0] * d[0] + b[1] * d[1])
+        return middle(*((x + d[0] * (t - x * d[0] - y * d[1]), y + d[1] * (t - x * d[0] - y * d[1])) for x, y in (a, b)))
+    first, last = _way(pp[0], pp[1]), _way(pp[-2], pp[-1])
+    line = [end(pp[0], pn[0], first), *map(middle, pp[1:-1], pn[1:-1]), end(pp[-1], pn[-1], (-last[0], -last[1]))]
+    same = lambda d, e: d[0] * e[0] + d[1] * e[1] > 1 - 1e-9                                                # noqa: E731
+
+    def sharp(corners):
+        ways = [_way(*q) for q in zip(corners, corners[1:])]
+        return sum(d[0] * e[0] + d[1] * e[1] < 0.7 for d, e in zip(ways, ways[1:]))
+
+    def may_lie(corners, before):
+        """the two legs of the line with those CORNERS, in place of the one with the corners BEFORE, if they may lie"""
+        legs = legs_beside(corners, side) if sharp(corners) <= sharp(before) else None
+        return legs if legs and all(ask(a, b) for leg, ask in zip(legs, asks) for a, b in zip(leg, leg[1:])) else None
+
+    def lies(poly, a, b, points):
+        points = points[:1] + [q for q in points[1:-1] if min(math.dist(q, points[0]), math.dist(q, points[-1])) > _SMOOTH_DEGENERATE_LEG] + points[-1:]
+        if a == 0 and not same(_way(*points[:2]), first) or b == len(poly) - 1 and not same(_way(*points[-2:]), last):
+            return False
+        return may_lie(poly[max(a - 1, 0):a] + points + poly[b + 1:b + 2], poly[max(a - 1, 0):b + 2]) is not None
+    now, legs = [(q, k) for k, q in enumerate(line)], None
+    for a, (b, points, _mm) in sorted(octolinear_ways(line, lies).items()):
+        # (asked piece by piece above, each beside the line as it was: now beside the ways already taken)
+        x, y = (next(k for k, q in enumerate(now) if q[1] == c) for c in (a, b))
+        new = now[:x + 1] + [(q, None) for q in points[1:-1]] + now[y:]
+        got = may_lie(*([q for q, _k in its] for its in (new, now)))
+        if got:
+            now, legs = new, got
+    # (a corner that stays is the old one to the last digit)
+    return legs and [[was[0], *(next((q for q in was if math.dist(q, c) < SAME / 10), c) for c in leg[1:-1]), was[-1]]
+                     for was, leg in zip((pp, pn), legs)]
+
+
+def pull_pairs(pcb, config, pairs, free):
+    """The stretches of the PAIRS {(P's net id, N's): the gap their class gives them} pulled straight on the board PCB, of the tracks
+    in FREE {id: the track}, which is kept in step: how many stretches moved. Both members of one or neither: where the new way of
+    either may not lie, parts a net, cuts another net's pour from a pad or lays more track in a band the board keeps apart
+    (keep_away), both stay. So they do where the pair would come out with more of its way apart, as the pair step's own grade
+    counts it: a part of one may have run beside another part of the other."""
+    from check_connected import check_net_connectivity
+    from diff_pair_custody import COUPLED_GAP_FACTOR
+    from keep_away import band_meter
+    from kicad_parser import Segment
+    from net_queries import diff_pair_coupling
+    from pcb_modification import track_clears_fn
+    from pour_guard import PourSplitCheck
+    asks = [_BesidePartner(pcb, config) for _ in range(2)]
+    pours = PourSplitCheck(pcb, track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance)[1])
+    moved = 0
+    for ids in pairs:
+        for stretch in stretches(*(own_runs(pcb, i, free) for i in ids)):
+            layer, width, p, i, n, j, m, side = stretch
+            was = [[s for its in run[3][k:k + m] for s in its] for run, k in ((p, i), (n, j))]
+            got = pulled(stretch, [q.of(a, b, layer, width, x, y) for q, a, b, x, y in zip(asks, ids, ids[::-1], was, was[::-1])])
+            if not got:
+                continue
+            # (a straight piece that stays keeps its tracks)
+            old = [{(run[2][q], run[2][q + 1]): run[3][q] for q in range(k, k + m)} for run, k in ((p, i), (n, j))]
+            new = [[Segment(*a, *b, width, layer, i_) for a, b in zip(leg, leg[1:]) if (a, b) not in its] for i_, leg, its in zip(ids, got, old)]
+            stay = {id(s) for leg, its in zip(got, old) for q in zip(leg, leg[1:]) for s in its.get(q, ())}
+            was = [[s for s in its if id(s) not in stay] for its in was]
+            meters = [band_meter(pcb, config, i_) for i_ in ids]
+            if any(meter and sum(meter(layer, s.start_x, s.start_y, s.end_x, s.end_y, width) for s in new[k]) > 1e-9
+                   + sum(meter(layer, s.start_x, s.start_y, s.end_x, s.end_y, width) for s in was[k]) for k, meter in enumerate(meters)):
+                continue
+            gone = {id(s) for its in was for s in its}
+            after = [s for s in pcb.segments if id(s) not in gone] + new[0] + new[1]
+
+            def apart(its, gap):
+                p_, n_ = ([s for s in its if s.net_id == i_] for i_ in ids)
+                return diff_pair_coupling(None, *ids, None, COUPLED_GAP_FACTOR * gap, p_tracks=p_, n_tracks=n_, obstruction=False)['uncoupled_mm']
+            if any(apart(after, gap) > apart(pcb.segments, gap) + SAME for gap in {abs(side) - width, pairs[ids]}):
+                continue
+
+            def parts(its, i_):
+                its, vias = [s for s in its if s.net_id == i_], [v for v in pcb.vias if v.net_id == i_]
+                return check_net_connectivity(i_, its, vias, pcb.pads_by_net.get(i_, []), [], pcb_data=pcb).get('num_components') or 1
+            if any(parts(after, i_) > parts(pcb.segments, i_) for i_ in ids):
+                continue
+            if pours.zones:
+                if pours.cut(ids[0], layer, width, was[0], new[0]):
+                    continue
+                pours.commit(ids[0], was[0], new[0])
+                if pours.cut(ids[1], layer, width, was[1], new[1]):
+                    pours.commit(ids[0], new[0], was[0])
+                    continue
+                pours.commit(ids[1], was[1], new[1])
+            pcb.segments = after
+            pcb._foreign_seg_arr_cache = None
+            free.update((id(s), s) for its in new for s in its)
+            moved += 1
+    return moved
+
+
 def pull(pcb, board, given=None):
     """(the tracks of PCB, read from the file BOARD, that go; those that come for them; what was done), the tracks that the
     board GIVEN has as well left as they are"""
     from collections import Counter
     from improvement_gate import copper_item_key
+    from list_nets import class_diff_pair_geometry, read_design_rules, resolve_net_class
+    from net_queries import find_differential_pairs
     from pcb_modification import smooth_octolinear_chains
     config, alone = rules_of(pcb, board), left_alone(pcb, board)
+    rules = read_design_rules(board) or {}
+    classes = rules.get('classes') or {}
+    gap = lambda name: class_diff_pair_geometry(classes.get(resolve_net_class(name, rules)), classes.get('Default'))[1] or config.clearance  # noqa: E731
+    pairs = {(q.p_net_id, q.n_net_id): gap(q.p_net_name) for q in sorted(find_differential_pairs(pcb, ['*']).values(), key=lambda q: q.p_net_id)
+             if alone.get(q.p_net_id) == alone.get(q.n_net_id) == 'a pair'}
+    paired = {i for ids in pairs for i in ids}
     name = lambda b, s: b.nets[s.net_id].name if s.net_id in b.nets else ''                                 # noqa: E731
     drawn = Counter((name(given, s), copper_item_key(s)) for s in given.segments) if given else Counter()
-    free = []
+    free, beside = [], {}
     for s in pcb.segments:
         key = name(pcb, s), copper_item_key(s)
         if drawn[key] > 0:
             drawn[key] -= 1
-        elif s.net_id and s.net_id not in alone and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by \
-                and (given or not s.locked):
-            free.append(s)
+        elif s.net_id and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by and (given or not s.locked):
+            if s.net_id in paired:
+                beside[id(s)] = s
+            elif s.net_id not in alone:
+                free.append(s)
     was, nets = list(pcb.segments), {s.net_id for s in free}
     before, laid = corners(was), [{'new_segments': free}]
-    spans, rounds = 0, 0
+    spans, moved, rounds = 0, 0, 0
     while rounds < ROUNDS:
         _n, _nets, _gone, _new, said = smooth_octolinear_chains(
             laid, pcb, nets, clearance=config.clearance, keep_input_copper=True, net_clearances=config.net_clearances,
             board_edge_clearance=config.board_edge_clearance, config=config)
         rounds += 1
         spans += said['spans']
-        if not said['spans']:
+        together = pull_pairs(pcb, config, pairs, beside)
+        moved += together
+        if not said['spans'] and not together:
             break
     old, now = {id(s) for s in was}, {id(s) for s in pcb.segments}
     gone, new = [s for s in was if id(s) not in now], [s for s in pcb.segments if id(s) not in old]
@@ -117,9 +428,10 @@ def pull(pcb, board, given=None):
     for s in new:
         s.locked = (s.net_id, s.layer) in fast
     mm = lambda ss: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in ss)                   # noqa: E731
-    return gone, new, {'nets': len({s.net_id for s in new}), 'of': len(nets), 'corners': [before, corners(pcb.segments)],
+    return gone, new, {'nets': len({s.net_id for s in new} - paired), 'of': len(nets), 'corners': [before, corners(pcb.segments)],
+                       'pairs': sum(any(s.net_id in ids for s in new) for ids in pairs), 'pairs_of': len(pairs), 'stretches': moved,
                        'saved_mm': round(mm(gone) - mm(new), 2) + 0.0, 'rounds': rounds, 'spans': spans,
-                       'left': dict(sorted(Counter(alone.values()).items()))}
+                       'left': dict(sorted(Counter(why for i, why in alone.items() if i not in paired).items()))}
 
 
 def main():
@@ -160,7 +472,8 @@ def main():
         with open(args.output, 'w', encoding='utf-8', newline='') as f:
             f.write(text[:end].rstrip() + '\n' + add + '\n' + text[end:])
     a, b = said['corners']
-    print(f"  Pulled straight: {said['nets']} of {said['of']} net(s), corners {a} -> {b}, {said['saved_mm']:g} mm less track, in "
+    print(f"  Pulled straight: {said['nets']} of {said['of']} net(s), " + (f"{said['pairs']} of {said['pairs_of']} pair(s), " if said['pairs_of'] else '')
+          + f"corners {a} -> {b}, {said['saved_mm']:g} mm less track, in "
           f"{said['rounds']} round(s)" + ('; left alone: ' + ', '.join(f'{n} net(s) with {w}' for w, n in said['left'].items())
                                           if said['left'] else ''))
     print('JSON_SUMMARY: ' + json.dumps(said), flush=True)

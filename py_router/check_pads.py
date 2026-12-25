@@ -255,20 +255,23 @@ def _tie_groups(pcb):
 
 def pads_shorted_as_drawn(pcb, net_ids, tolerance: float = 1e-3):
     """The pads of `net_ids` already shorted to ANOTHER net on the board as
-    drawn, before any routing: another net's pad overlapping it (the
-    measurement `find_pad_overlaps` makes, a footprint's own net-tie groups
-    exempt as KiCad's DRC exempts them), or another footprint's copper it
-    touches whose pads carry other nets (#1266's census, a net tie's own tied
-    net exempt). No copper can land on such a pad without joining that net
-    too, so a net left open by one is unroutable AS DESIGNED: the board needs
-    the fix, not the router. A board that stacks two net ties at one pose
-    and overlaps two more with swapped nets has all seven contacts graded
-    `shorting_items` by KiCad on the unrouted board.
+    drawn, before any routing, that no track may leave: a pad of its own part
+    overlapping it (the measurement `find_pad_overlaps` makes, a footprint's
+    own net-tie groups exempt as KiCad's DRC exempts them), or another
+    footprint's copper it touches whose pads carry other nets (#1266's census,
+    a net tie's own tied net exempt). No copper can land on such a pad without
+    joining that net too, so a net left open by one is unroutable AS DESIGNED:
+    the board needs the fix, not the router. A board that stacks two net ties
+    at one pose and overlaps two more with swapped nets has all seven contacts
+    graded `shorting_items` by KiCad on the unrouted board.
+
+    Another part's PAD on it is no such row: a track leaves across that one
+    pad (PCBData.overlaid_pads), so a net open there is open.
 
     One row per (pad, foreign copper), sorted::
 
         {'net': '/Connectors/ETH_PORT4', 'pad': 'NT1.1', 'by': 'pad',
-         'foreign': 'NT2.1', 'foreign_nets': ['/Connectors/ETH_PORT5']}
+         'foreign': 'NT1.3', 'foreign_nets': ['/Connectors/ETH_PORT5']}
         {..., 'by': 'footprint copper', 'foreign': 'NT2', 'foreign_nets': [...]}
     """
     targets = {n for n in net_ids if n}
@@ -310,8 +313,7 @@ def pads_shorted_as_drawn(pcb, net_ids, tolerance: float = 1e-3):
                     near[id(q)] = q
     for a, b, _d in _overlaps_in(list(near.values()), tolerance, ties=_ties):
         for p, q in ((a, b), (b, a)):
-            if p.net_id in targets and not (q.component_ref not in _ties
-                                            and q.net_name in _tied_to(p)):
+            if p.net_id in targets and id(q) not in pcb.overlaid_pads(p.net_id):
                 rows.add((p.net_name, f'{p.component_ref}.{p.pad_number}',
                           'pad', f'{q.component_ref}.{q.pad_number}',
                           (q.net_name,)))

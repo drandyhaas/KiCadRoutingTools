@@ -18,6 +18,8 @@ before it was drawn at the run's track, with room for the whole width beside it,
    drawn as wide as the channel allows. CONTROL: beside a wider one, the width. Nor is the channel left a thread that
    KiCad just pours: it keeps a spare over the pour's least width. CONTROL: with no spare asked, the width. Nor, where
    the pour goes round, is it left a web under the board's least connection width. CONTROL: on a board that asks for none;
+   and what gets past that guard goes back at the end, asked of the fill model a board is graded on: the rail that parts
+   the pour, and no other. CONTROL: without that question the net is open;
 5. of two rails side by side the second takes the room the first has left. CONTROL: both at the width break it;
 6. a wide island no longer than twice the search's taper is not drawn; a longer one is, and so is a short track that is
    wide from its pad to its via;
@@ -220,6 +222,24 @@ for least in (0.55, 0.0):                                   # (the mouth: 0.6 mm
     web.append(at(widened(None, td, pcb=p)[1]['RAIL'], 13))
 ok(web[0] < WANT and web[1] == WANT,
    f'4. a web of a pour that goes round: {web[0]:g} where the board asks for 0.55 mm of it, {web[1]:g} where it asks for none')
+
+import pour_guard  # noqa: E402
+from plane_fill_model import CopperView  # noqa: E402
+b = beside_a_pour(10.55)                                    # (0.25 mm of pour in the mouth, 0.15 beside a wide rail)
+b.seg(5, 5, 15, 5, 'RAIL2', w=THIN, layer='In1.Cu')
+b.seg(16, 6, 26, 6, 'RAIL2', w=THIN, layer='In1.Cu')
+seen, stats = [], {}
+squeezed_, pour_guard.PourSplitCheck.squeezed = pour_guard.PourSplitCheck.squeezed, lambda *_a, **_k: None
+back_ = rw._back_for_the_pours
+for ask in (back_, lambda _board, _before, pairs: pairs):
+    rw._back_for_the_pours = ask
+    v, got, pairs = widened(b, td, asked=('RAIL', 'RAIL2'), stats=stats)
+    gnd = next(i for i, n in v.nets.items() if n.name == 'GND')
+    seen.append((at(got['RAIL'], 13), {w for *_x, w in got['RAIL2']}, len(pairs),
+                 pour_guard._open_pads(CopperView(v, v.segments, v.vias), gnd), stats['pour_held']))
+rw._back_for_the_pours, pour_guard.PourSplitCheck.squeezed = back_, squeezed_
+ok(seen == [(THIN, {WANT}, 2, 0, 1), (WANT, {WANT}, 3, 1, 0)],
+   f'4. past the guard: (the rail, the other, tracks drawn, ground pads off, held) {seen[0]}; not asked at the end {seen[1]}')
 
 # ---- 5
 b = rail()

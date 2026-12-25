@@ -86,6 +86,7 @@ REGISTRY = {
     # no copper-to-copper clearance priced, or rows composed where computed
     'obstacle_cache.py:add_net_obstacles_from_cache': ('exempt', 'replays rows precompute_net_obstacles composed'),
     'obstacle_cache.py:remove_net_obstacles_from_cache': ('exempt', 'replays rows precompute_net_obstacles composed'),
+    'obstacle_cache.py:open_overlaid_cells': ('exempt', 'takes off rows the build or precompute_net_obstacles composed'),
     'plane_pad_tap.py:SharedViaMaps._sync': ('exempt', 'rows from precompute_via_placement_obstacles, composed'),
     'plane_pad_tap.py:SharedViaMaps.get': ('exempt', 'rows from precompute_via_placement_obstacles, composed'),
     'obstacle_map.py:_StaticStampProxy.add_blocked_cell': ('exempt', 'proxy plumbing'),
@@ -203,16 +204,11 @@ def _graph():
     return callers, decorated
 
 
-# functions that stamp only through registered helpers and compose inside:
-# {key: the composition call their body must make}
-COMPOSED_INSIDE = {
-    'plane_region_connector.py:add_route_to_obstacles': '_area_compose_route_stamp',
-}
-
 # functions that stamp only through a registered helper, with why they need
 # not compose (they are not stamp paths of their own)
 INTERMEDIATE = {
     'plane_obstacle_builder.py:block_via_position': 'same-net stitching via spacing',
+    'plane_region_connector.py:keep_vias_apart': 'same-net drill spacing',
     'plane_region_connector.py:extend_base_obstacles':
         'refuses a config with area rules (returns False); the caller then '
         'rebuilds through build_base_obstacles',
@@ -239,15 +235,6 @@ def stamp_paths():
            f"{key} composes ({why})")
     callers, decorated = _graph()
     composed = decorated | {k for k, v in REGISTRY.items() if v[0] == 'composed'}
-    for key, token in COMPOSED_INSIDE.items():
-        mod, name = key.split(':')
-        src = open(os.path.join(REPO, 'py_router', mod), encoding='utf-8').read()
-        node = next((n for n in ast.parse(src).body
-                     if isinstance(n, ast.FunctionDef) and n.name == name), None)
-        body = ast.get_source_segment(src, node) if node is not None else ''
-        ok(token in (body or ''), f"{key} composes ({token})")
-        if token in (body or ''):
-            composed.add(key)
 
     def caller_ok(c, seen):
         # a caller is fine when it composes, is a registered path of its own,
