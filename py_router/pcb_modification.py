@@ -701,8 +701,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     the gap (< a track width), so it is always tiny. Uses check_drc's exact
     soft-joint definition/tolerance so detection and repair agree. The bridge is
     only added when it clears every OTHER net's copper (it lives inside the two
-    overlapping caps, so it normally does). Returns the number of bridges added.
+    overlapping caps, so it normally does). Every connector laid here longer
+    than a grid step runs at 0, 45 or 90 degrees (clean_angles): where only a
+    line at another angle fits, none is laid. Returns the number of joints
+    closed.
     """
+    from clean_angles import clean_way, clean_way_into
     import math
     from collections import defaultdict
     from routing_constants import SOFT_JOINT_MIN_GAP
@@ -711,6 +715,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                                        _seg_foreign_via_dist, _seg_foreign_hole_dist)
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
     clr = config.clearance if clearance is None else clearance
+    step = getattr(config, 'grid_step', None) or 0.1
     # NPTH holes are graded at the higher NPTH-to-track fab floor, not the
     # routing clearance (#370 B2; mirrors the microshift's #308 term).
     #
@@ -856,6 +861,11 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             [Segment(start_x=x1, start_y=y1, end_x=x2, end_y=y2, width=w,
                      layer=layer, net_id=nid)]))
 
+    def laid(pieces, width, layer, nid):
+        return [Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1],
+                        width=width, layer=layer, net_id=nid) for p, q in pieces]
+
+    joints = 0
     new_conns = []
     for (net_id, layer), ends in dangles.items():
         used = set()
@@ -875,11 +885,18 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 cap = (wi + wj) / 2.0
                 if SOFT_JOINT_MIN_GAP < gap < cap - 1e-6:
                     w = min(wi, wj)
-                    if not (inside_flank((oi, oj), xi, yi, xj, yj, w)
-                            or clears(net_id, xi, yi, xj, yj, layer, w)):
+                    got = clean_way(
+                        (xi, yi), (xj, yj),
+                        lambda *q: (inside_flank((oi, oj), *q, w)
+                                    or clears(net_id, *q, layer, w)), step)
+                    # (else along the line of the track the ends stand in, as
+                    # that track runs: it lays no copper)
+                    if got is None and inside_flank((oi, oj), xi, yi, xj, yj, w):
+                        got = [((xi, yi), (xj, yj))]
+                    if got is None:
                         continue
-                    new_conns.append(Segment(start_x=xi, start_y=yi, end_x=xj,
-                                             end_y=yj, width=w, layer=layer, net_id=net_id))
+                    new_conns += laid(got, w, layer, net_id)
+                    joints += 1
                     used.add(i); used.add(j)
                     break
 
@@ -889,7 +906,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     # the pad, electrically credited only through other copper. Neither party
     # is a segment dangle (the via anchors its own termini; the pad has no
     # free end), so the cap-overlap pass above never sees this joint class.
-    # Firm it the soft-joint way: a short stub from via center to pad center
+    # Firm it the soft-joint way: a short stub from via center into the pad
     # (both ends deep inside own copper), same clears() gate, never moving
     # the via. Joints already served by a DIRECT stub (an existing segment
     # with one endpoint on the barrel and the other inside the pad -- every
@@ -939,13 +956,13 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 w2 = min(max(_vp_tw, _cm), p.size_x, p.size_y, 2 * vr)
                 if w2 < _cm - 1e-9:
                     continue
-                if not clears(vp_net, vx, vy, p.global_x, p.global_y,
-                              vp_layer, w2):
+                got = clean_way_into(
+                    vx, vy, p, w2, (p.global_x, p.global_y),
+                    lambda *q: clears(vp_net, *q, vp_layer, w2), step)
+                if got is None:
                     continue  # bridge would graze foreign copper: leave for DRC
-                via_pad_conns.append(Segment(
-                    start_x=vx, start_y=vy,
-                    end_x=p.global_x, end_y=p.global_y,
-                    width=w2, layer=vp_layer, net_id=vp_net))
+                via_pad_conns += laid(got, w2, vp_layer, vp_net)
+                joints += 1
 
     # Terminal corner-graze web (issue #416): a degree-1 free end whose cap
     # overlaps a same-net pad only near a CORNER joins through a sub-floor copper
@@ -1015,10 +1032,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             by = round(target.global_y + tlx * ssn + tly * cc, 4)
             if math.hypot(bx - ex, by - ey) < 1e-4:
                 continue
-            if not clears(s.net_id, ex, ey, bx, by, s.layer, w):
+            got = clean_way((ex, ey), (bx, by),
+                            lambda *q: clears(s.net_id, *q, s.layer, w), step)
+            if got is None:
                 continue  # connector would graze foreign copper: leave for DRC
-            web_conns.append(Segment(start_x=ex, start_y=ey, end_x=bx, end_y=by,
-                                     width=w, layer=s.layer, net_id=s.net_id))
+            web_conns += laid(got, w, s.layer, s.net_id)
+            joints += 1
             break  # one connector firms the joint; move to the next segment
 
     # Off-centre via end (#1235, #1583): a track that ends inside a same-net
@@ -1027,10 +1046,11 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     # centre, so the pair it belongs to ships a skew the router never saw.
     # Firm it the soft-joint way, with copper inside the via's own disc only:
     # the track is cut back to where it enters the via's copper (E) and a
-    # bridge runs from E straight to the centre, at the track's width on its
+    # bridge runs from E to the centre, at the track's width on its
     # layer -- the line KiCad 10.0.4+ measures such a run on (pad entry to
     # centre), and a track ending at the centre for 10.0.3, so both read the
-    # copper's own length, which the path measure charges (`_net_track_graph`).
+    # copper's own length, which the path measure charges (`_net_track_graph`),
+    # within the 8 % an elbow adds to a bit no longer than the via's radius.
     # The track's run up to E is never moved (moving the ends changed the
     # routing downstream, #1235). An end the cut cannot take -- copper this
     # run did not lay, held copper, a vertex another segment shares, a
@@ -1074,8 +1094,10 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             te = -b - math.sqrt(max(disc, 0.0))
             if 1e-6 < te < L - 1e-6:
                 bx, by = ox + ux * te, oy + uy * te
-        if (math.hypot(bx - v.x, by - v.y) + w / 2.0 > r + 1e-6
-                and not clears(s.net_id, bx, by, v.x, v.y, s.layer, w)):
+        inside = math.hypot(bx - v.x, by - v.y) + w / 2.0 <= r + 1e-6
+        got = clean_way((bx, by), (v.x, v.y),
+                        lambda *q: inside or clears(s.net_id, *q, s.layer, w), step)
+        if got is None:
             continue
         done_ends.add(key)
         if (bx, by) != (ex, ey):
@@ -1083,8 +1105,8 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 s.start_x, s.start_y = bx, by
             else:
                 s.end_x, s.end_y = bx, by
-        centre_conns.append(Segment(start_x=bx, start_y=by, end_x=v.x, end_y=v.y,
-                                    width=w, layer=s.layer, net_id=s.net_id))
+        centre_conns += laid(got, w, s.layer, s.net_id)
+        joints += 1
 
     if new_conns or web_conns or via_pad_conns or centre_conns:
         for c in new_conns + web_conns + via_pad_conns + centre_conns:
@@ -1103,7 +1125,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
         if centre_conns:
             results.append({'new_segments': centre_conns, 'new_vias': [],
                             'cleanup': 'via_centre_bridge'})
-    return len(new_conns) + len(web_conns) + len(via_pad_conns) + len(centre_conns)
+    return joints
 
 
 # ---------------------------------------------------------------------------

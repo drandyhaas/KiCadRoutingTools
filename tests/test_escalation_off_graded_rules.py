@@ -302,7 +302,7 @@ def t_filled_bridge(tmp):
     check("a SIG bridge inside the GND-owned fill is refused",
           not bridged['SIG'], f"{len(bridged['SIG'])} bridge(s)")
     check("a GND bridge inside the fill its own GND pad lifts is laid",
-          len(bridged['GND']) == 1, f"{len(bridged['GND'])} bridge(s)")
+          len(bridged['GND']) == 2, f"{len(bridged['GND'])} piece(s) of an elbow")
 
 
 # ------------------------------------------- 5. via drill vs pad, end to end
