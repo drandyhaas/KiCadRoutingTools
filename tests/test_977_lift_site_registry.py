@@ -122,11 +122,15 @@ REGISTRY = {
     ('py_router/global_plan.py', 'plan_global_routes'): (
         NOT_ROUTED, 'rough global plan probe; produces a net order and '
                     'reservation stamps, no copper'),
-    ('py_router/ways_on.py', '_in_step'): (
-        NOT_ROUTED, 'the question whether an end of a net still to be routed '
-                    'can go on; lays nothing. Unlifted, a pad under its own '
-                    "part's drawn copper reads as shut in before a route is "
-                    "laid as well, so it is never that route's doing"),
+    ('py_router/ways_on.py', 'bare'): (
+        NOT_ROUTED, 'the question whether the pieces of a net still to be '
+                    'routed can meet; lays nothing. Unlifted, a pad under its '
+                    "own part's drawn copper reads as shut in before a route "
+                    "is laid as well, so it is never that route's doing"),
+    ('py_router/ways_on.py', '_finer'): (
+        NOT_ROUTED, "the same question on the rescue's finer grid"),
+    ('py_router/ways_on.py', 'way_round'): (
+        NOT_ROUTED, "...and where such a way runs, on a clone"),
 
     # --- routes without the lift: recorded #908 gaps ----------------------
     ('py_router/routing_context.py', 'build_incremental_obstacles'): (
