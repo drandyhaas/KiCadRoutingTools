@@ -714,6 +714,15 @@ def _pad_shape(pad, grow: float = 0.0):
     return g.buffer(grow, quad_segs=4) if grow > 0 else g
 
 
+def _eroded(shape, rim, quad_segs=16):
+    """[the parts of SHAPE, a fill or a stretch of one, with RIM mm taken off all round]. Each piece of it by itself: of several
+    at once the geometry library loses whole pieces -- two apart, of which one has a hole, came back as one -- and of a fill in
+    153 it made holes within holes, at which the next question to it ended the route pass."""
+    import shapely
+    parts = shapely.get_parts(shapely.buffer(shapely.get_parts(shape), -rim, quad_segs=quad_segs))
+    return parts[~shapely.is_empty(parts)]
+
+
 def _seg_shape(s, grow: float = 0.0):
     from shapely.geometry import LineString, Point
     r = s.width / 2.0 + grow
@@ -1077,7 +1086,7 @@ class PourSplitCheck:
             if j % (self.NECK_STEPS // self.SQUEEZE_STEPS) == 0:
                 continue                    # (asked already)
             half = (least + j / self.NECK_STEPS * band) / 2.0 - 0.005
-            a, b = ([g for g in shapely.get_parts(f.buffer(-half, quad_segs=2)) if not g.is_empty] for f in (was, now))
+            a, b = (_eroded(f, half, quad_segs=2) for f in (was, now))
             if any(sum(p.intersects(q) for q in b) != 1 for p in a):
                 out.append(j / self.NECK_STEPS)
         return out
@@ -1161,7 +1170,7 @@ class PourSplitCheck:
         2 * `web` alone, that were one part `before`?"""
         import shapely
         was, now, joined = (
-            [g for g in shapely.get_parts(f.buffer(-r)) if not g.is_empty]
+            _eroded(f, r)
             for f, r in ((before, web), (after, web), (after, least)))
         tree = shapely.STRtree(now) if len(now) > 1 else None
         for b in was if tree is not None else ():
@@ -1227,8 +1236,8 @@ class PourSplitCheck:
             if self._bites is not None:
                 self._bites.append((before, after.difference(legs_a), 2.0 * half + 0.01))
             W = box(*win)
-            qb = shapely.intersection(before.buffer(-half), W)
-            qa = shapely.intersection(after.difference(legs_a).buffer(-half), W)
+            qb = shapely.intersection(_eroded(before, half), W)
+            qa = shapely.intersection(_eroded(after.difference(legs_a), half), W)
             cb = [c for c in shapely.get_parts(qb) if not c.is_empty]
             ca = [c for c in shapely.get_parts(qa) if not c.is_empty]
             if web is not None:
