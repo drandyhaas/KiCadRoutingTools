@@ -769,6 +769,37 @@ def _fmt(v):
     return "-" if v is None else str(v)
 
 
+#: More rows than this that KiCad alone has on a board are no rounding of a
+#: grader's: the board is marked in a report.
+KICAD_ONLY_HANDFUL = 4
+
+
+def kicad_objections(pairs):
+    """The lines of a report that name the boards KiCad faults where our own
+    check does not: a row's `kicad_only`, copper violations in KiCad's DRC with
+    no counterpart in check_drc's and not on the input board. `pairs` =
+    [(name, base row, new row)], worst first in the new arm.
+
+    `drc_real` counts what check_drc sees. A board of pads it read too short
+    was 0 there, and 877 here, in every arm for months: the column was in the
+    rows and no report printed it."""
+    if not any(r.get('kicad_only') is not None for _name, b, n in pairs for r in (b, n)):
+        return ["KiCad's own check ran in neither arm"]
+    named = sorted(((n.get('kicad_only') or 0, b.get('kicad_only') or 0, name)
+                    for name, b, n in pairs
+                    if n.get('kicad_only') or b.get('kicad_only')),
+                   key=lambda t: (-t[0], -t[1], t[2]))
+    if not named:
+        return ["KiCad faults no board where our check does not"]
+    out = [f"KiCad has violations our check has not on {len(named)} board(s) (base -> new):"]
+    for new, base, name in named:
+        mark = '!!' if max(new, base) > KICAD_ONLY_HANDFUL else '  '
+        out.append(f" {mark} {name:38s} {base:>4d} -> {new:<4d}"
+                   + ("  LOOK AT THIS BOARD: its drc_real is not to be believed"
+                      if new > KICAD_ONLY_HANDFUL else ''))
+    return out
+
+
 def web_delta(o, n):
     """(web delta, the two floors when they differ else None) for one board's
     pair of rows (#406, #2118). Each arm's kicad_connection_width is graded at
