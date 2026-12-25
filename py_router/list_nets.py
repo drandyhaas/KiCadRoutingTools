@@ -1505,8 +1505,9 @@ def power_pin_parts(net):
             if p.pintype in ('power_in', 'power_out')}
 
 
-#: From this many pads a net is asked whether its PARTS tell it a supply
-#: (net_roles); a smaller one is a supply by its name or its power pins alone.
+#: From this many pads a net is asked whether its capacitors and what stands
+#: beside them tell it a supply (NetSigns.supply); a smaller one whether a
+#: supply's current runs through it (small_supplies).
 SUPPLY_PADS = 6
 
 #: This many capacitors to a ground on one net tell a supply by themselves.
@@ -1655,12 +1656,14 @@ def net_roles(pcb_data, signs=None):
     - a REFERENCE by its parts (NetSigns.reference): it carries no current,
       and designers draw it as wide as a signal;
     - a SUPPLY by power pins on two parts (power_pin_parts), or by its parts
-      (NetSigns.supply), but where its given name says that it is a signal
-      (names_a_signal). A name KiCad makes of a pin, "Net-(U1-EN)", is not the
-      net's own. A leg of a differential pair is none, whatever its pins say.
+      (NetSigns.supply; a small one: small_supplies), but where its given name
+      says that it is a signal (names_a_signal). A name KiCad makes of a pin,
+      "Net-(U1-EN)", is not the net's own. A leg of a differential pair is
+      none, whatever its pins say.
 
     SIGNS: NetSigns(PCB_DATA), where the caller has read them already."""
     from poured_supplies import pour_bar
+    from small_supplies import small_supplies
     signs = signs or NetSigns(pcb_data)
     legs = {n for pair in find_differential_pairs(pcb_data) for n in pair}
     bar = pour_bar(len(pcb_data.board_info.copper_layers or ()))
@@ -1687,6 +1690,8 @@ def net_roles(pcb_data, signs=None):
             why = signs.supply(net, bar)
         if why:
             out[name] = ('supply', why)
+    small = small_supplies(pcb_data, signs, out)
+    out.update({n: ('supply', why) for n, why in small.items() if n not in legs})
     return out
 
 

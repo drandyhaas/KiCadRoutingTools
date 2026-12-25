@@ -577,15 +577,13 @@ def thin_supplies(pcb, asked, input_file=None):
     """{net: {'asked_mm', 'under_mm', 'length_mm', 'narrowest_mm'}}, the most millimetres first: the supplies of PCB
     (list_nets.net_roles) that lie in tracks alone, no pour of theirs on it, and narrower than ASKED(name) mm, for more
     than one neck's length in all (pad_neck_zone_mm). Not counted is what is narrow on purpose: a neck at a pad
-    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids). A net of fewer pads than
-    its parts are asked from (list_nets.SUPPLY_PADS) is one by its NAME alone."""
+    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids)."""
     from kicad_parser import pour_zones
-    from list_nets import SUPPLY_PADS, net_roles, power_name_kind
+    from list_nets import net_roles
     from routing_common import power_branch_ids
     roles = net_roles(pcb)
     poured = {z.net_id for z in pour_zones(pcb.zones) if not z.in_footprint}
-    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and roles.get(n.name, (None,))[0] == 'supply'
-            and len(n.pads) >= (3 if power_name_kind(n.name) else SUPPLY_PADS)}
+    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and len(n.pads) > 2 and roles.get(n.name, (None,))[0] == 'supply'}
     for s in pcb.segments:
         if s.net_id in laid and not getattr(s, 'graphic', False):
             laid[s.net_id].append(s)
