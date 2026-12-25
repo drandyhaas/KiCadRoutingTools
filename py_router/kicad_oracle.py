@@ -3558,11 +3558,15 @@ def oracle_reconnect(board_file: str, net_names, config,
                 # #1033: the NET's own requested width is a rung too -- a
                 # 0.3 power net used to land at 0.2 whenever 0.4 did not
                 # fit, below what it asked for. Same validated upgrade path.
+                # Up to that width a wider way is taken whatever it costs: it
+                # is what the net's current needs. Beyond it, only where it
+                # asks for no via and no length more (asks_no_more).
                 try:
                     _net_w = float(config.get_net_track_width(
                         net_id, config.layers[0]))
                 except Exception:                           # noqa: BLE001
                     _net_w = used_width
+                narrow = result
                 for w in sorted({0.2, 0.4, 0.8, round(_net_w, 4)}):
                     if w <= used_width:
                         continue
@@ -3591,10 +3595,13 @@ def oracle_reconnect(board_file: str, net_names, config,
                     # -- verify the wide route's real geometry and refuse the
                     # upgrade on any conflict (orangecrab RAM-via overlaps,
                     # crkbd edge band). Narrow validated copper always wins.
-                    from plane_region_connector import wide_route_clear
+                    from plane_region_connector import asks_no_more, wide_route_clear
                     if not wide_route_clear(
                             wider[0], w, pcb_data, net_id, rung_cfg,
                             board_edge_clearance=rung_cfg.board_edge_clearance):
+                        break
+                    if w > _net_w and not asks_no_more(
+                            wider, narrow, w - config.track_width, rung_cfg.grid_step):
                         break
                     result, used_width = wider, w
             if not result:

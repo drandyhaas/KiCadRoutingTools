@@ -11,6 +11,10 @@ back is closed by them but for one channel.
   2. Where the two halves come closest there is no way across. The strap must
      start where the short way does, not where the halves are nearest: from the
      48 points nearest that spot alone it ran 48 mm, the short way is 23.
+  3. The weld of a link KiCad still misses is laid as wide as it goes without
+     a via or a millimetre more than the narrow one. Between two tracks that
+     let 0.2 mm through and no more, the one for 0.8 mm went round them or
+     dived under. A net that is asked to carry 0.4 mm still goes round.
 
     python3 tests/test_joins_of_a_cut_pour.py
 """
@@ -87,6 +91,42 @@ def joins(pours, pads, tracks):
     return made, sum(math.dist(g['start'], g['end']) for g in segs), vias, out.getvalue()
 
 
+def weld_between(apart, asked=0.2):
+    """The oracle's weld of a 20 mm link on the back between two tracks of another net, `apart` to each side of it, for a
+    net asked to be `asked` mm wide: (its rows: a track's layer, width and ends, a via's place; what was said)."""
+    import test_oracle_links_repeatable as links
+    from kicad_parser import parse_kicad_pcb
+    from routing_config import GridRouteConfig
+    plain, of_net = links._board, GridRouteConfig.get_net_track_width
+
+    def board(path):
+        plain(path)
+        text = open(path, encoding='utf-8').read().rstrip()
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text[:-1] + ''.join(
+                f'  (segment (start 12 {20 + d}) (end 28 {20 + d}) (width 0.2) (layer "B.Cu") (net "B"))\n'
+                for d in (-apart, apart)) + ')\n')
+
+    def cli(path, *_a, **_k):
+        pcb = parse_kicad_pcb(path)
+        welded = sum(1 for g in pcb.segments if pcb.nets[g.net_id].name == 'A') > len(links.TRACKS)
+        return [] if welded else links.ANSWER_1[:1]
+    links._board, GridRouteConfig.get_net_track_width = board, lambda _self, _net, _layer: asked
+    try:
+        said, rows = links._run_oracle(cli, islands={})
+    finally:
+        links._board, GridRouteConfig.get_net_track_width = plain, of_net
+    return rows, said
+
+
+def mm_of(rows):
+    return sum(math.dist(r[2:4], r[4:6]) for r in rows if len(r) == 6)
+
+
+def widest(rows):
+    return max((r[1] for r in rows if len(r) == 6), default=0)
+
+
 def main():
     print('1. two straps end on one small piece')
     whole = [(0.5, 0.5), (39.5, 0.5), (39.5, 29.5), (0.5, 29.5)]
@@ -111,6 +151,15 @@ def main():
                  or (19 < x < 34 and 19.8 < y < 22.2)))
     ok('all three pieces are joined', made == 2 and 'FAILED' not in said, said[-600:])
     ok('by the short way', mm < 40, f'{mm:.1f} mm of strap')
+    print('3. the width is no reason for a detour')
+    rows, said = weld_between(0.45)
+    ok('past two tracks a wide weld does not fit between: straight on, narrow',
+       [r for r in rows if len(r) == 2] == [] and mm_of(rows) < 21 and widest(rows) < 0.4, f'{rows}\n{said[-900:]}')
+    rows, said = weld_between(3.0)
+    ok('past two it does fit between: as wide as it goes', mm_of(rows) < 21 and widest(rows) >= 0.8, f'{rows}')
+    rows, said = weld_between(0.45, asked=0.4)
+    ok('past the first two for a net of 0.4 mm: round them, at 0.4', min(r[1] for r in rows if len(r) == 6) >= 0.4,
+       f'{rows}\n{said[-900:]}')
     if FAILS:
         print(f'\n{len(FAILS)} FAILED: {FAILS}')
         sys.exit(1)

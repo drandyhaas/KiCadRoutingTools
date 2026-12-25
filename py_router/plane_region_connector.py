@@ -2098,6 +2098,24 @@ def join_width_ladder(min_w: float, max_w: float,
     return widths
 
 
+def asks_no_more(wider, narrow, extra_width: float, step: float) -> bool:
+    """Whether a way found for a strap `extra_width` wider, (points with their
+    layers, new vias), asks no more of the board than the narrow one: no more
+    vias, and no more length, to a `step` of the grid, than the narrow way's
+    own corners cost it. (Half the extra width farther out, a way is longer by
+    2 tan(t / 2) of that at a turn of t.) The width is an upgrade; a gap that
+    only the narrow strap fits through is no reason to go round it (20 mm
+    straight became 58 at 0.8 mm)."""
+    def asks(way):
+        points, vias = way
+        legs = [(math.dist(a[:2], b[:2]), math.atan2(b[1] - a[1], b[0] - a[0]))
+                for a, b in zip(points, points[1:]) if a[2] == b[2] and a[:2] != b[:2]]
+        turns = [abs(math.remainder(b - a, math.tau)) for (_m, a), (_n, b) in zip(legs, legs[1:])]
+        return len(vias), sum(mm for mm, _a in legs), sum(2 * math.tan(t / 2) for t in turns)
+    (vias, mm, _c), (vias0, mm0, corners) = asks(wider), asks(narrow)
+    return vias <= vias0 and mm <= mm0 + corners * extra_width / 2 + step + 1e-6
+
+
 def _try_route_between_regions(
     anchors_i: List[Tuple[float, float]],
     anchors_j: List[Tuple[float, float]],
@@ -2393,6 +2411,9 @@ def _try_route_between_regions(
                 if pcb_data is not None and net_id is not None and \
                         not wide_route_clear(wider[0], try_width, pcb_data,
                                              net_id, config):
+                    break
+                if not asks_no_more(wider, narrow_result, try_width - min_track_width,
+                                    config.grid_step):
                     break
                 result = wider
                 track_width = try_width
