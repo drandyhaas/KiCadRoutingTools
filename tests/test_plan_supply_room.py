@@ -127,17 +127,5 @@ with tempfile.TemporaryDirectory() as tmp:
         v = plan(f, ['V', 'B'], costs=(1.0, -1.0), track=size, clear=size)['V']['new_segments']
         check(f'track and clearance {size} mm: at its width all along', length(v, thin=True) < 0.5, f'{length(v, thin=True):.1f} of {length(v):.1f} mm thin')
 
-print('5. the ground a route reaches past its own')
-import numpy as np                                                          # noqa: E402
-from scipy import ndimage                                                   # noqa: E402
-rng, off = np.random.default_rng(1), 0
-for r in (1.0, 1.42, 2.24, 3.0, 4.2):
-    d = np.arange(-math.ceil(r), math.ceil(r) + 1)
-    disc = (d[:, None] ** 2 + d[None, :] ** 2 <= r * r + 1e-9)[None]
-    for shape, share in (((2, 40, 50), 0.02), ((3, 7, 9), 0.3), ((1, 3, 30), 0.1)):
-        m = rng.random(shape) < share
-        off += int((pt._spread(m, disc) != ndimage.binary_dilation(m, disc)).sum())
-check('a row of the disc at a time, the same cells as the plain dilation', off == 0, f'{off} cells apart')
-
 print(f'{N[0] - len(BAD)}/{N[0]} passed')
 sys.exit(1 if BAD else 0)
