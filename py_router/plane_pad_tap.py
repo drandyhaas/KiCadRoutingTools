@@ -2253,7 +2253,7 @@ def find_unconnected_plane_pads(
             # Each pad by its LAYER, off the checker's own components: a net's
             # pads can stand at one point on both faces. Told by x and y the
             # joined one was tapped for the open one, and `disconnected_pads`
-            # names a part's pads at one point once.
+            # names a part's pads joined at one point once.
             # (The main part is the largest of those it calls no pad of open.)
             _comps = _res.get('pad_components') or {}
             _named = {_comps.get(_d) for _d in (_res.get('disconnected_pads') or [])}
