@@ -85,7 +85,8 @@ congestion before the router starts:
                    single-ended; what its single-ended fallback laid for a
                    pair it could not couple is taken up, and the route step
                    routes those members with every other net
-  6. route         route.py over every net with the poured nets and rails as
+  6. route         route.py over every net with the poured nets, the grounds
+                   and every supply (list_nets.net_roles) as
                    power nets, a first pass that keeps signals off the ground
                    planes, an inner layer of supplies alone open to them at
                    SUPPLY_LAYER_COST,
@@ -154,7 +155,9 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              log. Steps the run adds (a fanout's next rung, a
                              re-fan, the pair re-route) appear as they start,
                              with the planned row they belong to as `parent`
-  AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last
+  AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last; its
+                             supplies with no pour in tracks narrower than
+                             asked of them (`thin_supplies`)
 """
 from __future__ import annotations
 
@@ -231,6 +234,14 @@ def _exact_ok(name):
     """A net name the tools' argparse accepts as an exact value: it may start
     with '-' only before a digit (cli_nets.pin_dash_digit_values)."""
     return not name.startswith('-') or bool(_DASH_DIGIT.match(name))
+
+
+def _exact_args(flag, names):
+    """FLAG and the exact NAMES it takes, as argparse reads them: one name
+    alone that it would take for an option goes in one word with the flag."""
+    if len(names) == 1 and not _exact_ok(names[0]):
+        return [f'{flag}={names[0]}']
+    return [flag, *names]
 
 
 def _glob(name):
@@ -685,12 +696,12 @@ def switch_node_nets(pcb):
     power_switch_nodes), the nets on the coils' other side but ground): they carry a supply's current, and no pattern finds
     them, the first by any name, the second where a filter stands before the net with the supply's."""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
-    from list_nets import power_name_kind
+    from list_nets import board_grounds
     from placement.emc_roles import power_switch_nodes
-    nodes = power_switch_nodes(pcb)
+    nodes, grounds = power_switch_nodes(pcb), board_grounds(pcb)
     near = [n['net'] for n in nodes]
     far = dict.fromkeys(pcb.nets[p.net_id].name for n in nodes for p in pcb.footprints[n['inductor']].pads if p.net_id)
-    return near, [n for n in far if n and n not in near and power_name_kind(n) != 'gnd']
+    return near, [n for n in far if n and n not in near and n not in grounds]
 
 
 def rail_width(a, name):
@@ -1049,7 +1060,7 @@ def pour_ground(ch, a, board, grade):
     pours there; no track, via or pour of the board changes. (the board to ship, its grade): with the ground, or BOARD
     as it was where the step failed or its board grades worse"""
     ch.cur = board
-    out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', '--net', a['grounds'][0]], 'ground', hold=True)
+    out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', *_exact_args('--net', a['grounds'][:1])], 'ground', hold=True)
     got = ch.grade(out) if out else None
     if not out:
         ch.end_step()
@@ -1258,7 +1269,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
     from list_nets import (read_design_rules, effective_floors,
-                           find_power_nets, find_differential_pairs,
+                           find_differential_pairs, net_roles, power_name_kind,
                            power_pin_parts, power_net_order, route_group_steps)
 
     pcb = parse_kicad_pcb(board)
@@ -1328,21 +1339,22 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         p, n = (pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n)
         pairs += [getattr(p, 'name', p), getattr(n, 'name', n)]
 
-    # Name-matched grounds and supplies, not find_power_nets' pad-count
-    # candidates: those include keyboard matrix rows and unconnected pins.
-    gnd, vcc, _cand = find_power_nets(pcb)
-    # A rail no pattern names (V+, /CM5_3V3, /M2_3v3) still carries power
-    # pins of two or more parts; power pins of one part are that part's own
-    # supply tap, an enable or a connector's misdeclared pins, and a diff
-    # pair is a pair whatever its pins say.
-    named = {n for n, _ in gnd + vcc} | set(pairs)
-    vcc = vcc + [(n.name, len(n.pads)) for n in pcb.nets.values()
-                 if n.name and n.name not in named
-                 and len(power_pin_parts(n)) >= 2]
+    # What each net is, by the one rule every step asks (list_nets.net_roles).
+    # No reference is a power net: it carries no current, and designers draw
+    # it as wide as a signal.
+    roles = net_roles(pcb)
     real = lambda t: t[1] >= 3 and not t[0].lower().startswith('unconnected-')
     # ties by name, never by board file order (#1755)
-    gnd = sorted(filter(real, gnd), key=power_net_order)
-    rails = sorted(filter(real, vcc), key=power_net_order)
+    gnd, supplies = (
+        sorted(filter(real, ((n.name, len(n.pads)) for n in pcb.nets.values()
+                             if roles.get(n.name, (None,))[0] == role)),
+               key=power_net_order) for role in ('ground', 'supply'))
+    # The rail poured BEFORE the routing is one the board file declares, by its
+    # name or by power pins on two parts; a supply only its parts tell gets its
+    # pour on the finished board (supply_blocks).
+    declared = {n.name for n in pcb.nets.values() if n.name
+                and (power_name_kind(n.name) == 'vcc' or len(power_pin_parts(n)) >= 2)}
+    rails = [t for t in supplies if t[0] in declared]
     census = fanout_census(pcb)
     planes = []                         # [(net, layer)]
     regions = []                        # the rails poured as regions of the rail layer
@@ -1358,15 +1370,16 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         else:
             planes.append((gnd[0][0], layers[-1]))
     # route_planes takes EXACT names: a name argparse cannot carry stays a
-    # power net (passed as a pattern) instead of a plane.
-    planes = [(n, l) for n, l in planes if _exact_ok(n)]
+    # power net (passed as a pattern) instead of a plane, but where it is the
+    # one name passed ('--nets=-BATT').
+    planes = [(n, l) for n, l in planes if _exact_ok(n) or len(planes) == 1]
     regions = [(n, l) for n, l in planes if n in regions]
     keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
                                if not z.in_footprint and z.net_name],
                       _board_area(pcb.board_info), regions=regions)
     plane_nets = list(dict.fromkeys(n for n, _ in planes))
-    power_nets = plane_nets + [n for n, _ in rails if n not in plane_nets]
-    power_nets += [n for n, _ in gnd[1:] if n not in power_nets]
+    power_nets = plane_nets + [n for n, _ in supplies if n not in plane_nets]
+    power_nets += [n for n, _ in gnd if n not in power_nets]
 
     if finish:
         # The board's own pours: their nets are power nets, and an INNER
@@ -1375,7 +1388,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         zones = [z for z in pour_zones(pcb.zones) if not z.in_footprint and z.net_name]
         planes = sorted({(z.net_name, z.layer) for z in zones})
         plane_nets = sorted({n for n, _ in planes})
-        power_nets = plane_nets + [n for n, _ in rails if n not in plane_nets]
+        power_nets = plane_nets + [n for n, _ in supplies if n not in plane_nets]
         power_nets += [n for n, _ in gnd if n not in power_nets]
     # (no power nets of the route steps: a search that knows such a net is wide does not know that it has to be short, and
     # leads it round other pads to keep it so)
@@ -1504,7 +1517,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 route_groups=route_group_steps(pcb, board),
                 # Why, for a reader (AUTOROUTE_PLAN, the plugin's tab): where
                 # the rules came from, why each part is fanned out or not,
-                # and the grounds and rails found by name and power pins.
+                # the grounds, and each supply with what tells it.
                 rules_source=(os.path.basename(rules['source']) if rules.get('source')
                               else None),
                 # the floors the board's .kicad_dru holds every net to, which
@@ -1512,7 +1525,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
                 custom_floors={k: list(v) for k, v in rule_floors.items()
                                if k in ('track', 'clearance', 'fanout_track')},
                 fanout_why=fanout_why, not_fanned=not_fanned,
-                grounds=[n for n, _ in gnd], rails=[n for n, _ in rails],
+                grounds=[n for n, _ in gnd], supplies={n: roles[n][1] for n, _ in supplies},
                 unselectable=unnamed, **extra)
 
 
@@ -1533,13 +1546,17 @@ _CONN_PROBE = (
     " if i.get('net_name')})))\n")
 
 
-def odd_angles(board, grid, given):
-    """How many tracks of BOARD longer than a step of GRID run at no multiple
-    of 45 degrees, those of the board GIVEN to the run left out."""
+def of_the_shipped(board, a, given):
+    """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks longer
+    than a step of the grid run at no multiple of 45 degrees, those of the board GIVEN to the run left out;
+    'thin_supplies': its supplies with no pour in tracks narrower than asked of them (rail_widths.thin_supplies)}"""
     from geometry_utils import odd_angle_tracks
     from kicad_parser import parse_kicad_pcb
+    from rail_widths import thin_supplies
     with contextlib.redirect_stdout(io.StringIO()):
-        return len(odd_angle_tracks(parse_kicad_pcb(board), grid, before=parse_kicad_pcb(given)))
+        pcb = parse_kicad_pcb(board)
+        return {'odd_angle_tracks': len(odd_angle_tracks(pcb, a['grid'], before=parse_kicad_pcb(given))),
+                'thin_supplies': thin_supplies(pcb, lambda name: rail_width(a, name), board)}
 
 
 def _recorded_clearance(board):
@@ -1855,7 +1872,7 @@ class Chain(ChainEvents):
         self.n += 1
         out = os.path.join(self.work, f'step{self.n:02d}_{tag}.kicad_pcb')
         argv = [sys.executable, '-u', '-X', 'utf8', TOOLS[kind]] + \
-            [a.replace('{IN}', self.cur).replace('{OUT}', out) for a in args]
+            [{'{IN}': self.cur, '{OUT}': out}.get(a, a) for a in args]     # (whole: a net may be called V_{IN})
         log = out[:-len('.kicad_pcb')] + '.log'
         ev = {'n': self.n, 'tag': tag, 'tool': kind, 'parent': parent,
               'cmd': [os.path.basename(TOOLS[kind])] + argv[5:], 'log': log,
@@ -2752,7 +2769,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     # 2. planes, first
     if a['planes']:
         out, _, _ = ch.run('planes', [
-            '{IN}', '{OUT}', '--nets', *[n for n, _ in a['planes']],
+            '{IN}', '{OUT}', *_exact_args('--nets', [n for n, _ in a['planes']]),
             '--plane-layers', *[l for _, l in a['planes']],
             *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),
@@ -3808,7 +3825,7 @@ def main():
     if summary['unlocked']:
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
               flush=True)
-    summary['odd_angle_tracks'] = odd_angles(out, a['grid'], src)
+    summary.update(of_the_shipped(out, a, src))
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     if grade:
@@ -3817,6 +3834,10 @@ def main():
               + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
                  f"(py_tools/check_orthonormal.py lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
+    if summary['thin_supplies']:
+        print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
+            f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"
+            for n, r in summary['thin_supplies'].items()), flush=True)
     print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
     return 0
 

@@ -96,7 +96,8 @@ from net_ordering import order_nets_mps, order_nets_inside_out, order_pin_joins_
 from routing_common import (
     setup_bga_exclusion_zones, resolve_net_ids, filter_already_routed,
     run_length_matching, sync_pcb_data_segments,
-    get_common_config_kwargs, warn_targets_outside_board
+    get_common_config_kwargs, warn_targets_outside_board,
+    power_branch_ids as _power_branch_ids,
 )
 import routing_defaults as defaults
 from keep_away import keep_away_entries   # #1146
@@ -1565,61 +1566,6 @@ def _shipped_skew_rows1798(in_run_rows, at_input, shipped):
               f"(#1798), not the {said[k]['skew_after_mm']:.4f} mm the "
               f"post-route cleanup's WARNING gave")
     return rows
-
-
-def _power_branch_ids(board, segments, power_names, input_file=None,
-                      memo=None):
-    """id()s of the power nets' segments that run only to pads carrying no
-    current (routing_common.branch_segment_ids over power_paths.
-    pads_without_current, read from ``board``'s parts and its records:
-    ``input_file``'s on the CLI, the live board's on the GUI). Measured on the
-    board the run ships, so it is the same on both fronts; set() when the
-    analysis cannot run.
-
-    ``memo`` (a dict): what a net's copper gave, kept by all of that copper as
-    it lies, for a second reading of the same board later in the run (a file
-    parsed again has new objects)."""
-    def _lies(x):
-        return (x.layer, x.start_x, x.start_y, x.end_x, x.end_y, x.width,
-                bool(getattr(x, 'graphic', False)))
-    try:
-        from power_paths import pads_without_current
-        from routing_common import branch_segment_ids
-        judged = pads_without_current(board, power_names, power_names,
-                                      input_file=input_file)
-        if not judged:
-            return set()
-        by_name = {n.name: nid for nid, n in board.nets.items()}
-        segs_by, vias_by, zones_by = {}, {}, {}
-        for s in segments:
-            segs_by.setdefault(s.net_id, []).append(s)
-        for v in board.vias:
-            vias_by.setdefault(v.net_id, []).append(v)
-        for z in getattr(board, 'zones', None) or ():
-            zones_by.setdefault(z.net_id, []).append(z)
-        out = set()
-        for name, nc in judged.items():
-            nid = by_name.get(name)
-            if nid is None or not segs_by.get(nid):
-                continue
-            key = None if memo is None else (
-                name, frozenset(nc), tuple(sorted(map(_lies, segs_by[nid]))),
-                tuple(sorted((v.x, v.y, v.size, tuple(v.layers or ()))
-                             for v in vias_by.get(nid, ()))))
-            if key is not None and key in memo:
-                out |= {id(s) for s in segs_by[nid] if _lies(s) in memo[key]}
-                continue
-            got = branch_segment_ids(
-                nid, segs_by[nid], vias_by.get(nid, ()),
-                board.nets[nid].pads, zones_by.get(nid, ()), set(nc),
-                copper_layers=board.board_info.copper_layers)
-            if key is not None:
-                memo[key] = {_lies(s) for s in segs_by[nid] if id(s) in got}
-            out |= got
-        return out
-    except Exception as _e:                                     # noqa: BLE001
-        print(f"  (power branch measurement skipped: {type(_e).__name__}: {_e})")
-        return set()
 
 
 def _write_model_copper(orig_seg_by_net, orig_via_by_net, rd):

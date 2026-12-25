@@ -384,7 +384,7 @@ def patches(pcb, board, at_least, via=None):
     from shapely.ops import unary_union
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
     from kicad_parser import is_immutable_copper, pour_zones
-    from list_nets import power_name_kind
+    from list_nets import board_grounds
     from paste_apertures import pad_on_copper_side
     from placement.emc_roles import power_switch_nodes
     from route_planes import _pad_copper_shape, _shape_geom
@@ -393,6 +393,7 @@ def patches(pcb, board, at_least, via=None):
     if not nodes or not pcb.board_info.board_bounds:
         return [], [], said
     ids, left = {n.name: i for i, n in pcb.nets.items()}, said['left']
+    grounds = board_grounds(pcb)
     pours = [z for z in pour_zones(pcb.zones) if z.net_id]
     drawn = {(s.net_id, s.layer) for s in pcb.segments if s.graphic}
     held = {c.net_id for c in [*pcb.segments, *pcb.vias] if is_immutable_copper(c)}
@@ -436,7 +437,7 @@ def patches(pcb, board, at_least, via=None):
         for far in pcb.footprints[node['inductor']].pads:
             net_id = far.net_id
             layer = next((l for l in faces if pad_on_copper_side(far, l)), None)
-            if net_id in at_nodes or not net_id or layer is None or far.pad_type == 'np_thru_hole' or net_id in held or power_name_kind(pcb.nets[net_id].name) == 'gnd' \
+            if net_id in at_nodes or not net_id or layer is None or far.pad_type == 'np_thru_hole' or net_id in held or pcb.nets[net_id].name in grounds \
                     or (net_id, layer) in drawn or any(z.net_id == net_id and z.layer == layer for z in pours):
                 continue
             pads = [p for p in output_pads(pcb, node['inductor'], net_id, layer, shape) if plain([p])]

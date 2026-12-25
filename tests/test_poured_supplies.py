@@ -3,13 +3,15 @@
 
 1. pour_bar: 17 pads on 4 layers, 10 on 6, 6 on 8; a stack between two takes the shallower one's, a deeper one the
    last; none on a board with no inner layer.
-2. On a synthetic board: a net with a capacitor to ground and as many pads as the stack asks is poured -- at the bar, not
-   one pad short of it, whatever the net is called; one with no capacitor to ground is not; a ground never; a net SKIP
+2. On a synthetic board: a supply (list_nets.net_roles, test_net_roles.py) with a capacitor to ground and as many pads as
+   the stack asks is poured -- at the bar, not one pad short of it, whatever the net is called; one with no capacitor to
+   ground is not, nor a net with one that is no supply (a reset's nine pads on eight layers); a ground never; a net SKIP
    names (poured already) not.
 3. References, never by the net's name: fed by a divider (a resistor to ground, one to a supply) is one, not with an
-   inductor on it (a regulator's output with its feedback divider and coil is a supply); half its chip pins reference
-   pins by function is one; a net CALLED a reference with neither is not. With no pin function in the file the plan says
-   whose reading rests on the resistors alone.
+   inductor on it (a regulator's output with its feedback divider and coil is a supply) nor with a resistor to a third
+   net (a supply with a bleed resistor and pull-ups); half its chip pins reference pins by function is one; a net CALLED
+   a reference with neither is not. With no pin function in the file the plan says whose reading rests on the resistors
+   alone.
 4. FlatGroups: pads in a clear row are one group; another net's pad between them splits it; pads on the two outer
    layers are not joined; pads further apart than a track is worth against a via are not. One or two groups: left to
    tracks and said so, three poured.
@@ -23,6 +25,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
+import list_nets                                              # noqa: E402
 import poured_supplies as PS                                  # noqa: E402
 
 FAILS = []
@@ -44,12 +47,12 @@ class B:
         return self.nets.setdefault(name, len(self.nets) + 1)
 
     def part(self, ref, x, y, pads, back=False, size=0.4):
-        """PADS: [(dx, dy, net, pin function or None)]"""
+        """PADS: [(dx, dy, net, pin function or None[, pin type])]"""
         layer = 'B' if back else 'F'
         rows = [f'(footprint "t:p" (layer "{layer}.Cu") (uuid "{ref}") (at {x} {y}) (property "Reference" "{ref}" (at 0 0 0) '
                 f'(layer "{layer}.SilkS") (uuid "{ref}-r"))']
-        for i, (dx, dy, net, fn) in enumerate(pads, 1):
-            f_ = f' (pinfunction "{fn}")' if fn else ''
+        for i, (dx, dy, net, fn, *typ) in enumerate(pads, 1):
+            f_ = (f' (pinfunction "{fn}")' if fn else '') + ''.join(f' (pintype "{t}")' for t in typ)
             rows.append(f'(pad "{i}" smd rect (at {dx} {dy}) (size {size} {size}) (layers "{layer}.Cu") '
                         f'(net {self.net(net)} "{net}"){f_} (uuid "{ref}-{i}"))')
         self.parts.append('\n'.join(rows) + ')')
@@ -91,7 +94,8 @@ def t_supply(tmp):
     print('2. which nets')
     b = B(inner=4)
     _loads(b, 'RAIL', 10, 3, 3)
-    _loads(b, 'SHORT', 9, 3, 23)
+    _loads(b, 'SHORT', 9, 3, 23, fn='VDD')
+    _loads(b, 'BUTTON', 9, 3, 33)
     _loads(b, 'DATA', 12, 3, 43, cap=False)
     _loads(b, 'N17', 11, 3, 63, fn='VDD')
     _loads(b, 'GND', 12, 5, 83, cap=False)
@@ -100,7 +104,9 @@ def t_supply(tmp):
     expect(got == ['N17', 'RAIL'], f'at the bar with a capacitor to ground, the largest first, whatever its name ({got})')
     expect(said['bar'] == 10 and PS.poured_supplies(pcb, 6, 0.1, 0.1, skip={'N17'})[0] == ['RAIL'], 'a net poured already is skipped')
     expect(PS.poured_supplies(pcb, 4, 0.1, 0.1)[0] == [], 'on 4 layers neither has the pads')
-    expect(PS.poured_supplies(pcb, 8, 0.1, 0.1)[0] == ['N17', 'RAIL', 'SHORT'], 'on 8 the third has')
+    b.inner = 6
+    expect(PS.poured_supplies(b.parse(tmp), 8, 0.1, 0.1)[0] == ['N17', 'RAIL', 'SHORT'],
+           'on 8 the third has, not the net of as many pads with a capacitor and nothing else of a supply')
     expect(PS.poured_supplies(pcb, 2, 0.1, 0.1) == ([], dict(bar=None, references={}, flat={}, unread=[])), 'none on 2')
     expect(said['unread'] == ['RAIL'], f"the one whose chips carry no pin function is named ({said['unread']})")
 
@@ -116,17 +122,22 @@ def t_reference(tmp):
     b.part('R3', 13, 38, [(0, 0, 'OUT', None), (1, 0, 'GND', None)])
     b.part('R4', 18, 38, [(0, 0, 'OUT', None), (1, 0, 'RAIL', None)])
     b.part('L1', 23, 38, [(0, 0, 'OUT', None), (1, 0, 'SW', None)])
+    _loads(b, 'BLED', 10, 3, 53)
+    b.part('R5', 28, 38, [(0, 0, 'BLED', None), (1, 0, 'GND', None)])
+    b.part('R6', 33, 38, [(0, 0, 'BLED', None), (1, 0, 'RAIL', None)])
+    b.part('R7', 43, 38, [(0, 0, 'BLED', None), (1, 0, 'DATA', None)])
     _loads(b, 'PINS', 10, 3, 63, fn='DRAM_VREF_CA')
     _loads(b, 'VREF_BY_NAME', 10, 3, 83, fn='VDD')
     got, said = PS.poured_supplies(b.parse(tmp), 6, 0.1, 0.1)
     expect(said['references'] == {'HALF': 'fed by a divider', 'PINS': 'its chip pins are reference pins'},
            f"a divider's net and one on reference pins ({said['references']})")
     expect('OUT' in got, 'not one with an inductor on it')
+    expect('BLED' in got, 'not one with a resistor to a third net, which it feeds')
     expect('VREF_BY_NAME' in got, "not one for the net's own name")
     text = '\n'.join(PS.supplies_lines(got, said))
     expect('references, left to tracks: HALF' in text and 'no pin function in the file' in text, 'the plan says both')
     for fn, want in (('VREFDQ', True), ('REFOUT', True), ('AREF', True), ('DDR_VREF0_502', True), ('PREF', False), ('VDD', False)):
-        expect(bool(PS._REF_FN.search(fn)) == want, f"pin function {fn}: {'a reference' if want else 'none'}")
+        expect(bool(list_nets._REF_FN.search(fn)) == want, f"pin function {fn}: {'a reference' if want else 'none'}")
 
 
 def t_groups(tmp):

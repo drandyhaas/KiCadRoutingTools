@@ -117,8 +117,8 @@ def printed_antennas(pcb):
     from collections import defaultdict
     from shapely.geometry import LineString, Polygon, box
     from shapely.ops import unary_union
-    from list_nets import power_name_kind
-    drawn, found = defaultdict(list), []
+    from list_nets import board_grounds
+    drawn, found, grounds = defaultdict(list), [], board_grounds(pcb)
     for s in pcb.segments:
         if s.graphic and s.owner_ref:
             # (the stroke as drawn: a fill without one is modelled as wide as a track)
@@ -134,7 +134,7 @@ def printed_antennas(pcb):
     for i, pads in pcb.pads_by_net.items():
         for p in pads:
             if p.shape == 'custom' and p.polygons and max(p.size_x, p.size_y) >= ANTENNA_REACH \
-                    and not (i in pcb.nets and power_name_kind(pcb.nets[i].name) == 'gnd'):
+                    and not (i in pcb.nets and pcb.nets[i].name in grounds):
                 half = min(p.anchor_size or (0.1, 0.1)) / 2
                 found.append((unary_union([Polygon(q).buffer(0) for q in p.polygons if len(q) > 2]), at(p, half, half)))
     return [g.convex_hull for g, start in found if not g.is_empty and g.area <= ANTENNA_FILLS * g.convex_hull.area

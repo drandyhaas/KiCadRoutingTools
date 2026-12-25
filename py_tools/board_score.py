@@ -1662,16 +1662,6 @@ def score_length(board: str, groups_file: str, *, include_lengths=False) -> dict
 
 
 
-def _pad_neck_zone_mm() -> float:
-    """Length of the router's pad-entry zone: the stretch of a power route at
-    each pad end that may run at the pad's own width (#1318)."""
-    try:
-        from routing_config import GridRouteConfig
-        return float(GridRouteConfig.__dataclass_fields__['neckdown_length'].default)
-    except Exception:                                           # noqa: BLE001
-        return 2.5
-
-
 def score_net_widths(board: str, spec_file: str) -> dict:
     """Per-net REQUIRED widths -- the gap `undersized` structurally cannot see.
 
@@ -1718,6 +1708,7 @@ def score_net_widths(board: str, spec_file: str) -> dict:
     import math
     from collections import defaultdict
     from kicad_parser import parse_kicad_pcb
+    from rail_widths import pad_neck_mm, pad_neck_zone_mm
 
     want = {}
     if spec_file:
@@ -1757,22 +1748,10 @@ def score_net_widths(board: str, spec_file: str) -> dict:
         mm = recorded.get(name)
         return (mm, False) if mm is not None else (None, False)
 
-    zone = _pad_neck_zone_mm()
+    zone = pad_neck_zone_mm()
     pads_of = defaultdict(list)
     for n_id, name in by_id.items():
-        for pad in pcb.pads_by_net.get(n_id, ()) or ():
-            pads_of[name].append((pad.global_x, pad.global_y,
-                                  min(pad.size_x, pad.size_y),
-                                  max(pad.size_x, pad.size_y)))
-
-    def neck_length(name, seg, req):
-        """The LENGTH of `seg` that lies in a pad-entry zone of a qualifying
-        own-net pad -- only that much is a neck; the rest of the segment is
-        not excused by touching the zone at one end."""
-        spans = [_segment_span_in_disc(seg, px, py, zone + long_ / 2.0)
-                 for px, py, short, long_ in pads_of.get(name, ())
-                 if short < req - 1e-9 and seg.width >= short - 1e-3]
-        return _union_length(s for s in spans if s)
+        pads_of[name] += pcb.pads_by_net.get(n_id, ()) or ()
 
     # A recorded request is for the current: copper that runs only to pads
     # carrying none (a sense input, a divider, a pull-up -- the route step's
@@ -1818,7 +1797,7 @@ def score_net_widths(board: str, spec_file: str) -> dict:
             if not graded and id(seg) in branch:
                 continue
             if w < float(req) - 1e-9:
-                neck = min(L, neck_length(name, seg, float(req)))
+                neck = min(L, pad_neck_mm(seg, pads_of[name], float(req), zone))
                 excused += neck
                 if L - neck > 1e-6:
                     under.append((w, L - neck))
@@ -1854,42 +1833,6 @@ def score_net_widths(board: str, spec_file: str) -> dict:
                             'in requested_under, not graded)'), **extra)
     return {'ran': True, 'count': failures, 'nets': detail,
             'patterns_matching_no_routed_net': unmatched, **extra}
-
-
-def _segment_span_in_disc(seg, cx, cy, r):
-    """(start, end) distances along `seg` of its part inside the disc of
-    radius `r` around (cx, cy), or None when no part of it is."""
-    import math
-    dx, dy = seg.end_x - seg.start_x, seg.end_y - seg.start_y
-    fx, fy = seg.start_x - cx, seg.start_y - cy
-    a = dx * dx + dy * dy
-    c = fx * fx + fy * fy - r * r
-    if a <= 0:
-        return (0.0, 0.0) if c <= 0 else None
-    b = 2.0 * (fx * dx + fy * dy)
-    disc = b * b - 4.0 * a * c
-    if disc < 0:
-        return None
-    root = math.sqrt(disc)
-    f0 = max(0.0, (-b - root) / (2.0 * a))
-    f1 = min(1.0, (-b + root) / (2.0 * a))
-    if f1 <= f0:
-        return None
-    L = math.sqrt(a)
-    return (f0 * L, f1 * L)
-
-
-def _union_length(spans) -> float:
-    """Total length covered by (start, end) intervals, overlaps counted once."""
-    total, end = 0.0, None
-    for a, b in sorted(spans):
-        if end is None or a > end:
-            total += b - a
-            end = b
-        elif b > end:
-            total += b - end
-            end = b
-    return total
 
 
 def _floors(board: str, sizes: dict) -> dict:
