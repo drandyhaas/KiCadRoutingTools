@@ -24,7 +24,8 @@ import ai_backend  # noqa: E402
 import placement_run  # noqa: E402
 from placement_run import (  # noqa: E402
     PLACEMENT_ALLOWED_TOOLS, PLACEMENT_RESULT_SCHEMA, PLACEMENT_SKILL_MODES,
-    PLACEMENT_SKILLS, RUN_MARKER, RUNS_DIRNAME, active_candidates,
+    PLACEMENT_SKILLS, PLACEMENT_SUPPORTED_BACKENDS, RUN_MARKER, RUNS_DIRNAME,
+    active_candidates,
     build_placement_instructions, build_placement_prompt, create_workdir,
     derive_stage, format_prune_note, list_board_artifacts, mark_kept,
     newest_run_board, newest_stable_board, parse_placement_result,
@@ -379,6 +380,9 @@ check("both tab modes run plan-pcb-placement",
 check("tab modes map to the skill's place / full modes",
       PLACEMENT_SKILL_MODES == {"place": "place", "place_route": "full"},
       str(PLACEMENT_SKILL_MODES))
+check("write-capable placement backends",
+      PLACEMENT_SUPPORTED_BACKENDS == ("claude", "codex", "agy"),
+      str(PLACEMENT_SUPPORTED_BACKENDS))
 _board_fwd = os.path.abspath(staged).replace("\\", "/")
 prompt = build_placement_prompt(ai_backend.BACKENDS["claude"], wk, staged, "place")
 check("place prompt is /plan-pcb-placement place <board>",
@@ -389,6 +393,12 @@ prompt_pr = build_placement_prompt(ai_backend.BACKENDS["claude"], wk, staged,
 check("place_route prompt is /plan-pcb-placement full <board>",
       prompt_pr.startswith(f"/plan-pcb-placement full {_board_fwd}"),
       prompt_pr[:120])
+for _backend_id in ("codex", "agy"):
+    _prompt = build_placement_prompt(
+        ai_backend.BACKENDS[_backend_id], wk, staged, "place")
+    check(f"{_backend_id} prompt names the placement skill file",
+          ".claude/skills/plan-pcb-placement/SKILL.md" in _prompt,
+          _prompt[:160])
 
 # ------------------------------------------------------------------- RESULT
 
