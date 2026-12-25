@@ -1748,8 +1748,12 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
     which tracks the pour has made redundant. Same plumbing and scope as
     _late_strict_collapse1063: the written file on the CLI, the write model on
     the GUI; the run's nets plus every net whose copper it changed; only the
-    copper this run laid (input copper is told from it by VALUE,
-    input_signature), never locked or sense-held copper. A via the removal
+    copper this run laid, never locked or sense-held copper. Input copper is
+    told from it by the line it lies on (input_signature,
+    improvement_gate.tracks_along), whatever pieces it is in by now: a tie
+    that an earlier step laid from a ball to its via, two of its pieces joined
+    into one on the way, was taken for this run's and removed, and a later
+    step cut the pour that had carried the ball since. A via the removal
     leaves dangling is the dangling-via sweep's, which runs after it.
     ``clearances_by_name`` ({net name: class clearance}) carves the fill the
     removal is held to at each foreign item's class, as KiCad refills, and
@@ -1766,8 +1770,7 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
     its routes cross the pour where a pruned track kept the way shut.
     Returns the number of segments removed."""
     import copy as _copy
-    from collections import Counter
-    from improvement_gate import copper_signature, copper_item_key
+    from improvement_gate import copper_signature, tracks_along
     from pcb_modification import prune_pour_redundant_tracks
     try:
         rd = None
@@ -1811,27 +1814,13 @@ def _late_pour_redundant_prune(pcb_data, output_file, return_results,
                   f"{', ...' if len(still_open) > 6 else ''}), which a later "
                   f"step routes across the pour")
             return 0
-        left = {n: Counter(c) for n, c in (input_signature or {}).items()}
+        given = tracks_along(board.segments, input_signature, name_of.get)
         # The finalize's copper ties a pad or a piece of pour the fill was
         # read as cut off (a pad on a pinched fill island): no reading of the
         # fill here takes it back.
-        spare = {n: Counter(c) for n, c in (finalize_laid or {}).items()}
-        owned = set()
-        spared = 0
-        for s in board.segments:
-            nm = name_of.get(s.net_id)
-            c = left.get(nm)
-            k = copper_item_key(s)
-            if c and c[k] > 0:
-                c[k] -= 1                   # input copper
-                continue
-            f = spare.get(nm)
-            if f and f[k] > 0:
-                f[k] -= 1                   # the finalize's
-                if s.net_id in scope:
-                    spared += 1
-                continue
-            owned.add(id(s))
+        spare = tracks_along(board.segments, finalize_laid, name_of.get) - given
+        spared = sum(1 for s in board.segments if id(s) in spare and s.net_id in scope)
+        owned = {id(s) for s in board.segments} - given - spare
         nc = None
         if clearances_by_name:
             nc = {nid: clearances_by_name[nm] for nid, nm in name_of.items()
