@@ -3217,6 +3217,16 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         print(f"  {YELLOW}Hybrid escape: {len(_hyb)} pair(s) routed as a coupled middle "
               f"+ point-to-point terminal legs (terminals NOT coupled): "
               f"{', '.join(_hyb)} — JSON_SUMMARY.pair_reports[].coupled_terminals{RESET}")
+    # Nets still to be routed that a pair of this run cut apart for good, no
+    # other way left to the pair (ways_on.leave_ways_on): no later step joins
+    # them, whatever it takes up.
+    from ways_on import nets_cut_apart
+    cut_apart = nets_cut_apart(state)
+    if cut_apart:
+        print(f"  {RED}Cut apart:     {len(cut_apart)} net(s) still to be routed that no later "
+              f"step can join, past a pair with no better way: "
+              + '; '.join(f"{n} by {c['by']} ({c['why']})" for n, c in sorted(cut_apart.items()))
+              + f" — JSON_SUMMARY.nets_cut_apart{RESET}")
     # Companion GND return vias the shipped routes could not place (no site
     # clears the pair's own copper, or a drill rule) -- each was named when
     # it was dropped; the total is here and in JSON_SUMMARY.
@@ -3277,6 +3287,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # coupled count (which by design still includes a partial pair whose
         # trunk is coupled and whose peeled terminals close later).
         'member_incomplete_pairs': _member_incomplete,
+        # {net: {'by', 'why'}}: nets no later step can join, cut apart by a
+        # pair of this run that had no better way (ways_on)
+        'nets_cut_apart': cut_apart,
         # #1303: routed, but the shipped copper is not coupled (pair_reports[]
         # outcome 'uncoupled', its `copper` record says what does ship).
         'uncoupled_diff_pairs': sorted(uncoupled_diff_pairs),

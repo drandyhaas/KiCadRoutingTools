@@ -274,6 +274,60 @@ def field_via_moves(fvias, pcb, txt):
     return out
 
 
+def stand_clear(out, path, log=print):
+    """A VIA OF NO BUS'S NET that stands in a bus's lane on the merged board `out` (`path`: its conflicts) moved clear of
+    it: by what it lacks, a quarter of its size at most, to a place clear of everything there, its net joined as before
+    (pcb_modification.nudge_grazing_vias, the router's pass for such a via). One with no such place stays, named. A bus
+    gives a crowded lane end its room by moving a supply's via on its own board (field_via_moves), and the buses still
+    planning lay their lanes round the place it left: two lanes of two buses came 0.03 and 0.05 mm inside the rule of
+    one such via, the group was laid again a rung down for it, and the step reached its hour with no board. Returns the
+    number moved"""
+    import make_bench as mb
+    import ship_vias
+    from coherent_nets import net_keys
+    from kicad_parser import is_immutable_copper, parse_kicad_pcb
+    from list_nets import net_clearance_map_by_id
+    from pcb_modification import nudge_grazing_vias
+    conf = json.load(open(path))
+    at_ = {n_: c_['at'] for c_ in conf if 'via' in c_['type'] and c_['at'] and bool(c_['bus1']) != bool(c_['bus2'])
+           for n_ in [c_['net2'] if c_['bus1'] else c_['net1']]}
+    if not at_:
+        return 0
+    graded = json.load(open(path[:-len('.json')] + '.drc.json'))['graded_at']
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(out)
+        keys = net_keys(pcb)
+        near = {}
+        for v in pcb.vias:
+            net = pcb.nets[v.net_id].name if v.net_id in pcb.nets else None
+            xy = at_.get(keys.get(net, net))
+            if xy and not is_immutable_copper(v) and math.hypot(v.x - xy[0], v.y - xy[1]) <= v.size:
+                near[id(v)] = (v, net, v.x, v.y)
+        nudge_grazing_vias([], pcb, {v.net_id for v, *_ in near.values()}, clearance=graded['clearance'],
+                           hole_to_hole=graded['hole_to_hole_clearance'], allowed_via_ids=set(near),
+                           max_shift=max((v.size for v, *_ in near.values()), default=0.0) / 4,
+                           net_clearances=net_clearance_map_by_id(out, {i: n.name for i, n in pcb.nets.items()}),
+                           board_edge_clearance=graded['board_edge_clearance'])
+    moved = [(v, net, math.hypot(v.x - x, v.y - y)) for v, net, x, y in near.values() if (v.x, v.y) != (x, y)]
+    if not moved:
+        return 0
+    txt, add = open(out, encoding='utf-8').read(), []
+    for v, _net, _d in moved:
+        def take(blk, v=v):
+            if f'(uuid "{v.uuid}")' not in blk:
+                return False
+            add.append(re.sub(r'\(at [-\d.]+ [-\d.]+\)', f'(at {v.x:.6f} {v.y:.6f})', blk, count=1))
+            return True
+        txt = mb.walk_blocks(txt, 'via', take)
+    end = txt.rstrip().rfind(')')
+    with open(out, 'w', encoding='utf-8') as f:
+        f.write(txt[:end].rstrip() + '\n' + ''.join(f'\t{b_}\n' for b_ in add) + txt[end:])
+    ship_vias.stamp(out, 'the merged board', log)       # (one moved under a pad of its own net declared filled and capped)
+    log('  the merged board: moved clear of the lanes beside it: '
+        + ', '.join(f'a {net} via ({d:.3f} mm)' for _v, net, d in moved))
+    return len(moved)
+
+
 def conflicts(out, bus_of, path, log=print):
     """The merged board's DRC (check_drc at its project's floor) read for violations between two buses' nets, or a
     bus's and another net's, written to `path` [{type, net1, bus1, net2, bus2, layer, at}]; their number, or None when
@@ -734,6 +788,8 @@ def route_on_field(board, field, out, buses, k=None, inproc=False, log=print, js
     if have:
         bus_of = merge(out, have, log=log, field=field)
         n_conf = conflicts(out, bus_of, os.path.join(work, 'conflicts.json'), log=log)
+        if n_conf and stand_clear(out, os.path.join(work, 'conflicts.json'), log=log):
+            n_conf = conflicts(out, bus_of, os.path.join(work, 'conflicts.json'), log=log)
         if n_conf:
             # (a bus's net meeting another net there: the other net given back, for the chain -- give_back)
             given = give_back(out, board, os.path.join(work, 'conflicts.json'), log=log, order=ordr)

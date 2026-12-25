@@ -9,7 +9,7 @@ two rows of vias, no pair. So the chain took such a pair's escapes up and fanned
 the array's corner often had no room left for it either.
 
 A TOOTH is a pair's way out of the array, laid as a pair: both legs on one copper layer, from the field's dog-bones (a
-VIA tooth: the vias kept) or from the balls themselves on their own layer (a PAD tooth: the pair's own escape copper
+VIA tooth: the vias kept, the ways on past them taken up) or from the balls themselves on their own layer (a PAD tooth: the pair's own escape copper
 taken up), each leg a straight run, a 45-degree jog onto its line and a straight run out (the leg behind the other,
 in the way out, steps aside round the front leg's via or ball), the two legs side by side at the pair step's own
 spacing past the array's last row, pointing out, with the pair step's own setback clear in front of them -- where the
@@ -29,8 +29,8 @@ shorter way to the far pads.
 THE OPTIONS of a pair, over those faces, both kinds, every copper layer both its starts reach, both
 hands (which leg stands on which side) and the lines the pair may run on: each one legal against the board's copper at
 check_drc's own pairwise clearance (the config's class map and .kicad_dru layer rules). An option that comes within
-clearance of ANOTHER tooth pair's escape copper needs that pair to take a pad tooth (its escape taken up): an inner
-pair's way out on a layer below is often the column its outer neighbour leaves free by not using vias. Any other copper
+clearance of ANOTHER tooth pair's escape copper needs that pair to take a pad tooth (its escape taken up) -- of its way
+on past a via, any tooth (`way_on`) --: an inner pair's way out on a layer below is often the column its outer neighbour leaves free by not using vias. Any other copper
 in the way refuses the option, and is named.
 
 THE CHOICE, per board: one small exact model (CP-SAT): at most one option a pair, no two options' copper or launch room
@@ -38,8 +38,12 @@ in each other's way, every dependency held; the most pairs with a tooth, then th
 far end's, when the tooth's layer is not the far pads'), then the hand that meets the far pads' order, then a layer no
 pour covers, then the shortest (the tooth and the way left from its tips to the far pads).
 
-NO FIT: a pair with no option, or none the model can choose, keeps the field's escapes, and the chain's re-fan takes it
-as before. It is named with what refused it first, so each miss says which kind of option would have fitted.
+THE FIELD'S OWN PAIRS: a pair with no tooth whose two escapes, as the one search laid them (one_leaving), end side by side
+on one layer leaves the array as a pair already: it is recorded with the teeth (kind 'field'), nothing laid, and the
+chain leaves its escapes alone (`leave_together`).
+
+NO FIT: any other pair with no option, or none the model can choose, keeps the field's escapes, and the chain's re-fan
+takes it as before. It is named with what refused it first, so each miss says which kind of option would have fitted.
 
 NOBODY SHUT IN: a ball let out flat, its track ending past the array's last row with no via, is another net's way out: a tooth whose legs come together
 over it, or that with another tooth leaves it no way on to a place for a via, is no option (WaysOut).
@@ -137,7 +141,9 @@ class Item:
 
 
 class Copper:
-    """The board's tracks, vias and pads in BOX, in an index; each with the tooth pair (owner) whose escape it is"""
+    """The board's tracks, vias and pads in BOX, in an index; each with its owner: (the tooth pair whose escape it is,
+    'on' for the way on past a leg's via, which goes with any tooth of the pair, else 'bone', which goes with a tooth from
+    the balls alone)"""
 
     def __init__(self, pcb, box, owners):
         import shapely
@@ -204,8 +210,9 @@ class Checker:
 
     def hits(self, segs, own, kind):
         """(fixed, owners) for SEGS (one net's, one layer's): the first copper in their way no tooth takes away -- its
-        label -- or None, and the tooth pairs whose escape copper is in their way. OWN: the pair they are a tooth of:
-        its own escape is no obstacle to a PAD tooth (taken up), and one to a VIA tooth (kept)"""
+        label -- or None, and the owners of the escape copper of other tooth pairs in their way. OWN: the pair they are a
+        tooth of: its own escape is no obstacle to a PAD tooth (taken up); to a VIA tooth its balls' tracks and vias are
+        (kept), the ways on past them are not"""
         from check_drc import check_via_segment_overlap, check_pad_segment_overlap
         owners = set()
         for s in segs:
@@ -214,7 +221,7 @@ class Checker:
             for it in self.copper.near(_box([s], s.width / 2 + self.reach)):
                 if it.net == s.net_id and it.kind != 'pad':
                     continue
-                if it.owner is not None and it.owner == own and kind == 'pad':
+                if it.owner is not None and it.owner[0] == own and (kind == 'pad' or it.owner[1] == 'on'):
                     continue
                 o = it.obj
                 if it.kind == 'seg':
@@ -233,7 +240,7 @@ class Checker:
                                                         self.layers, 0.0)[0]
                 if not hit:
                     continue
-                if it.owner is not None and it.owner != own:
+                if it.owner is not None and it.owner[0] != own:
                     owners.add(it.owner)
                     continue
                 return self.label(it), owners
@@ -320,6 +327,28 @@ def escape_of(pcb, pad):
     return [s for s in segs if id(s) in got_s], [v for v in vias if id(v) in got_v]
 
 
+def way_on(segs, vias, ball, via):
+    """(tracks, vias) of BALL's escape (escape_of) past VIA, the one a tooth starts from: what no way from the ball comes to but
+    through it. The search lets a served ball's net run on from its via to the array's edge; a tooth is that way on, drawn
+    beside its mate's, and the two together leave the leg with two ends"""
+    here, todo = set(), []
+    at_via = lambda x, y: math.hypot(x - via.x, y - via.y) <= via.size / 2 + 1e-3        # noqa: E731
+    on_ball = lambda x, y: abs(x - ball.global_x) <= ball.size_x / 2 + 1e-3 and abs(y - ball.global_y) <= ball.size_y / 2 + 1e-3       # noqa: E731
+    ends = lambda s: ((s.start_x, s.start_y), (s.end_x, s.end_y))        # noqa: E731
+    for s in segs:
+        if (s.layer in ball.layers or '*.Cu' in ball.layers) and any(on_ball(*q) for q in ends(s)):
+            here.add(id(s))
+            todo.append(s)
+    while todo:
+        o = todo.pop()
+        for q in ends(o):
+            for s in segs if not at_via(*q) else ():
+                if id(s) not in here and s.layer == o.layer and any(math.hypot(q[0] - x, q[1] - y) <= 1e-3 for x, y in ends(s)):
+                    here.add(id(s))
+                    todo.append(s)
+    return [s for s in segs if id(s) not in here], [v for v in vias if v is not via]
+
+
 class WaysOut:
     """THE OTHER NETS' WAYS OUT OF ARRAY REF THAT END ON THEIR OWN LAYER, with no via: each has to stay one a track can go on from, to a place for a via
     (round_room.On). A tooth's legs stand apart in the array and come together past it: over whatever ends between them. `own`: the tooth pairs' nets"""
@@ -363,6 +392,27 @@ class WaysOut:
             if self.on(e).on() and not self.on(e, but).on([(s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer) for s in segs if s.net_id != e[0]]):
                 return e[0]
         return None
+
+
+def leave_together(pcb, bp, bn, pitch):
+    """(layer, [P's end, N's]) where the escapes of a pair's balls `bp` and `bn`, as the field has them, end side by side: each in one place, a
+    track's end that no other copper of its net meets and no pad of it (such a leg goes nowhere from there: it is joined), both on one layer and
+    nearer each other than two balls of the array (`pitch`) stand; None"""
+    tips = []
+    for ball in (bp, bn):
+        segs, vias = escape_of(pcb, ball)
+        ends = [(s.layer, x, y) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+        free = [e for e in ends if sum(o[0] == e[0] and math.hypot(o[1] - e[1], o[2] - e[2]) <= 1e-3 for o in ends) == 1
+                and not any(math.hypot(v.x - e[1], v.y - e[2]) <= v.size / 2 for v in vias)
+                and not (abs(e[1] - ball.global_x) <= ball.size_x / 2 + 1e-3 and abs(e[2] - ball.global_y) <= ball.size_y / 2 + 1e-3)]
+        if len(free) != 1 or any(q is not ball and abs(free[0][1] - q.global_x) <= q.size_x / 2 + 1e-3 and abs(free[0][2] - q.global_y) <= q.size_y / 2 + 1e-3
+                                 for q in pcb.nets[ball.net_id].pads):
+            return None
+        tips.append(free[0])
+    (La, xa, ya), (Lb, xb, yb) = tips
+    if La != Lb or math.hypot(xa - xb, ya - yb) >= pitch - 1e-6:
+        return None
+    return La, [[round(xa, 4), round(ya, 4)], [round(xb, 4), round(yb, 4)]]
 
 
 def far_pads(pcb, p_net, n_net, ref):
@@ -672,10 +722,10 @@ def choose(options, units, clashes, banned=()):
     for o in options:
         if o.idx not in x:
             continue
-        for q in o.owners:
-            pads = [x[p.idx] for p in by_unit.get(q, ()) if p.kind == 'pad']
-            if pads:
-                m.Add(x[o.idx] <= sum(pads))
+        for q, part in o.owners:
+            takes = [x[p.idx] for p in by_unit.get(q, ()) if part == 'on' or p.kind == 'pad']
+            if takes:
+                m.Add(x[o.idx] <= sum(takes))
             else:
                 m.Add(x[o.idx] == 0)
     m.Maximize(sum(x[o.idx] * (_TOOTH - o.cost) for o in options if o.idx in x))
@@ -810,7 +860,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
             at[ref] = (w2, cfg_ref)
     grids = {r: analyze_bga_grid(pcb.footprints[r]) for r in arrays}
     # each unit's escape copper, its starts, its far end
-    owners, starts, escapes, fars, skip = {}, {}, {}, {}, {}
+    owners, starts, escapes, onward, fars, skip = {}, {}, {}, {}, {}, {}
     for u in units:
         ref, pn, nn = u
         bp = next(q for q in by[pn].pads if q.component_ref == ref)
@@ -829,7 +879,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         es2, ev2 = escape_of(pcb, bn)
         escapes[u] = (es + es2, ev + ev2)
         for o in es + es2 + ev + ev2:
-            owners[id(o)] = u
+            owners[id(o)] = u, 'bone'
         st = {'balls': ((bp.global_x, bp.global_y), (bn.global_x, bn.global_y))}
         kl = [l for l in pad_copper_layers(bp, layers) if l in pad_copper_layers(bn, layers)]
         if kl:
@@ -840,6 +890,12 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
             # the leg's dog-bone: the via of its escape nearest its ball
             return min(vs, key=lambda v: math.hypot(v.x - ball.global_x, v.y - ball.global_y)) if vs else None
         vp, vn = own_via(bp, ev), own_via(bn, ev2)
+        onward[u] = [], []
+        for ball, segs_, vias_, via_ in ((bp, es, ev, vp), (bn, es2, ev2, vn)):
+            its = way_on(segs_, vias_, ball, via_) if via_ is not None else ([], [])
+            for k in (0, 1):
+                onward[u][k].extend(its[k])
+                owners.update((id(o), (u, 'on')) for o in its[k])
         if vp is not None and vn is not None:
             vl = [l for l in via_copper_layers(vp, layers) if l in via_copper_layers(vn, layers)]
             if vl:
@@ -879,7 +935,7 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
     while True:
         tries += 1
         chosen = choose(options, units, clashes, banned)
-        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways)
+        why = _laid(board, out, pcb, chosen, (escapes, onward), names, cfg_at, edge_cl, ways)
         if not why or tries > 5:
             break
         for u, w_ in why.items():
@@ -890,13 +946,18 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         for u in why:
             log(f'served_pairs: {u[0]} {u[1]}/{u[2]}: the laid check refused its tooth again ({why[u]}): left')
             banned.add(chosen.pop(u).idx)
-        why = _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways)
+        why = _laid(board, out, pcb, chosen, (escapes, onward), names, cfg_at, edge_cl, ways)
     for u in units:
         o = chosen.get(u)
         if o is not None:
             rec['teeth'].append(dict(
                 ref=u[0], legs=[u[1], u[2]], kind=o.kind, layer=o.layer, dir=list(o.face), tips=o.tips,
                 vias=o.vias, far_vias=o.far_vias, hand_match=not o.mismatch, length=round(o.length, 3)))
+            continue
+        its = [next(q for q in by[n_].pads if q.component_ref == u[0]) for n_ in u[1:]]
+        got = leave_together(pcb, *its, max(grids[u[0]].pitch_x, grids[u[0]].pitch_y))
+        if got is not None:
+            rec['teeth'].append(dict(ref=u[0], legs=[u[1], u[2]], kind='field', layer=got[0], tips=got[1]))
             continue
         if u in skip:
             w_ = skip[u]
@@ -916,7 +977,8 @@ def lay_teeth(board, out, before=None, arrays=(), sizes=None, board_rules=False,
         if t_ or l_:
             log(f'served_pairs: {ref}: {len(t_)} of {len(t_) + len(l_)} pair(s) with a tooth '
                 f'({sum(1 for t in t_ if t["kind"] == "pad")} from the balls, '
-                f'{sum(1 for t in t_ if t["kind"] == "via")} from the field\'s vias)'
+                f'{sum(1 for t in t_ if t["kind"] == "via")} from the field\'s vias, '
+                f'{sum(1 for t in t_ if t["kind"] == "field")} by the field\'s own ways, side by side)'
                 + (f'; left: ' + '; '.join(f"{x['legs'][0]}/{x['legs'][1]}: {x['why']}" for x in l_) if l_ else ''))
     log(f'served_pairs: {len(rec["teeth"])} tooth/teeth, {len(rec["left"])} pair(s) left, {rec["secs"]} s')
     return rec
@@ -935,15 +997,16 @@ def _why_not(u, options, chosen, clashes, banned):
                 cl[f"{o.unit[1]}/{o.unit[2]}'s tooth"] += 1
     need = collections.Counter()
     for o in mine:
-        for q in o.owners:
-            if q not in chosen or chosen[q].kind != 'pad':
-                need[f"{q[1]}/{q[2]}'s escape (taken up only by a pad tooth there)"] += 1
+        for q, part in o.owners:
+            if q not in chosen or part != 'on' and chosen[q].kind != 'pad':
+                need[f"{q[1]}/{q[2]}'s " + ('way on (taken up only by a tooth there)' if part == 'on' else 'escape (taken up only by a pad tooth there)')] += 1
     parts = [f'clashes with {k}' for k, _ in cl.most_common(2)] + [f'needs {k}' for k, _ in need.most_common(2)]
     return '; '.join(parts) or 'not chosen'
 
 
 def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways):
-    """Write BOARD with CHOSEN's teeth (a pad tooth's pair's escape taken up) to OUT, then grade each tooth on it as
+    """Write BOARD with CHOSEN's teeth (ESCAPES: a pad tooth's pair's whole escape taken up, a via tooth's the ways on past
+    its vias) to OUT, then grade each tooth on it as
     check_drc.new_copper_refusal grades not-yet-laid copper, with its array's config (CFG_AT {array: config}):
     {unit: why} for the ones it refuses -- and for one that with the others shuts in another net's way out of the array (WAYS {array: WaysOut})"""
     from copy_board import copy_board
@@ -954,8 +1017,7 @@ def _laid(board, out, pcb, chosen, escapes, names, cfg_at, edge_cl, ways):
         content = fh.read()
     by_name = board_uses_name_nets(content)
     nbi = {i: n.name for i, n in pcb.nets.items()} if by_name else None
-    rm_s = [s for u, o in chosen.items() if o.kind == 'pad' for s in escapes[u][0]]
-    rm_v = [v for u, o in chosen.items() if o.kind == 'pad' for v in escapes[u][1]]
+    rm_s, rm_v = ([x for u, o in chosen.items() for x in escapes[o.kind != 'pad'][u][k]] for k in (0, 1))
     if rm_s:
         content, _n = remove_segments_from_content(content, rm_s, nbi)
     if rm_v:

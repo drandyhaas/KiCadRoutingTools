@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""supply_blocks.py: a supply that lies in tracks on a finished board gets a block of an inner layer.
+
+  python3 tests/test_supply_blocks.py
+
+The board: 60 x 40 mm, four copper layers, GND poured on the first inner one, V's sheet on the second with vias all over.
+R: eight capacitors to GND and nine more pads in three groups far apart, laid as tracks on both faces with two vias. S: a
+signal on the front.
+
+1. R's block lies on the second inner layer above V's sheet, round its three groups and the ways between them, and is no
+   larger than that;
+2. R's tracks and vias are gone, every other line of the board is as it was; the poured nets, GND and V, are named, to go
+   along when R is laid again;
+3. a wall of signals across that layer, no way round: R stays in tracks, the board as it was, and the step says why;
+4. V's vias dense where the block would go: too many for the pads it takes up, R stays in tracks;
+5. the first inner layer free of ground, the wall on the second: the block goes to the first;
+6. a locked track of R: R is left as it is;
+7. autoroute.lay_supplies: the board with the supplies laid again ships where neither open nets nor violations grow; else,
+   where no supply finds a place, or a step fails, the board as it was; the route names R and V alone and rips nothing;
+8. autoroute.ship_by_supplies: where the best board still has a net open after that, the best boards of the other starts go
+   through the step too, those with the fewest open nets that are neither a supply it may pour nor a poured net first, as
+   long as these are fewer than what is open; the fewest open ships, of as many the first; nothing is asked where nothing
+   is open. supplies_reach: R and the poured nets, not the signal.
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+from types import SimpleNamespace
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'py_router'))
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+from run_utils import evidence, tool                                     # noqa: E402
+from test_pour_last import BAD, N, check, read, writer                   # noqa: E402
+
+GROUPS = ((8, 8), (50, 9), (30, 32))
+
+
+def cap(ref, x, y, ids):
+    """a capacitor from R to GND, its pad of R at (x, y)"""
+    pad = lambda k, dx, net: (f'\t\t(pad "{k}" smd rect (at {dx} 0) (size 0.6 0.6) (layers "F.Cu") (net {ids[net]} "{net}")'  # noqa: E731
+                              f' (uuid "{uuid.uuid4()}"))\n')
+    return (f'\t(footprint "synth:C" (layer "F.Cu") (uuid "{uuid.uuid4()}") (at {x} {y})\n\t\t(property "Reference" "{ref}" (at 0 -1 0)'
+            f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n' + pad(1, 0, 'R') + pad(2, 1, 'GND') + '\t)\n')
+
+
+def board(path, wall=(), sheet_vias=None, ground='In1.Cu', lock=False):
+    box = [(0.5, 0.5), (59.5, 0.5), (59.5, 39.5), (0.5, 39.5)]
+    pads = [(f'U{i}{k}', x + 1.2 * k, y + 2.5, 'R', 'F.Cu', 0.6, 0.6) for i, (x, y) in enumerate(GROUPS) for k in range(3)]
+    at = sheet_vias if sheet_vias is not None else [(x, y) for x in range(4, 58, 9) for y in (4, 20, 37)]
+    pads += [(f'V{k}', x, y, 'V', 'th', 0.6, 0.6) for k, (x, y) in enumerate(at)]
+    pads += [('G1', 3, 38, 'GND', 'th', 0.6, 0.6), ('S1', 20, 3, 'S', 'F.Cu', 0.6, 0.6), ('S2', 40, 3, 'S', 'F.Cu', 0.6, 0.6)]
+    tracks = [('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3), ('S', 'F.Cu', 20, 3, 40, 3, 0.2), *wall]
+    writer()(path, pads, [('GND', ground, box), ('V', 'In2.Cu', box)], w=60, h=40, tracks=tracks)
+    t = open(path, encoding='utf-8').read()
+    ids = {n: int(i) for i, n in re.findall(r'\(net (\d+) "([^"]+)"\)', t)}
+    more = ''.join(cap(f'C{i}{k}', x + 1.7 * (k + (k > 0)), y, ids) for i, (x, y) in enumerate(GROUPS) for k in range(3 if i else 2))
+    more += ''.join(f'\t(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net {ids["R"]} "R") (uuid "{uuid.uuid4()}"))\n' for x, y in ((30, 9), (30, 32)))
+    if lock:
+        more += f'\t(segment (start 8 8) (end 8 10.5) (width 0.3) (locked yes) (layer "F.Cu") (net {ids["R"]} "R") (uuid "{uuid.uuid4()}"))\n'
+    end = t.rindex(')')
+    open(path, 'w', encoding='utf-8').write(t[:end] + more + t[end:])
+
+
+def main():
+    from shapely.geometry import Point, Polygon
+
+    def run(td, name, **kw):
+        a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')
+        board(a, **kw)
+        r = subprocess.run([sys.executable, tool('supply_blocks.py'), a, b, '--track', '0.15'], capture_output=True, text=True, encoding='utf-8', errors='replace')
+        check(f'{name}: the step ends well', r.returncode == 0, '' if r.returncode == 0 else (r.stdout + r.stderr)[-800:])
+        said = json.loads(re.search(r'^JSON_SUMMARY: (.*)$', r.stdout, re.M)[1])
+        return open(a, encoding='utf-8').read(), open(evidence(b, 'the board'), encoding='utf-8').read(), read(b), said
+    wall = [('S', 'In2.Cu', 22, 0.6, 22, 39.4, 0.2), ('S', 'In2.Cu', 42, 0.6, 42, 39.4, 0.2)]
+    with tempfile.TemporaryDirectory(prefix='supply_blocks_') as td:
+        was, now, pcb, said = run(td, 'plain')
+        got = [z for z in pcb.zones if z.net_name == 'R']
+        g = Polygon(got[0].polygon) if got else Polygon()
+        check('1. one block, above the sheet, compact', len(got) == 1 and got[0].layer == 'In2.Cu' and got[0].priority > max(z.priority for z in pcb.zones if z.net_name != 'R')
+              and all(g.contains(Point(x, y)) for x, y in GROUPS) and 120 < g.area < 420, f'{[(z.layer, z.priority) for z in got]} {g.area:.0f} mm2')
+        lines = lambda t: sorted(l for l in t.split('\n') if ('(segment' in l or '(via' in l))     # noqa: E731
+        other = [l for l in lines(was) if '"R"' not in l and f'(net {next(i for i, n in pcb.nets.items() if n.name == "R")})' not in l]
+        check("2. R's copper gone, every other piece there", lines(now) == other and len(other) == len(lines(was)) - 4 and said['rails'] == ['R'] and said['poured'] == ['GND', 'V']
+              and now[:now.index('(segment')] == was[:was.index('(segment')], f"{len(lines(was))} -> {len(lines(now))}, {said['rails']} {said['poured']}")
+        was, now, pcb, said = run(td, 'walled', wall=wall)
+        check('3. no way round the wall: as it was, and said', now == was and said['rails'] == [] and any('R: left in tracks' in s for s in said['said']), f"{said['said']}")
+        dense = [(4, 20), (56, 20), (20, 36), (44, 20)] + [(x + dx, y + dy) for x, y in GROUPS for dx in (-0.9, 0.7, 2.3) for dy in (1.25, 3.6)]
+        was, now, pcb, said = run(td, 'dense', sheet_vias=dense)
+        check('4. too many vias of the sheet for its pads', now == was and any('would part' in s for s in said['said']), f"{said['said']}")
+        was, now, pcb, said = run(td, 'other layer', wall=wall, ground='B.Cu')
+        check('5. the other inner layer', [z.layer for z in pcb.zones if z.net_name == 'R'] == ['In1.Cu'], f"{said['said']}")
+        was, now, pcb, said = run(td, 'locked', lock=True)
+        check('6. a locked track: left', now == was and any('locked' in s for s in said['said']), f"{said['said']}")
+    import autoroute as AP
+    was = {'open': 1, 'drc': 0}
+    a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], layer_costs=[1.0, -1.0, -1.0, 1.0], clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1, power_widths={'R': 0.4})
+    for why, blocks, routed, grade, want in (
+            ('as good', {'rails': ['R'], 'poured': ['V']}, 'new', {'open': 1, 'drc': 0}, 'new'), ('a net more open', {'rails': ['R'], 'poured': []}, 'new', {'open': 2, 'drc': 0}, 'old'),
+            ('a violation more', {'rails': ['R'], 'poured': []}, 'new', {'open': 1, 'drc': 1}, 'old'), ('no supply', {'rails': [], 'poured': []}, 'new', was, 'old'),
+            ('the route failed', {'rails': ['R'], 'poured': []}, None, None, 'old'), ('the blocks failed', None, 'new', was, 'old')):
+        asked = []
+
+        def step(kind, args, tag, hold=False, parent=None):
+            asked.append((kind, args))
+            return ('blocks' if blocks else None, blocks, None) if kind == 'supply_blocks' else (routed, None, None)
+        ch = SimpleNamespace(cur=None, run=step, grade=lambda b, before=None: grade, end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = AP.lay_supplies(ch, a, 'old', was)
+        args = asked[-1][1] if asked[-1][0] == 'route' else None
+        ok = got == (want, grade if want == 'new' else was) and (args is None) == (not blocks or not blocks['rails'])
+        if why == 'as good':
+            k = args.index('--nets')
+            ok = ok and args[k + 1:k + 3] == ['[R/]', '[V/]'] and args[args.index('--max-ripup') + 1] == '0' and '--rip-existing-nets' not in args \
+                and args[args.index('--power-nets-widths') + 1] == '0.4' and args[args.index('--layer-costs') + 2] == '3.0'
+        check(f'7. {why}: {want} ships', ok, f'{got} {args if why == "as good" else ""}')
+
+    def G(*nets, drc=0):
+        return {'open': len(nets), 'open_nets': list(nets), 'drc': drc}
+
+    def ships(first, others, after):
+        """(what ships, its open nets, the boards the step was run on in turn): FIRST and OTHERS (name, grade); AFTER {name: grade}; R and V in reach"""
+        ran, said = [], []
+
+        def lay(ch, a, board, grade, nth=''):
+            ran.append((board, nth))
+            return board + '+', after[board]
+        ch = SimpleNamespace(starts=[(g, b) for b, g in (first, *others)], decide=lambda tag, kept, why, **kw: said.append((kept, why)))
+        real = AP.lay_supplies, AP.supplies_reach
+        AP.lay_supplies, AP.supplies_reach = lay, lambda board, track: {'R', 'V'}
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                out, g = AP.ship_by_supplies(ch, a, *first)
+        finally:
+            AP.lay_supplies, AP.supplies_reach = real
+        return (out, g['open_nets'], [b for b, _n in ran], [n for _b, n in ran], [k for k, _w in said])
+    got = ships(('a', G('S')), [('b', G('S')), ('c', G('R'))], {'a': G('S'), 'c': G()})
+    check('8. a signal open on the best board, a supply on another start\'s: that one ships, joined; one with a signal open is not asked',
+          got == ('c+', [], ['a', 'c'], ['', '_2'], [True]), got)
+    got = ships(('a', G('S')), [('b', G('R')), ('c', G('V'))], {'a': G('S'), 'b': G('R'), 'c': G()})
+    check('8. ...where the first does not come out better the next is asked', got == ('c+', [], ['a', 'b', 'c'], ['', '_2', '_3'], [False, True]), got)
+    got = ships(('a', G('S', 'T')), [('b', G('R', 'V', 'T')), ('c', G('R', 'S', 'T'))], {'a': G('S', 'T'), 'b': G('T')})
+    check('8. ...nor one that has as many open that the step does not lay as are open now', got == ('b+', ['T'], ['a', 'b'], ['', '_2'], [True]), got)
+    got = ships(('a', G('S')), [('b', G('R'))], {'a': G('S'), 'b': G('R')})
+    check('8. as many open: the first stays', got == ('a+', ['S'], ['a', 'b'], ['', '_2'], [False]), got)
+    got = ships(('a', G('R')), [('b', G('V'))], {'a': G(), 'b': G()})
+    check('8. nothing open after the step: nothing else is asked', got == ('a+', [], ['a'], [''], []), got)
+    with tempfile.TemporaryDirectory() as td:
+        f = os.path.join(td, 'reach.kicad_pcb')
+        run(td, 'reach')
+        check('8. the nets in the step\'s reach', AP.supplies_reach(f, 0.1) == {'GND', 'V', 'R'}, AP.supplies_reach(f, 0.1))
+    print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
+    return 1 if BAD else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

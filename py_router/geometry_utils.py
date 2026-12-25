@@ -348,6 +348,43 @@ def segment_to_segment_closest_points(seg1: "Segment", seg2: "Segment") -> Tuple
     return min(candidates, key=lambda x: x[0])
 
 
+def off_eight_directions(dx: float, dy: float) -> float:
+    """How far (mm) the end of a track that runs DX, DY stands beside the
+    nearest of the eight directions a track runs in, 0, 45, 90 degrees and
+    on: 0.0 for a track on one of them."""
+    ax, ay = abs(dx), abs(dy)
+    return min(ax, ay, abs(ax - ay) / math.sqrt(2.0))
+
+
+def odd_angle_tracks(pcb_data, longer_than: float, aside: float = 0.005, before=None) -> list:
+    """The tracks of PCB_DATA at no multiple of 45 degrees, [(length, how far
+    beside its direction its end stands, segment)], the longest first.
+
+    LONGER_THAN (mm) is the step of the grid they are laid on: the router's
+    moves run in the eight directions, and the one piece that need not is the
+    last bit between the grid and the middle of a pad that stands off it, which
+    is shorter than a step. ASIDE is what rounding a coordinate leaves. Drawn
+    shapes (`segment.graphic`) are no tracks, and a track that lies as it does
+    in BEFORE, the board a run was given, is its author's."""
+    def lies(s):
+        return s.layer, *sorted(((round(s.start_x, 4), round(s.start_y, 4)),
+                                 (round(s.end_x, 4), round(s.end_y, 4))))
+    theirs = {lies(s) for s in before.segments} if before is not None else ()
+    out = []
+    for s in pcb_data.segments:
+        if getattr(s, 'graphic', False):
+            continue
+        dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
+        length = math.hypot(dx, dy)
+        if length <= longer_than + 1e-6:
+            continue
+        off = off_eight_directions(dx, dy)
+        if off > aside and not (theirs and lies(s) in theirs):
+            out.append((length, off, s))
+    out.sort(key=lambda t: (-t[0], t[2].layer, t[2].start_x, t[2].start_y))
+    return out
+
+
 def simplify_path(path):
     """
     Simplify a path by removing intermediate points on straight lines.

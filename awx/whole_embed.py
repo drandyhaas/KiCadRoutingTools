@@ -224,110 +224,14 @@ def via_bit(a, kv, b, kb):
 
 
 # ---------------------------------------------------------------- the fixed copper, and each layer's cells
-bus_ids = {ctx.byname[n][0] for n in M} | {ctx.byname[leg][0] for n in M for leg in prs.get(n, ()) if leg in ctx.byname}
-CEN = whole_passages.Census(ctx, Fr, LNAME, TW, CL, bd.VIA_SIZE, bd.LANE_MIN, bus_nets=bus_ids)
-BX0, BY0, BX1, BY1 = ctx.pcb.board_info.board_bounds
 _allxy = np.array([p[:2] for n in M for p in REF['lanes'][n]['xy']])
 WIN_M = 4.0                                            # the window: the reference layout and this far round it
-WX0, WY0 = max(BX0 + CEN.EDGE, _allxy[:, 0].min() - WIN_M), max(BY0 + CEN.EDGE, _allxy[:, 1].min() - WIN_M)
-WX1, WY1 = min(BX1 - CEN.EDGE, _allxy[:, 0].max() + WIN_M), min(BY1 - CEN.EDGE, _allxy[:, 1].max() + WIN_M)
+_w = whole_passages.window(ctx, TW, CL)
+WX0, WY0 = max(_w[0], _allxy[:, 0].min() - WIN_M), max(_w[1], _allxy[:, 1].min() - WIN_M)
+WX1, WY1 = min(_w[2], _allxy[:, 0].max() + WIN_M), min(_w[3], _allxy[:, 1].max() + WIN_M)
 ARRAY = ('src ', 'dest ')                              # an array's own box: its teeth and berths stand ON its line
-# the fixed copper, piece by piece: the census's arrays, vias and tracks, and every other part's pads EACH ITS OWN
-# piece -- a lane passes between two pads wherever the cells between them are free, so no part needs deciding whole
-# (the census boxes a part's pads together as one island, for the frames' columns)
-_isl = {lab_ for (lab_, _ls) in CEN.islands}
-
-
-def _ringed(o):
-    """a census piece that is another net's VIA, at its reach for a lane: the router's ring about the grid point the
-    via rounds to (pairs.svia_reach, as whole_geo and the audit take it), not the via's own radius alone"""
-    if not o[5].startswith('via '):
-        return o
-    cx, cy, r = (o[0] + o[2]) / 2, (o[1] + o[3]) / 2, (o[2] - o[0]) / 2
-    r2 = max(r, _pairs.svia_reach(ctx.cfg, cx, cy, 2 * r))
-    return (cx - r2, cy - r2, cx + r2, cy + r2) + tuple(o[4:])
-
-
-_havec = {(round((o[0] + o[2]) / 2, 4), round((o[1] + o[3]) / 2, 4)) for o in CEN.obs if o[5].startswith('via ')}
-FIXED = [_ringed(o) for o in CEN.obs if o[5] not in _isl]
-import board_rules
-for ref_, fp_ in ctx.pcb.footprints.items():
-    if ref_ == Fr.src or ref_ in Fr.dests:
-        continue
-    for p_ in fp_.pads:
-        if p_.pad_type == 'np_thru_hole':
-            hx_ = hy_ = (p_.drill or 0) / 2
-            ls_ = frozenset(range(NL))
-        else:
-            hx_, hy_ = _pairs.pad_extent(p_.size_x / 2, p_.size_y / 2, _pairs.pad_tilt(p_), _pairs.pad_corner_radius(p_))
-            ls_ = frozenset(range(NL)) if ((p_.drill or 0) > 0 or '*.Cu' in p_.layers) else \
-                frozenset(LI[L_] for L_ in p_.layers if L_ in LI)
-        if ls_:
-            more_ = board_rules.pad_off(ctx.pcb, p_, CL)
-            hx_, hy_ = hx_ + more_, hy_ + more_
-            FIXED.append((p_.global_x - hx_, p_.global_y - hy_, p_.global_x + hx_, p_.global_y + hy_, ls_,
-                          f'{ref_}.{p_.pad_number}'))
-# ...and the copper that ends ON an array's box line -- every net's stub there, the bus's own lanes' too, and the vias
-# stubs end in: the census leaves out what stands inside the boxes, and a box is grown to that line. A stub's last
-# stretch (a track and a clearance long, as whole_geo's) is a piece on its layer, a via one on every layer. A lane's
-# own end stands inside its own stub's piece, and is read out to the nearest free point
-_BOXES = [Fr.SB] + [Fr.DBs[r_] for r_ in Fr.dests]
-_near = lambda x, y, g: any((min(abs(x - b[0]), abs(x - b[2])) < g and b[1] - g <= y <= b[3] + g) or
-                            (min(abs(y - b[1]), abs(y - b[3])) < g and b[0] - g <= x <= b[2] + g) for b in _BOXES)
-NSTUB = 0
-FIXNET = {}                                            # a stub's or its via's piece (its place in FIXED) -> its net
-for s_ in ctx.base_segments:
-    if s_.layer not in LI:
-        continue
-    for (ax, ay), (bx, by) in (((s_.start_x, s_.start_y), (s_.end_x, s_.end_y)),
-                               ((s_.end_x, s_.end_y), (s_.start_x, s_.start_y))):
-        if not _near(ax, ay, TW + CL):
-            continue
-        ln_ = math.hypot(bx - ax, by - ay)
-        f_ = min(1.0, (TW + CL) / ln_) if ln_ > 1e-9 else 0.0
-        cx, cy, r_ = ax + (bx - ax) * f_, ay + (by - ay) * f_, s_.width / 2
-        FIXED.append((min(ax, cx) - r_, min(ay, cy) - r_, max(ax, cx) + r_, max(ay, cy) + r_,
-                      frozenset([LI[s_.layer]]), 'stub ' + whole_ctx.copper_name(ctx, s_)))
-        FIXNET[len(FIXED) - 1] = s_.net_id
-        NSTUB += 1
-for v_ in ctx.base_vias:
-    r_ = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-    if (round(v_.x, 4), round(v_.y, 4)) not in _havec and _near(v_.x, v_.y, VIA_ST + bd.VIA_NEED):
-        FIXED.append((v_.x - r_, v_.y - r_, v_.x + r_, v_.y + r_, frozenset(range(NL)),
-                      'svia ' + whole_ctx.copper_name(ctx, v_)))
-        FIXNET[len(FIXED) - 1] = v_.net_id
-        NSTUB += 1
-# ...and under a GROUP's part, on the layers it leaves open (no box there: whole_passages.Census), the bus's own stubs
-# and vias standing inside its box whole -- the berths' vias between a connector's rows and their legs under it, which
-# a lane laid under the part passes as it passes any copper (the census lists the other nets' there)
-_OPENB = [Fr.DBs[r_] for r_ in Fr.dests if Fr.group is not None and Fr.group.open[r_]]
-_inopen = lambda x, y: any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in _OPENB)     # noqa: E731
-NOPEN = 0
-for s_ in (ctx.base_segments if _OPENB else ()):
-    if s_.layer not in LI or s_.net_id not in bus_ids:
-        continue
-    ln_ = math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y)
-    k_ = max(1, int(math.ceil(ln_ / 0.2)))
-    r_ = s_.width / 2
-    for j_ in range(k_):
-        ax, ay = s_.start_x + (s_.end_x - s_.start_x) * j_ / k_, s_.start_y + (s_.end_y - s_.start_y) * j_ / k_
-        bx, by = (s_.start_x + (s_.end_x - s_.start_x) * (j_ + 1) / k_,
-                  s_.start_y + (s_.end_y - s_.start_y) * (j_ + 1) / k_)
-        if not (_inopen(ax, ay) or _inopen(bx, by)):
-            continue
-        FIXED.append((min(ax, bx) - r_, min(ay, by) - r_, max(ax, bx) + r_, max(ay, by) + r_,
-                      frozenset([LI[s_.layer]]), 'stub ' + whole_ctx.copper_name(ctx, s_)))
-        FIXNET[len(FIXED) - 1] = s_.net_id
-        NOPEN += 1
-for v_ in (ctx.base_vias if _OPENB else ()):
-    if v_.net_id not in bus_ids or not _inopen(v_.x, v_.y) or (round(v_.x, 4), round(v_.y, 4)) in _havec or \
-            _near(v_.x, v_.y, VIA_ST + bd.VIA_NEED):
-        continue
-    r_ = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-    FIXED.append((v_.x - r_, v_.y - r_, v_.x + r_, v_.y + r_, frozenset(range(NL)),
-                  'svia ' + whole_ctx.copper_name(ctx, v_)))
-    FIXNET[len(FIXED) - 1] = v_.net_id
-    NOPEN += 1
+# the fixed copper, piece by piece, and whose each stub's piece is
+FIXED, FIXNET = whole_passages.fixed_copper(ctx, Fr, LNAME, TW, CL, bd.VIA_SIZE, bd.LANE_MIN, own=True)
 
 
 def holes(layer, bar, bar_array):
@@ -506,7 +410,7 @@ def own_corner(n, L_, vi):
     got = _own_corner.get((n, L_, vi))
     if got is None:
         hit = BARS[L_].query(Point(MESH[L_].V[vi]), predicate='dwithin', distance=4e-6) if BARS[L_] is not None else ()
-        got = _own_corner[(n, L_, vi)] = bool(len(hit)) and all(FIXNET.get(BARPIECE[L_][q_]) in OWN_IDS[n] for q_ in hit)
+        got = _own_corner[(n, L_, vi)] = bool(len(hit)) and all(FIXNET[BARPIECE[L_][q_]] in OWN_IDS[n] for q_ in hit)
     return got
 
 
@@ -694,8 +598,7 @@ def fit_dive(vk, V, hs):
     return None if best is None else (best[1], best[2])
 
 
-log(f'fixed copper: {len(FIXED)} piece(s), {NSTUB} of them stubs and vias on the arrays\' box lines'
-    + (f', {NOPEN} the bus\'s own under a group\'s parts open on some layer' if _OPENB else '') + '; cells: '
+log(f'fixed copper: {len(FIXED)} piece(s), {sum(i_ is not None for i_ in FIXNET)} of them stubs and vias at the arrays\'; cells: '
     + ', '.join(f'{LNAME[L_]} {len(MESH[L_].T)}' for L_ in range(NL)) + f', vias {len(VMESH.T)}  ({time.time() - T0:.1f} s)')
 
 # ---------------------------------------------------------------- the reference layout: each lane's runs and vias

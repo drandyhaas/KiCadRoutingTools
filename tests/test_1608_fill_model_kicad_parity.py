@@ -39,6 +39,12 @@ knock-out distances are those of the probe board below. What each case pins (all
   as KiCad joins them, and at 0.096 do not; at min_thickness 0.25 a neck of
   0.23 joins (KiCad's inflate rejoins the two halves of its deflated fill)
   and one of 0.21 does not;
+* a via a nanometre off the end of its thinner track (what rounding leaves
+  between the two in a board file) is not taken for that end: a neck of
+  0.07 mm between two such vias never joins, though the end's own smaller
+  knock-out would leave one that does; a neck of 0.1 joins, whether the track
+  is thinner than the via or as wide (the same boards refilled by kicad-cli
+  10.0.6);
 * the knock-out around a via, a plated pad and an NPTH sits where KiCad's
   does, at hole clearance 0.4, 0 and undeclared (factory 0.25);
 * the scipy-free path (KiCad's bundled Python: the GUI) labels the same
@@ -116,13 +122,14 @@ def _project(path, hole):
                                                  "clearance": 0.05}]}}, f)
 
 
-def pinch_board(path, rings, zc=0.2, mth=0.1, hole=0.05):
+def pinch_board(path, rings, zc=0.2, mth=0.1, hole=0.05, end=0.1, off=(0.0, 0.0)):
     """A GND pad in each foreign-net square ring whose one gap has a fill
     neck `w`, the ring turned by `theta`; a GND pad in the open flood at
     (3, 3). `rings` = [(w, theta, vias)]: the gap is between two track ends
     (copper gap w + 2 zc), or with `vias` between two foreign 0.45/0.2 vias
-    the ring's tracks end on (the neck set by the larger of their copper and
-    hole knock-outs). Returns the centres."""
+    the ring's tracks, `end` wide, end on, each via `off` those ends (the neck
+    set by the larger of the vias' copper and hole knock-outs). Returns the
+    centres."""
     tw, half = 0.2, 1.5
     vko = max(0.225 + zc, 0.1 + hole)
     body, centres = '', []
@@ -140,11 +147,11 @@ def pinch_board(path, rings, zc=0.2, mth=0.1, hole=0.05):
                      ((half, e), (half, half))):
             (x1, y1), (x2, y2) = rot(*p), rot(*q)
             body += (f'  (segment (start {x1:.6f} {y1:.6f}) (end {x2:.6f} {y2:.6f}) '
-                     f'(width {0.1 if vias else tw}) (layer "F.Cu") (net 2))\n')
+                     f'(width {end if vias else tw}) (layer "F.Cu") (net 2))\n')
         if vias:
             for yy in (-e, e):
                 vx, vy = rot(half, yy)
-                body += (f'  (via (at {vx:.6f} {vy:.6f}) (size 0.45) (drill 0.2) '
+                body += (f'  (via (at {vx + off[0]:.6f} {vy + off[1]:.6f}) (size 0.45) (drill 0.2) '
                          f'(layers "F.Cu" "B.Cu") (net 2))\n')
         body += _fp(f'A{k}', cx, cy, _gnd_pad())
     body += _fp('B0', 3.0, 3.0, _gnd_pad())
@@ -267,6 +274,21 @@ def main():
                   f'min_thickness {mth}: a {w} mm neck between hole '
                   f'knock-outs at {th} degrees is '
                   + ('joined' if want else 'not joined') + ', as in KiCad')
+
+    print('\nvias a nanometre off the ends of their tracks (0.45 mm vias, zone '
+          'clearance 0.1, min_thickness 0.1)')
+    rings = [(w, th, True) for w in (0.07, 0.1) for th in (0, 22.5, 45, 70)]
+    for end in (0.3, 0.45):
+        for off in ((1e-6, 0.0), (0.0, -1e-6), (-1e-6, 1e-6)):
+            path = os.path.join(tmp, f'off_{end}_{off[0]:g}_{off[1]:g}.kicad_pcb')
+            centres = pinch_board(path, rings, zc=0.1, end=end, off=off)
+            vpcb = parse_kicad_pcb(path)
+            mv = pfm.ZoneFillModel(vpcb, zone_of(vpcb))
+            bad = [f'{w} mm at {th} degrees' for (w, th, _v), c in zip(rings, centres)
+                   if joined(mv, c, (3.0, 3.0)) != (w == 0.1)]
+            check(not bad, f'tracks {end} mm wide, vias off by '
+                  f'({off[0] * 1e6:+.0f}, {off[1] * 1e6:+.0f}) nm: a 0.1 mm neck joins, '
+                  f'one of 0.07 mm does not, as in KiCad', '; '.join(bad))
     if pfm._HAS_SCIPY:
         pfm._HAS_SCIPY = False
         try:

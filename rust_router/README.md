@@ -458,6 +458,14 @@ src/
 
 ## Version History
 
+### Since the 0.24.19 binaries (the crate's number unchanged)
+
+- **`EndsKernel`, `EndsNbhd`, `PrepHits` and `prep_hypot` are gone** (`ends_kernel.rs`, `ends_nbhd.rs`,
+  `prep_geom.rs`): the bus step's older ends models called them, and no Python calls them any more. The version stays
+  0.24.19 on purpose, so nobody has to build or download anything: the published 0.24.19 binaries still carry the
+  four and work with this Python, and a binary built from here works with every Python that does not run those older
+  models. The number moves with the next change of what the crate does.
+
 ### 0.24.19 (2026-12-17)
 
 - **Layer proximity costs in a tiled grid, the same costs** (`prox_grid.rs`, `obstacle_map.rs`; #2174): the per-layer

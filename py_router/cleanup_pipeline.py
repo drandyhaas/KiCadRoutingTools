@@ -146,9 +146,10 @@ def _skew_bound_net_ids(pcb_data):
 
 
 def _centre_stub_net_ids(pcb_data):
-    """Nets the strict collapse and check_weird keep via-centre stubs on
-    (#1798, StrictRemovalModel's keep_centre_stubs): the nets whose length,
-    as KiCad measures it, a grade reads. Those are the skew-graded nets
+    """Nets the strict collapse and check_weird keep via-centre stubs and
+    in-pad ends on (#1798, StrictRemovalModel's keep_centre_stubs): the nets
+    whose length, as KiCad measures it, a grade reads, and those a step
+    matched in a group, as the board records them. The first are the skew-graded nets
     (_skew_bound_net_ids) and every net a .kicad_dru `length` rule binds,
     which check_drc's length pass (#1313) and KiCad (length_out_of_range)
     both grade: a later step's collapse took the stub off a net held to a
@@ -157,7 +158,10 @@ def _centre_stub_net_ids(pcb_data):
     The length-rule nets are the ones check_drc's length pass grades
     (check_drc.length_rule_nets). The graze passes' read-only set is the
     same nets (#1759, #1851)."""
-    return set(_skew_bound_net_ids(pcb_data)) | _length_window_net_ids(pcb_data)
+    from protected_nets import MATCHED_REASONS, read_for_pcb_data
+    matched = {n for n, why in read_for_pcb_data(pcb_data).items() if why in MATCHED_REASONS}
+    return (set(_skew_bound_net_ids(pcb_data)) | _length_window_net_ids(pcb_data)
+            | {nid for nid, net in pcb_data.nets.items() if net.name in matched})
 
 
 def _length_window_net_ids(pcb_data):
@@ -563,6 +567,8 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
                           | {v.net_id for v in pcb_data.vias}) - set(protect_net_ids)
         else:
             _sub_scope = set(scope_net_ids) - set(protect_net_ids)
+    # (the nets this step matches in length)
+    _length_ids = length_graded_net_ids(pcb_data, config) | set(extra_length_matched_net_ids or ())
     if cycles:
         _prog("cycle prune")
         _cy_segs, _cy_nets, _cy_strip = prune_redundant_cycles(
@@ -577,8 +583,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
         # #1978: a loop whose two ends are one via -- a track passing over
         # its own via mid-span, the copper on one side coming back into it
         _vl_n = _vl_segs = 0
-        _vl_scope = (length_graded_net_ids(pcb_data, config)
-                     | set(extra_length_matched_net_ids or ()))
+        _vl_scope = set(_length_ids)
         if _vl_scope and _sub_scope is not None:
             _vl_scope &= set(_sub_scope)
         if _vl_scope:
@@ -602,7 +607,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
         _prog("strict-redundant collapse")
         _sc_n, _sc_strip = collapse_strict_redundant(
             results, pcb_data, _sub_scope, keep_input_copper=keep_input_copper,
-            stats=_sc_stats)
+            stats=_sc_stats, length_net_ids=_length_ids)
     counts['strict_collapsed'] = _sc_n
     counts['strict_collapse_vias'] = _sc_stats.get('vias', 0)
     _trace('strict_collapse')
@@ -765,7 +770,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
         _fc_stats = {}
         _fc_n, _fc_strip = collapse_strict_redundant(
             results, pcb_data, _changed, keep_input_copper=keep_input_copper,
-            protect_segment_ids=_close_ids, stats=_fc_stats)
+            protect_segment_ids=_close_ids, stats=_fc_stats, length_net_ids=_length_ids)
         counts['strict_collapsed_final'] = _fc_n
         counts['strict_collapse_vias'] = (counts.get('strict_collapse_vias', 0)
                                           + _fc_stats.get('vias', 0))
@@ -869,7 +874,6 @@ def file_only_copper(output_file, pcb_data, scope_net_ids):
     Returns (segments, vias) from the WRITTEN file, or ([], []) if it cannot be
     re-parsed -- an audit must never break a run.
     """
-    from collections import Counter
     from kicad_parser import parse_kicad_pcb
     try:
         written = parse_kicad_pcb(output_file)
@@ -887,8 +891,34 @@ def file_only_copper(output_file, pcb_data, scope_net_ids):
             out.setdefault(n, []).append(o)
         return out
 
-    b_s, f_s = _by_name(pcb_data, 'segments'), _by_name(written, 'segments')
-    b_v, f_v = _by_name(pcb_data, 'vias'), _by_name(written, 'vias')
+    return _copper_not_held(
+        _by_name(pcb_data, 'segments'), _by_name(pcb_data, 'vias'),
+        _by_name(written, 'segments'), _by_name(written, 'vias'), scope)
+
+
+def change_set_only_copper(segs_by_net, vias_by_net, pcb_data, scope_net_ids):
+    """file_only_copper for the plugin, whose target is no file: the copper it
+    would build ({net id: segments}, {net id: vias}, route._write_model_copper)
+    that `pcb_data` does not have, as the change-set's own objects. A track the
+    clean-up took off the board stayed in a list the run adds copper by where
+    the pass looked at the nets' results alone, and shipped: up to 97 tracks and
+    2 vias a route step with the joint plan on."""
+    held_s, held_v = {}, {}
+    for s in pcb_data.segments:
+        if not getattr(s, 'graphic', False):
+            held_s.setdefault(s.net_id, []).append(s)
+    for v in pcb_data.vias:
+        held_v.setdefault(v.net_id, []).append(v)
+    ships = {n: [s for s in its if not getattr(s, 'graphic', False)]
+             for n, its in segs_by_net.items()}
+    return _copper_not_held(held_s, held_v, ships, vias_by_net,
+                            set(scope_net_ids or ()))
+
+
+def _copper_not_held(b_s, b_v, f_s, f_v, scope):
+    """The segments and vias of `f_s` / `f_v` ({net: [..]}) that `b_s` / `b_v`
+    do not have, net by net over `scope`."""
+    from collections import Counter
     segs, vias = [], []
     for name in scope:
         # MULTISET, not set: a net legitimately carrying two identical stacked

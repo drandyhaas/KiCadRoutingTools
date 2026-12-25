@@ -7,7 +7,8 @@ copper of their own net.
 1. copper of one net is no obstacle to its own: a pin's way ends at a place for a via or on whatever copper of its net stands -- one via
    for two pins or three, and who holds it, put off, takes along whoever hangs on it; the holes of two vias of one net keep apart all the
    same; two nets share nothing;
-2. a pin starts at either end of its pad: the track inside it costs nothing.
+2. a pin starts at either end of its pad: the track inside it costs nothing;
+3. a search that goes on from the ways another left (go_on) lays a party again whose way is none of those it may choose from any more, and leaves the rest.
 """
 import os
 import sys
@@ -140,6 +141,25 @@ check('1. ...and with no place for a second via the pins too far wait: they do n
 S, s, ok = pins(True, [at(7, 4)], {'a': [at(2, 4), at(3, 4), at(4, 4)]}, {'a': 7})
 w = s.way['a']
 check('2. a pin starts at either end of its pad: only the track beyond the pad is paid', ok and abs(w[0] - (1.0 + 3 * 0.1)) < 1e-9 and [c for _r, c in w[1]] == [at(i, 4) for i in (4, 5, 6, 7)], (w[0], w[1]))
+
+
+
+def chooses(a_ways):
+    """two pins, each a choice of whole ways: `a` of a_ways, `b` of its one"""
+    S = side('J', 9, 9, ['P', 'Q'], vv=[(0, 0)], step=0.1)
+    ways = {n: [(1.0 + 0.1 * abs(i - 4), tuple((0, at(k, c)) for k in range(min(i, 4), max(i, 4) + 1)), at(i, c), None) for i in at_] for n, c, at_ in (('a', 2, a_ways), ('b', 6, [3]))}
+    S.agents = [OS.Agent(n, net, S, ways[n], serves=(n,)) for n, net in (('a', 7), ('b', 8))]
+    return OS.Search([S], [], {}, [], log=lambda *a, **k: None)
+
+
+s = chooses([3, 6])
+ok = s.rounds() or s.turns(lim=50)
+first = {k: w[2] for k, w in s.way.items()}
+s2 = chooses([6])
+s2.better = lambda only=None: None                  # (what makes lanes cheaper: there is none here)
+ok2 = s2.go_on(s.handed_on())
+check('3. a way no longer among a party\'s own is laid again, the others kept', ok and ok2 and first == {'a': at(3, 2), 'b': at(3, 6)}
+      and {k: w[2] for k, w in s2.way.items()} == {'a': at(6, 2), 'b': at(3, 6)}, (first, {k: w and w[2] for k, w in s2.way.items()}))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

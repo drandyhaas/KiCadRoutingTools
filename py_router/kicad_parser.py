@@ -929,6 +929,22 @@ def pour_zones(zones):
     return [z for z in (zones or ()) if not getattr(z, 'teardrop', False)]
 
 
+def plane_net_ids(pcb_data) -> set:
+    """The nets that have a PLANE: a pour on an inner layer, which a via joins
+    from wherever a pad stands. On a board that pours no inner layer, every
+    poured net.
+
+    A net poured only on the outer layers, round its own parts, is a net of
+    tracks still: its pour joins the pads it reaches, and a pad a track seals
+    off from it is reached as any other net's is -- a route of its own, others
+    giving way to it, its copper taken up where it walls another net in."""
+    copper = pcb_data.board_info.copper_layers or []
+    outer = {copper[0], copper[-1]} if copper else set()
+    pours = [z for z in pour_zones(getattr(pcb_data, 'zones', None)) if z.net_id]
+    inner = {z.net_id for z in pours if z.layer not in outer}
+    return inner or {z.net_id for z in pours}
+
+
 @dataclass
 class GuidePath:
     """A user-drawn graphic polyline (e.g. on User.1) used as a routing corridor."""

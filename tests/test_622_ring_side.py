@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The room a ring's column has is the room on the ring's own side of the destination (awx/whole_frame.py: own_side; read by the solve's part gates and by the passages' census).
+"""The room a ring's column has is the room on the ring's own side of the destination (awx/whole_frame.py: own_side; read by the solve's part gates and by its passages' columns).
 
   python3 tests/test_622_ring_side.py
 
@@ -7,7 +7,7 @@ A free run across a ring's column was counted whole or not at all, by where its 
 middle of so long a run may lie beyond the destination's centre, and a column with nothing on it had no room. Every lane of the ring was driven off its layer there.
 
 1. a run on the ring's side of the centre whole, one beyond it not at all, one across it as far as the centre, whichever side the ring stands on;
-2. the census: a long free run across the centre is a run of the ring's column, to the centre; a wall in it leaves the runs on the ring's side;
+2. the columns the passages are counted on: a long free run across the centre is a run of the ring's column, to the centre; a wall in it leaves the runs on the ring's side;
 3. the solve's part gates count by the same reading.
 """
 import os
@@ -19,7 +19,6 @@ sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router'), os.p
 import numpy as np  # noqa: E402
 
 import whole_frame  # noqa: E402
-import whole_passages  # noqa: E402
 
 BAD, N = [], [0]
 
@@ -42,8 +41,17 @@ for sign in (1, -1):
 
 # ---- 2
 OS_ = np.arange(-30.0, 15.0 + 1e-9, 0.05)
-C = types.SimpleNamespace(OS=OS_, obs=[(0, 0, 0, 0, 0, 'the wall')])
-runs = lambda ok, oc: whole_passages.Census._runs(C, ok, np.where(ok, -1, 0), oc)       # noqa: E731
+LINE = types.SimpleNamespace(P=np.zeros((1, 2)), S=np.zeros(1), d=np.array([[1.0, 0.0]]), nrm=np.array([[0.0, 1.0]]), seg_of=lambda s: 0, project_pt=lambda p: p)
+
+
+def runs(ok, oc):
+    """the runs of a column that is free where `ok` says, the destination's middle at `oc` (None: the trunk's)"""
+    i = np.flatnonzero(np.diff(np.concatenate(([0], ok.astype(int), [0]))))
+    free = [(float(OS_[a]), float(OS_[b - 1]), '' if a == 0 else 'the wall', '' if b == len(OS_) else 'the wall') for a, b in zip(i[::2], i[1::2])]
+    C = types.SimpleNamespace(_cache={}, DCEN=(0.0, oc or 0.0), beside=types.SimpleNamespace(runs=lambda p, n, lo, hi: {0: free}))
+    return whole_frame.Columns.column(C, 'T', LINE, 0.0, oc is not None)[0]
+
+
 got = runs(np.ones(len(OS_), bool), -7.0)
 check('2. a free column has one run, from the centre on', len(got) == 1 and abs(got[0][0] + 7.0) < 1e-9 and abs(got[0][1] - 15.0) < 1e-6, got)
 ok_ = ~((OS_ > -1.0) & (OS_ < 2.0))

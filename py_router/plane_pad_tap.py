@@ -18,6 +18,7 @@ on large boards.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import heapq
 import math
@@ -911,6 +912,30 @@ def copper_with_inflight(pcb_data: PCBData):
         segments.extend(_segs)
         vias.extend(_vias)
     return segments, vias
+
+
+@contextlib.contextmanager
+def inflight_on_board(pcb_data: PCBData, net_id: int):
+    """pcb_data with the in-flight copper of every net but `net_id` on it, for
+    checks that read the board and take no extra copper. It comes off again on
+    exit, by identity; copper the block itself laid stays."""
+    segs, vias = ([o for entry in getattr(pcb_data, '_inflight_copper', None) or () for o in entry[k]
+                   if o.net_id != net_id] for k in (0, 1))
+    if not segs and not vias:
+        yield
+        return
+    have = {id(o) for o in (*pcb_data.segments, *pcb_data.vias)}
+    segs, vias = ([o for o in its if id(o) not in have] for its in (segs, vias))
+    guests = {id(o) for o in (*segs, *vias)}
+    pcb_data.segments.extend(segs)
+    pcb_data.vias.extend(vias)
+    pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    try:
+        yield
+    finally:
+        pcb_data.segments[:] = [s for s in pcb_data.segments if id(s) not in guests]
+        pcb_data.vias[:] = [v for v in pcb_data.vias if id(v) not in guests]
+        pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
 
 
 def inflight_copper_dicts(pcb_data: PCBData):
@@ -2239,10 +2264,22 @@ def find_unconnected_plane_pads(
             # authoritative grader calls fully connected). The fill-aware
             # grader is the SAME check that later declares the net complete:
             # a pad it does not report disconnected needs no repair. Prune.
-            _dis_keys = {(round(_d[0], 3), round(_d[1], 3))
-                         for _d in (_res.get('disconnected_pads') or [])}
+            # Each pad by its LAYER, off the checker's own components: a net's
+            # pads can stand at one point on both faces. Told by x and y the
+            # joined one was tapped for the open one, and `disconnected_pads`
+            # names a part's pads at one point once.
+            # (The main part is the largest of those it calls no pad of open.)
+            _comps = _res.get('pad_components') or {}
+            _named = {_comps.get(_d) for _d in (_res.get('disconnected_pads') or [])}
+            _held: Dict[object, int] = {}
+            for _root in _comps.values():
+                if _root not in _named:
+                    _held[_root] = _held.get(_root, 0) + 1
+            _main = max(_held, key=lambda r: _held[r]) if _held else None
+            _open = [_at for _at, _root in _comps.items() if _root != _main]
+            _dis_keys = {(round(_d[0], 3), round(_d[1], 3), _d[2]) for _d in _open}
             _keep = [(p, l) for (p, l) in unconnected
-                     if (round(p.global_x, 3), round(p.global_y, 3))
+                     if (round(p.global_x, 3), round(p.global_y, 3), l)
                      in _dis_keys]
             _skipped = len(unconnected) - len(_keep)
             if _skipped:
@@ -2250,17 +2287,18 @@ def find_unconnected_plane_pads(
                       f"already plane-connected per the fill-aware grader "
                       f"-- skipped (idempotent rerun, #513 item 8)")
             unconnected = _keep
-            _have = {(round(p.global_x, 3), round(p.global_y, 3))
-                     for p, _l in unconnected}
-            for _dp in (_res.get('disconnected_pads') or []):
+            _have = {(round(p.global_x, 3), round(p.global_y, 3), l)
+                     for p, l in unconnected}
+            for _dp in _open:
                 # entries are (x, y, layer, component_ref) tuples
-                _dx_, _dy_ = _dp[0], _dp[1]
-                _key = (round(_dx_, 3), round(_dy_, 3))
+                _dx_, _dy_, _dl_ = _dp[0], _dp[1], _dp[2]
+                _key = (round(_dx_, 3), round(_dy_, 3), _dl_)
                 if _key in _have:
                     continue
                 _pad = next((p for p in _pads
                              if abs(p.global_x - _dx_) < 1e-3
-                             and abs(p.global_y - _dy_) < 1e-3), None)
+                             and abs(p.global_y - _dy_) < 1e-3
+                             and (_dl_ in p.layers or '*.Cu' in p.layers)), None)
                 if _pad is None or pad_is_plated_through(_pad):
                     continue
                 if off_board is not None and off_board(_pad.global_x, _pad.global_y):

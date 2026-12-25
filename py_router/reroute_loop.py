@@ -38,6 +38,8 @@ from obstacle_cache import update_net_obstacles_after_routing, refresh_net_obsta
 from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
                                record_pair_diag, blocker_names)
 from terminal_colors import RED, GREEN, RESET
+from diff_pair_loop import route_afresh, hybrid_afresh
+from ways_on import leave_ways_on
 
 
 def _say_ladder_failed(pcb_data, ripped_items):
@@ -885,6 +887,8 @@ def run_reroute_loop(
             total_time += elapsed
 
             if result and not result.get('failed') and not result.get('probe_blocked'):
+                result = leave_ways_on(state, ripped_pair, config, result, lambda: route_afresh(
+                    state, ripped_pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
                 print(f"  REROUTE SUCCESS: {len(result['new_segments'])} segments, {len(result['new_vias'])} vias ({elapsed:.2f}s)")
                 results.append(result)
                 successful += 1
@@ -1125,6 +1129,11 @@ def run_reroute_loop(
                             retry_result = route_diff_pair_with_obstacles(pcb_data, ripped_pair, config, retry_obstacles, base_obstacles, unrouted_stubs)
 
                             if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
+                                retry_result = leave_ways_on(
+                                    state, ripped_pair, config, retry_result, lambda: route_afresh(
+                                        state, ripped_pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                                    ripped={i for _n, _saved, ids, _in in ripped_items for i in ids or ()})
+                            if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
                                 print(f"  REROUTE RETRY SUCCESS (N={N}): {len(retry_result['new_segments'])} segments, {len(retry_result['new_vias'])} vias")
                                 results.append(retry_result)
                                 successful += 1
@@ -1312,6 +1321,8 @@ def run_reroute_loop(
                     if hyb and not hyb.get('failed'):
                         print(f"  {GREEN}HYBRID ESCAPE (reroute): direct coupled middle "
                               f"+ point-to-point terminal legs{RESET}")
+                        hyb = leave_ways_on(state, ripped_pair, config, hyb, lambda: hybrid_afresh(
+                            state, ripped_pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
                         results.append(hyb)
                         successful += 1
                         total_iterations += hyb.get('iterations', 0)

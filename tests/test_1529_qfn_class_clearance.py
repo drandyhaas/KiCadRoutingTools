@@ -18,10 +18,11 @@ by check_drc.py):
      lowered to 0.1), and the output still grades clean.
   3. --clearance-ceiling 0.1: each class is written at min(class, ceiling) =
      0.1, as route.py's ceiling writes it, and the output grades clean.
-  4. --clearance-ceiling 0.1 --no-fix-drc-settings: the copper is spaced at the
-     ceiling while the project keeps its 0.2 classes, and the step's own
-     drc_grazes counts the same segment-segment rows check_drc does (> 0) --
-     the self-audit is no longer class-blind (it reported 0).
+  4. --clearance-ceiling 0.1 --no-fix-drc-settings, over classes wider than the
+     pitch leaves between two straight escapes (0.3 mm against 0.25): the
+     copper is spaced at the ceiling while the project keeps its classes, and
+     the step's own drc_grazes counts the same segment-segment rows check_drc
+     does (> 0) -- the self-audit is no longer class-blind (it reported 0).
   5. a 0.4 class on nets with no pad on the fanned part: kept at 0.4 by the
      default writeback (was lowered to the 0.2 escape clearance).
 
@@ -137,10 +138,10 @@ def main():
             return 77
     tmp = tempfile.mkdtemp(prefix='t1529_')
     try:
-        fine = stage(FINE, os.path.join(tmp, 'in.kicad_pcb'), 0.1,
-                     [('DATA', 0.2, ['Net-(U2A-DATA_*']),
-                      ('CTRL', 0.2, ['Net-(U2A-~*']),
-                      ('GPIO', 0.2, ['Net-(U2A-GPIO*'])])
+        def specs(mm):
+            return [('DATA', mm, ['Net-(U2A-DATA_*']), ('CTRL', mm, ['Net-(U2A-~*']),
+                    ('GPIO', mm, ['Net-(U2A-GPIO*'])]
+        fine = stage(FINE, os.path.join(tmp, 'in.kicad_pcb'), 0.1, specs(0.2))
         evidence(fine)
         check("the staged input grades clean at its classes", drc(fine)[1] == 0,
               f"{drc(fine)}")
@@ -177,11 +178,12 @@ def main():
 
         print("4. drc_grazes reads the written project's classes")
         out = os.path.join(tmp, 'fan_ceil_nofix.kicad_pcb')
-        js = fan(fine, out, 'U2', *args, '--clearance-ceiling', '0.1',
+        wide = stage(FINE, os.path.join(tmp, 'wide.kicad_pcb'), 0.1, specs(0.3))
+        js = fan(wide, out, 'U2', *args, '--clearance-ceiling', '0.1',
                  '--no-fix-drc-settings')
         ss, total = drc(out)
         g = js.get('drc_grazes') or {}
-        check("copper spaced at the ceiling violates the kept 0.2 classes",
+        check("copper spaced at the ceiling violates the kept 0.3 classes",
               ss > 0, f"check_drc segment-segment {ss}")
         check("...and the step's own drc_grazes counts the same rows (was 0)",
               g.get('segment_segment') == ss and g.get('total') == total,

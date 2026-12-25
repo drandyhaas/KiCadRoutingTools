@@ -168,11 +168,13 @@ class AutorouteOptionsPanel(wx.Panel):
         self.plane_layer_cost.SetDigits(2)
         self.plane_layer_cost.SetToolTip(
             "--plane-layer-cost: the layer cost of every inner plane layer in the "
-            "fanout, diff-pair and first route steps. Negative keeps signals off "
-            "the planes (each stays a solid reference; later passes may cross at "
+            "fanout and diff-pair steps, and of the ground planes in the first "
+            "route pass (a layer of supplies alone is open to it at a "
+            "price of its own). Negative keeps signals off "
+            "the planes (each stays a solid reference; its second pass may cross at "
             "3.0); positive lets every step cross them. After a kept bus step, "
             "whose lanes cross the planes, a negative value is 3.0 in every step "
-            "that follows. Not 0.")
+            "that follows, and 6.0 on the ground planes in the route passes. Not 0.")
         grid.Add(self.plane_layer_cost, 0)
         self.board_rules = wx.CheckBox(self, label="Board's own rules (--board-rules)")
         self.board_rules.SetToolTip(
@@ -966,6 +968,8 @@ class AutorouteTab(wx.Panel):
                  + (f" ({', '.join(open_nets[:8])}{' ...' if len(open_nets) > 8 else ''})"
                     if open_nets else "")
                  + f", {_drc_text(s)}" + (f"; {s['note']}" if s.get('note') else "")]
+        for net, why in (s.get('no_way') or {}).items():
+            lines.append(f"No order of routing closes {net}: {why}.")
         if counts:
             lines.append(
                 f"Apply makes the open board match it: {counts['tracks'] + counts['arcs']} "

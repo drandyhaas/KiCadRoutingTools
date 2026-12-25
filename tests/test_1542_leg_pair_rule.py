@@ -37,7 +37,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _d in ('py_router', 'rust_router', 'tests', os.path.join('tests', 'stress')):
     sys.path.insert(0, os.path.join(ROOT, _d))
 
-from kicad_parser import BoardInfo, Net                            # noqa: E402
+import eight_ways                                                  # noqa: E402
+from kicad_parser import BoardInfo, Net, Via                       # noqa: E402
 from routing_config import GridRouteConfig, GridCoord              # noqa: E402
 from obstacle_map import (build_base_obstacle_map,                  # noqa: E402
                           add_segments_list_as_obstacles,
@@ -160,6 +161,16 @@ def t_pull():
     g1 = edge_gap(diag[0], pd) if diag else None
     check(f"with the rule: a 45-degree run at {g0:.3f} is laid at the rule's gap",
           g1 is not None and RULE - 1e-6 <= g1 <= RULE + 0.002, f"{g1}")
+
+    # N's run between two ends that stay (its own vias): it goes over beside
+    # each and is tilted nowhere
+    nv = [make_seg(10.0, n_y, 11.0, n_y, width=W, net_id=N), make_seg(11.0, n_y, 12.0, n_y, width=W, net_id=N)]
+    ends = [Via(x=x, y=n_y, size=0.3, drill=0.15, layers=['F.Cu', 'B.Cu'], net_id=N) for x in (10.0, 12.0)]
+    out = [s for s in dpr.pull_to_pair_gap(p + nv, pcb, P, N, N, config(True), cand_vias=ends) if s.net_id == N]
+    check("between two ends that stay: the run at the rule's gap, no track tilted",
+          len(out) > len(nv) and min(edge_gap(s, p) for s in out) <= RULE + 0.002
+          and all(eight_ways.straight((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in out),
+          f"{[(round(s.start_x, 4), round(s.start_y, 4), round(s.end_x, 4), round(s.end_y, 4)) for s in out]}")
 
 
 # ---------------------------------------------------------------- 3

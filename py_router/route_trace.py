@@ -14,7 +14,8 @@ plane finalize, the end-of-run clean-ups) is not in the trace: the movie
 squares each step with the board that step wrote.
 
 File: {'layers': [...], 'board_bounds': [...], 'events': [{'seq', 'event'
-('route' | 'restore' | 'rip'), 'net', 'net_name', 'add_s' | 'del_s': [[x1, y1,
+('plan' | 'route' | 'restore' | 'rip'; 'plan': as the run's one plan of its
+nets has it, plan_together), 'net', 'net_name', 'add_s' | 'del_s': [[x1, y1,
 x2, y2, width, layer index]], 'add_v' | 'del_v': [[x, y, size, drill, first
 layer index, last layer index]]}]}.
 """
@@ -59,6 +60,8 @@ def record(pcb_data, segments, vias, result, event) -> None:
     try:
         li = {n: i for i, n in enumerate(tr['layers'])}
         key = 'del' if event == 'rip' else 'add'
+        if event == 'route' and isinstance(result, dict) and result.get('by_plan'):
+            event = 'plan'
         ev = {'seq': len(tr['events']) + 1, 'event': event}
         ids = [result.get('net_id')] if isinstance(result, dict) and result.get('net_id') else []
         for s in segments or ():
@@ -74,6 +77,19 @@ def record(pcb_data, segments, vias, result, event) -> None:
         tr['events'].append(ev)
     except Exception:
         pass
+
+
+def planned(pcb_data, results) -> None:
+    """The copper a run's plan laid by itself before the run's own nets (its
+    supply pads' vias, the routes it kept as far as they reach), as one event
+    a net."""
+    by_net = {}
+    for r in results:
+        for k in ('new_segments', 'new_vias'):
+            for o in r.get(k) or ():
+                by_net.setdefault(o.net_id, {'net_id': o.net_id, 'new_segments': [], 'new_vias': []})[k].append(o)
+    for r in by_net.values():
+        record(pcb_data, r['new_segments'], r['new_vias'], r, 'plan')
 
 
 def dump(pcb_data, output_file) -> None:

@@ -1,4 +1,149 @@
-9092225410b59483364da058dfd0a56a4670a894 2026-12-23 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+29e79e41e957bed9b1e13b98e01f79c287abf1b5 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 29e79e41e: b5dffac02..HEAD is every-pass-planned (plan_together: the autorouter plans all
+nets of a board before it lays one, in every pass; the ground pads' vias from the plan; supplies first).
+(A) Flags: none on the routing CLIs. KICAD_PLAN_TOGETHER alone now stands for the four settings the steps
+  after a bus step had; KICAD_PLAN_TAPS stays as "0" for the bus step's two questions.
+(B) Engine params: none new in the GUI's calls. autoroute.py sets the plan for every step it runs, and the
+  GUI's Autoroute tab runs autoroute.py, so both fronts plan. The plan tells the tab's bar how far it is.
+(C) Results: the plugin applied tracks a retry lap had taken off again; what a lap takes off the plan's
+  supply vias leaves the results on both fronts now (a-lap-takes-the-plans-copper-too).
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+Suite on Modal: 1909 passed, 0 failed.
+
+7e062f891f9c2cf082427c9b323404ad8f3ffb34 2026-12-25
+Follow-up through 7e062f891: 8c4207036..HEAD is a-pair-cuts-no-net-apart (route_diff's question before a
+pair's way is kept), tracks-pulled-straight (py_router/pull_straight.py, a step of autoroute before the
+power tracks are drawn wide; the bus step's own locks come off the board that ships),
+one-list-of-supplies (routing_common's one function for what a supply is; thin ones named at the end),
+a-pour-is-asked-of-kicad (a net only our model of a pour sees open is asked of KiCad's fill before a step
+on the finished board is refused), plan-pieces-as-graded, near-tracks-and-whole-pours, no-via-zones-once
+(the plan after a bus step, the lattice, the bus step) and a-narrow-way-names-its-walls (a wide net's
+short edge names what blocked it at every width).
+(A) Flags: none on the routing CLIs. pull_straight.py is a new tool with --given; the GUI's Autoroute
+  tab runs autoroute.py, whose plan lists the step, so it gets it; the plan format has no step for it
+  (manifest_to_plan says so, as for pour_last).
+(B) Engine params: none. The pair's question is asked inside batch_route_diff_pairs and the short edge's
+  frontier inside single_ended_routing, for both fronts, and what a supply is inside the shared modules;
+  the GUI calls none of the functions that moved.
+(C) Results: AUTOROUTE_SUMMARY gains thin_supplies and unlocked; the GUI's tab prints the lines of the
+  run and reads neither.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+Suite on Modal: 1905 passed, 0 failed.
+
+6ff1d85ded9b0125cb3fed857dd422c7e38cb928 2026-12-25
+Follow-up through 6ff1d85de: fc10aef4f..HEAD is round-45: every track at 0, 45 or 90 degrees (the new
+py_router/eight_ways.py and clean_angles.py, both fan-out engines, the pairs' legs, the taps and
+straps, autoroute's patches), a net whose reroute fails gets its free old route back
+(rip_restore.py), and the bus step's ends and lanes (awx/).
+(A) Flags: none added, removed or changed on the routing CLIs. py_tools/check_orthonormal.py lost
+  --max-len, --angle-tol, --pad-tol and --include-stub-pads and gained --aside and --baseline; it is
+  a checker with no GUI control. check_complete.py asks for slanted tracks where it is given
+  --authored-from.
+(B) Engine params: none. The turning pass runs INSIDE batch_route (route.py _late_clean_angles), at
+  the end of a run on both fronts: over the written file on the CLI, over the results the GUI
+  applies with return_results. Fan-outs, pairs, taps and planes draw the two pieces themselves, in
+  the shared engine functions.
+(C) Results: results_data gains clean_angles (given, hairs, lines, longest_mm, furthest_aside_mm,
+  corners, left, shorts), as the CLI's summary does; the GUI prints the engine's lines and reads no
+  key of it.
+(D) Two GUI texts reworded (the fanout tab's extension and inner-layer tooltips); defaults alike.
+(E) Equal ways are chosen alike under every Python (route.py start order of tied chains, 3.9 against
+  3.14): the plan-clearance gate had read the difference as a parity fault.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped. Suite on Modal: 1898 passed, 0 failed.
+
+10df1065f2e49b2fa39ecae85623fef9f93cb802 2026-12-24
+Follow-up through 10df1065f: 27940be70..HEAD is cut-at-its-widest (the pour model reads the board once,
+a pour gives way at the upper one's widest), four-lane-fixes (the bus step), patch-keeps-the-pours
+(autoroute's converter patches), supply-layer-at-a-price and ground-dearer-after-a-bus (what the
+autorouter's route step charges for the inner planes).
+(A) Flags: none on the routing CLIs. The two prices are constants of autoroute.py; the GUI's
+  Autoroute tab runs autoroute.py, so it gets them, and its tooltip of --plane-layer-cost says so.
+  The Route tab's layer costs are the user's own, as route.py's.
+(B) Engine params: none. The pour model is the one both fronts read.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+27940be70a8c645958e29ece6500ba5500356765 2026-12-24
+Follow-up through 27940be70: 4b98709c3..HEAD is converter-outputs (autoroute's patches behind the
+coils, with vias), one-centre-one-disc (the pour model), outer-pour-is-tracks (what the route
+step takes for a plane) and one-bus-a-part (the bus step).
+(A) Flags: none on the routing CLIs.
+(B) Engine params: none. plane_net_ids is asked inside batch_route, for both fronts; the pour
+  model is the one both fronts read.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+4b98709c3b7853fffb9928f9f3bc6be518dda490 2026-12-24
+Follow-up through 4b98709c3: e2c28b44f..HEAD is neck-no-thinner (the finishing step's check of a
+pour's thin necks), switch-node-patches (autoroute lays a patch on each converter's switch
+node), neck-holds-the-area (a neck stops at a rule area's track-width minimum) and
+two-boards-one-file (check_connected on a file of two boards).
+(A) Flags: none on the routing CLIs. switch_patches.py is a CLI of its own that autoroute runs,
+  so the GUI's Autoroute tab, which runs autoroute, gets it; manifest_to_plan names it as a
+  tool the plan format has no step for.
+(B) Engine params: none. The necks' minimum and the pour guard are inside the shared engine,
+  for both fronts.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+e2c28b44f244f41c6c4a368db696e6f77f50932d 2026-12-24
+Follow-up through e2c28b44f: f9df0e7d6..HEAD is coupled-copper-stays (autoroute reads the pair
+step's reason per net and leaves a pair laid coupled alone) and reading-round (the bus step's
+one reading of what stands on the board).
+(A) Flags: none on the routing CLIs. BUS_AREAS, a setting of the bus step nothing set, is gone,
+  and whole_passages.py is no command any more, so manifest_to_plan names it no longer.
+(B) Engine params: none. diff_pair_custody.py gives the reason per net it gave before, and
+  autoroute, which the GUI's Autoroute tab runs, reads it now.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+f9df0e7d6fb515035ed357e1ef06c71c97fe7bb9 2026-12-24
+Follow-up through f9df0e7d6: 69e82f7ae..HEAD is supplies-poured-last (autoroute's step that pours
+the supplies that lie in tracks, supply_blocks.py and one route.py run) and
+planes-off-antennas (create_plane keeps its pours off a printed antenna).
+(A) Flags: none added or re-defaulted on the routing CLIs. --max-ripup 0 now rips nothing in
+  the in-run plane finalize either: inside batch_route, so the GUI's Max rip-up at 0 does
+  the same. supply_blocks.py is a CLI of its own that autoroute runs, so the GUI's
+  Autoroute tab gets it; manifest_to_plan names it as a tool the plan format has no step for.
+(B) Engine params: none. The antenna's rule area is laid inside create_plane, before the
+  write/return split, for both fronts.
+(C) Results: no key added or changed; the antenna's area is one more keep-out entry of
+  all_zone_data, which the Planes tab lays as it lays the others.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+69e82f7aed68d859c26e42c97dc7a05f3fac690d 2026-12-24
+Follow-up through 69e82f7ae: 4eb11cfe4..HEAD is tap-retry-short (tracks laid or moved without
+asking what stands there: inside the shared engine) and ground-poured-last (autoroute's last
+step, pour_last.py).
+(A) Flags: none on the routing CLIs. pour_last.py is a CLI of its own that autoroute runs, so
+  the GUI's Autoroute tab, which runs autoroute, gets it; manifest_to_plan names it as a tool
+  the plan format has no step for.
+(B) Engine params: none.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+4eb11cfe4a4d6ab2e47a784c6415e8299cce1dc9 2026-12-24
+Follow-up through 4eb11cfe4: 909222541..HEAD is keep-way-out (a routed pair leaves the
+nets still to be routed a way on), fill-keeps-all-islands, frame-carries-pad-outlines,
+the removal of the crate's unused kernels, keepout-by-its-shape, kept-way-may-go and
+film-faithful (the films; the pose of a 3D model that stands in for another file).
+(A) Flags: none added, removed or re-defaulted.
+(B) Engine params: none. ways_on is inside batch_route_diff_pairs and its reroute loop;
+  the fill model, the turned frame's pad outlines and heights.py are shared modules.
+(C) Results: no key added or changed.
+(D) The Bus tab reads the step's own router as a stage (bus_progress), from events the
+  step sent already.
+GATES RUN on the same tree but for kept-way-may-go (awx/one_search.py):
+tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+
+9092225410b59483364da058dfd0a56a4670a894 2026-12-23
 Follow-up through 909222541: 4a6ee15d0..HEAD is main 15ae4801e (plan-leftovers: the
 route step's plan places its last routes one at a time) and the removal of the bus
 step's older ends and of its rounds.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A supply pad's tap the plan lays ends clear of another net's copper (py_router/plan_together.py, the tap's targets
-in plan_routes' `ready`; with KICAD_PLAN_TOGETHER=1 KICAD_PLAN_TAPS=1).
+in plan_routes' `ready`; with KICAD_PLAN_TOGETHER=1).
 
   python3 tests/test_plan_tap_end_clear.py
 
@@ -34,7 +34,7 @@ LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 TRACK = CLEAR = 0.15
 VIA = 0.5
 STEP = 0.1
-KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
+KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
          'KICAD_PLAN_ROUNDS', 'KICAD_PLAN_MAX_PADS')
 X_AT = 10.75                     # (the other net's track on the pour's layer: x = X_AT, from y 8 to 12)
 
@@ -90,7 +90,7 @@ def plan(path):
     from kicad_parser import parse_kicad_pcb
     from routing_config import GridRouteConfig
     old = {k: os.environ.pop(k, None) for k in KNOBS}
-    os.environ.update({'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_TAPS': '1'})
+    os.environ.update({'KICAD_PLAN_TOGETHER': '1'})
     env_knobs.refresh()
     try:
         with contextlib.redirect_stdout(io.StringIO()):

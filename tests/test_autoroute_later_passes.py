@@ -81,7 +81,7 @@ def G(n_open):
     return {'open': n_open, 'drc': 0, 'open_nets': []}
 
 
-SCRIPT = [(G(2), 100), (G(1), 50), (G(0), 20)]
+SCRIPT = [(G(2), 100), (G(0), 50)]
 
 
 def passes(rip=(), **kw):
@@ -108,15 +108,15 @@ def rip_of(args):
 def main():
     print("knobs off")
     runs = passes()
-    expect(len(runs) == 3, f"knobs off: the script's three passes run ({len(runs)})")
+    expect(len(runs) == 2, f"knobs off: the script's two passes run ({len(runs)})")
     expect(not any('--max-iterations' in a or '*' in (rip_of(a) or []) for a in runs),
            "knobs off: no pass is told to rip with '*' nor given a search budget")
 
     print("both set")
     runs = passes(KICAD_AUTOROUTE_LATER_RIP=1, KICAD_AUTOROUTE_LATER_ITERATIONS=3000000)
     first, later = runs[0], runs[1:]
-    expect(len(later) == 2 and all(rip_of(a) == ['*'] and a[-2:] == ['--max-iterations', '3000000'] for a in later),
-           f"the passes after the first carry --rip-existing-nets '*' and --max-iterations 3000000 "
+    expect(len(later) == 1 and all(rip_of(a) == ['*'] and a[-2:] == ['--max-iterations', '3000000'] for a in later),
+           f"the pass after the first carries --rip-existing-nets '*' and --max-iterations 3000000 "
            f"({[(rip_of(a), a[-2:]) for a in later]})")
     expect(rip_of(first) is None and '--max-iterations' not in first, "the first pass carries neither")
 

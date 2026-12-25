@@ -26,6 +26,10 @@ the doubled stretch stops and joins them there. Checked:
      doubled leg is gone; and since a hybrid leg's lane is priced rather than
      rewarded (grid_router 0.24.5), Z0_P keeps beside its partner and no leg
      of this route runs along its middle at all, so the route folds nothing;
+     and since a pair is asked whether the pieces of a net still to come can
+     MEET past it (ways_on) rather than each go on by itself, Z1 is left to
+     the single-ended follow-up and Z6 is laid another way: three nets are cut
+     apart for good on this board where seven were;
   4. the fold IN the route step, which 3 no longer reaches: the same command
      with leg coupling off (KICAD_HYBRID_COUPLE=0, its declared off switch),
      where legs route unguided and several run back along their own middle.
@@ -181,9 +185,9 @@ def the_route(td):
     log, recs, laid = route_z(td, 'route')
     ok('Self-overlap:' not in log and not any(x.get('self_overlap_mm') for x in recs.values()),
        "no pair has copper laid along itself")
-    want = {'/IO_Banks/Z0': ('matched', 0.0192), '/IO_Banks/Z1': ('matched', 0.0035),
-            '/IO_Banks/Z3': ('within-tolerance', 0.0155), '/IO_Banks/Z6': ('matched', 0.0006),
-            '/IO_Banks/Z8': ('unmatched', 0.1431)}
+    want = {'/IO_Banks/Z0': ('matched', 0.0006), '/IO_Banks/Z1': ('not-matchable', None),
+            '/IO_Banks/Z3': ('within-tolerance', 0.02), '/IO_Banks/Z6': ('matched', 0.0015),
+            '/IO_Banks/Z8': ('unmatched', 0.1758)}
     got = {k: (recs.get(k, {}).get('status'), recs.get(k, {}).get('delta_mm')) for k in want}
     ok(got == want, f"the pairs' records are what they were: {got}")
     ok(laid and not any(laid.values()),

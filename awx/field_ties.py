@@ -183,47 +183,59 @@ def fans(pcb, parts, wayouts):
 
 
 def _zone_blocks(text):
-    """[(start, end, its net's name, its layers)] of the board text's zones"""
+    """[(start, end, its net's name, its copper layers)] of the pours the board text draws itself, each read as the parser
+    reads it (kicad_parser.extract_zones): at any indentation, its layers spelled out -- `F&B.Cu`, as KiCad 6 has it, is
+    both faces, `*.Cu` every layer. A footprint's own pour, and a rule area, is none"""
     import re
-    out, i = [], 0
-    while True:
-        j = text.find('\n\t(zone', i)
-        if j < 0:
-            return out
-        k, depth = j + 2, 0
-        while True:
-            c = text[k]
-            if c == '(':
-                depth += 1
-            elif c == ')':
-                depth -= 1
-                if depth == 0:
-                    break
-            k += 1
-        blk = text[j + 1:k + 1]
-        net = re.search(r'\(net_name "([^"]*)"\)', blk) or re.search(r'\(net "([^"]*)"\)', blk)
-        lay = re.search(r'\(layers? ([^)]*)\)', blk)
-        out.append((j + 1, k + 1, net.group(1) if net else '',
-                    set(re.findall(r'"([^"]+)"', lay.group(1))) if lay else set()))
-        i = k
+    import kicad_parser as kp
+    out, every = [], None
+    for at, body, in_footprint in kp._iter_zone_spans(text):
+        if in_footprint or '(keepout' in body:
+            continue
+        head = body[:min([k for k in (body.find('(polygon'), body.find('(filled_polygon')) if k >= 0] or [len(body)])]
+        net = re.search(r'\(net_name\s+"([^"]*)"\)', head) or re.search(r'\(net\s+"([^"]*)"\)', head) \
+            or re.search(r'\(net_name\s+([^\s()"]+)\)', head)
+        ls = set()
+        for tok in kp.layer_list_tokens((re.search(r'\(layers?\s+([^)]*)\)', head) or ('', ''))[1]):
+            if tok == '*.Cu' and every is None:
+                every = kp._layer_table(text)[1]
+            ls |= {'F.Cu', 'B.Cu'} if tok == 'F&B.Cu' else set(every) if tok == '*.Cu' else {tok} if tok.endswith('.Cu') else set()
+        out.append((text.rfind('\n', 0, at) + 1, kp.find_matching_paren(text, at), net.group(1) if net else '', ls))
+    return out
+
+
+def _poured_on(blk, keep):
+    """the zone's text `blk` with its pour on the copper layers `keep` alone: its list of layers, and the fills it
+    stores"""
+    import re
+    import kicad_parser as kp
+    m = re.search(r'\(layers?\s+[^)]*\)', blk)
+    ls = ' '.join(f'"{la}"' for la in sorted(keep))
+    blk = blk[:m.start()] + (f'(layer {ls})' if len(keep) == 1 else f'(layers {ls})') + blk[m.end():]
+    for m in reversed(list(re.finditer(r'\s*\(filled_polygon\s*\(layer\s+"?([^")\s]+)"?\)', blk))):
+        if m.group(1) not in keep:
+            blk = blk[:m.start()] + blk[kp.find_matching_paren(blk, blk.index('(', m.start())):]
+    return blk
 
 
 def without_outer_pours(path, outer, also=()):
-    """the board file `path` rewritten without the zones that lie on the layers `outer` alone, of a net with a zone on
-    another layer too or named in `also`; how many were taken out"""
+    """the board file `path` rewritten without what its zones pour on the layers `outer`, of a net poured on another layer
+    too or named in `also`: a zone on those layers alone taken out, ONE THAT POURS OVER THEM AND THE INNER LAYERS TOGETHER
+    left the inner ones; how many zones that was. (Left whole, such a ground kept its faces in the view a tie pass reads:
+    every ground pad beneath a part was joined by it, none was given its via, and nothing was said)"""
     with open(path, encoding='utf-8') as f:
         text = f.read()
-    blocks = _zone_blocks(text)
+    blocks, outer = _zone_blocks(text), set(outer)
     on = collections.defaultdict(set)
     for _a, _b, n, ls in blocks:
         on[n] |= ls
-    drop = [(a, b) for a, b, n, ls in blocks if n and ls and ls <= set(outer) and (on[n] - set(outer) or n in also)]
-    for a, b in sorted(drop, reverse=True):
-        text = text[:a] + text[b:].lstrip('\n')
-    if drop:
+    hit = [(a, b, ls - outer) for a, b, n, ls in blocks if n and ls & outer and (on[n] - outer or n in also)]
+    for a, b, rest in sorted(hit, key=lambda h: h[0], reverse=True):
+        text = text[:a] + (_poured_on(text[a:b], rest) + text[b:] if rest else text[b:].lstrip('\n'))
+    if hit:
         with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
-    return len(drop)
+    return len(hit)
 
 
 def joined(pcb, p):
@@ -406,7 +418,7 @@ def _pass(field, nets, pads, wayouts, within=None, outer=False, bare_outer=False
         if together:
             # (the pass's nets of few pads planned together before any is routed, and a rail of the packs with them --
             # lay_after: a pack's stubs and its rail side share a third of a millimetre)
-            env_ = dict(env_, KICAD_PLAN_TOGETHER='1', KICAD_PLAN_MAX_PADS='64')
+            env_ = dict(env_, KICAD_PLAN_TOGETHER='1', KICAD_PLAN_TAPS='0', KICAD_PLAN_MAX_PADS='64')
         r = subprocess.run(argv, env=env_, capture_output=True, text=True)
         with open(field[:-len('.kicad_pcb')] + '.ties.log', 'w', encoding='utf-8') as f:
             f.write(' '.join(argv) + '\n' + r.stdout + r.stderr)
@@ -1042,7 +1054,7 @@ def lay_beneath(board, arrays, skip=(), log=None):
     """THE BALLS JOINED BENEATH THEIR ARRAY, on `board` in place, before the array is fanned out: each net of
     beneath_nets that is one ball and one pad under it joined whole, as a hand lays a test point under its ball -- a
     dog-bone and a millimetre of track: a stub to a via on one of the four sites round the ball (the fanout's own
-    lattice), and a track on the far face from the via to the pad, straight or in two legs; a site off the pad
+    lattice), and a track on the far face from the via to the pad, a diagonal run and a straight one (eight_ways); a site off the pad
     before one in it. Fanned out as any signal's, such a ball's escape leads out to the array's edge on a layer of
     its own, away from the pad that stands under it; a ball beside it takes the site next to that pad, and no later
     step finds a way back in between the field's vias. The nets' joins are chosen together, the shortest that
@@ -1054,6 +1066,7 @@ def lay_beneath(board, arrays, skip=(), log=None):
     import time
     import braid as te
     import copper_gates
+    import eight_ways
     import rules as _rules
     t0 = time.time()
     a = _load(board)
@@ -1102,12 +1115,8 @@ def lay_beneath(board, arrays, skip=(), log=None):
             if on_pad(pad, q):
                 out.append((math.hypot(sx, sy) + 1.0, [(b, q, face)], q))       # (a via in the pad: after the others)
                 continue
-            dx, dy = c[0] - q[0], c[1] - q[1]
-            d = min(abs(dx), abs(dy))
-            step = (math.copysign(d, dx), math.copysign(d, dy))
-            for mid in (None, (q[0] + step[0], q[1] + step[1]), (c[0] - step[0], c[1] - step[1])):
-                legs = [(q, c, far)] if mid is None else [(q, mid, far), (mid, c, far)]
-                legs = [(u, v, L) for u, v, L in legs if math.hypot(v[0] - u[0], v[1] - u[1]) > 1e-6]
+            for mid in eight_ways.turn_of(q, c):
+                legs = [(u, v, far) for u, v in ((q, mid), (mid, c)) if math.dist(u, v) > 1e-6]
                 if all(track_ok(nid, far, u, v) for u, v, _L in legs):
                     out.append((math.hypot(sx, sy) + sum(math.hypot(v[0] - u[0], v[1] - u[1]) for u, v, _L in legs)
                                 + (0.5 if on_pad(pad, q, vsz / 2) else 0.0), [(b, q, face)] + legs, q))
@@ -1229,6 +1238,7 @@ def lay_rails(board, parts, lanes, log=None, first=(), searched=()):
     import types
     import braid as te
     import copper_gates
+    import eight_ways
     import rules as _rules
     from shapely.geometry import Point, Polygon
     t0 = time.time()
@@ -1273,7 +1283,7 @@ def lay_rails(board, parts, lanes, log=None, first=(), searched=()):
             not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw(nid) / 2) or [0])[0] for L in layers)
 
     def menu(p):
-        """the pad's dog-bones, the cheapest first: (cost, [(a, b, layer)], the via's site)"""
+        """the pad's dog-bones, the cheapest first: (cost, [(a, b, layer)], the via's site): a track of a diagonal run and a straight one (eight_ways)"""
         nid, L = p.net_id, next(L_ for L_ in layers if L_ in p.layers)
         c = (p.global_x, p.global_y)
         rest = [q for q in a.footprints[p.component_ref].pads if q is not p]
@@ -1290,8 +1300,12 @@ def lay_rails(board, parts, lanes, log=None, first=(), searched=()):
             for i in range(13):
                 d = edge + vsz / 2 + 0.05 * i
                 q = (round(c[0] + dx * d, 4), round(c[1] + dy * d, 4))
-                if via_ok(nid, q) and obs(nid, L).seg_clear(c, q) and gates.track_ok(c, q, L, tw(nid), nid, cl):
-                    out.append((d + 0.1 * min(k, 16 - k), [(c, q, L)], q))
+                if not via_ok(nid, q):
+                    continue
+                legs = next((its for v in eight_ways.turn_of(c, q) for its in ([(a_, b_, L) for a_, b_ in ((c, v), (v, q)) if math.dist(a_, b_) > 1e-6],)
+                             if all(obs(nid, L).seg_clear(a_, b_) and gates.track_ok(a_, b_, L, tw(nid), nid, cl) for a_, b_, _L in its)), None)
+                if legs is not None:
+                    out.append((d + 0.1 * min(k, 16 - k), legs, q))
                     break
         return sorted(out, key=lambda o_: (o_[0], o_[2]))
 

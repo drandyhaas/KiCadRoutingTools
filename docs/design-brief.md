@@ -555,7 +555,7 @@ noisy (the rule says that).
 
 `board_context --json` **proposes** rules for this key, in `emc_roles.keep_away`.
 For each crystal or oscillator it writes one rule that keeps the clock nets
-away from every switch node the pins name: a converter's SW or LX pin, or a
+away from every switch node the pins name: a converter's SW, LX or PH pin, or a
 discrete switch's drain on an inductor net. Where a part's pins carry no
 function, that side is a `candidate` read off the nets: a pin-less buck's
 inductor end, or the one undecoupled output of a pin-less oscillator. A part

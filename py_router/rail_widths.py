@@ -51,6 +51,8 @@ import heapq
 import math
 
 RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
+NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
+                    # clearance to the bit; asked for a hair more, every such track was drawn a whole rung narrower)
 
 
 def _node(x, y):
@@ -59,6 +61,62 @@ def _node(x, y):
 
 def _length(s):
     return math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+
+
+def pad_neck_zone_mm() -> float:
+    """Length of the router's pad-entry zone: the stretch of a power route at
+    each pad end that may run at the pad's own width (#1318)."""
+    from routing_config import GridRouteConfig
+    return float(GridRouteConfig.__dataclass_fields__['neckdown_length'].default)
+
+
+def segment_span_in_disc(seg, cx, cy, r):
+    """(start, end) distances along `seg` of its part inside the disc of
+    radius `r` around (cx, cy), or None when no part of it is."""
+    dx, dy = seg.end_x - seg.start_x, seg.end_y - seg.start_y
+    fx, fy = seg.start_x - cx, seg.start_y - cy
+    a = dx * dx + dy * dy
+    c = fx * fx + fy * fy - r * r
+    if a <= 0:
+        return (0.0, 0.0) if c <= 0 else None
+    b = 2.0 * (fx * dx + fy * dy)
+    disc = b * b - 4.0 * a * c
+    if disc < 0:
+        return None
+    root = math.sqrt(disc)
+    f0 = max(0.0, (-b - root) / (2.0 * a))
+    f1 = min(1.0, (-b + root) / (2.0 * a))
+    if f1 <= f0:
+        return None
+    L = math.sqrt(a)
+    return (f0 * L, f1 * L)
+
+
+def union_length(spans) -> float:
+    """Total length covered by (start, end) intervals, overlaps counted once."""
+    total, end = 0.0, None
+    for a, b in sorted(spans):
+        if end is None or a > end:
+            total += b - a
+            end = b
+        elif b > end:
+            total += b - end
+            end = b
+    return total
+
+
+def pad_neck_mm(seg, pads, width, zone) -> float:
+    """The LENGTH of `seg` that is a neck at one of `pads`, its own net's:
+    within `zone` mm of a pad narrower than `width`, at no less than that
+    pad's short side -- the width the router enters a pad at where the full
+    one cannot sit on it (#1318). Only that much is a neck; the rest of the
+    segment is not excused by touching the zone at one end."""
+    spans = [segment_span_in_disc(seg, p.global_x, p.global_y,
+                                  zone + max(p.size_x, p.size_y) / 2.0)
+             for p in pads
+             if min(p.size_x, p.size_y) < width - 1e-9
+             and seg.width >= min(p.size_x, p.size_y) - 1e-3]
+    return union_length(s for s in spans if s)
 
 
 def _pad_nodes(board, net_id, segs):
@@ -292,19 +350,21 @@ def _grazing(board, net_id, swap, web):
     return out
 
 
-def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
+def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_hole=None):
     """THE TRACKS OF `net_ids` ON `board`, EACH AS WIDE AS IT FITS up to config.get_net_track_width (the module's text):
     [(track, its pieces)], the tracks that change. `board.segments` is left holding the pieces (pass a view), in the net
     ids `config` reads. `skip(track)`: leave it as it is. `stats` (a dict): 'pour_held', the tracks drawn narrower than
     fits, or as they were, for another net's pour. The nets go by name and their tracks by place, so that a board read
     from KiCad and the same board read from its file are drawn alike. `pours` False: for a
-    count of the room, which asks neither other nets' pours nor whether a joint would only touch"""
+    count of the room, which asks neither other nets' pours nor whether a joint would only touch. `via_hole`: the rule for
+    copper to a via's hole the board ships with, where the caller writes none (None: the one a routing step writes,
+    obstacle_map.shipped_hole_rule)"""
     import numpy as np
-    from area_clearance import WIDEN_SPARE, _hole_room, foreign_holes, room_width_of, split_segment
+    from area_clearance import _hole_room, foreign_holes, room_width_of, split_segment
     from fix_kicad_drc_settings import connection_width_floor
     from keep_away import band_meter
     from kicad_parser import is_immutable_copper
-    from obstacle_map import resolve_hole_clearance
+    from obstacle_map import resolve_hole_clearance, shipped_hole_rule
     from paste_apertures import track_mask_margin
     from pcb_modification import track_clears_fn
     from pour_guard import PourSplitCheck
@@ -333,7 +393,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
         pad_at = _pad_nodes(board, nid, own)
         caps = _pad_reach(own, pad_at, reach)
         band = band_meter(board, config, nid)
-        holes = np.asarray(foreign_holes(board, nid), dtype=float).reshape(-1, 3) if hole > 0.0 else None
+        # (a via's hole at the rule the board ships with, as the router's own tracks keep it: its ring and the clearance
+        # stand between them. At the board's declared floor a supply was refused its width beside every via)
+        holes = (np.asarray(foreign_holes(board, nid, max(0.0, hole - (shipped_hole_rule(config) if via_hole is None else via_hole))),
+                            dtype=float).reshape(-1, 3) if hole > 0.0 else None)
 
         def at_width(piece, w):
             q = copy.copy(piece)
@@ -355,7 +418,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
             q = at_width(piece, top)
             need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
             room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
-                              _mask_room(openings, nid, piece, top)) - WIDEN_SPARE) - more
+                              _mask_room(openings, nid, piece, top)) + NM) - more
             line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
             for w in sorted({top, *_widths(want, config.track_width)}, reverse=True):
                 if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
@@ -468,3 +531,34 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
     if stats is not None:
         stats['pour_held'] = held
     return pairs
+
+
+def thin_supplies(pcb, asked, input_file=None):
+    """{net: {'asked_mm', 'under_mm', 'length_mm', 'narrowest_mm'}}, the most millimetres first: the supplies of PCB
+    (list_nets.net_roles) that lie in tracks alone, no pour of theirs on it, and narrower than ASKED(name) mm, for more
+    than one neck's length in all (pad_neck_zone_mm). Not counted is what is narrow on purpose: a neck at a pad
+    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids). A net of fewer pads than
+    its parts are asked from (list_nets.SUPPLY_PADS) is one by its NAME alone."""
+    from kicad_parser import pour_zones
+    from list_nets import SUPPLY_PADS, net_roles, power_name_kind
+    from routing_common import power_branch_ids
+    roles = net_roles(pcb)
+    poured = {z.net_id for z in pour_zones(pcb.zones) if not z.in_footprint}
+    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and roles.get(n.name, (None,))[0] == 'supply'
+            and len(n.pads) >= (3 if power_name_kind(n.name) else SUPPLY_PADS)}
+    for s in pcb.segments:
+        if s.net_id in laid and not getattr(s, 'graphic', False):
+            laid[s.net_id].append(s)
+    zone = pad_neck_zone_mm()
+    branch = power_branch_ids(pcb, [s for k in laid.values() for s in k], sorted(pcb.nets[i].name for i in laid), input_file)
+    out = {}
+    for i, segs in laid.items():
+        name = pcb.nets[i].name
+        want = asked(name)
+        thin = [(s, _length(s) - pad_neck_mm(s, pcb.pads_by_net.get(i) or (), want, zone))
+                for s in segs if s.width < want - 1e-3 and id(s) not in branch]
+        under = sum(mm for _s, mm in thin)
+        if under > zone:
+            out[name] = dict(asked_mm=want, under_mm=round(under, 1), length_mm=round(sum(map(_length, segs)), 1),
+                             narrowest_mm=min(s.width for s, mm in thin if mm > 1e-6))
+    return dict(sorted(out.items(), key=lambda r: (-r[1]['under_mm'], r[0])))
