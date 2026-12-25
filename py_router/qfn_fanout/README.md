@@ -108,7 +108,7 @@ via-drops an interior or exposed pad and lists nothing.
 lists each escape stub drawn at the track width on a net that reads as power or ground -- `pad` (`"U1.5"`),
 `net`, `width` (as drawn), `escape` (`surface` or `via-drop`) and `why` -- with a console `NOTE` saying what
 widens it. A net reads as power by the rules autoroute builds `--power-nets` from (`list_nets.
-power_net_evidence`): a ground or rail name, power pins on two or more parts, or a pour the board draws for it.
+power_net_evidence`): a ground, a supply by its name, its pins or its parts, or a pour the board draws for it.
 A surface stub of a net `--power-nets` names is not listed; a via-drop stub is, while its named width is wider
 than drawn. Disclosure only: the copper is unchanged.
 

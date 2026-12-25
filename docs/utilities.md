@@ -2950,9 +2950,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    between them, the room the signals between the arrays need. Signals are kept off
    the ground planes until the route step's later passes, off the supplies' layer until
    the route step (`--plane-layer-cost`, 6.). GND on B.Cu on 2-layer
-   boards, where the pour is an outer layer the signals share. Rails are the nets
-   `list_nets.find_power_nets` names, and nets carrying power pins
-   (`power_in`/`power_out`) of two or more parts that are not a diff pair.
+   boards, where the pour is an outer layer the signals share. A rail poured
+   here is a supply the board file declares, by its name or by power pins of two
+   parts ([what a net is](#what-a-net-is-a-ground-a-supply-a-reference)); one
+   that only its parts tell gets its pour on the finished board (7.).
 2a. **Buses (experimental, with `--bus-step`)**: the default is
    `routing_defaults.BUS_STEP`, which main ships off and the Autorouter tab's
    *Bus step* box reads too. Off, every array is fanned out as in step 3. On,
@@ -3088,7 +3089,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    every other net. Laid first, one at a time, such a member ran along an edge
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
-6. **Route**: `route.py` over every net, with the poured nets and rails as
+6. **Route**: `route.py` over every net, with the grounds and every supply as
    power nets, each asked the widest width the board asks of it (a recorded
    request, its non-Default class's width, a traced current through the
    analyze-power-nets table) and at least 0.3 mm (`autoroute.rail_widths`),
@@ -3214,6 +3215,41 @@ it: the grade carries `ungraded_rules` (how many) and `ungraded_rule_names`,
 and the lines add `; 2 .kicad_dru rule(s) NOT GRADED (...)`. The run's last
 prose line, `AUTOROUTE: shipped <step>: N open, ...`, says both.
 
+### What a net is: a ground, a supply, a reference
+
+One function says it, `list_nets.net_roles` (`{net: (role, why)}`), and every
+step asks it: the plan its power nets and rails, the supplies' step what it
+pours (`poured_supplies.py`), the bus step and the return-via and
+reference-plane checks what no signal is (`list_nets.power_net_evidence`, which
+adds a net the board draws a pour for), and the last lines of a run which
+supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
+(`supplies`).
+
+- **A ground**, by its name (`GND`, `AGND`, `VSS`).
+- **A supply**, by its name (`+3V3`, `VDD_CORE`; not `VBUS_EN`), by power pins
+  (`power_in`/`power_out`) of two or more parts, or by its parts: from 6 pads
+  on, a capacitor to a ground and one sign more. The sign is a supply pin, by
+  its type or its function; three more capacitors, or one more where no pin is
+  a signal's; a coil or a ferrite bead to another net; or as many pads as
+  designers pour a supply from (17 on four layers, 10 on six, 6 on eight),
+  below ten of them three on one part. A net with a signal's name of its own is
+  none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad makes of a pin), nor is a leg
+  of a differential pair.
+- **A reference** (`VREF`), by its parts, never by its name: a divider feeds it
+  (a resistor to a ground, one to a net with a capacitor, no other and no
+  coil), or half its pins on chips are reference pins by their function. It
+  carries no current: it is no power net and gets neither a pour nor a supply's
+  width.
+
+At the end a supply that lies in tracks alone and narrower than the chain asked
+of it is named, with its millimetres, for more than a pad neck's length in all
+(the neck at a pad itself is not counted): the finishing step found no room
+there.
+
+```
+AUTOROUTE: supplies with no pour in tracks narrower than asked of them: VCC_AUX 12.5 of 88.7 mm under 0.3 mm
+```
+
 ### Usage
 
 ```bash
@@ -3298,7 +3334,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). On a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
 | `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias, copper and walled balls, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
-| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), `seconds`; with `error` when nothing shipped |
+| `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`), `seconds`; with `error` when nothing shipped |
 
 `KRT_AUTOROUTE_FAIL_STEPS` (step tags, comma separated) makes those steps run
 a stand-in that exits 3, so a test can drive the failure path on a real board.
@@ -3829,8 +3865,8 @@ python3 py_tools/check_return_vias.py routed.kicad_pcb [--nets GLOB ...] \
   does; default each via's own ground domain (#489).
 
 A signal via is a via on a net that is neither ground (every ground domain) nor
-power (`list_nets.power_net_evidence`: a rail name, power pins on two or more
-parts, or a pour the board draws for the net). The test is
+power (`list_nets.power_net_evidence`: a supply by its name, its pins or its
+parts, `list_nets.net_roles`, or a net the board draws a pour for). The test is
 `return_vias.ReturnViaModel`, the one `route_planes.py --add-gnd-vias` and the
 Planes tab skip a covered via with, so the check and the step cannot disagree.
 The JSON carries `signal_vias`, `uncovered`, `power_vias` (left out),
