@@ -3752,9 +3752,12 @@ def wide_route_clear(route_points, width, pcb_data, net_id, config,
                         if d < half + clr - EPS:
                             return False
                 if is_th:
+                    # (its own clearance too, #326: the map stamps it for the
+                    # minimum width alone, and a seed cell is exempt)
                     npth_clr = max(config.clearance,
                                    defaults.NPTH_TO_TRACK_CLEARANCE,
-                                   _hole_clr) \
+                                   _hole_clr,
+                                   getattr(p, 'local_clearance', 0.0) or 0.0) \
                         if p.pad_type == 'np_thru_hole' else None
                     if npth_clr is not None:
                         for hx, hy, hdia in pad_drill_circles(p):
