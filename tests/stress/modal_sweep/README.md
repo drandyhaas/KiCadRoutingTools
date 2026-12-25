@@ -95,7 +95,9 @@ a plain `baseline` would resume a previous campaign's rows from another commit.
 
 An arm may also carry `"keep_artifacts": true` to keep each final board — with
 its `.kicad_pro`/`.kicad_dru`/`.kicad_prl` siblings and the replayed manifest —
-under `<arm>/artifacts/<set>__<board>/` on the results volume.
+under `<arm>/artifacts/<set>__<board>/` on the results volume. An autoroute arm's board
+also keeps `autoroute_plan.json`, the chain's own record: each step's seconds, the decisions
+and which board shipped.
 `cloud_replay_sets.py` sets it; a sweep that only needs the numbers should not.
 
 ## The files
