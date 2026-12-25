@@ -9,10 +9,12 @@ is closed by the line from a via to the middle of a pad. Such a line was clear w
   clean_way_into   ...into a pad's copper, by the nearest side
   Room             the room a track has beside other nets' copper as it is drawn, holes and the board's edge, by the run's rules
   turn_odd_tracks  the tracks a run laid at any other angle, each given such a way
+  contacts         what of another net a track lies on
 
 A line no longer than a grid step is let be: it is the last bit from the grid to a point off it. A way is one of the two elbows, or
 a step aside anywhere along the line. The pass is for what is left at the end of a run and says what it was given: a source that
-feeds it long lines is to be mended itself."""
+feeds it long lines is to be mended itself. A line that lies on another net's copper is a short whatever its angle: it is not
+turned, which would hide where it came from, but left and named."""
 import math
 from collections import defaultdict
 
@@ -145,6 +147,25 @@ class Room:
         return min(copper, hole, edge - self.edge) - half
 
 
+def contacts(board, s) -> list:
+    """What of other nets the track `s` lies on, copper on copper: ['pad C34.2 of +3V3', 'a track of ..', 'a via of ..'], [] where
+    it lies on none. A pad that a footprint ties to the track's net is no other's, nor is copper drawn without a net."""
+    from check_drc import segment_to_pad_copper_distance
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance, via_on_layer
+    from kicad_parser import pad_is_plated_through
+    line, half = (s.start_x, s.start_y, s.end_x, s.end_y), s.width / 2.0 - 1e-6
+    named = lambda n: board.nets[n].name or 'no net' if n in board.nets else 'no net'                       # noqa: E731
+    tied = board.net_tie_exempt_pad_ids(s.net_id)
+    out = [f'pad {p.component_ref}.{p.pad_number} of {named(net_id)}' for net_id, pads in board.pads_by_net.items()
+           if net_id != s.net_id for p in pads if p.pad_type != 'np_thru_hole' and id(p) not in tied
+           and (s.layer in p.layers or '*.Cu' in p.layers or pad_is_plated_through(p)) and segment_to_pad_copper_distance(*line, p) < half]
+    out += [f'a track of {named(o.net_id)}' for o in board.segments if o.net_id != s.net_id and o.layer == s.layer and not o.graphic
+            and segment_to_segment_distance(*line, o.start_x, o.start_y, o.end_x, o.end_y) < half + o.width / 2.0]
+    out += [f'a via of {named(v.net_id)}' for v in board.vias if v.net_id != s.net_id and via_on_layer(v, s.layer)
+            and point_to_segment_distance(v.x, v.y, *line) < half + v.size / 2.0]
+    return sorted(set(out))
+
+
 def _joined_on(s, others, vias, pads):
     """The points of the track `s` between its ends where copper of its net joins it: [(how far along, 0 to 1, the point)]"""
     from kicad_parser import pad_is_plated_through
@@ -167,8 +188,8 @@ def turn_odd_tracks(board, config, net_ids, step: float, skip=lambda s: False):
     """The tracks of `net_ids` on `board` that run at no multiple of 45 degrees, longer than `step` (`skip`(track): not to be
     touched), each with the pieces of a clean way between its two ends: ([(track, [piece, ..])], [the tracks left]). A point
     where other copper of the net joins the track stays where it is. Every way stands clear of what is on the board with the ways
-    before it laid, or, beside something its track was short of, no nearer to it; a net no better joined than before keeps its
-    tracks. `board`'s segments are changed to match."""
+    before it laid, or, beside something its track was short of, no nearer to it; a track that lies on another net's copper
+    (`contacts`) is left; a net no better joined than before keeps its tracks. `board`'s segments are changed to match."""
     from dataclasses import replace
     from check_connected import check_net_connectivity
     from connectivity import COINCIDENCE_TOL
@@ -213,7 +234,11 @@ def turn_odd_tracks(board, config, net_ids, step: float, skip=lambda s: False):
                 return q[0] if len(q) == 1 and math.hypot(*q[0]) > 1e-3 else None
             into, out = beyond(a), beyond(b)
             into = into and (-into[0], -into[1])
-            floor = min(0.0, room(net_id, *a, *b, s.layer, s.width)) - 1e-4
+            short = room(net_id, *a, *b, s.layer, s.width)
+            if short < 0.0 and contacts(board, s):
+                left.append(s)
+                continue
+            floor = min(0.0, short) - 1e-4
             fits = lambda *line: room(net_id, *line, s.layer, s.width) >= floor                             # noqa: E731
             way = []
             for i, (p, q) in enumerate(zip(stops, stops[1:])):
