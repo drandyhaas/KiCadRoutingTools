@@ -240,7 +240,7 @@ def to_pour(S, net):
 def rim_of(x, s):
     """[row of lay, edge point] what a way that ends at side s's edge pays for the place, as a lane's own end does: SHUT where the lanes' route may
     not stand for what is on the board already -- legal by the rule and a hair inside that route's own bar, it is an end nobody can go on
-    from --, and what stands straight ahead of it"""
+    from --, what stands straight ahead of it, and the run on a plane's layer (planes)"""
     if not hasattr(x, 'rims'):
         x.rims = {}
     if s.name not in x.rims:
@@ -248,7 +248,8 @@ def rim_of(x, s):
         may = round_room.Beside(x.pcb, x.layers, *planned(x.rules), edge=board_rules.edge_clear(x.pcb), skip={R.ref},
                                 nets=set(x.nid.values())).spare([s.xy(int(c)) for c in s.edge])[0] < 0
         at, ahead = [divmod(int(c), s.nj) for c in s.edge], AHEAD
-        x.rims[s.name] = np.array([[(OS.SHUT if m else 0.0) + (ahead[x.front_at(R, L, q)] if x.front_at else 0.0) for m, q in zip(may[:, x.layers.index(L)], at)] for L in s.lay])
+        x.rims[s.name] = np.array([[(OS.SHUT if m else 0.0) + (ahead[x.front_at(R, L, q)] if x.front_at else 0.0) + FL.VIA * planes(x)[L][0]
+                                    for m, q in zip(may[:, x.layers.index(L)], at)] for L in s.lay])
     return x.rims[s.name]
 
 
@@ -801,6 +802,20 @@ def solid_ground(kinds):
     return frozenset(L for L, k in kinds.items() if k == 'gnd') if '-' in kinds.values() else frozenset()
 
 
+def planes(x):
+    """{layer: (flat, a mm)} what the lanes' route charges a run on a plane's layer, in vias (route_layers); x.ground: the layers of solid ground. A NET THAT IS NO
+    LANE PAYS IT TOO, where it runs on to a pad close by and where it leaves its part for a later step to take up (rim_of): laid at its length alone, two such ways on a
+    split supply layer cut the core's island and another's in two, their loads off the balls, and fifteen others had 340 mm of the ground planes"""
+    if getattr(x, 'plane', None) is None:
+        kinds = route_layers.plane_kinds(x.pcb, x.layers)
+        x.ground = solid_ground(kinds)
+        one = any(k == '-' for k in kinds.values())             # (every layer a plane's: none to keep the lanes off)
+        inner = route_layers.inner_signal(kinds)
+        x.plane = {L: (one * (route_layers.gnd_run_vias(inner) if k == 'gnd' else route_layers.pwr_run_vias(inner) if k == 'pwr' else 0.0),
+                       one * bool(inner) * (route_layers.pwr_vias_per_mm() if k == 'pwr' else 0.0)) for L, k in kinds.items()}
+    return x.plane
+
+
 def ways_on(x, B):
     """WHAT THE WAYS FROM THE SOURCE'S EDGE POINTS TO THOSE OF PART B COST, in vias, in the order of `rim`: ({layer: [a, b] the length of the
     way there is past what stands on that layer (lane_ways), SHUT where there is none}, {layer: [a, b] what the lanes' route charges a lane
@@ -817,12 +832,7 @@ def ways_on(x, B):
         regions, _isl = whole_ctx.passive_regions(ctx, refs, [FL.box_of(R) for R in Rs], pitch)
         g = whole_ctx.REGION_REACH * pitch + max(pitch, trk + clr + grid) / 2
         x.near_by = [((b[0] - g, b[1] - g, b[2] + g, b[3] + g), {x.layers[i] for i in ls if i < len(x.layers)}) for _lab, b, ls in regions]
-        kinds = route_layers.plane_kinds(x.pcb, x.layers)
-        x.ground = solid_ground(kinds)
-        one = any(k == '-' for k in kinds.values())             # (every layer a plane's: none to keep the lanes off)
-        inner = route_layers.inner_signal(kinds)
-        x.plane = {L: (one * (route_layers.gnd_run_vias(inner) if k == 'gnd' else route_layers.pwr_run_vias(inner) if k == 'pwr' else 0.0),
-                       one * bool(inner) * (route_layers.pwr_vias_per_mm() if k == 'pwr' else 0.0)) for L, k in kinds.items()}
+        planes(x)
         body = {R.ref: body_of(R) for R in Rs}
         a = body[x.A.ref]
         # (an island of pads the lanes' route goes round as one box is closed here too: it finds no way between them)
@@ -1852,7 +1862,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             low = {}
             for L in s.rows[1:s.nl] if end is not None else ():
                 on, turn[L] = ways(end[1], L)
-                on = np.minimum(on + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
+                on = np.minimum(on * (1 + FL.VIA * planes(x)[L][1] / FL.STEP_MM) + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
                 if on.min() < OS.NONE:
                     low[L] = on
             if run.min() >= OS.NONE and not low:

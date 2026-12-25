@@ -33,6 +33,7 @@ AS PARTIES OF THE SEARCH, no lane about (awx/one_sides.py: pads_of, told, held; 
     board it stands in; one beneath its own ball and one its own copper joins are none; drawn, it is joined to the lane's pin, and said to be lost where it is not;
 15. (pad_agents.ground, outside) the ground the search knows is its lattices and what lies between each two: a pad hangs however far on it, and off it no farther than a via's worth of
     track; one farther out, and a drilled one, gets its lane one way out, drawn, as copper of its net;
+17. (one_sides.planes, rim_of) such a net pays for a run on a plane's layer what a lane pays: by a via and on along it, and out along it for a later step to take up;
 16. (pad_agents._Copper) a straight track keeps off a hole with no copper, on every layer, as far as the board's own rule asks, or the fab's floor where it has none: a
     connector's locating peg, and a slot by its true shape.
 """
@@ -343,7 +344,7 @@ check('11. the balls\' copper as drawn is the search\'s plan', FL.serve(R)[0] ==
 
 # ---- 12: a pad close by outside
 R, J = array('U1'), array('J1', searched=True)
-x = types.SimpleNamespace(A=R, Bs=[J], Rs=[R, J], pcb=pcb, rules=RULES, nid={i: i for i in lanes}, along=lambda q: q[0])
+x = types.SimpleNamespace(A=R, Bs=[J], Rs=[R, J], pcb=pcb, rules=RULES, nid={i: i for i in lanes}, along=lambda q: q[0], layers=LAYERS, plane=dict.fromkeys(LAYERS, (0.0, 0.0)))
 S = {q.ref: SI.read_array(q, LAYERS) for q in x.Rs}
 rim = {q.ref: (*q.xy((0, 0)), *q.xy((q.ni - 1, q.nj - 1))) for q in x.Rs}
 import whole_frame  # noqa: E402
@@ -362,6 +363,23 @@ want = {'U1': {of(3, 0)}, 'J1': {J.ball[str(2 * 8 + 2)]}}
 check('12. a ball and a pin with the next pad of their net close outside, on their layer, have it to run to; no rail\'s pin, no ball with one far off',
       {k: set(v) for k, v in goals.items()} == want, ({k: sorted(v) for k, v in goals.items()}, want))
 check('12. ...by no place at the edge where the lanes\' route may not stand', goals['U1'][of(3, 0)].run[shut_].min() >= OS.NONE and goals['U1'][of(3, 0)].run.min() < 2)
+# (a layer a plane's, a run there priced four vias and a twentieth of one a millimetre: what every net that is no lane pays to leave its part on it, and to run on along it)
+edge_, low_ = {}, {}
+for L_ in (None, *goals['U1'][of(3, 0)].low):
+    y_ = types.SimpleNamespace(**{k: v for k, v in vars(x).items() if k != 'rims'}, front_at=None)
+    y_.plane = {**x.plane, L_: (4.0, 0.05)}
+    edge_[L_] = SI.rim_of(y_, S['U1'])
+    low_[L_] = SI.targets(y_, S, {'J1': gap}, rim, [(S[q.ref], bars, *map(np.asarray, lines[q.ref])) for q in x.Rs])['U1'][of(3, 0)]
+ok_ = []
+for L_ in low_:
+    if L_ is None:
+        continue
+    r_, on_, was_ = S['U1'].row[L_], low_[L_].low[L_][0], low_[None].low[L_][0]
+    at_ = was_ < OS.NONE
+    mm_ = (was_ - edge_[None][r_] - FL.STEP_MM * math.dist(low_[None].end[1], FRONT['H1'][:2])) / FL.STEP_MM
+    ok_ += [np.allclose(np.delete(edge_[L_] - edge_[None], r_, 0), 0) and np.allclose(edge_[L_][r_] - edge_[None][r_], 4 * FL.VIA) and at_.any()
+            and np.allclose((on_ - was_)[at_], (FL.VIA * (4 + 0.05 * mm_))[at_]) and np.allclose((low_[L_].left - low_[None].left)[r_], 4 * FL.VIA) and np.allclose(low_[L_].run, low_[None].run)]
+check('17. out of its part on a plane\'s layer, and on along it to its pad, a net that is no lane pays what a lane pays', ok_ and all(ok_), (ok_, list(low_)))
 for q in x.Rs:
     SI.agents_of(S[q.ref], (), goals[q.ref])
 search = OS.Search(list(S.values()), [], {}, [], log=lambda *a, **k: None)
