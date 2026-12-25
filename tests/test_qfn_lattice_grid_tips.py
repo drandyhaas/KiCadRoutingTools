@@ -15,7 +15,12 @@ the lattice did neither, and autoroute read a fanout that said nothing as one wh
    starts on its own pad's line and steps onto the lattice's inside the pad.
 2. A pair left to the route as two stubs cut flush keeps them flush: on the pair bench every such pair's two ends
    stand at one depth along their way out, on the grid.
-3. autoroute's grid is read off the board each fanout wrote, whatever it says (autoroute.fanout_tips_off_grid, run_plan
+3. Lanes laid a clearance apart that leave SIDEWAYS, all off the grid by the same hair (_grid_tips itself, no lattice
+   run): side by side their steps at 45 degrees stand nearer than the lanes, and every one of them was refused. Bundles
+   of 2 to 12 in the four directions, free, beside a track that shuts them in on one side, between two at their ends,
+   and with a pair among them: every end on the grid, every piece at a multiple of 45 degrees, no two lanes nearer than
+   they were laid.
+4. autoroute's grid is read off the board each fanout wrote, whatever it says (autoroute.fanout_tips_off_grid, run_plan
    with a scripted chain whose fanout writes real boards): a fanout whose summary says nothing of its ends, its ends
    on the grid, routes the board on the coarse grid -- before, the board went to the fine one ("no fanout says where
    its escapes end"); a fanout whose summary says every end is on the grid, one end off it on its board, routes it on
@@ -285,8 +290,75 @@ class Chain:
         return {'violations': 0, 'items': []}
 
 
+def bundle(n, turn, hair, walls=(), pairs=()):
+    """N lanes 0.2 mm apart (0.1 mm wide, 0.1 mm clearance), each up from its pin and then out sideways, turned by TURN
+    quarter turns, their ends off the grid by HAIR; WALLS: [(side, from, to)] tracks of another net along them, a
+    clearance beside the first lane (side -1) or the last (+1), between two places along the lanes, their end at 0.
+    (what _grid_tips makes of them: its tracks, the ends it names, how many it moved; the tracks laid; the walls')"""
+    import types
+
+    import qfn_fanout
+    from kicad_parser import BoardInfo, Footprint, Segment
+    from qfn_fanout.lattice_method import _grid_tips
+    from synth import make_net, make_pad, make_pcb
+
+    def at(x, y):
+        for _ in range(turn):
+            x, y = -y, x
+        return (round(100 + x + hair[0], 6), round(50 + y + hair[1], 6))
+    lanes, pads, x0, y0 = [], [], -3.0, 1.0
+    for k in range(n):
+        x, y = 0.5 * k, y0 + 0.2 * k
+        way = [at(x, 0.0), at(x, y), at(x0, y)]
+        lanes += [dict(start=a, end=b, width=0.1, layer='F.Cu', net_id=k + 1) for a, b in zip(way, way[1:])]
+        pads.append(make_pad(k + 1, *way[0], num=str(k + 1), ref='U1', size_x=0.3, size_y=0.3))
+    segs = []
+    for side, a, b in walls:
+        y = y0 - 0.2 if side < 0 else y0 + 0.2 * n
+        (xa, ya), (xb, yb) = at(x0 + a, y), at(x0 + b, y)
+        segs.append(Segment(xa, ya, xb, yb, 0.1, 'F.Cu', n + 1))
+    board = make_pcb(nets={k: make_net(k, f'N{k}') for k in range(1, n + 2)}, segments=segs,
+                     footprints={'U1': Footprint(reference='U1', footprint_name='row', x=0.0, y=0.0, rotation=0.0,
+                                                 layer='F.Cu', pads=pads)},
+                     board_info=BoardInfo(layers={0: 'F.Cu', 31: 'B.Cu'}, copper_layers=['F.Cu', 'B.Cu'],
+                                          board_bounds=(60, 10, 140, 90)))
+    ctx = types.SimpleNamespace(a={'grid_step': GRID}, QF=qfn_fanout, h2h=0.2, edge=0.0, rules=None)
+    out, left, moved = _grid_tips(ctx, board, ['U1'], lanes, [], lambda _net: 0.1, pairs=pairs)
+    return out, left, moved, lanes, segs
+
+
+def bundles():
+    print('3. lanes a clearance apart that leave sideways, all off the grid by one hair')
+    from geometry_utils import off_eight_directions, segment_to_segment_distance as gap
+    ends = lambda t: (*t['start'], *t['end'])
+    along = lambda a, b: [(-1, a, b), (1, a, b)]
+    for what, walls, pairs in (('free', (), ()), ('a track beside the first', ((-1, -2.0, 2.6),), ()),
+                               ('a track beside the last', ((1, -2.0, 2.6),), ()),
+                               ('between two tracks at their ends', along(-2.0, 0.6), ()), ('a pair among them', (), ((1, 2),))):
+        bad = []
+        for n, turns in ((2, 4), (3, 4), (6, 2), (12, 1)):
+            for turn in range(turns):
+                for hair in ((0.035, 0.033), (-0.04, 0.05), (0.013, -0.005)):
+                    out, left, moved, was, wall = bundle(n, turn, hair, walls, pairs)
+                    seen = f'{n} lanes, turned by {turn}, off by {hair}'
+                    first = {t['net_id']: t['start'] for t in reversed(was)}
+                    last = {t['net_id']: [x for x in out if x['net_id'] == t['net_id']] for t in was}
+                    tips = {k: [p for x in ts for p in (x['start'], x['end'])
+                                if p != first[k] and sum(p in (y['start'], y['end']) for y in ts) == 1] for k, ts in last.items()}
+                    if left or moved != n:
+                        bad.append((seen, 'left off the grid', left))
+                    elif any(len(v) != 1 or not on_grid(v[0]) for v in tips.values()):
+                        bad.append((seen, 'a lane broken or its end off the grid', tips))
+                    elif any(off_eight_directions(t['end'][0] - t['start'][0], t['end'][1] - t['start'][1]) > 2e-6 for t in out):
+                        bad.append((seen, 'a piece at another angle'))
+                    elif any(gap(*ends(a), *ends(b)) < 0.2 - 1e-5 for i, a in enumerate(out) for b in out[:i] if a['net_id'] != b['net_id']) \
+                            or any(gap(*ends(a), s.start_x, s.start_y, s.end_x, s.end_y) < 0.2 - 1e-5 for a in out for s in wall):
+                        bad.append((seen, 'nearer than they were laid'))
+        ok(f'{what}: every end on the grid, at 45 degrees, as far apart as laid', not bad, (len(bad), bad[:2]))
+
+
 def route_grid(td):
-    print('3. autoroute reads the fanout\'s ends off the board it wrote')
+    print('4. autoroute reads the fanout\'s ends off the board it wrote')
     import autoroute as AP
     raw, spec = bench(td, 'q32p5L4', seed=2)
     ref = spec['ref']
@@ -332,6 +404,7 @@ def main():
         lane_ends(td)
         uneven_rows(td)
         pairs_flush(td)
+        bundles()
         route_grid(td)
     if FAILS:
         print(f'FAILED: {len(FAILS)} check(s)')

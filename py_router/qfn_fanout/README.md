@@ -340,14 +340,18 @@ the lattice's boundary stands. Each part's path is printed
 lattice of its part's own pitch, so its lanes end off the route's grid, and the
 route reaches such an end only by a connector from the grid point beside it.
 So every tip of the lattice's copper -- an end of its tracks no other copper of
-its net meets (`qfn_fanout.copper_tips`) -- off the grid moves onto the grid
-point nearest it, within one grid step: the track runs on in its own line and the
-hair between that and the point is its last piece, turned 45 degrees, kept where it
-clears the board, the rest of the copper and every other such end at the clearance
-each lane was laid at (and the board's `.kicad_dru` rules), in no pad of its
-net (`lattice_method._grid_tips`). The two stubs of a pair left to the route
-cut flush move as one, to points at one depth. A tip no grid point near clears
-keeps its end. The tips the step leaves off the grid, the stubs its lanes with
+its net meets (`qfn_fanout.copper_tips`) -- off the grid moves onto a grid
+point within one grid step: the track runs in its own line, steps over to the
+point's by one piece at 45 degrees and runs out on that, where it clears the
+board, the rest of the copper and every other such end at the clearance each lane
+was laid at (and the board's `.kicad_dru` rules), in no pad of its net
+(`lattice_method._grid_tips`). Lanes laid a clearance apart cannot step over side
+by side -- two diagonals stand nearer than the lines they join -- so the steps of
+a bundle are settled together, one behind the other over up to ten grid steps of
+the lanes (`settle_places`). A lane that finds no place so may step two grid steps
+aside or end shorter or a little longer, and then its whole bundle. The two stubs
+of a pair left to the route cut flush move as one, to points at one depth. A tip
+that finds no place at all keeps its end. The tips the step leaves off the grid, the stubs its lanes with
 no way took included, are read off the copper laid and published as the stub
 fanout publishes them: JSON_SUMMARY `off_grid_ends` ("U1.5"), and per part
 `fanout_paths`' `grid_ends` (`grid_step`, `moved`, `off`).
