@@ -5959,6 +5959,11 @@ def _tap_bare_pours(pcb_data, net_id, config):
     step to be welded into its plane (route_planes, #562); the taps weld
     one per group, and the region then joins the groups over it as their
     own copper would, and is fill the ladder offers every other terminal.
+    A tap's via stands no farther than FINE_TAP_SEARCH_RADIUS from its pad: a
+    group with no place for one there is another terminal, which the route
+    joins to the fill or to the pad next to it, whichever is shorter. Only
+    where no group over a region has a place that near is ONE tapped from
+    farther off.
     A probe route (``plan_probe``) and a via span narrower than the stack
     (the tap drills a through via) tap nothing."""
     if getattr(config, 'plan_probe', False) or getattr(config, 'via_span', None):
@@ -5982,11 +5987,14 @@ def _tap_bare_pours(pcb_data, net_id, config):
             groups = {}
             for i, p in enumerate(pads):
                 groups.setdefault(comps.get(i, i), []).append(p)
-            for group in groups.values():
-                _tap_one(pcb_data, net_id, cfg, z, m, label, group,
-                         segs_out, vias_out, tap_pad_with_escalation,
-                         inflight_copper_dicts, _tap_copper,
-                         _rd.PLANE_MAX_SEARCH_RADIUS)
+            tap = lambda group, radius: _tap_one(                  # noqa: E731
+                pcb_data, net_id, cfg, z, m, label, group, segs_out,
+                vias_out, tap_pad_with_escalation, inflight_copper_dicts,
+                _tap_copper, radius)
+            if not any([tap(g, _rd.FINE_TAP_SEARCH_RADIUS)
+                        for g in groups.values()]):
+                any(tap(g, _rd.PLANE_MAX_SEARCH_RADIUS)
+                    for g in groups.values())
     finally:
         _remove_copper(pcb_data, segs_out, vias_out)
     return segs_out, vias_out

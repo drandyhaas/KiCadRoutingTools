@@ -18,7 +18,10 @@ that group's copper.
      the plane, the net is connected, its zone is touched, and its F.Cu track
      is a fraction of the 40.9 mm surface route;
   3. the same board with J1.3 on another net (2 pads): the two taps are the
-     route -- the net is connected through the pour with no track.
+     route -- the net is connected through the pour with no track;
+  4. a pad with no place for a via within FINE_TAP_SEARCH_RADIUS is left to
+     the route where another over the region has one; where none has, one pad
+     is tapped from farther off, and one alone.
 
 The board is the #2020 attachment (`tests/fixtures/2020`), saved by pcbnew.
 
@@ -93,6 +96,37 @@ def regions():
           str(touched))
 
 
+def near_and_far():
+    print("4. near taps first, one far one where there is none")
+    import plane_pad_tap
+    import routing_defaults as rd
+    from routing_config import GridRouteConfig
+    from single_ended_routing import _tap_bare_pours
+    cfg = GridRouteConfig(layers=LAYERS, clearance=0.2, track_width=0.5, via_size=0.6, via_drill=0.3)
+    real = plane_pad_tap.tap_pad_with_escalation
+    for label, reach, want in (('C4.2 has no place near', {'C3.2': 1.0, 'C4.2': 6.0}, ['C3.2']),
+                               ('neither has', {'C3.2': 6.0, 'C4.2': 6.0}, ['C3.2']),
+                               ('C3.2 has none at all, C4.2 a far one', {'C3.2': 99.0, 'C4.2': 6.0}, ['C4.2']),
+                               ('both have', {'C3.2': 1.0, 'C4.2': 1.0}, ['C3.2', 'C4.2'])):
+        pcb, tapped = load(BOARD), []
+
+        def stand_in(pad, layer, net_id, pcb_data, config, max_search_radius, **kw):
+            name = f"{pad.component_ref}.{pad.pad_number}"
+            if max_search_radius < reach[name]:
+                return plane_pad_tap.TapResult(success=False)
+            tapped.append(name)
+            return plane_pad_tap.TapResult(success=True, segments=[], via={
+                'x': pad.global_x, 'y': pad.global_y, 'size': 0.6, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu'], 'net_id': net_id})
+        plane_pad_tap.tap_pad_with_escalation = stand_in
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                _segs, vias = _tap_bare_pours(pcb, net(pcb, 'GNDA'), cfg)
+        finally:
+            plane_pad_tap.tap_pad_with_escalation = real
+        check(label, tapped == want and len(vias) == len(want), f"{tapped}, {len(vias)} via(s)")
+    check('the near reach is the shorter one', rd.FINE_TAP_SEARCH_RADIUS < rd.PLANE_MAX_SEARCH_RADIUS)
+
+
 def route(src, out, tmp):
     fab = os.path.join(tmp, 'fab-floor.txt')
     with open(fab, 'w', encoding='utf-8') as f:
@@ -125,6 +159,7 @@ def graded(label, log, pcb, max_track_mm):
 def main():
     run_utils.evidence(BOARD, 'the #2020 board')
     regions()
+    near_and_far()
     with tempfile.TemporaryDirectory() as tmp:
         print("2. the issue's route (3 pads)")
         log, pcb = route(BOARD, os.path.join(tmp, 'three.kicad_pcb'), tmp)
