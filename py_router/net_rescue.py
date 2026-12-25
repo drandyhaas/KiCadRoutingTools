@@ -469,6 +469,14 @@ def _main_component(comp_pads):
     return sorted(comp_pads.items(), key=lambda kv: (-len(kv[1]), kv[0]))[0][0]
 
 
+def _gap_key(pair, comp_points, cid):
+    """What a gap is remembered by once it was asked in vain: its middle, and the layers the part `cid` stands on at its
+    end of it. Two parts can stand at one point, a pad on either face: by the middle alone the second was never asked."""
+    end = (round(pair[3], 3), round(pair[4], 3))
+    return (round((pair[1] + pair[3]) / 2, 2), round((pair[2] + pair[4]) / 2, 2),
+            frozenset(layer for x, y, layer in comp_points.island(cid) if (x, y) == end))
+
+
 def _sampled(points, cap=300):
     if len(points) <= cap:
         return points
@@ -2035,7 +2043,7 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
                 pair = _closest_pair(comp_points[main], pts)
                 if pair is None:
                     continue
-                key = (round((pair[1] + pair[3]) / 2, 2), round((pair[2] + pair[4]) / 2, 2))
+                key = _gap_key(pair, comp_points, cid)
                 if key not in failed_gaps:
                     gaps.append((key, pair, cid))
             if not gaps:
@@ -2200,7 +2208,7 @@ def _rejoin_parts(pcb_data, net_id, config, net_clearances, parts_goal, used_out
             pair = _closest_pair(comp_points[main], pts)
             if pair is None:
                 continue
-            key = (round((pair[1] + pair[3]) / 2, 2), round((pair[2] + pair[4]) / 2, 2))
+            key = _gap_key(pair, comp_points, cid)
             if key not in failed:
                 gaps.append((pair[0], key, pair, cid))
         if not gaps:
@@ -2463,7 +2471,7 @@ def _give_way_net(state, net_id, net_clearances, planned, taps=(), fine=False):
             pair = _closest_pair(comp_points[main], pts)
             if pair is None:
                 continue
-            key = (round((pair[1] + pair[3]) / 2, 2), round((pair[2] + pair[4]) / 2, 2))
+            key = _gap_key(pair, comp_points, cid)
             if key not in failed:
                 gaps.append((pair[0], key, pair, cid))
         if not gaps:
@@ -3307,8 +3315,7 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                 pair = _closest_pair(comp_points[main], pts)
                 if pair is None:
                     continue
-                key = (round((pair[1] + pair[3]) / 2, 2),
-                       round((pair[2] + pair[4]) / 2, 2))
+                key = _gap_key(pair, comp_points, cid)
                 if key not in failed_gaps:
                     gaps.append((key, pair, cid))
             # (a try is one gap and all its asks: in the far ways' turn, the
@@ -3857,8 +3864,7 @@ def _attempt_net_at_geometry(pcb_data, net_id, cfg, net_clearances,
             pair = _closest_pair(comp_points[main], pts)
             if pair is None:
                 continue
-            key = (round((pair[1] + pair[3]) / 2, 2),
-                   round((pair[2] + pair[4]) / 2, 2))
+            key = _gap_key(pair, comp_points, cid)
             if key not in failed_gaps:
                 gaps.append((key, pair, cid))
         if not gaps:
