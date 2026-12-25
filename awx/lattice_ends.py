@@ -2212,7 +2212,7 @@ class RoundWays:
         for _s, (_d, _k, q, ref), _L in lanes.values():
             at_[ref].append(q)
         return {r_: (b[0] - self.half, b[1] - self.half, b[2] + self.half, b[3] + self.half)
-                for r_, b in ((r_, self.wf.grown(self.box[r_], at_[r_])) for r_ in self.refs)}
+                for r_, b in ((r_, self.wf.grown(self.box[r_], at_[r_], self.box.values())) for r_ in self.refs)}
 
     def shut_in(self, boxes, part, L):
         """the end `part` (part()'s) on layer `L` stands in another part's box of `boxes`, on a layer that part's own pads stand on: there its box is copper

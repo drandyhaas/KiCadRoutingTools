@@ -248,6 +248,7 @@ def lane_pads(x, S, bars, lines, legs):
     copper = board_copper(x, S, [(p.global_x, p.global_y) for _l, p, _L in got])
     cast = [(S[R.ref], bars) + tuple(np.asarray(v) for v in lines[R.ref]) for R in x.Rs]
     known, away = PA.ground([FL.box_of(R) for R in x.Rs]), collections.defaultdict(list)
+    walled = {k for R in x.Rs for k in getattr(R, 'far_keep', None) or ()}           # (the pads the field laid before this one walled in: no later step reaches them)
     out = []
     for l, p, L in got:
         at, name, ways, reach = (p.global_x, p.global_y), f'{p.component_ref}.{p.pad_number}', [], {}
@@ -264,7 +265,7 @@ def lane_pads(x, S, bars, lines, legs):
         ways.sort(key=lambda t: (t[0], sides.index(t[1]), t[2]))
         end = min((0, 1), key=lambda e: float(reach[sides[e]].min()))
         # (...or by a later step, round what stands there: two vias more than straight, as a ball's way to its pad close by is priced, targets)
-        round_ = {s: FL.STEP_MM * np.maximum(0.0, np.hypot(*(np.array(xy[s]) - at).T) - RE.pad_reach(p)) + 2 * FL.VIA for s in dict.fromkeys(sides)}
+        round_ = None if name in walled else {s: FL.STEP_MM * np.maximum(0.0, np.hypot(*(np.array(xy[s]) - at).T) - RE.pad_reach(p)) + 2 * FL.VIA for s in dict.fromkeys(sides)}
         out.append(OS.Hang(('pad', name), p.net_id, ways, L, at, cast, min(s.pitch for s in S.values()) / 2, *legs[l], end, reach, round_))
     print(f'  ONE SEARCH: pads on the lanes\' own nets, each to hang on its lane: {", ".join(a.key[1] for a in out)}'
           + ('; elsewhere, a way out kept for the steps after: ' + ', '.join(f'{x.pcb.nets[x.nid[l]].name} ({", ".join(p.component_ref for p in ps)})' for l, ps in away.items()) if away else ''),
@@ -1675,7 +1676,7 @@ def side_bars(rules):
 
 def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     """{part: {ball: Goal}}: THE SHORT NETS THAT ARE NO LANES -- each ball or pin of no poured net, no rail and no lane whose net's nearest other pad stands
-    outside its part, on its pads' layer: in the area of the bus's parts, where the bus's lanes pass, or no farther off than the two vias it saves
+    outside its part, on its pads' layer (or right beneath one that is): in the area of the bus's parts, where the bus's lanes pass, or no farther off than the two vias it saves
     are worth. It runs there.
     WHERE IT STANDS IN THE BUS'S ORDER: its pad between the parts as a lane that came to it; beside or behind its own part, as one that ends
     beyond every lane on that side -- a lane that leaves farther from the front than it does has to cross it, one nearer has not. `lane_nets`, `refs`:
@@ -1712,6 +1713,10 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             if not far:
                 continue
             _d, r, p = min(far, key=lambda t: (t[0], t[1], t[2].pad_number))
+            if pl not in p.layers:
+                # (one of the net on this layer right over that one -- a capacitor on the front, a choke on the back beneath it -- is the same place)
+                _d, r, p = min((t for t in far if pl in t[2].layers and abs(t[2].global_x - p.global_x) < (t[2].size_x + p.size_x) / 2
+                                and abs(t[2].global_y - p.global_y) < (t[2].size_y + p.size_y) / 2), key=lambda t: (t[0], t[1], t[2].pad_number), default=(_d, r, p))
             t = (p.global_x, p.global_y)
             if r in refs or pl not in p.layers or inside(t, boxes[R.ref]):
                 continue

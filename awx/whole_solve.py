@@ -1003,19 +1003,19 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
     # over another, which the geometry orders and spaces per layer; the band holds the CHANGES, whose vias stand on
     # every layer, alone. The band's evidence is two-layer: a pitch folded on one layer, K28/K35)
     BAND_X = BAND if NL == 2 else 0.0
-    n_empty = 0
     U_LO, U_HI = min(entry[n] for n in M), max(end[n] for n in M)
     for a, b in pairs:
         lo = max(entry[a] + max(MARG, RIN0[a]), entry[b] + max(MARG, RIN0[b]), BAND_X)
         # a crossing on the ring leaves the earlier lane's leg LEGROOM to reach its berth after it
         hi = min(end[a] - max(LEGROOM, RIN1[a]), end[b] - max(LEGROOM, RIN1[b])) if same(a, b) else \
             min(tend[a] - (max(MARG, RIN1[a]) if a not in bname else MARG), tend[b] - (max(MARG, RIN1[b]) if b not in bname else MARG))
-        n_empty += hi < lo + G
-        win[(a, b)] = (lo, max(hi, lo + G))
-    if n_empty:
-        # (an inverted pair with no room to cross is given a grid step at its window's start: a plan the geometry then
-        # pays for -- the frame's rings started at the source on zynq's U1 to U5)
-        print(f'   crossing windows EMPTY, held open a grid step: {n_empty} of {len(win)}')
+        win[(a, b)] = (lo, hi)
+    # (an inverted pair with no room to cross is given some: a plan the geometry then pays for, where the two are on one
+    # layer -- the frame's rings started at the source)
+    no_room = change_places.no_room(win, G)
+    win.update(no_room)
+    if no_room:
+        print(f'   crossing windows EMPTY, held open a grid step or more: {len(no_room)} of {len(win)}')
     m = joint.m if joint is not None else cp_model.CpModel()
     NV0 = len(m.Proto().variables)
     WLIT = {}
