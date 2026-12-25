@@ -68,7 +68,7 @@ def clean_way(a, b, fits, step: float, before=None, after=None):
     be is asked first, and the ways exactly along them after it: two track ends 54 um apart, the one 2 um beside the other, had
     a third track at the very clearance beside them, and the line from end to end stood 1 um too near it."""
     a, b = tuple(a), tuple(b)
-    for pts in ([[a, b]] if is_clean(*a, *b, step) else []) + clean_ways(a, b, before, after, beside=1e-6):
+    for pts in ([[a, b]] if is_clean(*a, *b, step) else []) + clean_ways(a, b, before, after, beside=eight_ways.HAIR):
         if all(fits(*p, *q) for p, q in zip(pts, pts[1:])):
             return list(zip(pts, pts[1:]))
     return None
