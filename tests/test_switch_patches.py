@@ -35,6 +35,11 @@ THE COIL'S OTHER SIDE (outputs), VOUT, with a second capacitor and a load farthe
     or alone;
 16. a bead behind the output takes no patch of its own.
 
+THE INPUT, VIN, fed by a connector, with a capacitor at the chip's pin and another beside that.
+
+24. one patch from the pin to both, below the node's in priority and above the output's, no via; another net's track across:
+    none, and why; none where VIN is poured on that face, nor where nothing feeds it.
+
 ITS VIAS (--via-size), on four layers, VOUT poured on one, ground on another; KiCad's fill is handed in, so that the
 checks run without a KiCad.
 
@@ -53,8 +58,8 @@ ANOTHER NET'S POUR ON THE PATCH'S FACE, a strip of ground between two pads of it
 THE CHAIN.
 
 21. autoroute.analyze: the node is named, with a power net's width, and is NO power net of the route steps, whose search
-    would lead a wide net round other pads, and so is the net behind its coil where its name says nothing, not one the
-    plan knows as a supply, nor ground; a board without one has none;
+    would lead a wide net round other pads, and so is the net behind its coil, and the one at the converter's input,
+    where its name says nothing, not one the plan knows as a supply, nor ground; a board without one has none;
 22. autoroute.finish_with_patches: the finishing step runs on the board with the patches, the nodes named to it as power
     nets, and ships it; where that board grades worse, it runs again on the board before them and ships that; no switch
     node, no patch step and none named.
@@ -211,7 +216,7 @@ def main():
         check('11. out of the opening of the pad beside it', len(z['shut']) == len(z['open']) == 1 and z['shut'][0][0] < 0.4 and 0.6 <= z['open'][0][0] < 0.63
               and z['open'][0][1] < z['shut'][0][1], f'mm to the pad, neck: {z}')
         was, now, pcb, said = run('radio', pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH'))
-        check("12. a radio's coil: nothing", was == now and said == {'patches': [], 'outputs': [], 'left': {}}, f'{said}')
+        check("12. a radio's coil: nothing", was == now and said == {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}, f'{said}')
         cap2, load = two('C4', 'Capacitor_SMD:C_0805', '22u', 21, 12.4, 'VOUT', 'GND', 0.8, 1.8), two('R7', 'Resistor_SMD:R_0805', '1', 26.5, 8, 'VOUT', 'S', 0.8, 1.8)
         via = f'\t(via (at 21 10) (size 0.5) (drill 0.25) (layers "F.Cu" "B.Cu") (net "VOUT") {ID()})\n'
         out = lambda pcb: [z for z in pcb.zones if z.net_name == 'VOUT']                       # noqa: E731
@@ -253,6 +258,19 @@ def main():
         bead = two('FB1', 'Inductor_SMD:L_0805', '600R', 24.6, 10, 'VOUT', 'VF', 0.8, 2.0) + two('C8', 'Capacitor_SMD:C_0805', '10u', 28.2, 10, 'VF', 'GND', 0.8, 1.8)
         _w, _n, pcb, said = run('bead', more=bead)
         check('16. none behind a bead', len(out(pcb)) == 1 and not any(z.net_name == 'VF' for z in pcb.zones), f"{said['outputs']}")
+        cap9 = two('C9', 'Capacitor_SMD:C_0805', '10u', 4, 8.6, 'GND', 'VIN', 0.8, 1.8)
+        feed, got = part('J2', 'Connector:synth', 'synth', 3, 4, [('1', 'VIN', '', 0, 0, 1, 1)]), {}
+        for name, kw in (('at the pin', dict(more=cap9 + feed)), ('a track across', dict(more=cap9 + feed, tracks=[('S', 7.1, 5, 7.1, 16, 0.2)])),
+                         ('poured', dict(more=cap9 + feed, zones=pour('VIN', 'F.Cu', [(3, 8), (9, 8), (9, 9.4), (3, 9.4)]))), ('not fed', dict(more=cap9))):
+            _w, _n, pcb, said = run(f'input {name}', **kw)
+            z = {z.net_name: z for z in pcb.zones}
+            got[name] = [(o['chip'], o['pads'], o['of'], sorted(o)) for o in said['inputs']], said['left'].get('VIN at U1'), 'VIN' in z
+            if name == 'at the pin' and 'VIN' in z:
+                g = Polygon(z['VIN'].polygon, z['VIN'].holes)
+                check('24. from the pin to its capacitor and the one beside it', got[name][0] == [('U1', 3, 3, ['chip', 'layer', 'mm2', 'net', 'of', 'pads'])] and all(
+                    g.covers(Point(*at)) for at in ((8, 9), (5.8, 8.6), (5, 10))) and z['LX'].priority > z['VIN'].priority > z['VOUT'].priority and g.distance(box(6.4, 9.6, 7.2, 10.4)) > 0.1, f'{got[name]}')
+        check('24. none behind another net\'s track, nor where it is poured, nor of a net nothing feeds', got['a track across'][:2] == ([], 'the other nets part the chip from every other pad')
+              and not got['a track across'][2] and got['poured'] == ([], None, True) and got['not fed'][0] == [] and not got['not fed'][2], f'{got}')
         import pour_guard
         import switch_patches as SP
         sheet, real = [(0.5, 0.5), (39.5, 0.5), (39.5, 29.5), (0.5, 29.5)], pour_guard.fill_islands
@@ -331,7 +349,8 @@ def main():
         import autoroute as AP
         seen = {}
         for name, kw in (('node', {}), ('none', dict(pins=plain, coil=('L1', 'Inductor_SMD:L_0805', '12nH'))), ('filter', dict(coil_to='N7', more=two('C4', 'Capacitor_SMD:C_0805', '22u', 21, 12.4, 'N7', 'GND', 0.8, 1.8))),
-                         ('ground', dict(coil_to='GND')), ('supply', dict(coil_to='+3V3', more=(cap2 + cap4).replace('"VOUT"', '"+3V3"')))):
+                         ('ground', dict(coil_to='GND')), ('supply', dict(coil_to='+3V3', more=(cap2 + cap4).replace('"VOUT"', '"+3V3"'))),
+                         ('input', dict(pins=[('1', 'N8', 'VIN') if p[0] == '1' else p for p in BUCK], more=cap9.replace('"VIN"', '"N8"') + two('FB2', 'Inductor_SMD:L_0805', '600R', 2, 5, 'VIN', 'N8', 0.8, 2.0)))):
             path = os.path.join(td, f'plan {name}.kicad_pcb')
             with open(path, 'w', encoding='utf-8') as f:
                 f.write(buck(**kw))
@@ -340,7 +359,8 @@ def main():
         a, b = seen['node'], seen['none']
         got = {k: v['coil_outputs'] for k, v in seen.items()}
         n7 = seen['filter']
-        check('21. the net behind the coil, where the plan does not know it', got == {'node': ['VOUT'], 'none': [], 'filter': ['N7'], 'ground': [], 'supply': []}
+        check('21. the net behind the coil, and at the input, where the plan does not know it', got == {
+                  'node': ['VOUT'], 'none': [], 'filter': ['N7'], 'ground': [], 'supply': [], 'input': ['VOUT', 'N8']}
               and AP.switch_node_nets(read(os.path.join(td, 'plan ground.kicad_pcb'))) == (['LX'], []) and '+3V3' in seen['supply']['power_nets'] and 'N7' not in n7['power_nets'] and n7['power_widths']['N7'] == AP.RAIL_WIDTH and n7['globs']['N7'] == AP._glob('N7'), f"{got} {a['power_nets']}")
         check('21. named in the plan, no power net of its route steps', a['switch_nodes'] == ['LX'] and 'LX' not in a['power_nets'] and a['power_widths']['LX'] == AP.RAIL_WIDTH
               and a['globs']['LX'] == AP._glob('LX') and b['switch_nodes'] == [], f"{a['switch_nodes']} {a['power_nets']} {a['power_widths']} {b['switch_nodes']}")

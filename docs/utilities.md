@@ -3165,6 +3165,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    to ground, and nothing that speaks of a radio: no coupling capacitor, no coil
    of a few nH, no connector. The route steps lay such a net as any other, short
    and straight: told its width, their search leads it round other pads to keep it.
+   They keep its way free: no other net's track or via between the chip's pad and
+   the coil's, between the coil and the nearest capacitor of what it feeds, nor
+   between the chip's supply pin and the capacitor at its input, on the face they
+   stand on: straight, or the shortest way round what stands there already, 4 mm
+   at most (`net_keepouts.derive_converter_ways`, in every routing step, with no
+   flag).
    On the finished board it gets a patch on the face where the chip and the coil
    stand: the hull of their pads, no larger, with no via. Only where the other nets leave it
    as wide at its neck as the next step makes a track at best; the others go to
@@ -3175,11 +3181,14 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    there: one for each mm2 of the pads it joins, up to eight, those that stand there
    counted, each where the router would allow a via and where no pour of another net
    is parted from a pad by it, or left hanging on a thread (read on KiCad's fill of
-   the board: without KiCad, no vias). The run names each patch, and each node left
-   with the reason.
+   the board: without KiCad, no vias). So does the input: the supply pin with the
+   shortest loop from the switching pad over it to a capacitor to ground, that
+   capacitor, and those of its net beside them; designers lay that joint 0.3 mm wide
+   and more on every second board. The run names each patch, and each node left with
+   the reason.
 10. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit, and those of the switch nodes and of the
-   nets behind their coils, named to it (`--power-nets`). Its grade is on the patches too: where
+   nets behind their coils and at their inputs, named to it (`--power-nets`). Its grade is on the patches too: where
    the board with both grades worse, the step runs again without them.
 11. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the
