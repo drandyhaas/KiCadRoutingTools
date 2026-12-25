@@ -33,7 +33,8 @@ AS PARTIES OF THE SEARCH, no lane about (awx/one_sides.py: pads_of, told, held; 
     board it stands in; one beneath its own ball and one its own copper joins are none; drawn, it is joined to the lane's pin, and said to be lost where it is not;
 15. (pad_agents.ground, outside) the ground the search knows is its lattices and what lies between each two: a pad hangs however far on it, and off it no farther than a via's worth of
     track; one farther out, and a drilled one, gets its lane one way out, drawn, as copper of its net;
-17. (one_sides.planes, rim_of) such a net pays for a run on a plane's layer what a lane pays: by a via and on along it, and out along it for a later step to take up;
+17. (one_sides.off_planes, rim_of) such a net pays for a run on a plane's layer what a lane pays, where an inner layer carries no plane: by a via and on along it, and out along it for a
+    later step to take up; where every inner layer is a plane's, nothing;
 16. (pad_agents._Copper) a straight track keeps off a hole with no copper, on every layer, as far as the board's own rule asks, or the fab's floor where it has none: a
     connector's locating peg, and a slot by its true shape.
 """
@@ -344,7 +345,8 @@ check('11. the balls\' copper as drawn is the search\'s plan', FL.serve(R)[0] ==
 
 # ---- 12: a pad close by outside
 R, J = array('U1'), array('J1', searched=True)
-x = types.SimpleNamespace(A=R, Bs=[J], Rs=[R, J], pcb=pcb, rules=RULES, nid={i: i for i in lanes}, along=lambda q: q[0], layers=LAYERS, plane=dict.fromkeys(LAYERS, (0.0, 0.0)))
+x = types.SimpleNamespace(A=R, Bs=[J], Rs=[R, J], pcb=pcb, rules=RULES, nid={i: i for i in lanes}, along=lambda q: q[0], layers=LAYERS, plane=dict.fromkeys(LAYERS, (0.0, 0.0)),
+                          short=dict.fromkeys(LAYERS, (0.0, 0.0)))
 S = {q.ref: SI.read_array(q, LAYERS) for q in x.Rs}
 rim = {q.ref: (*q.xy((0, 0)), *q.xy((q.ni - 1, q.nj - 1))) for q in x.Rs}
 import whole_frame  # noqa: E402
@@ -367,7 +369,7 @@ check('12. ...by no place at the edge where the lanes\' route may not stand', go
 edge_, low_ = {}, {}
 for L_ in (None, *goals['U1'][of(3, 0)].low):
     y_ = types.SimpleNamespace(**{k: v for k, v in vars(x).items() if k != 'rims'}, front_at=None)
-    y_.plane = {**x.plane, L_: (4.0, 0.05)}
+    y_.short = {**x.short, L_: (4.0, 0.05)}
     edge_[L_] = SI.rim_of(y_, S['U1'])
     low_[L_] = SI.targets(y_, S, {'J1': gap}, rim, [(S[q.ref], bars, *map(np.asarray, lines[q.ref])) for q in x.Rs])['U1'][of(3, 0)]
 ok_ = []
@@ -380,6 +382,14 @@ for L_ in low_:
     ok_ += [np.allclose(np.delete(edge_[L_] - edge_[None], r_, 0), 0) and np.allclose(edge_[L_][r_] - edge_[None][r_], 4 * FL.VIA) and at_.any()
             and np.allclose((on_ - was_)[at_], (FL.VIA * (4 + 0.05 * mm_))[at_]) and np.allclose((low_[L_].left - low_[None].left)[r_], 4 * FL.VIA) and np.allclose(low_[L_].run, low_[None].run)]
 check('17. out of its part on a plane\'s layer, and on along it to its pad, a net that is no lane pays what a lane pays', ok_ and all(ok_), (ok_, list(low_)))
+kinds_, got_ = SI.route_layers.plane_kinds, {}
+for k_ in ('-', 'pwr'):
+    SI.route_layers.plane_kinds = lambda p, ls, k_=k_: {'F.Cu': '-', 'In1.Cu': 'gnd', 'In2.Cu': k_, 'B.Cu': '-'}
+    y_ = types.SimpleNamespace(pcb=pcb, layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'])
+    got_[k_] = [tuple(SI.off_planes(y_)[L_]) for L_ in y_.layers], [tuple(SI.planes(y_)[L_]) for L_ in y_.layers]
+SI.route_layers.plane_kinds = kinds_
+check('17. ...where an inner layer carries no plane; where every one does it pays nothing, a lane its via',
+      got_['-'][0] == got_['-'][1] and got_['-'][0][1][0] > 1 and set(got_['pwr'][0]) == {(0.0, 0.0)} and [q[0] for q in got_['pwr'][1]] == [0.0, 1.0, 1.0, 0.0], got_)
 for q in x.Rs:
     SI.agents_of(S[q.ref], (), goals[q.ref])
 search = OS.Search(list(S.values()), [], {}, [], log=lambda *a, **k: None)
