@@ -1546,6 +1546,17 @@ _CONN_PROBE = (
     " if i.get('net_name')})))\n")
 
 
+#: Prints ways_on.no_way's answer, {net: why no order of routing closes it}, one JSON object on its own line; run in a
+#: child for the same reason.
+_WAY_PROBE = (
+    "import contextlib, io, json, os, sys\n"
+    "sys.path[:0] = [sys.argv[1], os.path.join(os.path.dirname(sys.argv[1]), 'rust_router')]\n"
+    "from ways_on import no_way\n"
+    "with contextlib.redirect_stdout(io.StringIO()):\n"
+    "    out = no_way(sys.argv[2], json.loads(sys.argv[3]), **json.loads(sys.argv[4]))\n"
+    "print('AUTOROUTE_NO_WAY: ' + json.dumps(out))\n")
+
+
 def of_the_shipped(board, a, given):
     """What the board the run ships says of itself, for the last lines: {'odd_angle_tracks': how many of its tracks longer
     than a step of the grid run at no multiple of 45 degrees, those of the board GIVEN to the run left out;
@@ -1727,6 +1738,10 @@ class ChainEvents:
     held = None                     # a step whose ending waits on its grade
 
     @property
+    def asked_ways(self):           # {net: why no order of routing closes it, None where one may} (Chain.no_way)
+        return self.__dict__.setdefault('_asked_ways', {})
+
+    @property
     def started(self):              # tags with a `running` event
         return self.__dict__.setdefault('_started', set())
 
@@ -1737,6 +1752,10 @@ class ChainEvents:
     @property
     def decisions(self):            # AUTOROUTE_DECISION payloads, in order
         return self.__dict__.setdefault('_decisions', [])
+
+    def no_way(self, board, nets, sizes):
+        """Chain.no_way; a scripted chain has no board to ask."""
+        return {}
 
     def skip(self, tag, reason):
         """A planned step that will not run, and why (emitted by main)."""
@@ -1833,6 +1852,22 @@ class Chain(ChainEvents):
                 # left ungraded, and the classes it graded relaxed
                 'ungraded_rules': len(ungraded), 'ungraded_rule_names': ungraded,
                 'relaxed_rules': relaxed_rules(board, self.board_min)}
+
+    def no_way(self, board, nets, sizes):
+        """{net: why, in words}: of NETS, left open by a pass of the step that started from BOARD, those no order of routing
+        closes: a piece of the net stands in a pocket whose walls no pass moves (ways_on.no_way). Asked at SIZES, the finest any
+        pass of the step runs at: {track, via, drill, clearance, grid}. Each net is asked once; {} where the question fails,
+        and the passes go on as without it."""
+        new = [n for n in nets if n not in self.asked_ways]
+        if new:
+            r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _WAY_PROBE, HERE, board, json.dumps(new), json.dumps(sizes)],
+                               capture_output=True, text=True, env=_child_env())
+            m = re.search(r'^AUTOROUTE_NO_WAY: (\{.*\})$', r.stdout, re.M)
+            if not m:
+                print(f"  whether the open nets have a way at all could not be asked: {(r.stderr.strip() or 'no answer').splitlines()[-1][:200]}",
+                      flush=True)
+            self.asked_ways.update({**dict.fromkeys(new), **(json.loads(m.group(1)) if m else {})})
+        return {n: self.asked_ways[n] for n in nets if self.asked_ways.get(n)}
 
     def check_drc(self, board):
         """check_drc's JSON report for BOARD at the board's recorded floors
@@ -3426,6 +3461,18 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         for j in range(k, len(tags)):
             for tag in tags[j][i if j == k else 0:]:
                 ch.skip(tag, why)
+    finest = dict(track=min(r['track'] for r in rungs), clearance=min(r['clearance'] for r in rungs),
+                  via=a['via'], drill=a['drill'], grid=a['grid'])
+    told = set()
+
+    def nothing_to_close(board, g):
+        """Why no pass from BOARD, the one the step starts from, can better the open nets of grade G: none has a way past what no
+        pass moves, whatever is routed first (Chain.no_way). '' while one has."""
+        shut = ch.no_way(board, g['open_nets'], finest)
+        for n in sorted(set(shut) - told):
+            print(f"  no order of routing closes {n}: {shut[n]}", flush=True)
+        told.update(shut)
+        return f"no order of routing closes what is open: {', '.join(sorted(shut))}" if len(shut) == g['open'] else ''
     best = None                        # (grade, board)
     if finish:
         ev = {'n': 0, 'tag': 'input', 'tool': 'grade', 'parent': None,
@@ -3448,8 +3495,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         ch.steps.append({'tool': 'grade', 'tag': 'input', 'grade': g})
         best = (g, ch.cur)
         print(f"  input: {g['open']} open, {drc_phrase(g)}", flush=True)
-        if g['open'] == 0:
-            skip_from(0, 0, 'the input has no open net')
+        why = 'the input has no open net' if g['open'] == 0 else nothing_to_close(ch.cur, g)
+        if why:
+            skip_from(0, 0, why)
             return ch, ch.cur, g
     if reroute:
         # A net whose new route lays no copper gets its old copper back, and
@@ -3564,6 +3612,11 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                             grade=g, kept=False)
             if g['open'] == 0:
                 skip_from(k, i + 1, 'no open net left')
+                done = True
+                break
+            why = nothing_to_close(start, g)
+            if why:
+                skip_from(k, i + 1, why)
                 done = True
                 break
         if rung_best:
@@ -3848,11 +3901,14 @@ def main():
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     if grade:
+        summary['no_way'] = {n: w for n, w in sorted(ch.asked_ways.items()) if w and n in grade['open_nets']}
         print(f"AUTOROUTE: shipped {summary['final_step']}: {grade['open']} open, "
               f"{drc_phrase(grade)}"
               + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
                  f"(py_tools/check_orthonormal.py lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
+        for n, why in summary['no_way'].items():
+            print(f"AUTOROUTE: no order of routing closes {n}: {why}", flush=True)
     if summary['thin_supplies']:
         print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"

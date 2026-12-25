@@ -231,7 +231,8 @@ python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb --dry-run
 
 Every step it ran, with its log and board, is in `routed.kicad_pcb.autoroute/`
 (`plan.json` there records the chain and each pass's grade), and its last line,
-`AUTOROUTE_SUMMARY`, names the shipped step with its open nets and DRC. See
+`AUTOROUTE_SUMMARY`, names the shipped step with its open nets and DRC, and says
+of a net no order of routing can close what walls it in. See
 [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy). The
 plugin's **Auto › Autorouter** tab runs the same script on the open board.
 
