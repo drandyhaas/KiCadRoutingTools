@@ -1213,6 +1213,15 @@ def _pad_edge_launch(pcb_data, net_id, cx, cy, route_x, route_y, config, tol=0.0
         reach = _rect_ray_exit(pad.size_x / 2, pad.size_y / 2, ldx, ldy)
     if not math.isfinite(reach) or reach <= 0:
         return cx, cy, 0.0
+    # A pad without rings on the layers it does not use (KiCad's unconnected-layer
+    # mode) is its hole alone there: a leg that ends between the hole and the
+    # ring's edge joins nothing, so it launches from inside the hole.
+    from connectivity import copper_reaches_pad_hole, pad_unflashed_layers
+    if pad_unflashed_layers(pad, config.layers):
+        reach = max((d for d in (reach * k / 40 for k in range(41))
+                     if copper_reaches_pad_hole(cx + dx * d, cy + dy * d, 0.0, pad)), default=0.0)
+        if reach <= 0:
+            return cx, cy, 0.0
 
     # Stay just inside the pad edge so the track endpoint lands on pad copper,
     # and never launch past the route's first point (very short connectors).
