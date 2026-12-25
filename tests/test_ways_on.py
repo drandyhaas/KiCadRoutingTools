@@ -22,7 +22,10 @@ small made-up board, a walled lane with a stub's end in it:
    a route laid by taking up others is a failed one where it shuts one of those in for good, and a route asked once is not asked again;
 8. held, a way closes the coupled run's map, from the pair's own half width farther off; on a hybrid's legs' it has a price, more in all than
    the vias a track of the pair may take to go round, and no via stands on it; not held, the maps are as before;
-9. every place that lays a coupled or hybrid pair asks.
+9. every place that lays a coupled or hybrid pair asks;
+10. AT THE END OF THE RUN a pair that still keeps a net from its only way for good is taken up again, its own two nets left to the
+   single-ended follow-up; one that leaves the net a way, or beside copper that a later step lays again, or whose own copper does not
+   give the way back, stays as it was laid.
 """
 import os
 import re
@@ -321,6 +324,42 @@ check('8. ...and is gone once it is let go', maps(0.0).content_digest() == free)
 src = {f: open(os.path.join(ROOT, 'py_router', f)).read() for f in ('diff_pair_loop.py', 'diff_pair_multipoint.py', 'reroute_loop.py')}
 count = {f: len(re.findall(r'= leave_ways_on\(', t)) for f, t in src.items()}
 check('9. every place that lays a coupled or hybrid pair asks', count == {'diff_pair_loop.py': 5, 'diff_pair_multipoint.py': 2, 'reroute_loop.py': 3}, count)
+
+# ---- 10
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import diff_pair_loop as DL  # noqa: E402
+from routing_state import RoutingState  # noqa: E402
+
+
+def at_the_end(segments, more=(), vias=(), walls_stay=True):
+    """(the pairs taken up, whether the copper is on the board, the state, what was said) at the end of a run whose one pair laid `segments`, with the copper `more`"""
+    b = board(segments=[*more], more=[pad(ref, x, y, net) for ref, x in (('U9', 7), ('J9', 12)) for y, net in ((8, 3), (9, 4))])
+    b._protection_map_memo = {'WALL': 'bus'} if walls_stay else {}
+    b.segments += segments
+    laid = {'new_segments': list(segments), 'new_vias': list(vias)}
+    st = RoutingState(pcb_data=b, config=config())
+    st.net_obstacles_cache = precompute_all_net_obstacles(b, [n for n, ps in b.pads_by_net.items() if len(ps) > 1], st.config, extra_clearance=0.0)
+    st.working_obstacles = build_base_obstacle_map(b, st.config, [])
+    st.layer_map, st.results = {F: 0, B: 1}, [laid]
+    st.routed_net_ids += [3, 4]
+    st.routed_results.update({3: laid, 4: laid})
+    st.diff_pair_by_net_id.update({n: ('X', PAIR) for n in (3, 4)})
+    was = [(s.layer, s.start_x, s.start_y, s.end_x, s.end_y, s.net_id) for s in b.segments]
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        n = DL.give_way(st, [('X', PAIR)])
+    return n, all(any(s is t for t in b.segments) for s in segments), st, said.getvalue(), was == [(s.layer, s.start_x, s.start_y, s.end_x, s.end_y, s.net_id) for s in b.segments]
+
+
+n, there, st, said, _same = at_the_end(CUTS['new_segments'])
+check('10. a pair that keeps a net from its only way is taken up, its two nets left to the follow-up, and that is said', n == 1 and not there and st.diff_pair_single_ended_nets == {3: 'P', 4: 'N'} and
+      3 not in st.routed_results and st.results == [] and st.pair_diagnostics['X'] == dict(outcome='deferred', reason='shuts-others-in', stage='give-way', blocking_nets=['STUB']) and 'STUB' in said,
+      (n, there, st.diff_pair_single_ended_nets, st.pair_diagnostics, said))
+n, there, st, said, same = at_the_end(CLEAR['new_segments'])
+check('10. ...one that leaves it a way stays', (n, there, same, said) == (0, True, True, '') and 3 in st.routed_results)
+check('10. ...and one beside other copper that a later step lays again', at_the_end(CUTS['new_segments'], walls_stay=False)[:2] == (0, True))
+n, there, st, said, same = at_the_end(CUTS['new_segments'], more=[seg(6.5, 4.8, 6.5, 5.2, 2)])
+check('10. ...and one whose copper is not all that stands in the way, the board as it was', (n, there, same) == (0, True, True) and st.routed_results[3] is st.routed_results[4] and len(st.results) == 1, (n, there, same, said))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
