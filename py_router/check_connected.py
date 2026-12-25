@@ -1019,15 +1019,18 @@ def make_real_fill_validator(pcb_data, net_id, margin: float = 0.25,
     return validate
 
 
-def pad_label(pads, ref, x, y):
-    """The pad number(s) of `ref` at a graded point, or None.
+def pad_label(pads, ref, x, y, layer=None):
+    """The pad number(s) of `ref` at a graded point, or None. With `layer`,
+    of the pads that have copper there: the fingers of a double-sided
+    connector share the point.
 
     Pads whose copper centre IS the point first, every one of them: stacked
     pads (a multi-number thermal pad) share the copper, so the grade cannot
     tell them apart and the label names them all, `33/34`. Failing that, the
     pads whose copper box holds the point, so a point off the exact centre is
     still named rather than left `?`."""
-    mine = [p for p in pads if p.component_ref == ref]
+    mine = [p for p in pads if p.component_ref == ref and (
+        layer is None or layer in expand_pad_layers(p.layers, [layer]))]
     hits = [p for p in mine
             if abs(p.global_x - x) < 1e-3 and abs(p.global_y - y) < 1e-3]
     if not hits:
@@ -1042,7 +1045,7 @@ def failed_pad(pads, point):
     """A `disconnected_pads` point as a failed_pads entry."""
     ref = point[3] if len(point) > 3 else '?'
     return {'x': point[0], 'y': point[1], 'component_ref': ref,
-            'pad_number': pad_label(pads, ref, point[0], point[1]) or '?'}
+            'pad_number': pad_label(pads, ref, *point[:3]) or '?'}
 
 
 def net_break_within_outlines(pcb_data, result):
@@ -1171,6 +1174,18 @@ def reconcile_status_line(recon: dict) -> str:
                 f"({recon.get('detail', '')}) -- copper grading only")
     return ("KiCad refill cross-check: not applicable "
             f"({recon.get('detail', 'board has no zones')})")
+
+
+def _open_pads(pad_roots, pad_locations, main_root):
+    """[(x, y, layer, component_ref)] of the pads off MAIN_ROOT, from their
+    points, one per copper layer. A pad's points are one entry, and so are
+    pads of a part that stand at one point and are joined there; two that are
+    not, as the fingers of a double-sided connector, are two."""
+    out = {}
+    for root, loc in zip(pad_roots, pad_locations):
+        if root != main_root:
+            out.setdefault((round(loc[0], 4), round(loc[1], 4), loc[3], root), loc)
+    return list(out.values())
 
 
 def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via],
@@ -1896,15 +1911,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         root_counts[root] += 1
     main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
 
-    disconnected = []
-    seen_pads = set()  # Track (x, y, component_ref) to avoid duplicates for through-hole pads
-    for pid, loc in zip(pad_ids, pad_locations):
-        if uf.find(pid) != main_root:
-            # For through-hole pads, only report once (not per layer)
-            pad_key = (round(loc[0], 4), round(loc[1], 4), loc[3])  # (x, y, component_ref)
-            if pad_key not in seen_pads:
-                seen_pads.add(pad_key)
-                disconnected.append(loc)
+    disconnected = _open_pads(pad_roots, pad_locations, main_root)
 
     # Build debug info if verbose
     debug_info = None
@@ -2015,14 +2022,7 @@ def _analyze_conn_labels(graph, excl, excluded, excluded_vias):
     for r in pad_roots:
         root_counts[r] += 1
     main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
-    disconnected = []
-    seen_pads = set()
-    for root, loc in zip(pad_roots, pad_locations):
-        if root != main_root:
-            pad_key = (round(loc[0], 4), round(loc[1], 4), loc[3])
-            if pad_key not in seen_pads:
-                seen_pads.add(pad_key)
-                disconnected.append(loc)
+    disconnected = _open_pads(pad_roots, pad_locations, main_root)
     return {'connected': len(unique_roots) == 1,
             'num_components': len(unique_roots),
             'disconnected_pads': disconnected,
@@ -2103,14 +2103,7 @@ def analyze_conn_excluding(graph: Dict, excluded_seg_indices=(),
     for r in pad_roots:
         root_counts[r] += 1
     main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
-    disconnected = []
-    seen_pads = set()
-    for pid, loc in zip(pad_ids, pad_locations):
-        if uf.find(pid) != main_root:
-            pad_key = (round(loc[0], 4), round(loc[1], 4), loc[3])
-            if pad_key not in seen_pads:
-                seen_pads.add(pad_key)
-                disconnected.append(loc)
+    disconnected = _open_pads(pad_roots, pad_locations, main_root)
     return {'connected': len(unique_roots) == 1,
             'num_components': len(unique_roots),
             'disconnected_pads': disconnected,
