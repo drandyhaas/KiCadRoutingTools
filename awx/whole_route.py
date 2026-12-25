@@ -2617,6 +2617,13 @@ def _set_pins(env, pins_):
     _PINS[0] = pins_
 
 
+def as_read(env):
+    """`env` with the other buses' lanes AS THE STAGES LAST RUN READ THEM (_PINS): what a loop's findings were made against, and its ends are repaired
+    against. A loop has settings of its own, and its ends' repair read the others as the round had begun: a supply's via moved clear of two lanes as they
+    were planned then came to stand on both as they ended, no place left between them, and the group was laid again a rung down"""
+    return env if _PINS[0] is None or not env.get('JOINT_DIR') else {**env, 'JOINT_PINS': _PINS[0]}
+
+
 def joint_pins(env, i, after_step, say):
     """the pins of the other buses' lanes this loop round's stages read (joint_lanes.pins), set in `env`
     (JOINT_PINS) and for the driver's reads (_PINS): the buses BEFORE this one in the standing order (whose planned
@@ -3853,7 +3860,7 @@ def _chain(K, o, base, dest, settings=None):
             # round's lay, and the next round's feedback, from the new loop
             # (...or on a part's pad in its lanes' way: the part moved a short way off them, and the loop run again on it
             # as on repaired ends)
-            rep_ = repaired(rc, d, loopd, env, sub, say)
+            rep_ = repaired(rc, d, loopd, as_read(env), sub, say)
             if rep_ is not None:
                 solve_, seeds_ = loop_seeds(loopd)
                 b0_, loopd = rep_
