@@ -25,11 +25,23 @@ THE SEQUENCE
 THE ROUTER ACROSS THE PLANES
 8. router_args: an inner layer carrying a pour at the price the chain gives it after a bus step
    (autoroute.PLANE_FALLBACK_COST), not kept off; a layer with no pour at 1;
-9. a run of the router whose route.py names a pour it cut (its own audit, #1260: a pour of a net outside its nets left
-   with more pads off it) is thrown away -- the round's board the lay as it came, the run named -- and the cheap
-   repair does not stand (route.py run for real on a board where a signal must cross another net's pour that joins two
-   of its pads, a routed net's pad inside it so its guard lets the run across);
-10. ...the same nets on a board whose pour does not span their way: the run stands, both nets joined.
+   A POUR A RUN OF THE ROUTER CUT IS JUDGED AS ONE THE LANES CUT IS, by the step's grade (route.py run for real on a
+   board where a signal must cross another net's pour that joins two of its pads, a routed net's pad inside it so its
+   guard lets the run across, and its own audit, #1260, names the cut):
+9. no pad of the pour named without a way back: the run stands, both nets joined, the pour named in the log;
+10. a pad named without one is tied where it stands by the ties of the lanes' cuts (_cut_ties): the pour's two pads one
+   piece again, the round standing with the tie in its record;
+11. ...no tie leaving the board clean: its net asked of route.py by itself, as any pad's named walled in is (asked_alone);
+12. a run route.py's improvement gate threw away for the pour it cut alone is routed again with that gate set aside;
+13. ...one it threw away for a net it lost as well is not: no verdict, no lesson;
+14. the same nets on a board whose pour does not span their way: nothing cut, the run stands.
+
+A POCKET THE LANES SHUT A PAD IN
+15. a lay with a net the router takes and a pocket its lanes left with fewer ways out than pads, one of them left
+   apart by route.py: the escalation at once, neither repair asked; with none left apart, the repairs in turn;
+16. pocket_shut: route.py asked of the pocket's nets together, by themselves; the pads it leaves apart named, none
+   where it joins them all or gives no verdict; not asked of a pocket with a pad of a poured net (the pocket ties'),
+   nor of one the board came in with.
 """
 import contextlib
 import io
@@ -133,8 +145,8 @@ if has('cheap_first'):
               'asks it', got == ([], ['DP2_N']), got)
         sj = group_sj(td, {'DP2_N'})
         sj['grade']['plane_balls']['off'] = ['U1.A1 (GND)']
-        check('2. ...a load cut and a net open beside a plane ball on no pour: none, as cuts_first asks it',
-              rb.cheap_first(PCB, sj, 'U1') is None)
+        check('2. ...a load cut and a net open beside a plane ball on no pour: both repairs all the same, as cuts_first asks it',
+              names(rb.cheap_first(PCB, sj, 'U1')) == ([CUT], ['DP2_N']), names(rb.cheap_first(PCB, sj, 'U1')))
         check('2. ...a clean group: none', rb.cheap_first(PCB, group_sj(td, set(), cut=()), 'U1') is None)
         check('2. ...a ball walled in that is not the router\'s: none',
               rb.cheap_first(PCB, group_sj(td, {'DP2_N'}, walled=('B7',)), 'U1') is None)
@@ -217,9 +229,9 @@ def tied_board(step_out):
     return out_
 
 
-def run_lay(td, sj0, ties_ok=True, router_clean=True):
-    """route_buses on BOARD with its group laid as `sj0` says, the ties and the router scripted. -> (the calls in
-    order, the summary the group hands on)"""
+def run_lay(td, sj0, ties_ok=True, router_clean=True, shut=()):
+    """route_buses on BOARD with its group laid as `sj0` says, the ties and the router scripted, `shut` the pads of a
+    pocket no repair answers (pocket_shut). -> (the calls in order, the summary the group hands on)"""
     calls[:] = []
     SJ[0] = sj0
 
@@ -245,8 +257,10 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
         calls.append(('escalation', os.path.basename(out_)))
         return out_, js_, code_, sj_
 
-    saved = (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties)
+    saved = (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties,
+             getattr(rb, 'pocket_shut', None))
     nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties = lay, router_step, escalated, cut_ties_
+    rb.pocket_shut = lambda *a, **k: list(shut)
     rb._supply_ties = lambda cur_, o_, j_, s_, *a, **k: (o_, j_, s_)
     rb._pocket_ties = lambda cur_, o_, j_, s_, *a, **k: (o_, j_, s_)
     try:
@@ -257,7 +271,8 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
         js = json.load(open(o[:-len('.kicad_pcb')] + '.bus/summary.json'))
         return list(calls), json.load(open(js['buses'][0]['group']))
     finally:
-        (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties) = saved
+        (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties,
+         rb.pocket_shut) = saved
 
 
 with tempfile.TemporaryDirectory() as td:
@@ -278,6 +293,9 @@ with tempfile.TemporaryDirectory() as td:
           got[:3] == want + [('escalation', f'{tag}.kicad_pcb')], got)
     got, _sj = run_lay(td, group_sj(td, {'DP2_N'}, walled=('B7',)))
     check('7. a ball walled in that is not the router\'s: the escalation, no cheap repair',
+          got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
+    got, _sj = run_lay(td, group_sj(td, {'DP2_N'}), shut=['R1.3 (X)'])
+    check('15. a pocket the lanes shut a pad in, beside a load cut and a net open: the escalation at once',
           got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
 rb.is_array = real_arr
 
@@ -307,19 +325,21 @@ with tempfile.TemporaryDirectory() as td:
           f'unpoured inner layer and the surfaces at 1', costs == [1.0, ar.PLANE_FALLBACK_COST, 1.0, 1.0], costs)
 
 
-# ---- 9-10. a run of the router that cuts a pour: thrown away
+# ---- 9-13. a run of the router that cuts a pour: judged as a cut of the lanes is
 # (a locked track of another net across the whole height on B.Cu: the way between the board's halves is F.Cu's)
 WALL = ('\t(segment\n\t\t(start 20 0.4)\n\t\t(end 20 29.6)\n\t\t(width 0.2)\n\t\t(locked yes)\n'
         '\t\t(layer "B.Cu")\n\t\t(net "WALL")\n\t\t(uuid "00000000-0000-0000-0000-000000000001")\n\t)\n')
 
 
-def crosscut(path, span=True):
+def crosscut(path, span=True, more=0):
     """SIG from J1, inside a ZONE_NET pour on F.Cu, to J2; SIG2 from J5 to J6 across that pour, whose two pads (at its
     top and bottom ends) it joins and nothing else does -- tests/test_1260_pour_cut_audit.py's board, B.Cu walled
-    across -- `span` False: the pour, and its second pad, stop short of SIG2's way"""
+    across -- `span` False: the pour, and its second pad, stop short of SIG2's way. `more`: so many pads more at each
+    end of the pour -- a cut then takes more of its pads apart than the two nets join"""
     parts = [_HEAD, _pad_fp('J1', 20, 15, 'SIG'), _pad_fp('J2', 35, 15, 'SIG'),
              _pad_fp('J3', 20, 1.2, 'ZONE_NET'), _pad_fp('J4', 20, 28.8 if span else 11, 'ZONE_NET'),
              _pad_fp('J5', 5, 21, 'SIG2'), _pad_fp('J6', 35, 21, 'SIG2'), WALL]
+    parts += [_pad_fp(f'J{10 * e + i}', 22 + 2 * i, y, 'ZONE_NET') for e, y in ((3, 1.2), (4, 28.8)) for i in range(more)]
     corners = [(0, 0), (40, 0), (40, 30), (0, 30)]
     parts += [_edge(*corners[i], *corners[(i + 1) % 4]) for i in range(4)]
     parts += [_zone('ZONE_NET', [(14, 0), (26, 0), (26, 30 if span else 18), (14, 30 if span else 18)]), ')\n']
@@ -327,51 +347,167 @@ def crosscut(path, span=True):
     return run_utils.evidence(path, 'crosscut board')
 
 
-def router_run(td, span):
-    """_router_step, the group not laid again, on the crosscut board, route.py run for real, the step's graders stood in by the
-    router nets' own connectivity. -> (its summary, its record, its log)"""
+def cut_load(pcb):
+    """the pour's second pad as the step's grade names a load cut off its island (supply_cuts), where the routes part
+    the two: {} or its walled grade, the piece of the pour the first pad stands on, short of the crossing, its fill"""
+    if not rb.open_on(pcb, [('J3', ['J4'], ['ZONE_NET'])]):
+        return {'walled': []}
+    nets = {i for i, n_ in pcb.nets.items() if n_.name in ('SIG', 'SIG2')}
+    y = min((min(s_.start_y, s_.end_y) for s_ in pcb.segments if s_.net_id in nets and s_.layer == 'F.Cu'
+             and min(s_.start_x, s_.end_x) < 14 and max(s_.start_x, s_.end_x) > 14), default=0.0) - 0.8
+    k = 'J4.1 (ZONE_NET)'
+    return {'walled': ['J4.1'], 'supply_cut': [k], 'supply_cut_at': {k: [14.0, y - 4, 26.0, 29.8]},
+            'supply_cut_to': {k: [['F.Cu', [[14.0, y - 4], [18.0, y - 4], [18.0, y], [14.0, y]]]]}}
+
+
+def router_run(td, name, route=None, cuts=False, tie=True, lay_walled=(), **kw):
+    """_router_step, the group not laid again, on the crosscut board (crosscut's `kw`), route.py run for real -- or by
+    `route` --, the step's graders stood in by the router nets' own connectivity and, with `cuts`, by whether the
+    pour's two pads are still one piece (cut_load); `tie` False: no tie of a cut load leaves the board clean;
+    `lay_walled` the pads the group's lay had walled in. -> (what it returns, its log, route.py's own logs)"""
+    import whole_route as wr
     said = []
-    lay_b = crosscut(os.path.join(td, f'lay{int(span)}.kicad_pcb'), span)
+    lay_b = crosscut(os.path.join(td, f'{name}.kicad_pcb'), **kw)
     js = lay_b[:-len('.kicad_pcb')] + '.summary.json'
-    sj = {'grade': grade(), 'buses': [], 'field': None}
+    sj = {'grade': grade(walled=lay_walled), 'buses': [], 'field': None}
     json.dump(sj, open(js, 'w'))
     router = [dict(src='J1', dest='J2', group='J1', nets=1, names=['SIG'], legs=[]),
               dict(src='J5', dest='J6', group='J1', nets=1, names=['SIG2'], legs=[])]
 
     def graded(board_, routed_, buses_, work_, log=None, tag='', field=None, router=()):
         with contextlib.redirect_stdout(io.StringIO()):
-            r_open = rb.open_on(parse_kicad_pcb(routed_), router)
-        return dict(open=[], drc={'n': 0}, walled={'walled': []}, plane_balls={'off': []},
+            pcb = parse_kicad_pcb(routed_)
+            r_open = rb.open_on(pcb, router)
+            walled = cut_load(pcb) if cuts else {'walled': []}
+        return dict(open=[], drc={'n': 0}, walled=walled, plane_balls={'off': []},
                     router=dict(open=r_open, walled=[], drc=0))
-    saved = (rb.board_grade, rb.plan_boxed_start, rb.pockets_full)
+    saved = (rb.board_grade, rb.plan_boxed_start, rb.pockets_full, rb._cut_ties, wr.run)
     rb.board_grade = graded
     rb.plan_boxed_start = lambda *a, **k: (lambda: None)
     rb.pockets_full = lambda *a, **k: []
+    if route:
+        wr.run = route
+    if not tie:
+        rb._cut_ties = lambda *a, **k: said.append(f'asked with {sorted(a[8])} walled in all the same')
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             got = rb._router_step(lay_b, lay_b, js, 0, sj, [('J1', 'J2')], router, None, True, said.append, {},
                                   lay_again=False)
     finally:
-        rb.board_grade, rb.plan_boxed_start, rb.pockets_full = saved
-    rlog = open(os.path.join(lay_b[:-len('.kicad_pcb')] + '.router', 'r1.log'), errors='replace').read()
-    return got[3], got[4], said, rlog
+        rb.board_grade, rb.plan_boxed_start, rb.pockets_full, rb._cut_ties, wr.run = saved
+    work = lay_b[:-len('.kicad_pcb')] + '.router'
+    logs = {f_: open(os.path.join(work, f_), errors='replace').read() for f_ in sorted(os.listdir(work)) if f_.endswith('.log')}
+    return got, said, logs
+
+
+def pour_whole(got):
+    """whether the pour's two pads are one piece of copper on the board the router step handed on"""
+    with contextlib.redirect_stdout(io.StringIO()):
+        return rb.open_on(parse_kicad_pcb(got[0]), [('J3', ['J4'], ['ZONE_NET'])]) == []
 
 
 with tempfile.TemporaryDirectory() as td:
-    sj9, rec9, said9, rlog9 = router_run(td, True)
-    if 'Pour cut (#1260): ZONE_NET' not in rlog9:
-        raise SystemExit('BROKEN TEST: route.py did not cut the pour on the crosscut board -- nothing to refuse:\n'
-                         + rlog9[-1500:])
-    check('9. route.py names the pour its run cut, and the router throws that run away: both nets open again, the '
-          'run named', sorted(rec9['open']) == ['SIG', 'SIG2'] and any('a pour it cut' in m_ for m_ in rec9['mute']),
-          (rec9['open'], rec9['mute']))
+    got9, said9, logs9 = router_run(td, 'way_back')
+    if 'Pour cut (#1260): ZONE_NET' not in logs9['r1.log'] or pour_whole(got9):
+        raise SystemExit('BROKEN TEST: route.py did not cut the pour on the crosscut board -- nothing to judge:\n'
+                         + logs9['r1.log'][-1500:])
+    check('9. a run that cut a pour, no pad of it named without a way back: it stands, both nets joined',
+          got9[4]['open'] == [] and not got9[4]['mute'] and rb._group_key(got9[3]) == (0, 0, 0),
+          (got9[4]['open'], got9[4]['mute'], rb._group_key(got9[3])))
     check('9. ...the log says which pour', any('pour guard names a pour its run cut' in s_ and 'ZONE_NET' in s_
                                                for s_ in said9), [s_ for s_ in said9 if 'pour' in s_])
-    check('9. ...and the cheap repair does not stand: its nets open in its grade',
-          sorted(sj9['grade']['router']['open']) == ['SIG', 'SIG2'], sj9['grade']['router'])
-    sj10, rec10, said10, rlog10 = router_run(td, False)
-    check('10. the pour short of their way: nothing cut, the run stands, both nets joined',
-          rec10['open'] == [] and not rec10['mute'] and 'Pour cut' not in rlog10, (rec10['open'], rec10['mute']))
+    got10, said10, logs10 = router_run(td, 'tied', cuts=True)
+    tie_ = (got10[4]['rounds'][0].get('cut_ties') or {})
+    check('10. the pad the run cut off its pour named with no way back: tied where it stands by the ties of the lanes\' '
+          'cuts, the pour\'s pads one piece, the round standing with both nets',
+          got10[4]['open'] == [] and rb._group_key(got10[3]) == (0, 0, 0) and pour_whole(got10)
+          and tie_.get('cut') == ['J4.1 (ZONE_NET)'] and tie_.get('tracks', 0) > 0,
+          (got10[4]['open'], rb._group_key(got10[3]), pour_whole(got10), tie_, [s_ for s_ in said10 if 'suppl' in s_]))
+    got11, said11, logs11 = router_run(td, 'no_tie', cuts=True, tie=False, lay_walled=['J4.1', 'J9.1'])
+    check('11. a pad the lay had walled in for another reason may stay so on a tied board, a cut load not',
+          "asked with ['J9.1'] walled in all the same" in said11, [s_ for s_ in said11 if 'asked with' in s_])
+    check('11. ...where no tie leaves the board clean, its net is asked of route.py by itself as any pad\'s named walled '
+          'in is, and joined so',
+          [j_['pad'] for j_ in got11[4]['joined']] == ['J4.1'] and not got11[4]['rounds'][0].get('cut_ties')
+          and pour_whole(got11) and rb._group_key(got11[3]) == (0, 0, 0),
+          (got11[4]['joined'], pour_whole(got11), rb._group_key(got11[3])))
+
+    # (three pads taken apart for two nets joined: route.py's improvement gate takes the board back)
+    got12, said12, logs12 = router_run(td, 'gate', cuts=True, more=2)
+    if '"verdict": "reject"' not in logs12['r1.log'] or '"rejected_on_excluded_plane_nets_alone": true' not in logs12['r1.log']:
+        raise SystemExit('BROKEN TEST: route.py\'s improvement gate did not throw its run away for the pour alone:\n'
+                         + logs12['r1.log'][-2500:])
+    check('12. a run route.py\'s own gate threw away for the pour it cut alone: routed again with the gate set aside, '
+          'the pad tied, the round standing',
+          'r1_ungated.log' in logs12 and got12[4]['open'] == [] and not got12[4]['mute'] and pour_whole(got12)
+          and rb._group_key(got12[3]) == (0, 0, 0),
+          (sorted(logs12), got12[4]['open'], got12[4]['mute'], pour_whole(got12), rb._group_key(got12[3])))
+    asked = []
+
+    def lost_too(cmd, env, log_path=None, own_process=False, **kw):
+        """route.py's gate throwing a run away for a net it lost as well as for the pour"""
+        out_, js_ = cmd[2], cmd[cmd.index('--json-out') + 1]
+        shutil.copyfile(cmd[1], out_)
+        json.dump({'improvement_gate': {'verdict': 'reject', 'lost': ['OTHER'], 'worsened': [['ZONE_NET', 1, 2]],
+                                        'rejected_on_excluded_plane_nets_alone': False}}, open(js_, 'w'))
+        open(log_path, 'w').write('stood in\n')
+        asked.append(os.path.basename(out_))
+        return (0,)
+    got13, said13, logs13 = router_run(td, 'lost', route=lost_too)
+    check('13. ...one it threw away for a net it lost as well: not asked again, no verdict and no lesson drawn',
+          asked == ['r1.kicad_pcb'] and any('its improvement gate' in m_ for m_ in got13[4]['mute'])
+          and sorted(got13[4]['open']) == ['SIG', 'SIG2'], (asked, got13[4]['mute'], got13[4]['open']))
+    got14, said14, logs14 = router_run(td, 'short', span=False)
+    check('14. the pour short of their way: nothing cut, the run stands, both nets joined',
+          got14[4]['open'] == [] and not got14[4]['mute'] and 'Pour cut' not in logs14['r1.log'],
+          (got14[4]['open'], got14[4]['mute']))
+
+# ---- 16. the pocket's pads asked of route.py together
+def shut_of(td, joins, poured=(), had=(), why=None):
+    """pocket_shut on a board with a pocket of two pads, R1.1 (A) and R2.1 (B), a way for one of them: `joins` the nets
+    route.py joins, `poured` those with a pour, `had` the pads left so on the board the group came in with, `why` its
+    no verdict. -> (what it names, the nets route.py was asked)"""
+    asked = []
+    path = os.path.join(td, 'pocket.kicad_pcb')
+    at = {'A': (10, 30, 10), 'B': (10, 30, 14)}
+    parts = [_HEAD] + [_pad_fp(ref, x, y, n) for n, (x, x2, y) in at.items()
+                       for ref, x in ((f'R{" AB".index(n)}', x), (f'J{" AB".index(n)}', x2))]
+    parts += [_edge(0, 0, 40, 0), _edge(40, 0, 40, 30), _edge(40, 30, 0, 30), _edge(0, 30, 0, 0), ')\n']
+    open(path, 'w', encoding='utf-8', newline='\n').write(''.join(parts))
+    pk = dict(ref='R1+R2', refs=['R1', 'R2'], layer='F.Cu', nets={'A': ['R1.1'], 'B': ['R2.1']},
+              net_of={'R1.1': 'A', 'R2.1': 'B'}, pads=['R2.1'], poured=list(poured))
+
+    def alone(board_, to, nets, keys, args):
+        asked.append(list(nets))
+        txt = open(board_, encoding='utf-8').read().rstrip()
+        txt = txt[:-1] + ''.join(
+            f'\t(segment\n\t\t(start {at[n][0]} {at[n][2]})\n\t\t(end {at[n][1]} {at[n][2]})\n\t\t(width 0.2)\n\t\t(layer "F.Cu")\n'
+            f'\t\t(net "{n}")\n\t\t(uuid "00000000-0000-0000-0000-00000000000{i}")\n\t)\n' for i, n in enumerate(joins)) + ')\n'
+        open(to, 'w', encoding='utf-8', newline='\n').write(txt)
+        return why
+    saved = (rb.pockets_full, rb.route_alone)
+    rb.pockets_full = lambda board_, path_, sj_, sizes_, names=(), of=None: \
+        [pk] if of is None else [dict(pk, pads=list(had))] if had else []
+    rb.route_alone = alone
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return rb.pocket_shut(BOARD, path, {'buses': []}, {}), asked
+    finally:
+        rb.pockets_full, rb.route_alone = saved
+
+
+if has('pocket_shut', 'route_alone'):
+    with tempfile.TemporaryDirectory() as td:
+        got = shut_of(td, ['A'])
+        check('16. the pocket\'s two nets asked together, the pad left apart named', got == (['R2.1 (B)'], [['A', 'B']]), got)
+        got = shut_of(td, ['A', 'B'])
+        check('16. ...both joined: none', got == ([], [['A', 'B']]), got)
+        got = shut_of(td, ['A'], why='route.py wrote no board')
+        check('16. ...no verdict: none', got == ([], [['A', 'B']]), got)
+        got = shut_of(td, ['A'], poured=['B'])
+        check('16. ...a pad of a poured net in it: not asked', got == ([], []), got)
+        got = shut_of(td, ['A'], had=['R2.1'])
+        check('16. ...left so by the board the group came in with: not asked', got == ([], []), got)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

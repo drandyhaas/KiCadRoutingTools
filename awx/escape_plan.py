@@ -35,12 +35,19 @@ def seg_seg(a, b, c, d):
 class Copper:
     """The board's copper, binned per millimetre, for one question: does a track from p to q on a layer keep the
     fanout's clearance off every other net's pad on that layer (and every plated hole and NPTH drill), every via, and
-    every segment on that layer"""
+    every segment on that layer. `exact`: asked of copper that stands already, not of a place to stand it, as the
+    checker asks: a pad by its copper (check_drc.segment_to_pad_copper_distance: a rounded corner is none of its box),
+    copper a part draws no wall to the net of its own pad it touches (check_drc.graphic_own_pad_nets), and a gap short
+    of the clearance by no more than KiCad's own tolerance kept (net_queries.KICAD_DRC_EPSILON_MM)"""
     CELL = 1.0
 
-    def __init__(self, pcb, track, clear):
+    def __init__(self, pcb, track, clear, exact=False):
         from coherent_nets import namer
-        self.track, self.clear = track, clear
+        self.track, self.clear, self.exact, self.slack, self.drawn = track, clear, exact, 0.0, {}
+        if exact:
+            from check_drc import graphic_own_pad_nets
+            from net_queries import KICAD_DRC_EPSILON_MM
+            self.slack, self.drawn = KICAD_DRC_EPSILON_MM, graphic_own_pad_nets(pcb)
         self.net_key = namer(pcb)           # (a net by the whole route's name for it: an escape's Move is named so)
         self.bins = collections.defaultdict(list)
         cell = lambda x: int(math.floor(x / self.CELL))
@@ -75,7 +82,7 @@ class Copper:
 
     def seg_clear(self, a, b, layer, nid):
         """(clear, what stopped it)"""
-        g = self.track / 2 + self.clear
+        g = self.track / 2 + self.clear - self.slack
         reach = 1.0
         seen = set()
         cands = []
@@ -95,6 +102,8 @@ class Copper:
                 if _pt_seg((o.x, o.y), a, b) < o.size / 2 + g:
                     return False, f'via {o.net_id} ({o.x:.2f},{o.y:.2f})'
             elif kind == 'seg':
+                if nid in self.drawn.get(id(o), ()):
+                    continue
                 if o.layer == layer and seg_seg(a, b, (o.start_x, o.start_y), (o.end_x, o.end_y)) < o.width / 2 + g:
                     return False, f'segment {o.net_id} on {o.layer}'
             else:
@@ -107,6 +116,11 @@ class Copper:
                 if not on:
                     continue
                 if _pt_seg((p.global_x, p.global_y), a, b) > max(p.size_x, p.size_y) + g:
+                    continue
+                if self.exact:
+                    from check_drc import segment_to_pad_copper_distance
+                    if segment_to_pad_copper_distance(*a, *b, p) < g:
+                        return False, f'pad {p.component_ref}.{p.pad_number}'
                     continue
                 for k_ in range(n + 1):
                     q = (a[0] + (b[0] - a[0]) * k_ / n, a[1] + (b[1] - a[1]) * k_ / n)

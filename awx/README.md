@@ -764,7 +764,12 @@ balls walled in, the pockets the router's routes fill); else what the two
 laid is thrown away and the escalation goes on from the lay. Either fault
 alone is asked as before: the ties alone where `cuts_first` names the
 loads, the router alone where `router_first` names the nets
-(`tests/test_622_cheap_repairs_in_turn.py`).
+(`tests/test_622_cheap_repairs_in_turn.py`). Neither is asked where the
+lanes left a pocket that shuts a pad in (`pocket_shut`): more pads than ways
+out, none of them of a poured net, and route.py, given the pocket's nets
+together as the board stands, leaves one apart. Each of the pads has a way
+by itself, so the walls tests pass them; no repair answers the pocket, and
+the escalation is asked at once (15 and 16 there).
 **The router crosses the planes at the chain's price** (`router_args`):
 route.py is given every copper layer, an inner one carrying a pour at the
 price the chain's route steps give it after a bus step
@@ -772,9 +777,17 @@ price the chain's route steps give it after a bus step
 route.py's own guard (#1260): the plane nets are no nets of its call, so an
 island the call could only cut is an obstacle to it, and a pour its copper
 cut nonetheless -- an island it was let across, a routed net's escape inside
-it -- is named by its audit (`pour_cuts`), and that run is thrown away as
-one its improvement gate threw away is: its board the lay as it came, the
-run named (`tests/test_622_cheap_repairs_in_turn.py` 8-10).
+it -- is named by its audit (`pour_cuts`) and judged as a pour the lanes cut
+is, by the step's own grade: a ball or a load with no way back into its pour
+is walled in, one with a way is a later step's to join. The loads the routes
+cut off their island are tied where they stand by the function that ties the
+lanes' (`_cut_ties`), and a run route.py's own improvement gate threw away
+for the pour alone is asked again with that gate set aside. The step judged
+its lanes more mildly than its router: 21 balls the lanes of a group had cut
+stood, and for five pads more that the route of its last two nets took off
+their pours that route was thrown away and a bus laid again at finer sizes,
+1439 s, where it stands now after 253 s
+(`tests/test_622_cheap_repairs_in_turn.py` 8-14).
 A net left open is reserved first in a round after: routed alone
 before the others or, where the lanes took its way, found on the group's
 field and kept there while the group is laid again. The round that stands
@@ -1139,9 +1152,11 @@ alone on its array a group of one:
    and a group with no result at all is not escalated -- that is the
    step's own result. The board handed on ships as route.py ships its own
    (`shipped_rules`), where a net was routed: its project's floor lowered
-   to the copper it carries, and every bus net delivered below the sizes
-   asked for in the summary's `design_rules` and the `Design rules [...]`
-   line. The Bus tab passes the shared Escalation choice
+   to the copper it carries, and every track and via the step laid below
+   the sizes asked for, on whatever net -- a bus's, a ball's fanned out
+   beside them, a supply load's tie -- in the summary's `design_rules` and
+   the `Design rules [...]` line (`tests/test_bus_step_shipped_classes.py`).
+   The Bus tab passes the shared Escalation choice
    (`tests/test_622_group_escalation.py`,
    `tests/test_622_lattice_no_end_exit.py`). The buses that failed are read off
    the grade's open nets by the names their own summaries give them, so a
