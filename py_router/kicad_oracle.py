@@ -941,9 +941,9 @@ def _island_seed_points(cells, step, pcb_data, net_id, layer,
     # it stats the project file each time, which was most of this function's
     # cost when it ran per fill cell. Same comparison, same arithmetic.
     _floor = max(defaults.NPTH_TO_TRACK_CLEARANCE,
-                 resolve_hole_clearance(pcb_data, None)) + track_half
-    _holes = [(hx, hy, hdia / 2.0 + _floor)
-              for hx, hy, hdia in _npth_holes(pcb_data)]
+                 resolve_hole_clearance(pcb_data, None))
+    _holes = [(hx, hy, hdia / 2.0 + (max(_floor, own) + track_half))
+              for hx, hy, hdia, own in _npth_holes(pcb_data)]
 
     def floor_ok(x, y):
         for hx, hy, lim in _holes:
