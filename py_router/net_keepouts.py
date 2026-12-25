@@ -1019,9 +1019,9 @@ def derive_converter_ways(pcb_data, clearance: float) -> List[dict]:
     from list_nets import power_name_kind
     from paste_apertures import pad_on_copper_side
     from placement.emc_roles import power_switch_nodes
-    from route_planes import _pad_copper_shape, _shape_geom
+    from geometry_utils import pad_copper_shape, shape_geom
     from switch_patches import input_pads, output_pads
-    shape = lambda p: _shape_geom(*_pad_copper_shape(p))                    # noqa: E731
+    shape = lambda p: shape_geom(*pad_copper_shape(p))                    # noqa: E731
     line = lambda xa, ya, xb, yb, r: LineString([(xa, ya), (xb + 1e-6, yb)]).buffer(r)   # noqa: E731
     names = {nid: n.name for nid, n in pcb_data.nets.items() if nid and n.name}
 
