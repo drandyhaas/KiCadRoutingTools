@@ -90,6 +90,19 @@ def walled_on(before, after, refs, bus, prot, balls=False):
     return ff, rung, [k for k in now if k not in was]
 
 
+def shut_in(before, after, refs, bus, rung):
+    """['REF.PAD']: the balls of the arrays `refs` on no net of `bus` and none that pours that no track of `rung` leads out of their own view on `after`, EVERY net's copper there a
+    wall (route_bus._caged_on), and did on `before` (both parsed)"""
+    import route_bus as rb
+
+    def now(pcb, keys):
+        return rb._caged_on(pcb, keys, {o.net_id for o in [*pcb.segments, *pcb.vias, *(pcb.zones or [])] if o.net_id}, rung, far=False)
+    poured = {z.net_id for z in (after.zones or []) if z.net_id}
+    got = now(after, {r: [p.pad_number for p in ps if p.net_id not in poured] for r, ps in rb._cage_balls(after, refs, bus).items()})
+    was = set(now(before, rb._by_ref(got))) if got else set()
+    return [k for k in got if k not in was]
+
+
 def ways_on(before, after, refs, bus, prot):
     """['REF.PAD'] THE SUPPLY PADS LEFT NO WAY: of the pads later routes must reach beside the arrays `refs` and beneath
     them (route_bus._cage_pads, `after`'s copper the copper near), each a supply pad (route_bus._supply_pad) that reaches no via site and no via of its net
@@ -252,7 +265,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
         hx, hy = p.size_x / 2, p.size_y / 2
         return math.hypot(max(abs(o.x - p.global_x) - hx, 0.0), max(abs(o.y - p.global_y) - hy, 0.0)) - o.size / 2
 
-    def lessons(k, walls, sites=None):
+    def lessons(k, walls, sites=None, far=True):
         """the pad `k`'s lessons, each as it is asked for: (the pad, the sites of the fewest of the field's vias of
         other nets round it -- `walls`' nets, no bus net's, no locked one -- whose moving frees it, how many were
         asked), the first the fewest and nearest; no set that holds one given before. With `sites`
@@ -279,14 +292,14 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
                 if any(g_ <= gone for g_ in given):
                     continue
                 # (the grade's own question, the far one too)
-                if not rb._caged_on(f, {r: [n]}, walls, rung, near={r: crop}, reach=reach, sites=sites, drop=gone):
+                if not rb._caged_on(f, {r: [n]}, walls, rung, near={r: crop}, reach=reach, sites=sites, drop=gone, far=far):
                     given.append(gone)
                     yield pad, [(round(cands[i].x, 4), round(cands[i].y, 4)) for i in c_], nc
         yield pad, None, nc
 
-    def lesson(k, walls, sites=None, rest=None):
+    def lesson(k, walls, sites=None, rest=None, far=True):
         """the first of lessons(); `rest` (a list, filled): the lesson given, then those after it as they are asked"""
-        it = lessons(k, walls, sites)
+        it = lessons(k, walls, sites, far)
         pad, hit, nc = next(it)
         if rest is not None and hit:
             rest.append(itertools.chain([hit], (h_ for _p, h_, _n in it if h_)))
@@ -335,6 +348,19 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
                                                f'{nc} vias of other nets round it free it'))
         elif shut_by_escapes(f, pad, (h_ for _p, h_, _n in lessons(k, fa) if h_), refs, ff, fa, rung, reach):
             out.append((k, pad.net_name, 'sites', hit))
+    # (...AND A BALL OR A PIN THAT ALL OF THE FIELD'S COPPER SHUTS IN, in its own view: what stands round it then is not the bus's alone, and the step's grade let it pass as free
+    # once a later step moves another net's escape. No later step did: over twenty-eight finished boards every net left open was one so excused, of seven pads four. Its lesson
+    # is a walled ball's: the sites of the fewest vias round it, whoever's but the bus's, left to no other net's)
+    named = {k_ for k_, *_r in out}
+    for k in shut_in(bare, f, refs, bus, rung):
+        if k in named:
+            continue
+        rest = []
+        pad, hit, nc = lesson(k, fa, None, rest, far=False)
+        out.append((k, pad.net_name, 'sites', hit) if hit else
+                   (k, pad.net_name, 'ball', f'all of the field\'s copper shuts it in, and no {WALL_VIAS} of the {nc} vias round it free it'))
+        if every is not None and rest:
+            every[k] = rest[0]
     # (...AND A SUPPLY PAD THE FIELD LEAVES NO WAY -- no via site its layer reaches, no via of its net: ways_on. Its pour
     # is on another layer and its way to it a via, and the cage test reads the view's edge as a way out: a capacitor's
     # rail pad under an array, the field's inner teeth of three lanes across its one free site, passed every test of
