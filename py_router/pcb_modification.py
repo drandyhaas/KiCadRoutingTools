@@ -6254,6 +6254,10 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
 # get longer -- when it emits strictly fewer legs; a leg at or under
 # _SMOOTH_DEGENERATE_LEG mm is neither emitted nor counted.
 _SMOOTH_TIE_TOL = 1e-9
+# ...and to the tenth of a micron the bends laid here are rounded to, for tracks
+# that stand off the round coordinates a grid gives (a board moved into a frame
+# of its own): octolinear_ways(to_the_nm=True).
+_SMOOTH_TIE_TOL_NM = 1e-4
 _SMOOTH_DEGENERATE_LEG = 1e-5
 #: A pad field is a CORRIDOR when the space between adjacent pads admits fewer
 #: than this many routing channels -- one channel being `track_width + 2 *
@@ -6321,11 +6325,11 @@ def pad_field_is_corridor(footprint, track_width: float, clearance: float,
     return (pitch - pad) < channels * chan
 
 
-def _octolinear_bends(A, B):
+def _octolinear_bends(A, B, digits=4):
     """Candidate octolinear (45-degree) polylines from A to B: the direct segment
     (when A->B is already octolinear) and the two single-bend L-elbows (diagonal-
     then-orthogonal and orthogonal-then-diagonal). Each is returned as the list of
-    INTERMEDIATE points ([] = direct)."""
+    INTERMEDIATE points ([] = direct), rounded to that many DIGITS of a mm."""
     ax, ay = A
     bx, by = B
     dx, dy = bx - ax, by - ay
@@ -6336,11 +6340,11 @@ def _octolinear_bends(A, B):
     if adx < 1e-9 or ady < 1e-9 or abs(adx - ady) < 1e-6:
         out.append([])                                   # already octolinear
     if adx >= ady:
-        out.append([(round(ax + sx * ady, 4), round(by, 4))])   # diag then horizontal
-        out.append([(round(bx - sx * ady, 4), round(ay, 4))])   # horizontal then diag
+        out.append([(round(ax + sx * ady, digits), round(by, digits))])   # diag then horizontal
+        out.append([(round(bx - sx * ady, digits), round(ay, digits))])   # horizontal then diag
     else:
-        out.append([(round(bx, 4), round(ay + sy * adx, 4))])   # diag then vertical
-        out.append([(round(ax, 4), round(by - sy * adx, 4))])   # vertical then diag
+        out.append([(round(bx, digits), round(ay + sy * adx, digits))])   # diag then vertical
+        out.append([(round(ax, digits), round(by - sy * adx, digits))])   # vertical then diag
     return out
 
 
@@ -6858,7 +6862,8 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
     return clears, pair_base
 
 
-def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0.01):
+def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0.01,
+                    to_the_nm: bool = False):
     """{i: (j, points, mm saved)}: the ways at 0, 45 and 90 degrees that take
     the place of a run of track between its corners i and j, for the run with the
     corners VPTS, each shorter than what it replaces or as long with fewer
@@ -6870,7 +6875,11 @@ def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0
         corners between those two be left (no other copper of the net stands on
         them)? leg_pos[k]: which piece of POLY the piece k of the run is now,
         None where it went. None: nothing holds any.
-    may_tie(points): may a way no shorter lie there? None: anywhere."""
+    may_tie(points): may a way no shorter lie there? None: anywhere.
+    to_the_nm: the corners may stand anywhere, not on round coordinates alone:
+        new ones are laid to the file's last digit (KiCad's nanometre), and two
+        ways are as long to a tenth of a micron. Rounded to that tenth, a bend
+        made a way as long that much longer, and it was never taken."""
     # Greedy farthest-reachable-vertex shortcutting, in TWO phases (#536,
     # #958). Phase 1 is the original rule -- accept a connector only when it
     # saves at least min_gain -- and is unchanged, so it saves exactly the
@@ -6889,6 +6898,7 @@ def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0
     cum = [0.0]
     for k in range(n):
         cum.append(cum[-1] + math.hypot(vpts[k + 1][0] - vpts[k][0], vpts[k + 1][1] - vpts[k][1]))
+    digits, tie_tol = (6, _SMOOTH_TIE_TOL_NM) if to_the_nm else (4, _SMOOTH_TIE_TOL)
 
     def collapse(poly, leg_pos, allow_tie):
         """One greedy pass over polyline poly -> {i: (j, pts)}."""
@@ -6909,13 +6919,13 @@ def octolinear_ways(vpts, may_lie, holds=None, may_tie=None, min_gain: float = 0
                 if span_free and not span_free(i, j):
                     continue
                 A, B = poly[i], poly[j]
-                for inter in _octolinear_bends(A, B):
+                for inter in _octolinear_bends(A, B, digits):
                     pts = [A] + inter + [B]
                     lengths = [math.hypot(b[0] - a[0], b[1] - a[1])
                                for a, b in zip(pts, pts[1:])]
                     new_len = sum(lengths)
                     _is_tie = (allow_tie
-                               and abs(new_len - sub_len) <= _SMOOTH_TIE_TOL
+                               and abs(new_len - sub_len) <= tie_tol
                                and sum(d > _SMOOTH_DEGENERATE_LEG
                                        for d in lengths) < j - i)
                     if new_len > sub_len - min_gain and not _is_tie:
@@ -6998,7 +7008,8 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                              dry_run: bool = False,
                              min_gain: float = 0.01,
                              max_net_segs: int = 400,
-                             max_chain_segs: int = 100):
+                             max_chain_segs: int = 100,
+                             to_the_nm: bool = False):
     """Collapse grid-A* staircase micro-jogs into octolinear shortcuts (#536).
 
     Walks each net's simple track chains (split at junctions, same-net vias,
@@ -7472,7 +7483,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             return all(clears_m(pts[q][0], pts[q][1], pts[q + 1][0], pts[q + 1][1])
                                        for q in range(len(pts) - 1)) and band_kept(poly, i, j, pts)
 
-                        spans = octolinear_ways(vpts, lies, held, outside_fields if _dense_boxes else None, min_gain)
+                        spans = octolinear_ways(vpts, lies, held, outside_fields if _dense_boxes else None, min_gain, to_the_nm)
                         if not spans:
                             continue
 
