@@ -2405,26 +2405,6 @@ def _try_route_between_regions(
     return result, track_width, open_space_via, _any_exhausted
 
 
-# Cap on how many anchors of a region are fed into the connection A* as
-# source/target seeds. A giant plane region (e.g. daisho's GND Region 0 has
-# 320 anchors) otherwise pushes thousands of source/target cells into EVERY A*
-# attempt, across N track widths x N region pairs -- the dominant cost of
-# repair_planes on dense boards. Regions are internally connected,
-# so routing between the anchors nearest each region's connection point is
-# optimal; the full anchor set is retried as a fallback if the reduced route
-# fails, so no connection is lost.
-ANCHOR_SEED_CAP = 16
-
-
-def _nearest_anchors(anchors, point, k=ANCHOR_SEED_CAP):
-    """The <=k anchors nearest `point`. Returns `anchors` unchanged when there
-    are <= k of them (no behavior change for small regions) or `point` is None."""
-    if point is None or len(anchors) <= k:
-        return anchors
-    px, py = point
-    return sorted(anchors, key=lambda a: (a[0] - px) ** 2 + (a[1] - py) ** 2)[:k]
-
-
 def route_disconnected_regions(
     net_id: int,
     net_name: str,
@@ -2822,21 +2802,17 @@ def route_disconnected_regions(
                     best = cand
         return best
 
-    def _cap_near(pts, ref, cap):
-        if len(pts) <= cap:
-            return pts
-        return sorted(pts, key=lambda p: ((p[0] - ref[0]) ** 2
-                                          + (p[1] - ref[1]) ** 2, p))[:cap]
-
     def _cap_cover(pts, ref, cap):
-        """Half nearest `ref`, half strided across the WHOLE set: the full-
-        fallback must keep launch points far from the closest approach --
-        a walled pocket is often reachable only by a long detour that starts
-        elsewhere on the blob (duodyne comp 25: the old MST's successful
-        126mm join launched ~30mm from the closest-approach point)."""
+        """Half nearest `ref`, half strided across the WHOLE set: the search
+        must keep launch points far from the closest approach -- where that is
+        walled in, the join from there is a long detour or none at all, and a
+        short one starts elsewhere on the blob (duodyne comp 25: the old MST's
+        successful 126mm join launched ~30mm from the closest-approach
+        point)."""
         if len(pts) <= cap:
             return pts
-        near = _cap_near(pts, ref, cap // 2)
+        near = sorted(pts, key=lambda p: ((p[0] - ref[0]) ** 2
+                                          + (p[1] - ref[1]) ** 2, p))[:cap // 2]
         step = (len(pts) + cap // 2 - 1) // (cap // 2)
         cover = pts[::step]
         return near + [p for p in cover if p not in near]
@@ -2933,10 +2909,6 @@ def route_disconnected_regions(
         anchors_i = comp_pts[root_i]
         anchors_j = comp_pts[root_j]
 
-        # Seed the A* only from the anchors nearest each region's connection
-        # point (fix: giant regions otherwise feed thousands of seeds per attempt).
-        seed_i = _nearest_anchors(anchors_i, point_i)
-        seed_j = _nearest_anchors(anchors_j, point_j)
         # Pseudo-anchors on the fill nearest the closest approach: a new via
         # anywhere on a region's fill IS the region (castor +3.3VA -- the
         # human's bridge started at a bare fill spot 20mm from the anchor).
@@ -2995,15 +2967,11 @@ def route_disconnected_regions(
 
         cells_i = _cells_for(root_i, point_i)
         cells_j = _cells_for(root_j, point_j)
-        seed_i = _cap_near(seed_i + [p for p in cells_i if p not in seed_i],
-                           point_i, 48)
-        seed_j = _cap_near(seed_j + [p for p in cells_j if p not in seed_j],
-                           point_j, 48)
-        full_i = _cap_cover(anchors_i + [p for p in cells_i
+        # (a giant region would feed thousands of seeds into every attempt)
+        seed_i = _cap_cover(anchors_i + [p for p in cells_i
                                          if p not in anchors_i], point_i, 512)
-        full_j = _cap_cover(anchors_j + [p for p in cells_j
+        seed_j = _cap_cover(anchors_j + [p for p in cells_j
                                          if p not in anchors_j], point_j, 512)
-        reduced = (len(seed_i) < len(full_i)) or (len(seed_j) < len(full_j))
 
         # Material predicates for THIS pair's open-space fallback seeds: the
         # fallback point must be copper the endpoint verification will credit
@@ -3014,45 +2982,33 @@ def route_disconnected_regions(
                       _on_material(_r, (_x, _y), strict=True))
 
         # Progress indicator
-        seed_note = f" (seed {len(seed_i)}x{len(seed_j)})" if reduced else ""
-        print(f"    [{edge_idx+1}/{planned}] Component {root_i} ({len(comp_members[root_i])} region(s), {len(anchors_i)} pts) <-> Component {root_j} ({len(comp_members[root_j])} region(s), {len(anchors_j)} pts){seed_note}...", end=" ", flush=True)
+        print(f"    [{edge_idx+1}/{planned}] Component {root_i} ({len(comp_members[root_i])} region(s), {len(anchors_i)} pts) <-> Component {root_j} ({len(comp_members[root_j])} region(s), {len(anchors_j)} pts)...", end=" ", flush=True)
         if progress_callback:
             progress_callback(min(edge_idx + 1, planned), planned,
                               f"{net_name}: connecting plane regions")
 
-        def _connect(a_i, a_j):
-            return _try_route_between_regions(
-                a_i, a_j,
-                base_obstacles=base_obstacles,
-                plane_layer_idx=plane_layer_idx,
-                routing_layers=routing_layers,
-                config=config,
-                bounds=zone_bounds,
-                net_vias=net_vias,
-                max_track_width=max_track_width,
-                min_track_width=min_track_width,
-                widen_obstacles=_widen_map(),
-                widen_map_width=widen_map_width,
-                max_iterations=max_iterations,
-                coord=coord,
-                verbose=verbose,
-                router=plane_router,
-                pcb_data=pcb_data,
-                net_id=net_id,
-                open_ok_i=_open_ok_i,
-                open_ok_j=_open_ok_j,
-            )
-
         # Try routing with multiple track widths using helper function
-        result, track_width, open_space_via, _exhausted = _connect(seed_i, seed_j)
-
-        # Fallback: if the reduced-anchor route failed, retry with the full
-        # region anchor sets (the original, slower behavior) so we never miss a
-        # connection that the full set would have found.
-        if result is None and reduced:
-            print(f"{YELLOW}retry-full{RESET} ", end="", flush=True)
-            result, track_width, open_space_via, _ex2 = _connect(full_i, full_j)
-            _exhausted = _exhausted or _ex2
+        result, track_width, open_space_via, _exhausted = _try_route_between_regions(
+            seed_i, seed_j,
+            base_obstacles=base_obstacles,
+            plane_layer_idx=plane_layer_idx,
+            routing_layers=routing_layers,
+            config=config,
+            bounds=zone_bounds,
+            net_vias=net_vias,
+            max_track_width=max_track_width,
+            min_track_width=min_track_width,
+            widen_obstacles=_widen_map(),
+            widen_map_width=widen_map_width,
+            max_iterations=max_iterations,
+            coord=coord,
+            verbose=verbose,
+            router=plane_router,
+            pcb_data=pcb_data,
+            net_id=net_id,
+            open_ok_i=_open_ok_i,
+            open_ok_j=_open_ok_j,
+        )
 
         # Budget escalation (#217 castor +3.3VA): every failing attempt above
         # exhausted the default 200k cap without exhausting the SPACE -- at
@@ -3065,7 +3021,7 @@ def route_disconnected_regions(
         if result is None and max_iterations < 1_000_000 and _exhausted:
             print(f"{YELLOW}budget-x5{RESET} ", end="", flush=True)
             result, track_width, open_space_via, _ = _try_route_between_regions(
-                full_i, full_j,
+                seed_i, seed_j,
                 base_obstacles=base_obstacles,
                 plane_layer_idx=plane_layer_idx,
                 routing_layers=routing_layers,
@@ -3109,7 +3065,7 @@ def route_disconnected_regions(
             print(f"{YELLOW}narrow-width {narrow_track_width:.3f}{RESET} ",
                   end="", flush=True)
             result, track_width, open_space_via, _ = _try_route_between_regions(
-                full_i, full_j,
+                seed_i, seed_j,
                 base_obstacles=narrow_obstacles,
                 plane_layer_idx=plane_layer_idx,
                 routing_layers=routing_layers,
@@ -3143,7 +3099,7 @@ def route_disconnected_regions(
             comp_strikes[root_j] = comp_strikes.get(root_j, 0) + 1
             fail_budget -= 1
             if verbose:
-                print(f"      Tried {len(seed_i)}x{len(seed_j)} seed + full + open-space combinations, no path found")
+                print(f"      Tried {len(seed_i)}x{len(seed_j)} seed + open-space combinations, no path found")
             continue
 
         route_points, via_positions = result

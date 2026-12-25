@@ -8,6 +8,9 @@ back is closed by them but for one channel.
      it, and the one from the right must still find a place there: a strap is
      copper of the same net, only the holes of its vias keep others away. (Kept
      off it as from another net's, the second join found the piece closed.)
+  2. Where the two halves come closest there is no way across. The strap must
+     start where the short way does, not where the halves are nearest: from the
+     48 points nearest that spot alone it ran 48 mm, the short way is 23.
 
     python3 tests/test_joins_of_a_cut_pour.py
 """
@@ -96,6 +99,18 @@ def main():
     apart = min((math.dist(a, b) for i, a in enumerate(holes) for b in holes[:i]), default=9)
     ok('the holes of their vias keep their distance', apart >= 0.3 + 0.25 - 1e-6, f'{apart:.3f} mm')
 
+    print('2. no way where the halves are nearest')
+    left = [(0.5, 0.5), (19.5, 0.5), (19.5, 8), (12, 8), (12, 29.5), (0.5, 29.5)]
+    right = [(20.5, 0.5), (39.5, 0.5), (39.5, 29.5), (28, 29.5), (28, 8), (20.5, 8)]
+    middle = [(15, 14), (25, 14), (25, 24), (15, 24)]
+    ring = walls((13.5, 12.5), (26.5, 12.5), (26.5, 25.5), (13.5, 25.5), (13.5, 12.5))
+    made, mm, _vias, said = joins(
+        [left, right, middle], [(5, 15), (17, 22), (35, 15)],
+        ring + walls((20, 0.6), (20, 12.5)) + walls((20, 25.5), (20, 29.4))
+        + bundle(lambda x, y: (6 < x < 21 and 14.8 < y < 17.2) or (19 < x < 21.6 and 14.8 < y < 22.2)
+                 or (19 < x < 34 and 19.8 < y < 22.2)))
+    ok('all three pieces are joined', made == 2 and 'FAILED' not in said, said[-600:])
+    ok('by the short way', mm < 40, f'{mm:.1f} mm of strap')
     if FAILS:
         print(f'\n{len(FAILS)} FAILED: {FAILS}')
         sys.exit(1)
