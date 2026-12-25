@@ -163,7 +163,10 @@ the rounds run again from what it gives, a pass at a time:
        from the copper of the net that stands in the piece (its vias and plated pads, read by the fill model; or
        the pads over it where none does yet) to the main body of one of the net's pours, within TAP_REACH and the
        piece's own gap to it, or to copper of the net that stands in a main body -- negotiated with the signals,
-       and kept or left to the plane step as a via is. Named 'NET at PART.PAD piece'.
+       and kept or left to the plane step as a via is. Named 'NET at PART.PAD piece'. Several pieces of one net are
+       joined one after another, the nearest first, each to the main body or to a piece joined before it.
+A run whose nets ALL have a pour (the supplies of a finished board, laid again into their areas) is planned for its pads'
+copper alone.
 KICAD_PLAN_TAPS_PADS="PART.PAD, ..." names pads outright: each has its copper from the plan's first round. It is
 what a second run of the same step is given for the pads the first left stranded after ALL its routes -- the
 search's too, and the repairs', which a plan cannot foresee (the chain does it: autoroute.feed_back).
@@ -692,24 +695,33 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         for k, (_pc, at) in enumerate(cut):
             for key in at:
                 group[find(k)] = find(first.setdefault(key, k))
-        out = []
+        # THE JOINS FOLLOW ONE ANOTHER, the nearest first: a piece is joined to the main body or to one joined before it,
+        # its ground or its copper. (Each to the main body alone, four pieces one behind the other had their ways to it
+        # side by side: 104 mm where 15 join them.)
+        todo = []
         for root in sorted({find(k) for k in range(len(cut))}):
             mem = [cut[k] for k in range(len(cut)) if find(k) == root]
             keys = {key: w for _pc, at in mem for key, w in at.items()}
-            if any(key in linked for key in keys):
-                continue
-            pcs = [pc for pc, _at in mem]
+            if not any(key in linked for key in keys):
+                todo.append((keys, [pc for pc, _at in mem]))
+        out, on, more = [], collections.defaultdict(set), {(pt, l_) for pc in joined for pt, l_ in pc[1] if l_ in routable}
+        while todo:
+            gaps = [min(w.gap(c, on[li]) for (li, c), w in keys.items()) for keys, _pcs in todo]
+            k = min(range(len(todo)), key=lambda k: (gaps[k], k))
+            keys, pcs = todo.pop(k)
             src = [pc for pc in pcs if held(*pc)] or pcs      # (the copper that stands in the piece, where any does)
             pads_ = sorted((q for pc in src for q in pc[0]), key=lambda q: (str(q.component_ref), str(q.pad_number)))
             seen = set().union(*(pc[1] for pc in src))
-            more = sorted({(pt, l_) for pc in joined for pt, l_ in pc[1] if l_ in routable})
-            st = tap_start(nid, pads_, seen, [(li, w.main_only()) for li, w in zl], more)
+            st = tap_start(nid, pads_, seen, [(li, w.main_only(on[li])) for li, w in zl], sorted(more))
             st['name'] += ' piece'
             zl_, pts, own_v, more_ = st['tap']
             st['tap'] = (zl_, pts + [pt for pc in src for pt, _sz in held(*pc)], own_v, more_)
-            st['reach'] = TAP_REACH + min(w.gap(c) for (_li, c), w in keys.items())
+            st['reach'] = TAP_REACH + gaps[k]
             st['join'] = [pc[0][0] for pc in pcs]
             out.append(st)
+            for li, c in keys:
+                on[li].add(c)
+            more |= {(pt, l_) for pc in pcs for pt, l_ in pc[1] if l_ in routable}
         return out
 
     def rest_of(nid, pads_, off=()):
@@ -2719,7 +2731,7 @@ def tap_nets(pcb, tap_ids, model_of=None, pieces=False):
             self.main = fill.largest_component() if fill is not None else 0
             self.good = np.array(sorted({self.main} | set(also)), dtype=np.int64)
             self.pieces = bool(pieces)
-            self._far = None
+            self._far = {}                # ({the pieces asked for: the distance of every cell to the nearest of them})
 
         def piece_at(self, x, y, size=0.0):
             """the piece of the fill a point -- a via or a hole of `size` there -- stands in, as the fill model
@@ -2731,23 +2743,24 @@ def tap_nets(pcb, tap_ids, model_of=None, pieces=False):
             """whether the piece `c` is ground the plan reads as the pour's own"""
             return bool(c) and bool(np.isin(c, self.good))
 
-        def main_only(self):
-            """this ground with the pour's MAIN BODY alone its own: where the join of another piece ends"""
+        def main_only(self, more=()):
+            """this ground with the pour's MAIN BODY alone its own, and its pieces `more`: where the join of another ends"""
             import copy as _copy
             w = _copy.copy(self)
-            w.good = np.array([self.main], dtype=np.int64)
+            w.good = np.array(sorted({self.main, *more}), dtype=np.int64)
             return w
 
-        def gap(self, c):
-            """the least distance (mm) from the fill's piece `c` to its main body"""
+        def gap(self, c, more=()):
+            """the least distance (mm) from the fill's piece `c` to its main body, or to one of its pieces `more`"""
             f = self.fill
             if f is None or not self.main:
                 return 0.0
-            if self._far is None:
+            to = tuple(sorted({self.main, *more}))
+            if to not in self._far:
                 from scipy import ndimage
-                self._far = ndimage.distance_transform_edt(f.labels != self.main) * f.cell
+                self._far[to] = ndimage.distance_transform_edt(~np.isin(f.labels, to)) * f.cell
             m = f.labels == c
-            return float(self._far[m].min()) if m.any() else 0.0
+            return float(self._far[to][m].min()) if m.any() else 0.0
 
         def contains_xy(self, xs, ys):
             xs, ys = np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
@@ -3016,7 +3029,12 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     cap = env_knobs.PLAN_MAX_PADS or (MAX_PADS if env_knobs.PLAN_ONLY else 0)
     if cap:
         ids = [nid for nid in ids if len(pcb_data.nets[nid].pads) <= cap]
-    if len(ids) < 2 and not (env_knobs.PLAN_ONLY and ids):
+    # (a supply pad's tap is laid at the run's track: a net a custom rule holds above it is the router's, which
+    # taps it at its own width)
+    held = {n for n in tap_ids if hasattr(config, 'custom_track_min')
+            and (config.custom_track_min(n)[0] or 0.0) > config.track_width + 1e-9}
+    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in held], pieces=True) if env_knobs.PLAN_TAPS else {}
+    if len(ids) < 2 and not (ids if env_knobs.PLAN_ONLY else taps):
         if env_knobs.PLAN_ONLY:
             # (asked for the verdict alone, with no net to plan: none is without a way -- said, where saying nothing
             # read as "the check did not run")
@@ -3025,11 +3043,6 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
                 json.dump(dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], rounds=0), f)
             raise SystemExit(0)
         return
-    # (a supply pad's tap is laid at the run's track: a net a custom rule holds above it is the router's, which
-    # taps it at its own width)
-    held = {n for n in tap_ids if hasattr(config, 'custom_track_min')
-            and (config.custom_track_min(n)[0] or 0.0) > config.track_width + 1e-9}
-    taps = tap_nets(pcb_data, [n for n in tap_ids if n not in ids and n not in held], pieces=True) if env_knobs.PLAN_TAPS else {}
     base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
     small, small_ = plan_small(pcb_data, config, ids + sorted(taps), ncl) if not env_knobs.PLAN_ONLY else (None, None)
     found = {} if env_knobs.PLAN_ONLY else None
