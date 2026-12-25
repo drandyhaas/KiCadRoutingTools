@@ -14,7 +14,7 @@ turned with it; a joint was closed by the line from a via to the middle of a pad
      other nets keep their clearance; a locked track, one the board came with and one no longer than the step are left alone.
   5. ...beside a pad the line is short of its clearance to, the way stands no nearer; between two neighbours that leave no such
      way the track is left, and told; one that lies ON another net's pad, track or via is left whatever way there is, and what it
-     lies on is named.
+     lies on is named; past a hole the way stands as far off as a rule of the board asks.
   6. close_soft_joints: a via against the end of a finger is joined by one short piece at a right angle.
   7. route._late_clean_angles, in the written file and in the plugin's results: the run's track is given its way, one the input
      had at the same angle is not touched, and the summary says what the pass was given; a file with nothing of the run's to
@@ -28,11 +28,13 @@ import math
 import os
 import sys
 import tempfile
+from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 from clean_angles import Room, clean_way, clean_way_into, clean_ways, contacts, is_clean, turn_odd_tracks   # noqa: E402
+from geometry_utils import point_to_segment_distance                                             # noqa: E402
 from improvement_gate import copper_signature                                                    # noqa: E402
 from kicad_parser import BoardInfo, parse_kicad_pcb                                              # noqa: E402
 from pcb_modification import close_soft_joints                                                   # noqa: E402
@@ -200,6 +202,22 @@ def main():
         expect(got == ([], [over]) and over in b.segments and contacts(b, over) == [what], f'on {what}: left as it was drawn, and named ({contacts(b, over)})')
     b = board([over], pads=[*ends, make_pad(2, 1.5, 0.39, ref='X', size_x=0.2, size_y=0.2)])
     expect(contacts(b, over) == [], 'beside a pad it is short of, not on it: no contact')
+
+    bit, ends_ = make_seg(0.0, 0.0, 0.3, 0.2, width=0.1), [make_pad(1, 0.0, 0.0, ref='A', size_x=0.1, size_y=0.1), make_pad(1, 0.3, 0.2, ref='B', size_x=0.1, size_y=0.1)]
+    floor = Room(board([bit], pads=ends_), config).hole
+    y = 0.2 + math.sqrt((floor + 0.202) ** 2 - 0.2 ** 2)            # (the hole's centre, 2 microns more than the floor off the elbow that turns at (0.2, 0.2))
+    hole = make_pad(0, 0.0, y, ref='H', size_x=0.3, size_y=0.3, drill=0.3, pad_type='np_thru_hole')
+    got = {}
+    for more in (0.0, 0.03):
+        ruled = GridRouteConfig(**CONFIG)
+        ruled.hole_rules = SimpleNamespace(pad_value=lambda pad, layer, far=floor + more: far) if more else None
+        b = board([bit], pads=[*ends_, hole])
+        b.footprints = {'H': SimpleNamespace(pads=[hole])}
+        turned, left = turn_odd_tracks(b, ruled, {1}, 0.1)
+        off = [point_to_segment_distance(0.0, y, p.start_x, p.start_y, p.end_x, p.end_y) - 0.2 for _s, ps in turned for p in ps]
+        got[more] = off and min(off) - floor, left
+    expect(got[0.0][1] == got[0.03][1] == [] and 0.0 <= got[0.0][0] < 0.03 <= got[0.03][0] + 1e-9,
+           f'past a hole: by the near elbow as the floor lets it, by the far one where a rule of the board asks 30 microns more ({got})')
 
     line = tilted()
     b = board([line, *beside(0.215)], pads=ends)
