@@ -15,6 +15,8 @@ back is closed by them but for one channel.
      a via or a millimetre more than the narrow one. Between two tracks that
      let 0.2 mm through and no more, the one for 0.8 mm went round them or
      dived under. A net that is asked to carry 0.4 mm still goes round.
+  4. A strap that one gate of 0.7 mm lets through at 0.2 mm is as wide as its
+     net is asked to be on both sides of the gate, not 0.2 mm all the way.
 
     python3 tests/test_joins_of_a_cut_pour.py
 """
@@ -62,8 +64,9 @@ def bundle(free, w=40, h=30):
     return out
 
 
-def joins(pours, pads, tracks):
-    """The joins of the cut pour: (straps laid, mm, vias, what was said)."""
+def joins(pours, pads, tracks, asked=0.2):
+    """The joins of the cut pour of a net asked to be `asked` mm wide: (straps laid, mm, vias, what was said, the straps'
+    tracks)."""
     import plane_region_connector as prc
     from kicad_parser import parse_kicad_pcb
     from routing_config import GridRouteConfig
@@ -83,12 +86,13 @@ def joins(pours, pads, tracks):
         with open(path, 'w', encoding='utf-8') as f:
             f.write(s + '\n'.join(tracks) + '\n)\n')
         pcb = parse_kicad_pcb(path)
-        cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], clearance=0.15, via_size=0.6, via_drill=0.3, track_width=0.2)
+        cfg = GridRouteConfig(layers=['F.Cu', 'B.Cu'], clearance=0.15, via_size=0.6, via_drill=0.3, track_width=0.2,
+                              power_net_widths={1: asked})
         obstacles, layer_map = prc.build_base_obstacles({1}, cfg.layers, pcb, cfg, 0.2, 0.2, 0.25)
         segs, vias, made, _paths, _cp = prc.route_disconnected_regions(
             1, 'GND', 'F.Cu', (0, 0, 40, 30), pcb, cfg, obstacles, layer_map, zone_layers={'F.Cu'},
             max_track_width=2.0, min_track_width=0.2, hole_to_hole_clearance=0.25)
-    return made, sum(math.dist(g['start'], g['end']) for g in segs), vias, out.getvalue()
+    return made, sum(math.dist(g['start'], g['end']) for g in segs), vias, out.getvalue(), segs
 
 
 def weld_between(apart, asked=0.2):
@@ -132,8 +136,8 @@ def main():
     whole = [(0.5, 0.5), (39.5, 0.5), (39.5, 29.5), (0.5, 29.5)]
     cuts = [track(18.5, 0.6, 18.5, 29.4, 'F.Cu'), track(21.5, 0.6, 21.5, 29.4, 'F.Cu'),
             track(18.5, 13, 21.5, 13, 'F.Cu'), track(18.5, 17, 21.5, 17, 'F.Cu')]
-    made, mm, vias, said = joins([whole], [(5, 15), (20, 15), (35, 15)],
-                                 cuts + bundle(lambda x, y: 15.7 < x < 24.3 and 13.1 < y < 16.9))
+    made, mm, vias, said, _segs = joins([whole], [(5, 15), (20, 15), (35, 15)],
+                                        cuts + bundle(lambda x, y: 15.7 < x < 24.3 and 13.1 < y < 16.9))
     ok('both halves are joined to the piece between them', made == 2 and 'FAILED' not in said, said[-600:])
     holes = [(v['x'], v['y']) for v in vias]
     apart = min((math.dist(a, b) for i, a in enumerate(holes) for b in holes[:i]), default=9)
@@ -144,7 +148,7 @@ def main():
     right = [(20.5, 0.5), (39.5, 0.5), (39.5, 29.5), (28, 29.5), (28, 8), (20.5, 8)]
     middle = [(15, 14), (25, 14), (25, 24), (15, 24)]
     ring = walls((13.5, 12.5), (26.5, 12.5), (26.5, 25.5), (13.5, 25.5), (13.5, 12.5))
-    made, mm, _vias, said = joins(
+    made, mm, _vias, said, _segs = joins(
         [left, right, middle], [(5, 15), (17, 22), (35, 15)],
         ring + walls((20, 0.6), (20, 12.5)) + walls((20, 25.5), (20, 29.4))
         + bundle(lambda x, y: (6 < x < 21 and 14.8 < y < 17.2) or (19 < x < 21.6 and 14.8 < y < 22.2)
@@ -160,6 +164,16 @@ def main():
     rows, said = weld_between(0.45, asked=0.4)
     ok('past the first two for a net of 0.4 mm: round them, at 0.4', min(r[1] for r in rows if len(r) == 6) >= 0.4,
        f'{rows}\n{said[-900:]}')
+    print('4. narrow at the gate only')
+    left, right = ([(a, .5), (b, .5), (b, 29.5), (a, 29.5)] for a, b in ((.5, 12), (28, 39.5)))
+    made, _mm, _vias, said, segs = joins(
+        [left, right], [(5, 15), (35, 15)],
+        [track(12.5, .6 + .4 * i, 27.5, .6 + .4 * i, 'F.Cu') for i in range(73)]
+        + [track(20, 13, 20, 14.55, 'B.Cu'), track(20, 15.45, 20, 17, 'B.Cu')]
+        + bundle(lambda x, y: 13.1 < y < 16.9), asked=0.5)
+    thin = sum(math.dist(g['start'], g['end']) for g in segs if g['width'] < 0.5 - 1e-6)
+    ok('the strap is 0.5 mm wide but for the gate', made == 1 and 0 < thin < 4 < sum(
+        math.dist(g['start'], g['end']) for g in segs) - thin, f"{thin:.1f} mm thin; {[(g['width'], g['start'], g['end']) for g in segs]}\n{said[-400:]}")
     if FAILS:
         print(f'\n{len(FAILS)} FAILED: {FAILS}')
         sys.exit(1)

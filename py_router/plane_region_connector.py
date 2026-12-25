@@ -3260,18 +3260,12 @@ def route_disconnected_regions(
         # Keep track of route for debug output
         previous_routes.append([(p[0], p[1]) for p in route_points])
 
-        # Generate segments from route points (with layer info)
-        for k in range(len(route_points) - 1):
-            p1, p2 = route_points[k], route_points[k + 1]
-            # Only create segment if on same layer
-            if p1[2] == p2[2]:
-                segments.append({
-                    'start': (p1[0], p1[1]),
-                    'end': (p2[0], p2[1]),
-                    'width': track_width,
-                    'layer': p1[2],
-                    'net_id': net_id
-                })
+        # The legs at the strap's width, those of a strap narrower than the net
+        # is asked for at that width wherever it clears (the oracle's welds')
+        from kicad_oracle import widen_link_legs
+        segments.extend({'start': (x1, y1), 'end': (x2, y2), 'width': w, 'layer': layer, 'net_id': net_id}
+                        for x1, y1, x2, y2, layer, w in widen_link_legs(
+                            route_points, track_width, pcb_data, net_id, config))
 
         # Generate vias and add to net_vias for reuse by subsequent routes
         # Check against existing net_vias for both duplicates AND hole-to-hole clearance
