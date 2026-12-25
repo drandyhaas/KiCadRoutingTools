@@ -945,10 +945,11 @@ def exact_clusters(pcb_data, net_id: int, islands,
     (from refill_islands); two that touch on a layer are one
     (abutting_islands). Copper components come from kicad_oracle's
     authoritative _net_track_components (no fill credit); an island joins a
-    component when any of its segments (on the island's layer) or vias
-    (any layer -- barrels pierce every fill) touches the island polygon;
-    pads join every component that touches their copper on a shared layer,
-    and directly join islands whose polygon contains them on one.
+    component when the copper of any of its segments or vias on the island's
+    layer touches the island polygon, anywhere along it, as KiCad joins them
+    (a via's ring over the pour's edge, a track across an island); pads join
+    every component that touches their copper on a shared layer, and directly
+    join islands whose polygon contains them on one.
 
     `held`: a caller's dict that asks the same net over the same `islands` with
     other tracks again: what of the answer no track is part of (which islands
@@ -993,63 +994,78 @@ def exact_clusters(pcb_data, net_id: int, islands,
         if ra != rb:
             parent[rb] = ra
 
+    import numpy as _np
+    from geometry_utils import segment_to_segment_distance, via_on_layer
     _edges_cache = {}
 
-    def _island_touches_pad(ii, p, reach):
-        # (the island's edges whose box comes within `reach` of the pad's
-        # centre, each measured exactly against the pad's copper)
-        import numpy as _np
-        from check_drc import segment_pad_gap
+    def _edges_near(ii, x0, y0, x1, y1):
+        """The edges (ax, ay, bx, by) of island `ii` whose box meets the box."""
         if ii not in _edges_cache:
-            poly = islands[ii][1]
-            a = _np.asarray(poly, float)
+            a = _np.asarray(islands[ii][1], float)
             b = _np.roll(a, -1, axis=0)
-            _edges_cache[ii] = (a, b, _np.minimum(a, b), _np.maximum(a, b),
-                                a.min(axis=0), a.max(axis=0))
-        a, b, lo, hi, plo, phi = _edges_cache[ii]
-        px, py = p.global_x, p.global_y
-        if px + reach < plo[0] or px - reach > phi[0] \
-                or py + reach < plo[1] or py - reach > phi[1]:
-            return False
-        near = _np.nonzero((hi[:, 0] >= px - reach) & (lo[:, 0] <= px + reach)
-                           & (hi[:, 1] >= py - reach)
-                           & (lo[:, 1] <= py + reach))[0]
-        for k in near:
-            if segment_pad_gap(a[k, 0], a[k, 1], b[k, 0], b[k, 1],
-                               p) <= tolerance:
-                return True
-        return False
+            _edges_cache[ii] = (_np.hstack([a, b]), _np.minimum(a, b),
+                                _np.maximum(a, b), a.min(axis=0), a.max(axis=0))
+        ab, lo, hi, plo, phi = _edges_cache[ii]
+        if x1 < plo[0] or x0 > phi[0] or y1 < plo[1] or y0 > phi[1]:
+            return []
+        return ab[(hi[:, 0] >= x0) & (lo[:, 0] <= x1)
+                  & (hi[:, 1] >= y0) & (lo[:, 1] <= y1)].tolist()
 
-    # Island <-> copper components: a segment joins an island on its own
-    # layer when either end lies inside; a via joins any island it lies in.
-    # One points_in_poly call per island tests the layer's segment ends and
-    # every via together.
-    import numpy as _np
+    def _island_touches_pad(ii, p, reach):
+        # (the island's edges near the pad, each measured exactly against the
+        # pad's copper)
+        from check_drc import segment_pad_gap
+        px, py = p.global_x, p.global_y
+        return any(segment_pad_gap(*e, p) <= tolerance for e in _edges_near(
+            ii, px - reach, py - reach, px + reach, py + reach))
+
+    def _island_touches_track(ii, x0, y0, x1, y1, width):
+        # (a via is a track of no length. What overlaps, not what comes near)
+        r = width / 2.0 - 1e-6
+        return any(segment_to_segment_distance(x0, y0, x1, y1, *e) < r
+                   for e in _edges_near(ii, min(x0, x1) - r, min(y0, y1) - r,
+                                        max(x0, x1) + r, max(y0, y1) + r))
+
+    # Island <-> copper components: a segment or a via joins an island on a
+    # layer of its own that its copper touches. One points_in_poly call per
+    # island tests the ends of the layer's segments and the centres of its
+    # vias together; what has neither inside is measured against the edges.
     segs_by_layer: dict = {}
     for i, s in enumerate(segs):
         segs_by_layer.setdefault(s.layer, []).append(i)
-    via_xy = [(v.x, v.y) for v in vias]
+    vias_by_layer = {l: [j for j, v in enumerate(vias) if via_on_layer(v, l)]
+                     for l in {l for l, _p in islands}}
     layer_pts: dict = {}
     for ii, (layer, poly) in enumerate(islands):
         inode = ('i', ii)
         parent.setdefault(inode, inode)
-        lidx = segs_by_layer.get(layer, [])
+        lidx, vidx = segs_by_layer.get(layer, []), vias_by_layer[layer]
         if layer not in layer_pts:
             pts = ([(segs[i].start_x, segs[i].start_y) for i in lidx]
                    + [(segs[i].end_x, segs[i].end_y) for i in lidx]
-                   + via_xy)
+                   + [(vias[j].x, vias[j].y) for j in vidx])
             layer_pts[layer] = (_np.array([p[0] for p in pts], dtype=float),
                                 _np.array([p[1] for p in pts], dtype=float))
         if not layer_pts[layer][0].size:
             continue
         ins = points_in_poly(*layer_pts[layer], poly).tolist()
         n = len(lidx)
+        beside = []
         for k, i in enumerate(lidx):
             if ins[k] or ins[n + k]:
                 union(inode, ('c', comp_of_seg[i]))
-        for j in range(len(via_xy)):
-            if ins[2 * n + j]:
+            else:
+                s = segs[i]
+                beside.append((comp_of_seg[i], s.start_x, s.start_y, s.end_x, s.end_y, s.width))
+        for k, j in enumerate(vidx):
+            v = vias[j]
+            if ins[2 * n + k]:
                 union(inode, ('c', comp_of_via[j]))
+            else:
+                beside.append((comp_of_via[j], v.x, v.y, v.x, v.y, v.size))
+        for c, *track in beside:
+            if find(('c', c)) != find(inode) and _island_touches_track(ii, *track):
+                union(inode, ('c', c))
     held = {} if held is None else held
     if 'abut' not in held:
         held['abut'] = abutting_islands(islands)
@@ -1060,20 +1076,26 @@ def exact_clusters(pcb_data, net_id: int, islands,
     # was (_cluster_points at the pad's centre) names the first one found, so
     # a through pad with a track on each of two layers held one of them, and
     # which one followed the order the tracks were listed in.
-    from check_drc import point_to_pad_distance
+    from check_drc import point_to_pad_distance, segment_pad_gap
     from geometry_utils import point_to_segment_distance
     _sx, _sy, _ex, _ey, _sw = (
         _np.array([getattr(s, a) for s in segs], dtype=float)
         for a in ('start_x', 'start_y', 'end_x', 'end_y', 'width'))
     _vx, _vy, _vs = (_np.array([getattr(v, a) for v in vias], dtype=float)
                      for a in ('x', 'y', 'size'))
+    # (the net's own filled shapes, each with the component of its outline)
+    from pcb_modification import own_fill_shapes
+    _outline = {(id(getattr(s, 'graphic_ring', None)), s.layer): comp_of_seg[i]
+                for i, s in enumerate(segs)}
+    _shapes = [(f, _outline[id(f.ring), f.layer]) for f in own_fill_shapes(segs)]
 
     def _pad_roots(p, every_layer):
         # Touch: the pad's centre on a track or in a via, or a track's end or
-        # a via reaching the pad's COPPER, each within `tolerance`. Never
-        # within the pad's half-size: that circle reached copper that does
-        # not touch the pad, a long finger a via 1.40 mm off its copper, and
-        # the net read whole where KiCad grades it open.
+        # a via reaching the pad's COPPER, each within `tolerance`, or a track
+        # over that copper between its ends, or a filled shape the pad lies in.
+        # Never within the pad's half-size: that circle reached copper that
+        # does not touch the pad, a long finger a via 1.40 mm off its copper,
+        # and the net read whole where KiCad grades it open.
         px, py = p.global_x, p.global_y
         reach = _m.hypot(p.size_x, p.size_y) / 2.0 + tolerance
         roots = []
@@ -1089,14 +1111,20 @@ def exact_clusters(pcb_data, net_id: int, islands,
             ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
             if point_to_segment_distance(px, py, *ends[0], *ends[1]) <= lim \
                     or any(point_to_pad_distance(x, y, p) <= lim
-                           for x, y in ends):
+                           for x, y in ends) \
+                    or segment_pad_gap(*ends[0], *ends[1], p) < s.width / 2.0 - 1e-6:
                 roots.append(comp_of_seg[i])
         for j in _np.nonzero(_np.hypot(_vx - px, _vy - py)
                              <= reach + _vs / 2.0)[0].tolist():
             v, lim = vias[j], vias[j].size / 2.0 + tolerance
+            if not every_layer and not any(via_on_layer(v, l) for l in p.layers
+                                           if l.endswith('.Cu')):
+                continue
             if _m.hypot(v.x - px, v.y - py) <= lim \
                     or point_to_pad_distance(v.x, v.y, p) <= lim:
                 roots.append(comp_of_via[j])
+        roots += [c for f, c in _shapes
+                  if (every_layer or f.layer in p.layers) and f.contains(px, py)]
         # An unplated hole has no copper to join two of them with.
         return roots[:1] if getattr(p, 'pad_type', '') == 'np_thru_hole' \
             else roots

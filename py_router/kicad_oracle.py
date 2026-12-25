@@ -297,6 +297,21 @@ def _parse_item(item: dict) -> Optional[Tuple[str, float, float, Optional[str]]]
             lm.group(1) if lm else None, kind)
 
 
+_ESCAPED_NAME_RE = re.compile(rb'\(net (?:\d+ )?"((?:[^"\\]|\\.)*\{slash\}(?:[^"\\]|\\.)*)"')
+
+
+def _spelled_names(board_text: bytes) -> Dict[str, str]:
+    """{a name as KiCad's report prints it: as the board file spells it}, the
+    names with an escaped slash: the file writes a pin function's slash as
+    `{slash}`, to keep it apart from a sheet's, and the report as `/`. Read by
+    the file's name alone, "this net is open" was said of a net nobody had, and
+    the net passed for whole."""
+    from kicad_parser import _unescape_kicad_string
+    names = {_unescape_kicad_string(m.decode('utf-8', 'replace'))
+             for m in set(_ESCAPED_NAME_RE.findall(board_text))}
+    return {n.replace('{slash}', '/'): n for n in names}
+
+
 # Content-keyed memo for kicad_unconnected (audit finding): one full
 # kicad-cli DRC is seconds, and the re-audit path pays for two identical ones.
 _UNCONNECTED_MEMO: Dict[Tuple, Optional[List[Tuple]]] = {}
@@ -338,11 +353,11 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         print(f"  KiCad-oracle recheck: kicad-cli DRC already timed out on "
               f"this board earlier in THIS call; not re-paying {timeout}s")
         return None
-    _memo_key = None
+    _memo_key, _text = None, b''
     try:
         with open(board_file, 'rb') as _bf:
-            _memo_key = (hashlib.sha1(_bf.read()).hexdigest(),
-                         kicad_cli, timeout)
+            _text = _bf.read()
+        _memo_key = (hashlib.sha1(_text).hexdigest(), kicad_cli, timeout)
         if _memo_key in _UNCONNECTED_MEMO and not again:
             return _UNCONNECTED_MEMO[_memo_key]
     except OSError:
@@ -382,6 +397,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         print(f"  KiCad-oracle recheck: WARNING kicad-cli DRC took {dt:.0f}s "
               f"on {os.path.basename(board_file)}")
     links = []
+    spelled = _spelled_names(_text)
     for u in data.get('unconnected_items', []):
         items = u.get('items', [])
         if len(items) < 2:
@@ -389,7 +405,7 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
         a = _parse_item(items[0])
         b = _parse_item(items[1])
         if a and b and a[0] == b[0]:
-            links.append((a[0], (a[1], a[2], a[3], a[4]),
+            links.append((spelled.get(a[0], a[0]), (a[1], a[2], a[3], a[4]),
                           (b[1], b[2], b[3], b[4])))
     if _memo_key is not None:
         if len(_UNCONNECTED_MEMO) >= _UNCONNECTED_MEMO_CAP:
@@ -3542,11 +3558,15 @@ def oracle_reconnect(board_file: str, net_names, config,
                 # #1033: the NET's own requested width is a rung too -- a
                 # 0.3 power net used to land at 0.2 whenever 0.4 did not
                 # fit, below what it asked for. Same validated upgrade path.
+                # Up to that width a wider way is taken whatever it costs: it
+                # is what the net's current needs. Beyond it, only where it
+                # asks for no via and no length more (asks_no_more).
                 try:
                     _net_w = float(config.get_net_track_width(
                         net_id, config.layers[0]))
                 except Exception:                           # noqa: BLE001
                     _net_w = used_width
+                narrow = result
                 for w in sorted({0.2, 0.4, 0.8, round(_net_w, 4)}):
                     if w <= used_width:
                         continue
@@ -3575,10 +3595,13 @@ def oracle_reconnect(board_file: str, net_names, config,
                     # -- verify the wide route's real geometry and refuse the
                     # upgrade on any conflict (orangecrab RAM-via overlaps,
                     # crkbd edge band). Narrow validated copper always wins.
-                    from plane_region_connector import wide_route_clear
+                    from plane_region_connector import asks_no_more, wide_route_clear
                     if not wide_route_clear(
                             wider[0], w, pcb_data, net_id, rung_cfg,
                             board_edge_clearance=rung_cfg.board_edge_clearance):
+                        break
+                    if w > _net_w and not asks_no_more(
+                            wider, narrow, w - config.track_width, rung_cfg.grid_step):
                         break
                     result, used_width = wider, w
             if not result:

@@ -1332,6 +1332,9 @@ def _repair_planes_all(
         # two P_1.35_DRAM tap vias to 0.402 mm from a U11 ball's via (needs
         # 0.45).
         hole_to_hole_clearance=hole_to_hole_clearance,
+        # The pours of other nets the calling route step is not to cut (#1260):
+        # its sub-runs here were told, the taps and the joins were not.
+        pour_barriers=list((route_knobs or {}).get('pour_barriers') or []),
     )
     # #658: the finalize/repair legs previously routed with UNIFORM layer
     # costs -- the chain's --layer-costs never reached this engine, so
@@ -1561,6 +1564,8 @@ def _repair_planes_all(
     # redundant: Andy's bitaxe Q2 shredded-stub opens).
     _tapped_pads = []
     total_pads_repaired = 0
+    # The nets the last word, the ordinary router, made whole
+    made_whole: List[str] = []
     failed_repair_pads: List[str] = []
 
     # Extract per-zone clearances and min_thickness from PCB file
@@ -2016,12 +2021,14 @@ def _repair_planes_all(
                                    file_strip_segments, file_strip_vias),
                             records=(_copper_provenance,),
                             ghosts=corridor_ghosts) if live else None
-                        n0, p0 = len(ripped_net_ids), len(partial_restores)
+                        # (this tap's own list: a net ripped for an earlier
+                        # pad, and still to be joined, is its victim again)
+                        taken, p0 = [], len(partial_restores)
                         rr = _tap_pad_with_ripup(
                             pad, pad_layer, net_id, pcb_data, tap_config, config,
                             max_search_radius, via_size, via_drill, max_rip_nets,
                             plane_net_ids | barred, first_failure,
-                            ripped_net_ids, verbose,
+                            taken, verbose,
                             distant_trace_radius=distant_radius,
                             shared_via_maps=shared_maps,
                             partial_restores=(partial_restores
@@ -2030,11 +2037,11 @@ def _repair_planes_all(
                             plane_oracle=plane_oracle,
                             corridor_ghosts=corridor_ghosts,
                             write_lists=(all_new_segments, all_new_vias))
+                        ripped_net_ids.extend(n for n in taken if n not in ripped_net_ids)
                         if not live:
                             return rr
                         off = list(dict.fromkeys(
-                            ripped_net_ids[n0:]
-                            + [e[0] for e in partial_restores[p0:]]))
+                            taken + [e[0] for e in partial_restores[p0:]]))
                         if rr is None:
                             if off:
                                 was.restore()
@@ -3305,6 +3312,7 @@ def _repair_planes_all(
                 _gate_oracle_links[0] = None   # state changed; re-query for later nets
                 _r3b = _check3()
                 if _r3b.get('connected'):
+                    made_whole.append(_nname)
                     print(f"  {GREEN}[{_nname}] guaranteed-join gate: net now "
                           f"fully connected{RESET}")
                 else:
@@ -3918,8 +3926,11 @@ def _repair_planes_all(
 
     if dry_run:
         print("\nDry run - no output file written")
-    elif total_routes > 0 or total_pads_repaired > 0 or ripped_net_ids \
+    elif total_routes > 0 or total_pads_repaired > 0 or made_whole or ripped_net_ids \
             or partial_ids or inplace_reconnected_ids:
+        # (what the last word laid of a net it left open is not asked for: it goes
+        # round the whole board for one gap of several, and KiCad's check, which
+        # looks at that net again, joins it with a strap a few millimetres long)
         print(f"\nWriting output to {output_file}...")
         # Strip the ripped signal nets' copper from the output - they are left
         # unrouted for a subsequent route.py pass to reconnect (#141 reverted).

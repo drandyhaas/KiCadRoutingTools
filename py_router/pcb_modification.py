@@ -2132,7 +2132,29 @@ def _soft_joint_pairs(segs, vias, pads, min_gap=None):
     return pairs
 
 
-def _restore_soft_joint_bridges(kept, removed, vias, pads):
+def _tail_past_a_tee(pair, segs, fixed):
+    """Where one end of a _soft_joint_pairs pair is the tail of a track that the
+    other end's track leaves on its centre line: (the first track, whether the
+    tail is its start, the point where the two meet), else None, or where the
+    first track's id is one of `fixed`, which may not be cut."""
+    (layer, a), (_layer, b) = pair
+
+    def of(end):
+        for s in segs:
+            if s.layer == layer:
+                for start, x, y in ((True, s.start_x, s.start_y), (False, s.end_x, s.end_y)):
+                    if _rk3(x, y) == end:
+                        yield s, start, (x, y)
+    for tail, on in ((a, b), (b, a)):
+        for host, start, _at in of(tail):
+            for tee, _start, at in of(on):
+                if host is not tee and id(host) not in fixed and not getattr(host, 'graphic', False) and _pt_seg_dist(
+                        *at, host.start_x, host.start_y, host.end_x, host.end_y) <= COINCIDENCE_TOL:
+                    return host, start, at
+    return None
+
+
+def _restore_soft_joint_bridges(kept, removed, vias, pads, cuts=None, fixed=()):
     """Restrictive guard for the copper-removal passes (issue #319): put back any
     just-removed segment whose removal CREATED a new SOFT JOINT anywhere on the
     net -- two dangling free ends (degree-1, not on a via/pad) held together only
@@ -2153,6 +2175,14 @@ def _restore_soft_joint_bridges(kept, removed, vias, pads):
     ``removed`` to ``kept`` -- so it cannot regress connectivity or change any
     connectivity definition anywhere; it just stops the subtractive passes from
     manufacturing a soft joint. Returns updated ``(kept, removed)``.
+
+    ``cuts``: a caller's list, for one that cuts a track short. Where a route
+    left an escape on its body, a tenth of a millimetre before a corner, what
+    is left behind the corner's dead track is a tail past an exact joint, and
+    that joint is no soft one: it goes into the list as _tail_past_a_tee gives
+    it, for the caller to cut the tail off; not where the track's id is one of
+    ``fixed``. Without it all the track behind the corner came back, 4 mm for
+    that tenth.
     """
     if not removed:
         return kept, removed
@@ -2160,6 +2190,10 @@ def _restore_soft_joint_bridges(kept, removed, vias, pads):
     baseline = _soft_joint_pairs(list(kept) + list(removed), vias, pads)
     for _ in range(len(removed)):
         new_pairs = _soft_joint_pairs(kept, vias, pads) - baseline
+        if cuts is not None:
+            tails = {p: _tail_past_a_tee(p, kept, fixed) for p in new_pairs}
+            cuts[:] = [t for t in tails.values() if t]
+            new_pairs = {p for p in new_pairs if not tails[p]}
         if not new_pairs:
             break
         hot = {key for pair in new_pairs for key in pair}
@@ -2182,7 +2216,8 @@ def _restore_soft_joint_bridges(kept, removed, vias, pads):
 def sweep_dead_ends(results, pcb_data: PCBData, scope_net_ids=None,
                     protect_net_ids=None,
                     tol: float = None,
-                    keep_input_copper: bool = False) -> Tuple[int, int, List[Segment]]:
+                    keep_input_copper: bool = False,
+                    cut_tails: bool = False) -> Tuple[int, int, List[Segment]]:
     """Final whole-net dead-end sweep, after routing has settled (issue #84).
 
     the per-commit self-intersection clean (removed #159) used to fix
@@ -2208,9 +2243,14 @@ def sweep_dead_ends(results, pcb_data: PCBData, scope_net_ids=None,
     ``anchor_segments``) but is never a removal candidate — for chained flows
     whose earlier stages author escape stubs that a later run must still see.
 
+    ``cut_tails``: a track left with a short tail past the point where another
+    leaves it is cut there (_restore_soft_joint_bridges' ``cuts``): one of the
+    run in place, one of the input replaced by a shortened copy in ``results``.
+
     Returns ``(segments_removed, vias_removed, original_segments_to_remove)``.
     """
     from collections import defaultdict
+    from dataclasses import replace
 
     if tol is None:
         from connectivity import COINCIDENCE_TOL
@@ -2229,6 +2269,7 @@ def sweep_dead_ends(results, pcb_data: PCBData, scope_net_ids=None,
     all_zones = getattr(pcb_data, 'zones', []) or []
     removed_routed_ids = set()
     original_to_remove = []
+    tailed = []             # input tracks cut short: their copies
     kept_segs_by_net = {}
     for net_id, net_segs in segs_by_net.items():
         # Nets with UNFINISHED pads keep everything: their "dead ends" are
@@ -2275,8 +2316,20 @@ def sweep_dead_ends(results, pcb_data: PCBData, scope_net_ids=None,
                                         aggressive=True, tol=tol,
                                         pcb_data=pcb_data)
         # #319: never delete a coincident bridge and leave a soft joint.
+        fixed, cuts = {id(s) for s in anchor}, [] if cut_tails else None
         kept, removed = _restore_soft_joint_bridges(list(kept) + anchor, removed,
-                                                    vias, pads)
+                                                    vias, pads, cuts=cuts, fixed=fixed)
+        for host, start, (x, y) in cuts or ():
+            if id(host) not in routed_seg_ids:
+                original_to_remove.append(host)
+                kept = [s for s in kept if s is not host]
+                host = replace(host)
+                kept.append(host)
+                tailed.append(host)
+            if start:
+                host.start_x, host.start_y = x, y
+            else:
+                host.end_x, host.end_y = x, y
         # Copper graphics (#337) participate in the connectivity ANALYSIS above
         # (a routed stub may genuinely continue through one) but are immutable
         # input art: force-keep any the pruner selected (the writer has no
@@ -2394,7 +2447,10 @@ def sweep_dead_ends(results, pcb_data: PCBData, scope_net_ids=None,
     if removed_via_ids:
         pcb_data.vias = [v for v in pcb_data.vias if id(v) not in removed_via_ids]
 
-    segs_removed = len(removed_routed_ids) + len(original_to_remove)
+    segs_removed = len(removed_routed_ids) + len(original_to_remove) - len(tailed)
+    if tailed:
+        pcb_data.segments.extend(tailed)
+        results.append({'new_segments': tailed, 'new_vias': [], 'cleanup': 'dead_end_tail'})
     return segs_removed, len(removed_via_ids), original_to_remove
 
 
