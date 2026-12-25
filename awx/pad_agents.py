@@ -147,6 +147,7 @@ class _Copper:
         self.strip = [(shapely.Polygon(k['polygon']), k['layers'], {n.net_id for n in pcb.nets.values() if n.name in k['nets']})
                       for k in derive_mating_keepouts(pcb) if not k['tracks_allowed'] and k.get('finger_band') in ('column', 'tail')]
         self.reads = lambda q: inside(q[0], q[1], 2.0)           # (a track between two points in here meets nothing this does not know)
+        self._stands = None, None
 
     def strips(self, a, Q, net, layer):
         """[q]: a track a-q of `net` on `layer` (`a` one point, or one a track) keeps out of the strip's regions closed to it"""
@@ -190,6 +191,18 @@ class _Copper:
                 ok[k, on[self.seen(T[k, on], Q[on], net, layer, near=a)]] = True
         return T, ok
 
+    def stands(self, net, layer):
+        """what a track of `net` on `layer` must clear beside other tracks, one row a thing: its centre, the circle its copper is within, the one surely within its copper, what a track's
+        middle must keep off it, [the pad]: between the two circles the check's own distance answers. (Asked again and again for one net and layer: the last is kept)"""
+        if self._stands[0] != (net, layer):
+            bar = self.half + self.clr - 1e-6
+            its = [(v.x, v.y, v.size / 2, v.size / 2, bar, None) for v in self.vias if v.net_id != net] \
+                + [(x, y, r, r, need, None) for x, y, r, need in self.holes] \
+                + [(p.global_x, p.global_y, r, -1.0 if getattr(p, 'polygons', None) else min(p.size_x, p.size_y) / 2 - 0.005, max(bar, self.half + (p.local_clearance or 0.0) - 1e-6), p)
+                   for p, r, ls in self.pads if p.net_id != net and layer in ls]
+            self._stands = (net, layer), (np.array([t[:5] for t in its], float).reshape(-1, 5), [t[5] for t in its])
+        return self._stands[1]
+
     def seen(self, a, Q, net, layer, near=None):
         """[q]: `clear` of each straight track a-q, all at once (`a` one point, or one a track): what stands nearest `a` first (`near`), a track it shuts asked no further"""
         Q = np.asarray(Q, float).reshape(-1, 2)
@@ -202,18 +215,17 @@ class _Copper:
                 cross = (o(a_, ends, p) * o(a_, ends, q) < 0) & (o(p, q, a_) * o(p, q, ends) < 0)
                 gap = np.minimum(_off(np.array([p, q]), a_, ends).min(0), np.minimum(_off(a_, p, q[None])[:, 0], _off(ends, p, q[None])[:, 0]))
                 on = on[~cross & (gap >= bar + h)]
-        # (each: its centre, the circle its copper is within, the one surely within its copper, what a track's middle must keep off it, the pad:
-        # between the two circles the check's own distance answers)
-        discs = [(v.x, v.y, v.size / 2, v.size / 2, bar, None) for v in self.vias if v.net_id != net] \
-            + [(x, y, r, r, need, None) for x, y, r, need in self.holes] \
-            + [(p.global_x, p.global_y, r, -1.0 if getattr(p, 'polygons', None) else min(p.size_x, p.size_y) / 2 - 0.005, max(bar, self.half + (p.local_clearance or 0.0) - 1e-6), p)
-               for p, r, ls in self.pads if p.net_id != net and layer in ls]
-        discs.sort(key=lambda d: math.hypot(d[0] - near[0], d[1] - near[1]) - d[2])
-        for k in range(0, len(discs), 24):
+        D, pads = self.stands(net, layer)
+        if len(on) and len(D):
+            # (those the box round the tracks comes near, the nearest first)
+            lo, hi, far = np.minimum(A[on], Q[on]).min(0), np.maximum(A[on], Q[on]).max(0), (D[:, 2] + D[:, 4])[:, None]
+            by = np.flatnonzero(((D[:, :2] + far >= lo) & (D[:, :2] - far <= hi)).all(1))
+            by = by[np.argsort(np.hypot(D[by, 0] - near[0], D[by, 1] - near[1]) - D[by, 2], kind='stable')]
+        for k in range(0, len(by) if len(on) and len(D) else 0, 24):
             if not len(on):
                 break
-            some = discs[k:k + 24]
-            c, out, into, need = (np.array([d[i] for d in some], float) for i in (slice(0, 2), 2, 3, 4))
+            some = by[k:k + 24]
+            c, out, into, need = D[some, :2], D[some, 2], D[some, 3], D[some, 4]
             off = _off(c, A[on], Q[on])
             shut = off - np.where(into < 0, -1e9, into)[:, None] < need[:, None]
             ask = ~shut & (off - out[:, None] < need[:, None])
@@ -222,7 +234,7 @@ class _Copper:
             for i in np.flatnonzero(ask.any(1)):
                 j = np.flatnonzero(ask[i] & ~gone)
                 if len(j):
-                    gone[j] = tracks_to_pad(A[on[j]], Q[on[j]], some[i][5]) < some[i][4]
+                    gone[j] = tracks_to_pad(A[on[j]], Q[on[j]], pads[some[i]]) < need[i]
             on = on[~gone]
         got = np.zeros(len(Q), bool)
         got[on] = True

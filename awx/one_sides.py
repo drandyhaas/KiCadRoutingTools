@@ -284,10 +284,10 @@ def lane_pads(x, S, bars, lines, legs):
     return out
 
 
-def board_copper(x, S, at):
-    """what a track clears on the board (pad_agents._Copper), wherever the sides `S` and the points `at` lie"""
+def board_copper(x, S, at, width=None):
+    """what a track (`width` mm; None: the field's) clears on the board (pad_agents._Copper), wherever the sides `S` and the points `at` lie"""
     every = [s.xy(c) for s in S.values() for c in (0, s.n - 1)] + list(at)
-    return PA._Copper(x.pcb, x.rules, (min(q[0] for q in every), min(q[1] for q in every), max(q[0] for q in every), max(q[1] for q in every)))
+    return PA._Copper(x.pcb, x.rules if width is None else {**x.rules, 'fan_track': width}, (min(q[0] for q in every), min(q[1] for q in every), max(q[0] for q in every), max(q[1] for q in every)))
 
 
 def walks(x, S, a, copper):
@@ -1753,8 +1753,6 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     WHERE IT STANDS IN THE BUS'S ORDER: its pad between the parts as a lane that came to it; beside or behind its own part, as one that ends
     beyond every lane on that side -- a lane that leaves farther from the front than it does has to cross it, one nearer has not. `lane_nets`, `refs`:
     the lanes' nets and the parts of every bus laid with this one; `taken` {a pad's middle: pad_via's place at it} so far"""
-    import math
-
     A, RW = x.A, x.RW
     hull = (min(b[0] for b in boxes.values()), min(b[1] for b in boxes.values()), max(b[2] for b in boxes.values()), max(b[3] for b in boxes.values()))
     refs, lane_nets, taken = refs or {R.ref for R in x.Rs}, lane_nets or set(x.nid.values()), {} if taken is None else taken
@@ -1764,7 +1762,8 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
         for p in f.pads:
             if p.net_id and p.pad_type != 'np_thru_hole':
                 by[p.net_id].append((r, p))
-    need = max(x.rules['fan_track'], x.rules['track']) / 2 + x.rules['clearance']
+    reach = 2 * FL.VIA / FL.STEP_MM
+    copper = board_copper(x, S, [(hull[0] - reach, hull[1] - reach), (hull[2] + reach, hull[3] + reach)], max(x.rules['fan_track'], x.rules['track']))
     out, far_off = {R.ref: {} for R in x.Rs}, 1e6
     (x0, y0, x1, y1), sc = RW.SB, RW.scut
     front = (sc - y0) + (x1 - x0) + (y1 - y0) / 2           # (the middle of the source's front, and of the parts', in the bus's order)
@@ -1772,9 +1771,8 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     for R in x.Rs:
         s, pl = S[R.ref], R.pad_layer
         g = gaps[x.Bs[0].ref] if R is A else gaps[R.ref]
-        every_pad = [(p, RE.pad_reach(p)) for f in x.pcb.footprints.values() for p in f.pads]
-        pads = [(p, rr) for p, rr in every_pad if pl in p.layers or p.drill or '*.Cu' in p.layers]
         pts = [s.xy(int(c)) for c in s.edge]
+        U = np.array(pts, float)
         (xa, ya), (xb, yb) = s.xy(0), s.xy(s.n - 1)
         rim = (min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb))
         for q in R.pads:
@@ -1791,44 +1789,28 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             past = x.along(t) > x.GP.face
             if not ((R is not A or past) and inside(t, hull)) and FL.STEP_MM * _d > 2 * FL.VIA:
                 continue
-            near = [(o, rr) for o, rr in pads if o.net_id != n]
-            stand = [(v.x, v.y, v.size / 2 + need) for v in x.pcb.vias if v.net_id != n]
-            lines_ = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == pl]
 
-            def clear(u, t, near, lines_):
-                k = max(2, int(math.hypot(t[0] - u[0], t[1] - u[1]) / 0.05))
-                for o, rr in near:
-                    if FL.seg_dist((o.global_x, o.global_y), u, t) > rr + need:
-                        continue
-                    if any(RE.pad_gap(o, (u[0] + (t[0] - u[0]) * i / k, u[1] + (t[1] - u[1]) * i / k)) < need - 1e-6 for i in range(k + 1)):
-                        return False
-                # (...and of what stands on the board before the search: a pack's via laid beside its pad, a track of another part's)
-                return all(FL.seg_dist((a, b), u, t) >= r - 1e-6 for a, b, r in stand) and all(FL.seg_gap(a, b, u, t) >= r - 1e-6 for a, b, r in lines_)
-
-            def ways(t, near, lines_):
-                """([edge point] the price of the way from there to t, SHUT where none is clear; [edge point, 2] its turn, t itself where it has none)"""
-                run, turn = np.full(len(pts), OS.SHUT), np.tile(np.array(t, float), (len(pts), 1))
-                for i, u in enumerate(pts):
-                    for v in eight_ways.turn_of(u, t):
-                        # (out of the part's lattice at once, and not along its rim: what stands on that is the search's)
-                        k = 0.05 / max(math.dist(u, v), 0.05)
-                        if not inside((u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k), rim, -1e-6) and clear(u, v, near, lines_) and clear(v, t, near, lines_):
-                            run[i], turn[i] = FL.STEP_MM * eight_ways.in_eight(u, t), v
-                            break
-                return run, turn
-            run, turn = ways(t, near, lines_)
+            def ways(t, L, n=n, rim=rim, U=U):
+                """([edge point] the price of the way from there to t on layer L, SHUT where none is clear of the board; [edge point, 2] its turn, t itself where it has none)"""
+                T, ok = copper.ways(t, U, n, L)
+                T[0, np.abs(T[0] - U).max(1) < 1e-9] = t
+                # (out of the part's lattice at once, and not along its rim: what stands on that is the search's)
+                d = T - U
+                q = U + d * (0.05 / np.maximum(np.hypot(d[..., 0], d[..., 1]), 0.05))[..., None]
+                ok &= ~((q[..., 0] >= rim[0] - 1e-6) & (q[..., 0] <= rim[2] + 1e-6) & (q[..., 1] >= rim[1] - 1e-6) & (q[..., 1] <= rim[3] + 1e-6))
+                # (asked from the pad on: where both are clear the one that leaves the edge by its diagonal run)
+                return np.where(ok.any(0), FL.STEP_MM * eight_ways.in_eight(U, t), OS.SHUT), np.where(ok[1][:, None], T[1], T[0])
+            run, turn = ways(t, pl)
             run, turn = np.minimum(run + rim_of(x, s)[0], OS.SHUT), {None: turn}
             # (one that stands on the lattice of another part is a party there: its via is its own to find)
             theirs = any(inside(t, FL.box_of(R2)) for R2 in every(x) if R2 is not R)
             if t not in taken:              # (one via at a pad, whoever comes)
                 taken[t] = None if theirs else pad_via(x, p, t, [v[1] for v in taken.values() if v is not None])
             end = taken[t]
-            # (...or by a via, on along another layer to that one: clear of what stands on that)
+            # (...or by a via, on along another layer to that one)
             low = {}
             for L in s.rows[1:s.nl] if end is not None else ():
-                its = [(o, rr) for o, rr in every_pad if o.net_id != n and (L in o.layers or o.drill or '*.Cu' in o.layers)]
-                over = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == L]
-                on, turn[L] = ways(end[1], its, over)
+                on, turn[L] = ways(end[1], L)
                 on = np.minimum(on + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
                 if on.min() < OS.NONE:
                     low[L] = on
