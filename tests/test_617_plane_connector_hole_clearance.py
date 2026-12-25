@@ -76,20 +76,22 @@ def _board_dir(tmp, name, **rules):
     return pcb
 
 
-def _npth_pad():
-    return make_pad(net_id=0, x=HOLE_X, y=HOLE_Y, ref='BUS1', num='H1',
-                    size_x=DRILL, size_y=DRILL, shape='circle',
-                    layers=['*.Cu', '*.Mask'], drill=DRILL,
-                    pad_type='np_thru_hole')
+def _npth_pad(own=0.0):
+    pad = make_pad(net_id=0, x=HOLE_X, y=HOLE_Y, ref='BUS1', num='H1',
+                   size_x=DRILL, size_y=DRILL, shape='circle',
+                   layers=['*.Cu', '*.Mask'], drill=DRILL,
+                   pad_type='np_thru_hole')
+    pad.local_clearance = own
+    return pad
 
 
-def _pcb(path, bounds=(0.0, 0.0, 20.0, 20.0)):
+def _pcb(path, bounds=(0.0, 0.0, 20.0, 20.0), own=0.0):
     """A one-mounting-hole board rooted at `path` (so the engine's board read
     resolves through PCBData.source_path, the #498 mechanism)."""
     bi = BoardInfo(layers={0: 'F.Cu', 31: 'B.Cu'},
                    copper_layers=['F.Cu', 'B.Cu'],
                    board_bounds=bounds)
-    return make_pcb(board_info=bi, pads_by_net={0: [_npth_pad()]},
+    return make_pcb(board_info=bi, pads_by_net={0: [_npth_pad(own)]},
                     source_path=path)
 
 
@@ -127,6 +129,7 @@ def run():
         _seed_floor(check, declares, silent)
         _leg_legality(check, declares, silent)
         _base_map_stamp(check, declares, silent)
+        _own_clearance(check, silent)
 
     print()
     if fails:
@@ -223,6 +226,27 @@ def _base_map_stamp(check, declares, silent):
     check('the keep-out stays minimal -- a cell 0.26 off the wall is free on '
           'BOTH boards, so the repair router still has a way past the hole',
           not got['declared 0.25'][1] and not got['nothing declared'][1])
+
+
+# --- a hole whose pad has a clearance of its own (KiCad holds copper off it by that) -----------------------------
+def _own_clearance(check, silent):
+    """a mounting hole's pad asks for 1.7 mm: a wide join was laid 0.45 mm off such a hole, by a check that read the
+    floors alone, while the map and check_drc held the 1.7"""
+    print("the hole's own clearance -- all three sites")
+    from kicad_oracle import _island_seed_points
+    cfg, own = _config(), 1.7
+    at = lambda gap: HOLE_X + DRILL / 2.0 + gap + TRACK_W / 2.0                             # noqa: E731
+    leg = lambda x, pcb: prc.wide_route_clear([(x, 8.0, 'F.Cu'), (x, 12.0, 'F.Cu')], TRACK_W, pcb, 1, cfg)   # noqa: E731
+    step = 0.1
+    cells = {(round(x / step), round(HOLE_Y / step)) for x in (at(1.2), at(2.2))}
+    for name, clear in (('wide_route_clear', leg),
+                        ('npth_floor_ok', lambda x, pcb: prc.npth_floor_ok(x, HOLE_Y, pcb, TRACK_W / 2.0)),
+                        ('_island_seed_points', lambda x, pcb: any(
+                            abs(p[0] - x) < step for p in _island_seed_points(cells, step, pcb, 1, 'F.Cu', ['F.Cu'], (0.0, 0.0), track_half=TRACK_W / 2.0)))):
+        got = {o: (clear(at(1.2), _pcb(silent, own=o)), clear(at(2.2), _pcb(silent, own=o))) for o in (0.0, own)}
+        print(f'        {name}: 1.2 mm and 2.2 mm off the wall, no clearance of its own {got[0.0]}, 1.7 mm {got[own]}')
+        check(f"{name}: held at the hole's own 1.7 mm, free beyond it", got[own] == (False, True))
+        check(f'{name}: a hole without one keeps the floor', got[0.0] == (True, True))
 
 
 if __name__ == '__main__':
