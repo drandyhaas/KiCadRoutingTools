@@ -157,6 +157,7 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 import argparse
 import contextlib
 import fnmatch
+import io
 import json
 import math
 import os
@@ -1452,6 +1453,15 @@ _CONN_PROBE = (
     "    issues = run_connectivity_check(sys.argv[2], quiet=True)\n"
     "print('AUTOROUTE_OPEN: ' + json.dumps(sorted({i['net_name'] for i in issues"
     " if i.get('net_name')})))\n")
+
+
+def odd_angles(board, grid, given):
+    """How many tracks of BOARD longer than a step of GRID run at no multiple
+    of 45 degrees, those of the board GIVEN to the run left out."""
+    from geometry_utils import odd_angle_tracks
+    from kicad_parser import parse_kicad_pcb
+    with contextlib.redirect_stdout(io.StringIO()):
+        return len(odd_angle_tracks(parse_kicad_pcb(board), grid, before=parse_kicad_pcb(given)))
 
 
 def _recorded_clearance(board):
@@ -3664,11 +3674,15 @@ def main():
             print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
             return 1
     _ship(final, out)
+    summary['odd_angle_tracks'] = odd_angles(out, a['grid'], src)
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     if grade:
         print(f"AUTOROUTE: shipped {summary['final_step']}: {grade['open']} open, "
-              f"{drc_phrase(grade)}", flush=True)
+              f"{drc_phrase(grade)}"
+              + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
+                 f"(py_tools/check_orthonormal.py lists them)" if summary['odd_angle_tracks'] else ''),
+              flush=True)
     print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
     return 0
 
