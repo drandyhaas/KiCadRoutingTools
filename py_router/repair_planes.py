@@ -1332,6 +1332,9 @@ def _repair_planes_all(
         # two P_1.35_DRAM tap vias to 0.402 mm from a U11 ball's via (needs
         # 0.45).
         hole_to_hole_clearance=hole_to_hole_clearance,
+        # The pours of other nets the calling route step is not to cut (#1260):
+        # its sub-runs here were told, the taps and the joins were not.
+        pour_barriers=list((route_knobs or {}).get('pour_barriers') or []),
     )
     # #658: the finalize/repair legs previously routed with UNIFORM layer
     # costs -- the chain's --layer-costs never reached this engine, so

@@ -22,7 +22,7 @@ from routing_utils import (point_in_pad_rect, pad_rect_halfspan, filter_cells_in
 from geometry_utils import UnionFind
 from bresenham_utils import walk_line
 from obstacle_map import (add_board_edge_obstacles, add_user_keepout_obstacles,
-                          add_rule_area_keepout_obstacles,
+                          add_rule_area_keepout_obstacles, add_pour_barrier_obstacles,
                           _batch_cells_one_layer, _batch_vias, _interior_run_rows,
                           block_track_cells_near_drills, resolve_hole_clearance,
                           block_track_cells_near_override_pad_holes, _pad_has_copper,
@@ -4043,8 +4043,11 @@ def build_base_obstacles(
     # the nets this map is built for
     from dataclasses import replace
     from net_keepouts import block as block_net_keepouts
-    block_net_keepouts(obstacles, pcb_data, exclude_net_ids,
-                       replace(config, layers=list(routing_layers), track_width=track_width))
+    asked = replace(config, layers=list(routing_layers), track_width=track_width)
+    block_net_keepouts(obstacles, pcb_data, exclude_net_ids, asked)
+    # and the pours the run is not to cut (#1260)
+    add_pour_barrier_obstacles(obstacles, pcb_data, asked,
+                               obstacle_clearance=config.obstacle_clearance)
 
     # #1279: the excluded nets' own copper is free to this map, so a protected
     # Kelvin sense branch of one of them is stamped back in as foreign copper
