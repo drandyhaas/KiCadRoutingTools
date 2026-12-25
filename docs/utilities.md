@@ -2897,6 +2897,25 @@ to normal routing. See [RF nets](api-rf.md).
         --material ro4350b --force-material
 
 
+## RF surrogate loader (`load_rf_surrogate.py`)
+
+Downloads the published LightGBM models from the Hugging Face dataset
+`Supermag/rf-surrogate-openems` into `.rf_surrogate/` (gitignored) and
+prints the published MAE next to the dataset README. See [RF nets](api-rf.md).
+
+    python3 py_router/load_rf_surrogate.py
+
+## RF board features (`extract_rf_features.py`)
+
+Writes `features.json` from a KiCad board using the published dataset
+feature definitions, and scores each RF net when the local LightGBM
+models are present. The input board is not modified.
+
+    python3 py_router/extract_rf_features.py board.kicad_pcb --out-dir DIR
+    python3 py_router/extract_rf_features.py board.kicad_pcb --out-dir DIR --band UHF
+
+
+
 ## Deterministic Plan Router (`autoroute.py`)
 
 One of the two ways to route a whole board (the other is the `/plan-pcb-routing`

@@ -870,6 +870,16 @@ def _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=False):
     _rf = config.rule_floors(net_id, config.layers[0]).get('track_width')
     if _rf:
         rescue_track = min(nominal_w, max(rescue_track, _rf))
+    # Courtyard width rules are positional, so rule_floors does not see them.
+    # The inside minimum is the narrowest neck the board allows; below it the
+    # rescue only burns searches the RF grade then strips.
+    try:
+        from area_clearance import inside_courtyard_track_min
+        _inside = inside_courtyard_track_min(config, net_id, config.layers[0])
+        if _inside:
+            rescue_track = min(nominal_w, max(rescue_track, _inside))
+    except Exception:                                          # noqa: BLE001
+        pass
     # #1033: the rescued net KEEPS its power width, so each rung routes it the
     # way the main router does -- at the requested width where that fits,
     # necked to the rung's floor width (track_width below) only where it

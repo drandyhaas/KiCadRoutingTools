@@ -251,6 +251,9 @@ def main():
         opts.floor_first.SetValue(True)
         opts.keep_placement.SetValue(True)
         opts.write_fill.SetValue(True)
+        opts.thermal_bottom.SetValue(True)
+        opts.rf_surrogate.SetValue(True)
+        opts.rf_variants.SetValue(4)
         # the bus step's box, away from its default (routing_defaults.BUS_STEP)
         from kicad_routing_plugin.autoroute_gui import DEFAULT_BUS_STEP
         opts.bus_step.SetValue(not DEFAULT_BUS_STEP)
@@ -264,6 +267,7 @@ def main():
             want = {'finish': True, 'effort_factor': 3.5, 'plane_layer_cost': 2.5,
                     'board_rules': True, 'floor_first': True, 'keep_placement': True,
                     'bus_step': not DEFAULT_BUS_STEP, 'write_fill': True,
+                    'thermal_bottom': True, 'rf_surrogate': True, 'rf_variants': 4,
                     'net_priority': 'CLK*:5'}
             got2 = dlg2.autoroute_tab.get_config()
             if got2 != want:
@@ -349,6 +353,7 @@ def main():
         want = {'net_pattern': 'RF_vhf_*', 'via_fence': False, 'return_vias': False,
                 'lock_first': False, 'auto_place_cans': True,
                 'sheet_can_membership': True,
+                'rf_surrogate': True, 'rf_variants': 4,
                 'material': 'ro4350b', 'classes': {}}
         dlg.rf_tab.set_config(want)
         saved = get_dialog_settings(dlg)
@@ -366,7 +371,8 @@ def main():
             reset_want = dict(want, net_pattern='RF_*', via_fence=True,
                               return_vias=True, lock_first=True,
                               auto_place_cans=False,
-                              sheet_can_membership=False, material='board')
+                              sheet_can_membership=False, material='board',
+                              rf_surrogate=False, rf_variants=8)
             if {k: got[k] for k in reset_want} != reset_want:
                 bad.append(f"after reset_params_to_defaults: {got}, want {reset_want}")
             if os.path.isfile(sibling):

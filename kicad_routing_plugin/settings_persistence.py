@@ -313,6 +313,8 @@ def get_dialog_settings(dialog):
         'placement_model': dialog.placement_tab.get_model_value(),
         'placement_effort': dialog.placement_tab.get_effort_value(),
         'placement_extra_instructions': dialog.placement_tab.extra_instructions.GetValue(),
+        'placement_thermal_bottom': dialog.placement_tab.thermal_bottom.GetValue(),
+        'placement_rf_surrogate': dialog.placement_tab.rf_surrogate.GetValue(),
         'placement_last_workdir': getattr(dialog.placement_tab, 'last_workdir', '') or '',
         # Labels sub-tab: the options travel as ONE dict so the panel can
         # grow fields without new persistence keys. Saved under its own key;
@@ -928,6 +930,12 @@ def restore_dialog_settings(dialog, settings):
     if 'placement_extra_instructions' in settings:
         dialog.placement_tab.extra_instructions.SetValue(
             settings['placement_extra_instructions'])
+    if 'placement_thermal_bottom' in settings:
+        dialog.placement_tab.thermal_bottom.SetValue(
+            bool(settings['placement_thermal_bottom']))
+    if 'placement_rf_surrogate' in settings:
+        dialog.placement_tab.rf_surrogate.SetValue(
+            bool(settings['placement_rf_surrogate']))
     _labels = settings.get('labels_options', settings.get('placement_labels_options'))
     if isinstance(_labels, dict):
         dialog.labels_tab.labels_options.set_config(_labels)

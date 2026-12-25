@@ -1090,7 +1090,9 @@ class Annealer:
         # even that change refuses the move unpriced -- the same draw, the
         # same answer as pricing it would give
         u, lb = None, self.lam * do - base
-        if lb > 0 and T > 0:
+        # The model term can lower the cost, so the unpriced lower bound is
+        # not safe while the model is on. Price the move instead.
+        if lb > 0 and T > 0 and getattr(model, 'rf_session', None) is None:
             u = self.rng.random()
             if u >= math.exp(-lb / T):
                 for r in refs:
@@ -1099,7 +1101,14 @@ class Annealer:
         snap = model.snapshot(t, refs)
         dc = model.local(refs, t) - base
         delta = dc + self.lam * do
-        if delta <= 0 or (T > 0 and (self.rng.random() if u is None else u) < math.exp(-delta / T)):
+        kept = delta <= 0 or (T > 0 and (self.rng.random() if u is None else u) < math.exp(-delta / T))
+        session = getattr(model, 'rf_session', None)
+        if session is not None and abs(getattr(model, 'rf_delta', 0.0)) > 1e-12:
+            delta0 = (dc - model.rf_delta) + self.lam * do
+            # A sign change of the priced delta is a choice the model changed.
+            if (delta <= 0) != (delta0 <= 0):
+                session.changed += 1
+        if kept:
             model.commit(refs, t[0])
             return True, dc, do
         for r in refs:

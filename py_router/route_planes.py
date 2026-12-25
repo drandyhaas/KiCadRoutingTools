@@ -4545,6 +4545,9 @@ Examples:
 
 """
     )
+    parser.add_argument("--thermal-bottom", action="store_true",
+                        help="Pour the lowest copper layer of the stack as one solid "
+                             "GND plane (default off)")
     parser.add_argument("input_file", help="Input KiCad PCB file")
     parser.add_argument("output_file", nargs="?", help="Output KiCad PCB file (default: input_routed.kicad_pcb)")
     parser.add_argument("--ripup-blocker-select",
@@ -4842,6 +4845,22 @@ Examples:
         if layer not in layer_nets:
             layer_nets[layer] = []
         layer_nets[layer].extend(nets_on_layer)
+
+    if getattr(args, 'thermal_bottom', False):
+        from kicad_parser import parse_kicad_pcb as _parse_tb
+        from thermal_bottom import thermal_layer
+        _tb = _parse_tb(args.input_file)
+        _therm = thermal_layer(_tb)
+        _gnd = 'GND'
+        for _n in _tb.nets.values():
+            if _n.name and (_n.name == 'GND' or _n.name.upper().endswith('GND')):
+                _gnd = _n.name
+                break
+        if _therm and _therm not in plane_layers:
+            net_names.append(_gnd)
+            plane_layers.append(_therm)
+            layer_nets.setdefault(_therm, []).append(_gnd)
+            print(f"Thermal bottom: solid GND plane on {_therm}")
 
     # Report multi-net layers
     for layer, nets in layer_nets.items():

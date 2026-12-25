@@ -2693,6 +2693,37 @@ def _probe_route_with_frontier(
     return result
 
 
+_STEP_DELTAS = ((1, 0), (-1, 0), (0, 1), (0, -1),
+                (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+
+def _single_usable_layer(config) -> bool:
+    """True when tracks can be laid on only one layer of this run."""
+    layers = list(getattr(config, 'layers', None) or ())
+    if len(layers) <= 1:
+        return True
+    try:
+        costs = list(config.get_layer_costs() or ())
+    except Exception:                                          # noqa: BLE001
+        return False
+    usable = 0
+    for i in range(len(layers)):
+        cost = costs[i] if i < len(costs) else 1000
+        if cost is None or cost >= 0:
+            usable += 1
+    return usable <= 1
+
+
+def _endpoint_can_step(obstacles, cells, track_margin) -> bool:
+    """True when any endpoint cell has a legal neighbour step at this margin."""
+    for gx, gy, layer in cells:
+        margin = float(_margin_at(track_margin, layer) or 0.0)
+        for dx, dy in _STEP_DELTAS:
+            if not obstacles.segment_blocked(gx, gy, gx + dx, gy + dy, layer, margin):
+                return True
+    return False
+
+
 def _probe_route_with_frontier_once(
     router: 'GridRouter',
     obstacles: 'GridObstacleMap',
@@ -2737,6 +2768,25 @@ def _probe_route_with_frontier_once(
         - forward_iters: Iterations used in forward direction
         - backward_iters: Iterations used in backward direction
     """
+    # One usable layer and a pad that cannot take a step: the other side's
+    # probe would spend its whole budget and still fail. Skip that search.
+    # A second usable layer can still escape with a via, so leave those alone.
+    if forward_sources and forward_targets and _single_usable_layer(config):
+        src_set = {(c[0], c[1], c[2]) for c in forward_sources}
+        tgt_set = {(c[0], c[1], c[2]) for c in forward_targets}
+        if src_set.isdisjoint(tgt_set):
+            src_open = _endpoint_can_step(obstacles, forward_sources, track_margin)
+            tgt_open = _endpoint_can_step(obstacles, forward_targets, track_margin)
+            if not src_open or not tgt_open:
+                first_label, second_label = direction_labels
+                if not src_open:
+                    _diag(f"{print_prefix}{first_label} boxed: no step off the pad "
+                          f"on the only routable layer")
+                if not tgt_open:
+                    _diag(f"{print_prefix}{second_label} boxed: no step off the pad "
+                          f"on the only routable layer")
+                return None, 0, [], [], False, 0, 0
+
     first_label, second_label = direction_labels
     probe_iterations = config.max_probe_iterations
     _ver = via_exclusion_radius
@@ -3098,6 +3148,31 @@ def _augment_blocked_pad_terminals(endpoints, pcb_data, net_id, config,
                                 cgx * coord.grid_step, cgy * coord.grid_step)
                                for cgx, cgy in free)
             break
+    # A board-rule width can be wider than the pad. The centre cell is then
+    # free at the stamped width and still cannot take a step at the design
+    # width. Launch from the on-pad cells that can.
+    if pcb_data is not None and net_id is not None and not _side_can_step_at_net_width(
+            out, config, obstacles, net_id):
+        extra = []
+        seen_cells = {(r[0], r[1], r[2]) for r in out}
+        for ep in endpoints:
+            gx, gy, layer_idx, ox, oy = ep[0], ep[1], ep[2], ep[3], ep[4]
+            for pad in pcb_data.pads_by_net.get(net_id, []):
+                if abs(pad.global_x - ox) > 1e-3 or abs(pad.global_y - oy) > 1e-3:
+                    continue
+                for cgx, cgy in _board_rule_step_cells(
+                        pad, layer_idx, config, obstacles, coord, net_id, pcb_data):
+                    key = (cgx, cgy, layer_idx)
+                    if key in seen_cells:
+                        continue
+                    seen_cells.add(key)
+                    extra.append((cgx, cgy, layer_idx,
+                                  cgx * coord.grid_step, cgy * coord.grid_step))
+                break
+        if extra:
+            print(f"    board-rule width cannot leave the pad centre -- "
+                  f"seeded {len(extra)} on-pad cell(s)")
+            out.extend(extra)
     return out
 
 
@@ -3111,25 +3186,102 @@ def _augment_all_blocked_pad_side(cells, pad, config, obstacles,
     seeded cell itself, see route_multipoint_main)."""
     if pad is None or not cells:
         return cells
+    centre_free = False
     try:
-        if any(not obstacles.is_blocked(gx, gy, li) for gx, gy, li in cells):
-            return cells
+        centre_free = any(not obstacles.is_blocked(gx, gy, li)
+                          for gx, gy, li in cells)
     except Exception:
         return cells
     coord = GridCoord(config.grid_step)
     gate = _keepout_gate(pcb_data)
     if net_id is None:
         net_id = getattr(pad, 'net_id', None)
-    extra = []
-    for li in sorted({li for _, _, li in cells}):
-        extra.extend((cgx, cgy, li) for cgx, cgy in _keepout_clear_cells(
-            _free_on_pad_cells(pad, li, config, obstacles, coord),
-            gate, net_id, config, config.layers[li], coord))
-    if extra:
-        print(f"    endpoint cell blocked for {pad.component_ref}."
-              f"{pad.pad_number} -- seeded {len(extra)} free on-pad cell(s)")
-        return list({*cells, *extra})
+    if not centre_free:
+        extra = []
+        for li in sorted({li for _, _, li in cells}):
+            extra.extend((cgx, cgy, li) for cgx, cgy in _keepout_clear_cells(
+                _free_on_pad_cells(pad, li, config, obstacles, coord),
+                gate, net_id, config, config.layers[li], coord))
+        if extra:
+            print(f"    endpoint cell blocked for {pad.component_ref}."
+                  f"{pad.pad_number} -- seeded {len(extra)} free on-pad cell(s)")
+            cells = list({*cells, *extra})
+    if (pad is not None and pcb_data is not None and net_id is not None
+            and not _side_can_step_at_net_width(cells, config, obstacles, net_id)):
+        extra = []
+        for li in sorted({li for _, _, li in cells}):
+            extra.extend((cgx, cgy, li) for cgx, cgy in _board_rule_step_cells(
+                pad, li, config, obstacles, coord, net_id, pcb_data))
+        if extra:
+            print(f"    board-rule width cannot leave the pad centre -- "
+                  f"seeded {len(extra)} on-pad cell(s) for "
+                  f"{pad.component_ref}.{pad.pad_number}")
+            return list({*cells, *extra})
     return cells
+
+
+def _board_rule_step_cells(pad, layer_idx, config, obstacles, coord, net_id,
+                           pcb_data):
+    """On-pad cells a board-rule track can leave from.
+
+    The outside-courtyard width can be wider than the pad. The pad centre
+    then sits inside a neighbour's clearance, while a cell on the far side
+    of the same pad is clear. Those cells are the landing. Empty when no
+    outside-courtyard width rule binds the net, so other boards stay on
+    the pad-centre launch."""
+    if pad is None or pcb_data is None or net_id is None or obstacles is None:
+        return []
+    try:
+        from area_clearance import outside_courtyard_width
+        spec = outside_courtyard_width(config, pcb_data, net_id)
+    except Exception:
+        return []
+    if not spec or layer_idx < 0 or layer_idx >= len(config.layers):
+        return []
+    layer_name = config.layers[layer_idx]
+    if spec.get(layer_name) is None:
+        return []
+    from check_connected import _point_in_pad
+    from kicad_parser import pad_on_layer
+    pad_l = pad_on_layer(pad, layer_name, joins=True)
+    if pad_l is None:
+        return []
+    try:
+        margins = config.track_margins_for_net(net_id)
+    except Exception:
+        return []
+    margin = float(_margin_at(margins, layer_idx) or 0.0)
+    hx = float(pad_l.size_x or 0.0) / 2.0
+    hy = float(pad_l.size_y or 0.0) / 2.0
+    if hx <= 0.0 or hy <= 0.0:
+        return []
+    gx0, gy0 = coord.to_grid(pad_l.global_x - hx, pad_l.global_y - hy)
+    gx1, gy1 = coord.to_grid(pad_l.global_x + hx, pad_l.global_y + hy)
+    cells = []
+    for gx in range(min(gx0, gx1), max(gx0, gx1) + 1):
+        for gy in range(min(gy0, gy1), max(gy0, gy1) + 1):
+            x, y = coord.to_float(gx, gy)
+            if not _point_in_pad(x, y, pad_l):
+                continue
+            try:
+                if obstacles.segment_blocked(gx, gy, gx, gy, layer_idx, margin):
+                    continue
+            except Exception:
+                continue
+            if _endpoint_can_step(obstacles, [(gx, gy, layer_idx)], margins):
+                cells.append((gx, gy))
+    return cells
+
+
+def _side_can_step_at_net_width(cells, config, obstacles, net_id) -> bool:
+    if not cells or obstacles is None:
+        return False
+    try:
+        margins = config.track_margins_for_net(net_id)
+    except Exception:
+        return False
+    triples = [(c[0], c[1], c[2]) for c in cells]
+    return _endpoint_can_step(obstacles, triples, margins)
 
 
 def oracle_link_end_layers(pcb_data: PCBData, net_id: int, x: float, y: float,
@@ -5233,10 +5385,7 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
                     + (True, None))
         # Would the edge route at the neck width at all? Only then did the
         # policy refuse something.
-        narrow = _route_connection_at_margin(
-            router, obstacles, config, sources, targets, n_margins,
-            pcb_data, net_id, print_prefix, direction_labels, single_direction,
-            waypoints)
+        narrow = _gated_neck_search(neck_floor, n_margins)
         iters += narrow[1]
         if narrow[0] is None:
             # No route even at the neck width: the policy refused nothing.
@@ -5253,6 +5402,20 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
               f"{PAD_ENTRY_NECK_MM:g}mm pad-entry allowance{RESET}")
         return (prior[0], iters) + prior[2:] + (False, None)
 
+    def _gated_neck_search(neck_w, tm):
+        """Search at the neck width, holding the outside-courtyard minimum."""
+        from area_clearance import (install_outside_width_gate,
+                                    release_outside_width_gate)
+        gate = install_outside_width_gate(
+            obstacles, config, pcb_data, net_id, neck_w, track_margin)
+        try:
+            return _route_connection_at_margin(
+                router, obstacles, config, sources, targets, tm,
+                pcb_data, net_id, print_prefix, direction_labels,
+                single_direction, waypoints)
+        finally:
+            release_outside_width_gate(obstacles, gate)
+
     if not _neckdown_allowed(config, span_mm):
         return _pad_entry_neck(result)
 
@@ -5266,9 +5429,7 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
                 continue    # a rung the rule floor lifted onto an earlier one
             _seen_tm.add(_fw)
             tm = _neck_margins(config, net_id, [w] * len(config.layers))
-            r = _route_connection_at_margin(
-                router, obstacles, config, sources, targets, tm,
-                pcb_data, net_id, print_prefix, direction_labels, single_direction, waypoints)
+            r = _gated_neck_search(w, tm)
             total_iters += r[1]
             if r[0] is not None and not _neck_path_ok(r[0], config.grid_step):
                 # A 2 mm span routed as a 12 mm detour is a narrow trunk, not a
@@ -5293,9 +5454,7 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
     # NOMINAL width (its margins vs the stamps' reserve, usually all-zero).
     print(f"{print_prefix}{YELLOW}Wide route blocked - retrying at default track width (neck-down){RESET}")
     retry_margins = _neck_margins(config, net_id, _neck_ws)
-    retry = _route_connection_at_margin(
-        router, obstacles, config, sources, targets, retry_margins,
-        pcb_data, net_id, print_prefix, direction_labels, single_direction, waypoints)
+    retry = _gated_neck_search(neck_floor, retry_margins)
     if retry[0] is None:
         # Rip-up analysis reads the UNION of both attempts' frontiers (#1400).
         # The wide attempt alone cannot see a wall the narrow route meets: it
@@ -7911,6 +8070,38 @@ def _route_multipoint_taps_impl(
                         targets.append(_cell)
                         _tset.add(_cell)
 
+        # Board-rule width wider than the pad: the pad centre cannot take a
+        # step, but a cell on the far side of the pad can. Land and launch
+        # there, and weld to that cell rather than back to the centre.
+        _rule_land = {}
+        if tgt_pad_obj is not None and not _side_can_step_at_net_width(
+                targets, config, obstacles, net_id):
+            _tset = set(targets)
+            for _li in sorted({t[2] for t in targets}):
+                for _gx, _gy in _board_rule_step_cells(
+                        tgt_pad_obj, _li, config, obstacles, coord, net_id, pcb_data):
+                    _cell = (_gx, _gy, _li)
+                    if _cell in _tset:
+                        continue
+                    _tset.add(_cell)
+                    targets.append(_cell)
+                    _fx, _fy = coord.to_float(_gx, _gy)
+                    _rule_land[_cell] = (_fx, _fy)
+            if _rule_land:
+                print(f"      board-rule width cannot leave the pad centre -- "
+                      f"seeded {len(_rule_land)} on-pad cell(s) for "
+                      f"{tgt_pad_obj.component_ref}.{tgt_pad_obj.pad_number}")
+        if src_pad_obj is not None and not _side_can_step_at_net_width(
+                [(src_gx, src_gy, src_pad[2])], config, obstacles, net_id):
+            for _gx, _gy in _board_rule_step_cells(
+                    src_pad_obj, src_pad[2], config, obstacles, coord, net_id, pcb_data):
+                _cell = (_gx, _gy, src_pad[2])
+                if _cell in tap_point_map:
+                    continue
+                sources.append(_cell)
+                _fx, _fy = coord.to_float(_gx, _gy)
+                tap_point_map[_cell] = (_fx, _fy, layer_names[src_pad[2]])
+
         # Mark source/target cells -- THIS edge's only (_SCOPE_OVERRIDES_NOTE).
         obstacles.clear_source_target_cells()
         for gx, gy, layer in sources + targets:
@@ -8094,6 +8285,9 @@ def _route_multipoint_taps_impl(
         # tap_point_map contract mirrored on the target side).
         if path[-1] in _tgt_isl:
             _ex, _ey = _tgt_isl[path[-1]]
+            end_original = (_ex, _ey, path_end_layer)
+        elif path[-1] in _rule_land:
+            _ex, _ey = _rule_land[path[-1]]
             end_original = (_ex, _ey, path_end_layer)
         else:
             end_original = (tgt_x, tgt_y,
@@ -9129,6 +9323,13 @@ def _neck_rule_min(config: GridRouteConfig, net_id: int, layer: str) -> float:
                     v = float(config.custom_track_min(net_id, layer)[0] or 0.0)
             except Exception:                                  # noqa: BLE001
                 v = 0.0
+        try:
+            from area_clearance import inside_courtyard_track_min
+            inside = inside_courtyard_track_min(config, net_id, layer)
+            if inside > v:
+                v = inside
+        except Exception:                                      # noqa: BLE001
+            pass
         cache[key] = v
     return v
 

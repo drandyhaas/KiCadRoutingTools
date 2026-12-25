@@ -3241,8 +3241,9 @@ class RoutingDialog(wx.Dialog):
             _rf = self.rf_tab
             _rf.net_pattern.SetValue('RF_*')
             for _name, _val in (('via_fence', True), ('return_vias', True),
-                                ('lock_first', True)):
+                                ('lock_first', True), ('rf_surrogate', False)):
                 getattr(_rf, _name).SetValue(_val)
+            _rf.rf_variants.SetValue(8)
             _rf.material.SetStringSelection('board')
             _rf.reset_to_defaults()
         except Exception:
@@ -3433,6 +3434,11 @@ class RoutingDialog(wx.Dialog):
         self.placement_tab.set_backend_value(None)
         self.placement_tab.set_model_value(None)
         self.placement_tab.set_effort_value(None)
+        try:
+            self.placement_tab.thermal_bottom.SetValue(False)
+            self.placement_tab.rf_surrogate.SetValue(False)
+        except Exception:
+            pass
 
         # Reset component dropdowns to "All"
         if self.net_panel.component_dropdown:

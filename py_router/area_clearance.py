@@ -59,6 +59,7 @@ from functools import wraps
 import copy as _copy
 import inspect
 import math
+import time
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -118,7 +119,7 @@ class Region:
     says it, before the fab floor raised it (`part_rule_width_minimum`)."""
     __slots__ = ('rule', 'area', 'value', 'polygon', 'layers', 'ring', 'width', 'order',
                  'width_order', 'zone', 'bounds', 'min_width', 'courtyard', 'width_ring',
-                 'names', 'parts', 'rule_min_width')
+                 'names', 'parts', 'rule_min_width', 'pairwise')
 
     def __init__(self, rule, area, value, polygon, layers, ring, width=None, order=0,
                  courtyard=False):
@@ -129,6 +130,7 @@ class Region:
         self.rule_min_width = None
         self.width_ring = False
         self.courtyard = courtyard
+        self.pairwise = False
         self.names = (area,)      # the areas / courtyards it is made of
         self.parts = ((area, rule, polygon),)   # ... each with its rule and outline
         self.order = order        # the clearance rule's position in the file
@@ -1195,28 +1197,155 @@ class _FilterProxy:
         return getattr(self._real, name)
 
 
+def _pairwise_regions(area) -> List[int]:
+    return [i for i, r in enumerate(area.regions)
+            if getattr(r, 'pairwise', False) and r.value is not None]
+
+
+def copper_hits_region(obj, region) -> bool:
+    """True when ``obj``'s copper overlaps ``region``'s outline."""
+    from shapely.geometry import Point, LineString, box
+    poly = region.polygon
+    if poly is None or poly.is_empty or obj is None:
+        return False
+    if hasattr(obj, 'global_x') and hasattr(obj, 'size_x') and hasattr(obj, 'pad_number'):
+        hx = float(getattr(obj, 'size_x', 0.0) or 0.0) / 2.0
+        hy = float(getattr(obj, 'size_y', 0.0) or 0.0) / 2.0
+        if getattr(obj, 'rect_rotation', 0.0):
+            hx = hy = math.hypot(hx, hy)
+        x, y = float(obj.global_x), float(obj.global_y)
+        return bool(poly.intersects(box(x - hx, y - hy, x + hx, y + hy)))
+    if hasattr(obj, 'start_x') and hasattr(obj, 'end_x'):
+        geom = _line(obj.start_x, obj.start_y, obj.end_x, obj.end_y)
+        hw = float(getattr(obj, 'width', 0.0) or 0.0) / 2.0
+        return bool(poly.distance(geom) < hw + 1e-9)
+    if hasattr(obj, 'x') and hasattr(obj, 'y') and hasattr(obj, 'size'):
+        rad = float(getattr(obj, 'size', 0.0) or 0.0) / 2.0
+        return bool(poly.intersects(Point(float(obj.x), float(obj.y)).buffer(rad)))
+    return False
+
+
+def pairwise_region_of(area, obj) -> int:
+    """The last pairwise region whose outline ``obj``'s copper overlaps, or -1."""
+    found = -1
+    for i in _pairwise_regions(area):
+        if copper_hits_region(obj, area.regions[i]):
+            found = i
+    return found
+
+
+class _PcbCopperView:
+    """``pcb_data`` with pads, tracks and vias filtered by ``keep``."""
+
+    def __init__(self, pcb, keep):
+        object.__setattr__(self, '_pcb', pcb)
+        pads = {}
+        for nid, plist in (getattr(pcb, 'pads_by_net', None) or {}).items():
+            kept = [p for p in plist if keep(p)]
+            if kept:
+                pads[nid] = kept
+        object.__setattr__(self, 'pads_by_net', pads)
+        object.__setattr__(self, 'segments',
+                           [s for s in (getattr(pcb, 'segments', None) or ()) if keep(s)])
+        object.__setattr__(self, 'vias',
+                           [v for v in (getattr(pcb, 'vias', None) or ()) if keep(v)])
+
+    def __getattr__(self, name):
+        return getattr(self._pcb, name)
+
+    def __setattr__(self, name, value):
+        # Lift records a stamp writes belong on the real board, not on this
+        # view: the next pass reads them off the board the caller holds.
+        if name in ('pads_by_net', 'segments', 'vias', '_pcb'):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._pcb, name, value)
+
+
+def _split_stamp_copper(area, bound):
+    """(rest mapping, {region: mapping}) for a stamp call's copper arguments.
+
+    ``rest`` keeps copper that hits no pairwise courtyard. Each pairwise
+    region gets the copper whose last overlapping pairwise courtyard is that
+    region. None when the call has no copper argument to split."""
+    args = dict(bound.arguments)
+    changed = False
+    groups = {i: dict(args) for i in _pairwise_regions(area)}
+    rest = dict(args)
+
+    def take_list(key):
+        nonlocal changed
+        items = args.get(key)
+        if not items:
+            return
+        changed = True
+        rest[key] = [o for o in items if pairwise_region_of(area, o) < 0]
+        for i in groups:
+            groups[i][key] = [o for o in items if pairwise_region_of(area, o) == i]
+
+    take_list('pads')
+    take_list('vias')
+    take_list('segments')
+    pcb = args.get('pcb_data')
+    if pcb is not None:
+        changed = True
+        rest['pcb_data'] = _PcbCopperView(
+            pcb, lambda o: pairwise_region_of(area, o) < 0)
+        for i in groups:
+            groups[i]['pcb_data'] = _PcbCopperView(
+                pcb, lambda o, i=i: pairwise_region_of(area, o) == i)
+    if not changed:
+        return None
+    return rest, groups
+
+
+def _compose_plain(fn, obstacles, config, area, call):
+    out = call(area.outside(obstacles, config), area.outside_config(config))
+    for i in range(len(area.regions)):
+        call(area.inside(obstacles, config, i), area.region_config(config, i))
+    return out
+
+
 def composed(fn):
     """A stamp (or unstamp) of clearance-priced copper, composed over the
     board's area rules: once at the class values outside the areas, once per
     area at its rule's value inside. Without an area rule the call is the
-    function itself."""
-    names = list(inspect.signature(fn).parameters)
-    at = names.index('config')
+    function itself.
+
+    A pairwise courtyard clearance (`A` or `B` in the courtyard) prices
+    copper that overlaps the courtyard at the rule's value on every cell, so
+    a track just outside still keeps that value from the courtyard's pads."""
+    sig = inspect.signature(fn)
 
     @wraps(fn)
     def stamp(obstacles, *args, **kwargs):
-        config = kwargs['config'] if 'config' in kwargs else args[at - 1]
+        bound = sig.bind(obstacles, *args, **kwargs)
+        bound.apply_defaults()
+        config = bound.arguments['config']
         area = getattr(config, 'area_clearance', None)
         if area is None:
             return fn(obstacles, *args, **kwargs)
 
-        def call(target, cfg):
-            if 'config' in kwargs:
-                return fn(target, *args, **dict(kwargs, config=cfg))
-            return fn(target, *args[:at - 1], cfg, *args[at:], **kwargs)
-        out = call(area.outside(obstacles, config), area.outside_config(config))
-        for i in range(len(area.regions)):
-            call(area.inside(obstacles, config, i), area.region_config(config, i))
+        def invoke(target, cfg, mapping=None):
+            a = dict(bound.arguments if mapping is None else mapping)
+            a['obstacles'] = target
+            a['config'] = cfg
+            return fn(**a)
+
+        pairwise = _pairwise_regions(area)
+        split = _split_stamp_copper(area, bound) if pairwise else None
+        if split is None:
+            return _compose_plain(fn, obstacles, config, area,
+                                  lambda t, c: invoke(t, c))
+        rest, groups = split
+        out = _compose_plain(fn, obstacles, config, area,
+                             lambda t, c: invoke(t, c, rest))
+        for i, mapping in groups.items():
+            invoke(area.outside(obstacles, config), area.region_config(config, i),
+                   mapping)
+            for j in range(len(area.regions)):
+                invoke(area.inside(obstacles, config, j),
+                       area.region_config(config, j), mapping)
         return out
     return stamp
 
@@ -1248,16 +1377,32 @@ def composed_builder(layers_of=None, via_band: bool = False):
             fcfg = config if names == list(config.layers) else replace(config, layers=names)
             real = GridObstacleMap(len(names))
 
-            def call(target, cfg, quiet):
-                a = dict(b.arguments)
+            def call(target, cfg, quiet, mapping=None):
+                a = dict(b.arguments if mapping is None else mapping)
                 a['config'], a['_into'] = cfg, target
                 if quiet and 'verbose' in a:
                     a['verbose'] = False
                 return fn(**a)
-            out = call(area.outside(real, fcfg), area.outside_config(config), False)
-            for i in range(len(area.regions)):
-                call(area.inside(real, fcfg, i, other=GridObstacleMap(len(names))),
-                     area.region_config(config, i), True)
+            pairwise = _pairwise_regions(area)
+            split = _split_stamp_copper(area, b) if pairwise else None
+            if split is None:
+                out = call(area.outside(real, fcfg), area.outside_config(config), False)
+                for i in range(len(area.regions)):
+                    call(area.inside(real, fcfg, i, other=GridObstacleMap(len(names))),
+                         area.region_config(config, i), True)
+            else:
+                rest, groups = split
+                out = call(area.outside(real, fcfg), area.outside_config(config),
+                           False, rest)
+                for i in range(len(area.regions)):
+                    call(area.inside(real, fcfg, i, other=GridObstacleMap(len(names))),
+                         area.region_config(config, i), True, rest)
+                for i, mapping in groups.items():
+                    call(area.outside(real, fcfg), area.region_config(config, i),
+                         True, mapping)
+                    for j in range(len(area.regions)):
+                        call(area.inside(real, fcfg, j, other=GridObstacleMap(len(names))),
+                             area.region_config(config, j), True, mapping)
             if via_band:
                 band = area.via_band_cells(config.grid_step)
                 if len(band):
@@ -1801,7 +1946,8 @@ def _merge_courtyards(regions, rules):
         if not r.courtyard:
             out.append([r])
             continue
-        key = (r.layers, r.value, r.width, r.min_width, round(r.ring, 9), r.width_ring)
+        key = (r.layers, r.value, r.width, r.min_width, round(r.ring, 9), r.width_ring,
+               bool(getattr(r, 'pairwise', False)))
         run = groups.get(key)
         if run is not None:
             mine = set().union(*(own_orders(m) for m in run + [r]))
@@ -1827,6 +1973,7 @@ def _merge_courtyards(regions, rules):
                                default=None)
         m.names = tuple(n for r in run for n in r.names)
         m.parts = tuple(p for r in run for p in r.parts)
+        m.pairwise = bool(getattr(first, 'pairwise', False))
         merged.append(m)
     return merged
 
@@ -1882,6 +2029,10 @@ def derive(rules, pcb_data, config) -> Optional[AreaClearance]:
                         r.name, aname, None, poly, layers, 0.0, courtyard=is_courtyard)
                 if kind == 'clearance':
                     reg.value, reg.order = value, r.order
+                    if is_courtyard:
+                        from design_rules import courtyard_pairwise
+                        if courtyard_pairwise(getattr(r, 'courtyard_condition', None)):
+                            reg.pairwise = True
                 else:
                     reg.width, reg.width_order = value, r.order
                     # the rule's MINIMUM, where a width the run draws is below
@@ -2564,3 +2715,312 @@ def install(config, pcb_data) -> None:
         if not area.regions:
             area = None
     config.area_clearance = area
+
+
+def _ast_netclasses(node, out):
+    """Net-class names an AST compares with ``A.NetClass == '...'``."""
+    if not isinstance(node, tuple) or not node:
+        return
+    if (node[0] == 'cmp' and node[1] == '=='
+            and isinstance(node[2], tuple) and node[2][:2] == ('prop', 'A')
+            and len(node[2]) > 2 and node[2][2] == 'netclass'
+            and isinstance(node[3], tuple) and node[3][0] == 'lit'):
+        out.add(str(node[3][1]))
+        return
+    for child in node[1:]:
+        _ast_netclasses(child, out)
+
+
+def _ast_courtyards(node, out, negated=False, want_negated=True):
+    """Courtyard patterns on A. ``want_negated`` selects ``!intersects``."""
+    if not isinstance(node, tuple) or not node:
+        return
+    if node[0] == 'not':
+        _ast_courtyards(node[1], out, not negated, want_negated)
+        return
+    if (node[0] == 'courtyard' and node[1] == 'A'
+            and bool(negated) == bool(want_negated)):
+        out.add((node[3], node[2]))
+        return
+    for child in node[1:]:
+        _ast_courtyards(child, out, negated, want_negated)
+
+
+def _ast_negated_courtyards(node, out, negated=False):
+    """Courtyard patterns under ``!A.intersectsCourtyard(...)``."""
+    _ast_courtyards(node, out, negated, want_negated=True)
+
+
+def inside_courtyard_track_min(config, net_id, layer=None) -> float:
+    """Lowest inside-courtyard track_width min that binds ``net_id``.
+
+    0.0 when no such rule binds the net. This is the neck floor: outside the
+    courtyard the outside rule still holds the design width."""
+    rules = getattr(config, 'rules', None)
+    if rules is None:
+        return 0.0
+    held = getattr(config, '_inside_courtyard_width', None)
+    key_rules = id(rules)
+    if held is None or held[0] != key_rules:
+        held = (key_rules, {})
+        config._inside_courtyard_width = held
+    cache = held[1]
+    key = (net_id, layer)
+    if key in cache:
+        return cache[key]
+    members = set((getattr(rules, 'memberships', None) or {}).get(net_id) or ())
+    copper = list(getattr(config, 'layers', None) or ())
+    best = None
+    for rule in getattr(rules, 'rules', ()) or ():
+        if 'track_width' not in (rule.constraints or {}):
+            continue
+        ast = getattr(rule, 'courtyard_condition', None)
+        if ast is None:
+            continue
+        classes, patterns = set(), set()
+        _ast_netclasses(ast, classes)
+        _ast_courtyards(ast, patterns, want_negated=False)
+        if not classes or not patterns or not (classes & members):
+            continue
+        lo = (rule.constraints.get('track_width') or {}).get('min')
+        if lo is None:
+            continue
+        on = rule.layers_for(copper) if hasattr(rule, 'layers_for') else None
+        layers = copper if on is None else [l for l in copper if l in on]
+        if layer is not None and layer not in layers:
+            continue
+        best = float(lo) if best is None else min(best, float(lo))
+    cache[key] = float(best or 0.0)
+    return cache[key]
+
+
+def outside_courtyard_width(config, pcb_data, net_id) -> Optional[Dict[str, float]]:
+    """``{layer: min width}`` a net-class ``!intersectsCourtyard`` track_width
+    rule holds ``net_id`` to outside those courtyards. None when no such rule
+    binds the net. The inside rule (neck allowed where the copper overlaps a
+    courtyard) is left alone: this floor is only the outside half."""
+    rules = getattr(config, 'rules', None)
+    if rules is None or pcb_data is None:
+        return None
+    held = getattr(config, '_outside_courtyard_width', None)
+    key_rules = id(rules)
+    if held is None or held[0] != key_rules:
+        held = (key_rules, {})
+        config._outside_courtyard_width = held
+    cache = held[1]
+    if net_id in cache:
+        return cache[net_id]
+    members = set((getattr(rules, 'memberships', None) or {}).get(net_id) or ())
+    copper = list(getattr(config, 'layers', None) or ())
+    found = {}
+    for rule in getattr(rules, 'rules', ()) or ():
+        if 'track_width' not in (rule.constraints or {}):
+            continue
+        ast = getattr(rule, 'courtyard_condition', None)
+        if ast is None:
+            continue
+        classes, patterns = set(), set()
+        _ast_netclasses(ast, classes)
+        _ast_negated_courtyards(ast, patterns)
+        if not classes or not patterns or not (classes & members):
+            continue
+        lo = (rule.constraints.get('track_width') or {}).get('min')
+        if lo is None:
+            continue
+        on = rule.layers_for(copper) if hasattr(rule, 'layers_for') else None
+        layers = copper if on is None else [l for l in copper if l in on]
+        for layer in layers:
+            found[layer] = max(found.get(layer, 0.0), float(lo))
+        found.setdefault('_patterns', set()).update(patterns)
+    if not found:
+        cache[net_id] = None
+        return None
+    cache[net_id] = found
+    return found
+
+
+def _courtyard_union(config, pcb_data, patterns):
+    """Union of the courtyards ``patterns`` name, cached on ``config``."""
+    key = tuple(sorted(patterns))
+    held = getattr(config, '_courtyard_width_union', None)
+    if held is not None and held[0] == key:
+        return held[1]
+    rules = getattr(config, 'rules', None)
+    path = (getattr(pcb_data, 'source_path', '') or getattr(rules, 'source', '')
+            or '')
+    union = None
+    try:
+        index = rules.courtyard_index(pcb_data, path or None,
+                                      kinds=('track_width', 'clearance'))
+        if index is not None and index.available:
+            from shapely.ops import unary_union
+            geoms = []
+            for pattern, side in patterns:
+                for _ref, _s, geom in index.outlines(pattern, side):
+                    geoms.append(geom)
+            if geoms:
+                union = unary_union(geoms)
+    except Exception:                                          # noqa: BLE001
+        union = None
+    config._courtyard_width_union = (key, union)
+    return union
+
+
+def _gate_occupancy(obstacles, gx0, gy0, gx1, gy1, layer):
+    """Boolean occupancy of ``is_blocked`` over the board grid window."""
+    nx = gx1 - gx0 + 1
+    ny = gy1 - gy0 + 1
+    occ = np.zeros((nx, ny), dtype=np.bool_)
+    sure = getattr(obstacles, 'rect_surely_free', None)
+    blocked = obstacles.is_blocked
+    tile = 32
+    gx = gx0
+    while gx <= gx1:
+        hx = min(gx + tile - 1, gx1)
+        gy = gy0
+        while gy <= gy1:
+            hy = min(gy + tile - 1, gy1)
+            free = False
+            if sure is not None:
+                try:
+                    free = bool(sure(gx, hx, gy, hy, layer))
+                except Exception:                              # noqa: BLE001
+                    free = False
+            if not free:
+                for cx in range(gx, hx + 1):
+                    ix = cx - gx0
+                    for cy in range(gy, hy + 1):
+                        if blocked(cx, cy, layer):
+                            occ[ix, cy - gy0] = True
+            gy = hy + 1
+        gx = hx + 1
+    return occ
+
+
+def _gate_dilate(occ, margin):
+    """Cells whose Euclidean disc of ``margin`` hits an occupied cell."""
+    radius = float(margin or 0.0)
+    if radius <= 0.0:
+        return occ
+    rc = int(math.ceil(radius))
+    yy, xx = np.ogrid[-rc:rc + 1, -rc:rc + 1]
+    footprint = (xx * xx + yy * yy) <= (radius * radius + 1e-9)
+    try:
+        from scipy.ndimage import binary_dilation
+        return binary_dilation(occ, structure=footprint)
+    except Exception:                                          # noqa: BLE001
+        out = occ.copy()
+        xs, ys = np.nonzero(footprint)
+        xs = xs - rc
+        ys = ys - rc
+        nx, ny = occ.shape
+        for dx, dy in zip(xs.tolist(), ys.tolist()):
+            if dx == 0 and dy == 0:
+                continue
+            src_x0 = max(0, -dx)
+            src_x1 = nx - max(0, dx)
+            src_y0 = max(0, -dy)
+            src_y1 = ny - max(0, dy)
+            dst_x0 = max(0, dx)
+            dst_y0 = max(0, dy)
+            out[dst_x0:dst_x0 + (src_x1 - src_x0),
+                dst_y0:dst_y0 + (src_y1 - src_y0)] |= occ[src_x0:src_x1, src_y0:src_y1]
+        return out
+
+
+def _wide_illegal_mask(obstacles, config, gx0, gy0, gx1, gy1, layer, margin):
+    """Wide-track illegality for one layer, cached while the map is unchanged."""
+    try:
+        stamp = obstacles.get_stats()[0]
+    except Exception:                                          # noqa: BLE001
+        stamp = None
+    key = (id(obstacles), stamp, layer, round(float(margin or 0.0), 6),
+           gx0, gy0, gx1, gy1)
+    held = getattr(config, '_wide_illegal_cache', None)
+    if held is not None and held[0] == key:
+        return held[1], held[2]
+    occ = _gate_occupancy(obstacles, gx0, gy0, gx1, gy1, layer)
+    illegal = _gate_dilate(occ, margin)
+    config._wide_illegal_cache = (key, occ, illegal)
+    return occ, illegal
+
+
+def install_outside_width_gate(obstacles, config, pcb_data, net_id, neck_w,
+                               wide_margin):
+    """Block neck cells where the design width is required and does not fit.
+
+    A neck is allowed only where its copper still overlaps a courtyard (the
+    inside width rule). Outside that halo the outside width must fit.
+    Returns the cell array for `release_outside_width_gate`, or None when no
+    rule binds this net."""
+    spec = outside_courtyard_width(config, pcb_data, net_id)
+    if not spec or obstacles is None or pcb_data is None:
+        return None
+    patterns = spec.get('_patterns') or ()
+    union = _courtyard_union(config, pcb_data, patterns)
+    if union is None:
+        return None
+    step = float(config.grid_step)
+    bounds = getattr(getattr(pcb_data, 'board_info', None), 'board_bounds', None)
+    if not bounds:
+        return None
+    # Halo is the inside-rule neck, not the current ladder rung. A 0.60 mm
+    # rung must not treat copper that no longer overlaps the courtyard as a
+    # legal neck: KiCad binds that copper to the outside minimum.
+    inside_w = inside_courtyard_track_min(config, net_id)
+    halo_w = inside_w if inside_w > 0.0 else float(neck_w)
+    halo = max(halo_w, 0.0) / 2.0
+    try:
+        from shapely import contains_xy
+        neck_zone = union.buffer(halo + 1e-6)
+    except Exception:                                          # noqa: BLE001
+        return None
+    x0, y0, x1, y1 = bounds
+    gx0 = int(math.floor(x0 / step)) - 1
+    gy0 = int(math.floor(y0 / step)) - 1
+    gx1 = int(math.ceil(x1 / step)) + 1
+    gy1 = int(math.ceil(y1 / step)) + 1
+    layers = list(config.layers)
+    parts = []
+    t0 = time.perf_counter()
+    nx = gx1 - gx0 + 1
+    ny = gy1 - gy0 + 1
+    xs = (np.arange(gx0, gx1 + 1, dtype=np.float64) * step)[:, None]
+    ys = (np.arange(gy0, gy1 + 1, dtype=np.float64) * step)[None, :]
+    xx = np.broadcast_to(xs, (nx, ny))
+    yy = np.broadcast_to(ys, (nx, ny))
+    halo_mask = contains_xy(neck_zone, xx, yy)
+    neck_ok = halo_mask
+    for li, layer in enumerate(layers):
+        need = spec.get(layer)
+        if need is None or float(neck_w) >= float(need) - 1e-9:
+            continue
+        margin = wide_margin
+        if isinstance(wide_margin, (list, tuple)):
+            margin = wide_margin[li] if li < len(wide_margin) else 0.0
+        margin = float(margin or 0.0)
+        occ, illegal = _wide_illegal_mask(
+            obstacles, config, gx0, gy0, gx1, gy1, li, margin)
+        stamp = (~occ) & illegal & (~neck_ok)
+        ix, iy = np.nonzero(stamp)
+        if len(ix):
+            parts.append(np.column_stack((
+                ix.astype(np.int32) + gx0,
+                iy.astype(np.int32) + gy0,
+                np.full(ix.shape, li, dtype=np.int32))))
+    arr = (np.vstack(parts) if parts
+           else np.zeros((0, 3), dtype=np.int32))
+    elapsed = time.perf_counter() - t0
+    if elapsed >= 0.5 or len(arr):
+        print(f"  outside-width gate: {len(arr)} cell(s) in {elapsed:.2f}s")
+    if not len(arr):
+        return arr
+    obstacles.add_blocked_cells_batch(arr)
+    return arr
+
+
+def release_outside_width_gate(obstacles, cells) -> None:
+    """Drop the cells `install_outside_width_gate` added."""
+    if obstacles is None or cells is None or len(cells) == 0:
+        return
+    obstacles.remove_blocked_cells_batch(cells)

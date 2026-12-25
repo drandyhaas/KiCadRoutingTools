@@ -1120,11 +1120,20 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('board', help='the board; the parts it locks stay put')
     ap.add_argument('out', help='the placed board to write')
-    ap.add_argument('--groups', required=True, help='the groups file (check_groups.py)')
-    ap.add_argument('--intent', required=True,
+    ap.add_argument('--groups', default=None,
+                    help='the groups file (check_groups.py). Omitted: no groups, '
+                         'the netlist alone, and no groups file is written')
+    ap.add_argument('--intent', default=None,
                     help='the emitted intent (check_floorplan --emit-intent): its '
                          'proximity claims, keep-outs, zones, declared faces and decap '
-                         'limits')
+                         'limits. Omitted: an empty intent held in memory, and no '
+                         'intent file is written')
+    ap.add_argument('--thermal-bottom', action='store_true',
+                    help='lowest copper layer of the stack stays free of '
+                         'components (default off)')
+    ap.add_argument('--rf-surrogate', action='store_true',
+                    help='score moves of parts on an RF net with the published '
+                         'model; refuse to run if the model cannot load')
     ap.add_argument('--crossing-weight', type=float, default=2.0,
                     help='mm of wire one airwire crossing costs (default 2)')
     ap.add_argument('--claim-weight', type=float, default=1.0,
@@ -1360,6 +1369,9 @@ def main(argv=None):
             print(f"place_simple: --legalise-only {why}. Nothing was written.",
                   file=sys.stderr)
             return 2
+    if a.preview and (not a.groups or not a.intent):
+        print("place_simple: --preview needs --groups and --intent", file=sys.stderr)
+        return 2
     if a.preview:
         if (a.seeds or '{seed}' in a.out or a.scattered is not None
                 or a.clustered is not None or a.anchored is not None):
@@ -1406,7 +1418,7 @@ def main(argv=None):
         print(f"place_simple: --clustered-seeds {a.clustered_seeds!r} or --anchored-seeds "
               f"{a.anchored_seeds!r} is not a list like 0-3 or 0,1,2,3", file=sys.stderr)
         return 2
-    if not a.plan_checked:
+    if not a.plan_checked and a.groups and a.intent:
         try:
             groups_doc = json.load(open(a.groups, encoding='utf-8'))
         except (OSError, ValueError):
@@ -1428,13 +1440,28 @@ def main(argv=None):
     from placement.portfolio import copy_siblings
     from placement.writer import SideFlipUnsupported, write_placed_output
     try:
-        doc = load_groups(a.groups)
-        base = json.load(open(a.intent, encoding='utf-8'))
-        intent = floorplan.load_intent(a.intent)
+        if a.groups:
+            doc = load_groups(a.groups)
+        else:
+            doc = {'groups': []}
+        if a.intent:
+            base = json.load(open(a.intent, encoding='utf-8'))
+            intent = floorplan.load_intent(a.intent)
+        else:
+            base = {'schema': 1, 'kind': 'floorplan-intent', 'units': 'mm'}
+            intent = floorplan.intent_from_dict(base)
         pcb = parse_kicad_pcb(a.board)
     except (GroupsError, OSError, ValueError) as ex:
         print(f"place_simple: {ex}", file=sys.stderr)
         return 2
+    rf_session = None
+    if a.rf_surrogate:
+        from rf_score import ScoreSession, require_model
+        try:
+            rf_session = ScoreSession(require_model())
+        except Exception as ex:
+            print(f"place_simple: RF model could not load: {ex}", file=sys.stderr)
+            return 2
     first, twice = {}, {}
     for g in doc['groups']:
         for r in g['refs']:
@@ -1460,6 +1487,27 @@ def main(argv=None):
     # ... and every part the intent seats at a declared pose goes there and
     # stays (`fixed_poses[]`: the mechanical facts the brief compiles)
     fixed, flips = floorplan.declared_moves(intent, sides, pcb)
+    if getattr(a, 'thermal_bottom', False):
+        import sys as _sys
+        _router = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_router')
+        if _router not in _sys.path:
+            _sys.path.insert(0, _router)
+        from thermal_bottom import thermal_layer, top_layer
+        _therm = thermal_layer(pcb)
+        _top = top_layer(pcb)
+        if _therm and _top and _therm != _top:
+            _have = {f['reference'] for f in flips}
+            _moved = []
+            for _ref, _fp in pcb.footprints.items():
+                if _fp.locked or _ref in _have or _fp.layer != _therm:
+                    continue
+                flips.append({'reference': _ref, 'new_x': _fp.x, 'new_y': _fp.y,
+                              'new_rotation': float(_fp.rotation or 0.0),
+                              'new_side': 'F'})
+                _moved.append(_ref)
+            if _moved:
+                print(f"place_simple: thermal bottom {_therm}: moved "
+                      f"{', '.join(sorted(_moved))} to the top copper layer")
     locked = sorted({f['reference'] for f in flips} & extract_locked_refs(a.board))
     if locked:
         print(f"place_simple: {', '.join(locked)} locked in the board on a face or at a "
@@ -1532,6 +1580,15 @@ def main(argv=None):
     from placement import simple_anneal
     from placement.simple import legal
     state, model, movable, notes = build(pcb, src, doc, base, a, intent, blocks, set(fixed))
+    if rf_session is not None:
+        from rf_score import rf_nets_on_board
+        model.attach_rf(rf_session, rf_nets_on_board(pcb, src))
+
+    def _attach_rf(mdl, board_pcb, board_path):
+        if rf_session is None:
+            return
+        from rf_score import rf_nets_on_board
+        mdl.attach_rf(rf_session, rf_nets_on_board(board_pcb, board_path))
     # a part the board writer cannot move is said now, not after every seed
     # has annealed and the write refuses it (#1927)
     from placement.writer import move_refusals
@@ -1549,6 +1606,8 @@ def main(argv=None):
     # anneal, below)
     from placement import faces
     flip_ok, face_notes = faces.flippable_refs(doc, movable, sides, intent.assembly_sides())
+    if getattr(a, 'thermal_bottom', False):
+        flip_ok = set()
     for r, why in sorted(faces.flip_refusals(src, flip_ok).items() if flip_ok else ()):
         face_notes.append(f"{r} is flippable but stays: {why}")
         flip_ok.discard(r)
@@ -1736,6 +1795,7 @@ def main(argv=None):
                   f"the board draws (#1300)")
             st2, mdl2, _m2, _n2 = build(pcb, src, doc, base, a, intent, blocks,
                                         set(fixed), estimate_skip=skip)
+            _attach_rf(mdl2, pcb, src)
             kept2, k2 = runs(st2, mdl2, 'fallback')
             if len(kept2[0]) < len(kept[0]):
                 state, model, kept, k, fallback = st2, mdl2, kept2, k2, sorted(skip)
@@ -1781,6 +1841,7 @@ def main(argv=None):
             pcb2 = parse_kicad_pcb(src2)
             blocks2, _problems = floorplan.resolve_blocks(intent, pcb2, sources)
             st2, mdl2, _m2, _n2 = build(pcb2, src2, doc, base, a, intent, blocks2, set(fixed))
+            _attach_rf(mdl2, pcb2, src2)
             kept2, k2 = runs(st2, mdl2, 'face')
             kept2 = settle(st2, mdl2, kept2)
             after = outcome(st2, mdl2, kept2)
@@ -1983,11 +2044,17 @@ def main(argv=None):
         shutil.rmtree(tmp, ignore_errors=True)
     # the placed board's floorplan, graded as the judge grades it (#1296):
     # report only, the exit code and the placement are untouched
-    fp = _floorplan(a.out, a.intent)
-    print(f"  floorplan: {_fp_text(fp) or 'no error'} (check_floorplan --intent)")
-    # and its assembly, against the board it was placed from: report only
-    asm = _assembly(a.out, a.board, a.intent)
-    print(f"  assembly: {_asm_text(asm) or 'buildable'} (check_assembly --baseline)")
+    if a.intent:
+        fp = _floorplan(a.out, a.intent)
+        print(f"  floorplan: {_fp_text(fp) or 'no error'} (check_floorplan --intent)")
+        # and its assembly, against the board it was placed from: report only
+        asm = _assembly(a.out, a.board, a.intent)
+        print(f"  assembly: {_asm_text(asm) or 'buildable'} (check_assembly --baseline)")
+    else:
+        fp = {'errors': None, 'reason': 'no intent'}
+        asm = {'blocking': None, 'reason': 'no intent'}
+    if rf_session is not None:
+        rf_session.print_summary()
     # the parts the placement stood on the far face of a ball grid, under its
     # ball field (#1425): the rows a fan-out escapes through are the ones to
     # count. Report only.

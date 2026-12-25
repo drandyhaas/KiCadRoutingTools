@@ -375,6 +375,24 @@ class PlacementTab(wx.Panel):
         # No combo population here: __init__ calls _refresh_cli_status() once
         # AFTER _create_ui, like the Routing tab.
 
+        self.thermal_bottom = wx.CheckBox(
+            self, label="Thermal bottom layer (--thermal-bottom)")
+        self.thermal_bottom.SetValue(False)
+        self.thermal_bottom.SetToolTip(
+            "Lowest copper layer of the stack stays free of components.")
+        ctrl_sizer.Add(self.thermal_bottom, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
+        self.rf_surrogate = wx.CheckBox(
+            self, label="RF surrogate model (--rf-surrogate)")
+        self.rf_surrogate.SetValue(False)
+        self.rf_surrogate.SetToolTip(
+            "Pass --rf-surrogate to place_simple.py, and to route_rf.py / "
+            "autoroute.py / suggest_rf_cans.py when those steps run. The "
+            "published v22_comp model scores live footprint placement, "
+            "rotation, and RF copper paths. A model that cannot load is an "
+            "error. Off (default) is prior placement and routing.")
+        ctrl_sizer.Add(self.rf_surrogate, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
         ctrl_sizer.Add(wx.StaticText(self, label="Extra instructions:"), 0,
                        wx.LEFT | wx.RIGHT | wx.TOP, 5)
         self.extra_instructions = wx.TextCtrl(
@@ -603,7 +621,15 @@ class PlacementTab(wx.Panel):
         self._set_outputs()
         prompt = build_placement_prompt(
             self.backend, workdir, staged, mode,
-            extra=self.extra_instructions.GetValue())
+            extra=((self.extra_instructions.GetValue() or '')
+                   + ('\nPass --thermal-bottom to place_simple.py and the routing tools.'
+                      if self.thermal_bottom.GetValue() else '')
+                   + ('\nPass --rf-surrogate to place_simple.py, and to '
+                      'route_rf.py, autoroute.py, and suggest_rf_cans.py when '
+                      'those steps run. Scoring uses the published v22_comp '
+                      'model: live footprint placement, rotation, and RF '
+                      'copper paths. A model that cannot load is an error.'
+                      if self.rf_surrogate.GetValue() else '')))
 
         model = self.get_model_value()
         effort = self.get_effort_value()

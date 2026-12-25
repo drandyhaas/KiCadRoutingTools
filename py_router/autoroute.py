@@ -2493,7 +2493,8 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '--plane-layers', *[l for _, l in a['planes']],
             *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),
-            *(['--escalation', 'board'] if a.get('board_rules') else [])], 'planes')
+            *(['--escalation', 'board'] if a.get('board_rules') else []),
+            *(['--thermal-bottom'] if a.get('thermal_bottom') else [])], 'planes')
         ch.accept(out)
 
     # 2a. the buses, whole, before any other fanout
@@ -2656,7 +2657,13 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             '{IN}', '{OUT}',
             '--clearance', str(a['clearance']),
             '--via-size', str(a['via']), '--via-drill', str(a['drill']),
-            '--grid-step', str(a['grid'])], 'rf')
+            '--grid-step', str(a['grid'])]
+            + (['--rf-surrogate', '--rf-variants', str(a.get('rf_variants') or 8)]
+               if a.get('rf_surrogate') else [])
+            + [tok for name, hz in (a.get('rf_explicit') or ())
+               for tok in ('--rf-net', f'{name}={hz:g}')]
+            + (['--thermal-bottom'] if a.get('thermal_bottom') else []),
+            'rf')
         if out:
             ch.accept(out)
             ch.decide('rf', True,
@@ -2685,7 +2692,8 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
             *_rules_args(a),
             '--via-size', str(a['via']), '--via-drill', str(a['drill']),
             '--layers', *L, '--layer-costs', *costs,
-            '--grid-step', str(a['grid'])], 'diffpairs')
+            '--grid-step', str(a['grid'])]
+            + (['--thermal-bottom'] if a.get('thermal_bottom') else []), 'diffpairs')
         pair_in = ch.cur
         ch.accept(out)
         if out:
@@ -3059,6 +3067,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
              '--track-width', str(r['track']),
              '--via-size', str(a['via']), '--via-drill', str(a['drill']),
              '--grid-step', str(a['grid'])]
+        if a.get('thermal_bottom'):
+            b.append('--thermal-bottom')
         if a.get('board_rules'):
             # the board's own rules: --track-width sizes the Default class,
             # every other class routes at its own width, and a power net of
@@ -3368,6 +3378,17 @@ def main():
                          '--no-bus-step leaves every array to the fanouts (default: '
                          + ('on' if routing_defaults.BUS_STEP else 'off')
                          + ', routing_defaults.BUS_STEP)')
+    ap.add_argument('--thermal-bottom', action='store_true',
+                    help='lowest copper layer of the stack is a solid GND plane '
+                         'with no tracks and no components (default off)')
+    ap.add_argument('--rf-surrogate', action='store_true',
+                    help='pass --rf-surrogate to the RF route step')
+    ap.add_argument('--rf-variants', type=int, default=8,
+                    help='RF route variants when --rf-surrogate is on (default 8)')
+    ap.add_argument('--rf-net', action='append', default=[],
+                    help='RF net and frequency for the RF step, NAME=FREQ')
+    ap.add_argument('--rf-freq', default=None,
+                    help='frequency for every --rf-net that does not name its own')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '
                          'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
@@ -3389,6 +3410,18 @@ def main():
                 keep_placement=args.keep_placement, bus_step=args.bus_step)
     if args.net_priority:
         a['net_priority'] = list(args.net_priority)
+    a['rf_surrogate'] = bool(args.rf_surrogate)
+    a['thermal_bottom'] = bool(args.thermal_bottom)
+    a['rf_variants'] = int(args.rf_variants)
+    if args.rf_net or args.rf_freq:
+        from route_rf import _parse_rf_cli
+        try:
+            explicit = _parse_rf_cli(args.rf_net, args.rf_freq) or []
+        except ValueError as e:
+            ap.error(str(e))
+        a['rf_explicit'] = explicit
+        names = [n for n, _hz in explicit]
+        a['rf_nets'] = list(dict.fromkeys(list(a.get('rf_nets') or []) + names))
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
     plan = plan_steps(a, finish=args.finish, effort_factor=args.effort_factor,
                       keep_placement=args.keep_placement)

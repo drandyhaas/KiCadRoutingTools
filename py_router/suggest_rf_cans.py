@@ -69,6 +69,9 @@ def main(argv=None):
     p.add_argument('--dry-run', action='store_true',
                    help='Print the suggestion; write nothing')
     p.add_argument('--json-out', default=None, help='Write summary JSON')
+    p.add_argument('--rf-surrogate', action='store_true',
+                   help='choose among legal RF seats with the published model; '
+                        'refuse to run if the model cannot load')
     args = p.parse_args(argv)
 
     if args.place and not args.output and not args.dry_run:
@@ -106,6 +109,7 @@ def main(argv=None):
             dry_run=args.dry_run or not args.output,
             progress=_seat_progress,
             sheet_can_membership=sheet_mode,
+            rf_surrogate=bool(args.rf_surrogate),
         )
     else:
         sug = suggest_cans(

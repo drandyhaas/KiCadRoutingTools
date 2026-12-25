@@ -206,6 +206,32 @@ class AutorouteOptionsPanel(wx.Panel):
             "fanned out (--no-bus-step).")
         grid.Add(self.bus_step, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
+        self.thermal_bottom = wx.CheckBox(self, label="Thermal bottom layer (--thermal-bottom)")
+        self.thermal_bottom.SetValue(False)
+        self.thermal_bottom.SetToolTip(
+            "Lowest copper layer of the stack is one solid GND plane. "
+            "No tracks and no components on that layer.")
+        grid.Add(self.thermal_bottom, 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.AddSpacer(0)
+        self.rf_surrogate = wx.CheckBox(
+            self, label="RF surrogate model (--rf-surrogate)")
+        self.rf_surrogate.SetValue(False)
+        self.rf_surrogate.SetToolTip(
+            "Pass --rf-surrogate to the RF route step: load the published "
+            "v22_comp model (placement, rotation, and RF copper path) and "
+            "keep the best scored legal variant. A model that cannot load "
+            "is an error. Off (default) is prior RF routing.")
+        self.rf_surrogate.Bind(wx.EVT_CHECKBOX, self._on_rf_surrogate)
+        grid.Add(self.rf_surrogate, 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.AddSpacer(0)
+        grid.Add(wx.StaticText(self, label="RF variants (--rf-variants):"), 0,
+                 wx.ALIGN_CENTER_VERTICAL)
+        self.rf_variants = wx.SpinCtrl(self, min=1, max=32, initial=8, size=(80, -1))
+        self.rf_variants.SetValue(8)
+        self.rf_variants.SetToolTip(
+            "RF route variants when --rf-surrogate is on (default 8).")
+        self.rf_variants.Enable(False)
+        grid.Add(self.rf_variants, 0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")
         self.write_fill.SetToolTip(
             "Write the shipped board with its zones filled by KiCad's own filler, so "
@@ -231,6 +257,9 @@ class AutorouteOptionsPanel(wx.Panel):
                 'keep_placement': self.keep_placement.GetValue(),
                 'bus_step': self.bus_step.GetValue(),
                 'write_fill': self.write_fill.GetValue(),
+                'thermal_bottom': self.thermal_bottom.GetValue(),
+                'rf_surrogate': self.rf_surrogate.GetValue(),
+                'rf_variants': int(self.rf_variants.GetValue()),
                 'net_priority': self.net_priority.GetValue().strip()}
 
     def set_config(self, cfg):
@@ -242,11 +271,14 @@ class AutorouteOptionsPanel(wx.Panel):
             if 'plane_layer_cost' in cfg:
                 self.plane_layer_cost.SetValue(float(cfg['plane_layer_cost']))
             for key in ('board_rules', 'floor_first', 'keep_placement', 'bus_step',
-                        'write_fill'):
+                        'write_fill', 'thermal_bottom', 'rf_surrogate'):
                 if key in cfg:
                     getattr(self, key).SetValue(bool(cfg[key]))
+            if 'rf_variants' in cfg:
+                self.rf_variants.SetValue(max(1, int(cfg['rf_variants'])))
             if 'net_priority' in cfg:
                 self.net_priority.SetValue(str(cfg['net_priority'] or ''))
+            self._refresh_rf_variants_enabled()
         except (TypeError, ValueError):
             pass  # a malformed saved dict must not break dialog restore
 
@@ -256,7 +288,9 @@ class AutorouteOptionsPanel(wx.Panel):
                          'board_rules': False, 'floor_first': False,
                          'keep_placement': False,
                          'bus_step': DEFAULT_BUS_STEP,
-                         'write_fill': False, 'net_priority': ''})
+                         'write_fill': False, 'thermal_bottom': False,
+                         'rf_surrogate': False, 'rf_variants': 8,
+                         'net_priority': ''})
 
     def cli_args(self):
         """The options as autoroute.py arguments; raises ValueError for one the
@@ -271,9 +305,13 @@ class AutorouteOptionsPanel(wx.Panel):
         if cfg.get('board_rules') and cfg.get('floor_first'):
             raise ValueError("Board's own rules and Start at the fab floor pick "
                              "different starting sizes (the CLI refuses both).")
-        for key in ('board_rules', 'floor_first', 'keep_placement', 'write_fill'):
+        for key in ('board_rules', 'floor_first', 'keep_placement', 'write_fill',
+                    'thermal_bottom'):
             if cfg.get(key):
                 args.append('--' + key.replace('_', '-'))
+        if cfg.get('rf_surrogate'):
+            args.append('--rf-surrogate')
+            args += ['--rf-variants', str(int(cfg.get('rf_variants') or 8))]
         # (said only where it differs from the CLI's default, both read from
         # routing_defaults.BUS_STEP)
         if bool(cfg.get('bus_step', DEFAULT_BUS_STEP)) != DEFAULT_BUS_STEP:
@@ -284,6 +322,15 @@ class AutorouteOptionsPanel(wx.Panel):
             parse_net_priorities(specs)      # ValueError: the CLI would refuse it
             args += ['--net-priority', *specs]
         return args
+
+    def _on_rf_surrogate(self, event):
+        self._refresh_rf_variants_enabled()
+
+    def _refresh_rf_variants_enabled(self):
+        try:
+            self.rf_variants.Enable(bool(self.rf_surrogate.GetValue()))
+        except Exception:
+            pass
 
 
 class AutorouteTab(wx.Panel):
