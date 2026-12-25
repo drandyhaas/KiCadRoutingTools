@@ -15,7 +15,8 @@ KiCad's reports are written out here in its own form, so no KiCad is needed.
 3. a KiCad too old to list such tracks: counted all the same, and no disagreement; KiCad's row for something check_drc does
    not grade (a part moved into the area): KICAD-ONLY;
 4. the given board's rows are taken off kind by kind: a pad's edge row is not used up by the row of the track laid to it;
-5. every kind that is not counted is named, less the given board's: KiCad's other errors, sizes, a kind cut off at its limit;
+5. every kind that is not counted is named, less the given board's: KiCad's other errors, sizes, a kind cut off at its limit
+   (and there the rows that may be the given board's or the run's);
 6. an arm's row carries all of it, and its real count is the same with and without KiCad.
 """
 import contextlib
@@ -150,6 +151,16 @@ def main():
         d = grade(clean, given, {'clean.kicad_pcb': [row('hole_to_hole', [f'Via [N{i}] on F.Cu - B.Cu'], (i, 1)) for i in range(199)]})
         check('5. ...and a kind KiCad cuts off at its limit', d['kicad_capped'] == ['hole_to_hole'], said(d, 'kicad_capped'))
         d = grade(clean, given, {})
+        full = [row('shorting_items', [f'Segment [<no net>] of J{i} on F.Cu', f'PTH pad 1 [N{i}] of J{i}'], (i, 2)) for i in range(400)]
+        d = grade(clean, given, {'given.kicad_pcb': full[:199] + mask[:1], 'clean.kicad_pcb': full[150:349] + [edge]})
+        check('5. ...where the given board is at the limit already, a row left over is named and not counted; other kinds are',
+              d['kicad_uncompared'] == {'shorting_items': 150} and [v['type'] for v in d['kicad_only_items']] == ['copper_edge_clearance']
+              and d['kicad'] == 1, said(d, 'kicad_uncompared', 'kicad', 'kicad_only'))
+        near = [dict(v, type='clearance') for v in full[199:]]
+        d = grade(clean, given, {'given.kicad_pcb': full[:199] + near, 'clean.kicad_pcb': near[:50] + full[:199] + near[50:]})
+        d2 = grade(clean, given, {'given.kicad_pcb': [full[0]], 'clean.kicad_pcb': [near[0], dict(full[0], type='clearance')]})
+        check('5. ...a short KiCad lists as a clearance on the other board is the same row',
+              (d['kicad'], d['kicad_uncompared'], d2['kicad']) == (0, {}, 1), str((d['kicad'], d['kicad_uncompared'], d2['kicad'])))
         lap = [row('courtyards_overlap', [f'Footprint C{i}', 'Footprint U1'], (i, 1), 'warning') for i in (1, 2, 3)]
         d = grade(clean, given, {'given.kicad_pcb': lap[:1], 'clean.kicad_pcb': lap})
         check('5. ...and parts moved onto each other', d['courtyards_new'] == 2 and 'courtyards_overlap=2' in kdc.left_out_line(d),
@@ -173,7 +184,8 @@ def main():
         check('6. an arm\'s row: the track is in its real count and named', (r['drc_real'], r['drc_keepout']) == (1, 1),
               str({k: r.get(k) for k in ('drc', 'drc_real', 'drc_keepout')}))
         check('6. ...beside what is left out', set(r['left_out']) == {
-            'kicad', 'check_drc', 'fingers', 'courtyards_overlap', 'starved_thermal', 'track_dangling', 'kicad_capped'},
+            'kicad', 'check_drc', 'fingers', 'courtyards_overlap', 'starved_thermal', 'track_dangling', 'kicad_capped',
+            'kicad_uncompared'},
               str(r.get('left_out')))
         check('6. ...the same real count without KiCad', (r0['drc_real'], r1['drc_real']) == (1, 0),
               str((r0.get('drc_real'), r1.get('drc_real'))))

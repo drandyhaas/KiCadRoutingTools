@@ -42,7 +42,9 @@ one (`left_out_line` prints it):
   * what check_drc accepts and names: a part's own copper, a net tie, two pads
     of one part, an edge the board means.
   * what KiCad does not list: a kind at its limit (199 rows, 499 for
-    clearance) is cut off there, `kicad_capped`; a kind beside the counted ones
+    clearance) is cut off there, `kicad_capped`; where the --baseline board is
+    at it already, a row KiCad alone reports may be the baseline's or the run's
+    and is counted apart, `kicad_uncompared`; a kind beside the counted ones
     that the board's own project switches off; KiCad's warnings; silkscreen
     (switched off here, it took minutes); `unconnected_items`, check_connected's
     job.
@@ -1149,14 +1151,14 @@ def _subtract_baseline(items, base_items):
     if not base_items:
         return items, 0
     gone = set()
-    for kind in {v["type"] for v in base_items}:
-        left = [v for v in items if v["type"] == kind]
+    for kind in {_kind(v["type"]) for v in base_items}:
+        left = [v for v in items if _kind(v["type"]) == kind]
         twins = {}
         for v in left:
             twins.setdefault(_same_row_key(v), []).append(v)
         rest = []
         for bv in base_items:
-            if bv["type"] != kind:
+            if _kind(bv["type"]) != kind:
                 continue
             same = twins.get(_same_row_key(bv))
             if same:
@@ -1173,6 +1175,12 @@ def _subtract_baseline(items, base_items):
                 pool[v["nets"]] -= 1
                 gone.add(id(v))
     return [v for v in items if id(v) not in gone], len(gone)
+
+
+def _kind(t):
+    """KiCad lists two pieces that touch as a short, and as a clearance once its
+    list of shorts is full: one kind."""
+    return "clearance" if t == "shorting_items" else t
 
 
 def _same_row_key(v):
@@ -1306,7 +1314,7 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     except Exception as e:  # noqa: BLE001 -- reporting channel, not a gate
         courtyard = {"error": str(e)[:150], "kicad": len(court_items)}
     pre = web_pre = thermal_pre = dangling_pre = 0
-    court_new = court_items
+    court_new, base_capped = court_items, set()
     if baseline and os.path.exists(baseline):
         # #2107: the baseline is graded at the FINAL's edge rule, so an input
         # pad between the input's rule and the one the route step recorded
@@ -1318,7 +1326,8 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
         if not berr:
             ungraded, _ug_pre = _subtract_baseline(ungraded,
                                                    LAST_REPORT.get("ungraded") or [])
-            capped |= set(LAST_REPORT.get("capped") or ())
+            base_capped = set(LAST_REPORT.get("capped") or ())
+            capped |= base_capped
             court_new, _c_pre = _subtract_baseline(
                 court_items, [v for v in base_items or []
                               if v["type"] in KICAD_COURTYARD_TYPES])
@@ -1473,6 +1482,15 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
                "fingers": len(fingers)}
     kicad, cd = kicad + ko_kicad, cd + ko_cd
     kicad_only, cd_only = kicad_only + ko_kicad_only, cd_only + ko_cd_only
+    # A kind the baseline has up to KiCad's limit: which of its rows are listed
+    # differs from board to board, so one without its twin there tells nothing
+    # (104 on a board whose part's own copper alone fills the list).
+    base_capped = {_kind(t) for t in base_capped}
+    uncompared = [v for v in kicad_only if _kind(v["type"]) in base_capped]
+    ungraded_cut = [v for v in ungraded if v["type"] in base_capped]
+    _cut = {id(v) for v in uncompared + ungraded_cut}
+    kicad, kicad_only, ungraded = ([v for v in its if id(v) not in _cut]
+                                   for its in (kicad, kicad_only, ungraded))
     n_matched = len(matched) + edge_reconciled + len(ko_matched)
     # NET-PAIR agreement: the engines report at different granularities
     # (check_drc: one violation per offending segment; kicad: grouped item
@@ -1558,6 +1576,7 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
             # the kinds KiCad listed up to its limit on either board: for them
             # its rows are neither all, nor surely the same on both
             "kicad_capped": sorted(capped),
+            "kicad_uncompared": _counts(uncompared + ungraded_cut),
             "kicad_only_items": kicad_only, "checkdrc_only_items": cd_only}
 
 
@@ -1580,6 +1599,8 @@ def left_out_line(data):
         parts.append(f"check_drc edge-connector fingers={ko['fingers']}")
     if data.get("kicad_capped"):
         parts.append("KiCad stops listing at its limit: " + ", ".join(data["kicad_capped"]))
+    parts += [f"KiCad {t}={n}, perhaps the input's (its list is cut off there)"
+              for t, n in (data.get("kicad_uncompared") or {}).items()]
     return "NOT COUNTED ABOVE (new since the input): " + "; ".join(parts) if parts else ""
 
 
@@ -1594,7 +1615,8 @@ _SUMMARY_KEYS = ("board", "kicad", "kicad_preexisting", "check_drc",
                  "kicad_connection_width", "connection_width_min",
                  "kicad_starved_thermal", "kicad_track_dangling",
                  "courtyard", "via_in_paste", "keepout",
-                 "kicad_unclassified_new", "checkdrc_left_out", "kicad_capped")
+                 "kicad_unclassified_new", "checkdrc_left_out", "kicad_capped",
+                 "kicad_uncompared")
 
 
 def compare_board(board: str, label: str = None, clearance: float = None,

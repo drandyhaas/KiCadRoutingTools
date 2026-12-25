@@ -474,7 +474,8 @@ def _kicad_grade(pcb, clearance, baseline=None):
                     "courtyards_overlap": data.get("courtyards_new", 0),
                     "starved_thermal": data.get("kicad_starved_thermal", 0),
                     "track_dangling": data.get("kicad_track_dangling", 0),
-                    "kicad_capped": data.get("kicad_capped") or []}}
+                    "kicad_capped": data.get("kicad_capped") or [],
+                    "kicad_uncompared": data.get("kicad_uncompared") or {}}}
     except Exception:
         return _none
 
