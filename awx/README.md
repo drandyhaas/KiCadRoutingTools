@@ -399,13 +399,13 @@ Each bus's process ends its own log (in its group's directory under
 several) with its grade:
 
 ```
-BUS U1->U2 K=.. round=.. lanes=../.. vias=.. copper=..mm connected=0|1 drc=N secs=.. | on the board: ... walled=.. secs=..
+BUS U1->U2 K=.. round=.. lanes=../.. vias=.. copper=..mm connected=0|1 drc=N secs=.. | on the board: ... secs=..
 ```
 
 and the step's own log grades the board each group hands on (`board_grade`:
 the group's ends left N open, its DRC, N walled on the board).
 
-`walled=` counts the arrays' other balls the step walled in (#1348): reachable
+Walled are the arrays' other balls the step walled in (#1348): reachable
 on the board as it came, and from nowhere once the locked lanes are laid, at
 the finest a later step draws (`_cage_rung`: the fab ladder's last via and
 clearance, and the track route.py's last retry ends at, the fab floor of the

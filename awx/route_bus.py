@@ -47,7 +47,8 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
    board no worse than it came (check_drc, each board at its own project's floor; the rows of the board's .kicad_dru
    length and skew rules are named, not counted -- the bus is laid untuned, #1363). The arrays' other balls the step
    WALLED IN -- reachable on the board as it came, and from nowhere past the locked lanes at the finest
-   a later step draws -- are named (walled_grade: the BUS line's walled=, the summary's 'walled'); each such net ships open.
+   a later step draws -- are named on the board the group's buses make together (board_grade: walled_grade), not on each
+   bus's own; each such net ships open.
 7. Handed on only clean: OUT is the routed board, its routed nets protected in its project (#521: route.py's rip
    candidacy and the plane finalize leave them alone, as do the nets the board came with protected -- an earlier
    bus's), the open ones left to the chain's A* -- else OUT is the board as it came, and A* routes the whole bus.
@@ -4571,17 +4572,18 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
         summary['others_put_back'] = sorted(put_others)
     v, c = wr.grade_counts(routed_pcb, set(nets))
     planes = plane_grade(pcb, board, routed_pcb, log)
-    walled = walled_grade(board, routed_pcb, [src] + dest.split('+'), names, log)
+    # (what the lanes WALL IN is asked of the board the group's buses make together, right after: board_grade, by every ball of every bus's
+    # parts. Asked here as well, on each bus's own board with its own lanes alone, it decided nothing, and took up to a minute a bus)
     # (drc: the violations the step answers for, 0 clean -- the bus's own and the board's past those it came with)
     n_drc = '?' if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)
     g = (f'BUS {src}->{dest} K={K} {grade.split(" ", 2)[2] if grade else ""} | on the board: vias={v} copper={c}mm '
          f'connected={int(cc == 0)} drc={n_drc} (bus {d_bus}, board {d_out} vs {d_in} in'
          + (f', {length_rows["bus"]} length rows' if length_rows.get('bus') else '') + ') '
          + (f'planes={planes["out"]} vs {planes["in"]} in ' if planes and planes.get('out') is not None else '')
-         + f'walled={len(walled["walled"])} secs={int(time.time() - t0)}')
+         + f'secs={int(time.time() - t0)}')
     summary['drc'] = dict(bus=d_bus, board=d_out, input=d_in)
     bus_events.emit('bus', 'graded', vias=int(v), copper_mm=int(c), connected=cc == 0, drc=n_drc, drc_bus=d_bus,
-                    drc_board=d_out, drc_in=d_in, walled=len(walled['walled']), nets=len(nets))
+                    drc_board=d_out, drc_in=d_in, nets=len(nets))
     if length_rows.get('bus'):
         summary['length_rows'] = dict(bus=length_rows['bus'], board=length_rows.get('board'),
                                       input=length_rows.get('input'))
@@ -4589,7 +4591,6 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
             f'counted (#1363): {os.path.join(work, "drc_bus.log")}')
     if planes:
         summary['planes'] = planes
-    summary['walled'] = walled
     if cc != 0 or d_bus != 0 or None in (d_out, d_in):
         # (a checker that gave NO VERDICT -- a crash: no JSON, no count, no 'FOUND N ISSUES' or 'ALL NETS FULLY
         # CONNECTED!' -- said so, not read as the bus failing its grade)

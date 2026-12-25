@@ -74,7 +74,7 @@ def step_events(t0):
         ev(t0 + 13, 'bus', 'start', group='U1', bus=a, nets=34, k=34),
         ev(t0 + 30, 'lay', 'end', group='U1', bus=a, round=1, laid=True, lanes='34/34', open=0, drc=0, vias=34,
            copper_mm=503),
-        ev(t0 + 31, 'bus', 'graded', group='U1', bus=a, vias=34, copper_mm=503, connected=True, drc=0, walled=0),
+        ev(t0 + 31, 'bus', 'graded', group='U1', bus=a, vias=34, copper_mm=503, connected=True, drc=0),
         ev(t0 + 31, 'bus', 'end', group='U1', bus=a, exit=0, routed=34, refused=0, secs=18),
         ev(t0 + 32, 'bus', 'exit', group='U1', bus=a, exit=0, secs=19, log='/w/neg/U2/bus.log'),
         ev(t0 + 33, 'grade', 'end', group='U1', open=0, drc=0, walled=0),

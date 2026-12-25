@@ -82,7 +82,7 @@ def group_events():
         ev(90, 'lay', 'start', group='U1', bus=a, round=1),
         ev(95, 'lay', 'end', group='U1', bus=a, round=1, laid=True, lanes='22/22', open=0, drc=0, vias=30,
            copper_mm=400),
-        ev(96, 'bus', 'graded', group='U1', bus=a, vias=30, copper_mm=401, connected=True, drc=0, walled=0),
+        ev(96, 'bus', 'graded', group='U1', bus=a, vias=30, copper_mm=401, connected=True, drc=0),
         ev(96, 'bus', 'end', group='U1', bus=a, exit=0, routed=22, refused=0, secs=53),
         ev(97, 'bus', 'exit', group='U1', bus=a, exit=0, secs=55, log='/w/neg/U2/bus.log'),
         ev(98, 'bus', 'exit', group='U1', bus=b, exit=-9, secs=56, log='/w/neg/J4+J5/bus.log'),
@@ -164,8 +164,8 @@ def main():
                                                         for d in route['details']), route['details'])
     ok('the routing stage: 2 of 2 buses finished', route['result'] == '2 of 2 buses finished', route['result'])
     a = m.rows[('b', 'U1:U2')]
-    ok('bus U1:U2 done, its result lanes, vias, copper, open, DRC, walled',
-       a['state'] == 'done' and a['result'] == 'lanes 22/22; vias 30, copper 401 mm, open 0, DRC 0, walled 0',
+    ok('bus U1:U2 done, its result lanes, vias, copper, open, DRC',
+       a['state'] == 'done' and a['result'] == 'lanes 22/22; vias 30, copper 401 mm, open 0, DRC 0',
        (a['state'], a['result']))
     ast_ = [r for r in flat if r['parent'] == a['key']]
     ok("its stages: capture, fanout, solve, coupled, loop, lay",
