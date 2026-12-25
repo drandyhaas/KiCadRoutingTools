@@ -488,7 +488,8 @@ class Agent:
 class Goal:
     """a pad beyond the side's edge that an agent runs to on layer `layer`: `run` [edge point] the way on from there in vias, SHUT where it is
         not clear; `at` ([edge point], [edge point]) the way's place in the bus's order at the source and at the parts, as a lane's: a lane out of order
-        with it has to cross it; `gap` the bus's; `points(edge point)` the way's own points in mm.
+        with it has to cross it; `gap` the bus's; `points(edge point[, layer])` the way's own points in mm (`layer`: by a via, along that one), `turn` {None or that layer:
+        [edge point, 2]} where it turns: from the edge by a diagonal run and a straight one, in either order (one_sides.turn_of).
     By a via at its ball it needs one at the pad too: `end` ([(x, y)] the track from the pad on, the via's place), and between the two it runs on another
     layer, in the bus's order there as on its own: `low` {layer: (run, at) as above, to that via}. Or it is LEFT TO A LATER STEP from the edge on, on any layer: `left`
     [row, edge point] what is left from there to the pad, and `far` the vias of it -- the one at the pad, and two for a way round what stands between. ITS WAY OUT OF THE SIDE IS ITS OWN
@@ -497,8 +498,8 @@ class Goal:
     stand there beside the one at the pad (None: anywhere).
     A way there (an agent's sixth): (its place at the source, the edge point[, the layer it runs on by a via])"""
 
-    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None, room=None, left=None):
-        self.out, self.theirs, self.low, self.room = out, theirs, low or {}, room
+    def __init__(self, layer, run, at, gap, points, end, far, sides, out=0.0, theirs=False, low=None, room=None, left=None, turn=None):
+        self.out, self.theirs, self.low, self.room, self.turn = out, theirs, low or {}, room, turn or {}
         self.left = np.zeros((1, len(run))) if left is None else left
         self.layer, self.run, self.at, self.gap, self.points, self.end, self.far, self.sides = layer, run, at, gap, points, end, far, sides
         self._cast = Held(CASTS, CAST)
@@ -509,7 +510,12 @@ class Goal:
             return [(self.layer, self.end[0])], self.end[1]
         if len(way) < 3:
             return [(self.layer, self.points(way[1]))], None
-        return [(way[2], self.points(way[1], self.end[1])), (self.layer, self.end[0])], self.end[1]
+        return [(way[2], self.points(way[1], way[2])), (self.layer, self.end[0])], self.end[1]
+
+    def drawn(self, way):
+        """[(x, y)] the copper beyond the edge by `way` as it is laid: its turn and its end"""
+        to, turn = self.goes(way)[0][0][1][-1], self.turn.get(way[2] if len(way) > 2 else None)
+        return ([] if turn is None or math.dist(turn[way[1]], to) < 1e-6 else [tuple(turn[way[1]].tolist())]) + [to]
 
     def casts(self, way):
         """[(side, its shadow there)] of that copper"""

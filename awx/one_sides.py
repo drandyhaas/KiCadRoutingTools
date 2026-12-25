@@ -3,6 +3,7 @@
 beside what, and the parties that are no lane --, and what the search chose written back as today's arrays keep it, so
 that today's gate and today's audit read it."""
 import collections
+import math
 import types
 
 import numpy as np
@@ -662,7 +663,7 @@ def write_back(S, search, names, across={}):
             # (a pin's way, as far as no other's of its net has been: today's arrays keep one owner a point. The last step on to that
             # copper is drawn)
             n_ = next((i for i, p in enumerate(ps) if i and had.get(p) == net), len(ps))
-            on_ = [R.xy(ps[n_][1])] if n_ < len(ps) else [] if w[5] is None else a.goal.goes(w[5])[0][0][1][-1:]
+            on_ = [R.xy(ps[n_][1])] if n_ < len(ps) else [] if w[5] is None else a.goal.drawn(w[5])
             ps = ps[:n_]
             had.update((p, net) for p in ps)
             via = None if w[2] is None or n_ < len(ps) else pt(w[2])
@@ -681,7 +682,7 @@ def write_back(S, search, names, across={}):
             out.append(num[b].pad_number)
             continue
         FL.put(R, '#%d.%s' % (net, num[b].pad_number), {'cost': w[0], 'pts': ps, 'via': None if w[2] is None else pt(w[2]), 'exit': ps[-1],
-                                                        'on': [] if w[5] is None else a.goal.goes(w[5])[0][0][1][-1:],
+                                                        'on': [] if w[5] is None else a.goal.drawn(w[5]),
                                                         'end': a.goal.end if a.goal is not None and w[2] is not None else None})
         out.append(num[b].pad_number)
     match = {}
@@ -1673,6 +1674,23 @@ def side_bars(rules):
     return (w + clr + 0.005 + grid / 2, near, max(near, via / 2 + clr + 0.005 + rules['track'] / 2 + grid / 2), RE.via_pitch(via, clr, rules))
 
 
+def turn_of(u, t):
+    """[the turn of each way from u to t by one diagonal run and one straight one: the diagonal first, the straight first], or [t] where the line
+    between them is one of the eight directions itself"""
+    dx, dy = t[0] - u[0], t[1] - u[1]
+    d = min(abs(dx), abs(dy))
+    if d < 1e-6 or abs(abs(dx) - abs(dy)) < 1e-6:
+        return [tuple(t)]
+    a, b = math.copysign(d, dx), math.copysign(d, dy)
+    return [(u[0] + a, u[1] + b), (t[0] - a, t[1] - b)]
+
+
+def in_eight(u, t):
+    """how long the way from u to t is (u: [n, 2] too) in the eight directions a track runs in"""
+    d = np.abs(np.asarray(t, float) - np.asarray(u, float))
+    return d.max(-1) + (math.sqrt(2) - 1) * d.min(-1)
+
+
 def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     """{part: {ball: Goal}}: THE SHORT NETS THAT ARE NO LANES -- each ball or pin of no poured net, no rail and no lane whose net's nearest other pad stands
     outside its part, on its pads' layer: in the area of the bus's parts, where the bus's lanes pass, or no farther off than the two vias it saves
@@ -1722,11 +1740,8 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             stand = [(v.x, v.y, v.size / 2 + need) for v in x.pcb.vias if v.net_id != n]
             lines_ = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == pl]
 
-            def clear(u, t=t, near=near, lines_=lines_):
+            def clear(u, t, near, lines_):
                 k = max(2, int(math.hypot(t[0] - u[0], t[1] - u[1]) / 0.05))
-                # (out of the part's lattice at once: what stands on that is the search's)
-                if inside((u[0] + (t[0] - u[0]) / k, u[1] + (t[1] - u[1]) / k), rim, 1e-6):
-                    return False
                 for o, rr in near:
                     if FL.seg_dist((o.global_x, o.global_y), u, t) > rr + need:
                         continue
@@ -1734,24 +1749,36 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                         return False
                 # (...and of what stands on the board before the search: a pack's via laid beside its pad, a track of another part's)
                 return all(FL.seg_dist((a, b), u, t) >= r - 1e-6 for a, b, r in stand) and all(FL.seg_gap(a, b, u, t) >= r - 1e-6 for a, b, r in lines_)
-            run = np.array([FL.STEP_MM * math.hypot(t[0] - u[0], t[1] - u[1]) if clear(u) else OS.SHUT for u in pts])
-            run = np.minimum(run + rim_of(x, s)[0], OS.SHUT)
+
+            def ways(t, near, lines_):
+                """([edge point] the price of the way from there to t, SHUT where none is clear; [edge point, 2] its turn, t itself where it has none)"""
+                run, turn = np.full(len(pts), OS.SHUT), np.tile(np.array(t, float), (len(pts), 1))
+                for i, u in enumerate(pts):
+                    for v in turn_of(u, t):
+                        # (out of the part's lattice at once, and not along its rim: what stands on that is the search's)
+                        k = 0.05 / max(math.dist(u, v), 0.05)
+                        if not inside((u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k), rim, -1e-6) and clear(u, v, near, lines_) and clear(v, t, near, lines_):
+                            run[i], turn[i] = FL.STEP_MM * in_eight(u, t), v
+                            break
+                return run, turn
+            run, turn = ways(t, near, lines_)
+            run, turn = np.minimum(run + rim_of(x, s)[0], OS.SHUT), {None: turn}
             # (one that stands on the lattice of another part is a party there: its via is its own to find)
             theirs = any(inside(t, FL.box_of(R2)) for R2 in every(x) if R2 is not R)
             if t not in taken:              # (one via at a pad, whoever comes)
                 taken[t] = None if theirs else pad_via(x, p, t, [v[1] for v in taken.values() if v is not None])
             end = taken[t]
-            # (...or by a via, on along another layer to that one: as straight, clear of what stands on that)
+            # (...or by a via, on along another layer to that one: clear of what stands on that)
             low = {}
             for L in s.rows[1:s.nl] if end is not None else ():
                 its = [(o, rr) for o, rr in every_pad if o.net_id != n and (L in o.layers or o.drill or '*.Cu' in o.layers)]
                 over = [((z.start_x, z.start_y), (z.end_x, z.end_y), z.width / 2 + need) for z in x.pcb.segments if z.net_id != n and z.layer == L]
-                on = np.array([FL.STEP_MM * math.hypot(end[1][0] - u[0], end[1][1] - u[1]) if clear(u, end[1], its, over) else OS.SHUT for u in pts])
+                on, turn[L] = ways(end[1], its, over)
                 on = np.minimum(on + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
                 if on.min() < OS.NONE:
                     low[L] = on
             if run.min() >= OS.NONE and not low:
-                print(f'  ONE SEARCH: {x.pcb.nets[n].name} ({R.ref}.{q.pad_number}): no straight way clear to {r}.{p.pad_number} close by', flush=True)
+                print(f'  ONE SEARCH: {x.pcb.nets[n].name} ({R.ref}.{q.pad_number}): no way clear to {r}.{p.pad_number} close by', flush=True)
                 continue
             ft = RW.frame(t)
             oa, ob = RW.wf.perim_s(ft, RW.SB, sc), RW.G.order(RW.G.s(ft), RW.cut, ft)
@@ -1761,16 +1788,19 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                 at = (np.full(len(pts), oa if ft[0] < RW.box[R.ref][0] else -far_off if ob < faced else far_off), g.ob[pl])
             low = {L: (on, at if R is A else (at[0], g.ob[L])) for L, on in low.items() if R is A or L in g.ob}
 
-            def points(i, t=t, pts=pts):
-                u = pts[i]
-                k = max(1, int(math.ceil(math.hypot(t[0] - u[0], t[1] - u[1]) / 0.1)))
-                return [(u[0] + (t[0] - u[0]) * j / k, u[1] + (t[1] - u[1]) * j / k) for j in range(1, k + 1)]
+            def points(i, L=None, turn=turn, to={None: t, **{L: end[1] for L in low}}, pts=pts):         # noqa: B006
+                got, u = [], pts[i]
+                for v in (tuple(turn[L][i].tolist()), tuple(to[L])):
+                    k = math.ceil(math.dist(u, v) / 0.1 - 1e-9)
+                    got += [(u[0] + (v[0] - u[0]) * j / k, u[1] + (v[1] - u[1]) * j / k) for j in range(1, k + 1)]
+                    u = v
+                return got
             # (ITS OWN VIA AND THE ONE AT THE PAD are two holes of one net: a via's pitch apart like any two. Where the pad stands that near the part, a
             # via at the rim stood in the one at the pad)
             room = None if end is None else np.hypot(*np.meshgrid(*[np.array([s.xy(c)[k] for c in cs]) - end[1][k] for k, cs in ((0, range(0, s.n, s.nj)), (1, range(s.nj)))],
                                                                   indexing='ij')).ravel() >= RE.via_pitch(x.rules['via_size'], x.rules['clearance'], x.rules) - 1e-6
             out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, (2 if theirs else 3) * FL.VIA, sides, x.along(t) - x.GP.face, theirs, low, room,
-                                                         np.minimum(FL.STEP_MM * np.hypot(*(np.array(pts) - t).T) + rim_of(x, s), OS.SHUT)[:s.nl])
+                                                         np.minimum(FL.STEP_MM * in_eight(np.array(pts), t) + rim_of(x, s), OS.SHUT)[:s.nl], turn)
     return out
 
 
