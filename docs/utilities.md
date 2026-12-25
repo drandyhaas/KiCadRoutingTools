@@ -3225,7 +3225,9 @@ adds a net the board draws a pour for), and the last lines of a run which
 supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
 (`supplies`).
 
-- **A ground**, by its name (`GND`, `AGND`, `VSS`).
+- **A ground**, by its name (`GND`, `AGND`, `VSS`). On a board that names no net
+  a ground (`Earth`, a cell's minus) it is the net the ground pins of the most
+  parts stand on, by the function each part gives its pins, two parts at least.
 - **A supply**, by its name (`+3V3`, `VDD_CORE`; not `VBUS_EN`), by power pins
   (`power_in`/`power_out`) of two or more parts, or by its parts: from 6 pads
   on, a capacitor to a ground and one sign more. The sign is a supply pin, by

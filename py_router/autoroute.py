@@ -229,6 +229,14 @@ def _exact_ok(name):
     return not name.startswith('-') or bool(_DASH_DIGIT.match(name))
 
 
+def _exact_args(flag, names):
+    """FLAG and the exact NAMES it takes, as argparse reads them: one name
+    alone that it would take for an option goes in one word with the flag."""
+    if len(names) == 1 and not _exact_ok(names[0]):
+        return [f'{flag}={names[0]}']
+    return [flag, *names]
+
+
 def _glob(name):
     """A pattern that selects exactly this net through every selector the
     chain's tools use, and that argparse passes as a value.
@@ -681,12 +689,12 @@ def switch_node_nets(pcb):
     power_switch_nodes), the nets on the coils' other side but ground): they carry a supply's current, and no pattern finds
     them, the first by any name, the second where a filter stands before the net with the supply's."""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
-    from list_nets import power_name_kind
+    from list_nets import board_grounds
     from placement.emc_roles import power_switch_nodes
-    nodes = power_switch_nodes(pcb)
+    nodes, grounds = power_switch_nodes(pcb), board_grounds(pcb)
     near = [n['net'] for n in nodes]
     far = dict.fromkeys(pcb.nets[p.net_id].name for n in nodes for p in pcb.footprints[n['inductor']].pads if p.net_id)
-    return near, [n for n in far if n and n not in near and power_name_kind(n) != 'gnd']
+    return near, [n for n in far if n and n not in near and n not in grounds]
 
 
 def rail_width(a, name):
@@ -1024,7 +1032,7 @@ def pour_ground(ch, a, board, grade):
     pours there; no track, via or pour of the board changes. (the board to ship, its grade): with the ground, or BOARD
     as it was where the step failed or its board grades worse"""
     ch.cur = board
-    out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', '--net', a['grounds'][0]], 'ground', hold=True)
+    out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', *_exact_args('--net', a['grounds'][:1])], 'ground', hold=True)
     got = ch.grade(out) if out else None
     if not out:
         ch.end_step()
@@ -1334,15 +1342,16 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         else:
             planes.append((gnd[0][0], layers[-1]))
     # route_planes takes EXACT names: a name argparse cannot carry stays a
-    # power net (passed as a pattern) instead of a plane.
-    planes = [(n, l) for n, l in planes if _exact_ok(n)]
+    # power net (passed as a pattern) instead of a plane, but where it is the
+    # one name passed ('--nets=-BATT').
+    planes = [(n, l) for n, l in planes if _exact_ok(n) or len(planes) == 1]
     regions = [(n, l) for n, l in planes if n in regions]
     keep = kept_pours(planes, [z for z in pour_zones(pcb.zones)
                                if not z.in_footprint and z.net_name],
                       _board_area(pcb.board_info), regions=regions)
     plane_nets = list(dict.fromkeys(n for n, _ in planes))
     power_nets = plane_nets + [n for n, _ in supplies if n not in plane_nets]
-    power_nets += [n for n, _ in gnd[1:] if n not in power_nets]
+    power_nets += [n for n, _ in gnd if n not in power_nets]
 
     if finish:
         # The board's own pours: their nets are power nets, and an INNER
@@ -2725,7 +2734,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
     # 2. planes, first
     if a['planes']:
         out, _, _ = ch.run('planes', [
-            '{IN}', '{OUT}', '--nets', *[n for n, _ in a['planes']],
+            '{IN}', '{OUT}', *_exact_args('--nets', [n for n, _ in a['planes']]),
             '--plane-layers', *[l for _, l in a['planes']],
             *(['--skip-existing-zones'] if a.get('kept_pours') else []),
             '--clearance', str(a['clearance']),

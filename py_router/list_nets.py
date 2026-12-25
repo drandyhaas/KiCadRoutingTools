@@ -1520,9 +1520,42 @@ _SIGNAL_PINTYPES = frozenset(('input', 'output', 'bidirectional', 'tri_state',
 _REF_FN = re.compile(r'(?:^|[^A-Z])[AV]*REF')
 
 
+#: A ground pin's function: GND, AGND, VSS, AVSS, VSSQ, PGND2, EPAD_GND.
+_GND_FN = re.compile(r'(?:^|[^A-Z])[A-Z]{0,2}(?:GND|VSS)')
+
+
 def copper_pads(pads):
     """PADS without the unplated holes, which have no copper."""
     return [p for p in pads if p.pad_type != 'np_thru_hole']
+
+
+def board_grounds(pcb_data):
+    """{net name: why} of the board's grounds: every net NAMED one
+    (power_name_kind). Where no net of two pads or more is -- a battery's or a
+    cell's minus, 'Earth', a name KiCad made of a connector's pin -- the parts
+    tell: the net the ground pins of the most parts stand on, by the function
+    each part of more than two pads gives its pins, two parts at least."""
+    from kicad_parser import non_aperture_pads
+    named = {n.name: 'its name reads as ground' for n in pcb_data.nets.values()
+             if n.name and power_name_kind(n.name) == 'gnd'}
+    if any(len(n.pads) > 1 and not n.name.startswith('unconnected-')
+           for n in pcb_data.nets.values() if n.name in named):
+        return named
+    parts = {}
+    for ref, fp in pcb_data.footprints.items():
+        pads = copper_pads(non_aperture_pads(fp))
+        if len(pads) > 2:
+            for name in {p.net_name for p in pads if p.net_name
+                         and _GND_FN.search((p.pinfunction or '').upper())}:
+                parts.setdefault(name, set()).add(ref)
+    pads_on = {n.name: len(n.pads) for n in pcb_data.nets.values()}
+    told = [n for n, refs in parts.items()
+            if len(refs) > 1 and not n.startswith('unconnected-')]
+    if not told:
+        return named
+    best = min(told, key=lambda n: (-len(parts[n]), -pads_on.get(n, 0), n))
+    return {best: f"no net is named a ground, and the ground pins of "
+                  f"{len(parts[best])} parts stand on it"}
 
 
 class NetSigns:
@@ -1533,8 +1566,7 @@ class NetSigns:
 
     def __init__(self, pcb_data):
         from kicad_parser import non_aperture_pads
-        self.grounds = {n.name for n in pcb_data.nets.values()
-                        if n.name and power_name_kind(n.name) == 'gnd'}
+        self.grounds = board_grounds(pcb_data)
         self.caps, self.resistors, self.coils, self.chips = {}, {}, {}, set()
         for ref, fp in pcb_data.footprints.items():
             pads = copper_pads(non_aperture_pads(fp))
@@ -1616,7 +1648,9 @@ def net_roles(pcb_data, signs=None):
     checks (power_net_evidence), and the last lines of a run. ROLE is
     'ground', 'supply' or 'reference'; a net that is none is left out.
 
-    A ground, and a supply, by NAME (power_name_kind). Of the other nets:
+    A ground, and a supply, by NAME (power_name_kind); on a board that names no
+    net a ground, the one the parts' ground pins stand on (board_grounds). Of
+    the other nets:
 
     - a REFERENCE by its parts (NetSigns.reference): it carries no current,
       and designers draw it as wide as a signal;
@@ -1635,10 +1669,11 @@ def net_roles(pcb_data, signs=None):
         name = net.name
         if not name:
             continue
-        kind = power_name_kind(name)
-        if kind:
-            out[name] = (('ground', 'its name reads as ground') if kind == 'gnd'
-                         else ('supply', 'its name reads as a supply rail'))
+        if name in signs.grounds:
+            out[name] = ('ground', signs.grounds[name])
+            continue
+        if power_name_kind(name) == 'vcc':
+            out[name] = ('supply', 'its name reads as a supply rail')
             continue
         why = signs.reference(net)
         if why:

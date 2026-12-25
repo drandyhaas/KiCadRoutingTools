@@ -14,6 +14,8 @@ capacitor to ground. A supply only the second knew and could not pour lay in tra
 4. One answer: the plan's power nets, the supplies' step and power_net_evidence hold the supplies and no reference.
 5. The run's last lines: a supply in tracks narrower than asked of it is named with its millimetres; not one with a pour,
    not one drawn wide, not a neck at a pad; a net of three pads by its name alone.
+6. Where no net is NAMED a ground, the ground pins of the parts tell it: the net the most parts have theirs on, two at
+   least; a name on one pad, or on a pin left open, names none. The plan pours it, and a capacitor to it tells a supply.
 """
 import contextlib
 import io
@@ -180,6 +182,41 @@ def t_last_lines(tmp):
     expect(list(end['thin_supplies']) == ['+5V'], 'against the width the plan asks of each')
 
 
+def t_unnamed_ground(tmp):
+    print('6. a ground no net is named')
+
+    def board(*extra):
+        b = B()
+        Net(b, 'Earth').pin('GND').pin('EPAD_GND', pins=2).pin('AVSS')
+        Net(b, 'Cell-').pin('VSS', n=2)
+        Net(b, 'CORE').two('C', 'Earth', n=4).pin(n=2)
+        for name, n in extra:
+            Net(b, name).pin(n=n)
+        return b
+    pcb = board(('unconnected-(U1-GND-Pad3)', 2), ('Net-(X1-GND-Pad40)', 1)).parse(tmp)
+    got = list_nets.net_roles(pcb)
+    expect({n for n, (r, _w) in got.items() if r == 'ground'} == {'Earth'} and '3 parts' in got['Earth'][1],
+           f"the net the ground pins of the most parts stand on ({got.get('Earth')})")
+    expect(got.get('CORE', ('',))[0] == 'supply', 'a capacitor to it is one to ground')
+    with contextlib.redirect_stdout(io.StringIO()):
+        a = autoroute.analyze(os.path.join(tmp, 'b.kicad_pcb'))
+    expect(a['grounds'] == ['Earth'] and {n for n, _l in a['planes']} == {'Earth'}, f"the plan pours it ({a['planes']})")
+    got = roles(board(('AGND', 2)), tmp)
+    expect(got.get('AGND') == 'ground' and 'Earth' not in got, 'not where a net is named one')
+    b = B()
+    Net(b, 'Earth').pin('GND', pins=3).pin(n=4)
+    expect(list_nets.board_grounds(b.parse(tmp)) == {}, 'nor by the pins of one part')
+    for inner, want in ((0, ([['-BATT', 'B.Cu']], ['-BATT'])), (2, ([], ['-BATT']))):
+        b = B(inner=inner)
+        Net(b, '-BATT').pin('GND', n=2).pin(n=2)
+        Net(b, '+3V3').pin(typ='power_in', n=3)
+        b.parse(tmp)
+        with contextlib.redirect_stdout(io.StringIO()):
+            a = autoroute.analyze(os.path.join(tmp, 'b.kicad_pcb'))
+        expect(([[n, l] for n, l in a['planes'] if n == '-BATT'], [n for n in a['power_nets'] if n == '-BATT']) == want,
+               f"{inner + 2} layers, a name that begins with a dash: poured where it is the one name passed, wide in any case ({a['planes']})")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='net_roles_') as tmp:
         t_declared(tmp)
@@ -187,6 +224,7 @@ def main():
         t_pads(tmp)
         t_one_answer(tmp)
         t_last_lines(tmp)
+        t_unnamed_ground(tmp)
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 
