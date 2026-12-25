@@ -6,12 +6,14 @@ self-intersecting or redundant segments.
 """
 from __future__ import annotations
 
+import itertools
 import math
 import os
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from kicad_parser import PCBData, Segment, Via, is_immutable_copper
 from routing_utils import pos_key, POSITION_DECIMALS
+import eight_ways
 from geometry_utils import point_to_segment_distance, segments_intersect, via_on_layer
 from via_span import HELD_OUTSIDE_SPAN
 
@@ -8015,6 +8017,19 @@ def _trusted_foreign_seg_cache(fn):
     return run
 
 
+def _shifted_end(seg, start, end, to, step):
+    """The ways SEG runs once the end it has at a vertex (START, END: which of the two, or both) stands at TO, each a
+    list of segments: as it is where it is no longer than STEP or runs at a multiple of 45 degrees still, else in two
+    pieces that do, the short one at the end that stays first."""
+    a = to if start else (seg.start_x, seg.start_y)
+    b = to if end else (seg.end_x, seg.end_y)
+    ways = [[a, b]]
+    if math.dist(a, b) > step:
+        ways = sorted(eight_ways.ways(a, b), key=lambda w: math.dist(*(w[-2:] if start else w[:2])))
+    return [[Segment(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1], width=seg.width, layer=seg.layer, net_id=seg.net_id)
+             for u, v in zip(w, w[1:])] for w in ways]
+
+
 @_trusted_foreign_seg_cache
 def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                              clearance: float = 0.1,
@@ -8045,6 +8060,10 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
         only takes a soft joint out of close_soft_joints' in-flank reach.
       * BOW (closest approach mid-segment): split at the approach and offset a
         short middle section perpendicular, away from the offender.
+
+    Neither leaves a track longer than a grid step at an angle of its own: a
+    track whose end moves goes over at 45 degrees at its other end, or at this
+    one, and runs parallel to its old line; so does a bow's middle section.
 
     Every candidate is verified to clear ALL foreign copper (pad/track/via)
     and the board edge at its own width, and to not worsen the net's
@@ -8197,6 +8216,7 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
             segs_by_net[s.net_id].append(s)
 
     MARGIN = 0.004   # displacement beyond the exact shortfall
+    step = getattr(config, 'grid_step', None) or 2.0 * max_shift
     removed_ids = set()
     original_to_remove = []
     added_segments = []
@@ -8312,15 +8332,11 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                         d = (shortfall + MARGIN) * m
                         if d > max_shift:
                             continue
-                        nx, ny = round(px + awx * d, 4), round(py + awy * d, 4)
-                        new = [Segment(
-                            start_x=nx if vk(g.start_x, g.start_y) == vk(px, py) else g.start_x,
-                            start_y=ny if vk(g.start_x, g.start_y) == vk(px, py) else g.start_y,
-                            end_x=nx if vk(g.end_x, g.end_y) == vk(px, py) else g.end_x,
-                            end_y=ny if vk(g.end_x, g.end_y) == vk(px, py) else g.end_y,
-                            width=g.width, layer=g.layer, net_id=net_id)
-                            for g in incident]
-                        candidates.append((incident, new))
+                        to = round(px + awx * d, 4), round(py + awy * d, 4)
+                        ways = [_shifted_end(g, vk(g.start_x, g.start_y) == vk(px, py),
+                                             vk(g.end_x, g.end_y) == vk(px, py), to, step) for g in incident]
+                        for new in itertools.product(*ways):
+                            candidates.append((incident, [g for way in new for g in way]))
 
                 def bow_candidates():
                     # Clamp the bow inside the segment: a graze near one end
@@ -8328,28 +8344,26 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                     # a bow when the near vertex can't move.
                     if seg_len < 1e-6 or not (0.02 < t < 0.98):
                         return
-                    half = min(max(required, 0.15),
-                               t * seg_len * 0.9, (1.0 - t) * seg_len * 0.9)
-                    if half < 0.02:
-                        return
                     dxu = (s.end_x - s.start_x) / seg_len
                     dyu = (s.end_y - s.start_y) / seg_len
                     cxp = s.start_x + (s.end_x - s.start_x) * t
                     cyp = s.start_y + (s.end_y - s.start_y) * t
+                    side = math.copysign(1.0, awy * dxu - awx * dyu)
                     for m in (1.0, 1.8, 3.0):
                         h = (shortfall + MARGIN) * m
                         if h > max_shift:
                             continue
-                        q1 = (round(cxp - dxu * half + awx * h, 4),
-                              round(cyp - dyu * half + awy * h, 4))
-                        q2 = (round(cxp + dxu * half + awx * h, 4),
-                              round(cyp + dyu * half + awy * h, 4))
-                        pts = [(s.start_x, s.start_y), q1, q2, (s.end_x, s.end_y)]
-                        new = [Segment(start_x=pts[i][0], start_y=pts[i][1],
-                                       end_x=pts[i + 1][0], end_y=pts[i + 1][1],
+                        # (over to its line and back at 45 degrees to the track)
+                        half = min(max(required, 0.15), t * seg_len - h, (1.0 - t) * seg_len - h)
+                        if half < 0.02:
+                            continue
+                        pts = [(s.start_x, s.start_y),
+                               *((round(cxp + dxu * al - dyu * side * off, 4), round(cyp + dyu * al + dxu * side * off, 4))
+                                 for al, off in ((-half - h, 0.0), (-half, h), (half, h), (half + h, 0.0))),
+                               (s.end_x, s.end_y)]
+                        new = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
                                        width=s.width, layer=s.layer, net_id=net_id)
-                               for i in range(3)
-                               if (pts[i][0], pts[i][1]) != (pts[i + 1][0], pts[i + 1][1])]
+                               for a, b in zip(pts, pts[1:]) if a != b]
                         candidates.append(([s], new))
 
                 # Preference: slide the endpoint nearest the approach, then a

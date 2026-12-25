@@ -32,6 +32,7 @@ from connectivity import (
 )
 from obstacle_map import get_same_net_through_hole_positions, same_net_partial_via_spans
 from bresenham_utils import walk_line
+import eight_ways
 from geometry_utils import simplify_path
 from area_clearance import (has_track_minimum as _area_has_track_minimum,
                             narrow_tracks as _area_narrow_tracks, track_minimum_at as _area_track_minimum)
@@ -2113,9 +2114,9 @@ def _exact_end_on_terminal_leg(n, f, o, tol=1e-6):
     return abs((o[0] - n[0]) * dy - (o[1] - n[1]) * dx) / math.sqrt(L2) <= tol
 
 
-def _straight_where_no_neck_may(exact, cell, beyond, layer, pcb_data, net_id, config):
-    """Whether a terminal leg runs from its EXACT end straight to the point
-    `beyond` its grid `cell`, the cell left out: over the cell it comes inside
+def _straight_where_no_neck_may(way, cell, layer, pcb_data, net_id, config):
+    """Whether a terminal leg runs its `way` [(x, y), ..] from its exact end to the point
+    beyond its grid `cell`, the cell left out: over the cell it comes inside
     the clearance of what stands beside it, the neck that clears it
     (`_neck_terminal_grazes`) is narrower than the track_width minimum of the
     rule area there, and the straight leg keeps the clearance at that minimum,
@@ -2126,6 +2127,7 @@ def _straight_where_no_neck_may(exact, cell, beyond, layer, pcb_data, net_id, co
         return False
     from net_queries import kicad_grades_shortfall
     w = config.get_net_track_width(net_id, layer)
+    exact, beyond = way[0], way[-1]
 
     def piece(a, b):
         """(how far a piece from a to b comes inside the clearance, drawn as the area has it; the area's minimum there; its width)"""
@@ -2137,7 +2139,7 @@ def _straight_where_no_neck_may(exact, cell, beyond, layer, pcb_data, net_id, co
     # (the width _neck_terminal_grazes would take it to)
     if not any(by > NECK_GRAZE_TOL and wide - 2.0 * by - 2e-4 < low - 1e-9 for by, low, wide in over):
         return False
-    return not kicad_grades_shortfall(piece(exact, beyond)[0])
+    return not any(kicad_grades_shortfall(piece(a, b)[0]) for a, b in zip(way, way[1:]))
 
 
 def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
@@ -2156,7 +2158,11 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     runs through), where the stub would only double back along the leg.
 
     ...and a terminal whose grid cell stands inside the clearance of other
-    copper that no neck may clear there (_straight_where_no_neck_may)."""
+    copper that no neck may clear there (_straight_where_no_neck_may).
+
+    The leg to the exact end runs at multiples of 45 degrees unless it is no
+    longer than a grid step: its corner goes into PATH and PTS beside the end
+    (PATH's cell there names the layer alone)."""
     if original is None or len(path) < 2:
         return False
     if path[term_idx][2] != path[neighbor_idx][2]:
@@ -2178,14 +2184,24 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     # on this layer (the base, with the foreign class excess folded per pad).
     _base, _ncl = _pair_floor(config, net_id, ol)
     margin = _base + config.get_net_track_width(net_id, ol) / 2.0
+    def lay(way):
+        """the terminal leg along WAY (the exact end's last point to the neighbour), its corner into the path"""
+        pts[term_idx] = (ox, oy)
+        for corner in way[1:-1]:
+            at = max(term_idx, neighbor_idx)
+            path.insert(at, path[term_idx])
+            pts.insert(at, corner)
+        return True
+
+    ways = ([[(ox, oy), pts[neighbor_idx]]] if math.dist((ox, oy), pts[neighbor_idx]) <= config.grid_step
+            else eight_ways.ways((ox, oy), pts[neighbor_idx]))
     if _pt_foreign_pad_dist(pcb_data, net_id, fx, fy, ol,
                             base_clearance=_base,
                             net_clearances=_ncl, config=config) >= margin:
-        if not _straight_where_no_neck_may((ox, oy), (fx, fy), pts[neighbor_idx], ol,
-                                           pcb_data, net_id, config):
-            return False  # grid cell already clear -> nothing to fix
-        pts[term_idx] = (ox, oy)
-        return True
+        for way in ways:
+            if _straight_where_no_neck_may(way, (fx, fy), ol, pcb_data, net_id, config):
+                return lay(way)
+        return False  # grid cell already clear -> nothing to fix
     if _pt_foreign_pad_dist(pcb_data, net_id, ox, oy, ol,
                             base_clearance=_base,
                             net_clearances=_ncl, config=config) < margin:
@@ -2199,12 +2215,13 @@ def _merge_terminal_to_exact(path, term_idx, neighbor_idx, original, pts,
     # caller's short connecting stub run out to the exact point instead.
     if math.hypot(nx - fx, ny - fy) > 1.5 * config.grid_step:
         return False  # long terminal segment -> keep grid end + short stub
-    if _seg_foreign_pad_dist(pcb_data, net_id, ox, oy, nx, ny, ol,
-                             base_clearance=_base,
-                             net_clearances=_ncl, config=config) < margin - 1e-6:
-        return False  # merged terminal segment would graze -> keep grid + stub
-    pts[term_idx] = (ox, oy)
-    return True
+    for way in ways:
+        if all(_seg_foreign_pad_dist(pcb_data, net_id, *a, *b, ol,
+                                     base_clearance=_base,
+                                     net_clearances=_ncl, config=config) >= margin - 1e-6
+               for a, b in zip(way, way[1:])):
+            return lay(way)
+    return False  # merged terminal segment would graze -> keep grid + stub
 
 
 def print_route_stats(stats: dict, print_prefix: str = "  "):
