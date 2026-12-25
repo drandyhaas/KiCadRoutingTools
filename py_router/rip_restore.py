@@ -109,10 +109,9 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
         board_segs.extend(_isegs)
         board_vias.extend(_ivias)
 
-    # #1609: a pair that is BOTH unmoved input copper stood that far apart on
-    # the input board, so it is never the reason to refuse.
-    from rip_up_reroute import input_pair_unmoved
-    held = input_pair_unmoved(pcb_data) or (lambda a, b: False)
+    # #1609: a pair that stood so before the rip is never the reason to refuse.
+    from rip_up_reroute import pair_stood_so
+    held = pair_stood_so(pcb_data)
 
     # THE PIECES MEASURED are those that can stand within a pair's clearance: a piece of the board whose box is
     # further from a candidate's box than the most the pair could need -- the two half widths and the largest

@@ -5729,16 +5729,17 @@ def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
             o2 = -(f.end_x - s.start_x) * uy + (f.end_y - s.start_y) * ux
             if abs(o1 - o2) > 1e-3:
                 continue
-            # the two tracks must face each other along s
+            # the two tracks must face each other along s (a grid step is just
+            # enough: not one more or less by the last bit of a length)
             t1 = (f.start_x - s.start_x) * ux + (f.start_y - s.start_y) * uy
             t2 = (f.end_x - s.start_x) * ux + (f.end_y - s.start_y) * uy
-            if min(max(t1, t2), L) - max(min(t1, t2), 0.0) < min(0.5 * L, 0.1):
+            if min(max(t1, t2), L) - max(min(t1, t2), 0.0) < min(0.5 * L, 0.1) - eps:
                 continue
             gap = abs(o1) - s.width / 2 - f.width / 2
             excess = gap - _target(s.layer)
             if excess <= 1e-4 or excess > gstep + 1e-3:
                 continue
-            if best is None or gap < best[0]:
+            if best is None or gap < best[0] - eps:
                 sgn = 1.0 if o1 > 0 else -1.0
                 best = (gap, (-uy * sgn * excess, ux * sgn * excess))
         if best is not None:
@@ -5842,7 +5843,7 @@ def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
             way = [a, b]
             if eight_ways.straight((s.start_x, s.start_y), (s.end_x, s.end_y)):
                 # (the piece across at the end that stays, the run at the pair's gap from there)
-                way = min(eight_ways.ways(a, b), key=lambda w: math.dist(*(w[:2] if ke in run_pts else w[-2:])))
+                way = min(eight_ways.ways(a, b), key=lambda w: round(math.dist(*(w[:2] if ke in run_pts else w[-2:])), 6))
             for u, v in zip(way, way[1:]):
                 ns = dataclasses.replace(s, start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1],
                                          start_x_str='', start_y_str='',
