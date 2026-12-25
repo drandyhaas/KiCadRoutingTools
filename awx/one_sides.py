@@ -347,6 +347,11 @@ def walks(x, S, a, copper):
     return got
 
 
+def via_of_own(R):
+    """the numbers of part R's own balls and pins that are to have a via of their own, out on their own layer no more (lattice_group.solve's `own`)"""
+    return {k.split('.', 1)[1] for k in getattr(R, 'far_keep', None) or () if k.split('.', 1)[0] == R.ref}
+
+
 def tie_net(x, S, n, pads):
     """{side: OS.Tie} of net `n`, which no pour joins: on every side of an array where two of its parties stand, balls and pads of other parts (`pads`), its balls
     told so. (One alone has nobody to hang on: its via first, and the way on from there when the lanes stand)"""
@@ -362,8 +367,10 @@ def tie_net(x, S, n, pads):
         e = np.array([s.xy(int(c)) for c in s.edge])
         run = FL.STEP_MM * np.hypot(e[:, None, 0] - q[None, :, 0], e[:, None, 1] - q[None, :, 1]).min(axis=1) if len(q) else np.zeros(len(e))
         out[s] = OS.Tie(s, run + rim_of(x, s), not len(q), FL.STEP_MM)
+        own = via_of_own(R)
+        own = {R.ball[p.pad_number] for p in R.pads if p.pad_number in own}
         for a in balls:
-            a.tie, a.flat = out[s], True
+            a.tie, a.flat = out[s], a.key[1] not in own
     return out
 
 
@@ -444,12 +451,12 @@ def pads_of(x, S, bars, lines):
     return out
 
 
-def agents_of(S, first=(), goals=None, lanes=()):
+def agents_of(S, first=(), goals=None, lanes=(), own=()):
     """the parties of side S that are no lane. EACH BALL AND PIN BY ITSELF: a via on any place beside it (its pattern's place
     cheapest; one where a via of its net stands costs no new one: two pins share it so), on or in its pad where one fits, or on a tie to
     a neighbour of its net that has one, or a via on any place it can walk to on its own layer -- or, of a net with no pour and
     no rail and not in `first` (balls whose net's first join is one via), out on its own layer. `goals` {ball: Goal}: one with a pad of its net close by runs there; else its via leaves that pad one to find (a via more).
-    `lanes`: the balls that are ends of lanes (across_parts)"""
+    `lanes`: the balls that are ends of lanes (across_parts). `own`: those that are to have a via of their own (lattice_group.solve's `own`): out on their own layer they do not go"""
     R, nj, V, goals = S.R, S.nj, FL.VIA, goals or {}
     at = lambda q: q[0] * nj + q[1]         # noqa: E731
     depth = lambda b: float(min(b[0], b[1], S.ni - 1 - b[0], nj - 1 - b[1])) / R.m       # noqa: E731
@@ -494,7 +501,7 @@ def agents_of(S, first=(), goals=None, lanes=()):
         elif ch:
             by = by.copy()
             by[[v for _x, _t, v, _n in ch if v is not None]] = False           # (a place beside it: the choice above)
-        flat = goal is not None or b in cut or (net not in R.plane_nets and net not in rails and num[b] not in first)
+        flat = goal is not None or num[b] not in own and (b in cut or (net not in R.plane_nets and net not in rails and num[b] not in first))
         st = starts(S, b)
         if pin:
             line = [at(q) for q in R.pad_line(num[b])]
@@ -1394,7 +1401,8 @@ def search_group(xs, told=None):
                     goals[ref][b] = g
     for R in x.Rs:
         s = S[R.ref]
-        agents_of(s, {p for r, p in first if r == R.ref}, goals[R.ref], {R.ball[x.pads[l][e].pad_number] for l in x.src_of for e in (0, 1) if ends[l][e] is R})
+        agents_of(s, {p for r, p in first if r == R.ref}, goals[R.ref], {R.ball[x.pads[l][e].pad_number] for l in x.src_of for e in (0, 1) if ends[l][e] is R},
+                  via_of_own(R))
         at = {R.ball[x.pads[l][e].pad_number]: num[l] for l in x.legs for e in (0, 1) if ends[l][e] is R}
         for i, a in enumerate(a_ for a_ in s.agents if a_.start):
             a.num = at[a.key[1]] = len(num) + 1 + i

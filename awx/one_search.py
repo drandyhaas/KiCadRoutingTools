@@ -1868,6 +1868,8 @@ class Search(Parties, Pairs, Buses, Leaving):
                 return w[2] is None or s is None or bool(s.place(a.net)[w[2]])
             if not isinstance(a, On) and a.tie is None and w[4] is None and not self.among(a, w):
                 return False
+            if not isinstance(a, On) and not a.flat and w[2] is None and w[3] is None and w[4] is not None and len(w[4]) > 1:
+                return False            # (out on its own layer, where it is to have a via of its own now)
             return isinstance(a, On) or w[2] is None or bool(a.side.place(a.net)[w[2]])
         old = {k: way[k] for k in self.order if k in way and may(k, way[k])}
         self.p.update({k: v for k, v in p.items() if k in self.p})
