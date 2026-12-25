@@ -16,7 +16,8 @@ against that via at its own end -- the repair is run with its tools logged, none
 1. the fixture is the case: both lanes' worst rows name the one via, each at its own point;
 2. the via is nudged ONCE, and that nudge is given both lanes' points;
 3. the second lane is answered by that move: no nudge of its own;
-4. a via named by one lane alone is nudged for its point alone, as before.
+4. a via named by one lane alone is nudged for its point alone, as before;
+5. each point is given with the layer the lane runs on there.
 """
 import json
 import os
@@ -98,7 +99,7 @@ with tempfile.TemporaryDirectory() as td:
     nudges = [c for c in calls if c[0] == 'ends_nudge.py']
     if not nudges:
         raise SystemExit(f'BROKEN TEST: repair_ends asked no nudge at all: {said}')
-    pts = lambda c: sorted(tuple(round(float(v), 2) for v in p.split(',')) for p in c[3].split(';'))  # noqa: E731
+    pts = lambda c: sorted(tuple(round(float(v), 2) for v in p.split(',')[:2]) for p in c[3].split(';'))  # noqa: E731
     at = lambda c: next((a.split('=', 1)[1] for a in c if a.startswith('--via-at=')), None)          # noqa: E731
     on_pwr = [c for c in nudges if at(c) == f'{VIA[0]:.4f},{VIA[1]:.4f}']
     check('2. the via the two lanes name is nudged once, given both lanes\' points',
@@ -109,6 +110,7 @@ with tempfile.TemporaryDirectory() as td:
     on_gnd = [c for c in nudges if at(c) == f'{VIA_C[0]:.4f},{VIA_C[1]:.4f}']
     check('4. a via one lane alone names is nudged for its point alone',
           len(on_gnd) == 1 and pts(on_gnd[0]) == [TIPS['LC']], [(c[2], c[3], at(c)) for c in nudges])
+    check('5. each point with the layer the lane runs on there', all(p.split(',')[2:] == ['B.Cu'] for c in nudges for p in c[3].split(';')), [c[3] for c in nudges])
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

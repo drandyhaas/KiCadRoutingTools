@@ -240,7 +240,7 @@ def to_pour(S, net):
 def rim_of(x, s):
     """[row of lay, edge point] what a way that ends at side s's edge pays for the place, as a lane's own end does: SHUT where the lanes' route may
     not stand for what is on the board already -- legal by the rule and a hair inside that route's own bar, it is an end nobody can go on
-    from --, and what stands straight ahead of it"""
+    from --, what stands straight ahead of it, and the run on a plane's layer (off_planes)"""
     if not hasattr(x, 'rims'):
         x.rims = {}
     if s.name not in x.rims:
@@ -248,7 +248,8 @@ def rim_of(x, s):
         may = round_room.Beside(x.pcb, x.layers, *planned(x.rules), edge=board_rules.edge_clear(x.pcb), skip={R.ref},
                                 nets=set(x.nid.values())).spare([s.xy(int(c)) for c in s.edge])[0] < 0
         at, ahead = [divmod(int(c), s.nj) for c in s.edge], AHEAD
-        x.rims[s.name] = np.array([[(OS.SHUT if m else 0.0) + (ahead[x.front_at(R, L, q)] if x.front_at else 0.0) for m, q in zip(may[:, x.layers.index(L)], at)] for L in s.lay])
+        x.rims[s.name] = np.array([[(OS.SHUT if m else 0.0) + (ahead[x.front_at(R, L, q)] if x.front_at else 0.0) + FL.VIA * off_planes(x)[L][0]
+                                    for m, q in zip(may[:, x.layers.index(L)], at)] for L in s.lay])
     return x.rims[s.name]
 
 
@@ -481,10 +482,10 @@ def agents_of(S, first=(), goals=None, lanes=(), own=()):
         goal = goals.get(b)
         pin = S.joins and (net in R.plane_nets or net in rails)
         if b not in cut and not pin:
-            own = R.pat_site(b)
+            usual = R.pat_site(b)
             for p in FL.sites_of(R, b) + ([b] if b in R.inpad else []):
                 if 0 <= p[0] < S.ni and 0 <= p[1] < nj:
-                    ch.append((V + (0.0 if p == own else FL.PAT) + (FL.PAT if p == b else 0.0) + (0.0 if left is None else float(left[at(p)])), (), at(p), None))
+                    ch.append((V + (0.0 if p == usual else FL.PAT) + (FL.PAT if p == b else 0.0) + (0.0 if left is None else float(left[at(p)])), (), at(p), None))
             for a, d in FL.ORTH if R.kind == 'bga' else ():
                 nb = (b[0] + 2 * R.m * a, b[1] + 2 * R.m * d)
                 if balls.get(nb) != net:
@@ -801,6 +802,28 @@ def solid_ground(kinds):
     return frozenset(L for L, k in kinds.items() if k == 'gnd') if '-' in kinds.values() else frozenset()
 
 
+def planes(x):
+    """{layer: (flat, a mm)} what the lanes' route charges a run on a plane's layer, in vias (route_layers); x.ground: the layers of solid ground; x.short: the same for a net that is no lane (off_planes)"""
+    if getattr(x, 'plane', None) is None:
+        kinds = route_layers.plane_kinds(x.pcb, x.layers)
+        x.ground = solid_ground(kinds)
+        one = any(k == '-' for k in kinds.values())             # (every layer a plane's: none to keep the lanes off)
+        inner = route_layers.inner_signal(kinds)
+        x.plane = {L: (one * (route_layers.gnd_run_vias(inner) if k == 'gnd' else route_layers.pwr_run_vias(inner) if k == 'pwr' else 0.0),
+                       one * bool(inner) * (route_layers.pwr_vias_per_mm() if k == 'pwr' else 0.0)) for L, k in kinds.items()}
+        x.short = x.plane if inner else dict.fromkeys(x.plane, (0.0, 0.0))
+    return x.plane
+
+
+def off_planes(x):
+    """what A NET THAT IS NO LANE pays for a run on a plane's layer, as `planes`: where it runs on to a pad close by and where it leaves its part for a later step to take up
+    (rim_of) -- what a lane pays, where an inner layer carries no plane. Laid at its length alone, two such ways on a split supply layer cut the core's island and another's in
+    two, their loads off the balls, and fifteen others had 340 mm of the ground planes. Where every inner layer is a plane's, nothing: it had the outer layers alone to go to,
+    took the lanes' room there, and lanes and the later steps' nets went onto the planes for it: on five finished boards 150 mm more signal track there than without, and 24 vias"""
+    planes(x)
+    return x.short
+
+
 def ways_on(x, B):
     """WHAT THE WAYS FROM THE SOURCE'S EDGE POINTS TO THOSE OF PART B COST, in vias, in the order of `rim`: ({layer: [a, b] the length of the
     way there is past what stands on that layer (lane_ways), SHUT where there is none}, {layer: [a, b] what the lanes' route charges a lane
@@ -817,12 +840,7 @@ def ways_on(x, B):
         regions, _isl = whole_ctx.passive_regions(ctx, refs, [FL.box_of(R) for R in Rs], pitch)
         g = whole_ctx.REGION_REACH * pitch + max(pitch, trk + clr + grid) / 2
         x.near_by = [((b[0] - g, b[1] - g, b[2] + g, b[3] + g), {x.layers[i] for i in ls if i < len(x.layers)}) for _lab, b, ls in regions]
-        kinds = route_layers.plane_kinds(x.pcb, x.layers)
-        x.ground = solid_ground(kinds)
-        one = any(k == '-' for k in kinds.values())             # (every layer a plane's: none to keep the lanes off)
-        inner = route_layers.inner_signal(kinds)
-        x.plane = {L: (one * (route_layers.gnd_run_vias(inner) if k == 'gnd' else route_layers.pwr_run_vias(inner) if k == 'pwr' else 0.0),
-                       one * bool(inner) * (route_layers.pwr_vias_per_mm() if k == 'pwr' else 0.0)) for L, k in kinds.items()}
+        planes(x)
         body = {R.ref: body_of(R) for R in Rs}
         a = body[x.A.ref]
         # (an island of pads the lanes' route goes round as one box is closed here too: it finds no way between them)
@@ -1210,18 +1228,24 @@ def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     return g
 
 
-def search_pair(x, told=None):
+def search_pair(x, told=None, forks=None, brief=False):
     """the one search on one bus"""
-    return search_group([x], told)
+    return search_group([x], told, forks, brief)
 
 
-def search_group(xs, told=None):
+def search_group(xs, told=None, forks=None, brief=False):
     """THE ONE SEARCH ON THE BUSES `xs` from one array A, each to its parts Bs (lattice_ends.solve_pair's, prepared; its own readings of fronts, ways
     and orders handed on): the lanes' ends and every other party's copper, left on the arrays. The source, all copper and the queue are
     common; a lane is read in its own bus's frame, two of two buses by where their ways meet (one_buses).
-    `told`: the ways a search before left on these arrays, a place more kept or ruled out since: it goes on from them (Search.go_on)"""
+    `told`: the ways a search before left on these arrays, a place more kept or ruled out since: it goes on from them (Search.go_on). `brief`: in as many placings as there are
+    lanes, or not at all (x.A.settled False, nothing left on the arrays).
+    `forks` (lattice_group.Forks): THE BOARD IS READ ONCE FOR EVERY START. What is read here knows nothing of the order the lanes are taken in; a copy of this process goes on
+    from it for each start, and this one, when they have ended, comes back with nothing searched"""
     import time
     t0 = time.time()
+    if forks is not None:
+        # (the ways between the parts are most of the reading: worked out by several copies at once, lane_ways.pieces)
+        forks.share(lambda: [ways_on(x_, B) for x_ in xs for B in x_.Bs])
     x, own = across_parts(as_one(xs)), {l: x_ for x_ in xs for l in x_.legs}
     own.update({l: x.apart.get(l) for l in x.src_of})
     first = set()
@@ -1432,6 +1456,18 @@ def search_group(xs, told=None):
         by = {L.key: L for L in lanes}
         lanes = [as_pair(own[L.key], L, by[two[L.key]], kin.get(L.key)) if L.key in two else L for L in lanes if L.key not in two.values()]
         of.update((m, l) for l, m in two.items())
+    if forks is not None:
+        print(f'  ONE SEARCH: the board read once for every start, in {time.time() - t0:.1f} s', flush=True)
+        start = forks.go()
+        if start is None:
+            return None
+        for x_ in xs:
+            x_.start, x_.legs = start, sorted(x_.legs, key=lambda l: x_.start_key(l, start))       # noqa: B023
+        x.start, x.legs = start, [*(l for x_ in xs for l in x_.legs), *x.src_of]
+        at = {l: i for i, l in enumerate(x.legs)}
+        lanes.sort(key=lambda L: at[L.key])
+        hangs.sort(key=lambda a: (isinstance(a, OS.Out), at[two[a.lane] if a.leg else a.lane]))
+        pads[len(pads) - len(hangs):] = hangs
     order = []
     for x_ in xs:
         nat, rv = x_.nat, FL.rivers(x_.st) if x_.start not in (0, 1, 2, 3) else {}
@@ -1445,7 +1481,9 @@ def search_group(xs, told=None):
     search[0].set_leaving(leaving(x, S, search[0]))
     for x_ in xs:
         way_round(x_).search = search[0]
-    ok = search[0].run(told)
+    ok = x.A.settled = search[0].run(told, len(search[0].lanes) if brief else None)
+    if brief and not ok:
+        return
     for _again in range(3) if ok else ():
         # (a ball let out on its own layer into a pocket between the lanes: nothing laid later reaches it. It takes a via instead)
         stuck = [a for a in shut_outside(x, S, search[0], xs[0].lane_ways.beside) if a.choices or a.walk is not None and a.walk.any()]
@@ -1852,7 +1890,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             low = {}
             for L in s.rows[1:s.nl] if end is not None else ():
                 on, turn[L] = ways(end[1], L)
-                on = np.minimum(on + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
+                on = np.minimum(on * (1 + FL.VIA * off_planes(x)[L][1] / FL.STEP_MM) + rim_of(x, s)[s.row[L]] + FL.STEP_MM * math.dist(t, end[1]), OS.SHUT)
                 if on.min() < OS.NONE:
                     low[L] = on
             if run.min() >= OS.NONE and not low:

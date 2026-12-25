@@ -2294,11 +2294,28 @@ class RoundWays:
         return {n: int(v_) for n, v_, s_ in zip(ns, got.tolist(), side.tolist()) if v_ and s_}
 
 
-def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None):
+def places_kept(pcb, far, refs, via):
+    """THE PLACES KEPT FOR THE OWN VIA OF PADS THE FIELD BEFORE WALLED IN (`far`: 'REF.PAD'), off the arrays `refs`: [Via] one in the middle of each such pad, of the pad's net, no wider than the
+    pad where the fab ladder's last via fits it, `via` at most. A track that joins a net between two parts keeps off them as off a via that stands (pad_agents._Copper). Beneath an array the place is
+    its lattice's to keep (prepare); off the arrays nothing kept it: a net's way ran straight beneath a row of another part's pads, a track of the front on either side of the row, seven pads of five
+    nets had no place left for a via, and the round laid again for them was laid the same"""
+    from kicad_parser import Via
+    from list_nets import escalation_rungs
+    if not far:
+        return []
+    least = min([via] + [r_['via_diameter'] for r_ in escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4)])
+    box = [(min(p.global_x for p in ps), min(p.global_y for p in ps), max(p.global_x for p in ps), max(p.global_y for p in ps)) for ps in (pcb.footprints[r_].pads for r_ in refs)]
+    return [Via(p.global_x, p.global_y, min(via, max(least, min(p.size_x, p.size_y))), least / 2, ['F.Cu', 'B.Cu'], p.net_id)
+            for ref, fp in pcb.footprints.items() if ref not in refs for p in fp.pads
+            if f'{ref}.{p.pad_number}' in far and p.net_id and not p.drill and '*.Cu' not in p.layers and not any(a <= p.global_x <= c and b <= p.global_y <= d for a, b, c, d in box)]
+
+
+def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, forks=None, brief=False):
     """SEVERAL BUSES OFF ONE SOURCE, each to its own parts, every one on a lattice: `caps` {bus: its capture}, laid in the one search's one
     queue (one_sides.search_group). Each is read as solve_pair reads it, in its own frame; the source's lattice is theirs all. `laid`
     [state]: the arrays' as a search made elsewhere left them. `prev` [state]: as the round before left them, with less kept (`far`) or ruled out (`ban`): the
-    search goes on from its ways. Returns (the arrays, the source's first, the field's worth, {bus: its own worth})"""
+    search goes on from its ways. `forks` (lattice_group.Forks): every start searched by a copy of this process once the board is read, and in this one the best one's state put
+    on the arrays. `brief` (with `prev`): one_sides.search_group's. Returns (the arrays, the source's first, the field's worth, {bus: its own worth})"""
     import copy
     import pairs as _pairs
     import one_sides
@@ -2312,6 +2329,7 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     pcb = copy.copy(Bp)
     pcb.segments = [s_ for s_ in pcb.segments if s_.net_id not in nets]
     pcb.vias = [v_ for v_ in pcb.vias if v_.net_id not in nets]
+    pcb.places = places_kept(pcb, far, {src, *refs}, rules['via_size'])
     mids = [tuple((min(g_) + max(g_)) / 2 for g_ in zip(*[(p_.global_x, p_.global_y) for p_ in Bp.footprints[r_].pads])) for r_ in refs]
     group = types.SimpleNamespace(
         A=None, pcb=pcb, nets=nets, refs={src, *refs}, mid=tuple(sum(v_) / len(mids) for v_ in zip(*mids)), walled={},
@@ -2320,15 +2338,18 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     xs = [solve_pair(cap, Bp, rules, layers, ban=ban, start=start, far=far, group=group) for cap in caps.values()]
     Rs = one_sides.as_one(xs).Rs
     if laid is None:
-        one_sides.search_group(xs, prev[0][8] if prev is not None and len(prev[0]) > 8 else None)
-    else:
+        one_sides.search_group(xs, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks, brief)
+        laid = forks.best if forks is not None and forks.mine is None else None
+        if brief and not Rs[0].settled:
+            return Rs, None, {}
+    if laid is not None:
         for R, st_ in zip(Rs, laid):
             restore(R, st_)
     w_, own_ = one_sides.worth_of(xs)
     return Rs, w_, dict(zip(caps, own_))
 
 
-def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, group=None):
+def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, group=None, forks=None, brief=False):
     """ONE BUS FROM ITS SOURCE TO ITS PARTS: the bus of capture `cap` on the board `Bp` (parsed), every part of it a lattice (an array's, a row part's),
     its lanes laid by the one search (one_sides.search_pair). The state is left in the arrays, which are returned (the source's, then the parts'):
     each lane's route under its name there.
@@ -2337,7 +2358,8 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     `laid` (the arrays' states: state()): a search of this start made elsewhere on the same captures and board -- the arrays are prepared as the search
     prepares them and that state put on them, nothing searched. `prev` (the same): the state a round before laid with less kept (`far`) or ruled out
     (`ban`): the search goes on from its ways. Returns (the arrays, the state's worth: one_sides.worth). `group` (solve_group): the bus one of several
-    laid together -- the board without any one's copper, the source's array read once for all, and nothing searched: returned as the one search reads it"""
+    laid together -- the board without any one's copper, the source's array read once for all, and nothing searched: returned as the one search reads it.
+    `forks`, `brief`: solve_group's"""
     st = dict(cap['st'])
 
     def same(pad):
@@ -2362,6 +2384,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
         pcb = copy.copy(pcb)
         pcb.segments = [s_ for s_ in pcb.segments if s_.net_id not in own]
         pcb.vias = [v_ for v_ in pcb.vias if v_.net_id not in own]
+        pcb.places = places_kept(pcb, far, {st['sref'], *drefs}, rules['via_size'])
     else:
         pcb = group.pcb
     import pairs as _pairs
@@ -2534,7 +2557,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     # rivers (4); a pair at its first leg's)
     river = rivers(st)
 
-    def start_key(l_):
+    def start_key(l_, start=start):
         g_ = min(l_, mate.get(l_, l_))
         if start == 4:
             return (river.get(l_, len(river)), l_)
@@ -2563,11 +2586,15 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
         own_ = _rules.supplied() or _rules.active()        # (the bus's: its pairs as far apart as their net class says)
     x_ = _types.SimpleNamespace(
         pair_pitch=own_.track + own_.pair_gap,
-        A=A, Bs=Bs, Rs=Rs, legs=legs, pads=pads, nid=nid, mate=mate, layers=layers, rules=rules, pcb=pcb, st=st, start=start, nat=nat,
+        A=A, Bs=Bs, Rs=Rs, legs=legs, pads=pads, nid=nid, mate=mate, layers=layers, rules=rules, pcb=pcb, st=st, start=start, nat=nat, start_key=start_key,
         front=front if FR else None, front_at=(lambda R, L, p: FR.level(R, fskip[1], -1, L, p)) if FR else None, WY=WY, RW=RW, RM=RM, pull=pull, far_face=far_face, aparts=aparts, dst_of=dst_of, walled0=walled0,
         along=along, GP=GP, trunk=trunk, nears=nears)
     if group is not None:
         return x_
     if laid is None:
-        one_sides.search_pair(x_, prev[0][8] if prev is not None and len(prev[0]) > 8 else None)
+        one_sides.search_pair(x_, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks, brief)
+        if brief and not Rs[0].settled:
+            return Rs, None
+        for R, st_ in zip(Rs, forks.best) if forks is not None and forks.mine is None else ():
+            restore(R, st_)
     return Rs, one_sides.worth(x_)

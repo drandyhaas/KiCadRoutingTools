@@ -19,7 +19,8 @@ random speeds. In every interleaving:
    (or their plan as their loop ended before it), and at their round's lay once it lays; the buses AFTER it at its
    last barrier -- never their lay; a bus that ended at its end; round 1 begins with nothing published, round 2 with
    every bus's round-1 lay; the lanes a re-solve leaves to another bus to settle (peer_lanes) those pinned versions';
-4. the waits never deadlock: every run ends.
+4. the waits never deadlock: every run ends;
+5. a loop's ends are repaired against the versions its last round read (as_read), not those the round had begun with.
 """
 import json
 import os
@@ -246,9 +247,28 @@ def test_rounds():
           and f[('B3', 2, 'since')] == ['B1'] and f[('B3', 2, 'laid final')] == ['B1', 'B2'])
 
 
+def test_ends_repair():
+    jd = tempfile.mkdtemp()
+    env = {'JOINT_DIR': jd, 'JOINT_BUS': 'B2', 'JOINT_PEERS': 'B1,B2', 'JOINT_ORDER': ','.join(BUSES)}
+    for stage, key in (('coupled plan', (1, 0, 0, 2)), ('polish', (1, 1, 1, 0)), ('as its loop ended', (1, 1, END, 1))):
+        publish(jd, 'B1', stage)
+        jl.mark(jd, 'B1', key)
+    jl.mark(jd, 'B2', (1, 0, 0, 2))
+    wr.joint_round_pins(env, (1, 0, 0, 2), quiet)
+    lenv = {**env, 'JOINT_ROUND': '1', 'JOINT_LOOP': '1'}       # (the loop's own settings: whole_route.loop)
+    wr.joint_pins(lenv, 2, True, quiet)
+    check('5. the round began on the other bus\'s coupled plan, its loop ended on that bus\'s last',
+          (read(env['JOINT_PINS']), read(lenv['JOINT_PINS'])) == ({'B1': 'coupled plan'}, {'B1': 'as its loop ended'}))
+    check('5. ...and its ends are repaired against the last', read(wr.as_read(env)['JOINT_PINS']) == {'B1': 'as its loop ended'},
+          read(wr.as_read(env)['JOINT_PINS']))
+    check('5. a bus by itself reads as it did', wr.as_read({'BENCH': 'x'}) == {'BENCH': 'x'})
+    shutil.rmtree(jd, ignore_errors=True)
+
+
 if __name__ == '__main__':
     test_cut_rules()
     test_rounds()
+    test_ends_repair()
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed')
     if BAD:
         print('FAILED: ' + str(len(BAD)))

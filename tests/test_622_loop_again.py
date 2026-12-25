@@ -41,7 +41,7 @@ check('1. ...where neither moves, no second loop', ask(4, None, None) == (None, 
 for rc, what in ((3, 'not converging'), (0, 'passed'), (1, 'no plan')):
     check(f'2. {what}: nothing asked, no second loop', ask(rc, 'E', 'P') == (None, []), ask(rc, 'E', 'P'))
 src = open(os.path.join(ROOT, 'awx', 'whole_route.py')).read()
-check('3. the chain asks this alone', src.count('rep_ = repaired(rc, d, loopd, env, sub, say)') == 1 and src.count('repair_ends(d, loopd, env, sub, say)') == 1 and src.count('repair_passives(d, loopd, env, say)') == 2, None)
+check('3. the chain asks this alone', src.count('rep_ = repaired(rc, d, loopd, as_read(env), sub, say)') == 1 and src.count('repair_ends(d, loopd, env, sub, say)') == 1 and src.count('repair_passives(d, loopd, env, say)') == 2, None)
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

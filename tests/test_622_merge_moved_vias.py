@@ -13,7 +13,7 @@ across them, a violation between two buses' nets on the board handed on.
    another net, or a bus net's own via: none;
 2. the merge: the moved via where the bus left it, the field's gone -- from a bus after the first;
 3. ...the first bus's own move stands as its board has it, and a later bus's move of the same via is said, not made;
-4. ...no field given: the merge as before;
+4. ...no field given: the merge as before; and the tracks that ended at the via go with it: the field's off, the bus's on;
 5. a via of no bus's net that stands in a bus's lane on the merged board is moved clear by what it lacks; between two
    lanes that leave it no place, or locked, it stays and the board is as it was; a bus's own via is never moved.
 """
@@ -136,6 +136,18 @@ check('3. ...a later bus\'s move of the same via said, not made', f'(uuid "{B}")
 # 4. no field
 txt, said = merged([(OTHER, summary('o.json', 'O', [])), (MOVER, summary('m.json', 'M', [BUSNET]))], None)
 check('4. no field: the merge as before (the first board\'s via)', f'(uuid "{A}")' in txt and f'(uuid "{B}")' not in txt)
+
+# ...and its tracks with it
+T = [f'00000000-0000-0000-0000-0000000000f{k}' for k in range(5)]
+FIELD_T = board('field_t.kicad_pcb', via(X, Y, 'GND', A), seg(X - 1, Y - 1, X, Y, 'GND', T[0]), seg(X - 1, Y - 1, X - 2, Y - 1, 'GND', T[1]))
+MOVER_T = board('mover_t.kicad_pcb', via(X + 0.4, Y, 'GND', B), seg(X - 1, Y - 1, X, Y, 'GND', T[2]).replace(f'(end {X} {Y})', f'(end {X - 0.6} {Y - 1})'),
+                seg(X - 0.6, Y - 1, X + 0.4, Y, 'GND', T[3]), seg(X - 1, Y - 1, X - 2, Y - 1, 'GND', T[1]), seg(X - 2, Y, X + 2, Y, BUSNET, T[4]))
+OTHER_T = board('other_t.kicad_pcb', via(X, Y, 'GND', A), seg(X - 1, Y - 1, X, Y, 'GND', T[0]), seg(X - 1, Y - 1, X - 2, Y - 1, 'GND', T[1]))
+txt, said = merged([(OTHER_T, summary('o.json', 'O', [])), (MOVER_T, summary('m.json', 'M', [BUSNET.rsplit('/', 1)[-1]]))], FIELD_T)
+check('4. its tracks go with it: the field\'s that ended at it off, the bus\'s to its new place on, the others as they were',
+      [f'(uuid "{u}")' in txt for u in T] == [False, True, True, True, True] and txt.count('(uuid "' + T[1]) == 1, [f'(uuid "{u}")' in txt for u in T])
+txt, said = merged([(MOVER_T, summary('m.json', 'M', [BUSNET])), (OTHER_T, summary('o.json', 'O', []))], FIELD_T)
+check('4. ...moved by the first bus: as its board has them', [f'(uuid "{u}")' in txt for u in T] == [False, True, True, True, True])
 
 # 5. a lane of another bus beside it
 def free_spot(room=2.6):

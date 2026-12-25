@@ -17,7 +17,9 @@ site in the neck.
    way out, and it is a lesson too;
 4. the same of a pour that is its layer's BACKGROUND, a ball of it in a bay another pour's outline leaves: the via across
    the bay's mouth is the lesson;
-5. route_bus.parted: of the pieces that stand where one island of the net stood before, all but the largest are parted
+5. (`loads`) of an island cut in two the loads parted from most of its balls are named: a capacitor with its own via in the lobe of one ball, not one in the lobe of two, nor one
+   that has no via yet;
+6. route_bus.parted: of the pieces that stand where one island of the net stood before, all but the largest are parted
    from it, whoever stands between; pieces that stood apart before are not.
 """
 import contextlib
@@ -47,9 +49,9 @@ def ball_xy(i, j):
     return CX + (j - 3) * PITCH, CY + (i - 3) * PITCH
 
 
-def board(neck_via, balls=PWR_BALLS, background='GND'):
+def board(neck_via, balls=PWR_BALLS, background='GND', tied=False):
     """the four-layer board (see the module's docstring), PWR's balls `balls`; with `neck_via`, SIG's via on the
-    neck's site; `background` 'PWR': PWR is poured on the whole layer, and GND's pour over it but for the island's outline"""
+    neck's site; with `tied`, the capacitor's pad on a via of its own; `background` 'PWR': PWR is poured on the whole layer, and GND's pour over it but for the island's outline"""
     nets = ['', 'PWR', 'GND', 'SIG', 'BUS1'] + [f'A{k}' for k in range(1, 9)]
     nid = {nm: i for i, nm in enumerate(nets)}
     pads, k_, around = [], 0, iter(range(1, 9))
@@ -84,6 +86,8 @@ def board(neck_via, balls=PWR_BALLS, background='GND'):
         vx, vy = x + (PITCH / 2 if j < 3 else -PITCH / 2), y + (PITCH / 2 if i < 3 else -PITCH / 2)
         items.append(seg.format(a=x, b=y, x=vx, y=vy, n=nid['PWR'], u=f'pwr-stub-{n}'))
         items.append(via.format(x=vx, y=vy, n=nid['PWR'], u=f'pwr-via-{n}'))
+    if tied:
+        items.append(via.format(x=7.9, y=CY, n=nid['PWR'], u='c1-via'))
     if neck_via:
         items.append(seg.format(a=CX, b=CY, x=NECK[0], y=NECK[1], n=nid['SIG'], u='sig-stub'))
         items.append(via.format(x=NECK[0], y=NECK[1], n=nid['SIG'], u='sig-via'))
@@ -158,6 +162,24 @@ def test_ball_in_a_bay_of_the_background():
         assert got == want, f'a ball in a bay of its layer\'s background, neck via {neck}: {got}'
 
 
+def test_loads_parted_from_the_balls():
+    import group_ends as ge
+    from kicad_parser import parse_kicad_pcb
+    left, right = [(0, 0), (6, 0)], [(0, 6), (6, 6)]
+    for balls, tied, want in ((right + left[:1], True, {'PWR@In1.Cu': ['C1.1']}), (left + right[:1], True, {}), (right + left[:1], False, {})):
+        with tempfile.TemporaryDirectory() as tmp:
+            got = []
+            for neck in (False, True):
+                p = os.path.join(tmp, f'{neck}.kicad_pcb')
+                with open(p, 'w', encoding='utf-8') as f:
+                    f.write(board(neck_via=neck, balls=balls, tied=tied))
+                with contextlib.redirect_stdout(io.StringIO()):
+                    got.append(parse_kicad_pcb(evidence(p, 'the board')))
+            apart, loads = {}, {}
+            ge.island_cuts(got[0], got[1], {'BUS1'}, apart, loads)
+        assert apart == {'PWR@In1.Cu': 1} and loads == want, f'balls {balls}, the capacitor {"on its own via" if tied else "on none"}: {apart} {loads}'
+
+
 def test_parted():
     from route_bus import parted
     sq = lambda x, y, a, L='In1.Cu': (L, [(x, y), (x + a, y), (x + a, y + a), (x, y + a)])       # noqa: E731
@@ -169,7 +191,7 @@ def test_parted():
 
 
 if __name__ == '__main__':
-    for t in (test_neck_via_cuts_the_island, test_whole_island_no_lesson, test_one_ball_cut_off_is_a_lesson, test_ball_in_a_bay_of_the_background, test_parted):
+    for t in (test_neck_via_cuts_the_island, test_whole_island_no_lesson, test_one_ball_cut_off_is_a_lesson, test_ball_in_a_bay_of_the_background, test_loads_parted_from_the_balls, test_parted):
         t()
         print('ok  ', t.__name__)
     print('all passed')

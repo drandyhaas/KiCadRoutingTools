@@ -1991,7 +1991,7 @@ def repair_ends(d, loopd, env, nets, say):
     for lane_, where_ in dict.fromkeys(named):
         for r_ in near_end(lane_, where_, sorted(r_ for r_ in rows if r_[1] == lane_)):
             if r_[3] == 'via' and not r_[6]:
-                q_ = (r_[5][0], (2 * CY - r_[5][1]) if CY is not None else r_[5][1])
+                q_ = (r_[5][0], (2 * CY - r_[5][1]) if CY is not None else r_[5][1], OL(r_[2]) if r_[2] else None)
                 vo_ = via_of(r_[4][0], q_)
                 if vo_ is not None and q_ not in at_pts[(r_[4][0], vo_[0])]:
                     at_pts[(r_[4][0], vo_[0])].append(q_)
@@ -2071,15 +2071,15 @@ def repair_ends(d, loopd, env, nets, say):
             tl_ = (side.get('tooth_layer') or {}).get(lane)
             tool, who, flags = 'ends_reescape.py', lane, ([f'--avoid={L}'] if kind in ('copper', 'pad') and L == tl_
                                                            else [])
-        pts_ = [p0]
+        pts_ = [(*p0, L if tool == 'ends_nudge.py' and kind == 'via' else None)]
         if tool == 'ends_nudge.py' and kind == 'via' and at is not None:
             if (net, at) in nudged:
                 say(f"  crowded ends: {lane} at the {where}: {label} -- answered by the move for {nudged[(net, at)]}")
                 continue
             nudged[(net, at)] = lane
-            pts_ = [p0] + [q_ for q_ in at_pts.get((net, at), ()) if q_ != p0]
+            pts_ += [q_ for q_ in at_pts.get((net, at), ()) if q_ != pts_[0]]
         out_ = os.path.join(d, f'fo_ends{k}.kicad_pcb')
-        args_ = [out_, who] + ([';'.join(f'{q_[0]:.4f},{q_[1]:.4f}' for q_ in pts_)] if tool == 'ends_nudge.py'
+        args_ = [out_, who] + ([';'.join(f'{q_[0]:.4f},{q_[1]:.4f}' + (f',{q_[2]}' if q_[2] else '') for q_ in pts_)] if tool == 'ends_nudge.py'
                                else []) + flags
         rc_ = run([tool] + args_, {**env, 'BENCH0': cur, 'BENCH': bench_r}, log_path=os.path.join(d, f'ends{k}.log'),
                   own_process=True)[0]
@@ -2618,6 +2618,13 @@ def _set_pins(env, pins_):
     driver's own reads (_PINS)"""
     env['JOINT_PINS'] = pins_
     _PINS[0] = pins_
+
+
+def as_read(env):
+    """`env` with the other buses' lanes AS THE STAGES LAST RUN READ THEM (_PINS): what a loop's findings were made against, and its ends are repaired
+    against. A loop has settings of its own, and its ends' repair read the others as the round had begun: a supply's via moved clear of two lanes as they
+    were planned then came to stand on both as they ended, no place left between them, and the group was laid again a rung down"""
+    return env if _PINS[0] is None or not env.get('JOINT_DIR') else {**env, 'JOINT_PINS': _PINS[0]}
 
 
 def joint_pins(env, i, after_step, say):
@@ -3856,7 +3863,7 @@ def _chain(K, o, base, dest, settings=None):
             # round's lay, and the next round's feedback, from the new loop
             # (...or on a part's pad in its lanes' way: the part moved a short way off them, and the loop run again on it
             # as on repaired ends)
-            rep_ = repaired(rc, d, loopd, env, sub, say)
+            rep_ = repaired(rc, d, loopd, as_read(env), sub, say)
             if rep_ is not None:
                 solve_, seeds_ = loop_seeds(loopd)
                 b0_, loopd = rep_

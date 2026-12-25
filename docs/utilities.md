@@ -3758,7 +3758,9 @@ nets (issues #157/#159), and no DRC names it, because KiCad allows any angle.
 
 `autoroute.py` counts them on the board it ships (`odd_angle_tracks` in
 `AUTOROUTE_SUMMARY`, and in its last line when there is one), and
-`check_complete.py --authored-from` does not call a board with one done.
+`check_complete.py --authored-from` does not call a board with one done. The bus
+step counts them on the board it hands on, each named with its net, its layer and
+its length (`odd_angle_tracks` in its summary).
 
 ### Usage
 
