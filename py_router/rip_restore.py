@@ -46,20 +46,25 @@ def _seg_points(s, step_mm: float = 0.2):
 
 def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                     own_ids: set, segments, vias, collect: bool = False,
-                    tol: float = 0.0):
+                    tol: Optional[float] = None):
     """Owners (net_ids) of board copper violating clearance against the
     candidate segments/vias. collect=False returns at the FIRST hit (the
     boolean-speed path `_copper_conflicts` wraps); collect=True sweeps the
     whole board and returns every conflicting owner. Pads are not
     re-checked: the saved copper was DRC-clean against them before the rip
     and pads do not move; only copper routed SINCE the rip can conflict.
-    `tol`: a spacing short of what is needed by no more than this passes
-    (copper laid at the clearance itself measures a rounding error under it).
+    `tol`: a spacing short of what is needed by no more than this passes;
+    None takes KiCad's own DRC epsilon, under which KiCad reports nothing.
+    (Copper laid at the clearance itself measures a rounding error under it:
+    held to nothing, the free old route of one net in four was refused on
+    clean boards, and a net whose reroute failed got a stub back, or none.)
     Copper a part draws on a pad of `own_ids` -- a solder jumper's bridge, a
     tab -- carries no net and is no foe of that pad's, as the maps and
     check_drc read it (graphic_own_pad_nets): a route of such a net was laid
     into its pad by them, and refused here."""
     from geometry_utils import point_to_segment_distance
+    if tol is None:
+        from net_queries import KICAD_DRC_EPSILON_MM as tol
     clr_of = (config.obstacle_clearance
               if hasattr(config, 'obstacle_clearance') else lambda n: config.clearance)
 
@@ -249,7 +254,8 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
 
 
 def _copper_conflicts(pcb_data: PCBData, config: GridRouteConfig,
-                      own_ids: set, segments, vias, tol: float = 0.0) -> bool:
+                      own_ids: set, segments, vias,
+                      tol: Optional[float] = None) -> bool:
     """True if any candidate segment/via violates clearance against any
     foreign segment/via currently on the board."""
     return bool(_conflict_sweep(pcb_data, config, own_ids, segments, vias,
