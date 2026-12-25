@@ -47,8 +47,8 @@ def clean_ways(a, b, before=None, after=None, beside=ASIDE):
     """The ways [[point, ..], ..] from `a` to `b` in the eight directions, by their corners: the two elbows, and those with one step
     aside (the shorter leg of an elbow in the midst of the longer, or half of it at either end). `before` and `after`: the
     directions of the tracks that arrive at `a` and leave `b`, whose corners count too. An end `beside` one of the directions
-    by no more than this is on it."""
-    if eight_ways.straight(a, b, beside):
+    by no more than this is on it, and by no more than eight_ways.HAIR in any case: nearer than that there is no way but the line."""
+    if eight_ways.straight(a, b, max(beside, eight_ways.HAIR)):
         return [[a, b]]
     ways = eight_ways.ways(a, b)
     for _a, t, _b in list(ways):

@@ -154,6 +154,28 @@ def main():
     # (nearer than eight_ways.HAIR to a direction there is one line and no other way: a run ended here, for a joint a few nanometres out)
     got = [clean_way((0.0, 0.0), (x, y + d), fits, 0.1) for d in (5e-7, 2e-6, 5e-5, 9.9e-5) for x, y in ((0.3, 0.0), (0.3, 0.3), (0.05, 0.0)) for fits in (lambda *_q: True, lambda *_q: False)]
     expect([g and len(g) for g in got] == [1, None] * 12, f'two ends a few nanometres out of line: that line, or none ({got[:4]})')
+    # (an end 1 to 200 nanometres beside each of the eight directions, on either side, near and far: always an answer that joins the two
+    # ends, the line itself or a way along the directions, and never one that does not fit)
+    wrong, asked = [], 0
+    for nm in (0, 1, 10, 50, 100, 200, 1000):
+        for k in range(8):
+            ux, uy = (round(math.sqrt(2.0) * math.cos(k * math.pi / 4)) or 0, round(math.sqrt(2.0) * math.sin(k * math.pi / 4)) or 0)
+            for far in (0.03, 0.054, 0.7):
+                for side in (-1, 1):
+                    a, b = (10.0, 20.0), (10.0 + far * ux - side * nm * 1e-6 * bool(uy), 20.0 + far * uy + side * nm * 1e-6 * (not uy))
+                    for name, fits in (('anything', lambda *_q: True), ('nothing', lambda *_q: False), ('along the directions', exact)):
+                        asked += 1
+                        try:
+                            got = [clean_way(a, b, fits, 0.05), *([list(zip(w, w[1:]))] for w in clean_ways(a, b, beside=1e-6))]
+                        except Exception as e:                                             # noqa: BLE001
+                            wrong.append((nm, k, far, name, repr(e)))
+                            continue
+                        g = got[0]
+                        whole = g is not None and g[0][0] == a and g[-1][1] == b and all(p[1] == q[0] for p, q in zip(g, g[1:]))
+                        if g is not None and not (whole and all(fits(*p, *q) for p, q in g)) or name == 'anything' and g is None or name == 'nothing' and g \
+                                or name == 'along the directions' and nm in (0, 200, 1000) and g is None:
+                            wrong.append((nm, k, far, name, g))
+    expect(not wrong, f'an end 0 to 1000 nm beside a direction, {asked} times asked: always an answer, and one that fits ({len(wrong)} wrong: {wrong[:2]})')
     expect(clean_way((0.0, 0.0), (2.0, 0.2), lambda *_q: False, 0.1) is None, 'nothing fits: no way')
 
     print('3. into a pad')
