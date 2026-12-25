@@ -350,19 +350,21 @@ def _grazing(board, net_id, swap, web):
     return out
 
 
-def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
+def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_hole=None):
     """THE TRACKS OF `net_ids` ON `board`, EACH AS WIDE AS IT FITS up to config.get_net_track_width (the module's text):
     [(track, its pieces)], the tracks that change. `board.segments` is left holding the pieces (pass a view), in the net
     ids `config` reads. `skip(track)`: leave it as it is. `stats` (a dict): 'pour_held', the tracks drawn narrower than
     fits, or as they were, for another net's pour. The nets go by name and their tracks by place, so that a board read
     from KiCad and the same board read from its file are drawn alike. `pours` False: for a
-    count of the room, which asks neither other nets' pours nor whether a joint would only touch"""
+    count of the room, which asks neither other nets' pours nor whether a joint would only touch. `via_hole`: the rule for
+    copper to a via's hole the board ships with, where the caller writes none (None: the one a routing step writes,
+    obstacle_map.shipped_hole_rule)"""
     import numpy as np
     from area_clearance import _hole_room, foreign_holes, room_width_of, split_segment
     from fix_kicad_drc_settings import connection_width_floor
     from keep_away import band_meter
     from kicad_parser import is_immutable_copper
-    from obstacle_map import resolve_hole_clearance
+    from obstacle_map import resolve_hole_clearance, shipped_hole_rule
     from paste_apertures import track_mask_margin
     from pcb_modification import track_clears_fn
     from pour_guard import PourSplitCheck
@@ -391,7 +393,10 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True):
         pad_at = _pad_nodes(board, nid, own)
         caps = _pad_reach(own, pad_at, reach)
         band = band_meter(board, config, nid)
-        holes = np.asarray(foreign_holes(board, nid), dtype=float).reshape(-1, 3) if hole > 0.0 else None
+        # (a via's hole at the rule the board ships with, as the router's own tracks keep it: its ring and the clearance
+        # stand between them. At the board's declared floor a supply was refused its width beside every via)
+        holes = (np.asarray(foreign_holes(board, nid, max(0.0, hole - (shipped_hole_rule(config) if via_hole is None else via_hole))),
+                            dtype=float).reshape(-1, 3) if hole > 0.0 else None)
 
         def at_width(piece, w):
             q = copy.copy(piece)

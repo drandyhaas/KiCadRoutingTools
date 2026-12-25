@@ -2933,8 +2933,10 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
         under = sum(_under(s) for s in _own if id(s) not in skip)
         rec = {'under_mm_before': round(under, 2), 'under_mm': round(under, 2),
                'tracks': 0, 'pieces': 0, 'mm': 0.0, 'nets': [], 'shortest_mm': None}
+        # (this step carries the project's rules along: a via's hole is held at the one that stands there now)
+        from list_nets import board_constraint
         pairs = widen_rails(board, config, _ids, skip=lambda s: id(s) in skip,
-                            stats=rec, pours=not dry_run)
+                            stats=rec, pours=not dry_run, via_hole=board_constraint(input_file, 'min_hole_clearance'))
         # (what each is worth, before its width may change where it stands)
         less = {id(h): _under(h) - sum(_under(p) for p in ps) for h, ps in pairs}
         wider = {id(h): sum(_len(p) for p in ps if p.width > h.width + 1e-9)
