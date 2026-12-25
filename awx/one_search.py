@@ -974,6 +974,7 @@ class Search(Parties, Pairs, Buses, Leaving):
         self.order = [k for k in order if k in self.lanes] + [a.key for a in ring]
         self.way, self.t0, self.asked, self.pen = {}, time.time(), 0, False
         self.after = {}             # {a pad: the pad of its net it waits for} (Parties.pad)
+        self._bare = {}             # (what the bare lattices say of a lane, asked again and again: alone, pair)
         self.pads_at = collections.defaultdict(list)    # {(lane, its end): the pads of its net that are to hang on it}: it is asked for with them (a pair is not)
         for a in pads:
             if isinstance(a, Hang) and self.lanes[a.lane].legs == 1:
@@ -1673,12 +1674,16 @@ class Search(Parties, Pairs, Buses, Leaving):
         if L.legs == 2:
             w = self.pair(k, bare=True)
             return SHUT if w is None else w[0]
-        D = []
-        for s, start, more in L.ends:
-            T = np.zeros((s.nl, s.n))
-            T[0][(s.whose != 0) & (s.whose != L.num)] = SHUT
-            D.append(s.reach(start, T, np.where(s.place(L.net), self.VIA + more, SHUT)))
-        w = g.choose(L, D[0], D[1], {})
+        # (the bare lattices are the same all search long: what they cost it to each edge point is settled once, and kept)
+        D = self._bare.get(k)
+        if D is None:
+            D = self._bare[k] = []
+            for (s, start, more), edge in zip(L.ends, g.edges):
+                T = np.zeros((s.nl, s.n))
+                T[0][(s.whose != 0) & (s.whose != L.num)] = SHUT
+                D.append(s.reach(start, T, np.where(s.place(L.net), self.VIA + more, SHUT))[:, edge])
+        c = g.choice(L, {})
+        w = c.least(c.put(*D))
         return SHUT if w is None else w[0]
 
     def crossed_cost(self, k):
@@ -1812,13 +1817,15 @@ class Search(Parties, Pairs, Buses, Leaving):
         one that has none even so keeps the places with a blocked way ahead (Gap.blocked), for good"""
         for g in {id(g): g for g in self.gap_of.values()}.values():
             g.shut, g.may = on and bool(g.ground), set()
-        for what, open_ in (('on a layer of solid ground', 'may'), ('by a place with a blocked way ahead', 'must_be')) if on else ():
-            none = [k for k in self.lanes if self.alone(k) >= NONE]
+        # (what is opened to those with no way changes nothing for the others: each is asked once)
+        none = [k for k in self.lanes if self.alone(k) >= NONE] if on else []
+        for what, open_ in (('on a layer of solid ground', 'may'), ('by a place with a blocked way ahead', 'must_be')) if none else ():
             for k in none:
                 getattr(self.gap_of[k], open_).update({k} | ({self.lanes[k].leg.key} if self.lanes[k].legs == 2 else set()))
-            none = [k for k in none if self.alone(k) < NONE]
-            if none:
-                self.log(f'  ONE SEARCH: no way but {what}: {none}', flush=True)
+            left = [k for k in none if self.alone(k) >= NONE]
+            if len(left) < len(none):
+                self.log(f'  ONE SEARCH: no way but {what}: {[k for k in none if k not in left]}', flush=True)
+            none = left
 
     # ---- laid again where something has changed
     def track_of(self, k, w):
