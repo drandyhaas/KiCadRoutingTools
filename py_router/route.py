@@ -5554,7 +5554,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if final_reconcile and env_knobs.PLAN_TOGETHER:
         from plan_together import plan_run
         plan_run(pcb_data, config, single_ended_nets, net_clearances=net_clearances,
-                 tap_ids=list(all_net_ids_to_route))
+                 tap_ids=list(all_net_ids_to_route), progress=progress_callback)
         # The supply pads' vias the plan found with the routes are this run's copper outside any
         # net's result, as a stub's layer-swap via is: laid on the board now -- before the run's maps and its record
         # of the input's copper, so every map holds them and no sync takes them off -- and shipped through the same

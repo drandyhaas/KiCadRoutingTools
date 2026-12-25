@@ -555,11 +555,12 @@ def net_pieces(pcb, nid, layers, tracks, vias):
 
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
                 start_reach=None, whole=None, exits=0.0, taps=None, cut=None, tap_pads=(),
-                joins=(), verdict=False, small=None):
+                joins=(), verdict=False, small=None, progress=None):
     """Whole routes for the nets `net_ids` of `pcb`, found together (the module's text), on the base obstacle map
     `base` (built without those nets), at the run's sizes, layers, layer costs and via cost (`config`).
 
-    `small`: (a via's size, the base map made with it) for what has no way with the run's own, or None.
+    `small`: (a via's size, the base map made with it) for what has no way with the run's own, or None. `progress`: the
+    run's progress_callback, told which route is found.
 
     -> (routes {net id: [(way [(gx, gy, layer index), ...], the points of the net's copper the way begins at and
     arrives at), ...]} -- a net's legs, on the router's grid, a change of layer two points at one place --, report: nets,
@@ -571,6 +572,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     plan_search is the same search, and is used where the crate has it)."""
     from routing_config import REFERENCE_GRID_STEP
     from check_drc import copper_keepout_gate, point_to_pad_distance
+    from progress_stages import loops
     t0 = time.time()
     log = log or (lambda *_a: None)
     layers = list(config.layers)
@@ -1922,6 +1924,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         cells, at = {u for u in on if not isinstance(u, tuple)}, {u[1] for u in on if isinstance(u, tuple)}
         return [leg for leg in _legs(s['path']) if not cells & set(leg) and not at & own_vias(leg)]
 
+    # (the rounds and the placings are so many counted loops, one after the other: the bar rises through them all)
+    tell = loops(progress) or (lambda *_a: None)
+
     def negotiate(first, floor=None):
         """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time.
         `floor`: the routes the pass before left on shared ground -- a later pass is held to STALL_LATE rounds with no
@@ -1949,7 +1954,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 # in the pass after -- the routes still sharing then are left to the router, as at the last round)
                 break
             rep['rounds'] += 1
-            for s in todo:
+            for k, s in enumerate(todo):
+                tell(k + 1, len(todo), f"Planning the nets together, round {rep['rounds']}")
                 hold = clear_legs(s) if it and s['path'] and len(s['tparts']) > 1 else ()
                 stamp(s, -1)
                 if s['nid'] in lane_of:
@@ -2075,6 +2081,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 stamp(s, +1)
             return bool(s['path'])
         while any(qs):
+            tell(len(starts) - len(qs[0]) - len(qs[1]) + 1, len(starts), 'Planning the nets together, placing the last')
             s = (qs[0] or qs[1]).popleft()
             out.discard(id(s))
             n, turns[id(s)] = n + 1, turns[id(s)] + 1
@@ -2991,7 +2998,7 @@ def plannable_ids(pcb_data, config, nids, net_clearances):
     return ids
 
 
-def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
+def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progress=None):
     """A ROUTE RUN'S PLAN (KICAD_PLAN_TOGETHER=1): whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
     built as the run's is and holding every net but those planned: call it once the run's rules stand (its
@@ -3031,7 +3038,7 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=()):
                               cut=cut_judge(pcb_data, config, taps) if taps else None,
                               tap_pads=_named_pads() if taps else (),
                               joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured),
-                              small=small,
+                              small=small, progress=progress,
                               verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, config, small)
