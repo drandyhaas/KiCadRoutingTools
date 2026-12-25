@@ -3115,7 +3115,8 @@ def _repair_planes_all(
                     _cli = find_kicad_cli()
                     if not _cli:
                         return False
-                    _links = kicad_unconnected(_tmp.name, _cli)
+                    _links = kicad_unconnected(_tmp.name, _cli,
+                                               project_from=input_file)
                 try:
                     os.unlink(_tmp.name)
                 except OSError:
