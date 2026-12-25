@@ -188,55 +188,48 @@ def rung_line(r):
             f'{r.lane_pitch:g} (clearance {r.clearance:g})' + ''.join(f' -- {n}' for n in r.notes))
 
 
-def shipped_rules(out, board, names, run_rules, log=print, joins=()):
+def shipped_rules(out, board, names, run_rules, log=print):
     """THE FLOOR THE BUS SHIPS, as route.py ships its own: OUT's project stamped at the run's sizes and lowered to the
     copper OUT carries (fix_project_for_output, which reads the board's own minima) -- so KiCad grades an escalated
-    lane at the width it was laid -- and the design rules' ledger (fab_tiers.note_narrowing) of what SHIPS, each of
-    the bus's nets (`names`, full) whose smallest track or via stands below what the run asked: a track below the
-    escapes' width, or one between it and the lanes'; a via, or its drill, below the run's -- and each of
-    `joins`, the pads joined where they stood (_router_step's asked_alone) on a net none of those: the join's own
-    copper counted, not what the board came with on that net. The ledger's summary, its one line said
-    (fab_tiers.escalation_report_line)"""
+    lane at the width it was laid -- and the design rules' ledger (fab_tiers.note_narrowing) of what the step LAID: of
+    every track and via of OUT that BOARD, the board it came in with, does not have, ON WHATEVER NET -- a bus's
+    (`names`, full or the whole route's), a ball's or a pad's of another net the field fanned out beside them, a supply
+    load's tie, a pad joined where it stood --, each net whose smallest stands below what the run asked: a track below
+    the escapes' width or, on a bus's net, one between it and the lanes'; a via, or its drill, below the run's. The
+    buses' nets alone were asked: on 18 of 25 boards the line said nothing, or less than it had to, of 397 finer vias,
+    all of them on other nets. The ledger's summary, its one line said (fab_tiers.escalation_report_line)"""
     import fab_tiers as ft
     from fix_kicad_drc_settings import fix_project_for_output
+    from improvement_gate import copper_item_key
     with contextlib.redirect_stdout(io.StringIO()):
         fix_project_for_output(out, board, clearance=run_rules.clearance, track_width=run_rules.fan_track,
                                via_diameter=run_rules.via_size, via_drill=run_rules.via_drill, verbose=False)
     from coherent_nets import namer
-    pcb = parse_kicad_pcb_quiet(out)
+    pcb, was = parse_kicad_pcb_quiet(out), parse_kicad_pcb_quiet(board)
     sn = namer(pcb)
-    want = {n.name for n in pcb.nets.values() if n.name and (n.name in set(names) or sn(n.name) in set(names))}
+    lanes = {n.name for n in pcb.nets.values() if n.name and (n.name in set(names) or sn(n.name) in set(names))}
+    of = lambda b_, o: b_.nets[o.net_id].name if o.net_id in b_.nets else None       # noqa: E731
+    came = collections.Counter((of(was, o), copper_item_key(o)) for o in was.segments + was.vias)
+    tracks, vias = collections.defaultdict(list), collections.defaultdict(list)
+    for laid, items in ((tracks, pcb.segments), (vias, pcb.vias)):
+        for o in items:
+            key = (of(pcb, o), copper_item_key(o))
+            if key[0] and not came[key]:
+                laid[o.net_id].append(o)
+            came[key] -= came[key] > 0
     eps = 1e-6
     ft.reset_ledger()
-    for nid, n in sorted(pcb.nets.items()):
-        if n.name not in want:
-            continue
-        ws = [s.width for s in pcb.segments if s.net_id == nid]
-        under = [w for w in ws if w < run_rules.fan_track - eps]
-        mid = [w for w in ws if run_rules.fan_track + eps < w < run_rules.track - eps]
-        if under:
-            ft.note_narrowing(nid, 'track_width', run_rules.fan_track, min(under), 'bus step', count=len(under),
-                              net_name=n.name)
-        if mid:
-            ft.note_narrowing(nid, 'track_width', run_rules.track, min(mid), 'bus step', count=len(mid),
-                              net_name=n.name)
-        vs = [v for v in pcb.vias if v.net_id == nid]
-        small = [v for v in vs if v.size < run_rules.via_size - eps]
-        if small:
-            ft.note_narrowing(nid, 'via_diameter', run_rules.via_size, min(v.size for v in small), 'bus step',
-                              count=len(small), net_name=n.name)
-        holes = [v for v in vs if v.drill < run_rules.via_drill - eps]
-        if holes:
-            ft.note_narrowing(nid, 'hole_size', run_rules.via_drill, min(v.drill for v in holes), 'bus step',
-                              count=len(holes), net_name=n.name)
-    for nid, n in sorted(pcb.nets.items()):
-        js = [j_ for j_ in joins if j_['net'] in (n.name, sn(n.name))] if n.name and n.name not in want else []
-        for kind, asked, got in (('track_width', run_rules.fan_track, [w_ for j_ in js for w_ in j_['tracks']]),
-                                 ('via_diameter', run_rules.via_size, [v_[0] for j_ in js for v_ in j_['vias']]),
-                                 ('hole_size', run_rules.via_drill, [v_[1] for j_ in js for v_ in j_['vias']])):
+    for nid in sorted(set(tracks) | set(vias)):
+        name, ws = pcb.nets[nid].name, [s.width for s in tracks[nid]]
+        lane = name in lanes
+        for kind, asked, got in (
+                ('track_width', run_rules.fan_track, ws),
+                ('track_width', run_rules.track, [w for w in ws if lane and w > run_rules.fan_track + eps]),
+                ('via_diameter', run_rules.via_size, [v.size for v in vias[nid]]),
+                ('hole_size', run_rules.via_drill, [v.drill for v in vias[nid]])):
             less = [x_ for x_ in got if x_ < asked - eps]
             if less:
-                ft.note_narrowing(nid, kind, asked, min(less), 'bus step', count=len(less), net_name=n.name)
+                ft.note_narrowing(nid, kind, asked, min(less), 'bus step', count=len(less), net_name=name)
     line = ft.escalation_report_line()
     if line:
         log(f'  {line}')
@@ -1514,7 +1507,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     code = 1 if not runs else max(codes)
     # (OUT as it ships, as route.py's main ships its own: its project's floor lowered to the copper it carries -- an
     # escalated group's narrower tracks and vias graded at their sizes -- and the design rules' ledger of what it
-    # carries below the sizes asked for, every bus's nets, said in one line: shipped_rules)
+    # carries below the sizes asked for, whatever net it laid it on, said in one line: shipped_rules)
     nets_, routed_ = set(), False
     for r_ in runs:
         try:
@@ -1526,14 +1519,11 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     # (...and the teeth' nets: their tracks stand at the pair step's width)
     nets_ |= {n_ for t_ in (teeth or {}).get('teeth') or () for n_ in t_['legs']}
     # (...and the router buses' nets route.py connected: copper the step ships as well)
-    joins_ = []
     for rec_ in routers:
         got_ = {n_ for b_ in rec_.get('buses') or () for n_ in b_['nets']} - set(rec_.get('open') or ())
         if not rec_.get('skipped'):
             nets_ |= got_
             routed_ = routed_ or bool(got_)
-        # (...and the pads its last round joined where they stood, at whatever sizes that took: asked_alone)
-        joins_ += rec_.get('joined') or []
     rules_ = resolve_rules(board, log=lambda *a_, **k_: None, **sizes)
     install_escalation(board, rules_)
     # (...where a net was routed: a step that hands the board on as it came leaves its project as it came too --
@@ -1542,7 +1532,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     design = None
     if routed_:
         try:
-            design = shipped_rules(out, board, sorted(nets_), rules_, log, joins_)
+            design = shipped_rules(out, board, sorted(nets_), rules_, log)
         except Exception as e:      # noqa: BLE001
             log(f'route_bus: OUT\'s project floor NOT written ({type(e).__name__}: {e})')
     # (THE POURS THE STEP CUT, their cost said once, on the board it hands on: pours.cut_pours. No part of any grade:

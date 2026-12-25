@@ -1147,9 +1147,11 @@ alone on its array a group of one:
    and a group with no result at all is not escalated -- that is the
    step's own result. The board handed on ships as route.py ships its own
    (`shipped_rules`), where a net was routed: its project's floor lowered
-   to the copper it carries, and every bus net delivered below the sizes
-   asked for in the summary's `design_rules` and the `Design rules [...]`
-   line. The Bus tab passes the shared Escalation choice
+   to the copper it carries, and every track and via the step laid below
+   the sizes asked for, on whatever net -- a bus's, a ball's fanned out
+   beside them, a supply load's tie -- in the summary's `design_rules` and
+   the `Design rules [...]` line (`tests/test_bus_step_shipped_classes.py`).
+   The Bus tab passes the shared Escalation choice
    (`tests/test_622_group_escalation.py`,
    `tests/test_622_lattice_no_end_exit.py`). The buses that failed are read off
    the grade's open nets by the names their own summaries give them, so a
