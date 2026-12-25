@@ -844,6 +844,27 @@ def _started_at(centre, pts):
     return [centre] + [turn] * (turn != tuple(pts[1])) + pts[1:]
 
 
+def _fewer_turns(pts, clear):
+    """`pts`, a run as the search found it, with fewer turns and no longer. Round
+    a ball the search climbs in stairs, one cell on and one aside, as good to it
+    as one diagonal: two pieces that run alike with one between them become one
+    piece, the one between them before or after it, wherever `clear(a, b)` says
+    both do."""
+    k = 1
+    while k < len(pts) - 2:
+        a, b, c, d = pts[k - 1:k + 3]
+        (ux, uy), (vx, vy) = (b[0] - a[0], b[1] - a[1]), (d[0] - c[0], d[1] - c[1])
+        if abs(ux * vy - uy * vx) < 1e-9 and ux * vx + uy * vy > 0:
+            turn = next((q for q in ((b[0] + vx, b[1] + vy), (c[0] - ux, c[1] - uy))
+                         if clear(a, q) and clear(q, d)), None)
+            if turn is not None:
+                pts = eight_ways.corners(pts[:k] + [turn] + pts[k + 2:])
+                k = max(1, k - 3)       # (the pieces before it have a new one beside them)
+                continue
+        k += 1
+    return pts
+
+
 def segment_reaches_window(seg, bounds, reach):
     """True when existing segment `seg` can matter to an escape laid inside
     the occupancy window `bounds` (x0, y0, x1, y1): its extent, grown by
@@ -2351,7 +2372,23 @@ def generate_underpad_escape(footprint: Footprint,
                 out.append(db_path.get(id(p)) or [(p.global_x, p.global_y), s])
         return out
 
-    def snap_exit_end(pts, li, exempt=None, net_id_for_snap=0):
+    def _clear_on(li, exempt, net_id):
+        """clear(a, b): may a run go straight from a to b on layer li? The same
+        clearance contract as every A* move: the occupancy grid is inflated by
+        obstacle half-size + track/2 + clearance. Movable-cap soft keep-outs
+        (#278) are refused too: moving a run must not create a new graze for
+        cap-opt to clean up."""
+        return lambda a, b: (occ.seg_clear(li, a, b, exempt=exempt, net_id=net_id)
+                             and not (occ.has_soft
+                                      and occ.seg_soft_hits(li, a, b, net_id, exempt=exempt)))
+
+    def _run_points(cells, clear):
+        """A run's points, with as few turns as clear. A planned escape (`joint`)
+        keeps the plan's: the lanes still to be laid beside it count on them."""
+        pts = _segments_from_cells(occ, cells)
+        return pts if joint else _fewer_turns(pts, clear)
+
+    def snap_exit_end(pts, clear):
         """End an escape on the routing grid (issue #302).
 
         The occupancy lattice has an arbitrary origin, so A* exit points land
@@ -2364,8 +2401,8 @@ def generate_underpad_escape(footprint: Footprint,
         the point is one short piece turned 45 degrees. So the copper stays in
         the corridor the search found, often exactly one lattice cell wide, up
         to the last grid step. The next line out and the next one aside are
-        tried where the first point is shut; where none clears, the original
-        off-grid end is kept (route.py still copes, just slower).
+        tried where the first point is shut; where none clears (`clear(a, b)`),
+        the original off-grid end is kept (route.py still copes, just slower).
         """
         if grid_step <= 0 or len(pts) < 2:
             return
@@ -2374,15 +2411,6 @@ def generate_underpad_escape(footprint: Footprint,
         axis = 0 if abs(b[0] - a[0]) >= abs(b[1] - a[1]) else 1
         if not d[axis]:
             return
-
-        def _ok(p, q):
-            # same clearance contract as every A* move: the occupancy grid is
-            # inflated by obstacle half-size + track/2 + clearance. Also refuse
-            # movable-cap soft keep-outs (#278) -- the snap must not create a new
-            # graze for cap-opt to clean up.
-            return (occ.seg_clear(li, p, q, exempt=exempt, net_id=net_id_for_snap) and
-                    not (occ.has_soft and occ.seg_soft_hits(li, p, q, net_id_for_snap,
-                                                            exempt=exempt)))
 
         out = math.ceil(b[axis] * d[axis] / grid_step - 1e-9) * d[axis]
         near = round(b[1 - axis] / grid_step)
@@ -2397,7 +2425,7 @@ def generate_underpad_escape(footprint: Footprint,
             if m < 1e-9:
                 continue
             turn = (a[0] + m * d[0], a[1] + m * d[1])
-            if (m <= abs(b[axis] - a[axis]) or _ok(b, turn)) and _ok(turn, g):
+            if (m <= abs(b[axis] - a[axis]) or clear(b, turn)) and clear(turn, g):
                 pts[-1:] = [g] if math.dist(turn, g) < 1e-9 else [turn, g]
                 return
 
@@ -2424,10 +2452,10 @@ def generate_underpad_escape(footprint: Footprint,
         # cell, which would veto the snap jog against the route's own copper.
         runs_pts = []
         for ri, (li, cells) in enumerate(runs):
-            pts = _segments_from_cells(occ, cells)
+            clear = _clear_on(li, _eff_exempt(home, carve, li), net_id)
+            pts = _run_points(cells, clear)
             if ri == len(runs) - 1:
-                snap_exit_end(pts, li, exempt=_eff_exempt(home, carve, li),
-                              net_id_for_snap=net_id)
+                snap_exit_end(pts, clear)
             if ri == 0:
                 pts = _started_at((p.global_x, p.global_y), pts)  # exactly at the pad
             runs_pts.append(pts)
@@ -3444,9 +3472,9 @@ def generate_underpad_escape(footprint: Footprint,
         home = home_of(p)
         li = path[0][2]
         cells = [(ix, iy) for (ix, iy, _L) in path]
-        pts = _segments_from_cells(occ, cells)
-        snap_exit_end(pts, li, exempt=_eff_exempt(home, carve, li),
-                      net_id_for_snap=p.net_id)
+        clear = _clear_on(li, _eff_exempt(home, carve, li), p.net_id)
+        pts = _run_points(cells, clear)
+        snap_exit_end(pts, clear)
         pts = _started_at((vx, vy), pts)            # exactly at the via
         # Stamp the emitted polyline, home cells included (#505) -- see commit().
         for a, b in zip(pts, pts[1:]):

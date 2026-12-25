@@ -316,6 +316,8 @@ degrees has its escapes along its own rows.)
   layer), jogging into a between-ball channel only to dodge a via. Near-edge
   balls escape via-less on the BGA's own layer, keeping the rim clear so the
   deeper balls can run underneath. Balls are routed deepest-first (inside-out).
+  Round a ball the search climbs in stairs of one lattice cell; they are laid as
+  one straight piece and one diagonal, as long and as clear.
 
 - **`dogbone`** - the under-pad engine with the escape via in the **diagonal
   inter-ball gap** instead of in the pad (issue #128): ball → short 45° stub

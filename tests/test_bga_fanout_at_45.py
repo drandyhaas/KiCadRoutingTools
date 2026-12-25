@@ -13,7 +13,11 @@ everything else runs on straight.
 1. The channel engine's end jog over random exits, layers and grids: every piece
    in one of the eight directions, never back, the end on the grid; and the two
    legs of a pair off the grid at their spacing through the turn.
-2. Whole arrays laid by each method, of one pitch and of two, their balls off the
+2. The stairs the under-pad search climbs round a ball become a straight piece and
+   a diagonal: of random ones, the way is as long, keeps its ends and is clear, and
+   nowhere do two pieces that run alike have one between them that could stand
+   before or after them.
+3. Whole arrays laid by each method, of one pitch and of two, their balls off the
    search lattice, with and without pairs side by side, one behind the other and
    deep inside: no ball fails, no piece longer than a grid step stands at any
    other angle, the copper of two nets keeps its clearance, and every single
@@ -32,9 +36,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
+import eight_ways                                                         # noqa: E402
 from bga_fanout import generate_bga_fanout                                # noqa: E402
 from bga_fanout.geometry import calculate_jog_end                         # noqa: E402
+from bga_fanout.underpad import _fewer_turns                              # noqa: E402
 from geometry_utils import (off_eight_directions,                         # noqa: E402
+                            point_to_segment_distance as point_gap,
                             segment_to_segment_distance as piece_gap)
 from kicad_parser import BoardInfo, Footprint                             # noqa: E402
 from synth import make_net, make_pad, make_pcb                            # noqa: E402
@@ -93,7 +100,42 @@ def jogs():
     check('a pair keeps its spacing through the turn', not near, near)
 
 
-# ---- 2: whole arrays
+# ---- 2: stairs
+def stairs():
+    print('2. stairs round a ball')
+    rng = random.Random(5)
+    longer = moved = shut = left = before = after = 0
+    for _ in range(300):
+        # E, NE, N and back to E by a random mix of steps, clear of a ball it goes round
+        steps = [rng.choice(two) for two in (((1, 0), (1, 1)), ((1, 1), (0, 1)), ((0, 1), (1, 1)), ((1, 1), (1, 0)))
+                 for _ in range(rng.randint(2, 9))]
+        pts = [(0.0, 0.0)]
+        for dx, dy in steps:
+            pts.append((pts[-1][0] + 0.025 * dx, pts[-1][1] + 0.025 * dy))
+        ball = pts[len(pts) // 2][0] - 0.3, pts[len(pts) // 2][1] + 0.3
+        radius = min(point_gap(*ball, *a, *b) for a, b in pieces(pts)) - 1e-6
+
+        def clear(a, b):
+            return point_gap(*ball, *a, *b) >= radius
+        new = _fewer_turns(list(pts), clear)
+        length = [sum(math.dist(a, b) for a, b in pieces(p)) for p in (pts, new)]
+        longer += abs(length[0] - length[1]) > 1e-9
+        moved += new[0] != pts[0] or math.dist(new[-1], pts[-1]) > 1e-9
+        shut += not all(clear(a, b) for a, b in pieces(new))
+        for a, b, c, d in zip(new, new[1:], new[2:], new[3:]):
+            u, v = (b[0] - a[0], b[1] - a[1]), (d[0] - c[0], d[1] - c[1])
+            if abs(u[0] * v[1] - u[1] * v[0]) < 1e-9 and u[0] * v[0] + u[1] * v[1] > 0:
+                left += any(clear(a, q) and clear(q, d) for q in ((b[0] + v[0], b[1] + v[1]),
+                                                                 (c[0] - u[0], c[1] - u[1])))
+        before, after = before + len(eight_ways.corners(pts)) - 1, after + len(new) - 1
+    check('as long as they were', not longer, longer)
+    check('from the same point to the same point', not moved, moved)
+    check('clear of the ball', not shut, shut)
+    check('no two pieces left that could be one', not left, left)
+    check('less than half as many pieces', after < before / 2, (before, after))
+
+
+# ---- 3: whole arrays
 def array(n, pitch, at, pairs):
     """An n x n array of balls, each of a net of its own with a pad far off, and the pairs
     ((column, row) of P, the same of N) in it."""
@@ -125,7 +167,7 @@ PAIRS = [((2, 0), (3, 0)), ((5, 0), (5, 1)), ((0, 4), (1, 4)), ((3, 3), (4, 3)),
 
 
 def arrays():
-    print('2. whole arrays')
+    print('3. whole arrays')
     track, clearance, gap, grid = 0.1, 0.1, 0.12, 0.1
     for method in ('channel', 'underpad', 'dogbone'):
         for pitch in ((0.8, 0.8), (0.65, 0.8), (0.8, 1.0)):
@@ -166,6 +208,7 @@ def arrays():
 
 def main():
     jogs()
+    stairs()
     arrays()
     print(f'FAIL: {len(FAILS)} check(s)' if FAILS else 'PASS')
     return 1 if FAILS else 0
