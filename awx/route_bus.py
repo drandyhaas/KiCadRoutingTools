@@ -3062,6 +3062,20 @@ def router_round_key(grade, boxed=()):
             math.inf if grade['drc']['n'] is None else grade['drc']['n'], len(grade['walled']['walled']))
 
 
+def rounds_go_on(key, pair):
+    """WHETHER A ROUND MORE MAY FOLLOW a router round of the key `key` (router_round_key's): what it taught is asked then
+    (router_lessons and the pads beside it). Any nets' may. `pair` -- BOTH LEGS OF A PAIR ARE AMONG THE NETS and the
+    group is not laid again (_router_step) --: only a round that JOINED EVERY NET, LEFT NONE WITHOUT A WAY AND BROKE NO
+    RULE. A pad it shut in keeps its way for the round after as any does, and the pair is laid round it: 40 s of
+    route.py and the grade, where a rung down laid a bus of 74 nets again, finer, for a pad or two -- 560 to 880 s on
+    four runs that had joined a pair of that bus so, past the hour on three more.
+    A ROUND THAT LEAVES A NET OPEN OR BREAKS A RULE IS THE PAIR'S LAST: route.py lays it as two nets, each its own way,
+    and what joins them against such odds takes them apart, where a rung down lays the bus that left the pair with its
+    legs side by side -- three pairs of one bus joined so in a third round, one leg of a pair 28 mm and the other 40,
+    where that bus alone laid again in 90 s had them at 14 and 22 mm"""
+    return not pair or tuple(key[:2]) == (0, 0)
+
+
 def router_lessons(last, first, on_field, tried, tried_n):
     """WHAT A ROUTER ROUND TEACHES THE NEXT (_router_step), from its record `last` ({open, made_walls, boxed}): (the
     router nets it left open that are not reserved first yet -- `first` -- nor kept on the field -- `on_field`; the
@@ -3289,10 +3303,8 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     pieces not found are named in the round's log and record (take_up_found), and the rounds go on.
     `lay_again` False (the cheap repair tried before the fab escalation, _lay_group): the group is not laid again -- the
     rounds go on while a lesson asks route.py alone, and end where a net does not connect even by itself (the lanes
-    took its way), or after as many rounds in a row no better than the best as the lanes' own loop allows. ITS FIRST
-    ROUND ALONE WHERE A PAIR IS AMONG THE NETS, both legs: route.py lays it as two nets, each its own way, and a rung
-    down lays the bus that left it with its legs side by side -- three pairs of one bus joined so in a third round, one
-    leg of a pair 28 mm and the other 40, where that bus alone laid again in 90 s had them at 14 and 22 mm.
+    took its way), or after as many rounds in a row no better than the best as the lanes' own loop allows. WHERE A PAIR
+    IS AMONG THE NETS, both legs, they go on only from a round that joined every net and broke no rule (rounds_go_on).
     The round that stands is the least by router_round_key: the fewest nets open -- the
     buses' and the router buses' together, and the nets its routes left no way --, then the fewest violations, then
     the fewest balls walled in; of two alike the earlier.
@@ -3346,7 +3358,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     pairs_ = pairs_of(full)
     hold = {full[n]: PAIR_HOLD for legs in pairs_ for n in legs if n not in nets} \
         if any(r.get('walled') for r in router) else {}
-    one_round = not lay_again and any(set(legs) <= set(nets) for legs in pairs_)
+    pair_in = not lay_again and any(set(legs) <= set(nets) for legs in pairs_)
     mute = []                   # (route.py calls that wrote no board: no verdict, and no lesson to draw from one)
     field = sj.get('field')
     # (the group laid again on its field: a run of the whole group, whose field the summary names -- not a rung that
@@ -3824,7 +3836,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     best = dict(key=key1, round=1, out=out1, grade=g1, lay=lay)
     keys_r = [key1]                  # (each round's key, in order: router_rounds_end)
     r = 1
-    while not mute and not one_round:
+    while not mute and rounds_go_on(keys_r[-1], pair_in):
         new, walls, boxed = router_lessons(rounds[-1], first, on_field, tried, tried_n)
         # (the pads of a pocket the routes closed: those they left with no way out of one at the chain's sizes, and
         # those the walls test names in one)

@@ -750,12 +750,17 @@ faults are nets the router takes and supply loads its lanes cut off their
 island -- either or both, no violation, no other ball walled in -- has the
 cut loads tied first (`_cut_ties`, below, told the router's nets: its board
 is kept where it grades clean but for them), and then those nets routed by
-the router's first round on the tied board. The board stands only where it
-then grades clean by the step's own grade (nets open, violations, balls
-walled in, the pockets the router's routes fill); else what the two laid is
-thrown away and the escalation goes on from the lay. Either fault alone is
-asked as before: the ties alone where `cuts_first` names the loads, the
-router alone where `router_first` names the nets
+the router's rounds on the tied board, none of which lays the group again:
+a pad its routes shut in keeps its way for the round after. With both legs
+of a pair among the nets a round follows only one that joined every net and
+broke no rule (`rounds_go_on`): route.py lays a pair as two nets, and what
+joins them against odds takes them apart, where the rung lays them side by
+side (`tests/test_622_walled_pad_routed.py` 6, 7). The board stands only
+where it then grades clean by the step's own grade (nets open, violations,
+balls walled in, the pockets the router's routes fill); else what the two
+laid is thrown away and the escalation goes on from the lay. Either fault
+alone is asked as before: the ties alone where `cuts_first` names the
+loads, the router alone where `router_first` names the nets
 (`tests/test_622_cheap_repairs_in_turn.py`).
 **The router crosses the planes at the chain's price** (`router_args`):
 route.py is given every copper layer, an inner one carrying a pour at the
