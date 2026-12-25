@@ -47,7 +47,8 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
    board no worse than it came (check_drc, each board at its own project's floor; the rows of the board's .kicad_dru
    length and skew rules are named, not counted -- the bus is laid untuned, #1363). The arrays' other balls the step
    WALLED IN -- reachable on the board as it came, and from nowhere past the locked lanes at the finest
-   a later step draws -- are named (walled_grade: the BUS line's walled=, the summary's 'walled'); each such net ships open.
+   a later step draws -- are named on the board the group's buses make together (board_grade: walled_grade), not on each
+   bus's own; each such net ships open.
 7. Handed on only clean: OUT is the routed board, its routed nets protected in its project (#521: route.py's rip
    candidacy and the plane finalize leave them alone, as do the nets the board came with protected -- an earlier
    bus's), the open ones left to the chain's A* -- else OUT is the board as it came, and A* routes the whole bus.
@@ -1354,10 +1355,19 @@ def route_buses(board, out, buses=None, k=None, inproc=False, log=print, json_ou
         out += '.kicad_pcb'
     work = out[:-len('.kicad_pcb')] + '.bus'
     os.makedirs(work, exist_ok=True)
+    import shutil
     import awx_settings
+    import kicad_parser
     import pairs as _pairs_d
-    with unrecorded(), bus_events.run(work), awx_settings.given({**awx_settings.environ(), _pairs_d.DECLARED: class_pairs_setting(board, log)}):
-        got = _route_buses(board, out, work, buses, k, inproc, log, json_out, pack, **sizes)
+    # (A BOARD'S TEXT IS PARSED ONCE IN THE STEP, whichever of its processes comes to it first: the captures and the lanes of every bus begin with
+    # one board, and each board they write is read again by the checks they start)
+    parses = os.path.join(work, 'parses')
+    try:
+        with kicad_parser.shared_parses(parses), unrecorded(), bus_events.run(work), \
+                awx_settings.given({**awx_settings.environ(), kicad_parser.PARSE_STORE: parses, _pairs_d.DECLARED: class_pairs_setting(board, log)}):
+            got = _route_buses(board, out, work, buses, k, inproc, log, json_out, pack, **sizes)
+    finally:
+        shutil.rmtree(parses, ignore_errors=True)
     if got[0] == 0 and not keep_work:
         tidy(work)
     return got
@@ -4591,17 +4601,18 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
         summary['others_put_back'] = sorted(put_others)
     v, c = wr.grade_counts(routed_pcb, set(nets))
     planes = plane_grade(pcb, board, routed_pcb, log)
-    walled = walled_grade(board, routed_pcb, [src] + dest.split('+'), names, log)
+    # (what the lanes WALL IN is asked of the board the group's buses make together, right after: board_grade, by every ball of every bus's
+    # parts. Asked here as well, on each bus's own board with its own lanes alone, it decided nothing, and took up to a minute a bus)
     # (drc: the violations the step answers for, 0 clean -- the bus's own and the board's past those it came with)
     n_drc = '?' if None in (d_bus, d_out, d_in) else max(d_bus, d_out - d_in, 0)
     g = (f'BUS {src}->{dest} K={K} {grade.split(" ", 2)[2] if grade else ""} | on the board: vias={v} copper={c}mm '
          f'connected={int(cc == 0)} drc={n_drc} (bus {d_bus}, board {d_out} vs {d_in} in'
          + (f', {length_rows["bus"]} length rows' if length_rows.get('bus') else '') + ') '
          + (f'planes={planes["out"]} vs {planes["in"]} in ' if planes and planes.get('out') is not None else '')
-         + f'walled={len(walled["walled"])} secs={int(time.time() - t0)}')
+         + f'secs={int(time.time() - t0)}')
     summary['drc'] = dict(bus=d_bus, board=d_out, input=d_in)
     bus_events.emit('bus', 'graded', vias=int(v), copper_mm=int(c), connected=cc == 0, drc=n_drc, drc_bus=d_bus,
-                    drc_board=d_out, drc_in=d_in, walled=len(walled['walled']), nets=len(nets))
+                    drc_board=d_out, drc_in=d_in, nets=len(nets))
     if length_rows.get('bus'):
         summary['length_rows'] = dict(bus=length_rows['bus'], board=length_rows.get('board'),
                                       input=length_rows.get('input'))
@@ -4609,7 +4620,6 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
             f'counted (#1363): {os.path.join(work, "drc_bus.log")}')
     if planes:
         summary['planes'] = planes
-    summary['walled'] = walled
     if cc != 0 or d_bus != 0 or None in (d_out, d_in):
         # (a checker that gave NO VERDICT -- a crash: no JSON, no count, no 'FOUND N ISSUES' or 'ALL NETS FULLY
         # CONNECTED!' -- said so, not read as the bus failing its grade)
@@ -6048,6 +6058,40 @@ def _grid_config(a, rung, g):
                            grid_step=g, layers=list(a.layers))
 
 
+def _copper_joined(segs, vias):
+    """joined(x, y, r) -> [the pieces of one net's copper `segs`, `vias` joined to a pad there, `r` from its middle to its edge]: a segment with an end
+    on it, a via whose middle is, and so on from each of those -- a segment's two ends, a via as far as its ring -- by a thousandth of a
+    millimetre. EACH POINT COME TO IS ASKED ONCE, of all pieces at once by arrays: what is joined does not hang on the order it is found
+    in. Every piece left asked again of every point found so far, for as long as one more was found, a net of a thousand pieces took a billion
+    distances in one grade of a board, most of that grade's time"""
+    import numpy as np
+    E = np.array([(s.start_x, s.start_y, s.end_x, s.end_y) for s in segs], dtype=float).reshape(-1, 4)
+    C = np.array([(v.x, v.y) for v in vias], dtype=float).reshape(-1, 2)
+
+    def joined(x, y, r):
+        out, todo = [], [(x, y, r)]
+        s_left, v_left = np.ones(len(segs), dtype=bool), np.ones(len(vias), dtype=bool)
+        while todo:
+            x, y, r = todo.pop()
+            on = lambda ex, ey, x=x, y=y, r=r: math.hypot(ex - x, ey - y) <= r + 1e-3           # noqa: E731
+            # (the boxes a hair wider: the distance decides)
+            box = np.abs(E - (x, y, x, y)) <= r + 1e-3 + 1e-6
+            for i in np.flatnonzero(s_left & ((box[:, 0] & box[:, 1]) | (box[:, 2] & box[:, 3]))):
+                s = segs[i]
+                if on(s.start_x, s.start_y) or on(s.end_x, s.end_y):
+                    s_left[i] = False
+                    out.append(s)
+                    todo += [(s.start_x, s.start_y, 1e-3), (s.end_x, s.end_y, 1e-3)]
+            for i in np.flatnonzero(v_left & (np.abs(C - (x, y)) <= r + 1e-3 + 1e-6).all(axis=1)):
+                v = vias[i]
+                if on(v.x, v.y):
+                    v_left[i] = False
+                    out.append(v)
+                    todo.append((v.x, v.y, v.size / 2.0))
+        return out
+    return joined
+
+
 def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
     """those of `ask` (indices of `balls`, pads of one net on one part) from which the route step's search finds no way
     to the pads `to` on its own map of the box `box` at the grid `g` (_on_route_grid: the walls those of `a`, the box's
@@ -6089,6 +6133,7 @@ def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
     if own_v:
         obs.add_free_vias_batch([co.to_grid(v.x, v.y) for v in own_v])
     own_s = [s_ for s_ in walls.segments if s_.net_id == nid]
+    joined, along = _copper_joined([s_ for s_ in own_s if s_.layer in layers], own_v), {}        # (along: {a segment: its cells})
 
     def cells(p):
         """(gx, gy, layer) the route step starts from at pad `p`: the cell its centre rounds to and its free grid points
@@ -6100,27 +6145,16 @@ def _shut_on_grid(a, balls, rung, to, ask, g, box, steps=None):
         out = {(*co.to_grid(p.global_x, p.global_y), li) for li in on}
         out |= {(i, j, li) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1) for li in on
                 if abs(i * g - p.global_x) <= hx and abs(j * g - p.global_y) <= hy and not obs.is_blocked(i, j, li)}
-        left, vs, at = list(own_s), list(own_v), [(p.global_x, p.global_y, max(hx, hy))]
-        grew = True
-        while grew:
-            grew = False
-            for s_ in list(left):
-                ends = ((s_.start_x, s_.start_y), (s_.end_x, s_.end_y))
-                if s_.layer in layers and any(math.hypot(e[0] - q[0], e[1] - q[1]) <= q[2] + 1e-3
-                                              for e in ends for q in at):
-                    left.remove(s_)
-                    grew = True
+        for s_ in joined(p.global_x, p.global_y, max(hx, hy)):
+            if hasattr(s_, 'start_x'):
+                if id(s_) not in along:
                     n_ = max(1, int(math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y) / (g / 2.0)))
-                    out |= {(*co.to_grid(s_.start_x + (s_.end_x - s_.start_x) * t / n_,
-                                          s_.start_y + (s_.end_y - s_.start_y) * t / n_), layers.index(s_.layer))
-                            for t in range(n_ + 1)}
-                    at += [(e[0], e[1], 1e-3) for e in ends]
-            for v in list(vs):
-                if any(math.hypot(v.x - q[0], v.y - q[1]) <= q[2] + 1e-3 for q in at):
-                    vs.remove(v)
-                    grew = True
-                    out |= {(*co.to_grid(v.x, v.y), li) for li in range(len(layers))}
-                    at.append((v.x, v.y, v.size / 2.0))
+                    along[id(s_)] = {(*co.to_grid(s_.start_x + (s_.end_x - s_.start_x) * t / n_,
+                                                  s_.start_y + (s_.end_y - s_.start_y) * t / n_), layers.index(s_.layer))
+                                     for t in range(n_ + 1)}
+                out |= along[id(s_)]
+            else:
+                out |= {(*co.to_grid(s_.x, s_.y), li) for li in range(len(layers))}
         return sorted(out)
     in_box = lambda cs: [c_ for c_ in cs if i0 <= c_[0] <= i1 and j0 <= c_[1] <= j1]        # noqa: E731
     tgt = in_box(sorted({c_ for o in to for c_ in cells(o)}))
@@ -6177,6 +6211,67 @@ def _walls(crop, fixed, own, immutable, sites=None):
 WALL_NEAR = 1.6         # mm from a ball: copper this near is a candidate wall of it (two pitches of a 0.8 mm array)
 
 
+def _nets_near(segs, vias, copper):
+    """THE NETS WHOSE COPPER `segs`, `vias` STANDS NEAR A PAD'S WAY OUT (walls_made's: the copper a remedy moved): near(p) -> {net id: how near} of
+    those within WALL_NEAR of pad `p`'s way out, its own net's left out, in the order their pieces are come to. `copper`: every segment of the board.
+    THE WAY OUT: the places the pad leaves by -- itself, and the ends of the copper that runs on from it, its escape's stub, piece by piece (its
+    via stands on one of them), within the cage's view of it. What walls a ball in stands across the END of its way out: a ball in an array's
+    second row leaves by a stub two pitches long, lanes across that end were past WALL_NEAR of the pad, the ball was not asked about, and it
+    shipped walled in.
+    ASKED OF ALL PIECES AT ONCE, by arrays, and the distance taken only to those whose box is near: each pad's way out held against each piece of a
+    large bus, one after the other, was a quarter of what laying its lanes took"""
+    import numpy as np
+    col = lambda items, *names: (np.array([getattr(o, k) for o in items], dtype=float) for k in names)        # noqa: E731
+    sx, sy, ex, ey = col(segs, 'start_x', 'start_y', 'end_x', 'end_y')
+    vx, vy = col(vias, 'x', 'y')
+    wide, high = WALL_NEAR + np.abs(ex - sx), WALL_NEAR + np.abs(ey - sy)
+    by_net, ends_of = collections.defaultdict(list), {}
+    for s in copper:
+        by_net[s.net_id].append(s)
+
+    def way_out(p):
+        pts, r0 = [(p.global_x, p.global_y)], max(p.size_x, p.size_y) / 2
+        own = by_net.get(p.net_id) if p.net_id else None
+        if not own:
+            return pts
+        if p.net_id not in ends_of:
+            ends_of[p.net_id] = np.array([(s.start_x, s.start_y, s.end_x, s.end_y) for s in own], dtype=float)
+        seen = (np.abs(ends_of[p.net_id] - (p.global_x, p.global_y, p.global_x, p.global_y)) < CAGE_VIEW).all(axis=1)
+        left = [own[i] for i in np.flatnonzero(seen)]
+        grew = True
+        while grew and left:
+            grew = False
+            for s in list(left):
+                ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
+                if any(math.hypot(q[0] - e[0], q[1] - e[1]) <= (r0 if i == 0 else 1e-3)
+                       for i, q in enumerate(pts) for e in ends):
+                    pts += ends
+                    left.remove(s)
+                    grew = True
+        return pts
+
+    def dist(q, s):
+        ax, ay, dx, dy = s.start_x, s.start_y, s.end_x - s.start_x, s.end_y - s.start_y
+        L = dx * dx + dy * dy
+        t = 0.0 if L == 0 else max(0.0, min(1.0, ((q[0] - ax) * dx + (q[1] - ay) * dy) / L))
+        return math.hypot(q[0] - ax - t * dx, q[1] - ay - t * dy)
+
+    def near(p):
+        d = {}
+        for q in dict.fromkeys(way_out(p)):
+            for i in np.flatnonzero((np.abs(sx - q[0]) < wide) & (np.abs(sy - q[1]) < high)):
+                x, n = dist(q, segs[i]), segs[i].net_id
+                if x < WALL_NEAR and x < d.get(n, 9e9):
+                    d[n] = x
+            # (the box a hair wider than WALL_NEAR: the distance decides)
+            for i in np.flatnonzero((np.abs(vx - q[0]) < WALL_NEAR + 1e-6) & (np.abs(vy - q[1]) < WALL_NEAR + 1e-6)):
+                x, n = math.hypot(vias[i].x - q[0], vias[i].y - q[1]), vias[i].net_id
+                if x < WALL_NEAR and x < d.get(n, 9e9):
+                    d[n] = x
+        return {n: x for n, x in d.items() if n != p.net_id}
+    return near
+
+
 def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=False, grid=True, pour=False,
                cut=None):
     """{'REF.PAD': [net]} the balls of `refs` on no bus net (`bus`, full names) that the board `after` walls in and
@@ -6207,53 +6302,7 @@ def walls_made(before, after, refs, bus, moved, project=None, only=None, pads=Fa
     segs = [s for s in b_out.segments if s.net_id in mv]
     vias = [v for v in b_out.vias if v.net_id in mv]
 
-    def dist(q, s):
-        ax, ay, dx, dy = s.start_x, s.start_y, s.end_x - s.start_x, s.end_y - s.start_y
-        L = dx * dx + dy * dy
-        t = 0.0 if L == 0 else max(0.0, min(1.0, ((q[0] - ax) * dx + (q[1] - ay) * dy) / L))
-        return math.hypot(q[0] - ax - t * dx, q[1] - ay - t * dy)
-
-    own_net = collections.defaultdict(list)
-    for s in b_out.segments:
-        own_net[s.net_id].append(s)
-
-    def way_out(p):
-        """the places ball `p` leaves by: its pad, and the ends of the copper that runs on from it -- its escape's
-        stub, piece by piece (its via stands on one of them) -- within the cage's view of it. What walls a ball in
-        stands across the END of its way out: a ball in an array's second row leaves by a stub two pitches long,
-        lanes across that end were past WALL_NEAR of the pad, the ball was not asked about, and it shipped walled
-        in"""
-        pts, r0 = [(p.global_x, p.global_y)], max(p.size_x, p.size_y) / 2
-        left = [s for s in own_net.get(p.net_id, ()) if p.net_id
-                and max(abs(s.start_x - p.global_x), abs(s.start_y - p.global_y),
-                        abs(s.end_x - p.global_x), abs(s.end_y - p.global_y)) < CAGE_VIEW]
-        grew = True
-        while grew and left:
-            grew = False
-            for s in list(left):
-                ends = ((s.start_x, s.start_y), (s.end_x, s.end_y))
-                if any(math.hypot(q[0] - e[0], q[1] - e[1]) <= (r0 if i == 0 else 1e-3)
-                       for i, q in enumerate(pts) for e in ends):
-                    pts += ends
-                    left.remove(s)
-                    grew = True
-        return pts
-
-    def near_nets(p):
-        """{net id: distance} of the moved nets' copper within WALL_NEAR of ball `p`'s way out (way_out)"""
-        d = {}
-        for q in way_out(p):
-            for s in segs:
-                if abs(s.start_x - q[0]) < WALL_NEAR + abs(s.end_x - s.start_x) and \
-                        abs(s.start_y - q[1]) < WALL_NEAR + abs(s.end_y - s.start_y):
-                    x = dist(q, s)
-                    if x < WALL_NEAR and x < d.get(s.net_id, 9e9):
-                        d[s.net_id] = x
-            for v in vias:
-                x = math.hypot(v.x - q[0], v.y - q[1])
-                if x < WALL_NEAR and x < d.get(v.net_id, 9e9):
-                    d[v.net_id] = x
-        return {k: x for k, x in d.items() if k != p.net_id}
+    near_nets = _nets_near(segs, vias, b_out.segments)
     fixed = _fixed_nets(b_out, after, bus)
     asked_ = dict(_cage_balls(b_out, refs, bus))
     pads_ = {}
