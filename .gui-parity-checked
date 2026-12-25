@@ -1,4 +1,16 @@
-29e79e41e957bed9b1e13b98e01f79c287abf1b5 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+aa27eaa40b3ea7a2fd31e5384d882d8b2f7390c1 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through aa27eaa40: 29e79e41e..HEAD is round 49 (thirteen pieces over the joint plan: a track across the
+one foreign pad its pad lies on, supply areas, a converter's short ways, pours out of foreign mask openings, the
+joins of a cut pour, pairs pulled straight, three mends of the checks) and the bus set (awx/ alone).
+(A) Flags: none on the routing CLIs. supply_blocks.py alone has --leave NET.. (supplies that stay in tracks),
+  handed over by autoroute.py; the GUI's Autoroute tab runs autoroute.py, so both fronts have it.
+(B) Engine params: none new at a GUI call site. The ways held free at a converter ride on the board object
+  (net_keepouts), set inside the engine for both fronts; the pair's pull is a part of autoroute.py's last step.
+(C) Results: zones the Planes tab lays carry their holes now (planes_gui, zone_data 'holes'): a pour kept out of
+  a mask opening that lies inside it has one. Contacts with a foreign pad are named by both fronts' summaries.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped (two of
+  them in a real checkout, for they ask git). Suite on Modal: 1931 passed, 0 failed.
+29e79e41e957bed9b1e13b98e01f79c287abf1b5 2026-12-25
 Follow-up through 29e79e41e: b5dffac02..HEAD is every-pass-planned (plan_together: the autorouter plans all
 nets of a board before it lays one, in every pass; the ground pads' vias from the plan; supplies first).
 (A) Flags: none on the routing CLIs. KICAD_PLAN_TOGETHER alone now stands for the four settings the steps
