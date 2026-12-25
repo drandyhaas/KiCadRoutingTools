@@ -212,6 +212,8 @@ class Parties:
             ways = []
             if a.flat:
                 e = D[0][s.edge]
+                if k in self.both_of:
+                    e = e + self.out_flat(k)
                 if a.goal is not None:
                     e = e + a.goal.run + a.goal.crossings(self.standing(k)) + (self.meets_from(k) if self.several else 0.0)
                 i, asked = int(e.argmin()), set()
@@ -787,7 +789,7 @@ class Parties:
         rim = bool((s.edge == v).any())
         if rim:
             D[:, v] = np.minimum(D[:, v], 0.0)
-        e = D[:, s.edge] + a.run[s]
+        e = D[:, s.edge] + a.run[s] + self.from_mate(a.of)
         r, i = divmod(int(e.argmin()), e.shape[1])
         best = (float(e[r, i]), r, int(s.edge[i]), None)
         for o in self.parties[a.net] + self.ons[a.net]:

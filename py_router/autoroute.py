@@ -2467,6 +2467,9 @@ def refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs):
     dogbone escape, which is the bus step's own again (a via at the gap site
     beside each ball, a single run from it), the pair's legs apart. The other
     balls, the bus's lanes and its other copper stay as the step left them.
+    So does a pair both of whose legs the bus step joined from end to end:
+    nothing of it is left to couple, and taken up it was laid again nearly
+    twice as long, across another ball's only way out.
 
     A pair the fanout cannot escape whole -- a ball of it dropped, or its
     copper in a violation -- keeps the bus step's escapes: a ball is never
@@ -2480,8 +2483,19 @@ def refan_served_pairs(ch, a, h, ref, pitch, L, costs, rungs):
         return None
     from kicad_parser import parse_kicad_pcb
     from bga_fanout.geometry import movable_passive
+    from check_connected import check_net_connectivity
     with contextlib.redirect_stdout(sys.stderr):
         pcb = parse_kicad_pcb(ch.cur)
+        ids = {n.name: i for i, n in pcb.nets.items()}
+
+        def joined(n):
+            i = ids[n]
+            return check_net_connectivity(i, [s for s in pcb.segments if s.net_id == i],
+                                          [v for v in pcb.vias if v.net_id == i],
+                                          pcb.pads_by_net.get(i, []), pcb_data=pcb)['connected']
+        legs = [n for i in range(0, len(legs) - 1, 2) if not all(map(joined, legs[i:i + 2])) for n in legs[i:i + 2]]
+    if not legs:
+        return None
     held = sorted({fp.reference for k, fp in pcb.footprints.items()
                    if k != ref and fp.reference and movable_passive(
                        fp, pcb, [p for p in fp.pads if any(str(l).endswith('.Cu') for l in p.layers)])})

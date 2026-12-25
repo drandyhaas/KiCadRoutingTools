@@ -17,6 +17,7 @@ import numpy as np
 
 from held import Held
 from one_buses import Buses
+from one_leaving import Leaving
 from one_pairs import Pairs
 from one_parties import NONE, OUT, SHUT, Hang, On, Out, Pad, Parties, Tie, seg_near  # noqa: F401
 
@@ -954,7 +955,7 @@ class Choice:
                 more_[f] = 0.0
             least[l, a] = self.row(h, l, a).min()
 
-class Search(Parties, Pairs, Buses):
+class Search(Parties, Pairs, Buses, Leaving):
     """the queue. `lanes` [Lane], `gap_of` {lane's key: Gap}, `sides`; prices as lattice_ends' (VIA a lane's via)"""
 
     def __init__(self, sides, lanes, gap_of, order, via=1.0, log=print, pads=()):
@@ -988,6 +989,7 @@ class Search(Parties, Pairs, Buses):
         self.leans = collections.defaultdict(set)       # agent -> those whose copper hangs on its via
         self.lines = collections.defaultdict(dict)      # layer -> {party: (its net, [(a, b)] its lines on no lattice)} as they stand
         self.bar = min((a.cast[0][1][0] for a in pads if isinstance(a, Pad)), default=0.0)        # (mm between two such lines)
+        self.set_leaving(())
 
     # ---- prices
     def maps(self, s, me=0, net=None, open_=False):
@@ -1122,7 +1124,7 @@ class Search(Parties, Pairs, Buses):
 
     def in_way(self, k, w):
         """the agents way w of agent k cannot be laid beside, whatever copper stands where: held to a layer both and out of order on
-        it, or one too many on the way round a part"""
+        it, or one too many on the way round a part, or one between the two ends of a pair that leaves (one_leaving)"""
         room = self.gap_of[k].room if k in self.lanes else None
         full = (room.over(self.lanes[k], w) if room is not None else set()) | self.on_line(self.beyond(k, w), k) | self.meets(self.loose(k, w), k)
         if k in self.lanes and w[5].get('mid'):
@@ -1131,7 +1133,7 @@ class Search(Parties, Pairs, Buses):
             full |= {j for j, two in self.meetings(k, w).items() if Gap.clash(*two)}
         if k in self.lanes and self.lines:
             full |= {o for L, pts in self.between(k, w) for o in self.tracks_over(k, L, pts)} | self.shut_out(k, w)
-        full |= self.posts(k, [pts for _L, pts in self.between(k, w)] + self.second(k, w)) if k in self.lanes else self.ways_past(k, self.alone_at(k, w))
+        full |= (self.posts(k, [pts for _L, pts in self.between(k, w)] + self.second(k, w)) if k in self.lanes else self.ways_past(k, self.alone_at(k, w))) | self.shut_in(k, w)
         mine = self.stands(k, w)
         return full | {j for j in self.fellows(k) for v in (self.way[j],) if v is not None for M, b in self.stands(j, v)
                        for L, a in mine if L == M and (a[0] - b[0]) * (a[1] - b[1]) < 0 and Gap.clash(a, b)}
@@ -1333,7 +1335,8 @@ class Search(Parties, Pairs, Buses):
                     none.append(k)
                     continue
                 self.set_(k, w)
-            hot = [k for k in order if self.way.get(k) is not None and (self.foes(k, self.way[k], self.cu[k][0]) or self.in_way(k, self.way[k]) or self.adrift(k))]
+            hot = [k for k in order if self.way.get(k) is not None and (self.foes(k, self.way[k], self.cu[k][0]) or self.in_way(k, self.way[k]) or self.adrift(k)
+                                                                       or self.past_another(k, self.way[k]))]
             # (what is shared grows dearer for good)
             for k in hot:
                 if k in self.others and isinstance(self.others[k], Pad):
@@ -1400,7 +1403,7 @@ class Search(Parties, Pairs, Buses):
                 q.append(k)
                 continue
             cu = self.copper(k, w)
-            if self.foes(k, w, cu) or self.in_way(k, w):
+            if self.foes(k, w, cu) or self.in_way(k, w) or self.past_another(k, w):
                 q.append(k)
             else:
                 self.set_(k, w, cu)
@@ -1412,7 +1415,7 @@ class Search(Parties, Pairs, Buses):
                 on = self.on_whom(k, w) if w is not None else ()
                 if on and all(self.way.get(o) is old.get(o) and old.get(o) is not None for o in on):
                     cu = self.copper(k, w)
-                    if not (self.foes(k, w, cu) or self.in_way(k, w)):
+                    if not (self.foes(k, w, cu) or self.in_way(k, w) or self.past_another(k, w)):
                         self.set_(k, w, cu)
                         back.append(k)
             q = [k for k in q if k not in back]
@@ -1536,7 +1539,8 @@ class Search(Parties, Pairs, Buses):
         if isinstance(a, On):
             if w[4] is not None and self.tie_of(k) is not None:
                 return self.tied_own(k, w)
-            return 0.0 if w[4] is None else self.walked(w[7][0], w[4], ()) + (float(a.run[w[7][0]][w[9][0], int(np.flatnonzero(w[7][0].edge == w[9][1])[0])]) if w[8] is None else 0.0)
+            return 0.0 if w[4] is None else self.walked(w[7][0], w[4], ()) + (float(a.run[w[7][0]][w[9][0], int(np.flatnonzero(w[7][0].edge == w[9][1])[0])])
+                                                                              + self.half_parted(a.of) if w[8] is None else 0.0)
         if a.tie is not None and w[5] is None:
             return self.tied_own(k, w)
         if w[4] is None:
@@ -1547,6 +1551,7 @@ class Search(Parties, Pairs, Buses):
             on = float(at[r, int(np.flatnonzero(a.side.edge == c)[0])])
         else:
             on = float((a.goal.low[w[5][2]][0] if low else a.goal.run)[w[5][1]]) if w[5] is not None else 0.0
+        on += self.half_parted(k) if w[2] is None and w[3] is None and w[5] is None else 0.0
         return (self.owes(k) if a.tie is not None else 0.0) + self.walked(a.side, w[4], a.start) + on \
             + (self.VIA + (0.0 if np.isscalar(a.more) else float(a.more[w[2]])) + (self.owed(k, a.goal, True, low) if a.goal is not None else 0.0) if w[2] is not None else 0.0)
 
@@ -1638,22 +1643,7 @@ class Search(Parties, Pairs, Buses):
             ok = w is not None and (bool(lean) or not same_way(w, was[k]))         # (one with pads on it as it lay, too: they are asked again)
             if ok:
                 self.recall()
-            q, m = collections.deque([*self.place(k, w), *lean]) if ok else (), 0
-            while ok and q:
-                j = q.popleft()
-                if self.way.get(j) is not None:
-                    continue
-                m += 1
-                self.p[j] += 1.0
-                tried[k][2].add(j)
-                w = self.ask(j) if m < deep else None
-                if w is None and self.after.get(j) in q:
-                    q.append(j)             # (it waits for a pad of its net that waits too)
-                    continue
-                if w is None:
-                    ok = False
-                    break
-                q.extend(self.place(j, w))
+            ok = ok and self.laid_again([*self.place(k, w), *lean], deep, tried[k][2])
             x = self.total() if ok else None
             if ok and x < best - 1e-6:
                 best, kept, pays = x, kept + 1, None
@@ -1895,6 +1885,7 @@ class Search(Parties, Pairs, Buses):
         if ok or all(self.way.get(k) is not None for k in self.lanes):
             self.settle()
             self.again()
+            self.bring_together()
             self.better(only=only)
             self.apart()
         return ok
