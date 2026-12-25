@@ -588,7 +588,8 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                     else:
                         keep_segs.append(s)
                 for v in rvias:
-                    vd = {'x': v.x, 'y': v.y, 'size': v.size}
+                    vd = {'x': v.x, 'y': v.y, 'size': v.size,
+                          'drill': v.drill}
                     if _restored_piece_collides(None, vd, new_vias, new_segs,
                                                 via_size, clr, config=tap_config,
                                                 piece_net=blocker,
