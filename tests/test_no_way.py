@@ -246,7 +246,7 @@ def passes(leaves, ways, **kw):
 ch, ran, best, said = passes({'route': ['A', 'B']}, 'AB')
 check('7. no open net has a way: one pass', ran == ['route'] and best == 'route', (ran, best))
 check('7. ...each named with why, and the passes not run say so', 'no order of routing closes A: shut in' in said
-      and all('A, B' in ch.skipped.get(t, '') for t in ('route_p2', 'route_p3', 'route_floor')), (said, ch.skipped))
+      and all('A, B' in ch.skipped.get(t, '') for t in ('route_p2', 'route_floor', 'route_floor_p2')), (said, ch.skipped))
 check('7. asked of the board the step starts from, at the finest sizes of its rungs', ch.asked == [('start', ['A', 'B'], dict(
     track=0.1, clearance=0.09, via=0.45, drill=0.2, grid=0.1))], ch.asked)
 some = {'route': ['A', 'B'], 'route_p2': ['A', 'B'], 'route_floor': ['A'], 'route_floor_p2': ['A']}

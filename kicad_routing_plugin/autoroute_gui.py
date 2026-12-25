@@ -171,7 +171,7 @@ class AutorouteOptionsPanel(wx.Panel):
             "fanout and diff-pair steps, and of the ground planes in the first "
             "route pass (a layer of supplies alone is open to it at a "
             "price of its own). Negative keeps signals off "
-            "the planes (each stays a solid reference; later passes may cross at "
+            "the planes (each stays a solid reference; its second pass may cross at "
             "3.0); positive lets every step cross them. After a kept bus step, "
             "whose lanes cross the planes, a negative value is 3.0 in every step "
             "that follows, and 6.0 on the ground planes in the route passes. Not 0.")

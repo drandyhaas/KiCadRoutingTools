@@ -222,7 +222,8 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 
 ```bash
 # Route the whole board: planes, buses (experimental, with --bus-step), fanouts, decap
-# clearance, diff pairs and route passes, chosen from the board's own rules, footprints and nets
+# clearance, diff pairs and the rest of the nets, planned together before one is laid;
+# all chosen from the board's own rules, footprints and nets
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything

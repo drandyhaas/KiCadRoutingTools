@@ -85,7 +85,11 @@ congestion before the router starts:
                    single-ended; what its single-ended fallback laid for a
                    pair it could not couple is taken up, and the route step
                    routes those members with every other net
-  6. route         route.py over every net with the poured nets, the grounds
+  6. route         route.py over every net, all of them PLANNED TOGETHER
+                   before one is laid (Chain.env, plan_together: net by net
+                   each takes the way best for itself, and the last quarter
+                   of them has to change layer at every one that lies across
+                   theirs), with the poured nets, the grounds
                    and every supply (list_nets.net_roles) as
                    power nets, a first pass that keeps signals off the ground
                    planes, an inner layer of supplies alone open to them at
@@ -95,15 +99,14 @@ congestion before the router starts:
                    its method: fanout_tips_off_grid), else on 0.05 mm,
                    deeper rip-up on
                    congested boards, and leave to rip the stubs of any pair
-                   route_diff could not couple; up to two further passes on the result
+                   route_diff could not couple; one more pass on the result
                    while nets are left open, which may cross the planes at
                    PLANE_FALLBACK_COST (after a kept bus step every step
                    prices them so, the first pass too, and these passes the
                    ground's at GROUND_AFTER_BUS_COST: the bus step's lanes
                    cross the planes); then, while nets stay open, the same
-                   passes from the step's start with the supplies' layer a
-                   plane like the ground's, and at each narrower size rung,
-                   shipping the best pass; where that has a net open after
+                   two passes from the step's start at each narrower size
+                   rung, shipping the best pass; where that has a net open after
                    the supplies are poured as well, the best of another start,
                    whose open nets that step may join (ship_by_supplies)
 
@@ -218,7 +221,7 @@ SUPPLY_LAYER_COST = 2.5
 # planes of 24 bus boards, 2.2 m once the supplies' layer had its price, and 0.9 m at this one, with as many vias as
 # before and no net more open.
 GROUND_AFTER_BUS_COST = 6.0
-ROUTE_PASSES = 3             # the first pass plus up to two on its result
+ROUTE_PASSES = 2             # the first pass of a rung and one on its result
 EFFORT_FACTOR = 2.0          # --effort-factor's default
 FINE_VIA_PITCH = 0.65        # an array at or under this pitch escapes on the fine via first
 
@@ -733,6 +736,14 @@ def _awx():
         sys.path.append(path)
     import route_bus
     return route_bus
+
+
+def plan_env():
+    """What every step of the chain runs with: the route step plans its nets
+    together before it lays one (awx_settings.CHAIN_PLAN)."""
+    _awx()
+    import awx_settings
+    return dict(awx_settings.CHAIN_PLAN)
 
 
 def bus_chain_env():
@@ -1797,9 +1808,9 @@ class Chain(ChainEvents):
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
-        # settings of the shared router the steps from here on run with (the bus chain's, once a bus step is kept:
-        # run_plan); one the environment already sets is kept as it is (child_env)
-        self.env = {}
+        # settings of the shared router the steps from here on run with (plan_env; the bus chain's, once a bus step is
+        # kept: run_plan); one the environment already sets is kept as it is (child_env)
+        self.env = plan_env()
         # the frame the fanouts and every step after them route in (field_frame, enter_frame), None in the board's own
         self.frame = None
 
@@ -2132,7 +2143,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 'left in a DRC violation is routed again single-ended'
                 + ('; a pair the bus step hands on routed is left as it is'
                    if by_bus else ''))
-    row('route', 'route', 'route every net' + (' still open' if finish else ''),
+    row('route', 'route', 'route every net' + (' still open' if finish else '') + ', all planned together before one is laid',
         f"grid {a['grid']:g} mm"
         + (f" ({GRID_FINE:g} if an escape of {', '.join(a['lattice_parts'])} ends off it)"
            if a.get('lattice_parts') and not finish else '')
@@ -2155,13 +2166,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
     rungs = a.get('size_rungs') or [{'name': 'floor', 'clearance': a['clearance'],
                                      'track': a['track']}]
     for k, (r, tags) in enumerate(zip(route_rungs(a), route_tags(a))):
-        if r['name'] == 'shut':
-            row(tags[0], 'route', "route every net again with the supplies' layer and the ground's at one price",
-                "only while nets stay open; from the board the route step started on: its first pass keeps off the supplies' layer, "
-                "or crosses all planes alike after a bus step, and a later one moves there what stands in an open net's way. Kept "
-                "only if it ranks above the best board so far",
-                optional=True)
-        elif k:
+        if k:
             row(tags[0], 'route',
                 f"route every net again at the {r['name']} sizes "
                 f"({r['clearance']:g} mm clearance, {r['track']:g} mm track)",
@@ -2831,11 +2836,12 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         ch.accept(out)
 
     # 2a. the buses, whole, before any other fanout
+    chain_env, ch.env = getattr(ch, 'env', {}), {}       # (the bus step runs without the chain's settings: its own routes plan for themselves)
     h = bus_step(ch, a)
+    ch.env = bus_chain_env() if h else chain_env
     if h:
-        # (...and the steps after a kept bus step run with the bus chain's settings -- the ones the bus step's own
-        # chain is developed and judged under (awx_settings.CHAIN_ENV); the bus step itself ran without them)
-        ch.env = bus_chain_env()
+        # (...and the steps after a kept bus step run with the bus chain's settings, the ones the bus step's own
+        # chain is developed and judged under: awx_settings.CHAIN_ENV)
         said = {k: v for k, v in ch.env.items() if k not in os.environ}
         ch.decide('bus_chain', True, "the steps after the bus step run with the bus chain's settings: "
                   + (' '.join(f'{k}={v}' for k, v in said.items()) or 'every one already set in the environment'),
@@ -3311,26 +3317,24 @@ def _improves(g, best):
 def route_rungs(a):
     """The rungs of the route step, each run from the board the step started on
     and only while nets stay open after the one before, the best board of all
-    shipped. A's size rungs; and before them, where an inner layer's pours are
-    supplies' alone (A's 'supply_layers'), the first size `priced`: that layer
-    open to every pass at SUPPLY_LAYER_COST. A track cuts such a pour, and the
-    pads it parts from it are joined again by the pass that laid it. The
-    signals then fill the layer, and a net left open may need it empty, for
-    what stands in the net's way to move to: so the first size follows with
-    the layer 'shut', a plane as the ground's is, and no board ends with more
-    open nets for the price. Not for the fanouts, nor for the pairs: a pair
+    shipped: A's size rungs.
+
+    Where an inner layer's pours are supplies' alone (A's 'supply_layers') the
+    first is `priced`: that layer open to every pass at SUPPLY_LAYER_COST. A
+    track cuts such a pour, and the pads it parts from it are joined again by
+    the pass that laid it. The signals then fill the layer, and a net left
+    open may need it empty: at the narrower sizes it is a plane as the
+    ground's is. Not for the fanouts, nor for the pairs: a pair
     keeps to layers with whole planes beside them.
 
-    After a kept bus step ('after_bus') the `priced` rung has the ground
+    After a kept bus step ('after_bus') the first rung is `priced` too, and has the ground
     planes at GROUND_AFTER_BUS_COST in every pass, on a board with no layer of
-    supplies too; the rungs after it cross them at PLANE_FALLBACK_COST."""
+    supplies as well; the rungs after it cross them at PLANE_FALLBACK_COST."""
     sizes = a.get('size_rungs') or [dict(name='floor', clearance=a.get('clearance'), track=a.get('track'))]
     # (the plan is written before the bus step runs: it takes a step it means to run as kept)
     bus = a.get('bus') or {}
     after = a.get('after_bus', bool(bus.get('buses') and not bus.get('missing')) and any(float(c) < 0 for c in a.get('layer_costs') or ()))
-    if not (after or a.get('supply_layers')):
-        return sizes
-    return [dict(sizes[0], priced=True), dict(sizes[0], name='shut', size=sizes[0]['name']), *sizes[1:]]
+    return [dict(sizes[0], priced=True), *sizes[1:]] if after or a.get('supply_layers') else sizes
 
 
 def rung_costs(a, rung, layers, costs):
@@ -3379,10 +3383,10 @@ def _later_args(args, given=None):
 
 
 def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), reroute=()):
-    """6. route every net at the chain's first size rung; up to two more
-    passes while nets are open, each pass improves on the best board so far,
-    and the effort stays within budget. Only the first pass keeps signals off
-    the ground planes; the later ones may cross them at PLANE_FALLBACK_COST, so
+    """6. route every net at the chain's first size rung, and once more on the
+    result while nets are open and the effort stays within budget
+    (ROUTE_PASSES). Only the first pass keeps signals off
+    the ground planes; the second may cross them at PLANE_FALLBACK_COST, so
     a plane carries only what could not route without it. A supply's own layer
     is open to every pass of the first rung at SUPPLY_LAYER_COST, and a plane
     to the others (route_rungs).
@@ -3520,8 +3524,9 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
     for k, r in enumerate(rungs):
         layer_costs = rung_costs(a, r, L, costs)
         crossing = [str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in layer_costs]
-        if r['name'] != 'shut' and k and runs_as(k) == runs_as(k - 1) and rung_repeats(start, rungs[k - 1], r, a):
-            why = (f"it routes as the {rungs[k - 1].get('size', rungs[k - 1]['name'])} sizes did: every net "
+        if k and rungs[k - 1].get('priced') == r.get('priced') and runs_as(k) == runs_as(k - 1) and rung_repeats(
+                start, rungs[k - 1], r, a):
+            why = (f"it routes as the {rungs[k - 1]['name']} sizes did: every net "
                    f"class is at or under {r['clearance']:g} mm already")
             print(f"  {r['name']} sizes not routed: {why}", flush=True)
             for tag in tags[k]:
@@ -3531,8 +3536,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
             # the narrower rung routes the whole step again, from its start
             print(f"  {len(best[0]['open_nets']) if best and best[0] else '?'} net(s) "
                   f"open: routing every net again "
-                  + ("with the supplies' layer and the ground's at one price" if r['name'] == 'shut' else
-                     f"at the {r['name']} sizes ({r['clearance']:g} mm clearance, {r['track']:g} mm track)"),
+                  + f"at the {r['name']} sizes ({r['clearance']:g} mm clearance, {r['track']:g} mm track)",
                   flush=True)
             ch.cur = start
         base = base_for(r)

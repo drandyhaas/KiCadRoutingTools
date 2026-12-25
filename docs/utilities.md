@@ -2948,7 +2948,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    split, the dominant rail the layer's sheet): a via under each ball joins
    it, where tracks would need ways out of both arrays and across the field
    between them, the room the signals between the arrays need. Signals are kept off
-   the ground planes until the route step's later passes, off the supplies' layer until
+   the ground planes until the route step's second pass, off the supplies' layer until
    the route step (`--plane-layer-cost`, 6.). GND on B.Cu on 2-layer
    boards, where the pour is an outer layer the signals share. A rail poured
    here is a supply the board file declares, by its name or by power pins of two
@@ -2992,12 +2992,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    bus row says so, with the `pip install` line, and the chain runs without
    the step. A board where it finds no bus plans no bus step. Once the step is
    kept, every step after it runs with the bus chain's settings
-   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): the route
-   step plans a run's signal nets together with the vias of the supply pads
-   its routes would strand, the route passes after a rung's first may rip any
-   copper the earlier passes laid from a 3,000,000-iteration budget, and the
-   rescue gives a net in k parts 2(k-1) gap tries -- each an opt-in of the
-   shared router, the settings the bus step's chain is developed and judged
+   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): beside the plan
+   every chain has (6.), a rung's second route pass may rip any
+   copper the first laid, from a 3,000,000-iteration budget -- the
+   settings the bus step's chain is developed and judged
    under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
    already routed). The bus step itself runs without them, and a setting the
    environment already gives is kept as it is.
@@ -3089,34 +3087,40 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    every other net. Laid first, one at a time, such a member ran along an edge
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
-6. **Route**: `route.py` over every net, with the grounds and every supply as
-   power nets, each asked the widest width the board asks of it (a recorded
+6. **Route**: `route.py` over every net, **all of them planned together before one
+   is laid** (`awx_settings.CHAIN_PLAN`;
+   [Planning the nets together](configuration.md#planning-the-nets-together)). Laid one after the
+   other, each net takes the way that is best for itself, and the last quarter of
+   them has to change layer at every net that lies across its way; one left open
+   mostly lacks the way another took, and could have it only if several moved at
+   once. Planned, every net has a way beside all the others' before the first is
+   laid, each found again while it stands on another's ground.
+
+   The grounds and every supply are power nets, each asked the widest width the
+   board asks of it (a recorded
    request, its non-Default class's width, a traced current through the
-   analyze-power-nets table) and at least 0.3 mm (`autoroute.rail_widths`),
-   a finer grid around fine-pitch parts and deeper rip-up on
+   analyze-power-nets table) and at least 0.3 mm (`autoroute.rail_widths`); a finer
+   grid serves fine-pitch parts, deeper rip-up
    congested boards; the members of any pair `route_diff.py` could not couple
    are rippable, so the stubs it left do not block their partners. The first
-   pass keeps signals off the ground planes; up to two further passes on the result
+   pass keeps signals off the ground planes; while nets stay open, a second one on
+   its result
    may cross them at 3.0 (`autoroute.PLANE_FALLBACK_COST`), so a plane carries
    only what could not route without it. An inner layer whose pours are supplies'
-   alone is open to these passes at 2.5 (`autoroute.SUPPLY_LAYER_COST`): a track
+   alone is open to both passes at 2.5 (`autoroute.SUPPLY_LAYER_COST`): a track
    cuts that pour, and what it parts from it is joined again by the pass that laid
    it. Shut, it left the signals of a four-layer board its two faces; at that price
    they have a twelfth fewer vias, with as much of their track inside as on the
-   typical designer's board. The fanouts and the pairs step keep off it still. The
-   signals fill that layer, and a net left open may need it empty, for what stands in
-   the net's way to move to: so while nets stay open the step is routed again from the
-   board it started on with that layer a plane as the ground's is (`route_shut`, with
-   passes of its own), and the better board ships (`autoroute.route_rungs`): no board
-   ends with more open nets for the price. After a kept bus step every step
+   typical designer's board. The fanouts and the pairs step keep off it still. After a
+   kept bus step every step
    prices the planes at 3.0, the first pass too (`autoroute.costs_after_bus`):
    the bus step's lanes cross the planes, and it hands on balls whose only way
    out does. The route passes then have the ground planes at 6.0
-   (`autoroute.GROUND_AFTER_BUS_COST`), but for those of `route_shut` and of the
+   (`autoroute.GROUND_AFTER_BUS_COST`), but for those of the
    narrower sizes. While nets stay open, the whole step
    is routed again from the board it started on at each narrower size rung
-   (`route_floor`, with passes of its own), the skill's
-   congestion escalation; a narrower rung ships only when it ranks above the
+   (`route_floor`, two passes again, all layers of planes forbidden to its first), the
+   skill's congestion escalation; a narrower rung ships only when it ranks above the
    best board so far. A rung that would route exactly as the one before it
    is not run (`autoroute.rung_repeats`): with the same track, the rungs
    differ only in their ceiling, which route.py reads as min(class, ceiling),
