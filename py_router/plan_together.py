@@ -382,7 +382,7 @@ def _plan_regions(config, layers, track, clearance, via, h, I0, J0, W, H, start=
 
 
 def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False, axis_steps=False, rg=None,
-           via_mover=False, art=False):
+           via_mover=False, art=False, openings=True):
     """The copper of the nets `nets` on a grid (cell (i, j) of the window at ((I0 + i) h, (J0 + j) h)), each piece at
     the reach a track's centre keeps from it, per layer of `layers`: 0 free, a net's id (its own copper's reach
     alone), -1 two nets' reaches. A cell at EXACTLY the reach is free (the module's text: one reading): every reach
@@ -399,7 +399,10 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
     A DRAWN AREA IS COPPER INSIDE (check_drc.filled_graphic_shapes): its outline's strokes keep their reach as tracks do,
     and every cell within it is the net's, as the base map holds it for a net not planned. Painted by its outline alone, a
     supply's drawn area was open ground to every other planned net, and one laid a via in it. `art`, with `pads_only`:
-    the drawn copper too, which no route moves."""
+    the drawn copper too, which no route moves.
+    A PAD'S MASK OPENING on an outer layer is kept off as its clearance is, the larger of the two (mask_openings);
+    not with `openings` False: a question of what TOUCHES a pad, no distance between two nets."""
+    from mask_openings import keep as mask_keep
     from routing_utils import GRID_TIE_EPS, axis_gap_cells
     nL = len(layers)
     G = lambda v: int(round(v / h))  # noqa: E731
@@ -499,9 +502,13 @@ def _paint(pcb, nets, layers, track, clearance, h, I0, J0, W, H, pads_only=False
         for p in (net.pads if net is not None else ()):
             if p.pad_type == 'np_thru_hole' or not near(p.global_x, p.global_y, max(p.size_x, p.size_y) + 1.0):
                 continue
-            held = max(clearance, getattr(p, 'local_clearance', 0.0) or 0.0)
-            r = held + track / 2.0
-            for li in sorted({li for L, li in index.items() if _on(p.layers, L)}):
+            own_, asks = max(clearance, getattr(p, 'local_clearance', 0.0) or 0.0), {}
+            for L, li in index.items():
+                if _on(p.layers, L):
+                    asks[li] = max(asks.get(li, own_), mask_keep(p, L) if openings else 0.0)
+            for li in sorted(asks):
+                held = asks[li]
+                r = held + track / 2.0
                 if p.shape == 'circle':
                     disc(li, p.global_x, p.global_y, p.size_x / 2 + r, nid, held)
                 elif p.shape == 'oval':
@@ -880,11 +887,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # read "no way" and was left to the search after the plan's routes had taken the ground beneath it, and shipped
     # open. Only then: a via in a pad is one the fab must fill and cap. A drilled pad stays closed: a barrel shares
     # no hole)
-    in_pad = (_paint(pcb, want, layers, via, h, h, I0, J0, W, H, pads_only=True) != 0).any(axis=0)
+    in_pad = (_paint(pcb, want, layers, via, h, h, I0, J0, W, H, pads_only=True, openings=False) != 0).any(axis=0)
     drilled_ = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads
                                                                            if (q.drill or 0) > 0])
                                            for n_ in want if n_ in pcb.nets})
-    own_pad = in_pad & ~(_paint(drilled_, want, layers, via, h, h, I0, J0, W, H, pads_only=True) != 0).any(axis=0) \
+    own_pad = in_pad & ~(_paint(drilled_, want, layers, via, h, h, I0, J0, W, H, pads_only=True, openings=False) != 0).any(axis=0) \
         & (vown > 0)
     pad_net = np.where(own_pad, vown, 0)            # (the net whose own pad it is: no other's reach on the place)
     vown[in_pad] = -1
@@ -1018,7 +1025,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         own_s[vs_] = -1
         holed = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads if (q.drill or 0) > 0])
                                             for n_ in want | tapn if n_ in pcb.nets})
-        own_s[(_paint(holed, want | tapn, layers, via_s, h, h, I0, J0, W, H, pads_only=True) != 0).any(axis=0)] = -1
+        own_s[(_paint(holed, want | tapn, layers, via_s, h, h, I0, J0, W, H, pads_only=True, openings=False) != 0).any(axis=0)] = -1
         VOWN_S = _column(own_s)
         VOWN_SA = np.ascontiguousarray(own_s.reshape(-1), dtype=np.int32) if fast is not None else None
         del _b, vs_, own_s

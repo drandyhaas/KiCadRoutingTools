@@ -33,8 +33,10 @@ one (`left_out_line` prints it):
     nothing here; check_drc and board_score grade them. `checkdrc_left_out`.
   * lengths: a length, skew or uncoupled-length rule. No step of a plain chain
     tunes to one; check_drc grades them. `checkdrc_left_out`.
-  * every other KiCad error kind (solder mask bridges, ...), new since the
-    --baseline: `kicad_unclassified_new`.
+  * a track or via in the mask opening of another net's pad: check_drc's
+    `mask-opening` beside KiCad's rows of that sort, `mask_openings`.
+  * every other KiCad error kind (all its solder mask bridges, ...), new since
+    the --baseline: `kicad_unclassified_new`.
   * the narrowest copper web, thermal spokes, loose track ends, overlapping
     courtyards, vias in solder paste: a channel each, below.
   * an edge connector's fingers and the strip round them: check_drc's own
@@ -174,6 +176,11 @@ CD_VIA_PASTE_TYPES = {"via-in-paste"}
 # a part's no-tracks area read as 0 violations in every arm.
 CD_KEEPOUT_TYPES = {"keepout", "items-not-allowed"}
 KICAD_KEEPOUT_TYPES = {"items_not_allowed"}
+# A track or via in the mask opening of another net's pad: check_drc's own kind
+# (accepted, never a violation), beside KiCad's rows of that sort. Counted apart
+# on both sides, `mask_openings`.
+CD_MASK_TYPES = {"mask-opening"}
+KICAD_MASK_TYPE = "solder_mask_bridge"
 #: kicad-cli 10.0.0 reported no row for a track through such an area, even on a
 #: board pcbnew built itself; 10.0.3 and later report one row per track (#1591).
 #: An older one's silence is no disagreement.
@@ -236,6 +243,10 @@ KICAD_ROW_LIMIT = 199
 KICAD_ROW_LIMIT_LONG = {"clearance": 499, "unconnected_items": 499}
 
 
+_PAD_ITEM = re.compile(r"(?:PTH |SMD )?[Pp]ad\b")
+_TRACK_OR_VIA = re.compile(r"(?:Track|Arc|Via|Blind|Buried|Micro)\b")
+
+
 def _ungraded_rows(data):
     """The error-severity violations of a kicad-cli report that no class here
     grades, as {type, nets, pos}."""
@@ -248,11 +259,16 @@ def _ungraded_rows(data):
         if not t or t in known or v.get("severity", "error") != "error":
             continue
         ds = [i.get("description", "") or "" for i in v.get("items", [])]
-        p = next((i["pos"] for i in v.get("items", []) if i.get("pos")), {})
-        out.append({"type": t,
-                    "nets": frozenset(d[d.index("[") + 1:d.index("]")]
-                                      for d in ds if "[" in d and "]" in d),
-                    "pos": (float(p.get("x", 0.0)), float(p.get("y", 0.0)))})
+        pads = [i for i, d in zip(v.get("items", []), ds) if _PAD_ITEM.match(d)]
+        # (a bridge of the mask is told by the pad whose opening it is in)
+        p = next((i["pos"] for i in (pads if t == KICAD_MASK_TYPE else []) + v.get("items", []) if i.get("pos")), {})
+        row = {"type": t,
+               "nets": frozenset(d[d.index("[") + 1:d.index("]")]
+                                 for d in ds if "[" in d and "]" in d),
+               "pos": (float(p.get("x", 0.0)), float(p.get("y", 0.0)))}
+        if t == KICAD_MASK_TYPE and len(pads) == 1 and len(ds) == 2 and any(_TRACK_OR_VIA.match(d) for d in ds):
+            row["in_pad_opening"] = True
+        out.append(row)
     return out
 
 
@@ -553,6 +569,8 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
                                          for k in ("pad_ref", "pad_ref2"))
             if v.get("unverified_rule"):
                 item["unverified_rule"] = v["unverified_rule"]     # #1706
+        if v["type"] in CD_MASK_TYPES:
+            item["pos"] = (float(v["pad_loc"][0]), float(v["pad_loc"][1]))
         if v.get("contact_finger") or v.get("finger_band"):
             item["finger"] = True          # #1116 / #2022: KiCad has no such check
         if v.get("accepted") == "forced-contact":
@@ -1398,6 +1416,15 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     # fingers are check_drc's alone and stay a channel.
     ko_kicad = [v for v in kicad if v["type"] in KICAD_KEEPOUT_TYPES]
     kicad = [v for v in kicad if v["type"] not in KICAD_KEEPOUT_TYPES]
+    # Copper in the mask opening of another net's pad, on both sides what the
+    # baseline did not have, paired by net and pad.
+    mask_cd = [c for c in cd if c["type"] in CD_MASK_TYPES and c.get("accepted") == "mask-opening"]
+    cd = [c for c in cd if c["type"] not in CD_MASK_TYPES]
+    mask_kicad = [v for v in ungraded if v.get("in_pad_opening")]
+    mask_both, mask_k_only, mask_c_only = match(mask_kicad, mask_cd)
+    mask_openings = {"kicad": len(mask_kicad), "check_drc": len(mask_cd), "both": len(mask_both),
+                     "kicad_only": len(mask_k_only), "check_drc_only": len(mask_c_only),
+                     "kicad_capped": KICAD_MASK_TYPE in capped}
     fingers = [c for c in cd if c.get("finger") and not c.get("accepted")]
     ko_cd = _one_row_an_item(
         [c for c in cd if c["type"] in CD_KEEPOUT_TYPES and not c.get("finger")
@@ -1585,6 +1612,10 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
             # of `kicad` that is it, what the baseline had, and the fingers
             # of an edge connector, which are in neither
             "keepout": keepout,
+            # tracks and vias in the mask opening of another net's pad, new
+            # since the baseline, on each side and on both: in none of the
+            # counts above, and part of KiCad's `solder_mask_bridge` below
+            "mask_openings": mask_openings,
             # #1390: KiCad error types no channel grades, never dropped; and
             # those of them the baseline did not have
             "kicad_unclassified": unclassified,
@@ -1615,6 +1646,8 @@ def left_out_line(data):
         parts.append(f"KiCad courtyards_overlap={data['courtyards_new']}")
     if ko.get("fingers"):
         parts.append(f"check_drc edge-connector fingers={ko['fingers']}")
+    if (data.get("mask_openings") or {}).get("check_drc"):
+        parts.append(f"check_drc tracks and vias in another net's mask opening={data['mask_openings']['check_drc']}")
     if data.get("kicad_capped"):
         parts.append("KiCad stops listing at its limit: " + ", ".join(data["kicad_capped"]))
     parts += [f"KiCad {t}={n}, perhaps the input's (its list is cut off there)"
@@ -1632,7 +1665,7 @@ _SUMMARY_KEYS = ("board", "kicad", "kicad_preexisting", "check_drc",
                  "pairs_kicad_only", "pairs_checkdrc_only",
                  "kicad_connection_width", "connection_width_min",
                  "kicad_starved_thermal", "kicad_track_dangling",
-                 "courtyard", "via_in_paste", "keepout",
+                 "courtyard", "via_in_paste", "keepout", "mask_openings",
                  "kicad_unclassified_new", "checkdrc_left_out", "kicad_capped",
                  "kicad_uncompared")
 

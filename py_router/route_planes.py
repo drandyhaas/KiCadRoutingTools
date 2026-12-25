@@ -1992,7 +1992,7 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
     """Neck plane tap segments so they clear foreign vias AND pads by the
     clearance KiCad will actually enforce for each pair: max(step clearance,
     tap net's class, foreign net's class, the foreign pad's resolved local
-    override #326). A flat `clearance` under-necked against a pad with a
+    override #326) and its mask opening. A flat `clearance` under-necked against a pad with a
     larger local_clearance or (no-ceiling mode) a looser foreign class, so
     the neck survived our grading but KiCad flagged the graze.
 
@@ -2008,6 +2008,7 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
     """
     import math
     from check_drc import segment_to_rect_distance, _into_pad_frame  # reuse exact DRC geometry
+    from mask_openings import pad_asks
     # Each via's copper by its TYPE (found reviewing #1268): every layer for a
     # through via whatever pair it carries, and the run between the ends of a
     # typed blind/micro via -- its middle layers included.
@@ -2016,11 +2017,9 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
     EPS = 1e-4  # stay just inside the rule
     _nc = net_clearances or {}
 
-    def _pair_clearance(tap_nid, foreign_nid, pad=None):
+    def _pair_clearance(tap_nid, foreign_nid, pad=None, layer=None):
         c = max(clearance, _nc.get(tap_nid, 0.0), _nc.get(foreign_nid, 0.0))
-        if pad is not None and getattr(pad, 'local_clearance', 0):
-            c = max(c, pad.local_clearance)
-        return c
+        return c if pad is None else max(c, pad_asks(pad, layer))
 
     def pad_on_layer(pad, layer):
         return '*.Cu' in pad.layers or layer in pad.layers
@@ -2063,7 +2062,7 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
             for pad in pads:
                 if not pad_on_layer(pad, layer):
                     continue
-                _cl = _pair_clearance(nid, pnid, pad)
+                _cl = _pair_clearance(nid, pnid, pad, layer)
                 pext = max(pad.size_x, pad.size_y) / 2.0
                 margin = half + pext + _cl
                 if pad.global_x < minx - margin or pad.global_x > maxx + margin or \

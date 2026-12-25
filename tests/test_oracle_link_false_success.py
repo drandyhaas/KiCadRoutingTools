@@ -336,7 +336,7 @@ def test_the_strap_escalation_routes_the_exact_seeds():
               encoding='utf-8') as fh:
         tree = ast.parse(fh.read())
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-             and getattr(n.func, 'id', None) == '_attempt_edge']
+             and getattr(n.func, 'id', None) == 'attempt_edge_at_last']
     assert len(calls) == 2, len(calls)
     assert all(any(k.arg == 'endpoints' for k in c.keywords) for c in calls)
     print(f"  PASS: seeded escalation laid {len(segs)} seg(s) + {len(vias)} "

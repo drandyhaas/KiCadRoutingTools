@@ -146,6 +146,7 @@ import time
 import types
 
 import eight_ways
+from mask_openings import pad_asks
 from progress_stages import Stages
 
 METHODS = ('stubs', 'lattice', 'auto')
@@ -657,7 +658,7 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
     table = [('s', t, _seg_box(t), False) for t in b_segs] + [('v', w, _via_box(w), False) for w in b_vias] \
         + [('p', p, _pad_box(p), False) for p in b_pads] \
         + [('s', s, _seg_box(s), True) for s in segs] + [('v', v, _via_box(v), True) for v in vs]
-    reach = max([clr(0, 0), hole_to_hole] + [v.size for v in vs] + [getattr(p, 'local_clearance', 0.0) or 0.0 for p in b_pads]
+    reach = max([clr(0, 0), hole_to_hole] + [v.size for v in vs] + [pad_asks(p) for p in b_pads]
                 + ([rules.reach] if rules is not None else [])) + 0.5
     # (tracks of one net alone: none of them is asked against another)
     n_board = len(b_segs) + len(b_vias) + len(b_pads)
@@ -687,7 +688,7 @@ def clearance_refusals(pcb_data, tracks, vias, clr, hole_to_hole, edge, limit=4,
             c = clr(net_a, net_b)
             if rules is not None:
                 c = rules.pad(ob, net_a, 'track' if ka == 's' else 'via', oa.layer if ka == 's' else None, c)
-            c = max(c, getattr(ob, 'local_clearance', 0.0) or 0.0)
+            c = max(c, pad_asks(ob, oa.layer if ka == 's' else None))
             if ka == 's':
                 bad = CD.check_pad_segment_overlap(ob, oa, c, layers, margin(c))[0]
             else:

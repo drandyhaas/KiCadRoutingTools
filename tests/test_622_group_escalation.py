@@ -43,7 +43,10 @@ until one leaves the board clean; the fewest nets open, then violations, then ba
     net of no bus, even where a bus's short nets make up the count;
 20. ...route_buses runs the router, the group not laid again, on such a group before any rung: left clean, it stands
     and no rung runs; not clean, it is thrown away and the escalation runs as before; a group not the router's goes
-    straight to the escalation.
+    straight to the escalation;
+21. THE MASK'S OPENINGS FIRST: where eight pads and more of the board open further than the clearance, the first rung is
+    the run's own sizes without keeping out of the openings, for every process started from it, and the finer rungs come
+    after it as they were, keeping out again; clean, it stands and no finer one is laid.
 """
 import json
 import math
@@ -120,7 +123,7 @@ class Runs:
     None for a run with no result"""
 
     def __init__(self, results):
-        self.results, self.sizes, self.below, self.active = list(results), [], [], []
+        self.results, self.sizes, self.below, self.active, self.openings = list(results), [], [], [], []
 
     def route_grouped(self, board, out, buses, k=None, inproc=False, log=print, json_out=None,
                       t0=None, rungs_below=None, **sizes):
@@ -128,6 +131,7 @@ class Runs:
         self.sizes.append(sizes)
         self.below.append(rungs_below)
         self.active.append((_rules.active().track, _rules.active().via_size))
+        self.openings.append((_rules.active().openings, rb.resolve_rules(board, log=quiet, **rb.step_sizes(sizes)).openings))
         res = self.results.pop(0)
         if res is None:
             return 1, []
@@ -140,13 +144,13 @@ class Runs:
         return 0, []
 
 
-def escalated(td, base, results):
+def escalated(td, base, results, board=BOARD):
     out, js = os.path.join(td, 'g.kicad_pcb'), os.path.join(td, 'g.summary.json')
     open(out, 'w').close()
     json.dump(base, open(js, 'w'))
     nb = Runs(results)
     with under('fab'):
-        got = rb._escalated(BOARD, out, js, 0, dict(base), [('U1', 'U2')], None, False, quiet, nb, SIZES)
+        got = rb._escalated(board, out, js, 0, dict(base), [('U1', 'U2')], None, False, quiet, nb, SIZES)
     return got, nb, out, js
 
 
@@ -213,6 +217,41 @@ with tempfile.TemporaryDirectory() as td:
     check('10. an earlier run\'s rung files are not this run\'s: a rung that wrote nothing has no result',
           not os.path.isfile(r1) and not os.path.isfile(r1j) and not os.path.isdir(stale), os.listdir(td))
     check('10. ...and the best rung routed now stands', got[0].endswith('.rung2.kicad_pcb'), got[0])
+
+# 21. the mask's openings first
+import re  # noqa: E402
+from board_rules import pad_more  # noqa: E402
+from kicad_parser import parse_kicad_pcb  # noqa: E402
+with tempfile.TemporaryDirectory() as td:
+    from copy_board import copy_board  # noqa: E402
+    wide = os.path.join(td, 'wide.kicad_pcb')
+    copy_board(BOARD, wide)
+    with open(wide, encoding='utf-8') as f:
+        text = f.read()
+    with open(wide, 'w', encoding='utf-8') as f:
+        f.write(re.sub(r'\(pad_to_mask_clearance [-\d.]+\)', '(pad_to_mask_clearance 0.2)', text))
+    with under('fab'):
+        run_, _pol, all_ = rb._ladder(wide, SIZES)
+        plain = rb._ladder(BOARD, SIZES)[2]
+    check('21. the first rung: the run\'s own sizes without the openings, the finer ones after it as they were',
+          (all_[0].track, all_[0].via_size, all_[0].openings) == (run_.track, run_.via_size, 0) and len(all_) == len(plain) + 1
+          and [(r.track, r.openings) for r in all_[1:]] == [(r.track, 1) for r in plain], [(r.track, r.openings) for r in all_])
+    check('21. ...none where no pad opens that far, and no rung below for the ends to look at',
+          all(r.openings for r in plain) and rb._below(all_) == rb._below(plain))
+    pad = next(p for ps in parse_kicad_pcb(wide).pads_by_net.values() for p in ps if p.mask_reach > 0.1)
+    asks = []
+    for r in (run_, all_[0]):
+        with rb._installed(r):
+            asks.append(round(pad_more(pad, 0.1), 6))
+    check('21. ...a pad asks the lanes for its opening, and on that rung for nothing', asks == [0.1, 0], asks)
+    with under('fab'):
+        got, nb, out, js = escalated(td, grade(0, 0, 2), [0, 0], wide)
+        check('21. ...clean, it stands and no finer one is laid', got[0].endswith('.rung1.kicad_pcb') and len(nb.sizes) == 1
+              and nb.sizes[0]['track_width'] == SIZES['track_width'], (got[0], nb.sizes))
+        kept_ = rb._standing_sizes(wide, got[3], SIZES)
+        check('21. ...the rung that stands is told by its record', (kept_[0].openings, kept_[0].track) == (0, run_.track), kept_[0])
+        got, nb, out, js = escalated(td, grade(2), [1, 0], wide)
+        check('21. ...every process of a rung resolves its rules as the rung has them', nb.openings == [(0, 0), (1, 1)], nb.openings)
 
 # 11. a bus that wrote no board
 dead = grade(0)

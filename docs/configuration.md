@@ -1386,7 +1386,7 @@ footprint's mask shapes are read from the board file and stamped as keep-outs on
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--mask-keepouts` / `--no-mask-keepouts` | on | Keep new copper out from under mask artwork (route.py; GUI: "Keep out of mask artwork") |
+| `--mask-keepouts` / `--no-mask-keepouts` | on | Keep new copper out from under mask artwork, and out of the mask openings of other nets' pads (route.py; GUI: "Keep out of mask artwork") |
 
 Notes:
 - A pad's own opening is exempt: every netted pad whose copper meets the artwork is cut out of
@@ -1399,6 +1399,13 @@ Notes:
   differential-pair routing and the plane steps. The BGA/QFN fanouts do not read it.
   `--no-mask-keepouts` is on route.py only; use it on a board whose mask art is MEANT to show
   the copper routed under it.
+- **A pad's opening, to the other nets.** Where a pad's mask expansion (its own, its footprint's
+  or the board's, plus the project's `solder_mask_to_copper_clearance`) reaches further than the
+  clearance, a track or via of another net keeps that far from the pad on the opening's side:
+  closer, it lies bare beside the pad, KiCad's `solder_mask_bridge`. Every step that lays copper
+  holds it, the fanouts too (`mask_openings.py`). A net with no other way goes through an opening;
+  the run names it, with how deep (`mask_openings` in `--json-out` and JSON_SUMMARY_MIN), and
+  `check_drc` counts such copper apart (`mask-opening`).
 - It's a non-copper User layer, so the polygon never affects manufacturing — it only steers the
   router.
 - **Don't draw a zone over a pad you need to route.** Cells inside the polygon are blocked

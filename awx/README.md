@@ -774,6 +774,13 @@ out, none of them of a poured net, and route.py, given the pocket's nets
 together as the board stands, leaves one apart. Each of the pads has a way
 by itself, so the walls tests pass them; no repair answers the pocket, and
 the escalation is asked at once (15 and 16 there).
+**The pads' mask openings give way before the sizes do** (`_ladder`): the
+lanes keep out of the solder-mask opening of another net's pad as every step
+does (`py_router/mask_openings.py`, read through `board_rules.pad_ask`). An
+opening is no copper, so no net stays open for one and none is laid finer
+for one: where the openings of eight pads or more ask for more room than the
+clearance, the first rung is the group's own sizes with none of them kept
+(`tests/test_622_group_escalation.py` 21).
 **The router crosses the planes at the chain's price** (`router_args`):
 route.py is given every copper layer, an inner one carrying a pour at the
 price the chain's route steps give it after a bus step

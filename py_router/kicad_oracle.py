@@ -1280,7 +1280,7 @@ def emitted_copper_clear(route_points, extra_conn, width, pcb_data, net_id,
     return True
 
 
-def rescue_copper_clear(segments, pcb_data, net_id, config, vias=()):
+def rescue_copper_clear(segments, pcb_data, net_id, config, vias=(), in_mask=False):
     """True when a rescue-ladder result's segments, each at its own width,
     clear foreign copper, the board edge, NPTH drills and keep-outs --
     `wide_route_clear`, the measurement `emitted_copper_clear` makes for the
@@ -1300,7 +1300,14 @@ def rescue_copper_clear(segments, pcb_data, net_id, config, vias=()):
     on any net and the board's hole rules (check_drc.new_copper_refusal),
     filled footprint copper (filled_graphic_refusal) and the outline
     (BoardEdgeGate). A rescue via's clearance was judged on the same grid
-    map as its tracks."""
+    map as its tracks.
+
+    `in_mask`: the rescue found its way without the mask openings of the other
+    nets' pads (net_rescue.attempt_edge_at_last), so it is judged without."""
+    if in_mask:
+        from mask_openings import lifted
+        with lifted(pcb_data):
+            return rescue_copper_clear(segments, pcb_data, net_id, config, vias)
     from plane_region_connector import wide_route_clear
     bec = getattr(config, 'board_edge_clearance', 0.0)
     by_width = {}
@@ -3247,9 +3254,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                         return 'route', (_eres, _ecfg, _eobst)
                 # Rescue-ladder the approach gap (scoped window, fine grid,
                 # fab-floor escalation).
-                _esc2 = None
+                _esc2, _in_mask = None, False
                 try:
-                    from net_rescue import _attempt_edge
+                    from net_rescue import attempt_edge_at_last
                     _gap2 = (math.hypot(_pb[0] - _pa[0], _pb[1] - _pa[1]),
                              _pa[0], _pa[1], _pb[0], _pb[1])
                     # #1137: the round's re-keyed class map (None when there
@@ -3261,7 +3268,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                     # the gap -- never the fill a plane link must reach --
                     # and joined whatever lay there on any layer (on one
                     # board, 17 B.Cu GND segments for an F.Cu ball island).
-                    _esc2, _esc2_cfg = _attempt_edge(
+                    _esc2, _esc2_cfg, _in_mask = attempt_edge_at_last(
                         pcb_data, net_id, _gap2, config,
                         config.net_clearances or None,
                         strict_endpoints=True, endpoints=(_esrc, _etgt))
@@ -3295,7 +3302,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                         _esc2 = None
                 if _esc2 and not _esc2.get('failed') and not rescue_copper_clear(
                         _esc2.get('new_segments'), pcb_data, net_id, _esc2_cfg,
-                        vias=_esc2.get('new_vias') or ()):
+                        vias=_esc2.get('new_vias') or (), in_mask=_in_mask):
                     print(f"    {net_name}: exact-fill strap REJECTED "
                           f"(copper would violate clearance, #2004)")
                     _esc2 = None
@@ -3640,14 +3647,14 @@ def oracle_reconnect(board_file: str, net_names, config,
                 # window machinery verbatim: bounded map, fenced A*, its own
                 # rung ladder. Below-nominal clearance goes to the ledger so
                 # check_drc grades at the true floor (#226).
-                _esc = None
+                _esc, _in_mask = None, False
                 try:
-                    from net_rescue import _attempt_edge
+                    from net_rescue import attempt_edge_at_last
                     _gap = (math.hypot(bx - ax, by - ay), ax, ay, bx, by)
                     # #1137: the round's re-keyed class map (see above)
                     # Cluster mode already holds the exact clusters' seeds:
                     # route them to each other (see the exact tier).
-                    _esc, _esc_cfg = _attempt_edge(
+                    _esc, _esc_cfg, _in_mask = attempt_edge_at_last(
                         pcb_data, net_id, _gap, config,
                         config.net_clearances or None,
                         strict_endpoints=True,
@@ -3683,7 +3690,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                     _esc = None
                 if _esc and not _esc.get('failed') and not rescue_copper_clear(
                         _esc.get('new_segments'), pcb_data, net_id, _esc_cfg,
-                        vias=_esc.get('new_vias') or ()):
+                        vias=_esc.get('new_vias') or (), in_mask=_in_mask):
                     print(f"    {net_name}: weld escalation REJECTED "
                           f"(copper would violate clearance, #2004)")
                     _esc = None

@@ -1404,7 +1404,7 @@ def build_routing_obstacle_map(
                         config.layer_clearance(  # #498: on route_layer
                             route_layer, config.pad_obstacle_clearance(pad),  # #1491
                             pad=pad),
-                        pad)
+                        pad, layer=route_layer)
                     # Half-grid discretization cushion, matching this file's own
                     # VIA stamps and build_base_obstacles (#173) -- the segment
                     # capsule below deliberately carries NO cushion, same as the

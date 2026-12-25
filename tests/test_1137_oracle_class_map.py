@@ -12,7 +12,7 @@ the parsed ids. What each case pins:
   the aliased imports in route.py (#678 pour-promise weld, #589 re-audit)
   included -- passes the keyword with a real value; the GUI payload carries
   it, gui_utils takes and forwards it, swig_gui hands it over, repair_planes'
-  main() passes the map its engine resolved; the escalation's `_attempt_edge`
+  main() passes the map its engine resolved; the escalation's `attempt_edge_at_last`
   calls pass the round's map, and route.py's `_cap_cfg` installs the
   .kicad_dru layer rules as `_ocfg` does (an AST walk, not a grep);
 * repair_planes() publishes the map it resolved AFTER the ceiling clamp;
@@ -144,7 +144,7 @@ def test_both_fronts_forward_it():
 
 def test_escalation_and_cap_config_carry_the_rules():
     orc = _tree(os.path.join('py_router', 'kicad_oracle.py'))
-    esc = list(_calls(orc, '_attempt_edge'))
+    esc = list(_calls(orc, 'attempt_edge_at_last'))
     assert len(esc) >= 2, len(esc)
     for c in esc:
         assert len(c.args) >= 5, (c.lineno, ast.unparse(c))

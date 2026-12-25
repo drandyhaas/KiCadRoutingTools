@@ -28,6 +28,7 @@ import eight_ways
 import routing_defaults as defaults
 from kicad_parser import parse_kicad_pcb, Pad, Footprint, PCBData, find_components_by_type
 from net_queries import matches_net_filter, board_net_names
+from mask_openings import pad_asks
 from list_nets import fab_floors, fab_floor_ladder, fab_floor_min, warn_fab_escalation  # noqa: F401
 from list_nets import escalation_rungs
 from kicad_writer import add_tracks_and_vias_to_pcb
@@ -2689,7 +2690,7 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
                 need_half = (max(p.size_x, p.size_y) / 2.0
                              if p.pad_type != 'np_thru_hole'
                              else p.drill / 2.0)
-                cl = max(clearance, p.local_clearance or 0.0)
+                cl = max(clearance, pad_asks(p, lay))
                 hx = p.hole_x if p.hole_x is not None else p.global_x
                 hy = p.hole_y if p.hole_y is not None else p.global_y
                 cx = p.global_x if p.pad_type != 'np_thru_hole' else hx
@@ -2748,7 +2749,7 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
                     _add(cross, p.drill / 2.0 + tw2 + clearance)
                 else:
                     _add(cross, max(p.size_x, p.size_y) / 2.0 + tw2
-                         + max(clearance, p.local_clearance or 0.0))
+                         + max(clearance, pad_asks(p, lay)))
         for coll, get in ((pcb_data.vias,
                            lambda v: (v.x, v.y, v.size, v.net_id)),
                           (vias_to_add,

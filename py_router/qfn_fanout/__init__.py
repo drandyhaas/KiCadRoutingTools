@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kicad_parser import parse_kicad_pcb, Footprint, PCBData, find_components_by_type
 from kicad_writer import add_tracks_and_vias_to_pcb
+from mask_openings import pad_asks
 from qfn_fanout.types import QFNLayout, PadInfo, FanoutStub
 from bga_fanout.constants import POSITION_TOLERANCE
 from bga_fanout import (single_pad_net_ids, net_filter_misses,
@@ -1470,7 +1471,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     _ft = tuple(_arr(t[k] for t in foreign_tracks) for k in range(5))
     _pd_x, _pd_y, _pd_r = (_arr(d[1] for d in _pad_discs), _arr(d[2] for d in _pad_discs),
                            _arr(d[3] for d in _pad_discs))
-    _pd_lc = _arr(getattr(d[0], 'local_clearance', 0.0) or 0.0 for d in _pad_discs)
+    _pd_lc = _arr(pad_asks(d[0]) for d in _pad_discs)
     _pd_net = _np.asarray([d[0].net_id for d in _pad_discs], dtype=_np.int64)
     _pd_nocu = _np.asarray([_pad_has_no_copper(d[0]) for d in _pad_discs], dtype=bool)
     _pd_hole = _np.asarray([d[4] is not None for d in _pad_discs], dtype=bool)
@@ -1486,7 +1487,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
            _arr(s.width for s in _erased_mount_segs))
     _ep = (_arr(p.global_x for p in _erased_pads), _arr(p.global_y for p in _erased_pads),
            _arr(pad_reach(p) for p in _erased_pads),
-           _arr(getattr(p, 'local_clearance', 0.0) or 0.0 for p in _erased_pads))
+           _arr(pad_asks(p) for p in _erased_pads))
     # (what each list is priced at, per other net: the pair clearance's
     # arguments as the loop passes them)
     _priced_against = {
@@ -1664,7 +1665,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # so an SMD pad on any one layer still conflicts. A pad override
             # RAISES the floor, as the stub half prices it.
             _pcl = _pc(net_id, pad.net_id, (('via',), (('pad', pad.pad_type or 'smd'),)))
-            _eff = max(_pcl, getattr(pad, 'local_clearance', 0.0) or 0.0)
+            _eff = max(_pcl, pad_asks(pad))
             if math.hypot(vx - gx, vy - gy) - reach >= via_size / 2 + _eff:
                 continue        # the pad's copper lies inside `reach` of its centre
             if check_pad_via_overlap(pad, _cand, _eff, _via_cu, 0.0)[0]:
@@ -1798,7 +1799,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                     continue
                 # local_clearance is per-PAD and RAISES the floor, exactly as
                 # check_drc's `_pad_pair_cl = max(local_clearance, pair)`.
-                _eff = max(_pcl, getattr(p, 'local_clearance', 0.0) or 0.0)
+                _eff = max(_pcl, pad_asks(p, seg.layer))
                 if check_pad_segment_overlap(p, seg, _eff, _board_cu)[0]:
                     return False
         return True
@@ -3146,7 +3147,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
 
     def _pad_need(pad, cl=clearance):
         base = _base_cl if cl == clearance else _obs_cfg.layer_clearance(layer, cl)
-        return max(cl, _obs_cfg.pad_override_clearance(base, pad))
+        return max(cl, _obs_cfg.pad_override_clearance(base, pad, layer=layer))
     # The pad window must reach the widest clearance any pad is held to.
     _power_w = {}
     if power_nets:
@@ -3157,8 +3158,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     _pad_reach = _w_max / 2 + max(
         [clearance, _base_cl] + list(_nc.values())
         + ([_rules.max_value(clearance)] if _rules.live else [])
-        + [getattr(p, 'local_clearance', 0.0) or 0.0
-           for pl in pcb_data.pads_by_net.values() for p in pl])
+        + [pad_asks(p, layer) for pl in pcb_data.pads_by_net.values() for p in pl])
     def _room_box(frame, depth, aside):
         """The box every way of a pin lies in, its tip rounded to the grid."""
         g = 2 * (max(grid_step, 0.0) or 0.1)

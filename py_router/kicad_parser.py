@@ -22,6 +22,7 @@ import routing_defaults as defaults  # fab-floor outline width for 0-stroke copp
 from swig_compat import patch_swig_iterators as _patch_swig_iterators
 # #962: the paste-stencil model. A leaf module (it imports check_drc/this module
 # only inside its functions), so importing it here cannot cycle.
+from mask_openings import set_reach as set_mask_reach
 from paste_apertures import PasteAperture, build_paste_apertures, pad_has_copper
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Sequence, Tuple, Optional
@@ -514,6 +515,13 @@ class Pad:
     # not set, so the footprint's and then the board's apply
     # (paste_apertures.resolve_mask_margin). Set by BOTH parse paths.
     mask_margin: Optional[float] = None
+    # How far other nets' copper keeps from this pad's on the outer layers its
+    # mask opening lies on, in mm: the RESOLVED margin and the project's
+    # solder_mask_to_copper_clearance, 0 where nothing opens
+    # (mask_openings.set_reach; read it through mask_openings.keep). Beside
+    # local_clearance, not in it: an opening is no clearance rule, and two pads
+    # do not keep it from each other. Set by BOTH parse paths.
+    mask_reach: float = 0.0
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -1241,6 +1249,9 @@ class BoardInfo:
     # The board's `(setup (pad_to_mask_clearance X))`, the last rung of a pad's
     # solder-mask margin (0 = not set, KiCad's default).
     pad_to_mask_clearance: float = 0.0
+    # The project's solder_mask_to_copper_clearance (mm): what KiCad's
+    # solder_mask_bridge check asks for past a mask opening. 0 = none declared.
+    mask_to_copper_clearance: float = 0.0
 
 
 @dataclass
@@ -8785,7 +8796,7 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
             blob, said = hit
             for err, text in said:
                 (sys.stderr if err else sys.stdout).write(text)
-            return pickle.loads(blob)
+            return _with_the_projects_mask(pickle.loads(blob), filepath)
     outer = _PARSE_MEMO is None
     if outer:
         _PARSE_MEMO = {'live': {}, 'masked_from': {}, 'ends': {}, 'shapes': {}}
@@ -8808,6 +8819,16 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
                 _PARSE_CACHE[key] = (blob, tuple(tee.said))
                 while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
                     _PARSE_CACHE.popitem(last=False)
+    return _with_the_projects_mask(pcb, filepath)
+
+
+def _with_the_projects_mask(pcb: PCBData, filepath: str) -> PCBData:
+    """What the pads' mask openings keep other copper off, once the project's
+    own mask-to-copper distance is known. Apart from the parse, whose cache
+    knows the board's bytes alone."""
+    from fix_kicad_drc_settings import read_project_mask_clearance
+    pcb.board_info.mask_to_copper_clearance = read_project_mask_clearance(filepath)
+    set_mask_reach(pcb.footprints, pcb.board_info)
     return pcb
 
 
@@ -10992,6 +11013,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
     # read from the LIVE design settings (the file can be stale mid-plan), and
     # the apertures come from the same shared builder, fed this path's graphics.
     _pcbnew_paste_setup(board, board_info, to_mm)
+    set_mask_reach(footprints, board_info)
     _paste_apertures = build_paste_apertures(
         footprints, board_info,
         _pcbnew_paste_graphics(board, _live_fps, _live_keys, get_layer_name, to_mm))
@@ -11119,6 +11141,7 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
     try:
         _ds962 = board.GetDesignSettings()
         board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
+        board_info.mask_to_copper_clearance = to_mm(_ds962.m_SolderMaskToCopperClearance)
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -11145,6 +11168,7 @@ def resync_live_paste_apertures(pcb_data, board) -> None:
     get_layer_name = pcbnew_layer_maps(board)[2]
     live_fps, _raw, live_keys = pcbnew_live_footprints(board)
     _pcbnew_paste_setup(board, pcb_data.board_info, pcbnew.ToMM)
+    set_mask_reach(pcb_data.footprints, pcb_data.board_info)
     pcb_data.paste_apertures = build_paste_apertures(
         pcb_data.footprints, pcb_data.board_info,
         _pcbnew_paste_graphics(board, live_fps, live_keys, get_layer_name, pcbnew.ToMM))
@@ -12086,6 +12110,10 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 bc = getattr(bp, 'local_clearance', 0.0); fc = getattr(fp, 'local_clearance', 0.0)
                 if not close(bc, fc):
                     diffs.append(f"Pad {ref}:{bp.pad_number} local_clearance: board={bc:.3f} file={fc:.3f}")
+                # What its mask opening keeps other nets' copper off (mask_openings).
+                if not close(bp.mask_reach, fp.mask_reach):
+                    diffs.append(f"Pad {ref}:{bp.pad_number} mask_reach: board={bp.mask_reach:.3f} "
+                                 f"file={fp.mask_reach:.3f}")
                 # Zone connection override: 'none' keeps the pour off the pad,
                 # so a path that dropped it would credit pour contact KiCad
                 # never makes.
@@ -12351,6 +12379,9 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
     if not close(bi_b.pad_to_mask_clearance, bi_f.pad_to_mask_clearance):
         diffs.append(f"Board mask margin: board={bi_b.pad_to_mask_clearance} "
                      f"file={bi_f.pad_to_mask_clearance}")
+    if not close(bi_b.mask_to_copper_clearance, bi_f.mask_to_copper_clearance):
+        diffs.append(f"Board mask-to-copper distance: board={bi_b.mask_to_copper_clearance} "
+                     f"file={bi_f.mask_to_copper_clearance}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")
