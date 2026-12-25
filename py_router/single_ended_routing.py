@@ -5148,7 +5148,11 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
 
     # Each placed unblock via holds the retry searches hole-to-hole off its
     # drill (_register_unblock_via); the rings come off on every exit.
+    # What it was placed at -- a finer clearance, a smaller via -- goes on the
+    # run's books as it is placed, and off them where no via is laid.
     rings = []
+    from clearance_ledger import undo_from_here
+    nothing_laid = undo_from_here(pcb_data.board_info)
     try:
         _dbg = _unblock_debug()
         placed = []  # (via, vgx, vgy, pad_layer_idx)
@@ -5184,6 +5188,7 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
                 new_sources = list(sources) + [(vgx, vgy, li) for li in range(len(layer_names))]
                 placed.append((via, vgx, vgy, pli, pad, stub_segs))
         if not placed:
+            nothing_laid()
             return res + ([], [])
 
         # Cap the retry's full A* at the same budget as the stuck threshold we trigger
@@ -5253,6 +5258,7 @@ def _route_with_via_unblock(router, obstacles, config, sources, targets, track_m
             cache = pcb_data._via_unblock_failed
             for (_v, _gx, _gy, _pli, pad, _ss) in placed:
                 cache.add((net_id, round(pad.global_x, 3), round(pad.global_y, 3)))
+            nothing_laid()
             return res + ([], [])  # unblock didn't help; report the original failure
         # Keep only the vias the retry actually used: the new path must terminate on
         # the via cell at a NON-pad layer (it reached the pad through the via). Drop
