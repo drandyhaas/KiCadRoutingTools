@@ -1342,11 +1342,26 @@ def route_diff_pairs(
 
             # Try rip-up and reroute with progressive N+1
             ripped_up = False
+            def _launch_held_by_routes():
+                """Whether copper of nets routed this run stands where the pair would launch, which the rip ladder below may take out."""
+                cells = {*(result.get('blocked_cells_forward') or ()), *(result.get('blocked_cells_backward') or ())}
+                if not cells or not routed_net_paths or polarity_skip:
+                    return False
+                return bool(filter_rippable_blockers(
+                    analyze_frontier_blocking(
+                        list(cells), pcb_data, config, routed_net_paths,
+                        exclude_net_ids=diff_pair_rip_exclude(state, pair.p_net_id, pair.n_net_id),
+                        extra_clearance=diff_pair_extra_clearance, target_xy=target_xy, source_xy=source_xy,
+                        obstacle_cache=obstacle_cache),
+                    routed_results, diff_pair_by_net_id, get_canonical_net_id,
+                    pcb_data=pcb_data, context="diff-pair rip ladder")[0])
+
             # #764: a pair whose terminal needs a coupled fanout cannot be helped
             # by ripping neighbours -- no amount of freed copper makes the pair fit
             # a corridor its own geometry forbids. Skip the rip ladder and let the
-            # needs-fanout diagnosis stand.
-            if result and result.get('needs_fanout'):
+            # needs-fanout diagnosis stand -- where that is what closes it, and not
+            # a track laid beside it before.
+            if result and result.get('needs_fanout') and not _launch_held_by_routes():
                 _adv = (result.get('fanout_diag') or {}).get('advice')
                 if _adv:
                     print(_adv)

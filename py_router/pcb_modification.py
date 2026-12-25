@@ -2618,7 +2618,10 @@ class StrictRemovalModel:
         without it the track ends on the rim, the net measures a via radius
         shorter and the barrel may go uncharged -- a matched pair failed its
         recorded skew after an all-nets step collapsed one. On any other net
-        the stub is copper no grade reads, and it stays removable.
+        the stub is copper no grade reads, and it stays removable;
+      * on such a net no run is cut shorter inside the pad it ends in
+        (_pad_end_lost): a leg of a pair turns onto its lane within its pad,
+        and is matched to its partner as it lies.
 
     Candidates are unlocked, non-graphic track segments outside
     ``readonly_ids``. They are tried in UNITS: every single segment, and every
@@ -2770,6 +2773,33 @@ class StrictRemovalModel:
                 else:
                     blocked = True
         return worse, blocked
+
+    def _pad_end_lost(self, E, prev_E):
+        """Does removing E cut a kept track shorter inside the pad it ends in:
+        a piece, or several in a row, that lie in that pad's copper and join
+        one place of kept track alone? The net stays whole, and is as much
+        shorter; its partner, whose track turns outside its own pad, is not.
+        A piece between two tracks that both stand in the pad is no end."""
+        seen = set()
+        for i in E:
+            if i in prev_E or i in seen:
+                continue
+            chain, todo, kept = {i}, [i], set()
+            while todo:
+                for n in self._seg_nodes[todo.pop()]:
+                    for k in self._node_ends[n]:
+                        if k not in E:
+                            kept.add(n)
+                        elif k not in chain:
+                            chain.add(k)
+                            todo.append(k)
+            seen |= chain
+            if len(kept) == 1 and any(
+                    all(endpoint_reaches_pad(x, y, COINCIDENCE_TOL, (s.layer,), p, unflashed_hole_only=True)
+                        for s in (self.segs[k] for k in chain)
+                        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))) for p in self.pads):
+                return True
+        return False
 
     def _centre_lost_vias(self, E, prev_E, D):
         """Does removing E leave a kept via reached on a layer by track
@@ -2978,7 +3008,7 @@ class StrictRemovalModel:
         if blocked:
             return False, prev_E, prev_D
         D = prev_D | frozenset(worse) | frozenset(unit_vias)
-        if self.keep_centre_stubs and self._centre_lost_vias(E, prev_E, D):
+        if self.keep_centre_stubs and (self._centre_lost_vias(E, prev_E, D) or self._pad_end_lost(E, prev_E)):
             return False, prev_E, prev_D
         t = self._analyze(self._g, E, D)
         if t['num_components'] != 1 or t['disconnected_pads']:
@@ -3539,6 +3569,7 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
                               keep_input_copper: bool = False,
                               protect_segment_ids=None,
                               stats: Optional[dict] = None,
+                              length_net_ids=(),
                               ) -> Tuple[int, List[Segment]]:
     """Remove copper that is redundant under the STRICT removability model
     (StrictRemovalModel; #217 classes 1-2, #1063): superseded parallel chains
@@ -3568,6 +3599,8 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
     Dropped vias are always this run's own (a ``results`` new_vias entry), so
     they leave the write-list and pcb_data and need no strip channel.
     ``stats``, if given, receives {'segments', 'vias', 'nets'}.
+    ``length_net_ids``: nets this run matched in length, held as those the
+    board's rules and records grade are (StrictRemovalModel).
     """
     from collections import defaultdict
 
@@ -3597,7 +3630,7 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
     web_floor = connection_width_floor(pcb_data, shipped=True)
     # #1798: the nets whose via-centre stubs a length grade reads.
     from cleanup_pipeline import _centre_stub_net_ids
-    stub_ids = _centre_stub_net_ids(pcb_data)
+    stub_ids = _centre_stub_net_ids(pcb_data) | set(length_net_ids or ())
 
     removed_ids = set()
     dropped_via_ids = set()
