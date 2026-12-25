@@ -1,4 +1,17 @@
-27940be70a8c645958e29ece6500ba5500356765 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+10df1065f2e49b2fa39ecae85623fef9f93cb802 2026-12-24 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 10df1065f: 27940be70..HEAD is cut-at-its-widest (the pour model reads the board once,
+a pour gives way at the upper one's widest), four-lane-fixes (the bus step), patch-keeps-the-pours
+(autoroute's converter patches), supply-layer-at-a-price and ground-dearer-after-a-bus (what the
+autorouter's route step charges for the inner planes).
+(A) Flags: none on the routing CLIs. The two prices are constants of autoroute.py; the GUI's
+  Autoroute tab runs autoroute.py, so it gets them, and its tooltip of --plane-layer-cost says so.
+  The Route tab's layer costs are the user's own, as route.py's.
+(B) Engine params: none. The pour model is the one both fronts read.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+27940be70a8c645958e29ece6500ba5500356765 2026-12-24
 Follow-up through 27940be70: 4b98709c3..HEAD is converter-outputs (autoroute's patches behind the
 coils, with vias), one-centre-one-disc (the pour model), outer-pour-is-tracks (what the route
 step takes for a plane) and one-bus-a-part (the bus step).
