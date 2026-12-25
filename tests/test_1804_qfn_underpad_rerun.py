@@ -102,10 +102,16 @@ def tigard(tmp):
              and max(p.size_x, p.size_y) < 1.0]
     stub_ends = {e for s in segs1 for e in s[1:]}
     via_set = set(vias1)
-    served = [p for p in perim
-              if any((round(p.global_x, 4), round(p.global_y, 4)) in s[1:]
-                     and (s[1] in via_set or s[2] in via_set) for s in segs1)
-              or (round(p.global_x, 4), round(p.global_y, 4)) in via_set]
+
+    def on_from(at):
+        return {b for s in segs1 for a, b in ((s[1], s[2]), (s[2], s[1])) if a == at}
+
+    def reaches_a_via(p):
+        """The pad's middle holds a via, or a stub of one track or two leads to one."""
+        at = (round(p.global_x, 4), round(p.global_y, 4))
+        ends = on_from(at)
+        return bool(via_set & ({at} | ends | {c for b in ends for c in on_from(b)}))
+    served = [p for p in perim if reaches_a_via(p)]
     check("each of the 10 perimeter GND pads has its own via",
           len(perim) == 10 and len(served) == 10, f"{len(served)} of {len(perim)}")
     check("nothing dropped, GND escaped",

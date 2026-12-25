@@ -103,9 +103,10 @@ def _geometry(cfg, p, n):
             for v in vias(other):
                 g = _pt_seg(v, *s[:2]) - cfg.via_size / 2 - cfg.get_track_width(s[2]) / 2
                 via_gap[s[2]] = min(via_gap.get(s[2], 9.0), g)
-    # [start, approach, via (layer 0), via (layer 1), exit, end]
-    approach = math.dist(p[1][:2], n[1][:2])
-    exit_ = math.dist(p[4][:2], n[4][:2])
+    # [start, (the corners of a jog), approach, via (layer 0), via (layer 1), exit, (the corners of a jog), end]
+    kp, kn = (next(k for k, (a, b) in enumerate(zip(path, path[1:])) if a[2] != b[2]) for path in (p, n))
+    approach = math.dist(p[kp - 1][:2], n[kn - 1][:2])
+    exit_ = math.dist(p[kp + 2][:2], n[kn + 2][:2])
     return gaps, via_gap, approach, exit_
 
 
@@ -139,8 +140,8 @@ def test_via_transitions():
               abs(approach - want_in) < 1e-6, f'{approach:.4f}')
         check(f'{label}: exit at the In1.Cu pitch {want_out:.3f}',
               abs(exit_ - want_out) < 1e-6, f'{exit_:.4f}')
-        # (a lateral jog of the pair into the via keeps its pitch to within
-        # cos(jog angle): 18 nm on this 5 mm run)
+        # (the pair's shift beside the vias too: a jog at 45 degrees, each leg's
+        # corners where they keep the two apart)
         check(f'{label}: P/N at the declared gap on every layer',
               all(abs(g - gap) < 1e-4 for g in gaps.values()),
               ', '.join(f'{k} {v:.5f}' for k, v in sorted(gaps.items())))
@@ -193,8 +194,8 @@ def test_wide_neck_pass_runs_only_for_wide_layers():
             cfg = GridRouteConfig(track_width=0.25, clearance=0.25, diff_pair_gap=0.25,
                                   layers=['F.Cu', 'B.Cu'], layer_widths=widths)
             del calls[:]
-            _float_path_to_geometry([(20.0, 8.0, 0), (25.0, 8.0, 0)], 1, None, None, 1,
-                                    (1, 0), (1, 0), 0, 0, cfg, cfg.layers, pcb_data=pcb)
+            _float_path_to_geometry([(20.0, 8.0, 0), (25.0, 8.0, 0)], 1, None, None,
+                                    cfg, cfg.layers, pcb_data=pcb)
             check(f'{label}: {want} neck pass(es)', len(calls) == want, str(calls))
     finally:
         single_ended_routing._neck_terminal_grazes = real

@@ -17,8 +17,16 @@ This pins:
 5. spoken_parts / spoken_bus say a list of parts by kind and count, never reading more than two references aloud: a
    kind of one or two chips or connectors by name, the rest counted (eight capacitors, a resistor), mixed kinds joined
    as speech joins them, and a bus named for its parts by its chips and connectors with the rest summed up;
-6. featured_bus picks the bus a group's film follows by rule -- the most crossings its ends fix, then the most lanes,
-   then the most changes of layer -- and group_bus_rows reads each bus of a negotiated group from its own last round.
+6. a caption writes a name as the board does where the narration spells it (AB12, not A B 12), names a bus of small parts
+   by its first and last, and leaves a name two parts are said alike by as it is said;
+7. read_search: a search's parts as they ran -- turns after the whole was made cheaper are the `late` part --, no count
+   before the first, the cost the least so far whatever a try read, the round each way is taken in;
+8. featured_bus picks the bus a group's film follows by rule -- the most crossings its ends fix, then the most lanes,
+   then the most changes of layer; one whose plan passed before one whose did not -- and group_bus_rows reads each bus of
+   a negotiated group from its own last round; loop_rounds knows a plan that passed by its audit and one that, a little
+   short there, passed by its lay;
+9. load_last tells what the step laid after its buses were merged -- a net its own router joined, a pad tied, a pair's
+   start, a pair's width -- on the board it hands on, turned into the bench's frame; and says so where a board is missing.
 """
 import json
 import os
@@ -161,7 +169,32 @@ check(wm.spoken_bus('J2+C1+C2+C3+C4+C5') == 'J 2 with 5 capacitors', 'a bus name
 check(wm.spoken_bus('D1+D2+D3+D4') == '4 diodes', '...one of many diodes: counted')
 check(wm.spoken_bus('U5_U6') == 'U 5 and U 6', '...two chips, joined by _: both named')
 check(wm.spoken_bus('U9') == 'U 9', 'a bus named for one part: the part')
-# ---- 6. the featured bus, by rule
+# ---- 6. a caption's names
+line = f'{wm.spoken("AB12")} to {wm.spoken_bus("C5+C6+C7+C8")}, {wm.spoken("DQ_7")} and {wm.spoken("DQ_70")}'
+check(line == 'A B 12 to 4 capacitors, D Q 7 and D Q 70' and wm.written(line) == 'AB12 to C5-C8, DQ_7 and DQ_70',
+      'a line as said and as written')
+check([wm.bus_name(b) for b in ('U4', 'U4+U3', 'J1+C12+C9+C10+C11')] == ['U4', 'U3, U4', 'J1, C9-C12'], 'a bus by its first and last')
+said = [wm.spoken(n) for n in ('A_1', 'A1')]
+check(said == ['A 1', 'A 1'] and wm.written('A 1 here') == 'A 1 here', 'two names said alike are left as said')
+# ---- 7. a search's parts as they ran
+ev = [['B', 0, False, {}], ['C', 'rounds'], ['P', 'a', 0], ['P', 'b', 1], ['N', 2, 0, 0], ['P', 'a', 2], ['N', 0, 6, 1], ['c', 'rounds'],
+      ['C', 'turns'], ['P', 'a', 2], ['D', 'a', ['b']], ['D', 'b', []], ['N', 0, 8, 0], ['c', 'turns'],
+      ['C', 'again'], ['P', 'b', 3], ['N', 0, 7, 0], ['c', 'again'],
+      ['C', 'better'], ['V', 50.0], ['P', 'a', 4], ['V', 60.0], ['P', 'b', 5], ['V', 40.0], ['P', 'a', 6], ['V', 45.0], ['N', 0, 4, 0], ['c', 'better'],
+      ['C', 'turns'], ['D', 'c', ['a']], ['N', 0, 5, 0], ['c', 'turns'], ['C', 'better'], ['V', 70.0], ['P', 'c', 7], ['V', 71.0], ['N', 0, 5, 0], ['c', 'better'],
+      ['L', '  ONE SEARCH: let out flat into a pocket between the lanes: X1.A1, X1.A2 -- by a via now'], ['Z', [0, 5.0, 0, 9.0]]]
+got = wm.read_search(ev, 0, len(ev) - 1)
+at = lambda *k: [ev.index(e) + 1 for e in k]                                                         # noqa: E731
+m = got['marks']
+check(list(m) == ['rounds', 'turns', 'cheaper', 'late'] and m['turns'] == at(['D', 'a', ['b']], ['D', 'b', []])
+      and m['late'] == at(['D', 'c', ['a']], ['P', 'c', 7]), 'the parts in the order they ran, the second turns the late part')
+check([q for k in m for q in m[k]] == sorted(q for k in m for q in m[k]), '...and nothing played before what came before it')
+h = got['how']
+check(h[m['rounds'][0]]['stand'] is None and h[m['rounds'][2]]['stand'] == [2, 0, 0] and [h[q]['round'] for q in m['rounds']] == [1, 1, 2],
+      'no count before the first; the round each way is taken in')
+check(got['costs'] == [50.0, 50.0, 40.0, 40.0] and got['cost'] == 70.0, 'the cost: the least so far, whatever a try read')
+check(got['ends_v'] == [8, 4] and got['pocket'] == 2 and got['n_place'] == 3 and got['n_off'] == 2, 'the vias before and after, the balls let out late')
+# ---- 8. the featured bus, by rule
 fb = wm.featured_bus
 rows = [{'bus': 'A', 'crossings': 0, 'lanes': 40, 'worth': 30}, {'bus': 'B', 'crossings': 12, 'lanes': 10, 'worth': 2},
         {'bus': 'C', 'crossings': 9, 'lanes': 50, 'worth': 40}]
@@ -175,6 +208,8 @@ check(fb(rows)['bus'] == 'B', 'equal in all three: the first in the order given'
 check(fb([{'bus': 'A', 'crossings': 0, 'lanes': 3, 'worth': 1}, {'bus': 'B', 'crossings': 0, 'lanes': 5, 'worth': 0}])
       ['bus'] == 'B', 'no bus with a crossing: still a bus, by lanes (the report says none crosses)')
 check(fb([]) is None, 'no buses: none')
+check(fb([{'bus': 'A', 'crossings': 9, 'lanes': 9, 'worth': 1, 'passed': False}, {'bus': 'B', 'crossings': 0, 'lanes': 5, 'worth': 0,
+          'passed': True}])['bus'] == 'B', 'a bus no plan of which passed is not followed where another\'s did')
 with tempfile.TemporaryDirectory() as td:
     neg = os.path.join(td, 'G.bus', 'neg')
 
@@ -198,10 +233,45 @@ with tempfile.TemporaryDirectory() as td:
     check([(r_['bus'], r_['crossings'], r_['lanes'], r_['worth']) for r_ in rows]
           == [('D1_D2', 0, 2, 0), ('J2_C1_C2', 7, 6, 5), ('U1', 3, 8, 2)],
           'each bus of the group from its own LAST round: its crossings, lanes and changes of layer')
+    r1 = os.path.join(me, 'r1')
+    says = {'loop.log': '=== round 1: geometry of solve.json\n  smooth: audit: pitch 1\n=== round 2: geometry of s2.json\n'}
+    for tail, want in (('=== round 2: NOT CONVERGING -- score 9\n', (None, False)), ('=== the plan passes: /x/plan.json\n', (2, False)),
+                       ('=== round 2: the snapped plan laid with no net open and no violation -- the plan passes: /x/plan.json\n', (2, True))):
+        open(os.path.join(r1, 'loop.log'), 'w').write(says['loop.log'] + tail)
+        got = wm.loop_rounds(r1)
+        check((got[1], wm.passed_by_lay(*got)) == want, f'the round that passed, and how: {tail.split(":")[0].strip()}: {want}')
+        check([r_['passed'] for r_ in wm.group_bus_rows(me) if r_['bus'] == 'U1'] == [want[0] is not None], '...and the bus so marked')
     check(fb(rows)['bus'] == 'J2_C1_C2' and os.path.basename(os.path.dirname(fb(rows)['run'])) == 'bus.bus',
           '...the rule\'s bus, with its run to film')
     json.dump({'out': os.path.join(neg, 'U1', 'bus.kicad_pcb'), 'settings': {}}, open(os.path.join(work, 'run.json'), 'w'))
     check(wm.group_bus_rows(me) == [], 'a bus not negotiated in a group: no rows, its own film')
+
+# ---- 9. what the step lays last
+HEAD = '(kicad_pcb (version 20221018) (generator test) (general (thickness 1.6))\n (layers (0 "F.Cu" signal) (31 "B.Cu" signal))\n'
+NETS = ['', '/L1', '/L2', '/P', '/D_P', '/D_N', '/E_P', '/E_N']
+with tempfile.TemporaryDirectory() as td:
+    def pcb_file(name, tracks):
+        p = os.path.join(td, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write(HEAD + ''.join(f' (net {i} "{n}")\n' for i, n in enumerate(NETS)) + ''.join(
+                f' (segment (start {x0} {y}) (end {x1} {y}) (width {w}) (layer "F.Cu") (net {n}))\n' for x0, x1, y, w, n in tracks) + ')\n')
+        return p
+    laid = [(0, 9, 1, 0.1, 1), (0, 9, 5, 0.1, 6), (0, 9, 5.3, 0.1, 7)]
+    G = wm.Story()
+    G.out, G.work, G.tb = os.path.join(td, 'o.bus'), os.path.join(td, 'o.bus', 'U1-U2.bus'), lambda q: (-q[1], q[0])
+    G.summary = {'router': [{'buses': [{'nets': ['L2']}], 'open': []}], 'pair_teeth': [{'legs': ['/D_P', '/D_N']}], 'buses': []}
+    S = type('S', (), {'G': G, 'src': 'U1', 'nets': ['L1', 'L2']})()
+    pcb_file('o.kicad_pcb', laid[:1] + [(0, 9, 5, 0.2, 6), (0, 9, 5.3, 0.2, 7), (0, 9, 2, 0.1, 2), (0, 2, 3, 0.1, 3),
+                                        (0, 1, 7, 0.1, 4), (0, 1, 7.3, 0.1, 5)])
+    check(wm.load_last(S) is None, 'no merged board: no scene of the last stage')
+    pcb_file('o.bus/U1-U2.kicad_pcb', laid)
+    json.dump({'supply_ties': {'tied': ['R1.2']}}, open(os.path.join(G.out, 'U1-U2.ties.summary.json'), 'w'))
+    L = wm.load_last(S)
+    check([(n, w.split(',')[0]) for n, w in L.rows] == [(1, 'net its lanes left open'), (1, 'pad beside its parts tied to its net'),
+                                                        (1, 'pair no bus routes'), (1, 'pair drawn as wide as its net class asks')],
+          f'what was laid last, each by whose it is: {L.rows}')
+    check(L.tracks == 7 and len(L.new_segs) == 6 and (-1.0, 0.0, -1.0, 9.0) in {q[:4] for q in L.segs}, 'the board handed on, in the bench\'s frame')
 
 print(f'\n{"FAIL" if fails else "PASS"}: {len(fails)} failure(s)')
 sys.exit(1 if fails else 0)

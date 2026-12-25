@@ -8,7 +8,7 @@ a later route takes up (another net's escape is none of the walls), that ball re
 a field whose route step then found no way for any of them.
 
 On synthetic boards, no routing: a two-layer 7 x 7 array at a 0.5 mm pitch (U1), its middle ball on SIG with its own
-via on the site south-east of it, R1's pad on SIG 10 mm east, the vias at the fab ladder's finest rung.
+via on the site south-east of it, R1's pad on SIG 10 mm east, the vias at the finest a later step draws.
 
 1. eight vias of other nets on the sites round SIG's via: the ball is WALLED (route_bus.walled_grade);
 2. the same ring with one via gone: the way out through the empty site is a way out -- not walled;

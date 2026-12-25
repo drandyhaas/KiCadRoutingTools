@@ -4389,6 +4389,28 @@ def create_plane(
         except Exception as _e:  # noqa: BLE001 -- keepouts are additive; never fail the run
             print(f"  (NPTH-slot keepouts skipped: {_e})")
 
+    # A printed antenna is detuned by a pour beside or beneath it, on any layer, and no check sees that. Where the board
+    # draws no rule area over one, a copper_pour-only area round its hull goes onto the layers this run pours (a pour the
+    # board came with, on another layer, stays as it is). Here, before the dry_run/write split, for both fronts.
+    _poured_on = {zd['layer'] for zd in all_zone_data if not zd.get('keepout') and zd.get('layer')}
+    if _poured_on:
+        from kicad_writer import generate_keepout_zone_sexpr
+        from pour_last import ANTENNA_CLEAR, printed_antennas
+        from shapely.geometry import Polygon
+        _kept = [(k['layers'], Polygon(k['polygon']).buffer(0)) for k in pcb_data.board_info.keepouts
+                 if not k.get('copper_pour_allowed', True)]
+        for _k, _hull in enumerate(printed_antennas(pcb_data)):
+            _on = [l for l in pcb_data.board_info.copper_layers if l in _poured_on
+                   and not any(l in _ls and _g.intersection(_hull).area >= 0.9 * _hull.area for _ls, _g in _kept)]
+            if not _on:
+                continue
+            _pts = [(round(x, 4), round(y, 4)) for x, y in list(_hull.buffer(ANTENNA_CLEAR).exterior.coords)[:-1]]
+            _kname = f"antenna-keepout-{_k + 1}-{'-'.join(l.split('.')[0] for l in _on)}"
+            all_zone_sexprs.append(generate_keepout_zone_sexpr(_on, _pts, _kname, use_net_name=pcb_uses_name_nets(pcb_data)))
+            all_zone_data.append({'thermal_relief': thermal_relief, 'keepout': True, 'name': _kname, 'layers': _on, 'polygon_points': _pts})
+            print(f"  A printed antenna at ({_hull.centroid.x:.1f}, {_hull.centroid.y:.1f}): no pour within "
+                  f"{ANTENNA_CLEAR:g} mm of it on {', '.join(_on)} (a rule area of its own)")
+
     # #1279: a pour this run created over a protected sense branch taps it
     # (KiCad's fill floods same-net copper): name it here, before the
     # write/return split, so the CLI and the Planes tab both say so.

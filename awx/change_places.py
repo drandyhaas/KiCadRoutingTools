@@ -3,7 +3,7 @@ of the ends (lattice_ends), which counts on a change, and for the lanes' solve (
 
 A lane's way is measured along the trunk: it leaves the source at `a` and ends at `b`. A change is a via, and it stands
   - off an end: a face zone away (three via rooms and a lane pitch: nearer, its neighbours have not spread) -- but where
-    the end has no via of its own, at the FIRST PLACE ON THE WAY OUT where a via really stands (Copper.first);
+    the end has no via of its own, at the FIRST PLACE ON THE WAY OUT where a via really stands (first());
   - past the source's face band, a change's room off the line its lanes leave by (not so from a first place);
   - off the stretches where another part's pad stands beside the lane (beside) -- not in a first place's own window.
 The solve counts in steps of a fifth of a lane pitch from the trunk's start. A window narrower than a step still holds one
@@ -24,6 +24,15 @@ def sizes(via, track, clear):
     `zone` how far off an end a change stands, `past` how far past the source's face line, `step` the solve's step"""
     need, pitch = via / 2 + clear + track / 2 + 0.03, track + clear + 0.02
     return Sizes(via, track, clear, need, pitch, 3 * need + pitch, 2 * need, pitch / 5)
+
+
+def no_room(win, step):
+    """{(lane, lane): (from, to)} the windows of `win`, where along their way two lanes may cross, shorter than a grid step -- HELD OPEN: as far as those of the crossings
+    that share a lane with it reach, and a step more for each of these. A lane goes over the others one after the other: three that turned off along the source's face
+    before a fourth one's end there had one step for the three of them, and no plan was found for lanes that all ran on layers of their own"""
+    none = [k for k, (lo, hi) in win.items() if hi < lo + step]
+    its = {k: [win[q] for q in none if set(q) & set(k)] for k in none}
+    return {k: (min(v for w in ws for v in w), max(v for w in ws for v in w) + step * len(ws)) for k, ws in its.items()}
 
 
 def trunk_back(box, lane_pitch):
@@ -49,114 +58,57 @@ def beside(at, off, reach, line, a, b, sz, more=0.0, run=0.0):
     return (a < at + (w + run)) & (at - (w + run) < b) & (np.abs(line - off) < w + more + sz.pitch), w + run
 
 
-NOBODY = 1 << 40
+def standing(ctx, sz):
+    """WHAT A NEW VIA KEEPS OFF, on every layer, on the bench of `ctx` (its `pcb`, `cfg`, `base_vias`, `net_key`, and `base_segments` where they are not the board's):
+    round_room.Beside, with the holes that ask more than the copper round them (board_rules.standing_holes)"""
+    import board_rules
+    import round_room
+    B = round_room.Beside(ctx.pcb, ctx.pcb.board_info.copper_layers, sz.track, sz.clear, 0.0, 0.0, edge=board_rules.edge_clear(ctx.pcb),
+                          segments=getattr(ctx, 'base_segments', None), vias=ctx.base_vias)
+    holes = board_rules.standing_holes(ctx)
+    B.holes = np.array([h[:3] for h in holes], float).reshape(-1, 3), np.array([h[3] for h in holes], int)
+    return B
 
 
-class Copper:
-    """WHAT A NEW THROUGH VIA KEEPS OFF, on every layer: `tracks` [(x0, y0, x1, y1, width, net)], `vias` [(x, y, size,
-    net)], `pads` (kicad_parser's), `holes` [(x, y, how far the new via's centre keeps from it, net)] -- those that ask
-    more than the copper round them (board_rules.standing_holes)"""
-
-    @classmethod
-    def on(cls, pcb, holes, tracks=None, vias=None):
-        """what stands on board `pcb` (`tracks`, `vias`: its own, but for those given), `holes` board_rules.standing_holes'"""
-        return cls([(s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.net_id) for s in (pcb.segments if tracks is None else tracks)],
-                   [(v.x, v.y, v.size, v.net_id) for v in (pcb.vias if vias is None else vias)],
-                   [p for fp in pcb.footprints.values() for p in fp.pads], [h[:4] for h in holes])
-
-    def near(self, q, reach):
-        """the part of it within `reach` of point q, along each axis"""
-        got = object.__new__(Copper)
-        t = (np.minimum(self.t[:, :2], self.t[:, 2:4]) < np.add(q, reach)).all(1) & (np.maximum(self.t[:, :2], self.t[:, 2:4]) > np.subtract(q, reach)).all(1)
-        v, h = ((np.abs(g[:, :2] - q) < reach).all(1) for g in (self.v, self.h))
-        p = (np.abs(self.p[:, :2] - q) < reach + np.hypot(self.p[:, 2], self.p[:, 3])[:, None]).all(1)
-        got.t, got.tn, got.v, got.vn, got.h, got.hn = self.t[t], self.tn[t], self.v[v], self.vn[v], self.h[h], self.hn[h]
-        got.p, got.pn = self.p[p], self.pn[p]
-        return got
-
-    def plus(self, tracks, vias, hole):
-        """it, and the `tracks` and `vias` laid since; a via of theirs keeps the next one's centre `hole` off"""
-        new, got = Copper(tracks, vias, (), [(v[0], v[1], hole, v[-1]) for v in vias]), object.__new__(Copper)
-        for k in ('t', 'tn', 'v', 'vn', 'h', 'hn'):
-            setattr(got, k, np.concatenate([getattr(self, k), getattr(new, k)]))
-        got.p, got.pn = self.p, self.pn
-        return got
-
-    def __init__(self, tracks=(), vias=(), pads=(), holes=()):
-        self.t = np.array([t[:5] for t in tracks], float).reshape(-1, 5)
-        self.v = np.array([v[:3] for v in vias], float).reshape(-1, 3)
-        self.h = np.array([h[:3] for h in holes], float).reshape(-1, 3)
-        self.tn, self.vn, self.hn = (np.array([i[-1] for i in g], int) for g in (tracks, vias, holes))
-        # (a pad: its middle, its half sizes, and the cosine and sine of its tilt -- routing_utils.point_to_pad_rect_dist)
-        tilt = [math.radians(getattr(p, 'rect_rotation', 0.0) or 0.0) for p in pads]
-        self.p = np.array([(p.global_x, p.global_y, p.size_x / 2, p.size_y / 2, math.cos(r), math.sin(r))
-                           for p, r in zip(pads, tilt)], float).reshape(-1, 6)
-        self.pn = np.array([p.net_id for p in pads], int)
-
-    def who(self, q, sz, holes=True):
-        """[point of q (n, 2)]: the least and the greatest net whose copper -- or (`holes`) whose hole -- keeps a via off
-        there; NOBODY, -NOBODY where none does"""
-        q = np.asarray(q, float).reshape(-1, 2)
-        r, lo, hi = sz.via / 2 + sz.clear, np.full(len(q), NOBODY), np.full(len(q), -NOBODY)
-        x, y = q[:, :1], q[:, 1:]
-        got = []
-        if len(self.t):
-            p0, d = self.t[:, :2], self.t[:, 2:4] - self.t[:, :2]
-            at = np.clip(((x - p0[:, 0]) * d[:, 0] + (y - p0[:, 1]) * d[:, 1]) / np.maximum((d * d).sum(1), 1e-18), 0.0, 1.0)
-            got.append((np.hypot(x - p0[:, 0] - at * d[:, 0], y - p0[:, 1] - at * d[:, 1]) < r + self.t[:, 4] / 2, self.tn))
-        if len(self.v):
-            got.append((np.hypot(x - self.v[:, 0], y - self.v[:, 1]) < r + self.v[:, 2] / 2, self.vn))
-        if holes and len(self.h):
-            got.append((np.hypot(x - self.h[:, 0], y - self.h[:, 1]) < self.h[:, 2], self.hn))
-        if len(self.p):
-            u, v, (hx, hy, c, k) = x - self.p[:, 0], y - self.p[:, 1], self.p[:, 2:].T
-            got.append((np.hypot(np.maximum(np.abs(u * c + v * k) - hx, 0.0), np.maximum(np.abs(v * c - u * k) - hy, 0.0)) < r, self.pn))
-        for yes, net in got:
-            lo, hi = np.minimum(lo, np.where(yes, net, NOBODY).min(1)), np.maximum(hi, np.where(yes, net, -NOBODY).max(1))
-        return lo, hi
-
-    def shut(self, q, net, sz, holes=True):
-        """[point of q (n, 2)]: no via of `net` stands there -- by copper, or (`holes`) by a hole"""
-        lo, hi = self.who(q, sz, holes)
+def first(stands, ends, ways, net, upto, sz, own=True):
+    """[end]: HOW FAR ALONG ITS WAY OUT A VIA OF `net` FIRST STANDS, mm, in half steps up to `upto`; inf where none
+    does. `own`: ...and none where copper refuses it on the end itself -- several nets' stubs end at one point of a
+    channel, each on its own layer, and a change a little on from there still stands among them; a hole alone only
+    moves it along"""
+    def shut(q, holes=True):
+        lo, hi = stands.whose(q, sz.via, holes)
         return (lo <= hi) & ((lo != net) | (hi != net))
-
-    def first(self, ends, ways, net, upto, sz, own=True):
-        """[end]: HOW FAR ALONG ITS WAY OUT A VIA OF `net` FIRST STANDS, mm, in half steps up to `upto`; inf where none
-        does. `own`: ...and none where copper refuses it on the end itself -- several nets' stubs end at one point of a
-        channel, each on its own layer, and a change a little on from there still stands among them; a hole alone only
-        moves it along"""
-        ends = np.asarray(ends, float).reshape(-1, 2)
-        got = np.full(len(ends), np.inf)
-        ask = np.nonzero(~self.shut(ends, net, sz, holes=False))[0] if own else np.arange(len(ends))
-        d = np.array([(w[0] / math.hypot(*w), w[1] / math.hypot(*w)) if w and math.hypot(*w) else (0.0, 0.0) for w in ways], float).reshape(-1, 2)
-        s = 0.0
-        while len(ask) and s <= upto + 1e-9:
-            bad = self.shut(ends[ask] + s * d[ask], net, sz)
-            got[ask[~bad]] = s
-            ask = ask[bad]
-            ask = ask[(d[ask] != 0).any(1)]
-            s += sz.step / 2
-        return got
+    ends = np.asarray(ends, float).reshape(-1, 2)
+    got = np.full(len(ends), np.inf)
+    ask = np.nonzero(~shut(ends, holes=False))[0] if own else np.arange(len(ends))
+    d = np.array([(w[0] / math.hypot(*w), w[1] / math.hypot(*w)) if w and math.hypot(*w) else (0.0, 0.0) for w in ways], float).reshape(-1, 2)
+    s = 0.0
+    while len(ask) and s <= upto + 1e-9:
+        bad = shut(ends[ask] + s * d[ask])
+        got[ask[~bad]] = s
+        ask = ask[bad]
+        ask = ask[(d[ask] != 0).any(1)]
+        s += sz.step / 2
+    return got
 
 
 class Firsts:
-    """COPPER.FIRST OF EVERY END AT ONCE, for whatever net asks: what stands on each end's way out is read once, and again only
+    """first() OF EVERY END AT ONCE, for whatever net asks: what stands on each end's way out is read once, and again only
     for the ends (`read`) something was laid or taken off beside -- within a face zone and a via's reach of them"""
 
-    def __init__(self, copper, ends, ways, sz):
+    def __init__(self, stands, ends, ways, sz):
         self.sz, self.ends = sz, np.asarray(ends, float).reshape(-1, 2)
         self.ways = np.array([(w[0] / math.hypot(*w), w[1] / math.hypot(*w)) for w in ways], float).reshape(-1, 2)
         n = int((sz.zone + 1e-9) / (sz.step / 2)) + 1
         self.s = np.cumsum([0.0] + [sz.step / 2] * (n - 1))
         self.lo, self.hi = np.empty((len(self.ends), n + 1), int), np.empty((len(self.ends), n + 1), int)
-        self.read(range(len(self.ends)), copper)
+        self.read(range(len(self.ends)), stands)
 
-    def read(self, which, copper):
-        """ends `which` again, off the `copper` as it stands now"""
+    def read(self, which, stands):
+        """ends `which` again, off what `stands` now"""
         for i in which:
-            by = copper.near(self.ends[i], self.sz.zone + 2.0)
-            self.lo[i, 1:], self.hi[i, 1:] = by.who(self.ends[i] + self.s[:, None] * self.ways[i], self.sz)
-            self.lo[i, :1], self.hi[i, :1] = by.who(self.ends[i], self.sz, holes=False)     # (the end's own copper)
+            self.lo[i, 1:], self.hi[i, 1:] = stands.whose(self.ends[i] + self.s[:, None] * self.ways[i], self.sz.via)
+            self.lo[i, :1], self.hi[i, :1] = stands.whose(self.ends[i], self.sz.via, holes=False)     # (the end's own copper)
 
     def of(self, net):
         """[end]: how far along its way out a via of `net` first stands, inf where none does"""
@@ -221,7 +173,7 @@ class Table:
     def places(self, room0=None, room1=None):
         """(first, last, places) [p, q]: the steps from `start` between which a change may stand, and how many of them are
         open; 0 places where there is none. `room0` [p], `room1` [q]: the first place off that end where the lane has no
-        via there (Copper.first; inf where none) -- None: a via stands at that end, or the lane is not on the pads' layer"""
+        via there (first(); inf where none) -- None: a via stands at that end, or the lane is not on the pads' layer"""
         sz = self.sz
         r0, r1 = self._off(room0, self.a), self._off(room1, self.b)
         f0, f1 = np.isfinite(r0), np.isfinite(r1)
@@ -264,9 +216,8 @@ class Gap:
                      if p.pad_type != 'np_thru_hole' and any(L.endswith('.Cu') for L in p.layers)]        # (whole_frame.via_cut_items)
         drill, h2h = rules.get('via_drill', 0.0), rules.get('hole_to_hole', 0.0)
         self.hole = max(drill + h2h, sz.via + sz.clear)                             # (a via of the run off another, centre to centre)
-        self.copper = Copper.on(pcb, board_rules.standing_holes(types.SimpleNamespace(
-            pcb=pcb, base_vias=pcb.vias, net_key=str, cfg=types.SimpleNamespace(
-                via_size=sz.via, via_drill=drill, clearance=rules['clearance'], hole_to_hole_clearance=h2h))))
+        self.stands = standing(types.SimpleNamespace(pcb=pcb, base_vias=pcb.vias, net_key=str, cfg=types.SimpleNamespace(
+            via_size=sz.via, via_drill=drill, clearance=rules['clearance'], hole_to_hole_clearance=h2h)), sz)
 
     def along(self, q):
         return q[0] * self.trunk[0] + q[1] * self.trunk[1]
@@ -279,7 +230,6 @@ class Gap:
         return Table(*([(self.along(q), self.across(q)) for q in g] for g in (ps, qs)), self.face, self.pads, self.sz, self.start)
 
     def first(self, ends, ways, net, tracks=(), vias=()):
-        """Copper.first of a lane of `net` at each of `ends`, straight on along `ways`: `tracks`, `vias` as Copper's, what
+        """first() of a lane of `net` at each of `ends`, straight on along `ways`: `tracks`, `vias` (Beside.plus) what
         the search has laid since"""
-        c = self.copper.plus(tracks, vias, self.hole) if len(tracks) or len(vias) else self.copper
-        return c.first(ends, ways, net, self.sz.zone, self.sz)
+        return first(self.stands.plus(vias, tracks, self.hole), ends, ways, net, self.sz.zone, self.sz)

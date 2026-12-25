@@ -634,9 +634,8 @@ def test_run():
         plan = ev[0][1]
         # the board declares no class: the standard tier, then the floor (#2021)
         expect([s['tag'] for s in plan['steps']]
-               == ['planes', 'route', 'route_p2', 'route_p3',
-                   'route_floor', 'route_floor_p2', 'route_floor_p3', 'rails'],
-               f"the plan lists planes, route, the optional passes, the finishing step and the floor "
+               == ['planes', 'route', 'route_p2', 'route_floor', 'route_floor_p2', 'straight', 'rails', 'ground'],
+               f"the plan lists planes, route, the optional passes, the straight tracks, the finishing step, the last ground and the floor "
                f"rung's ({plan['steps']})")
         expect(plan['rules']['clearance'] > 0 and plan['rules_why'],
                "the plan carries the design rules and where they came from")
@@ -653,18 +652,19 @@ def test_run():
         expect(skipped and all(p.get('reason') for p in skipped),
                f"a skipped row says why ({skipped})")
         summ = ev[-1][1]
-        # (the finishing step is the last on a board with power nets: what names the shipped step is written after it)
+        # (the ground of the other layers is the last step, after the finishing one: what names the shipped step is
+        # written after it)
         def copper(path):
             with open(path, encoding='utf-8') as f:
                 return sorted(re.findall(r'\((?:segment|via|arc)\s.*?\(uuid "[^"]*"\)', f.read(), re.S))
-        expect(summ['final_tag'] == 'rails' and summ['output'] == out
+        expect(summ['final_tag'] == 'ground' and summ['output'] == out
                and copper(os.path.join(out + '.autoroute', summ['final_step'])) == copper(out) != [],
                f"the summary names the step whose board shipped, and the output ({summ})")
         plan = json.load(open(out + '.autoroute/plan.json'))
         tags = [s['tag'] for s in plan['steps']]
-        expect(tags[-1] == 'rails' and os.path.basename(plan['final']) == summ['final_step']
+        expect(tags[-2:] == ['rails', 'ground'] and os.path.basename(plan['final']) == summ['final_step']
                and summ['steps'] == len(tags),
-               f"plan.json has the finishing step and names its board ({tags}, {plan['final']}, {summ['steps']} steps)")
+               f"plan.json has the last two steps and names the board ({tags}, {plan['final']}, {summ['steps']} steps)")
         expect(tags[0] == 'planes' and tags[1] == 'route',
                f"planes first, then route ({tags})")
         expect(plan['grade'] is not None and plan['grade']['open'] == 0,
@@ -704,17 +704,43 @@ def test_run():
         expect(_connected(out)[0] == 0, "check_connected: the re-shipped board is fully routed")
 
 
+def with_three_passes(test):
+    """The loop over a rung's passes holds for any number of them: with three its budget and its ranking have more to
+    decide than with the two the chain runs."""
+    ships, AP.ROUTE_PASSES = AP.ROUTE_PASSES, 3
+    try:
+        test()
+    finally:
+        AP.ROUTE_PASSES = ships
+
+
+def test_plan_settings():
+    """Every step of the chain runs with the plan; what the environment sets already is kept"""
+    ch = AP.Chain('/nowhere', 'in.kicad_pcb')
+    knob = 'KICAD_PLAN_TOGETHER'
+    was = os.environ.pop(knob, None)
+    try:
+        expect(ch.child_env().get(knob) == '1', "a step's nets are planned together before one is laid")
+        os.environ[knob] = '0'
+        expect(ch.child_env().get(knob) == '0', "...but where the caller's environment says otherwise")
+    finally:
+        os.environ.pop(knob, None)
+        if was is not None:
+            os.environ[knob] = was
+
+
 def main():
     test_glob()
     test_fanout_parts()
     test_analyze()
     test_kept_pours()
     test_lattice_plan()
-    test_passes()
-    test_route_groups()
+    test_plan_settings()
+    with_three_passes(test_passes)
+    with_three_passes(test_route_groups)
     test_plane_layers()
     test_effort_factor()
-    test_skip_reasons()
+    with_three_passes(test_skip_reasons)
     test_step_events()
     test_failed_run()
     test_run()

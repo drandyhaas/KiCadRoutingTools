@@ -6658,9 +6658,15 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
     plain_boxes = [_ring_box(ko['polygon']) for ko in plain]
     # a part's clearance region (#2071) keeps copper its `clearance` off
     # the ring, as `audit_items` reads it
-    net_boxes = [None if ko.get('layer_ban') else tuple(
+    # (one that bans its whole layer meets every item)
+    net_boxes = [(-np.inf, -np.inf, np.inf, np.inf) if ko.get('layer_ban') else tuple(
         v + (float(ko.get('clearance') or 0.0) * (1 if i > 1 else -1))
         for i, v in enumerate(_ring_box(ko['polygon']))) for ko in netko]
+    # Many boxes as an array: the router asks one track after another, tens of
+    # thousands a run, and a row of edge fingers alone is hundreds of
+    # keep-outs. A few are sooner looked at one by one.
+    plain_boxes, net_boxes = (np.array(b, dtype=float) if len(b) > 24 else b
+                              for b in (plain_boxes, net_boxes))
 
     def refuses(segments=(), vias=()):
         segs = [s for s in segments if not getattr(s, 'graphic', False)]
@@ -6673,16 +6679,23 @@ def copper_keepout_gate(pcb_data, net_keepouts=None):
         items += [(v.x - v.size / 2, v.y - v.size / 2, v.x + v.size / 2, v.y + v.size / 2)
                   for v in vias]
 
-        def touches(box):
-            x0, y0, x1, y1 = box
-            return any(a0 <= x1 and a1 >= x0 and b0 <= y1 and b1 >= y0
-                       for a0, b0, a1, b1 in items)
+        def touched(boxes):
+            """the numbers of the BOXES that an item's box meets, in order"""
+            if isinstance(boxes, list):
+                return [i for i, (x0, y0, x1, y1) in enumerate(boxes)
+                        if any(a0 <= x1 and a1 >= x0 and b0 <= y1 and b1 >= y0
+                               for a0, b0, a1, b1 in items)]
+            hit = np.zeros(len(boxes), dtype=bool)
+            for a0, b0, a1, b1 in items:
+                hit |= ((boxes[:, 2] >= a0) & (boxes[:, 0] <= a1)
+                        & (boxes[:, 3] >= b0) & (boxes[:, 1] <= b1))
+            return np.flatnonzero(hit).tolist()
 
-        if any(touches(b) for b in plain_boxes):
+        if touched(plain_boxes):
             why = keepout_refusal(pcb_data, segs, vias)
             if why:
                 return why
-        near = [ko for ko, b in zip(netko, net_boxes) if b is None or touches(b)]
+        near = [netko[i] for i in touched(net_boxes)]
         if near:
             from net_keepouts import audit_items
             for ko, kind, item in audit_items(pcb_data, segs, vias, near):

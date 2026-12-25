@@ -13,15 +13,17 @@ than per op, so a frame is one number.
 step's router events
 (`<board>_routetrace.json`, written under KICAD_ROUTE_TRACE=1), one per
 frame -- a rip shown red for RIP_HOLD frames before it goes, then what the
-event laid -- and then whatever else the step changed (a pour, a fanout, a
-step with no trace) landing net by net until the copper is the board the
-step wrote.
+event laid -- and then whatever else the step changed (a fanout, a step with
+no trace, a step's closing passes), told apart as the 2D movie tells it
+(taken off, drawn again, made wider, laid) until the copper is the board the
+step wrote. A part a step moved stands at its new place from that step on.
 """
 import json
 import math
 import os
 
-from route_movie import CHUNKS, RIP_HOLD, _board_copper, _skey, _trace_rows, _vkey
+from route_movie import (CHUNKS, RIP_HOLD, _board_copper, _S, _skey, _trace_rows, _V, _vkey, change_frames,
+                         event_label, step_changes, step_opening)
 
 
 #: inner-layer track colours (In1, In2, ...): bright yellow, sky, pink, white,
@@ -69,6 +71,23 @@ class Copper:
         i = self.live_v.pop(k, None)
         if i is not None:
             self.vias[i][7] = self.tick
+
+    def add(self, o):
+        (self.add_s if isinstance(o, _S) else self.add_v)(o)
+
+    def rm(self, o):
+        if isinstance(o, _S):
+            self.rm_s(_skey(o))
+        else:
+            self.rm_v(_vkey(o))
+
+    def live(self):
+        """The copper standing now, as `route_movie._board_copper` gives a
+        board's: ({key: track}, {key: via})."""
+        segs = {k: _S(*r[:5], self.layers[r[5]], r[9]) for k, r in ((k, self.segs[i]) for k, i in self.live_s.items())}
+        vias = {k: _V(*r[:4], [self.layers[r[4]], self.layers[r[5]]], r[9])
+                for k, r in ((k, self.vias[i]) for k, i in self.live_v.items())}
+        return segs, vias
 
     def set_pours(self, pcb):
         """The pours `pcb` has from this tick on (its zone outlines clipped to
@@ -121,6 +140,13 @@ class Copper:
         return {'layers': self.layers, 'segs': self.segs, 'vias': self.vias, 'pours': self.pours}
 
 
+def _stand(rec, pcb):
+    """The film's parts at `pcb`'s poses from here on: a routing step may move
+    small parts."""
+    rec.route_poses = {r: (fp.x, fp.y, (fp.rotation or 0.0) % 360.0)
+                       for r, fp in pcb.footprints.items() if r in rec.idx}
+
+
 def play_chain(rec, cop, boards, first=None, *, prefix='', first_label='input', budget=0):
     """Play `boards` (a chain, in order) from `first`, the board it started
     from, onto `cop`, each frame through `rec.copper_shot(label)`.
@@ -136,25 +162,33 @@ def play_chain(rec, cop, boards, first=None, *, prefix='', first_label='input', 
         cop.rm_s(k)
     for k in list(cop.live_v):
         cop.rm_v(k)
+    before = None
     if first:
-        pcb0 = parse_kicad_pcb(first)
-        s0, v0 = _board_copper(pcb0)
+        before = parse_kicad_pcb(first)
+        s0, v0 = _board_copper(before)
         for s in s0.values():
             cop.add_s(s)
         for v in v0.values():
             cop.add_v(v)
-        cop.set_pours(pcb0)
+        cop.set_pours(before)
+        _stand(rec, before)
     rec.copper_shot(prefix + first_label)
     for board in boards:
         step = prefix + os.path.splitext(os.path.basename(board))[0]
         pcb = parse_kicad_pcb(board)
         events = traces.get(board, {}).get('events', [])
         tlayers = traces.get(board, {}).get('layers') or list(pcb.board_info.copper_layers)
+        # what the step did besides its tracks: parts moved, nets poured
+        said = step_opening(step, before, pcb, None) if before is not None else None
+        before = pcb
+        cop.next()
+        cop.set_pours(pcb)
+        if said:
+            _stand(rec, pcb)
+            rec.copper_shot(said, times=RIP_HOLD)
         for i in range(0, len(events), per):
             batch = events[i:i + per]
-            span = f"{i + 1}" if len(batch) == 1 else f"{i + 1}-{i + len(batch)}"
-            ev = batch[-1]
-            label = f"{step}: {span}/{len(events)} {ev.get('event', '')} {ev.get('net_name', '')}"
+            label = event_label(step, i, len(batch), len(events), batch[-1])
             cop.next()
             shown = False
             for e in batch:
@@ -175,43 +209,30 @@ def play_chain(rec, cop, boards, first=None, *, prefix='', first_label='input', 
                 shown = shown or bool(a_s or a_v)
             if shown or len(batch) > 1:
                 rec.copper_shot(label)
-        # the rest of what the step changed, net by net, until the copper is
-        # the board the step wrote
-        want_s, want_v = _board_copper(pcb)
-        cop.next()
-        gone = [k for k in cop.live_s if k not in want_s] + [k for k in cop.live_v if k not in want_v]
-        for k in [k for k in cop.live_s if k not in want_s]:
-            cop.rm_s(k)
-        for k in [k for k in cop.live_v if k not in want_v]:
-            cop.rm_v(k)
-        before = len(cop.pours), sum(1 for p in cop.pours if p['died'] >= 0)
-        cop.set_pours(pcb)
-        poured = (len(cop.pours), sum(1 for p in cop.pours if p['died'] >= 0)) != before
-        by_net = {}
-        for k, s in want_s.items():
-            if k not in cop.live_s:
-                by_net.setdefault(s.net_id, [[], []])[0].append(s)
-        for k, v in want_v.items():
-            if k not in cop.live_v:
-                by_net.setdefault(v.net_id, [[], []])[1].append(v)
-        nets = list(by_net)
-        if not nets:
-            if gone or poured or not events:
-                rec.copper_shot(step)
-            continue
-        chunk = max(1, math.ceil(len(nets) / CHUNKS))
-        for j in range(0, len(nets), chunk):
-            if j:
+        # the rest of what the step changed, until the copper is the board the
+        # step wrote: only what was taken off shows red, only what is new lit
+        # (the rest changes on a tick no frame names)
+        frames = change_frames(step, pcb, step_changes(*cop.live(), *_board_copper(pcb)), bool(events))
+        for label, went, came, show in frames:
+            seen = {id(o) for o in show}
+            off = any(id(o) in seen for o in went)
+            if off:
                 cop.next()
-            part = nets[j:j + chunk]
-            for n in part:
-                for s in by_net[n][0]:
-                    cop.add_s(s)
-                for v in by_net[n][1]:
-                    cop.add_v(v)
-            names = [pcb.nets[n].name for n in part if n in pcb.nets and pcb.nets[n].name]
-            rec.copper_shot(f"{step}: {j // chunk + 1}/{math.ceil(len(nets) / chunk)} "
-                            + ', '.join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else ''))
+                for o in show:
+                    cop.rm(o)
+                rec.copper_shot(label, times=RIP_HOLD)
+            cop.next()
+            for o in went:
+                cop.rm(o)
+            for o in came:
+                if id(o) not in seen:
+                    cop.add(o)
+            cop.next()
+            for o in came:
+                cop.add(o)
+            rec.copper_shot(label)
+        if not events and not frames and not said:
+            rec.copper_shot(f"{step}: no copper changed")
 
 
 ZOOM = 14          # frames of the camera pulling back to the seeds, and flying back in
@@ -262,7 +283,7 @@ def film_routes(rec, work, judged, scores, best, full, filmed, budget=0, chain=N
         c.set_pours(routed)
         poses = []
         for r in rec.refs:
-            fp = placed.footprints.get(r)
+            fp = routed.footprints.get(r) or placed.footprints.get(r)      # (a step of its route may have moved it)
             poses.append(None if fp is None else
                          [round(fp.x, 4), round(fp.y, 4), round((fp.rotation or 0.0) % 360.0, 3),
                           round(rec.base(r, fp.x, fp.y), 3)])
@@ -285,9 +306,6 @@ def film_routes(rec, work, judged, scores, best, full, filmed, budget=0, chain=N
         # the live board becomes the best seed's, out here where its copy and
         # the filmed seed's look the same: its placement and its fast route
         # (laid on a tick no frame shows, so nothing is lit or red)
-        placed = parse_kicad_pcb(os.path.join(work, f's{best}.kicad_pcb'))
-        rec.route_poses = {r: (fp.x, fp.y, (fp.rotation or 0.0) % 360.0)
-                           for r, fp in placed.footprints.items() if r in rec.idx}
         cop.next()
         for k in list(cop.live_s):
             cop.rm_s(k)
@@ -295,6 +313,7 @@ def film_routes(rec, work, judged, scores, best, full, filmed, budget=0, chain=N
             cop.rm_v(k)
         _f, bs = _chain(route_dir(work, best, chain=chain))
         routed = parse_kicad_pcb(bs[-1])
+        _stand(rec, routed)
         segs, vias = _board_copper(routed)
         for o in segs.values():
             cop.add_s(o)

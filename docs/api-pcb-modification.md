@@ -169,6 +169,27 @@ the routing pipeline applies both so the model and the output file agree.
 > (`route._late_dangling_via_sweep1166`, both fronts, input copper included
 > unless `--keep-input-copper`), and on the "nothing to route" return too.
 
+> **Tracks run in the eight directions.** `clean_angles.turn_odd_tracks(board,
+> config, net_ids, step, skip)` gives each track of `net_ids` that runs at no
+> multiple of 45 degrees and is longer than `step` (the grid's) a way at 0, 45
+> and 90 degrees between its two ends: an elbow, or one step aside somewhere
+> along the line, the first that keeps the run's rules beside everything on the
+> board (`clean_angles.Room`: classes, `.kicad_dru` rules, areas, holes, the
+> edge, keep-outs, copper art). route.py runs it at the end of the outermost
+> run, after the last pass that lays copper or moves an end
+> (`route._late_clean_angles`, both fronts), on the tracks the run laid or cut;
+> a track the board came with stays as drawn. `clean_angles` in the merged
+> `--json-out` and in the GUI's results says what it was given: `hairs` (tracks
+> with an end moved by less than a grid step), `lines` (drawn from point to
+> point), `longest_mm`, `furthest_aside_mm`, the `corners` its ways have, and
+> `left`, the tracks no such way was found for. A track that lies on another
+> net's pad, track or via (`clean_angles.contacts`) is never turned, which would
+> hide where it came from: it is left as it was drawn, its row says `on` what it
+> lies, `shorts` counts such tracks, and the log names each in a line of its own.
+> A pass that feeds it lines is to be mended itself: `close_soft_joints` lays its
+> connectors clean at once, one into a pad straight through the pad's nearest
+> side.
+
 > **#1261 -- KiCad-locked copper is read-only to every cleanup pass.** A
 > `(locked yes)` segment or via, or copper a `sense:` group holds (#1279) --
 > `pcb_modification._locked`, which is `kicad_parser.is_immutable_copper` --

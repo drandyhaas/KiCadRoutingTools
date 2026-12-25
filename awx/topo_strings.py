@@ -129,6 +129,30 @@ class _Overlay:
         return sum(1 for _k in self.keys())
 
 
+class _Packs:
+    """{cell: its geometry (Obstacles._pack_cell)} of a model, a cell's worked out when it is first asked for: of the board's every cell, for a
+    model of each net and layer, they were three million tuples, 400 megabytes, and hardly one in a hundred asked"""
+
+    def __init__(self, of):
+        self.of, self.got = of, {}
+
+    def get(self, k, default=None):
+        v = self.got.get(k, self)
+        if v is self:
+            of = self.of
+            v = self.got[k] = of._pack_cell(k) if k in of._near_d or k in of._near_c else None
+        return default if v is None else v
+
+    def cells(self):
+        return set(self.of._near_d) | set(self.of._near_c)
+
+    def __len__(self):
+        return len(self.cells())
+
+    def items(self):
+        return ((k, self.get(k)) for k in self.cells())
+
+
 class Obstacles:
     """Discs [(x,y,r,name)] + capsules [(a,b,r,name)] with a coarse
     spatial hash for point queries."""
@@ -294,10 +318,7 @@ class Obstacles:
         # call is 3x SLOWER at these ~14-candidate sizes, so the win
         # is fewer interpreter frames, not vectorisation; arithmetic
         # and order are bit-identical)
-        self._pack = {}
-        keys = set(self._near_d) | set(self._near_c)
-        for k in keys:
-            self._pack[k] = self._pack_cell(k)
+        self._pack = _Packs(self)
 
     def near_discs(self, p):
         return self._near_d.get((int(p[0] / self.cell),

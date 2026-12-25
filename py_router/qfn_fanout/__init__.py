@@ -3,16 +3,18 @@ QFN/QFP Fanout Strategy - Creates escape routing for QFN/QFP packages.
 
 Generic module that analyzes actual pad geometry to determine:
 - Which side each pad is on (based on position and pad orientation)
-- Escape direction (perpendicular to pad's long axis)
+- Escape direction (along the pad's long axis, out of the package)
 - Stub length (based on chip size)
-- Fan-out pattern (endpoints maximally separated)
+- Fan-out pattern (a row turns like a bundle: qfn_fanout.geometry)
 
-Works with any QFN/QFP package regardless of pin count or size.
+Every piece runs at a multiple of 45 degrees. Works with any QFN/QFP package
+regardless of pin count or size.
 """
 from __future__ import annotations
 
 import env_knobs
 import math
+from types import SimpleNamespace
 from typing import List, Dict, Tuple, Optional
 from collections import Counter, defaultdict
 
@@ -28,7 +30,7 @@ from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
 from net_queries import matches_net_filter, literal_net_patterns, board_net_names
 from qfn_fanout.layout import analyze_qfn_layout, analyze_pad, single_line_reason
-from qfn_fanout.geometry import calculate_fanout_stub, fan_angle_tan
+from qfn_fanout.geometry import along_edge, drop_ways, escape, escape_way, fan_aim
 
 # #621: nets whose escape was never ATTEMPTED because this run's own
 # `cancel_check` stopped it -- in practice the GUI's Cancel button or the plan
@@ -172,16 +174,23 @@ def _segment_point_distances(ax0, ay0, ax1, ay1, x, y):
     return np.sqrt(ex * ex + ey * ey)
 
 
+def via_reuse_reach(pad_length: float, via_size: float) -> float:
+    """How far from a pad's middle a same-net via may stand for the via-drop to
+    lead the pad's stub to it rather than drill another (#479 audit gap 2)."""
+    return pad_length / 2 + via_size / 2 + 0.1
+
+
 def pad_has_via_escape(pad, segments, vias, escape_layer, copper_layers) -> bool:
     """Does this pad already have the escape a via-drop would give it (#1804)?
 
     Served means a same-net via that reaches ``escape_layer`` and either
     overlaps the pad's copper with its barrel, or is joined to the pad by one
     same-net track on a layer the pad has copper on (one end on the pad's
-    copper, the other on the via's). That is the copper a via-drop lays --
-    a via in the pad, or a stub to a via just past it -- so a re-run on its
-    own output finds every pad it escaped served. ``segments`` and ``vias``
-    are the pad's net's own (the caller filters by net)."""
+    copper, the other on the via's) -- or by two end to end, where the via is as
+    near as a via-drop reuses one (`via_reuse_reach`). That is the copper a
+    via-drop lays -- a via in the pad, or a stub to a via just past it -- so a
+    re-run on its own output finds every pad it escaped served. ``segments`` and
+    ``vias`` are the pad's net's own (the caller filters by net)."""
     from bga_fanout.geometry import endpoint_on_pad
     from fab_notes import via_overlaps_pad
     from geometry_utils import via_on_layer
@@ -193,15 +202,21 @@ def pad_has_via_escape(pad, segments, vias, escape_layer, copper_layers) -> bool
         return True
     pad_layers = set(expand_pad_layers(list(pad.layers or []), list(copper_layers)))
 
-    def _on_via(x, y):
+    def _on_via(x, y, among=reach):
         return any(math.hypot(x - v.x, y - v.y) <= (v.size or 0.0) / 2 + 1e-6
-                   for v in reach)
-    for s in segments:
-        if s.layer not in pad_layers:
-            continue
-        for (ax, ay), (bx, by) in (((s.start_x, s.start_y), (s.end_x, s.end_y)),
-                                   ((s.end_x, s.end_y), (s.start_x, s.start_y))):
-            if endpoint_on_pad(pad, ax, ay, POSITION_TOLERANCE) and _on_via(bx, by):
+                   for v in among)
+    beside = [v for v in reach if math.hypot(v.x - pad.global_x, v.y - pad.global_y)
+              < via_reuse_reach(max(pad.size_x, pad.size_y), v.size or 0.0)]
+
+    def _ways(s):
+        a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+        return (a, b), (b, a)
+    own = [s for s in segments if s.layer in pad_layers]
+    for s in own:
+        for a, b in _ways(s):
+            if endpoint_on_pad(pad, *a, POSITION_TOLERANCE) and (_on_via(*b) or any(
+                    math.dist(b, c) <= POSITION_TOLERANCE and _on_via(*d, among=beside)
+                    for o in own if o is not s and o.layer == s.layer for c, d in _ways(o))):
                 return True
     return False
 
@@ -675,90 +690,6 @@ def axis_offset_ladder(pad_width, via_size, step, mode='near'):
     return seq
 
 
-def _snap_tip_on_grid(corner, tip, net_id, grid_step, grazes):
-    """Move a shortened fan tip back ONTO the routing grid (#446).
-
-    `corner` is the (on-grid-by-construction) start of the 45 fan, `tip` the
-    clearance-shortened end, `grazes(p1, p2, nid)` the caller's foreign-copper
-    gate. Returns an on-grid point when one is safe, else `tip` unchanged.
-
-    Why: an off-grid stub terminal cannot be reached exactly by the on-grid
-    router, which then stops a cell short and leaves a cap-overlap soft joint.
-
-    Safety contract -- this can never introduce a clearance violation:
-      * every candidate is re-tested with the caller's own `grazes` gate;
-      * candidates are constrained to lie no FURTHER from the corner than the
-        clearing tip (searching inward only, never back out toward the graze);
-      * if nothing on-grid clears, the unsnapped clearing tip is returned.
-    """
-    if not grid_step or grid_step <= 0:
-        return tip
-    cx, cy = corner
-    tx, ty = tip
-    span = math.hypot(tx - cx, ty - cy)
-    if span < 1e-9:
-        return tip  # fan fully collapsed onto the corner; nothing to snap
-
-    def on_grid(v):
-        return abs(round(v / grid_step) - v / grid_step) < 1e-6
-
-    if on_grid(tx) and on_grid(ty):
-        return tip  # already there
-
-    # Walk inward from the clearing tip; at each step consider the four grid
-    # points bracketing that position, nearest first.
-    for frac in (1.0, 0.85, 0.7, 0.55, 0.4, 0.25):
-        px, py = cx + (tx - cx) * frac, cy + (ty - cy) * frac
-        gx0, gy0 = math.floor(px / grid_step), math.floor(py / grid_step)
-        cands = []
-        for gx in (gx0, gx0 + 1):
-            for gy in (gy0, gy0 + 1):
-                qx, qy = gx * grid_step, gy * grid_step
-                # never further out than the clearing tip
-                if math.hypot(qx - cx, qy - cy) > span + 1e-9:
-                    continue
-                cands.append(((qx - px) ** 2 + (qy - py) ** 2, (qx, qy)))
-        for _d, cand in sorted(cands):
-            if not grazes(corner, cand, net_id):
-                return cand
-    return tip  # nothing on-grid is safe: keep the clear (off-grid) tip
-
-
-def _grid_end(base, end, grid_step, clears, inside_pad):
-    """A stub's END MOVED ONTO THE ROUTING GRID where it lies off it: to the
-    grid point nearest it, at most one grid step away, whose leg from `base`
-    -- the bend, or the pad where the fan is cut back to the bend -- clears
-    (`clears(base, point)`, the caller's own gate at the stub's clearance)
-    and that is not inside the pad's own copper (`inside_pad(point)`: an end
-    there escapes nothing). None where no such point clears.
-
-    #446's snap walks the fan inward only, and a fan cut back to its bend
-    ends at the bend -- the pad's half length plus the extension out -- which
-    no grid line need pass through, nor need a pin row off the grid: the end
-    stays off it. The route step reaches such an end only by a connector from
-    the grid point beside it, and autoroute, which cannot know the connector
-    is clear, routes the whole board on the finer grid for that one end --
-    four times the cells. The stub ends on that grid point instead, its leg
-    checked here at the fanout's own clearance."""
-    if not grid_step or grid_step <= 0:
-        return None
-    ex, ey = end
-    gx0, gy0 = math.floor(ex / grid_step), math.floor(ey / grid_step)
-    cands = []
-    for gx in range(gx0 - 1, gx0 + 3):
-        for gy in range(gy0 - 1, gy0 + 3):
-            q = (round(gx * grid_step, 9), round(gy * grid_step, 9))
-            d = math.hypot(q[0] - ex, q[1] - ey)
-            if d <= grid_step + 1e-9:
-                cands.append((d, q))
-    for _d, q in sorted(cands):
-        if math.hypot(q[0] - base[0], q[1] - base[1]) < 1e-9 or inside_pad(q):
-            continue
-        if clears(base, q):
-            return q
-    return None
-
-
 def on_grid(pt, grid_step, tol=1e-6):
     """Whether point `pt` lies on the routing grid of `grid_step` (every
     point does where the step is none)."""
@@ -909,14 +840,15 @@ def _terminal_web_target(pcb_data, net_id, layer, legs, q, prev, pad, r, floor):
 
 def _end_stubs_at_same_net_pads(stubs: List[FanoutStub], pads, track_width: float,
                                 seg_grazes, pcb_data, floor: float,
-                                step: float = 0.005) -> int:
+                                step: float = 0.005,
+                                grid_step: float = 0.0) -> int:
     """End every stub at the first SAME-NET pad its copper reaches (#1332).
 
     The stub geometry and every clearance test before this skip same-net
     pads, so a fan could clip a same-net pad (a pin's own decoupling cap
     beside it) and run on past it; the copper beyond the contact is a
-    dangling tail that route.py keeps as input copper. Here each stub's path
-    (pad -> corner -> tip) is walked in `step` samples against the exact pad
+    dangling tail that route.py keeps as input copper. Here each stub's way
+    (`FanoutStub.points`) is walked in `step` samples against the exact pad
     copper (`check_drc.point_to_pad_distance`: roundrect corners, rotation,
     custom polygons). At the first sample where the stub's copper overlaps a
     same-net pad -- centreline within half a track width of it -- the stub
@@ -925,16 +857,18 @@ def _end_stubs_at_same_net_pads(stubs: List[FanoutStub], pads, track_width: floa
     A corner graze (steppenprobe C11.1: overlap ~0.04 mm on a roundrect
     corner) joins through a web thinner than the board's connection-width
     floor, which check_weird reports as narrow-pad-joint. When
-    `_terminal_web_target` finds one, a closing segment runs from the tip
-    into the pad, exactly as close_soft_joints would add it; it is tested
-    with `seg_grazes` (the caller's foreign-copper/edge test) and omitted if
-    it grazes anything, leaving the overlap as the joint.
+    `_terminal_web_target` finds one, a closing piece runs from the tip into
+    the pad, where close_soft_joints would end it: two pieces at multiples of
+    45 degrees where it is longer than a grid step and at none. It is tested with
+    `seg_grazes` (the caller's foreign-copper/edge test) and omitted if it
+    grazes anything, leaving the overlap as the joint.
 
     The stub's own pad -- any same-net pad its START already touches -- is
     where it comes from, not where it arrives, and is ignored. Returns the
     number of stubs changed; each carries `joined_pad` ("REF.PAD").
     """
     from check_drc import point_to_pad_distance
+    from eight_ways import ways
     from geometry_utils import point_to_segment_distance
     half_w = track_width / 2.0
     touch = half_w - 1e-6
@@ -943,7 +877,8 @@ def _end_stubs_at_same_net_pads(stubs: List[FanoutStub], pads, track_width: floa
         nid = stub.net_id
         if not nid:
             continue
-        legs = [(stub.pad_pos, stub.corner_pos), (stub.corner_pos, stub.stub_end)]
+        points = list(stub.points)
+        legs = list(zip(points, points[1:]))
         x0, y0 = stub.pad_pos
         cands = []
         for p in pads:
@@ -993,16 +928,19 @@ def _end_stubs_at_same_net_pads(stubs: List[FanoutStub], pads, track_width: floa
         if li == 0:
             stub.corner_pos = q
         stub.stub_end = q
+        stub.way = points[:li + 1] + [q]
         stub.joined_pad = f"{hit.component_ref}.{hit.pad_number}"
-        kept = ([(stub.pad_pos, q)] if li == 0
-                else [(stub.pad_pos, stub.corner_pos), (stub.corner_pos, q)])
-        kept = [(a, b) for a, b in kept
+        kept = [(a, b) for a, b in zip(stub.way, stub.way[1:])
                 if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-6]
         prev = kept[-1][0] if kept else stub.pad_pos
         target = _terminal_web_target(pcb_data, nid, stub.layer, kept, q, prev,
                                       hit, half_w, floor)
-        if target is not None and not seg_grazes(q, target, nid):
-            stub.join_end = target
+        if target is not None:
+            short = math.hypot(target[0] - q[0], target[1] - q[1]) <= grid_step
+            for w in ([[q, target]] if short else ways(q, target)):
+                if not any(seg_grazes(a, b, nid) for a, b in zip(w, w[1:])):
+                    stub.join = tuple(w[1:])
+                    break
         changed += 1
     return changed
 
@@ -1025,7 +963,7 @@ def _board_edge_model(pcb_data, clearance, board_edge_clearance):
 
 def run_output_conflict(vx, vy, net_id, placed, px=None, py=None, *,
                         via_size, via_drill, clearance, track_width,
-                        hole_to_hole, adds_via=True, pair_clearance=None):
+                        hole_to_hole, adds_via=True, pair_clearance=None, way=None):
     """Does a candidate via (and its stub) collide with THIS RUN's own output?
 
     D10. The underpad escape's `via_clears` tested a candidate against the
@@ -1042,8 +980,10 @@ def run_output_conflict(vx, vy, net_id, placed, px=None, py=None, *,
     DRC-clean in U2.43, true capacity 11 of 14 lanes per side). A valid escape
     strategy reported as impossible, and two cycles skipped fanout on it.
 
-    `placed` entries are ``(via_x, via_y, net_id, pad_x, pad_y)``; the stub
-    runs pad -> via. A through-via conflicts with copper on ANY layer, so the
+    `placed` entries are ``(via_x, via_y, net_id, pad_x, pad_y, way)``; the stub
+    runs pad -> via by the points of ``way`` (straight, where an entry carries
+    none), and the candidate's own by those of the argument. A through-via
+    conflicts with copper on ANY layer, so the
     stubs are tested exactly the way `foreign_tracks` is -- the difference is
     only that these cannot be in that list.
 
@@ -1110,6 +1050,8 @@ def run_output_conflict(vx, vy, net_id, placed, px=None, py=None, *,
     if not adds_via and (px is None
                          or math.hypot(px - vx, py - vy) <= POSITION_TOLERANCE):
         return False                    # reuse with no stub emits no copper
+    own = way or [(px, py), (vx, vy)]
+    own = list(zip(own, own[1:]))
     for entry in placed:
         qx, qy, qn = entry[0], entry[1], entry[2]
         qpx = entry[3] if len(entry) > 3 else None
@@ -1134,28 +1076,31 @@ def run_output_conflict(vx, vy, net_id, placed, px=None, py=None, *,
             continue                           # own-net copper is no obstacle
         has_stub = (qpx is not None
                     and math.hypot(qpx - qx, qpy - qy) > POSITION_TOLERANCE)
+        laid = (entry[5] if len(entry) > 5 and entry[5] else [(qpx, qpy), (qx, qy)])
+        laid = list(zip(laid, laid[1:]))
         # 1. the candidate VIA against the stub already emitted for that via.
         #    Dropped for a reuse because the target's POSITION is not this
         #    run's doing: the graze belongs to that already-emitted stub, and
         #    refusing the reuse only buys a fresh drill while leaving it. See
         #    run_output_conflict's docstring for the separate, measured gap
         #    this exposes (stub vs pre-existing via on another FANNED net).
-        if adds_via and has_stub \
-                and point_to_segment_distance(vx, vy, qpx, qpy, qx, qy) \
-                < via_half + track_half:
+        if adds_via and has_stub and any(
+                point_to_segment_distance(vx, vy, *a, *b) < via_half + track_half
+                for a, b in laid):
             return True
         if px is None:
             continue
         # 2. the candidate's own STUB against that placed via, and
         # 3. stub against stub -- the same blindness, the other way round.
-        if point_to_segment_distance(qx, qy, px, py, vx, vy) \
-                < via_half + track_half:
+        if any(point_to_segment_distance(qx, qy, *a, *b) < via_half + track_half
+               for a, b in own):
             return True
-        if has_stub and segment_to_segment_distance(
-                px, py, vx, vy, qpx, qpy, qx, qy) \
-                < track_width + (pair_clearance(net_id, qn, kind='track')
-                                 if pair_clearance is not None else cl) - 1e-6:
-            return True
+        if has_stub:
+            need = track_width + (pair_clearance(net_id, qn, kind='track')
+                                  if pair_clearance is not None else cl) - 1e-6
+            if any(segment_to_segment_distance(*a, *b, *c, *d) < need
+                   for a, b in own for c, d in laid):
+                return True
     return False
 
 
@@ -1165,7 +1110,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                          progress_callback=None, net_clearances=None,
                          fanned_net_ids=None, same_net_pad_clearance=0.0,
                          hole_to_hole_clearance=None):
-    """Via-drop escape (issue #164): instead of a surface 45-degree fan, run a
+    """Via-drop escape (issue #164): instead of a surface fan, run a
     short stub from each pad to a through-via just past the pad edge and let
     signal routing pick the net up on an inner/back layer. This escapes a
     crowded fine-pitch edge where the *surface* is full (a neighbour pair on one
@@ -1208,6 +1153,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     and nothing about how the rest are measured."""
     from obstacle_map import (build_base_obstacle_map, build_layer_map,
                               point_to_segment_distance)
+    from eight_ways import ways
     from geometry_utils import segment_to_segment_distance
     from bga_fanout.geometry import clamp_via_to_pad, endpoint_on_pad
     from fab_notes import via_overlaps_pad
@@ -1604,7 +1550,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     def _pad_label(pad):
         return f"{pad.component_ref}.{pad.pad_number}"
 
-    def via_clears(vx, vy, net_id, placed, px=None, py=None, why=None):
+    def via_clears(vx, vy, net_id, placed, way, why=None):
         """Is a via at (vx, vy) legal, given the board AND this run's own output?
 
         `foreign_vias` / `foreign_pads` / `foreign_tracks` above are a SNAPSHOT
@@ -1622,8 +1568,8 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         True capacity is 11 of 14 lanes per side. So a valid escape strategy
         reported as impossible, and two cycles skipped fanout on that premise.
 
-        `px, py` are the candidate's OWN pad, so its stub can be tested too --
-        the same blindness in the other direction.
+        `way` is the candidate's own stub, from its pad to the via, so that it can
+        be tested too -- the same blindness in the other direction.
 
         ``why`` (#1981), a list: a refusal appends what refused the site (a
         foreign track or via by net, a pad by REF.PAD, the board edge, ...),
@@ -1641,11 +1587,11 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 vx, vy, via_size, via_drill, net_id,
                 # #1853: and this run's own vias and stubs so far
                 extra_vias=[{'x': qx, 'y': qy, 'size': via_size, 'drill': via_drill,
-                             'net_id': qn} for qx, qy, qn, _qpx, _qpy in placed],
-                extra_segments=[{'start': (qpx, qpy), 'end': (qx, qy), 'width': track_width,
+                             'net_id': qn} for qx, qy, qn, *_q in placed],
+                extra_segments=[{'start': a, 'end': b, 'width': track_width,
                                  'layer': layer, 'net_id': qn}
-                                for qx, qy, qn, qpx, qpy in placed
-                                if qpx is not None and (qpx, qpy) != (qx, qy)]):
+                                for _qx, _qy, qn, _qpx, _qpy, qway in placed
+                                for a, b in zip(qway, qway[1:]) if a != b]):
             return _refused(why, 'a .kicad_dru hole rule')
         _near = (_near_indices(_fv[0], _fv[1], 0.0, vx, vy, vx, vy, _np.maximum(
             (via_drill + _fv[3]) / 2 + _h2h,
@@ -1734,7 +1680,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                     < via_size / 2 + sw / 2 + _pc(net_id, sn, (('via',), ('track',))) - 1e-6:
                 return _refused(why, f"track {_net_label(sn)}")
         if run_output_conflict(
-                vx, vy, net_id, placed, px, py,
+                vx, vy, net_id, placed, *way[0], way=way,
                 via_size=via_size, via_drill=via_drill, clearance=clearance,
                 track_width=track_width, hole_to_hole=_h2h,
                 pair_clearance=_pc if _priced else None):
@@ -1857,8 +1803,23 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                     return False
         return True
 
+    def stub_ok(way, net_id, _om, _ocfg):
+        """Does the stub clear, piece by piece: the routing map on its own layer,
+        and the copper that map leaves out?"""
+        return all((stub_layer_idx is None or _om.line_clear(*a, *b, stub_layer, _ocfg))
+                   and stub_clears_erased(*a, *b, net_id) for a, b in zip(way, way[1:]))
+
     def snap(v):
         return round(v / grid_step) * grid_step if grid_step > 0 else v
+
+    def via_site(pi, d):
+        """The via D out along the pin's axis, on the grid, and the stubs to it."""
+        ex, ey = pi.escape_direction
+        pad = (pi.pad.global_x, pi.pad.global_y)
+        q = (snap(pad[0] + ex * d), snap(pad[1] + ey * d))
+        if math.hypot(q[0] - pad[0], q[1] - pad[1]) <= max(grid_step, POSITION_TOLERANCE):
+            return q, [[pad, q]]        # (centred on the pad but for the grid)
+        return q, drop_ways(pad, (ex, ey), q, pi.pad_width / 2 + track_width / 2)
 
     def candidate_offsets(pad_width, mode):
         # `outward` starts past the pad body and always clears it. With
@@ -1878,7 +1839,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         return axis + outward
 
     def place_pin(pi, mode, placed):
-        ex, ey = pi.escape_direction
+        """(via x, via y, the points of the stub to it), None where no site clears."""
         px, py = pi.pad.global_x, pi.pad.global_y
         _om, _ocfg = _obstacles_for(pi.pad.net_id)          # #1529
         # #479 audit gap 2 (reuse): an existing same-net via within stub
@@ -1887,7 +1848,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         _best = None
         for (ovx, ovy) in _own_via_pos.get(pi.pad.net_id, ()):
             _d = math.hypot(ovx - px, ovy - py)
-            if _d < pi.pad_width / 2 + via_size / 2 + 0.1 \
+            if _d < via_reuse_reach(pi.pad_width, via_size) \
                     and (_best is None or _d < _best[0]):
                 _best = (_d, ovx, ovy)
         if _best is not None:
@@ -1919,24 +1880,20 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # whole clearance test when the escape layer is not in the layer
             # map, and #619 is pure geometry on the mount layer that must run
             # regardless.
-            if (stub_layer_idx is None or
-                    _om.line_clear(px, py, _rvx, _rvy, stub_layer, _ocfg)) \
-                    and stub_clears_erased(px, py, _rvx, _rvy, pi.pad.net_id) \
-                    and not run_output_conflict(
-                        _rvx, _rvy, pi.pad.net_id, placed, px, py,
+            for way in ways((px, py), (_rvx, _rvy)):
+                if stub_ok(way, pi.pad.net_id, _om, _ocfg) and not run_output_conflict(
+                        _rvx, _rvy, pi.pad.net_id, placed, px, py, way=way,
                         via_size=via_size, via_drill=via_drill,
                         clearance=clearance, track_width=track_width,
                         hole_to_hole=_h2h, adds_via=False,
                         pair_clearance=_pc if _priced else None):
-                return (_rvx, _rvy)
+                    return (_rvx, _rvy, way)
         for d in candidate_offsets(pi.pad_width, mode):
-            vx, vy = snap(px + ex * d), snap(py + ey * d)
-            stub_ok = (stub_layer_idx is None or
-                       _om.line_clear(px, py, vx, vy, stub_layer, _ocfg))
-            if stub_ok \
-                    and stub_clears_erased(px, py, vx, vy, pi.pad.net_id) \
-                    and via_clears(vx, vy, pi.pad.net_id, placed, px, py):
-                return (vx, vy)
+            (vx, vy), its = via_site(pi, d)
+            for way in its:
+                if stub_ok(way, pi.pad.net_id, _om, _ocfg) \
+                        and via_clears(vx, vy, pi.pad.net_id, placed, way):
+                    return (vx, vy, way)
         return None
 
     def stub_blocker(px, py, vx, vy, net_id):
@@ -1969,22 +1926,20 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         pad, against the board and this run's committed output: per site the
         first test it fails, through the same tests (`via_clears` says which
         object refused it). Returns (Counter of what, number of sites)."""
-        ex, ey = pi.escape_direction
         px, py = pi.pad.global_x, pi.pad.global_y
         _om, _ocfg = _obstacles_for(pi.pad.net_id)
         seen = Counter()
         sites = candidate_offsets(pi.pad_width, 'near')
         for d in sites:
-            vx, vy = snap(px + ex * d), snap(py + ey * d)
-            if not (stub_layer_idx is None or
-                    _om.line_clear(px, py, vx, vy, stub_layer, _ocfg)) \
-                    or not stub_clears_erased(px, py, vx, vy, pi.pad.net_id):
+            (vx, vy), its = via_site(pi, d)
+            way = next((w for w in its if stub_ok(w, pi.pad.net_id, _om, _ocfg)), None)
+            if way is None:
                 what = stub_blocker(px, py, vx, vy, pi.pad.net_id)
                 seen[f"the pad-to-via stub's path ({what})" if what
                      else "the pad-to-via stub's path"] += 1
                 continue
             why = []
-            if via_clears(vx, vy, pi.pad.net_id, placed_global, px, py, why=why):
+            if via_clears(vx, vy, pi.pad.net_id, placed_global, way, why=why):
                 seen['nothing in the final layout (the side search took it)'] += 1
             else:
                 seen[why[0] if why else 'the via test'] += 1
@@ -2003,16 +1958,16 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # to its own pad's edge, and any size of it still lands here.
             _p = pis[idx].pad
             if any(n == _p.net_id and endpoint_on_pad(_p, vx, vy, POSITION_TOLERANCE)
-                   for vx, vy, n, _px, _py in placed):
+                   for vx, vy, n, *_q in placed):
                 results[idx] = SERVED_IN_RUN
                 continue
             pos = place_pin(pis[idx], mode_fn(idx), placed)
             results[idx] = pos
             if pos is not None:
-                # Carry the PAD origin, so the stub this placement implies is
-                # visible to every later candidate in the same run (D10).
+                # Carry the STUB, so that every later candidate in the same run
+                # sees it (D10).
                 placed.append((pos[0], pos[1], pis[idx].pad.net_id,
-                               pis[idx].pad.global_x, pis[idx].pad.global_y))
+                               pis[idx].pad.global_x, pis[idx].pad.global_y, pos[2]))
         return results
 
     # Stagger configurations, tried in order; the most-escaped wins, ties keep
@@ -2043,6 +1998,19 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
     for pi in pad_infos:
         by_side[pi.side].append(pi)
 
+    stub_mm = [0.0]
+
+    def lay_stub(way, net_id):
+        """The stub of WAY as tracks on the pads' layer; none for a via centred on
+        its pad."""
+        length = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(way, way[1:]))
+        if length <= POSITION_TOLERANCE:
+            return
+        stub_mm.append(length)
+        for a, b in zip(way, way[1:]):
+            tracks.append({'start': a, 'end': b, 'width': track_width,
+                           'layer': footprint.layer, 'net_id': net_id})
+
     n_alt = 0
     for _si, (side, pis) in enumerate(by_side.items()):
         _prog(_si + 1, len(by_side),
@@ -2071,21 +2039,17 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
                 continue
             if pos is SERVED_IN_RUN:
                 continue
-            vx, vy = pos
+            vx, vy, way = pos
             px, py = pi.pad.global_x, pi.pad.global_y
             # Committed across SIDES: side 2's candidates must see side 1's
             # stubs, not only its via centres (D10).
-            placed_global.append((vx, vy, pi.pad.net_id, px, py))
+            placed_global.append((vx, vy, pi.pad.net_id, px, py, way))
             # Reused an existing same-net via (#479 audit gap 2): emit only
             # the bridging stub, never a duplicate drill.
             if any(abs(vx - ox) < 1e-4 and abs(vy - oy) < 1e-4
                    for ox, oy in _own_via_pos.get(pi.pad.net_id, ())):
                 reused_n += 1
-                if math.hypot(vx - px, vy - py) > POSITION_TOLERANCE:
-                    tracks.append({'start': (px, py), 'end': (vx, vy),
-                                   'width': track_width,
-                                   'layer': footprint.layer,
-                                   'net_id': pi.pad.net_id})
+                lay_stub(way, pi.pad.net_id)
                 continue
             # Zero-length stub (via centred on the pad) needs no track.
             # The connecting stub bridges the pad to the via, so it must live on
@@ -2093,10 +2057,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
             # through-via then carries the net down to the `--layer` target.
             # Putting it on `layer` (an inner/back escape layer) would float it
             # above the pad and leave the pad disconnected (issue #195).
-            if math.hypot(vx - px, vy - py) > POSITION_TOLERANCE:
-                tracks.append({'start': (px, py), 'end': (vx, vy),
-                               'width': track_width, 'layer': footprint.layer,
-                               'net_id': pi.pad.net_id})
+            lay_stub(way, pi.pad.net_id)
             # Whether a STUB is needed and whether the via is IN THE PAD are
             # two questions, and this loop used to answer both with one 0.001mm
             # centre-coincidence test (#846). They come apart in two ways:
@@ -2179,9 +2140,7 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
         'via_in_pad': vip_n,
         'via_in_pad_offcentre': offcentre_n,
         'clamped': clamp_n,
-        'max_stub_mm': round(max((math.hypot(t['end'][0] - t['start'][0],
-                                             t['end'][1] - t['start'][1])
-                                  for t in tracks), default=0.0), 4),
+        'max_stub_mm': round(max(stub_mm), 4),
         'allow_via_in_pad': bool(allow_via_in_pad),
         'dropped_pads': list(dropped_pads),
         'dropped_blockers': dropped_blockers,           # #1981
@@ -2242,13 +2201,13 @@ def _underpad_via_escape(footprint, pcb_data, pad_infos, layout, layer,
 NEIGHBOUR_MIN_PADS = 8
 
 
-def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window):
+def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window, grid_step):
     """The stubs each NEIGHBOURING chip's own fanout would lay, cut at the
     midline of any gap facing this part -- copper this part's fan must leave
     alone.
 
-    Without this a stub's 45-degree fan grows until it grazes copper that
-    already exists, so in the gap between two facing chips whichever is fanned
+    Without this a stub's fan runs on until it grazes copper that already
+    exists, so in the gap between two facing chips whichever is fanned
     FIRST takes the whole gap, and the second finds no room in front of its own
     pins. Measured on rein_r1 (two RP2040s, pin rows 1.7 mm apart): fanned
     first, U1's stubs ran to within 0.4 mm of U3's pins and boxed in U3's USB
@@ -2258,10 +2217,9 @@ def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window):
 
     For every other footprint the fanout would treat as a perimeter package
     (`analyze_qfn_layout`, at least `NEIGHBOUR_MIN_PADS` perimeter pads) near
-    `window`, each of its pads on `layer` gets the stub `calculate_fanout_stub`
-    would give it, clipped so it reaches no further along its escape than half
-    the gap to the nearest pad of THIS part ahead of it. Returns
-    `[((x1, y1), (x2, y2), net_id), ...]`.
+    `window`, each of its pads on `layer` gets the stub its row would give it
+    (`fan_aim`), cut where it reaches half the gap to the nearest pad of THIS part
+    ahead of it. Returns `[((x1, y1), (x2, y2), net_id), ...]`.
     """
     from qfn_fanout.layout import analyze_qfn_layout as _lay, analyze_pad as _ap
     lo_x, lo_y, hi_x, hi_y = window
@@ -2288,17 +2246,14 @@ def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window):
         maxd = max(lay.width, lay.height) / 3
         side_off: Dict[str, float] = {}
         for pi in infos:
-            ex, ey = pi.escape_direction
-            o = abs((pi.pad.global_x - lay.center_global_x) * -ey
-                    + (pi.pad.global_y - lay.center_global_y) * ex)
-            side_off[pi.side] = max(side_off.get(pi.side, 0.0), o)
+            side_off[pi.side] = max(side_off.get(pi.side, 0.0), abs(along_edge(pi, lay)))
         for pi in infos:
             q = pi.pad
             if pi.pad.drill <= 0 and layer not in (q.layers or []):
                 continue
-            corner, end = calculate_fanout_stub(
-                pi, lay, pi.pad_width / 2 + extension, maxd, 0.0,
-                angle_ref_off=side_off.get(pi.side, 0.0))
+            frame, depth, aside = fan_aim(pi, lay, pi.pad_width / 2 + extension,
+                                          maxd, side_off.get(pi.side, 0.0), grid_step)
+            end = frame.at(depth, aside)
             ex, ey = pi.escape_direction
             tip = (q.global_x + ex * pi.pad_width / 2,
                    q.global_y + ey * pi.pad_width / 2)
@@ -2312,24 +2267,12 @@ def _neighbour_escape_reserves(footprint, pcb_data, layer, extension, window):
                 if d > 0 and lat <= reach_lat + ext(a, -ey, ex) and (
                         gap is None or d < gap):
                     gap = d
-            pts = [(q.global_x, q.global_y), corner, end]
-            if gap is not None:
-                lim = gap / 2
-
-                def along(pt):
-                    return (pt[0] - tip[0]) * ex + (pt[1] - tip[1]) * ey
-                clipped = [pts[0]]
-                for a, b in zip(pts, pts[1:]):
-                    sa, sb = along(a), along(b)
-                    if sb <= lim:
-                        clipped.append(b)
-                        continue
-                    if sa < lim and sb > sa:
-                        f = (lim - sa) / (sb - sa)
-                        clipped.append((a[0] + (b[0] - a[0]) * f,
-                                        a[1] + (b[1] - a[1]) * f))
-                    break
-                pts = clipped
+            room = depth if gap is None else min(depth, gap / 2 - extension)   # past the corner
+            if room < 0:
+                pts = [frame.pad_pos, (tip[0] + ex * gap / 2, tip[1] + ey * gap / 2)]
+            else:
+                turn = min(room, depth - aside)
+                pts = escape_way(frame, frame.at(room, room - turn), turn)
             for a, b in zip(pts, pts[1:]):
                 if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-6:
                     out.append((a, b, q.net_id))
@@ -2363,23 +2306,18 @@ def resolve_escape_layer(footprint: Footprint, layer: Optional[str] = None,
 
 
 def _stub_legs(stub):
-    """(index, start, end) of a stub's legs: 0 pad -> corner, 1 corner -> tip,
-    2 tip -> join_end (#1332); a zero-length leg is not copper."""
-    legs = []
-    for k, a, b in ((0, stub.pad_pos, stub.corner_pos),
-                    (1, stub.corner_pos, stub.stub_end),
-                    (2, stub.stub_end, stub.join_end)):
-        if b is None:
-            continue
-        if abs(b[0] - a[0]) > POSITION_TOLERANCE or abs(b[1] - a[1]) > POSITION_TOLERANCE:
-            legs.append((k, a, b))
-    return legs
+    """The pieces of a stub as they are drawn, [(start, end)]: its way from the
+    pad to its end, then its closing piece (#1332); one of no length is not
+    copper."""
+    pts = list(stub.points) + list(stub.join)
+    return [(a, b) for a, b in zip(pts, pts[1:])
+            if abs(b[0] - a[0]) > POSITION_TOLERANCE or abs(b[1] - a[1]) > POSITION_TOLERANCE]
 
 
 def _widen_power_stub_legs(stubs, power_w, track_width, clearance, seg_grazes,
                            hits_reserve, pair_clearance=None):
-    """#1318: per-leg widths ``{id(stub): (w0, w1, w2)}`` for the stubs of
-    power nets.
+    """#1318: the width of each piece of each stub (`_stub_legs`),
+    ``{id(stub): [width, ...]}``, the power nets' at their own where it fits.
 
     Each stub was laid and cleared at `track_width`. A power net's legs are
     then tried, stub by stub, at the net's width -- only where the pad's
@@ -2397,8 +2335,8 @@ def _widen_power_stub_legs(stubs, power_w, track_width, clearance, seg_grazes,
     ``pair_clearance(net_a, net_b)``, when given, is the clearance between
     two stubs' nets (their classes, #1529); else every pair is `clearance`."""
     from geometry_utils import segment_to_segment_distance
-    cur = {id(s): [track_width] * 3 for s in stubs}
     legs = {id(s): _stub_legs(s) for s in stubs}
+    cur = {k: [track_width] * len(ls) for k, ls in legs.items()}
     for stub in stubs:
         w_net = power_w.get(stub.net_id)
         if not w_net:
@@ -2407,7 +2345,7 @@ def _widen_power_stub_legs(stubs, power_w, track_width, clearance, seg_grazes,
         if w <= track_width + 1e-9 or \
                 min(stub.pad.size_x, stub.pad.size_y) < w - 1e-9:
             continue
-        for k, a, b in legs[id(stub)]:
+        for k, (a, b) in enumerate(legs[id(stub)]):
             if seg_grazes(a, b, stub.net_id, width=w) or \
                     hits_reserve(a, b, stub.net_id, width=w):
                 continue
@@ -2417,7 +2355,7 @@ def _widen_power_stub_legs(stubs, power_w, track_width, clearance, seg_grazes,
                     continue
                 _cl = (pair_clearance(stub.net_id, other.net_id)
                        if pair_clearance is not None else clearance)
-                for ko, oa, ob in legs[id(other)]:
+                for ko, (oa, ob) in enumerate(legs[id(other)]):
                     if segment_to_segment_distance(a[0], a[1], b[0], b[1],
                                                    oa[0], oa[1], ob[0], ob[1]) \
                             < w / 2 + cur[id(other)][ko] / 2 + _cl - 1e-9:
@@ -2427,7 +2365,7 @@ def _widen_power_stub_legs(stubs, power_w, track_width, clearance, seg_grazes,
                     break
             if ok:
                 cur[id(stub)][k] = w
-    return {k: tuple(v) for k, v in cur.items()}
+    return cur
 
 
 def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
@@ -2624,11 +2562,10 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     """
     Generate QFN fanout tracks for a footprint.
 
-    Creates two-segment stubs:
-    1. Straight segment perpendicular to chip edge
-    2. 45 degree segment fanning outward from center
-
-    Edge pads get short straight (just past pad) + long 45 degree for maximum fan.
+    Creates a stub for each pad, every piece at a multiple of 45 degrees
+    (qfn_fanout.geometry): straight out of the pad, and from there on straight,
+    or toward the ends of a row turned 45 degrees outward, the nearer the end the
+    earlier.
     Center (interior/EP) pads have no edge for the surface fan; on a
     net-scoped run they escape by the underpad via-drop instead (issue #410;
     #1717: a stub run via-drops them after its surface fan). An unscoped run
@@ -2640,7 +2577,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         net_filter: Optional list of net patterns to include
         layer: Routing layer (default F.Cu)
         track_width: Width of fanout tracks
-        extension: Extension past pad edge before bend (mm)
+        extension: How far past the pad's edge the straight escape runs (mm)
         power_nets / power_nets_widths: glob patterns and widths, read as
             route.py reads them (identify_power_nets, floored at track_width).
             A surface stub of such a net, on a pad at least that wide, is
@@ -2828,7 +2765,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
 
         pad_info = analyze_pad(pad, layout)
         if pad_info.side == 'center':
-            # Interior/EP pads have no free surface edge for the 45-deg fan,
+            # Interior/EP pads have no free surface edge for the stub fan,
             # but a via-drop straight down doesn't need one (issue #410). They
             # are escaped ONLY on a net-scoped run: requiring --nets is a
             # deliberate safety guard so an unscoped run never via-drops the
@@ -3065,39 +3002,24 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # Build stubs
     stubs: List[FanoutStub] = []
 
-    # The steepest fan the pitch allows. A fan leaning further passes its
-    # neighbour's straight escape within clearance, so the pass below shortens
-    # it back to its bend and leaves that pin's end boxed in behind the
-    # neighbour's tip: on a 0.4 mm pitch at 0.2 mm track and 0.15 mm
-    # clearance, 20 of 48 fans ended so and their nets routed worst.
-    fan_tan = fan_angle_tan(layout.pad_pitch, track_width + clearance)
-    if fan_tan < 1.0:
-        print(f"  Fan angle capped at {math.degrees(math.atan(fan_tan)):.0f} deg: "
-              f"{layout.pad_pitch:g} mm pitch, {track_width:g} mm track + "
-              f"{clearance:g} mm clearance")
-
     # Max diagonal length for corner pads = chip_width / 3
     max_diagonal_length = max(layout.width, layout.height) / 3
 
-    # Per-side outermost pad offset (issue #200): normalizes the fan-angle ramp
-    # so the corner pad on each side reaches a true 45 deg (the last pad is
-    # inset from the bbox corner, so a bbox-half normalization would stop short).
+    # Per-side outermost pad offset (issue #200): the pin that turns at its corner
+    # (it is inset from the bbox corner, so measured against the bbox half none
+    # would).
     side_max_off: Dict[str, float] = {}
     for pi in pad_infos:
-        ex, ey = pi.escape_direction
-        tan_x, tan_y = -ey, ex
-        off = abs((pi.pad.global_x - layout.center_global_x) * tan_x +
-                  (pi.pad.global_y - layout.center_global_y) * tan_y)
-        side_max_off[pi.side] = max(side_max_off.get(pi.side, 0.0), off)
+        side_max_off[pi.side] = max(side_max_off.get(pi.side, 0.0), abs(along_edge(pi, layout)))
 
     # #1834: a pad that already has its surface escape (pad_has_stub_escape --
     # a re-run on this step's own output, a retry with other parameters) is
     # left out, as the via-drop leaves out a pad with its via (#1804), so the
     # run lays copper only for the pads still unserved. Its existing stub
     # stays on the board, where every new stub of another net clears it
-    # (`_fanned_existing_segs`, #257). The fan angles above are ramped over
-    # every selected pad, served or not, so a pad still to escape gets the
-    # stub a first run would have given it.
+    # (`_fanned_existing_segs`, #257). The row's end above is that of every
+    # selected pad, served or not, so a pad still to escape gets the stub a
+    # first run would have given it.
     _hull = part_pad_hull(footprint)
     _cu_1834 = list(pcb_data.board_info.copper_layers or [layer])
     _fan_nets = {pi.pad.net_id for pi in pad_infos}
@@ -3123,32 +3045,25 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         if not pad_infos:
             return _serve_interior([], [])
 
-    for pad_info in pad_infos:
-        # Straight stub length = pad_width / 2 + extension (to clear the pad before bending)
-        # pad_width is the dimension perpendicular to the chip edge (escape direction)
-        straight_length = pad_info.pad_width / 2 + extension
-        corner_pos, stub_end = calculate_fanout_stub(
-            pad_info, layout, straight_length, max_diagonal_length, grid_step,
-            angle_ref_off=side_max_off.get(pad_info.side, 0.0),
-            max_angle_tan=fan_tan
-        )
-
-        stub = FanoutStub(
-            pad=pad_info.pad,
-            pad_pos=(pad_info.pad.global_x, pad_info.pad.global_y),
-            corner_pos=corner_pos,
-            stub_end=stub_end,
-            side=pad_info.side,
-            layer=layer
-        )
-        stubs.append(stub)
+    # Each pin's straight escape (pad_width / 2 + extension: just past its pad),
+    # and the tip its row would have it end on (`fan_aim`). How much of the way
+    # there it takes is settled below, against everything that stands on the board.
+    def _aim(pad_info, straight):
+        return fan_aim(pad_info, layout, straight, max_diagonal_length,
+                       side_max_off.get(pad_info.side, 0.0), grid_step)
+    aims = [_aim(pi, pi.pad_width / 2 + extension) for pi in pad_infos]
+    for pad_info, (frame, _depth, _aside) in zip(pad_infos, aims):
+        stubs.append(FanoutStub(
+            pad=pad_info.pad, pad_pos=frame.pad_pos, corner_pos=frame.corner,
+            stub_end=frame.corner, side=pad_info.side, layer=layer,
+            way=[frame.pad_pos, frame.corner]))
 
     # Foreign-pad clearance (issue #123). The QFN fan emits each stub blind to
     # other components' pads, so a stub on a fine-pitch part routed out toward a
     # neighbouring passive grazes it within clearance (PAD-SEGMENT). Mirror the
-    # bga_fanout escape clearing: shorten the 45 fan inward to clear the pad
-    # (connectivity-neutral - the straight segment still escapes the chip), and
-    # if even the straight escape itself grazes a pad, drop that stub and warn.
+    # bga_fanout escape clearing: cut the stub back until it clears the pad
+    # (connectivity-neutral - the straight segment still escapes the chip), and if
+    # even the straight escape itself grazes a pad, drop that stub and warn.
     from obstacle_map import build_base_obstacle_map, build_layer_map, check_line_clearance
     from routing_config import GridRouteConfig
 
@@ -3244,8 +3159,16 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         + ([_rules.max_value(clearance)] if _rules.live else [])
         + [getattr(p, 'local_clearance', 0.0) or 0.0
            for pl in pcb_data.pads_by_net.values() for p in pl])
-    _sxs = [pt[0] for s in stubs for pt in (s.pad_pos, s.corner_pos, s.stub_end)]
-    _sys = [pt[1] for s in stubs for pt in (s.pad_pos, s.corner_pos, s.stub_end)]
+    def _room_box(frame, depth, aside):
+        """The box every way of a pin lies in, its tip rounded to the grid."""
+        g = 2 * (max(grid_step, 0.0) or 0.1)
+        d, a = max(depth, 0.0) + g, max(aside, 0.0) + g
+        pts = [frame.pad_pos] + [frame.at(x, y) for x in (0.0, d) for y in (-g, a)]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        return min(xs), min(ys), max(xs), max(ys)
+    _boxes = [_room_box(*q) for q in aims]
+    _sxs = [b[0] for b in _boxes] + [b[2] for b in _boxes]
+    _sys = [b[1] for b in _boxes] + [b[3] for b in _boxes]
     if _sxs:
         _lo_x, _hi_x = min(_sxs), max(_sxs)
         _lo_y, _hi_y = min(_sys), max(_sys)
@@ -3267,7 +3190,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     _nb_window = ((_lo_x - 3.0, _lo_y - 3.0, _hi_x + 3.0, _hi_y + 3.0)
                   if _sxs else (0.0, 0.0, 0.0, 0.0))
     _neighbour_reserve = (_neighbour_escape_reserves(
-        footprint, pcb_data, layer, extension, _nb_window) if _sxs else [])
+        footprint, pcb_data, layer, extension, _nb_window, grid_step) if _sxs else [])
     n_nb_short = 0
 
     # EXISTING copper of the part's OWN nets, checked geometrically per stub:
@@ -3282,8 +3205,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     _fanned_existing_vias = [v for v in pcb_data.vias if v.net_id in _fanned_set]
 
     # Board-edge keep-out (issue #288): folded into _seg_grazes so an
-    # edge-violating straight escape is dropped and an edge-violating 45 fan is
-    # shortened by the existing recovery loop below, same as a foreign-pad graze.
+    # edge-violating straight escape is dropped and a stub that runs past the edge
+    # is cut back like one that grazes a foreign pad.
     _edge_clear, _edge_rings, _edge_outer, _edge_cutouts = _board_edge_model(
         pcb_data, clearance, board_edge_clearance)
     from check_drc import _segment_to_rings_distance as _seg_rings_dist
@@ -3343,9 +3266,10 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         return _seg_rings_dist(p1[0], p1[1], p2[0], p2[1], _er) \
             < width / 2 + _ec - 1e-6
 
-    def _seg_grazes(p1, p2, net_id, cl=clearance, width=track_width):
+    def _seg_grazes(p1, p2, net_id, cl=clearance, width=track_width, near=None):
+        # `near` (`_near_pin`): the lists below cut to what stands by one pin.
         # Board edge first (issue #288) - independent of net.
-        if _seg_hits_edge(p1, p2, cl, width):
+        if (near is None or near.edge) and _seg_hits_edge(p1, p2, cl, width):
             return True
         if _filled_gate and _filled_gate.segment_hit(
                 p1[0], p1[1], p2[0], p2[1], width, layer, net_id, cl) is not None:
@@ -3366,7 +3290,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         # margin*(sqrt2-1), enough to collapse fans check_drc grades clean
         # (uhk_trackball U1). NPTH copper-less pads are the map's holes.
         # #1529: every pair below at the two nets' classes too (`_pair`).
-        for pad in foreign_pads:
+        for pad in (foreign_pads if near is None else near.pads):
             if pad.net_id == net_id or _pad_has_no_copper(pad):
                 continue
             if layer not in expand_pad_layers(pad.layers, [layer]):
@@ -3375,8 +3299,11 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                     < _pad_need(pad, _pair(cl, net_id, pad.net_id, types=(
                         ('track',), (('pad', pad.pad_type or 'smd'),)))) - 1e-9:
                 return True
+        return _hits_fanned_copper(p1, p2, net_id, cl, width, near)
+
+    def _hits_fanned_copper(p1, p2, net_id, cl, width, near=None):
         # Existing copper of the part's other fanned nets (issue #257).
-        for s in _fanned_existing_segs:
+        for s in (_fanned_existing_segs if near is None else near.segs):
             if s.net_id == net_id or s.layer != layer:
                 continue
             if segment_to_segment_distance(
@@ -3384,7 +3311,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                     s.start_x, s.start_y, s.end_x, s.end_y) \
                     < s.width / 2 + width / 2 + _pair(cl, net_id, s.net_id, 'track') - 1e-6:
                 return True
-        for v in _fanned_existing_vias:
+        for v in (_fanned_existing_vias if near is None else near.vias):
             if v.net_id == net_id:
                 continue
             if point_to_segment_distance(v.x, v.y, p1[0], p1[1], p2[0], p2[1]) \
@@ -3393,8 +3320,9 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                 return True
         return False
 
-    def _hits_neighbour_reserve(p1, p2, net_id, cl=clearance, width=track_width):
-        for a, b, rn in _neighbour_reserve:
+    def _hits_neighbour_reserve(p1, p2, net_id, cl=clearance, width=track_width,
+                                near=None):
+        for a, b, rn in (_neighbour_reserve if near is None else near.reserve):
             if rn == net_id:
                 continue
             if segment_to_segment_distance(p1[0], p1[1], p2[0], p2[1],
@@ -3405,57 +3333,86 @@ def _generate_qfn_fanout_all(footprint: Footprint,
 
     # This run's OWN stubs. A fan must clear every other-net straight escape
     # (the minimum a pin needs to leave its pad, never given up for a fan) and
-    # every other-net fan already kept. The foreign-pad test used to stand in
-    # for this by accident: its square-cornered box kept a fan far enough off
-    # the neighbour pad's corner that it also missed the neighbour's fan; the
-    # exact pad gap does not, so adjacent fans are checked here directly.
+    # every other-net stub already laid, each of its pieces. The foreign-pad test
+    # used to stand in for this by accident: its square-cornered box kept a fan
+    # far enough off the neighbour pad's corner that it also missed the
+    # neighbour's fan; the exact pad gap does not, so adjacent fans are checked
+    # here directly.
     #
     # The square box also kept every TIP `track_width + extension` off its
     # neighbours', the spacing check_endpoint_spacing validates below and
     # reports as failed nets: ft2232h U4 (--extension 0.3) shipped /OSCO's
     # longer fan 0.447 mm from /OSCI's tip and failed both. So a fan's tip
-    # also keeps that spacing from every other-net tip already kept and from
-    # every other-net straight end (where a fan that collapses ends). Under
-    # the default extension the clearance test above already implies it.
+    # also keeps that spacing from every other-net tip already laid and from the
+    # straight end of every other-net pin still to come (where a fan that finds
+    # no way ends). Under the default extension the clearance test above already
+    # implies it.
     _tip_spacing = track_width + extension - 1e-6
 
-    def _hits_own_stubs(p1, p2, net_id, cl):
-        for s in stubs:
-            if s.net_id == net_id:
-                continue
-            a, b = s.pad_pos, s.corner_pos
-            if segment_to_segment_distance(
-                    p1[0], p1[1], p2[0], p2[1], a[0], a[1], b[0], b[1]) \
-                    < track_width + _pair(cl, net_id, s.net_id, 'track') - 1e-6:
-                return True
-            if math.hypot(p2[0] - b[0], p2[1] - b[1]) < _tip_spacing:
-                return True
-        for s in kept_stubs:
-            if s.net_id == net_id:
-                continue
-            if segment_to_segment_distance(
-                    p1[0], p1[1], p2[0], p2[1], s.corner_pos[0], s.corner_pos[1],
-                    s.stub_end[0], s.stub_end[1]) \
-                    < track_width + _pair(cl, net_id, s.net_id, 'track') - 1e-6:
-                return True
-            if math.hypot(p2[0] - s.stub_end[0], p2[1] - s.stub_end[1]) < _tip_spacing:
-                return True
-        return False
+    def _near_pin(i):
+        """What stands near enough to pin I's ways to refuse one: each list the
+        tests above loop over, cut to what comes within the widest clearance of
+        the box its ways lie in (`_room_box`), and this run's own stubs there --
+        the pieces of each (`own`: net, start, end) and where each ends."""
+        r = max(_pad_reach + _w_max / 2, _tip_spacing) + 1e-3
+        x0, y0, x1, y1 = _boxes[i]
+        x0, y0, x1, y1 = x0 - r, y0 - r, x1 + r, y1 + r
+        nid = stubs[i].net_id
 
-    def _fan_grazes(p1, p2, net_id, cl=clearance):
-        return (_seg_grazes(p1, p2, net_id, cl)
-                or _hits_neighbour_reserve(p1, p2, net_id, cl)
-                or _hits_own_stubs(p1, p2, net_id, cl))
+        def boxed(ax, ay, bx, by, e=0.0):
+            return (min(ax, bx) - e <= x1 and max(ax, bx) + e >= x0
+                    and min(ay, by) - e <= y1 and max(ay, by) + e >= y0)
+        own, ends = [], []
+        for j, s in enumerate(stubs):
+            if j == i or s.net_id == nid:
+                continue
+            pts = s.points
+            own += [(s.net_id, a, b) for a, b in zip(pts, pts[1:]) if boxed(*a, *b)]
+            if boxed(*s.stub_end, *s.stub_end):
+                ends.append(s.stub_end)
+        edge = bool(_edge_rings) and (
+            any(x0 <= x <= x1 and y0 <= y <= y1 for ring in _edge_rings for x, y in ring)
+            or not _pt_on_board(x0, y0, _edge_outer, _edge_cutouts)
+            or any(_seg_rings_dist(*a, *b, _edge_rings) <= _edge_clear for a, b in (
+                ((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)),
+                ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0)))))
+        return SimpleNamespace(
+            own=own, ends=ends, edge=edge,
+            pads=[q for q in foreign_pads if q.net_id != nid and boxed(
+                q.global_x, q.global_y, q.global_x, q.global_y,
+                0.5 * math.hypot(q.size_x or 0.0, q.size_y or 0.0))],
+            segs=[s for s in _fanned_existing_segs
+                  if boxed(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2)],
+            vias=[v for v in _fanned_existing_vias if boxed(v.x, v.y, v.x, v.y, v.size / 2)],
+            reserve=[q for q in _neighbour_reserve if boxed(*q[0], *q[1])])
+
+    def _hits_own_stubs(p1, p2, net_id, cl, near):
+        return any(segment_to_segment_distance(p1[0], p1[1], p2[0], p2[1],
+                                               a[0], a[1], b[0], b[1])
+                   < track_width + _pair(cl, net_id, n, 'track') - 1e-6
+                   for n, a, b in near.own)
+
+    def _fan_grazes(p1, p2, net_id, cl, near):
+        return (_hits_own_stubs(p1, p2, net_id, cl, near)
+                or _hits_neighbour_reserve(p1, p2, net_id, cl, near=near)
+                or _seg_grazes(p1, p2, net_id, cl, near=near))
 
     qfn_dropped: List[str] = []
     n_short = 0
     n_ext_short = 0
-    n_grid_end = 0
-    kept_stubs: List[FanoutStub] = []
-    _escalated: List[Tuple[FanoutStub, float]] = []      # #1328
+    laid = set()                     # the stubs kept, by index
+    _escalated: List[Tuple[int, float]] = []             # #1328
+    # Each side from its ends to its middle: a pin turns toward the end of its row,
+    # so the ones it has to clear are laid before it, and both halves of a row come
+    # out alike.
+    _side_rank = {s: k for k, s in enumerate(dict.fromkeys(pi.side for pi in pad_infos))}
+    _order = sorted(range(len(stubs)), key=lambda i: (
+        _side_rank[pad_infos[i].side], -round(abs(along_edge(pad_infos[i], layout)), 6), i))
     # The per-stub graze test scans every foreign pad; on a crowded board this
     # loop is where the QFN seconds go, so count it out to the status line.
-    for _sti, (stub, pad_info) in enumerate(zip(stubs, pad_infos)):
+    for _sti, _i in enumerate(_order):
+        stub, pad_info = stubs[_i], pad_infos[_i]
+        frame, depth, aside = aims[_i]
         if _cancel():                                   # #621
             # Untried stubs are simply not kept: no copper, and NOT appended to
             # qfn_dropped -- they were never checked, so they are not failures.
@@ -3468,7 +3425,7 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         nid = stub.net_id
         # The straight escape at the run clearance, then (#1328) at each
         # escalation rung below it: the first clearance it clears at is the
-        # stub's, and its fan is shortened at that same clearance.
+        # stub's, and the rest of it is laid at that same clearance.
         stub_cl = None
         # #1529: never below the stub's own class (route.py's rule_floors):
         # KiCad grades its net there whatever the Default class is lowered to.
@@ -3486,13 +3443,10 @@ def _generate_qfn_fanout_all(footprint: Footprint,
             # the pad, it just bends sooner.
             if _seg_hits_edge(stub.pad_pos, stub.corner_pos, cl):
                 for _t in [1.0 - i / 9.0 for i in range(1, 9)] + [0.0]:
-                    _sl = pad_info.pad_width / 2 + extension * _t
-                    _c2, _e2 = calculate_fanout_stub(
-                        pad_info, layout, _sl, max_diagonal_length, grid_step,
-                        angle_ref_off=side_max_off.get(pad_info.side, 0.0),
-                        max_angle_tan=fan_tan)
-                    if not _seg_grazes(stub.pad_pos, _c2, nid, cl):
-                        stub.corner_pos, stub.stub_end = _c2, _e2
+                    _aim2 = _aim(pad_info, pad_info.pad_width / 2 + extension * _t)
+                    if not _seg_grazes(stub.pad_pos, _aim2[0].corner, nid, cl):
+                        frame, depth, aside = _aim2
+                        stub.corner_pos = frame.corner
                         stub_cl = cl
                         n_ext_short += 1
                         break
@@ -3508,78 +3462,42 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                 (stub.pad.pad_number, stub.pad.net_name))
             continue
         if stub_cl < clearance - 1e-9:
-            _escalated.append((stub, stub_cl))
-        if _fan_grazes(stub.corner_pos, stub.stub_end, nid, stub_cl):
-            if _hits_neighbour_reserve(stub.corner_pos, stub.stub_end, nid, stub_cl) \
-                    and not _seg_grazes(stub.corner_pos, stub.stub_end, nid, stub_cl):
-                n_nb_short += 1
-            # Shorten the 45 fan toward the corner until it clears (worst case
-            # collapse it entirely - the straight escape is already clear).
-            cx, cy = stub.corner_pos
-            ex, ey = stub.stub_end
-            new_end = stub.corner_pos
-            for i in range(1, 9):
-                t = 1.0 - i / 9.0  # walk inward from current tip toward corner
-                cand = (cx + (ex - cx) * t, cy + (ey - cy) * t)
-                if not _fan_grazes(stub.corner_pos, cand, nid, stub_cl):
-                    new_end = cand
-                    break
-            # Re-snap the shortened tip ON GRID (#446). calculate_fanout_stub
-            # lands the tip on the routing grid (#149) so the router gets an
-            # on-grid terminal it can END on; this shortening then moved it to
-            # an arbitrary ninth of the way in, silently discarding that
-            # guarantee. An off-grid terminal cannot be reached exactly by the
-            # on-grid router: it stops a cell short, its cap merely OVERLAPS
-            # the stub cap (which already reads as "connected"), and the board
-            # ships a fragile soft joint -- zynq_ad9364 VCC_3V3, a 0.068mm
-            # near-open that close_soft_joints then could not bridge at the
-            # run's clearance.
-            #
-            # Every candidate is re-tested with the SAME _seg_grazes gate, so
-            # the #123 clearance guarantee is preserved exactly; candidates are
-            # searched INWARD of the clearing point only (never back out toward
-            # the graze). If nothing on-grid clears, keep the unsnapped point --
-            # a clear-but-off-grid tip is strictly better than a violation.
-            new_end = _snap_tip_on_grid(
-                stub.corner_pos, new_end, nid, grid_step,
-                lambda _p1, _p2, _n, _c=stub_cl: _fan_grazes(_p1, _p2, _n, _c))
-            stub.stub_end = new_end
+            _escalated.append((_i, stub_cl))
+        # On from the corner, in its lane, as far as that clears, to an end on the
+        # routing grid (#149, #446: one off it the router reaches only by a
+        # connector from the grid point beside it). Where nothing past the corner
+        # clears, the straight escape is the stub.
+        near = _near_pin(_i)
+
+        def _laid_out(refuses):
+            return escape(frame, depth, aside, grid_step, track_width,
+                          frame.pad_depth - pad_info.pad_width / 2,
+                          lambda a, b: not refuses(a, b),
+                          lambda q: all(math.hypot(q[0] - x, q[1] - y) >= _tip_spacing
+                                        for x, y in near.ends))
+        way, whole = _laid_out(lambda a, b: _fan_grazes(a, b, nid, stub_cl, near))
+        if not whole:
             n_short += 1
-        if grid_step and grid_step > 0 and not all(
-                abs(round(v / grid_step) - v / grid_step) < 1e-6 for v in stub.stub_end):
-            # ...and where no grid point on its fan clears, the end moves onto the nearest
-            # one that does: the fan's leg from the bend, or -- a fan cut back to its bend --
-            # the straight escape's from the pad
-            _flat = math.hypot(stub.stub_end[0] - stub.corner_pos[0],
-                               stub.stub_end[1] - stub.corner_pos[1]) < 1e-9
-            _base = stub.pad_pos if _flat else stub.corner_pos
-            _pd = stub.pad
-            q = _grid_end(
-                _base, stub.stub_end, grid_step,
-                lambda _a, _b, _n=nid, _c=stub_cl: not _fan_grazes(_a, _b, _n, _c),
-                lambda _q, _p=_pd: (abs(_q[0] - _p.global_x) <= _p.size_x / 2.0 + 1e-9
-                                    and abs(_q[1] - _p.global_y) <= _p.size_y / 2.0 + 1e-9))
-            if q is not None:
-                if _flat:
-                    stub.corner_pos = q
-                stub.stub_end = q
-                n_grid_end += 1
-        kept_stubs.append(stub)
+            if near.reserve and _laid_out(lambda a, b: (
+                    _hits_own_stubs(a, b, nid, stub_cl, near)
+                    or _seg_grazes(a, b, nid, stub_cl, near=near)))[1]:
+                n_nb_short += 1
+        stub.way = way or [stub.pad_pos, stub.corner_pos]
+        stub.stub_end = stub.way[-1]
+        laid.add(_i)
     if n_nb_short:
         print(f"  Neighbour escape room: {n_nb_short} fan(s) stopped at the "
               f"midline of a gap shared with another chip "
               f"({len(_neighbour_reserve)} reserved stub segment(s))")
-    if n_grid_end:
-        print(f"  Grid ends: {n_grid_end} stub(s) with no grid point on their fan end on the "
-              f"nearest {grid_step:g} mm grid point that clears")
     if n_short or n_ext_short or qfn_dropped:
         print(f"  Pad-clearance: shortened {n_short} fan(s), "
               f"{n_ext_short} straight escape(s) near the board edge (#513); "
               f"dropped {len(qfn_dropped)} stub(s) grazing a foreign pad (issue #123)")
-    _record_escalations(footprint, pcb_data, _escalated, clearance)
-    LAST_STUB_REPORT['pads_tried'] = (len(kept_stubs)                    # #1834
+    _record_escalations(footprint, pcb_data,
+                        [(stubs[i], cl) for i, cl in sorted(_escalated)], clearance)
+    LAST_STUB_REPORT['pads_tried'] = (len(laid)                          # #1834
                                       + len(LAST_STUB_REPORT['dropped_pads']))
-    stubs = kept_stubs
+    stubs = [s for i, s in enumerate(stubs) if i in laid]
 
     # A stub that REACHES a same-net pad ends there (#1332). Every check above
     # skips same-net pads, so a fan that clips its own decoupling cap's pad
@@ -3589,7 +3507,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     from fix_kicad_drc_settings import connection_width_floor
     n_joined = _end_stubs_at_same_net_pads(
         stubs, foreign_pads, track_width, _seg_grazes, pcb_data,
-        connection_width_floor(pcb_data, track_width, shipped=True) or 0.1)
+        connection_width_floor(pcb_data, track_width, shipped=True) or 0.1,
+        grid_step=grid_step or 0.0)
     if n_joined:
         print(f"  Same-net pads: {n_joined} stub(s) end on a same-net pad they "
               f"reach (#1332): "
@@ -3602,46 +3521,15 @@ def _generate_qfn_fanout_all(footprint: Footprint,
         _hits_neighbour_reserve,
         pair_clearance=lambda a, b: _pair(clearance, a, b, 'track')) if _power_w else {}
 
-    # Generate tracks - two segments per stub
+    # Generate tracks: each piece of each stub, its closing piece (#1332) last
     tracks = []
     for stub in stubs:
-        _w3 = _leg_w.get(id(stub), (track_width,) * 3)
-        # Segment 1: Straight from pad to corner
-        dx1 = abs(stub.corner_pos[0] - stub.pad_pos[0])
-        dy1 = abs(stub.corner_pos[1] - stub.pad_pos[1])
-        if dx1 > POSITION_TOLERANCE or dy1 > POSITION_TOLERANCE:
-            tracks.append({
-                'start': stub.pad_pos,
-                'end': stub.corner_pos,
-                'width': _w3[0],
-                'layer': stub.layer,
-                'net_id': stub.net_id
-            })
+        legs = _stub_legs(stub)
+        for (a, b), w in zip(legs, _leg_w.get(id(stub), [track_width] * len(legs))):
+            tracks.append({'start': a, 'end': b, 'width': w, 'layer': stub.layer,
+                           'net_id': stub.net_id})
 
-        # Segment 2: 45 degree from corner to end
-        dx2 = abs(stub.stub_end[0] - stub.corner_pos[0])
-        dy2 = abs(stub.stub_end[1] - stub.corner_pos[1])
-        if dx2 > POSITION_TOLERANCE or dy2 > POSITION_TOLERANCE:
-            tracks.append({
-                'start': stub.corner_pos,
-                'end': stub.stub_end,
-                'width': _w3[1],
-                'layer': stub.layer,
-                'net_id': stub.net_id
-            })
-
-        # Segment 3 (#1332): close a corner-graze contact into the same-net
-        # pad the stub ends on.
-        if stub.join_end is not None:
-            tracks.append({
-                'start': stub.stub_end,
-                'end': stub.join_end,
-                'width': _w3[2],
-                'layer': stub.layer,
-                'net_id': stub.net_id
-            })
-
-    print(f"  Generated {len(tracks)} track segments ({len(stubs)} stubs x 2 segments)")
+    print(f"  Generated {len(tracks)} track segments ({len(stubs)} stubs)")
 
     # The tips the route step launches from that are off the routing grid (a
     # stub ending on a same-net pad has none). autoroute routes a fine-pitch
@@ -3657,22 +3545,20 @@ def _generate_qfn_fanout_all(footprint: Footprint,
                   f"{grid_step:g} mm grid: "
                   + ', '.join(LAST_STUB_REPORT['off_grid_ends'][:12]))
 
-    # Fine-pitch escape warning (issue #97): the corner stubs reach a full
-    # 45 deg fan, so the tightest adjacent pair sits about pitch/sqrt(2) apart
-    # (inner stubs diverge wider, issue #200). At common defaults (clearance
-    # 0.25) the router cannot launch from or pass between these stubs and every
-    # net fails with 'no rippable blockers found'. Tell the user the workable
-    # parameters up front instead. (pitch/sqrt2 is the conservative lower bound.)
-    if layout.pad_pitch and layout.pad_pitch < 0.8:
-        lateral = layout.pad_pitch / math.sqrt(2)
-        # Escape at the stub's own width: route_track/2 + clearance +
-        # stub_track/2 must fit in `lateral`.
-        max_clear = lateral - track_width
-        # One 0.05 grid step of margin for quantization, rounded down to 0.05,
-        # capped at 0.15 (the combination verified to escape 0.5 mm LQFP fans).
-        suggest_clear = min(max(0.05, int((max_clear - 0.05) / 0.05) * 0.05), 0.15)
-        print(f"  NOTE: {layout.pad_pitch:.2f} mm pitch keeps adjacent fan stubs only "
-              f"{lateral:.3f} mm apart (pitch/sqrt2).")
+    # Fine-pitch escape warning (issue #97): two stubs run a pitch apart, as
+    # their pins do. Where the pitch leaves the default clearance (0.25) no room
+    # beside a track, the router cannot launch from or pass between these stubs
+    # and every net fails with 'no rippable blockers found'. Tell the user the
+    # workable parameters up front instead.
+    # Escape at the stub's own width: route_track/2 + clearance + stub_track/2
+    # must fit in the pitch, one 0.05 grid step of margin for quantization.
+    max_clear = layout.pad_pitch - track_width
+    if layout.pad_pitch and max_clear - 0.05 < 0.25 - 1e-9:
+        # Rounded down to 0.05, capped at 0.15 (the combination verified to
+        # escape 0.5 mm LQFP fans).
+        suggest_clear = min(max(0.05, int((max_clear - 0.05) / 0.05 + 1e-6) * 0.05), 0.15)
+        print(f"  NOTE: {layout.pad_pitch:.2f} mm pitch keeps adjacent stubs only "
+              f"{layout.pad_pitch:.2f} mm apart.")
         print(f"  Routing these nets needs clearance below {max_clear:.2f} mm (with "
               f"{track_width:.2f} mm track) plus grid-quantization margin; the "
               f"default 0.25 clearance / 0.1 grid will fail to escape.")
@@ -3743,21 +3629,22 @@ def main():
                                           '--track-width is an alias)')
     import routing_defaults as defaults
     parser.add_argument('--extension', type=float, default=defaults.QFN_EXTENSION,
-                        help=f'Extension past pad edge before bend (mm, default {defaults.QFN_EXTENSION})')
+                        help=f"How far past the pad's edge the straight escape runs before a "
+                             f'stub may turn (mm, default {defaults.QFN_EXTENSION})')
     parser.add_argument('--clearance', type=float, default=None,
                         help='Min clearance to other-net copper (mm); stubs that '
-                             'would graze it are shortened, or escalated to a lower '
+                             'would graze it are cut back, or escalated to a lower '
                              'clearance when --escalation allows (#1328). Default: '
                              "the board's Default net-class clearance (else "
                              f'{defaults.QFN_CLEARANCE}), capped by --clearance-ceiling')
     parser.add_argument('--nets', '-n', nargs='*',
                         help='Net patterns to include')
     parser.add_argument('--grid-step', type=float, default=defaults.GRID_STEP,
-                        help='Routing grid step in mm (default: 0.1). Fanned stub ends are '
-                             'snapped to this grid so the router gets on-grid terminals (issue '
+                        help='Routing grid step in mm (default: 0.1). Fanned stubs end on '
+                             'this grid so the router gets on-grid terminals (issue '
                              '#149); MATCH the --grid-step you pass to route.py.')
     parser.add_argument('--escape-method', choices=['stub', 'underpad'], default='stub',
-                        help="'stub' (default) = surface 45-degree fan; 'underpad' = drop a "
+                        help="'stub' (default) = surface stubs; 'underpad' = drop a "
                              "through-via just past each pad and escape on an inner layer "
                              "(issue #164), for crowded fine-pitch edges where the surface is full. "
                              "With --nets either method via-drops the interior pads the filter "
@@ -4061,8 +3948,8 @@ def main():
 
     # Structured summary + post-fanout DRC so downstream tooling (plan-pcb-routing
     # skill, stress harness) can detect when the escape left sub-clearance grazes
-    # behind even though every pad escaped -- e.g. the 45-degree escape stubs of two
-    # adjacent pads of a 0.4mm-pitch diff pair clipping at the wrist (issue #179).
+    # behind even though every pad escaped -- e.g. the escape stubs of two adjacent
+    # pads of a 0.4mm-pitch diff pair closer than the clearance (issue #179).
     # The planner uses drc_grazes to retry the fanout with a thinner --width (and,
     # for the underpad method, a smaller via) toward the fab floor until it's clean.
     # Mirrors bga_fanout (#130/#122). Best-effort: a DRC hiccup must never fail the

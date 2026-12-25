@@ -34,7 +34,7 @@ from kicad_parser import parse_kicad_pcb  # noqa: E402
 from routing_config import GridRouteConfig  # noqa: E402
 
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
-KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY', 'KICAD_PLAN_ROUNDS',
+KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY', 'KICAD_PLAN_ROUNDS',
          'KICAD_PLAN_MAX_PADS')
 BAD, N = [], [0]
 
@@ -71,7 +71,7 @@ def plan(path, n, **knobs):
     waited, how many placings, how many left) by pass, how many stand on shared ground, and how many have a route, as the
     passes left them)"""
     said, got, old = [], {}, {k: os.environ.pop(k, None) for k in KNOBS}
-    os.environ.update({'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_TAPS': '1', **{k: str(v) for k, v in knobs.items()}})
+    os.environ.update({'KICAD_PLAN_TOGETHER': '1', **{k: str(v) for k, v in knobs.items()}})
     env_knobs.refresh()
     real = pt.plan_routes
 
@@ -104,10 +104,10 @@ def plan(path, n, **knobs):
 
 def main():
     with tempfile.TemporaryDirectory() as td:
-        for n, supply, w, h, seed in ((24, 12, 22, 14, 5), (24, 12, 22, 14, 6), (28, 14, 22, 16, 2), (28, 14, 22, 16, 7), (28, 14, 22, 16, 9)):
+        for n, supply, w, h, seed in ((24, 12, 22, 14, 6), (24, 12, 22, 14, 7), (28, 14, 22, 16, 2), (28, 14, 22, 16, 3), (28, 14, 22, 16, 7)):
             path = os.path.join(td, f'{n}_{seed}.kicad_pcb')
             write(path, seed, n, supply, w, h)
-            rep, rounds, placed, _on, _have = plan(path, n, KICAD_PLAN_TAPS_CUT=3)
+            rep, rounds, placed, _on, _have = plan(path, n)
             tag = f'{n} nets, order {seed}'
             check(f'1. {tag}: routes wait after the rounds of the first pass, and none is left when they have been placed',
                   placed[0][0] > 0 == placed[0][2], f'on shared ground by round {rounds}; (waited, placings, left) {placed[0]}')

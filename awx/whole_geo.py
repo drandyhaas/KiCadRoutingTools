@@ -42,7 +42,6 @@ import route_layers
 import corridor as _cor
 import braid as bd
 import pairs as _pairs
-import board_rules
 
 # every length below is in the design rules' own units: track, clearance, via size, a via's room, the lane pitch
 P_MIN = bd.LANE_MIN
@@ -280,30 +279,16 @@ _CU = lambda p_: bool(p_.drill and p_.drill > 0) or any(L in p_.layers for L in 
 ISLAND = whole_ctx.part_islands(ctx, skip=(SRC_REF, *Fr.dests), split=lambda ref: len(
     [p_ for p_ in ctx.pcb.footprints[ref].pads if _CU(p_)]) == 2 and _cor.pads_across(
     _SPINES, [(p_.global_x, p_.global_y) for p_ in ctx.pcb.footprints[ref].pads if _CU(p_)]))
-for ref, fp in ctx.pcb.footprints.items():
-    if ref in (SRC_REF, *Fr.dests):
-        continue
-    for i_, p in enumerate(fp.pads):
-        drilled = bool(p.drill and p.drill > 0)
-        if p.pad_type == 'np_thru_hole':
-            hx = hy = (p.drill or 0) / 2; Ls = ALL()
-        else:
-            # (a tilted pad by the box round its copper turned -- pairs.pad_extent: its own (hx x hy) on the board's
-            # axes left a 0402 turned 45 degrees up to 0.09 mm short of its copper)
-            hx, hy = _pairs.pad_extent(p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p), _pairs.pad_corner_radius(p))
-            Ls = ALL() if drilled else {F(L) for L in LNAME if L in p.layers}
-        # (grown by what the router keeps a track off it past the clearance -- its own clearance, a hole's wall with no
-        # copper: board_rules.pad_off -- held at the clearance alone, a lane the geometry laid there the router refused)
-        more_ = board_rules.pad_off(ctx.pcb, p, CL)
-        hx, hy = hx + more_, hy + more_
-        if Ls and BX0 < p.global_x < BX1 and BY0 < p.global_y < BY1:
-            # (a round pad or hole: the cross that covers it, not its box's square -- corridor.round_cover)
-            ISL.setdefault((ISLAND[(ref, i_)], frozenset(Ls)), []).extend(
-                _cor.round_cover(p.global_x, p.global_y, hx, hy)
-                if (p.pad_type == 'np_thru_hole' or p.shape == 'circle') and abs(hx - hy) < 1e-9 else
-                [(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)])
+import round_room
+import whole_passages as _wp
+_pads = round_room.Beside(ctx.pcb, LNAME, TW, CL, 0.0, 0.0, skip={SRC_REF, *Fr.dests}, segments=(), vias=())
+for who_, on_, at_, lo_, hi_ in zip(_pads.pads, _pads.on, _pads.at.tolist(), *(b_.tolist() for b_ in _pads.boxes())):
+    if BX0 < at_[0] < BX1 and BY0 < at_[1] < BY1:
+        # (a round pad or hole: the cross that covers it, not its box's square -- corridor.round_cover)
+        ISL.setdefault((ISLAND[who_], frozenset(F(L) for L, y_ in zip(LNAME, on_) if y_)), []).extend(
+            _cor.round_cover(*at_[:2], (hi_[0] - lo_[0]) / 2, (hi_[1] - lo_[1]) / 2) if at_[6] > max(at_[2:4]) - 1e-9 else [(*lo_, *hi_)])
 # ...and the board's KEEP-OUT areas -- the rule areas with tracks not allowed and the mask artwork, no copper but no
-# lane's way on their layers -- each an island on those layers, in the pieces the census cuts it into
+# lane's way on their layers -- each an island on those layers, in the pieces a lane goes round
 # (whole_passages.keepout_pieces), grown from the copper clearance to the area's own where it has one
 # (plan_audit.keepout_clearances: the bar the router and the audit hold a lane to there). Unknown here, a logo in the
 # mask a millimetre in front of an array's face was open board to this layout: four lanes of the face's layer were
@@ -311,9 +296,8 @@ for ref, fp in ctx.pcb.footprints.items():
 # the array and the logo, or round the logo's far corner -- and two lanes the plan keeps apart stood across each
 # other, which no round of it mends: a pitch finding two rounds running, and the lane left open
 import plan_audit as _pa_ko
-import whole_passages as _wp_ko
 _koc = _pa_ko.keepout_clearances(ctx.pcb, LNAME)
-for i_, lab_, la_, bxs_ in _wp_ko.keepout_pieces(ctx.pcb, LNAME, P_MIN):
+for i_, lab_, la_, bxs_ in _wp.keepout_pieces(ctx.pcb, LNAME, P_MIN):
     d_ = (_koc[i_] - CL) if _koc[i_] is not None else 0.0
     bxs_ = [(min(x0_ - d_, (x0_ + x1_) / 2), min(y0_ - d_, (y0_ + y1_) / 2),
              max(x1_ + d_, (x0_ + x1_) / 2), max(y1_ + d_, (y0_ + y1_) / 2)) for x0_, y0_, x1_, y1_ in bxs_]
@@ -370,22 +354,9 @@ def stub_pieces(reach, lanes=False):
     the pages' copper only (a piece on an inner layer is a via's, on both pages)"""
     out = []
     for s_ in ctx.base_segments:
-        inner = s_.layer not in OUTER
-        if inner and lanes:
-            continue
-        own_ = NET_LANE.get(s_.net_id)
-        for (ax, ay), (bx_, by_) in (((s_.start_x, s_.start_y), (s_.end_x, s_.end_y)), ((s_.end_x, s_.end_y), (s_.start_x, s_.start_y))):
-            near = any(min(abs(ax - b[0]), abs(ax - b[2])) < reach and b[1] - reach <= ay <= b[3] + reach or
-                       min(abs(ay - b[1]), abs(ay - b[3])) < reach and b[0] - reach <= ax <= b[2] + reach for b in BOX)
-            if not near:
-                continue
-            L_ = math.hypot(bx_ - ax, by_ - ay)
-            f_ = min(1.0, reach / L_) if L_ > 1e-9 else 0.0
-            cx, cy = ax + (bx_ - ax) * f_, ay + (by_ - ay) * f_
-            r = s_.width / 2
-            out.append((min(ax, cx) - r, min(ay, cy) - r, max(ax, cx) + r, max(ay, cy) + r,
-                        ALL() if inner else {F(s_.layer)},
-                        'stub ' + (own_ or whole_ctx.copper_name(ctx, s_)), own_))
+        own_, inner = NET_LANE.get(s_.net_id), s_.layer not in OUTER
+        for a_, b_ in _wp.ends_on(s_, BOX, reach) if not (inner and lanes) else ():
+            out.append((*_wp.around(a_, b_, s_.width), ALL() if inner else {F(s_.layer)}, 'stub ' + (own_ or whole_ctx.copper_name(ctx, s_)), own_))
     return out
 
 
@@ -396,29 +367,20 @@ FIELD_MARGIN = 5.0          # the FIELD the lanes cross: the arrays' boxes and t
 VSTUB = stub_pieces(REACH) + VIA_ONLY        # (x0, y0, x1, y1, {layer}, label, owner)
 LSTUB = stub_pieces(TW + CL, lanes=True)
 # base VIAS near the box lines (a stub ending in a via: SDQM1's berth) -- discs on both layers
+fx0_, fy0_ = min(b[0] for b in BOX) - FIELD_MARGIN, min(b[1] for b in BOX) - FIELD_MARGIN
+fx1_, fy1_ = max(b[2] for b in BOX) + FIELD_MARGIN, max(b[3] for b in BOX) + FIELD_MARGIN
 for v_ in ctx.base_vias:
-    own_ = NET_LANE.get(v_.net_id)
-    if any(b[0] - REACH <= v_.x <= b[2] + REACH and b[1] - REACH <= v_.y <= b[3] + REACH for b in BOX):
-        # (its reach for a lane: the router's ring about the grid point it rounds to -- pairs.svia_reach)
-        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), whole_ctx.joint_via_island(ctx, v_)
-                      or 'svia ' + (own_ or whole_ctx.copper_name(ctx, v_)), own_))
-    elif v_.net_id not in NET_LANE and whole_ctx.joint_via_island(ctx, v_):
-        # ...and every via of ANOTHER negotiated BUS, wherever it stands: an island of its own whose side the loop
-        # may flip (whole_ctx.joint_via_island) -- beyond the field it was no island at all, and a lane laid through
-        # it was found only by the audit, which no cut answers
-        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), whole_ctx.joint_via_island(ctx, v_), None))
-    elif v_.net_id not in NET_LANE and (min(b[0] for b in BOX) - FIELD_MARGIN <= v_.x <= max(b[2] for b in BOX)
-                                        + FIELD_MARGIN and min(b[1] for b in BOX) - FIELD_MARGIN <= v_.y
-                                        <= max(b[3] for b in BOX) + FIELD_MARGIN):
-        # ...and every OTHER net's via in the FIELD the lanes cross, away from the boxes: a bus an earlier step routed
-        # drops its lanes there (sdi_mipi_conv's DDR3 bus, south of U11, where the SDI lanes pass on the plane layers:
-        # the audit found one lane 0.007 short of such a via round after round, a static no cut answers, and the
-        # geometry had never seen it) -- a disc on every layer, the router's ring about it, as a stub's via
-        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), 'svia ' + ctx.net_key(ctx.pcb.nets[v_.net_id].name)
-                      if v_.net_id in ctx.pcb.nets else 'svia', None))
+    # ...and every via of ANOTHER negotiated BUS, wherever it stands: an island of its own whose side the loop
+    # may flip (whole_ctx.joint_via_island) -- beyond the field it was no island at all, and a lane laid through
+    # it was found only by the audit, which no cut answers
+    # ...and every OTHER net's via in the FIELD the lanes cross, away from the boxes: a bus an earlier step routed
+    # drops its lanes there (another bus's lanes south of a connector, where this one's pass on the plane layers:
+    # the audit found one lane 0.007 short of such a via round after round, a static no cut answers, and the
+    # geometry had never seen it)
+    own_, isl_ = NET_LANE.get(v_.net_id), whole_ctx.joint_via_island(ctx, v_)
+    if any(b[0] - REACH <= v_.x <= b[2] + REACH and b[1] - REACH <= v_.y <= b[3] + REACH for b in BOX) or \
+            own_ is None and (isl_ or fx0_ <= v_.x <= fx1_ and fy0_ <= v_.y <= fy1_):
+        VSTUB.append((*_wp.via_box(ctx, v_), ALL(), isl_ or 'svia ' + (own_ or whole_ctx.copper_name(ctx, v_)), own_))
 # ...and every OTHER net's TRACK in the FIELD, on a routing layer: an earlier step's lane (a bus routed before this
 # one) runs there as its vias stand -- each track in pieces of FIELD_PIECE, each piece a static a lane on its layer
 # goes round, the pieces of one net's copper one wall with its vias (the row below: one side for a lane). Seen by the
@@ -426,26 +388,15 @@ for v_ in ctx.base_vias:
 # across its turn into its via -- static every round, laid open -- where a way past the far side of the via was free
 FIELD_PIECE = 0.5
 STRK = []
-fx0_, fy0_ = min(b[0] for b in BOX) - FIELD_MARGIN, min(b[1] for b in BOX) - FIELD_MARGIN
-fx1_, fy1_ = max(b[2] for b in BOX) + FIELD_MARGIN, max(b[3] for b in BOX) + FIELD_MARGIN
 for s_ in ctx.base_segments:
     if s_.net_id in NET_LANE or s_.layer not in LNAME:
         continue
-    L_ = math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y)
-    k_ = max(1, int(math.ceil(L_ / FIELD_PIECE)))
-    r_ = s_.width / 2
-    lab_ = 'strk ' + whole_ctx.copper_name(ctx, s_)
-    for i_ in range(k_):
-        ax_ = s_.start_x + (s_.end_x - s_.start_x) * i_ / k_
-        ay_ = s_.start_y + (s_.end_y - s_.start_y) * i_ / k_
-        bx_ = s_.start_x + (s_.end_x - s_.start_x) * (i_ + 1) / k_
-        by_ = s_.start_y + (s_.end_y - s_.start_y) * (i_ + 1) / k_
-        pb_ = (min(ax_, bx_) - r_, min(ay_, by_) - r_, max(ax_, bx_) + r_, max(ay_, by_) + r_)
-        if pb_[2] < fx0_ or pb_[0] > fx1_ or pb_[3] < fy0_ or pb_[1] > fy1_:
-            continue
-        if any(pb_[0] >= b[0] and pb_[2] <= b[2] and pb_[1] >= b[1] and pb_[3] <= b[3] for b in BOX):
-            continue                        # (inside an array's box: no lane goes there)
-        STRK.append(pb_ + ({F(s_.layer)}, lab_, None))
+    for a_, b_ in _wp.in_pieces(s_, FIELD_PIECE):
+        pb_ = _wp.around(a_, b_, s_.width)
+        # (inside an array's box: no lane goes there)
+        if pb_[2] >= fx0_ and pb_[0] <= fx1_ and pb_[3] >= fy0_ and pb_[1] <= fy1_ and \
+                not any(pb_[0] >= b[0] and pb_[2] <= b[2] and pb_[1] >= b[1] and pb_[3] <= b[3] for b in BOX):
+            STRK.append(pb_ + ({F(s_.layer)}, 'strk ' + whole_ctx.copper_name(ctx, s_), None))
 # ... and the LANES keep off the stub copper within a clearance block of the line, and off the stub vias
 for st_ in LSTUB + [v for v in VSTUB if v[5].startswith('svia ')] + STRK:
     STATIC.append(st_)

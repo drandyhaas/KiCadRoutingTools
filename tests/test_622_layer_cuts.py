@@ -148,7 +148,7 @@ def main():
             ctx_ = types.SimpleNamespace(cfg=types.SimpleNamespace(track_width=0.15, clearance=0.1, grid_step=0.025,
                                                                    layers=lays4),
                                          pcb=types.SimpleNamespace(footprints={}, nets={}, board_info=types.SimpleNamespace(
-                                             keepouts=bi.keepouts[:1])), pairs={},
+                                             keepouts=bi.keepouts[:1], board_bounds=None)), pairs={},
                                          base_segments=[], base_vias=[], byname={'SYN08': (1, None)})
             cor_ = types.SimpleNamespace(members=['SYN08'], virtual_of=lambda names: [
                 ((12.0, 12.0), (25.0, 12.0), 'In2.Cu'), ((12.0, 18.0), (25.0, 18.0), 'F.Cu')])

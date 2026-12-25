@@ -14,6 +14,8 @@
    stand on one layer, between the parts or inside a lattice, on whatever layers they run; none of one bus, none that part, none of the lanes no bus's solve lays, none
    that has to leave its layer for a lane of its own bus; and
    the source array carries them in its state.
+8. WHAT THE OTHER BUS'S LANES COST A LANE AT THE LEAST (Choice's `least`) is read of all its ways at once: never more than a way is found to cost once it is asked, the
+   same way found as with every way asked by itself, and hardly any asked; the table is made once a few have been (Choice.ASKS).
 """
 import os
 import sys
@@ -286,6 +288,47 @@ kept = FL.state(R)
 R.kept_apart = frozenset()
 FL.restore(R, kept)
 check('7. ...the source array takes them along in its state', R.kept_apart == {'a'}, R.kept_apart)
+
+# ---- 8
+def least(self, L, met):
+    """Passing.least on straight ways"""
+    out = np.zeros((len(self.p), len(self.q)))
+    for _j, line, w in met:
+        for a, p in enumerate(self.p):
+            hit = OB.across(np.repeat([p], len(self.q), 0).astype(float), np.array(self.q, float), line).any(1)
+            out[a] += np.where(hit, np.broadcast_to(w, out.shape)[a], 0.0)
+    return out
+
+
+got, high = [], []
+OS.Choice.ASKS, asks = 2, OS.Choice.ASKS
+for layers_of, free, short, pen, p_b in ((None, True, False, True, 1.0), (one, True, False, True, 1.0), (one, False, False, True, 5.0), (one, True, True, True, 9.0), (None, False, False, False, 3.0)):
+    found = []
+    for bound in (False, True):
+        Q = two(8.0, only=layers_of, free=free, short=short)
+        for g in Q.gap_of.values():
+            # (every place of the two edges a lane's: some of the ways meet the other lane and some do not)
+            g.front = lambda lane, f=g.front: [{L: np.where(v >= OS.NONE, 0.37 * np.arange(len(v)) % 1.1, v) for L, v in e.items()} for e in f(lane)] if lane.key == 'a' else f(lane)
+            if bound:
+                g.passing.least = types.MethodType(least, g.passing)
+        Q.pen, Q.cu, Q.off_grid, Q.pres, Q.p['b'] = pen, {}, {}, 2.5, p_b
+        Q.set_('b', Q.ask('b'))
+        asked, was = [], Q.gap_of['a'].passes
+        Q.gap_of['a'].passes = lambda L, a, b, *r: (asked.append((L, a, b)), was(L, a, b, *r))[1]
+        if bound:
+            g = Q.gap_of['a']
+            for L in ('F', 'B'):
+                n = np.ones(g.run[L].shape, bool) if free else np.zeros(g.run[L].shape, bool)
+                low = Q.at_least('a')(L, n, g.dive[0])
+                high += [(L, a, b) for a in range(0, n.shape[0], 5) for b in range(0, n.shape[1], 5)
+                         if low[a, b] > Q.meeting('a', (L, g.passing.way(L, a, b), (g.dive[0] if free else None, short))) + 1e-9]
+        w = Q.ask('a')
+        found.append((round(w[0], 9), w[1], w[4], len(asked)))
+    got.append(found)
+OS.Choice.ASKS = asks
+check('8. what a lane pays for the other bus\'s at the least is never more than the way costs once asked', not high, high[:4])
+check('8. ...the same way is found, at the same price', all(x[:3] == y[:3] for x, y in got), got)
+check('8. ...and hardly one of the ways asked before is asked', sum(y[3] for _x, y in got) * 5 < sum(x[3] for x, _y in got), [(x[3], y[3]) for x, y in got])
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

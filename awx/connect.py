@@ -750,15 +750,16 @@ def _cross_slides(poly, a_layer, b_layer, keep):
                 [(a_layer, before), (b_layer, after)]
 
 
-def _virtual_via_cells(virtual, cfg, v_track):
-    """(N, 2) grid cells a via may not stand on beside the reserved lines `virtual`: within the via ring a track of
-    width `v_track` keeps from a via (pairs.via_ring), on every layer -- a via's barrel is"""
+# (a reserved line, the ring round it and the grid) -> _line_cells: every lane of a lay asks the lines of the lanes after it
+_LINE_CELLS = {}
+
+
+def _line_cells(p, q, R, g):
+    """the grid cells nearer the line p-q than R: (the first cell of its box, x and y, which of the box's cells they are)"""
     import numpy as np
-    import pairs as _pairs_v
-    g = cfg.grid_step
-    R = _pairs_v.via_ring(cfg) + (v_track - cfg.track_width) / 2
-    out = []
-    for (p, q, _L) in virtual:
+    key = (float(p[0]), float(p[1]), float(q[0]), float(q[1]), R, g)
+    got = _LINE_CELLS.get(key)
+    if got is None:
         x0, x1 = min(p[0], q[0]) - R, max(p[0], q[0]) + R
         y0, y1 = min(p[1], q[1]) - R, max(p[1], q[1]) + R
         gx = np.arange(int(math.floor(x0 / g)), int(math.ceil(x1 / g)) + 1)
@@ -768,18 +769,30 @@ def _virtual_via_cells(virtual, cfg, v_track):
         L2 = dx * dx + dy * dy
         t = np.clip(((X - p[0]) * dx + (Y - p[1]) * dy) / L2, 0.0, 1.0) if L2 > 1e-12 else np.zeros_like(X)
         d = np.hypot(p[0] + t * dx - X, p[1] + t * dy - Y)
-        ii, jj = np.nonzero(d < R - 1e-9)
-        if len(ii):
-            out.append(np.stack([gx[ii], gy[jj]], axis=1))
-    if not out:
+        if len(_LINE_CELLS) > 50000:        # (a few kB each)
+            _LINE_CELLS.clear()
+        got = _LINE_CELLS[key] = (int(gx[0]), int(gy[0]), d < R - 1e-9)
+    return got
+
+
+def _virtual_via_cells(virtual, cfg, v_track):
+    """(N, 2) grid cells a via may not stand on beside the reserved lines `virtual`: within the via ring a track of
+    width `v_track` keeps from a via (pairs.via_ring), on every layer -- a via's barrel is. Each cell once, in the order
+    of the rows, by x and then y. A line's cells are worked out once (_line_cells) and all the lines' laid on one map of
+    their box: worked out again for every lane and sorted together, they were a minute of the lay of 113 lanes"""
+    import numpy as np
+    import pairs as _pairs_v
+    g = cfg.grid_step
+    R = _pairs_v.via_ring(cfg) + (v_track - cfg.track_width) / 2
+    got = [_line_cells(p, q, R, g) for (p, q, _L) in virtual]
+    if not got:
         return np.empty((0, 2), dtype=np.int32)
-    # (each cell once, in np.unique's own order of the rows -- by one number a cell: sorted as rows they were a third
-    # of a lane's lay)
-    a = np.concatenate(out).astype(np.int64)
-    x0, y0 = int(a[:, 0].min()), int(a[:, 1].min())
-    span = int(a[:, 1].max()) - y0 + 1
-    key = np.unique((a[:, 0] - x0) * span + (a[:, 1] - y0))
-    return np.stack([key // span + x0, key % span + y0], axis=1).astype(np.int32)
+    x0, y0 = min(x for x, _y, _m in got), min(y for _x, y, _m in got)
+    taken = np.zeros((max(x + m.shape[0] for x, _y, m in got) - x0, max(y + m.shape[1] for _x, y, m in got) - y0), bool)
+    for x, y, m in got:
+        taken[x - x0:x - x0 + m.shape[0], y - y0:y - y0 + m.shape[1]] |= m
+    ii, jj = np.nonzero(taken)
+    return np.stack([ii + x0, jj + y0], axis=1).astype(np.int32)
 
 
 def _h2h(cfg):

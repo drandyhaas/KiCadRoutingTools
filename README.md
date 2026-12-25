@@ -222,7 +222,8 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 
 ```bash
 # Route the whole board: planes, buses (experimental, with --bus-step), fanouts, decap
-# clearance, diff pairs and route passes, chosen from the board's own rules, footprints and nets
+# clearance, diff pairs and the rest of the nets, planned together before one is laid;
+# all chosen from the board's own rules, footprints and nets
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -231,7 +232,8 @@ python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb --dry-run
 
 Every step it ran, with its log and board, is in `routed.kicad_pcb.autoroute/`
 (`plan.json` there records the chain and each pass's grade), and its last line,
-`AUTOROUTE_SUMMARY`, names the shipped step with its open nets and DRC. See
+`AUTOROUTE_SUMMARY`, names the shipped step with its open nets and DRC, and says
+of a net no order of routing can close what walls it in. See
 [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy). The
 plugin's **Auto › Autorouter** tab runs the same script on the open board.
 
@@ -687,11 +689,10 @@ python3 py_router/check_pads.py kicad_files/board.kicad_pcb                 # wh
 python3 py_router/check_pads.py kicad_files/board.kicad_pcb --component U23 # one footprint
 python3 py_router/check_pads.py kicad_files/board.kicad_pcb --cross-footprint  # also across parts
 
-# Flag long non-orthonormal tracks. An on-grid router emits only 0/45/90-degree
-# segments; the only legitimate non-orthonormal segment is a short (<=1 grid cell)
-# terminal connector to an off-grid pad/ball. Anything longer is a routing defect
-# (it can cut diagonally across foreign copper). qfn_fanout escape stubs are
-# excluded automatically; bga_fanout's short stub-end jogs clear the 0.25mm default.
+# Tracks longer than a grid step that run at no multiple of 45 degrees: joined, not
+# routed, and no DRC names them. The one piece that may is the last bit from the grid
+# to the middle of an off-grid pad, shorter than a step. autoroute.py counts them on
+# the board it ships. --baseline leaves out the tracks the input came with.
 python3 py_tools/check_orthonormal.py kicad_files/output.kicad_pcb
 
 # Copper hygiene (read-only): dangling stubs, same-net soft joints, redundant
@@ -981,6 +982,7 @@ One-line summaries below (all of these modules live in `py_router/`); the
 | `keep_away.py` | Pairwise keep-away between net groups (#1146): the per-net band cost and the in-band report; the design brief's `keep_away` rules, read for the router and the placement grade alike (#1253) |
 | `bresenham_utils.py` | Bresenham line-walking utilities for grid-based segment operations |
 | `geometry_utils.py` | Shared geometry calculations (point-to-segment distance, segment intersection, UnionFind) |
+| `eight_ways.py` | A track between any two points in the eight directions: a diagonal run and a straight one, in either order; a hair aside as a jog in the middle of the step |
 | `routing_constants.py` | Shared constants (default layer stack, power net patterns, tolerances) |
 | `terminal_colors.py` | ANSI color codes for terminal output |
 
@@ -1062,7 +1064,7 @@ Key functions in `py_tools/analyze_power_paths.py` (used by `/analyze-power-nets
 | `memory_debug.py` | Memory usage statistics and debugging |
 | `route_render.py` | PNG still of a board from its geometry: the frame every picture and movie is drawn on |
 | `route_trace.py` | With `KICAD_ROUTE_TRACE=1`, records each track and via as the router lays, rips and restores it (`<output>_routetrace.json`), for `route_movie.py` |
-| `route_movie.py` | Movie of a routing run, step by step |
+| `route_movie.py` | Movie of a routing run, or an Autorouter's, step by step |
 
 ## Performance
 

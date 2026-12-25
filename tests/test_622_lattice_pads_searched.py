@@ -31,6 +31,8 @@ track and that via stand in the lanes' way as theirs stand in its. On small made
 15. the pads of a net no pour joins (OS.Tie) hang on each other: one goes out toward the net's pads elsewhere, the others end on what stands of it, a bare pad with no
     via among it; none goes out where the net has no pad elsewhere; one that finds no way to the rest goes out itself and pays for the join left to the later steps;
     a pad of another part has its one via and its way on hangs like a ball.
+16. a ball that ended on a neighbour's via is laid again when that via has moved away.
+17. a ball that is to have a via of its own (the lanes shut it in where it went out on its own layer) does not keep that way when the search goes on.
 """
 import os
 import sys
@@ -406,7 +408,7 @@ for name, own in (('walled', False), ('open', True), ('left', False)):
         pts = [S.xy(int(c)) for c in S.edge]
         to = lambda t: np.array([0.5 * float(np.hypot(p[0] - t[0], p[1] - t[1])) if p[1] == 0 else OS.SHUT for p in pts])         # noqa: E731,B023
         end, zero = ([(5.0, -2.0), (6.0, -2.0)], (6.0, -2.0)), (np.zeros(len(pts)), np.zeros(len(pts)))
-        goal = OS.Goal('F', to((5.0, -2.0)) if own else np.full(len(pts), OS.SHUT), zero, g, lambda e, t=(5.0, -2.0), pts=pts: [pts[e], t], end,
+        goal = OS.Goal('F', to((5.0, -2.0)) if own else np.full(len(pts), OS.SHUT), zero, g, lambda e, L=None, pts=pts, end=end: [pts[e], (5.0, -2.0) if L is None else end[1]], end,
                        float(to(end[1]).min()) + (3.0 if name == 'left' else 20.0), cast(U), low={'B': (to(end[1]), zero)})
         S.agents = [OS.Agent('H', 7, S, [], flat=True, start=[(5 * 11 + 1, 0.0, [], [])], serves=('H',), goal=goal, walk=S.place(7))]
         s = OS.Search([S, T, U], ls, gap, ['L'], log=mute)
@@ -872,6 +874,37 @@ check('15. ...and with a way between them the ball has none: the pad\'s one', ok
 s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
 check('15. a pad of another part: its via, and from there on to the ball', ok and apart(s) and s.way['C'][2] is not None and s.way['A'][2] is None and even(s)
       and (s.way['onC'][8] == 'A') != (s.way['A'][3] in ('C', 'onC')), s.way)
+
+# (the first rounds lay each party again by itself: the pad's via moves to its other place, and the ball that ended on it keeps its way)
+s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
+at = s.way['C'][2]
+way = s.others['C'].ways
+i = next(i for i, w in enumerate(way) if w[2] is not None and w[2] != at)
+s.off('onC')
+s.off('A')
+s.set_('A', (0.0, [], None, 'C', [(0, 3 * 11 + 5), (0, at)], None, ()))
+s.off('C')
+s.set_('C', (way[i][0], (), way[i][2], None, None, None, i))
+stale = s.adrift('A')
+ok = s.turns(lim=100)
+check('16. a ball whose neighbour\'s via moved away from under it is laid again, not kept on copper that is not there', stale and ok and not any(s.adrift(k) for k in s.way) and apart(s)
+      and (s.way['A'][2] is not None or s.meets_at(s.others['A'].side, s.way['A'][3], s.way['A'][4][-1])), (stale, ok, s.way))
+
+# ---- 17: balls the lanes of a lay before shut in where they went out on their own layer
+s, ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+before, told = s.way['A'], s.handed_on()
+s, _ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+s.others['A'].flat = s.others['B'].flat = False
+s.better = lambda only=None: None
+ok2 = s.go_on(told)
+out = [s.way[k] for k in roots(s)]
+check('17. a ball that is to have a via of its own does not keep its way out on its own layer: the search that goes on lays it again, with a via, the other on its copper',
+      ok and before[2] is None and before[3] is None and ok2 and len(out) == 1 and out[0][2] is not None and apart(s), (before, s.way))
+s, ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+told, was = s.handed_on(), {k: w[4] for k, w in s.way.items()}
+s, _ok = tied([(3, 5), (7, 5)], to=(5.0, -6.0))
+s.better = lambda only=None: None
+check('17. ...with none named every way is kept', s.go_on(told) and {k: w[4] for k, w in s.way.items()} == was, (was, s.way))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

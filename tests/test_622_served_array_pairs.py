@@ -20,7 +20,9 @@ off the two boards), up to the pair step:
 4. the pair step couples the pairs -- all but one, whose leg's ball a neighbouring ground ball's via crowds
    -- and leaves none the chain fanned out again single-ended for want of an escape;
 5. a pair the fanout cannot escape whole (a ball dropped, its copper in a violation) keeps the bus step's escapes,
-   and the fanout is run again for the rest; copper of a pair away from the array (at another array) stays.
+   and the fanout is run again for the rest; copper of a pair away from the array (at another array) stays;
+6. a pair both of whose legs the bus step joined from end to end is left out of the re-fan with all its copper, one of
+   which it joined a single leg is not.
 """
 import contextlib
 import glob
@@ -315,6 +317,30 @@ def main():
                     and any(s.net_id == z2 and abs(s.start_x - 60.0) < 1e-3 and abs(s.start_y - 80.0) < 1e-3
                             for s in pz.segments))
         check(far_kept, "a re-fanned pair's copper away from the array stays (its track and via at (61, 80))")
+
+        # 6. a pair joined whole (its pads strung together on F.Cu: only who is joined counts here)
+        ids_ = {n_.name: i for i, n_ in pcb.nets.items()}
+
+        def strung(n_):
+            ps_ = sorted(pcb.pads_by_net[ids_[n_]], key=lambda p: (p.global_x, p.global_y))
+            assert all(p.drill or 'F.Cu' in p.layers for p in ps_), n_
+            return [dict(start=(p.global_x, p.global_y), end=(q.global_x, q.global_y), width=0.1, layer='F.Cu', net_id=ids_[n_])
+                    for p, q in zip(ps_, ps_[1:])]
+        whole_ = os.path.join(work, 'bus_joined.kicad_pcb')
+        quiet(add_tracks_and_vias_to_pcb, bus, whole_, strung(pairs[0][0]) + strung(pairs[0][1]) + strung(pairs[1][0]), [])
+        shutil.copy(bus.replace('.kicad_pcb', '.kicad_pro'), whole_.replace('.kicad_pcb', '.kicad_pro'))
+        given[:] = [None]                       # (the ladder's first run drops a leg: not here)
+        ch3 = quiet(ar.Chain, whole_, os.path.join(work, 'joined'), clearance=a['clearance'])
+        os.makedirs(ch3.work, exist_ok=True)
+        ch3.drc_nets = lambda board: []
+        quiet(ar.refan_served_pairs, ch3, a, h, ref, 0.8, a['layers'], [str(c) for c in a['layer_costs']], rungs)
+        asked = set(given[1]) if len(given) > 1 else set()
+        glob_ = [{a['globs'].get(n_, n_) for n_ in pairs[k]} for k in (0, 1)]
+        check(asked and not glob_[0] & asked and glob_[1] <= asked,
+              f'a pair joined whole is left out of the re-fan, one with a single leg joined is not ({len(asked)} legs)')
+        pw = quiet(parse_kicad_pcb, ch3.cur)
+        check(all(sum(s.net_id == ids_[n_] for s in pw.segments) >= len(strung(n_)) for n_ in pairs[0]),
+              'and it keeps its copper')
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if fails:

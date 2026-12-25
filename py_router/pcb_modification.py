@@ -6,13 +6,15 @@ self-intersecting or redundant segments.
 """
 from __future__ import annotations
 
+import itertools
 import math
 import os
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from kicad_parser import PCBData, Segment, Via, is_immutable_copper
 from routing_utils import pos_key, POSITION_DECIMALS
-from geometry_utils import point_to_segment_distance, segments_intersect, via_on_layer
+import eight_ways
+from geometry_utils import off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
 from via_span import HELD_OUTSIDE_SPAN
 
 # Read once at import: both are checked inside per-segment cleanup loops (hot).
@@ -542,6 +544,10 @@ def _safe_prune_net(net_id, prunable, vias, pads, zones,
                                                 vias=vias, pads=pads, tol=tol,
                                                 keep_terminal_escapes=not aggressive,
                                                 fill_anchor=_fa)
+    if removed:
+        _, removed = _put_back_joints(anchor + kept, removed, vias, pads)
+        gone = {id(s) for s in removed}
+        kept = [s for s in prunable if id(s) not in gone]
     return kept, removed
 
 
@@ -699,8 +705,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     the gap (< a track width), so it is always tiny. Uses check_drc's exact
     soft-joint definition/tolerance so detection and repair agree. The bridge is
     only added when it clears every OTHER net's copper (it lives inside the two
-    overlapping caps, so it normally does). Returns the number of bridges added.
+    overlapping caps, so it normally does). Every connector laid here longer
+    than a grid step runs at 0, 45 or 90 degrees (clean_angles): where only a
+    line at another angle fits, none is laid. Returns the number of joints
+    closed.
     """
+    from clean_angles import clean_way, clean_way_into
     import math
     from collections import defaultdict
     from routing_constants import SOFT_JOINT_MIN_GAP
@@ -709,6 +719,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                                        _seg_foreign_via_dist, _seg_foreign_hole_dist)
     from routing_defaults import NPTH_TO_TRACK_CLEARANCE
     clr = config.clearance if clearance is None else clearance
+    step = getattr(config, 'grid_step', None) or 0.1
     # NPTH holes are graded at the higher NPTH-to-track fab floor, not the
     # routing clearance (#370 B2; mirrors the microshift's #308 term).
     #
@@ -854,6 +865,11 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             [Segment(start_x=x1, start_y=y1, end_x=x2, end_y=y2, width=w,
                      layer=layer, net_id=nid)]))
 
+    def laid(pieces, width, layer, nid):
+        return [Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1],
+                        width=width, layer=layer, net_id=nid) for p, q in pieces]
+
+    joints = 0
     new_conns = []
     for (net_id, layer), ends in dangles.items():
         used = set()
@@ -873,11 +889,18 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 cap = (wi + wj) / 2.0
                 if SOFT_JOINT_MIN_GAP < gap < cap - 1e-6:
                     w = min(wi, wj)
-                    if not (inside_flank((oi, oj), xi, yi, xj, yj, w)
-                            or clears(net_id, xi, yi, xj, yj, layer, w)):
+                    got = clean_way(
+                        (xi, yi), (xj, yj),
+                        lambda *q: (inside_flank((oi, oj), *q, w)
+                                    or clears(net_id, *q, layer, w)), step)
+                    # (else along the line of the track the ends stand in, as
+                    # that track runs: it lays no copper)
+                    if got is None and inside_flank((oi, oj), xi, yi, xj, yj, w):
+                        got = [((xi, yi), (xj, yj))]
+                    if got is None:
                         continue
-                    new_conns.append(Segment(start_x=xi, start_y=yi, end_x=xj,
-                                             end_y=yj, width=w, layer=layer, net_id=net_id))
+                    new_conns += laid(got, w, layer, net_id)
+                    joints += 1
                     used.add(i); used.add(j)
                     break
 
@@ -887,7 +910,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     # the pad, electrically credited only through other copper. Neither party
     # is a segment dangle (the via anchors its own termini; the pad has no
     # free end), so the cap-overlap pass above never sees this joint class.
-    # Firm it the soft-joint way: a short stub from via center to pad center
+    # Firm it the soft-joint way: a short stub from via center into the pad
     # (both ends deep inside own copper), same clears() gate, never moving
     # the via. Joints already served by a DIRECT stub (an existing segment
     # with one endpoint on the barrel and the other inside the pad -- every
@@ -937,13 +960,13 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 w2 = min(max(_vp_tw, _cm), p.size_x, p.size_y, 2 * vr)
                 if w2 < _cm - 1e-9:
                     continue
-                if not clears(vp_net, vx, vy, p.global_x, p.global_y,
-                              vp_layer, w2):
+                got = clean_way_into(
+                    vx, vy, p, w2, (p.global_x, p.global_y),
+                    lambda *q: clears(vp_net, *q, vp_layer, w2), step)
+                if got is None:
                     continue  # bridge would graze foreign copper: leave for DRC
-                via_pad_conns.append(Segment(
-                    start_x=vx, start_y=vy,
-                    end_x=p.global_x, end_y=p.global_y,
-                    width=w2, layer=vp_layer, net_id=vp_net))
+                via_pad_conns += laid(got, w2, vp_layer, vp_net)
+                joints += 1
 
     # Terminal corner-graze web (issue #416): a degree-1 free end whose cap
     # overlaps a same-net pad only near a CORNER joins through a sub-floor copper
@@ -1013,10 +1036,12 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             by = round(target.global_y + tlx * ssn + tly * cc, 4)
             if math.hypot(bx - ex, by - ey) < 1e-4:
                 continue
-            if not clears(s.net_id, ex, ey, bx, by, s.layer, w):
+            got = clean_way((ex, ey), (bx, by),
+                            lambda *q: clears(s.net_id, *q, s.layer, w), step)
+            if got is None:
                 continue  # connector would graze foreign copper: leave for DRC
-            web_conns.append(Segment(start_x=ex, start_y=ey, end_x=bx, end_y=by,
-                                     width=w, layer=s.layer, net_id=s.net_id))
+            web_conns += laid(got, w, s.layer, s.net_id)
+            joints += 1
             break  # one connector firms the joint; move to the next segment
 
     # Off-centre via end (#1235, #1583): a track that ends inside a same-net
@@ -1025,10 +1050,11 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
     # centre, so the pair it belongs to ships a skew the router never saw.
     # Firm it the soft-joint way, with copper inside the via's own disc only:
     # the track is cut back to where it enters the via's copper (E) and a
-    # bridge runs from E straight to the centre, at the track's width on its
+    # bridge runs from E to the centre, at the track's width on its
     # layer -- the line KiCad 10.0.4+ measures such a run on (pad entry to
     # centre), and a track ending at the centre for 10.0.3, so both read the
-    # copper's own length, which the path measure charges (`_net_track_graph`).
+    # copper's own length, which the path measure charges (`_net_track_graph`),
+    # within the 8 % an elbow adds to a bit no longer than the via's radius.
     # The track's run up to E is never moved (moving the ends changed the
     # routing downstream, #1235). An end the cut cannot take -- copper this
     # run did not lay, held copper, a vertex another segment shares, a
@@ -1072,8 +1098,10 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
             te = -b - math.sqrt(max(disc, 0.0))
             if 1e-6 < te < L - 1e-6:
                 bx, by = ox + ux * te, oy + uy * te
-        if (math.hypot(bx - v.x, by - v.y) + w / 2.0 > r + 1e-6
-                and not clears(s.net_id, bx, by, v.x, v.y, s.layer, w)):
+        inside = math.hypot(bx - v.x, by - v.y) + w / 2.0 <= r + 1e-6
+        got = clean_way((bx, by), (v.x, v.y),
+                        lambda *q: inside or clears(s.net_id, *q, s.layer, w), step)
+        if got is None:
             continue
         done_ends.add(key)
         if (bx, by) != (ex, ey):
@@ -1081,8 +1109,8 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
                 s.start_x, s.start_y = bx, by
             else:
                 s.end_x, s.end_y = bx, by
-        centre_conns.append(Segment(start_x=bx, start_y=by, end_x=v.x, end_y=v.y,
-                                    width=w, layer=s.layer, net_id=s.net_id))
+        centre_conns += laid(got, w, s.layer, s.net_id)
+        joints += 1
 
     if new_conns or web_conns or via_pad_conns or centre_conns:
         for c in new_conns + web_conns + via_pad_conns + centre_conns:
@@ -1101,7 +1129,7 @@ def close_soft_joints(results, pcb_data: PCBData, scope_net_ids, config,
         if centre_conns:
             results.append({'new_segments': centre_conns, 'new_vias': [],
                             'cleanup': 'via_centre_bridge'})
-    return len(new_conns) + len(web_conns) + len(via_pad_conns) + len(centre_conns)
+    return joints
 
 
 # ---------------------------------------------------------------------------
@@ -1964,6 +1992,75 @@ def _rk3(x, y):
     return (round(x, 3), round(y, 3))
 
 
+def _put_back_joints(kept, removed, vias, pads):
+    """What a pass over one net's tracks may not take out: a piece that joined
+    two others and leaves both, with nothing else joining them end to end.
+
+    A pass that asks only whether the net still holds together lets such a
+    piece go however it came to look at it, for the caps of the two still
+    overlap: as a loop (its two ends fall into one node), as a link of a dead
+    end's chain, as debris. So every pass that takes tracks out hands its
+    answer through here, and there is no length below which a joint does not
+    count: a step of a few um at 45 degrees, from an end off the grid to the
+    track that goes on from it, is what holds the two together. (One that moves
+    the two together, as the weld in add_route_to_pcb_data does, needs none.)
+
+    A chain of such pieces goes back, of two alike one, and none that leads
+    from a track to itself: laid along it, it joins nothing, and its end is
+    taken for a joint. Where one via or pad holds all the ends it joined, that
+    is their joint, and the piece may go. Moves tracks from `removed` to `kept`
+    only; returns both."""
+    small = [r for r in removed if math.hypot(r.end_x - r.start_x, r.end_y - r.start_y)
+             < max(r.width or 0.0, COINCIDENCE_TOL)]
+    if not small:
+        return kept, removed
+    from collections import defaultdict
+    from connectivity import strict_joint_roots
+    from geometry_utils import UnionFind
+    roots, layers = strict_joint_roots(kept, vias, pads), {r.layer for r in small}
+    ends, bodies = defaultdict(set), defaultdict(list)
+    for k in kept:
+        if k.layer in layers:
+            bodies[k.layer].append(k)
+            for x, y in ((k.start_x, k.start_y), (k.end_x, k.end_y)):
+                ends[(k.layer, _rk3(x, y))].add(roots[id(k)])
+    chains, links = UnionFind(), {}
+    for r in small:
+        a, b = ((r.layer, _rk3(x, y)) for x, y in ((r.start_x, r.start_y), (r.end_x, r.end_y)))
+        chains.union(a, b)
+        links[id(r)] = r, a, b
+    met = defaultdict(lambda: (set(), []))              # a chain -> the parts it touches, where
+    laid = UnionFind()                                  # what is one piece: a part and the points on it
+    for r, a, b in links.values():
+        for (layer, (x, y)) in (a, b):
+            on = ends.get((layer, (x, y))) or {
+                roots[id(k)] for k in bodies[layer]
+                if _pt_seg_dist(x, y, k.start_x, k.start_y, k.end_x, k.end_y) <= 1e-3}
+            if on:
+                parts, at = met[chains.find(a)]
+                parts |= on
+                at.append((x, y, (r.width or 0.0) / 2.0, layer))
+                for part in on:
+                    laid.union((layer, (x, y)), part)
+    back = set()
+    for chain, (parts, at) in met.items():
+        if len(parts) > 1 and not any(
+                all(endpoint_reaches_via(x, y, rad, v, (la,)) for x, y, rad, la in at)
+                for v in vias or ()) and not any(
+                all(endpoint_reaches_pad(x, y, rad, (la,), p) for x, y, rad, la in at)
+                for p in pads or ()):
+            back.add(chain)
+    if not back:
+        return kept, removed
+    go = []
+    for r, a, b in links.values():
+        if chains.find(a) in back and laid.find(a) != laid.find(b):
+            laid.union(a, b)
+            go.append(r)
+    ids = {id(r) for r in go}
+    return list(kept) + go, [r for r in removed if id(r) not in ids]
+
+
 def _soft_joint_pairs(segs, vias, pads, min_gap=None):
     """Canonical set of SOFT-JOINT pairs among ``segs``: same-layer degree-1
     free ends (not anchored on a same-net via/pad) whose round end caps overlap
@@ -2059,6 +2156,7 @@ def _restore_soft_joint_bridges(kept, removed, vias, pads):
     """
     if not removed:
         return kept, removed
+    kept, removed = _put_back_joints(kept, removed, vias, pads)
     baseline = _soft_joint_pairs(list(kept) + list(removed), vias, pads)
     for _ in range(len(removed)):
         new_pairs = _soft_joint_pairs(kept, vias, pads) - baseline
@@ -2594,7 +2692,10 @@ class StrictRemovalModel:
         without it the track ends on the rim, the net measures a via radius
         shorter and the barrel may go uncharged -- a matched pair failed its
         recorded skew after an all-nets step collapsed one. On any other net
-        the stub is copper no grade reads, and it stays removable.
+        the stub is copper no grade reads, and it stays removable;
+      * on such a net no run is cut shorter inside the pad it ends in
+        (_pad_end_lost): a leg of a pair turns onto its lane within its pad,
+        and is matched to its partner as it lies.
 
     Candidates are unlocked, non-graphic track segments outside
     ``readonly_ids``. They are tried in UNITS: every single segment, and every
@@ -2746,6 +2847,33 @@ class StrictRemovalModel:
                 else:
                     blocked = True
         return worse, blocked
+
+    def _pad_end_lost(self, E, prev_E):
+        """Does removing E cut a kept track shorter inside the pad it ends in:
+        a piece, or several in a row, that lie in that pad's copper and join
+        one place of kept track alone? The net stays whole, and is as much
+        shorter; its partner, whose track turns outside its own pad, is not.
+        A piece between two tracks that both stand in the pad is no end."""
+        seen = set()
+        for i in E:
+            if i in prev_E or i in seen:
+                continue
+            chain, todo, kept = {i}, [i], set()
+            while todo:
+                for n in self._seg_nodes[todo.pop()]:
+                    for k in self._node_ends[n]:
+                        if k not in E:
+                            kept.add(n)
+                        elif k not in chain:
+                            chain.add(k)
+                            todo.append(k)
+            seen |= chain
+            if len(kept) == 1 and any(
+                    all(endpoint_reaches_pad(x, y, COINCIDENCE_TOL, (s.layer,), p, unflashed_hole_only=True)
+                        for s in (self.segs[k] for k in chain)
+                        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))) for p in self.pads):
+                return True
+        return False
 
     def _centre_lost_vias(self, E, prev_E, D):
         """Does removing E leave a kept via reached on a layer by track
@@ -2954,7 +3082,7 @@ class StrictRemovalModel:
         if blocked:
             return False, prev_E, prev_D
         D = prev_D | frozenset(worse) | frozenset(unit_vias)
-        if self.keep_centre_stubs and self._centre_lost_vias(E, prev_E, D):
+        if self.keep_centre_stubs and (self._centre_lost_vias(E, prev_E, D) or self._pad_end_lost(E, prev_E)):
             return False, prev_E, prev_D
         t = self._analyze(self._g, E, D)
         if t['num_components'] != 1 or t['disconnected_pads']:
@@ -3515,6 +3643,7 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
                               keep_input_copper: bool = False,
                               protect_segment_ids=None,
                               stats: Optional[dict] = None,
+                              length_net_ids=(),
                               ) -> Tuple[int, List[Segment]]:
     """Remove copper that is redundant under the STRICT removability model
     (StrictRemovalModel; #217 classes 1-2, #1063): superseded parallel chains
@@ -3544,6 +3673,8 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
     Dropped vias are always this run's own (a ``results`` new_vias entry), so
     they leave the write-list and pcb_data and need no strip channel.
     ``stats``, if given, receives {'segments', 'vias', 'nets'}.
+    ``length_net_ids``: nets this run matched in length, held as those the
+    board's rules and records grade are (StrictRemovalModel).
     """
     from collections import defaultdict
 
@@ -3573,7 +3704,7 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
     web_floor = connection_width_floor(pcb_data, shipped=True)
     # #1798: the nets whose via-centre stubs a length grade reads.
     from cleanup_pipeline import _centre_stub_net_ids
-    stub_ids = _centre_stub_net_ids(pcb_data)
+    stub_ids = _centre_stub_net_ids(pcb_data) | set(length_net_ids or ())
 
     removed_ids = set()
     dropped_via_ids = set()
@@ -5317,8 +5448,31 @@ def make_model_fill_anchor(pcb_data, net_id, fallback=None):
     return _anchor
 
 
+def _open_hidden_gaps(keep_segs, keep_vias, whole, net_id, pcb_data):
+    """Take out of `keep_segs`, what a partial restore keeps of the tracks
+    `whole`, a neighbour of each piece left out that was shorter than the track
+    is wide: the round caps of the two it joined still overlap, so the net
+    grades joined there, no later pass closes the gap, and the board ships two
+    tracks that touch by a few um. A gap that is one is seen and closed.
+    Returns the number taken out."""
+    pads = pcb_data.pads_by_net.get(net_id, [])
+    kept = {id(x) for x in (*keep_segs, *keep_vias, *whole)}
+    laid = [s for s in pcb_data.segments if s.net_id == net_id and id(s) not in kept]
+    vias = [v for v in pcb_data.vias if v.net_id == net_id and id(v) not in kept] + keep_vias
+    before, out = _soft_joint_pairs(laid + list(whole), vias, pads), 0
+    while True:
+        ends = {end for pair in _soft_joint_pairs(laid + keep_segs, vias, pads) - before for end in pair}
+        beside = [s for s in keep_segs if (s.layer, _rk3(s.start_x, s.start_y)) in ends
+                  or (s.layer, _rk3(s.end_x, s.end_y)) in ends]
+        if not beside:
+            return out
+        short = min(beside, key=lambda s: math.hypot(s.end_x - s.start_x, s.end_y - s.start_y))
+        keep_segs[:] = [s for s in keep_segs if s is not short]
+        out += 1
+
+
 def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
-                               eps=1e-3):
+                               eps=1e-3, whole=()):
     """Connectivity-filter a partial-restore keep-set (the XTAL_O debris
     class): the collision filter drops restored pieces one by one and can
     orphan the survivors -- the dropped pieces were their only bridges to
@@ -5332,10 +5486,15 @@ def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
     transitively through other kept pieces. Contact tests are GENEROUS
     (cap reach + circumscribed pad circle): over-keeping is harmless (the
     oracle debris pass backstops), over-dropping would delete live copper.
-    Mutates both lists in place; returns the number of orphans dropped."""
+    Mutates both lists in place; returns the number of orphans dropped.
+
+    `whole`: the route's tracks before the collision filter. Where a short one
+    was refused, the gap it leaves is made one first (_open_hidden_gaps)."""
     import math as _m
     if not keep_segs and not keep_vias:
         return 0
+    opened = (_open_hidden_gaps(keep_segs, keep_vias, whole, net_id, pcb_data)
+              if len(whole) > len(keep_segs) else 0)
     n_s = len(keep_segs)
     n_v = len(keep_vias)
     parent = list(range(n_s + n_v + 1))
@@ -5425,7 +5584,7 @@ def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
     if dropped:
         keep_segs[:] = ok_s
         keep_vias[:] = ok_v
-    return dropped
+    return dropped + opened
 
 
 def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
@@ -8015,6 +8174,19 @@ def _trusted_foreign_seg_cache(fn):
     return run
 
 
+def _shifted_end(seg, start, end, to, step):
+    """The ways SEG runs once the end it has at a vertex (START, END: which of the two, or both) stands at TO, each a
+    list of segments: as it is where it is no longer than STEP or runs at a multiple of 45 degrees still, else in two
+    pieces that do, the short one at the end that stays first."""
+    a = to if start else (seg.start_x, seg.start_y)
+    b = to if end else (seg.end_x, seg.end_y)
+    ways = [[a, b]]
+    if math.dist(a, b) > step:
+        ways = sorted(eight_ways.ways(a, b), key=lambda w: math.dist(*(w[-2:] if start else w[:2])))
+    return [[Segment(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1], width=seg.width, layer=seg.layer, net_id=seg.net_id)
+             for u, v in zip(w, w[1:])] for w in ways]
+
+
 @_trusted_foreign_seg_cache
 def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                              clearance: float = 0.1,
@@ -8045,6 +8217,10 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
         only takes a soft joint out of close_soft_joints' in-flank reach.
       * BOW (closest approach mid-segment): split at the approach and offset a
         short middle section perpendicular, away from the offender.
+
+    Neither leaves a track longer than a grid step at an angle of its own: a
+    track whose end moves goes over at 45 degrees at its other end, or at this
+    one, and runs parallel to its old line; so does a bow's middle section.
 
     Every candidate is verified to clear ALL foreign copper (pad/track/via)
     and the board edge at its own width, and to not worsen the net's
@@ -8197,6 +8373,7 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
             segs_by_net[s.net_id].append(s)
 
     MARGIN = 0.004   # displacement beyond the exact shortfall
+    step = getattr(config, 'grid_step', None) or 2.0 * max_shift
     removed_ids = set()
     original_to_remove = []
     added_segments = []
@@ -8312,15 +8489,11 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                         d = (shortfall + MARGIN) * m
                         if d > max_shift:
                             continue
-                        nx, ny = round(px + awx * d, 4), round(py + awy * d, 4)
-                        new = [Segment(
-                            start_x=nx if vk(g.start_x, g.start_y) == vk(px, py) else g.start_x,
-                            start_y=ny if vk(g.start_x, g.start_y) == vk(px, py) else g.start_y,
-                            end_x=nx if vk(g.end_x, g.end_y) == vk(px, py) else g.end_x,
-                            end_y=ny if vk(g.end_x, g.end_y) == vk(px, py) else g.end_y,
-                            width=g.width, layer=g.layer, net_id=net_id)
-                            for g in incident]
-                        candidates.append((incident, new))
+                        to = round(px + awx * d, 4), round(py + awy * d, 4)
+                        ways = [_shifted_end(g, vk(g.start_x, g.start_y) == vk(px, py),
+                                             vk(g.end_x, g.end_y) == vk(px, py), to, step) for g in incident]
+                        for new in itertools.product(*ways):
+                            candidates.append((incident, [g for way in new for g in way]))
 
                 def bow_candidates():
                     # Clamp the bow inside the segment: a graze near one end
@@ -8328,28 +8501,26 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
                     # a bow when the near vertex can't move.
                     if seg_len < 1e-6 or not (0.02 < t < 0.98):
                         return
-                    half = min(max(required, 0.15),
-                               t * seg_len * 0.9, (1.0 - t) * seg_len * 0.9)
-                    if half < 0.02:
-                        return
                     dxu = (s.end_x - s.start_x) / seg_len
                     dyu = (s.end_y - s.start_y) / seg_len
                     cxp = s.start_x + (s.end_x - s.start_x) * t
                     cyp = s.start_y + (s.end_y - s.start_y) * t
+                    side = math.copysign(1.0, awy * dxu - awx * dyu)
                     for m in (1.0, 1.8, 3.0):
                         h = (shortfall + MARGIN) * m
                         if h > max_shift:
                             continue
-                        q1 = (round(cxp - dxu * half + awx * h, 4),
-                              round(cyp - dyu * half + awy * h, 4))
-                        q2 = (round(cxp + dxu * half + awx * h, 4),
-                              round(cyp + dyu * half + awy * h, 4))
-                        pts = [(s.start_x, s.start_y), q1, q2, (s.end_x, s.end_y)]
-                        new = [Segment(start_x=pts[i][0], start_y=pts[i][1],
-                                       end_x=pts[i + 1][0], end_y=pts[i + 1][1],
+                        # (over to its line and back at 45 degrees to the track)
+                        half = min(max(required, 0.15), t * seg_len - h, (1.0 - t) * seg_len - h)
+                        if half < 0.02:
+                            continue
+                        pts = [(s.start_x, s.start_y),
+                               *((round(cxp + dxu * al - dyu * side * off, 4), round(cyp + dyu * al + dxu * side * off, 4))
+                                 for al, off in ((-half - h, 0.0), (-half, h), (half, h), (half + h, 0.0))),
+                               (s.end_x, s.end_y)]
+                        new = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
                                        width=s.width, layer=s.layer, net_id=net_id)
-                               for i in range(3)
-                               if (pts[i][0], pts[i][1]) != (pts[i + 1][0], pts[i + 1][1])]
+                               for a, b in zip(pts, pts[1:]) if a != b]
                         candidates.append(([s], new))
 
                 # Preference: slide the endpoint nearest the approach, then a
@@ -9583,6 +9754,13 @@ def swap_pad_nets_in_pcb_data(pcb_data: PCBData, pad_a, pad_b) -> None:
             new_net_obj.pads.append(pad)
 
 
+def copper_geometry(o) -> tuple:
+    """Where a segment or via sits, as the restore tests measure it."""
+    if hasattr(o, 'start_x'):
+        return (o.start_x, o.start_y, o.end_x, o.end_y, o.width, o.layer, o.net_id)
+    return (o.x, o.y, o.size, o.drill, tuple(o.layers or ()), o.net_id)
+
+
 def bump_copper_epoch(pcb_data) -> None:
     """Mark pcb_data's copper as changed.
 
@@ -9664,8 +9842,10 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # ends touch other segments is a micro-bridge (sub-grid geometry like
     # bisector offsets can produce um-scale bridges between a connector and the
     # parallel path) - weld its neighbors together so no gap is left behind.
-    # One-ended micro-stubs (e.g. collapsed appendices) are dropped as before,
-    # without disturbing the junction they hang off.
+    # Where it cannot be welded -- one of the two is copper the net already has,
+    # or a junction -- it stays (`_put_back_joints`). One-ended micro-stubs (e.g.
+    # collapsed appendices) are dropped, without disturbing the junction they
+    # hang off.
     #
     # The weld keeps the LONGER neighbour's own end and moves the other
     # neighbour's end onto it (#1979). Moving both to the bridge's midpoint
@@ -9674,7 +9854,9 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # longer parallel to its partner in KiCad's integer test, and the pair
     # read 1.8 mm coupled of 15.5 mm. The shorter neighbour's end now moves
     # the whole bridge (at most 0.01 mm where the ends sit on the bridge's,
-    # as routed), turning it by at most asin(bridge / its length).
+    # as routed), turning it by at most asin(bridge / its length). Where that
+    # would take it off the one of the eight directions it runs in, by more
+    # than rounding leaves, the bridge stays and nothing moves.
     def seg_len(s):
         return math.sqrt((s.end_x - s.start_x)**2 + (s.end_y - s.start_y)**2)
 
@@ -9691,6 +9873,14 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
         if seg_len(a) > seg_len(b):
             return end_at(a, seg.start_x, seg.start_y)
         return end_at(b, seg.end_x, seg.end_y)
+
+    def aside(other, ax=None, ay=None, x=None, y=None):
+        """How far other's end stands beside the nearest of the eight
+        directions, with its end at (ax, ay) moved to (x, y)."""
+        a, b = (other.start_x, other.start_y), (other.end_x, other.end_y)
+        if ax is not None:
+            a, b = ((x, y) if abs(p[0] - ax) < 0.005 and abs(p[1] - ay) < 0.005 else p for p in (a, b))
+        return off_eight_directions(b[0] - a[0], b[1] - a[1])
 
     def touching(seg, ax, ay):
         """Other segments with an endpoint at (ax, ay)."""
@@ -9719,11 +9909,26 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
             continue
         start_touch = touching(seg, seg.start_x, seg.start_y)
         end_touch = touching(seg, seg.end_x, seg.end_y)
-        if len(start_touch) != 1 or len(end_touch) != 1 or start_touch[0] is end_touch[0]:
-            # Not a simple chain bridge (dangling micro-stub, junction, or
-            # T-tap) - drop it without disturbing the neighbors
+        laid = [s for s in pcb_data.segments if s.net_id == seg.net_id and s.layer == seg.layer]
+        met = {_rk3(x, y) for s in laid for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))}
+        if (len(start_touch) != 1 or len(end_touch) != 1 or start_touch[0] is end_touch[0]
+                or met & {_rk3(seg.start_x, seg.start_y), _rk3(seg.end_x, seg.end_y)}):
+            # No simple chain of this route's own pieces (a junction, a T-tap,
+            # copper of the net from before at one end), or a dangling
+            # micro-stub: only the last goes.
+            if not _put_back_joints(
+                    laid + [s for s in cleaned_segments
+                            if s.net_id == seg.net_id and s is not seg], [seg],
+                    [v for v in [*new_vias, *pcb_data.vias] if v.net_id == seg.net_id],
+                    pcb_data.pads_by_net.get(seg.net_id, []))[1]:
+                kept_segments.append(seg)
             continue
         weld_x, weld_y = weld_point(seg, start_touch[0], end_touch[0])
+        if any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9
+               for ax, ay, other in ((seg.start_x, seg.start_y, start_touch[0]),
+                                     (seg.end_x, seg.end_y, end_touch[0]))):
+            kept_segments.append(seg)
+            continue
         for ax, ay, others in ((seg.start_x, seg.start_y, start_touch),
                                (seg.end_x, seg.end_y, end_touch)):
             for other in others:
@@ -9790,12 +9995,14 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
         if id(seg) in _have_s:
             continue
         _have_s.add(id(seg))
+        seg._laid = pcb_data._copper_epoch, copper_geometry(seg)    # rip_up_reroute.pair_stood_so
         pcb_data.segments.append(seg)
     _have_v = {id(v) for v in pcb_data.vias}
     for via in result.get('new_vias') or ():
         if id(via) in _have_v:
             continue
         _have_v.add(id(via))
+        via._laid = pcb_data._copper_epoch, copper_geometry(via)
         pcb_data.vias.append(via)
     # Update result so output file also gets cleaned segments
     result['new_segments'] = cleaned_segments
@@ -10024,6 +10231,7 @@ def remove_route_from_pcb_data(pcb_data: PCBData, result: dict) -> None:
         for seg in pcb_data.segments:
             if id(seg) in remove_ids:
                 found_ids.add(id(seg))
+                seg._ripped = pcb_data._copper_epoch, copper_geometry(seg)  # rip_up_reroute.pair_stood_so
             else:
                 kept.append(seg)
         missing = [s for s in segments_to_remove if id(s) not in found_ids]
@@ -10050,6 +10258,7 @@ def remove_route_from_pcb_data(pcb_data: PCBData, result: dict) -> None:
         for via in pcb_data.vias:
             if id(via) in remove_via_ids:
                 found_via_ids.add(id(via))
+                via._ripped = pcb_data._copper_epoch, copper_geometry(via)
             else:
                 kept_vias.append(via)
         missing_vias = [v for v in vias_to_remove if id(v) not in found_via_ids]

@@ -15,6 +15,7 @@ from kicad_parser import PCBData, Segment, Via, is_immutable_copper, note_segmen
 from routing_config import GridRouteConfig
 from routing_utils import point_to_pad_rect_dist
 from connectivity import get_stub_segments, get_stub_direction
+import eight_ways
 from geometry_utils import (segments_intersect_2d, point_to_segment_distance_seg,
                             segment_to_segment_distance_seg)
 from typing import Set
@@ -426,20 +427,17 @@ def _reuse_nearby_same_net_via(pcb_data, stub, new_layer, config, segment_mods,
     for seg in stub.segments:
         width = seg.width
         break
+    # (each at 45 / 90: of the two ways there are, one clear of the rest)
     connectors = []
     for layer in {stub.layer, new_layer}:
-        connectors.append(Segment(
-            start_x=stub.pad_x, start_y=stub.pad_y,
-            end_x=ev.x, end_y=ev.y,
-            width=width, layer=layer, net_id=stub.net_id))
-    for c in connectors:
-        ok_p, _ = stub_clear_of_foreign_pads([c], c.layer, stub.net_id,
-                                             pcb_data, config, set())
-        if not ok_p:
-            return False
-        ok_t, _ = stub_clear_of_foreign_tracks([c], c.layer, stub.net_id,
-                                               pcb_data, config, set())
-        if not ok_t:
+        for way in eight_ways.ways((stub.pad_x, stub.pad_y), (ev.x, ev.y)):
+            its = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
+                           width=width, layer=layer, net_id=stub.net_id) for a, b in zip(way, way[1:])]
+            if stub_clear_of_foreign_pads(its, layer, stub.net_id, pcb_data, config, set())[0] and \
+                    stub_clear_of_foreign_tracks(its, layer, stub.net_id, pcb_data, config, set())[0]:
+                connectors += its
+                break
+        else:
             return False
     for c in connectors:
         pcb_data.segments.append(c)
@@ -476,7 +474,8 @@ def apply_bare_pad_target_via(pcb_data: PCBData, net_id: int, pad_x: float, pad_
         pad_x, pad_y: target pad position (mm)
         new_layer: destination layer for the synthesized stub (the pair's source layer)
         toward_x, toward_y: a point the stub should aim at (the pair's source center),
-            so the stub free end opens toward where the route comes from
+            so the stub free end opens toward where the route comes from: it is
+            laid at the multiple of 45 degrees nearest to that
         stub_len: stub length in mm
 
     Returns:
@@ -515,7 +514,8 @@ def apply_bare_pad_target_via(pcb_data: PCBData, net_id: int, pad_x: float, pad_
     if norm < 1e-6:
         dx, dy = 0.0, 1.0
     else:
-        dx, dy = dx / norm, dy / norm
+        turn = round(math.atan2(dy, dx) / (math.pi / 4)) * (math.pi / 4)
+        dx, dy = math.cos(turn), math.sin(turn)
     end_x, end_y = anchor_x + dx * stub_len, anchor_y + dy * stub_len
 
     stub = Segment(
@@ -527,6 +527,33 @@ def apply_bare_pad_target_via(pcb_data: PCBData, net_id: int, pad_x: float, pad_
     )
     pcb_data.segments.append(stub)
     return via, stub
+
+
+def bare_pad_stubs_refusal(stub_p, stub_n, via_p, via_n, pcb_data, config) -> str:
+    """'' when the two stubs of a pair's bare-pad fan-out (apply_bare_pad_target_via: laid by geometry, no search
+    behind them) stand clear on their layer, else why not. Asked of other nets' pads, tracks and vias, and of the
+    partner: those checks leave both of the pair's nets out, so each stub is held against the other stub, and
+    against the partner's via (`via_p` / `via_n`, None where a via that stood there is reused), at the intra-pair
+    floor min(clearance, diff_pair_gap) the clearance ledger grades the pair at (#282, #357)."""
+    from geometry_utils import point_to_segment_distance, segment_to_segment_distance
+    both = {stub_p.net_id, stub_n.net_id}
+    for stub in (stub_p, stub_n):
+        for clear_of in (stub_clear_of_foreign_pads, stub_clear_of_foreign_tracks):
+            ok, why = clear_of([stub], stub.layer, stub.net_id, pcb_data, config, both)
+            if not ok:
+                return why
+    intra = min(config.clearance, config.diff_pair_gap) - 1e-6
+    p, n = ((s.start_x, s.start_y, s.end_x, s.end_y) for s in (stub_p, stub_n))
+    gap = segment_to_segment_distance(*p, *n) - (stub_p.width + stub_n.width) / 2
+    if gap < intra:
+        return f"synthesized P/N stubs pinch (gap {gap:.3f}mm)"
+    # (a stub starts on its via)
+    for what, at, via, line, width in (('N stub grazes P pad via', p[:2], via_p, n, stub_n.width),
+                                       ('P stub grazes N pad via', n[:2], via_n, p, stub_p.width)):
+        gap = point_to_segment_distance(*at, *line) - ((via.size if via else config.via_size) + width) / 2
+        if gap < intra:
+            return f"{what} (gap {gap:.3f}mm)"
+    return ''
 
 
 def relayer_width(seg, new_layer: str, config) -> float:
@@ -1011,6 +1038,15 @@ def switch_boxed_stub_near(pcb_data: PCBData, net_id: int,
     stub = get_stub_info(pcb_data, net_id, sx, sy, slayer)
     if stub is None:
         return None
+    # What a phase-3 retry has laid and not committed yet stands in the way
+    # too: a net it ripped re-routes, and switches its stubs, meanwhile.
+    from plane_pad_tap import inflight_on_board
+    with inflight_on_board(pcb_data, net_id):
+        return _switch_stub_to_open_layer(pcb_data, net_id, config, stub, sx, sy, slayer, all_stubs_by_layer)
+
+
+def _switch_stub_to_open_layer(pcb_data, net_id, config, stub, sx, sy, slayer, all_stubs_by_layer):
+    """switch_boxed_stub_near's move of `stub` (its end at (sx, sy) on `slayer`), and its return value."""
     if all_stubs_by_layer is None:
         all_stubs_by_layer = foreign_stub_registry(pcb_data, net_id)
     costs = config.get_layer_costs() or [1000] * len(config.layers)

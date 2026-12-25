@@ -726,14 +726,14 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
 
     # (what a via of a lane's own keeps off on this board, and where on a lane's way out of its end one first stands:
     # change_places, which the search of the ends reads too -- what it counts on is what is granted here)
-    COPPER = change_places.Copper.on(ctx.pcb, board_rules.standing_holes(ctx), ctx.base_segments, ctx.base_vias)
+    STANDS = change_places.standing(ctx, SZ)
 
     def via_room(n, k_, upto, own=False):
         """how far along single lane n's escape from its stub end k_ -- its tooth's way out, or back along its berth's
         way in -- a via of its own first stands clear, within `upto` mm (`own`: none where another net's copper stands
         at that end itself); None where none does"""
         d_ = ctx.tooth_dir.get(n) if k_ == 0 else ctx.stub_dir.get(n)
-        s_ = COPPER.first([ctx.ends[n][k_][:2]], [d_], ctx.byname[n][0], upto, SZ, own)[0]
+        s_ = change_places.first(STANDS, [ctx.ends[n][k_][:2]], [d_], ctx.byname[n][0], upto, SZ, own)[0]
         return float(s_) if s_ < math.inf else None
     # ...and a lane (a single or a pair) the loop found blocked by an island on one layer -- its audit against it, or
     # its snap stuck beside it (whole_route's LAYER cuts, `lcuts` in the cut files: a wall the lanes cannot go round):
@@ -773,42 +773,33 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                     _under.append({'lane': n_, 'island': f'under {r_}',
                                    'layer': (1 - blk_[0]) if NL == 2 else blk_[0],
                                    'box': _ubox(r_), 'blocked': blk_, 'firm': True, 'under': True})
-    # ...and the board's KEEP-OUTS and the AREAS the agent driving the step asked the lanes to keep out of (whole_route's
-    # ROUND EDITS, BUS_AREAS: plan_audit.bus_areas), held firm off their layers along the stretch of each lane's
-    # REFERENCE route that comes within a lane's bar of one -- the audit holds every lane to them as to a keep-out, and
-    # cuts one the order sends there. (A keep-out the audit alone held: one lane cut off it a round, the next lane the
+    # ...and the board's KEEP-OUTS, held firm off their layers along the stretch of each lane's REFERENCE route that comes within a lane's bar of one --
+    # the audit holds every lane to them, and cuts one the order sends there. (A keep-out the audit alone held: one lane cut off it a round, the next lane the
     # order sent there in the round after -- two neighbouring lanes in turn, 2-3 mm deep in a rule area on In1/In2, the
     # loop ending on it)
     import plan_audit as _paa
-    _kos = [(f'keepout K{i_}', P_, H_, L_, B_, None)
-            for i_, (P_, H_, L_, B_) in enumerate(_paa.keepout_areas(ctx.pcb, ctx.cfg.layers))] if NL > 2 else []
-    _areas = [(f'area {i_}',) + tuple(a_) for i_, a_ in enumerate(_paa.bus_areas())] if NL > 2 else []
-    if _kos or _areas:
+    _kos = list(zip(_paa.keepout_areas(ctx.pcb, ctx.cfg.layers), _paa.keepout_clearances(ctx.pcb, ctx.cfg.layers))) if NL > 2 else []
+    if _kos:
         import whole_passages as _wpa
         _refa = _wpa.references(ctx, Fr, G, rs, end, PITCH, TRK, CLR)
-        _bara = TRK / 2 + CLR + ctx.cfg.grid_step / 2
-        # (...a keep-out with a clearance of its own -- mask artwork: the mask's registration, no copper clearance --
-        # at that, as the router stamps it and the audit measures it: plan_audit.keepout_clearances)
-        _bark = {f'keepout K{i_}': _bara - CLR + c_ for i_, c_ in
-                 enumerate(_paa.keepout_clearances(ctx.pcb, ctx.cfg.layers) if _kos else ()) if c_ is not None}
-        for nm_a, pa_, ha_, la_, ba_, na_ in _kos + _areas:
+        n0_ = len(_under)
+        for i_, ((pa_, ha_, la_, ba_), ck_) in enumerate(_kos):
             blk_ = sorted(LAYN.index(L_) for L_ in la_ if L_ in LAYN)
-            if len(blk_) == NL and nm_a.startswith('keepout '):
-                # (an area of the BOARD's on every layer -- a cut-out -- is no matter of a lane's layer: its lanes pass
-                # beside it, as they pass a header's drilled pads, by the census's runs and the geometry, which read it.
-                # Held off every layer they had no plan. An area of the round's the geometry does not read: held here)
+            if len(blk_) == NL:
+                # (an area on every layer -- a cut-out -- is no matter of a lane's layer: its lanes pass
+                # beside it, as they pass a header's drilled pads, by the walls and the geometry, which read it.
+                # Held off every layer they had no plan)
                 continue
             for n_ in M:
-                if not blk_ or (na_ is not None and n_ not in na_) or not len(_refa.get(n_, ())):
+                if not blk_ or not len(_refa.get(n_, ())):
                     continue
                 ra_ = _refa[n_]
-                us_ = ra_[_paa.keepout_dist(ra_[:, 1:3], pa_, ha_) <= _bark.get(nm_a, _bara), 0]
+                # (at the area's own clearance -- mask artwork: the mask's registration, no copper clearance --, as the router stamps it and the audit measures it)
+                us_ = ra_[_paa.keepout_dist(ra_[:, 1:3], pa_, ha_) <= TRK / 2 + (CLR if ck_ is None else ck_) + ctx.cfg.grid_step / 2, 0]
                 if len(us_):
-                    _under.append({'lane': n_, 'island': nm_a, 'layer': blk_[0], 'box': list(ba_),
+                    _under.append({'lane': n_, 'island': f'keepout K{i_}', 'layer': blk_[0], 'box': list(ba_),
                                    'blocked': blk_, 'firm': True, 'span': [float(us_.min()), float(us_.max())]})
-        print(f'   keep-outs and areas to keep out of: {len(_kos)} on the board, {len(_areas)} the round\'s; '
-              f'{sum(1 for c_ in _under if str(c_["island"]).startswith("keepout "))} and '
-              f'{sum(1 for c_ in _under if str(c_["island"]).startswith("area "))} lane(s) held off them')
+        print(f'   keep-outs: {len(_kos)} on the board, {len(_under) - n0_} lane(s) held off them')
     # ...and the LAYER WALLS (whole_cells.walls): each layer's free space -- off every pad, and every track and via of
     # another net: an earlier bus's most of all -- falls into PIECES with no way between them, and where a lane's
     # reference line passes from one to another with no piece on both sides the lane cannot be on that layer: an end
@@ -1012,19 +1003,19 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
     # over another, which the geometry orders and spaces per layer; the band holds the CHANGES, whose vias stand on
     # every layer, alone. The band's evidence is two-layer: a pitch folded on one layer, K28/K35)
     BAND_X = BAND if NL == 2 else 0.0
-    n_empty = 0
     U_LO, U_HI = min(entry[n] for n in M), max(end[n] for n in M)
     for a, b in pairs:
         lo = max(entry[a] + max(MARG, RIN0[a]), entry[b] + max(MARG, RIN0[b]), BAND_X)
         # a crossing on the ring leaves the earlier lane's leg LEGROOM to reach its berth after it
         hi = min(end[a] - max(LEGROOM, RIN1[a]), end[b] - max(LEGROOM, RIN1[b])) if same(a, b) else \
             min(tend[a] - (max(MARG, RIN1[a]) if a not in bname else MARG), tend[b] - (max(MARG, RIN1[b]) if b not in bname else MARG))
-        n_empty += hi < lo + G
-        win[(a, b)] = (lo, max(hi, lo + G))
-    if n_empty:
-        # (an inverted pair with no room to cross is given a grid step at its window's start: a plan the geometry then
-        # pays for -- the frame's rings started at the source on zynq's U1 to U5)
-        print(f'   crossing windows EMPTY, held open a grid step: {n_empty} of {len(win)}')
+        win[(a, b)] = (lo, hi)
+    # (an inverted pair with no room to cross is given some: a plan the geometry then pays for, where the two are on one
+    # layer -- the frame's rings started at the source)
+    no_room = change_places.no_room(win, G)
+    win.update(no_room)
+    if no_room:
+        print(f'   crossing windows EMPTY, held open a grid step or more: {len(no_room)} of {len(win)}')
     m = joint.m if joint is not None else cp_model.CpModel()
     NV0 = len(m.Proto().variables)
     WLIT = {}
@@ -1195,7 +1186,7 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
     # a lane the plan keeps it clear of, and two lanes of one layer stood across each other for every round after
     NVC4 = len(VCUTS)
     if NL > 2 and _kos:
-        for (nm_a, pa_, ha_, _la, _ba, _na), ck_ in zip(_kos, _paa.keepout_clearances(ctx.pcb, ctx.cfg.layers)):
+        for (pa_, ha_, _la, _ba), ck_ in _kos:
             for n in M:
                 ra_ = _refa.get(n, ())
                 if not len(ra_):

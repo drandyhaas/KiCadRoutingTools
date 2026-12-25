@@ -844,6 +844,7 @@ class PourSplitCheck:
         self._copper: Dict[int, _NetCopper] = {}
         self._around = None         # (the tracks asked about, {..: [(window, copper)]})
         self._asking = False
+        self._bites = None          # [(fill before, fill after, the pour's least width)] of `squeezed`'s first question
         self._clr: Dict[tuple, float] = {}
         self._outline: Dict[tuple, object] = {}
         self._shapes: Dict[bytes, object] = {}
@@ -1005,18 +1006,23 @@ class PourSplitCheck:
         return shapely.union_all(out) if out else None
 
     # -- the check ----------------------------------------------------------
-    #: a neck already thinner than `squeezed` asks for is held to steps of
-    #: this share of the spare
+    #: `squeezed` asks at this many steps of the spare ...
     SQUEEZE_STEPS = 3
+    #: ... and, where the change bites into a place thinner than that already,
+    #: at each of this many at which it would part the fill there
+    NECK_STEPS = 12
 
     def squeezed(self, net_id, layer, width, removed, added) -> Optional[str]:
         """`cut`, for a change that has no need of the room: None only where
         the pour's necks that pads hang on stay so far above its least width
         that the router's own fill model is sure to see them -- or, where one
-        is thinner already, get no thinner by a step of that. A change `cut`
-        lets through may leave a pad on a thread of fill: measured, a bridge
-        between two vias of 0.16 mm left at 0.09, which KiCad still poured and
-        the model did not.
+        is thinner already, get no thinner (`_narrowed`). A change `cut` lets
+        through may leave a pad on a thread of fill: measured, a bridge between
+        two vias of 0.16 mm left at 0.09, which KiCad still poured and the model
+        did not. A neck that is thinner already has nothing to give: held to the
+        steps of the spare alone, one went from 0.109 mm to 0.095 between two of
+        them, out of the model's sight, one from 0.104 to 0.092, out of KiCad's
+        fill.
 
         The spare is the model's: from `plane_fill_model._PINCH_BAND` above the
         least width on, a neck holds samples of its fill grid's core of its
@@ -1032,6 +1038,7 @@ class PourSplitCheck:
         if self._around is None or self._around[0] != skip:
             self._around = (skip, {})
         self._asking = True
+        self._bites = []
         try:
             for k in range(self.SQUEEZE_STEPS + 1):
                 hit = self.cut(net_id, layer, width, removed, added,
@@ -1039,9 +1046,41 @@ class PourSplitCheck:
                                web=0.0 if k else self.web)
                 if hit:
                     return hit
+                if not k:
+                    bites, self._bites = self._bites, None
+            for spare in sorted({s for b in bites for s in self._narrowed(*b)}):
+                hit = self.cut(net_id, layer, width, removed, added, spare=spare)
+                if hit:
+                    return hit
             return None
         finally:
             self._asking = False
+            self._bites = None
+
+    def _narrowed(self, before, after, least):
+        """The steps of the spare at which the change, the fill `before` it ->
+        `after` it, parts the fill beside what it takes away: a neck there gets
+        thinner, from more than that to less. A change divides nothing at a
+        width at which the neck is parted before it too, so `cut` finds such a
+        neck only when it is asked between the two."""
+        import plane_fill_model
+        import shapely
+        bite = before.difference(after)
+        if bite.is_empty:
+            return []
+        band = plane_fill_model._PINCH_BAND
+        x0, y0, x1, y1 = bite.bounds
+        m = least + band + 0.1
+        was, now = (shapely.clip_by_rect(g, x0 - m, y0 - m, x1 + m, y1 + m) for g in (before, after))
+        out = []
+        for j in range(1, self.NECK_STEPS):
+            if j % (self.NECK_STEPS // self.SQUEEZE_STEPS) == 0:
+                continue                    # (asked already)
+            half = (least + j / self.NECK_STEPS * band) / 2.0 - 0.005
+            a, b = ([g for g in shapely.get_parts(f.buffer(-half, quad_segs=2)) if not g.is_empty] for f in (was, now))
+            if any(sum(p.intersects(q) for q in b) != 1 for p in a):
+                out.append(j / self.NECK_STEPS)
+        return out
 
     #: mm by which the copper round a track is read wider than asked, so that
     #: the next width or spare finds it there
@@ -1185,6 +1224,8 @@ class PourSplitCheck:
             if ko is not None:
                 before = before.difference(ko)
                 after = after.difference(ko)
+            if self._bites is not None:
+                self._bites.append((before, after.difference(legs_a), 2.0 * half + 0.01))
             W = box(*win)
             qb = shapely.intersection(before.buffer(-half), W)
             qa = shapely.intersection(after.difference(legs_a).buffer(-half), W)

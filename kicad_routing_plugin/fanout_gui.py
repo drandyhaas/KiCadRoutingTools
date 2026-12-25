@@ -1473,7 +1473,7 @@ class QFNOptionsPanel(wx.ScrolledWindow):
         self.extension = wx.SpinCtrlDouble(self, min=r['min'], max=r['max'],
                                             initial=defaults.QFN_EXTENSION, inc=r['inc'])
         self.extension.SetDigits(r['digits'])
-        self.extension.SetToolTip("Extension past pad edge before bend")
+        self.extension.SetToolTip("How far past the pad's edge the straight escape runs before a stub may turn")
         grid.Add(self.extension, 0, wx.EXPAND)
 
         param_sizer.Add(grid, 0, wx.EXPAND | wx.ALL, 5)
@@ -1482,7 +1482,7 @@ class QFNOptionsPanel(wx.ScrolledWindow):
         self.underpad_escape = wx.CheckBox(self, label="Under-pad escape (via-drop)")
         self.underpad_escape.SetToolTip(
             "Drop a through-via just past each pad and escape on an inner/back "
-            "layer instead of the surface 45-degree fan (#164). For crowded "
+            "layer instead of the surface stubs (#164). For crowded "
             "fine-pitch edges where the surface fan has no room (e.g. a diff pair "
             "boxed in by a neighbour pair and a foreign track). Via size/drill use "
             "the Basic-tab via settings.")

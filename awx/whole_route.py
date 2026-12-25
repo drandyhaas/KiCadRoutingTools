@@ -311,18 +311,16 @@ def layer_cut(lane, island, box, layer):
 _TRACKS = {}       # (a bench file, its mtime and size) -> (its tracks by layer index, its keep-out areas' boxes, shapes)
 
 
-def _tracks_of(bench, areas=None):
+def _tracks_of(bench):
     """(the bench's tracks as (x0, y0, x1, y1, half width, net name) per routing-layer index (route_layers), the
     bboxes of its keep-out areas as plan_audit.keepout_areas lists them, and their shapes (polygon, holes) as point
     lists), read once -- in the PLAN's frame, as the audit's points and the plan's lanes are: on a round of the other
     chirality (its sidecar's chi), mirrored about the board's axis as repair_ends mirrors its points back. Read as the
     board has them, a mirrored round's layer cuts met no other net's track at their place and held no other lane off
-    it: an earlier bus's In2 run took a different lane of the bus each round. `areas`: the round's areas file
-    (BUS_AREAS), its keep-outs listed after the board's as the audit lists them"""
+    it: an earlier bus's In2 run took a different lane of the bus each round."""
     st_ = os.stat(bench)
     # (keyed by the bench -- and, negotiated, by the other buses' lanes as published now, JOINT_DIR/lanes: read once,
-    # a later round's cuts were made against those lanes as round 1 had them. The round's areas are added per call:
-    # in the key, the keep-out rows (with them) and the copper rows (without) re-parsed the board in turn)
+    # a later round's cuts were made against those lanes as round 1 had them.)
     jf_ = None
     if awx_settings.get('JOINT_FOREIGN') and awx_settings.get('JOINT_DIR'):
         jd_ = os.path.join(awx_settings.get('JOINT_DIR'), 'lanes')
@@ -369,13 +367,7 @@ def _tracks_of(bench, areas=None):
         box_ = lambda b_: [b_[0], min(my(b_[1]), my(b_[3])), b_[2], max(my(b_[1]), my(b_[3]))]
         _TRACKS.clear()
         _TRACKS[key] = (dict(by), [box_(k_[3]) for k_ in ka_], [(rnd(k_[0]), [rnd(h_) for h_ in k_[1]]) for k_ in ka_])
-    by_, kb_, ks_ = _TRACKS[key]
-    # (...and the agent's areas after the board's keep-outs, in the plan's frame already -- the audit's K numbers)
-    import plan_audit as _pa
-    with awx_settings.given({**awx_settings.environ(), 'BUS_AREAS': areas or ''}):
-        ar_ = _pa.bus_areas()
-    return (by_, kb_ + [list(a_[3]) for a_ in ar_],
-            ks_ + [([[round(float(x_), 4), round(float(y_), 4)] for x_, y_ in a_[0]], []) for a_ in ar_])
+    return _TRACKS[key]
 
 
 _VIA_ENDS = {}      # (a bench file, its mtime and size) -> its single lanes' via ends {(lane, 0 tooth / 1 berth)}
@@ -417,7 +409,7 @@ def _via_ends(bench):
     return _VIA_ENDS[key]
 
 
-def audit_layer_cuts(audit, geo, bench=None, areas=None, own=None, cross=None):
+def audit_layer_cuts(audit, geo, bench=None, own=None, cross=None):
     """the LAYER cuts an audit's STATIC findings give: a lane found against a pad of an island (a geometry's 'islands',
     'REF.PAD' -> island) on one layer, the layer it was found on -- and, on more routing layers than two, a lane found
     against an ARRAY's own pad (no island), off the layer it was found on round that place (ARRAY_CUT_R): it was pushed
@@ -496,13 +488,13 @@ def audit_layer_cuts(audit, geo, bench=None, areas=None, own=None, cross=None):
             # (a KEEP-OUT area's layers: the lane held off them across its box -- the bench's, else round the place)
             lane, x, y, r = k.group(1), float(k.group(7)), float(k.group(8)), max(ARRAY_CUT_R, 3 * float(k.group(4)))
             blk = {_layer_index(k.group(2))} | {_layer_index(t_) for t_ in k.group(6).split('+')}
-            kb = _tracks_of(bench, areas)[1] if bench else []
+            kb = _tracks_of(bench)[1] if bench else []
             ki = int(k.group(5))
             box = list(kb[ki]) if ki < len(kb) else [x - r, y - r, x + r, y + r]
             c = {'lane': lane, 'island': 'keepout K' + k.group(5), 'layer': 0, 'box': box, 'blocked': sorted(blk)} \
                 if nl > 2 and len(blk) < nl else None
             if c and ki < len(kb):
-                c['poly'], c['holes'] = _tracks_of(bench, areas)[2][ki]
+                c['poly'], c['holes'] = _tracks_of(bench)[2][ki]
             if c and c not in out:
                 out.append(c)
             continue
@@ -1098,10 +1090,13 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             b_ = relay_ends(out, env['BENCH0'], json.load(open(s2)), log, name=f'bench{i + 1}', env=env)
             # (...the bench of an earlier round of this loop where the relay laid it alike -- its plan's ends on the
             # same layers, a re-solve that gave the plan back: the stages of this round then read the very board that
-            # round's read, and the memo answers them from it -- not one alike but for its new copper's uuids)
+            # round's read, and the memo answers them from it -- not one alike but for its new copper's uuids. The
+            # FIRST round's too, which the chain relayed before the loop: a loop whose second round had its first
+            # round's plan again laid that round's pairs a second time after it stopped, 95 s, as five other buses
+            # waited for its lanes)
             if b_ == O(f'bench{i + 1}.kicad_pcb'):
-                b_ = next((b0_ for b0_ in (O(f'bench{k_}.kicad_pcb') for k_ in range(2, i + 1))
-                           if os.path.isfile(b0_) and same_board(b0_, b_)), b_)
+                b_ = next((b0_ for b0_ in (benches.get(str(k_)) for k_ in range(1, i + 1))
+                           if b0_ and os.path.isfile(b0_) and same_board(b0_, b_)), b_)
             env['BENCH'] = b_
 
     def held_dives(i):
@@ -1208,7 +1203,7 @@ def loop(solve, out, rounds, env, log, try_lay=None):
             # answer to such an island, and it stands whatever flip names the lane and island
             import route_layers
             nl_ = len(route_layers.layers())
-            lcuts = [c for c in audit_layer_cuts(O(f'p{i}.audit'), gj, env.get('BENCH'), env.get('BUS_AREAS'),
+            lcuts = [c for c in audit_layer_cuts(O(f'p{i}.audit'), gj, env.get('BENCH'),
                                                  own=own_ends(p, O(f'p{i}.audit'), O(f'p{i}.own.json')) if nl_ > 2
                                                  else None,
                                                  cross={frozenset(k_.split('|')) for k_ in
@@ -2762,6 +2757,41 @@ def joint_round_start(env, r, say):
             + (f": ended before it, their copper final -- {', '.join(sorted(ended))}" if ended else ''))
 
 
+def joint_own_plans(env, rd, peers, say):
+    """round `rd`'s own plans of the buses that stand against this one (joint_lanes.stands) read by the stages of `env`,
+    each waited for until it is laid out (joint_own_laid) -- or has none to lay out, or is past the round"""
+    import joint_lanes
+    jd, bus, t0 = env['JOINT_DIR'], env['JOINT_BUS'], time.time()
+    with awx_settings.given(env):
+        ordr = joint_lanes.order()
+    first = [p_ for p_ in peers if joint_lanes.stands(p_, bus, ordr) and p_ not in _ended(env)]
+    if not first:
+        return
+    pins_ = dict(kv.split('=', 1) for kv in (env.get('JOINT_PINS') or '').split(';') if '=' in kv)
+    r = int(os.path.basename(rd)[1:])
+    for p_ in first:
+        own = os.path.join(rd, f'{p_}.own.json')
+        while not (os.path.isfile(own) or os.path.isfile(os.path.join(rd, f'{p_}.none'))
+                   or joint_gone(jd, p_, (r, 0, 0))):
+            if time.time() - t0 > JOINT_WAIT:
+                break
+            time.sleep(JOINT_POLL)
+        if os.path.isfile(own):
+            pins_[p_] = json.load(open(own))['path']
+    env['JOINT_FOREIGN'] = 'all'
+    env['JOINT_PINS'] = ';'.join(f'{k_}={v_}' for k_, v_ in sorted(pins_.items()))
+    say(f'  coupled solve: laid out round the plans of {", ".join(first)} -- waited {time.time() - t0:.1f} s')
+
+
+def joint_own_laid(env, rd, lanes):
+    """this bus's own plan of round `rd` laid out and published (`lanes`; None where it could not be): its version, for
+    the buses it stands against (joint_own_plans)"""
+    import joint_lanes
+    jd, bus = env['JOINT_DIR'], env['JOINT_BUS']
+    n = joint_lanes._nver(joint_lanes._vdir(jd, bus)) if lanes else 0
+    _put({'path': joint_lanes.version_path(jd, bus, n)}, os.path.join(rd, f'{bus}.own.json'))
+
+
 def joint_sync_(env, r, solve, say):
     """(JOINT_DIR, JOINT_BUS, JOINT_PEERS, JOINT_TURN: route_bus's buses off one shared array, each its own whole route
     in a process of its own) the round's first plan one COUPLED solve: this bus's own, just solved, asked for
@@ -2790,6 +2820,10 @@ def joint_sync_(env, r, solve, say):
     # (on the bench its plan is laid on: its via ends relayed onto the plan's layers -- relayed, as the round does)
     quiet = lambda *a_: None                                     # noqa: E731
     genv0 = dict(genv)
+    # (...IN THE STANDING ORDER: round the own plans of the buses that stand against this one. Each laid out as if alone,
+    # two buses that go round one corner of the array they share were drawn on one another from there on, lane on lane:
+    # the coupled solve paid for a change of layer where there was room beside)
+    joint_own_plans(genv0, rd, peers, say)
     relayed(os.path.dirname(os.path.abspath(solve)), genv0['BENCH'], json.load(open(solve)), genv0, quiet,
             name='joint_solo_layers')
     if run(['whole_geo.py', solve, g0], genv0, log_path=os.path.join(gd, 'g0.log'))[0] == 0 and \
@@ -2799,6 +2833,7 @@ def joint_sync_(env, r, solve, say):
             lanes = json.load(open(os.path.join(jd, 'lanes', f'{bus}.json')))
         except (OSError, ValueError):
             lanes = None
+    joint_own_laid(env, rd, lanes)
     lanes = with_end_runs(lanes, genv, q_, cx_, cy_)
     say('  coupled solve: this bus\'s own plan laid out for the couplings: '
         + (f'{len(lanes["pieces"])} pieces' if lanes else 'NOT (its taut paths instead)'))
@@ -3946,6 +3981,11 @@ def _chain(K, o, base, dest, settings=None):
                             say(f"  the plan the loop held, laid on the copper of {', '.join(again_)}: "
                                 f"{h0_['open']} open, every one a lane the held round names itself "
                                 f"({', '.join(ln for ln, _ in lanes0_)}) -- the loop again, no mini re-route")
+                            # (...and that lay is weighed against the loop again's below, as the lay of a plan that passed
+                            # is. Compared with nothing, a memory bus's lay with one lane open gave way to the loop
+                            # again's with two: the group's router joined one of the two, and all 21 lanes were laid a
+                            # third time a rung down the fab ladder, 1326 s in all. It joins the first lay's one in 7 s)
+                            first_ = h0_
                     if h0_ is not None and h0_['open'] and h0_['drc'] == 0 and MINI_REROUTE and not own0_:
                         try:
                             m0_ = mini_reroute(r, d, h0_)
@@ -4059,8 +4099,10 @@ def _chain(K, o, base, dest, settings=None):
                         # the other buses went on reading this one's last plan, not its copper)
                         joint_publish(env, None, f'round {r} laid', board=res['board'], nets=nets_all)
                 if first_ is not None and (res is None or first_['key'] < res['key']):
-                    # (...the plan that passed, as it laid on that copper, where the loop again's lay is no better)
-                    say(f"  the loop again's lay is worse than the lay of the plan that passed "
+                    # (...the plan that passed, or the plan the loop held, as it laid on that copper, where the loop
+                    # again's lay is no better)
+                    say(f"  the loop again's lay is worse than the lay of the plan "
+                        f"{'that passed' if loop0_[1] == 0 else 'the loop held'} "
                         f"({res['open'] if res else 'no board'} open against {first_['open']}) -- that lay stands")
                     res, (loopd, rc) = lay_as_round(d, first_), loop0_
                     say(res['grade'])

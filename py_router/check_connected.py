@@ -2741,15 +2741,20 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                 # DIFFERENT outlines is board-to-board (Edge.Cuts clips the
                 # fill per sub-board; no copper can ever join it) -- the
                 # pad-based per-outline exemption never sees PAD-LESS pours
-                # (g474 Earth, len42 GND), so filter at the link level:
-                # distinct endpoints resolve by outline membership directly;
-                # a same-point zone|zone link needs KiCad's exact islands
-                # (one pcbnew refill, lazily, multi-outline boards only) to
-                # find which outline the anchor island and its partners are
-                # on. Unavailable exact fill keeps the flag (conservative).
+                # (g474 Earth, len42 GND), so filter at the link level. Ends
+                # that are a pad, a track or a via stand where KiCad reports
+                # them: outline membership directly. A ZONE is reported at its
+                # first corner, wherever the island is (len42: one GND pour
+                # on each face, both outlines under each -- two corners off
+                # both boards, and a net whole on each board graded open), so
+                # a link that ends in one asks KiCad's exact islands (one
+                # pcbnew refill, lazily, multi-outline boards only) whether
+                # the net's copper on each outline is one piece. Unavailable
+                # exact fill keeps the flag (conservative).
                 _outl = pcb_data.board_info.board_outlines or []
                 _multi_out = len(_outl) >= 2
                 _exact_g = {'fetched': False, 'map': None}
+                _whole_g = {}
 
                 def _out_of(x, y):
                     for _oi, _o in enumerate(_outl):
@@ -2757,45 +2762,41 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                             return _oi
                     return None
 
+                def _whole_per_outline(name):
+                    if name in _whole_g:
+                        return _whole_g[name]
+                    _whole_g[name] = False
+                    try:
+                        if not _exact_g['fetched']:
+                            _exact_g['fetched'] = True
+                            from kicad_exact_fill import refill_islands
+                            _exact_g['map'] = refill_islands(pcb_file)
+                        if _exact_g['map']:
+                            from kicad_exact_fill import exact_clusters
+                            _n_on = {}
+                            for _c in exact_clusters(
+                                    pcb_data, _eligible[name],
+                                    [(_ly, _p) for (_n2, _ly), _ps
+                                     in _exact_g['map'].items()
+                                     if _n2 == name for _p in _ps]):
+                                for _o in {_out_of(_x, _y) for _x, _y, _l
+                                           in _c['points']} - {None}:
+                                    _n_on[_o] = _n_on.get(_o, 0) + 1
+                            _whole_g[name] = (len(_n_on) >= 2 and
+                                              max(_n_on.values()) == 1)
+                    except Exception:                         # noqa: BLE001
+                        pass
+                    return _whole_g[name]
+
                 def _link_cross_board(lk):
                     if not _multi_out:
                         return False
                     _a, _b = lk[1], lk[2]
-                    if abs(_a[0] - _b[0]) > 1e-6 or abs(_a[1] - _b[1]) > 1e-6:
-                        _oa, _ob = _out_of(*_a[:2]), _out_of(*_b[:2])
-                        return (_oa is not None and _ob is not None
-                                and _oa != _ob)
-                    if not _exact_g['fetched']:
-                        _exact_g['fetched'] = True
-                        try:
-                            from kicad_exact_fill import refill_islands
-                            _exact_g['map'] = refill_islands(pcb_file)
-                        except Exception:
-                            _exact_g['map'] = None
-                    _m = _exact_g['map']
-                    if not _m:
-                        return False
-                    from kicad_exact_fill import point_in_poly
-                    _isl = [poly for (_n2, _ly), _polys in _m.items()
-                            if _n2 == lk[0] for poly in _polys]
-                    _cont = next((p for p in _isl
-                                  if point_in_poly(_a[0], _a[1], p)), None)
-                    if _cont is None:
-                        # Anchor ON the island boundary (KiCad anchors zone
-                        # links at fill vertices): nearest vertex within 1mm.
-                        _best = (1.0, None)
-                        for p in _isl:
-                            for vx, vy in p:
-                                _d = ((vx - _a[0]) ** 2
-                                      + (vy - _a[1]) ** 2) ** 0.5
-                                if _d < _best[0]:
-                                    _best = (_d, p)
-                        _cont = _best[1]
-                    if _cont is None:
-                        return False
-                    _ao = _out_of(*_cont[0])
-                    return not any(_out_of(*p[0]) == _ao
-                                   for p in _isl if p is not _cont)
+                    if 'zone' in (_a[3], _b[3]):
+                        return _whole_per_outline(lk[0])
+                    _oa, _ob = _out_of(*_a[:2]), _out_of(*_b[:2])
+                    return (_oa is not None and _ob is not None
+                            and _oa != _ob)
 
                 def _kicad_stranded_pads(nid, name):
                     """The pads KiCad's own fill leaves off the net's main

@@ -21,6 +21,9 @@ Checks:
      and the result hold exactly the copper they held before.
   4. A pair with no single coupled result (members routed apart) is left
      alone, as the matcher leaves it.
+  5. A pair with more than two terminals, whose runs the cleanup wrote anew in
+     its legs' results alone (merge_collinear_segments): the bumps take the
+     place of the run that stands on the board, not of the one it replaced.
 
     python3 tests/test_1622_rematch_on_shipped_copper.py
 """
@@ -160,6 +163,23 @@ def main():
             [rec], [('X', pair)], {P: result, N: dict(result)}, CFG, pcb)
     check('a pair with no single coupled result is left alone',
           kept == 0 and 'rematch' not in rec and [id(s) for s in pcb.segments] == ids)
+
+    # 5. More than two terminals: the pair's own list is a copy of its legs', and
+    #    a pass has written N's run anew in the leg and on the board.
+    pcb, result, pair, rec = case(18.5)
+    was = [s for s in result['new_segments'] if s.net_id == N]
+    leg = dict(result, new_segments=[s for s in result['new_segments'] if s.net_id == P]
+               + seg(N, [(0, 0.3), (18.5, 0.3)]))
+    result.update(is_multipoint=True, leg_results=[leg])
+    pcb.segments = list(leg['new_segments'])
+    before = skew(pcb)
+    kept = run(pcb, result, pair, rec)
+    after = skew(pcb)
+    check('a pair of legs is matched on the pieces the board holds',
+          kept == 1 and after is not None and after <= TOL, f'{before:.4f} -> {after}')
+    check('the leg, which is written, the board and the pair hold the same copper',
+          same_copper(pcb, leg) and same_copper(pcb, result)
+          and not {id(s) for s in was} & {id(s) for s in pcb.segments})
 
     print('FAILED: ' + ', '.join(failures) if failures else 'PASS')
     return 1 if failures else 0

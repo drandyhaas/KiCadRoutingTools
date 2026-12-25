@@ -71,7 +71,7 @@ from run_utils import tool                                               # noqa:
 BAD, N = [], [0]
 TRACK = CLEAR = 0.15
 STEP = 0.1
-KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
+KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
          'KICAD_PLAN_ROUNDS', 'KICAD_PLAN_MAX_PADS')
 
 

@@ -20,6 +20,7 @@ from connectivity import (
     get_stub_segments, get_stub_vias, calculate_stub_via_barrel_length
 )
 from obstacle_map import check_line_clearance, shipped_hole_rule
+import eight_ways
 from geometry_utils import simplify_path, segments_intersect_tuple
 from net_queries import resolve_gnd_net_id, resolve_return_net_id
 from net_keepouts import stamping as _nk_stamping
@@ -331,14 +332,14 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
 
     For a candidate setback launch point, the P and N tracks sit at +-spacing
     perpendicular to the launch direction; each terminal runs a short connector
-    to its offset launch point. This returns False if either connector would
-    clip the *partner* terminal's escape via (the gap the obstacle map misses),
-    so the setback search rejects that candidate and picks a clearing one.
-    Returns None when there are no escape vias to avoid (no behaviour change).
+    to its offset launch point, one of the leg's ways (`eight_ways.ways`). This
+    returns False where no two of them, P's and N's, are clear of each other on
+    to the pair's own tracks, or where each of a leg's would clip the *partner*
+    terminal's escape via (the obstacle map holds neither): the setback search
+    passes over such a start and picks a clearing one. `turned_away` on it says
+    whether it has passed over one for the pair's own legs: there is a launch
+    then where it is free, and copper laid beside it may be what closes it.
     """
-    if not escape_vias:
-        return None
-
     # A via this close to a terminal IS that terminal's own launch via (it need
     # not sit exactly on the stub tip) -- the connector legitimately starts on
     # it, so don't count it as a graze of its own leg.
@@ -357,17 +358,21 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
         return pc if layer is not None else config.stack_clearance(pc)
 
     def _leg_grazes(term, off, leg_net, layer):
+        ways = eight_ways.ways(term, off)
         for vx, vy, vsize, via_net in escape_vias:
             # skip the via at this terminal (its own launch via)
             if math.hypot(vx - term[0], vy - term[1]) <= own_tol:
                 continue
             need = (_via_clr(leg_net, via_net, layer)
                     + config.track_width / 2 + vsize / 2)
-            if _pt_seg_dist(vx, vy, term[0], term[1], off[0], off[1]) < need:
+            if all(any(_pt_seg_dist(vx, vy, *a, *b) < need for a, b in zip(w, w[1:])) for w in ways):
                 return True
         return False
 
     def check(lx, ly, dx, dy, layer=None):
+        # (the pair sets out at the multiple of 45 degrees nearest to that)
+        turn = round(math.atan2(dy, dx) / (math.pi / 4)) * (math.pi / 4)
+        dx, dy = math.cos(turn), math.sin(turn)
         px, py = -dy, dx  # perpendicular
         off_a = (lx + px * spacing_mm, ly + py * spacing_mm)
         off_b = (lx - px * spacing_mm, ly - py * spacing_mm)
@@ -381,8 +386,23 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
             legs = ((p_term, off_a), (n_term, off_b))
         else:
             legs = ((p_term, off_b), (n_term, off_a))
-        return not (_leg_grazes(*legs[0], p_net_id, layer)
-                    or _leg_grazes(*legs[1], n_net_id, layer))
+        if _leg_grazes(*legs[0], p_net_id, layer) or _leg_grazes(*legs[1], n_net_id, layer):
+            return False
+        if not _nets:
+            return True
+        # (no nearer than the pair's clearance, or than the terminals stand)
+        apart = min(_via_clr(p_net_id, n_net_id, layer) + config.track_width,
+                    math.hypot(p_term[0] - n_term[0], p_term[1] - n_term[1])) - 1e-4
+        on = [(off[0] + 4.0 * spacing_mm * dx, off[1] + 4.0 * spacing_mm * dy) for _term, off in legs]
+
+        def clear(*ways):
+            p, n = ([*way, o] for way, o in zip(ways, on))
+            return all(_seg_seg_distance(*a, *b, *c, *d) >= apart for a, b in zip(p, p[1:]) for c, d in zip(n, n[1:]))
+        if _joint_ways(*legs, *on, clear) is None:
+            check.turned_away = True
+            return False
+        return True
+    check.turned_away = False
     return check
 
 
@@ -696,9 +716,10 @@ def _find_open_positions(center_x, center_y, dir_x, dir_y, layer_idx, setback,
         if obstacles.is_blocked(probe_gx, probe_gy, layer_idx):
             return None
         # Reject if a per-half offset connector from this launch would clip a
-        # partner escape via (the own-net via the obstacle map excludes) -- #165.
+        # partner escape via (the own-net via the obstacle map excludes) -- #165,
+        # or the two could not run clear of each other. The route starts on the grid.
         if offset_check is not None and not offset_check(
-                x, y, dx, dy, layer=current_layer):
+                *coord.to_float(gx, gy), dx, dy, layer=current_layer):
             return None
         return (gx, gy, dx, dy, x, y)
 
@@ -1007,62 +1028,120 @@ def _detect_polarity(simplified_path, coord,
     return p_sign, polarity_swap_needed, has_layer_change
 
 
-def _calculate_parallel_extension(p_stub, n_stub, p_route, n_route, stub_dir, p_sign):
-    """Calculate extensions for P and N tracks to make their connectors parallel.
+# -- every piece of a leg at a multiple of 45 degrees -------------------------
+#
+# The pose router's path and its offsets run at multiples of 45 degrees. What
+# joins them to a terminal or to a via is planned as one or two such pieces
+# (eight_ways), for both legs together, against each other and all that stands.
 
-    The key insight: for connectors to be parallel, the extending track must
-    extend along the stub direction until its connector is parallel to the
-    non-extended track's connector.
+_TAN = math.tan(math.radians(22.5))
 
-    Formula derivation:
-    - V_p = R_p - S_p (direct connector for P)
-    - V_n = R_n - S_n (direct connector for N)
-    - For P extended by E: V_p' = V_p - E*D
-    - For V_p' || V_n: (V_p - E*D) × V_n = 0
-    - E = (V_p × V_n) / (D × V_n)
+#: (mm) A shorter piece is dropped when a route is laid and the shorter track
+#: beside it moved onto the other (`add_route_to_pcb_data`), which would tilt it.
+_PIECE = 0.01
 
-    Returns (p_extension, n_extension) where one will be positive, the other 0.
-    """
-    dx, dy = stub_dir
 
-    # Direct connector vectors
-    v_p = (p_route[0] - p_stub[0], p_route[1] - p_stub[1])
-    v_n = (n_route[0] - n_stub[0], n_route[1] - n_stub[1])
+def _turn(a, b, c):
+    """The turn at B on the way A, B, C in eighths of a circle, 0 to 4 (back)."""
+    u, v = (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+    if math.hypot(*u) < 1e-6 or math.hypot(*v) < 1e-6:
+        return 0
+    return int(round(math.degrees(abs(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))) / 45.0))
 
-    # Cross product of connector vectors: tells us if connectors are already parallel
-    # and which direction the divergence is
-    v_cross = v_p[0] * v_n[1] - v_p[1] * v_n[0]
 
-    # If connectors are nearly parallel, no extension needed
-    if abs(v_cross) < 0.0001:
-        return 0.0, 0.0
+def _joint_ways(p_ends, n_ends, p_on, n_on, clear):
+    """The ways of the two legs at one end of a pair, planned together: P's from
+    P_ENDS[0] to P_ENDS[1] and N's likewise, each going on to the points P_ON /
+    N_ON (none: it ends there). The softest corners first (a turn of 90 degrees
+    or more costs more than any number of 45s), the first for which
+    CLEAR(p_way, n_way) holds; None where none does. A way that turns within
+    _PIECE of where it starts starts at the turn: two ends that near are joined."""
+    price = (0, 1, 10, 100, 1000)
 
-    # Cross product D × V_n (for extending P)
-    d_cross_vn = dx * v_n[1] - dy * v_n[0]
-    # Cross product D × V_p (for extending N)
-    d_cross_vp = dx * v_p[1] - dy * v_p[0]
+    def of(ends, on):
+        out = []
+        for w in eight_ways.ways(*ends):
+            if len(w) > 2 and math.dist(w[1], w[2]) <= _PIECE:
+                continue                # (the other way has that piece where it starts)
+            w = w[1:] if len(w) > 2 and math.dist(w[0], w[1]) <= _PIECE else w
+            q = w + ([on[:2]] if on is not None else [])
+            out.append((sum(price[_turn(*q[k:k + 3])] for k in range(len(q) - 2)), w))
+        return out
+    pairs = sorted(((cp + cn, i, wp, wn) for i, (cp, wp, cn, wn) in enumerate(
+        (*p, *n) for p in of(p_ends, p_on) for n in of(n_ends, n_on))), key=lambda t: t[:2])
+    return next(((wp, wn) for _c, _i, wp, wn in pairs if clear(wp, wn)), None)
 
-    # Calculate extensions for both tracks
-    # E_p = (V_p × V_n) / (D × V_n) makes V_p' parallel to V_n
-    # E_n = (V_n × V_p) / (D × V_p) = -v_cross / d_cross_vp makes V_n' parallel to V_p
-    p_ext = v_cross / d_cross_vn if abs(d_cross_vn) > 0.0001 else 0.0
-    n_ext = -v_cross / d_cross_vp if abs(d_cross_vp) > 0.0001 else 0.0
 
-    # Use whichever extension is positive (extending in stub direction)
-    # If both are positive, prefer the one for the "outside" track
-    if p_ext > 0.001 and n_ext > 0.001:
-        # Both positive - use the outside track based on geometry
-        is_p_outside = (v_cross > 0 and p_sign < 0) or (v_cross < 0 and p_sign > 0)
-        if is_p_outside:
-            return p_ext, 0.0
+def _jogs(far, beside, d):
+    """The corners two legs side by side take from their lanes to where they run
+    BESIDE a pair of vias: a lane shifted sideways there by the same amount goes
+    over at 45 degrees, just before, each leg's corners as far along as keeps
+    the two as near each other as they were. FAR: the last corner of each lane
+    before it (None: none), BESIDE: (P's, N's point), D: the direction they
+    come in. [[] or [two corners] a leg]; a lane too short for it goes over
+    from its last corner on (one)."""
+    if None in far:
+        return [], []
+    side = (-d[1], d[0])
+    at = [((b[0] - f[0]) * side[0] + (b[1] - f[1]) * side[1], (b[0] - f[0]) * d[0] + (b[1] - f[1]) * d[1]) for f, b in zip(far, beside)]
+    shift = (at[0][0] + at[1][0]) / 2.0
+    if max(abs(x) for x, _l in at) <= 1e-4:
+        return [], []
+    # (the leg on the side they go to turns first: by the tangent of half the turn, from the middle between them)
+    apart = ((beside[0][0] - beside[1][0]) * side[0] + (beside[0][1] - beside[1][1]) * side[1]) / 2.0
+    out = []
+    for f, b, (x, length), lane in zip(far, beside, at, (apart, -apart)):
+        back = abs(apart) * _TAN + lane * _TAN * (1.0 if shift > 0 else -1.0)      # (from the point beside the vias to the second corner)
+        if abs(x) <= 1e-4:
+            out.append([])
+        elif length < back + abs(x) + 1e-6:
+            w = eight_ways.ways(f, b)
+            out.append(list(w[-1][1:-1]))
         else:
-            return 0.0, n_ext
-    elif p_ext > 0.001:
-        return p_ext, 0.0
-    elif n_ext > 0.001:
-        return 0.0, n_ext
+            second = (b[0] - d[0] * back, b[1] - d[1] * back)
+            first = (second[0] - d[0] * abs(x) - side[0] * x, second[1] - d[1] * abs(x) - side[1] * x)
+            out.append([first, second])
+    return out
 
-    return 0.0, 0.0
+
+def _way_segments(way, net_id, layer_name, width):
+    return [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=width, layer=layer_name, net_id=net_id)
+            for a, b in zip(way, way[1:]) if abs(a[0] - b[0]) > 1e-6 or abs(a[1] - b[1]) > 1e-6]
+
+
+def _end_ways(p_term, n_term, p_path, n_path, layer_names, config, pcb_data, p_net_id, n_net_id):
+    """The ways from the two terminals of a pair to its legs' own tracks, at one
+    end: (P's, N's), each from the terminal on. P_PATH / N_PATH: the legs'
+    points from that end on. Clear: P against N, over the ways and the legs'
+    first edges, and both against every other net's copper as check_drc grades
+    it (`_connector_grazes_foreign_copper`; PCB_DATA None: not asked). Where no
+    choice of ways is clear the checks on the finished legs refuse the route,
+    and the caller takes out the net it names or tries another start: it gets
+    the softest whose legs are clear of each other, which names the net that
+    stands in the way, else the softest."""
+    layer = layer_names[p_path[0][2]]
+    on = [next((q for q in path[1:] if q[2] == path[0][2] and math.hypot(q[0] - path[0][0], q[1] - path[0][1]) > 1e-6), None)
+          for path in (p_path, n_path)]
+    firsts = [path[0][:2] for path in (p_path, n_path)]
+    w = config.track_width
+    need = config.pair_clearance(p_net_id, n_net_id, layer)
+
+    def clear(wp, wn, others=True):
+        P, N = _way_segments(wp, p_net_id, layer, w), _way_segments(wn, n_net_id, layer, w)
+        P_, N_ = (its + ([] if o is None else _way_segments([f, o[:2]], n, layer, w))
+                  for its, f, o, n in ((P, firsts[0], on[0], p_net_id), (N, firsts[1], on[1], n_net_id)))
+        if any(_seg_to_seglist_min_edge(s.start_x, s.start_y, s.end_x, s.end_y, w, layer, N_) < need - 1e-4 for s in P_):
+            return False
+        return not others or pcb_data is None or not _connector_grazes_foreign_copper(P + N, pcb_data, p_net_id, n_net_id, config)
+    ends = (p_term, firsts[0]), (n_term, firsts[1])
+    return next(filter(None, (_joint_ways(*ends, *on, ok) for ok in (
+        clear, lambda wp, wn: clear(wp, wn, others=False), lambda *_w: True))))
+
+
+def _pair_ends(p_start, n_start, p_end, n_end, p_path, n_path, layer_names, config, pcb_data, p_net_id, n_net_id):
+    """((P's, N's way at the start), (theirs at the end)) (`_end_ways`)."""
+    return tuple(_end_ways(p, n, pp, np_, layer_names, config, pcb_data, p_net_id, n_net_id)
+                 for p, n, pp, np_ in ((p_start, n_start, p_path, n_path), (p_end, n_end, p_path[::-1], n_path[::-1])))
 
 
 def _routing_copper_layers(pcb_data, config) -> List[str]:
@@ -1134,6 +1213,15 @@ def _pad_edge_launch(pcb_data, net_id, cx, cy, route_x, route_y, config, tol=0.0
         reach = _rect_ray_exit(pad.size_x / 2, pad.size_y / 2, ldx, ldy)
     if not math.isfinite(reach) or reach <= 0:
         return cx, cy, 0.0
+    # A pad without rings on the layers it does not use (KiCad's unconnected-layer
+    # mode) is its hole alone there: a leg that ends between the hole and the
+    # ring's edge joins nothing, so it launches from inside the hole.
+    from connectivity import copper_reaches_pad_hole, pad_unflashed_layers
+    if pad_unflashed_layers(pad, config.layers):
+        reach = max((d for d in (reach * k / 40 for k in range(41))
+                     if copper_reaches_pad_hole(cx + dx * d, cy + dy * d, 0.0, pad)), default=0.0)
+        if reach <= 0:
+            return cx, cy, 0.0
 
     # Stay just inside the pad edge so the track endpoint lands on pad copper,
     # and never launch past the route's first point (very short connectors).
@@ -1778,6 +1866,7 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
     its width; a neck of a pair the hard gate passes is recorded in the
     design-rules ledger (site 'pair partner neck').
     """
+    from area_clearance import track_minimum_at
     from single_ended_routing import _fab_track_floor, NECK_GRAZE_TOL
     from pcb_modification import _seg_seg_min_dist
     from fab_tiers import note_narrowing
@@ -1831,10 +1920,12 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
                 # it down. The margin belongs to the neck TARGET only.
                 if clr - (d - o.width / 2.0 - s.width / 2.0) <= NECK_GRAZE_TOL:
                     continue
-                # never below a custom rule's minimum: a neck that would be
-                # stays a graze, and the caller fails the pair
+                # never below a custom rule's minimum, the net's or the rule
+                # area's the piece is in: a neck that would be stays a graze,
+                # and the caller fails the pair
                 _fl = max(floor, (config.custom_track_min(s.net_id, s.layer)[0] or 0.0)
-                          if hasattr(config, 'custom_track_min') else 0.0)
+                          if hasattr(config, 'custom_track_min') else 0.0,
+                          track_minimum_at(config, s))
                 new_w = max(_fl, 2.0 * (d - o.width / 2.0 - clr - 2e-4))
                 if new_w < s.width - 1e-9:
                     requested.setdefault(id(s), (s, s.width))
@@ -1893,36 +1984,20 @@ def _neck_pair_partner_grazes(p_segs, n_segs, config, pcb_data,
     return necked, hard
 
 
-def _float_path_to_geometry(float_path, net_id, original_start, original_end, sign,
-                            src_stub_dir, tgt_stub_dir, src_extension, tgt_extension,
-                            config, layer_names, omit_connectors=False,
+def _float_path_to_geometry(float_path, net_id, start_way, end_way, config, layer_names,
                             pcb_data=None, edge_widths=None, edge_segs=None):
     """Convert floating-point path (x, y, layer) to segments and vias.
 
-    Adds extension segments to ensure P and N connectors are parallel.
-
-    With omit_connectors=True the terminal connector segments (terminal -> route
-    start/end) are skipped: only the coupled middle is emitted, leaving clean
-    stub free-ends at each end for a later point-to-point single-ended pass to
-    join to the terminal (hybrid diff routing -- watchy USB_D).
+    START_WAY / END_WAY: the points from a terminal to the path's first / last
+    point, the terminal first, each piece at a multiple of 45 degrees
+    (`_end_ways`); None: only the path is drawn, leaving clean stub free-ends
+    for a later point-to-point single-ended pass to join to the terminal
+    (hybrid diff routing -- watchy USB_D).
 
     `edge_widths` (#1742), one per float_path edge, overrides an edge's
     width where it is not None (a pair narrowed to fit, widened back where
     it fits); the layer's width otherwise. `edge_segs`, a dict, collects
-    {edge index: segment} for the path's own edges (not the connectors).
-
-    Args:
-        float_path: List of (x, y, layer_idx) tuples
-        net_id: Network ID for the segments
-        original_start: (x, y) start position or None
-        original_end: (x, y) end position or None
-        sign: +1 or -1 indicating which side of centerline this track is on
-        src_stub_dir: (dx, dy) stub direction at source (pointing into route area)
-        tgt_stub_dir: (dx, dy) stub direction at target (pointing into route area)
-        src_extension: pre-calculated extension length at source end
-        tgt_extension: pre-calculated extension length at target end
-        config: GridRouteConfig with track_width, via_size, via_drill, debug_lines
-        layer_names: List of layer names indexed by layer_idx
+    {edge index: segment} for the path's own edges (not the terminal ways).
 
     Returns:
         (segments, vias, connector_lines) tuple
@@ -1932,67 +2007,14 @@ def _float_path_to_geometry(float_path, net_id, original_start, original_end, si
     connector_lines = []  # Debug lines for connectors
     num_segments = len(float_path) - 1
 
-    if omit_connectors:
-        # Hybrid mode: emit only the coupled middle; the terminal joins are done
-        # single-ended afterwards, so suppress both connector segments.
-        original_start = None
-        original_end = None
-
-    # Add connecting segment from original start if needed
-    if original_start and len(float_path) > 0:
-        first_x, first_y, first_layer = float_path[0]
-        orig_x, orig_y = original_start
-        if abs(orig_x - first_x) > 0.001 or abs(orig_y - first_y) > 0.001:
-            # Use pre-calculated extension to make P and N connectors parallel
-            # But skip extension if route start is between stub and extension point
-            # (otherwise we'd create a U-turn that could cross the other net)
-            use_extension = False
-            if src_extension > 0.001:
-                # Check where route start is relative to stub in stub direction
-                to_route_x = first_x - orig_x
-                to_route_y = first_y - orig_y
-                dot = to_route_x * src_stub_dir[0] + to_route_y * src_stub_dir[1]
-                # U-turn zone: route is between stub (0) and extension point (src_extension)
-                # Only use extension if route is NOT in U-turn zone
-                if dot <= 0.001 or dot >= src_extension - 0.001:
-                    use_extension = True
-
-            # Use basic track_width for stub connectors to match stub spacing
-            first_layer_name = layer_names[first_layer]
-            if use_extension:
-                # Add extension segment in stub direction
-                ext_x = orig_x + src_stub_dir[0] * src_extension
-                ext_y = orig_y + src_stub_dir[1] * src_extension
-
-                segs.append(Segment(
-                    start_x=orig_x, start_y=orig_y,
-                    end_x=ext_x, end_y=ext_y,
-                    width=config.track_width,
-                    layer=first_layer_name,
-                    net_id=net_id
-                ))
-                # Connector from extension to route
-                segs.append(Segment(
-                    start_x=ext_x, start_y=ext_y,
-                    end_x=first_x, end_y=first_y,
-                    width=config.track_width,
-                    layer=first_layer_name,
-                    net_id=net_id
-                ))
-                if config.debug_lines:
-                    connector_lines.append(((orig_x, orig_y), (ext_x, ext_y)))
-                    connector_lines.append(((ext_x, ext_y), (first_x, first_y)))
-            else:
-                # No extension needed, direct connector
-                segs.append(Segment(
-                    start_x=orig_x, start_y=orig_y,
-                    end_x=first_x, end_y=first_y,
-                    width=config.track_width,
-                    layer=first_layer_name,
-                    net_id=net_id
-                ))
-                if config.debug_lines:
-                    connector_lines.append(((orig_x, orig_y), (first_x, first_y)))
+    def terminal(way, layer):
+        # (the call's track width, to match the stub the way starts on)
+        got = _way_segments(way, net_id, layer_names[layer], config.track_width) if way else []
+        segs.extend(got)
+        if config.debug_lines:
+            connector_lines.extend(((q.start_x, q.start_y), (q.end_x, q.end_y)) for q in got)
+    if float_path:
+        terminal(start_way, float_path[0][2])
 
     # Convert path segments
     for i in range(num_segments):
@@ -2023,65 +2045,8 @@ def _float_path_to_geometry(float_path, net_id, original_start, original_end, si
             if edge_segs is not None:
                 edge_segs[i] = segs[-1]
 
-    # Add connecting segment to original end if needed
-    if original_end and len(float_path) > 0:
-        last_x, last_y, last_layer = float_path[-1]
-        orig_x, orig_y = original_end
-        if abs(orig_x - last_x) > 0.001 or abs(orig_y - last_y) > 0.001:
-            # Use pre-calculated extension to make P and N connectors parallel
-            # But skip extension if route end is between stub and extension point
-            # (otherwise we'd create a U-turn that could cross the other net)
-            use_extension = False
-            if tgt_extension > 0.001:
-                # Check where route end is relative to stub in stub direction
-                # Vector from stub to route end
-                to_route_x = last_x - orig_x
-                to_route_y = last_y - orig_y
-                # Dot product with stub direction - positive means route is in stub direction
-                dot = to_route_x * tgt_stub_dir[0] + to_route_y * tgt_stub_dir[1]
-                # U-turn zone: route is between stub (0) and extension point (tgt_extension)
-                # Only use extension if route is NOT in U-turn zone
-                # i.e., route is on pad side of stub (dot <= 0) or past extension (dot >= extension)
-                if dot <= 0.001 or dot >= tgt_extension - 0.001:
-                    use_extension = True
-
-            # Use basic track_width for stub connectors to match stub spacing
-            last_layer_name = layer_names[last_layer]
-            if use_extension:
-                # Extend along stub direction (toward route area)
-                ext_x = orig_x + tgt_stub_dir[0] * tgt_extension
-                ext_y = orig_y + tgt_stub_dir[1] * tgt_extension
-
-                # Connector from route to extension point
-                segs.append(Segment(
-                    start_x=last_x, start_y=last_y,
-                    end_x=ext_x, end_y=ext_y,
-                    width=config.track_width,
-                    layer=last_layer_name,
-                    net_id=net_id
-                ))
-                # Extension back to stub endpoint
-                segs.append(Segment(
-                    start_x=ext_x, start_y=ext_y,
-                    end_x=orig_x, end_y=orig_y,
-                    width=config.track_width,
-                    layer=last_layer_name,
-                    net_id=net_id
-                ))
-                if config.debug_lines:
-                    connector_lines.append(((last_x, last_y), (ext_x, ext_y)))
-                    connector_lines.append(((ext_x, ext_y), (orig_x, orig_y)))
-            else:
-                # No extension needed, direct connector
-                segs.append(Segment(
-                    start_x=last_x, start_y=last_y,
-                    end_x=orig_x, end_y=orig_y,
-                    width=config.track_width,
-                    layer=last_layer_name,
-                    net_id=net_id
-                ))
-                if config.debug_lines:
-                    connector_lines.append(((last_x, last_y), (orig_x, orig_y)))
+    if float_path:
+        terminal(end_way[::-1] if end_way else None, float_path[-1][2])
 
     # #318 fix: neck a TERMINAL leg segment that grazes foreign copper -- the
     # impedance-width (e.g. 0.3mm) leg attaches coincident to a base-width
@@ -2097,10 +2062,7 @@ def _float_path_to_geometry(float_path, net_id, original_start, original_end, si
         from single_ended_routing import _neck_terminal_grazes
         term_pts = [(float_path[0][0], float_path[0][1]),
                     (float_path[-1][0], float_path[-1][1])]
-        if original_start:
-            term_pts.append((original_start[0], original_start[1]))
-        if original_end:
-            term_pts.append((original_end[0], original_end[1]))
+        term_pts += [tuple(way[0][:2]) for way in (start_way, end_way) if way]
         _neck_terminal_grazes(segs, term_pts, pcb_data, net_id, config)
 
         # A layer wider than the call's track width runs at its own wider
@@ -2365,7 +2327,7 @@ def _widen_where_full_fits(widen, centerline_float, simplified_path, coord, conf
     nf = create_parallel_path_from_float(centerline_float, n_sign, sp_full, start_dir, end_dir)
     pf, nf = _process_via_positions(
         simplified_path, pf, nf, coord, full_config, p_sign, n_sign,
-        (full_config.track_width + full_config.diff_pair_gap) / 2, p_net_id, n_net_id)
+        (full_config.track_width + full_config.diff_pair_gap) / 2, p_net_id, n_net_id, alike=True)
     if len(pf) != len(p_float_path) or len(nf) != len(n_float_path) \
             or len(pf) != len(nf) or len(pf) < 2:
         return None
@@ -2375,7 +2337,7 @@ def _widen_where_full_fits(widen, centerline_float, simplified_path, coord, conf
         if p_float_path[k][2] != p_float_path[k + 1][2]:
             # the via and the approach and exit points either side of it,
             # which _process_via_positions places off the narrowed pitch's vias
-            via_pts.update((k - 1, k, k + 1, k + 2))
+            via_pts.update(range(k - _VIA_SIDE, k + 2 + _VIA_SIDE))
 
     def _wide(k, full):
         return full_config.get_track_width(names[p_float_path[k][2]]) if full \
@@ -3007,7 +2969,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         )
     if not src_candidates:
         # #764: is this "no room" or "a fanout I do not build"? Re-probe single-ended.
-        _diag = _coupled_launch_needs_fanout(
+        _diag = None if src_offset_check.turned_away else _coupled_launch_needs_fanout(
             center_src_x, center_src_y, src_dir_x, src_dir_y, src_layer,
             src_alt_layers, setback_src, src_pad_gap_half, "source",
             layer_names, config, connector_obstacles, coord, neighbor_stubs,
@@ -3040,7 +3002,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         )
     if not tgt_candidates:
         # #764: is this "no room" or "a fanout I do not build"? Re-probe single-ended.
-        _diag = _coupled_launch_needs_fanout(
+        _diag = None if tgt_offset_check.turned_away else _coupled_launch_needs_fanout(
             center_tgt_x, center_tgt_y, tgt_dir_x, tgt_dir_y, tgt_layer,
             tgt_alt_layers, setback_tgt, tgt_pad_gap_half, "target",
             layer_names, config, connector_obstacles, coord, neighbor_stubs,
@@ -4430,10 +4392,10 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             p_float, n_float = _process_via_positions(simplified, p_float, n_float, coord, config, ps, ns, spacing_mm,
                                                       p_net_id, n_net_id)
             p_segs, p_vias, _ = _float_path_to_geometry(
-                p_float, p_net_id, None, None, ps, (0, 0), (0, 0), 0, 0, config, layer_names, omit_connectors=True,
+                p_float, p_net_id, None, None, config, layer_names,
                 pcb_data=pcb_data)
             n_segs, n_vias, _ = _float_path_to_geometry(
-                n_float, n_net_id, None, None, ns, (0, 0), (0, 0), 0, 0, config, layer_names, omit_connectors=True,
+                n_float, n_net_id, None, None, config, layer_names,
                 pcb_data=pcb_data)
             mid_segs = p_segs + n_segs
             if _pn_tracks_cross_full(mid_segs, pcb_data, p_net_id, n_net_id):
@@ -5063,23 +5025,28 @@ def _collapse_leg_attach_join(leg_segs, attach_xy, config, pcb_data, net_id, par
         return leg_segs  # corner already clears the partner -> nothing to fix
     # The relocated segment must clear the partner by the full intra-pair floor,
     # or we'd just trade one graze for another (the butterstick D4
-    # tilt-into-partner case).
-    after = _seg_to_seglist_min_edge(pen.start_x, pen.start_y, ax, ay, w, pen.layer, partner_segs)
-    if after < intra - 1e-6 or after <= before + 1e-9:
-        return leg_segs  # collapse doesn't help (or makes it worse)
-    if pcb_data is not None:
-        from single_ended_routing import _seg_foreign_pad_dist, _pair_floor
-        # #1136: a FOREIGN pad at the clearance check_drc grades the pair at
-        # on this layer (the base, with each pad's class excess folded in).
-        # The intra-pair floor above is #1134's and stays as it is.
-        _base, _ncl = _pair_floor(config, net_id, pen.layer)
-        fmargin = _base + w / 2.0
-        if _seg_foreign_pad_dist(pcb_data, net_id, pen.start_x, pen.start_y,
-                                 ax, ay, pen.layer, base_clearance=_base,
-                                 net_clearances=_ncl, config=config) < fmargin - 1e-6:
-            return leg_segs  # collapsed segment would graze a foreign pad
-    pen.end_x, pen.end_y = ax, ay
-    del leg_segs[-1]
+    # tilt-into-partner case). It runs to the near-end at multiples of 45
+    # degrees, in two pieces, unless it is no longer than a grid step.
+    a, b = (pen.start_x, pen.start_y), (ax, ay)
+    for way in ([[a, b]] if math.dist(a, b) <= config.grid_step else eight_ways.ways(a, b)):
+        its = _way_segments(way, net_id, pen.layer, pen.width)
+        after = min((_seg_to_seglist_min_edge(s.start_x, s.start_y, s.end_x, s.end_y, w, pen.layer, partner_segs)
+                     for s in its), default=0.0)
+        if after < intra - 1e-6 or after <= before + 1e-9:
+            continue        # collapse doesn't help (or makes it worse)
+        if pcb_data is not None:
+            from single_ended_routing import _seg_foreign_pad_dist, _pair_floor
+            # #1136: a FOREIGN pad at the clearance check_drc grades the pair at
+            # on this layer (the base, with each pad's class excess folded in).
+            # The intra-pair floor above is #1134's and stays as it is.
+            _base, _ncl = _pair_floor(config, net_id, pen.layer)
+            fmargin = _base + w / 2.0
+            if any(_seg_foreign_pad_dist(pcb_data, net_id, s.start_x, s.start_y,
+                                         s.end_x, s.end_y, pen.layer, base_clearance=_base,
+                                         net_clearances=_ncl, config=config) < fmargin - 1e-6 for s in its):
+                continue    # collapsed segment would graze a foreign pad
+        leg_segs[-2:] = its
+        break
     return leg_segs
 
 
@@ -5717,7 +5684,8 @@ def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
     step, is translated toward the partner to the routed gap. A vertex between
     two such tracks moves to the intersection of their shifted lines; a vertex
     joining one to an unshifted track slides along that track; an end, a
-    junction, a via or a pad stays put. Each connected run of moved vertices
+    junction, a via or a pad stays put, and a track shifted beside one goes
+    over at 45 degrees there and runs parallel from it. Each connected run of moved vertices
     is kept only when every P/N edge on its moved tracks clears the pair rule,
     the pair does not cross, and no moved track grazes foreign copper
     (`_connector_grazes_foreign_copper`); a run that fails stays where the A*
@@ -5761,16 +5729,17 @@ def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
             o2 = -(f.end_x - s.start_x) * uy + (f.end_y - s.start_y) * ux
             if abs(o1 - o2) > 1e-3:
                 continue
-            # the two tracks must face each other along s
+            # the two tracks must face each other along s (a grid step is just
+            # enough: not one more or less by the last bit of a length)
             t1 = (f.start_x - s.start_x) * ux + (f.start_y - s.start_y) * uy
             t2 = (f.end_x - s.start_x) * ux + (f.end_y - s.start_y) * uy
-            if min(max(t1, t2), L) - max(min(t1, t2), 0.0) < min(0.5 * L, 0.1):
+            if min(max(t1, t2), L) - max(min(t1, t2), 0.0) < min(0.5 * L, 0.1) - eps:
                 continue
             gap = abs(o1) - s.width / 2 - f.width / 2
             excess = gap - _target(s.layer)
             if excess <= 1e-4 or excess > gstep + 1e-3:
                 continue
-            if best is None or gap < best[0]:
+            if best is None or gap < best[0] - eps:
                 sgn = 1.0 if o1 > 0 else -1.0
                 best = (gap, (-uy * sgn * excess, ux * sgn * excess))
         if best is not None:
@@ -5869,13 +5838,18 @@ def pull_to_pair_gap(cand_segs, pcb_data, p_net_id, n_net_id, mover,
             if ks not in run_pts and ke not in run_pts:
                 trial.append(s)
                 continue
-            sx, sy = new_pt[ks] if ks in run_pts else (s.start_x, s.start_y)
-            ex, ey = new_pt[ke] if ke in run_pts else (s.end_x, s.end_y)
-            ns = dataclasses.replace(s, start_x=sx, start_y=sy, end_x=ex, end_y=ey,
-                                     start_x_str='', start_y_str='',
-                                     end_x_str='', end_y_str='')
-            trial.append(ns)
-            moved.append(ns)
+            a = new_pt[ks] if ks in run_pts else (s.start_x, s.start_y)
+            b = new_pt[ke] if ke in run_pts else (s.end_x, s.end_y)
+            way = [a, b]
+            if eight_ways.straight((s.start_x, s.start_y), (s.end_x, s.end_y)):
+                # (the piece across at the end that stays, the run at the pair's gap from there)
+                way = min(eight_ways.ways(a, b), key=lambda w: round(math.dist(*(w[:2] if ke in run_pts else w[-2:])), 6))
+            for u, v in zip(way, way[1:]):
+                ns = dataclasses.replace(s, start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1],
+                                         start_x_str='', start_y_str='',
+                                         end_x_str='', end_y_str='')
+                trial.append(ns)
+                moved.append(ns)
         if any(_seg_to_seglist_min_edge(s.start_x, s.start_y, s.end_x, s.end_y,
                                         s.width, s.layer, fix)
                < config.pair_clearance(p_net_id, n_net_id, s.layer) - eps
@@ -6717,23 +6691,10 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
     start_stub_dir = (src_actual_dir_x, src_actual_dir_y)
     end_stub_dir = (-tgt_actual_dir_x, -tgt_actual_dir_y)  # Negate because we arrive at target stubs
 
-    # Un-snap the centerline's terminal endpoints to the exact setback
-    # positions: grid snapping can bias an endpoint up to half a grid cell
-    # toward one pad of the pair, skewing the connector fan enough to graze
-    # the near pad's corner (sub-0.01mm clearance violations)
+    # (the ends stay on the grid, so that every edge runs at a multiple of 45
+    # degrees; what the pads' middle stands off it the terminal ways take up)
     centerline_float = [(coord.to_float(gx, gy)[0], coord.to_float(gx, gy)[1], layer)
                         for gx, gy, layer in simplified_path]
-    if config.diff_pair_centerline_setback is not None:
-        setback_dist = config.diff_pair_centerline_setback
-    else:
-        setback_dist = spacing_mm * 4
-    for idx, (cx, cy, adx, ady) in (
-            (0, (center_src_x, center_src_y, src_actual_dir_x, src_actual_dir_y)),
-            (-1, (center_tgt_x, center_tgt_y, tgt_actual_dir_x, tgt_actual_dir_y))):
-        exact = (cx + adx * setback_dist, cy + ady * setback_dist)
-        fx, fy, flayer = centerline_float[idx]
-        if math.hypot(fx - exact[0], fy - exact[1]) <= config.grid_step * 0.75:
-            centerline_float[idx] = (exact[0], exact[1], flayer)
 
     p_float_path = create_parallel_path_from_float(centerline_float, sign=p_sign,
                                                    spacing_mm=layer_pair_spacing(config),
@@ -6745,7 +6706,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
     # Process via positions
     p_float_path, n_float_path = _process_via_positions(
         simplified_path, p_float_path, n_float_path, coord, config,
-        p_sign, n_sign, spacing_mm, p_net_id, n_net_id
+        p_sign, n_sign, spacing_mm, p_net_id, n_net_id, alike=_PAIR_WIDEN.get() is not None
     )
 
     # A pad-swap route: the pads to swap are at the ROUTING target end (the
@@ -6801,30 +6762,16 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
     src_stub_dir_tuple = (src_dir_x, src_dir_y)
     tgt_stub_dir_tuple = (tgt_dir_x, tgt_dir_y)
 
-    # Route's first/last points - the setback positions the connectors run to.
+    # The ways from the terminals to the route's first/last points, the setback
+    # positions, for both legs together.
     # The terminal launch points (p_src_x/p_tgt_x etc.) are already shifted to the
     # pad EDGE facing the route by _try_route_direction (issue #165), so the
-    # connectors leave the pad toward the route - nothing to re-shift here.
-    p_src_route = p_float_path[0][:2] if p_float_path else p_start
-    n_src_route = n_float_path[0][:2] if n_float_path else n_start
-    p_tgt_route = p_float_path[-1][:2] if p_float_path else p_end
-    n_tgt_route = n_float_path[-1][:2] if n_float_path else n_end
-
-    # Pre-calculate extensions for source and target connectors (from the
-    # pad-edge launch points) - these ensure P and N connector segments are parallel.
-    src_p_ext, src_n_ext = _calculate_parallel_extension(
-        p_start, n_start, p_src_route, n_src_route,
-        src_stub_dir_tuple, p_sign
-    )
-    tgt_p_ext, tgt_n_ext = _calculate_parallel_extension(
-        p_end, n_end, p_tgt_route, n_tgt_route,
-        tgt_stub_dir_tuple, p_sign
-    )
+    # ways leave the pad toward the route - nothing to re-shift here.
+    ways = _pair_ends(p_start, n_start, p_end, n_end, p_float_path, n_float_path, layer_names, config, swap_view, p_net_id, n_net_id)
 
     # Convert P path
     p_segs, p_vias, p_conn_lines = _float_path_to_geometry(
-        p_float_path, p_net_id, p_start, p_end, p_sign,
-        src_stub_dir_tuple, tgt_stub_dir_tuple, src_p_ext, tgt_p_ext,
+        p_float_path, p_net_id, ways[0][0], ways[1][0],
         config, layer_names, pcb_data=swap_view, edge_widths=p_edge_w,
         edge_segs=p_edge_segs
     )
@@ -6834,8 +6781,7 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
 
     # Convert N path
     n_segs, n_vias, n_conn_lines = _float_path_to_geometry(
-        n_float_path, n_net_id, n_start, n_end, n_sign,
-        src_stub_dir_tuple, tgt_stub_dir_tuple, src_n_ext, tgt_n_ext,
+        n_float_path, n_net_id, ways[0][1], ways[1][1],
         config, layer_names, pcb_data=swap_view, edge_widths=n_edge_w,
         edge_segs=n_edge_segs
     )
@@ -7147,13 +7093,24 @@ def _route_diff_pair_with_obstacles_impl(pcb_data: PCBData, diff_pair: DiffPairN
     return result
 
 
+#: The points a leg has on either side of a via with ALIKE: the two corners of
+#: its jog, the one beside the vias, the corner on the way to its own via.
+_VIA_SIDE = 4
+
+
 def _process_via_positions(simplified_path, p_float_path, n_float_path, coord, config,
-                           p_sign, n_sign, spacing_mm, p_net_id=None, n_net_id=None):
+                           p_sign, n_sign, spacing_mm, p_net_id=None, n_net_id=None, alike=False):
     """
     Process via positions at layer changes to be perpendicular to centerline direction.
 
     Adds approach and exit tracks to keep main P/N tracks parallel while routing to vias.
     Handles multiple layer changes by processing in reverse order.
+
+    A leg that has to run a little to the side beside the vias goes over at 45
+    degrees just before them (`_jogs`) and keeps to the pair's gap along the
+    rest. ALIKE: every leg gets the
+    same points at every via, some of them in one place, so that two versions of
+    a path can be compared point by point (`_widen_where_full_fits`).
     """
     # #491: the drill rule (hole-to-hole) binds independently of the copper rule.
     min_via_spacing = _min_via_center_distance(config, p_net_id, n_net_id)
@@ -7298,20 +7255,30 @@ def _process_via_positions(simplified_path, p_float_path, n_float_path, coord, c
             n_exit_x = p_exit_x - out_perp_x * out_perp_sign * out_pitch
             n_exit_y = p_exit_y - out_perp_y * out_perp_sign * out_pitch
 
-        # Update position at index i to approach position
-        p_float_path[i] = (p_approach_x, p_approach_y, layer1)
-        n_float_path[i] = (n_approach_x, n_approach_y, layer1)
+        # Each leg: its path up to the approach position, from there to its via; on the other side its via, the exit position, its path on.
+        # Where a leg shifts sideways for the vias, and where the via does not stand square to it (a turn there), at 45 degrees
+        vias = ((p_via_x, p_via_y), (n_via_x, n_via_y))
+        sides = []
+        for path, k, beside, d, layer, tvc in (
+                ((p_float_path, n_float_path), i - 1, ((p_approach_x, p_approach_y), (n_approach_x, n_approach_y)), (in_dir_x, in_dir_y), layer1, in_tvc),
+                ((p_float_path, n_float_path), i + 2, ((p_exit_x, p_exit_y), (n_exit_x, n_exit_y)), (-out_dir_x, -out_dir_y), layer2, out_tvc)):
+            far = [q[k][:2] if 0 <= k < len(q) and q[k][2] == layer else None for q in path]
+            if k == i - 1 and i >= 2 and simplified_path[k - 1][2] != layer:
+                # (the lane comes from another via pair, whose points are still to be placed: where it leaves the middle between those)
+                far = [(prev_x + in_perp_x * sign * in_pitch / 2, prev_y + in_perp_y * sign * in_pitch / 2) for sign in (p_sign, n_sign)]
+            jogs = _jogs(far, beside, d)
 
-        # Insert via position after approach position
-        p_float_path.insert(i + 1, (p_via_x, p_via_y, layer1))
-        n_float_path.insert(i + 1, (n_via_x, n_via_y, layer1))
-
-        # Update what was i+1 (now i+2) to via position on layer2
-        p_float_path[i + 2] = (p_via_x, p_via_y, layer2)
-        n_float_path[i + 2] = (n_via_x, n_via_y, layer2)
-
-        # Insert exit position after via on layer2
-        p_float_path.insert(i + 3, (p_exit_x, p_exit_y, layer2))
-        n_float_path.insert(i + 3, (n_exit_x, n_exit_y, layer2))
+            def clear(wp, wn, tvc=tvc):
+                return all(min(_seg_seg_distance(*a, *b, *v, *v) for a, b in zip(way, way[1:])) >= tvc - 1e-4
+                           for way, v in ((wp, vias[1]), (wn, vias[0])))
+            to_via = [(beside[q], vias[q]) for q in (0, 1)]
+            ways = _joint_ways(*to_via, None, None, clear) or _joint_ways(*to_via, None, None, lambda *_w: True)
+            if alike:
+                jogs = [(*j, *(j[-1:] or [beside[q]]) * 2)[:2] for q, j in enumerate(jogs)]
+                ways = [[*w[:-1], *[w[-1]] * (4 - len(w))] for w in ways]
+            sides.append([[(*pt, layer) for pt in (*jogs[q], *ways[q])] for q in (0, 1)])
+        # (the via's own two points, on either layer, end the one side and begin the other)
+        for q, path in enumerate((p_float_path, n_float_path)):
+            path[i:i + 2] = sides[0][q] + sides[1][q][::-1]
 
     return p_float_path, n_float_path

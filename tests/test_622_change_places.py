@@ -19,7 +19,9 @@ and then:
 3. the board tests what it should: lanes with a place and lanes with none, first places at an end itself and moved along
    by a hole alone, stretches shut by another part's pad;
 4. the table of every way out against every way in says for each two what is said when they are asked alone, and the
-   first places read for every net at once are those read for one.
+   first places read for every net at once are those read for one;
+5. where two lanes have no room to cross before one of them ends, their crossing's window is held open, and as wide as the crossings that share a lane with it
+   need one after the other (no_room).
 
 FIELD: a recorded bus folder to read the same way (bus/run.json, bus/run/chain.json, bus/run/r1/fo.*, group/group.json)."""
 import ast
@@ -173,7 +175,7 @@ def board():
     pin = {**{p: nm for nm, (_b, p) in BUS.items()}, **{p: 'GND' for p in GROUND['pins']}}
     net = lambda nm: f'(net {num[nm]} "{nm}")' if nm else ''                # noqa: E731
     balls = '\n'.join(f'    (pad "{chr(65 + r)}{c + 1}" smd circle (at {(c - (N - 1) / 2) * PITCH:.3f} {(r - (N - 1) / 2) * PITCH:.3f}) '
-                      f'(size 0.4 0.4) (layers "F.Cu" "F.Mask") {net(ball.get((c, r)))})' for r in range(N) for c in range(N))
+                      f'(size 0.5 0.5) (layers "F.Cu" "F.Mask") {net(ball.get((c, r)))})' for r in range(N) for c in range(N))
     pins = '\n'.join(f'    (pad "{2 * i + 1 + row}" smd rect (at {(-1 if row == 0 else 1) * ROW_GAP / 2:.3f} {(i - (ROWS - 1) / 2) * RP:.3f}) '
                      f'(size 0.7 0.25) (layers "F.Cu" "F.Mask") {net(pin.get((row, i)))})' for row in (0, 1) for i in range(ROWS))
     cap = '\n'.join(f'    (pad "{i + 1}" smd rect (at {x - 13.7:.3f} {y - 15:.3f}) (size 0.4 0.4) (layers "B.Cu" "B.Mask") {net(f"X{i + 1}")})'
@@ -312,10 +314,19 @@ def table(gap, asked):
         # (and of ends all along the edge either side of these: a hole there keeps some of them a little way out)
         aside = np.arange(-1.2, 1.21, 0.1)
         ends, w = [(e[0] - v[1] * a, e[1] + v[0] * a) for e, v in zip(ends, w) for a in aside], [v for v in w for _a in aside]
-        F = change_places.Firsts(gap.copper, ends, w, gap.sz)
+        F = change_places.Firsts(gap.stands, ends, w, gap.sz)
         bad += [n for n in nets if (F.of(n) != gap.first(ends, w, n)).any()]
         moved += sum(int(((np.asarray(F.of(n)) > 0) & (np.asarray(F.of(n)) < 1)).sum()) for n in nets)
     check(f'4. ...and the first place off every end and of those beside it, for each of the {len(nets)} nets, {moved} of them a little way along', not bad and moved > 0, (bad[:5], moved))
+    # (three lanes that turn off 0.05 mm before a fourth one's end begins; a fifth pair elsewhere with none either, and one with room. In whole steps, one after the other)
+    step = 0.045
+    win = {**{(k, 'd'): (21.612, 21.559) for k in 'abc'}, ('e', 'f'): (30.0, 29.0), ('a', 'g'): (22.0, 23.0), ('g', 'h'): (25.0, 25.05)}
+    held = change_places.no_room(win, step)
+    places = {k: [n for n in range(int(lo / step) - 1, int(hi / step) + 2) if lo <= n * step <= hi] for k, (lo, hi) in held.items()}
+    row = [k for k in held if 'd' in k]
+    ordered = any(x < y < z for x in places[row[0]] for y in places[row[1]] for z in places[row[2]])
+    check('5. three crossings with no room on one lane have a place each, one after the other; one with none has one; those with room are left alone',
+          set(held) == {('a', 'd'), ('b', 'd'), ('c', 'd'), ('e', 'f')} and ordered and all(places.values()) and all(lo <= min(win[k]) and hi > max(win[k]) for k, (lo, hi) in held.items()), (held, places))
 
 
 if __name__ == '__main__':

@@ -181,6 +181,24 @@ REFUSED_TOOLS = {
         'ball arrays, and the chain\'s board is shifted back after its last '
         'step (autoroute\'s frame step); the plan format has no step that moves '
         'the board and moves it back. Run it on the CLI'),
+    'supply_blocks.py': (
+        'takes the tracks of supplies off the finished board and pours them on '
+        'inner layers (autoroute\'s step before its last two); the plan format '
+        'has no step for it. Run it on the CLI over the board the plan leaves, '
+        'then route.py on the nets it names'),
+    'switch_patches.py': (
+        'lays a patch on each switch node of the finished board (autoroute\'s '
+        'step before the finishing one); the plan format has no step for it. '
+        'Run it on the CLI over the board the plan leaves'),
+    'pull_straight.py': (
+        'takes the stairs out of the signal tracks of the finished board '
+        '(autoroute\'s step before the power tracks are drawn wide); the plan '
+        'format has no step for it. Run it on the CLI over the board the plan '
+        'leaves, with --given the board the plan started from'),
+    'pour_last.py': (
+        'pours ground on the layers of the finished board that have none '
+        '(autoroute\'s last step); the plan format has no step for it. Run it '
+        'on the CLI over the board the plan leaves'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.
@@ -224,10 +242,6 @@ REFUSED_TOOLS = {
         'development grades it (autoroute\'s chain from its bus step on); the '
         'plan\'s steps after the bus step are its own steps, not this. Run it '
         'on the CLI'),
-    'whole_passages.py': (
-        'reads the passages a bus\'s lanes take through an awx bench and '
-        'checks a plan against them; a research tool, not a board-chain step. '
-        'Run it on the CLI'),
     'frame_render.py': (
         'draws an awx bus round with its whole-route frame; a research tool, '
         'not a board-chain step. Run it on the CLI'),

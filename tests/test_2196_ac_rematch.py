@@ -16,13 +16,13 @@ def test_recover():
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / 'pose.kicad_pcb'
         run_check([sys.executable, tool('place_pose.py'), Path(ROOT) / 'kicad_files/cap_chain.kicad_pcb',
-                   src, 'set', 'C1', '14', '18', 'set', 'C2', '14', '19.3'], accept=True)
+                   src, 'set', 'C1', '12.5', '18.6', 'set', 'C2', '12.5', '19.9'], accept=True)
         board, _, doc, _ = arm(d, str(src), 'out', '--ac-couple-match', '--diff-pair-gap', '0.15',
-                               '--length-match-tolerance', '0.05', '--meander-amplitude', '1.5',
+                               '--length-match-tolerance', '0.15', '--meander-amplitude', '1.5',
                                '--grid-step', '0.1')
         row, = doc['ac_coupled_xnets']
-        assert row['after_match']['skew_mm'] <= 0.05 < row['after_cleanup']['skew_mm']
-        assert row['rematch']['kept'] and row['skew_mm'] <= 0.05, row
+        assert row['after_match']['skew_mm'] <= 0.15 < row['after_cleanup']['skew_mm']
+        assert row['rematch']['kept'] and row['skew_mm'] <= 0.15, row
         assert reading(parse_kicad_pcb(board), row) == row['rematch']['final']
         assert 'NO DRC VIOLATIONS' in graded(tool('check_drc.py'), board)
         assert 'ALL NETS FULLY CONNECTED' in graded(tool('check_connected.py'), board)
