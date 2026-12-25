@@ -491,7 +491,92 @@ class Model:
         self.net_edges: Dict[int, np.ndarray] = {}
         self._moving = frozenset()
         self._lim, self._lw, self._lterms, self._lof, self._lval = None, 0.0, [], {}, {}
+        self.rf_session = None
+        self.rf_nets = []
+        self._rf_ids = set()
+        self._rf_by_net = {}
+        self._rf_live_nets = {}
+        self.rf_delta = 0.0
         self.reprice_all()
+
+    def attach_rf(self, session, nets):
+        """Price RF nets with the published model. ``nets`` are dicts with
+        net_id, name, freq_hz and width_mm. A net whose frequency has no
+        model target is left unscored."""
+        self.rf_session = session
+        self.rf_nets = list(nets or [])
+        self._rf_ids = {int(s['net_id']) for s in self.rf_nets}
+        self._rf_by_net = self._rf_price(self._rf_ids)
+        self._rf_live_nets = dict(self._rf_by_net)
+
+    def _rf_pad_xy(self, net_id):
+        pts = []
+        for part in self.state.parts.values():
+            for x, y, n in part.pad_globals():
+                if n == net_id:
+                    pts.append((float(x), float(y)))
+        return pts
+
+    def _rf_cost(self):
+        """Weighted sum of dS11 - dS21 over RF nets that the model can score."""
+        if self.rf_session is None:
+            return 0.0
+        return sum(self._rf_price(self._rf_ids).values())
+
+    def _rf_price(self, net_ids):
+        """``{net_id: cost}`` for the named RF nets, scored in frequency batches.
+
+        No copper exists yet, so each net is an estimated pad-to-pad path at
+        the RF class width. A frequency with no model target is reported and
+        left at cost 0.
+        """
+        session = self.rf_session
+        if session is None or not self.rf_nets:
+            return {}
+        from rf_score import RF_COST_WEIGHT, estimated_features, score_feature_rows
+        from rf_surrogate import match_model_freq_mhz
+        want = {int(n) for n in (net_ids or ())}
+        saved = {r: (fp.x, fp.y, fp.rotation) for r, fp in self.pcb.footprints.items()}
+        try:
+            for r, part in self.state.parts.items():
+                fp = self.pcb.footprints.get(r)
+                if fp is None:
+                    continue
+                fp.x, fp.y = part.x, part.y
+                fp.rotation = part.rot
+            batches = {}
+            costs = {}
+            for spec in self.rf_nets:
+                nid = int(spec['net_id'])
+                if nid not in want:
+                    continue
+                freq = spec.get('freq_hz')
+                if freq is None or match_model_freq_mhz(float(freq)) is None:
+                    if freq is not None:
+                        session.note_unmatched(spec['name'], float(freq))
+                    costs[nid] = 0.0
+                    continue
+                feat = estimated_features(
+                    self.pcb, nid, spec['width_mm'], self._rf_pad_xy(nid))
+                if feat is None:
+                    costs[nid] = 0.0
+                    continue
+                batches.setdefault(float(freq), []).append((nid, spec['name'], feat))
+            for freq, items in batches.items():
+                preds = score_feature_rows(
+                    session, [feat for _n, _name, feat in items], freq,
+                    [name for _n, name, _feat in items])
+                for (nid, _name, _feat), pred in zip(items, preds):
+                    if pred.get('ok'):
+                        costs[nid] = RF_COST_WEIGHT * (
+                            float(pred['dS11_dB']) - float(pred['dS21_dB']))
+                    else:
+                        costs[nid] = 0.0
+            return costs
+        finally:
+            for r, (x, y, rot) in saved.items():
+                fp = self.pcb.footprints[r]
+                fp.x, fp.y, fp.rotation = x, y, rot
 
     def reprice_all(self):
         """Every priced net's tree, from the live poses."""
@@ -499,6 +584,9 @@ class Model:
             self._price_net(n)
         for n in self.rnets:
             self._price_net(n)
+        if self.rf_session is not None:
+            self._rf_by_net = self._rf_price(self._rf_ids)
+            self._rf_live_nets = dict(self._rf_by_net)
 
     def wire_weight(self, n):
         if n in self.signal:
@@ -1546,15 +1634,18 @@ class Model:
         pads = self.pad_crossings() if self.pw_pad > 0 else 0.0
         lim = self._limits_all()
         ka = self.keep_away_cost() if self.ka else 0.0
+        rf = self._rf_cost() if self.rf_session is not None else 0.0
         return {'wire': wire, 'crossings': cross, 'claims': claims, 'decaps': dec,
                 'groups': grp, 'per_group': per_group, 'hints': hint, 'per_hint': per_hint,
                 'halo': halo, 'congestion': cong, 'pad_hits': pads, 'decap_limits': lim,
                 'decap_broken': self.limits_broken(), 'claim_limits': cover,
                 'claim_broken': self.claims_broken(), 'template': tmpl,
                 'keep_away': ka, 'keep_away_broken': self.keep_away_broken(),
+                'rf': rf,
                 'cost': (wire + self.cw * cross + self.kw * claims + self.dw * dec
                          + self.gw * grp + hint + halo + self.qw * cong + self.pw_pad * pads
-                         + self._lw * lim + self.klw * cover + KEEP_AWAY_WEIGHT * ka + self.tw * tmpl)}
+                         + self._lw * lim + self.klw * cover + KEEP_AWAY_WEIGHT * ka + self.tw * tmpl
+                         + rf)}
 
     # -- the intent's decap limits ---------------------------------------------
     # Each term is a MINIMUM over pairs, as the grade measures it: a supply
@@ -2126,6 +2217,8 @@ class Model:
             self._index_part(r)
         self._rects_commit(refs)
         self._cedge_update([n for n in nets if n in self.signal])
+        if self.rf_session is not None:
+            self._rf_by_net.update(self._rf_live_nets)
 
     def _cedge_build(self):
         """Every signal net's committed tree edges in one buffer, a slot of
@@ -2283,10 +2376,13 @@ class Model:
                 for b in sorted(self._knb.get(r, ())):
                     if b not in rset or b > r:
                         ka += self._kp[(r, b) if r < b else (b, r)]
+            rf = (sum(self._rf_by_net.get(n, 0.0) for n in nets)
+                  if self.rf_session is not None else 0.0)
+            self.rf_delta = 0.0
             return (wire + self.cw * cross + self.kw * claims + self.dw * dec
                     + self.gw * grp + hint + halo + self.qw * self.congestion()
                     + self.pw_pad * pads + self._lw * lim + self.klw * cover + KEEP_AWAY_WEIGHT * ka
-                    + self.tw * tmpl)
+                    + self.tw * tmpl + rf)
         ccl = {id(c): self.claim_cost(c) for c in cl}
         cco = {id(c): self.claim_over(c) for c in cl}
         cdc = {k: self.cluster_cost(k) for k in dc}
@@ -2325,12 +2421,18 @@ class Model:
             lim = sum(self._over_limit(i, v) for i, v in pend['lim'][0].items())
         self._pend = pend
         self._moving = frozenset()
+        rf = 0.0
+        if self.rf_session is not None:
+            touched_rf = [n for n in nets if n in self._rf_ids]
+            self._rf_live_nets = self._rf_price(touched_rf) if touched_rf else {}
+            rf = sum(self._rf_live_nets.values())
+            self.rf_delta = rf - sum(self._rf_by_net.get(n, 0.0) for n in touched_rf)
         return (wire + self.cw * cross + self.kw * claims + self.dw * dec
                 + self.gw * sum(groups.values()) + sum(pend['hints'].values())
                 + sum(pend['halo'].values()) + self.qw * self.congestion()
                 + self.pw_pad * pads + self._lw * lim + self.klw * cover
                 + KEEP_AWAY_WEIGHT * sum(pend['ka'].values())
-                + self.tw * sum(ctp.values()))
+                + self.tw * sum(ctp.values()) + rf)
 
     def _group_names(self, gr):
         names = {id(m): name for name, m in self.groups}

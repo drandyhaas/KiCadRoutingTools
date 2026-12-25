@@ -3774,6 +3774,9 @@ Examples:
     parser.add_argument("--layers", "-l", nargs="+",
                         default=['F.Cu', 'B.Cu'],
                         help="Routing layers to use (default: F.Cu B.Cu)")
+    parser.add_argument("--thermal-bottom", action="store_true",
+                        help="Lowest copper layer of the stack is a solid GND plane: "
+                             "no tracks on it (default off)")
     parser.add_argument("--layer-costs", nargs="+", type=float, default=None,
                         help="Per-layer cost multipliers (1.0-1000, or any negative value e.g. -1 = "
                              "forbidden: the layer is an obstacle / via span but carries no routed copper), one per --layers "
@@ -4373,7 +4376,9 @@ Examples:
                 direction_order=args.direction,
                 ordering_strategy=args.ordering,
                 disable_bga_zones=args.no_bga_zones,
-                layers=args.layers,
+                layers=(__import__('thermal_bottom').drop_thermal_layer(
+                    pcb_data, args.layers)
+                    if getattr(args, 'thermal_bottom', False) else args.layers),
                 layer_costs=args.layer_costs,
                 track_width=args.track_width,
                 impedance=args.impedance,

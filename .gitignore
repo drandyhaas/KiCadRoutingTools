@@ -87,3 +87,7 @@ wk/
 # with the scheduled job). The ARCHIVE under metrics/data/ is the part that is
 # tracked, because it cannot be regenerated -- GitHub discards traffic after 14 days.
 docs/site/
+
+# Published RF surrogate weights and the Hugging Face snapshot they come from
+# (CC-BY-NC-SA-4.0). Download with py_router/load_rf_surrogate.py; never commit.
+.rf_surrogate/

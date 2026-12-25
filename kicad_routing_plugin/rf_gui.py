@@ -30,6 +30,8 @@ from .gui_utils import (StdoutRedirector, mark_plan_step_produced,
 
 LINE_LABELS = ('CPWG', 'microstrip', 'stripline')
 LINE_VALUES = ('cpwg', 'microstrip', 'stripline')
+#: route_rf.py --rf-variants default; CLI and GUI share the same number.
+DEFAULT_RF_VARIANTS = 8
 
 
 
@@ -141,6 +143,40 @@ class RfTab(wx.Panel):
         mat_row.Add(self.material_info, 1, wx.ALIGN_CENTER_VERTICAL)
         set_sizer.Add(mat_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
 
+        self.thermal_bottom = wx.CheckBox(self, label="Thermal bottom layer")
+        self.thermal_bottom.SetValue(False)
+        self.thermal_bottom.SetToolTip(
+            "Lowest copper layer of the stack is one solid GND plane. "
+            "No RF tracks and no RF strip cuts on that layer.")
+        self.thermal_bottom.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
+        set_sizer.Add(self.thermal_bottom, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
+        self.rf_surrogate = wx.CheckBox(
+            self, label="RF surrogate model (--rf-surrogate)")
+        self.rf_surrogate.SetValue(False)
+        self.rf_surrogate.SetToolTip(
+            "Off (default): prior RF routing and can seating. On: load the "
+            "published v22_comp model (89 features: RF copper geometry plus "
+            "live footprint placement, rotation, and RF-path columns) and "
+            "keep the best scored legal result. A model that cannot load "
+            "is an error. Matches route_rf.py / suggest_rf_cans.py "
+            "--rf-surrogate.")
+        self.rf_surrogate.Bind(wx.EVT_CHECKBOX, self._on_rf_surrogate_changed)
+        set_sizer.Add(self.rf_surrogate, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
+        var_row = wx.BoxSizer(wx.HORIZONTAL)
+        var_row.Add(wx.StaticText(self, label="RF variants (--rf-variants):"), 0,
+                    wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
+        self.rf_variants = wx.SpinCtrl(self, min=1, max=32)
+        self.rf_variants.SetValue(DEFAULT_RF_VARIANTS)
+        self.rf_variants.SetToolTip(
+            "How many legal RF route variants to try when the surrogate is "
+            "on (route_rf.py --rf-variants, default 8). Ignored when the "
+            "surrogate is off.")
+        self.rf_variants.Bind(wx.EVT_SPINCTRL, self._on_settings_changed)
+        var_row.Add(self.rf_variants, 0, wx.ALIGN_CENTER_VERTICAL)
+        set_sizer.Add(var_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
         self.via_fence = wx.CheckBox(self, label="Via fence")
         self.via_fence.SetValue(True)
         self.via_fence.SetToolTip(
@@ -231,6 +267,7 @@ class RfTab(wx.Panel):
         can_row.Add(self.place_cans_btn, 0)
         main.Add(can_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
         self._refresh_place_enabled()
+        self._refresh_rf_variants_enabled()
 
         post_box = wx.StaticBox(self, label="After RF place and copper")
         post_sizer = wx.StaticBoxSizer(post_box, wx.VERTICAL)
@@ -316,6 +353,7 @@ class RfTab(wx.Panel):
         finally:
             self._suspend = False
         self._refresh_place_enabled()
+        self._refresh_rf_variants_enabled()
         self._update_geometry()
 
     def _rebuild_class_table(self, class_overrides):
@@ -386,6 +424,9 @@ class RfTab(wx.Panel):
         cfg = {
             'net_pattern': self.net_pattern.GetValue().strip() or DEFAULT_NET_PATTERN,
             'via_fence': self.via_fence.GetValue(),
+            'thermal_bottom': self.thermal_bottom.GetValue(),
+            'rf_surrogate': self.rf_surrogate.GetValue(),
+            'rf_variants': int(self.rf_variants.GetValue()),
             'return_vias': self.return_vias.GetValue(),
             'lock_first': self.lock_first.GetValue(),
             'auto_place_cans': self.auto_place_cans.GetValue(),
@@ -404,6 +445,15 @@ class RfTab(wx.Panel):
                 self.net_pattern.SetValue(str(cfg['net_pattern']))
             if 'via_fence' in cfg:
                 self.via_fence.SetValue(bool(cfg['via_fence']))
+            if 'thermal_bottom' in cfg:
+                self.thermal_bottom.SetValue(bool(cfg['thermal_bottom']))
+            if 'rf_surrogate' in cfg:
+                self.rf_surrogate.SetValue(bool(cfg['rf_surrogate']))
+            if 'rf_variants' in cfg:
+                try:
+                    self.rf_variants.SetValue(max(1, int(cfg['rf_variants'])))
+                except (TypeError, ValueError):
+                    self.rf_variants.SetValue(DEFAULT_RF_VARIANTS)
             if 'return_vias' in cfg:
                 self.return_vias.SetValue(bool(cfg['return_vias']))
             if 'lock_first' in cfg:
@@ -434,6 +484,7 @@ class RfTab(wx.Panel):
         finally:
             self._suspend = False
         self._refresh_place_enabled()
+        self._refresh_rf_variants_enabled()
         self._update_geometry()
         self._refresh_errors()
 
@@ -442,6 +493,9 @@ class RfTab(wx.Panel):
         try:
             self.net_pattern.SetValue(DEFAULT_NET_PATTERN)
             self.via_fence.SetValue(True)
+            self.thermal_bottom.SetValue(False)
+            self.rf_surrogate.SetValue(False)
+            self.rf_variants.SetValue(DEFAULT_RF_VARIANTS)
             self.return_vias.SetValue(True)
             self.lock_first.SetValue(True)
             self.auto_place_cans.SetValue(False)
@@ -455,6 +509,7 @@ class RfTab(wx.Panel):
         finally:
             self._suspend = False
         self._refresh_place_enabled()
+        self._refresh_rf_variants_enabled()
         self._update_geometry()
 
     def save_toml(self, pcb_path=None):
@@ -601,6 +656,24 @@ class RfTab(wx.Panel):
         else:
             self.status_text.SetLabel(
                 "Autoplace RF components: off (no part will be moved)")
+
+    def _on_rf_surrogate_changed(self, event):
+        self._refresh_rf_variants_enabled()
+        if self._suspend:
+            return
+        if self.rf_surrogate.GetValue():
+            self.status_text.SetLabel(
+                "RF surrogate: on (v22_comp placement, rotation, RF path)")
+        else:
+            self.status_text.SetLabel("RF surrogate: off")
+        self._on_settings_changed(event)
+
+    def _refresh_rf_variants_enabled(self):
+        try:
+            on = bool(self.rf_surrogate.GetValue()) and not self._busy()
+            self.rf_variants.Enable(on)
+        except Exception:
+            pass
 
     def _on_settings_changed(self, event):
         if self._suspend:
@@ -820,13 +893,15 @@ class RfTab(wx.Panel):
         height = float(self.can_height.GetValue())
         pattern = self.net_pattern.GetValue().strip() or DEFAULT_NET_PATTERN
         sheet_mode = bool(self.sheet_can_membership.GetValue())
+        rf_surrogate = bool(self.rf_surrogate.GetValue())
         self._routing_thread = threading.Thread(
             target=self._run_place_cans,
-            args=(height, pattern, sheet_mode), daemon=True)
+            args=(height, pattern, sheet_mode, rf_surrogate), daemon=True)
         self._routing_thread.start()
         self._schedule_poll('place_cans', 200, self._poll_place_cans)
 
-    def _run_place_cans(self, height, pattern, sheet_mode=False):
+    def _run_place_cans(self, height, pattern, sheet_mode=False,
+                        rf_surrogate=False):
         workdir = None
         try:
             from .child_run import snapshot_board
@@ -854,6 +929,7 @@ class RfTab(wx.Panel):
                 # Staged temp has no sibling .net; use the project board.
                 netlist_pcb_path=self.board_filename,
                 sheet_can_membership=bool(sheet_mode),
+                rf_surrogate=bool(rf_surrogate),
             )
             # Also merge into the live board's brief beside the real path.
             if summary.get('cans'):
@@ -895,6 +971,7 @@ class RfTab(wx.Panel):
                 self.apply_btn.Disable()
             except Exception:
                 pass
+        self._refresh_rf_variants_enabled()
 
     def _finish_action_buttons(self):
         if not self:
@@ -910,6 +987,7 @@ class RfTab(wx.Panel):
         except Exception:
             pass
         self._refresh_place_enabled()
+        self._refresh_rf_variants_enabled()
         self._busy_started = None
         try:
             if wx_widget_alive(getattr(self, 'progress_bar', None)):
@@ -1114,6 +1192,9 @@ class RfTab(wx.Panel):
                 via_fence=cfg['via_fence'],
                 return_vias=cfg['return_vias'],
                 lock_first=cfg['lock_first'],
+                thermal_bottom=bool(cfg.get('thermal_bottom')),
+                rf_surrogate=bool(cfg.get('rf_surrogate')),
+                rf_variants=int(cfg.get('rf_variants') or DEFAULT_RF_VARIANTS),
                 class_overrides=cfg.get('classes'),
                 material=cfg.get('material'),
                 progress_callback=on_progress,
@@ -1371,6 +1452,16 @@ class RfTab(wx.Panel):
                     lines.append(f"    - {r}")
         elif summary.get('ok'):
             lines.append("RF rules met.")
+        sur = summary.get('rf_surrogate')
+        if isinstance(sur, dict):
+            variant = sur.get('variant')
+            if variant is not None:
+                lines.append(
+                    f"RF surrogate: kept variant {int(variant) + 1}; "
+                    f"candidates {sur.get('candidates', '?')}; "
+                    f"model changed the choice {sur.get('changed', '?')} time(s)")
+            else:
+                lines.append("RF surrogate scores are in the log.")
         return "\n".join(lines) + "\n"
 
     def _on_complete_body(self):

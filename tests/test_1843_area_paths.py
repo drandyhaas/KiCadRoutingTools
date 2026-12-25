@@ -145,6 +145,8 @@ REGISTRY = {
     'routing_diagnostics.py:same_net_pad_seal_hint': ('exempt', 'a diagnostic on a scratch map'),
     'area_clearance.py:composed_builder.deco.build': ('exempt', "the composition itself: its own stamp is a tight area's no-via edge band"),
     'diff_pair_routing.py:route_diff_pair_with_obstacles': ('exempt', 'forbids the via sites a pair route was rejected for (#2077), released after the pair'),
+    'area_clearance.py:install_outside_width_gate': ('exempt', 'a track-width gate over the composed occupancy, not a copper clearance stamp'),
+    'area_clearance.py:release_outside_width_gate': ('exempt', 'undoes install_outside_width_gate'),
 }
 
 STAMP = re.compile(r'^(add|remove)_(static_)?blocked_')

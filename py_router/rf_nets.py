@@ -175,6 +175,19 @@ def parse_rf_netclass_freqs(name: Optional[str]) -> Optional[Tuple[float, ...]]:
     return tuple(out)
 
 
+def _class_name_for_hz(hz: float) -> str:
+    """An ``RF_<freq>`` class name for a frequency given on the command line."""
+    mhz = float(hz) / 1e6
+    if abs(mhz - round(mhz)) < 1e-6 and mhz >= 1:
+        return f'RF_{int(round(mhz))}M'
+    ghz = float(hz) / 1e9
+    text = f'{ghz:.3f}'.rstrip('0').rstrip('.')
+    if '.' in text:
+        whole, frac = text.split('.', 1)
+        return f'RF_{whole}G{frac}'
+    return f'RF_{text}G'
+
+
 def parse_rf_netclass(name: Optional[str]) -> Optional[float]:
     """Highest Hz from a net-class name ``RF_<freq>...``, or None if not one."""
     freqs = parse_rf_netclass_freqs(name)
@@ -409,8 +422,14 @@ def rf_freq_classes(pcb_path: Optional[str], design_rules=None
 
 def collect_rf_nets(pcb, pcb_path: Optional[str] = None,
                     design_rules=None, net_pattern: Optional[str] = None,
-                    class_overrides: Optional[Dict[str, dict]] = None) -> RfCensus:
-    """RF nets on PCB. Errors list RF nets that have no ``RF_<freq>`` class."""
+                    class_overrides: Optional[Dict[str, dict]] = None,
+                    explicit: Optional[Sequence[Tuple[str, float]]] = None) -> RfCensus:
+    """RF nets on PCB. Errors list RF nets that have no ``RF_<freq>`` class.
+
+    ``explicit`` is ``[(net name, frequency Hz), ...]`` for boards whose nets
+    are not named ``RF_*`` or have no ``RF_<freq>`` class. Those nets are
+    taken as named, at the given frequency.
+    """
     from list_nets import net_class_memberships, read_design_rules
 
     census = RfCensus()
@@ -438,8 +457,27 @@ def collect_rf_nets(pcb, pcb_path: Optional[str] = None,
     else:
         memberships = {}
 
+    wanted = {}
+    if explicit:
+        by_name = {}
+        for nid, name in nets.items():
+            by_name[name] = nid
+            if name.startswith('/'):
+                by_name.setdefault(name[1:], nid)
+            else:
+                by_name.setdefault('/' + name, nid)
+        for raw_name, hz in explicit:
+            nid = by_name.get(raw_name)
+            if nid is None:
+                census.errors.append(f"RF net {raw_name!r} is not on this board")
+                continue
+            wanted[nid] = float(hz)
+
     for nid, name in nets.items():
-        if not is_rf_net_name(name, pattern):
+        if wanted:
+            if nid not in wanted:
+                continue
+        elif not is_rf_net_name(name, pattern):
             continue
         classes = set(memberships.get(nid) or ())
         freq_classes = []
@@ -447,6 +485,13 @@ def collect_rf_nets(pcb, pcb_path: Optional[str] = None,
             hz = parse_rf_netclass(cname)
             if hz is not None:
                 freq_classes.append((cname, hz))
+        if nid in wanted:
+            hz = wanted[nid]
+            cname = freq_classes[0][0] if freq_classes else _class_name_for_hz(hz)
+            census.nets.append(RfNet(
+                name=name, net_id=nid, class_name=cname,
+                rules=apply_toml(cname, hz, overrides, frequencies_hz=(hz,))))
+            continue
         if not freq_classes:
             shown = ', '.join(sorted(classes)) if classes else 'Default only'
             census.errors.append(
@@ -499,6 +544,10 @@ class LayerGeometry:
     dielectric_height_mm: float
     line: str
     z0: float
+    board_rule: bool = False
+    neck_min_mm: float = 0.0
+    reference_layer: str = ''
+    between_layers: tuple = ()
 
 
 def geometry_for_rules(pcb, rules: RfClassRules,
@@ -685,8 +734,21 @@ def grade_rf_net(pcb, rf: RfNet, geom: Dict[str, LayerGeometry],
                 continue
             if abs(s.width - want) <= tol:
                 continue
-            if s.width < want and _seg_near_pad(s, pads, neck_zone):
+            board_rule = bool(getattr(g0, 'board_rule', False))
+            if (s.width < want and not board_rule
+                    and _seg_near_pad(s, pads, neck_zone)):
                 continue
+            neck_min = float(getattr(g0, 'neck_min_mm', 0.0) or 0.0)
+            if (board_rule and neck_min > 0
+                    and neck_min - tol <= s.width < want):
+                mx = 0.5 * (s.start_x + s.end_x)
+                my = 0.5 * (s.start_y + s.end_y)
+                try:
+                    from rf_board_route import point_in_ic
+                    if point_in_ic(pcb, mx, my):
+                        continue
+                except Exception:
+                    pass
             bad.append(round(s.width, 3))
         if bad:
             seen = sorted(set(bad))
@@ -737,7 +799,18 @@ def grade_rf_net(pcb, rf: RfNet, geom: Dict[str, LayerGeometry],
                     f"acute corner ({turn:.0f} deg) at ({pt[0]}, {pt[1]})")
 
     # Reference plane voids
-    try:
+    if g0 and getattr(g0, 'board_rule', False) and getattr(g0, 'reference_layer', ''):
+        try:
+            from rf_board_route import grade_chosen_reference
+            reasons.extend(grade_chosen_reference(pcb, rf, {
+                'reference': g0.reference_layer,
+                'between': list(g0.between_layers or ()),
+                'width_mm': g0.width_mm,
+            }))
+        except Exception as e:
+            reasons.append(f"reference-plane check failed ({e})")
+    else:
+      try:
         from reference_plane import reference_plane_report
         rep = reference_plane_report(pcb, net_ids={rf.net_id})
         row = (rep.get('by_net') or {}).get(rf.name) or {}
@@ -784,7 +857,7 @@ def grade_rf_net(pcb, rf: RfNet, geom: Dict[str, LayerGeometry],
                 reasons.append(
                     f"{um:.3f} mm of track has no adjacent poured reference plane"
                     + hint)
-    except Exception as e:
+      except Exception as e:
         reasons.append(f"reference-plane check failed ({e})")
 
     # Other nets under the RF trace on the adjacent layer

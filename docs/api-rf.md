@@ -93,9 +93,12 @@ at the design width; narrower copper is accepted only within the pad-entry
 zone. Progress callbacks report RF-scoped status (`RF net … (i/N)`).
 
 The step then grades the RF rules (corners, stubs, via count, reference
-plane, adjacent-layer copper), and on success records the nets protected and
-places ground return vias plus a via fence. A net that cannot meet the rules
-is named with the reason and left unrouted. `--net-pattern`, `--material`,
+plane, adjacent-layer copper). A net whose copper fails a stub, T-junction,
+or corner rule is re-routed as a pad-to-pad chain; a remaining free-copper
+90-degree corner is mitred when the chamfer stays DRC-clean. On success the
+step records the nets protected and places ground return vias plus a via
+fence. A net that cannot meet the rules is named with the reason and left
+unrouted. `--net-pattern`, `--material`,
 `--force-material`, `--no-via-fence`, `--no-return-vias` and `--no-lock`
 control the CLI. Top-level keys in `rf_rules.toml` (`net_pattern`,
 `via_fence`, `return_vias`, `lock_first`, `material`) are the same settings.
@@ -116,6 +119,42 @@ The plugin **RF** tab drives the same engine and stores settings in
 controls are a follow-up. `autoroute.py` runs `route_rf` after planes/
 fanout and before differential pairs; if that step fails, RF nets fall
 back to the normal `route.py` pass instead of staying excluded.
+
+The RF tab, Auto > Autorouter, and Auto > AI Placement expose
+`--rf-surrogate` (and `--rf-variants` on the RF and Autorouter tabs).
+Off is the CLI default. On, those fronts call the same `batch_route_rf` /
+`seat_rf_cans` / `place_simple` path as the CLI: v22_comp scoring from
+live footprint placement, rotation, and RF copper paths.
+
+## RF surrogate (`load_rf_surrogate`, `rf_surrogate`)
+
+Published models from `Supermag/rf-surrogate-openems` predict `dS11` and
+`dS21` at 145, 435, 870 and 1296 MHz. Scoring uses `models/v22_comp/`:
+the 43 geometry `feature_keys` plus component placement, rotation, and
+RF-path columns from that snapshot's manifest. The targets are dB deltas
+from a family anchor, so they rank layouts of the same RF path; they are
+not absolute S-parameters. A class frequency with no matching model is
+reported and not extrapolated. `models/v22_final/` stays the 43-feature
+LightGBM download.
+
+```bash
+python3 py_router/load_rf_surrogate.py
+```
+
+LightGBM is optional. The dataset and the downloaded weights are
+CC-BY-NC-SA-4.0 and stay out of this repository (`.rf_surrogate/`).
+Without LightGBM or without those files, RF routing and can seating keep
+their current behaviour.
+
+Board features follow the dataset `feature_definitions.md` KiCad
+extractor, then the v22_comp component columns computed from the live
+footprints: place, rotation, and RF-path membership from pads on RF nets.
+`python3 py_router/extract_rf_features.py board.kicad_pcb
+--out-dir DIR` writes `features.json` and does not modify the board.
+Pass `--band` only when the band string is known. A missing key stays
+null in `features.json` and scores as 0.0. The extractor does not write
+`width_mm`. When the local models are present, `route_rf.py` prints the
+predicted `dS11` and `dS21` for each RF net at its class frequency.
 
 ## Shield cans (`rf_cans`, `suggest_rf_cans`)
 

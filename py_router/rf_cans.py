@@ -2000,6 +2000,93 @@ def _pack_cost(placed: Dict[str, Tuple[float, float, float]],
     return dist
 
 
+def _rf_pad_xy_at(fp, pose, net_id):
+    """Pad centres of ``net_id`` with ``fp`` at ``pose``."""
+    from kicad_parser import local_to_global
+    x, y, rot = pose
+    pts = []
+    for pad in fp.pads:
+        if int(getattr(pad, 'net_id', 0) or 0) != int(net_id):
+            continue
+        lx = getattr(pad, 'local_x', None)
+        ly = getattr(pad, 'local_y', None)
+        if lx is None or ly is None:
+            continue
+        pts.append(local_to_global(x, y, rot, float(lx), float(ly)))
+    return pts
+
+
+def _rf_pick_pose(pcb, ref, legal_poses, session, board_path):
+    """Among legal poses, keep the geometric best unless the model ranks another.
+
+    Candidates are scored in one batch per RF net. A frequency with no model
+    target is reported and does not change the geometric choice. Legality has
+    already been decided by the caller.
+    """
+    from rf_score import (
+        class_width_mm, estimated_features, net_frequency_hz, rank_key,
+        score_feature_rows,
+    )
+    fp = pcb.footprints.get(ref)
+    if fp is None or not legal_poses:
+        return None
+    geo = min(legal_poses, key=lambda row: row[1])[0]
+    path = board_path or getattr(pcb, 'source_path', None) or ''
+    net_ids = sorted({int(p.net_id) for p in fp.pads if getattr(p, 'net_id', 0)})
+    scored_any = False
+    best_pose = geo
+    best_key = None
+    # One candidate row per legal pose, per RF net on the part.
+    per_net = []
+    for nid in net_ids:
+        net = pcb.nets.get(nid)
+        if net is None or not net.name:
+            continue
+        freq = net_frequency_hz(pcb, path, net.name) if path else None
+        if freq is None:
+            continue
+        width = class_width_mm(path, net.name) if path else 0.3
+        rows = []
+        poses = []
+        for pose, _cost in legal_poses:
+            # Pads of other parts stay at their board pose; this part moves.
+            pts = _rf_pad_xy_at(fp, pose, nid)
+            for other in pcb.footprints.values():
+                if other is fp:
+                    continue
+                for pad in other.pads:
+                    if int(getattr(pad, 'net_id', 0) or 0) == nid:
+                        pts.append((float(pad.global_x), float(pad.global_y)))
+            feat = estimated_features(pcb, nid, width, pts)
+            if feat is None:
+                rows = []
+                break
+            rows.append(feat)
+            poses.append(pose)
+        if not rows:
+            continue
+        preds = score_feature_rows(session, rows, float(freq), net.name)
+        if not any(p.get('ok') for p in preds):
+            continue
+        scored_any = True
+        per_net.append((poses, preds))
+    if not scored_any:
+        return geo
+    # Sum the per-net rank: higher dS21, then lower dS11, same net only.
+    totals = {pose: [0.0, 0.0] for pose, _c in legal_poses}
+    for poses, preds in per_net:
+        for pose, pred in zip(poses, preds):
+            if not pred.get('ok'):
+                continue
+            totals[pose][0] += -float(pred['dS21_dB'])
+            totals[pose][1] += float(pred['dS11_dB'])
+    ranked = sorted(totals, key=lambda pose: (totals[pose][0], totals[pose][1]))
+    best_pose = ranked[0]
+    if best_pose != geo:
+        session.changed += 1
+    return best_pose
+
+
 def _pack_members(
     ctx: _SeatCtx,
     pcb,
@@ -2015,6 +2102,8 @@ def _pack_members(
     progress_state: Optional[Dict[str, int]] = None,
     vacate: Optional[Set[str]] = None,
     antenna_pt: Optional[Tuple[float, float]] = None,
+    rf_session=None,
+    board_path: Optional[str] = None,
 ) -> Dict[str, Tuple[float, float, float]]:
     if not to_place:
         return {}
@@ -2103,7 +2192,9 @@ def _pack_members(
                 total=(progress_state or {}).get('total') or 0)
         best: Optional[Tuple[float, float, float]] = None
         best_cost = 1e18
+        legal_poses: List[Tuple[Tuple[float, float, float], float]] = []
         tried = 0
+        score_choice = rf_session is not None and pick_best
         for x, y in site_list:
             for rot in rots:
                 tried += 1
@@ -2118,13 +2209,21 @@ def _pack_members(
                     continue
                 if _inductor_violation(fp_l, ref, rot, axes_now):
                     continue
-                if not pick_best:
+                if not pick_best and not score_choice:
                     return pose
                 cost = _site_placement_cost(
                     pcb, ref, pose, zone, anchor, digital_penalty,
                     antenna_pt=antenna_pt)
+                if score_choice:
+                    legal_poses.append((pose, cost))
+                    continue
                 if cost < best_cost:
                     best_cost, best = cost, pose
+        if score_choice and legal_poses:
+            chosen = _rf_pick_pose(
+                pcb, ref, legal_poses, rf_session, board_path)
+            if chosen is not None:
+                return chosen
         if best is not None:
             return best
         widen = list(site_list)
@@ -2387,6 +2486,8 @@ def proposed_placements(
     pitch_mm: float = 2.0,
     wall_gap_mm: float = _DEFAULT_WALL_MM,
     progress: Optional[ProgressCallback] = None,
+    rf_session=None,
+    board_path: Optional[str] = None,
 ) -> List[dict]:
     """Placement dicts for ``write_placed_output``: seat RF ``in`` members.
 
@@ -2518,7 +2619,9 @@ def proposed_placements(
             member_modes=job['member_modes'],
             progress_state=progress_state,
             vacate=vacate_refs,
-            antenna_pt=antenna_pt)
+            antenna_pt=antenna_pt,
+            rf_session=rf_session,
+            board_path=board_path)
         to_place = job['to_place']
         for ref in to_place:
             pose = packed.get(ref)
@@ -2571,6 +2674,7 @@ def seat_rf_cans(
     progress: Optional[ProgressCallback] = None,
     netlist_pcb_path: Optional[str] = None,
     sheet_can_membership: Optional[bool] = None,
+    rf_surrogate: bool = False,
 ) -> dict:
     """Suggest cans, optionally write the brief, and seat RF members in cans.
 
@@ -2607,9 +2711,16 @@ def seat_rf_cans(
     if write_brief and sug.cans:
         brief = write_brief_cans(input_file, sug.cans, brief_path=brief_path)
         summary['brief'] = brief
+    rf_session = None
+    if rf_surrogate:
+        from rf_score import ScoreSession, require_model
+        rf_session = ScoreSession(require_model())
     placements = proposed_placements(
-        pcb, sug, pitch_mm=pitch_mm, progress=progress)
+        pcb, sug, pitch_mm=pitch_mm, progress=progress,
+        rf_session=rf_session, board_path=input_file)
     summary['placements'] = placements
+    if rf_session is not None:
+        rf_session.print_summary()
     if dry_run or not placements:
         return summary
     # placement writer lives under py_placer

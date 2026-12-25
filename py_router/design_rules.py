@@ -3838,12 +3838,90 @@ def _courtyard_confines(node) -> bool:
     return false_without(node)
 
 
+def _type_is_not_zone(node) -> bool:
+    """`A.Type != 'Zone'` / `B.Type != 'Zone'` (either operand order). Zones
+    are not routed copper, so the term does not change where a track, via
+    or pad stands."""
+    if not isinstance(node, tuple) or len(node) != 4 or node[0] != 'cmp' or node[1] != '!=':
+        return False
+
+    def _is_type(n):
+        return (isinstance(n, tuple) and n[0] == 'prop' and n[1] in ('A', 'B')
+                and n[2] == 'type')
+
+    def _is_zone(n):
+        return (isinstance(n, tuple) and n[0] == 'lit'
+                and str(n[1]).lower() == 'zone')
+
+    return ((_is_type(node[2]) and _is_zone(node[3]))
+            or (_is_type(node[3]) and _is_zone(node[2])))
+
+
+def _courtyard_route_ast(node):
+    """The courtyard condition as a routing region reads it.
+
+    `Type != 'Zone'` is dropped: the router never lays zone copper. A
+    courtyard predicate on B is read as the same courtyards on A, because
+    pair clearance binds when either item stands in the courtyard
+    (`AreaClearance.pair_value`). Net-class, net-name and negated courtyard
+    terms stay, so those conditions are still not a region."""
+    if not isinstance(node, tuple) or not node:
+        return node
+    op = node[0]
+    if op == 'courtyard' and node[1] == 'B':
+        return ('courtyard', 'A', node[2], node[3])
+    if op == 'and':
+        kept = []
+        for c in node[1:]:
+            if _type_is_not_zone(c):
+                continue
+            got = _courtyard_route_ast(c)
+            if got is None:
+                continue
+            kept.append(got)
+        if not kept:
+            return None
+        if len(kept) == 1:
+            return kept[0]
+        return ('and',) + tuple(kept)
+    if op == 'or':
+        return ('or',) + tuple(_courtyard_route_ast(c) for c in node[1:])
+    if op == 'not':
+        inner = _courtyard_route_ast(node[1])
+        return node if inner is None else ('not', inner)
+    return node
+
+
+def courtyard_pairwise(node) -> bool:
+    """True when a courtyard condition binds a pair if EITHER item stands
+    in the courtyard (`A.intersectsCourtyard(...) || B.intersectsCourtyard(...)`).
+    An A-only courtyard predicate binds by where the routed item stands."""
+    sides = set()
+
+    def walk(n):
+        if not isinstance(n, tuple) or not n:
+            return
+        if n[0] == 'courtyard' and n[1] in ('A', 'B'):
+            sides.add(n[1])
+            return
+        for c in n[1:]:
+            walk(c)
+
+    walk(node)
+    return 'A' in sides and 'B' in sides
+
+
 def courtyard_scope(node) -> Optional[List[Tuple[str, Optional[str]]]]:
     """The (footprint pattern, side) of each term of a `courtyard_condition`
     that is one courtyard predicate on A or an OR of them, in order; None for
     any other condition. ``side`` is the predicate's (`_COURTYARD_FUNCS`):
     None, 'front' or 'back'. Such a rule binds an item by where it stands and
-    by nothing else, so it is a region: the courtyards it names."""
+    by nothing else, so it is a region: the courtyards it names.
+
+    Also a region: the same predicates with `Type != 'Zone'` ANDed in, and
+    `A.intersectsCourtyard(...) || B.intersectsCourtyard(...)` (KiCad's
+    pairwise courtyard clearance)."""
+    node = _courtyard_route_ast(node)
     if not isinstance(node, tuple) or not node:
         return None
     if node[0] == 'courtyard':

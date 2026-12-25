@@ -11950,6 +11950,9 @@ For differential pair routing, use route_diff.py:
                         default=None,
                         help="Routing layers to use (default: all of the board's "
                              "copper layers)")
+    parser.add_argument("--thermal-bottom", action="store_true",
+                        help="Lowest copper layer of the stack is a solid GND plane: "
+                             "no tracks on it (default off)")
 
     # Track and via geometry
     parser.add_argument("--track-width", type=float, default=None,
@@ -12506,6 +12509,13 @@ For differential pair routing, use route_diff.py:
         if len(args.layers) > 2:
             print(f"Using all {len(args.layers)} copper layers: "
                   f"{' '.join(args.layers)} (override with --layers)")
+    if getattr(args, 'thermal_bottom', False):
+        from thermal_bottom import drop_thermal_layer, thermal_layer
+        before = list(args.layers)
+        args.layers = drop_thermal_layer(pcb_data, args.layers)
+        therm = thermal_layer(pcb_data)
+        if therm and therm in before:
+            print(f"Thermal bottom: no tracks on {therm}")
 
     if args.list_groups:
         from group_routing import block_net_names

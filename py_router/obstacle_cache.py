@@ -831,12 +831,50 @@ def precompute_net_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteCo
                                      diagonal_margin, _small_pass, _items)
 
 
-def _compose_area_cache(area, pcb_data, net_id, config, extra_clearance,
-                        diagonal_margin, _small_pass, _items=None) -> NetObstacleData:
-    """#1843: a net's keep-out on a board with a clearance rule scoped by a
-    rule area -- the rows at the class values outside the areas and the rows
-    at each area's value inside it, as ONE entry, so every add and remove of
-    it balances."""
+def _filter_net_items(items, keep):
+    """``items`` with only the copper ``keep`` accepts; None stays None."""
+    if items is None:
+        return None
+    out = _NetItems()
+    out.segments = [s for s in items.segments if keep(s)]
+    out.vias = [v for v in items.vias if keep(v)]
+    out.filled = [s for s in items.filled if keep(s)]
+    return out
+
+
+def _merge_kept_rows(data, extra, area, config, want) -> None:
+    """Add ``extra``'s rows that lie on side ``want`` of the composition."""
+    for name, kind in (('blocked_cells', 'cells'), ('blocked_vias', 'vias'),
+                       ('blocked_vias_small', 'vias'),
+                       ('blocked_cell_spans', 'cell_spans'),
+                       ('blocked_via_spans', 'via_spans')):
+        rows = area.keep(kind, getattr(extra, name, None), config, want)
+        if rows is None or not len(rows):
+            continue
+        cur = getattr(data, name, None)
+        merged = rows if cur is None or not len(cur) else np.concatenate([cur, rows])
+        if kind in ('cells', 'vias') and len(merged):
+            merged = _unique_rows(merged)
+        setattr(data, name, merged)
+    extra_rungs = getattr(extra, 'blocked_vias_rungs', None) or {}
+    for r, rows in extra_rungs.items():
+        kept = area.keep('vias', rows, config, want)
+        if kept is None or not len(kept):
+            continue
+        cur = data.blocked_vias_rungs.get(r)
+        merged = kept if cur is None or not len(cur) else np.concatenate([cur, kept])
+        data.blocked_vias_rungs[r] = _unique_rows(merged) if len(merged) else merged
+    if data.blocked_vias_rungs.get(1) is not None and (
+            getattr(data, 'blocked_vias_small', None) is not None):
+        # keep the #568 alias if the rest entry used it and no pairwise rows
+        # landed on the small rung
+        pass
+
+
+def _compose_area_cache_plain(area, pcb_data, net_id, config, extra_clearance,
+                              diagonal_margin, _small_pass, _items=None) -> NetObstacleData:
+    """Position composition: class values outside the areas, each area's
+    value inside it."""
     from area_clearance import compose_rows
     data = _precompute_net_obstacles(pcb_data, net_id, area.outside_config(config),
                                      extra_clearance, diagonal_margin, _small_pass,
@@ -873,6 +911,54 @@ def _compose_area_cache(area, pcb_data, net_id, config, extra_clearance,
         rows = compose_rows(area, config, 'vias', data.blocked_vias_rungs[r],
                             [d.blocked_vias_rungs.get(r) for d in inner])
         data.blocked_vias_rungs[r] = _unique_rows(rows) if len(rows) else rows
+    return data
+
+
+def _compose_area_cache(area, pcb_data, net_id, config, extra_clearance,
+                        diagonal_margin, _small_pass, _items=None) -> NetObstacleData:
+    """#1843: a net's keep-out on a board with a clearance rule scoped by a
+    rule area -- the rows at the class values outside the areas and the rows
+    at each area's value inside it, as ONE entry, so every add and remove of
+    it balances.
+
+    A pairwise courtyard clearance prices copper that overlaps the courtyard
+    at the rule's value on every cell, so the cache entry matches the base
+    map: otherwise adding the cache back would stamp the class keep-out
+    outside the courtyard and seal the pads the base had opened."""
+    from area_clearance import (_pairwise_regions, pairwise_region_of,
+                                _PcbCopperView)
+    pairwise = _pairwise_regions(area)
+    if not pairwise:
+        return _compose_area_cache_plain(
+            area, pcb_data, net_id, config, extra_clearance, diagonal_margin,
+            _small_pass, _items)
+
+    rest_pcb = _PcbCopperView(pcb_data, lambda o: pairwise_region_of(area, o) < 0)
+    rest_items = _filter_net_items(_items, lambda o: pairwise_region_of(area, o) < 0)
+    data = _compose_area_cache_plain(
+        area, rest_pcb, net_id, config, extra_clearance, diagonal_margin,
+        _small_pass, rest_items)
+
+    for i in pairwise:
+        keep = lambda o, i=i: pairwise_region_of(area, o) == i
+        view = _PcbCopperView(pcb_data, keep)
+        items_i = _filter_net_items(_items, keep)
+        pads = view.pads_by_net.get(net_id) or []
+        segs = (items_i.segments if items_i is not None
+                else [s for s in view.segments if s.net_id == net_id])
+        vias = (items_i.vias if items_i is not None
+                else [v for v in view.vias if v.net_id == net_id])
+        if not pads and not segs and not vias:
+            continue
+        pair = _precompute_net_obstacles(
+            view, net_id, area.region_config(config, i), extra_clearance,
+            diagonal_margin, _small_pass, items_i)
+        _merge_kept_rows(data, pair, area, config, None)
+        for j in range(len(area.regions)):
+            inner = _precompute_net_obstacles(
+                view, net_id, area.region_config(config, j), extra_clearance,
+                diagonal_margin, _small_pass, items_i)
+            _merge_kept_rows(data, inner, area, config, j)
     return data
 
 
@@ -1672,18 +1758,72 @@ def precompute_via_placement_obstacles(
     if _area is None:
         return _precompute_via_placement_obstacles(pcb_data, net_id, config,
                                                     all_copper_layers, exclude_net_id)
-    from area_clearance import compose_via_placement
-    outer = _precompute_via_placement_obstacles(pcb_data, net_id, _area.outside_config(config),
+    from area_clearance import (compose_via_placement, _pairwise_regions,
+                                pairwise_region_of, _PcbCopperView)
+    pairwise = _pairwise_regions(_area)
+    src = pcb_data
+    if pairwise:
+        src = _PcbCopperView(pcb_data, lambda o: pairwise_region_of(_area, o) < 0)
+    outer = _precompute_via_placement_obstacles(src, net_id, _area.outside_config(config),
                                                 all_copper_layers, exclude_net_id)
     near = _area.regions_near(_area.net_bounds(pcb_data, net_id),
                               _area.stamp_reach(config))
-    if not near:
+    if near:
+        inner = [_precompute_via_placement_obstacles(src, net_id,
+                                                     _area.region_config(config, i),
+                                                     all_copper_layers, exclude_net_id)
+                 if i in near else None for i in range(len(_area.regions))]
+        outer = compose_via_placement(_area, config, all_copper_layers, outer, inner)
+    if not pairwise:
         return outer
-    inner = [_precompute_via_placement_obstacles(pcb_data, net_id,
-                                                 _area.region_config(config, i),
-                                                 all_copper_layers, exclude_net_id)
-             if i in near else None for i in range(len(_area.regions))]
-    return compose_via_placement(_area, config, all_copper_layers, outer, inner)
+    names = list(all_copper_layers)
+    fcfg = config if names == list(config.layers) else None
+    for i in pairwise:
+        view = _PcbCopperView(pcb_data, lambda o, i=i: pairwise_region_of(_area, o) == i)
+        pair = _precompute_via_placement_obstacles(
+            view, net_id, _area.region_config(config, i),
+            all_copper_layers, exclude_net_id)
+        kept = _area.keep('vias', pair.blocked_vias, config, None)
+        if kept is not None and len(kept):
+            cur = outer.blocked_vias
+            outer.blocked_vias = kept if cur is None or not len(cur) else np.concatenate([cur, kept])
+        for k, L in enumerate(names):
+            arr = pair.blocked_cells_by_layer.get(L)
+            if arr is None or not len(arr):
+                continue
+            a = np.asarray(arr, dtype=np.int32).reshape(-1, 2)
+            rows = np.column_stack([a, np.full(len(a), k, dtype=np.int32)])
+            kept = _area.keep('cells', rows, config if fcfg is None else fcfg, None)
+            if kept is None or not len(kept):
+                continue
+            cur = outer.blocked_cells_by_layer.get(L)
+            add = kept[:, :2]
+            outer.blocked_cells_by_layer[L] = (
+                add if cur is None or not len(cur)
+                else np.concatenate([np.asarray(cur).reshape(-1, 2), add]))
+        for j in range(len(_area.regions)):
+            inner_j = _precompute_via_placement_obstacles(
+                view, net_id, _area.region_config(config, j),
+                all_copper_layers, exclude_net_id)
+            kept = _area.keep('vias', inner_j.blocked_vias, config, j)
+            if kept is not None and len(kept):
+                cur = outer.blocked_vias
+                outer.blocked_vias = kept if cur is None or not len(cur) else np.concatenate([cur, kept])
+            for k, L in enumerate(names):
+                arr = inner_j.blocked_cells_by_layer.get(L)
+                if arr is None or not len(arr):
+                    continue
+                a = np.asarray(arr, dtype=np.int32).reshape(-1, 2)
+                rows = np.column_stack([a, np.full(len(a), k, dtype=np.int32)])
+                kept = _area.keep('cells', rows, config, j)
+                if kept is None or not len(kept):
+                    continue
+                cur = outer.blocked_cells_by_layer.get(L)
+                add = kept[:, :2]
+                outer.blocked_cells_by_layer[L] = (
+                    add if cur is None or not len(cur)
+                    else np.concatenate([np.asarray(cur).reshape(-1, 2), add]))
+    return outer
 
 
 def _precompute_via_placement_obstacles(

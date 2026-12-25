@@ -507,7 +507,8 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
                             _only_copper=None,
                             _rung_parent_static=None,
                             _rung_proxy_out=None,
-                            via_exact: bool = False) -> GridObstacleMap:
+                            via_exact: bool = False,
+                            _keepouts_only: bool = False) -> GridObstacleMap:
     """Build base obstacle map with static obstacles (BGA zones, pads, pre-existing tracks/vias).
 
     Excludes all nets that will be routed (nets_to_route) - their stubs will be added
@@ -629,8 +630,14 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             _rung_proxy_out.append(obstacles)
     _stamp_target = obstacles
     if _area_pass is not None:
-        obstacles = _area_pass[0].inside(_area_pass[2], _area_pass[3], _area_pass[1],
-                                         other=_real_obstacles)
+        # ``_area_pass[1]`` None is the OUTSIDE half of a pairwise courtyard
+        # stamp: copper in the courtyard, priced at the rule, kept off the
+        # courtyard's own cells (those come from the region's inside pass).
+        if _area_pass[1] is None:
+            obstacles = _area_pass[0].outside(_area_pass[2], _area_pass[3])
+        else:
+            obstacles = _area_pass[0].inside(_area_pass[2], _area_pass[3], _area_pass[1],
+                                             other=_real_obstacles)
     elif _area is not None:
         obstacles = _area.outside(obstacles, _area_config)
     # Where the LIFTABLE rows go: the real map, past the static proxy, so a
@@ -640,8 +647,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # the rows of the class value while its lift took off the area's.
     _lift_target = _real_obstacles
     if _area_pass is not None:
-        _lift_target = _area_pass[0].inside(_area_pass[4], _area_pass[3], _area_pass[1],
-                                            other=_real_obstacles)
+        if _area_pass[1] is None:
+            _lift_target = _area_pass[0].outside(_area_pass[4], _area_pass[3])
+        else:
+            _lift_target = _area_pass[0].inside(_area_pass[4], _area_pass[3], _area_pass[1],
+                                                other=_real_obstacles)
     elif _area is not None:
         _lift_target = _area.outside(_real_obstacles, _area_config)
 
@@ -662,11 +672,12 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # +/-10 endpoint windows, the #189 via-in-pad unblock's +/-5) dead code --
     # a boxed pad INSIDE a QFN/BGA zone could never be rescued even with a
     # legally-placed via in it (ottercast Net-(C61-Pad1) under U6).
-    for zone in config.bga_exclusion_zones:
-        min_x, min_y, max_x, max_y = zone[:4]
-        gmin_x, gmin_y = coord.to_grid(min_x, min_y)
-        gmax_x, gmax_y = coord.to_grid(max_x, max_y)
-        obstacles.set_bga_zone(gmin_x, gmin_y, gmax_x, gmax_y)
+    if not _keepouts_only:
+        for zone in config.bga_exclusion_zones:
+            min_x, min_y, max_x, max_y = zone[:4]
+            gmin_x, gmin_y = coord.to_grid(min_x, min_y)
+            gmax_x, gmax_y = coord.to_grid(max_x, max_y)
+            obstacles.set_bga_zone(gmin_x, gmin_y, gmax_x, gmax_y)
 
     # Add BGA proximity costs (penalize routing near BGA edges)
     # BGA proximity costs are NOT stamped here anymore (soft-knobs review
@@ -734,8 +745,26 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # shortcut below and for `prepare_obstacles_inplace` to lift and restore
     # exactly the way the net-tie corridor lift already does.
     _own_pad_nets = {}
+    # Pairwise courtyard clearance (`A` or `B` in the courtyard): copper that
+    # overlaps the courtyard is priced at the rule on EVERY cell, so a track
+    # just outside still keeps that value from the courtyard's pads. The
+    # class-value stamp outside the areas therefore leaves that copper out;
+    # `_compose_area_passes` / `_area_delta_passes` stamp it at the rule.
+    _pair_keep = None
+    if (_area is not None and _area_pass is None and not _keepouts_only):
+        from area_clearance import _pairwise_regions, pairwise_region_of
+        if _pairwise_regions(_area):
+            _pair_keep = lambda o: pairwise_region_of(_area, o) < 0
+    _copper_pads = pcb_data.pads_by_net
+    if _pair_keep is not None:
+        _copper_pads = {nid: kept for nid, pads in (pcb_data.pads_by_net or {}).items()
+                        if (kept := [p for p in pads if _pair_keep(p)])}
     _segments = pcb_data.segments if _only_copper is None else _only_copper[0]
     _vias = pcb_data.vias if _only_copper is None else _only_copper[1]
+    _drill_vias = _vias
+    if _pair_keep is not None:
+        _segments = [s for s in _segments if _pair_keep(s)]
+        _vias = [v for v in _vias if _pair_keep(v)]
     if _only_copper is not None:
         if any(getattr(s, 'graphic', False) for s in _segments):
             raise DeltaIneligible('copper graphic in a copper delta')
@@ -1015,8 +1044,8 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # The vias' drills, as add_drill_hole_obstacles stamps every via's
         # (net-independent, one additive disc per hole); nothing else a
         # no-net build stamps depends on routed tracks or vias.
-        _drills = [(v.x, v.y, v.drill) for v in _vias if v.drill > 0]
-        if config.hole_to_hole_clearance > 0 and _drills:
+        _drills = [(v.x, v.y, v.drill) for v in _drill_vias if v.drill > 0]
+        if (not _keepouts_only and config.hole_to_hole_clearance > 0 and _drills):
             block_via_cells_near_drills(obstacles, _drills, config.via_drill,
                                         config.hole_to_hole_clearance, config.grid_step)
         if _area is not None:
@@ -1027,10 +1056,10 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
 
     # Add pads as obstacles (excluding nets we'll route - their pads added per-net)
     # Priced per obstacle: max(routing-side clearance, the pad net's own class clearance)
-    _n_pad_nets = len(pcb_data.pads_by_net)
+    _n_pad_nets = len(_copper_pads)
     _pad_cell_sink: Dict[int, list] = {}
     _pad_via_sink: list = []
-    for _pn_i, (net_id, pads) in enumerate(pcb_data.pads_by_net.items()):
+    for _pn_i, (net_id, pads) in enumerate(_copper_pads.items()):
         if (_pn_i & 63) == 0:
             _report("pads", _pn_i, _n_pad_nets)
         if _skip(net_id) or not stamp_pads:
@@ -1062,7 +1091,8 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         if any(p.drill > 0 and _pad_has_copper(p) and plated_drill_exposed(p)
                for p in _own_pads):
             raise DeltaIneligible('exposed plated drill')
-        if getattr(config, 'hole_rules', None) is not None and _own_pads:
+        if (not _keepouts_only and getattr(config, 'hole_rules', None) is not None
+                and _own_pads):
             stamp_hole_rule_pad_holes(obstacles, _own_pads, config, extra_clearance)
         # ... and what a build for `_only` adds that one for no net does not:
         # their protected sense branches (#1279), stamped as foreign copper.
@@ -1075,8 +1105,9 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
                 raise DeltaIneligible('a net with a protected sense branch, on a board '
                                       'with a rule region')
         _plus = GridObstacleMap(num_layers)
-        _sense_stamp(_plus, pcb_data, config, set(_only), coord, layer_map,
-                     _obstacle_clearance, extra_clearance)
+        if not _keepouts_only:
+            _sense_stamp(_plus, pcb_data, config, set(_only), coord, layer_map,
+                         _obstacle_clearance, extra_clearance)
         if _area is not None:
             _area_delta_passes(_area, _area_config, _stamp_target, pcb_data,
                                extra_clearance, stamp_pads, _real_obstacles, via_exact,
@@ -1146,6 +1177,8 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     pcb_data._graphic_own_pad_via_lift = {
         _nid: np.ascontiguousarray(np.concatenate(_rws))
         for _nid, _rws in _own_pad_via_rows.items() if _rws}
+    if _keepouts_only:
+        return _real_obstacles
     if _area is not None:
         _compose_area_passes(_area, _area_config, _stamp_target, pcb_data,
                              nets_to_route, extra_clearance, stamp_pads,
@@ -1267,6 +1300,36 @@ _LIFT_RECORDS = (('_net_tie_lift', 'cells'), ('_graphic_own_pad_lift', 'cell_spa
                  ('_graphic_own_pad_via_lift', 'via_spans'))
 
 
+def _pairwise_copper_view(area, pcb_data, region: int):
+    """``pcb_data`` holding only the copper whose last pairwise courtyard is
+    ``region``."""
+    from area_clearance import _PcbCopperView, pairwise_region_of
+    return _PcbCopperView(pcb_data, lambda o, i=region: pairwise_region_of(area, o) == i)
+
+
+def _stamp_pairwise_outside(area, config, target, pcb_data, nets_to_route,
+                            extra_clearance, stamp_pads, real, via_exact,
+                            _only_nets=None, _only_copper=None) -> list:
+    """Stamp courtyard-resident copper at the pairwise rule OUTSIDE the
+    courtyards. Returns the lift records of each such pass."""
+    from area_clearance import _pairwise_regions, pairwise_region_of
+    records = []
+    for i in _pairwise_regions(area):
+        only_cu = _only_copper
+        if only_cu is not None:
+            only_cu = ([s for s in only_cu[0] if pairwise_region_of(area, s) == i],
+                       [v for v in only_cu[1] if pairwise_region_of(area, v) == i])
+        build_base_obstacle_map(
+            _pairwise_copper_view(area, pcb_data, i),
+            area.region_config(config, i), nets_to_route,
+            extra_clearance, {}, stamp_pads=stamp_pads,
+            _area_pass=(area, None, target, config, real),
+            via_exact=via_exact, _only_nets=_only_nets, _only_copper=only_cu,
+            _keepouts_only=True)
+        records.append({k: getattr(pcb_data, k, None) or {} for k, _ in _LIFT_RECORDS})
+    return records
+
+
 def _area_delta_passes(area, config, target, pcb_data, extra_clearance, stamp_pads,
                        real, via_exact, _only_nets=None, _only_copper=None) -> None:
     """The rule regions' half of a DELTA build (`_only_nets` / `_only_copper`):
@@ -1280,6 +1343,9 @@ def _area_delta_passes(area, config, target, pcb_data, extra_clearance, stamp_pa
             pcb_data, area.region_config(config, i), [], extra_clearance, {},
             stamp_pads=stamp_pads, _area_pass=(area, i, target, config, real),
             via_exact=via_exact, _only_nets=_only_nets, _only_copper=_only_copper)
+    _stamp_pairwise_outside(
+        area, config, target, pcb_data, [], extra_clearance, stamp_pads, real,
+        via_exact, _only_nets=_only_nets, _only_copper=_only_copper)
 
 
 def _compose_area_passes(area, config, target, pcb_data, nets_to_route,
@@ -1291,6 +1357,7 @@ def _compose_area_passes(area, config, target, pcb_data, nets_to_route,
     from area_clearance import compose_rows
     outer = {k: getattr(pcb_data, k, None) or {} for k, _ in _LIFT_RECORDS}
     inner = []
+    pair_outer = []
     try:
         for i in range(len(area.regions)):
             build_base_obstacle_map(
@@ -1298,20 +1365,43 @@ def _compose_area_passes(area, config, target, pcb_data, nets_to_route,
                 extra_clearance, {}, stamp_pads=stamp_pads,
                 _area_pass=(area, i, target, config, real), via_exact=via_exact)
             inner.append({k: getattr(pcb_data, k, None) or {} for k, _ in _LIFT_RECORDS})
+        pair_outer = _stamp_pairwise_outside(
+            area, config, target, pcb_data, nets_to_route, extra_clearance,
+            stamp_pads, real, via_exact)
     finally:
+        def _cat_dicts(dicts, key, nid):
+            rows = []
+            for d in dicts:
+                part = (d.get(key) or {}).get(nid)
+                if part is None:
+                    continue
+                if isinstance(part, list):
+                    rows.extend(r for r in part if r is not None and len(r))
+                elif len(part):
+                    rows.append(part)
+            if not rows:
+                return None
+            return np.concatenate(rows) if len(rows) > 1 else rows[0]
+
+        outers = [outer] + pair_outer
         for key, kind in _LIFT_RECORDS:
             merged = {}
-            for nid in set(outer[key]).union(*[set(d[key]) for d in inner]):
+            nids = set()
+            for d in outers:
+                nids.update(d[key])
+            for d in inner:
+                nids.update(d[key])
+            for nid in nids:
                 if key == '_net_tie_lift':
                     def _cat(rows):
                         rows = [r for r in (rows or []) if len(r)]
                         return np.concatenate(rows) if rows else None
                     merged[nid] = [compose_rows(
-                        area, config, kind, _cat(outer[key].get(nid)),
+                        area, config, kind, _cat(_cat_dicts(outers, key, nid)),
                         [_cat(d[key].get(nid)) for d in inner])]
                 else:
                     merged[nid] = compose_rows(
-                        area, config, kind, outer[key].get(nid),
+                        area, config, kind, _cat_dicts(outers, key, nid),
                         [d[key].get(nid) for d in inner])
             setattr(pcb_data, key, merged)
 
