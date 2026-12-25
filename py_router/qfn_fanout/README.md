@@ -17,8 +17,8 @@ on a board with a copper layer between its outer two and the stub fanout on a bo
   box edge detection saw a rotated part as a diamond and escaped almost none of its pads.
 - **Every piece at 0, 45 or 90 degrees** - a stub leaves its pad straight; toward the ends of a
   row it turns 45 degrees outward, the nearer the end the earlier, and its row turns like a
-  bundle: no two diagonals closer than the pins (see [Stub pattern](#stub-pattern)). The via-drop's
-  stubs keep to it too. Only a part turned by an angle that is
+  bundle: no two diagonals closer than the pins (see [Stub pattern](#stub-pattern)). The same
+  holds of the lattice's lanes and the via-drop's stubs. Only a part turned by an angle that is
   no multiple of 45 degrees has pieces at another one: out of each pad, along the pin, as far as
   it takes to clear the pad
 - **Side detection** - Automatically determines which side each pad is on
@@ -341,9 +341,9 @@ lattice of its part's own pitch, so its lanes end off the route's grid, and the
 route reaches such an end only by a connector from the grid point beside it.
 So every tip of the lattice's copper -- an end of its tracks no other copper of
 its net meets (`qfn_fanout.copper_tips`) -- off the grid moves onto the grid
-point nearest it, within one grid step: the track runs on as laid to two grid
-steps short of the tip and a straight jog takes it to the point, kept where it
-clears the board, the rest of the copper and every other jog at the clearance
+point nearest it, within one grid step: the track runs on in its own line and the
+hair between that and the point is its last piece, turned 45 degrees, kept where it
+clears the board, the rest of the copper and every other such end at the clearance
 each lane was laid at (and the board's `.kicad_dru` rules), in no pad of its
 net (`lattice_method._grid_tips`). The two stubs of a pair left to the route
 cut flush move as one, to points at one depth. A tip no grid point near clears
@@ -351,6 +351,12 @@ keeps its end. The tips the step leaves off the grid, the stubs its lanes with
 no way took included, are read off the copper laid and published as the stub
 fanout publishes them: JSON_SUMMARY `off_grid_ends` ("U1.5"), and per part
 `fanout_paths`' `grid_ends` (`grid_step`, `moved`, `off`).
+
+**A lane starts on its own pad's line.** The lattice has one pitch, and the pads
+of a part drawn on another grid alternate about it by a few hundredths of a
+millimetre. A pin's start runs straight out on its pad's own line, and the
+difference to the lattice's line is one step aside at 45 degrees halfway along
+it, inside the pad (`awx/qfn_lattice.draw`), not a slant over the whole start.
 
 **A lane whose destination stands under its pins dives there.** A signal
 pin whose lane's destination (the nearest pad of its net on another part) is a

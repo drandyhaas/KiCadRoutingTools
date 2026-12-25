@@ -144,6 +144,7 @@ import sys
 import time
 import types
 
+import eight_ways
 from progress_stages import Stages
 
 METHODS = ('stubs', 'lattice', 'auto')
@@ -1736,24 +1737,21 @@ def _dives(ctx, board, refs):
     return tracks, vias, out
 
 
-#: THE LANES' ENDS ON THE ROUTE'S GRID: the candidate points a tip is tried at (the grid points within one grid step of
-#: it, nearest first), and how far back along its last track the jog onto one starts, in grid steps.
-GRID_TIP_JOG = 2
-
-
 def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
-    """THE LANES' ENDS ON THE ROUTE'S GRID (the step's ``--grid-step``, as the stub fanout's ends: qfn_fanout._grid_end).
+    """THE LANES' ENDS ON THE ROUTE'S GRID (the step's ``--grid-step``, as the stubs end on it: qfn_fanout.geometry.escape).
     The lattice runs on a lattice of its own part's pitch, and its lanes end -- the tips the route after takes each net
     on from -- off the route's grid; the route reaches such an end only by a connector from the grid point beside it,
     which it cannot know is clear, and a chain that finds one routes the whole board on its finer grid. So every TIP of
     the lattice's copper -- an end of a track of `tracks` that no other copper of its net meets (qfn_fanout.copper_tips)
-    -- off the grid is moved onto the grid point nearest it, within one grid step, whose jog clears: the tip's track
-    runs on as laid to GRID_TIP_JOG grid steps short of the tip (its start, where it is no longer), and a straight jog
-    from there to the point, at the track's width, kept where it clears the board, the rest of the copper and every
-    other jog at the clearances `c_of` grades (clearance_refusals, the board's .kicad_dru rules) and lies inside no pad
-    of its net. A PAIR LEFT TO THE ROUTE (`pairs`: its two nets' ids) keeps its two stubs flush: its two tips move as
-    one, to points at one depth along their way out. A tip no such point clears keeps its end, and is named.
+    -- off the grid is moved onto the grid point nearest it, within one grid step, whose way clears: the tip's track
+    runs on in its own line, and the hair between that and the point is its last piece, turned 45 degrees (at both
+    ends, where the track is too short for that: eight_ways.ways), at the track's width, kept where it clears the
+    board, the rest of the copper and every other such end at the clearances `c_of` grades (clearance_refusals, the
+    board's .kicad_dru rules) and the point lies inside no pad of its net. A PAIR LEFT TO THE ROUTE (`pairs`: its two
+    nets' ids) keeps its two stubs flush: its two tips move as one, to points at one depth along their way out. A tip
+    no such point clears keeps its end, and is named.
     Returns (tracks, the tips left off the grid as 'REF.PAD', the tips moved); (tracks, None, 0) with no grid step"""
+    from qfn_fanout.geometry import run_through
     QF = ctx.QF
     g = float(ctx.a.get('grid_step') or 0.0)
     if g <= 0 or not tracks:
@@ -1777,27 +1775,24 @@ def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
                 own[p.net_id].append(p)
 
     def shape(i, pt):
-        """the tip's track: (its far end, the jog's start, the way out (a unit vector))"""
+        """the tip's track: (its far end, the way out (a unit vector))"""
         t = tracks[i]
         far = tuple(t['start'] if (abs(t['end'][0] - pt[0]) < 1e-9 and abs(t['end'][1] - pt[1]) < 1e-9) else t['end'])
         L = math.hypot(pt[0] - far[0], pt[1] - far[1])
-        u = ((pt[0] - far[0]) / L, (pt[1] - far[1]) / L)
-        back = GRID_TIP_JOG * g
-        base = far if L <= back + 1e-9 else (round(pt[0] - u[0] * back, 6), round(pt[1] - u[1] * back, 6))
-        return far, base, u
+        return far, ((pt[0] - far[0]) / L, (pt[1] - far[1]) / L)
 
     def cands(i, pt):
-        """the grid points the tip may move to, nearest first: within one grid step, ahead of the jog's start, in no
+        """the grid points the tip may move to, nearest first: within one grid step, ahead of the track's far end, in no
         pad of its net"""
         t = tracks[i]
-        _far, base, u = shape(i, pt)
+        far, u = shape(i, pt)
         gx0, gy0 = math.floor(pt[0] / g), math.floor(pt[1] / g)
         out = []
         for gx in range(gx0 - 1, gx0 + 3):
             for gy in range(gy0 - 1, gy0 + 3):
                 q = (round(gx * g, 9), round(gy * g, 9))
                 d = math.hypot(q[0] - pt[0], q[1] - pt[1])
-                if d > g + 1e-9 or (q[0] - base[0]) * u[0] + (q[1] - base[1]) * u[1] <= 1e-6:
+                if d > g + 1e-9 or (q[0] - far[0]) * u[0] + (q[1] - far[1]) * u[1] <= 1e-6:
                     continue
                 if any(pad_on_layer(p, t['layer']) and _point_in_pad(q[0], q[1], p) for p in own[t['net_id']]):
                     continue
@@ -1809,7 +1804,7 @@ def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
     for a_, b_ in pairs:
         if a_ in by_net and b_ in by_net:
             (ia, pa), (ib, pb) = by_net[a_], by_net[b_]
-            ua, ub = shape(ia, pa)[2], shape(ib, pb)[2]
+            ua, ub = shape(ia, pa)[1], shape(ib, pb)[1]
             # (flush: one way out, the two ends at one depth along it -- a pair whose legs must cross, each cut at its
             # own first bend, moves as two tips)
             if abs(ua[0] * ub[0] + ua[1] * ub[1] - 1.0) < 1e-6 \
@@ -1826,13 +1821,14 @@ def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
     tip_of = dict(off)
 
     def moved(gi, k):
-        """group gi at its candidate k: {track index: (the track as it runs on to the jog, the jog)}"""
+        """group gi at its candidate k: {track index: its pieces, to the candidate}"""
         out = {}
         for i, q in zip(groups[gi][0], groups[gi][1][k]):
-            t = tracks[i]
-            far, base, _u = shape(i, tip_of[i])
-            run = None if base == far else dict(t, start=far, end=base)
-            out[i] = (run, dict(t, start=base, end=q))
+            far, u = shape(i, tip_of[i])
+            on = (q[0] - far[0]) * u[0] + (q[1] - far[1]) * u[1] - abs((q[0] - far[0]) * u[1] - (q[1] - far[1]) * u[0])
+            way = [far, (round(far[0] + u[0] * on, 6), round(far[1] + u[1] * on, 6)), q] if on > 0 else eight_ways.ways(far, q)[0]
+            way = run_through(way)
+            out[i] = [dict(tracks[i], start=a_, end=b_) for a_, b_ in zip(way, way[1:])]
         return out
 
     def clr(na, nb):
@@ -1842,17 +1838,13 @@ def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
     while at:
         trial = dict(kept)
         trial.update({gi: moved(gi, k) for gi, k in at.items()})
-        jogs, owner, rest = [], [], []
-        for gi, mv in trial.items():
-            for i, (run, jog) in mv.items():
-                jogs.append(jog)
-                owner.append(gi)
-                if run is not None:
-                    rest.append(run)
+        pieces = [(gi, t) for gi, mv in trial.items() for ts in mv.values() for t in ts]
+        owner = [gi for gi, _t in pieces]
         gone = {i for mv in trial.values() for i in mv}
-        chk = _with_copper(board, [t for j, t in enumerate(tracks) if j not in gone] + rest, vias)
+        chk = _with_copper(board, [t for j, t in enumerate(tracks) if j not in gone], vias)
         blamed = set()
-        for r_ in clearance_refusals(chk, jogs, [], clr, ctx.h2h, ctx.edge, limit=None, named=True, rules=ctx.rules):
+        for r_ in clearance_refusals(chk, [t for _gi, t in pieces], [], clr, ctx.h2h, ctx.edge, limit=None, named=True,
+                                     rules=ctx.rules):
             for ix in (r_.get('ia'), r_.get('ib') if r_.get('b_new') else None):
                 if ix is not None and ix < len(owner) and owner[ix] in at:
                     blamed.add(owner[ix])
@@ -1866,11 +1858,9 @@ def _grid_tips(ctx, board, refs, tracks, vias, c_of, pairs=()):
                 del at[gi]
     out, done = [], set()
     for mv in kept.values():
-        for i, (run, jog) in mv.items():
+        for i, ts in mv.items():
             done.add(i)
-            if run is not None:
-                out.append(run)
-            out.append(jog)
+            out += ts
     out = [t for j, t in enumerate(tracks) if j not in done] + out
     still = [(segs[i], tip_of[i]) for i in tip_of if i not in done]
     return out, QF.tip_names(board, still, refs), len(done)

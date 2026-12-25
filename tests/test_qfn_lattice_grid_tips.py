@@ -9,8 +9,10 @@ the lattice did neither, and autoroute read a fanout that said nothing as one wh
 1. A 0.5 mm QFN-32 on four layers (tests/stress/qfn_synth), its pins off the 0.1 mm grid along their rows: the lattice
    lays the part, every end of the copper it laid that no other copper of its net meets (qfn_fanout.copper_tips) is
    on the 0.1 mm grid or named in off_grid_ends, the summary says off_grid_ends (as the stub fanout does) and how many
-   ends it moved, and the board is DRC-clean at the step's clearance. The witness: the step with no grid step leaves
-   the ends where the lattice ran them -- off the grid.
+   ends it moved, no track longer than a grid step slants, and the board is DRC-clean at the step's clearance. The
+   witness: the step with no grid step leaves the ends where the lattice ran them -- off the grid. And no track slants
+   where every second pad of a row stands 0.03 mm off its even pitch, as on a part drawn on another grid: a lane
+   starts on its own pad's line and steps onto the lattice's inside the pad.
 2. A pair left to the route as two stubs cut flush keeps them flush: on the pair bench every such pair's two ends
    stand at one depth along their way out, on the grid.
 3. autoroute's grid is read off the board each fanout wrote, whatever it says (autoroute.fanout_tips_off_grid, run_plan
@@ -26,6 +28,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -125,6 +128,31 @@ def drc(board, clearance):
     return [r for r in rows if not r.get('accepted')]
 
 
+def slanted(before, after):
+    """the tracks `after` has beyond `before`, longer than a grid step, at no multiple of 45 degrees"""
+    from geometry_utils import odd_angle_tracks
+    return [(round(d, 3), round(off, 4), s.layer, (s.start_x, s.start_y), (s.end_x, s.end_y))
+            for d, off, s in odd_angle_tracks(parse(after), GRID, aside=1e-4, before=parse(before))]
+
+
+def uneven(raw, by=0.03):
+    """RAW's part with every second pad of a row moved BY along it, the board beside it"""
+    def moved(m):
+        x, y = float(m.group(3)), float(m.group(4))
+        if int(m.group(2)) % 2 == 0:
+            x, y = (x, y + by) if abs(x) > abs(y) else (x + by, y)
+        return f'{m.group(1)}{m.group(2)}" smd rect (at {x:g} {y:g})'
+    with open(raw) as fh:
+        text, n = re.subn(r'(\(pad ")(\d+)" smd rect \(at (-?[\d.]+) (-?[\d.]+)\)', moved, fh.read())
+    assert n >= 32, n
+    out = raw[:-len('.kicad_pcb')] + '_uneven.kicad_pcb'
+    with open(out, 'w') as fh:
+        fh.write(text)
+    if os.path.exists(raw[:-len('pcb')] + 'pro'):
+        shutil.copy(raw[:-len('pcb')] + 'pro', out[:-len('pcb')] + 'pro')
+    return out
+
+
 def lane_ends(td):
     print('1. the lattice ends its lanes on the grid and says which it could not')
     raw, spec = bench(td, 'q32p5L4')
@@ -147,11 +175,25 @@ def lane_ends(td):
     ok('the part\'s record says how many ends it moved onto the grid', g.get('grid_step') == GRID and g.get('moved', 0) > 0, g)
     bad = drc(out, spec['clearance'])
     ok('DRC-clean at the step\'s clearance', not bad, [(b.get('type'), b.get('message', '')[:80]) for b in bad[:4]])
+    ok('no track of it slants', not slanted(raw, out), slanted(raw, out)[:4])
     out0 = os.path.join(td, 'nogrid.kicad_pcb')
     js0 = fanout(raw, out0, spec, '--grid-step', '0')
     _pb0, tips0 = new_tips(raw, out0)
     ok('witness: with no grid step the lattice\'s ends stand off the grid', 'off_grid_ends' not in js0
        and sum(1 for t in tips0 if not on_grid(t[1])) > len(off), (len(tips0), js0.get('off_grid_ends')))
+
+
+def uneven_rows(td):
+    print('   a part whose pads alternate about their pitch')
+    raw, spec = bench(td, 'q32p5L4', seed=1)
+    raw, out = uneven(raw), os.path.join(td, 'uneven_out.kicad_pcb')
+    js = fanout(raw, out, spec, '--grid-step', str(GRID))
+    r = (js.get('fanout_paths') or {}).get(spec['ref']) or {}
+    ok('the lattice lays it', r.get('path', '').startswith('lattice'), r)
+    ok('no track of it slants', not slanted(raw, out), slanted(raw, out)[:4])
+    ok('every end on the grid', js.get('off_grid_ends') == [], js.get('off_grid_ends'))
+    bad = drc(out, spec['clearance'])
+    ok('DRC-clean at the step\'s clearance', not bad, [(b.get('type'), b.get('message', '')[:80]) for b in bad[:4]])
 
 
 def pairs_flush(td):
@@ -288,6 +330,7 @@ def route_grid(td):
 def main():
     with tempfile.TemporaryDirectory() as td:
         lane_ends(td)
+        uneven_rows(td)
         pairs_flush(td)
         route_grid(td)
     if FAILS:
