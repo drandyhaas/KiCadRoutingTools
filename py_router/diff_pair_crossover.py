@@ -182,14 +182,17 @@ def crossover_copper(geo: dict, L1: str, L2: str, p_id: int, n_id: int, track: f
 
 
 def _board_clear(segs: Sequence[Segment], vias: Sequence[Via], pcb_data, config) -> str:
-    """'' when the crossover's copper clears the board's other nets, else why
-    not: check_drc.new_copper_refusal (moved there for the oracle's rescue
-    vias, #2010). The pair map and the connector graze gate are not enough
+    """'' when the crossover's copper clears the board's other nets and the
+    areas where the board allows none, else why not: check_drc.
+    new_copper_refusal (moved there for the oracle's rescue vias, #2010) and the
+    router's own keep-out gate. The pair map and the connector graze gate are not enough
     for given copper: the first arm shipped a barrel on the partner's pad
     (ethercat_ax58100 P0_TXOP, 0.134 mm into C36.2) and a leg 0.036 mm into a
     routed pair's track (berkeley_obsidian AD1_P / MGT_RX2_P)."""
     from check_drc import new_copper_refusal
-    return new_copper_refusal(segs, vias, pcb_data, config)
+    from single_ended_routing import _keepout_gate
+    gate = _keepout_gate(pcb_data)
+    return new_copper_refusal(segs, vias, pcb_data, config) or (gate(segs, vias) if gate else '')
 
 
 # --------------------------------------------------------------- sites
