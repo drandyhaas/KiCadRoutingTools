@@ -9,11 +9,11 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 
 1. each lane is two bends at the end, no longer than it was, its ends where they were, the board without a violation; one
    round does not do that: L1 has room only when L2 has moved, and so on down to L6;
-2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); of a pair whose two go no way together
-   (D_P, D_N; test_pairs_pulled_straight.py has those that do); of a net with a
-   pour (Z), held as matched (M), of a declared impedance (I), or in a length window of the board's rules that it keeps (H);
+2. a stair stays as it is: on the board as it was GIVEN, locked there or not (W, G, K); of a net with a pour (Z), held as matched
+   (M), of a declared impedance (I), or in a length window of the board's rules that it keeps (H);
 3. it goes: of a lane that the bus step has locked and the project's records hold as one (B), locked again when it is
-   straight; of a net out of its length window (O), which nobody matched;
+   straight; of a net out of its length window (O), which nobody matched; of either track of a pair whose two go no way together
+   (D_P, D_N; test_pairs_pulled_straight.py has those that do);
 4. without --given a locked track is the user's: B stays;
 5. nothing else of the file changes, and a board asked again is left as it is;
 6. autoroute.pull_straight: the board with the straight tracks ships where neither open nets nor violations grow; else, or
@@ -126,9 +126,10 @@ def main():
         PS.ROUNDS = rounds
         first = ways_of(one)
         check('1. one round leaves lanes in steps', first['L6'][0] <= 2 and first['L1'][0] > 2, f'{[first[n][0] for n in LANES]}')
-        for n in ('W', 'G', 'K', 'D_P', 'D_N', 'Z', 'M', 'I', 'H'):
+        for n in ('W', 'G', 'K', 'Z', 'M', 'I', 'H'):
             check(f'2. {n} stays as it is', now[n] == was[n] and was[n][0] > 5, f'{was[n][0]} -> {now[n][0]} corners')
         check('3. B is straight, and locked as it was', now['B'][0] <= 2 and was['B'][3] and now['B'][3], f"{was['B'][0]} -> {now['B'][0]}")
+        check('3. D_P and D_N are straight, each by itself', now['D_P'][0] <= 2 and now['D_N'][0] <= 2, f"{was['D_P'][0]} -> {now['D_P'][0]}, {now['D_N'][0]}")
         check('3. O is straight', now['O'][0] <= 2 and not now['O'][3], f"{was['O'][0]} -> {now['O'][0]}")
         alone, _said = step(done, os.path.join(td, 'alone.kicad_pcb'))
         alone = ways_of(alone)

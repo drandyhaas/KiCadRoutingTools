@@ -14,7 +14,8 @@ bus step's lanes above all, is never asked. Here every net is laid and none need
   router keeps clear of (pcb_modification.track_clears_fn), and that parts no other net's pour from a pad;
 - the two tracks of a PAIR are pulled together, where both run the same way at one distance (pull_pairs): the line half way
   between them is pulled as a single track is, and both are drawn from it, or neither. The gap between them stays, and so does
-  the difference of their lengths. Where only one of them turns, at the ways into its pads, both stay;
+  the difference of their lengths. Where they do not -- one turns into its pad, the two were laid as singles --, either goes by
+  itself like a single track, where no more of the pair's way comes out apart and the two no more different in length;
 - vias, pads and joints stay where they are, and so does the copper whose shape was asked for: the tracks of the board the run
   was GIVEN, locked or held ones among them, matched groups and nets of a declared impedance
   (protected_nets), a net with a pour, and one that a length or skew rule of the board holds and that keeps to it now. A lock
@@ -215,6 +216,12 @@ def stretches(ps, ns):
     return out
 
 
+def _sharp(points):
+    """how many corners of more than 45 degrees that line has"""
+    ways = [_way(*q) for q in zip(points, points[1:])]
+    return sum(d[0] * e[0] + d[1] * e[1] < 0.7 for d, e in zip(ways, ways[1:]))
+
+
 def legs_beside(line, side):
     """P's and N's corners, half SIDE to the right and to the left of LINE (N on the left where SIDE is positive); None where a piece of
     one would go back, or the line turns by more than 90 degrees"""
@@ -294,13 +301,9 @@ def pulled(stretch, asks):
     line = [end(pp[0], pn[0], first), *map(middle, pp[1:-1], pn[1:-1]), end(pp[-1], pn[-1], (-last[0], -last[1]))]
     same = lambda d, e: d[0] * e[0] + d[1] * e[1] > 1 - 1e-9                                                # noqa: E731
 
-    def sharp(corners):
-        ways = [_way(*q) for q in zip(corners, corners[1:])]
-        return sum(d[0] * e[0] + d[1] * e[1] < 0.7 for d, e in zip(ways, ways[1:]))
-
     def may_lie(corners, before):
         """the two legs of the line with those CORNERS, in place of the one with the corners BEFORE, if they may lie"""
-        legs = legs_beside(corners, side) if sharp(corners) <= sharp(before) else None
+        legs = legs_beside(corners, side) if _sharp(corners) <= _sharp(before) else None
         return legs if legs and all(ask(a, b) for leg, ask in zip(legs, asks) for a, b in zip(leg, leg[1:])) else None
 
     def lies(poly, a, b, points):
@@ -321,26 +324,77 @@ def pulled(stretch, asks):
                      for was, leg in zip((pp, pn), legs)]
 
 
+class _Exchange:
+    """Tracks of a pair's members on the board PCB given for others, where nothing is the worse for it: no net falls apart, no other net's pour is cut from a pad, no more
+    track lies in a band the board keeps apart (keep_away), and no more of the pair's way is apart, as the pair step's own grade counts it (a part of one may have run
+    beside another part of the other). FREE {id: the track}, those that may go, is kept in step."""
+
+    def __init__(self, pcb, config, free):
+        from pcb_modification import track_clears_fn
+        from pour_guard import PourSplitCheck
+        self.pcb, self.config, self.free = pcb, config, free
+        self.clears, base = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance)
+        self.pours = PourSplitCheck(pcb, base)
+
+    def lay(self, ids, gaps, its, level=False):
+        """whether the tracks came for the ones that go: ITS [(net, layer, width, those that go, those that come)] of the pair IDS, GAPS the ones it is graded at. LEVEL: only
+        where the two members come out no more different in length"""
+        from check_connected import check_net_connectivity
+        from diff_pair_custody import COUPLED_GAP_FACTOR
+        from keep_away import band_meter
+        from net_queries import diff_pair_coupling
+        pcb = self.pcb
+        for net, layer, width, was, new in its:
+            meter = band_meter(pcb, self.config, net)
+            if meter and sum(meter(layer, s.start_x, s.start_y, s.end_x, s.end_y, width) for s in new) > 1e-9 + sum(
+                    meter(layer, s.start_x, s.start_y, s.end_x, s.end_y, width) for s in was):
+                return False
+        gone = {id(s) for *_q, was, _new in its for s in was}
+        before = pcb.segments
+        after = [s for s in before if id(s) not in gone] + [s for *_q, new in its for s in new]
+        both = lambda tracks: [[s for s in tracks if s.net_id == i] for i in ids]                           # noqa: E731
+        mm = lambda tracks: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in tracks)       # noqa: E731
+        uneven = lambda tracks: abs(mm(both(tracks)[0]) - mm(both(tracks)[1]))                              # noqa: E731
+        if level and uneven(after) > uneven(before) + SAME:
+            return False
+
+        def apart(tracks, gap):
+            p, n = both(tracks)
+            return diff_pair_coupling(None, *ids, None, COUPLED_GAP_FACTOR * gap, p_tracks=p, n_tracks=n, obstruction=False)['uncoupled_mm']
+        if any(apart(after, gap) > apart(before, gap) + SAME for gap in gaps):
+            return False
+
+        def parts(tracks, net):
+            tracks, vias = [s for s in tracks if s.net_id == net], [v for v in pcb.vias if v.net_id == net]
+            return check_net_connectivity(net, tracks, vias, pcb.pads_by_net.get(net, []), [], pcb_data=pcb).get('num_components') or 1
+        if any(parts(after, net) > parts(before, net) for net, *_q in its):
+            return False
+        if self.pours.zones:
+            for k, (net, layer, width, was, new) in enumerate(its):
+                if self.pours.cut(net, layer, width, was, new):
+                    for other, _layer, _width, was_, new_ in its[:k]:
+                        self.pours.commit(other, new_, was_)
+                    return False
+                self.pours.commit(net, was, new)
+        pcb.segments, pcb._foreign_seg_arr_cache = after, None
+        self.free.update((id(s), s) for *_q, new in its for s in new)
+        return True
+
+
 def pull_pairs(pcb, config, pairs, free):
-    """The stretches of the PAIRS {(P's net id, N's): the gap their class gives them} pulled straight on the board PCB, of the tracks
-    in FREE {id: the track}, which is kept in step: how many stretches moved. Both members of one or neither: where the new way of
-    either may not lie, parts a net, cuts another net's pour from a pad or lays more track in a band the board keeps apart
-    (keep_away), both stay. So they do where the pair would come out with more of its way apart, as the pair step's own grade
-    counts it: a part of one may have run beside another part of the other."""
-    from check_connected import check_net_connectivity
-    from diff_pair_custody import COUPLED_GAP_FACTOR
-    from keep_away import band_meter
+    """The PAIRS {(P's net id, N's): the gap their class gives them} pulled straight on the board PCB, of the tracks in FREE {id: the track}, which is kept in step: (how
+    many stretches of both members moved, how many ways of one alone). Where the two go together, both or neither (`pulled`); the rest of either by itself, as a single track
+    is, where the two come out no more different in length, and no less of their way at the least gap a pair may be drawn at, be their class's a wider one. Neither where
+    something is the worse for it (_Exchange)."""
     from kicad_parser import Segment
-    from net_queries import diff_pair_coupling
-    from pcb_modification import track_clears_fn
-    from pour_guard import PourSplitCheck
-    asks = [_BesidePartner(pcb, config) for _ in range(2)]
-    pours = PourSplitCheck(pcb, track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance)[1])
-    moved = 0
+    asks, board = [_BesidePartner(pcb, config) for _ in range(2)], _Exchange(pcb, config, free)
+    together = alone = 0
     for ids in pairs:
-        for stretch in stretches(*(own_runs(pcb, i, free) for i in ids)):
+        runs, beside = [own_runs(pcb, i, free) for i in ids], set()
+        for stretch in stretches(*runs):
             layer, width, p, i, n, j, m, side = stretch
             was = [[s for its in run[3][k:k + m] for s in its] for run, k in ((p, i), (n, j))]
+            beside.update(id(s) for its in was for s in its)
             got = pulled(stretch, [q.of(a, b, layer, width, x, y) for q, a, b, x, y in zip(asks, ids, ids[::-1], was, was[::-1])])
             if not got:
                 continue
@@ -348,38 +402,39 @@ def pull_pairs(pcb, config, pairs, free):
             old = [{(run[2][q], run[2][q + 1]): run[3][q] for q in range(k, k + m)} for run, k in ((p, i), (n, j))]
             new = [[Segment(*a, *b, width, layer, i_) for a, b in zip(leg, leg[1:]) if (a, b) not in its] for i_, leg, its in zip(ids, got, old)]
             stay = {id(s) for leg, its in zip(got, old) for q in zip(leg, leg[1:]) for s in its.get(q, ())}
-            was = [[s for s in its if id(s) not in stay] for its in was]
-            meters = [band_meter(pcb, config, i_) for i_ in ids]
-            if any(meter and sum(meter(layer, s.start_x, s.start_y, s.end_x, s.end_y, width) for s in new[k]) > 1e-9
-                   + sum(meter(layer, s.start_x, s.start_y, s.end_x, s.end_y, width) for s in was[k]) for k, meter in enumerate(meters)):
-                continue
-            gone = {id(s) for its in was for s in its}
-            after = [s for s in pcb.segments if id(s) not in gone] + new[0] + new[1]
+            together += board.lay(ids, {abs(side) - width, pairs[ids]}, [(i_, layer, width, [s for s in w if id(s) not in stay], x) for i_, w, x in zip(ids, was, new)])
+        for i_, its in zip(ids, runs):
+            for run in its:
+                alone += sum(board.lay(ids, {pairs[ids], config.clearance}, [(i_, *run[:2], was, new)], level=True) for was, new in _alone(run, beside, i_, board.clears))
+    return together, alone
 
-            def apart(its, gap):
-                p_, n_ = ([s for s in its if s.net_id == i_] for i_ in ids)
-                return diff_pair_coupling(None, *ids, None, COUPLED_GAP_FACTOR * gap, p_tracks=p_, n_tracks=n_, obstruction=False)['uncoupled_mm']
-            if any(apart(after, gap) > apart(pcb.segments, gap) + SAME for gap in {abs(side) - width, pairs[ids]}):
-                continue
 
-            def parts(its, i_):
-                its, vias = [s for s in its if s.net_id == i_], [v for v in pcb.vias if v.net_id == i_]
-                return check_net_connectivity(i_, its, vias, pcb.pads_by_net.get(i_, []), [], pcb_data=pcb).get('num_components') or 1
-            if any(parts(after, i_) > parts(pcb.segments, i_) for i_ in ids):
-                continue
-            if pours.zones:
-                if pours.cut(ids[0], layer, width, was[0], new[0]):
-                    continue
-                pours.commit(ids[0], was[0], new[0])
-                if pours.cut(ids[1], layer, width, was[1], new[1]):
-                    pours.commit(ids[0], new[0], was[0])
-                    continue
-                pours.commit(ids[1], was[1], new[1])
-            pcb.segments = after
-            pcb._foreign_seg_arr_cache = None
-            free.update((id(s), s) for its in new for s in its)
-            moved += 1
-    return moved
+def _alone(run, beside, net_id, clears):
+    """[(tracks that go, tracks that come)]: the ways, shorter or as long with fewer corners, of the parts of the RUN of one member that go beside the other nowhere (their
+    tracks in none of BESIDE); no corner of more than 45 degrees comes in"""
+    from kicad_parser import Segment
+    from pcb_modification import _SMOOTH_DEGENERATE_LEG, octolinear_ways
+    layer, width, points, tracks = run
+    free = [not any(id(s) in beside for s in its) for its in tracks]
+    out, k = [], 0
+    while k < len(tracks):
+        m = k
+        while m < len(tracks) and free[m]:
+            m += 1
+        if m - k > 1:
+            line = points[k:m + 1]
+
+            def lies(poly, a, b, way):
+                # (the pieces before and after it count for the corners at its ends)
+                before = poly[a - 1:a] or points[k - 1:k] if a or k else []
+                after = poly[b + 1:b + 2] or points[m + 1:m + 2]
+                return _sharp([*before, *way, *after]) <= _sharp([*before, *poly[a:b + 1], *after]) and all(
+                    clears(*p, *q, layer, net_id, width) for p, q in zip(way, way[1:]))
+            for a, (b, way, _mm) in sorted(octolinear_ways(line, lies, to_the_nm=True).items()):
+                new = [Segment(*p, *q, width, layer, net_id) for p, q in zip(way, way[1:]) if math.dist(p, q) > _SMOOTH_DEGENERATE_LEG]
+                out.append(([s for its in tracks[k + a:k + b] for s in its], new))
+        k = m + 1
+    return out
 
 
 def pull(pcb, board, given=None):
@@ -411,16 +466,16 @@ def pull(pcb, board, given=None):
                 free.append(s)
     was, nets = list(pcb.segments), {s.net_id for s in free}
     before, laid = corners(was), [{'new_segments': free}]
-    spans, moved, rounds = 0, 0, 0
+    spans, moved, legs, rounds = 0, 0, 0, 0
     while rounds < ROUNDS:
         _n, _nets, _gone, _new, said = smooth_octolinear_chains(
             laid, pcb, nets, clearance=config.clearance, keep_input_copper=True, net_clearances=config.net_clearances,
             board_edge_clearance=config.board_edge_clearance, config=config, to_the_nm=True)
         rounds += 1
         spans += said['spans']
-        together = pull_pairs(pcb, config, pairs, beside)
-        moved += together
-        if not said['spans'] and not together:
+        together, single = pull_pairs(pcb, config, pairs, beside)
+        moved, legs = moved + together, legs + single
+        if not (said['spans'] or together or single):
             break
     old, now = {id(s) for s in was}, {id(s) for s in pcb.segments}
     gone, new = [s for s in was if id(s) not in now], [s for s in pcb.segments if id(s) not in old]
@@ -429,7 +484,7 @@ def pull(pcb, board, given=None):
         s.locked = (s.net_id, s.layer) in fast
     mm = lambda ss: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in ss)                   # noqa: E731
     return gone, new, {'nets': len({s.net_id for s in new} - paired), 'of': len(nets), 'corners': [before, corners(pcb.segments)],
-                       'pairs': sum(any(s.net_id in ids for s in new) for ids in pairs), 'pairs_of': len(pairs), 'stretches': moved,
+                       'pairs': sum(any(s.net_id in ids for s in new) for ids in pairs), 'pairs_of': len(pairs), 'stretches': moved, 'legs': legs,
                        'saved_mm': round(mm(gone) - mm(new), 2) + 0.0, 'rounds': rounds, 'spans': spans,
                        'left': dict(sorted(Counter(why for i, why in alone.items() if i not in paired).items()))}
 
