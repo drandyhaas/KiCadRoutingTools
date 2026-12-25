@@ -7896,16 +7896,21 @@ def is_array(fp):
     balls past the outer two rings on two nets or more -- a QFN's interior is its exposed pad, on one net. A pad with
     no copper is no ball, and one with no net tells of none: the openings for solder paste over an exposed pad, drawn
     as pads of their own on the paste layer alone, were a second net beside its ground, and such a chip, its pins on
-    four sides, was the centre of a bus as a ball array, for which the search of the ends has no lattice"""
+    four sides, was the centre of a bus as a ball array, for which the search of the ends has no lattice.
+    A PAD HALF AS LONG AGAIN AS WIDE IS A PIN (escape_moves._row_pads' measure), and a part most of whose pads past
+    those rings are pins is none: a chip turned by 45 degrees has its pins on a slanted grid, nearly all of them past
+    the outer two rings of it. Most of them decide and no single one, and the rim is not asked: a module with a rim of
+    long lands round its square ones is an array"""
     from bga_fanout.grid import analyze_bga_grid
     g = analyze_bga_grid(fp)
     if g is None or len(g.rows) < 3 or len(g.cols) < 3:
         return False
-    deep = {p.net_id for p in fp.pads if p.net_id and p.pad_type != 'np_thru_hole'
-            and any(L.endswith('.Cu') for L in (getattr(p, 'layers', None) or ['.Cu']))
-            and min(p.global_x - g.min_x, g.max_x - p.global_x) > 2 * g.pitch_x
-            and min(p.global_y - g.min_y, g.max_y - p.global_y) > 2 * g.pitch_y}
-    return len(deep) >= 2
+    inner = [p for p in fp.pads if p.net_id and p.pad_type != 'np_thru_hole'
+             and any(L.endswith('.Cu') for L in (getattr(p, 'layers', None) or ['.Cu']))
+             and min(p.global_x - g.min_x, g.max_x - p.global_x) > 2 * g.pitch_x
+             and min(p.global_y - g.min_y, g.max_y - p.global_y) > 2 * g.pitch_y]
+    balls = [p for p in inner if max(p.size_x, p.size_y) < 1.5 * min(p.size_x, p.size_y)]
+    return 2 * len(balls) > len(inner) and len({p.net_id for p in balls}) >= 2
 
 
 def find_buses(pcb, min_nets=MIN_BUS_NETS):
