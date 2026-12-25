@@ -444,6 +444,68 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
     return coupled
 
 
+def give_way(state, diff_pair_ids_to_route) -> int:
+    """The pairs of the run that keep another net for good from the only way it
+    has are taken up again (`ways_on.shut_in_by`).
+
+    Each was asked for another way when it was laid (`leave_ways_on`) and had
+    none, or none it was let take. No later step moves a routed pair, so a net
+    shut in so ships open. The pair's own two nets are left to the
+    single-ended follow-up, whose copper a later step can move: a pair is not
+    worth a net. A pair whose copper gives no net its way back stays; of
+    several that would, the one for the most nets goes, and the rest are asked
+    again without it (of equals the last one laid, for those before it had
+    left the net a way). Returns the number of pairs taken up."""
+    from contextlib import contextmanager
+    from pcb_modification import bump_copper_epoch
+    from ways_on import shut_in_by
+    pcb_data, taken = state.pcb_data, 0
+
+    @contextmanager
+    def away(nets, gone):
+        # (put back exactly: the same lists, the same objects in the same order, and none marked as ripped)
+        board = [(lst, list(lst)) for lst in (pcb_data.segments, pcb_data.vias)]
+
+        def now(keep):
+            for lst, items in board:
+                lst[:] = [x for x in items if keep(x)]
+            bump_copper_epoch(pcb_data)
+            refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache, pcb_data, state.config, nets)
+        now(lambda x: id(x) not in gone)
+        try:
+            yield
+        finally:
+            now(lambda _x: True)
+
+    def freed(pair):
+        """the nets that pair keeps from their only way, by name"""
+        own = (pair.p_net_id, pair.n_net_id)
+        result = state.routed_results.get(own[0])
+        if result is None or result is not state.routed_results.get(own[1]):
+            return []
+        gone = {id(x) for key in ('new_segments', 'new_vias') for x in result.get(key) or ()}
+        return sorted(pcb_data.nets[n].name for n in shut_in_by(
+            state, pair, result, lambda: away(committed_net_ids(result, own), gone)))
+    laid = {n: k for k, n in enumerate(state.routed_net_ids)}
+    while True:
+        its = [(freed(pair), laid.get(pair.p_net_id, -1), pair_name, pair) for pair_name, pair in diff_pair_ids_to_route]
+        free, _k, pair_name, pair = max(its, key=lambda q: (len(q[0]), q[1]), default=([], 0, '', None))
+        if not free or rip_up_net(
+                pair.p_net_id, pcb_data, state.routed_net_ids, state.routed_net_paths, state.routed_results,
+                state.diff_pair_by_net_id, state.remaining_net_ids, state.results, state.config,
+                state.track_proximity_cache, state.working_obstacles, state.net_obstacles_cache,
+                state.ripped_route_layer_costs, state.ripped_route_via_positions, state.layer_map,
+                history_conflict=False)[0] is None:
+            return taken
+        for nid, nm in ((pair.p_net_id, pair.p_net_name), (pair.n_net_id, pair.n_net_name)):
+            state.diff_pair_single_ended_nets[nid] = nm
+        record_pair_diag(state, pair_name, outcome='deferred', reason='shuts-others-in', stage='give-way',
+                         blocking_nets=free)
+        print(f"  {pair_name} taken up again: it kept {', '.join(free)} from the only way there is; its two nets are "
+              f"left to the single-ended follow-up")
+        taken += 1
+
+
 def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
                              bare_pad_swaps=None) -> int:
     """#1055: a 2-terminal pair the hybrid escape left UNCOUPLED -- its
