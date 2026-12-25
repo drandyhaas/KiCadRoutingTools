@@ -42,11 +42,19 @@ def board_hole_clear(pcb):
     return pcb.__dict__['_board_hole_clear']
 
 
-def pad_more(p, clr):
-    """how much more than the clearance `clr` pad p keeps another net's copper off: its own clearance
+def pad_ask(p, layer=None):
+    """what pad p itself asks of another net's copper on `layer` (none named: of a via): its own clearance
     (pad.local_clearance -- the pad's override, else its footprint's), of which KiCad holds the larger with the
-    copper's own, as check_drc grades it. 0 for a pad that declares none, or none above `clr`"""
-    return max(0.0, (getattr(p, 'local_clearance', 0.0) or 0.0) - clr)
+    copper's own, as check_drc grades it, or the opening of its solder mask, where that reaches further
+    (mask_openings) and the run keeps out of it (rules.openings)"""
+    from mask_openings import pad_asks
+    return pad_asks(p, layer) if getattr(_rules.active(), 'openings', 1) else getattr(p, 'local_clearance', 0.0) or 0.0
+
+
+def pad_more(p, clr):
+    """how much more than the clearance `clr` pad p keeps another net's copper off (pad_ask). 0 for a pad that asks for
+    no more than `clr`"""
+    return max(0.0, pad_ask(p) - clr)
 
 
 def pad_off(pcb, p, clr):

@@ -51,6 +51,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import eight_ways
 from kicad_parser import Footprint, PCBData
+from mask_openings import pad_asks
 from bga_fanout.types import BGAGrid
 from bga_fanout.geometry import clamp_via_to_pad, endpoint_on_pad
 from bga_fanout.geometry import pad_reach as _pad_reach
@@ -1316,8 +1317,9 @@ def generate_underpad_escape(footprint: Footprint,
     # run 0.1) shipped escape stubs 5-7 um inside its balls' 0.12, which
     # KiCad flags. Raise-only, as qfn_fanout prices it: an override BELOW the
     # run clearance leaves the run clearance in force.
+    # (And the opening of its mask, where that reaches further.)
     def _ovr_extra(p):
-        lc = getattr(p, 'local_clearance', 0.0) or 0.0
+        lc = pad_asks(p)
         return lc - clearance if lc > clearance else 0.0
 
     own_extra = max((_ovr_extra(p) for p in footprint.pads), default=0.0)

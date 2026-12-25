@@ -76,6 +76,8 @@ import argparse
 import collections
 import contextlib
 import copy
+import dataclasses
+import functools
 import io
 import json
 import math
@@ -281,6 +283,7 @@ def resolve_rules(board, clearance=None, clearance_ceiling=None, track_width=Non
     lanes' -- the chain lays its fanout narrower than its routes, and a router config has one track."""
     import dataclasses
     import types
+    import awx_settings
     import routing_defaults as defaults
     import rules as _rules
     from list_nets import board_default_netclass_param, resolve_cli_floor
@@ -308,7 +311,13 @@ def resolve_rules(board, clearance=None, clearance_ceiling=None, track_width=Non
     fan = float(fanout_track_width) if fanout_track_width is not None else got['track_width']
     fan = enforce_fab_floors(n_cu, track_width=fan).get('track_width', fan)
     r = _rules.Rules.from_router_config(types.SimpleNamespace(**got), fan_track=fan)
-    return dataclasses.replace(r, source='the chain\'s sizes, resolved as route.py resolves its own')
+    return dataclasses.replace(r, openings=float(awx_settings.get(MASK_OPENINGS, '1') != '0'),
+                               source='the chain\'s sizes, resolved as route.py resolves its own')
+
+
+#: The setting ('0') under which a rung of the escalation lays its lanes without keeping out of the pads' solder-mask
+#: openings (rules.openings, _ladder): given by _installed to every process started from the rung
+MASK_OPENINGS = 'BUS_MASK_OPENINGS'
 
 
 #: A GROUP'S OWN KEY AMONG ITS SIZES (region_sizes): {'track_width': the track-width minimum the board's rules set
@@ -1588,11 +1597,14 @@ def _installed(run_rules):
     chain's own defaults that stamp was 0.1 clearance, a 0.1 track, a 0.25 / 0.15 via whatever the run's sizes --
     lower-only, so a board routed at 0.2 handed on a project that said 0.1, graded there and read there by the
     next step"""
+    import awx_settings
     import rules as _rules
     prev = _rules.active()
     _rules.install(run_rules)
+    # (a rung without the mask openings is one for every process started from it, each of which resolves its own rules)
     try:
-        yield
+        with contextlib.nullcontext() if run_rules.openings else awx_settings.given({**awx_settings.environ(), MASK_OPENINGS: '0'}):
+            yield
     finally:
         _rules.install(prev)
 
@@ -1615,18 +1627,35 @@ def held_rules(run_rules, sizes):
     return dataclasses.replace(run_rules, **held) if held else run_rules
 
 
+@functools.lru_cache(maxsize=8)
+def _pads_that_open(board, _written, clearance):
+    """how many pads of BOARD ask more than `clearance` by their mask openings, and more than their own clearance"""
+    pcb = parse_kicad_pcb_quiet(board)
+    return sum(1 for ps in pcb.pads_by_net.values() for p in ps
+               if p.mask_reach > max(clearance, p.local_clearance or 0.0) + 1e-6)
+
+
 def _ladder(board, sizes):
-    """(the run's rules, its escalation policy's name, the rungs below the sizes asked for) of BOARD at `sizes`"""
+    """(the run's rules, its escalation policy's name, the rungs below the sizes asked for) of BOARD at `sizes`.
+    THE MASK GOES FIRST: where pads of the board ask the lanes for more room than the clearance by their solder-mask
+    openings (py_router/mask_openings), the first rung is the run's own sizes without them. An opening is no copper, no
+    net stays open for one and none is laid finer for one: a lay that kept off them by 0.002 mm walled one net in, and
+    three rungs of finer tracks did no better, where the same sizes without them were clean"""
     run_rules = resolve_rules(board, log=lambda *a_, **k_: None, **step_sizes(sizes))
     # (a group's rules file holds its tracks and its vias, the run's and every rung's: region_sizes)
-    run_rules = held_rules(run_rules, sizes)
+    # (the group as it was asked for, on whatever rung it is asked: the rungs are told by their number)
+    run_rules = dataclasses.replace(held_rules(run_rules, sizes), openings=1.0)
     policy = install_escalation(board, run_rules)
-    return run_rules, policy, escalation_ladder(run_rules, board)
+    # (a few such pads -- fiducials, a connector's shield -- shut no bus in)
+    asks = _pads_that_open(board, os.path.getmtime(board), run_rules.clearance) >= MIN_BUS_NETS
+    first = [dataclasses.replace(run_rules, openings=0.0, source='the run\'s sizes, the mask openings not kept',
+                                 notes=("not kept out of the pads' mask openings",))] if asks else []
+    return run_rules, policy, first + escalation_ladder(run_rules, board)
 
 
 def _below(rungs):
     """`rungs` as a group's ends take the rungs below its own sizes: [(the lanes' track, the via)]"""
-    return [(r.track, r.via_size) for r in rungs]
+    return [(r.track, r.via_size) for r in rungs if r.openings]
 
 
 def _no_room(sj):

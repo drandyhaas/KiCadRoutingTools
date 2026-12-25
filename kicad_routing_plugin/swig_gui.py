@@ -1581,7 +1581,8 @@ class RoutingDialog(wx.Dialog):
         self.mask_keepouts.SetValue(defaults.MASK_KEEPOUTS)
         self.mask_keepouts.SetToolTip(
             "Keep new copper out from under F.Mask/B.Mask graphics and footprint mask "
-            "shapes on the same side (pad openings excepted). On by default; the artwork "
+            "shapes on the same side (pad openings excepted), and out of the mask openings "
+            "of other nets' pads where a net has another way. On by default; the artwork "
             "is read from the saved board file.")
         options_inner.Add(self.mask_keepouts, 0, wx.ALL, 3)
 

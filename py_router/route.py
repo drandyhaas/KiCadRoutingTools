@@ -413,6 +413,7 @@ def _emit_summary_min(gate_report: Optional[dict] = None,
                       pad_contacts: Optional[list] = None,
                       pad_grazes: Optional[list] = None,
                       forced_contacts: Optional[list] = None,
+                      mask_openings: Optional[list] = None,
                       deferred_audits: Optional[list] = None,
                       deferred_owed: Optional[list] = None) -> None:
     """Print the ONE compact verdict line for an outermost run.
@@ -468,6 +469,9 @@ def _emit_summary_min(gate_report: Optional[dict] = None,
             # the pads it reaches through part copper that covers them (check_drc.forced_pad_windows): KiCad
             # reports each, the footprint forces it
             _min['forced_contacts'] = sorted({c['pad'] for c in forced_contacts})
+        if mask_openings:
+            # the nets in the mask opening of another net's pad
+            _min['mask_openings'] = sorted({r['net'] for r in mask_openings})
         if deferred_audits:
             # --defer-audits: NOT run on this step's board; a later step's.
             _min['deferred_audits'] = list(deferred_audits)
@@ -3790,9 +3794,15 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         print("Using provided PCB data...")
     _clk.mark("load board")
     # Mask artwork keeps new copper out unless the run opts out. An in-memory
-    # board handed to a nested sub-run keeps what its parent run chose.
-    if not _pcb_in_memory or pcb_data.board_info.mask_keepouts is None:
+    # board handed to a nested sub-run keeps what its parent run chose; the
+    # plugin hands every run of a session the same board, and each has its own
+    # choice.
+    if final_reconcile or not _pcb_in_memory or pcb_data.board_info.mask_keepouts is None:
         pcb_data.board_info.mask_keepouts = bool(mask_keepouts)
+    # ...and what the pads' own openings keep other nets off goes with it
+    import mask_openings
+    mask_openings.set_reach(pcb_data.footprints, pcb_data.board_info)
+    _mask_had = mask_openings.entered(pcb_data) if final_reconcile else []
     # #1279: the board's `sense:<REF>.<PAD>` groups -- protected, or why not.
     from sense_branch import report as _sense_report
     _sense_report(pcb_data)
@@ -11530,7 +11540,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # pass laid after the rip. Measured at the floor the writeback stores.
     # Report-only; keys absent when there is none.
     _pad_contacts_left = _pad_grazes_left = _shipped_pcl = None
-    _forced_left = None
+    _forced_left = _in_mask_left = None
     if final_reconcile and not _ckpt_stop and not _deferring:
         from pad_contact import audit_shipped, audit_forced
         _rd_pcl = locals().get('results_data')
@@ -11547,6 +11557,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _forced_left = audit_forced(pcb_data, [s for _l in _pcl_s.values() for s in _l],
                                         [v for _l in _pcl_v.values() for v in _l])
             _rd_pcl['forced_contacts'] = _forced_left
+            _rd_pcl['mask_openings'] = _in_mask_left = mask_openings.audit_shipped(
+                pcb_data, _mask_had, [s for _l in _pcl_s.values() for s in _l],
+                [v for _l in _pcl_v.values() for v in _l])
         elif output_file and os.path.isfile(output_file):
             from kicad_parser import parse_kicad_pcb as _pk_pcl
             _shipped_pcl = _pk_pcl(output_file)
@@ -11554,6 +11567,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _shipped_pcl, clearance=_pcl_floor,
                 area=getattr(config, 'area_clearance', None))
             _forced_left = audit_forced(_shipped_pcl)
+            mask_openings.set_reach(_shipped_pcl.footprints, pcb_data.board_info)
+            _in_mask_left = mask_openings.audit_shipped(_shipped_pcl, _mask_had)
 
     # #1896: how many plane-net pads each tap via serves, on the board this
     # run ships -- every via a pad of a net the plane finalize served reaches
@@ -11681,6 +11696,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # ...and the contacts a part's own copper forces (check_drc.forced_pad_windows)
             if _merged is not None and _forced_left:
                 _merged['forced_contacts'] = _forced_left
+            # ...and the nets in another net's mask opening (mask_openings)
+            if _merged is not None and _in_mask_left:
+                _merged['mask_openings'] = _in_mask_left
             # Likewise the net-filtered keep-out audit of the shipped board.
             if _merged is not None and _nk_shipped is not None:
                 _merged['net_keepouts'] = _nk_shipped
@@ -12140,7 +12158,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _emit_summary_min(_gate_report, pour_cuts=_pour_cuts,
                           pad_contacts=_pad_contacts_left,
                           pad_grazes=_pad_grazes_left,
-                          forced_contacts=_forced_left,
+                          forced_contacts=_forced_left, mask_openings=_in_mask_left,
                           deferred_audits=_deferred,
                           deferred_owed=(_owed_doc or {}).get('still_owed'))
 
@@ -12435,8 +12453,9 @@ For differential pair routing, use route_diff.py:
     parser.add_argument("--mask-keepouts", action=argparse.BooleanOptionalAction,
                         default=defaults.MASK_KEEPOUTS,
                         help="Keep new copper out from under F.Mask/B.Mask artwork and footprint "
-                             "mask shapes on the same side (pad openings excepted); "
-                             "--no-mask-keepouts routes through it "
+                             "mask shapes on the same side (pad openings excepted), and out of the "
+                             "mask openings of other nets' pads where a net has another way; "
+                             "--no-mask-keepouts routes through both "
                              f"(default: {'on' if defaults.MASK_KEEPOUTS else 'off'})")
     parser.add_argument("--keepout", action="store_true",
                         help="Keep routed tracks out of one or more polygons drawn on a User layer (issue #27)")

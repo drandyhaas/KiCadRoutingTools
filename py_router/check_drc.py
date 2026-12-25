@@ -6900,6 +6900,54 @@ def _finger_band_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
               'already had there' if n_viol and baseline_pd is None else ''))
 
 
+#: A track or via in the mask opening of another net's pad: named and counted, never a violation of ours -- or the
+#: --baseline board already had it.
+MASK_OPENING_ACCEPTED = ('mask-opening', 'inherited-mask-opening')
+
+
+def _mask_opening_pass(pcb_data, matching_net_ids, baseline_pd, accepted, quiet):
+    """A track or via in the solder-mask opening of another net's pad, where
+    it lies bare beside the pad: KiCad's `solder_mask_bridge`, measured by the
+    count the route step keeps its own copper out of them by
+    (mask_openings.rows_of). A `mask-opening` row each, published accepted: the
+    copper keeps its clearance, and a net with no other way goes through one.
+    One the `--baseline` board had at the same place is
+    `inherited-mask-opening`. KiCad's other bridges (a pour, a drawn opening,
+    two pads) are not among them."""
+    from mask_openings import rows_of
+
+    def key(pcb, r):
+        it = r['item']
+        at = ((it.start_x, it.start_y, it.end_x, it.end_y) if r['kind'] == 'track' else (it.x, it.y))
+        n = pcb.nets.get(r['net_id'])
+        return (n.name if n else r['net_id'], f"{r['pad'].component_ref}.{r['pad'].pad_number}", r['layer'],
+                *(round(v, 3) for v in at))
+    rows = rows_of(pcb_data, pcb_data.segments, pcb_data.vias)
+    if matching_net_ids is not None:
+        rows = [r for r in rows if r['net_id'] in matching_net_ids or r['pad'].net_id in matching_net_ids]
+    old = ({key(baseline_pd, r) for r in rows_of(baseline_pd, baseline_pd.segments, baseline_pd.vias)}
+           if rows and baseline_pd is not None else set())
+    counts = {k: 0 for k in MASK_OPENING_ACCEPTED}
+    for r in rows:
+        it, pad = r['item'], r['pad']
+        cls = 'inherited-mask-opening' if key(pcb_data, r) in old else 'mask-opening'
+        counts[cls] += 1
+        accepted.append({
+            'type': 'mask-opening', 'accepted': cls,
+            'net1': key(pcb_data, r)[0],
+            'net2': getattr(pcb_data.nets.get(pad.net_id), 'name', '') or f'net_{pad.net_id}',
+            'item': r['kind'], 'layer': r['layer'],
+            'pad_ref': f'{pad.component_ref}.{pad.pad_number}', 'pad_loc': (pad.global_x, pad.global_y),
+            **({'seg_loc': (it.start_x, it.start_y, it.end_x, it.end_y)} if r['kind'] == 'track'
+               else {'via_loc': (it.x, it.y)}),
+            'gap_mm': round(r['gap'], 4), 'required_mm': round(r['need'], 4),
+            'depth_mm': round(r['need'] - r['gap'], 4)})
+    if rows and not quiet:
+        print("Tracks and vias in the mask opening of another net's pad (KiCad: solder_mask_bridge): %d, "
+              "%d inherited from --baseline (accepted, counted apart)"
+              % (counts['mask-opening'], counts['inherited-mask-opening']))
+
+
 def _finger_pass(pcb_data, routing_layers, matching_net_ids, baseline_pd,
                  violations, accepted, tol, quiet):
     """#1116: a via whose copper reaches into an edge connector's contact
@@ -8084,9 +8132,9 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
             and ``nets_selected`` (how many nets the patterns select). The
             CLI exits 2 on either a no-net pattern or 0 nets selected; the
             return value does not change. None (default) keeps nothing.
-        via_in_paste: False skips the via-in-paste pass (#962), its rows
-            and its line: for a caller that drops every `via-in-paste` row,
-            as `fanout_drc_grazes` does.
+        via_in_paste: False skips the via-in-paste pass (#962) and the
+            mask-opening one, their rows and their lines: for a caller that
+            drops every such row, as `fanout_drc_grazes` does.
     """
     if within_margin is not None:
         # Set for this call only, as clearance_margin_mm below is.
@@ -10561,6 +10609,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     if via_in_paste:
         _via_in_paste_pass(pcb_data, matching_via_nets, _baseline_pd, violations,
                            _accepted_edge, quiet)
+        # (and, of the solder mask, copper in the opening of another net's pad)
+        _mask_opening_pass(pcb_data, matching_net_ids, _baseline_pd, _accepted_edge, quiet)
     _keepout_pass(pcb_data, routing_layers, matching_net_ids, _baseline_pd,
                   violations, _accepted_edge,
                   _grade_tol(clearance, clearance_margin), quiet)
@@ -11749,6 +11799,11 @@ if __name__ == "__main__":
                 violations=sum(1 for v in _real if v.get('type') == 'via-in-paste'),
                 **{k.split('-')[0]: sum(1 for v in violations if v.get('accepted') == k)
                    for k in VIA_IN_PASTE_ACCEPTED}),
+            # tracks and vias in the mask opening of another net's pad
+            # (KiCad's solder_mask_bridge), none of them in by_type
+            'mask_openings': dict(
+                new=sum(1 for v in violations if v.get('accepted') == 'mask-opening'),
+                inherited=sum(1 for v in violations if v.get('accepted') == 'inherited-mask-opening')),
             # copper in keep-out rule areas, the inherited ones included
             'keepout': dict(
                 violations=sum(1 for v in _real if v.get('type') == 'keepout'),

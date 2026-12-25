@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from operator import attrgetter
 from typing import Dict, List, Optional, Set, Tuple
 from terminal_colors import YELLOW, GREEN, RESET
+from mask_openings import keep as mask_keep, pad_asks
 from routing_defaults import PAD_ENTRY_NECK_MM
 
 from dataclasses import replace
@@ -195,7 +196,7 @@ def _foreign_pad_arrays(pcb_data, layer):
 
 
 def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
-                         net_clearances=None, area=None):
+                         net_clearances=None, area=None, layer=None):
     """Exact min edge distance from sample points to the CUSTOM pads of other
     nets (check_drc.point_to_pad_distance -- the model kicad-cli agrees with to
     ~0.1um). Windowed by each pad's bbox + _FOREIGN_PAD_WINDOW; same
@@ -209,7 +210,8 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
     points one by one (the per-sample loop dominated the smoothing pass on a
     board with custom pads: 20k calls, 8.4M abs() and 20k polygon walks for
     eight custom pads). A single point (the point
-    callers) keeps the scalar path: numpy set-up costs more than one walk."""
+    callers) keeps the scalar path: numpy set-up costs more than one walk.
+    `layer`: the pads' mask openings there count too."""
     if not custom:
         return 1e9
     from check_drc import point_to_pad_distance, _polys_edge_arrays
@@ -238,7 +240,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
                 if net_clearances:
                     adj = max(adj, net_clearances.get(nid, base_clearance)
                               - base_clearance)
-                adj = _area_adj(pad, adj)
+                adj = max(_area_adj(pad, adj), mask_keep(pad, layer) - base_clearance)
             for (px, py) in pts:
                 if abs(px - pad.global_x) > R + ex or abs(py - pad.global_y) > R + ey:
                     continue
@@ -258,7 +260,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
             if net_clearances:
                 adj = max(adj, net_clearances.get(nid, base_clearance)
                           - base_clearance)
-            adj = _area_adj(pad, adj)
+            adj = max(_area_adj(pad, adj), mask_keep(pad, layer) - base_clearance)
         if PX is None:
             P = np.asarray(pts, dtype=float).reshape(-1, 2)
             PX, PY = P[:, 0], P[:, 1]
@@ -331,7 +333,8 @@ def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
         _foreign_pad_arrays(pcb_data, layer)
     best_custom = _custom_pad_min_dist(custom, net_id, ((x, y),), base_clearance,
                                        net_clearances,
-                                       area=_custom_area_ctx(config, x, y, x, y, layer))
+                                       area=_custom_area_ctx(config, x, y, x, y, layer),
+                                       layer=layer)
     if cx.size == 0:
         return best_custom
     R = _FOREIGN_PAD_WINDOW
@@ -361,6 +364,7 @@ def _pt_foreign_pad_dist(pcb_data, net_id, x, y, layer, base_clearance=None,
                                          plc, excess, base_clearance, own_type)
         excess = _fold_area_pad_excess(config, pcb_data, net_id, x, y, x, y, layer,
                                        near, plc, excess, base_clearance, own_type)
+        excess = _fold_mask_excess(pcb_data, layer, near, excess, base_clearance)
         d = d - excess
     return min(float(np.min(d)), best_custom)
 
@@ -597,6 +601,15 @@ def _fold_area_pad_excess(config, pcb_data, net_id, x1, y1, x2, y2, layer, near,
     return excess if ax is None else _fold_scoped_excess(excess, ax)
 
 
+def _fold_mask_excess(pcb_data, layer, near, excess, base_clearance):
+    """What the foreign pads' mask openings ask past `base_clearance`
+    (mask_openings), beside `excess`: no clearance rule, so none replaces it
+    and it replaces none -- the larger of the two."""
+    from mask_openings import pad_rows
+    rows = pad_rows(pcb_data, layer)
+    return excess if rows is None else np.maximum(excess, rows[near] - base_clearance)
+
+
 def _custom_area_ctx(config, x1, y1, x2, y2, layer):
     """#1843: what `_custom_pad_min_dist` needs to hold a custom pad to a
     rule area's value: (the area, the moving copper's region, layer)."""
@@ -629,7 +642,7 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     sy = y1 + (y2 - y1) * _t
     best_custom = _custom_pad_min_dist(
         custom, net_id, list(zip(sx, sy)), base_clearance, net_clearances,
-        area=_custom_area_ctx(config, x1, y1, x2, y2, layer))
+        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer)
     if cx.size == 0:
         return best_custom
     R = _FOREIGN_PAD_WINDOW
@@ -657,6 +670,7 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
         cx_ = _coupled_excess(config, net_id, nids[near], 'pad', base_clearance, layer)
         excess = _fold_scoped_excess(
             excess, np.where(plc[near] > 0, np.nan, cx_))
+        excess = _fold_mask_excess(pcb_data, layer, near, excess, base_clearance)
     if need is not None:
         # A caller that only compares with `need` (see _seg_dist_need): a pad whose exact lower bound (the bound of
         # the prune below) is need + 1e-9 or more cannot take the minimum below need, so only the others are swept;
@@ -9246,7 +9260,7 @@ def _neck_exact_pads(pcb_data, layer):
                     bb.append((p.global_x - r, p.global_y - r,
                                p.global_x + r, p.global_y + r))
                 pads.append(p)
-                max_lc = max(max_lc, getattr(p, 'local_clearance', 0.0) or 0.0)
+                max_lc = max(max_lc, pad_asks(p, layer))
         a = np.asarray(bb, dtype=float).reshape(-1, 4)
         hit = (pads, a[:, 0], a[:, 1], a[:, 2], a[:, 3], max_lc)
         cache[1][layer] = hit

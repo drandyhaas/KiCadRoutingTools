@@ -52,6 +52,7 @@ import collections
 import copy
 import heapq
 import math
+from dataclasses import replace
 
 RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
 NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
@@ -267,10 +268,10 @@ def _mask_openings(board):
     net) as an array)}"""
     import numpy as np
     from paste_apertures import mask_openings
-    out = {}
+    out, more = {}, getattr(board.board_info, 'mask_to_copper_clearance', 0.0) or 0.0     # (the project's distance off one)
     for o in mask_openings(board):
-        if o.margin > 0.0:
-            out.setdefault(o.layer[0] + '.Cu', []).append(o)
+        if o.margin + more > 0.0:
+            out.setdefault(o.layer[0] + '.Cu', []).append(replace(o, margin=o.margin + more))
     return {L: (got, np.array([(*o.centre, o.reach, o.net_id) for o in got], dtype=float)) for L, got in out.items()}
 
 

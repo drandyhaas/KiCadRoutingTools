@@ -11,6 +11,7 @@ from typing import List, Dict
 import fab_tiers
 from kicad_parser import PCBData, Via, Zone, pad_drill_capsule, pour_zones
 from geometry_utils import point_to_segment_distance
+from mask_openings import pad_asks
 from routing_config import GridRouteConfig, GridCoord
 import rust_alloc  # noqa: F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from grid_router import GridObstacleMap
@@ -296,7 +297,7 @@ def add_gnd_vias_to_existing_board(
 
     _max_clr = max(config.max_pair_clearance(),
                    max(_nc.values()) if _nc else 0.0,
-                   max((getattr(p, 'local_clearance', 0.0) or 0.0) for p in _cu_pads)
+                   max(pad_asks(p) for p in _cu_pads)
                    if _cu_pads else 0.0)
 
     def is_via_position_clear(x_mm: float, y_mm: float, sig_via_x: float, sig_via_y: float,

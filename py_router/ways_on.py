@@ -38,6 +38,7 @@ import numpy as np
 import routing_defaults as defaults
 from grid_router import GridObstacleMap, GridRouter
 from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through
+from mask_openings import lifted
 from obstacle_cache import _cache_cells_and_vias, add_net_obstacles_from_cache, precompute_net_obstacles, remove_net_obstacles_from_cache
 from routing_config import GridCoord
 
@@ -619,16 +620,18 @@ def no_way(board, nets, track, via, drill, clearance, grid):
     config = GridRouteConfig(track_width=track, via_size=via, via_drill=drill, clearance=clearance, grid_step=grid, layers=list(pcb.board_info.copper_layers),
                              board_edge_clearance=effective_board_edge_clearance(board, 0.0))
     install_layer_clearances(config, None, board, pcb, net_keepouts=True)
-    ways = WaysOn(pcb, config)
-    for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
-        shut, rooms = ways.good.last_word(n)
-        shut = [(p, closed) for p, closed in shut if p.pads]
-        if shut:
-            why = [f"{_pin(p)} {_said(*walls(ways, n, p, closed))}" for p, closed in shut[:NAMED]]
-            out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '')
-        elif rooms and rooms[0].pads and rooms[1].pads:
-            a, b, closed = rooms
-            out[pcb.nets[n].name] = f"{_pin(a)} and {_pin(b)} stand in rooms that do not meet" + (f': between them {its}' if (its := walls(ways, n, a, closed)[1]) else '')
+    with lifted(pcb):                   # (another pad's mask opening is no wall: a gap with no other way is closed through one)
+        ways = WaysOn(pcb, config)
+        for n in [n for n in ways.nets if pcb.nets[n].name in nets]:
+            shut, rooms = ways.good.last_word(n)
+            shut = [(p, closed) for p, closed in shut if p.pads]
+            if shut:
+                why = [f"{_pin(p)} {_said(*walls(ways, n, p, closed))}" for p, closed in shut[:NAMED]]
+                out[pcb.nets[n].name] = '; '.join(why) + (f'; and {len(shut) - NAMED} more' if len(shut) > NAMED else '')
+            elif rooms and rooms[0].pads and rooms[1].pads:
+                a, b, closed = rooms
+                out[pcb.nets[n].name] = f"{_pin(a)} and {_pin(b)} stand in rooms that do not meet" + (
+                    f': between them {its}' if (its := walls(ways, n, a, closed)[1]) else '')
     return out
 
 

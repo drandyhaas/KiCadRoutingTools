@@ -777,6 +777,8 @@ is graded by `check_drc` at the pair's own value instead, and these methods retu
   guard prices every foreign pad this way, with `other_type='track'` (#1574).
   `pad_pair_clearance_before_override(...)` stops short of the override, for a site that
   keeps its own override handling.
+  Against copper that is no pad, both are never less than the reach of the pad's mask
+  opening on `layer` (`mask_openings.keep`; no layer: a via's, which meets both sides).
 - `max_pair_clearance(base=None)` — an upper bound over every pair: the radius a
   prefilter must reach. `pair_clearance_inert()` is True when no class map, layer rule,
   track rule or coupled-pair rule is installed, so a hot loop can keep its flat term.

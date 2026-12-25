@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-from board_rules import hole_track_clear, pad_more  # noqa: E402  (a pad's own clearance and a bare hole's, one reading for the ends and the plan)
+from board_rules import hole_track_clear, pad_ask, pad_more  # noqa: E402  (a pad's own clearance and a bare hole's, one reading for the ends and the plan)
 
 
 _ORTH = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -1795,11 +1795,10 @@ def plan_twin_joins(pcb, ref, twin, rules):
                     or p.global_y < y0 - m_ - pad_reach(p) or p.global_y > y1 + m_ + pad_reach(p):
                 continue
             ls = _pad_cu_layers(p, cu)
-            lc = getattr(p, 'local_clearance', 0.0) or 0.0
             if ls:
-                d_ = shapely.distance(_pad_shape(p), pts) - max(0.0, lc - clr0)
+                d_ = shapely.distance(_pad_shape(p), pts)
                 for L_ in ls:
-                    add(L_, p.net_id, d_)
+                    add(L_, p.net_id, d_ - max(0.0, pad_ask(p, L_) - clr0))
             if p.drill:
                 hole = np.minimum(hole, shapely.distance(shapely.Point(p.hole_x if p.hole_x is not None else p.global_x,
                                                                        p.hole_y if p.hole_y is not None else p.global_y), pts)

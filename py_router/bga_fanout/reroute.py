@@ -10,6 +10,7 @@ from typing import List, Dict, Tuple, Optional, Set
 
 import eight_ways
 from kicad_parser import PCBData, Footprint
+from mask_openings import pad_asks
 from bga_fanout.types import (
     create_track,
     route_uid,
@@ -78,7 +79,7 @@ class PadFreeMap:
         import numpy as np
         a = np.asarray(bb, dtype=float).reshape(-1, 4)
         self._x0, self._y0, self._x1, self._y1 = a[:, 0], a[:, 1], a[:, 2], a[:, 3]
-        lcs = [getattr(p, 'local_clearance', 0.0) or 0.0 for p in self._pads]
+        lcs = [pad_asks(p) for p in self._pads]
         rules = list((getattr(cfg, 'layer_clearances', None) or {}).values())
         # #1529: a pad of a net in a wider class is held at that class
         # (cfg.net_clearances, empty unless the caller installed classes).
@@ -119,7 +120,7 @@ class PadFreeMap:
                 s = cfg.scoped_stamp(p.net_id, getattr(p, 'pad_type', None) or 'smd', None)
                 if s is not None:
                     pc = pb = s
-            need = max(pc, cfg.pad_override_clearance(pb, p))
+            need = max(pc, cfg.pad_override_clearance(pb, p, layer=layer))
             if segment_pad_gap(x1, y1, x2, y2, p) - hw < need - 1e-9:
                 return False
         return True
@@ -346,7 +347,7 @@ def clear_escapes_of_foreign_pads(routes: List['FanoutRoute'], tracks: List[Dict
         def mfn(pad, _r=route):
             pc = (pair_clearance(_r.net_id, pad.net_id, _r.layer)
                   if pair_clearance is not None else clearance)
-            return track_width / 2 + max(pc, getattr(pad, 'local_clearance', 0.0) or 0.0)
+            return track_width / 2 + max(pc, pad_asks(pad, _r.layer))
         if route_clear_of_foreign_pads(route, foreign_pads, layer_map, margin=margin,
                                        margin_fn=mfn):
             continue  # already clear at full clearance

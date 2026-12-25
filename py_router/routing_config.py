@@ -7,6 +7,7 @@ import math
 from typing import List, Optional, Tuple, Dict, FrozenSet
 from dataclasses import dataclass, field
 
+from mask_openings import keep as mask_keep
 from routing_constants import FORBIDDEN_LAYER_COST
 
 # Cost knobs (proximity costs, via_cost, attraction bonuses) are calibrated at
@@ -725,17 +726,23 @@ class GridRouteConfig:
         rf = self.rule_floors(net_id, layer).get('track_width')
         return max(fab_value, rf) if rf else fab_value
 
-    def pad_override_clearance(self, base: float, pad, other_pad=None) -> float:
+    def pad_override_clearance(self, base: float, pad, other_pad=None,
+                               layer: Optional[str] = None) -> float:
         """The pair clearance against ``pad`` (and ``other_pad``) once a pad /
         footprint clearance OVERRIDE is applied: KiCad's max(overrides) floored
         at rules.min_clearance, REPLACING ``base`` (design_rules.override_clearance).
         ``base`` is returned unchanged when neither pad carries one, so a board
-        without overrides is byte-identical to before."""
+        without overrides is byte-identical to before.
+
+        Against copper that is no pad, never less than the reach of ``pad``'s
+        mask opening on ``layer`` (mask_openings.keep; no layer: either side's,
+        as a via or a caller that does not say which must keep it)."""
         from design_rules import override_clearance
         rules = self.rules
         bm = (rules.board_min.get('min_clearance', 0.0) if rules is not None
               and getattr(rules, 'board_min', None) else 0.0)
-        return override_clearance(base, bm, pad, other_pad)
+        v = override_clearance(base, bm, pad, other_pad)
+        return v if other_pad is not None else max(v, mask_keep(pad, layer))
 
     def track_obstacle_clearance(self, net_id: int, resolved: float,
                                  graphic: bool = False) -> float:
@@ -1021,7 +1028,7 @@ class GridRouteConfig:
             self.pad_pair_clearance_before_override(
                 pad, other_net, layer, other_pad=other_pad, base=base,
                 other_type=other_type),
-            pad, other_pad)
+            pad, other_pad, layer)
 
     def max_pair_clearance(self, base: Optional[float] = None) -> float:
         """An upper bound of `pair_clearance` over every pair and kind: the
@@ -1071,7 +1078,12 @@ class GridRouteConfig:
         For a site that keeps its own override handling (#1136 converts the
         class and rule term only, so a board that declares neither is
         unchanged whatever its pads carry). `pad_pair_clearance` is
-        `pad_override_clearance(<this>, pad, other_pad)`."""
+        `pad_override_clearance(<this>, pad, other_pad)`.
+
+        Never less, against copper that is no pad, than the reach of the pad's
+        mask opening on `layer` (mask_openings.keep; none named: a via, which
+        reaches both sides)."""
+        opening = mask_keep(pad, layer) if other_pad is None else 0.0
         pad_net = getattr(pad, 'net_id', 0) or 0
         shared = None
         if layer is None and self.layer_clearances:
@@ -1088,17 +1100,17 @@ class GridRouteConfig:
                    if other_pad is not None
                    else (other_type,) if other_type is not None
                    else ('track', 'via'))
-            return self.scoped_clearance.pair(
+            return max(opening, self.scoped_clearance.pair(
                 pad_net, other_net, (_pt,), _ot,
                 self._class_pair_clearance(pad_net, other_net, base),
-                self.layer_clearances, layer=layer, pad_layers=shared)
+                self.layer_clearances, layer=layer, pad_layers=shared))
         eff = self.pair_clearance(pad_net, other_net, base=base)
         if layer is not None:
-            return self.layer_clearance(layer, eff)
+            return max(opening, self.layer_clearance(layer, eff))
         if shared is not None:
             from check_drc import pads_shared_layer_clearance
             eff = pads_shared_layer_clearance(eff, self.layer_clearances, *shared)
-        return eff
+        return max(opening, eff)
 
     def net_clearances_by_name(self, nets) -> Dict[str, float]:
         """The class map keyed by NET NAME, for a consumer that re-parses a

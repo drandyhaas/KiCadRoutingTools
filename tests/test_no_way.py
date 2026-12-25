@@ -30,7 +30,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'rust_router')]
 import autoroute as AP  # noqa: E402
 import ways_on as WO  # noqa: E402
-from kicad_parser import BoardInfo, Footprint, Net, Pad, PCBData, Segment, Via, Zone  # noqa: E402
+from kicad_parser import BoardInfo, Footprint, Net, Pad, PCBData, Segment, Via, Zone, parse_kicad_pcb  # noqa: E402
 from routing_config import GridRouteConfig  # noqa: E402
 
 BAD, N = [], [0]
@@ -199,6 +199,26 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stdout(io.StringIO()):
         got, free = WO.no_way(at, ['SHUT', 'FREE'], **SIZES), WO.no_way(at, ['FREE'], **SIZES)
     check('6. of a board file\'s nets those with no way, and why', got == SAID and free == {}, (got, free))
+
+    # (a pad with eight of another net round it: a track passes between two of them, and none between their mask openings)
+    wall = ''.join(f'(pad "{k + 2}" smd rect (at {x} {y}) (size 0.3 0.3) (layers "F.Cu" "F.Mask") (net 2 "FREE"))'
+                   for k, (x, y) in enumerate((x, y) for x in (-0.6, 0, 0.6) for y in (-0.6, 0, 0.6) if x or y))
+    opened = os.path.join(tmp, 'openings.kicad_pcb')
+    with open(opened, 'w') as fh:
+        fh.write('''(kicad_pcb (version 20241229) (generator "made_up") (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user)) (setup (pad_to_mask_clearance 0.35))
+  (net 0 "") (net 1 "SHUT") (net 2 "FREE")
+  (footprint "made:up" (layer "F.Cu") (at 10 10) (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.3 0.3) (layers "F.Cu" "F.Mask") (net 1 "SHUT")) ''' + wall + ''')
+  (footprint "made:up" (layer "F.Cu") (at 15 15) (property "Reference" "R2" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net 1 "SHUT")))
+  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+)
+''')
+    with contextlib.redirect_stdout(io.StringIO()):
+        routed, asked_so = asked(parse_kicad_pcb(opened))[0], WO.no_way(opened, ['SHUT'], **SIZES)
+    check('6. a pad shut in by the mask openings round it has a way: the last a gap is asked goes through them',
+          routed == [['R1.1']] and asked_so == {}, (routed, asked_so))
 
     # ---- 7
     ch = AP.Chain(at, tmp)

@@ -15,6 +15,7 @@ from kicad_parser import PCBData, Segment, Via, is_immutable_copper
 from routing_utils import pos_key, POSITION_DECIMALS
 import eight_ways
 from geometry_utils import off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
+from mask_openings import pad_asks, pad_rows
 from via_span import HELD_OUTSIDE_SPAN
 
 # Read once at import: both are checked inside per-segment cleanup loops (hot).
@@ -4577,7 +4578,7 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
                     # #1843: a rule area binding the pair sets its value
                     _pair = _area.pair_value(_own_i, _area.pad_index(pad, seg.layer),
                                              _pair, seg.layer)
-                clr = config.pad_override_clearance(_pair, pad)
+                clr = config.pad_override_clearance(_pair, pad, layer=seg.layer)
                 d = _pt_seg_dist(pad.global_x, pad.global_y,
                                  seg.start_x, seg.start_y, seg.end_x, seg.end_y)
                 # Cheap REJECT on the CIRCUMSCRIBED circle, which contains every
@@ -8081,6 +8082,7 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
 
     nids, cx, cy, hx, hy, cr, rc, rs, ex, ey, plc, _custom = \
         _foreign_pad_arrays(pcb_data, s.layer)
+    _openings = pad_rows(pcb_data, s.layer)     # (the pads' mask openings, beside their clearances)
     # CUSTOM (polygon) pads are kept out of the rounded-rect arrays and get the
     # exact check_drc outline distance instead (the bbox model both manufactured
     # phantom grazes and mis-sized real ones). The away direction is from the
@@ -8093,7 +8095,7 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
         for _cnid, _cpad in _custom:
             if _cnid == net_id:
                 continue
-            _exc = max((getattr(_cpad, 'local_clearance', 0.0) or 0.0) - clearance, 0.0)
+            _exc = max(pad_asks(_cpad, s.layer) - clearance, 0.0)
             _ex = _cpad.size_x / 2.0
             _ey = _cpad.size_y / 2.0
             if (abs((sx.min() + sx.max()) / 2 - _cpad.global_x) >
@@ -8112,7 +8114,8 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
         # by the largest excess and subtract each pad's excess from its
         # distance ("effective distance"), so the shortfall ranking and the
         # computed shift honor the pad's own required clearance.
-        Rp = R + max(0.0, float(plc.max()) - clearance) if plc.size else R
+        Rp = R + max(0.0, float(plc.max()) - clearance,
+                     0.0 if _openings is None else float(_openings.max()) - clearance) if plc.size else R
         near = ((cx + ex >= sx.min() - Rp) & (cx - ex <= sx.max() + Rp) &
                 (cy + ey >= sy.min() - Rp) & (cy - ey <= sy.max() + Rp) &
                 (nids != net_id))
@@ -8130,6 +8133,8 @@ def _seg_worst_offender(pcb_data, net_id, s, clearance, net_clearances=None,
                                              clearance)
                 _cx = _coupled_excess(config, net_id, nids[near], 'pad', clearance, s.layer)
                 fexc = _fold_scoped_excess(fexc, np.where(plc[near] > 0, np.nan, _cx))
+            if _openings is not None:
+                fexc = np.maximum(fexc, _openings[near] - clearance)
             # Work in each pad's LOCAL frame (query offsets rotated by R(-rot),
             # identity for axis-aligned pads) so tilted pads use their true
             # outline (#356). Closest point on the pad's rounded-rect boundary:
