@@ -111,6 +111,32 @@ def mask_needs(pcb, layer, net_id, clearance, to_mask=0.0):
     return kept, cut
 
 
+def mask_cutouts(opened):
+    """[shape] of the cut-outs round the pads OPENED (mask_needs')"""
+    from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
+    # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
+    return [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m))) for p, m in opened]
+
+
+def clear_of_openings(pcb, layer, net_id, outline, clearance, to_mask=0.0):
+    """([(outline, [cut-out])], the clearance it keeps): the pour OUTLINE of NET_ID that stands on the outer LAYER while the
+    board is routed, kept out of the openings of other nets' pads in the solder mask by the rule a pour laid last keeps
+    (mask_needs). The gap between two cut-outs stays pour: it is a way of the net. Where they part the outline, each piece
+    with a pad of the net in it, or, with a pad in none, the largest"""
+    from shapely.geometry import MultiPoint, Polygon
+    from shapely.ops import unary_union
+    from paste_apertures import pad_on_copper_side
+    keep, opened = mask_needs(pcb, layer, net_id, clearance, to_mask) if layer in ('F.Cu', 'B.Cu') else (clearance, [])
+    if not opened:
+        return [(outline, [])], keep
+    left = Polygon(outline).buffer(0).difference(unary_union(mask_cutouts(opened)))
+    stands = MultiPoint([(p.global_x, p.global_y) for p in pcb.pads_by_net.get(net_id, ()) if pad_on_copper_side(p, layer)])
+    parts = [g for g in getattr(left, 'geoms', [left]) if not g.is_empty]
+    ring = lambda r: [(round(x, 4), round(y, 4)) for x, y in list(r.coords)[:-1]]        # noqa: E731
+    return [(ring(g.exterior), [ring(r) for r in g.interiors])
+            for g in [g for g in parts if g.intersects(stands)] or [max(parts, key=lambda g: g.area)]], keep
+
+
 def printed_antennas(pcb):
     """[the hull] of each printed antenna: copper a part draws, reaching from the part's pads, or the outline of a custom
     pad, reaching from its anchor. A pad of a ground is none: a shield's frame is as slender"""
@@ -225,12 +251,10 @@ class KeepOff:
         """(the clearance a pour of NET_ID on LAYER keeps, CLEARANCE its own, [shape] it stays out of, [shape] round the
         tracks of declared impedance)"""
         from shapely.geometry import Polygon
-        from route_planes import _grow_shape, _pad_copper_shape, _shape_geom
         keep, off = clearance, list(self.everywhere)
         if layer in ('F.Cu', 'B.Cu'):
             keep, opened = mask_needs(self.pcb, layer, net_id, clearance, self.to_mask)
-            # (0.5 % more than the opening: a circle is cut out as a polygon of 32 sides, its corners on the circle)
-            off += [_shape_geom(*_grow_shape(*_pad_copper_shape(p), m + 0.01 + 0.005 * (max(p.size_x, p.size_y) / 2 + m))) for p, m in opened]
+            off += mask_cutouts(opened)
             if layer not in self.bared:
                 self.bared[layer] = bared_drawings(self.pcb, layer)
             off += [d for d, nets in self.bared[layer] if nets - {net_id}]
