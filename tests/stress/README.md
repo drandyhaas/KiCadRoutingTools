@@ -234,6 +234,8 @@ identical.
 `drc_real` / `nets_incomplete` / `kicad_connection_width` / `diff_pairs_coupled`,
 ranks per-board regressions, and flags broken chains separately (a release blocker
 that can never appear as a DRC delta).
+A row's `drc_real` counts clearances, shorts and copper where the board allows none
+(`drc_keepout`), minus the input's; every kind it does not count is in `left_out`.
 
 **`diff_pairs_coupled` is a TRUNK measure, not a pad-connectivity one** (#602).
 A pair whose coupled trunk routed but whose terminals were peeled to the

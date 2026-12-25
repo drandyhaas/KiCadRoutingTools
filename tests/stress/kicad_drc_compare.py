@@ -21,11 +21,34 @@ classifies every discrepancy:
                       see (KiCad 10 net-unifies touching copper, so it is
                       structurally blind to overlaps it merged into one net).
 
-Known-benign asymmetries filtered out:
-  * KiCad classes we deliberately do not grade (annular width,
-    silkscreen, text/edge, footprint checks, ...).
-  * KiCad "unconnected_items" (that is check_connected's job, not check_drc's).
-  * check_drc warnings (same-net copper classes + sub-coincidence gaps) --
+WHAT IS COUNTED (`check_drc`, an arm's `drc_real`): copper too near other
+copper, a hole or the edge, a short, and copper where the board allows none
+(KiCad's `items_not_allowed`: a rule area, a `disallow` rule) -- each minus
+what the --baseline board already had, one row for one of the same kind.
+
+WHAT IS NOT, each with its count in the record, so that a 0 above never hides
+one (`left_out_line` prints it):
+  * sizes: a track, via or drill below its minimum (KiCad: track_width,
+    via_diameter, drill_out_of_range, annular_width, ...). Matched against
+    nothing here; check_drc and board_score grade them. `checkdrc_left_out`.
+  * lengths: a length, skew or uncoupled-length rule. No step of a plain chain
+    tunes to one; check_drc grades them. `checkdrc_left_out`.
+  * every other KiCad error kind (solder mask bridges, ...), new since the
+    --baseline: `kicad_unclassified_new`.
+  * the narrowest copper web, thermal spokes, loose track ends, overlapping
+    courtyards, vias in solder paste: a channel each, below.
+  * an edge connector's fingers and the strip round them: check_drc's own
+    finding, KiCad has no such check. `keepout.fingers`.
+  * what check_drc accepts and names: a part's own copper, a net tie, two pads
+    of one part, an edge the board means.
+  * what KiCad does not list: a kind at its limit (199 rows, 499 for
+    clearance) is cut off there, `kicad_capped`; where the --baseline board is
+    at it already, a row KiCad alone reports may be the baseline's or the run's
+    and is counted apart, `kicad_uncompared`; a kind beside the counted ones
+    that the board's own project switches off; KiCad's warnings; silkscreen
+    (switched off here, it took minutes); `unconnected_items`, check_connected's
+    job.
+  * check_drc's own warnings (same-net copper classes + sub-coincidence gaps):
     KiCad permits same-net overlap outright.
 
 Graded SEPARATELY (#406, never matched against check_drc): KiCad's
@@ -70,9 +93,9 @@ Usage:
   python3 tests/stress/kicad_drc_compare.py --wave <wave_dir>   # summary.json
   python3 tests/stress/kicad_drc_compare.py <final> --baseline <input>
 
---baseline subtracts the input board's items from BOTH engines, one for one,
-by position and then by (type, net pair). It cancels only what is reported
-identically on both boards, so a pile baseline cancels little (#1333).
+--baseline subtracts the input board's items from BOTH engines, one for one and
+kind by kind, by position and then by (type, net pair). It cancels only what is
+reported identically on both boards, so a pile baseline cancels little (#1333).
 
 Exit: 0 every board compared and consistent; 1 a board diverged; 2 a board
 was NOT compared (kicad-cli missing or failed on it), or none was given (#995).
@@ -143,14 +166,18 @@ CD_SIZE_TYPES = {"track-width", "via-size", "via-drill-size"}
 # where every one would read checkdrc_only. They get a labelled channel of
 # their own, `via_in_paste`, and never count as edge accepts.
 CD_VIA_PASTE_TYPES = {"via-in-paste"}
-# Copper in a keep-out rule area (check_drc `keepout`): check_drc-only by
-# construction -- kicad-cli 10.0.0 reported no `items_not_allowed` for a track
-# through a tracks-not-allowed rule area in our measurement, even on a board
-# pcbnew built itself; 10.0.3 and 10.0.7 report one row per track inside
-# (#1591). Its own labelled channel, `keepout`, off the copper match, on every
-# release; the `items_not_allowed` KiCad does report is counted beside it.
-CD_KEEPOUT_TYPES = {"keepout"}
-KICAD_KEEPOUT_TYPE = "items_not_allowed"
+# Copper where the board allows none: in a rule area that forbids tracks or
+# vias (check_drc `keepout`), or under a `disallow` rule (`items-not-allowed`).
+# A violation of the run like a clearance row: counted in `check_drc` and, from
+# KiCad's `items_not_allowed`, in `kicad`, and matched among themselves. It was
+# a channel of its own that no arm's row carried, so a track laid 2 mm through
+# a part's no-tracks area read as 0 violations in every arm.
+CD_KEEPOUT_TYPES = {"keepout", "items-not-allowed"}
+KICAD_KEEPOUT_TYPES = {"items_not_allowed"}
+#: kicad-cli 10.0.0 reported no row for a track through such an area, even on a
+#: board pcbnew built itself; 10.0.3 and later report one row per track (#1591).
+#: An older one's silence is no disagreement.
+KICAD_LISTS_TRACKS_IN_AREAS = (10, 0, 3)
 # #1313: a .kicad_dru length window. KiCad's twin (`length_out_of_range`) is
 # not a copper type above, so check_drc's is out of the copper match too --
 # in it, every one would read checkdrc_only. #1303's diff-pair rules
@@ -199,17 +226,57 @@ _PAD_ITEM_RE = re.compile(
 LAST_UNCLASSIFIED = {}
 
 
+#: What else KiCad's last report said, set and read as LAST_UNCLASSIFIED is:
+#: `version` (a tuple, None where the report names none), `capped` (the kinds
+#: listed up to KiCad's limit) and `ungraded` (the rows LAST_UNCLASSIFIED
+#: counts, so that the --baseline's can be taken off).
+LAST_REPORT = {}
+#: KiCad stops listing a kind there (drc_engine.cpp; 7.0 to 10.0 alike)
+KICAD_ROW_LIMIT = 199
+KICAD_ROW_LIMIT_LONG = {"clearance": 499, "unconnected_items": 499}
+
+
+def _ungraded_rows(data):
+    """The error-severity violations of a kicad-cli report that no class here
+    grades, as {type, nets, pos}."""
+    known = (KICAD_COPPER_TYPES | KICAD_KEEPOUT_TYPES | KICAD_WEB_TYPES
+             | KICAD_THERMAL_TYPES | KICAD_COURTYARD_TYPES
+             | KICAD_DANGLING_TYPES)
+    out = []
+    for v in data.get("violations", []):
+        t = v.get("type", "")
+        if not t or t in known or v.get("severity", "error") != "error":
+            continue
+        ds = [i.get("description", "") or "" for i in v.get("items", [])]
+        p = next((i["pos"] for i in v.get("items", []) if i.get("pos")), {})
+        out.append({"type": t,
+                    "nets": frozenset(d[d.index("[") + 1:d.index("]")]
+                                      for d in ds if "[" in d and "]" in d),
+                    "pos": (float(p.get("x", 0.0)), float(p.get("y", 0.0)))})
+    return out
+
+
 def unclassified_error_types(data):
     """{type: count} of the error-severity violations in a kicad-cli report
     that no class here grades."""
-    known = (KICAD_COPPER_TYPES | KICAD_WEB_TYPES | KICAD_THERMAL_TYPES
-             | KICAD_COURTYARD_TYPES | KICAD_DANGLING_TYPES)
     out = {}
-    for v in data.get("violations", []):
-        t = v.get("type", "")
-        if t and t not in known and v.get("severity", "error") == "error":
-            out[t] = out.get(t, 0) + 1
+    for v in _ungraded_rows(data):
+        out[v["type"]] = out.get(v["type"], 0) + 1
     return out
+
+
+def _report_facts(data):
+    """LAST_REPORT for one kicad-cli report."""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", str(data.get("kicad_version") or ""))
+    n = {}
+    for v in data.get("violations", []):
+        if v.get("severity", "error") == "error":
+            n[v.get("type", "")] = n.get(v.get("type", ""), 0) + 1
+    return {"version": tuple(int(x) for x in m.groups()) if m else None,
+            "capped": sorted(t for t, k in n.items()
+                             if k >= KICAD_ROW_LIMIT_LONG.get(t, KICAD_ROW_LIMIT)),
+            "ungraded": _ungraded_rows(data)}
+
 
 MATCH_RADIUS_MM = 0.5
 
@@ -252,14 +319,23 @@ def run_kicad_drc(board: str):
             os.unlink(out_json)
         except OSError:
             pass
+    return take_kicad_report(data), None
+
+
+def take_kicad_report(data):
+    """The graded items of one kicad-cli report (parse_kicad_report); what else
+    it says goes to LAST_UNCLASSIFIED and LAST_REPORT."""
     LAST_UNCLASSIFIED.clear()
     LAST_UNCLASSIFIED.update(unclassified_error_types(data))
-    return parse_kicad_report(data), None
+    LAST_REPORT.clear()
+    LAST_REPORT.update(_report_facts(data))
+    return parse_kicad_report(data)
 
 
 def parse_kicad_report(data):
     """The graded items of one kicad-cli DRC JSON report: the courtyard
-    class at any severity, the copper, web and thermal classes at error."""
+    class at any severity, the copper, no-copper-here, web and thermal
+    classes at error."""
     out = []
     for v in data.get("violations", []):
         vtype = v.get("type", "")
@@ -290,7 +366,9 @@ def parse_kicad_report(data):
                         "desc": d, "kinds": ("track",),
                         "severity": v.get("severity", "")})
             continue
-        if (vtype not in KICAD_COPPER_TYPES and vtype not in KICAD_WEB_TYPES
+        if (vtype not in KICAD_COPPER_TYPES
+                and vtype not in KICAD_KEEPOUT_TYPES
+                and vtype not in KICAD_WEB_TYPES
                 and vtype not in KICAD_THERMAL_TYPES):
             continue
         if v.get("severity") == "warning":
@@ -359,7 +437,7 @@ def _graphic_owners(descriptions):
 
 
 def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
-                  baseline: str = None, edge: float = None):
+                  baseline: str = None, edge: float = None, left_out: list = None):
     """Run check_drc.run_drc, return counted violations (post warning-split)
     as {type, nets:frozenset, pos:(x,y)}.
 
@@ -375,7 +453,9 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
     grading the board at one clearance listed every pair a stricter class
     breaks as KICAD-ONLY. `netclasses=False` keeps the single-clearance
     grade for a caller that asks for it. `edge` replaces the board's own
-    project edge rule (a --baseline graded at its final's rule, #2107)."""
+    project edge rule (a --baseline graded at its final's rule, #2107).
+    `left_out`, a list when given, collects the size and length rows, which
+    are not returned."""
     from check_drc import run_drc
     kw = {"clearance": clearance} if clearance else {}
     # _staged_copy forces copper_edge_clearance severity to "error" on the
@@ -389,7 +469,8 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
     # stages every copper class at "error" on the kicad-cli side (#526). Grade
     # this side at the same staged severities; a .kicad_dru rule's own
     # (severity ...) is left as authored on both sides.
-    kw["severity_overrides"] = {k: "error" for k in KICAD_COPPER_TYPES}
+    kw["severity_overrides"] = {k: "error" for k in (KICAD_COPPER_TYPES
+                                                     | KICAD_KEEPOUT_TYPES)}
     try:
         from fix_kicad_drc_settings import read_project_edge_clearance
         if edge is None:
@@ -435,7 +516,14 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
     out = []
     for v in violations or []:
         if v.get("type") in CD_SIZE_TYPES or v.get("type") in CD_LENGTH_TYPES:
-            continue        # out of the copper-clearance scope on BOTH sides
+            # out of the copper-clearance scope on BOTH sides
+            if left_out is not None and not v.get("accepted"):
+                p = v.get("loc1") or v.get("via_loc") or v.get("seg_loc") or (0.0, 0.0)
+                left_out.append({"type": v["type"],
+                                 "nets": frozenset(str(v[k]) for k in ("net1", "net2")
+                                                   if v.get(k)),
+                                 "pos": (float(p[0]), float(p[1]))})
+            continue
         # Net 0 in KiCad's spelling: check_drc names it `net_0` (a KiCad 10
         # board has no nets[0]), KiCad says `<no net>`. Without this a short
         # against a part's own copper -- which check_drc counts since #1181 --
@@ -465,6 +553,8 @@ def run_check_drc(board: str, clearance: float = None, netclasses: bool = True,
                                          for k in ("pad_ref", "pad_ref2"))
             if v.get("unverified_rule"):
                 item["unverified_rule"] = v["unverified_rule"]     # #1706
+        if v.get("contact_finger") or v.get("finger_band"):
+            item["finger"] = True          # #1116 / #2022: KiCad has no such check
         if v.get("owner"):
             item["owner"] = v["owner"]     # #995 footprint-own-copper
         # The part whose graphic copper the row names ("Polygon(U2)"), so
@@ -988,7 +1078,7 @@ def _staged_copy(board: str, clearance: float, edge: float = None):
     # 31um track-to-pad graze -- kicad graded 0 while check_drc flagged it,
     # which read as a check_drc-only artifact until dug into. Same
     # baseline-symmetry argument as the edge rule: both sides staged at error.
-    for _k in sorted(KICAD_COPPER_TYPES):
+    for _k in sorted(KICAD_COPPER_TYPES | KICAD_KEEPOUT_TYPES):
         sev[_k] = "error"
     # Min copper web (#406): KiCad's connection_width checker is OFF by default
     # (min_connection 0) and warning-severity, so routed-copper micro-webs were
@@ -1043,30 +1133,71 @@ def kicad_items_for(board: str, clearance: float = None, edge: float = None):
 
 
 def _subtract_baseline(items, base_items):
-    """Two-pass symmetric baseline subtraction shared by both engines' sides
+    """Symmetric baseline subtraction shared by both engines' sides
     (#326/#338/#405): drop from `items` every pre-existing (unrouted-input)
     condition present in `base_items`, so what remains is ROUTER-attributable.
-    Pass 1 = positional match (identical template copper => distance 0); pass 2
-    = positional-drift-tolerant (type, nets) twin (kicad re-anchors the same
-    design condition at a different instance position run-to-run; openstint's
-    pre-routed /A- input copper matched 6 of 8 positionally). Returns
-    (remaining_items, n_preexisting_subtracted)."""
+    One for one, and a row takes a row of ITS OWN KIND only. Three passes: the
+    same nets at the same place (template copper nobody moved); the nearest,
+    as `match` pairs; then a (type, nets) twin anywhere (kicad re-anchors the
+    same design condition at a different instance position run-to-run;
+    openstint's pre-routed /A- input copper matched 6 of 8 positionally).
+    Returns (remaining_items, n_preexisting_subtracted).
+
+    Kind by kind because `match` does not ask the kind: the two engines name
+    theirs differently. Asked across kinds, a pad's edge row took the clearance
+    row of the track laid to that pad, which KiCad anchors at the same pad
+    centre, and the pad's own edge row, on the input word for word, was left
+    over and counted as the run's."""
     if not base_items:
         return items, 0
-    matched_pre, base_rest, rest = match(base_items, items)
-    pre = len(matched_pre)
-    pool = {}
-    for bv in base_rest:
-        pool[(bv["type"], bv["nets"])] = pool.get((bv["type"], bv["nets"]), 0) + 1
-    keep = []
-    for v in rest:
-        key = (v["type"], v["nets"])
-        if pool.get(key):
-            pool[key] -= 1
-            pre += 1
-        else:
-            keep.append(v)
-    return keep, pre
+    gone = set()
+    for kind in {_kind(v["type"]) for v in base_items}:
+        left = [v for v in items if _kind(v["type"]) == kind]
+        twins = {}
+        for v in left:
+            twins.setdefault(_same_row_key(v), []).append(v)
+        rest = []
+        for bv in base_items:
+            if _kind(bv["type"]) != kind:
+                continue
+            same = twins.get(_same_row_key(bv))
+            if same:
+                gone.add(id(same.pop()))
+            else:
+                rest.append(bv)
+        pairs, rest, left = match(rest, [v for v in left if id(v) not in gone])
+        gone |= {id(v) for _bv, v in pairs}
+        pool = {}
+        for bv in rest:
+            pool[bv["nets"]] = pool.get(bv["nets"], 0) + 1
+        for v in left:
+            if pool.get(v["nets"]):
+                pool[v["nets"]] -= 1
+                gone.add(id(v))
+    return [v for v in items if id(v) not in gone], len(gone)
+
+
+def _kind(t):
+    """KiCad lists two pieces that touch as a short, and as a clearance once its
+    list of shorts is full: one kind."""
+    return "clearance" if t == "shorting_items" else t
+
+
+def _same_row_key(v):
+    """One row on two boards: its nets, at one place to a micron."""
+    return v["nets"], round(v["pos"][0], 3), round(v["pos"][1], 3)
+
+
+def _one_row_an_item(rows):
+    """check_drc lists a track once for every area it runs through, KiCad once:
+    the first row of each track or via."""
+    seen, out = set(), []
+    for c in rows:
+        key = (c["nets"], c["pos"], c.get("seg"))
+        if key not in seen:
+            seen.add(key)
+            out.append(c)
+    return out
 
 
 def compare_board_data(board: str, label: str = None, clearance: float = None,
@@ -1103,10 +1234,13 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     if recorded is not None:
         clearance = recorded
     LAST_UNCLASSIFIED.clear()
+    LAST_REPORT.clear()
     kicad, err = kicad_items_for(board, clearance)
     if err:
         return {"board": label, "skip": err}
     unclassified = dict(LAST_UNCLASSIFIED)
+    report = dict(LAST_REPORT)
+    ungraded, capped = report.get("ungraded") or [], set(report.get("capped") or ())
     # Min copper web (#406): split the web class out BEFORE baseline
     # subtraction and matching -- the positional subtraction pass is
     # type-blind, so pooling would let a baseline clearance item consume a
@@ -1180,13 +1314,23 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     except Exception as e:  # noqa: BLE001 -- reporting channel, not a gate
         courtyard = {"error": str(e)[:150], "kicad": len(court_items)}
     pre = web_pre = thermal_pre = dangling_pre = 0
+    court_new, base_capped = court_items, set()
     if baseline and os.path.exists(baseline):
         # #2107: the baseline is graded at the FINAL's edge rule, so an input
         # pad between the input's rule and the one the route step recorded
         # is pre-existing on both sides rather than KICAD-ONLY.
+        LAST_REPORT.clear()
         base_items, berr = kicad_items_for(
             baseline, clearance,
             edge=_staged_edge(board, clearance) if clearance else None)
+        if not berr:
+            ungraded, _ug_pre = _subtract_baseline(ungraded,
+                                                   LAST_REPORT.get("ungraded") or [])
+            base_capped = set(LAST_REPORT.get("capped") or ())
+            capped |= base_capped
+            court_new, _c_pre = _subtract_baseline(
+                court_items, [v for v in base_items or []
+                              if v["type"] in KICAD_COURTYARD_TYPES])
         if not berr and base_items:
             base_web = [v for v in base_items if v["type"] in KICAD_WEB_TYPES]
             base_thermal = [v for v in base_items
@@ -1206,8 +1350,10 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     # #962: the unrouted input doubles as check_drc's --baseline, so a
     # footprint-graphic graze a PART MOVE created is graded (not accepted) and
     # cannot consume KiCad's matching finding below.
+    left_out = []
     cd = run_check_drc(board, clearance, netclasses=True,
-                       baseline=baseline if baseline and os.path.exists(baseline) else None)
+                       baseline=baseline if baseline and os.path.exists(baseline) else None,
+                       left_out=left_out)
     try:
         from fix_kicad_drc_settings import read_project_edge_clearance
         _final_edge = read_project_edge_clearance(board)
@@ -1228,14 +1374,18 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
         "kicad": None,      # KiCad has no via-in-paste check
     }
     cd = [c for c in cd if c["type"] not in CD_VIA_PASTE_TYPES]
-    keepout = {
-        "check_drc": sum(1 for c in cd if c["type"] in CD_KEEPOUT_TYPES
-                         and not c.get("accepted")),
-        "inherited": sum(1 for c in cd if c.get("accepted") == "inherited-keepout"),
-        # what kicad-cli itself reported (also in kicad_unclassified)
-        "kicad": unclassified.get(KICAD_KEEPOUT_TYPE, 0),
-    }
+    # Copper where the board allows none, KiCad's rows (the baseline's are off
+    # already) and check_drc's (off below, with those it accepts as inherited:
+    # its own test asks for the same track to a micron). An edge connector's
+    # fingers are check_drc's alone and stay a channel.
+    ko_kicad = [v for v in kicad if v["type"] in KICAD_KEEPOUT_TYPES]
+    kicad = [v for v in kicad if v["type"] not in KICAD_KEEPOUT_TYPES]
+    fingers = [c for c in cd if c.get("finger") and not c.get("accepted")]
+    ko_cd = _one_row_an_item(
+        [c for c in cd if c["type"] in CD_KEEPOUT_TYPES and not c.get("finger")
+         and c.get("accepted") in (None, "inherited-keepout")])
     cd = [c for c in cd if c["type"] not in CD_KEEPOUT_TYPES]
+    ko_pre = 0
     # #995: a part's own copper against its own pad's net -- its own channel,
     # never the edge family's `intentional` count.
     cd_own = [c for c in cd if c.get("accepted") == "footprint-own-copper"]
@@ -1262,12 +1412,17 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     # router-attributable copper.
     cd_pre = cd_own_pads_pre
     if baseline and os.path.exists(baseline):
+        base_left_out = []
         try:
             # #2107: at the final's edge rule, as the kicad-cli side above
             cd_base = run_check_drc(baseline, clearance, netclasses=True,
-                                    edge=_final_edge)
+                                    edge=_final_edge, left_out=base_left_out)
         except Exception:  # noqa: BLE001 -- best-effort, tolerate a bad input
             cd_base = None
+        left_out, _lo_pre = _subtract_baseline(left_out, base_left_out)
+        ko_cd, ko_pre = _subtract_baseline(ko_cd, _one_row_an_item(
+            [c for c in (cd_base or []) if c["type"] in CD_KEEPOUT_TYPES
+             and not c.get("finger") and not c.get("accepted")]))
         cd_base = [c for c in (cd_base or []) if c["type"] not in CD_VIA_PASTE_TYPES
                    and c["type"] not in CD_KEEPOUT_TYPES
                    and c.get("accepted") != "footprint-own-copper"]
@@ -1318,7 +1473,25 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     # Part B: collapse the board-edge anchor double-count (same edge violation
     # anchored differently by each engine). One-sided edge divergence survives.
     edge_reconciled, kicad_only, cd_only = reconcile_edge_family(kicad_only, cd_only)
-    n_matched = len(matched) + edge_reconciled
+    # Copper where the board allows none is paired among itself: `match` asks
+    # nets and place, and a clearance row may name the same track.
+    ko_matched, ko_kicad_only, ko_cd_only = match(ko_kicad, ko_cd)
+    if (report.get("version") or (0,)) < KICAD_LISTS_TRACKS_IN_AREAS:
+        ko_cd_only = []
+    keepout = {"check_drc": len(ko_cd), "inherited": ko_pre, "kicad": len(ko_kicad),
+               "fingers": len(fingers)}
+    kicad, cd = kicad + ko_kicad, cd + ko_cd
+    kicad_only, cd_only = kicad_only + ko_kicad_only, cd_only + ko_cd_only
+    # A kind the baseline has up to KiCad's limit: which of its rows are listed
+    # differs from board to board, so one without its twin there tells nothing
+    # (104 on a board whose part's own copper alone fills the list).
+    base_capped = {_kind(t) for t in base_capped}
+    uncompared = [v for v in kicad_only if _kind(v["type"]) in base_capped]
+    ungraded_cut = [v for v in ungraded if v["type"] in base_capped]
+    _cut = {id(v) for v in uncompared + ungraded_cut}
+    kicad, kicad_only, ungraded = ([v for v in its if id(v) not in _cut]
+                                   for its in (kicad, kicad_only, ungraded))
+    n_matched = len(matched) + edge_reconciled + len(ko_matched)
     # NET-PAIR agreement: the engines report at different granularities
     # (check_drc: one violation per offending segment; kicad: grouped item
     # pairs), so the honest consistency metric is the SET of net pairs each
@@ -1327,7 +1500,8 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
     cpairs = {v["nets"] for v in cd if len(v["nets"]) == 2}
     pk_only, pc_only = kpairs - cpairs, cpairs - kpairs
     verdict = ("CONSISTENT" if not kicad_only and not cd_only else
-               "PAIR-CONSISTENT" if not pk_only and not pc_only else "DIVERGED")
+               "PAIR-CONSISTENT" if not pk_only and not pc_only
+               and not ko_kicad_only and not ko_cd_only else "DIVERGED")
     # kicad / check_drc are the REAL router-attributable counts: pre-existing
     # (baseline) AND accepted-by-design edge items (#408) already removed. The
     # subtracted edge counts are reported separately for transparency.
@@ -1385,14 +1559,49 @@ def compare_board_data(board: str, label: str = None, clearance: float = None,
             "track_dangling_items": dangling_items,
             # run-6: the labeled courtyard channel (never silently filtered)
             "courtyard": courtyard,
+            # of KiCad's pairs, those more than the baseline had
+            "courtyards_new": len(court_new),
             # #962 D6: check_drc-only by construction (KiCad has no check)
             "via_in_paste": via_in_paste,
-            # check_drc-only by construction (kicad-cli 10.0.0 reported
-            # none; 10.0.3+ one row per track, counted beside it -- #1591)
+            # copper where the board allows none: the part of `check_drc` and
+            # of `kicad` that is it, what the baseline had, and the fingers
+            # of an edge connector, which are in neither
             "keepout": keepout,
-            # #1390: KiCad error types no channel grades, never dropped
+            # #1390: KiCad error types no channel grades, never dropped; and
+            # those of them the baseline did not have
             "kicad_unclassified": unclassified,
+            "kicad_unclassified_new": _counts(ungraded),
+            # check_drc's size and length rows the baseline did not have
+            "checkdrc_left_out": _counts(left_out),
+            # the kinds KiCad listed up to its limit on either board: for them
+            # its rows are neither all, nor surely the same on both
+            "kicad_capped": sorted(capped),
+            "kicad_uncompared": _counts(uncompared + ungraded_cut),
             "kicad_only_items": kicad_only, "checkdrc_only_items": cd_only}
+
+
+def _counts(rows):
+    out = {}
+    for v in rows:
+        out[v["type"]] = out.get(v["type"], 0) + 1
+    return dict(sorted(out.items()))
+
+
+def left_out_line(data):
+    """What this board has beside the counted rows ('' for nothing): every kind
+    named, so that a clean count is not read as more than it says."""
+    ko = data.get("keepout") or {}
+    parts = [f"KiCad {t}={n}" for t, n in (data.get("kicad_unclassified_new") or {}).items()]
+    parts += [f"check_drc {t}={n}" for t, n in (data.get("checkdrc_left_out") or {}).items()]
+    if data.get("courtyards_new"):
+        parts.append(f"KiCad courtyards_overlap={data['courtyards_new']}")
+    if ko.get("fingers"):
+        parts.append(f"check_drc edge-connector fingers={ko['fingers']}")
+    if data.get("kicad_capped"):
+        parts.append("KiCad stops listing at its limit: " + ", ".join(data["kicad_capped"]))
+    parts += [f"KiCad {t}={n}, perhaps the input's (its list is cut off there)"
+              for t, n in (data.get("kicad_uncompared") or {}).items()]
+    return "NOT COUNTED ABOVE (new since the input): " + "; ".join(parts) if parts else ""
 
 
 # Summary keys the CLI callers persist (item lists + verdict are print-only).
@@ -1405,7 +1614,9 @@ _SUMMARY_KEYS = ("board", "kicad", "kicad_preexisting", "check_drc",
                  "pairs_kicad_only", "pairs_checkdrc_only",
                  "kicad_connection_width", "connection_width_min",
                  "kicad_starved_thermal", "kicad_track_dangling",
-                 "courtyard", "via_in_paste", "keepout")
+                 "courtyard", "via_in_paste", "keepout",
+                 "kicad_unclassified_new", "checkdrc_left_out", "kicad_capped",
+                 "kicad_uncompared")
 
 
 def compare_board(board: str, label: str = None, clearance: float = None,
@@ -1467,6 +1678,8 @@ def compare_board(board: str, label: str = None, clearance: float = None,
               "grade, so 'CONSISTENT' says nothing about them): "
               + ", ".join(f"{t}={n}" for t, n in
                           sorted(data["kicad_unclassified"].items())))
+    if left_out_line(data):
+        print("    " + left_out_line(data))
     for kv in data["kicad_only_items"]:
         print(f"    KICAD-ONLY  {kv['type']:16s} {sorted(kv['nets'])} @ {kv['pos']}  {kv.get('desc','')[:60]}")
     for cv in data["checkdrc_only_items"]:
@@ -1492,11 +1705,10 @@ def compare_board(board: str, label: str = None, clearance: float = None,
               f"undeclarable={vip.get('undeclarable', 0)} "
               f"(KiCad has no such check)")
     ko = data.get("keepout")
-    if ko and any(ko.get(k) for k in ("check_drc", "inherited", "kicad")):
+    if ko and any(ko.get(k) for k in ("check_drc", "inherited", "kicad", "fingers")):
         print(f"    KEEPOUT     check_drc={ko['check_drc']} "
-              f"inherited={ko['inherited']} kicad_items_not_allowed={ko['kicad']} "
-              f"(check_drc's own class: kicad-cli 10.0.0 reported none, "
-              f"10.0.3+ one row per track)")
+              f"kicad_items_not_allowed={ko['kicad']} (both counted above) "
+              f"inherited={ko['inherited']} fingers={ko.get('fingers', 0)}")
     court = data.get("courtyard")
     if court is not None:
         if "error" in court:
