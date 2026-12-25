@@ -12,8 +12,9 @@ signal on the front.
 2. R's tracks and vias are gone, every other line of the board is as it was; the poured nets, GND and V, are named, to go
    along when R is laid again;
 3. a wall of signals across that layer, no way round: R stays in tracks, the board as it was, and the step says why;
-4. V's vias dense where the block goes: those it parts from the sheet cost the tracks that join them again. R's own tracks
-   are longer: the block lies there; they are shorter: R stays in tracks, and the step says what a block would cost;
+4. V's vias dense where the block goes: those it parts from the sheet cost the tracks that join them again, half as much
+   again as their least tree and a millimetre for each. R's own tracks are longer: the block lies there; they are shorter,
+   if longer than that tree: R stays in tracks, and the step says what a block would cost;
 5. the first inner layer free of ground, the wall on the second: the block goes to the first;
 6. a locked track of R: R is left as it is;
 7. autoroute.lay_supplies: the board with the supplies laid again ships where neither open nets nor violations grow; else,
@@ -110,11 +111,11 @@ def main():
         was, now, pcb, said = run(td, 'walled', wall=wall)
         check('3. no way round the wall: as it was, and said', now == was and said['rails'] == [] and any('R: left in tracks' in s for s in said['said']), f"{said['said']}")
         dense = [(4, 20), (56, 20), (20, 36), (44, 20)] + [(x + dx, y + dy) for x, y in GROUPS for dx in (-0.9, 0.7, 2.3) for dy in (1.25, 3.6)]
-        for name, own, laid in (('dense', {}, True), ('dense, R short', {'own': [('R', 'F.Cu', 8, 8, 18, 8, 0.3)]}, False)):
-            was, now, pcb, said = run(td, name, sheet_vias=dense, **own)
+        for name, own, laid in (('dense', 0, True), ('dense, R short', 10, False), ('dense, R longer than their tree', 30, False)):
+            was, now, pcb, said = run(td, name, sheet_vias=dense, **({'own': [('R', 'F.Cu', 8, 8, 8 + own, 8, 0.3)]} if own else {}))
             told = next(s for s in said['said'] if s.startswith('R: '))
             check(f"4. {name}: {'the block' if laid else 'left in tracks'}, its price said", (now != was) == laid and said['rails'] == (['R'] if laid else [])
-                  and ('mm of track to lay where there were 65, ' if laid else 'left in tracks, 10 mm of them: a block on In2.Cu would leave ') in told
+                  and ('41 mm of track to lay where there were 65, ' if laid else f'left in tracks, {own} mm of them: a block on In2.Cu would leave 41 mm to lay, ') in told
                   and told.endswith('via(s) of V parted from the sheet'), told)
         was, now, pcb, said = run(td, 'other layer', wall=wall, ground='B.Cu')
         check('5. the other inner layer', [z.layer for z in pcb.zones if z.net_name == 'R'] == ['In1.Cu'], f"{said['said']}")

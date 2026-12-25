@@ -33,9 +33,11 @@ pad the body does reach. The fan-out and the route planned it beside their neigh
 by the via, or the track, that the pin beside it is given next. The block keeps CLEAR_MM off that copper: nothing of its net
 touches it, so the route step gives every pad over it a via of its own.
 
-WHAT IT COSTS is track: the least tree that joins the pads its body does not reach, and what the sheet's own least tree
-grows by. The block goes to the layer where that is least, and is laid where it is less than the rail's own tracks, which
-it takes away; else the rail stays in tracks.
+WHAT IT COSTS is track: the least tree that joins the pads its body does not reach, and what the sheet needs for the vias it
+parts: REACH_MM for each and DETOUR times what its own least tree grows by. (The sheet's vias stand where signals and other
+supplies do, and a track to them goes round: the plain tree said 208 mm of a block round another one, and 430 were laid.) The
+block goes to the layer where that is least, and is laid where it is less than the rail's own tracks, which it takes away;
+else the rail stays in tracks.
 
 OUT is the board with the blocks above every other pour and those rails' other tracks and vias gone: to be routed (route.py
 --nets RAILS POURED --max-ripup 0): the other poured nets too, the ground among them, since the rails' new vias can part a
@@ -469,7 +471,7 @@ def plan(pcb, rails, clearance, width, edge):
                     continue
                 taken = ndimage.binary_dilation(b[3], _disc(width / 2 + CELL_MM / 2))
                 parted, grows, left = sheets[l].under(b[2], taken) if l in sheets else (0, 0.0, None)
-                costs = _tree_mm(points[n], [b[0]]) + grows
+                costs = _tree_mm(points[n], [b[0]]) + REACH_MM * max(0, parted) + DETOUR * grows
                 key = (round(costs, 3), l not in sheets, b[1].area)
                 if best is None or key < best[0]:
                     best = key, l, b, taken, parted, left
