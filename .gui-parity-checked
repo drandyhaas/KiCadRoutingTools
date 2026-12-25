@@ -1,4 +1,13 @@
-e9df6aa7edb17cbd062d879bf323c1ddbd9f6027 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+3f1ef3f05518f8463cfbc6f4f3df7f4f08d821bd 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 3f1ef3f05: e9df6aa7e..HEAD is the router's crate 0.25.0 (the search behind the joint plan and two loops of the bus step
+compiled, the same copper) and the joint plan's price of crossing another route.
+(A) Flags: none.
+(B) Engine params: none. plan_together calls the crate's plan_search with tables where it wrote prices before; the plan runs inside
+  route.py's step for both fronts (autoroute.py, which the Autorouter tab runs, turns it on).
+(C) Results: none new. autoroute.py says at its start that the router must be built again, where it ran on into refusing steps.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped (two of them in a real
+  checkout, for they ask git). Suite on Modal: 1947 passed, 0 failed. tests/release/check_obstacle_balance.py: PASS.
+e9df6aa7edb17cbd062d879bf323c1ddbd9f6027 2026-12-25
 Follow-up through e9df6aa7e: aa27eaa40..HEAD is round 50 (eighteen pieces, listed in the merge's message).
 (A) Flags: --bus and its companions are taken by route.py / route_diff.py, do nothing and say so; the plugin's box "Enable bus
   routing", its two fields and the fourth ordering are gone, ai_plan and manifest_to_plan drop them, a saved settings file or plan
