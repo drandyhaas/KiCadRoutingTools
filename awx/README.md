@@ -764,7 +764,12 @@ balls walled in, the pockets the router's routes fill); else what the two
 laid is thrown away and the escalation goes on from the lay. Either fault
 alone is asked as before: the ties alone where `cuts_first` names the
 loads, the router alone where `router_first` names the nets
-(`tests/test_622_cheap_repairs_in_turn.py`).
+(`tests/test_622_cheap_repairs_in_turn.py`). Neither is asked where the
+lanes left a pocket that shuts a pad in (`pocket_shut`): more pads than ways
+out, none of them of a poured net, and route.py, given the pocket's nets
+together as the board stands, leaves one apart. Each of the pads has a way
+by itself, so the walls tests pass them; no repair answers the pocket, and
+the escalation is asked at once (15 and 16 there).
 **The router crosses the planes at the chain's price** (`router_args`):
 route.py is given every copper layer, an inner one carrying a pour at the
 price the chain's route steps give it after a bus step

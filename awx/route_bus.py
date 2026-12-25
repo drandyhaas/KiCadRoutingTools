@@ -1146,6 +1146,12 @@ def _lay_group(work, tag, s, grp, cur, sizes, router, board, groups, k, inproc, 
     rb_ = [r_ for r_ in router if r_['group'] == s]
     pre_ = cut_ = None
     first_ = cheap_first(step_out, sj_, s) if os.path.isfile(step_out) else None
+    # (...NOT WHERE ITS LANES LEFT A POCKET THAT SHUTS A PAD IN, which none of the repairs answers: the escalation at once)
+    shut_ = pocket_shut(cur, step_out, sj_, sizes) if first_ else []
+    if shut_:
+        log(f'route_bus: pockets: {", ".join(shut_)} -- in a pocket the lanes left with fewer ways out than pads, and '
+            f'left apart by route.py as the board stands: no quick repair leaves the group clean')
+        first_ = None
     if first_:
         cut0_, lo0_ = first_
         on_ = (step_out, step_json, sj_)
@@ -2870,6 +2876,38 @@ def pockets_full(board, path, sj, sizes, names=(), of=None):
                                 (rules0.track, rules0.via_size, rules0.clearance), of=of)
 
 
+def pocket_shut(board, step_out, sj, sizes):
+    """THE PADS A GROUP'S LANES SHUT IN TOGETHER, which no quick repair answers: of each pocket its board STEP_OUT (its
+    summary SJ; BOARD the board the group came in with) leaves with more pads than ways out at the sizes the chain routes
+    at (pockets_full), not a pocket that board had already, nor one with a pad of a poured net in it (_pocket_ties ties
+    that pad inside it) -- the pads route.py leaves apart, given the pocket's nets together as the board stands
+    (route_alone). ['REF.PAD (net)'], [] where it joins them all, or gives no verdict.
+    Each such pad has a way out by itself, so the walls tests pass it, and at the finest sizes the raster passes the
+    pocket: asked of route.py it is one net too many. A group the quick repairs had left clean at the sizes asked for
+    was handed on so, three pads of a resistor pack behind a lane laid past them with two ways out: the chain found the
+    third none in six passes, and shipped its net open, where a rung down the lane ran elsewhere"""
+    from coherent_nets import net_keys
+    full0 = [pk for pk in pockets_full(board, step_out, sj, sizes) if not pk['poured']]
+    if full0:
+        was = {k_ for pk in pockets_full(board, board, sj, sizes, of={r_ for pk in full0 for r_ in pk['refs']})
+               for k_ in pk['pads']}
+        full0 = [pk for pk in full0 if set(pk['pads']) - was]
+    if not full0:
+        return []
+    pcb = parse_kicad_pcb_quiet(step_out)
+    keys = net_keys(pcb)
+    to = step_out[:-len('.kicad_pcb')] + '.pocket_ask.kicad_pcb'
+    _fresh(to)
+    with _installed(_standing_sizes(board, sj, sizes)[0]):
+        why = route_alone(step_out, to, sorted({keys.get(n, n) for pk in full0 for n in pk['nets']}), keys,
+                          router_args(pcb, sizes))
+    if why is not None:
+        return []
+    now = parse_kicad_pcb_quiet(to)
+    return [f'{k_} ({pk["net_of"][k_].split("/")[-1]})' for pk in full0 for k_ in sorted(pk['net_of'])
+            if pad_join(pcb, now, *k_.split('.', 1)) is None]
+
+
 def places_taken(lay, lay_path, now, now_path, names, rung):
     """THE PADS WHOSE LAST PLACE FOR A VIA A ROUTER ROUND'S ROUTES TOOK: of the bare surface pads beside the copper of
     the board `now` (at `now_path`) that `lay` (the board it was routed from, at `lay_path`) does not have, on none of
@@ -3157,6 +3195,23 @@ def router_rounds_end(keys, relaid, patience=None):
         elif relaid[i]:
             idle += 1
     return idle >= patience, best + 1
+
+
+def route_alone(board, to, nets, keys, args):
+    """ROUTE.PY ON THE NETS `nets` (the whole route's names, `keys` of the board) BY THEMSELVES AS THE BOARD STANDS, into
+    TO: nothing on it taken up, with the arguments `args` (router_args) at the sizes the chain's route step may use for
+    a net it cannot join otherwise -- those asked for first, then its own last rungs of the fab ladder (--escalation).
+    Why TO is no answer, or None"""
+    import awx_settings
+    import whole_route as wr
+    from coherent_nets import net_patterns
+    policy, stem = awx_settings.get(ESCALATION_SETTING), to[:-len('.kicad_pcb')]
+    wr.run([os.path.join(HERE, '..', 'py_router', 'route.py'), board, to, '--nets', *net_patterns(list(nets), keys), *args,
+            *(['--escalation', policy] if policy else []), '--json-out', stem + '.json'],
+           {**awx_settings.environ(), 'KICAD_RIP_PREEXISTING': '0', 'KICAD_RECONCILE_RIP_ESCALATION': '0'},
+           log_path=stem + '.log', own_process=True)
+    return 'route.py wrote no board' if not os.path.isfile(to) else \
+        'route.py moved other nets\' copper' if changed_nets(board, to, set(keys.values()) - set(nets)) else None
 
 
 def pad_join(base, routed, ref, num):
@@ -3801,19 +3856,12 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
             by.setdefault(n, []).append((k_, ref, num, pad.net_id))
         # (a poured net's pads after the others: their join may end beside them)
         poured = {z_.net_id for z_ in po.zones or () if z_.net_id}
-        policy = awx_settings.get(ESCALATION_SETTING)
         cur, joins = out, []
         for i_, (n, ks) in enumerate(sorted(by.items(), key=lambda b_: b_[1][0][3] in poured)):
             t = time.time()
             to = os.path.join(work, f'r{r}_ask{i_}.kicad_pcb')
-            wr.run([checker('route.py'), cur, to, '--nets', *net_patterns([n], keys), *args,
-                    *(['--escalation', policy] if policy else []),
-                    '--json-out', os.path.join(work, f'r{r}_ask{i_}.json')],
-                   {**awx_settings.environ(), 'KICAD_RIP_PREEXISTING': '0', 'KICAD_RECONCILE_RIP_ESCALATION': '0'},
-                   log_path=os.path.join(work, f'r{r}_ask{i_}.log'), own_process=True)
+            why = route_alone(cur, to, [n], keys, args)
             secs['route'] += time.time() - t
-            why = 'route.py wrote no board' if not os.path.isfile(to) else \
-                'route.py moved other nets\' copper' if changed_nets(cur, to, set(keys.values()) - {n}) else None
             tr, vs = [], []
             if why is None:
                 pb, pt = parse_kicad_pcb_quiet(cur), parse_kicad_pcb_quiet(to)

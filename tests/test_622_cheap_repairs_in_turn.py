@@ -35,6 +35,13 @@ THE ROUTER ACROSS THE PLANES
 12. a run route.py's improvement gate threw away for the pour it cut alone is routed again with that gate set aside;
 13. ...one it threw away for a net it lost as well is not: no verdict, no lesson;
 14. the same nets on a board whose pour does not span their way: nothing cut, the run stands.
+
+A POCKET THE LANES SHUT A PAD IN
+15. a lay with a net the router takes and a pocket its lanes left with fewer ways out than pads, one of them left
+   apart by route.py: the escalation at once, neither repair asked; with none left apart, the repairs in turn;
+16. pocket_shut: route.py asked of the pocket's nets together, by themselves; the pads it leaves apart named, none
+   where it joins them all or gives no verdict; not asked of a pocket with a pad of a poured net (the pocket ties'),
+   nor of one the board came in with.
 """
 import contextlib
 import io
@@ -222,9 +229,9 @@ def tied_board(step_out):
     return out_
 
 
-def run_lay(td, sj0, ties_ok=True, router_clean=True):
-    """route_buses on BOARD with its group laid as `sj0` says, the ties and the router scripted. -> (the calls in
-    order, the summary the group hands on)"""
+def run_lay(td, sj0, ties_ok=True, router_clean=True, shut=()):
+    """route_buses on BOARD with its group laid as `sj0` says, the ties and the router scripted, `shut` the pads of a
+    pocket no repair answers (pocket_shut). -> (the calls in order, the summary the group hands on)"""
     calls[:] = []
     SJ[0] = sj0
 
@@ -250,8 +257,10 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
         calls.append(('escalation', os.path.basename(out_)))
         return out_, js_, code_, sj_
 
-    saved = (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties)
+    saved = (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties,
+             getattr(rb, 'pocket_shut', None))
     nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties = lay, router_step, escalated, cut_ties_
+    rb.pocket_shut = lambda *a, **k: list(shut)
     rb._supply_ties = lambda cur_, o_, j_, s_, *a, **k: (o_, j_, s_)
     rb._pocket_ties = lambda cur_, o_, j_, s_, *a, **k: (o_, j_, s_)
     try:
@@ -262,7 +271,8 @@ def run_lay(td, sj0, ties_ok=True, router_clean=True):
         js = json.load(open(o[:-len('.kicad_pcb')] + '.bus/summary.json'))
         return list(calls), json.load(open(js['buses'][0]['group']))
     finally:
-        (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties) = saved
+        (nb_.route_grouped, rb._router_step, rb._escalated, rb._cut_ties, rb._supply_ties, rb._pocket_ties,
+         rb.pocket_shut) = saved
 
 
 with tempfile.TemporaryDirectory() as td:
@@ -283,6 +293,9 @@ with tempfile.TemporaryDirectory() as td:
           got[:3] == want + [('escalation', f'{tag}.kicad_pcb')], got)
     got, _sj = run_lay(td, group_sj(td, {'DP2_N'}, walled=('B7',)))
     check('7. a ball walled in that is not the router\'s: the escalation, no cheap repair',
+          got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
+    got, _sj = run_lay(td, group_sj(td, {'DP2_N'}), shut=['R1.3 (X)'])
+    check('15. a pocket the lanes shut a pad in, beside a load cut and a net open: the escalation at once',
           got[:1] == [('escalation', f'{tag}.kicad_pcb')] and not any(c_[0] == 'ties' for c_ in got), got)
 rb.is_array = real_arr
 
@@ -448,6 +461,53 @@ with tempfile.TemporaryDirectory() as td:
     check('14. the pour short of their way: nothing cut, the run stands, both nets joined',
           got14[4]['open'] == [] and not got14[4]['mute'] and 'Pour cut' not in logs14['r1.log'],
           (got14[4]['open'], got14[4]['mute']))
+
+# ---- 16. the pocket's pads asked of route.py together
+def shut_of(td, joins, poured=(), had=(), why=None):
+    """pocket_shut on a board with a pocket of two pads, R1.1 (A) and R2.1 (B), a way for one of them: `joins` the nets
+    route.py joins, `poured` those with a pour, `had` the pads left so on the board the group came in with, `why` its
+    no verdict. -> (what it names, the nets route.py was asked)"""
+    asked = []
+    path = os.path.join(td, 'pocket.kicad_pcb')
+    at = {'A': (10, 30, 10), 'B': (10, 30, 14)}
+    parts = [_HEAD] + [_pad_fp(ref, x, y, n) for n, (x, x2, y) in at.items()
+                       for ref, x in ((f'R{" AB".index(n)}', x), (f'J{" AB".index(n)}', x2))]
+    parts += [_edge(0, 0, 40, 0), _edge(40, 0, 40, 30), _edge(40, 30, 0, 30), _edge(0, 30, 0, 0), ')\n']
+    open(path, 'w', encoding='utf-8', newline='\n').write(''.join(parts))
+    pk = dict(ref='R1+R2', refs=['R1', 'R2'], layer='F.Cu', nets={'A': ['R1.1'], 'B': ['R2.1']},
+              net_of={'R1.1': 'A', 'R2.1': 'B'}, pads=['R2.1'], poured=list(poured))
+
+    def alone(board_, to, nets, keys, args):
+        asked.append(list(nets))
+        txt = open(board_, encoding='utf-8').read().rstrip()
+        txt = txt[:-1] + ''.join(
+            f'\t(segment\n\t\t(start {at[n][0]} {at[n][2]})\n\t\t(end {at[n][1]} {at[n][2]})\n\t\t(width 0.2)\n\t\t(layer "F.Cu")\n'
+            f'\t\t(net "{n}")\n\t\t(uuid "00000000-0000-0000-0000-00000000000{i}")\n\t)\n' for i, n in enumerate(joins)) + ')\n'
+        open(to, 'w', encoding='utf-8', newline='\n').write(txt)
+        return why
+    saved = (rb.pockets_full, rb.route_alone)
+    rb.pockets_full = lambda board_, path_, sj_, sizes_, names=(), of=None: \
+        [pk] if of is None else [dict(pk, pads=list(had))] if had else []
+    rb.route_alone = alone
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return rb.pocket_shut(BOARD, path, {'buses': []}, {}), asked
+    finally:
+        rb.pockets_full, rb.route_alone = saved
+
+
+if has('pocket_shut', 'route_alone'):
+    with tempfile.TemporaryDirectory() as td:
+        got = shut_of(td, ['A'])
+        check('16. the pocket\'s two nets asked together, the pad left apart named', got == (['R2.1 (B)'], [['A', 'B']]), got)
+        got = shut_of(td, ['A', 'B'])
+        check('16. ...both joined: none', got == ([], [['A', 'B']]), got)
+        got = shut_of(td, ['A'], why='route.py wrote no board')
+        check('16. ...no verdict: none', got == ([], [['A', 'B']]), got)
+        got = shut_of(td, ['A'], poured=['B'])
+        check('16. ...a pad of a poured net in it: not asked', got == ([], []), got)
+        got = shut_of(td, ['A'], had=['R2.1'])
+        check('16. ...left so by the board the group came in with: not asked', got == ([], []), got)
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)
