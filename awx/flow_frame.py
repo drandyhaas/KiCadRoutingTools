@@ -36,6 +36,7 @@ usage: flow_frame.py quarter BOARD DEST NET[,NET...]   -> "k cx cy"
        flow_frame.py turn IN OUT K CX CY                 (K may be negative)
 """
 import os
+import re
 import shutil
 import sys
 
@@ -114,6 +115,23 @@ def turn_for_ends(pcb, src, dest, names):
     return max(range(4), key=lambda k_: (round(_q(bx, by, k_)[0], 6), -k_)), cx, cy
 
 
+def _next_list(names, deep=3):
+    """the pattern that goes on, in a board's text, to the next list that may hold a point: its name in group 1, or the end of a list in group 2
+    (neither: the text's end). STEPPED OVER ON THE WAY, in one stride: plain text, strings, and every list, up to `deep` lists deep, that
+    neither is one of `names` nor holds one -- a segment's width and net, a part's drawing. (A string ends as this reader ends it: at the
+    first quote no backslash stands before)"""
+    string = r'"[^"]*(?:(?<=\\)"[^"]*)*(?<!\\)"'
+    other = rf'(?!(?:{"|".join(names)})(?:[ \t\n()]|\Z))'
+    still = string
+    for _ in range(deep):
+        still = rf'\({other}[^()"]*(?:(?:{still})[^()"]*)*\)|{string}'
+    return re.compile(rf'[^()"]*(?:(?:{still})[^()"]*)*(?:\(([^ \t\n()]*)|(\))|\Z)')
+
+
+# (inside a part only its own place turns, and what stands in a zone of its own)
+ON_BOARD, IN_PART = _next_list(POINT_TOKENS), _next_list(('at', 'zone'))
+
+
 def turn_text(txt, k, cx, cy):
     """The board file turned by k quarter turns about (cx, cy).
 
@@ -151,39 +169,21 @@ def turn_text(txt, k, cx, cy):
         except ValueError:
             return kk, parts, None
 
-    out = []
-    i, n = 0, len(txt)
-    stack = []
-    in_string = False
-    while i < n:
-        ch = txt[i]
-        if in_string:
-            out.append(ch)
-            if ch == '"' and txt[i - 1] != '\\':
-                in_string = False
-            i += 1
-            continue
-        if ch == '"':
-            in_string = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == ')':
+    out, done, i = [], 0, 0             # (`done`: how far the text stands in `out`)
+    stack, in_fp, in_zone = [], 0, 0    # (the lists open here, and how many of them are a footprint, a zone)
+    while True:
+        m = (IN_PART if in_fp and not in_zone else ON_BOARD).match(txt, i)
+        if m is None or m[1] is None and m[2] is None:
+            break
+        i = m.end()
+        if m[2]:
             if stack:
-                stack.pop()
-            out.append(ch)
-            i += 1
+                name = stack.pop()
+                in_fp, in_zone = in_fp - (name == 'footprint'), in_zone - (name == 'zone')
             continue
-        if ch != '(':
-            out.append(ch)
-            i += 1
-            continue
-        j = i + 1
-        while j < n and txt[j] not in ' \t\n)(':
-            j += 1
-        name = txt[i + 1:j]
+        name, at, j = m[1], m.start(1) - 1, m.end(1)
         parent = stack[-1] if stack else None
-        in_fp = 'footprint' in stack
+        turned = None
         if name in POINT_TOKENS:
             if in_fp and name == 'at' and parent in ABS_ANGLE_PARENTS \
                     and stack[-2] == 'footprint':
@@ -191,13 +191,10 @@ def turn_text(txt, k, cx, cy):
                 kk, parts, nums = nums_of(j)
                 if nums and len(nums) >= 2:
                     a0 = nums[2] if len(nums) > 2 else 0.0
-                    out.append(f'({name} {parts[0]} {parts[1]} {(a0 - deg) % 360:g})')
-                    i = kk + 1
-                    continue
-            is_global = (not in_fp) \
-                or (name == 'at' and parent == 'footprint' and len(stack) == 2) \
-                or ('zone' in stack)
-            if is_global:
+                    turned = f'({name} {parts[0]} {parts[1]} {(a0 - deg) % 360:g})'
+            elif (not in_fp) \
+                    or (name == 'at' and parent == 'footprint' and len(stack) == 2) \
+                    or in_zone:
                 kk, parts, nums = nums_of(j)
                 if nums and len(nums) >= 2:
                     x, y = rot(nums[0], nums[1])
@@ -209,12 +206,16 @@ def turn_text(txt, k, cx, cy):
                             rest = f' {(nums[2] - deg) % 360:g}'
                         else:
                             rest = ' ' + ' '.join(f'{v:g}' for v in nums[2:])
-                    out.append(f'({name} {_fmt(x)} {_fmt(y)}{rest})')
-                    i = kk + 1
-                    continue
-        out.append('(')
+                    turned = f'({name} {_fmt(x)} {_fmt(y)}{rest})'
+        if turned is not None:
+            out += (txt[done:at], turned)
+            done = i = kk + 1
+            continue
+        # (from its bracket on: a name with a quote in it begins a string)
+        i = at + 1
         stack.append(name)
-        i += 1
+        in_fp, in_zone = in_fp + (name == 'footprint'), in_zone + (name == 'zone')
+    out.append(txt[done:])
     return ''.join(out)
 
 
