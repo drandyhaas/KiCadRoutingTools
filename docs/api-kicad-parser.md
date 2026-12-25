@@ -153,9 +153,22 @@ copper layers' own thickness). Returns `0.0` if the board has no stackup
 section or either layer is missing from it. Used for accurate length/time
 matching.
 
-`pcb.net_tie_exempt_pad_ids(net_id)` is the other method: the `id()`s of the
+`pcb.net_tie_exempt_pad_ids(net_id)` is the second method: the `id()`s of the
 pads that `net_id`'s copper may ignore because a footprint's
 `net_tie_groups` ties them to one of its pads (see `Footprint` below).
+
+`pcb.overlaid_pads(net_id)` is the third: `{id(theirs): ([ours, ...], theirs)}`,
+the pads of OTHER parts that pads of `net_id` lie on as the board is given
+(copper on copper, on a layer both are on), where a track across them joins no
+two circuits: theirs has no net, or one of a single pin (a pin not connected),
+or a net that `net_tie_groups` join to ours. A module's footprint without nets over the header
+it plugs into, a net tie of a Kelvin line on the shunt's pad. A **track** of
+`net_id` may leave across that one pad: the obstacle map opens it where our pad
+has no free cell of its own, `check_drc` accepts and names the contact
+(`forced-contact`), the route step's end lists it (`forced_contacts`) and does
+not rip it. No via, no other pad of that part and no other copper of that net.
+Where the two are circuits the board keeps apart (two capacitors placed on each
+other), the pad stays shut and `check_pads.pads_shorted_as_drawn` names it.
 
 ## Dataclasses
 

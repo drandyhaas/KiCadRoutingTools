@@ -2435,10 +2435,11 @@ def _forced_contact(g, net, geom, need):
     return next((w.pad for w in mine if geom.intersects(w.poly.buffer(need))), None)
 
 
-def _forced_contact_row(pcb_data, pad, net, layer, loc, contact, copper):
+def _forced_contact_row(pcb_data, pad, net, layer, loc, contact, copper, own=None):
     """The accepted row of a forced contact (`_forced_contact`), once per copper item and pad. KiCad reports it:
     where the copper overlaps the shape as `shorting_items`, or as `clearance` at actual 0 when it tests the net's
-    copper first (measured, both on one board); short of the shape as `clearance`."""
+    copper first (measured, both on one board); short of the shape as `clearance`. `own`: `pad` is another part's, and
+    this pad of the track's net lies on it as the board is given (PCBData.overlaid_pads)."""
     k = (id(copper), id(pad))
     if k in _FORCED_SEEN:
         return None
@@ -2449,6 +2450,7 @@ def _forced_contact_row(pcb_data, pad, net, layer, loc, contact, copper):
             'pad_ref': f"{pad.component_ref}.{pad.pad_number}",
             'layer': layer, 'loc1': loc,
             'kicad_class': 'shorting_items' if contact else 'clearance',
+            **({'own_pad_ref': f"{own.component_ref}.{own.pad_number}"} if own is not None else {}),
             'accepted': 'forced-contact'}
 
 
@@ -3544,6 +3546,10 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
     measured when ``pcb_data`` is a view of it that carries none (a gate's
     copper near its candidates), else ``pcb_data``.
 
+    A track against the hole of the one foreign pad that a pad of its net lies
+    on as the board is given (PCBData.overlaid_pads) has no row here: that
+    contact is one, named by the copper grade (`forced-contact`).
+
     A part's own net-less copper graphic against the hole of a pad of the
     SAME part, whatever nets the shape touches, is the part's drawing: its row
     is published `accepted: 'own-part-hole'` rather than as a violation.
@@ -3788,6 +3794,11 @@ def hole_rule_grade(pcb_data, dr, board_copper, clearance: float = 0.0,
                 continue
             if ckind == 'track' and getattr(cobj, 'graphic', False) and _tie_excluded(
                     hnet, cobj, h1x, h1y, h2x, h2y):
+                continue
+            # a track on the pad that one of its net's own lies on as the board
+            # is given: the copper grade names that contact, this hole with it
+            if ckind == 'track' and hkind == 'pad' and id(hobj) in getattr(
+                    pcb_data, 'overlaid_pads', lambda _n: ())(cobj.net_id):
                 continue
             # the part's own drawing: its net-less copper against its own pad's
             # hole, whatever nets the copper touches (published accepted below,
@@ -9470,6 +9481,22 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         _accepted_edge.append(_net_tie_order_row(
                             pcb_data, seg, seg_net, pad, contact=bool(_touch)))
                     continue
+            # A pad that one of the track's net already lies on as the board is
+            # given (PCBData.overlaid_pads) is one piece of copper with it
+            # before the track is: a contact there is named, accepted.
+            if id(pad) in pcb_data.overlaid_pads(seg_net):
+                _on_cl = _pad_pair_cl(pad, seg_net, layer=seg.layer,
+                                      other_type=_seg_rule_type(seg), other=seg)
+                if check_pad_segment_overlap(pad, seg, _on_cl, routing_layers,
+                                             clearance_margin)[0]:
+                    _touch = check_pad_segment_overlap(
+                        pad, seg, 0.0, routing_layers, 0.0)[0]
+                    _row = _forced_contact_row(
+                        pcb_data, pad, seg_net, seg.layer, (pad.global_x, pad.global_y),
+                        bool(_touch), seg, pcb_data.overlaid_pads(seg_net)[id(pad)][0][0])
+                    if _row:
+                        _accepted_edge.append(_row)
+                continue
 
             pad_net_matches = matching_net_ids is None or pad_net in matching_net_ids
             if not seg_net_matches and not pad_net_matches:
@@ -10742,12 +10769,13 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     own_copper = [a for a in _accepted_edge
                   if a.get('accepted') == 'footprint-own-copper']
     tie_order = [a for a in _accepted_edge if a.get('accepted') == 'net-tie-order']
-    forced = [a for a in _accepted_edge if a.get('accepted') == 'forced-contact']
+    forced = [a for a in _accepted_edge if a.get('accepted') == 'forced-contact' and 'own_pad_ref' not in a]
+    overlaid = [a for a in _accepted_edge if 'own_pad_ref' in a]
     own_hole = [a for a in _accepted_edge if a.get('accepted') == 'own-part-hole']
 
     def _warn_note():
         _nw = (len(warnings) + len(own_copper) + len(_sev_warn) + len(_own_gap_rows)
-               + len(tie_order) + len(forced) + len(own_hole))
+               + len(tie_order) + len(forced) + len(overlaid) + len(own_hole))
         if _nw:
             print(f"\nWARNINGS ({_nw}, not DRC failures):")
             if own_hole:
@@ -10759,6 +10787,13 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                       f"Both move with the part, so no pose can create or remove it; KiCad reports each as "
                       f"hole_clearance (behind a failing copper row of the same pair, only under "
                       f"--all-track-errors)")
+            if overlaid:
+                # PCBData.overlaid_pads: what KiCad reports where the board as given has two parts' pads on each other
+                _by = sorted({f"{a['own_pad_ref']} on {a['pad_ref']}" for a in overlaid})
+                print(f"  TWO PARTS' PADS ON EACH OTHER: {len(overlaid)} contact(s) of a track with a pad that one of "
+                      f"its own net lies on as the board is given ({', '.join(_by)}). The two are one piece of copper "
+                      f"before the track; it touches no other copper of that pad's net or part. KiCad reports each, as "
+                      f"shorting_items or as clearance at actual 0")
             if forced:
                 # forced_pad_windows: what KiCad reports at a pad the part's own copper covers
                 from collections import Counter as _Cfc
@@ -11644,8 +11679,9 @@ if __name__ == "__main__":
             # at a net-tie pad nested in its partner, reported by item order)
             'net_tie_order': sum(
                 1 for v in violations if v.get('accepted') == 'net-tie-order'),
-            # forced_pad_windows: accepted, each one an error in KiCad's own DRC (copper on a pad its part's own
-            # copper covers while touching another of the part's nets; no copper reaches the pad without it)
+            # forced_pad_windows, PCBData.overlaid_pads: accepted, each one an error in KiCad's own DRC (copper on a
+            # pad its part's own copper covers while touching another of the part's nets, no copper reaches the pad
+            # without it; a track on another part's pad that one of its net lies on as the board is given)
             'forced_contact': sum(
                 1 for v in violations if v.get('accepted') == 'forced-contact'),
             # hole_rule_grade: accepted, each one a hole_clearance error in KiCad's own DRC under

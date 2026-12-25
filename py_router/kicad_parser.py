@@ -1321,6 +1321,73 @@ class PCBData:
         cache[net_id] = exempt
         return exempt
 
+    def overlaid_pads(self, net_id: int) -> Dict[int, Tuple[List['Pad'], 'Pad']]:
+        """{id(theirs): ([ours, ..], theirs)}: the pads of other parts, of
+        another net or of none, that pads of `net_id` lie on as the board is
+        given, copper on copper on a layer both are on, where a track across
+        them joins no two circuits.
+
+        Such a pair is one piece of copper before anything is drawn. A
+        module's footprint without nets stands over the header it plugs into;
+        a net tie for a Kelvin line stands on the shunt's pad. So a TRACK of
+        `net_id` may leave across that one pad, and may come to its own across
+        it. Nothing else is lifted: no other pad of that part, no other copper
+        of that pad's net, no via. The obstacle map, check_drc and the end pass
+        (pad_contact) all ask here; check_drc and the route step count and name
+        each pad a track uses.
+
+        Not where the two are circuits the board keeps apart: two capacitors
+        placed on each other, a supply's pad on the ground's, are in series
+        until a track of each net reaches them, and a short of the two supplies
+        then. Theirs must have no net, or one of a single pin (a pin not
+        connected), or one that net ties join to ours. The other pads stay
+        shut, and are named (check_pads.pads_shorted_as_drawn).
+
+        Two pads of ONE part on each other are not meant either: that is how
+        the part is drawn (net_tie_exempt_pad_ids has the pairs it ties)."""
+        pairs = getattr(self, '_overlaid_pads', None)
+        if pairs is None:
+            from check_drc import _pad_has_no_copper, pad_copper_gap
+            from geometry_utils import UnionFind
+            from net_queries import expand_pad_layers
+            copper = list(self.board_info.copper_layers) if self.board_info else []
+            pairs, grid, cell = {}, {}, 2.0
+            tied, pins = UnionFind(), {}                # nets that ties join; net -> its pins
+            for key, fp in self.footprints.items():
+                for p in fp.pads:
+                    pins.setdefault(p.net_id, set()).add((key, p.pad_number))
+                for group in getattr(fp, 'net_tie_groups', None) or ():
+                    nets = [p.net_id for p in fp.pads if p.pad_number in group and p.net_id]
+                    for n in nets[1:]:
+                        tied.union(nets[0], n)
+
+            def apart(a, b):
+                return (a and b and tied.find(a) != tied.find(b)
+                        and min(len(pins[a]), len(pins[b])) > 1)
+            for key, fp in self.footprints.items():
+                for p in fp.pads:
+                    on = frozenset(expand_pad_layers(p.layers, copper)) & frozenset(copper)
+                    if not on or _pad_has_no_copper(p):
+                        continue
+                    # (the half diagonal: a tilted pad's box is wider than its sides)
+                    r = math.hypot(p.size_x, p.size_y) / 2.0
+                    cells = [(i, j)
+                             for i in range(int((p.global_x - r) // cell), int((p.global_x + r) // cell) + 1)
+                             for j in range(int((p.global_y - r) // cell), int((p.global_y + r) // cell) + 1)]
+                    for other, q, theirs, rq in {id(e[1]): e for c in cells for e in grid.get(c, ())}.values():
+                        if (other == key or q.net_id == p.net_id or not on & theirs
+                                or apart(p.net_id, q.net_id)
+                                or math.hypot(p.global_x - q.global_x, p.global_y - q.global_y) > r + rq
+                                or pad_copper_gap(p, q) > 0.0):
+                            continue
+                        for a, b in ((p, q), (q, p)):
+                            if a.net_id:
+                                pairs.setdefault(a.net_id, {}).setdefault(id(b), ([], b))[0].append(a)
+                    for c in cells:
+                        grid.setdefault(c, []).append((key, p, on, r))
+            self._overlaid_pads = pairs
+        return pairs.get(net_id, {})
+
     def get_via_barrel_length(self, layer1: str, layer2: str) -> float:
         """Calculate the via barrel length between two copper layers.
 

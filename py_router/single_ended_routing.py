@@ -1894,6 +1894,21 @@ def _inflight_dist(pcb_data, net_id, s):
     return d
 
 
+def _leaving(pcb_data, net_id):
+    """`pcb_data` for a track of the net on its way out of its own pad: without
+    the pads of other parts that one of its own lies on as the board is given
+    (PCBData.overlaid_pads). Asked at the pad's end alone: a pass that looks for
+    another way for a track finds those pads in it, across them is no way to
+    choose."""
+    over = getattr(pcb_data, 'overlaid_pads', lambda _n: {})(net_id)
+    if not over:
+        return pcb_data
+    import copy
+    board = copy.copy(pcb_data)
+    board.pads_by_net = {n: [p for p in pads if id(p) not in over] for n, pads in pcb_data.pads_by_net.items()}
+    return board
+
+
 @_queries_copper
 def _terminal_room(s, term_pts, pcb_data, net_id, config):
     """The room terminal segment `s` has, for `_neck_terminal_grazes` and the
@@ -1923,8 +1938,8 @@ def _terminal_room(s, term_pts, pcb_data, net_id, config):
     # #498: a .kicad_dru layer rule replaces the pair clearance on s.layer.
     own_l = (config.layer_clearance(s.layer, own)
              if hasattr(config, 'layer_clearance') else own)
-    d = min(_seg_foreign_pad_dist(pcb_data, net_id, s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
-                                  base_clearance=own_l, net_clearances=nc,
+    d = min(_seg_foreign_pad_dist(_leaving(pcb_data, net_id), net_id, s.start_x, s.start_y, s.end_x, s.end_y,
+                                  s.layer, base_clearance=own_l, net_clearances=nc,
                                   config=config),
             _seg_foreign_seg_dist(pcb_data, net_id, s.start_x, s.start_y, s.end_x, s.end_y, s.layer,
                                   net_clearances=nc, base_clearance=own_l,
@@ -2054,7 +2069,7 @@ def _pads_as_checked(s, pcb_data, net_id):
     opening without copper, and not one that a footprint ties to a pad of
     the net (net_tie_pad_groups) where `s` touches it on that pad -- a sense
     pad in the corner of the current pad it is tied to has no other way
-    out."""
+    out -- nor another part's that a pad of the net lies on (_leaving)."""
     import copy
     from check_drc import _net_tie_span_waived, _pad_has_no_copper
     x, y = (s.start_x + s.end_x) / 2, (s.start_y + s.end_y) / 2
@@ -2065,7 +2080,7 @@ def _pads_as_checked(s, pcb_data, net_id):
         p for p in pads
         if (getattr(p, 'polygons', None) or max(abs(p.global_x - x), abs(p.global_y - y)) <= reach + p.size_x + p.size_y)
         and not _pad_has_no_copper(p) and not (id(p) in tied and _net_tie_span_waived(pcb_data, s, net_id, p, 0.0))]
-        for nid, pads in pcb_data.pads_by_net.items()}
+        for nid, pads in _leaving(pcb_data, net_id).pads_by_net.items()}
     return board
 
 

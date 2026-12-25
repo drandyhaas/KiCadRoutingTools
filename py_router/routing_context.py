@@ -23,7 +23,8 @@ from obstacle_costs import (
     add_cross_layer_tracks, compute_track_proximity_for_net
 )
 from obstacle_cache import (
-    NetObstacleData, add_net_obstacles_from_cache, remove_net_obstacles_from_cache
+    NetObstacleData, add_net_obstacles_from_cache, open_overlaid_cells, overlaid_cells,
+    remove_net_obstacles_from_cache
 )
 from connectivity import get_stub_endpoints
 from net_queries import get_chip_pad_positions
@@ -572,6 +573,12 @@ def build_single_ended_obstacles(
     if gnd_net_id is not None:
         add_net_vias_as_obstacles(obstacles, pcb_data, gnd_net_id, config, diagonal_margin=diagonal_margin)
 
+    # The pad of another part that one of this net's own lies on (this map is a
+    # clone for one net: nothing to put back)
+    _laid = {n: net_obstacles_cache[n] for n in {*other_unrouted, *routed_net_ids}
+             if n in (net_obstacles_cache or {})}
+    open_overlaid_cells(obstacles, overlaid_cells(obstacles, pcb_data, net_id, config, _laid))
+
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
         config, pcb_data, all_unrouted_net_ids, routed_net_ids, {net_id})
@@ -676,6 +683,11 @@ def build_incremental_obstacles(
     # Remove current net's obstacles so we can route through our own stubs
     if net_id in net_obstacles_cache:
         remove_net_obstacles_from_cache(obstacles, net_obstacles_cache[net_id])
+
+    # The pad of another part that one of this net's own lies on (this map is a
+    # clone for one net: nothing to put back)
+    open_overlaid_cells(obstacles, overlaid_cells(
+        obstacles, pcb_data, net_id, config, net_obstacles_cache))
 
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
@@ -826,13 +838,15 @@ def prepare_obstacles_inplace(
         working_obstacles.remove_blocked_via_spans_batch(_op_via)
         _lift_record(_OWNPAD_VIA_LIFTED, working_obstacles, net_id, _op_via)
 
-    _tie_lift = getattr(pcb_data, '_net_tie_lift', None)
-    if _tie_lift:
-        _lifted = [a for a in _tie_lift.get(net_id, []) if len(a)]
-        if _lifted:
-            for _arr in _lifted:
-                working_obstacles.remove_blocked_cells_batch(_arr)
-            _lift_record(_TIE_LIFTED, working_obstacles, net_id, _lifted)
+    # ... and the pad of another part that one of its own lies on.
+    _tie_lift = getattr(pcb_data, '_net_tie_lift', None) or {}
+    _lifted = [a for a in _tie_lift.get(net_id, []) if len(a)]
+    for _arr in _lifted:
+        working_obstacles.remove_blocked_cells_batch(_arr)
+    _over = overlaid_cells(working_obstacles, pcb_data, net_id, config, net_obstacles_cache)
+    open_overlaid_cells(working_obstacles, _over)
+    if _lifted or _over:
+        _lift_record(_TIE_LIFTED, working_obstacles, net_id, _lifted + _over)
 
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
