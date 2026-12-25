@@ -51,6 +51,7 @@ from kicad_parser import parse_kicad_pcb, PCBData, Segment, Via, pcb_uses_name_n
 from kicad_writer import (generate_segment_sexpr, generate_gr_line_sexpr,
                           generate_via_sexpr, via_net_name)
 from geometry_utils import PARTIAL_VIA_TYPES
+from net_queries import expand_pad_layers
 from routing_config import GridRouteConfig
 from plane_io import extract_zones
 from plane_region_connector import (route_disconnected_regions,
@@ -118,11 +119,12 @@ def plane_tap_launch_layers(pad, zone_layers, routing_layers) -> List[str]:
 
 def pad_floating_entries(disconnected_pads, pad) -> int:
     """How many still-disconnected entries the authoritative check reports
-    for `pad`, across all layers."""
+    for `pad`, across all layers it has."""
     px, py = round(pad.global_x, 3), round(pad.global_y, 3)
-    return sum(1 for (x, y, _l, ref) in (disconnected_pads or [])
+    return sum(1 for (x, y, layer, ref) in (disconnected_pads or [])
                if ref == pad.component_ref
-               and round(x, 3) == px and round(y, 3) == py)
+               and round(x, 3) == px and round(y, 3) == py
+               and layer in expand_pad_layers(pad.layers, [layer]))
 
 
 def pad_repair_rejected(before_dp, after_dp, pad, legacy=False) -> bool:
@@ -3383,8 +3385,11 @@ def _repair_planes_all(
                 else:
                     cands = plane_tap_launch_layers(p, net_zone_layers,
                                                     routing_layers)
-                pad_by_key[(round(p.global_x, 3), round(p.global_y, 3),
-                            p.component_ref)] = (p, cands)
+                # (by layer: a part's pads can share a point on two faces)
+                for pl in expand_pad_layers(p.layers,
+                                            pcb_data.board_info.copper_layers):
+                    pad_by_key[(round(p.global_x, 3), round(p.global_y, 3),
+                                pl, p.component_ref)] = (p, cands)
             # Relax the board-edge clearance for this forced last-resort tap: the
             # pad being repaired is already placed at the edge, so a via INSIDE it
             # is no closer to the edge than the pad itself (the fab accepts that),
@@ -3408,11 +3413,11 @@ def _repair_planes_all(
             # this pad's count -- see pad_repair_made_progress.
             _cur_dp = res.get('disconnected_pads') or []
             _sweep_pads = res.get('disconnected_pads', [])
-            for _sw_idx, (fx, fy, _flayer, fref) in enumerate(_sweep_pads):
+            for _sw_idx, (fx, fy, flayer, fref) in enumerate(_sweep_pads):
                 if cancel_check and cancel_check():
                     print("    (cancelled)")
                     break
-                pp = pad_by_key.get((round(fx, 3), round(fy, 3), fref))
+                pp = pad_by_key.get((round(fx, 3), round(fy, 3), flayer, fref))
                 if pp is None:
                     continue
                 pad, pad_cands = pp
