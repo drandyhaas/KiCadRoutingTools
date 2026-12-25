@@ -914,8 +914,11 @@ def via_barrel_clear_of_foreign_copper(pad_x: float, pad_y: float, net_id: int,
     # The widest pair value: copper that clears it clears its own pair, so
     # only copper inside it is priced (this runs over every board segment).
     mp = config.max_pair_clearance()
+    # A pending tap's copper (in flight while its victims re-route) counts.
+    from plane_pad_tap import copper_with_inflight
+    board_segs, board_vias = copper_with_inflight(pcb_data)
     # Foreign tracks on ANY layer - the barrel passes through all of them.
-    for seg in pcb_data.segments:
+    for seg in board_segs:
         if seg.net_id in exclude:
             continue
         dist = point_to_segment_distance_seg(pad_x, pad_y, seg)
@@ -928,7 +931,7 @@ def via_barrel_clear_of_foreign_copper(pad_x: float, pad_y: float, net_id: int,
             return False, (f"pad via at ({pad_x:.2f},{pad_y:.2f}) would punch through "
                            f"{nm} track on {seg.layer} (gap {dist - via_r - seg.width/2:.3f}mm)")
     # Foreign vias - barrel-to-barrel clearance.
-    for v in pcb_data.vias:
+    for v in board_vias:
         if v.net_id in exclude:
             continue
         d = math.hypot(v.x - pad_x, v.y - pad_y)
@@ -983,7 +986,8 @@ def foreign_stub_registry(pcb_data: PCBData, net_id: int) -> Dict:
     OTHER net's segments grouped by layer (rescues are rare; linear scan)."""
     all_stubs_by_layer: Dict = {}
     by_net_layer: Dict = {}
-    for s in pcb_data.segments:
+    from plane_pad_tap import copper_with_inflight
+    for s in copper_with_inflight(pcb_data)[0]:
         if s.net_id == net_id:
             continue
         by_net_layer.setdefault((s.net_id, s.layer), []).append(s)
@@ -1264,6 +1268,8 @@ def stub_clear_of_foreign_tracks(segments: List[Segment], dest_layer: str, net_i
     """
     exclude = set(exclude_net_ids) | {net_id}
     mp = config.max_pair_clearance()
+    from plane_pad_tap import copper_with_inflight
+    board_segs, board_vias = copper_with_inflight(pcb_data)
     for seg in segments:
         # Use the REAL widths of both tracks, not config.track_width: a netclass-
         # wide stub (ulx5m DDMI0 at 0.125 vs --track-width 0.1) moved next to an
@@ -1282,7 +1288,7 @@ def stub_clear_of_foreign_tracks(segments: List[Segment], dest_layer: str, net_i
         bminx, bmaxx = sminx - _w, smaxx + _w
         bminy, bmaxy = sminy - _w, smaxy + _w
         # Foreign routed tracks living on the destination layer.
-        for other in pcb_data.segments:
+        for other in board_segs:
             if other.layer != dest_layer or other.net_id in exclude:
                 continue
             other_half = (other.width if other.width > 0 else config.track_width) / 2
@@ -1302,7 +1308,7 @@ def stub_clear_of_foreign_tracks(segments: List[Segment], dest_layer: str, net_i
                                f"(gap {d - seg_half - other_half:.3f}mm)")
         # Foreign vias -- through-hole, so they block every layer (matches the
         # obstacle map's all-layer via treatment).
-        for via in pcb_data.vias:
+        for via in board_vias:
             if via.net_id in exclude:
                 continue
             _vr = (via.size or 0) / 2
@@ -1543,6 +1549,8 @@ def validate_single_stub_no_overlap(stub: StubInfo, dest_layer: str,
         swap_partner_net_ids = set()
 
     our_segments = stub.segments
+    from plane_pad_tap import copper_with_inflight
+    board_segs, _ = copper_with_inflight(pcb_data)
 
     # Check against stubs in the swap collection
     for net_name, other_segments in all_stubs_by_layer.get(dest_layer, []):
@@ -1561,7 +1569,7 @@ def validate_single_stub_no_overlap(stub: StubInfo, dest_layer: str,
         our_x_min = min(our_seg.start_x, our_seg.end_x)
         our_x_max = max(our_seg.start_x, our_seg.end_x)
 
-        for other_seg in pcb_data.segments:
+        for other_seg in board_segs:
             if other_seg.layer != dest_layer:
                 continue
             if other_seg.net_id == stub.net_id:
@@ -1606,6 +1614,9 @@ def validate_single_setback_clear(stub: StubInfo, dest_layer: str,
     # Always exclude our own net
     exclude_net_ids = exclude_net_ids | {stub.net_id}
 
+    from plane_pad_tap import copper_with_inflight
+    board_segs, _ = copper_with_inflight(pcb_data)
+
     # Get stub direction
     stub_dir = get_stub_direction(pcb_data.segments, stub.x, stub.y, stub.layer)
     dir_x, dir_y = stub_dir
@@ -1647,7 +1658,7 @@ def validate_single_setback_clear(stub: StubInfo, dest_layer: str,
 
         # Check if any segment on dest_layer blocks this position
         blocked = False
-        for seg in pcb_data.segments:
+        for seg in board_segs:
             if seg.layer != dest_layer:
                 continue
             if seg.net_id in exclude_net_ids:

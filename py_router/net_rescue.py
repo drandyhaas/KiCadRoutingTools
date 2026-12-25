@@ -63,6 +63,7 @@ from typing import Dict, List, Optional, Tuple
 
 import routing_defaults as defaults
 from geometry_utils import UnionFind
+from routing_config import in_rescue
 from routing_state import record_net_event
 from terminal_colors import RED, GREEN, YELLOW, RESET
 from keep_away import stamp_keep_away   # #1146
@@ -1165,6 +1166,74 @@ def _gap_line(k, n, gap, outcome, stats, secs):
             f"{stats.get('iterations', 0)} iterations, {secs:.1f}s")
 
 
+#: Exhausted rescue searches of this board (`exhausted_reset` at each top-level
+#: batch_route): cheap key -> {exact digest: result} of every search under it
+#: that ran and kept nothing. A later block whose rung would search the same map
+#: from the same seeds in the same window skips it (the search is a pure
+#: function of those inputs, so it would end the same way).
+_EXHAUSTED: Dict[tuple, dict] = {}
+_EXHAUSTED_HITS = [0]
+
+
+def exhausted_reset() -> None:
+    """A new board: forget the last board's exhausted searches."""
+    _EXHAUSTED.clear()
+    _EXHAUSTED_HITS[0] = 0
+
+
+def _exhausted_key(net_id, cfg, src, tgt, bounds):
+    """Cheap key of one rung's search: the net, the rung's whole config, its
+    seed rows and its fence. Equal keys only gate the exact digest check."""
+    if src is None or tgt is None:
+        return None
+    import pair_exchange as _px
+    if not _px.opt_in():
+        # (opt-in, #2244: the cache is part of the --escalation board passes)
+        return None
+    try:
+        c = repr(sorted(vars(cfg).items(), key=lambda kv: kv[0]))
+        # the escalation policy steers necks and via shrinks inside the
+        # search; a lap sub-run turns it off, so it belongs in the key
+        import fab_tiers
+        esc = repr((fab_tiers.get_escalation_policy(),
+                    env_knobs.TERMINAL_ESCALATION))
+    except Exception:                                          # noqa: BLE001
+        return None
+    return (net_id, c, esc, tuple(sorted(map(tuple, src))),
+            tuple(sorted(map(tuple, tgt))), bounds)
+
+
+def _net_ban_digest(window, net_id) -> str:
+    """The net-filtered keep-outs and layer bans binding `net_id`, field for
+    field: route_net_with_obstacles stamps them itself, after the map digest."""
+    from net_keepouts import binds
+    name = getattr((window.nets or {}).get(net_id), 'name', '')
+    return repr([sorted((k, repr(v)) for k, v in ko.items() if k != 'nets')
+                 for ko in getattr(window, '_net_keepouts', None) or ()
+                 if name and binds(ko, name)])
+
+
+def _window_digest(window, net_id) -> int:
+    """Exact digest of what the search reads off the window board: its bounds,
+    the keep-outs binding the net, and every track, via, zone and pad in it,
+    field for field."""
+    parts = [repr(window.board_info.board_bounds),
+             _net_ban_digest(window, net_id)]
+    parts.extend(repr(x) for x in (window.segments or ()))
+    parts.extend(repr(x) for x in (window.vias or ()))
+    parts.extend(repr(x) for x in (getattr(window, 'zones', None) or ()))
+    for nid in sorted(window.pads_by_net or {}):
+        parts.append(repr((nid, window.pads_by_net[nid])))
+    return hash('\x1f'.join(parts))
+
+
+def _exact_digest(obstacles, window, net_id):
+    try:
+        return (obstacles.content_digest(), _window_digest(window, net_id))
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
 def _tally_search(stats, result):
     """Add one search's iterations to a gap attempt's `stats` (None: no
     tally kept)."""
@@ -1174,6 +1243,7 @@ def _tally_search(stats, result):
                                + int((result or {}).get('iterations') or 0))
 
 
+@in_rescue
 def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                   strict_endpoints: bool = False, island_points=None,
                   endpoints=None, stats=None, fit_gap: bool = False,
@@ -1369,6 +1439,21 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                             if src_over is not None and tgt_over is not None else None)
         except Exception:                                      # noqa: BLE001
             blocked_rows = None
+        # An exhausted search seen before (an earlier block of this board):
+        # the same map, seeds, fence and config end the same way -- skip it.
+        _xkey = _exhausted_key(net_id, cfg, src_over, tgt_over, bounds)
+        # (digested before the search: the search stamps its own terminals)
+        _xdig = _exact_digest(obstacles, window, net_id) if _xkey is not None else None
+        if _xdig is not None and _xkey in _EXHAUSTED:
+            if _xdig in _EXHAUSTED[_xkey]:
+                # (the next rung's `_repeats_search` reads it as searched)
+                searched = (cfg, src_over, tgt_over, blocked_rows,
+                            _EXHAUSTED[_xkey][_xdig])
+                _EXHAUSTED_HITS[0] += 1
+                print(f"    rescue rung skipped: the same search ran out "
+                      f"before on this board (net={net_id}, "
+                      f"{_EXHAUSTED_HITS[0]} skip(s))")
+                continue
         # (island_first: only the path is read from a rung's search)
         result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
                                           obstacles, bounds=bounds,
@@ -1376,6 +1461,8 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
                                           targets_override=tgt_over)
         _tally_search(stats, result)
         searched = (cfg, src_over, tgt_over, blocked_rows, result)
+        if _xdig is not None and (not result or result.get('failed')):
+            _EXHAUSTED.setdefault(_xkey, {})[_xdig] = result
         if result and not result.get('failed'):
             if _result_escapes_window(result, window, cfg):
                 print(f"    rescue rung rejected: route escaped the window "
@@ -2259,7 +2346,125 @@ def _note_rungs(pcb_data, config, used, site):
             pass
 
 
-def _exchange_gap(state, net_id, gap, island_points, net_clearances):
+def _pending_taps_taken(pcb_data, config, net_id, moved, new_s, new_v, before):
+    """The pads of a poured net still off their pour whose last tap site the new copper takes.
+
+    A pad of a net with a pour that is not yet on it waits for the plane tap, which runs after the rescue and joins it
+    by a via beside the pad. A rescue exchange laid before that tap, on any layer, can leave the tap no site: the
+    exchange joined one net and the tap then lost a pad (measured: a moved signal across a ground pad's only via
+    site). A pad near the new copper is flagged only if a via could stand beside it on ``before`` (the board's
+    (segments, vias) the exchange started from) and none can on the board as it stands: copper that crosses one site
+    of several, or a pad that had no site anyway, is not the exchange's doing. The site is a via of the board's own
+    size touching the pad (round it, at its half diagonal), clear of every other net's track and via by the board's
+    clearance. Through-hole pads join their pour on every layer and wait on no tap."""
+    poured = {z.net_id for z in (getattr(pcb_data, 'zones', None) or ()) if z.net_id}
+    poured -= {net_id} | set(moved)
+    pts = ([(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2) for s in new_s]
+           + [(v.x, v.y, v.x, v.y, v.size / 2) for v in new_v])
+    if not poured or not pts:
+        return []
+    via, clr = config.via_size, config.clearance
+    reach = via + clr
+    x0 = min(min(a, c) - w for a, _b, c, _d, w in pts) - reach
+    x1 = max(max(a, c) + w for a, _b, c, _d, w in pts) + reach
+    y0 = min(min(b, d) - w for _a, b, _c, d, w in pts) - reach
+    y1 = max(max(b, d) + w for _a, b, _c, d, w in pts) + reach
+
+    def dist(px, py, ax, ay, bx, by):
+        dx, dy = bx - ax, by - ay
+        ll = dx * dx + dy * dy
+        t = 0.0 if ll == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / ll))
+        return math.hypot(ax + t * dx - px, ay + t * dy - py)
+
+    def copper(segs, vias, n, cx, cy, r):
+        out = [(s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2) for s in segs if s.net_id != n
+               and min(s.start_x, s.end_x) - s.width <= cx + r and max(s.start_x, s.end_x) + s.width >= cx - r
+               and min(s.start_y, s.end_y) - s.width <= cy + r and max(s.start_y, s.end_y) + s.width >= cy - r]
+        out += [(v.x, v.y, v.x, v.y, v.size / 2) for v in vias if v.net_id != n
+                and abs(v.x - cx) <= r + v.size and abs(v.y - cy) <= r + v.size]
+        return out
+
+    def free_site(items, cx, cy, rad):
+        for k in range(16):
+            ang = k * math.pi / 8
+            sx, sy = cx + rad * math.cos(ang), cy + rad * math.sin(ang)
+            if all(dist(sx, sy, a, b, c, d) >= via / 2 + clr + w for a, b, c, d, w in items):
+                return True
+        return False
+
+    out = []
+    for n in sorted(poured):
+        near = [q for q in pcb_data.pads_by_net.get(n, ())
+                if not getattr(q, 'drill', 0)
+                and x0 - max(q.size_x, q.size_y) <= q.global_x <= x1 + max(q.size_x, q.size_y)
+                and y0 - max(q.size_x, q.size_y) <= q.global_y <= y1 + max(q.size_x, q.size_y)]
+        if not near:
+            continue
+        _num, _pts, comp_pads = _net_component_info(pcb_data, n)
+        if not comp_pads:
+            continue
+        main = max(comp_pads.values(), key=len)
+        on = {id(q) for q in main}
+        for q in near:
+            if id(q) in on:
+                continue
+            rad = math.hypot(q.size_x, q.size_y) / 2 + via / 2
+            if not any(dist(q.global_x, q.global_y, a, b, c, d) < rad + via / 2 + clr + w for a, b, c, d, w in pts):
+                continue
+            r = rad + via + clr
+            if (free_site(copper(before[0], before[1], n, q.global_x, q.global_y, r), q.global_x, q.global_y, rad)
+                    and not free_site(copper(pcb_data.segments, pcb_data.vias, n, q.global_x, q.global_y, r),
+                                      q.global_x, q.global_y, rad)):
+                out.append(q)
+    return out
+
+
+def _exchange_boxes(gap):
+    """The windows _exchange_gap asks a gap's move in, in turn -> [[box, ...], ...]. First the gap's whole box
+    (and RESCUE_EXCHANGE_WINDOW round it), the one window the default path asks: with every route across it lifted the
+    way is the short one, and it leaves later gaps the most room. Where that keeps nothing, the pockets round the
+    gap's two ends alone (RESCUE_EXCHANGE_WINDOW round each): an end walled in by other nets' routes of the run needs
+    only those walls moved, where the box's way ran across nets that could not join again in free space. A gap whose
+    pockets cover its box has the box ask alone."""
+    _d, ax, ay, bx, by = gap
+    m = defaults.RESCUE_EXCHANGE_WINDOW
+    box = (min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m)
+    pockets = [(ax - m, ay - m, ax + m, ay + m), (bx - m, by - m, bx + m, by + m)]
+    covered = any(p[0] <= box[0] and p[1] <= box[1] and p[2] >= box[2] and p[3] >= box[3] for p in pockets)
+    return [[box]] if covered or (abs(ax - bx) <= 2 * m and abs(ay - by) <= 2 * m) else [[box], pockets]
+
+
+def _exchange_windows(gap):
+    """The windows the rescue asks a gap's exchange in: _exchange_boxes (the box, then the pockets) under
+    `--escalation board` (pair_exchange.opt_in, #2244); otherwise the gap's whole box alone."""
+    import pair_exchange as _px
+    wins = _exchange_boxes(gap)
+    return wins if _px.opt_in() else wins[:1]
+
+
+def _nets_round_ends(pcb_data, config, gap, owner):
+    """How many nets box the gap's more walled end in: the most, over its two ends, of the nets whose routes of
+    this run (`owner`: copper id -> net) lie within pair_exchange.stranded_margin of the end -- two track channels of
+    the run's own width and clearance, the copper that can wall an escape."""
+    import pair_exchange as _px
+    margin = _px.stranded_margin(float(getattr(config, 'track_width', 0.0) or 0.0),
+                                 float(getattr(config, 'clearance', 0.0) or 0.0))
+    segs = [(owner[id(s)], s.start_x, s.start_y, s.end_x, s.end_y) for s in pcb_data.segments if id(s) in owner]
+    vias = [(owner[id(v)], v.x, v.y) for v in pcb_data.vias if id(v) in owner]
+    _d, ax, ay, bx, by = gap
+    return max(len(_px.copper_hits(segs, vias, _px.pad_box(x, y, 0.0, margin), ())) for x, y in ((ax, ay), (bx, by)))
+
+
+def _spend_exchange():
+    """One pockets' exchange kept nothing: spend it from the board's budget (pair_exchange.budget_*), and say so once
+    when that was the last."""
+    import pair_exchange as _px
+    n = _px.budget_spend('exchange')
+    if n == defaults.EXCHANGE_NOT_KEPT_BUDGET:
+        print(f"    exchange budget spent ({n} not kept on this board): no further pockets asked")
+
+
+def _exchange_gap(state, net_id, gap, island_points, net_clearances, boxes=None, asked=None):
     """A GAP OF A NET WHOSE ONLY WAY ANOTHER NET'S ROUTE OF THIS RUN TAKES, asked with that route moved: a transaction
     -> (the gap's result, its rung config, {moved net id: (pieces taken, pieces laid)}), or None with the board as it
     was.
@@ -2271,11 +2476,22 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     joined again by this module's search in free space (no further move). The transaction is kept only if the net has
     fewer parts, every moved net as few as before, and no pour the new copper reaches has a pad more off it; the moved
     nets' results then hold their new copper in place of what was taken. Otherwise the board is restored exactly.
+    ``asked``: the lift sets the gap's earlier windows asked (a list, added to): a window that lifts the same pieces
+    asks nothing new and returns None at once.
+    Budgets (routing_defaults), of the pockets' ask alone (more than one box), so that no gap loses the whole-box ask
+    the default path makes: an end of the gap boxed in by the routes of more than EXCHANGE_MAX_NETS nets
+    (_nets_round_ends) is not asked; an ask that keeps nothing spends one of the board's EXCHANGE_NOT_KEPT_BUDGET,
+    and once they are spent no pockets are asked on that board.
     On success the gap's own copper is NOT on the board: the caller lays it as any rescued gap's."""
     from types import SimpleNamespace
     from kicad_parser import is_immutable_copper
     from protected_nets import exchange_refusal
     from rip_restore import _conflict_sweep
+    import pair_exchange as _px
+    k8 = _px.opt_in()     # pockets, budgets and the tap guard: --escalation board only (#2244)
+    extra = k8 and boxes is not None and len(boxes) > 1     # the pockets: asked on top of the default path's box
+    if extra and not _px.budget_left('exchange', defaults.EXCHANGE_NOT_KEPT_BUDGET):
+        return None
     pcb_data, config = state.pcb_data, state.config
     routed = getattr(state, 'routed_results', None) or {}
     mark = getattr(pcb_data, '_input_copper', None)
@@ -2289,15 +2505,27 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
                 owner[id(o)] = nid
     if not owner:
         return None
-    _d, ax, ay, bx, by = gap
-    m = defaults.RESCUE_EXCHANGE_WINDOW
-    x0, y0, x1, y1 = min(ax, bx) - m, min(ay, by) - m, max(ax, bx) + m, max(ay, by) + m
-    lift_s = [s for s in pcb_data.segments if id(s) in owner
-              and max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
-              and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1]
-    lift_v = [v for v in pcb_data.vias if id(v) in owner and x0 <= v.x <= x1 and y0 <= v.y <= y1]
+    if boxes is None:
+        boxes = _exchange_boxes(gap)[0]
+    lift_s = [s for s in pcb_data.segments if id(s) in owner and any(
+              max(s.start_x, s.end_x) >= x0 and min(s.start_x, s.end_x) <= x1
+              and max(s.start_y, s.end_y) >= y0 and min(s.start_y, s.end_y) <= y1 for x0, y0, x1, y1 in boxes)]
+    lift_v = [v for v in pcb_data.vias if id(v) in owner
+              and any(x0 <= v.x <= x1 and y0 <= v.y <= y1 for x0, y0, x1, y1 in boxes)]
     if not lift_s and not lift_v:
         return None
+    if k8 and asked is not None:
+        key = frozenset(id(o) for o in lift_s + lift_v)
+        if key in asked:
+            return None
+        asked.append(key)
+    _what = 'pockets' if len(boxes) > 1 else 'box'
+    if extra:
+        _ring = _nets_round_ends(pcb_data, config, gap, owner)
+        if 0 <= defaults.EXCHANGE_MAX_NETS < _ring:
+            print(f"    exchange skipped ({_what}): an end of the gap boxed by the routes of {_ring} net(s), "
+                  f"over {defaults.EXCHANGE_MAX_NETS}")
+            return None
     segs0, vias0 = list(pcb_data.segments), list(pcb_data.vias)
 
     def _restore():
@@ -2315,6 +2543,11 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     finally:
         _restore()
     if result is None:
+        if k8:
+            _nl = len({owner[id(o)] for o in lift_s + lift_v})
+            print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, no way")
+        if extra:
+            _spend_exchange()
         return None
     way_s, way_v = list(result['new_segments']), list(result.get('new_vias') or [])
     way = SimpleNamespace(segments=way_s, vias=way_v)
@@ -2323,37 +2556,51 @@ def _exchange_gap(state, net_id, gap, island_points, net_clearances):
     moved = sorted({owner[id(o)] for o in take})
     before = {n: _net_component_info(pcb_data, n)[0] for n in moved}
     num0 = _net_component_info(pcb_data, net_id)[0]
-    taken = {id(o) for o in take}
-    pcb_data.segments[:] = [s for s in segs0 if id(s) not in taken] + way_s
-    pcb_data.vias[:] = [v for v in vias0 if id(v) not in taken] + way_v
-    pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
-    ok = True
-    rejoined = []
-    for n in moved:
-        if _rejoin_parts(pcb_data, n, config, net_clearances, before[n], used_out=rejoined) > before[n]:
-            ok = False
-            break
-    if ok:
-        ok = _net_component_info(pcb_data, net_id)[0] < num0
-    laid_s, laid_v = [], []
-    if ok:
-        old_s, old_v = {id(s) for s in segs0}, {id(v) for v in vias0}
-        way_ids = {id(o) for o in way_s + way_v}
-        laid_s = [s for s in pcb_data.segments if id(s) not in old_s and id(s) not in way_ids]
-        laid_v = [v for v in pcb_data.vias if id(v) not in old_v and id(v) not in way_ids]
-        # (the pours all the new copper reaches: none may have a pad more off it than on the board it started from)
-        pours = sorted({n for s, v in ((way_s, way_v), (laid_s, laid_v))
-                        for n in _pour_nets_reached(pcb_data, net_id, s, v)} - set(moved))
-        if pours:
-            after = {n: _net_component_info(pcb_data, n)[0] for n in pours}
-            now_s, now_v = list(pcb_data.segments), list(pcb_data.vias)
-            _restore()
-            ok = all(after[n] <= _net_component_info(pcb_data, n)[0] for n in pours)
-            pcb_data.segments[:] = now_s
-            pcb_data.vias[:] = now_v
-            pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
-    if not ok:
+    try:
+        taken = {id(o) for o in take}
+        pcb_data.segments[:] = [s for s in segs0 if id(s) not in taken] + way_s
+        pcb_data.vias[:] = [v for v in vias0 if id(v) not in taken] + way_v
+        pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+        ok = True
+        rejoined = []
+        for n in moved:
+            if _rejoin_parts(pcb_data, n, config, net_clearances, before[n], used_out=rejoined) > before[n]:
+                ok = False
+                break
+        if ok:
+            ok = _net_component_info(pcb_data, net_id)[0] < num0
+        laid_s, laid_v = [], []
+        if ok:
+            old_s, old_v = {id(s) for s in segs0}, {id(v) for v in vias0}
+            way_ids = {id(o) for o in way_s + way_v}
+            laid_s = [s for s in pcb_data.segments if id(s) not in old_s and id(s) not in way_ids]
+            laid_v = [v for v in pcb_data.vias if id(v) not in old_v and id(v) not in way_ids]
+            # (no pad still off its pour may lose the via site its plane tap, after this pass, joins it by)
+            ok = not k8 or not _pending_taps_taken(pcb_data, config, net_id, moved, way_s + laid_s, way_v + laid_v,
+                                         (segs0, vias0))
+        if ok:
+            # (the pours all the new copper reaches: none may have a pad more off it than on the board it started from)
+            pours = sorted({n for s, v in ((way_s, way_v), (laid_s, laid_v))
+                            for n in _pour_nets_reached(pcb_data, net_id, s, v)} - set(moved))
+            if pours:
+                after = {n: _net_component_info(pcb_data, n)[0] for n in pours}
+                now_s, now_v = list(pcb_data.segments), list(pcb_data.vias)
+                _restore()
+                ok = all(after[n] <= _net_component_info(pcb_data, n)[0] for n in pours)
+                pcb_data.segments[:] = now_s
+                pcb_data.vias[:] = now_v
+                pcb_data._copper_epoch = getattr(pcb_data, '_copper_epoch', 0) + 1
+    except BaseException:
         _restore()
+        raise
+    if not ok:
+        if k8:
+            _nl = len({owner[id(o)] for o in lift_s + lift_v})
+            print(f"    exchange ({_what}): {len(lift_s) + len(lift_v)} piece(s) of {_nl} net(s) lifted, a way "
+                  f"across {len(moved)} net(s), not kept")
+        _restore()
+        if extra:
+            _spend_exchange()
         return None
     _note_rungs(pcb_data, config, rejoined, 'rescue exchange: a moved net joined again')
     out = {}
@@ -2830,6 +3077,7 @@ def rescue_candidates(pcb_data, routed_results, single_ended_nets):
     return candidates + restores
 
 
+@in_rescue
 def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                        progress_callback=None, cancel_check=None):
     """Scoped fine-parameter rescue for every still-failed/partial net.
@@ -3396,9 +3644,16 @@ def rescue_failed_nets(state, single_ended_nets, net_clearances=None,
                     # No way in either window: where another net's route of
                     # this run takes the only one, a transaction moves it
                     # (_exchange_gap, which checks the pours itself).
-                    exch = _exchange_gap(state, net_id, gap, _isl, net_clearances)
-                    if exch is not None:
-                        result, used_cfg, moved = exch
+                    # (the gap's whole box first, then the pockets round
+                    # its ends: _exchange_boxes)
+                    # (opt-in, #2244: the whole box alone otherwise)
+                    _asked = []
+                    for _boxes in _exchange_windows(gap):
+                        exch = _exchange_gap(state, net_id, gap, _isl, net_clearances,
+                                             boxes=_boxes, asked=_asked)
+                        if exch is not None:
+                            result, used_cfg, moved = exch
+                            break
                 if result is None:
                     ask += 1
                     seen[key] = ask
@@ -4069,6 +4324,7 @@ def own_requirement_retry(state, single_ended_nets, net_clearances=None,
     return summary if summary['attempted'] else None
 
 
+@in_rescue
 def terminal_geometry_escalation(state, single_ended_nets, net_clearances=None,
                                  progress_callback=None, cancel_check=None):
     """Post-rescue terminal geometry escalation ("better than shipping

@@ -20,6 +20,9 @@ Pure functions only (names, boxes, copper lists); route.py does the I/O.
 """
 from __future__ import annotations
 
+import contextlib
+import functools
+
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 # Suffix pairs, longest first so '_P' wins over 'P'.
@@ -140,6 +143,15 @@ def crossers_in_box(segments: Iterable[Tuple[str, float, float, float, float]],
                     exclude: Iterable[str]) -> List[str]:
     """Names of the nets with copper inside `box`, besides `exclude`, in
     order of how much copper each has there (most first)."""
+    hits = copper_hits(segments, vias, box, exclude)
+    return [n for n, _c in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def copper_hits(segments: Iterable[Tuple[str, float, float, float, float]],
+                vias: Iterable[Tuple[str, float, float]],
+                box: Tuple[float, float, float, float],
+                exclude: Iterable[str]) -> Dict[str, int]:
+    """{net: segments + vias of it inside `box`}, besides `exclude`."""
     ex = set(exclude)
     hits: Dict[str, int] = {}
     for name, sx, sy, exx, eyy in segments:
@@ -153,4 +165,165 @@ def crossers_in_box(segments: Iterable[Tuple[str, float, float, float, float]],
             continue
         if x0 <= vx <= x1 and y0 <= vy <= y1:
             hits[name] = hits.get(name, 0) + 1
-    return [n for n, _c in sorted(hits.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return hits
+
+
+# Stranded-pad unit lap ------------------------------------------------------
+#
+# The pair-unit lap generalised from a pair's two legs to a pad row: a net
+# that ships open because one of its pads is walled in by its neighbours'
+# routes (the pad's escapes taken by nets that routed first) is re-routed
+# together with those neighbours, the open net first. The neighbours are the
+# nets with copper round the stranded pad, within `stranded_margin` of its
+# edge; a pour net or rail is never one of them (route.py filters them), and a
+# neighbour that is one leg of a pair brings its partner, so no pair is split.
+
+UNIT_CAP = 8
+
+
+def stranded_margin(track_width: float, clearance: float) -> float:
+    """How far past a stranded pad's edge its neighbours are looked for: two
+    track channels (width + clearance each), the copper that can wall a pad's
+    escape on one side. From the run's own rules, never a fixed distance."""
+    return 2.0 * (track_width + clearance)
+
+
+def pad_box(x: float, y: float, half: float, margin: float
+            ) -> Tuple[float, float, float, float]:
+    """The square box of a pad (centre, largest half-size) grown by margin."""
+    r = half + margin
+    return (x - r, y - r, x + r, y + r)
+
+
+def stranded_unit(net: str,
+                  boxes: Sequence[Tuple[float, float, float, float]],
+                  segments: Iterable[Tuple[str, float, float, float, float]],
+                  vias: Iterable[Tuple[str, float, float]],
+                  names: Iterable[str],
+                  allowed=lambda n: True,
+                  cap: int = UNIT_CAP) -> List[str]:
+    """The unit to re-route for open `net`: `net` (and its pair partner),
+    then the nets with copper in `boxes` (one per stranded pad), most copper
+    first, each with its pair partner, up to `cap` nets in all. `allowed(n)`
+    says whether `n` may be ripped (route.py: not a pour, not a rail, not
+    held by the step's filter); a neighbour whose partner may not be ripped
+    is left out, so a pair is never split."""
+    pool = set(names)
+    segs = list(segments)
+    vs = list(vias)
+    unit: List[str] = [net]
+    p = partner_name(net, pool)
+    if p and allowed(p):
+        unit.append(p)
+    hits: Dict[str, int] = {}
+    for box in boxes:
+        for n, c in copper_hits(segs, vs, box, unit).items():
+            hits[n] = hits.get(n, 0) + c
+    for n in sorted(hits, key=lambda k: (-hits[k], k)):
+        if len(unit) >= cap:
+            break
+        if n in unit or not allowed(n):
+            continue
+        group = [n]
+        q = partner_name(n, pool)
+        if q and q not in unit:
+            if not allowed(q):
+                continue
+            group.append(q)
+        if len(unit) + len(group) > cap:
+            continue
+        unit.extend(group)
+    return unit
+
+
+# Per-board budgets of the recovery passes that move other nets' routes (the
+# stranded-pad lap here, net_rescue's exchange round a gap's pockets; the whole-
+# box exchange every policy makes spends nothing). Both search much and keep
+# little on a board whose leftovers cannot move; each stops after its budget
+# of searches that kept nothing (routing_defaults: STRANDED_LAP_NOT_KEPT_BUDGET,
+# EXCHANGE_NOT_KEPT_BUDGET). The count lives here, in an imported module, so a
+# run's sub-runs (whichever copy of route.py calls them) share it; a top-level
+# batch_route resets it.
+
+_SPENT = {'lap': 0, 'exchange': 0}
+
+
+def budget_reset() -> None:
+    """A new board: both budgets full."""
+    _SPENT['lap'] = 0
+    _SPENT['exchange'] = 0
+
+
+def budget_left(kind: str, limit: int) -> bool:
+    """True while `kind` ('lap' or 'exchange') has spent fewer than `limit`
+    searches that kept nothing. A limit below 0 never stops."""
+    return limit < 0 or _SPENT[kind] < limit
+
+
+def budget_spend(kind: str) -> int:
+    """One search of `kind` kept nothing; returns the count so far."""
+    _SPENT[kind] += 1
+    return _SPENT[kind]
+
+
+def budget_spent(kind: str) -> int:
+    return _SPENT[kind]
+
+
+# Opt-in (#2244): the stranded-pad lap, the rescue exchange's pockets and
+# budgets, and the rescue's exhausted-search cache run only on a board routed
+# under `--escalation board`. Every other policy keeps the code path it had
+# before them. The policy is read once, at the top-level batch_route
+# (`opt_in_reset`): the lap's sub-runs route at escalation 'off' and still
+# belong to the board's run. `run_scope` ends the opt-in with that run, by
+# call depth: a later run in the same process (the GUI) starts opted out, also
+# after an early return or an exception, and a sub-run called on its own
+# (final_reconcile=False with no run around it) is never opted in.
+
+_OPT_IN = [False]
+_RUN_DEPTH = [0]
+
+
+@contextlib.contextmanager
+def run_scope():
+    """One batch_route call. The outermost starts opted out and leaves the
+    switch as it found it; a nested one shares its run's."""
+    found = _OPT_IN[0]
+    outermost = _RUN_DEPTH[0] == 0
+    if outermost:
+        _OPT_IN[0] = False
+    _RUN_DEPTH[0] += 1
+    try:
+        yield
+    finally:
+        _RUN_DEPTH[0] -= 1
+        if outermost:
+            _OPT_IN[0] = found
+
+
+def scoped_run(fn):
+    """`fn` (batch_route) with each call inside `run_scope`."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with run_scope():
+            return fn(*args, **kwargs)
+    return run
+
+
+def nets_worse(before: Dict[str, dict], after: Dict[str, dict]) -> List[str]:
+    """Nets open in both grades (improvement_gate.grade_nets rows by name)
+    that lost connections: more stranded pads, or fewer connected pad pairs."""
+    return sorted(
+        n for n, a in after.items() if n in before
+        and (len(a['failed_pads']) > len(before[n]['failed_pads'])
+             or a['pad_pairs'][1] < before[n]['pad_pairs'][1]))
+
+
+def opt_in_reset(policy: str) -> None:
+    """A new board routed under `policy` (fab_tiers' escalation policy)."""
+    _OPT_IN[0] = policy == 'board'
+
+
+def opt_in() -> bool:
+    """True when this board's run asked for the board-rules recovery passes."""
+    return _OPT_IN[0]

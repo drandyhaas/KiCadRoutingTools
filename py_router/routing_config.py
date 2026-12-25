@@ -173,6 +173,28 @@ class DiffPairNet:
         return self.p_net_id is not None and self.n_net_id is not None
 
 
+_RESCUE_DEPTH = [0]
+
+
+def in_rescue(fn):
+    """Marks a rescue pass: while it runs, a last-resort via too descends to
+    the board's own minimum under ``--escalation board`` (#2244). Outside one it
+    keeps upstream's (fab-raised) floor (``rule_floors(last_resort=True)``): it
+    is placed while other signals are still unrouted, and boards lost
+    connections to the smaller via that the rescue never got back. Taps, the
+    last-resort via's own included, descend to the board's minimum anywhere."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        _RESCUE_DEPTH[0] += 1
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _RESCUE_DEPTH[0] -= 1
+    return run
+
+
 @dataclass
 class GridRouteConfig:
     """Configuration for grid-based routing."""
@@ -614,12 +636,14 @@ class GridRouteConfig:
             cache[key] = best
         return cache[key]
 
-    def rule_floors(self, net_id: int, layer: Optional[str] = None) -> Dict[str, float]:
+    def rule_floors(self, net_id: int, layer: Optional[str] = None,
+                    last_resort: bool = False) -> Dict[str, float]:
         """The .kicad_dru / Board Setup size minimums that bind ``net_id`` (on
         ``layer`` when given), in fab_tiers FLOOR_KEYS vocabulary, for the
         descent sites: a rescue may narrow a track or shrink a via only down
         to these. Under ``--escalation board`` every minimum the board
-        declares; under ``--escalation fab`` the board's CUSTOM rules (its
+        declares (raised to the fab profile for a ``last_resort`` via outside a
+        rescue, see in_rescue); under ``--escalation fab`` the board's CUSTOM rules (its
         .kicad_dru) only, which no descent goes below, while a Board Setup
         minimum or a net class size stays soft. Empty when nothing binds."""
         out = {}
@@ -657,16 +681,35 @@ class GridRouteConfig:
                 return out
         except Exception:                                      # noqa: BLE001
             return out
+        # fab and off keep upstream's floor, and so does a last-resort via outside
+        # the rescue (in_rescue). Otherwise under board policy (#2244) the
+        # floor is the minimum the BOARD declares: a minimum the fab profile
+        # raised (fab_bound) descends to the board's own kicad_min, so a descent
+        # can reach the via and width the board's fab-tier ladder offers
+        # (custom_track_min's idiom).
         try:
-            tw = rules.floor('track_width', net_id, layer)
-            if tw:
-                out['track_width'] = tw
-            vd = rules.floor('via_diameter', net_id, layer, type='via')
-            if vd:
-                out['via_diameter'] = vd
-            hs = rules.floor('hole_size', net_id, layer, type='via')
-            if hs:
-                out['via_drill'] = hs
+            if get_escalation_policy()[0] != 'board' or (last_resort and not _RESCUE_DEPTH[0]):
+                tw = rules.floor('track_width', net_id, layer)
+                if tw:
+                    out['track_width'] = tw
+                vd = rules.floor('via_diameter', net_id, layer, type='via')
+                if vd:
+                    out['via_diameter'] = vd
+                hs = rules.floor('hole_size', net_id, layer, type='via')
+                if hs:
+                    out['via_drill'] = hs
+                return out
+            for kind, typ, key in (('track_width', 'track', 'track_width'),
+                                   ('via_diameter', 'via', 'via_diameter'),
+                                   ('hole_size', 'via', 'via_drill')):
+                c = rules.resolve_for_copper(kind, rules.item_for_net(net_id or 0, typ, layer),
+                                             None, layer)
+                v = c.kicad_min if c.fab_bound and c.kicad_min else c.min
+                if v:
+                    # A courtyard-scoped minimum binds by position, which no
+                    # floor knows: the descent stops at it, or at the fab's
+                    # floor where that is lower (upstream's grade, #1972).
+                    out[key] = max(v, min(c.min, rules.courtyard_min(kind)))
         except Exception:                                      # noqa: BLE001
             return out
         return out

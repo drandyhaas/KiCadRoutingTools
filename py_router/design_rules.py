@@ -2697,6 +2697,16 @@ class DesignRules:
         a = self.item_for_net(net_id or 0, type, layer)
         return self.resolve_for_copper(kind, a, b, layer).min
 
+    def courtyard_min(self, kind: str) -> float:
+        """The largest minimum a courtyard-scoped rule sets for ``kind``; 0.0
+        when none does or the project's severities ignore the kind."""
+        kind = canonical_kind(kind)
+        if self.severity_of(kind) == 'ignore':
+            return 0.0
+        return max((float(r.constraints[kind].get('min') or 0.0) for r in self.rules
+                    if r.courtyard_condition is not None and kind in r.constraints),
+                   default=0.0)
+
     def draw_size(self, kind: str, net_id: int, layer: Optional[str] = None,
                   default: Optional[float] = None, type: Optional[str] = None,
                   diff_pair: Optional[str] = None) -> Optional[float]:

@@ -369,6 +369,17 @@ RESCUE_MAX_EDGES_PER_NET = 8      # max gap-closing attempts per rescued net
 RESCUE_EXCHANGE_WINDOW = 1.5      # mm past a failed gap's box: the other nets'
                                   # routes of the run there may move for it
                                   # (net_rescue._exchange_gap)
+# Per-board budgets of the K8 recovery passes (pair_exchange.budget_*), reset
+# at each top-level batch_route (final_reconcile=True) and shared by its
+# sub-runs. A board whose leftovers cannot be moved spends them on searches
+# that keep nothing; these stop that spending, not the kept moves.
+STRANDED_LAP_NOT_KEPT_BUDGET = 3  # stranded-pad unit lap: units not kept, then stop
+SHOVE_NOT_CLOSED_BUDGET = 8       # shove escape: pads with no way found, then stop
+EXCHANGE_NOT_KEPT_BUDGET = 8      # rescue exchange: pocket asks not kept, then
+                                  # no more pockets (the whole box is always asked)
+EXCHANGE_MAX_NETS = 8             # rescue exchange: ask pockets only when no end of
+                                  # the gap is boxed by more nets (two track channels;
+                                  # imx8mp K8 needs 8: its last gap end is boxed by 8)
 RESCUE_MAX_ITERATIONS = 1_000_000  # per-rung A* backstop. Deliberately generous:
                                    # hopeless rungs exhaust the small fenced window
                                    # in far fewer iterations no matter the budget
