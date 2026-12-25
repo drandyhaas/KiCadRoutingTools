@@ -512,17 +512,10 @@ BOOL_FLAGS = {
     # step WITHOUT it. The param name matches the QFNOptionsPanel
     # checkbox, so the executor's generic loop places it once it arrives.
     '--allow-via-in-pad': 'allow_via_in_pad',
-    # route.py's bus mode. Its GUI home is the Advanced-options checkbox
-    # `bus_enabled`, but the unknown-flag fallthrough spelled it `bus`, which
-    # matches no control and no alias: ai_plan logged "no control for bus,
-    # ignored" and a replayed step routed with bus mode OFF, while the
-    # --bus-detection-radius / --bus-min-nets / --ordering bus it travels
-    # with all landed. Same class as --fab-overrides above: the fallthrough
-    # name is not the control name, so emit the control's own name.
-    '--bus': 'bus_enabled',
-    # Same shape, found by the route.py flag enumeration in
+    # Found by the route.py flag enumeration in
     # tests/gui_parity/test_manifest_plan_parity.py: each flag's GUI control
-    # exists, is reset per step, and has a different name.
+    # exists, is reset per step, and has a different name -- the
+    # unknown-flag fallthrough spells the flag's, which no control has.
     '--can-swap-to-top-layer': 'can_swap_to_top',
     '--skip-routing': 'skip_routing_check',
     # #856: opt-in severity relaxation (ai_plan aliases it onto its checkbox).
@@ -656,8 +649,7 @@ TOOL_FLAG_PARAMS = {
 
 # Per-tool REPEATED flags (argparse action='append', one value each) that land
 # as a TOP-LEVEL step key, a list in the order given. route_bus.py's --bus
-# SRC:DEST names a bus, in routing order -- the step's `buses` (route.py's
-# --bus is a switch, BOOL_FLAGS' bus_enabled).
+# SRC:DEST names a bus, in routing order -- the step's `buses`.
 TOOL_APPEND_FLAGS = {
     'route_bus.py': {'--bus': 'buses'},
     # qfn_lattice.py's --component, repeated: the first is the step's
@@ -666,10 +658,16 @@ TOOL_APPEND_FLAGS = {
 }
 
 # Per-tool flags the tool takes and does nothing with, so that a recorded
-# command replays: route_bus.py's rounds (a group runs one).
+# command replays: route_bus.py's rounds (a group runs one), the bus mode the
+# routing CLIs had (py_router/retired_flags.py).
 TOOL_IGNORE_FLAGS = {
     'route_bus.py': {'--rounds', '--feedback-rounds', '--round-edits'},
+    'route.py': {'--bus', '--bus-detection-radius', '--bus-min-nets'},
+    'route_diff.py': {'--bus', '--bus-detection-radius', '--bus-min-nets'},
 }
+# ...and a value a flag of theirs had: the tool runs its default for it, the
+# step names none.
+RETIRED_VALUES = {('--ordering', 'bus')}
 
 # Per-tool flags whose presence makes the command no plan step, with why.
 TOOL_REFUSED_FLAGS = {
@@ -849,6 +847,8 @@ def parse_command(argv, cwd=None):
                 i += 1
             if vals:
                 step['params'].setdefault(GROUP_LIST_FLAGS[a], []).append(vals)
+        elif (a, argv[i + 1] if i + 1 < len(argv) else None) in RETIRED_VALUES:
+            i += 2
         elif a in tool_params or a in FLAG_PARAMS:
             key = tool_params.get(a) or FLAG_PARAMS[a]
             val = _num(argv[i + 1])

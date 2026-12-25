@@ -20,9 +20,7 @@ octolinear track about an any-angle way steps either side of it) with 80% of its
 5. a way on the bottom layer between two surface pads on the top is followed, with its two vias;
 6. the way through the FARTHER of two gaps in a wall of foreign pads is followed;
 7. five nets side by side, each its own bent way 0.4 mm from the next, each follow their own;
-8. a net on its lane is not straightened afterwards by the octolinear smoothing (2. to 7. route with it on);
-9. route.py --bus: a bus's members keep their lane free across the bus's own width -- five members whose pads stand
-   wider apart than their tracks would route straight, with no via.
+8. a net on its lane is not straightened afterwards by the octolinear smoothing (2. to 7. route with it on).
 """
 import contextlib
 import io
@@ -101,7 +99,7 @@ def dist(p, a, b):
     return math.hypot(p[0] - a[0] - u * vx, p[1] - a[1] - u * vy)
 
 
-def route(td, name, ways, pads, env=None, more=(), nets=None):
+def route(td, name, ways, pads, env=None):
     """route.py on the scenario's board; the parsed result, or None where it wrote no board"""
     from kicad_parser import parse_kicad_pcb
     b_in, b_out, plan = (os.path.join(td, f'{name}.{e}') for e in ('in.kicad_pcb', 'out.kicad_pcb', 'plan.json'))
@@ -114,8 +112,8 @@ def route(td, name, ways, pads, env=None, more=(), nets=None):
     if env:
         e.update(env, KICAD_GLOBAL_PLAN_FILE=plan)
     r = subprocess.run([sys.executable, os.path.join(ROOT, 'py_router', 'route.py'), b_in, b_out, '--nets',
-                        *(nets or sorted(ways)), '--layers', *LAYERS, '--clearance', '0.15', '--track-width', '0.15',
-                        '--via-size', '0.5', '--via-drill', '0.3', '--grid-step', '0.1', *more],
+                        *sorted(ways), '--layers', *LAYERS, '--clearance', '0.15', '--track-width', '0.15',
+                        '--via-size', '0.5', '--via-drill', '0.3', '--grid-step', '0.1'],
                        env=e, capture_output=True, text=True)
     if not os.path.isfile(b_out):
         print(r.stdout[-2000:], r.stderr[-2000:])
@@ -170,13 +168,6 @@ with tempfile.TemporaryDirectory() as td:
     src = open(os.path.join(ROOT, 'py_router', 'cleanup_pipeline.py')).read()
     check('8. a net on its lane is not straightened by the octolinear smoothing',
           'skip_net_ids=_smooth_skip_net_ids(pcb_data) | _lane_net_ids(config))' in src)
-    pads, ways = scenario('five')
-    p = route(td, 'bus', {}, pads, more=['--bus'], nets=['N*'])
-    ids = {n.name: i for i, n in p.nets.items()} if p else {}
-    done = {s.net_id for s in p.segments} if p else set()
-    check('9. --bus: five members whose pads stand wider apart than their tracks would route straight, no via',
-          p is not None and all(ids.get(n) in done for n in ways) and not p.vias,
-          f'{len(p.vias) if p else "-"} via(s)')
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

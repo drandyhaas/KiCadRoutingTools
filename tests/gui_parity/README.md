@@ -440,7 +440,8 @@ gaps (escape_method value->index, no_gnd_vias inversion) are ai_plan.py's
 job, and the wx gates own them (`test_plan_flags_reach_dialog.py` below).
 
 Those checks only see a flag that a manifest uses AND a table here names, so
-`route.py --bus` replayed with bus mode OFF and nothing noticed. The gate's
+a switch whose control has another name replayed as if it were not there, and
+nothing noticed. The gate's
 `check_flag_coverage` therefore enumerates EVERY flag the argparse of each
 `FLAG_COVERAGE` tool accepts -- route.py, route_diff.py, route_planes.py,
 bga_fanout.py and qfn_fanout.py -- from `krt_capabilities.script_flags`, and

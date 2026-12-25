@@ -42,9 +42,7 @@ KiCadRoutingTools/
 │   ├── diff_pair_routing.py       # Diff pair A* (centerline + P/N offset)
 │   ├── diff_pair_multipoint.py    # Multi-point and hybrid diff pairs
 │   │
-│   ├── net_ordering.py            # MPS, inside-out, original, bus ordering
-│   ├── bus_detection.py           # Bus groups (--bus)
-│   ├── bus_corridor.py            # One planned centerline per bus
+│   ├── net_ordering.py            # MPS, inside-out, original ordering
 │   ├── layer_swap_optimization.py # Upfront layer swaps
 │   ├── layer_swap_fallback.py     # Layer swap when a route fails
 │   ├── rip_up_reroute.py          # Rip-up and restore
@@ -107,7 +105,7 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 
 | Module | Purpose |
 |--------|---------|
-| `net_ordering.py` | Net order: MPS (default, crossing-aware), inside-out, original, or bus groups first |
+| `net_ordering.py` | Net order: MPS (default, crossing-aware), inside-out, or original |
 | `layer_swap_optimization.py` | Analyzes and performs layer swaps before routing starts |
 | `layer_swap_fallback.py` | Attempts layer swap when a route fails |
 | `rip_up_reroute.py` | Rips up blocking routes and adds them to the reroute queue; restores them when the retry fails |
@@ -144,7 +142,7 @@ happens on both fronts.
    exclusion zones and any guide corridor.
 2. **Order the nets.** Upfront layer swaps
    (`layer_swap_optimization.py`), then MPS ordering (or inside-out,
-   original, bus).
+   original).
 3. **Build the obstacle maps.** The base map holds everything that does not
    move during the run (`build_base_obstacle_map`); the per-net cache holds
    each routed net's own copper (`precompute_all_net_obstacles`); the
@@ -536,12 +534,11 @@ A---+  (longest edge A-C)          A~~~+~~~C                   A~~~+~~~C
 - Compute MST between all pads using Manhattan distance
 - Sort MST edges by length (longest first)
 - Route the **longest** MST edge using standard A* routing — unless a
-  selection override picks a different main edge: bus members with a
-  planned corridor route the corridor-spanning terminal pair first
-  (re-realized from the corridor's endpoints), and
-  `KICAD_MULTIPOINT_DENSE_FIRST=1` prefers edges landing on a fanned-out
-  dense package (see [Bus Routing](bus-routing.md), "Multi-Point Bus
-  Members"). Which edge goes first matters because the deferred edges wait
+  selection override picks a different main edge: a net with a lane (a
+  plan's way for it, `KICAD_GLOBAL_PLAN_LANE_COST`) routes the terminal
+  pair that spans the lane first, and `KICAD_MULTIPOINT_DENSE_FIRST=1`
+  prefers edges landing on a fanned-out dense package. Which edge goes
+  first matters because the deferred edges wait
   for Phase 3, after every other net's main route.
 - If that edge cannot route, Phase 1 tries the next one (up to 8 edges,
   #101), so one boxed pad does not fail the net. An edge that routes but
@@ -550,8 +547,6 @@ A---+  (longest edge A-C)          A~~~+~~~C                   A~~~+~~~C
   only a narrower terminal could clear — is deferred the same way: it goes
   to the back of the list and Phase 3 routes it as a tap, under the same
   gate. The net story records `mode: terminal-gate-deferred`.
-- Bus members' main edges route with corridor/neighbor attraction, like
-  point-to-point members
 - Track pending multi-point nets in `state.pending_multipoint_nets`
 - Result includes `mst_edges` (routed edge first) for Phase 3
 
