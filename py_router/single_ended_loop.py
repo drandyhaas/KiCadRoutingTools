@@ -14,7 +14,7 @@ from typing import List, Tuple, Optional, Any, Dict, Set
 
 def _sample_path(path: List[Tuple[int, int, int]], step: int = 1) -> List[Tuple[int, int, int]]:
     """
-    Sample along a simplified path to create a denser path for bus attraction.
+    Sample along a simplified path to create a denser path, a net's lane.
 
     Interpolates between consecutive waypoints, creating points every `step` grid units.
 
@@ -59,7 +59,6 @@ def _sample_path(path: List[Tuple[int, int, int]], step: int = 1) -> List[Tuple[
     return sampled
 
 from routing_state import RoutingState, record_net_event, record_rip_ancestry, rip_exclude_set
-from bus_detection import detect_bus_groups, get_bus_routing_order, get_lane_neighbor, bus_lane_context, BusGroup
 from memory_debug import get_process_memory_mb, estimate_track_proximity_cache_mb
 from obstacle_map import (
     add_net_stubs_as_obstacles, add_net_vias_as_obstacles, add_net_pads_as_obstacles,
@@ -570,151 +569,11 @@ def route_single_ended_nets(
     # Cache for obstacle cells - persists across retry iterations for performance
     obstacle_cache = {}
 
-    # Bus detection: reorder nets so bus members are routed together (middle first, then outward)
-    # Also track bus membership for attraction during routing
-    bus_net_to_group: Dict[int, BusGroup] = {}  # Maps net_id to its bus group
-    bus_routed_paths: Dict[int, List[Tuple[int, int, int]]] = {}  # Stores routed paths for attraction
-    bus_corridors: Dict[str, List[Tuple[int, int, int]]] = {}  # group.name -> planned centerline
-
-    _bus_ordering = (config.bus_enabled or
-                     getattr(config, 'ordering_strategy', '') == 'bus')
-    if _bus_ordering:
-        net_ids_to_check = [net_id for _, net_id in single_ended_nets]
-        bus_groups = detect_bus_groups(
-            pcb_data, net_ids_to_check,
-            detection_radius=config.bus_detection_radius,
-            min_nets=config.bus_min_nets
-        )
-        # Strict geometric bus definition (see filter_bus_groups_geometric):
-        # only groups that genuinely travel together survive; raw cliques
-        # bundled decoupling clusters and power rails and planned corridors
-        # for all of them. KICAD_BUS_STRICT=0 reverts.
-        from bus_detection import filter_bus_groups_geometric
-        _raw_n = len(bus_groups)
-        bus_groups = filter_bus_groups_geometric(pcb_data, bus_groups, config)
-        if _raw_n != len(bus_groups):
-            print(f"  Bus filter: {_raw_n} raw clique group(s) -> "
-                  f"{len(bus_groups)} geometric bus(es)")
-
-        if bus_groups:
-            print(f"\n=== Bus Detection: Found {len(bus_groups)} bus group(s) ===")
-            for bus in bus_groups:
-                direction = "targets->sources" if bus.clique_endpoint == "target" else "sources->targets"
-                print(f"  {bus.name}: {len(bus.net_ids)} nets ({direction})", end =" ")
-                net_names_list = [pcb_data.nets[nid].name for nid in bus.net_ids]
-                print(f"physical order: {' -> '.join(net_names_list)}")
-
-                if config.verbose:
-                # Show routing order with guide track and attraction info
-                    route_order = get_bus_routing_order(bus)
-                    route_names = [pcb_data.nets[nid].name for nid in route_order]
-                    print(f"    Routing order:  {' -> '.join(route_names)}")
-                    print(f"    Guide track:    {route_names[0]} (routed first, no attraction)")
-
-                    # Show attraction relationships
-                    for i, nid in enumerate(route_order[1:], 1):
-                        net_name = pcb_data.nets[nid].name
-                        # Find which neighbor this net will attract to
-                        pos_in_bus = bus.net_ids.index(nid)
-                        left_neighbor = bus.net_ids[pos_in_bus - 1] if pos_in_bus > 0 else None
-                        right_neighbor = bus.net_ids[pos_in_bus + 1] if pos_in_bus < len(bus.net_ids) - 1 else None
-                        # Check which neighbors are already routed (appear earlier in route_order)
-                        already_routed = set(route_order[:i])
-                        if left_neighbor and left_neighbor in already_routed:
-                            attract_to = pcb_data.nets[left_neighbor].name
-                        elif right_neighbor and right_neighbor in already_routed:
-                            attract_to = pcb_data.nets[right_neighbor].name
-                        else:
-                            attract_to = "none"
-                        print(f"    {net_name} attracts to: {attract_to}")
-
-                # Track bus membership. Attraction reads bus_net_to_group,
-                # so it fills only under --bus; the 'bus' ORDERING strategy
-                # alone must not switch attraction on.
-                if config.bus_enabled:
-                    # (the members share one lane, the group's corridor: free about it half the bus's own width)
-                    from lane_price import record_bus_lane_free
-                    record_bus_lane_free(config, bus)
-                    for nid in bus.net_ids:
-                        bus_net_to_group[nid] = bus
-
-            # Corridor planning (#296 R9): probe-route each group's
-            # representative at a ladder of inflated clearances and attract
-            # EVERY member (including the guide) to the winning centerline,
-            # so the corridor is chosen with room for the whole group instead
-            # of being whatever the guide's solo path happened to be. Soft:
-            # groups with no routable rung keep neighbor attraction.
-            if config.bus_enabled:
-                from bus_corridor import plan_bus_corridors
-                bus_corridors, _demoted = plan_bus_corridors(
-                    pcb_data, config, bus_groups, verbose=config.verbose)
-                # Demoted groups (corridor needs too many layer changes even
-                # at the laminar probe price) lose bus treatment entirely:
-                # no corridor, no attraction, no bus ordering -- their
-                # members route as plain nets.
-                if _demoted:
-                    _dset = set(_demoted)
-                    for bus in [b for b in bus_groups if b.name in _dset]:
-                        for _nid in bus.net_ids:
-                            bus_net_to_group.pop(_nid, None)
-                    bus_groups = [b for b in bus_groups if b.name not in _dset]
-
-            # Reorder nets: bus nets in routing order first, then non-bus nets
-            bus_net_ids_set = {nid for bus in bus_groups for nid in bus.net_ids}
-            reordered_nets = []
-
-            # Add bus nets in proper routing order (middle first, then outward)
-            for bus in bus_groups:
-                route_order = get_bus_routing_order(bus)
-                for nid in route_order:
-                    net_name = pcb_data.nets[nid].name
-                    reordered_nets.append((net_name, nid))
-
-            # Add non-bus nets in original order
-            for net_name, nid in single_ended_nets:
-                if nid not in bus_net_ids_set:
-                    reordered_nets.append((net_name, nid))
-
-            # #1405: a reversible part's doubled pins can read as a bus;
-            # their joins still route after every named net
-            from net_ordering import order_pin_joins_last, order_by_priority
-            single_ended_nets = order_by_priority(
-                order_pin_joins_last(reordered_nets),
-                getattr(config, 'net_priorities', None))
-            print()
-
-            # Reroute-attraction transport: the reroute loop runs far from
-            # this scope, so carry membership on state (the
-            # corridor_waypoints precedent for config-attached data).
-            state.bus_net_to_group = bus_net_to_group
-            state.bus_corridors = bus_corridors
-            # Net-story recording: each member's group/position/corridor.
-            for _bnid, _bg in bus_net_to_group.items():
-                record_net_event(state, _bnid, "bus_member", {
-                    "group": _bg.name,
-                    "position": (_bg.net_ids.index(_bnid)
-                                 if _bnid in _bg.net_ids else None),
-                    "members": len(_bg.net_ids),
-                    "corridor_planned": _bg.name in bus_corridors})
-
-    # Checkpoint abort (KICAD_STOP_AFTER / KICAD_STOP_FILE): stop routing at
-    # a defined point, skip every later pass, and WRITE the partial board --
-    # for inspecting intermediate states (e.g. "the board right after the
-    # bus members routed") with the run's exact configuration.
-    #   KICAD_STOP_AFTER=bus  -> stop once the last bus-member net has been
-    #     attempted (the routing order interleaves, so non-bus nets that come
-    #     earlier are included -- that IS the real board state at that
-    #     moment).
-    #   KICAD_STOP_FILE=path  -> stop before the next net once the file
-    #     exists (manual abort: `touch path`).
-    _stop_after = env_knobs.STOP_AFTER
+    # Checkpoint abort (KICAD_STOP_FILE=path): stop routing before the next
+    # net once the file exists (`touch path`), skip every later pass, and
+    # WRITE the partial board -- for inspecting an intermediate state with the
+    # run's exact configuration.
     _stop_file = env_knobs.STOP_FILE
-    _stop_after_idx = None
-    if _stop_after == 'bus' and bus_net_to_group:
-        _members = set(bus_net_to_group)
-        for _i, (_nm, _nid) in enumerate(single_ended_nets):
-            if _nid in _members:
-                _stop_after_idx = _i
     # The nets routed by a plan made of them together (plan_together, KICAD_PLAN_TOGETHER) go first, each by its plan
     # and no search; the plan is one consistent set, so none of them is ripped for a net searched after.
     # ...and a net whose route the plan kept as far as it reaches (its copper laid already: route.py) is finished by
@@ -730,15 +589,7 @@ def route_single_ended_nets(
             if _n in pcb_data.nets:
                 _pt.KEPT.add(pcb_data.nets[_n].name)
                 protect_planned(pcb_data, pcb_data.nets[_n].name)
-    _pos = -1
     for net_name, net_id in single_ended_nets:
-        _pos += 1
-        if _stop_after_idx is not None and _pos > _stop_after_idx:
-            print(f"\nCHECKPOINT STOP (KICAD_STOP_AFTER=bus): all "
-                  f"{len(bus_net_to_group)} bus members attempted; writing "
-                  f"partial board")
-            state.checkpoint_stop = True
-            break
         if _stop_file and os.path.exists(_stop_file):
             print(f"\nCHECKPOINT STOP (KICAD_STOP_FILE): {_stop_file} exists; "
                   f"writing partial board")
@@ -817,27 +668,20 @@ def route_single_ended_nets(
         stub_length = calculate_stub_length(pcb_data, net_id)
 
         # Route the net using the prepared obstacles
-        # Bus attraction context, computed BEFORE the multipoint split:
-        # planned corridor first (#296 R9), routed-neighbor fallback,
-        # clustered-endpoint direction. Multipoint members use it for
-        # main-edge selection + attraction too (they used to route blind).
-        lane_path, reverse_direction = bus_lane_context(
-            net_id, bus_net_to_group, bus_corridors, bus_routed_paths)
-        # A net with its own way in the plan and no bus corridor keeps to that way, at a price
+        # A net with its own way in the plan keeps to that way, at a price
         # (KICAD_GLOBAL_PLAN_LANE_COST > 0: global_plan.plan_lane_path, lane_price).
-        if lane_path is None:
-            _gp = getattr(config, '_global_plan', None)
-            if (_gp is not None and net_id in _gp.rough_paths
-                    and env_knobs.GLOBAL_PLAN.get('lane_cost', 0) > 0):
-                # #658 river: predecessor's realized copper outranks the
-                # net's own probe corridor (follow-the-leader packing).
-                _riv = None
-                if env_knobs.GLOBAL_PLAN.get('river'):
-                    from global_plan import river_lane_path
-                    _riv = river_lane_path(config, net_id, pcb_data)
-                lane_path = (_sample_path(_riv) if _riv is not None
-                                   else _sample_path(_gp.rough_paths[net_id]))
-                reverse_direction = False
+        lane_path = None
+        _gp = getattr(config, '_global_plan', None)
+        if (_gp is not None and net_id in _gp.rough_paths
+                and env_knobs.GLOBAL_PLAN.get('lane_cost', 0) > 0):
+            # #658 river: predecessor's realized copper outranks the
+            # net's own probe corridor (follow-the-leader packing).
+            _riv = None
+            if env_knobs.GLOBAL_PLAN.get('river'):
+                from global_plan import river_lane_path
+                _riv = river_lane_path(config, net_id, pcb_data)
+            lane_path = _sample_path(_riv if _riv is not None
+                                     else _gp.rough_paths[net_id])
         # #589 option 2 (KICAD_GLOBAL_PLAN_LAYER=pref): soft discount on the
         # net's plan-assigned layer so corridor cliques pack N layers deep
         # instead of all fighting for the probes' shared favorite layer.
@@ -912,8 +756,7 @@ def route_single_ended_nets(
                     state.multipoint_taps_done.discard(net_id)
             else:
                 result = route_net_with_obstacles(pcb_data, net_id, cfg_route, obstacles,
-                                                  lane_path=lane_path,
-                                                  reverse_direction=reverse_direction)
+                                                  lane_path=lane_path)
 
         elapsed = time.time() - start_time
         total_time += elapsed
@@ -953,14 +796,6 @@ def route_single_ended_nets(
                 remaining_net_ids.remove(net_id)
             routed_net_ids.append(net_id)
             routed_results[net_id] = result
-            # Store path for bus attraction (if this net is in a bus)
-            if net_id in bus_net_to_group:
-                simplified_path = result.get('path', [])
-                # Sample along simplified path to create dense path for attraction
-                sampled_path = _sample_path(simplified_path, step=1)
-                bus_routed_paths[net_id] = sampled_path
-                if config.verbose:
-                    print(f"    Stored bus path: {len(sampled_path)} points (sampled from {len(simplified_path)} waypoints)")
             record_net_event(state, net_id, "initial_route", {
                 "type": "single-ended",
                 "segments": len(result['new_segments']),
@@ -1413,15 +1248,9 @@ def route_single_ended_nets(
                                 ripped_route_via_positions=state.ripped_route_via_positions
                             )
 
-                        # Bus attraction for the retry, multipoint included
-                        retry_lane_path, retry_reverse_direction = bus_lane_context(
-                            net_id, bus_net_to_group, bus_corridors, bus_routed_paths)
-                        if retry_lane_path is None:
-                            # #656: keep the plan lane through rip retries
-                            from global_plan import plan_lane_path
-                            retry_lane_path = plan_lane_path(
-                                config, net_id, pcb_data)
-                            retry_reverse_direction = False
+                        # #656: keep the plan lane through rip retries
+                        from global_plan import plan_lane_path
+                        retry_lane_path = plan_lane_path(config, net_id, pcb_data)
                         # #572: a forced-link net retries its EXACT links
                         # against the post-rip board (same reason as the
                         # initial attempt: derivation is model-blind to the
@@ -1444,8 +1273,7 @@ def route_single_ended_nets(
                                 state.pending_multipoint_nets[net_id] = retry_result
                         else:
                             retry_result = route_net_with_obstacles(pcb_data, net_id, config, retry_obstacles,
-                                                                     lane_path=retry_lane_path,
-                                                                     reverse_direction=retry_reverse_direction)
+                                                                     lane_path=retry_lane_path)
 
                         if retry_result and not retry_result.get('failed'):
                             route_length = calculate_route_length(retry_result['new_segments'], retry_result.get('new_vias', []), pcb_data)
@@ -1485,9 +1313,6 @@ def route_single_ended_nets(
                             })
                             if retry_result.get('path'):
                                 routed_net_paths[net_id] = retry_result['path']
-                                # Store path for bus attraction
-                                if net_id in bus_net_to_group:
-                                    bus_routed_paths[net_id] = retry_result['path']
                             track_proximity_cache[net_id] = compute_track_proximity_for_net(pcb_data, net_id, config, layer_map)
                             # Allow re-queuing if this net gets ripped again later
                             queued_net_ids.discard(net_id)

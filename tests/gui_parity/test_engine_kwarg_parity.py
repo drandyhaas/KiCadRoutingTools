@@ -484,7 +484,6 @@ def check_delegation_case(dlg):
     cases.append(("crossing_penalty", spin(dlg.crossing_penalty, 12.5)))
     cases.append(("length_match_tolerance", spin(dlg.length_match_tolerance, 3.25)))
     dlg.mps_layer_swap.SetValue(True); cases.append(("mps_layer_swap", True))
-    dlg.bus_enabled.SetValue(True); cases.append(("bus_enabled", True))
     # Differently-named controls (invisible to the old control probe):
     dlg.keepout_check.SetValue(True); cases.append(("keepout_enabled", True))
     dlg.time_matching_check.SetValue(True); cases.append(("time_matching", True))

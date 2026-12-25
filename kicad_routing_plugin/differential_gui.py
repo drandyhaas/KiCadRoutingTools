@@ -1147,10 +1147,6 @@ class DifferentialTab(wx.Panel):
                 direction_preference_cost=config.get(
                     'direction_preference_cost', defaults.DIRECTION_PREFERENCE_COST),
                 max_rip_up_count=config.get('max_ripup', defaults.MAX_RIPUP),
-                bus_enabled=config.get('bus_enabled', False),
-                bus_detection_radius=config.get('bus_detection_radius',
-                                                defaults.BUS_DETECTION_RADIUS),
-                bus_min_nets=config.get('bus_min_nets', defaults.BUS_MIN_NETS),
                 stub_proximity_radius=config.get('stub_proximity_radius', 2.0),
                 stub_proximity_cost=config.get('stub_proximity_cost', 0.2),
                 via_proximity_cost=config.get('via_proximity_cost', 10.0),

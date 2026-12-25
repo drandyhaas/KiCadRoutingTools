@@ -105,9 +105,18 @@ def main():
             'planes_repair_analysis_grid': 0.5,
             'planes_repair_pads': True,
             'planes_repair_rip_blocker_check': True,
+            # route.py's old bus mode; its ordering was the choice's fourth
+            'bus_enabled': True,
+            'bus_detection_radius': 5.0,
+            'bus_min_nets': 2,
+            'ordering_strategy': 3,
         })
         try:
             restore_dialog_settings(dlg, legacy)
+            order = dlg.ordering_strategy.GetStringSelection()
+            if order != 'mps':
+                failures.append(f"a dropped ordering came back as {order!r}, "
+                                f"want 'mps', the default")
             print("  restore_dialog_settings (legacy keys): OK")
         except Exception as e:
             failures.append(f"restore with legacy keys raised "

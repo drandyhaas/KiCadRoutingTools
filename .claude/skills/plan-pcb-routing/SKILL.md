@@ -2779,16 +2779,8 @@ For high-speed signals with impedance requirements:
 
 A bus between a ball array and another ball array, or a fine-pitch row part,
 is the topo bus step's (Step 1a, `awx/route_bus.py`, experimental; `--find`
-lists the board's) -- a different tool from the `route.py --bus` attraction
-below, which only pulls single routes together.
-
-For parallel data/address buses with clustered endpoints:
-- `--bus` enables automatic bus detection and parallel routing
-- Routes are attracted to neighbors, creating clean parallel traces
-- **Optional, retry-and-compare only.** `--bus` has no corpus A/B on
-  record, and its single-board results are mixed: it helped one board's
-  signal step and hurt another's under the default blocker selection
-  (9ea1a18a, ec8e21a0). Keep whichever result grades better.
+lists the board's). `route.py` has no bus mode: it routes any other parallel
+nets one by one.
 
 ## Step 8: Handle Special Cases
 
@@ -3294,7 +3286,6 @@ toward ANY other net's copper on another layer, not toward its own net.
 | MPS (default) | `--ordering mps` | General routing, minimizes crossings |
 | Inside-Out | `--ordering inside_out` | BGA escape routing |
 | Original | `--ordering original` | Manual control |
-| Bus | `--ordering bus` | Detected bus groups first (members middle-out), rest by MPS. Ordering only; `--bus` implies it and adds the attraction |
 
 ### Useful Utility Scripts
 

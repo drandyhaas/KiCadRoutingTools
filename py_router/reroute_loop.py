@@ -341,14 +341,6 @@ def run_reroute_loop(
                     ripped_route_via_positions=state.ripped_route_via_positions
                 )
 
-            # A ripped bus member reroutes WITH its corridor (or a routed
-            # neighbor); previously it rerouted blind, so every rip degraded
-            # the river. Hoisted above the multipoint split so multipoint
-            # members get corridor-spanning main-edge selection + attraction.
-            from bus_detection import bus_lane_context
-            _attr, _rev = bus_lane_context(
-                ripped_net_id, getattr(state, 'bus_net_to_group', None),
-                getattr(state, 'bus_corridors', None), routed_net_paths)
             # #572: a ripped forced-link net re-routes its EXACT oracle links
             # -- derived endpoints are model-blind to the exact-fill gap, so
             # a plain reroute here would reconnect arbitrary fragments and
@@ -361,12 +353,11 @@ def run_reroute_loop(
                 print(f"  Re-routing {len(_olinks_rr)} exact-fill oracle "
                       f"link(s) (#572 forced edges)")
                 result = route_oracle_links(pcb_data, ripped_net_id, config,
-                                            obstacles, _olinks_rr,
-                                            lane_path=_attr)
+                                            obstacles, _olinks_rr)
             elif multipoint_pads:
                 print(f"  Multi-point net with {len(multipoint_pads)} pads - routing main + taps")
                 result = route_multipoint_main(pcb_data, ripped_net_id, config, obstacles, multipoint_pads,
-                                               lane_path=_attr, state=state)
+                                               state=state)
                 # If Phase 1 succeeded, immediately do Phase 3 (tap routing)
                 if result and not result.get('failed') and result.get('is_multipoint'):
                     main_segments_count = len(result['new_segments'])
@@ -388,9 +379,7 @@ def run_reroute_loop(
                         if ripped_net_id in state.pending_multipoint_nets:
                             del state.pending_multipoint_nets[ripped_net_id]
             else:
-                result = route_net_with_obstacles(pcb_data, ripped_net_id, config, obstacles,
-                                                  lane_path=_attr,
-                                                  reverse_direction=_rev)
+                result = route_net_with_obstacles(pcb_data, ripped_net_id, config, obstacles)
             elapsed = time.time() - start_time
             total_time += elapsed
 
@@ -630,11 +619,6 @@ def run_reroute_loop(
                                     ripped_route_via_positions=state.ripped_route_via_positions
                                 )
 
-                            # Bus attraction for the retry (multipoint too)
-                            from bus_detection import bus_lane_context
-                            _attr, _rev = bus_lane_context(
-                                ripped_net_id, getattr(state, 'bus_net_to_group', None),
-                                getattr(state, 'bus_corridors', None), routed_net_paths)
                             # #572: forced-link nets retry their EXACT links
                             # (see the initial reroute above).
                             _olinks_rt = (getattr(state, 'oracle_links_by_net',
@@ -644,11 +628,10 @@ def run_reroute_loop(
                             if _olinks_rt:
                                 retry_result = route_oracle_links(
                                     pcb_data, ripped_net_id, config,
-                                    retry_obstacles, _olinks_rt,
-                                    lane_path=_attr)
+                                    retry_obstacles, _olinks_rt)
                             elif retry_multipoint_pads:
                                 retry_result = route_multipoint_main(pcb_data, ripped_net_id, config, retry_obstacles, retry_multipoint_pads,
-                                                                     lane_path=_attr, state=state)
+                                                                     state=state)
                                 if retry_result and not retry_result.get('failed') and retry_result.get('is_multipoint'):
                                     tap_result = route_multipoint_taps(pcb_data, ripped_net_id, config, retry_obstacles, retry_result)
                                     if tap_result:
@@ -664,9 +647,7 @@ def run_reroute_loop(
                                         if ripped_net_id in state.pending_multipoint_nets:
                                             del state.pending_multipoint_nets[ripped_net_id]
                             else:
-                                retry_result = route_net_with_obstacles(pcb_data, ripped_net_id, config, retry_obstacles,
-                                                                        lane_path=_attr,
-                                                                        reverse_direction=_rev)
+                                retry_result = route_net_with_obstacles(pcb_data, ripped_net_id, config, retry_obstacles)
 
                             if retry_result and not retry_result.get('failed'):
                                 routed_length = calculate_route_length(retry_result['new_segments'], retry_result.get('new_vias', []), pcb_data)

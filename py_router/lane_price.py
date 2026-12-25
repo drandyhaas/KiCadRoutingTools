@@ -1,7 +1,6 @@
 """The price of leaving a net's lane.
 
-A net may be given a LANE -- the way it is to keep to: a bus member's corridor
-(or the path of the member routed before it), a plan's way for the net
+A net may be given a LANE -- the way it is to keep to: a plan's way for the net
 (global_plan), a pair leg's partner. The router charges for each cell entered
 OFF the lane (GridRouter lane_free / lane_ramp / lane_prices, set_lane_path):
 free within `free` of the lane on the lane's own layer there, rising over `ramp`
@@ -30,7 +29,7 @@ def lane_cost(config=None):
 def dense_lane(path):
     """`path` [(gx, gy, layer)] as a lane, a point a cell: every grid cell between two consecutive points on one
     layer, a change of layer kept as two points at one place. The router prices a cell by its distance to the lane's
-    POINTS, so a path given as its corners alone -- a route's simplified path, as the reroute loop keeps it -- would be
+    POINTS, so a path given as its corners alone -- a route's simplified path -- would be
     a lane only near its corners and full price between them. A path that is a point a cell already comes back as it
     was."""
     if not path:
@@ -52,37 +51,19 @@ def dense_lane(path):
     return out
 
 
-def record_bus_lane_free(config, bus):
-    """Record a bus's free half-width for each of its members in config.lane_free_mm (mm): the members share one lane,
-    the group's corridor, and are priced for leaving the BUS, not for standing in it -- free about the corridor half
-    the bus's own width (its tracks side by side), or half the spread of its ends where they stand wider apart."""
-    def _half(pts):
-        if not pts:
-            return 0.0
-        return max(max(p[0] for p in pts) - min(p[0] for p in pts),
-                   max(p[1] for p in pts) - min(p[1] for p in pts)) / 2.0
-    free = max(bus.count * (config.track_width + config.clearance) / 2.0,
-               _half(bus.source_positions), _half(bus.target_positions))
-    for nid in bus.net_ids:
-        config.lane_free_mm[nid] = free
-    return free
-
-
 def lane_terms(config, net_id, lane_path, cost=None, free_mm=None, ramp_mm=None):
     """(lane_free, lane_ramp, lane_prices) for GridRouter, for the net `net_id` routed along `lane_path`
     [(gx, gy, layer index)] -- grid units, and the full price a cell off the lane costs per layer (cost units, 0 on a
     layer the run does not route on). (0, 0, None) with no lane.
 
-    The free half-width is the widest of the default, the plan's (KICAD_GLOBAL_PLAN_LANE_FREE) and the net's own
-    (config.lane_free_mm, where a lane is shared: a bus's corridor is its members' together, half the bus wide)."""
+    The free half-width is the plan's (KICAD_GLOBAL_PLAN_LANE_FREE), else the default."""
     if not lane_path:
         return 0, 0, None
     k = env_knobs.GLOBAL_PLAN
     price = lane_cost(config) if cost is None else cost
     g = config.grid_step
     if free_mm is None:
-        free_mm = max(k.get('lane_free', defaults.LANE_FREE),
-                      (getattr(config, 'lane_free_mm', None) or {}).get(net_id, 0.0))
+        free_mm = k.get('lane_free', defaults.LANE_FREE)
     if ramp_mm is None:
         ramp_mm = k.get('lane_ramp', defaults.LANE_RAMP)
     costs = [c / 1000.0 for c in config.get_layer_costs()]          # (1.0 a plain layer; negative: not routed on)

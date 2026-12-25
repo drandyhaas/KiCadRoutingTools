@@ -7,12 +7,11 @@ small STATIC iteration cap (<= 10k disarms the #529 dynamic extension) --
 against a throwaway BASE-style obstacle map that excludes every net being
 routed. Rough paths therefore never see each other and never dead-end on
 future nets' stubs: the issue's "relaxed legality", with no Rust search
-mode. Existing committed copper stays hard. Probes commit nothing (the
-bus_corridor precedent); the probe map is throwaway because
-route_net_with_obstacles leaves endpoint-exempt / allowed-cell /
-unblock-via residue on the map it routes on, which must not leak into the
-run's real maps. (Known benign residue shared with bus corridor probes:
-a boxed-endpoint probe can register small-rung via cells in
+mode. Existing committed copper stays hard. Probes commit nothing; the
+probe map is throwaway because route_net_with_obstacles leaves
+endpoint-exempt / allowed-cell / unblock-via residue on the map it routes
+on, which must not leak into the run's real maps. (Known benign residue: a
+boxed-endpoint probe can register small-rung via cells in
 pcb_data._unblock_via_sizes -- a tighten-only statement about the probed
 net's via there that stays correct whether or not the probe path ships.)
 
@@ -33,9 +32,9 @@ The plan's three outputs:
    the predicted paths (same-layer bucket co-occupancy), not on MPS's
    straight MST chords. 'planar' peels fewest-conflicts-first (MPS
    semantics with honest inputs); 'contended' routes the most-contended
-   corridors first (claim scarce lanes early -- the #472 / bus-corridor
-   doctrine). The #472 direct-first partition is preserved: blocks are
-   reordered independently, never merged.
+   corridors first (claim scarce lanes early -- the #472 doctrine). The
+   #472 direct-first partition is preserved: blocks are reordered
+   independently, never merged.
 
 3. **Congestion-v2 demand seeding** (optional, 'c2') -- rough path points
    join the terminal demand map, replacing endpoints-only demand with
@@ -180,8 +179,8 @@ def plan_global_routes(pcb_data, config, net_ids: List[Tuple[str, int]],
         return _plan_from_file(k['file'], pcb_data, config, net_ids, layer_map)
     if not k['enable'] or not net_ids:
         return None
-    # Deferred imports: single_ended_routing must not import this module
-    # (the bus_corridor convention), and routing_context imports
+    # Deferred imports: single_ended_routing must not import this module,
+    # and routing_context imports
     # add_plan_source from here.
     from obstacle_map import build_base_obstacle_map
     from obstacle_costs import compute_ripped_route_costs
@@ -1168,9 +1167,8 @@ def apply_plan_order(net_ids: List[Tuple[str, int]], plan: GlobalPlan,
 def plan_lane_path(config, net_id, pcb_data=None):
     """The net's own way in the plan as its LANE, a point a cell, or None
     (KICAD_GLOBAL_PLAN_LANE_COST 0 / no plan / no way). The first route, the
-    retries and the reroutes all take it -- a net ripped and routed again
-    keeps its lane -- where bus_lane_context gave none: a bus's corridor
-    comes first at every call site."""
+    retries and a victim's reroute take it: a net ripped and routed again
+    keeps its lane."""
     if env_knobs.GLOBAL_PLAN.get('lane_cost', 0) <= 0:
         return None
     plan = getattr(config, '_global_plan', None)

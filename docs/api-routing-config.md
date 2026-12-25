@@ -896,15 +896,6 @@ assert config.pair_clearance(1, 3, kind='stack') == 0.4        # via-via: max ov
 | `crossing_layer_check` | `True` | Only count crossings between routes sharing a layer |
 | `quick` | `0` | `--quick LEVEL` on `route.py` / `route_diff.py`. `0` routes to ship. `1`, a placement review's first round: `route.py` skips its recovery tail (net rescue, terminal escalation, plane finalize, reconciliation laps). `2`, the seed judge: also skips every pass that only polishes copper for shipping; the engines read it from here (`cleanup_pipeline`'s graze, cycle, neck and smoothing passes, the seam re-asks, the plane-fragility field), so both fronts see one value. The board is a diagnosis, not one to ship |
 
-### Bus routing
-
-| Field | Default | Meaning |
-|-------|---------|---------|
-| `bus_enabled` | `False` | Detect and route bus groups together |
-| `bus_detection_radius` | `5.0` | Max endpoint spread to form a bus |
-| `bus_min_nets` | `2` | Minimum nets per bus |
-| `lane_free_mm` | `{}` | `{net_id: mm}`: how far a bus member's lane is free about its group's corridor, half the bus's own width (`lane_price.record_bus_lane_free`, under `bus_enabled`). A field, so a net's own-via or layer-cost copy of the config prices the lane as the run's config does. Engine-set only |
-
 ### Guide corridor and keepouts
 
 | Field | Default | Meaning |
