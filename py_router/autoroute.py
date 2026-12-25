@@ -106,6 +106,11 @@ congestion before the router starts:
                    the supplies are poured as well, the best of another start,
                    whose open nets that step may join (ship_by_supplies)
 
+On the board to ship come the steps that need every net laid: the supplies
+poured (lay_supplies), the stairs taken out of the signal tracks
+(pull_straight), the switch nodes patched, the power tracks drawn wide
+(finish_rails), ground on the other layers (pour_ground).
+
 --finish runs step 6 alone on a board another chain has already prepared and
 routed (an agent's chain, say): the poured planes are read from the board's
 pours, and the input board is itself a candidate, so a pass ships only if it
@@ -189,6 +194,7 @@ TOOLS = {
     'supply_blocks': os.path.join(HERE, 'supply_blocks.py'),
     'switch_patches': os.path.join(HERE, 'switch_patches.py'),
     'pour_last': os.path.join(HERE, 'pour_last.py'),
+    'pull_straight': os.path.join(HERE, 'pull_straight.py'),
 }
 
 GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
@@ -1016,6 +1022,27 @@ def finish_with_patches(ch, a, board, grade):
     return out, got
 
 
+def pull_straight(ch, board, grade):
+    """THE STAIRS TAKEN OUT (pull_straight.py) of the signal tracks of BOARD, the board to ship: every net is laid and none
+    needs the room any more. Before the power tracks are drawn wide, which find more room beside straight ones. (the board to
+    ship, its grade): with the straight tracks, or BOARD as it was where the step failed or its board grades worse"""
+    ch.cur, given = board, ch.given
+    if given and ch.frame:
+        import board_frame
+        with contextlib.redirect_stdout(sys.stderr):
+            given = board_frame.shift_board(given, os.path.join(ch.work, 'given_frame.kicad_pcb'), *frame_text(ch.frame))
+    out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *(['--given', given] if given else [])], 'straight', hold=True)
+    got = ch.grade(out) if out else None
+    if not out:
+        ch.end_step()
+        return board, grade
+    pulled = '{} -> {} corners, {:g} mm less track; '.format(*said['corners'], said['saved_mm']) if said else ''
+    graded = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
+    kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
+    ch.end_step(result=pulled + graded + (': kept' if kept else ': not kept'), grade=got, kept=kept)
+    return (out, got) if kept else (board, grade)
+
+
 def pour_ground(ch, a, board, grade):
     """THE LAST STEP (pour_last.py): ground on every copper layer of BOARD, the board to ship, that has none, beneath the
     pours there; no track, via or pour of the board changes. (the board to ship, its grade): with the ground, or BOARD
@@ -1727,6 +1754,8 @@ class Chain(ChainEvents):
         self.last_iterations = None
         self.clearance = clearance
         self.baseline = baseline
+        # the board as the user has it: a track on it stays as it is drawn (pull_straight). The chain's input, but where a step of the run's own laid copper on that (chain_after_bus)
+        self.given = baseline
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
@@ -2079,6 +2108,10 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         row('route_supplies', 'route', 'route those supplies alone again, into their pours',
             'nothing else is touched, and the board ships only where it grades no worse; with a net still open the best board '
             'of another start goes through both steps too, where fewer of its open nets are none of theirs', optional=True)
+    if not finish:
+        row('straight', 'pull_straight', 'take the stairs out of the signal tracks',
+            'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '
+            'straight run and a diagonal take the place of the steps wherever they are clear')
     if a.get('switch_nodes') and not finish:
         row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, and on the coil's "
             'other side', 'the whole current of a converter runs there; as short and as wide as the pads, and only where that is '
@@ -3673,12 +3706,15 @@ def main():
     # Every planned step that never started, with why.
     for r in plan['steps']:
         # (the last steps come below, on the board to ship)
-        if r['tag'] not in ch.started and not (r['tag'] in ('supplies', 'route_supplies', 'switch_nodes', 'rails', 'ground') and final):
+        if r['tag'] not in ch.started and not (r['tag'] in ('supplies', 'route_supplies', 'straight', 'switch_nodes', 'rails', 'ground')
+                                               and final):
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
     if final and len(a['layers']) > 2 and not args.finish:
         final, grade = ship_by_supplies(ch, a, final, grade)
+    if final and not args.finish:
+        final, grade = pull_straight(ch, final, grade)
     if final and (a['power_nets'] or a['switch_nodes']):
         # (before the plan and the summary are written: they name the board that ships)
         final, grade = finish_rails(ch, a, final, grade) if args.finish else finish_with_patches(ch, a, final, grade)
