@@ -18,7 +18,8 @@ signals of the layer cut in two is two. SHARE of the pads reach its body at leas
 goes round the vias of the layer's own supply where that is not far.
 
 A layer that is one supply's SHEET (a pour of half the board and more) may be cut into: the block lies above it, and parts
-vias of the sheet from it, those inside the block and those behind it. No other pour loses ground to a block.
+vias of the sheet from it, those inside the block and those behind it. No other pour loses ground to a block: its outline
+ends at theirs.
 
 WHAT STAYS of a rail that gets a block are the ways out of the pads its body does not reach: the track to a via, REACH_MM
 long at most, and the via. The fan-out planned them beside their neighbours'; without its own such a pin is shut in by the
@@ -320,9 +321,10 @@ def _part_of(raster, outline, w, body):
     return min(outline.geoms, key=Point(raster.X[w[0] + i], raster.Y[w[2] + j]).distance)
 
 
-def _block(raster, layer, points, width, shy=()):
+def _block(raster, layer, points, width, shy=(), older=None):
     """([which of POINTS reach the block's body], its outline, its window, the body) of the block for POINTS on LAYER, or
-    None where fewer than SHARE of them would. SHY: what its corridors keep from (Raster.corridors)"""
+    None where fewer than SHARE of them would. SHY: what its corridors keep from (Raster.corridors); OLDER: the ground of the
+    pours that lose none to it, the clearance round them with it"""
     from plane_split_raster import mitred_band, octagon
     from route_planes import _clusters
     from shapely.geometry import Point, Polygon
@@ -347,10 +349,12 @@ def _block(raster, layer, points, width, shy=()):
         shapes += [mitred_band(way, HALF_MM) if len(way) > 1 else Point(way[0]).buffer(HALF_MM) for way in raster.corridors(piece, w, parts, shy)]
     whole = unary_union(shapes).buffer(0)
     outline = Polygon(max(getattr(whole, 'geoms', [whole]), key=lambda g: g.area).exterior).simplify(2 * CELL_MM)
+    if older is not None:
+        outline = outline.difference(older)
     piece, on = raster.body(room & raster.inside(outline.buffer(-width / 2), w), w, points)
     if len(on) < SHARE * len(points):
         return None
-    return on, outline, w, piece
+    return on, _part_of(raster, outline, w, piece), w, piece
 
 
 def plan(pcb, rails, clearance, width, edge):
@@ -361,6 +365,7 @@ def plan(pcb, rails, clearance, width, edge):
     from plane_split_raster import octagon
     from scipy import ndimage
     from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
     copper = pcb.board_info.copper_layers
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
     grounds = board_grounds(pcb)
@@ -376,8 +381,9 @@ def plan(pcb, rails, clearance, width, edge):
         if poly.area >= (x1 - x0) * (y1 - y0) / 2 and z.layer not in sheets:
             sheets[z.layer] = Sheet(pcb, z.net_id, z.layer, Raster(pcb, [z.layer], clearance, width, edge, without=set(rails), own=z.net_id))
         else:
-            rest.append((z.layer, poly))
-    for l, poly in rest:
+            rest.append((z.layer, poly, max(clearance, z.clearance or 0.0) + 1e-3))
+    older = {k: unary_union([poly.buffer(gap) for l, poly, gap in rest if l == k]) for k, _p, _g in rest}
+    for l, poly, _gap in rest:
         w = raster.window(*poly.bounds)
         for r in [raster] + [s.room for k, s in sheets.items() if k == l]:
             r.take(l, w, r.inside(poly, w))
@@ -387,7 +393,7 @@ def plan(pcb, rails, clearance, width, edge):
         name, of, best = pcb.nets[n].name, len(points[n]), None
         own = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n)
         for l in layers:
-            b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else ())
+            b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else (), older.get(l))
             if not b:
                 continue
             taken = ndimage.binary_dilation(b[3], _disc(width / 2 + CELL_MM / 2))

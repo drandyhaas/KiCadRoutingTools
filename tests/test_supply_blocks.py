@@ -30,7 +30,9 @@ signal on the front.
    no longer way is one, nor a track that leads to no via;
 13. a pad the block's body does not reach keeps its way out: one in a corner of the layer that signals close, the via outside
    the block; and one in the midst of a group with a ring of signals round it, the block keeping off that via. The way out
-   of a pad over the body goes with the rest.
+   of a pad over the body goes with the rest;
+14. two smaller pours of another net under a group, one across its rim, one in the midst of it: the block takes no ground of
+   theirs, nor any within the clearance, goes round the second whole, and reaches every pad all the same.
 """
 import contextlib
 import io
@@ -60,14 +62,14 @@ def cap(ref, x, y, ids):
             f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n' + pad(1, 0, 'R') + pad(2, 1, 'GND') + '\t)\n')
 
 
-def board(path, wall=(), sheet_vias=None, ground='In1.Cu', lock=False, own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3)), vias=((30, 9), (30, 32)), far=()):
+def board(path, wall=(), sheet_vias=None, ground='In1.Cu', small=(), lock=False, own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3)), vias=((30, 9), (30, 32)), far=()):
     box = [(0.5, 0.5), (59.5, 0.5), (59.5, 39.5), (0.5, 39.5)]
     pads = [(f'U{i}{k}', x + 1.2 * k, y + 2.5, 'R', 'F.Cu', 0.6, 0.6) for i, (x, y) in enumerate(GROUPS) for k in range(3)]
     at = sheet_vias if sheet_vias is not None else [(x, y) for x in range(4, 58, 9) for y in (4, 20, 37)]
     pads += [(f'V{k}', x, y, 'V', 'th', 0.6, 0.6) for k, (x, y) in enumerate(at)] + [(f'U9{k}', x, y, 'R', 'F.Cu', 0.6, 0.6) for k, (x, y) in enumerate(far)]
     pads += [('G1', 3, 38, 'GND', 'th', 0.6, 0.6), ('S1', 20, 3, 'S', 'F.Cu', 0.6, 0.6), ('S2', 40, 3, 'S', 'F.Cu', 0.6, 0.6)]
     tracks = [*own, ('S', 'F.Cu', 20, 3, 40, 3, 0.2), *wall]
-    writer()(path, pads, [('GND', ground, box), ('V', 'In2.Cu', box)], w=60, h=40, tracks=tracks)
+    writer()(path, pads, [('GND', ground, box), ('V', 'In2.Cu', box), *(('S', 'In2.Cu', [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]) for x0, y0, x1, y1 in small)], w=60, h=40, tracks=tracks)
     t = open(path, encoding='utf-8').read()
     ids = {n: int(i) for i, n in re.findall(r'\(net (\d+) "([^"]+)"\)', t)}
     more = ''.join(cap(f'C{i}{k}', x + 1.7 * (k + (k > 0)), y, ids) for i, (x, y) in enumerate(GROUPS) for k in range(3 if i else 2))
@@ -79,7 +81,7 @@ def board(path, wall=(), sheet_vias=None, ground='In1.Cu', lock=False, own=(('R'
 
 
 def main():
-    from shapely.geometry import Point, Polygon
+    from shapely.geometry import Point, Polygon, box
 
     def run(td, name, **kw):
         a, b = os.path.join(td, f'{name}.kicad_pcb'), os.path.join(td, f'{name}_out.kicad_pcb')
@@ -112,6 +114,13 @@ def main():
         check('5. the other inner layer', [z.layer for z in pcb.zones if z.net_name == 'R'] == ['In1.Cu'], f"{said['said']}")
         was, now, pcb, said = run(td, 'cut group', wall=[('S', 'In2.Cu', 5, 9.25, 14.5, 9.25, 0.2)])
         check('9. both halves of a group a signal cuts', any('17 of 17 pads at its body' in s for s in said['said']), f"{said['said'][-1]}")
+        small = ((4, 11.4, 20, 16), (51.4, 9.9, 52.4, 10.6))
+        was, now, pcb, said = run(td, 'older pours', small=small)
+        z = next(z for z in pcb.zones if z.net_name == 'R')
+        g = Polygon(z.polygon, z.holes)
+        near = [g.distance(box(*q)) for q in small]
+        check('14. an older pour keeps its ground', len(z.holes) == 1 and all(0.15 < d < 0.16 for d in near) and any('17 of 17 pads at its body' in s for s in said['said']),
+              f"{[round(d, 3) for d in near]} mm off, {len(z.holes)} hole, {said['said'][-1]}")
         was, now, pcb, said = run(td, 'locked', lock=True)
         check('6. a locked track: left', now == was and any('locked' in s for s in said['said']), f"{said['said']}")
     import numpy as np
