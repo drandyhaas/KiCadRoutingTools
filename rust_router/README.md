@@ -481,8 +481,8 @@ src/
   `py_router/plan_together.py`). The same cells taken out in the same order and the same way found, some three times as
   fast: a cell's tables are read once into a byte, a cell is reached by adding a step, a later band of the queue waits
   unsorted, and a neighbour or a via that cannot gain is not asked. What is dear to a net -- the room of wide nets, a
-  width's own ground, two sizes of via -- is handed over as tables and read on the way (`room`, `tight`, `small`), and
-  `cap` asks for a way under a price. The search as written stays in the file, for what the fast one does not take on.
+  width's own ground, two sizes of via -- is handed over as tables and read on the way (`room`, `tight`, `small`). The
+  search as written stays in the file, for what the fast one does not take on.
 - **`settle_rows`, `walk_pairs`: the inner loops of the bus step's search for the ends** (`ends_kernels.rs`, asked
   through `awx/ends_kernels.py`): a lane's prices settled along the straight runs of a lattice, and those of a pair's
   two legs walked side by side. The same sums in the same order as the numpy they stand in for, so the same ends to the

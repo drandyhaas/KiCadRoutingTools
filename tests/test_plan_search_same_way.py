@@ -13,8 +13,7 @@ written, one heap and nothing left out, on random grids of up to five layers:
 2. boxes wider than a tile, so that the way crosses tiles;
 3. prices below one (the copper of a net's own other tap), where a cell is taken out again at a lower cost;
 4. what the fast search leaves to the plain one: a pad outside the window, a board open to its rim, via offsets;
-5. a cap on the price: the same way where it costs less, None where none does;
-6. what is dear to the net handed over as tables -- the room of wide nets, the ground a net of a width of its own has no room on, two sizes
+5. what is dear to the net handed over as tables -- the room of wide nets, the ground a net of a width of its own has no room on, two sizes
    of via -- against the same prices written into the tables beforehand.
 """
 import heapq
@@ -34,7 +33,7 @@ except ImportError:
     sys.exit(77)
 
 SQ2, INF = math.sqrt(2.0), float('inf')
-BAD, N = [], [0, 0]
+BAD, N = [], [0]
 
 
 def check(what, ok, got=None):
@@ -61,7 +60,7 @@ def dear_ground(used, w, n, nl, nid, win, room, tight):
     return out.reshape(-1)
 
 
-def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None, cap=INF, room=None,
+def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None, room=None,
           tight=None, small=None):
     """the search as written: (estimate, cost, cell) in one heap, the prices written into its tables first"""
     n, nl, tgt = len(inz), len(lc), set(targets)
@@ -84,7 +83,7 @@ def plain(own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cos
 
     moves = ((1, h, 0, 0), (-1, h, 0, 0), (w, h, 0, 0), (-w, h, 0, 0), (w + 1, h * SQ2, 1, w), (w - 1, h * SQ2, -1, w), (-w + 1, h * SQ2, 1, -w),
              (-w - 1, h * SQ2, -1, -w))
-    g, par, heap, best, end = {}, {}, [], cap, None
+    g, par, heap, best, end = {}, {}, [], INF, None
     for u in sources:
         g[u] = 0.0
         heapq.heappush(heap, (left(u % n), 0.0, u))
@@ -172,7 +171,7 @@ def case(rnd, wide=False, below=False, odd=None, dear=False):
         own.reshape(nl, hh, w)[:, :, 0] = -1
     return (own, vown, used, vused, hist, vhist, inz.reshape(-1), lc, w, 5, 0.1, min(lc[k] for k in open_), rnd.choice((0.2, 1.0, 7.5)),
             rnd.choice((0.0, 0.5, 2.0, 2.0e5)), src, tgt, txy, [1, -1, w, -w] if odd == 'offsets' else [], win, *(
-                (INF, (some(n * nl, 0.03, 1).astype(np.int32), 3.0, some(n, 0.1, 1).astype(np.int32), rnd.choice((0.7, 3.0))),
+                ((some(n * nl, 0.03, 1).astype(np.int32), 3.0, some(n, 0.1, 1).astype(np.int32), rnd.choice((0.7, 3.0))),
                  (r.random(n * nl) < 0.05, some(n * nl, 0.03, 9).astype(np.int32), rnd.choice((0.0, 1.0, 1.42, 2.5, 4.1))) if rnd.random() < 0.6 else None,
                  (np.where(r.random(n) < 0.5, -1, 0).astype(np.int32), some(n, p, 1).astype(np.int32), 1.0) if rnd.random() < 0.6 else None) if dear else ()))
 
@@ -180,9 +179,9 @@ def case(rnd, wide=False, below=False, odd=None, dear=False):
 rnd = random.Random(11)
 for what, many, kw in (('1. random grids', 700, {}), ('2. boxes of several tiles', 60, dict(wide=True)), ('3. prices below one', 250, dict(below=True)),
                        ('4. a pad outside the window', 60, dict(odd='outside')), ('4. a board open to its rim', 60, dict(odd='rim')),
-                       ('4. via offsets', 60, dict(odd='offsets')), ('6. dear ground and two sizes of via', 400, dict(dear=True)),
-                       ('6. the same in boxes of several tiles', 40, dict(dear=True, wide=True)),
-                       ('6. the same on a board open to its rim', 40, dict(dear=True, odd='rim'))):
+                       ('4. via offsets', 60, dict(odd='offsets')), ('5. dear ground and two sizes of via', 400, dict(dear=True)),
+                       ('5. the same in boxes of several tiles', 40, dict(dear=True, wide=True)),
+                       ('5. the same on a board open to its rim', 40, dict(dear=True, odd='rim'))):
     ways, wrong = 0, []
     for k in range(many):
         c = case(rnd, **kw)
@@ -191,25 +190,6 @@ for what, many, kw in (('1. random grids', 700, {}), ('2. boxes of several tiles
         if got != want:
             wrong.append((k, want and len(want), got and len(got)))
     check(f'{what}: the same way in all {many} ({ways} have one)', not wrong and ways > many / 6, wrong[:5] or ways)
-
-found = beaten = 0
-for k in range(250):
-    c = case(rnd)
-    way = plan_search(*c)
-    if way is None:
-        continue
-    n, h, pf, cost = len(c[6]), c[10], c[13], 0.0
-    for u, v in zip(way, way[1:]):              # (its price, summed as the search sums it)
-        step = abs(v - u)
-        cost += (c[12] * (1.0 + c[5][u % n]) * (1.0 + pf * float(c[3][u % n] if pf else 0)) if step % n == 0 else
-                 (h if step in (1, c[8]) else h * SQ2) * c[7][u // n] * (1.0 + c[4][v]) * (1.0 + pf * float(c[2][v])))
-    # (the estimate at a pad is what its own cell is from the points it is measured to)
-    i, j = way[-1] % n % c[8], way[-1] % n // c[8]
-    over = cost + 1e-6 + 2 * h * SQ2 * c[11] * max(max(abs(a - i), abs(b - j)) for a, b in c[16])
-    found += plan_search(*c, cap=over) == way == plain(*c, cap=over)
-    beaten += plan_search(*c, cap=cost * (1 - 1e-9)) is None and all(plan_search(*c, cap=cost * x) == plain(*c, cap=cost * x) for x in (0.6, 1.01))
-    N[1] += 1
-check(f'5. a cap: the way under it, none at its own price ({N[1]} ways)', found == beaten == N[1] > 100, (found, beaten, N[1]))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

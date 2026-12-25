@@ -170,7 +170,6 @@ struct Ask<'a> {
     targets: &'a [i64],
     txy: &'a [(i64, i64)],
     win: (i64, i64, i64, i64),
-    cap: f64,
     room: Option<Dear<'a>>,
     tight: Option<Tight<'a>>,
     small: Option<Small<'a>>,
@@ -279,7 +278,7 @@ impl Ask<'_> {
 
 /// The search as written (the module's text): one heap, every table read where it is asked.
 fn plain(ask: &Ask, v_off: &[i64]) -> Option<Vec<i64>> {
-    let Ask { own, vown, used, vused, hist, inz, lc, w, nid, h, cmin, pf, sources, targets, txy, win, cap, .. } = *ask;
+    let Ask { own, vown, used, vused, hist, inz, lc, w, nid, h, cmin, pf, sources, targets, txy, win, .. } = *ask;
     let (wi0, wj0, wi1, wj1) = win;
     let (mut dear, mut far) = (Vec::new(), Vec::new());
     let n = inz.len() as i64;
@@ -320,7 +319,7 @@ fn plain(ask: &Ask, v_off: &[i64]) -> Option<Vec<i64>> {
         tab.set(u, 0.0, None);
         heap.push(Entry { f: hf(u % n), g: 0.0, u });
     }
-    let mut best = cap;
+    let mut best = f64::INFINITY;
     let mut best_end: Option<i64> = None;
     while let Some(Entry { f, g: gu, u }) = heap.pop() {
         if f >= best {
@@ -559,7 +558,7 @@ impl Frame {
 
 /// `plain`, laid out for speed (the module's text). Err: not a search for it, or one it met an odd price in
 fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
-    let Ask { own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, win, cap, .. } = *ask;
+    let Ask { own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, win, .. } = *ask;
     let (n, nl) = (inz.len() as i64, lc.len() as i64);
     let (total, hgt) = (n * nl, n / w);
     let (wi0, wj0, wi1, wj1) = win;
@@ -745,7 +744,7 @@ fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
         ];
         let cell = |u: u64| ((u >> 48) as i64, (u >> 24 & 0xffffff) as i64, (u & 0xffffff) as i64);
         let mask = (1i64 << TILE) - 1;
-        let mut best = cap;
+        let mut best = f64::INFINITY;
         let mut end: Option<(i64, i64, i64)> = None;
         'all: loop {
             let from_near = match (near.peek(), now.last()) {
@@ -877,14 +876,12 @@ fn quick(ask: &Ask) -> Result<Option<Vec<i64>>, ()> {
 ///
 /// `win` (i0, j0, i1, j1): the search's window, or None for the whole board. No step leaves it.
 ///
-/// `cap`: only a way that costs less is asked for. The search ends where no estimate is under it any more, and says None.
-///
 /// `room` (cells, neck, places, via neck), `tight` (near a wall, others' ground, reach in cells), `small` (the run's via's
 /// places, used by the floor's via, what it costs more): what is dear to the net (Dear, Tight), and the two sizes of via
 /// (Small). Each is a table of the board; a search reads what lies on its way.
 #[pyfunction]
 #[pyo3(signature = (own, vown, used, vused, hist, vhist, inz, lc, w, nid, h, cmin, via_cost, pf, sources, targets, txy, v_off, win=None,
-                    cap=f64::INFINITY, room=None, tight=None, small=None))]
+                    room=None, tight=None, small=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn plan_search(
     own: PyReadonlyArray1<i32>,
@@ -906,7 +903,6 @@ pub fn plan_search(
     txy: Vec<(i64, i64)>,
     v_off: Vec<i64>,
     win: Option<(i64, i64, i64, i64)>,
-    cap: f64,
     room: Option<(PyReadonlyArray1<i32>, f64, PyReadonlyArray1<i32>, f64)>,
     tight: Option<(PyReadonlyArray1<bool>, PyReadonlyArray1<i32>, f64)>,
     small: Option<(PyReadonlyArray1<i32>, PyReadonlyArray1<i32>, f64)>,
@@ -931,7 +927,6 @@ pub fn plan_search(
         targets: &targets,
         txy: &txy,
         win: win.unwrap_or((0, 0, w - 1, inz.len() as i64 / w - 1)),
-        cap,
         room: match &room {
             None => None,
             Some((cells, neck, places, via_neck)) => Some(Dear { cells: cells.as_slice()?, neck: *neck, places: places.as_slice()?, via_neck: *via_neck }),
