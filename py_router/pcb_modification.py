@@ -2005,9 +2005,11 @@ def _put_back_joints(kept, removed, vias, pads):
     track that goes on from it, is what holds the two together. (One that moves
     the two together, as the weld in add_route_to_pcb_data does, needs none.)
 
-    A chain of such pieces goes back whole, of two alike one. Where one via or
-    pad holds all the ends it joined, that is their joint, and the piece may
-    go. Moves tracks from `removed` to `kept` only; returns both."""
+    A chain of such pieces goes back, of two alike one, and none that leads
+    from a track to itself: laid along it, it joins nothing, and its end is
+    taken for a joint. Where one via or pad holds all the ends it joined, that
+    is their joint, and the piece may go. Moves tracks from `removed` to `kept`
+    only; returns both."""
     small = [r for r in removed if math.hypot(r.end_x - r.start_x, r.end_y - r.start_y)
              < max(r.width or 0.0, COINCIDENCE_TOL)]
     if not small:
@@ -2028,6 +2030,7 @@ def _put_back_joints(kept, removed, vias, pads):
         chains.union(a, b)
         links[id(r)] = r, a, b
     met = defaultdict(lambda: (set(), []))              # a chain -> the parts it touches, where
+    laid = UnionFind()                                  # what is one piece: a part and the points on it
     for r, a, b in links.values():
         for (layer, (x, y)) in (a, b):
             on = ends.get((layer, (x, y))) or {
@@ -2037,6 +2040,8 @@ def _put_back_joints(kept, removed, vias, pads):
                 parts, at = met[chains.find(a)]
                 parts |= on
                 at.append((x, y, (r.width or 0.0) / 2.0, layer))
+                for part in on:
+                    laid.union((layer, (x, y)), part)
     back = set()
     for chain, (parts, at) in met.items():
         if len(parts) > 1 and not any(
@@ -2047,7 +2052,7 @@ def _put_back_joints(kept, removed, vias, pads):
             back.add(chain)
     if not back:
         return kept, removed
-    go, laid = [], UnionFind()
+    go = []
     for r, a, b in links.values():
         if chains.find(a) in back and laid.find(a) != laid.find(b):
             laid.union(a, b)
