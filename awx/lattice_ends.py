@@ -818,49 +818,16 @@ def prepare(R, pcb, layers, rules, bus_pads, plane_nets, sign):
     if R.pb:
         R.lat.set_push(push_args(R, layers))
     R.sign = sign
-    # (the board's own tracks: a point beside one is closed on its layer, and to a via)
+    # (the board's own tracks: a point beside one is closed on its layer, and to a via, and so is a step that passes one
+    # between two points that clear it -- Array.read_tracks)
     x0, y0 = R.xy((0, 0))
     x1, y1 = R.xy((R.ni - 1, R.nj - 1))
     # (...and a via goes through EVERY copper layer: a track or a part's drawn copper on a layer the lanes do not use, or
     # a pad there, stands in its way all the same)
     all_cu = set(pcb.board_info.copper_layers or ())
-    for s in pcb.segments:
-        if s.layer not in all_cu:
-            continue
-        a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
-        if max(a[0], b[0]) < x0 - 1 or min(a[0], b[0]) > x1 + 1 or max(a[1], b[1]) < y0 - 1 or min(a[1], b[1]) > y1 + 1:
-            continue
-        for i in range(R.ni):
-            for j in range(R.nj):
-                dq = seg_dist(R.xy((i, j)), a, b) - s.width / 2
-                if s.layer in R.free and dq < trk / 2 + clr - 1e-6:
-                    R.free[s.layer].discard((i, j))
-                if dq < via / 2 + clr - 1e-6:
-                    R.site_ok.discard((i, j))
-                    R.site_nets.pop((i, j), None)
-        # (...and THE STEP BETWEEN two points that both clear it is closed where the step does not: a track off the
-        # lattice's lines -- a ball joined to its pad beneath the array by a straight track, a kept lane's diagonal --
-        # passes between two points half a pitch apart, a track's bar off each, and a lane stepping from one to the
-        # other is laid across it. Array.cut, as for a pad off the lattice. One board's field had a ball's way out
-        # laid across another net's join beneath the array: the lane failed its grade, was put back as it came and
-        # shipped open from the bus step, and three rungs of the fab ladder were tried for it)
-        if s.layer in R.cut:
-            thr_ = s.width / 2 + trk / 2 + clr - 1e-6
-            i0, i1 = R.span(0, min(a[0], b[0]) - thr_, max(a[0], b[0]) + thr_, R.m)
-            j0, j1 = R.span(1, min(a[1], b[1]) - thr_, max(a[1], b[1]) + thr_, R.m)
-            for i in range(i0, i1 + 1):
-                for j in range(j0, j1 + 1):
-                    for di, dj in ((1, 0), (0, 1), (R.m, R.m), (R.m, -R.m)):
-                        p_, q_ = (i, j), (i + di, j + dj)
-                        if not (0 <= q_[0] < R.ni and 0 <= q_[1] < R.nj) or (p_, q_) in R.cut[s.layer]:
-                            continue
-                        # (a step out of the track's own copper -- its net going on from its end -- is not measured
-                        # against it, as a ball's first step is not against its own pad)
-                        if min(seg_dist(R.xy(p_), a, b), seg_dist(R.xy(q_), a, b)) <= s.width / 2 + 1e-9:
-                            continue
-                        if seg_gap(R.xy(p_), R.xy(q_), a, b) < thr_:
-                            R.cut[s.layer].add((p_, q_))
-                            R.cut[s.layer].add((q_, p_))
+    R.read_tracks([s for s in pcb.segments if s.layer in all_cu
+                   and not (max(s.start_x, s.end_x) < x0 - 1 or min(s.start_x, s.end_x) > x1 + 1
+                            or max(s.start_y, s.end_y) < y0 - 1 or min(s.start_y, s.end_y) > y1 + 1)], rules)
     off_ = [l_ for l_ in all_cu if l_ not in R.free]
     if off_:
         for fp_ in pcb.footprints.values():

@@ -844,7 +844,9 @@ net after another and then protected, left nets of that plan with no way.
 `field_ties.lay_after`). Every pad of another part on a poured net beneath
 one of the group's parts that only a pour of its own layer joins gets a
 track and a via of its net: beneath an array that pour is cut by every via
-and lane, and by what the chain lays after. With them the step finishes its
+and lane, and by what the chain lays after. (A net poured over the faces and
+the inner layers in one zone is read by its inner layers alone,
+`without_outer_pours`.) With them the step finishes its
 PACKS (`_packs`): the other parts a lane's net has a pad on -- a
 termination pack, a pull-up. A pack's rail pads are tied by copper whatever
 layer the rail is poured on (that pour is not read), and its own stubs --

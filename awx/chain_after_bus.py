@@ -242,6 +242,7 @@ def main(argv=None):
         return a
 
     def bus_step(ch, a):
+        ch.given = pre          # (the lanes on the chain's input are the bus step's, not the user's)
         ch.decide('bus', True, f"the bus step's own board, read off it: it served {', '.join(h['served']) or 'none'}, "
                                f"whose fanouts are skipped; {len(h['nets'])} net(s) handed on protected"
                                + ar.teeth_said(h),

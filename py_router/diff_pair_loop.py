@@ -1034,6 +1034,10 @@ def route_diff_pairs(
                 ripped_route_via_positions=state.ripped_route_via_positions)
             result = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
                                                     base_obstacles, unrouted_stubs)
+            result = leave_ways_on(
+                state, pair, config, result, lambda: route_afresh(
+                    state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                ripped={i for _n, _saved, ids, _in, _pair in graze_ripped_items for i in ids or ()})
         if graze_ripped_items:
             clean = (result and not result.get('failed')
                      and not result.get('probe_blocked') and not result.get('connector_graze'))
@@ -1159,6 +1163,11 @@ def route_diff_pairs(
             # Retry the route
             result = route_diff_pair_with_obstacles(pcb_data, pair, config, retry_obstacles, base_obstacles,
                                                      unrouted_stubs)
+            if result and not result.get('failed') and not result.get('probe_blocked'):
+                result = leave_ways_on(
+                    state, pair, config, result, lambda: route_afresh(
+                        state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                    ripped={i for _b, _saved, ids, _in in probe_ripped_items for i in ids or ()})
 
             # If retry succeeded, queue ALL ripped nets for re-routing
             if result and not result.get('failed') and not result.get('probe_blocked'):
@@ -1548,8 +1557,11 @@ def route_diff_pairs(
                                 retry_result, pair, pcb_data, config, retry_obstacles, base_obstacles,
                                 routed_net_ids, remaining_net_ids, all_unrouted_net_ids,
                                 gnd_net_id, track_proximity_cache, layer_map)
-                            retry_result = leave_ways_on(state, pair, config, retry_result, lambda: route_afresh(
-                                state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
+                            retry_result = leave_ways_on(
+                                state, pair, config, retry_result, lambda: route_afresh(
+                                    state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                                ripped={i for _n, _saved, ids, _in in ripped_items for i in ids or ()})
+                        if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
                             # Calculate actual routed length from segments (includes connectors and via barrels)
                             new_segments = retry_result.get('new_segments', [])
                             new_vias = retry_result.get('new_vias', [])
