@@ -3140,7 +3140,21 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    poured before with them, nothing else touched (`--max-ripup 0`). The board is
    kept where neither its open nets nor its violations grow. It takes more vias
    than tracks did, as a designer's supplies do.
-8. **The switch nodes** (`autoroute.patch_switch_nodes`, `switch_patches.py`): the
+8. **The stairs taken out** (`autoroute.pull_straight`, `pull_straight.py`): a lane
+   that goes along and aside is drawn in small steps wherever others lie beside
+   it, for it was laid in the room there was and stepped where its neighbour
+   stepped. A straight run and a diagonal are as long, and with every net laid
+   none needs the room any more. The route step's smoothing asks the tracks that
+   step laid, each once; this step asks every signal track, the bus step's lanes
+   among them, again and again until none moves: the outermost lane of a bus has
+   room first, then the next. A way changes for one that is shorter, or as long
+   with fewer corners, clear of all that the router keeps clear of, and never
+   where it would part a pour from a pad of its net. Vias and joints stay, and so
+   does the copper whose shape was asked for: tracks of the board the run was
+   given (`--given`), pairs, matched groups, nets of a declared impedance, nets
+   that keep to a length or skew rule of the board now, nets with a pour. The
+   board is kept where neither its open nets nor its violations grow.
+9. **The switch nodes** (`autoroute.patch_switch_nodes`, `switch_patches.py`): the
    net between a converter and its coil carries the converter's whole current
    and no supply's name. The board has to prove a net to be one
    (`placement.emc_roles.power_switch_nodes`): the chip calls the pin SW, LX, PH
@@ -3162,11 +3176,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    is parted from a pad by it, or left hanging on a thread (read on KiCad's fill of
    the board: without KiCad, no vias). The run names each patch, and each node left
    with the reason.
-9. **The finishing step**, on the board to ship: `route.py --rails-only` draws
+10. **The finishing step**, on the board to ship: `route.py --rails-only` draws
    the power tracks as wide as they fit, and those of the switch nodes and of the
    nets behind their coils, named to it (`--power-nets`). Its grade is on the patches too: where
    the board with both grades worse, the step runs again without them.
-10. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
+11. **Ground on the other layers** (`autoroute.pour_ground`, `pour_last.py`): a
    pour of the ground net on every copper layer that has none, the size of the
    board, beneath the pours there. A pour that stands while a board is routed is
    filled again by every step that asks what it joins; laid when the last track
@@ -3179,6 +3193,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    radio module without a rule area from any other part's free end: draw one
    there. A board poured already
    (`--finish`) keeps its pours as they are.
+
+The bus step locks its lanes, so that no step after it moves them. The board that
+ships has those locks taken off again (`autoroute.unlock_lanes`); a track, via or
+part that was locked on the board the run was given stays locked.
 
 A step that fails is skipped and the chain continues from the last good board.
 
