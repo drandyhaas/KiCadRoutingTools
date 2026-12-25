@@ -431,7 +431,8 @@ def _kicad_grade(pcb, clearance, baseline=None):
     is reported as kicad_preexisting."""
     _none = {"kicad_drc": None, "kicad_only": None, "checkdrc_only": None,
              "kicad_connection_width": None, "checkdrc_reconciled": None,
-             "checkdrc_preexisting": None}
+             "checkdrc_preexisting": None, "drc_keepout": None,
+             "left_out": None}
     try:
         sys.path.insert(0, str(REPO / "tests" / "stress"))
         from kicad_drc_compare import KICAD_CLI, compare_board_data
@@ -459,7 +460,21 @@ def _kicad_grade(pcb, clearance, baseline=None):
                 "checkdrc_intentional_edge": data.get("checkdrc_intentional_edge", 0),
                 # #406 min copper web (KiCad-only class; None = not graded).
                 "kicad_connection_width": data.get("kicad_connection_width"),
-                "connection_width_min": data.get("connection_width_min")}
+                "connection_width_min": data.get("connection_width_min"),
+                # The part of drc_real that is copper where the board allows
+                # none, and what the board has beside the counted rows: a kind
+                # the comparison sets aside is in the row, or an arm's 0 hides
+                # it (one arm after another shipped a track through a part's
+                # no-tracks area at drc_real 0).
+                "drc_keepout": (data.get("keepout") or {}).get("check_drc"),
+                "left_out": {
+                    "kicad": data.get("kicad_unclassified_new") or {},
+                    "check_drc": data.get("checkdrc_left_out") or {},
+                    "fingers": (data.get("keepout") or {}).get("fingers", 0),
+                    "courtyards_overlap": data.get("courtyards_new", 0),
+                    "starved_thermal": data.get("kicad_starved_thermal", 0),
+                    "track_dangling": data.get("kicad_track_dangling", 0),
+                    "kicad_capped": data.get("kicad_capped") or []}}
     except Exception:
         return _none
 
@@ -509,12 +524,17 @@ def grade(pcb, clearance, baseline=None):
     os.close(_fd)
     drc_args += ["--json", _drc_json]
     drc = subprocess.run(drc_args, capture_output=True, text=True)
-    _vip = 0
+    _vip = _aside = 0
     try:
         with open(_drc_json, encoding='utf-8') as _fh:
-            _vip = int((json.load(_fh).get('by_type') or {}).get('via-in-paste', 0))
+            _by = json.load(_fh).get('by_type') or {}
+        _vip = int(_by.get('via-in-paste', 0))
+        # ...and the size and length rows, as the kicad core does
+        sys.path.insert(0, str(REPO / "tests" / "stress"))
+        from kicad_drc_compare import CD_LENGTH_TYPES, CD_SIZE_TYPES
+        _aside = sum(int(_by.get(t, 0)) for t in CD_SIZE_TYPES | CD_LENGTH_TYPES)
     except Exception:
-        _vip = 0
+        _vip = _aside = 0
     finally:
         try:
             os.remove(_drc_json)
@@ -565,7 +585,7 @@ def grade(pcb, clearance, baseline=None):
     if recon is not None:
         out["drc_real"] = recon
     elif out["drc"] is not None:
-        out["drc_real"] = max(0, out["drc"] - cie - _vip)
+        out["drc_real"] = max(0, out["drc"] - cie - _vip - _aside)
     else:
         out["drc_real"] = None
     return out
