@@ -56,7 +56,7 @@ SPOKE_REACH = 1.0
 #: mm the pour stays from a contact finger, sideways the finger beside it: the gaps between two are closed
 FINGER_RIM = 0.5
 
-#: mm a drawing of the mask is grown by to reach the pads it opens
+#: mm a pour stays from what is drawn in the mask with another net's copper in it
 MASK_PAD_RIM = 0.05
 
 #: Cut-outs nearer than this (mm) are one: the ground between two balls of an array joins nothing on a finished board
@@ -216,12 +216,17 @@ def bared_drawings(pcb, layer):
     from shapely import STRtree
     from shapely.geometry import LineString, Point, Polygon
     from geometry_utils import via_on_layer
-    from mask_artwork import board_mask_artwork
+    from mask_artwork import extract_mask_artwork
     from paste_apertures import pad_on_copper_side
     from route_planes import _pad_copper_shape, _shape_geom
-    # (each comes with the pads it opens cut out of it: closed again)
-    drawn = [Polygon(Polygon(a['polygon'], a['holes']).buffer(MASK_PAD_RIM, join_style=2).exterior)
-             for a in board_mask_artwork(pcb) if layer in a['layers']]
+    path = getattr(pcb, 'source_path', '') or ''
+    if not os.path.isfile(path):
+        return []
+    # (as it is drawn: what a router keeps out of, board_mask_artwork, has the pads it opens cut out of it, and half a mm
+    # round them, where a pour has its clearance and no more)
+    with open(path, encoding='utf-8') as f:
+        drawn = [Polygon(a['polygon'], a['holes']).buffer(MASK_PAD_RIM, join_style=2)
+                 for a in extract_mask_artwork(f.read()) if layer in a['layers']]
     if not drawn:
         return []
     copper = [(i, _shape_geom(*_pad_copper_shape(p))) for i, ps in pcb.pads_by_net.items() for p in ps if pad_on_copper_side(p, layer)]

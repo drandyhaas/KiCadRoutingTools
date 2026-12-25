@@ -6,13 +6,14 @@
 The board: 40 x 30 mm, four copper layers. GND is poured on the first inner layer, R on the second, both at fill priority
 0; two vias of GND, a track of S. Pads of one net each: A opens 0.205 in the solder mask past its copper, F 0.5, C 0.202
 with a clearance of 0.2 of its own, G (GND's own) 0.5. T, a plated pad of GND, asks for spokes. A milled slot without
-copper. Two blocks drawn in the mask of the front, one over S's track, one over nothing.
+copper. Three blocks drawn in the mask of the front, one over S's track, one 0.3 mm round S's pad S2, one over nothing.
 
 1. ground on the front, the second inner layer and the back, none on the first, which has it;
 2. beneath every pour: R's and GND's old ones raised by one, the new at 0; GND's clearance, width and connection;
 3. a cut-out is never less than the openings it is for, those of a slanted row of round pads (ROW) run together too;
    the front keeps 0.205 mm, the others the 0.2 of GND's pour; it is cut out round F's and C's openings, not round G's,
-   and under the block that bares S, not under the other;
+   and under the blocks that bare S -- the one round its pad as it is drawn, not as a router keeps out of it --, not under
+   the last;
    every new pour is cut out round the slot and T;
 4. apart from those priorities and the new zones the file is as it was, every byte;
 5. asked again, it adds nothing;
@@ -112,10 +113,10 @@ def main():
                 ' (effects (font (size 0.5 0.5) (thickness 0.08))))\n'
                 '\t\t(pad "" np_thru_hole oval (at 0 0) (size 1 3) (drill oval 1 3) (layers "*.Cu" "*.Mask")'
                 ' (uuid "00000000-0000-4000-8000-000000000003"))\n\t)\n')
-        block = lambda n, x, y: (f'\t(gr_rect (start {x} {y}) (end {x + 2} {y + 2}) (stroke (width 0) (type solid)) (fill yes)'  # noqa: E731
+        block = lambda n, x, y, d=2: (f'\t(gr_rect (start {x} {y}) (end {x + d} {y + d}) (stroke (width 0) (type solid)) (fill yes)'  # noqa: E731
                                  f' (layer "F.Mask") (uuid "00000000-0000-4000-8000-00000000001{n}"))\n')
         end = t.rindex(')')
-        t = t[:end] + slot + block(1, 14, 9) + block(2, 23, 24) + t[end:]
+        t = t[:end] + slot + block(1, 14, 9) + block(2, 23, 24) + block(3, 19.4, 9.4, 1.2) + t[end:]
         open(b, 'w', encoding='utf-8').write(t)
         pcb = pour(b, out)
         new = {z.layer: z for z in pcb.zones if z.net_name == 'GND' and not z.priority}
@@ -129,7 +130,8 @@ def main():
         at = lambda l, x, y, r=0.0: any(h.contains(Point(x, y).buffer(r) if r else Point(x, y)) for h in cut[l])  # noqa: E731
         check('3. the clearance of the front, and its cut-outs',
               {l: z.clearance for l, z in new.items()} == {'F.Cu': 0.205, 'In2.Cu': 0.2, 'B.Cu': 0.2}
-              and [len(cut[l]) for l in ('F.Cu', 'In2.Cu', 'B.Cu')] == [6, 2, 3] and at('F.Cu', 15, 10, 1) and not at('F.Cu', 24, 25)
+              and [len(cut[l]) for l in ('F.Cu', 'In2.Cu', 'B.Cu')] == [7, 2, 3] and at('F.Cu', 15, 10, 1) and not at('F.Cu', 24, 25)
+              and at('F.Cu', 20, 10, 0.6) and not at('F.Cu', 20, 10.7)
               and at('F.Cu', 30, 15, 0.8) and at('F.Cu', 30, 25, 0.5)
               and all(any(h.covers(Point(x, y).buffer(0.41 / 2 + 0.3, 64)) for h in cut[l]) for _r, x, y in ROW for l in ('F.Cu', 'B.Cu'))
               and not at('F.Cu', 5, 5) and not at('F.Cu', 30, 5) and all(at(l, 15, 20, 0.6) and at(l, 15, 21) and at(l, 35, 27, 1.2) for l in cut),
