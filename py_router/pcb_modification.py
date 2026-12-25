@@ -5448,8 +5448,31 @@ def make_model_fill_anchor(pcb_data, net_id, fallback=None):
     return _anchor
 
 
+def _open_hidden_gaps(keep_segs, keep_vias, whole, net_id, pcb_data):
+    """Take out of `keep_segs`, what a partial restore keeps of the tracks
+    `whole`, a neighbour of each piece left out that was shorter than the track
+    is wide: the round caps of the two it joined still overlap, so the net
+    grades joined there, no later pass closes the gap, and the board ships two
+    tracks that touch by a few um. A gap that is one is seen and closed.
+    Returns the number taken out."""
+    pads = pcb_data.pads_by_net.get(net_id, [])
+    kept = {id(x) for x in (*keep_segs, *keep_vias, *whole)}
+    laid = [s for s in pcb_data.segments if s.net_id == net_id and id(s) not in kept]
+    vias = [v for v in pcb_data.vias if v.net_id == net_id and id(v) not in kept] + keep_vias
+    before, out = _soft_joint_pairs(laid + list(whole), vias, pads), 0
+    while True:
+        ends = {end for pair in _soft_joint_pairs(laid + keep_segs, vias, pads) - before for end in pair}
+        beside = [s for s in keep_segs if (s.layer, _rk3(s.start_x, s.start_y)) in ends
+                  or (s.layer, _rk3(s.end_x, s.end_y)) in ends]
+        if not beside:
+            return out
+        short = min(beside, key=lambda s: math.hypot(s.end_x - s.start_x, s.end_y - s.start_y))
+        keep_segs[:] = [s for s in keep_segs if s is not short]
+        out += 1
+
+
 def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
-                               eps=1e-3):
+                               eps=1e-3, whole=()):
     """Connectivity-filter a partial-restore keep-set (the XTAL_O debris
     class): the collision filter drops restored pieces one by one and can
     orphan the survivors -- the dropped pieces were their only bridges to
@@ -5463,10 +5486,15 @@ def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
     transitively through other kept pieces. Contact tests are GENEROUS
     (cap reach + circumscribed pad circle): over-keeping is harmless (the
     oracle debris pass backstops), over-dropping would delete live copper.
-    Mutates both lists in place; returns the number of orphans dropped."""
+    Mutates both lists in place; returns the number of orphans dropped.
+
+    `whole`: the route's tracks before the collision filter. Where a short one
+    was refused, the gap it leaves is made one first (_open_hidden_gaps)."""
     import math as _m
     if not keep_segs and not keep_vias:
         return 0
+    opened = (_open_hidden_gaps(keep_segs, keep_vias, whole, net_id, pcb_data)
+              if len(whole) > len(keep_segs) else 0)
     n_s = len(keep_segs)
     n_v = len(keep_vias)
     parent = list(range(n_s + n_v + 1))
@@ -5556,7 +5584,7 @@ def drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
     if dropped:
         keep_segs[:] = ok_s
         keep_vias[:] = ok_v
-    return dropped
+    return dropped + opened
 
 
 def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
@@ -9726,6 +9754,13 @@ def swap_pad_nets_in_pcb_data(pcb_data: PCBData, pad_a, pad_b) -> None:
             new_net_obj.pads.append(pad)
 
 
+def copper_geometry(o) -> tuple:
+    """Where a segment or via sits, as the restore tests measure it."""
+    if hasattr(o, 'start_x'):
+        return (o.start_x, o.start_y, o.end_x, o.end_y, o.width, o.layer, o.net_id)
+    return (o.x, o.y, o.size, o.drill, tuple(o.layers or ()), o.net_id)
+
+
 def bump_copper_epoch(pcb_data) -> None:
     """Mark pcb_data's copper as changed.
 
@@ -9960,12 +9995,14 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
         if id(seg) in _have_s:
             continue
         _have_s.add(id(seg))
+        seg._laid = pcb_data._copper_epoch, copper_geometry(seg)    # rip_up_reroute.pair_stood_so
         pcb_data.segments.append(seg)
     _have_v = {id(v) for v in pcb_data.vias}
     for via in result.get('new_vias') or ():
         if id(via) in _have_v:
             continue
         _have_v.add(id(via))
+        via._laid = pcb_data._copper_epoch, copper_geometry(via)
         pcb_data.vias.append(via)
     # Update result so output file also gets cleaned segments
     result['new_segments'] = cleaned_segments
@@ -10194,6 +10231,7 @@ def remove_route_from_pcb_data(pcb_data: PCBData, result: dict) -> None:
         for seg in pcb_data.segments:
             if id(seg) in remove_ids:
                 found_ids.add(id(seg))
+                seg._ripped = pcb_data._copper_epoch, copper_geometry(seg)  # rip_up_reroute.pair_stood_so
             else:
                 kept.append(seg)
         missing = [s for s in segments_to_remove if id(s) not in found_ids]
@@ -10220,6 +10258,7 @@ def remove_route_from_pcb_data(pcb_data: PCBData, result: dict) -> None:
         for via in pcb_data.vias:
             if id(via) in remove_via_ids:
                 found_via_ids.add(id(via))
+                via._ripped = pcb_data._copper_epoch, copper_geometry(via)
             else:
                 kept_vias.append(via)
         missing_vias = [v for v in vias_to_remove if id(v) not in found_via_ids]
