@@ -3165,11 +3165,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    among them, again and again until none moves: the outermost lane of a bus has
    room first, then the next. A way changes for one that is shorter, or as long
    with fewer corners, clear of all that the router keeps clear of, and never
-   where it would part a pour from a pad of its net. Vias and joints stay, and so
-   does the copper whose shape was asked for: tracks of the board the run was
-   given (`--given`), pairs, matched groups, nets of a declared impedance, nets
-   that keep to a length or skew rule of the board now, nets with a pour. The
-   board is kept where neither its open nets nor its violations grow.
+   where it would part a pour from a pad of its net. The two tracks of a pair are
+   pulled together where they run side by side, both or neither, at the gap they
+   have. Vias and joints stay, and so does the copper whose shape was asked for:
+   tracks of the board the run was given (`--given`), matched groups, nets of a
+   declared impedance, nets that keep to a length or skew rule of the board now,
+   nets with a pour. The board is kept where neither its open nets nor its
+   violations grow.
 9. **The switch nodes** (`autoroute.patch_switch_nodes`, `switch_patches.py`): the
    net between a converter and its coil carries the converter's whole current
    and no supply's name. The board has to prove a net to be one
