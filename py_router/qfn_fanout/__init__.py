@@ -703,7 +703,9 @@ def copper_tips(pcb_data, segments, tol=1e-4):
     """THE TIPS of the tracks `segments` (Segments laid on `pcb_data`): each
     end that no other copper of its net meets on its layer -- no other
     track's end or run, no via of the net on that layer, no pad of the net
-    there. The route after takes the net on from each such end, and an end
+    there that the track's copper reaches (a stub that ends on the rounded
+    corner of its net's pad is joined to it, its end point a hair outside).
+    The route after takes the net on from each such end, and an end
     off its grid it reaches only by a connector from the grid point beside
     it. [(segment, (x, y))], a zero-length track none. Read off the copper
     itself, whatever laid it -- the fan-out method's own report aside."""
@@ -735,7 +737,8 @@ def copper_tips(pcb_data, segments, tol=1e-4):
         if any(via_on_layer(v, s.layer) and math.hypot(v.x - x, v.y - y) <= v.size / 2 + tol
                for v in vias[s.net_id]):
             return True
-        return any(pad_on_layer(p, s.layer) and _point_in_pad(x, y, p, tol) for p in pads[s.net_id])
+        reach = max(s.width / 2 - 1e-6, tol)
+        return any(pad_on_layer(p, s.layer) and _point_in_pad(x, y, p, reach) for p in pads[s.net_id])
     out = []
     for s in segments:
         if math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) < tol:
