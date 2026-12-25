@@ -1269,16 +1269,7 @@ def island_reach(f, sa, sb, oa, ob, under=frozenset()):
 
 def static_sides(sol):
     out = []
-    boxes = {}
-    for f in FR:
-        sp = FR[f]['sp']
-        bl = []
-        for st_ in STATIC:
-            (x0, y0, x1, y1, Ls, lab) = st_[:6]
-            own = st_[6] if len(st_) > 6 else None
-            so = [sp.project_pt(p) for p in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))]
-            bl.append((min(q[0] for q in so), max(q[0] for q in so), min(q[1] for q in so), max(q[1] for q in so), Ls, lab, own))
-        boxes[f] = bl
+    boxes = {f: [(*box_, st_[4], st_[5], st_[6] if len(st_) > 6 else None) for box_, st_ in zip(FR[f]['sp'].boxes(STATIC), STATIC)] for f in FR}
     # ONE SIDE ON THE BOARD: a part both a trunk and a ring see (one at the destination's corner, where the trunk hands
     # its lanes to the ring) is decided in its HOME frame -- the one that sees it whole, its box not cut at the frame's
     # ends, nearest its spine -- and carried into every other frame by a point on that side. Each frame's offset runs
@@ -1299,13 +1290,7 @@ def static_sides(sol):
         """the side of island ii that a lane's own fixed end (column kt_, offset ot_ in frame f) holds the lane to, or
         None (corridor.end_side: an end inside the island's box, between its pads, by the pads on its own column)"""
         return _cor.end_side(FR[f]['sp'], kt_ * G, ot_, boxes[f][ii][:4], RECTS[ii], g, WIN)
-    vboxes = {}
-    for f in FR:
-        sp = FR[f]['sp']
-        vboxes[f] = []
-        for (x0, y0, x1, y1, Ls, lab, own) in VSTUB:
-            so = [sp.project_pt(p) for p in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))]
-            vboxes[f].append((min(q[0] for q in so), max(q[0] for q in so), min(q[1] for q in so), max(q[1] for q in so), Ls, lab, own))
+    vboxes = {f: [(*box_, *v_[4:]) for box_, v_ in zip(FR[f]['sp'].boxes(VSTUB), VSTUB)] for f in FR}
     ROOMLESS.clear()
     need = 2 * LANE_ST + TW                      # one lane's centre with its clearance each side
     # (each LAYER of an island its own: a lane on a layer a GROUP's part leaves open passes under that part, and the
@@ -1520,30 +1505,20 @@ def static_sides(sol):
             used += (LANE_ST + hw[n]) if prev_ is None else (P_MIN + hw[prev_] + hw[n])
             prev_ = n
         return used + (LANE_ST + hw[ls[-1]] if ls else 0.0)
+    meets = collections.defaultdict(list)           # (frame, island): the lanes that meet it
+    for (f_, n, ii) in mean_o:
+        meets[(f_, ii)].append(n)
+
+    def measured(box_, who_, across):
+        """[(a, b, the gap between them)] of corridor.gap_pairs, measured ON THE BOARD between their copper: the frame's boxes are the pads'
+        boxes taken along its own slanted axes, larger than the copper (K41's C4 / R4+R5: 0.292 in the frame, 0.400 on the board -- one
+        lane's room, refused; and two vias 0.67 mm apart, no lane's room, whose boxes overlapped by 0.004)"""
+        shapes_ = [(a, b, board_shape(a), board_shape(b)) for a, b in _cor.gap_pairs(box_, who_, WIN, across)]
+        return [(a, b, shape_gap(pa_b, pb_b)) for a, b, pa_b, pb_b in shapes_ if pa_b and pb_b]
     for f, bl in boxes.items():
         for Ly in range(NL):
-            idx = [ii for ii in range(len(bl)) if (f, ii, Ly) in SPLITS]
-            gaps = []
-            for a in idx:
-                for b in idx:
-                    lo_s, hi_s = max(bl[a][0], bl[b][0]), min(bl[a][1], bl[b][1])
-                    gap = bl[b][2] - bl[a][3]
-                    # (b above a by their middles: two discs side by side across the lanes, slanted to the frame, have
-                    # boxes that overlap along its offset where the copper leaves a gap -- the board measures it below.
-                    # Read by the boxes alone, two vias 0.67 mm apart, no lane's room, overlapped by 0.004 and were
-                    # never measured, and a lane on each of two layers was sent between them)
-                    if a == b or hi_s <= lo_s or (bl[b][2] + bl[b][3]) <= (bl[a][2] + bl[a][3]) or gap >= WIN:
-                        continue
-                    if any(c not in (a, b) and bl[c][0] < hi_s and bl[c][1] > lo_s and bl[c][2] >= bl[a][3] - 1e-9
-                           and bl[c][3] <= bl[b][2] + 1e-9 for c in idx):
-                        continue
-                    # two PARTS' gap, measured on the board between their pads: the frame's boxes are the pads' boxes
-                    # taken along its own slanted axes, larger than the copper (K41's C4 / R4+R5: 0.292 in the frame,
-                    # 0.400 on the board -- one lane's room, refused)
-                    pa_b, pb_b = board_shape(a), board_shape(b)
-                    if not pa_b or not pb_b:
-                        continue
-                    gaps.append((a, b, shape_gap(pa_b, pb_b)))
+            box_ = {ii: bl[ii][:4] for ii in range(len(bl)) if (f, ii, Ly) in SPLITS}
+            gaps = measured(box_, {ii: SPLITS[(f, ii, Ly)][0] for ii in box_}, across=True)
             pushed = set()
             for _it in range(50):                        # (each lane crosses each island once at most)
                 moved = False
@@ -1584,21 +1559,7 @@ def static_sides(sol):
             # a row of another bus's vias along a header's berths, two gaps of one lane's room each (0.40 and 0.375 mm
             # between their rings), took two lanes crossing in each every round, the audit found two short of a via,
             # the loop stopped, and the lane the snap could not lay shipped open
-            along = []
-            for a in idx:
-                for b in idx:
-                    if a == b or bl[b][0] <= bl[a][1] or bl[b][0] - bl[a][1] >= WIN:
-                        continue
-                    lo_o, hi_o = max(bl[a][2], bl[b][2]), min(bl[a][3], bl[b][3])
-                    if hi_o <= lo_o:
-                        continue
-                    if any(c not in (a, b) and bl[c][0] >= bl[a][1] - 1e-9 and bl[c][1] <= bl[b][0] + 1e-9
-                           and bl[c][2] < hi_o and bl[c][3] > lo_o for c in idx):
-                        continue
-                    pa_b, pb_b = board_shape(a), board_shape(b)
-                    if not pa_b or not pb_b:
-                        continue
-                    along.append((a, b, shape_gap(pa_b, pb_b)))
+            along = measured(box_, {ii: meets.get((f, ii), ()) for ii in box_}, across=False)
             if not along:
                 continue
 
@@ -1651,16 +1612,22 @@ def static_sides(sol):
     # lane's first pass is on across the row's middle
     for f, bl in boxes.items():
         sv_ = [ii for ii in range(len(bl)) if STATIC[ii][5].startswith(('svia ', 'strk ')) and bl[ii][1] >= 0]
+        isv_, met_, by_ = set(sv_), collections.defaultdict(dict), collections.defaultdict(set)
+        for (f_, n, ii) in mean_o:
+            on_ = set(layers_at(n, lay_u(f, n, FR[f]['u']((bl[ii][0] + bl[ii][1]) / 2)))) if f_ == f and ii in isv_ else set()
+            if on_ & set(bl[ii][4]):
+                met_[n][ii] = on_
+                by_[ii].add(n)
         near_ = collections.defaultdict(list)
-        # (in order along the frame, each against those within WIN after it: every pair within WIN, as all pairs
-        # tested, at a field's thousands of track pieces)
-        sv_s = sorted(sv_, key=lambda ii: bl[ii][0])
+        # (in order along the frame, each against those within WIN after it -- of those a lane meets, two that one lane meets both: a row is
+        # read of the vias and tracks each lane meets, and a field's track pieces are thousands)
+        sv_s = sorted((ii for ii in sv_ if ii in by_), key=lambda ii: bl[ii][0])
         for i_a, a in enumerate(sv_s):
             for b in sv_s[i_a + 1:]:
                 if bl[b][0] - bl[a][0] > WIN:
                     break
                 both_ = set(bl[a][4]) & set(bl[b][4])
-                if both_ and shape_gap(board_shape(a), board_shape(b)) < 2 * LANE_ST:
+                if both_ and not by_[a].isdisjoint(by_[b]) and shape_gap(board_shape(a), board_shape(b)) < 2 * LANE_ST:
                     near_[a].append((b, both_))
                     near_[b].append((a, both_))
 
@@ -1679,11 +1646,6 @@ def static_sides(sol):
                         far[-1], far[1] = max(far[-1], o_ - lo_), max(far[1], hi_ - o_)
             return far
 
-        isv_, met_ = set(sv_), collections.defaultdict(dict)
-        for (f_, n, ii) in mean_o:
-            on_ = set(layers_at(n, lay_u(f, n, FR[f]['u']((bl[ii][0] + bl[ii][1]) / 2)))) if f_ == f and ii in isv_ else set()
-            if on_ & set(bl[ii][4]):
-                met_[n][ii] = on_
         for n in sorted(met_):
             # (the row as THIS lane meets it: the members it passes on a layer of its own, joined through those alone. A row
             # joins a track's pieces on two layers through its via -- an earlier bus's lane along the array's face on F.Cu,
@@ -1746,7 +1708,8 @@ def static_sides(sol):
         s_ = k * G
         lay = layers_at(n, lay_u(f, n, FR[f]['u'](s_)))
         at_end = (k - v['k0'] < 2 and v['o0'] is not None) or (v['k1'] - k < 2 and v['o1'] is not None)
-        for ii, (sa, sb, oa, ob, Ls, lab, own) in enumerate(boxes[f]):
+        for ii in by_col[f].get(k, ()):
+            (sa, sb, oa, ob, Ls, lab, own) = boxes[f][ii]
             g = LANE_ST + hw[n]
             if (own == n or oa - WIN > o_ or o_ > ob + WIN or not (Ls & lay) or not (sa - g <= s_ <= sb + g)
                     or (at_end and not lab.startswith(('end ', 'stub ', 'svia ')))):
