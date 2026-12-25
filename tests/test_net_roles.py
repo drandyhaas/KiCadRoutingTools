@@ -8,12 +8,12 @@ capacitor to ground. A supply only the second knew and could not pour lay in tra
    a leg of a differential pair.
 2. By its parts, from SUPPLY_PADS pads on: a capacitor to ground alone is none (a reset, a button); with a supply pin by
    its type or its function, with three more capacitors, with one more and no signal pin, behind a bead, or with the pads
-   of a pour it is one. A coil to ground tells nothing. A given name that says enable is refused, a name KiCad makes of a
-   pin is not.
+   of a pour it is one. On fewer pads what brings its current and what takes it tell (test_small_supplies.py). A coil to
+   ground tells nothing. A given name that says enable is refused, a name KiCad makes of a pin is not.
 3. The pads of a pour go by the board's layers; below ten of them three have to stand on one part.
 4. One answer: the plan's power nets, the supplies' step and power_net_evidence hold the supplies and no reference.
 5. The run's last lines: a supply in tracks narrower than asked of it is named with its millimetres; not one with a pour,
-   not one drawn wide, not a neck at a pad; a net of three pads by its name alone.
+   not one drawn wide, not a neck at a pad.
 6. Where no net is NAMED a ground, the ground pins of the parts tell it: the net the most parts have theirs on, two at
    least; a name on one pad, or on a pin left open, names none. The plan pours it, and a capacitor to it tells a supply.
 7. A net called V_{IN}, as KiCad writes a subscript, reaches the step it is named to under its own name.
@@ -109,8 +109,8 @@ def t_parts(tmp):
     is_ = lambda *names: all(got.get(n) == 'supply' for n in names)
     none = lambda *names: not set(names) & set(got)
     expect(none('RESET'), 'a capacitor to ground alone: none')
-    expect(is_('PIN', 'FN'), 'with a supply pin, by its type or by its function: a supply')
-    expect(none('FIVE', 'NONE'), 'not on fewer pads, not without a capacitor')
+    expect(is_('PIN', 'FN', 'FIVE'), 'with a supply pin, by its type or by its function: a supply, on five pads too')
+    expect(none('NONE'), 'not without a capacitor')
     expect(is_('CAPS', 'TWO') and none('DRIVEN'), 'four capacitors; two where no pin is a signal\'s')
     expect(is_('BEAD') and none('SHUNT'), 'behind a bead, not with a coil to ground')
     expect(none('CORE_EN') and is_('Net-(U1-EN)'), 'a given name that says enable is refused, a name made of a pin is not')
@@ -176,11 +176,11 @@ def t_last_lines(tmp):
         f.write(b.text().rstrip()[:-1] + '\n' + '\n'.join(copper) + ')')
     with contextlib.redirect_stdout(io.StringIO()):
         said = thin_supplies(parse_kicad_pcb(path), lambda _n: 0.3, path)
-    expect(list(said) == ['+5V', 'THIN'], f'{said}')
+    expect(list(said) == ['+5V', 'SMALL', 'THIN'], f'{said}')
     expect(said['THIN'] == dict(asked_mm=0.3, under_mm=9.0, length_mm=9.0, narrowest_mm=0.1), 'with its millimetres')
     with contextlib.redirect_stdout(io.StringIO()):
         end = autoroute.of_the_shipped(path, dict(grid=0.1, power_widths={'THIN': 0.1}), path)
-    expect(list(end['thin_supplies']) == ['+5V'], 'against the width the plan asks of each')
+    expect(list(end['thin_supplies']) == ['+5V', 'SMALL'], 'against the width the plan asks of each')
 
 
 def t_unnamed_ground(tmp):

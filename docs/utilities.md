@@ -3273,9 +3273,15 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
   its type or its function; three more capacitors, or one more where no pin is
   a signal's; a coil or a ferrite bead to another net; or as many pads as
   designers pour a supply from (17 on four layers, 10 on six, 6 on eight),
-  below ten of them three on one part. A net with a signal's name of its own is
-  none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad makes of a pin), nor is a leg
-  of a differential pair.
+  below ten of them three on one part. A smaller net, from 3 pads on, is one
+  when a supply's current runs through it (`small_supplies.py`): when
+  something brings it -- a coil, a bead, a fuse, a diode, a jumper, a switch, a
+  transistor, a connector, a chip's output, a resistor of one ohm at most --
+  and a chip's supply pin takes it, or two capacitors hold it and another such
+  part passes it on. A larger resistor brings none: what is behind it is a
+  filtered or measured signal, or takes next to nothing. A net with a signal's
+  name of its own is none (`CORE_EN`; `Net-(U1-EN)` is a name KiCad makes of a
+  pin), nor is a leg of a differential pair.
 - **A reference** (`VREF`), by its parts, never by its name: a divider feeds it
   (a resistor to a ground, one to a net with a capacitor, no other and no
   coil), or half its pins on chips are reference pins by their function. It
