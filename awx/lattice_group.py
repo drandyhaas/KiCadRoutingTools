@@ -406,7 +406,7 @@ def solve(cap_dir, board, out, below=False, own=()):
             said.append(f'{key_} ({net_}): the site(s) ' + ', '.join(f'({x_:.2f}, {y_:.2f})' for x_, y_ in what_)
                         + (' left to no other net\'s via' if fresh else ' ruled out already, walled all the same'))
             new.update(fresh)
-        print(f'  the field walls in {len(got) - len(ring)} pad(s) later routes must reach'
+        print(f'  the field walls in {len(got) - len(ring) - len(left)} pad(s) later routes must reach'
               + (' -- ' + '; '.join(said) if said else '')
               + (f'; it rings in or cuts {len(ring)} with vias to move: ' + ', '.join(f'{k_} ({n_})' for k_, n_, _l in ring)
                  if ring else '') + (f'; {", ".join(left)} in pieces that hold balls alone, left to the later steps to join' if left else '')

@@ -187,7 +187,7 @@ def field(w, apart=(), walls=(), full=False, loads=()):
 
 W0 = (0, 108.0, 0, 0.0)
 rc, laid, searches, text = run([field(W0, {'P@1': 1}, [cut('P@1')], True)])
-check('5. an island cut that holds balls alone: the field is not laid again, and the piece is named', laid == 0 and rc == 0 and 'round 2' not in text and 'P@1 in pieces that hold balls alone' in text,
+check('5. an island cut that holds balls alone: the field is not laid again, and the piece is named', laid == 0 and rc == 0 and 'round 2' not in text and 'walls in 0 pad(s)' in text and 'P@1 in pieces that hold balls alone' in text,
       (laid, rc, text[-300:]))
 rc, laid, searches, text = run([field(W0, {'P@1': 1, 'P@2': 1}, [cut('P@1'), cut('P@2', ((3.0, 4.0),))], True, {'P@2': ['C1.1']}), field((0, 120.0, 8, 0.0), {'P@1': 1}, [cut('P@1')])])
 check('5. ...one that takes a load off is laid again for, the other\'s lesson with it, and its loads on its balls are worth more than twelve vias and eight crossings',
