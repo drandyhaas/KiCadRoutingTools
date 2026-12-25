@@ -10,7 +10,11 @@ vias, and only narrowed the track where a pad stood in its way; and the line was
 1. A net whose start stands off the grid beside another net's pad: a line over the pad fails the route, as one over a track does,
    and so does one that at its narrowest still runs inside the pad's clearance, nearer than the start itself stands; not one that
    is as near where it starts, as the board has it, nor one inside its own pad, whatever stands beside that. A caller that reads no
-   verdict still gets the narrower track.
+   verdict still gets the narrower track. A sense pad in the corner of the current pad its footprint ties it to: the line straight
+   out of it fails no route, though it leaves the one pad where it leaves the other -- before, two such nets of a board were found
+   a way again and again, each thrown away, and shipped open --; one that runs on over the current pad fails it, and so does one
+   that is no tied pad's. A line over the mask opening round an unplated hole, where there is no copper, fails none, nor one
+   beside it; over the hole itself it does.
 2. A path whose end stands farther from its terminal than the corners of a grid square: the line between is a failure, as long as
    it lies in no pad of the net and is laid at all; the terminal on the path's last leg is none. A path that ends in the net's own
    pad is joined to that pad where it ends.
@@ -24,7 +28,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 import single_ended_routing as S                                      # noqa: E402
-from kicad_parser import BoardInfo, Net, PCBData, Pad, Segment        # noqa: E402
+from kicad_parser import BoardInfo, Footprint, Net, PCBData, Pad, Segment        # noqa: E402
 from routing_config import GridCoord, GridRouteConfig                 # noqa: E402
 
 BAD, N = [], [0]
@@ -75,6 +79,32 @@ def main():
     check('1. ...nor where the start stands as near itself', not got[1] and got[2] == 0.1, got)
     got = gate(board(pad(1, 0.0, 0.0, 0.4, 0.4), pad(2, 0.0, 0.26, 0.4, 0.1)), line((0.0, 0.18), (0.0, 0.0)), [(0.0, 0.18), (0.0, 0.0)])
     check('1. ...nor inside its own pad, whatever stands beside that', not got[1], got)
+    # (the sense pad 0.5 x 0.15 at the edge of the current pad, both ending at y = 0.075)
+    def shunt(tied):
+        two = pad(1, 0.0, 0.0, 0.5, 0.15, ref='R1', number='3'), pad(2, 0.0, -0.325, 0.95, 0.8, ref='R1', number='4')
+        pcb = board(*two)
+        pcb.footprints['R1'] = Footprint(reference='R1', footprint_name='shunt', x=0.0, y=0.0, rotation=0.0, layer='F.Cu',
+                                         pads=list(two), net_tie_groups=[['3', '4']] if tied else [])
+        return pcb
+    out, along = ((0.0, 0.0), (-0.45, 0.45)), ((0.0, 0.0), (-0.45, 0.0))
+    got = gate(shunt(True), line(*out), out)
+    check('1. a sense pad inside the current pad it is tied to: the line straight out of it fails no route', not got[1], got)
+    got = gate(shunt(True), line(*along), along)
+    check('1. ...one that runs on over the current pad does', [h[0] for h in got[1]] == [None], got)
+    got = gate(shunt(False), line(*out), out)
+    check('1. ...and so does the first, where no footprint ties the two', [h[0] for h in got[1]] == [None], got)
+    peg = lambda y: Pad(pad_number='', net_id=0, net_name='', shape='circle', global_x=0.3, global_y=y, local_x=0.0, local_y=0.0,  # noqa: E731
+                        size_x=0.6, size_y=0.6, layers=['*.Cu', '*.Mask'], drill=0.3, pad_type='np_thru_hole', component_ref='J1')
+
+    def pegged(y):
+        pcb = board()
+        pcb.pads_by_net[0] = [peg(y)]
+        pcb.footprints['J1'] = Footprint(reference='J1', footprint_name='plug', x=0.0, y=0.0, rotation=0.0, layer='F.Cu', pads=[peg(y)])
+        return pcb
+    got = [gate(pegged(y), line(start, cell), [start, cell])[1] for y in (0.28, 0.45)]
+    check('1. a line over or beside the mask opening round an unplated hole fails no route', got == [[], []], got)
+    got = gate(pegged(0.1), line(start, cell), [start, cell])
+    check('1. ...over the hole itself it does', [h[0] for h in got[1]] == [None], got)
     pcb = board()
     pcb.segments = [Segment(start_x=0.3, start_y=-1.0, end_x=0.3, end_y=1.0, width=0.1, layer='F.Cu', net_id=2)]
     got = gate(pcb, line(start, cell), [start, cell])
