@@ -698,8 +698,10 @@ def main():
             board = prep
         # ---- THE ENDS (lattice_group.solve): on the board prepared above, every bus's ends and the field round them found by one search on the parts'
         # lattices -- OUT/shared_field.kicad_pcb, OUT/group.json (each bus's plan, its frame, its cuts) -- for the lay
+        import ends_kernels
         import lane_ways
         import lattice_group as lg_
+        log(f'group ends: {ends_kernels.SAYS}')
         # (a lane the field gives no end at these sizes is the escalation's where it has a rung below them --
         # --rungs-below: NO_ROOM -- else handed on, the field laid with the rest: lattice_group.handed_on)
         rc_ = lg_.solve(cap_dir, board, out, own=own_, copies=lg_.may_fork(one_), below=any(

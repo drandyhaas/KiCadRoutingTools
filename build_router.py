@@ -264,9 +264,17 @@ def try_download_prebuilt(script_dir, rust_dir, tag):
 def build_from_source(script_dir, rust_dir):
     """Build the Rust router module locally with cargo."""
     print("Building Rust router from source...")
+    # On a Mac the library is not stripped (cargo strips a release build unless
+    # told not to). The strip tool of an older Rust -- 1.92 does it, 1.100 no
+    # longer -- begins the string table right behind the table of imported
+    # symbols, 4 bytes each; with an odd number of them that is no multiple of
+    # 8, and macOS 27 refuses to load the library ("mis-aligned LINKEDIT
+    # string pool").
+    unstripped = (['--config', 'profile.release.strip="none"']
+                  if sys.platform == 'darwin' else [])
     try:
         result = subprocess.run(
-            ['cargo', 'build', '--release'],
+            ['cargo', 'build', '--release', *unstripped],
             cwd=rust_dir,
             capture_output=False
         )

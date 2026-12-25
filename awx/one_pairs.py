@@ -15,6 +15,7 @@ import math
 
 import numpy as np
 
+import ends_kernels
 from held import Held
 from one_parties import NONE, SHUT
 
@@ -223,9 +224,15 @@ class Walk:
         return told
 
     def walked(self, shape, init, side, turns, rows):
-        """[offset][row, i, j] the least from `init` on, along `side` and round `turns` (settle)"""
+        """[offset][row, i, j] the least from `init` on, along `side` and round `turns` (settle; ends_kernels.walk_pairs: the same sums in the same order)"""
         wide = [Wide(self.wide, shape, d) for d in init]
         D = [w.at(0, 0) for w in wide]
+        if ends_kernels.walk_pairs is not None:
+            whole = np.ascontiguousarray
+            ends_kernels.walk_pairs([w.A for w in wide], self.wide, [bool(o) for o in self.ok],
+                                    [[(1 if WAYS[k][0] else 2, sum(WAYS[k]) > 0, whole(c)) for k, c in s] for s in side],
+                                    [(q, q2, (int(at[0]), int(at[1])), whole(c)) for q, q2, at, c, _p, _n in turns], SHUT)
+            return D
         runs = []
         for q in range(4):
             r = []
