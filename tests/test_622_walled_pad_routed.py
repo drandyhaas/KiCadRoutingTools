@@ -27,7 +27,10 @@ net the lay left open is.
    way is kept on the board the next round is routed on, that round leaves the board clean and stands -- and where it
    took a pad's last place for a via, one round more holds that place, as for any net. Beside a violation, or a net its
    routes left no way, the first round is the only one; a second that leaves a leg open is the last, and the first
-   stands; a round clean at once is the only one.
+   stands; a round clean at once is the only one;
+8. ...A PAIR WITH BOTH LEGS AMONG ITS NETS is asked of the pair router first, the pads' and the leftovers' nets of route.py after it: laid
+   coupled it is none of route.py's; the pair router with no way for it (as in 6 and 7), at either of its sizes, its legs are, as before; one leg
+   alone is never asked of it.
 """
 import contextlib
 import io
@@ -197,11 +200,14 @@ try:
     check('4. ...left walled in: the escalation', got[:2] == [('router', False, ['SIG']), ('escalation',)], got)
 
     # ---- 5., 6. _router_step: the pairs' legs held, and the rounds' end
-    def step(router, joins, protect=None, shuts=None, drc=0, boxed=(), then=None, takes=()):
+    pair_runs = []
+
+    def step(router, joins, protect=None, shuts=None, drc=0, boxed=(), then=None, takes=(), coupled=False):
         """_router_step on a copy of BOARD, route.py stood in: a run lays a track of each net it is asked that `joins`
         names (`then`: on a board with a way kept on it). `shuts`: the pad those tracks shut in, but where a way of its
         net is kept on the board the run was given; `drc` violations and the nets `boxed` with no way on its board;
-        `takes`: the pads whose last place for a via each round's tracks took, round by round.
+        `takes`: the pads whose last place for a via each round's tracks took, round by round; `coupled`: the pair router lays
+        the pair it is asked for, else it has no way for it (what it is asked: `pair_runs`).
         -> (its record, [(the nets a run was asked, those its board held)], the nets the last board holds)"""
         d = tempfile.mkdtemp(dir=tmp)
         lay_b = os.path.join(d, 'g.kicad_pcb')
@@ -211,8 +217,19 @@ try:
         if protect:
             persist_protected_nets(pro_path_for_board(lay_b), protect, verbose=False)
         runs = []
+        pair_runs.clear()
 
         def run(argv, env, log_path=None, **_k):
+            if os.path.basename(argv[0]) == 'route_diff.py':
+                nets_ = argv[argv.index('--nets') + 1:argv.index('--track-width')]
+                pair_runs.append((sorted(nets_), argv[argv.index('--track-width') + 1], argv[argv.index('--diff-pair-gap') + 1]))
+                if coupled:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        copy_board(argv[1], argv[2])
+                    txt = open(argv[2], encoding='utf-8').read().rstrip()
+                    open(argv[2], 'w', encoding='utf-8').write(txt[:-1] + ''.join(seg(n, 30 + NETS.index(n)) for n in nets_) + ')\n')
+                    json.dump({'routed_diff_pairs': ['DP'], 'failed_diff_pairs': []}, open(argv[argv.index('--json-out') + 1], 'w'))
+                return 0, None
             nets_ = argv[argv.index('--nets') + 1:argv.index('--no-bga-zones')]
             runs.append((sorted(nets_), dict(read_protected_nets(pro_path_for_board(argv[1])))))
             with contextlib.redirect_stdout(io.StringIO()):
@@ -229,7 +246,7 @@ try:
 
         def graded(board_, routed_, buses_, work_, log=None, tag='', field=None, router=()):
             # (the round's own run of route.py, not the pad's net asked by itself after it)
-            last = next((r_ for r_ in reversed(runs) if r_[0] != ['SIG']), runs[-1])
+            last = next((r_ for r_ in reversed(runs) if r_[0] != ['SIG']), runs[-1] if runs else ([], {}))
             return dict(open=[], drc={'n': drc}, walled={'walled': [shuts] if shuts and not kept_way(last) else []},
                         plane_balls={'off': []},
                         router=dict(open=laid_open(rb.parse_kicad_pcb_quiet(routed_), router), walled=[], drc=0))
@@ -302,6 +319,19 @@ try:
     check('7. ...a second round that leaves a leg open: the last, and the first stands',
           len(rec['rounds']) == 2 and rec['kept'] == 1 and rec['rounds'][1]['open'] == ['DP_N'],
           (rec['kept'], [r_['open'] for r_ in rec['rounds']]))
+
+    # ---- 8. a pair asked of the pair router first
+    asked_pair = [p_[0] for p_ in pair_runs]
+    check('8. the pair router asked for the pair first, at two sizes, and its legs of route.py where it has no way', asked_pair[:2] == [['DP_N', 'DP_P']] * 2
+          and len({p_[1:] for p_ in pair_runs}) == 2 and ['DP_N', 'DP_P'] in asked(runs), (pair_runs, asked(runs)))
+    rec, runs, held, said = step(row, set(), coupled=True)
+    check('8. ...laid coupled: once, and route.py asked for nothing', len(pair_runs) == 1 and runs == [] and rec['open'] == [] and len(rec['rounds']) == 1,
+          (pair_runs, runs, rec['open']))
+    check('8. ...both legs protected, and said', {'DP_P', 'DP_N'} <= set(held) and any('laid coupled by the pair router' in s_ for s_ in said), (held, said))
+    rec, runs, held, said = step(row + left, {'B1'}, coupled=True)
+    check('8. ...with a leftover beside it: route.py asked for that alone, the pair on its board', asked(runs) == [['B1']] and rec['open'] == [], (runs, rec['open']))
+    rec, runs, held, said = step([dict(row[0], nets=1, names=['DP_N'])], {'DP_N'}, coupled=True)
+    check('8. ...one leg alone: never asked of the pair router', pair_runs == [] and asked(runs) == [['DP_N']], (pair_runs, runs))
 except Exception:       # (the exit below would hide it, and the checks made so far read as all of them)
     traceback.print_exc()
     check('BROKEN TEST: it ended before its last check', False)

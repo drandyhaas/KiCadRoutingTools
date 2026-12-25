@@ -736,7 +736,10 @@ copper protected, so it rips nothing).
 the nets of its buses that end at a small part and that the lay left short
 of it -- a lane the plan could not draw into
 the part's pads -- are routed on the group's board, each net it connects
-protected. So is A SINGLE NET LEFT OPEN BETWEEN TWO BALL ARRAYS: route.py
+protected; a pair with both legs among them by the chain's pair router first
+(`pair_router.py`, `tests/test_622_pair_left_open.py`), at the width and the
+gap the lanes give a pair, and its legs by route.py only where that has no way.
+So is A SINGLE NET LEFT OPEN BETWEEN TWO BALL ARRAYS: route.py
 lays it on the group's board as it stands, every lane laid held, and where
 it cannot complete at the sizes asked it narrows that net alone -- a smaller
 via, a narrower neck at the one place that needs it -- while the rest of the
@@ -756,7 +759,8 @@ is kept where it grades clean but for them), and then those nets routed by
 the router's rounds on the tied board, none of which lays the group again:
 a pad its routes shut in keeps its way for the round after. With both legs
 of a pair among the nets a round follows only one that joined every net and
-broke no rule (`rounds_go_on`): route.py lays a pair as two nets, and what
+broke no rule (`rounds_go_on`): where the pair router had no way for it
+route.py lays a pair as two nets, and what
 joins them against odds takes them apart, where the rung lays them side by
 side (`tests/test_622_walled_pad_routed.py` 6, 7). The board stands only
 where it then grades clean by the step's own grade (nets open, violations,
@@ -2774,7 +2778,8 @@ the last two (exit 4), and the ends are repaired where they stand.
 
 **The repair** (`repair_ends`): the round mends what one lane's copper
 can, on its own bench, and runs the loop again from its solve
-(`whole_route.repaired`: a loop stopped at crowded ends alone). Each
+(`whole_route.repaired`: a loop stopped at crowded ends alone), the other
+buses' lanes as that loop's last round read them (`as_read`). Each
 STATIC finding the stop named is read off the stopping round's audit, the
 copper it names found there:
 
@@ -2782,7 +2787,9 @@ copper it names found there:
   the lane (`ends_nudge.py --via-at`), its own tracks counted on the lane's
   layer alone, and never out of a pad of its net it stands in;
 - a bus lane's own unlocked via or stub track, at the teeth: nudged clear,
-  0.25 mm at most (another net's via, 0.5 mm) (`ends_nudge.py`);
+  0.25 mm at most (another net's via, 0.5 mm) (`ends_nudge.py`), what ends at
+  it drawn to its new place by a diagonal run and a straight one, and a via of
+  no bus's net taken over by the merge with its tracks;
 - anything else right past a tooth -- another net's track or pad, a locked
   via: the lane's ball escaped again (`ends_reescape.py`), on the same face
   within a millimetre of the old tooth, where the solve's order still holds.
@@ -3355,6 +3362,7 @@ With nothing supplied, as on the benches:
 | `cp_seed.py` | the bus step's seed: every CP-SAT solve under one (`BUS_SEED`, else CP-SAT's default) -- the same board and seed the same plan; a deterministic hinted search of several workers stopped at a proof made while loading the model, where CP-SAT 9.15 aborts the process (it answers INFEASIBLE; `tests/test_622_cp_seed_loading_stop.py`); `solve_apart`, a solve in a process of its own |
 | `whole_frame.py` | the frame of a bench (a part on a ring's stack: `tests/test_622_ring_room.py`; a row part's ring cut by room first: `tests/test_622_row_cut_room.py`; the source's far face: `tests/test_622_far_face_teeth.py`) |
 | `ends_findings.py`, `ends_near.py` | what a loop's findings say of a run's ends, by one test (`tests/test_622_ends_near.py`, `tests/test_622_passing_lane.py`) |
+| `pair_router.py` | a pair the lanes left open laid as a pair by the chain's pair router, before route.py takes the nets left open one at a time (`route_bus._router_step`) |
 | `ends_nudge.py`, `ends_reescape.py` | a crowded end repaired on the round's bench (`whole_route.repair_ends`): a lane's via or tooth, or another net's via, nudged the smallest step clear of a finding; a ball escaped again, its first stretch clear of every other net's copper, laid alone by `source_realize.realize` |
 | `whole_solve.py`, `whole_geo.py`, `whole_polish.py`, `whole_snap.py` | the crossing and layer solve (a pair's layer cut on two layers, held as a single's, and a cut in a lane's end room read at the changes the plan lays: `tests/test_622_pair_layer_cut.py`), the geometry LP (a part seen from several frames: `tests/test_622_part_frames.py`; islands made of pads: `tests/test_622_pad_islands.py`), the polish, the snap onto the router's grid |
 | `whole_cells.py`, `whole_passages.py` | each layer's free space cut into its pieces, and the layer walls they give a bus's lanes before any plan; the fixed copper a bus's lanes go round, the one list the walls and the embedding read (a group's part standing only on its pads' layers), and the passages it leaves the lanes layer by layer, which the solve counts |
