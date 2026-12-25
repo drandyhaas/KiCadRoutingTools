@@ -762,7 +762,11 @@ of a pair among the nets a round follows only one that joined every net and
 broke no rule (`rounds_go_on`): where the pair router had no way for it
 route.py lays a pair as two nets, and what
 joins them against odds takes them apart, where the rung lays them side by
-side (`tests/test_622_walled_pad_routed.py` 6, 7). The board stands only
+side (`tests/test_622_walled_pad_routed.py` 6, 7). A small part's pad walled
+in on a pair's leg is the router's as well where a bus of the group has laid
+that leg: no pair is left to lay there, one short track is (1 there). For one
+such pad the router was not asked for seven nets left open beside it, and the
+group went two rungs down. The board stands only
 where it then grades clean by the step's own grade (nets open, violations,
 balls walled in, the pockets the router's routes fill); else what the two
 laid is thrown away and the escalation goes on from the lay. Either fault
