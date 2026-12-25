@@ -49,8 +49,10 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: Pads of one part this near one another (mm) are one side of a patch
 SIDE_MM = 1.0
-#: Pads this near one another (mm) stand at one output
+#: Pads this near one another (mm) stand at one output, or at one input
 LINK_MM = 2.0
+#: A capacitor farther than this (mm) from a pin is not the one at its input
+REACH_MM = 4.0
 #: A part of this many round pads and more is a ball array: its balls have ways of their own
 BALLS = 60
 #: A neck is looked for up to this width, and told to this step (mm)
@@ -168,19 +170,66 @@ def _others(pcb, layer, net_id, window, clearance, classes):
     return out
 
 
-def output_pads(pcb, coil, net_id, layer, shape):
-    """[pad] of NET_ID on LAYER at the reference COIL's pad of it: that one, and each within LINK_MM of one of them"""
+def _linked(pcb, start, net_id, layer, shape):
+    """The pads START of NET_ID on LAYER and each other part's within LINK_MM of one of them, but those of a ball array"""
     from paste_apertures import pad_on_copper_side
     balls = {r for r, fp in pcb.footprints.items() if sum(p.shape == 'circle' and not p.drill for p in fp.pads) >= BALLS}
-    rest = [(p, shape(p)) for p in pcb.pads_by_net.get(net_id, ())
-            if p.pad_type != 'np_thru_hole' and pad_on_copper_side(p, layer) and p.component_ref not in balls]
-    out = [t for t in rest if t[0].component_ref == coil]
-    rest = [t for t in rest if t[0].component_ref != coil]
+    out, parts = [(p, shape(p)) for p in start], {p.component_ref for p in start}
+    rest = [(p, shape(p)) for p in pcb.pads_by_net.get(net_id, ()) if p.pad_type != 'np_thru_hole'
+            and pad_on_copper_side(p, layer) and p.component_ref not in balls and p.component_ref not in parts]
     for _p, at in out:                                      # (it grows while it is read)
         near = [t for t in rest if t[1].distance(at) <= LINK_MM]
         out += near
         rest = [t for t in rest if not any(t is n for n in near)]
     return [p for p, _s in out]
+
+
+def output_pads(pcb, coil, net_id, layer, shape):
+    """[pad] of NET_ID on LAYER at the reference COIL's pad of it: that one, and each within LINK_MM of one of them"""
+    from paste_apertures import pad_on_copper_side
+    return _linked(pcb, [p for p in pcb.footprints[coil].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole'
+                         and pad_on_copper_side(p, layer)], net_id, layer, shape)
+
+
+def input_pads(pcb, nodes, shape):
+    """[(net id, face, chip, [its pins], the pad of their capacitor)] where the converters of NODES (power_switch_nodes)
+    take their current, each once: the shortest loop from a node's switching pads over a supply pin of the chip to a
+    capacitor to ground on that face, no more than REACH_MM from the pin; with the pin the chip's pads of the net beside it.
+    A supply pin is one by placement.grouping's reading, but none of a net the chip makes itself (its coils', or a pin typed
+    an output) nor of one that joins it to capacitors alone"""
+    from list_nets import power_name_kind
+    from paste_apertures import pad_on_copper_side
+    from placement.grouping import decap_view
+    from placement.groups import is_decoupling_cap
+    ground = {i for i, n in pcb.nets.items() if n.name and power_name_kind(n.name) == 'gnd'}
+    caps = [p for ref, fp in sorted(pcb.footprints.items()) if nodes and is_decoupling_cap(fp, ref)
+            and any(p.net_id in ground for p in fp.pads) for p in fp.pads if p.net_id not in ground]
+    ids, supplies, makes, out = {n.name: i for i, n in pcb.nets.items()}, decap_view(pcb).supply_pins() if caps else {}, {}, {}
+    for node in nodes:
+        makes.setdefault(node['part'], set()).update(
+            {ids[node['net']], *(p.net_id for p in pcb.footprints[node['inductor']].pads if p.net_id not in ground)})
+    for node in nodes:
+        chip, pads, loops = node['part'], pcb.footprints[node['part']].pads, []
+        named = {(n, num) for n, at in supplies.items() if n not in makes[chip]
+                 and {q.component_ref for q in pcb.pads_by_net[n]} - {chip, *(q.component_ref for q in caps)} for ref, num in at if ref == chip}
+        at_node = [shape(p) for p in pads if p.net_id == ids[node['net']]]
+        for i, p in enumerate(pads):
+            if (p.net_id, str(p.pad_number)) not in named or 'out' in (p.pintype or '') or p.pad_type == 'np_thru_hole' or not at_node:
+                continue
+            here = shape(p)
+            for k, q in enumerate(caps):
+                far = here.distance(shape(q)) if q.net_id == p.net_id else math.inf
+                face = next((l for l in (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1])
+                             if far <= REACH_MM and pad_on_copper_side(p, l) and pad_on_copper_side(q, l)), None)
+                if face:
+                    loops.append((round(min(here.distance(s) for s in at_node) + far, 3), i, k, face))
+        if loops:
+            _d, i, k, face = min(loops)
+            mine = [p for p in pads if p.net_id == pads[i].net_id and p.pad_type != 'np_thru_hole' and pad_on_copper_side(p, face)]
+            beside = next(g for g in _sides([shape(p) for p in mine]) if any(s.equals(shape(pads[i])) for s in g))
+            pins = [p for p in mine if any(s.equals(shape(p)) for s in beside)]
+            out.setdefault((pads[i].net_id, face, chip, k, tuple(id(p) for p in pins)), (pads[i].net_id, face, chip, pins, caps[k]))
+    return list(out.values())
 
 
 class _Patches:

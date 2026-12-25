@@ -3150,6 +3150,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    to ground, and nothing that speaks of a radio: no coupling capacitor, no coil
    of a few nH, no connector. The route steps lay such a net as any other, short
    and straight: told its width, their search leads it round other pads to keep it.
+   They keep its way free: no other net's track or via between the chip's pad and
+   the coil's, between the coil and the nearest capacitor of what it feeds, nor
+   between the chip's supply pin and the capacitor at its input, on the face they
+   stand on: straight, or the shortest way round what stands there already, 4 mm
+   at most (`net_keepouts.derive_converter_ways`, in every routing step, with no
+   flag).
    On the finished board it gets a patch on the face where the chip and the coil
    stand: the hull of their pads, no larger, with no via. Only where the other nets leave it
    as wide at its neck as the next step makes a track at best; the others go to
