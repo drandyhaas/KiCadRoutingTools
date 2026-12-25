@@ -184,7 +184,7 @@ try:
     fars, said = [], io.StringIO()
 
     def stand_in(cap_dir, board_, out_, ban, starts=None, measure_only=False, laid=None, keep=None, far=(),
-                 prev=None, claim=None):
+                 prev=None, claim=None, forks=None):
         fars.append(set(far))
         src = board(sheet=True, own_via=(CX - 0.7, CY)) if 'C1.1' in far else board(sheet=True)
         write(src, os.path.join(out_, 'shared_field.kicad_pcb'))

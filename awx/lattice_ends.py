@@ -2327,11 +2327,12 @@ class RoundWays:
         return {n: int(v_) for n, v_, s_ in zip(ns, got.tolist(), side.tolist()) if v_ and s_}
 
 
-def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None):
+def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, forks=None):
     """SEVERAL BUSES OFF ONE SOURCE, each to its own parts, every one on a lattice: `caps` {bus: its capture}, laid in the one search's one
     queue (one_sides.search_group). Each is read as solve_pair reads it, in its own frame; the source's lattice is theirs all. `laid`
     [state]: the arrays' as a search made elsewhere left them. `prev` [state]: as the round before left them, with less kept (`far`) or ruled out (`ban`): the
-    search goes on from its ways. Returns (the arrays, the source's first, the field's worth, {bus: its own worth})"""
+    search goes on from its ways. `forks` (lattice_group.Forks): every start searched by a copy of this process once the board is read, and in this one the best one's state put
+    on the arrays. Returns (the arrays, the source's first, the field's worth, {bus: its own worth})"""
     import copy
     import pairs as _pairs
     import one_sides
@@ -2353,15 +2354,16 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     xs = [solve_pair(cap, Bp, rules, layers, ban=ban, start=start, far=far, group=group) for cap in caps.values()]
     Rs = one_sides.as_one(xs).Rs
     if laid is None:
-        one_sides.search_group(xs, prev[0][8] if prev is not None and len(prev[0]) > 8 else None)
-    else:
+        one_sides.search_group(xs, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks)
+        laid = forks.best if forks is not None and forks.mine is None else None
+    if laid is not None:
         for R, st_ in zip(Rs, laid):
             restore(R, st_)
     w_, own_ = one_sides.worth_of(xs)
     return Rs, w_, dict(zip(caps, own_))
 
 
-def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, group=None):
+def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, group=None, forks=None):
     """ONE BUS FROM ITS SOURCE TO ITS PARTS: the bus of capture `cap` on the board `Bp` (parsed), every part of it a lattice (an array's, a row part's),
     its lanes laid by the one search (one_sides.search_pair). The state is left in the arrays, which are returned (the source's, then the parts'):
     each lane's route under its name there.
@@ -2370,7 +2372,8 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     `laid` (the arrays' states: state()): a search of this start made elsewhere on the same captures and board -- the arrays are prepared as the search
     prepares them and that state put on them, nothing searched. `prev` (the same): the state a round before laid with less kept (`far`) or ruled out
     (`ban`): the search goes on from its ways. Returns (the arrays, the state's worth: one_sides.worth). `group` (solve_group): the bus one of several
-    laid together -- the board without any one's copper, the source's array read once for all, and nothing searched: returned as the one search reads it"""
+    laid together -- the board without any one's copper, the source's array read once for all, and nothing searched: returned as the one search reads it.
+    `forks`: solve_group's"""
     st = dict(cap['st'])
 
     def same(pad):
@@ -2567,7 +2570,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     # rivers (4); a pair at its first leg's)
     river = rivers(st)
 
-    def start_key(l_):
+    def start_key(l_, start=start):
         g_ = min(l_, mate.get(l_, l_))
         if start == 4:
             return (river.get(l_, len(river)), l_)
@@ -2596,11 +2599,13 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
         own_ = _rules.supplied() or _rules.active()        # (the bus's: its pairs as far apart as their net class says)
     x_ = _types.SimpleNamespace(
         pair_pitch=own_.track + own_.pair_gap,
-        A=A, Bs=Bs, Rs=Rs, legs=legs, pads=pads, nid=nid, mate=mate, layers=layers, rules=rules, pcb=pcb, st=st, start=start, nat=nat,
+        A=A, Bs=Bs, Rs=Rs, legs=legs, pads=pads, nid=nid, mate=mate, layers=layers, rules=rules, pcb=pcb, st=st, start=start, nat=nat, start_key=start_key,
         front=front if FR else None, front_at=(lambda R, L, p: FR.level(R, fskip[1], -1, L, p)) if FR else None, WY=WY, RW=RW, RM=RM, pull=pull, far_face=far_face, aparts=aparts, dst_of=dst_of, walled0=walled0,
         along=along, GP=GP, trunk=trunk, nears=nears)
     if group is not None:
         return x_
     if laid is None:
-        one_sides.search_pair(x_, prev[0][8] if prev is not None and len(prev[0]) > 8 else None)
+        one_sides.search_pair(x_, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks)
+        for R, st_ in zip(Rs, forks.best) if forks is not None and forks.mine is None else ():
+            restore(R, st_)
     return Rs, one_sides.worth(x_)

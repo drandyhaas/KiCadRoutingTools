@@ -12,12 +12,15 @@ Writes OUT/shared_field.kicad_pcb (the board and the ends' copper) and
 OUT/group.json (each bus's plan in its own frame, with the frame and the cuts)."""
 import collections
 import copy
+import gc
 import json
 import math
 import os
 import pickle
+import signal
 import sys
 import time
+import traceback
 
 import numpy as np
 
@@ -312,7 +315,8 @@ def solve(cap_dir, board, out, below=False, own=()):
     last = WALL_ROUNDS + bool(own)
     for rnd in range(last + 1):
         seen, laid = None, None
-        if full and STARTS > 1 and STARTS_AT_ONCE > 1:
+        forks = Forks(out) if full and STARTS > 1 and STARTS_AT_ONCE > 1 and may_fork() else None
+        if forks is None and full and STARTS > 1 and STARTS_AT_ONCE > 1:
             # (THE STARTS, SIDE BY SIDE: each searched in a process of its own; each process keeps the state of its
             # best, and the best of them all is laid here FROM THAT STATE -- put on the arrays as this process prepares
             # them and measured again, nothing searched twice)
@@ -326,9 +330,11 @@ def solve(cap_dir, board, out, below=False, own=()):
                   f'({START_NAMES[chosen]})  [{time.time() - t_:.1f} s]', flush=True)
         # (a round laid again where it walls takes the start the round before chose, from the field it laid)
         rc, Bp, refs, bus_names, s_got, w_got, fin, lost = _solve(cap_dir, board, out, ban,
-                                                                 starts=None if (full and seen is None) else [chosen],
+                                                                 starts=[0] if forks is not None else None if (full and seen is None) else [chosen],
                                                                  laid=laid, far=far,
-                                                                 prev=None if full else prev['fin'])
+                                                                 prev=None if full else prev['fin'], forks=forks)
+        seen = forks.seen if forks is not None else seen
+        chosen = forks.chosen if forks is not None else chosen
         if seen is not None and list(w_got) != list(seen[chosen]):
             # (the state put on this process's arrays is not worth what its own process measured: the two prepared
             # them differently -- said, and the start searched here as it would have been)
@@ -459,6 +465,94 @@ def handed_on(out, rc, below):
     return 0
 
 
+def may_fork():
+    """whether this process may go on as several copies of itself (Forks): not on Windows; and on a Mac only with one thread a library -- Accelerate's threads do not live on in a
+    copy, and the first product of two matrices there ends it (negotiated_buses starts group_ends.py so)"""
+    return hasattr(os, 'fork') and (sys.platform != 'darwin' or os.environ.get('VECLIB_MAXIMUM_THREADS') == '1')
+
+
+class Forks:
+    """THE STARTS SEARCHED FROM ONE READING OF THE BOARD, STARTS_AT_ONCE side by side: the board read, this process goes on as so many copies of itself (go), each with a start of its
+    own; each one's console in OUT/starts/<start>.log, its worth and its state, as _measure_starts' processes leave them, beside it. The process itself waits, and has the best one's
+    state (`best`) put on the arrays it has read. Four processes that each read the board held four boards, and a fifth reading put the best one's state on"""
+
+    def __init__(self, out):
+        self.wd, self.mine, self.seen, self.best, self.chosen = os.path.join(out, 'starts'), None, {}, None, None
+        os.makedirs(self.wd, exist_ok=True)
+
+    def share(self, work):
+        """`work` done here and by three copies of this process at once, each beginning at another part of what lane_ways.pieces keeps"""
+        import lane_ways
+        folder, others = os.path.join(self.wd, 'ways'), []
+        os.makedirs(folder, exist_ok=True)
+        lane_ways.KEPT[:] = folder, 0, STARTS_AT_ONCE
+        _still()
+        for i in range(1, STARTS_AT_ONCE):
+            pid = os.fork()
+            if not pid:
+                try:
+                    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+                    lane_ways.KEPT[1] = i
+                    work()
+                finally:
+                    os._exit(0)
+            others.append(pid)
+        work()
+        for pid in others:              # (whatever it still is at is done)
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        lane_ways.KEPT[1:] = 0, 1
+
+    def go(self):
+        """the start this copy is to search; None in the process itself, once every copy has ended"""
+        kept, t0 = {}, time.time()
+        for at in range(0, STARTS, STARTS_AT_ONCE):
+            if any(w_[0] == 0 for w_ in self.seen.values()):
+                break                   # (_measure_starts: the starts beyond the first)
+            _still()
+            its = {}
+            for i in range(at, min(STARTS, at + STARTS_AT_ONCE)):
+                pid = os.fork()
+                if not pid:
+                    log = os.open(os.path.join(self.wd, f'{i}.log'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+                    os.dup2(log, 1)
+                    os.dup2(log, 2)
+                    self.mine = i
+                    return i
+                its[pid] = i
+            for pid, i in its.items():
+                rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+                if rc:
+                    raise SystemExit(f'lattice_group: the copy of start {i} ended {rc} -- {os.path.join(self.wd, f"{i}.log")}')
+                with open(os.path.join(self.wd, f'{i}.pkl'), 'rb') as f:
+                    self.seen[i], kept[i] = pickle.load(f)
+        for s_ in sorted(self.seen):
+            print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(self.seen[s_][:3])}', flush=True)
+        gc.unfreeze()
+        self.chosen = min(self.seen, key=lambda s_: (tuple(self.seen[s_]), s_))
+        self.best = kept[self.chosen]
+        print(f'  the best of {len(self.seen)} starts, searched {min(STARTS_AT_ONCE, len(self.seen))} at once: {self.chosen} ({START_NAMES[self.chosen]})  [{time.time() - t0:.1f} s]', flush=True)
+        return None
+
+    def done(self, worth, state):
+        """a copy's end"""
+        with open(os.path.join(self.wd, f'{self.mine}.pkl'), 'wb') as f:
+            pickle.dump((list(worth), state), f)
+        with open(os.path.join(self.wd, f'{self.mine}.json'), 'w') as f:
+            json.dump({str(self.mine): list(worth)}, f)
+        sys.stdout.flush()
+        os._exit(0)
+
+
+def _still():
+    """before a copy is made: nothing half written, and what stands left out of the collector's rounds, which would write to all of it in every copy"""
+    for f in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        if f is not None:
+            f.flush()
+    gc.collect()
+    gc.freeze()
+
+
 def _measure_starts(cap_dir, board, out, ban, far=()):
     """({start: its worth (the search's est)}, {start: its state}) of the starts searched, STARTS_AT_ONCE side by side, each in a process of its
     own (lattice_group.py --measure), on the captures and the board as given (`ban`, `far`: _solve's), nothing laid; each one's console in
@@ -502,7 +596,7 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
 
 
 def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None, keep=None, far=(), prev=None,
-           claim=None):
+           claim=None, forks=None):
     """one laying of the group's ends (solve): `ban` {(x, y): net} the points no via of another net may stand on, and {((x, y), (x, y), layer, reach): net} the
     ways kept for a net's pour, no other's track nearer (lattice_array.leave_ways);
     `starts` the starts searched (START_NAMES; all where None), the best by its worth laid. Returns (0 or 1, the board
@@ -515,6 +609,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
     here, what stands on a place now kept or ruled out taken off, and only that laid again (the start named's search
     otherwise as it runs, its passes over the lanes taken off alone).
     `claim` (measure_only): asked of each start before it is searched -- False: it is passed over.
+    `forks` (Forks): every start searched by a copy of this process, and the best one's state laid here.
     The last returned: the balls read back unjoined off the field as drawn"""
     starts_ = list(range(STARTS)) if starts is None else list(starts)
     os.makedirs(out, exist_ok=True)
@@ -630,15 +725,25 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
     for start_ in starts_:
         if claim is not None and not claim(start_):
             continue
-        if one_ is None:
-            Rs_, w_, own_ = FL.solve_group(caps, Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
-                                           prev=prev if laid is None else None)
-        else:
-            Rs_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
-                                    prev=prev if laid is None else None)
+        try:
+            if one_ is None:
+                Rs_, w_, own_ = FL.solve_group(caps, Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
+                                               prev=prev if laid is None else None, forks=forks)
+            else:
+                Rs_, w_ = FL.solve_pair(caps[one_], Bp, rules, layers, ban=ban, start=start_, laid=laid, far=far,
+                                        prev=prev if laid is None else None, forks=forks)
+            if forks is not None and forks.mine is not None:
+                forks.done(w_, tuple(FL.state(R_) for R_ in Rs_))
+        except BaseException:
+            if forks is None or forks.mine is None:
+                raise
+            traceback.print_exc()           # (a copy never goes on past its search)
+            sys.stderr.flush()
+            os._exit(1)
+        start_ = start_ if forks is None else forks.chosen
         seen_[start_] = list(w_)
         print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
-              + ('  -- its state as its own process found it, put on the arrays here' if laid is not None else ''), flush=True)
+              + ('  -- its state as its own process found it, put on the arrays here' if laid is not None or forks is not None else ''), flush=True)
         if best_ is None or w_ < best_[0]:
             best_ = (w_, start_, Rs_, own_)
     if measure_only:

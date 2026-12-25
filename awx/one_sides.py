@@ -1210,18 +1210,23 @@ def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     return g
 
 
-def search_pair(x, told=None):
+def search_pair(x, told=None, forks=None):
     """the one search on one bus"""
-    return search_group([x], told)
+    return search_group([x], told, forks)
 
 
-def search_group(xs, told=None):
+def search_group(xs, told=None, forks=None):
     """THE ONE SEARCH ON THE BUSES `xs` from one array A, each to its parts Bs (lattice_ends.solve_pair's, prepared; its own readings of fronts, ways
     and orders handed on): the lanes' ends and every other party's copper, left on the arrays. The source, all copper and the queue are
     common; a lane is read in its own bus's frame, two of two buses by where their ways meet (one_buses).
-    `told`: the ways a search before left on these arrays, a place more kept or ruled out since: it goes on from them (Search.go_on)"""
+    `told`: the ways a search before left on these arrays, a place more kept or ruled out since: it goes on from them (Search.go_on).
+    `forks` (lattice_group.Forks): THE BOARD IS READ ONCE FOR EVERY START. What is read here knows nothing of the order the lanes are taken in; a copy of this process goes on
+    from it for each start, and this one, when they have ended, comes back with nothing searched"""
     import time
     t0 = time.time()
+    if forks is not None:
+        # (the ways between the parts are most of the reading: worked out by several copies at once, lane_ways.pieces)
+        forks.share(lambda: [ways_on(x_, B) for x_ in xs for B in x_.Bs])
     x, own = across_parts(as_one(xs)), {l: x_ for x_ in xs for l in x_.legs}
     own.update({l: x.apart.get(l) for l in x.src_of})
     first = set()
@@ -1432,6 +1437,18 @@ def search_group(xs, told=None):
         by = {L.key: L for L in lanes}
         lanes = [as_pair(own[L.key], L, by[two[L.key]], kin.get(L.key)) if L.key in two else L for L in lanes if L.key not in two.values()]
         of.update((m, l) for l, m in two.items())
+    if forks is not None:
+        print(f'  ONE SEARCH: the board read once for every start, in {time.time() - t0:.1f} s', flush=True)
+        start = forks.go()
+        if start is None:
+            return None
+        for x_ in xs:
+            x_.start, x_.legs = start, sorted(x_.legs, key=lambda l: x_.start_key(l, start))       # noqa: B023
+        x.start, x.legs = start, [*(l for x_ in xs for l in x_.legs), *x.src_of]
+        at = {l: i for i, l in enumerate(x.legs)}
+        lanes.sort(key=lambda L: at[L.key])
+        hangs.sort(key=lambda a: (isinstance(a, OS.Out), at[two[a.lane] if a.leg else a.lane]))
+        pads[len(pads) - len(hangs):] = hangs
     order = []
     for x_ in xs:
         nat, rv = x_.nat, FL.rivers(x_.st) if x_.start not in (0, 1, 2, 3) else {}

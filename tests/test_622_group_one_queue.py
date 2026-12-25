@@ -15,7 +15,9 @@ The array in the middle, one connector far to its east, the other close on its w
 8. a net between the two connectors, none of the array's (a pair's two as near each other as their class asks): where the two stand so near that their lattices lie over each other, a lane of its own in the same queue,
    drawn whole from pin to pin, clear of all else; a couple of such nets side by side;
 9. laid again with a place ruled out since: the search goes on from the ways it left, and only those that lost theirs, and what hangs on them, are laid again;
-10. every track of the field, whoever's, runs in one of the eight directions.
+10. every track of the field, whoever's, runs in one of the eight directions;
+11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
+    one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step.
 """
 import contextlib
 import io
@@ -175,12 +177,13 @@ with tempfile.TemporaryDirectory() as td:
     # (the search itself, in this process: what each bus's lanes read of the other's part)
     import awx_settings
     import lattice_ends as FL
+    import lattice_group as LG
     import one_sides as SI
     cap = {j: pickle.load(open(os.path.join(caps, f'{j}.ends.pkl'), 'rb')) for j in X_OF}
     e = cap['J1']['env']
     rules = {k: float(v) for k, v in (kv.split('=', 1) for kv in e['AWX_RULES'].split()) if k != 'pairs'}
     kept, one_queue = [], SI.search_group
-    SI.search_group = lambda xs, told=None: (kept.append((xs, [set(x.pull) for x in xs])), one_queue(xs, told))[1]
+    SI.search_group = lambda xs, *more: (kept.append((xs, [set(x.pull) for x in xs])), one_queue(xs, *more))[1]
     with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
         import rules as RU
         RU.install_defaults()
@@ -251,6 +254,39 @@ with tempfile.TemporaryDirectory() as td:
         at = SI.LAST.lanes[k].ends[i][0].xy(int(v))
         _Rs, w2, _own = lay(prev=st, ban={(round(at[0], 4), round(at[1], 4)): 0})
         now = SI.LAST.way
+    if LG.may_fork():
+        with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
+            alone = {}
+            for s_ in range(LG.STARTS_AT_ONCE):
+                Rs, w_, _own = lay(start=s_)
+                alone[s_] = list(w_), repr([sorted(R.routes.items()) for R in Rs])
+            forks = LG.Forks(td)
+            try:
+                Rs, w_, _own = lay(forks=forks)
+                if forks.mine is not None:
+                    print(repr([sorted(R.routes.items()) for R in Rs]))
+                    sys.stdout = sys.__stdout__
+                    print(f'start {forks.mine} by a copy', flush=True)
+                    forks.done(w_, tuple(FL.state(R) for R in Rs))
+            except BaseException:
+                if forks.mine is not None:
+                    os._exit(1)
+                raise
+        best = min(alone, key=lambda s_: (tuple(alone[s_][0]), s_))
+        check('11. each start searched by a copy of the process that read the board is worth what it is where it reads the board itself, and more than one was',
+              forks.seen == {s_: v_[0] for s_, v_ in alone.items()} and len(alone) == 4, (forks.seen, alone))
+        check('11. ...the best one\'s ways stand on the arrays, exactly', forks.chosen == best and list(w_) == alone[best][0] and repr([sorted(R.routes.items()) for R in Rs]) == alone[best][1], (forks.chosen, best))
+        check('11. ...each one\'s console is its own', all(open(os.path.join(td, 'starts', f'{s_}.log')).read().startswith(f'start {s_} by a copy') for s_ in alone),
+              {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read()[:80] for s_ in alone})
+        with contextlib.redirect_stdout(io.StringIO()):
+            bad = LG.Forks(td)
+            said_ = None
+            try:
+                if bad.go() is not None:
+                    os._exit(3 if bad.mine == 2 else 0)
+            except SystemExit as err:
+                said_ = str(err)
+        check('11. ...a copy that fails is named with its console', said_ is not None and '2.log' in said_ and 'ended 3' in said_, said_)
     text = out.getvalue()
     check('9. nothing changed: every way as it was, and nobody asked again', same[0] == set(was) and w1[:3] == w0[:3] and 'went on from the field before: 0 of' in text, (same, w0, w1, [ln for ln in text.splitlines() if 'went on' in ln]))
     moved = {q for q, w in now.items() if w is None or was[q] is None or (w[1], w[4], w[2]) != (was[q][1], was[q][4], was[q][2])}

@@ -1319,11 +1319,14 @@ cuts), which the lay after it reads. A group has one round.
   own; each is asked what it stands in, and stands in everybody's way, as it
   is drawn. Where neither is clear there is no way: nothing is laid at the
   angle two points happen to stand at (`tests/test_622_eight_ways.py`).
-- **Four orders at once**, each in a process of its own, a fifth only where
-  none of the four lays everybody (`lattice_group._measure_starts`); the
-  sight lines are read once for all of them. The state worth the most is laid:
-  the process that found it hands it over, the step puts it on its own arrays
-  and measures it again, and nothing is searched twice. Each says how far it
+- **Four orders at once**, a fifth only where none of the four lays everybody.
+  The board is read once: the process that read it goes on as four copies of
+  itself, each with an order of its own, and puts the state worth the most on
+  the arrays it read (`lattice_group.Forks`,
+  `tests/test_622_group_one_queue.py`). Where a process cannot be copied --
+  on Windows -- each order's reads the board itself
+  (`lattice_group._measure_starts`); the ends are the same. Nothing is
+  searched twice. Each says how far it
   is while it looks (`Search.tell`, the `ends` stage's `progress` events).
 
 **The field, and what it teaches**
