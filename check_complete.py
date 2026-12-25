@@ -1020,6 +1020,12 @@ def _grade(a, doc):
                                   a.board, '--cross-footprint'])):
             c, o = _run(cmd, timeout=a.timeout)
             extra[name] = {'ran': True, 'exit': c, 'clean': c == 0}
+        if a.authored_from:
+            # (without the board the run was given, a track its author drew at
+            # an odd angle cannot be told from one the run laid)
+            c, o = _run([os.path.join('py_tools', 'check_orthonormal.py'), a.board,
+                         '--baseline', a.authored_from], timeout=a.timeout)
+            extra['odd_angles'] = {'ran': True, 'exit': c, 'clean': c == 0}
     doc['components'] = extra
 
     # ---- 2b. copper on another net's pad (#1680) ---------------------------
