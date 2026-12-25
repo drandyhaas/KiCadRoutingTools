@@ -482,10 +482,10 @@ def agents_of(S, first=(), goals=None, lanes=(), own=()):
         goal = goals.get(b)
         pin = S.joins and (net in R.plane_nets or net in rails)
         if b not in cut and not pin:
-            own = R.pat_site(b)
+            usual = R.pat_site(b)
             for p in FL.sites_of(R, b) + ([b] if b in R.inpad else []):
                 if 0 <= p[0] < S.ni and 0 <= p[1] < nj:
-                    ch.append((V + (0.0 if p == own else FL.PAT) + (FL.PAT if p == b else 0.0) + (0.0 if left is None else float(left[at(p)])), (), at(p), None))
+                    ch.append((V + (0.0 if p == usual else FL.PAT) + (FL.PAT if p == b else 0.0) + (0.0 if left is None else float(left[at(p)])), (), at(p), None))
             for a, d in FL.ORTH if R.kind == 'bga' else ():
                 nb = (b[0] + 2 * R.m * a, b[1] + 2 * R.m * d)
                 if balls.get(nb) != net:

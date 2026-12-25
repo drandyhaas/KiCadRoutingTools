@@ -36,6 +36,7 @@ AS PARTIES OF THE SEARCH, no lane about (awx/one_sides.py: pads_of, told, held; 
 17. (one_sides.planes, rim_of) such a net pays for a run on a plane's layer what a lane pays: by a via and on along it, and out along it for a later step to take up;
 16. (pad_agents._Copper) a straight track keeps off a hole with no copper, on every layer, as far as the board's own rule asks, or the fab's floor where it has none: a
     connector's locating peg, and a slot by its true shape.
+19. (one_sides.agents_of) the balls a lay before this one found shut in by its lanes, and no others, go out on their own layer no more: each has a via of its own.
 """
 import contextlib
 import copy
@@ -269,6 +270,15 @@ x.rims = {q.ref: np.zeros((S[q.ref].nl, len(S[q.ref].edge))) for q in x.Rs}     
 for q in x.Rs:
     S[q.ref].outline = lambda net: [c[:2] for z in pcb.zones if z.net_id == net for c in z.polygon]
     SI.agents_of(S[q.ref])
+number_ = {R.ball[p.pad_number]: p.pad_number for p in R.pads}
+free_ = [a.key[1] for a in S['U1'].agents if a.flat]
+gone_ = []
+for b_ in free_:
+    SI.agents_of(S['U1'], own={number_[b_]})
+    gone_ += [(b_, {a.key[1] for a in S['U1'].agents if a.flat})]
+check('19. a ball said to have a via of its own goes out on its own layer no more, whichever of them it is, and only that one', len(free_) > 2 and all(g == set(free_) - {b_} for b_, g in gone_),
+      [(number_[b_], len(free_) - len(g)) for b_, g in gone_ if g != set(free_) - {b_}])
+SI.agents_of(S['U1'])
 said = io.StringIO()
 with contextlib.redirect_stdout(said):
     parties = SI.pads_of(x, S, SI.side_bars(RULES), lines)
