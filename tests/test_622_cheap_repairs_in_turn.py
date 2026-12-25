@@ -133,8 +133,8 @@ if has('cheap_first'):
               'asks it', got == ([], ['DP2_N']), got)
         sj = group_sj(td, {'DP2_N'})
         sj['grade']['plane_balls']['off'] = ['U1.A1 (GND)']
-        check('2. ...a load cut and a net open beside a plane ball on no pour: none, as cuts_first asks it',
-              rb.cheap_first(PCB, sj, 'U1') is None)
+        check('2. ...a load cut and a net open beside a plane ball on no pour: both repairs all the same, as cuts_first asks it',
+              names(rb.cheap_first(PCB, sj, 'U1')) == ([CUT], ['DP2_N']), names(rb.cheap_first(PCB, sj, 'U1')))
         check('2. ...a clean group: none', rb.cheap_first(PCB, group_sj(td, set(), cut=()), 'U1') is None)
         check('2. ...a ball walled in that is not the router\'s: none',
               rb.cheap_first(PCB, group_sj(td, {'DP2_N'}, walled=('B7',)), 'U1') is None)
