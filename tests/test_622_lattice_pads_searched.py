@@ -873,5 +873,20 @@ s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])
 check('15. a pad of another part: its via, and from there on to the ball', ok and apart(s) and s.way['C'][2] is not None and s.way['A'][2] is None and even(s)
       and (s.way['onC'][8] == 'A') != (s.way['A'][3] in ('C', 'onC')), s.way)
 
+# (the first rounds lay each party again by itself: the pad's via moves to its other place, and the ball that ended on it keeps its way)
+s, ok = tied([(3, 5)], to=(5.0, -6.0), pads=[('C', (6.0, 7.0), [(6, 7), (7, 8)])])
+at = s.way['C'][2]
+way = s.others['C'].ways
+i = next(i for i, w in enumerate(way) if w[2] is not None and w[2] != at)
+s.off('onC')
+s.off('A')
+s.set_('A', (0.0, [], None, 'C', [(0, 3 * 11 + 5), (0, at)], None, ()))
+s.off('C')
+s.set_('C', (way[i][0], (), way[i][2], None, None, None, i))
+stale = s.adrift('A')
+ok = s.turns(lim=100)
+check('16. a ball whose neighbour\'s via moved away from under it is laid again, not kept on copper that is not there', stale and ok and not any(s.adrift(k) for k in s.way) and apart(s)
+      and (s.way['A'][2] is not None or s.meets_at(s.others['A'].side, s.way['A'][3], s.way['A'][4][-1])), (stale, ok, s.way))
+
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

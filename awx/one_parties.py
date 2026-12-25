@@ -887,7 +887,7 @@ class Parties:
     def meets_at(self, s, o, p):
         """whether point `p` (row, place) of side s is on party o's copper: its track, its via, its bare pad"""
         b = self.others[o]
-        return self.way.get(o) is not None and (getattr(b, 'tie', None) is not None and b.side is s and p == (0, b.start[0][0])
+        return self.way.get(o) is not None and (not isinstance(b, On) and getattr(b, 'tie', None) is not None and b.side is s and p == (0, b.start[0][0])
                                                 or any(s2 is s and (p in cu[0] or cu[1] == p[1]) for s2, cu in self.cu[o][0]))
 
     def apart(self):

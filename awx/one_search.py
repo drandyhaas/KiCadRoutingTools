@@ -1418,7 +1418,12 @@ class Search(Parties, Pairs, Buses, Leaving):
                     cu = self.copper(k, w)
                     if not (self.foes(k, w, cu) or self.in_way(k, w) or self.past_another(k, w)):
                         self.set_(k, w, cu)
-                        back.append(k)
+                        # (...and still where it ends: the rounds lay each party again by itself, and one that ended on a via its neighbour then moved kept its way
+                        # without it -- a ball counted as joined, with no copper, and its net shipped open)
+                        if self.adrift(k):
+                            self.off(k)
+                        else:
+                            back.append(k)
             q = [k for k in q if k not in back]
             if not back:
                 break
