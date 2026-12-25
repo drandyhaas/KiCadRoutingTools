@@ -1044,7 +1044,12 @@ alone on its array a group of one:
    loop's, as before, and so is a held round's lay whose every open lane is
    one that round names itself: the loop, every lane free, could not lay it,
    and the loop again is what laid such a lane
-   (`tests/test_622_router_left.py` 1-4).
+   (`tests/test_622_router_left.py` 1-4). Where it does not, THE BETTER OF THE
+   TWO LAYS STANDS, by the lay's own key (nets open, violations, vias,
+   copper): the held plan's lay and the loop again's
+   (`tests/test_622_held_lay_stands.py`). The first set aside for good, a
+   memory bus with one lane open shipped the loop again's lay with two, and
+   was laid a third time a rung down the fab ladder.
 3. **Merged.** OUT is the first bus's board with each other bus's nets'
    copper taken from its own board: those it routed, and those it put back
    as they came, whose escapes keep only the pieces its lanes still clear; a
