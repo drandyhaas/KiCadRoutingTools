@@ -1,4 +1,16 @@
-7e062f891f9c2cf082427c9b323404ad8f3ffb34 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+29e79e41e957bed9b1e13b98e01f79c287abf1b5 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 29e79e41e: b5dffac02..HEAD is every-pass-planned (plan_together: the autorouter plans all
+nets of a board before it lays one, in every pass; the ground pads' vias from the plan; supplies first).
+(A) Flags: none on the routing CLIs. KICAD_PLAN_TOGETHER alone now stands for the four settings the steps
+  after a bus step had; KICAD_PLAN_TAPS stays as "0" for the bus step's two questions.
+(B) Engine params: none new in the GUI's calls. autoroute.py sets the plan for every step it runs, and the
+  GUI's Autoroute tab runs autoroute.py, so both fronts plan. The plan tells the tab's bar how far it is.
+(C) Results: the plugin applied tracks a retry lap had taken off again; what a lap takes off the plan's
+  supply vias leaves the results on both fronts now (a-lap-takes-the-plans-copper-too).
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+Suite on Modal: 1909 passed, 0 failed.
+
+7e062f891f9c2cf082427c9b323404ad8f3ffb34 2026-12-25
 Follow-up through 7e062f891: 8c4207036..HEAD is a-pair-cuts-no-net-apart (route_diff's question before a
 pair's way is kept), tracks-pulled-straight (py_router/pull_straight.py, a step of autoroute before the
 power tracks are drawn wide; the bus step's own locks come off the board that ships),
