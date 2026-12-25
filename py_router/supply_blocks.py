@@ -14,7 +14,8 @@ of the least width, clear of the copper there, the pours there, the board's edge
 the least extended first, each inner layer that carries no ground pour is asked for the piece of room most of its pads
 reach (REACH_MM: a via of the pad's own). Its block is what a designer draws: an octagon round each group of those pads,
 corridors along the shortest ways through that piece between what hangs together inside the octagons: a group that the
-signals of the layer cut in two is two. SHARE of the pads reach its body at least, else that layer has none.
+signals of the layer cut in two is two. SHARE of the pads reach its body at least, else that layer has none. A corridor
+goes round the vias of the layer's own supply where that is not far.
 
 A layer that is one supply's SHEET (a pour of half the board and more) may be cut into: the block lies above it, and parts
 vias of the sheet from it, those inside the block and those behind it. No other pour loses ground to a block.
@@ -164,8 +165,9 @@ class Raster:
         lab, got = self.pieces(mask, w, points)
         return (lab == got[0][0], got[0][1]) if got else (np.zeros(mask.shape, bool), [])
 
-    def corridors(self, room, w, parts):
-        """[[(x, y)]]: the shortest ways through ROOM, a mask of window W, that join its PARTS, masks of it"""
+    def corridors(self, room, w, parts, shy=()):
+        """[[(x, y)]]: the ways through ROOM, a mask of window W, that join its PARTS, masks of it: the shortest, a step
+        counted once more for each of the points SHY within a corridor's half width of it"""
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import dijkstra
         n = COARSE
@@ -175,6 +177,11 @@ class Raster:
         free = cell.any(axis=(2, 3))
         ids = np.full(free.shape, -1)
         ids[free] = np.arange(int(free.sum()))
+        X, Y = (self.x0 + (w[0] + (np.arange(nx) + 0.5) * n) * CELL_MM, self.y0 + (w[2] + (np.arange(ny) + 0.5) * n) * CELL_MM)
+        count = np.ones(free.shape)
+        for x, y in shy:
+            (i0, i1), (j0, j1) = np.searchsorted(X, (x - HALF_MM, x + HALF_MM)), np.searchsorted(Y, (y - HALF_MM, y + HALF_MM))
+            count[i0:i1, j0:j1] += np.hypot(X[i0:i1, None] - x, Y[None, j0:j1] - y) <= HALF_MM
         a, b, cost = [], [], []
         near = lambda s, t: (s & t).any(-1) | (s[..., 1:] & t[..., :-1]).any(-1) | (s[..., :-1] & t[..., 1:]).any(-1)    # noqa: E731
         for di, dj in ((1, 0), (0, 1), (1, 1), (1, -1)):
@@ -185,7 +192,7 @@ class Raster:
                   else s[..., -1, -1] & t[..., 0, 0] if dj > 0 else s[..., -1, 0] & t[..., 0, -1])
             a.append(p[on])
             b.append(q[on])
-            cost.append(np.full(int(on.sum()), math.hypot(di, dj)))
+            cost.append((math.hypot(di, dj) / 2 * (count[here] + count[there]))[on])
         size = int(free.sum())
         graph = csr_matrix((np.concatenate(cost), (np.concatenate(a), np.concatenate(b))), shape=(size, size))
         left = [c for c in (ids[fine(m).any(axis=(2, 3))] for m in parts) if len(c)]
@@ -200,8 +207,7 @@ class Raster:
             way = [end]
             while prev[way[-1]] >= 0:
                 way.append(int(prev[way[-1]]))
-            ways.append([(self.x0 + (w[0] + (where[q][0] + 0.5) * n) * CELL_MM, self.y0 + (w[2] + (where[q][1] + 0.5) * n) * CELL_MM)
-                         for q in way])
+            ways.append([(X[where[q][0]], Y[where[q][1]]) for q in way])
             have = np.concatenate([have, way, group])
         return ways
 
@@ -251,9 +257,9 @@ class Sheet:
         self.room.centre[self.layer], self.tree = left, None
 
 
-def _block(raster, layer, points, width):
+def _block(raster, layer, points, width, shy=()):
     """([which of POINTS reach the block's body], its outline, its window, the body) of the block for POINTS on LAYER, or
-    None where fewer than SHARE of them would"""
+    None where fewer than SHARE of them would. SHY: what its corridors keep from (Raster.corridors)"""
     from plane_split_raster import mitred_band, octagon
     from route_planes import _clusters
     from shapely.geometry import Point, Polygon
@@ -275,7 +281,7 @@ def _block(raster, layer, points, width):
             parts.append(np.zeros(piece.shape, bool))
             parts[-1][at] = lab == q
     if len(parts) > 1:
-        shapes += [mitred_band(way, HALF_MM) if len(way) > 1 else Point(way[0]).buffer(HALF_MM) for way in raster.corridors(piece, w, parts)]
+        shapes += [mitred_band(way, HALF_MM) if len(way) > 1 else Point(way[0]).buffer(HALF_MM) for way in raster.corridors(piece, w, parts, shy)]
     whole = unary_union(shapes).buffer(0)
     outline = Polygon(max(getattr(whole, 'geoms', [whole]), key=lambda g: g.area).exterior).simplify(2 * CELL_MM)
     piece, on = raster.body(room & raster.inside(outline.buffer(-width / 2), w), w, points)
@@ -317,7 +323,7 @@ def plan(pcb, rails, clearance, width, edge):
         name, of, best = pcb.nets[n].name, len(points[n]), None
         own = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n)
         for l in layers:
-            b = _block(raster, l, points[n], width)
+            b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else ())
             if not b:
                 continue
             taken = ndimage.binary_dilation(b[3], _disc(width / 2 + CELL_MM / 2))

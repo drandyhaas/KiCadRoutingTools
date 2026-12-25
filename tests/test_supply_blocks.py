@@ -24,7 +24,7 @@ signal on the front.
    is open. supplies_reach: R and the poured nets, not the signal.
 9. a signal through the middle of one group, a way round its end: a corridor joins the two halves, no pad is left out;
 10. a corridor goes round the end of a track at 45 degrees, not through it: two cells of its grid that only have their
-   corners on either side of the track are no neighbours;
+   corners on either side of the track are no neighbours; and round vias of the layer's own supply on the straight way;
 11. the grid's cells inside a polygon with a hole are those whose centre it holds.
 """
 import contextlib
@@ -117,6 +117,10 @@ def main():
     i, j = np.indices((400, 400))
     way = r.corridors(~((abs(i - j) <= 6) & (i + j < 500)), (0, 400, 0, 400), [(i < 40) & (j > 360), (i > 360) & (j < 40)])
     check('10. round the end of the track', len(way) == 1 and max(x + y for x, y in way[0]) > 499 * SB.CELL_MM, f'{max(x + y for x, y in way[0]):.2f} mm')
+    vias = [(8, 10), (10, 10.3), (12, 9.9)]
+    near = [min(Point(v).distance(Point(p)) for p in way[0] for v in vias) for way in
+            [r.corridors(np.ones((400, 400), bool), (0, 400, 0, 400), [(i < 20) & (abs(j - 200) < 20), (i > 380) & (abs(j - 200) < 20)], shy) for shy in ((), vias)]]
+    check('10. round the vias of the sheet', near[0] < 1 and near[1] > SB.HALF_MM - 0.2, f'{near[0]:.2f} mm from the next of them, {near[1]:.2f} where they count')
     shape = Polygon([(2, 2), (17, 4.1), (12.3, 18), (9, 8), (3, 15)], [[(6, 5), (8, 5), (7, 7)]])
     holds = np.array([[shape.contains(Point(x, y)) for y in r.Y[60:380:7]] for x in r.X[30:390:7]])
     check('11. the cells inside a polygon', (r.inside(shape, (30, 390, 60, 380))[::7, ::7] == holds).all() and 0 < holds.sum() < holds.size, f'{holds.sum()} of {holds.size}')
