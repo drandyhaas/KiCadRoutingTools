@@ -22,13 +22,13 @@ from routing_utils import (point_in_pad_rect, pad_rect_halfspan, filter_cells_in
 from geometry_utils import UnionFind
 from bresenham_utils import walk_line
 from obstacle_map import (add_board_edge_obstacles, add_user_keepout_obstacles,
-                          add_rule_area_keepout_obstacles,
-                          _batch_cells_one_layer, _batch_vias,
+                          add_rule_area_keepout_obstacles, add_pour_barrier_obstacles,
+                          _batch_cells_one_layer, _batch_vias, _interior_run_rows,
                           block_track_cells_near_drills, resolve_hole_clearance,
                           block_track_cells_near_override_pad_holes, _pad_has_copper,
                           block_via_cells_near_npth_floors, via_floor_npth_holes)
 from plane_obstacle_builder import (
-    _precompute_circle_offsets,
+    _precompute_circle_offsets, _foreign_filled_graphic_interiors,
     _batch_block_circles_via, _batch_block_circles_cell
 )
 
@@ -38,8 +38,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..',
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from grid_router import GridObstacleMap, GridRouter
 from single_ended_routing import _track_margin_for_width
-from area_clearance import (composed_builder as _area_composed_builder,
-                            compose_route_stamp as _area_compose_route_stamp)
+from area_clearance import composed_builder as _area_composed_builder
 import routing_defaults as defaults
 
 
@@ -472,28 +471,15 @@ def _anchor_key(x, y):
     return round(x, POSITION_DECIMALS), round(y, POSITION_DECIMALS)
 
 
-def _anchor_layers(pcb_data, net_id, layers):
-    """{_anchor_key: the ones of `layers`, in their order, on which the net's
-    vias and pads at that place have copper}."""
+def _conductors(pcb_data, net_id, layers):
+    """The net's own copper by what touches what, the pour aside, as the
+    connectivity check reads it: ([(via or pad, x, y, the ones of `layers`, in
+    their order, it has copper on, conductor: None for a pad without copper)],
+    [(segment, conductor)]), copper art left out. A pad on each face at one
+    place are two items, and two conductors where nothing joins them."""
+    from check_connected import check_net_connectivity
     from geometry_utils import via_on_layer
     from kicad_parser import pad_is_plated_through
-    on: Dict[Tuple[float, float], Set[str]] = {}
-    for v in pcb_data.vias:
-        if v.net_id == net_id:
-            on.setdefault(_anchor_key(v.x, v.y), set()).update(
-                l for l in layers if via_on_layer(v, l))
-    for p in pcb_data.pads_by_net.get(net_id, []):
-        whole = pad_is_plated_through(p) or '*.Cu' in (p.layers or ())
-        on.setdefault(_anchor_key(p.global_x, p.global_y), set()).update(
-            l for l in layers if whole or l in (p.layers or ()))
-    return {k: [l for l in layers if l in s] for k, s in on.items()}
-
-
-def _conductors(pcb_data, net_id):
-    """The net's own copper by what touches what, the pour aside, as the
-    connectivity check reads it: ({_anchor_key of a via or pad: conductor},
-    [(segment, conductor)]), copper art left out."""
-    from check_connected import check_net_connectivity
     segs = [s for s in pcb_data.segments if s.net_id == net_id]
     vias = [v for v in pcb_data.vias if v.net_id == net_id]
     pads = list(pcb_data.pads_by_net.get(net_id, []))
@@ -502,18 +488,15 @@ def _conductors(pcb_data, net_id):
     uf = UnionFind()
     for a, b in graph.get('edges') or ():
         uf.union(a, b)
-    at = {}
-    for items, repr_, where in (
-            (pads, graph.get('pad_index_repr') or {}, lambda p: (p.global_x, p.global_y)),
-            (vias, graph.get('via_index_repr') or {}, lambda v: (v.x, v.y))):
-        for i in sorted(repr_):
-            k = _anchor_key(*where(items[i]))
-            if k in at:             # (two at one place: one conductor)
-                uf.union(at[k], repr_[i])
-            at[k] = repr_[i]
-    return ({k: uf.find(r) for k, r in at.items()},
-            [(s, uf.find(2 * i)) for i, s in enumerate(segs)
-             if not getattr(s, 'graphic', False)])
+    of_pad, of_via = graph.get('pad_index_repr') or {}, graph.get('via_index_repr') or {}
+    items = [(p, p.global_x, p.global_y,
+              [l for l in layers if l in (p.layers or ()) or '*.Cu' in (p.layers or ())
+               or pad_is_plated_through(p)], uf.find(of_pad[i]) if i in of_pad else None)
+             for i, p in enumerate(pads)]
+    items += [(v, v.x, v.y, [l for l in layers if via_on_layer(v, l)], uf.find(of_via[i]))
+              for i, v in enumerate(vias)]
+    return items, [(s, uf.find(2 * i)) for i, s in enumerate(segs)
+                   if not getattr(s, 'graphic', False)]
 
 
 def _labels_along(m, seg):
@@ -652,8 +635,9 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
     n_islands = len({_colo_uf.find(_ck) for _ck in cells_by_comp})
 
     _layer_order = [plane_layer] + [l for l in zone_layers if l != plane_layer]
-    _on = _anchor_layers(pcb_data, net_id, _layer_order)
-    _conductor_of, _net_segs = _conductors(pcb_data, net_id)
+    _net_items, _net_segs = _conductors(pcb_data, net_id, _layer_order)
+    # {_anchor_key: {conductor of a via or pad there: its layers}}
+    _at: Dict[Tuple[float, float], Dict[object, List[str]]] = {}
     _islands_of: Dict[int, Set[tuple]] = {}
 
     def _touch(conductor, key):
@@ -670,19 +654,17 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
         for m in models_by_layer.get(s.layer, []):
             for lb in _labels_along(m, s):
                 _touch(_c, (id(m), lb))
-    for v in pcb_data.vias:
-        if v.net_id == net_id:
-            _k = _anchor_key(v.x, v.y)
-            for layer in _on.get(_k, ()):
-                _touch(_conductor_of.get(_k), _comp_key_at(
-                    layer, v.x, v.y, size=v.size))
-    for p in pcb_data.pads_by_net.get(net_id, []):
-        _k = _anchor_key(p.global_x, p.global_y)
-        for layer in _on.get(_k, ()):
-            _touch(_conductor_of.get(_k), _comp_key_at(
-                layer, p.global_x, p.global_y,
-                size=0.7 if pad_is_plated_through(p) else 0.15))
-    _islands_of.pop(None, None)
+    for _item, _x, _y, _its, _c in _net_items:
+        if _c is None:
+            continue
+        _here = _at.setdefault(_anchor_key(_x, _y), {})
+        _here[_c] = [l for l in _layer_order if l in _its or l in _here.get(_c, ())]
+        _size = (_item.size if isinstance(_item, Via) else
+                 0.7 if pad_is_plated_through(_item) else 0.15)
+        for layer in _its:
+            _touch(_c, _comp_key_at(layer, _x, _y, size=_size))
+    for _item, _x, _y, _its, _c in _net_items:
+        _at.setdefault(_anchor_key(_x, _y), {None: _its})
     for _ik in _islands_of.values():
         _il = sorted(_ik)
         for _k2 in _il[1:]:
@@ -700,21 +682,19 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
     singletons: Dict[object, List[Tuple[float, float]]] = {}
     _off_fill = []
     for (ax, ay) in anchor_points:
-        _k = _anchor_key(ax, ay)
-        if _k in _conductor_of:
-            _ik = _islands_of.get(_conductor_of[_k])
-        else:       # (a point with no copper known: what fill lies there)
-            _ik = {k for k in (_comp_key_at(layer, ax, ay, size=0.15)
-                               for layer in _on.get(_k, _layer_order))
-                   if k is not None}
-        if not _ik:
-            _off_fill.append((ax, ay))
-            continue
-        g = groups.setdefault(uf.find(min(_ik)), {'anchors': [], 'cells': set()})
-        # (a join is seeded on the primary layer: at a point with copper there)
-        if plane_layer in _on.get(_k, _layer_order):
-            g['anchors'].append((ax, ay))
-    for (ax, ay) in _off_fill:
+        # (a point with no copper known, None: what fill lies there)
+        for _c, _its in _at.get(_anchor_key(ax, ay), {None: _layer_order}).items():
+            _ik = _islands_of.get(_c) if _c is not None else {
+                k for k in (_comp_key_at(layer, ax, ay, size=0.15) for layer in _its)
+                if k is not None}
+            if not _ik:
+                _off_fill.append((ax, ay, _c))
+                continue
+            g = groups.setdefault(uf.find(min(_ik)), {'anchors': [], 'cells': set()})
+            # (a join is seeded on the primary layer: at a point with copper there)
+            if plane_layer in _its:
+                g['anchors'].append((ax, ay))
+    for (ax, ay, _c) in _off_fill:
         for layer in _layer_order:
             k = _comp_key_at(layer, ax, ay, size=0.15)
             if k is not None and uf.find(k) in groups:
@@ -722,8 +702,7 @@ def _regions_from_fill_models(net_id, pcb_data, coord, plane_layer,
                     groups[uf.find(k)]['anchors'].append((ax, ay))
                 break
         else:
-            singletons.setdefault(_conductor_of.get(_anchor_key(ax, ay), (ax, ay)),
-                                  []).append((ax, ay))
+            singletons.setdefault((ax, ay) if _c is None else _c, []).append((ax, ay))
     # Attach coarse cells to their group (plane layer only, as before).
     for ck, cset in cells_by_comp.items():
         root = uf.find(ck)
@@ -2119,6 +2098,24 @@ def join_width_ladder(min_w: float, max_w: float,
     return widths
 
 
+def asks_no_more(wider, narrow, extra_width: float, step: float) -> bool:
+    """Whether a way found for a strap `extra_width` wider, (points with their
+    layers, new vias), asks no more of the board than the narrow one: no more
+    vias, and no more length, to a `step` of the grid, than the narrow way's
+    own corners cost it. (Half the extra width farther out, a way is longer by
+    2 tan(t / 2) of that at a turn of t.) The width is an upgrade; a gap that
+    only the narrow strap fits through is no reason to go round it (20 mm
+    straight became 58 at 0.8 mm)."""
+    def asks(way):
+        points, vias = way
+        legs = [(math.dist(a[:2], b[:2]), math.atan2(b[1] - a[1], b[0] - a[0]))
+                for a, b in zip(points, points[1:]) if a[2] == b[2] and a[:2] != b[:2]]
+        turns = [abs(math.remainder(b - a, math.tau)) for (_m, a), (_n, b) in zip(legs, legs[1:])]
+        return len(vias), sum(mm for mm, _a in legs), sum(2 * math.tan(t / 2) for t in turns)
+    (vias, mm, _c), (vias0, mm0, corners) = asks(wider), asks(narrow)
+    return vias <= vias0 and mm <= mm0 + corners * extra_width / 2 + step + 1e-6
+
+
 def _try_route_between_regions(
     anchors_i: List[Tuple[float, float]],
     anchors_j: List[Tuple[float, float]],
@@ -2415,6 +2412,9 @@ def _try_route_between_regions(
                         not wide_route_clear(wider[0], try_width, pcb_data,
                                              net_id, config):
                     break
+                if not asks_no_more(wider, narrow_result, try_width - min_track_width,
+                                    config.grid_step):
+                    break
                 result = wider
                 track_width = try_width
             else:
@@ -2424,26 +2424,6 @@ def _try_route_between_regions(
         print(f"({_attempt_count} attempts, {_total_route_time:.1f}s: {'; '.join(_attempt_details)}) ", end="", flush=True)
 
     return result, track_width, open_space_via, _any_exhausted
-
-
-# Cap on how many anchors of a region are fed into the connection A* as
-# source/target seeds. A giant plane region (e.g. daisho's GND Region 0 has
-# 320 anchors) otherwise pushes thousands of source/target cells into EVERY A*
-# attempt, across N track widths x N region pairs -- the dominant cost of
-# repair_planes on dense boards. Regions are internally connected,
-# so routing between the anchors nearest each region's connection point is
-# optimal; the full anchor set is retried as a fallback if the reduced route
-# fails, so no connection is lost.
-ANCHOR_SEED_CAP = 16
-
-
-def _nearest_anchors(anchors, point, k=ANCHOR_SEED_CAP):
-    """The <=k anchors nearest `point`. Returns `anchors` unchanged when there
-    are <= k of them (no behavior change for small regions) or `point` is None."""
-    if point is None or len(anchors) <= k:
-        return anchors
-    px, py = point
-    return sorted(anchors, key=lambda a: (a[0] - px) ** 2 + (a[1] - py) ** 2)[:k]
 
 
 def route_disconnected_regions(
@@ -2843,21 +2823,17 @@ def route_disconnected_regions(
                     best = cand
         return best
 
-    def _cap_near(pts, ref, cap):
-        if len(pts) <= cap:
-            return pts
-        return sorted(pts, key=lambda p: ((p[0] - ref[0]) ** 2
-                                          + (p[1] - ref[1]) ** 2, p))[:cap]
-
     def _cap_cover(pts, ref, cap):
-        """Half nearest `ref`, half strided across the WHOLE set: the full-
-        fallback must keep launch points far from the closest approach --
-        a walled pocket is often reachable only by a long detour that starts
-        elsewhere on the blob (duodyne comp 25: the old MST's successful
-        126mm join launched ~30mm from the closest-approach point)."""
+        """Half nearest `ref`, half strided across the WHOLE set: the search
+        must keep launch points far from the closest approach -- where that is
+        walled in, the join from there is a long detour or none at all, and a
+        short one starts elsewhere on the blob (duodyne comp 25: the old MST's
+        successful 126mm join launched ~30mm from the closest-approach
+        point)."""
         if len(pts) <= cap:
             return pts
-        near = _cap_near(pts, ref, cap // 2)
+        near = sorted(pts, key=lambda p: ((p[0] - ref[0]) ** 2
+                                          + (p[1] - ref[1]) ** 2, p))[:cap // 2]
         step = (len(pts) + cap // 2 - 1) // (cap // 2)
         cover = pts[::step]
         return near + [p for p in cover if p not in near]
@@ -2909,7 +2885,7 @@ def route_disconnected_regions(
     if narrow_track_width is None:
         narrow_track_width = config.track_width
     narrow_obstacles = None       # lazily-built map stamped at narrow_track_width
-    routes_added_replay = []      # connections added this loop, replayed onto it
+    strap_vias = []               # the new vias of the straps laid in this loop
     if widen_map_width is not None and widen_map_width >= min_track_width - 1e-9:
         widen_map_width = None
     widen_obstacles = None
@@ -2927,11 +2903,7 @@ def route_disconnected_regions(
                 track_width=widen_map_width,
                 track_via_clearance=track_via_clearance,
                 hole_to_hole_clearance=hole_to_hole_clearance)
-            for (_rp, _vp, _tw) in routes_added_replay:
-                add_route_to_obstacles(
-                    widen_obstacles, _rp, _vp, layer_map, _tw,
-                    config.clearance, track_via_clearance, config,
-                    hole_to_hole_clearance)
+            keep_vias_apart(widen_obstacles, strap_vias, config, hole_to_hole_clearance)
         return widen_obstacles
     plane_router = GridRouter(
         via_cost=config.via_cost_units(),
@@ -2958,10 +2930,6 @@ def route_disconnected_regions(
         anchors_i = comp_pts[root_i]
         anchors_j = comp_pts[root_j]
 
-        # Seed the A* only from the anchors nearest each region's connection
-        # point (fix: giant regions otherwise feed thousands of seeds per attempt).
-        seed_i = _nearest_anchors(anchors_i, point_i)
-        seed_j = _nearest_anchors(anchors_j, point_j)
         # Pseudo-anchors on the fill nearest the closest approach: a new via
         # anywhere on a region's fill IS the region (castor +3.3VA -- the
         # human's bridge started at a bare fill spot 20mm from the anchor).
@@ -3020,15 +2988,11 @@ def route_disconnected_regions(
 
         cells_i = _cells_for(root_i, point_i)
         cells_j = _cells_for(root_j, point_j)
-        seed_i = _cap_near(seed_i + [p for p in cells_i if p not in seed_i],
-                           point_i, 48)
-        seed_j = _cap_near(seed_j + [p for p in cells_j if p not in seed_j],
-                           point_j, 48)
-        full_i = _cap_cover(anchors_i + [p for p in cells_i
+        # (a giant region would feed thousands of seeds into every attempt)
+        seed_i = _cap_cover(anchors_i + [p for p in cells_i
                                          if p not in anchors_i], point_i, 512)
-        full_j = _cap_cover(anchors_j + [p for p in cells_j
+        seed_j = _cap_cover(anchors_j + [p for p in cells_j
                                          if p not in anchors_j], point_j, 512)
-        reduced = (len(seed_i) < len(full_i)) or (len(seed_j) < len(full_j))
 
         # Material predicates for THIS pair's open-space fallback seeds: the
         # fallback point must be copper the endpoint verification will credit
@@ -3039,45 +3003,33 @@ def route_disconnected_regions(
                       _on_material(_r, (_x, _y), strict=True))
 
         # Progress indicator
-        seed_note = f" (seed {len(seed_i)}x{len(seed_j)})" if reduced else ""
-        print(f"    [{edge_idx+1}/{planned}] Component {root_i} ({len(comp_members[root_i])} region(s), {len(anchors_i)} pts) <-> Component {root_j} ({len(comp_members[root_j])} region(s), {len(anchors_j)} pts){seed_note}...", end=" ", flush=True)
+        print(f"    [{edge_idx+1}/{planned}] Component {root_i} ({len(comp_members[root_i])} region(s), {len(anchors_i)} pts) <-> Component {root_j} ({len(comp_members[root_j])} region(s), {len(anchors_j)} pts)...", end=" ", flush=True)
         if progress_callback:
             progress_callback(min(edge_idx + 1, planned), planned,
                               f"{net_name}: connecting plane regions")
 
-        def _connect(a_i, a_j):
-            return _try_route_between_regions(
-                a_i, a_j,
-                base_obstacles=base_obstacles,
-                plane_layer_idx=plane_layer_idx,
-                routing_layers=routing_layers,
-                config=config,
-                bounds=zone_bounds,
-                net_vias=net_vias,
-                max_track_width=max_track_width,
-                min_track_width=min_track_width,
-                widen_obstacles=_widen_map(),
-                widen_map_width=widen_map_width,
-                max_iterations=max_iterations,
-                coord=coord,
-                verbose=verbose,
-                router=plane_router,
-                pcb_data=pcb_data,
-                net_id=net_id,
-                open_ok_i=_open_ok_i,
-                open_ok_j=_open_ok_j,
-            )
-
         # Try routing with multiple track widths using helper function
-        result, track_width, open_space_via, _exhausted = _connect(seed_i, seed_j)
-
-        # Fallback: if the reduced-anchor route failed, retry with the full
-        # region anchor sets (the original, slower behavior) so we never miss a
-        # connection that the full set would have found.
-        if result is None and reduced:
-            print(f"{YELLOW}retry-full{RESET} ", end="", flush=True)
-            result, track_width, open_space_via, _ex2 = _connect(full_i, full_j)
-            _exhausted = _exhausted or _ex2
+        result, track_width, open_space_via, _exhausted = _try_route_between_regions(
+            seed_i, seed_j,
+            base_obstacles=base_obstacles,
+            plane_layer_idx=plane_layer_idx,
+            routing_layers=routing_layers,
+            config=config,
+            bounds=zone_bounds,
+            net_vias=net_vias,
+            max_track_width=max_track_width,
+            min_track_width=min_track_width,
+            widen_obstacles=_widen_map(),
+            widen_map_width=widen_map_width,
+            max_iterations=max_iterations,
+            coord=coord,
+            verbose=verbose,
+            router=plane_router,
+            pcb_data=pcb_data,
+            net_id=net_id,
+            open_ok_i=_open_ok_i,
+            open_ok_j=_open_ok_j,
+        )
 
         # Budget escalation (#217 castor +3.3VA): every failing attempt above
         # exhausted the default 200k cap without exhausting the SPACE -- at
@@ -3090,7 +3042,7 @@ def route_disconnected_regions(
         if result is None and max_iterations < 1_000_000 and _exhausted:
             print(f"{YELLOW}budget-x5{RESET} ", end="", flush=True)
             result, track_width, open_space_via, _ = _try_route_between_regions(
-                full_i, full_j,
+                seed_i, seed_j,
                 base_obstacles=base_obstacles,
                 plane_layer_idx=plane_layer_idx,
                 routing_layers=routing_layers,
@@ -3117,8 +3069,8 @@ def route_disconnected_regions(
         # at exactly 0.127). The base map's keep-outs are stamped at
         # min_track_width, so a narrower attempt needs a map stamped at the
         # narrow width -- built lazily once per net and kept in sync with the
-        # connections already added this loop. A narrow bridge beats a split
-        # plane.
+        # vias of the straps already laid in this loop. A narrow bridge beats a
+        # split plane.
         if result is None and narrow_track_width < min_track_width - 1e-9:
             if narrow_obstacles is None:
                 print(f"{YELLOW}narrow-map{RESET} ", end="", flush=True)
@@ -3130,15 +3082,11 @@ def route_disconnected_regions(
                     track_width=narrow_track_width,
                     track_via_clearance=track_via_clearance,
                     hole_to_hole_clearance=hole_to_hole_clearance)
-                for (_rp, _vp, _tw) in routes_added_replay:
-                    add_route_to_obstacles(
-                        narrow_obstacles, _rp, _vp, layer_map, _tw,
-                        config.clearance, track_via_clearance, config,
-                        hole_to_hole_clearance)
+                keep_vias_apart(narrow_obstacles, strap_vias, config, hole_to_hole_clearance)
             print(f"{YELLOW}narrow-width {narrow_track_width:.3f}{RESET} ",
                   end="", flush=True)
             result, track_width, open_space_via, _ = _try_route_between_regions(
-                full_i, full_j,
+                seed_i, seed_j,
                 base_obstacles=narrow_obstacles,
                 plane_layer_idx=plane_layer_idx,
                 routing_layers=routing_layers,
@@ -3172,7 +3120,7 @@ def route_disconnected_regions(
             comp_strikes[root_j] = comp_strikes.get(root_j, 0) + 1
             fail_budget -= 1
             if verbose:
-                print(f"      Tried {len(seed_i)}x{len(seed_j)} seed + full + open-space combinations, no path found")
+                print(f"      Tried {len(seed_i)}x{len(seed_j)} seed + open-space combinations, no path found")
             continue
 
         route_points, via_positions = result
@@ -3304,36 +3252,20 @@ def route_disconnected_regions(
 
         print(f"{GREEN}OK{RESET} width={track_width:.2f}mm, length={route_length:.1f}mm, {len(route_points)-1} seg(s){layer_info}{via_info}{open_info}")
 
-        # Incrementally add this route to base obstacles for subsequent routes
-        add_route_to_obstacles(
-            base_obstacles, route_points, via_positions, layer_map,
-            track_width, config.clearance, track_via_clearance, config,
-            hole_to_hole_clearance
-        )
-        routes_added_replay.append((route_points, via_positions, track_width))
-        for _m in (narrow_obstacles, widen_obstacles):
+        strap_vias.extend(via_positions)
+        for _m in (base_obstacles, narrow_obstacles, widen_obstacles):
             if _m is not None:
-                add_route_to_obstacles(
-                    _m, route_points, via_positions, layer_map,
-                    track_width, config.clearance, track_via_clearance, config,
-                    hole_to_hole_clearance
-                )
+                keep_vias_apart(_m, via_positions, config, hole_to_hole_clearance)
 
         # Keep track of route for debug output
         previous_routes.append([(p[0], p[1]) for p in route_points])
 
-        # Generate segments from route points (with layer info)
-        for k in range(len(route_points) - 1):
-            p1, p2 = route_points[k], route_points[k + 1]
-            # Only create segment if on same layer
-            if p1[2] == p2[2]:
-                segments.append({
-                    'start': (p1[0], p1[1]),
-                    'end': (p2[0], p2[1]),
-                    'width': track_width,
-                    'layer': p1[2],
-                    'net_id': net_id
-                })
+        # The legs at the strap's width, those of a strap narrower than the net
+        # is asked for at that width wherever it clears (the oracle's welds')
+        from kicad_oracle import widen_link_legs
+        segments.extend({'start': (x1, y1), 'end': (x2, y2), 'width': w, 'layer': layer, 'net_id': net_id}
+                        for x1, y1, x2, y2, layer, w in widen_link_legs(
+                            route_points, track_width, pcb_data, net_id, config))
 
         # Generate vias and add to net_vias for reuse by subsequent routes
         # Check against existing net_vias for both duplicates AND hole-to-hole clearance
@@ -3907,6 +3839,13 @@ def build_base_obstacles(
             continue
         _stamp_base_segment(obstacles, seg, coord, layer_map, config, track_width, cushion)
 
+    # The inside of a filled graphic of another net; its outline is among the segments
+    for _layer, _runs in _foreign_filled_graphic_interiors(pcb_data, coord, exclude_net_ids):
+        if _layer in layer_map:
+            obstacles.add_blocked_cell_spans_batch(_interior_run_rows(_runs, layer_map[_layer]))
+        if _layer.endswith('.Cu'):
+            obstacles.add_blocked_via_spans_batch(_runs)
+
     # Block pads from non-plane nets on their respective layers
     # (plane net pads are excluded here - they're anchors; other plane nets' pads
     # will be blocked per-net in route_disconnected_regions)
@@ -4036,8 +3975,11 @@ def build_base_obstacles(
     # the nets this map is built for
     from dataclasses import replace
     from net_keepouts import block as block_net_keepouts
-    block_net_keepouts(obstacles, pcb_data, exclude_net_ids,
-                       replace(config, layers=list(routing_layers), track_width=track_width))
+    asked = replace(config, layers=list(routing_layers), track_width=track_width)
+    block_net_keepouts(obstacles, pcb_data, exclude_net_ids, asked)
+    # and the pours the run is not to cut (#1260)
+    add_pour_barrier_obstacles(obstacles, pcb_data, asked,
+                               obstacle_clearance=config.obstacle_clearance)
 
     # #1279: the excluded nets' own copper is free to this map, so a protected
     # Kelvin sense branch of one of them is stamped back in as foreign copper
@@ -4230,72 +4172,19 @@ def base_map_stamp(pcb_data, config, *args):
     return (cfg_fp, board_fp, more, args), keep
 
 
-def add_route_to_obstacles(
-    obstacles: GridObstacleMap,
-    route_points: List[Tuple[float, float, str]],
-    via_positions: List[Tuple[float, float]],
-    layer_map: Dict[str, int],
-    track_width: float,
-    clearance: float,
-    via_clearance: float,
-    config: GridRouteConfig,
-    hole_to_hole_clearance: float = 0.3
-):
-    """Add a completed route (segments and vias) to the obstacle map for subsequent routes to avoid."""
-    if getattr(config, 'area_clearance', None) is not None:
-        # #1843: `clearance` outside the rule areas, each area's value inside
-        return _area_compose_route_stamp(
-            add_route_to_obstacles, obstacles, config,
-            sorted(layer_map, key=layer_map.get), clearance,
-            route_points=route_points, via_positions=via_positions,
-            layer_map=layer_map, track_width=track_width,
-            via_clearance=via_clearance,
-            hole_to_hole_clearance=hole_to_hole_clearance)
-    coord = GridCoord(config.grid_step)
-    num_layers = len(layer_map)
-    cushion = config.grid_step / 2  # half-cell discretization margin (issue #173)
-
-    # Block segments on their layers and also block vias along segments.
-    # Exact capsule keep-out from the TRUE float route points (issue #173),
-    # shared with route.py's obstacle builder -- no grid snapping of the
-    # newly-routed connection geometry, which is exactly the off-grid copper
-    # that the old bresenham stamp under-covered sub-cell.
-    route_expansion_mm = track_width + clearance + cushion
-    via_seg_expansion_mm = config.via_size / 2 + track_width / 2 + clearance + cushion
-
-    for i in range(len(route_points) - 1):
-        p1, p2 = route_points[i], route_points[i + 1]
-        # Only block if on same layer (segments)
-        if p1[2] == p2[2]:
-            layer_idx = layer_map.get(p1[2], 0)
-            cells = segment_blocked_cells_array(p1[0], p1[1], p2[0], p2[1],
-                                                route_expansion_mm, coord.grid_step)
-            _batch_cells_one_layer(obstacles, cells, layer_idx)
-            # Also block vias along this segment
-            vias = segment_blocked_cells_array(p1[0], p1[1], p2[0], p2[1],
-                                               via_seg_expansion_mm, coord.grid_step)
-            _batch_vias(obstacles, vias)
-
-    # Newly-placed connection vias (all config.via_size) block TRACK routing at
-    # via_size/2 + our_track_half + clearance, new-VIA placement at copper
-    # clearance (via_size + clearance), and drill placement at hole-to-hole.
-    # (issue #173 parity: was a flat via_clearance constant for track + hole-to-
-    # hole only, with no copper via-via placement clearance.)
-    track_keepout_mm = config.via_size / 2 + track_width / 2 + clearance + cushion
-    via_copper_keepout_mm = config.via_size + clearance + cushion
-    hole_clearance_radius = coord.to_grid_dist_safe(hole_to_hole_clearance + config.via_drill)
-
+def keep_vias_apart(obstacles: GridObstacleMap, via_positions: List[Tuple[float, float]],
+                    config: GridRouteConfig, hole_to_hole_clearance: float):
+    """Close the places round a strap's new vias to the vias of the straps
+    after it: two drilled holes keep their distance whatever net they are of.
+    Nothing else of a strap is in the way of the next one, which is copper of
+    the same net and may end on it or cross it. (Kept off it as from another
+    net's, the next join found the small piece of pour the strap had landed on
+    closed on every side.)"""
     if via_positions:
-        via_grid_centers = [coord.to_grid(vx, vy) for vx, vy in via_positions]
-        # Block track routing around vias on all layers
-        via_cell_offsets = _precompute_circle_offsets((track_keepout_mm / coord.grid_step) ** 2)
-        for layer_idx in range(num_layers):
-            _batch_block_circles_cell(obstacles, via_grid_centers, via_cell_offsets, layer_idx)
-        # Block new-via placement: copper clearance AND drill hole-to-hole.
-        via_copper_offsets = _precompute_circle_offsets((via_copper_keepout_mm / coord.grid_step) ** 2)
-        _batch_block_circles_via(obstacles, via_grid_centers, via_copper_offsets)
-        hole_offsets = _precompute_circle_offsets(hole_clearance_radius * hole_clearance_radius)
-        _batch_block_circles_via(obstacles, via_grid_centers, hole_offsets)
+        coord = GridCoord(config.grid_step)
+        radius = coord.to_grid_dist_safe(hole_to_hole_clearance + config.via_drill)
+        _batch_block_circles_via(obstacles, [coord.to_grid(vx, vy) for vx, vy in via_positions],
+                                 _precompute_circle_offsets(radius * radius))
 
 
 def route_plane_connection_wide(

@@ -646,7 +646,7 @@ def run_post_route_cleanup(results, pcb_data, scope_net_ids, config, *,
     _de_segs, _de_vias, _de_strip = sweep_dead_ends(
         results, pcb_data, scope_net_ids,
         protect_net_ids=protect_net_ids,
-        keep_input_copper=keep_input_copper)
+        keep_input_copper=keep_input_copper, cut_tails=True)
     counts['dead_ends_swept'] = _de_segs
     counts['dead_end_vias'] = _de_vias
     _trace('sweep')
