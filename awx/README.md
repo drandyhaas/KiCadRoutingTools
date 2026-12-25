@@ -1384,6 +1384,11 @@ cuts), which the lay after it reads. A group has one round.
   end on a via, the layers no part blocks so near before its exit that no via
   fits between (the plan's `end_layers`: the solve keeps that end off every
   other layer; none open, nothing is told).
+- **Four starts, side by side** (`lattice_group.Forks`): the ends are searched
+  from four orders of the lanes, each in a process of its own, and the best is
+  laid. One that ends by an error is named on the step's console, with what it
+  said last, and the best of the others is taken; only where every one fails
+  does the group end (`tests/test_622_group_one_queue.py` 11).
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test of the field as laid): the sites its lesson names are left to
   that pad's own net and the field is laid again, the search going on from
