@@ -9,14 +9,13 @@ PRE_BUS is the board the bus step was given, BUS its output (route_bus.py's, wit
 or tests/stress/bus_boards.py's bus.kicad_pcb with its bus.bus/summary.json). OUT is written as autoroute writes it
 (with OUT.autoroute/ holding every step).
 
-THE SETTINGS (CHAIN_ENV), set before autoroute is read so its route steps run with them too; each is an opt-in of
-the shared router, off in a plain autoroute run:
-  - KICAD_PLAN_TOGETHER=1, KICAD_PLAN_TAPS=1, KICAD_PLAN_TAPS_CUT=3: the route step plans a run's signal nets
+THE SETTINGS (CHAIN_ENV), set before autoroute is read so its route steps run with them too:
+  - KICAD_PLAN_TOGETHER=1, as in every autoroute run: the route step plans a run's nets
     together, with the vias of the supply pads its routes would strand (docs/configuration.md) -- what reaches a
     supply ball the bus step's locked lanes box in;
-  - KICAD_AUTOROUTE_LATER_RIP=1, KICAD_AUTOROUTE_LATER_ITERATIONS=3000000: the route passes after a rung's first may
-    rip any copper the earlier passes laid, from a search budget of 3,000,000 iterations (docs/utilities.md);
-  - KICAD_RESCUE_TRIES_BY_PARTS=1: the rescue gives a net in k parts 2(k-1) gap tries (docs/rip-up-reroute.md).
+  - KICAD_AUTOROUTE_LATER_RIP=1, KICAD_AUTOROUTE_LATER_ITERATIONS=3000000, off in a plain autoroute run: the route
+    passes after a rung's first may rip any copper the earlier passes laid, from a search budget of 3,000,000
+    iterations (docs/utilities.md).
 One already set in the environment is kept as it is.
 
 What runs is autoroute's own run_plan -- in the frame of the arrays the bus step served (autoroute.field_frame), as
@@ -59,7 +58,7 @@ PY = os.path.join(HERE, '..', 'py_router')
 sys.path.insert(0, PY)
 import awx_settings  # noqa: E402  (beside this file; it reads nothing as it is imported)
 
-#: The bus chain's settings (the module's text), each an opt-in of the shared router: awx_settings.CHAIN_ENV, the one
+#: The bus chain's settings (the module's text): awx_settings.CHAIN_ENV, the one
 #: definition autoroute's own bus-step chain reads too.
 CHAIN_ENV = awx_settings.CHAIN_ENV
 

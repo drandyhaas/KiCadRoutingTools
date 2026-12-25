@@ -187,6 +187,16 @@ def _leg_legality(check, declares, silent):
     check('a leg outside the DECLARED floor stays clear', alt)
     print()
 
+    # the hole pad's own clearance (#326), above the board's floor: the map
+    # stamps it for the narrowest track and exempts the seed cells
+    pcb = _pcb(silent)
+    pcb.pads_by_net[0][0].local_clearance = 0.6
+    near, off = (HOLE_X + DRILL / 2.0 + gap + TRACK_W / 2.0 for gap in (0.5, 0.61))
+    check('wide_route_clear refuses copper inside the hole pad\'s own clearance',
+          not prc.wide_route_clear([(near, 8.0, 'F.Cu'), (near, 12.0, 'F.Cu')], TRACK_W, pcb, 1, cfg))
+    check('...and accepts copper outside it',
+          prc.wide_route_clear([(off, 8.0, 'F.Cu'), (off, 12.0, 'F.Cu')], TRACK_W, pcb, 1, cfg))
+
 
 # --- site 3: build_base_obstacles (the repair router's NPTH keep-out) -------
 def _base_map_stamp(check, declares, silent):

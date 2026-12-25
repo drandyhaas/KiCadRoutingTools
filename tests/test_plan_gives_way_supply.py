@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A supply pad's via the route step's plan laid gives way to a net it walls in, and the pad gets another
-(net_rescue.plan_gives_way with KICAD_PLAN_TOGETHER=1, KICAD_PLAN_TAPS=1).
+(net_rescue.plan_gives_way with KICAD_PLAN_TOGETHER=1).
 
   python3 tests/test_plan_gives_way_supply.py
 
@@ -34,7 +34,7 @@ import types
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
-os.environ['KICAD_PLAN_TOGETHER'] = os.environ['KICAD_PLAN_TAPS'] = '1'
+os.environ['KICAD_PLAN_TOGETHER'] = '1'
 
 import env_knobs                                                          # noqa: E402
 import net_rescue as NR                                                   # noqa: E402

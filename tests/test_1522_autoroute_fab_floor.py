@@ -261,13 +261,11 @@ def test_default_ladder():
     # open after every rung's first pass. The floor's pass 1 (3 open) is worse
     # than the best so far (2) but is the first at its sizes, so the floor
     # still gets its later passes; none ranks above the standard's 2.
-    ch = OpenChain([5, 5, 4, 3, 2, 3, 2, 2])
+    ch = OpenChain([5, 5, 4, 2, 3, 2])
     ch.cur = 'start'
     AP.route_passes(ch, a, a['layers'], ['1.0'] * 4, effort_factor=100.0)
     tags = [t for t, _ in ch.inputs]
-    expect(tags == ['route', 'route_p2', 'route_standard', 'route_standard_p2',
-                    'route_standard_p3', 'route_floor', 'route_floor_p2',
-                    'route_floor_p3'],
+    expect(tags == ['route', 'route_p2', 'route_standard', 'route_standard_p2', 'route_floor', 'route_floor_p2'],
            f"passes per rung, each rung judged on its own passes ({tags})")
     starts = dict(ch.inputs)
     outs = dict(zip([t for t, _ in ch.inputs], [f'out{i + 1}' for i in range(len(ch.runs))]))
@@ -280,8 +278,8 @@ def test_default_ladder():
         args = next(x for k, t, x in ch.runs if t == tag)
         expect(_values(args, '--clearance-ceiling') == [c],
                f"{tag}: ceiling {_values(args, '--clearance-ceiling')} is {c}")
-    expect(ch.cur == outs['route_standard_p3'],
-           f"the best board, route_standard_p3's (2 open, the floor's 2 is no "
+    expect(ch.cur == outs['route_standard_p2'],
+           f"the best board, route_standard_p2's (2 open, the floor's 2 is no "
            f"better), is the chain's board ({ch.cur})")
     # nothing open after the class pass: no narrower rung runs
     ch = OpenChain([0])

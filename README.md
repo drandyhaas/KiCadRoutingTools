@@ -222,7 +222,8 @@ All of these are also available inside KiCad without leaving the plugin - see [A
 
 ```bash
 # Route the whole board: planes, buses (experimental, with --bus-step), fanouts, decap
-# clearance, diff pairs and route passes, chosen from the board's own rules, footprints and nets
+# clearance, diff pairs and the rest of the nets, planned together before one is laid;
+# all chosen from the board's own rules, footprints and nets
 python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb
 
 # See its plan first, without running anything
@@ -231,7 +232,8 @@ python3 py_router/autoroute.py my_board.kicad_pcb routed.kicad_pcb --dry-run
 
 Every step it ran, with its log and board, is in `routed.kicad_pcb.autoroute/`
 (`plan.json` there records the chain and each pass's grade), and its last line,
-`AUTOROUTE_SUMMARY`, names the shipped step with its open nets and DRC. See
+`AUTOROUTE_SUMMARY`, names the shipped step with its open nets and DRC, and says
+of a net no order of routing can close what walls it in. See
 [`autoroute.py`](docs/utilities.md#deterministic-plan-router-autoroutepy). The
 plugin's **Auto › Autorouter** tab runs the same script on the open board.
 

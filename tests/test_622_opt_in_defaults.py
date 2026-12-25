@@ -1,11 +1,11 @@
-"""The bus step's opt-in settings are OFF unless set: a run that names none of them runs as before.
+"""The bus step's settings that no run names: off, but for the plan's supply-pad vias, which a step has to take out.
 
   python3 tests/test_622_opt_in_defaults.py
 
 Each is a setting or an environment variable read at import or at its call, none a default:
 1. the jump's pack (awx/pack.py): PACK_JUMP and PACK_STACK off -- route_bus --pack is the taut pack;
-2. the plan's supply-pad vias (py_router/plan_together.py): KICAD_PLAN_TAPS 0 -- no pad asked a via;
-and, as the control, each one on when set.
+2. the plan's supply-pad vias (py_router/plan_together.py) on: KICAD_PLAN_TAPS=0 plans the nets alone;
+and, as the control, each one the other way when set.
 
 Each case runs in a process of its own with the settings removed from (or added to) its environment: the modules read
 some of them when they are imported.
@@ -40,13 +40,13 @@ def probe(**settings):
 def test_off_unless_set():
     got = probe()
     assert got['jump'] is False and got['stack'] is False, got
-    assert got['taps'] == 0, got
+    assert got['taps'] is True, got
 
 
 def test_on_when_set():
-    got = probe(PACK_JUMP='1', PACK_STACK='1', KICAD_PLAN_TAPS='2')
+    got = probe(PACK_JUMP='1', PACK_STACK='1', KICAD_PLAN_TAPS='0')
     assert got['jump'] is True and got['stack'] is True, got
-    assert got['taps'] == 2, got
+    assert got['taps'] is False, got
 
 
 if __name__ == '__main__':
