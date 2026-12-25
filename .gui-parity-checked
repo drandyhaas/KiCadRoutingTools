@@ -1,4 +1,16 @@
-aa27eaa40b3ea7a2fd31e5384d882d8b2f7390c1 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+e9df6aa7edb17cbd062d879bf323c1ddbd9f6027 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through e9df6aa7e: aa27eaa40..HEAD is round 50 (eighteen pieces, listed in the merge's message).
+(A) Flags: --bus and its companions are taken by route.py / route_diff.py, do nothing and say so; the plugin's box "Enable bus
+  routing", its two fields and the fourth ordering are gone, ai_plan and manifest_to_plan drop them, a saved settings file or plan
+  with them loads as before (an ordering saved as the fourth comes back as the default).
+(B) Engine params: none new. batch_route and batch_route_diff_pairs no longer take bus_enabled, bus_detection_radius and
+  bus_min_nets, and neither front passes them. A pad's opening in the solder mask, the pair in an open net's way and the
+  small supplies are read from the board inside the engine, for both fronts.
+(C) Results: results_data and JSON_SUMMARY have `mask_openings`, the nets that lie in another pad's opening; the engine names them on
+  the console of either front. The pair step's message of a pair taken up for a shut-in net is the engine's too.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped (two of
+  them in a real checkout, for they ask git). Suite on Modal: 1943 passed, 0 failed.
+aa27eaa40b3ea7a2fd31e5384d882d8b2f7390c1 2026-12-25
 Follow-up through aa27eaa40: 29e79e41e..HEAD is round 49 (thirteen pieces over the joint plan: a track across the
 one foreign pad its pad lies on, supply areas, a converter's short ways, pours out of foreign mask openings, the
 joins of a cut pour, pairs pulled straight, three mends of the checks) and the bus set (awx/ alone).
