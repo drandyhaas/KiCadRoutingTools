@@ -183,47 +183,59 @@ def fans(pcb, parts, wayouts):
 
 
 def _zone_blocks(text):
-    """[(start, end, its net's name, its layers)] of the board text's zones"""
+    """[(start, end, its net's name, its copper layers)] of the pours the board text draws itself, each read as the parser
+    reads it (kicad_parser.extract_zones): at any indentation, its layers spelled out -- `F&B.Cu`, as KiCad 6 has it, is
+    both faces, `*.Cu` every layer. A footprint's own pour, and a rule area, is none"""
     import re
-    out, i = [], 0
-    while True:
-        j = text.find('\n\t(zone', i)
-        if j < 0:
-            return out
-        k, depth = j + 2, 0
-        while True:
-            c = text[k]
-            if c == '(':
-                depth += 1
-            elif c == ')':
-                depth -= 1
-                if depth == 0:
-                    break
-            k += 1
-        blk = text[j + 1:k + 1]
-        net = re.search(r'\(net_name "([^"]*)"\)', blk) or re.search(r'\(net "([^"]*)"\)', blk)
-        lay = re.search(r'\(layers? ([^)]*)\)', blk)
-        out.append((j + 1, k + 1, net.group(1) if net else '',
-                    set(re.findall(r'"([^"]+)"', lay.group(1))) if lay else set()))
-        i = k
+    import kicad_parser as kp
+    out, every = [], None
+    for at, body, in_footprint in kp._iter_zone_spans(text):
+        if in_footprint or '(keepout' in body:
+            continue
+        head = body[:min([k for k in (body.find('(polygon'), body.find('(filled_polygon')) if k >= 0] or [len(body)])]
+        net = re.search(r'\(net_name\s+"([^"]*)"\)', head) or re.search(r'\(net\s+"([^"]*)"\)', head) \
+            or re.search(r'\(net_name\s+([^\s()"]+)\)', head)
+        ls = set()
+        for tok in kp.layer_list_tokens((re.search(r'\(layers?\s+([^)]*)\)', head) or ('', ''))[1]):
+            if tok == '*.Cu' and every is None:
+                every = kp._layer_table(text)[1]
+            ls |= {'F.Cu', 'B.Cu'} if tok == 'F&B.Cu' else set(every) if tok == '*.Cu' else {tok} if tok.endswith('.Cu') else set()
+        out.append((text.rfind('\n', 0, at) + 1, kp.find_matching_paren(text, at), net.group(1) if net else '', ls))
+    return out
+
+
+def _poured_on(blk, keep):
+    """the zone's text `blk` with its pour on the copper layers `keep` alone: its list of layers, and the fills it
+    stores"""
+    import re
+    import kicad_parser as kp
+    m = re.search(r'\(layers?\s+[^)]*\)', blk)
+    ls = ' '.join(f'"{la}"' for la in sorted(keep))
+    blk = blk[:m.start()] + (f'(layer {ls})' if len(keep) == 1 else f'(layers {ls})') + blk[m.end():]
+    for m in reversed(list(re.finditer(r'\s*\(filled_polygon\s*\(layer\s+"?([^")\s]+)"?\)', blk))):
+        if m.group(1) not in keep:
+            blk = blk[:m.start()] + blk[kp.find_matching_paren(blk, blk.index('(', m.start())):]
+    return blk
 
 
 def without_outer_pours(path, outer, also=()):
-    """the board file `path` rewritten without the zones that lie on the layers `outer` alone, of a net with a zone on
-    another layer too or named in `also`; how many were taken out"""
+    """the board file `path` rewritten without what its zones pour on the layers `outer`, of a net poured on another layer
+    too or named in `also`: a zone on those layers alone taken out, ONE THAT POURS OVER THEM AND THE INNER LAYERS TOGETHER
+    left the inner ones; how many zones that was. (Left whole, such a ground kept its faces in the view a tie pass reads:
+    every ground pad beneath a part was joined by it, none was given its via, and nothing was said)"""
     with open(path, encoding='utf-8') as f:
         text = f.read()
-    blocks = _zone_blocks(text)
+    blocks, outer = _zone_blocks(text), set(outer)
     on = collections.defaultdict(set)
     for _a, _b, n, ls in blocks:
         on[n] |= ls
-    drop = [(a, b) for a, b, n, ls in blocks if n and ls and ls <= set(outer) and (on[n] - set(outer) or n in also)]
-    for a, b in sorted(drop, reverse=True):
-        text = text[:a] + text[b:].lstrip('\n')
-    if drop:
+    hit = [(a, b, ls - outer) for a, b, n, ls in blocks if n and ls & outer and (on[n] - outer or n in also)]
+    for a, b, rest in sorted(hit, key=lambda h: h[0], reverse=True):
+        text = text[:a] + (_poured_on(text[a:b], rest) + text[b:] if rest else text[b:].lstrip('\n'))
+    if hit:
         with open(path, 'w', encoding='utf-8') as f:
             f.write(text)
-    return len(drop)
+    return len(hit)
 
 
 def joined(pcb, p):
