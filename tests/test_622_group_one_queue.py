@@ -14,7 +14,8 @@ The array in the middle, one connector far to its east, the other close on its w
 7. a pad far off every part gets no track: its lane keeps a way out;
 8. a net between the two connectors, none of the array's (a pair's two as near each other as their class asks): where the two stand so near that their lattices lie over each other, a lane of its own in the same queue,
    drawn whole from pin to pin, clear of all else; a couple of such nets side by side;
-9. laid again with a place ruled out since: the search goes on from the ways it left, and only those that lost theirs, and what hangs on them, are laid again;
+9. laid again with a place ruled out since: the search goes on from the ways it left, and only those that lost theirs, and what hangs on them, are laid again; briefly (in as many
+   placings as there are lanes) alike where that is enough, and where it is not nothing is handed back;
 10. every track of the field, whoever's, runs in one of the eight directions;
 11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
     one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step.
@@ -255,6 +256,10 @@ with tempfile.TemporaryDirectory() as td:
         at = SI.LAST.lanes[k].ends[i][0].xy(int(v))
         _Rs, w2, _own = lay(prev=st, ban={(round(at[0], 4), round(at[1], 4)): 0})
         now = SI.LAST.way
+        Rb, wb, _own = lay(prev=st, ban={(round(at[0], 4), round(at[1], 4)): 0}, brief=True)
+        brief = Rb[0].settled, wb, {k_: (w[:2], w[4]) for k_, w in SI.LAST.way.items() if w is not None}, {k_: (w[:2], w[4]) for k_, w in now.items() if w is not None}
+        Rn, wn, _own = lay(prev=st, ban={(round(float(q[0]), 4), round(float(q[1]), 4)): 0 for s_ in SI.LAST.sides for q in map(s_.xy, range(s_.n))}, brief=True)
+        none = Rn[0].settled, wn
     if LG.may_fork(True):
         with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
             alone = {}
@@ -291,6 +296,8 @@ with tempfile.TemporaryDirectory() as td:
     text = out.getvalue()
     check('9. nothing changed: every way as it was, and nobody asked again', same[0] == set(was) and w1[:3] == w0[:3] and 'went on from the field before: 0 of' in text, (same, w0, w1, [ln for ln in text.splitlines() if 'went on' in ln]))
     moved = {q for q, w in now.items() if w is None or was[q] is None or (w[1], w[4], w[2]) != (was[q][1], was[q][4], was[q][2])}
+    check('9. ...briefly alike', brief[0] and list(brief[1]) == list(w2) and brief[2] == brief[3], (brief[:2], w2))
+    check('9. ...no via anywhere: not settled in so many, and nothing handed back', none == (False, None), none)
     check('9. a lane\'s via ruled out: that lane laid again by another place, all still laid, few others moved', w2[0] == 0 and k in moved and now[k][2][i][1] != v and len(moved) <= len(was) // 2, (w2, k, moved))
 
 with tempfile.TemporaryDirectory() as td:

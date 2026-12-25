@@ -2343,12 +2343,12 @@ def places_kept(pcb, far, refs, via):
             if f'{ref}.{p.pad_number}' in far and p.net_id and not p.drill and '*.Cu' not in p.layers and not any(a <= p.global_x <= c and b <= p.global_y <= d for a, b, c, d in box)]
 
 
-def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, forks=None):
+def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, forks=None, brief=False):
     """SEVERAL BUSES OFF ONE SOURCE, each to its own parts, every one on a lattice: `caps` {bus: its capture}, laid in the one search's one
     queue (one_sides.search_group). Each is read as solve_pair reads it, in its own frame; the source's lattice is theirs all. `laid`
     [state]: the arrays' as a search made elsewhere left them. `prev` [state]: as the round before left them, with less kept (`far`) or ruled out (`ban`): the
     search goes on from its ways. `forks` (lattice_group.Forks): every start searched by a copy of this process once the board is read, and in this one the best one's state put
-    on the arrays. Returns (the arrays, the source's first, the field's worth, {bus: its own worth})"""
+    on the arrays. `brief` (with `prev`): one_sides.search_group's. Returns (the arrays, the source's first, the field's worth, {bus: its own worth})"""
     import copy
     import pairs as _pairs
     import one_sides
@@ -2371,8 +2371,10 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     xs = [solve_pair(cap, Bp, rules, layers, ban=ban, start=start, far=far, group=group) for cap in caps.values()]
     Rs = one_sides.as_one(xs).Rs
     if laid is None:
-        one_sides.search_group(xs, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks)
+        one_sides.search_group(xs, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks, brief)
         laid = forks.best if forks is not None and forks.mine is None else None
+        if brief and not Rs[0].settled:
+            return Rs, None, {}
     if laid is not None:
         for R, st_ in zip(Rs, laid):
             restore(R, st_)
@@ -2380,7 +2382,7 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     return Rs, w_, dict(zip(caps, own_))
 
 
-def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, group=None, forks=None):
+def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, group=None, forks=None, brief=False):
     """ONE BUS FROM ITS SOURCE TO ITS PARTS: the bus of capture `cap` on the board `Bp` (parsed), every part of it a lattice (an array's, a row part's),
     its lanes laid by the one search (one_sides.search_pair). The state is left in the arrays, which are returned (the source's, then the parts'):
     each lane's route under its name there.
@@ -2390,7 +2392,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     prepares them and that state put on them, nothing searched. `prev` (the same): the state a round before laid with less kept (`far`) or ruled out
     (`ban`): the search goes on from its ways. Returns (the arrays, the state's worth: one_sides.worth). `group` (solve_group): the bus one of several
     laid together -- the board without any one's copper, the source's array read once for all, and nothing searched: returned as the one search reads it.
-    `forks`: solve_group's"""
+    `forks`, `brief`: solve_group's"""
     st = dict(cap['st'])
 
     def same(pad):
@@ -2623,7 +2625,9 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     if group is not None:
         return x_
     if laid is None:
-        one_sides.search_pair(x_, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks)
+        one_sides.search_pair(x_, prev[0][8] if prev is not None and len(prev[0]) > 8 else None, forks, brief)
+        if brief and not Rs[0].settled:
+            return Rs, None
         for R, st_ in zip(Rs, forks.best) if forks is not None and forks.mine is None else ():
             restore(R, st_)
     return Rs, one_sides.worth(x_)

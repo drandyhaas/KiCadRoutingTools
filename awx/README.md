@@ -1395,8 +1395,9 @@ cuts), which the lay after it reads. A group has one round.
   (`tests/test_622_supply_way_field.py`).
 - **...and a supply island the field cuts in two** (`group_ends.island_cuts`,
   `tests/test_622_field_island_cut.py`): each piece cut off is a join left to
-  the later steps, at the price of any the search leaves them, and no reason
-  to lay the field again. But an island whose loads the cut parts from its
+  the later steps, at the price of any the search leaves them, and worth a try:
+  the field goes on for it in as many placings as it has lanes, or stays as it
+  was. But an island whose loads the cut parts from its
   balls -- a capacitor, a feed -- counts as a pad walled in, and the field is
   laid again for it: with the lanes across their ways the step's grade finds
   those loads cut off, and the group goes a rung finer

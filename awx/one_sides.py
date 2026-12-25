@@ -1228,16 +1228,17 @@ def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     return g
 
 
-def search_pair(x, told=None, forks=None):
+def search_pair(x, told=None, forks=None, brief=False):
     """the one search on one bus"""
-    return search_group([x], told, forks)
+    return search_group([x], told, forks, brief)
 
 
-def search_group(xs, told=None, forks=None):
+def search_group(xs, told=None, forks=None, brief=False):
     """THE ONE SEARCH ON THE BUSES `xs` from one array A, each to its parts Bs (lattice_ends.solve_pair's, prepared; its own readings of fronts, ways
     and orders handed on): the lanes' ends and every other party's copper, left on the arrays. The source, all copper and the queue are
     common; a lane is read in its own bus's frame, two of two buses by where their ways meet (one_buses).
-    `told`: the ways a search before left on these arrays, a place more kept or ruled out since: it goes on from them (Search.go_on).
+    `told`: the ways a search before left on these arrays, a place more kept or ruled out since: it goes on from them (Search.go_on). `brief`: in as many placings as there are
+    lanes, or not at all (x.A.settled False, nothing left on the arrays).
     `forks` (lattice_group.Forks): THE BOARD IS READ ONCE FOR EVERY START. What is read here knows nothing of the order the lanes are taken in; a copy of this process goes on
     from it for each start, and this one, when they have ended, comes back with nothing searched"""
     import time
@@ -1480,7 +1481,9 @@ def search_group(xs, told=None, forks=None):
     search[0].set_leaving(leaving(x, S, search[0]))
     for x_ in xs:
         way_round(x_).search = search[0]
-    ok = search[0].run(told)
+    ok = x.A.settled = search[0].run(told, len(search[0].lanes) if brief else None)
+    if brief and not ok:
+        return
     for _again in range(3) if ok else ():
         # (a ball let out on its own layer into a pocket between the lanes: nothing laid later reaches it. It takes a via instead)
         stuck = [a for a in shut_outside(x, S, search[0], xs[0].lane_ways.beside) if a.choices or a.walk is not None and a.walk.any()]

@@ -19,8 +19,9 @@ searches from every start (_measure_starts) stand in, so only the round loop's o
      though it leaves no more else that must not be;
   4. rounds that all give every net its ends, or all leave one without, rank as before: what must not be, then the
      items walled in, then their worth;
-  5. an island the field cuts counts as a join left to the later steps, two vias a piece, with a lesson or without, where rounds are ranked, and the field is not laid again
-     for it; one that leaves LOADS off its balls (group_ends.island_cuts) is: it counts as a pad walled in;
+  5. an island the field cuts counts as a join left to the later steps, two vias a piece, with a lesson or without, where rounds are ranked, and the field gets one brief try
+     for it (in as many placings as it has lanes; not settled in so many, it stands as it was, and what else there was to lay it again for is laid on it); one that leaves LOADS
+     off its balls (group_ends.island_cuts) counts as a pad walled in, and the field is laid again for it to the end;
   6. the starts beyond the first four are searched only where none of the four laid everything (_measure_starts, its processes standing in).
 
     python3 tests/test_622_lattice_round_choice.py
@@ -65,13 +66,14 @@ def cut(key, sites=((1.0, 2.0),)):
     return (key, 'N', 'sites', list(sites)) if sites else (key, 'N', 'island', 'none joins it')
 
 
-ASKED = []          # (each round of the last run: the pads that have a via of their own, the state it goes on from)
+ASKED = []          # (each round of the last run: the pads that have a via of their own, the state it goes on from, the places ruled out)
 
 
 def run(script, own=()):
     """solve() over SCRIPT -- [{'rc': 0 or 1, 'w': its worth, 'walls': [items], 'full': laid from a search from every
     start}] in the order the loop lays them. Returns (the exit, the
-    round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console). A round's 'apart' {island: how many pieces more}"""
+    round laid at the end -- its index in SCRIPT --, the searches from every start asked for, the console). A round's 'apart' {island: how many pieces more}, 'settled': a brief try,
+    and whether it was"""
     fin = lambda i: ('round', i)            # noqa: E731
     state = {'i': -1, 'searches': 0, 'laid': None}
     ASKED.clear()
@@ -82,7 +84,7 @@ def run(script, own=()):
         with open(os.path.join(out, 'group.json'), 'w') as f:
             json.dump({'buses': {'B': dict({'plan': {}}, **({'without': ['n1']} if rc else {}))}}, f)
 
-    def solve_stub(cap_dir, board, out_, ban, starts=None, laid=None, far=(), prev=None, **kw):
+    def solve_stub(cap_dir, board, out_, ban, starts=None, laid=None, far=(), prev=None, brief=False, **kw):
         if isinstance(laid, tuple) and laid[0] != 'kept':
             # (the round worth the most, laid again as it stood)
             state['laid'] = laid[1]
@@ -90,10 +92,15 @@ def run(script, own=()):
         else:
             state['i'] += 1
             r_ = script[state['i']]
+            if brief != ('settled' in r_):
+                raise AssertionError(f'round {state["i"]}: {"a brief try" if brief else "to the end"}, scripted otherwise')
+            if not r_.get('settled', True):
+                ASKED.append((set(far), prev, dict(ban)))
+                return None
             if r_['full'] != (laid is not None):
                 raise AssertionError(f'round {state["i"]}: laid {"from a search" if laid else "again"}, scripted otherwise')
             state['laid'] = state['i']
-            ASKED.append((set(far), prev))
+            ASKED.append((set(far), prev, dict(ban)))
         write_group(r_['rc'])
         return r_['rc'], bp, ['A'], ['n1'], 0, list(r_['w']), fin(state['laid']), []
 
@@ -180,15 +187,20 @@ rc, laid, searches, _t = run(script5)
 check('4. every round leaving a net without: the fewest items walled in, then the worth -- as before',
       laid == 2 and rc == ge.NO_ROOM, (laid, rc))
 
-# 5. an island the field cuts is a join left to the later steps, two vias a piece where rounds are ranked, and no reason to lay the field again; one with loads off its balls counts as a pad walled in
-def field(w, apart=(), walls=(), full=False, loads=()):
-    return {'full': full, 'rc': 0, 'w': w, 'walls': list(walls), 'apart': dict(apart), 'loads': dict(loads)}
+# 5. an island the field cuts is a join left to the later steps, two vias a piece where rounds are ranked, and worth a brief try; one with loads off its balls counts as a pad walled in
+def field(w, apart=(), walls=(), full=False, loads=(), **more):
+    return {'full': full, 'rc': 0, 'w': w, 'walls': list(walls), 'apart': dict(apart), 'loads': dict(loads), **more}
 
 
 W0 = (0, 108.0, 0, 0.0)
-rc, laid, searches, text = run([field(W0, {'P@1': 1}, [cut('P@1')], True)])
-check('5. an island cut that holds balls alone: the field is not laid again, and the piece is named', laid == 0 and rc == 0 and 'round 2' not in text and 'walls in 0 pad(s)' in text and 'P@1 in pieces that hold balls alone' in text,
-      (laid, rc, text[-300:]))
+rc, laid, searches, text = run([field(W0, {'P@1': 1}, [cut('P@1')], True), field(W0, settled=True)])
+check('5. an island cut that holds balls alone: a brief try on from that field, and where it is settled so it is laid', laid == 1 and rc == 0 and 'or not at all (round 2)' in text and ASKED[1][1] == ('round', 0),
+      (laid, rc, ASKED, text[-300:]))
+rc, laid, searches, text = run([field(W0, {'P@1': 1}, [cut('P@1')], True), field(W0, settled=False)])
+check('5. ...not settled in so many placings, the field stands as it was and the piece is left to the later steps', laid == 0 and rc == 0 and searches == 1 and 'left to the later steps to join' in text and 'round 3' not in text
+      and 'laid as it stood' not in text, (laid, rc, searches, text[-300:]))
+rc, laid, searches, text = run([field(W0, {'P@1': 1}, [cut('P@1')], True), field(W0, settled=False), field((0, 112.0, 0, 0.0))], own=['A.7'])
+check('5. ...the balls a lay before shut in have their round all the same, on the field as it was, none of the try\'s places ruled out', laid == 2 and rc == 0 and ASKED[2] == ({'A.7'}, ('round', 0), {}) and len(ASKED[1][2]) == 1, (laid, rc, ASKED))
 rc, laid, searches, text = run([field(W0, {'P@1': 1, 'P@2': 1}, [cut('P@1'), cut('P@2', ((3.0, 4.0),))], True, {'P@2': ['C1.1']}), field((0, 120.0, 8, 0.0), {'P@1': 1}, [cut('P@1')])])
 check('5. ...one that takes a load off is laid again for, the other\'s lesson with it, and its loads on its balls are worth more than twelve vias and eight crossings',
       laid == 1 and rc == 0 and '2 more site(s) left' in text and 'P@2 (1: C1.1)' in text, (laid, rc, text[-500:]))
@@ -237,10 +249,10 @@ check('6. none of them whole: it is', got[:2] == ([0, 1, 2, 3, 4], [0, 1, 2, 3, 
 
 # 6. the balls a lay's lanes shut in have a via of their own on the field that lay had: the search goes on from its best round once no other lesson is left, and a field without them is laid no more
 rc, laid, searches, text = run([field((0, 100.0, 0, 0.0), walls=[pad('P1.1')], full=True), field((0, 90.0, 0, 0.0)), field((0, 95.0, 0, 0.0))], own=['A.7'])
-check('6. a round of their own after the others, on from the last', ASKED == [(set(), None), ({'P1.1'}, ('round', 0)), ({'P1.1', 'A.7'}, ('round', 1))], ASKED)
+check('6. a round of their own after the others, on from the last', [a[:2] for a in ASKED] == [(set(), None), ({'P1.1'}, ('round', 0)), ({'P1.1', 'A.7'}, ('round', 1))], ASKED)
 check('6. ...it is laid, dearer than the one without them or not', laid == 2 and rc == 0 and searches == 1, (laid, rc, searches))
 rc, laid, searches, text = run([field(W0, {}, [pad('P1.1')], True), field((0, 120.0, 8, 0.0), {}, [pad('P1.1')]), field((0, 110.0, 0, 0.0))], own=['A.7'])
-check('6. ...on from the round worth the most, the one that lay had, not the last', ASKED[-1] == ({'A.7'}, ('round', 0)) and laid == 2, (ASKED, laid))
+check('6. ...on from the round worth the most, the one that lay had, not the last', ASKED[-1][:2] == ({'A.7'}, ('round', 0)) and laid == 2, (ASKED, laid))
 
 print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
 if BAD:

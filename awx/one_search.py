@@ -1841,10 +1841,10 @@ class Search(Parties, Pairs, Buses, Leaving):
         P(out).dump((self.way, entry, self.p, {s.name: (s.Ht, s.Hv) for s in self.sides}))
         return out.getvalue()
 
-    def go_on(self, told):
+    def go_on(self, told, most=None):
         """FROM THE WAYS A SEARCH BEFORE LEFT (`told`: handed_on), a place more kept or ruled out since: every party keeps its way and its count where that way still
         may be -- its via on a place its net may have, and the way one it may still choose --, and those who lost theirs, or stand in somebody's now, are laid again
-        in turn, as in the turns. Then the whole made cheaper round them. False: not all found one"""
+        in turn, as in the turns (`most` placings at most). Then the whole made cheaper round them. False: not all found one"""
         import io
         import pickle
         sides = {s.name: s for s in self.sides}
@@ -1877,16 +1877,16 @@ class Search(Parties, Pairs, Buses, Leaving):
             if s.name in H and H[s.name][0].shape == s.Ht.shape:
                 s.Ht[:], s.Hv[:] = H[s.name]
         self.way, self.cu, self.off_grid, self.off_vias, self._laid, self._through = {}, {}, {}, {}, None, None
-        return self.round_these(old)
+        return self.round_these(old, most)
 
-    def round_these(self, old):
+    def round_these(self, old, most=None):
         """the ways `old` {party: way} laid, the others round them in turn, and the whole made cheaper for those that moved (nothing stands yet)"""
         self.shut_ways(True)
-        ok = self.turns(old=old)
+        ok = self.turns(most, old=old)
         self.shut_ways(False)
         new = {k for k, w in self.way.items() if w is not old.get(k)}
         self.log(f'  ONE SEARCH went on from the field before: {len(new)} of {len(self.way)} parties laid again', flush=True)
-        return self.made_cheaper(ok, new)
+        return self.made_cheaper(ok, new) if ok or most is None else False
 
     def made_cheaper(self, ok, only=None):
         """the whole, once everybody has a way (`ok`) -- or every lane has: nobody is put off for good in it, so who still waits loses nothing. `ok`"""
@@ -1909,10 +1909,13 @@ class Search(Parties, Pairs, Buses, Leaving):
         self.put_back(was)
         return False
 
-    def run(self, told=None):
+    def run(self, told=None, most=None):
+        """everybody laid; from the ways `told` (go_on), and in `most` placings or not at all, where they are given. False: not all found one"""
         if told is not None:
-            if self.go_on(told):
+            if self.go_on(told, most):
                 return True
+            if most is not None:
+                return False
             self.log('  ONE SEARCH: not all found a way from there; laid whole', flush=True)
             for k in list(self.way):
                 self.off(k)
