@@ -631,7 +631,9 @@ def test_pad_half_exclusions():
 # is a constant True and proves nothing.
 NOOP_ROWS = [
     (U2BOARD, "U3", (19, 19, 59)),      # erased 209 vias / 938 segs / 486 pads
-    (U2BOARD, "IC1", (33, 33, 24)),     # erased  72 / 382 / 329
+    # (33, 33, 24) until its round pads were led away from the part on all four
+    # sides: on two of them their ways out ran along the row (analyze_pad)
+    (U2BOARD, "IC1", (45, 45, 12)),     # erased  72 / 382 / 329
     (LVDS, "IC2", (12, 11, 0)),         # erased   9 /  97 /  47, nothing dropped
 ]
 
@@ -666,7 +668,9 @@ ARM_ROWS = [
 # /RP2354A/1V1 (U6.50) at 0.09. Their 0.1 tallies follow each row.
 BOARD_ROWS = [
     (U2BOARD, "U2", (15, 14, 26), (7, 32, 0)),   # (16, 14, 26) before a two-track stub served its pad
-    (ORANGE, "U7", (2, 0, 4), (3, 0, 4)),
+    # (2, 0, 4), and U3 below (31, 31, 53), until a round pad was led away from
+    # its part on all four sides, not along the row on two of them (analyze_pad)
+    (ORANGE, "U7", (5, 3, 1), (3, 0, 4)),
     # (33, 33, 62) before #1342: its 6 escapes and 4 drops on single-pad
     # (NC) nets are no longer fanned at all.
     # #1568: the candidate via is measured against pads exactly
@@ -679,7 +683,7 @@ BOARD_ROWS = [
     # each have an input F.Cu stub into a same-net via, which the reuse
     # branch bridged a second time (9 -> 6 tracks, the same 6 vias), and
     # U6.24 (SWCLK), joined to its via the same way, is no longer dropped.
-    (ORANGE, "U3", (31, 31, 53), (1, 14, 11)),   # (27, 27, 58)
+    (ORANGE, "U3", (48, 48, 37), (1, 14, 11)),   # (27, 27, 58)
     (RP2350, "U6", (6, 6, 37), (2, 11, 1)),      # (6, 3, 41)
     (TIGARD, "U3", (43, 43, 5), (0, 0, 4)),     # pad half only
     (WATCHY, "J3", (12, 12, 7), (0, 0, 9)),     # pad half only
