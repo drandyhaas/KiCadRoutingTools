@@ -3489,10 +3489,37 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         nb._set_protected(pro, {n_: before[n_] if v_ == what else v_ for n_, v_ in read_protected_nets(pro).items()
                                 if v_ != what or n_ in before})
 
+    def coupled(inp, which, tag):
+        """THE PAIRS WHOSE TWO LEGS ARE BOTH AMONG THE NETS `which`, LAID SIDE BY SIDE by the chain's pair router (pair_router.lay) before route.py lays
+        a net: at the width and the gap the bus's lanes give a pair, else those of the chain's own pair step. (the board that leaves, the nets left)"""
+        import autoroute as ar
+        import pair_router
+        import pairs as _pairs
+        import rules as _rules
+        for legs in pairs_:
+            if not set(legs) <= which:
+                continue
+            t = time.time()
+            to = os.path.join(work, f'{tag}_{legs[0]}.kicad_pcb'.replace('/', '_'))
+            asked = list(dict.fromkeys([(round(_rules.active().track, 6), round(_pairs.GAP, 6)), ar.pair_step_sizes(inp)]))
+            got = pair_router.lay(inp, to, full[legs[0]], full[legs[1]], args, asked, work, f'{tag}_{legs[0]}'.replace('/', '_'),
+                                  lambda argv, lg: wr.run([checker(argv[0]), *argv[1:]], {**awx_settings.environ(), 'KICAD_RIP_PREEXISTING': '0'},
+                                                          log_path=lg, own_process=True), {n.name for n in pcb.nets.values() if n.name})
+            secs['route'] += time.time() - t
+            log(f'  the pair {"/".join(legs)}: ' + (f'laid coupled by the pair router, {got[0]:g} mm wide and {got[1]:g} apart' if got
+                                                       else 'the pair router has no way for it -- its legs one at a time'))
+            if got:
+                inp, which = to, which - set(legs)
+        return inp, which
+
     def route(inp, out, which, tag, env=None):
         """route.py on the nets `which` from INP to OUT, its log and JSON summary in the router's work directory: OUT
         the board as it came where route.py writes none"""
         t = time.time()
+        inp, which = coupled(inp, set(which), tag)
+        if not which:
+            copy_(inp, out)
+            return out
         src_ = inp
         if hold:
             src_ = os.path.join(work, f'{tag}_held.kicad_pcb')
