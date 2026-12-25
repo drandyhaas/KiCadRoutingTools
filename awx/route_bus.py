@@ -1553,8 +1553,9 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         log('route_bus: pours cut by the step: '
             + (f'not counted ({no_cuts})' if cuts is None else '; '.join(pours.said(c_) for c_ in cuts) or 'none')
             + (' -- a cost, no part of the verdict' if cuts else ''))
+    slants = slanted(out, board, log) if runs else []
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
-        json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers,
+        json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers, odd_angle_tracks=len(slants),
                        pours_cut=cuts if cuts is not None else dict(skipped=no_cuts),
                        pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or [],
                        **({'rules_not_obeyed': unheld} if unheld else {}),
@@ -1564,6 +1565,19 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         log('route_bus: no bus found -- OUT is the board as it came')
     bus_events.emit('step', 'end', status=code, out=out, summary=json_out or os.path.join(work, 'summary.json'))
     return code, [r['grade'] for r in runs]
+
+
+def slanted(out, board, log):
+    """THE STEP'S TRACKS AT NO MULTIPLE OF 45 DEGREES, longer than a step of the route grid, on the board OUT it hands on, whatever laid them; those of BOARD,
+    the board it was given, are their author's (geometry_utils.odd_angle_tracks). Said with the net, the layer and the length of each: the chain counts them
+    on the board that ships, and a run that ends with the bus step ended with two that nobody had counted"""
+    from geometry_utils import odd_angle_tracks
+    pcb = parse_kicad_pcb_quiet(out)
+    got = [(pcb.nets[s.net_id].name if s.net_id in pcb.nets else '', s.layer, round(mm, 3))
+           for mm, _off, s in odd_angle_tracks(pcb, _route_grid(pcb), before=parse_kicad_pcb_quiet(board))]
+    log(f'route_bus: tracks at no multiple of 45 degrees: {len(got) or "none"}'
+        + (' -- ' + ', '.join(f'{n} {L} {mm:g} mm' for n, L, mm in got[:12]) + (', ...' if len(got) > 12 else '') if got else ''))
+    return got
 
 
 def _fresh(*paths):
