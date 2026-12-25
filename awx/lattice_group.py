@@ -279,8 +279,10 @@ def solve(cap_dir, board, out, below=False, own=()):
 
     A BALL OF AN ARRAY THE FIELD RINGS IN (field_walls' ball pass): once no pad's lesson is left to lay the field again for, its sites are left to
     no other net and the search goes on. AN ISLAND THE FIELD CUTS (group_ends.island_cuts), with a lesson or without, is no walled pad: each piece cut
-    off is a join left to the later steps, at the price of any it leaves them (OPEN_JOIN), and the field is laid again for it while that gains.
-    Counted as a walled pad where a lesson was left and as nothing where none was, it had a field of 124 vias and 8 crossings laid for one of 108 and none"""
+    off is a join left to the later steps, at the price of any it leaves them (OPEN_JOIN), and no reason to lay the field again.
+    Counted as a walled pad where a lesson was left and as nothing where none was, it had a field of 124 vias and 8 crossings laid for one of 108 and none.
+    BUT AN ISLAND WITH LOADS on such a piece (capacitors, a feed: island_cuts' `loads`) counts as a pad walled in, as the step's grade counts them once the lanes stand
+    across their ways: a round is judged by it, and the field is laid again for its lesson"""
     import contextlib
     import io
     import group_ends as ge
@@ -291,11 +293,11 @@ def solve(cap_dir, board, out, below=False, own=()):
     fld = os.path.join(out, 'shared_field.kicad_pcb')
 
     def walls(Bp_, refs_, bus_):
-        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn}, {a cut island's: how many pieces more})"""
-        more_, apart_ = {}, {}
+        """(field_walls of the field as written, {a ringed ball's or a cut island's key: its lessons in turn}, {a cut island's: how many pieces more}, {...: its loads cut off})"""
+        more_, apart_, loads_ = {}, {}, {}
         with contextlib.redirect_stdout(io.StringIO()):
-            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_, apart=apart_)
-        return got_, more_, apart_
+            got_ = ge.field_walls(Bp_, board, fld, sorted(refs_), bus_, every=more_, apart=apart_, loads=loads_)
+        return got_, more_, apart_, loads_
 
     def bad_of(c_):
         # (WHAT A ROUND LEAVES THAT MUST NOT BE, first of all a bus net with no end: the step's exit is decided on that
@@ -305,7 +307,7 @@ def solve(cap_dir, board, out, below=False, own=()):
         return (bool(c_['rc']), c_['w'][0])
 
     def key_of(c_):
-        return bad_of(c_) + (len(c_['walled']) + len(c_['lost']), c_['w'][1] + OPEN_JOIN * sum(c_['apart'].values())) + tuple(c_['w'][2:])
+        return bad_of(c_) + (len(c_['walled']) + len(c_['lost']) + len(c_['loads']), c_['w'][1] + OPEN_JOIN * sum(c_['apart'].values())) + tuple(c_['w'][2:])
 
     def said_bad(c_):
         return f'{c_["w"][0]}' + (', a bus net with no end' if c_['rc'] else '')
@@ -337,17 +339,21 @@ def solve(cap_dir, board, out, below=False, own=()):
             rc, Bp, refs, bus_names, s_got, w_got, fin, lost = _solve(cap_dir, board, out, ban, starts=[chosen], far=far)
         chosen = s_got
         t0 = time.time()
-        got, more, apart = walls(Bp, refs, bus_names)
+        got, more, apart, loads = walls(Bp, refs, bus_names)
         # (A BALL THE FIELD RINGS IN, AN ISLAND IT CUTS, each with a lesson: answered once no pad's
         # lesson is left -- none of the pads a round is judged by, and no pad's lesson)
         ring = [(k_, n_, more[k_]) for k_, n_, kind_, _w in got if kind_ == 'sites' and k_ in more]
+        # (...of the islands those that leave a LOAD on another piece than their balls: once the lanes are laid across its ways to them the step's grade counts it as a pad
+        # walled in, and sends the group a rung finer for it. A piece with nothing but balls on it is a join the later steps make, and no reason to lay the field again:
+        # two such rounds of 1300 s, for one piece that was cut all the same, took a group of seven buses past its hour)
+        ring, left = [r_ for r_ in ring if r_[0] not in apart or r_[0] in loads], [k_ for k_, _n, _l in ring if k_ in apart and k_ not in loads]
         cur = {'fin': fin, 'w': list(w_got), 'far': set(far), 'ban': dict(ban), 'start': chosen, 'rnd': rnd + 1,
                'rc': rc, 'Bp': Bp, 'refs': refs, 'bus': bus_names, 'got': got,
                'walled': {k_ for k_, _n, kind_, _w in got if k_ not in more and kind_ != 'island'},
                # (the balls the field as drawn leaves no copper of their own -- read back off it, FL.read_back: weighed
                # with the pads it walls in, and named at the end)
                'lost': {f'{r_}.{n_}' for r_, n_ in lost},
-               'apart': apart}
+               'apart': apart, 'loads': loads}
         rounds.append(cur)
         if not full and bad_of(cur) > bad_of(prev):
             # (THE ROUND LEFT MORE THAT MUST NOT BE -- a bus net with no end, a lane with no way out, a pair apart --
@@ -396,7 +402,8 @@ def solve(cap_dir, board, out, below=False, own=()):
         print(f'  the field walls in {len(got) - len(ring)} pad(s) later routes must reach'
               + (' -- ' + '; '.join(said) if said else '')
               + (f'; it rings in or cuts {len(ring)} with vias to move: ' + ', '.join(f'{k_} ({n_})' for k_, n_, _l in ring)
-                 if ring else '') + f'  [{time.time() - t0:.1f} s]', flush=True)
+                 if ring else '') + (f'; {", ".join(left)} in pieces that hold balls alone, left to the later steps to join' if left else '')
+              + (f'; loads off their balls: {", ".join(f"{k_} ({len(v_)}: {v_[0]})" for k_, v_ in sorted(loads.items()))}' if loads else '') + f'  [{time.time() - t0:.1f} s]', flush=True)
         prev, full = cur, False
         if not (new or pads_) and ring and min(rounds, key=lambda c_: (key_of(c_), c_['rnd'])) is cur:
             # (no pad's lesson left to lay the field again for, and no round before it worth more: the balls it rings in, by the search whole -- the

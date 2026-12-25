@@ -227,7 +227,7 @@ def shut_by_escapes(f, pad, sets, refs, held, walls, rung, reach):
     return not any(_left_to_route(f, pad, at, refs, held, walls, rung, reach) for at in sets)
 
 
-def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
+def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None, loads=None):
     """THE PADS THE FIELD WALLS IN, and each one's lesson: the pads later routes must reach beside the arrays `refs`
     and beneath them (route_bus._cage_pads -- a decoupling capacitor's, a test point's) that the step's own cage test
     (route_bus._caged, at the finest a later step draws) finds walled in on the laid `field` and free on the bare board
@@ -246,7 +246,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
     via. And each supply island the field's vias cut (island_cuts).
     `every` (a dict, filled): for each ball of an array and each island so named, its key -> EVERY such lesson in the
     order they are asked, the first the one `what` gives -- the least sets of vias whose moving frees it, as they
-    are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve). `apart`: island_cuts'.
+    are wanted (the lattice's local answer moves a few vias and asks the field again: lattice_group.solve). `apart`, `loads`: island_cuts'.
     [(the pad 'REF.PAD', its net, kind, what)]"""
     import itertools
     import route_bus as rb
@@ -373,7 +373,7 @@ def field_walls(bare, bare_path, field, refs, bus, every=None, apart=None):
         pad = next(p for p in f.footprints[r].pads if p.pad_number == n)
         why = f'no via site its layer reaches at {rung[0]}/{rung[1]}/{rung[2]}, nor a via of its net'
         out.append((k, pad.net_name, None, why))
-    cuts = island_cuts(bare, f, bus, apart)
+    cuts = island_cuts(bare, f, bus, apart, loads)
     if every is not None:
         every.update((k, [what]) for k, _n, kind, what in cuts if kind == 'sites')
     return out + cuts
@@ -420,7 +420,7 @@ def off_pour(bare, f, refs, bus, prot, fixed, rung, reach, sites):
     return out
 
 
-def island_cuts(bare, f, bus, apart=None):
+def island_cuts(bare, f, bus, apart=None, loads=None):
     """THE SUPPLY ISLANDS THE FIELD'S VIAS CUT IN TWO, and each one's lesson: a rail's island on a split power layer
     (route_bus.supply_islands, read on the bare board `bare`) whose pads -- its balls and its loads inside its outline
     -- the laid field `f` (both parsed) leaves in more pieces of two pads or more, its pour reckoned by the fill model
@@ -435,7 +435,8 @@ def island_cuts(bare, f, bus, apart=None):
     Each one's lesson is a pad's: the sites of the fewest of those vias (no bus net's, no locked one; among those whose
     clearance meets two pieces of its fill, one, else WALL_VIAS of the WALL_CANDS meeting the most) whose moving joins
     it again, left to no other net's via; an island none joins is named ('island'). `apart` (a dict, filled): for each so named, with a lesson or
-    without, how many pieces more the field leaves it in.
+    without, how many pieces more the field leaves it in. `loads` (a dict, filled): for each supply island so named, its loads ('REF.PAD', a pad of no array)
+    that those vias part from most of its balls, where there are any.
     [(the island 'NET@LAYER', its net, kind, what)]"""
     import plane_fill_model as pfm
     import route_bus as rb
@@ -470,6 +471,7 @@ def island_cuts(bare, f, bus, apart=None):
             vs = [v for v in f.vias if id(v) not in gone]
             view = pfm.CopperView(f, f.segments, vs)
             got = check_net_connectivity(nid, segs, [v for v in vs if v.net_id == nid], pads, zs, pcb_data=view)
+            at.update((p_[:2] + p_[3:], c_) for p_, c_ in got['pad_components'].items())
             return len(set(got['pad_components'].values())), view
         grow = max((z.clearance or 0.0) + (z.min_thickness or 0.0) for z in zl)
         laid = [v for v in f.vias if v.net_id != nid and (round(v.x, 3), round(v.y, 3)) not in had
@@ -477,12 +479,25 @@ def island_cuts(bare, f, bus, apart=None):
                 and box[1] - grow - v.size <= v.y <= box[3] + grow + v.size]
         if len(pads) < 2 or not laid:
             continue
+        at = {}
+
+        def off_balls():
+            """{'REF.PAD'} of the loads (pads of no array) that stand on another piece than the most of the pour's balls"""
+            on = collections.defaultdict(list)
+            for p in pads:
+                on[rb.is_array(f.footprints[p.component_ref])].append((f'{p.component_ref}.{p.pad_number}', at.get((p.global_x, p.global_y, p.component_ref))))
+            main = collections.Counter(c_ for _k, c_ in on[True] if c_ is not None).most_common(1)
+            return {k_ for k_, c_ in on[False] if main and c_ != main[0][0]}
         ref = pieces({id(v) for v in laid})[0]
+        were = off_balls()          # (with no via of the field's across it: a load that hangs on nothing yet, too)
         gone, n_c = [], 0
         while True:
+            at = {}             # {(x, y, part): the piece that pad stands on}
             now, view = pieces({id(v) for v in gone})
             if apart is not None and not gone and now > ref:
                 apart[f'{nm}@{L}'] = now - ref
+            if loads is not None and not gone and now > ref and (L, nid0) in had_ and off_balls() - were:
+                loads[f'{nm}@{L}'] = sorted(off_balls() - were)
             if now <= ref:
                 break
             # (the vias whose clearance meets two pieces of the fill, those meeting the most first)
