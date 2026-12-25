@@ -243,18 +243,23 @@ def part_pad_hull(footprint):
 def pad_has_stub_escape(pad, segments, vias, part_hull, layer, copper_layers) -> bool:
     """Does this pad already have the surface escape a stub fan on ``layer``
     would give it (#1834)? Served means same-net track copper on a layer the
-    pad has copper on, starting with a track end on the pad's copper and
+    pad has copper on, starting with a track end whose copper reaches the pad's
+    (as KiCad joins them: the end may stand a hair outside) and
     running on through tracks that touch (an end within the other's
     half-width, as KiCad joins them), either reaches a same-net via or ENDS
     outside the part's pad hull (`part_pad_hull`): a track end there that no
     other track of the net continues -- a stub's tip, a route's far end on
     its pad -- or the pad already has its via escape (`pad_has_via_escape`).
+    (A piece shorter than half its width lies under the round ends of its
+    neighbours: it leads nowhere itself, and is the last one where but one
+    track leads on from it, the one it comes from.)
     Copper that stays inside the hull without a via -- a stub cut back to the
     pad, a tie to the next pin, a track inward -- does not serve the pad, nor
     does a closed outline of tracks drawn round the pad that only crosses the
     hull, so it is escaped again. ``segments`` and ``vias`` are the pad's
     net's own (the caller filters by net)."""
     from bga_fanout.geometry import endpoint_on_pad
+    from check_drc import point_to_pad_distance
     from geometry_utils import via_on_layer, point_to_segment_distance
     from net_queries import expand_pad_layers
     from shapely.geometry import Point
@@ -270,7 +275,12 @@ def pad_has_stub_escape(pad, segments, vias, part_hull, layer, copper_layers) ->
         return point_to_segment_distance(x, y, o.start_x, o.start_y, o.end_x, o.end_y) \
             <= (getattr(o, 'width', 0.0) or 0.0) / 2 + POSITION_TOLERANCE
 
+    def _leads(o, x, y):
+        return max(math.hypot(x - a, y - b) for a, b in _ends(o)) \
+            > (getattr(o, 'width', 0.0) or 0.0) / 2 + POSITION_TOLERANCE
+
     def _escapes(s):
+        short = not _leads(s, s.start_x, s.start_y)
         for x, y in _ends(s):
             if any(via_on_layer(v, s.layer)
                    and math.hypot(x - v.x, y - v.y) <= (v.size or 0.0) / 2 + 1e-6
@@ -278,8 +288,8 @@ def pad_has_stub_escape(pad, segments, vias, part_hull, layer, copper_layers) ->
                 return True
             if part_hull is not None and not part_hull.covers(Point(x, y)) \
                     and part_hull.distance(Point(x, y)) > POSITION_TOLERANCE \
-                    and not any(o is not s and o.layer == s.layer and _on(x, y, o)
-                                for o in segs):
+                    and sum(o is not s and o.layer == s.layer and _on(x, y, o) and _leads(o, x, y)
+                            for o in segs) <= short:
                 return True
         return False
 
@@ -287,8 +297,12 @@ def pad_has_stub_escape(pad, segments, vias, part_hull, layer, copper_layers) ->
         return a.layer == b.layer and (any(_on(x, y, b) for x, y in _ends(a))
                                        or any(_on(x, y, a) for x, y in _ends(b)))
 
-    frontier = [s for s in segs
-                if any(endpoint_on_pad(pad, x, y, POSITION_TOLERANCE) for x, y in _ends(s))]
+    def _starts(s):
+        reach = (getattr(s, 'width', 0.0) or 0.0) / 2 - 1e-6
+        return any(endpoint_on_pad(pad, x, y, POSITION_TOLERANCE) or point_to_pad_distance(x, y, pad) <= reach
+                   for x, y in _ends(s))
+
+    frontier = [s for s in segs if _starts(s)]
     seen = {id(s) for s in frontier}
     while frontier:
         s = frontier.pop()
@@ -299,6 +313,24 @@ def pad_has_stub_escape(pad, segments, vias, part_hull, layer, copper_layers) ->
                 seen.add(id(o))
                 frontier.append(o)
     return False
+
+
+def pads_with_their_way(pcb_data, footprint, pads, layer) -> List:
+    """Those of a part's `pads` whose way out the board carries already
+    (`pad_has_stub_escape`, each asked of its own net's copper): the question
+    the surface fan (#1834) and the lattice ask before they lay a pad's way."""
+    hull = part_pad_hull(footprint)
+    copper = list(pcb_data.board_info.copper_layers or [layer])
+    nets = {p.net_id for p in pads if p.net_id}
+    segs, vias = defaultdict(list), defaultdict(list)
+    for s in pcb_data.segments:
+        if s.net_id in nets:
+            segs[s.net_id].append(s)
+    for v in pcb_data.vias:
+        if v.net_id in nets:
+            vias[v.net_id].append(v)
+    return [p for p in pads if p.net_id and pad_has_stub_escape(
+        p, segs[p.net_id], vias[p.net_id], hull, layer, copper)]
 
 
 #: `_underpad_via_escape`'s placement for a pad a via of the same run
@@ -365,9 +397,12 @@ def pad_counts(ref: str) -> Dict:
 
 def served_pad_net_names() -> set:
     """The nets of every pad the last run left out because it already had
-    its escape (#1804's via-drop, #1834's surface fan)."""
+    its escape (#1804's via-drop, #1834's surface fan, the lattice)."""
+    from qfn_fanout import lattice_method
     return {n for r in (LAST_UNDERPAD_REPORT, LAST_STUB_REPORT)
-            for _num, n in r.get('already_served_pads', ())}
+            for _num, n in r.get('already_served_pads', ())} \
+        | {n for r in lattice_method.LAST_PARTS.values()
+           for n in (r.get('finished') or {}).values()}
 
 
 def skipped_interior_line(pads: List[str]) -> str:
@@ -3024,19 +3059,8 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     # (`_fanned_existing_segs`, #257). The row's end above is that of every
     # selected pad, served or not, so a pad still to escape gets the stub a
     # first run would have given it.
-    _hull = part_pad_hull(footprint)
-    _cu_1834 = list(pcb_data.board_info.copper_layers or [layer])
-    _fan_nets = {pi.pad.net_id for pi in pad_infos}
-    _net_segs, _net_vias = defaultdict(list), defaultdict(list)
-    for s in pcb_data.segments:
-        if s.net_id in _fan_nets:
-            _net_segs[s.net_id].append(s)
-    for v in pcb_data.vias:
-        if v.net_id in _fan_nets:
-            _net_vias[v.net_id].append(v)
-    _stub_served = [pi for pi in pad_infos if pad_has_stub_escape(
-        pi.pad, _net_segs[pi.pad.net_id], _net_vias[pi.pad.net_id], _hull,
-        layer, _cu_1834)]
+    _have = {id(p) for p in pads_with_their_way(pcb_data, footprint, [pi.pad for pi in pad_infos], layer)}
+    _stub_served = [pi for pi in pad_infos if id(pi.pad) in _have]
     LAST_STUB_REPORT.update({'pads_tried': 0, 'dropped_pads': [],
                              'already_served_pads': [
                                  (pi.pad.pad_number, pi.pad.net_name)

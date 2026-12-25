@@ -98,7 +98,10 @@ way; no lane of either part runs through the body. Where the part falls to the s
 (``fanout_paths``' ``twin_joins``: the nets joined, by twin).
 
 A part the lattice has laid is RECORDED (the ``qfn_lattice_parts`` record, protected_nets), so a later qfn_fanout step
-on it -- a chain fans a part more than once, with other nets -- lays nothing. Its sizes are the step's: clearance
+on it -- a chain fans a part more than once, with other nets -- lays nothing. A PIN WHOSE WAY OUT THE BOARD CARRIES
+ALREADY, whoever laid it, is left out (_finished: the stub fanout's question, #1834, of the same copper); a part of
+which that holds for every pin that joins anything -- a row part of the bus step's buses -- is laid nothing, with no
+lattice (``fanout_paths``' ``already-laid``, ``finished``). The part's sizes are the step's: clearance
 (or the part's net class, the ladder above), track width, via size and drill, the hole-to-hole and board-edge
 clearances, but for the lanes that took a rung (LOCAL ESCALATION) -- the clearance and track raised, tighten-only,
 to a .kicad_dru rule region the pads of the part or its partners stand in (a courtyard or a rule area: _region_floors),
@@ -226,6 +229,7 @@ def _say(ref):
                     + (f", {len(r['class_lanes'])} lane(s) laid again at a class clearance" if r.get('class_lanes') else '')
                     + (f", {len(r['ties_dropped'])} supply tie(s) not laid" if r.get('ties_dropped') else '')
                     + (f", {len(r['dives'])} lane(s) dived at the pin" if r.get('dives') else '')
+                    + (f", {len(r['finished'])} pin(s) with their way on the board already left out" if r.get('finished') else '')
                     + (f", {len(r['facing'])} facing pin(s) of other parts kept their exits" if r.get('facing') else '')
                     + ((', boundary at the room in front on '
                         + ', '.join(f"{f} ({a:g} -> {b:g} mm)" for f, (a, b) in sorted(r['room_faces'].items())))
@@ -1047,8 +1051,29 @@ def _step_context(pcb_data, a, QL, RE, QF, track_floor=0.0):
                                  # (the step's --extension: a floor on how far past the pads the lattice's boundary
                                  # stands -- QfnArray's 'extension' rule)
                                  ext=float(a.get('extension') or 0.0),
-                                 # (the pins whose lane dived at the pin, by part: _dives)
-                                 dive_pins={})
+                                 # (the pins whose lane dived at the pin, by part: _dives; and those whose way out the
+                                 # board carries already: _finished)
+                                 dive_pins={}, finished={})
+
+
+def _finished(ctx, board, ref):
+    """THE PINS OF PART `ref` WHOSE WAY OUT THE BOARD CARRIES ALREADY ({pin: its net's name}): the stub fanout's own question
+    (qfn_fanout.pads_with_their_way, #1834), read off the copper. The bus step lays a row part of its buses whole -- every
+    pin's way past the part's rim, a supply pin's to its via, a bus's lanes all the way --, and a fanout after it has
+    nothing to do there. The lattice lays such a pin nothing (rules 'finished_pins'): it closes the points beside every track
+    of the board, the pin's own too, so a second lane left the pin sideways, or found no way at any size, and stood round
+    the part in the way of every step until the last one took it up"""
+    fp = board.footprints[ref]
+    cu = list(board.board_info.copper_layers)
+    pads = [p for p in fp.pads if p.net_id and p.pad_type != 'np_thru_hole']
+    layer = next((l_ for p in pads for l_ in p.layers if l_ in cu), cu[0])
+    return {p.pad_number: p.net_name for p in ctx.QF.pads_with_their_way(board, fp, pads, layer)}
+
+
+def _wants_nothing(board, ref, finished):
+    """whether every pin of part `ref` that joins something is one of `finished`"""
+    return bool(finished) and all(p.pad_number in finished or p.pad_type == 'np_thru_hole' or len(board.nets[p.net_id].pads) < 2
+                                  for p in board.footprints[ref].pads if p.net_id)
 
 
 def _region_floors(pcb_data, ref, a):
@@ -1151,8 +1176,10 @@ def _rules_for(ctx, grid):
         # (the net classes: a pad of a net in a wider class kept off at it from the first lattice on -- QfnArray's
         # _pad_more -- as the guard grades it)
         r_['net_class'] = ctx.nc
-        # (the pins whose lane dived at the pin -- _dives: no lane of the lattice's)
+        # (the pins whose lane dived at the pin -- _dives -- and those whose way the board carries already -- _finished:
+        # no lane of the lattice's)
         r_['dive_pins'] = {k_: set(v_) for k_, v_ in getattr(ctx, 'dive_pins', {}).items()}
+        r_['finished_pins'] = {k_: set(v_) for k_, v_ in getattr(ctx, 'finished', {}).items()}
         return r_
     return rules_at
 
@@ -1701,7 +1728,7 @@ def _dives(ctx, board, refs):
             pitch = geo['pitch'][0 if f in 'NS' else 1] or geo['pitch'][1 if f in 'NS' else 0]
             for i, p in enumerate(ps):
                 nm = p.net_name
-                if not p.net_id or p.net_id in supply or nm in pair_nets:
+                if not p.net_id or p.net_id in supply or nm in pair_nets or p.pad_number in ctx.finished.get(ref, ()):
                     continue
                 dests = RE.lane_dest_pads(board, ref, p.net_id)
                 if not dests:
@@ -2350,6 +2377,14 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     a_lat, track_floor = _region_floors(pcb_data, ref, a)
     ctx = _step_context(pcb_data, a_lat, QL, RE, QF, track_floor)
     ctx.prog = prog
+    # ---- THE PINS WHOSE WAY OUT THE BOARD CARRIES ALREADY (_finished), read before this step's own joins and dives: no
+    # lane for them; a part with no other pin that joins anything is laid nothing
+    ctx.finished = {ref: _finished(ctx, pcb_data, ref)}
+    if _wants_nothing(pcb_data, ref, ctx.finished[ref]):
+        note_path(ref, 'already-laid', 'every pin of it that joins anything has its way out on the board already; nothing laid',
+                  secs=time.time() - t0, finished=ctx.finished[ref])
+        _say(ref)
+        return [], [], []
     # ---- STACKED TWINS JOINED IN THE BODY: the joins laid first, the part's lattice on the board with them (the stub
     # fanout, where it lays the part, on the board without them)
     jt, jv, joined = _twin_joins(ctx, pcb_data, ref, laid)
@@ -2365,6 +2400,11 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             print(f"QFN lattice method: {', '.join(out_)} of {ref}'s partners laid or fanned in an earlier step; left out",
                   flush=True)
             group = partner_group(pcb_data, ref, exclude=set(out_))
+        # (...and each partner's own pins that have their way already; one with no other is none of the group's)
+        ctx.finished.update({r: _finished(ctx, board0, r) for r in group if r != ref})
+        done_ = {r for r in group if r != ref and _wants_nothing(board0, r, ctx.finished[r])}
+        if done_:
+            group = partner_group(pcb_data, ref, exclude=set(out_) | done_)
     def dive(rs):
         # (A LANE WHOSE DESTINATION STANDS UNDER ITS OWN PINS DIVES THERE: _dives, laid before the lattice, whose lanes
         # keep off it -- the dived pins no lanes of its: rules 'dive_pins')
@@ -2387,6 +2427,9 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
             for r, ds in dd.items():
                 if r in LAST_PARTS:
                     LAST_PARTS[r]['dives'] = dict(ds)
+            for r in group:
+                if r in LAST_PARTS and ctx.finished.get(r):
+                    LAST_PARTS[r]['finished'] = ctx.finished[r]
             return (jt + dt + list(got[0]), jv + dv + list(got[1]), got[2])
         for r in group:
             if r != ref:
@@ -2424,7 +2467,8 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     prog.report(1.0, f"the lattice laid {res['rep']['lanes'] - len(still)} of {res['rep']['lanes']} lane(s)")
     _note_laid(ref, res, stubbed, still, rungs_kept, 'the lattice laid the part', round(time.time() - t0, 2), res['lat_secs'],
                **({'twin_joins': joined} if joined else {}), **({'grid_ends': grid_ends} if grid_ends else {}),
-               **({'dives': dict(dd[ref])} if dd.get(ref) else {}))
+               **({'dives': dict(dd[ref])} if dd.get(ref) else {}),
+               **({'finished': ctx.finished[ref]} if ctx.finished[ref] else {}))
     from protected_nets import note_qfn_lattice_parts
     note_qfn_lattice_parts(_record(ref, res, stubbed, still, rungs_kept))
     _say(ref)

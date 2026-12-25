@@ -23,8 +23,10 @@ per-pad keys #1804 added count it as `pads_already_served`.
      row's last selected pad, served or not) -- and the other 47 are skipped.
   4. pad_has_stub_escape on synthetic copper: a chain that leaves the hull
      through a second track (end to end, or a T-junction) or reaches a via
-     inside the hull is served; a track that does not start on the pad, or
-     ends on the hull's edge, is not.
+     inside the hull is served, and one whose last piece is shorter than half
+     its width (it lies under the round end of the track before it), or whose
+     first piece starts a hair outside the pad, its copper on it; a track that
+     does not start on the pad, or ends on the hull's edge, is not.
 
     python3 tests/test_1834_qfn_stub_rerun.py
 """
@@ -221,6 +223,17 @@ def synthetic():
     check("so is one joined at a T",
           has(pad, [seg((2.0, 0.0), (1.0, 0.0)), seg((1.5, 0.0), (1.5, -3.0))],
               [], hull, 'F.Cu', cu))
+    check("so is one that ends in a piece shorter than half its width",
+          has(pad, [seg((2.0, 0.0), (2.6, 0.0)), seg((2.6, 0.0), (2.6, 0.03))], [], hull, 'F.Cu', cu)
+          and has(pad, [seg((2.6, 0.03), (2.6, 0.0)), seg((2.6, 0.0), (2.0, 0.0))], [], hull, 'F.Cu', cu))
+    check("so is one that starts a hair outside the pad, its copper on it",
+          has(pad, [seg((2.42, 0.0), (3.0, 0.0))], [], hull, 'F.Cu', cu))
+    check("...and one that starts beyond its copper is not",
+          not has(pad, [seg((2.46, 0.0), (3.0, 0.0))], [], hull, 'F.Cu', cu))
+    check("a closed outline with such a piece in it is not",
+          not has(pad, [seg((2.0, 0.0), (2.6, -0.1)), seg((2.6, -0.1), (2.6, -0.07)), seg((2.6, -0.07), (2.6, 0.2)),
+                        seg((2.6, 0.2), (2.0, 0.1)), seg((2.0, 0.1), (2.0, 0.0))],
+                  [], hull, 'F.Cu', cu))
     check("a closed outline of tracks round the pad that crosses the hull is not",
           not has(pad, [seg((2.0, 0.0), (2.6, -0.1)), seg((2.6, -0.1), (2.6, 0.2)),
                         seg((2.6, 0.2), (2.0, 0.1)), seg((2.0, 0.1), (2.0, 0.0))],

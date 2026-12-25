@@ -327,7 +327,17 @@ out.
 
 A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
 carried down the chain with the project and the board), and a later
-`qfn_fanout` step on that part lays nothing. The stub fanout's own settings
+`qfn_fanout` step on that part lays nothing.
+
+**A pin whose way out the board carries already is left out**, whoever laid it:
+the question of the stub fanout (#1834, below) asked of the same copper
+(`pads_with_their_way`). The bus step lays a row part of its buses whole, every
+pin's way past the part's rim, and the fanout after it has nothing to do there:
+such a part is `already-laid`, with no search; one with some of its pins done
+gets lanes for the others (`fanout_paths`' `finished`: the pins left out, each
+with its net). Their copper is the board's, which every lane keeps off.
+
+The stub fanout's own settings
 (`--nets`, `--escape-method`, `--allow-via-in-pad`, `--power-nets`,
 `--layer`) are not read; the step says which it was given
 (`lattice_ignored`). `--extension` is read as a floor on how far past the pads
