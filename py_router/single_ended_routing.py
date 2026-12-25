@@ -117,6 +117,42 @@ def _pad_corner_radius(pad):
     return 0.0
 
 
+class _OutlinePads(list):
+    """The (net id, pad) rows of a layer's pads with an outline of their own, and the box round each one's copper."""
+
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.boxes = []
+        for _, p in self:
+            xs = [p.global_x - p.size_x / 2.0, p.global_x + p.size_x / 2.0] + [q[0] for poly in p.polygons for q in poly]
+            ys = [p.global_y - p.size_y / 2.0, p.global_y + p.size_y / 2.0] + [q[1] for poly in p.polygons for q in poly]
+            self.boxes.append((min(xs), min(ys), max(xs), max(ys)))
+        self.sides = np.asarray(self.boxes, dtype=float).reshape(-1, 4).T
+
+    def reached(self, x1, y1, x2, y2):
+        """(net id, pad, box) of the rows a straight piece comes within _FOREIGN_PAD_WINDOW of, in order: a few
+        too many (its own box is asked), never one too few. A board can have such pads by the thousand."""
+        rows = range(len(self))
+        if len(self) > 8:       # (fewer are asked one by one sooner)
+            lx, ly, hx, hy = self.sides
+            R = _FOREIGN_PAD_WINDOW + 1e-6
+            rows = np.nonzero((lx - max(x1, x2) <= R) & (min(x1, x2) - hx <= R)
+                              & (ly - max(y1, y2) <= R) & (min(y1, y2) - hy <= R))[0]
+        return [(*self[i], self.boxes[i]) for i in rows]
+
+
+def _apart_at_least(box, x1, y1, x2, y2):
+    """No point of a straight piece is nearer to a box than this (0 where it may touch it)."""
+    lx, ly, hx, hy = box
+    apart = math.hypot(max(lx - max(x1, x2), min(x1, x2) - hx, 0.0), max(ly - max(y1, y2), min(y1, y2) - hy, 0.0))
+    vx, vy = x2 - x1, y2 - y1
+    length = math.hypot(vx, vy)
+    if length > 0.0:
+        side = abs(vy * ((lx + hx) / 2.0 - x1) - vx * ((ly + hy) / 2.0 - y1))
+        apart = max(apart, (side - ((hx - lx) * abs(vy) + (hy - ly) * abs(vx)) / 2.0) / length)
+    return apart
+
+
 def _foreign_pad_arrays(pcb_data, layer):
     """Cached per-layer numpy arrays (net_id, cx, cy, half_x, half_y, corner_r,
     rot_cos, rot_sin, ext_x, ext_y) for every pad on `layer`. Pads never change
@@ -190,18 +226,20 @@ def _foreign_pad_arrays(pcb_data, layer):
         arr = (np.asarray(nids, dtype=np.int64), np.asarray(cx), np.asarray(cy),
                np.asarray(hx), np.asarray(hy), np.asarray(cr),
                np.asarray(rc), np.asarray(rs), np.asarray(ex), np.asarray(ey),
-               np.asarray(lc), custom)
+               np.asarray(lc), _OutlinePads(custom))
         cache[layer] = arr
     return arr
 
 
 def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
-                         net_clearances=None, area=None, layer=None):
-    """Exact min edge distance from sample points to the CUSTOM pads of other
+                         net_clearances=None, area=None, layer=None, need=None):
+    """Exact min edge distance from the sample points of one straight piece (its
+    ends first and last) to the CUSTOM pads of other
     nets (check_drc.point_to_pad_distance -- the model kicad-cli agrees with to
     ~0.1um). Windowed by each pad's bbox + _FOREIGN_PAD_WINDOW; same
     base_clearance local-override and #436 net-class excess adjustments as
-    the vectorized kernels.
+    the vectorized kernels. `need`: as _seg_foreign_pad_dist's, a pad whose box
+    alone keeps the piece that far away is not measured.
 
     Vectorised per pad: every windowed sample point against every
     polygon edge in one broadcast (the scalar point_to_segment_distance's
@@ -212,6 +250,10 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
     eight custom pads). A single point (the point
     callers) keeps the scalar path: numpy set-up costs more than one walk.
     `layer`: the pads' mask openings there count too."""
+    if not custom:
+        return 1e9
+    line = tuple(float(v) for end in (pts[0], pts[-1]) for v in end)
+    custom = custom.reached(*line)
     if not custom:
         return 1e9
     from check_drc import point_to_pad_distance, _polys_edge_arrays
@@ -229,7 +271,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
     R = _FOREIGN_PAD_WINDOW
     best = 1e9
     if len(pts) <= 2:
-        for nid, pad in custom:
+        for nid, pad, _ in custom:
             if nid == net_id:
                 continue
             ex = pad.size_x / 2.0
@@ -249,7 +291,7 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
                     best = d
         return best
     PX = PY = None
-    for nid, pad in custom:
+    for nid, pad, box in custom:
         if nid == net_id:
             continue
         ex = pad.size_x / 2.0
@@ -261,6 +303,8 @@ def _custom_pad_min_dist(custom, net_id, pts, base_clearance=None,
                 adj = max(adj, net_clearances.get(nid, base_clearance)
                           - base_clearance)
             adj = max(_area_adj(pad, adj), mask_keep(pad, layer) - base_clearance)
+        if need is not None and _apart_at_least(box, *line) - adj >= need + 1e-9:
+            continue
         if PX is None:
             P = np.asarray(pts, dtype=float).reshape(-1, 2)
             PX, PY = P[:, 0], P[:, 1]
@@ -641,8 +685,8 @@ def _seg_foreign_pad_dist(pcb_data, net_id, x1, y1, x2, y2, layer,
     sx = x1 + (x2 - x1) * _t
     sy = y1 + (y2 - y1) * _t
     best_custom = _custom_pad_min_dist(
-        custom, net_id, list(zip(sx, sy)), base_clearance, net_clearances,
-        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer)
+        custom, net_id, np.column_stack((sx, sy)), base_clearance, net_clearances,
+        area=_custom_area_ctx(config, x1, y1, x2, y2, layer), layer=layer, need=need)
     if cx.size == 0:
         return best_custom
     R = _FOREIGN_PAD_WINDOW
