@@ -7294,7 +7294,7 @@ def _pour_cut_made(b_in, b_out, refs, bus, segs, vias, rung, fixed):
     return out
 
 
-def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None):
+def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None, straight=False):
     """THE WAY OF A CUT PIECE OF POUR BACK TO ITS NET'S MAIN PIECE ACROSS THE FEWEST LANES (route_lanes.lift_walls: a
     plane ball the lanes cut off its pour, _pour_cut_made): on the layers ball `pad`'s net pours on, from the piece it
     stands on to the main piece (_pour_pieces over the bus's view, `bus` its nets), over the cells a strip of the
@@ -7305,7 +7305,9 @@ def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None):
     off the poured layer at the crossing, or round. A ring of lanes and berths round half an array leaves its piece
     no way between the lanes short of a corridor along the bundle, millimetres long and short of room all along; across
     the one lane on the poured layer that closes the ring, the way is a few tenths. `spare` the room a cell of it keeps
-    past the strip as laid, else a raster cell.
+    past the strip as laid, else a raster cell. `straight`: the SHORTEST way there is with the copper of `soft` gone, what
+    it crosses nothing dearer (the field's question: a run of its is laid again elsewhere, and one is less than the two a
+    way between them pushes apart).
     {'lines', 'vias': [], 'lanes': those it crosses or is short of room to, nearest the piece first, 'short', 'end':
     'net', 'width': the strip's width}; None where the ball's piece is its main one, or there is no such way"""
     import heapq
@@ -7358,7 +7360,7 @@ def pour_channel(pcb, pad, fixed, rung, soft, bus, spare=None, refs=None):
         start.append(lab == r0)
         tgt.append(mains)
         ok.append((Dh >= width / 2.0) | o | start[-1] | mains)
-        price.append(np.where(o | start[-1] | mains, 0.01,
+        price.append(np.where(o | start[-1] | mains, 0.01, 1.0 if straight else
                               1.0 + CHANNEL_SHORT * np.clip((need - D) / (need + clearance), 0.0, 1.0)
                               + np.where(Dl <= -0.5, CHANNEL_CROSS, 0.0)))
         own.append(o | start[-1] | mains)

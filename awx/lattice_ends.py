@@ -2365,7 +2365,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
     """ONE BUS FROM ITS SOURCE TO ITS PARTS: the bus of capture `cap` on the board `Bp` (parsed), every part of it a lattice (an array's, a row part's),
     its lanes laid by the one search (one_sides.search_pair). The state is left in the arrays, which are returned (the source's, then the parts'):
     each lane's route under its name there.
-    `ban` {(x, y): net}: the points no via of another net may stand on (a walled pad's lesson). `start`: the order the lanes are taken in -- 0 by name,
+    `ban` {(x, y): net}: the points no via of another net may stand on (a walled pad's lesson); a way kept for a pour among them (lattice_array.leave_ways). `start`: the order the lanes are taken in -- 0 by name,
     1 by their balls' place across the trunk at the source, 2 the same the other way, 3 by their place at the destination, 4 by the capture's rivers.
     `laid` (the arrays' states: state()): a search of this start made elsewhere on the same captures and board -- the arrays are prepared as the search
     prepares them and that state put on them, nothing searched. `prev` (the same): the state a round before laid with less kept (`far`) or ruled out
@@ -2445,6 +2445,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
         prepare(A, pcb, layers, rules, bus_pads, plane_nets, 1.0)
     for B in Bs:
         prepare(B, pcb, layers, rules, bus_pads, plane_nets, -1.0)
+    RE.leave_ways(fresh, ban_pts)
     if len(Bs) > 1:
         # (ONE ORDER FOR THE LANES OF SEVERAL PARTS: each end's place round the box they stand in together, at the point of
         # it nearest the end)

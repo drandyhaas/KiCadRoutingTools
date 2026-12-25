@@ -100,6 +100,7 @@ class Side:
         # any side (a pad's of another part), the rest on one that joins
         self.of_net = collections.defaultdict(dict)
         self.own = None             # (agent -> its net, None for a lane: Search)
+        self.kept = set()           # {(row, c)}: the points on a way kept for a pour (lattice_array.leave_ways): no step leads there, and a way of a round before may not stand on one
         # (who has a track on a point, and how many; how many a via: what a party that stands on no point asks, Search.struck)
         self.on, self.Nt, self.Nv = collections.defaultdict(set), np.zeros(self.na * self.n, np.int32), np.zeros(self.n, np.int32)
 
@@ -1403,7 +1404,7 @@ class Search(Parties, Pairs, Buses, Leaving):
                 q.append(k)
                 continue
             cu = self.copper(k, w)
-            if self.foes(k, w, cu) or self.in_way(k, w) or self.past_another(k, w):
+            if self.foes(k, w, cu) or self.in_way(k, w) or self.past_another(k, w) or any(s.kept and not s.kept.isdisjoint(c[0]) for s, c in cu):
                 q.append(k)
             else:
                 self.set_(k, w, cu)
