@@ -11,7 +11,7 @@ with copper that is locked or held (its copper is laid again), and none that --l
 
 WHERE. The board is read with those rails' tracks and vias out of it, on one raster a layer (CELL_MM): the room of a pour
 of the least width, clear of the copper there, the pours there, the board's edge and the printed antennas. For each rail,
-the least extended first, each inner layer that carries no ground pour is asked for the piece of room most of its pads
+one after another, each inner layer that carries no ground pour is asked for the piece of room most of its pads
 reach (REACH_MM: a via of the pad's own). Its block is what a designer draws: an octagon round each group of those pads,
 corridors along the shortest ways through that piece between what hangs together inside the octagons: a group that the
 signals of the layer cut in two is two. SHARE of the pads reach its body at least, else that layer has none. A corridor
@@ -20,6 +20,11 @@ goes round the vias of the layer's own supply where that is not far.
 A layer that is one supply's SHEET (a pour of half the board and more) may be cut into: the block lies above it, and parts
 vias of the sheet from it, those inside the block and those behind it. No other pour loses ground to a block: its outline
 ends at theirs.
+
+WHO GOES FIRST, where there is not room for all: the rail with the most pads on the chips' arrays of balls, for that is where
+the current goes, and of as many the one with the most pads. (Of four orders tried on boards whose designers' own pours are
+known this one gives an area to the most supplies that have one there, a chip's core supply before the larger one of its
+connectors, and it leaves the least track to lay.)
 
 WHAT STAYS of a rail that gets a block is the copper of the pads its body does not reach: the way out of each -- the track to
 a via, REACH_MM long at most, and the via -- and the straight joins between two of them that stand next to each other, or to a
@@ -416,9 +421,8 @@ def _block(raster, layer, points, width, shy=(), older=None):
 def plan(pcb, rails, clearance, width, edge):
     """([(net id, layer, [outline, its holes ..], the copper of the net that stays)], the first above the rest, [what is said
     of each rail]) for the RAILS (net ids) of the finished board PCB"""
-    from kicad_parser import pour_zones
+    from kicad_parser import detect_package_type, pour_zones
     from list_nets import board_grounds
-    from plane_split_raster import octagon
     from scipy import ndimage
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
@@ -444,8 +448,10 @@ def plan(pcb, rails, clearance, width, edge):
         for r in [raster] + [s.room for k, s in sheets.items() if k == l]:
             r.take(l, w, r.inside(poly, w))
     points = {n: sorted({(round(p.global_x, 3), round(p.global_y, 3)) for p in pcb.pads_by_net[n] if p.pad_type != 'np_thru_hole'}) for n in rails}
+    arrays = {ref for ref, part in pcb.footprints.items() if detect_package_type(part) in ('BGA', 'PGA')}
+    balls = {n: sum(p.component_ref in arrays for p in pcb.pads_by_net[n]) for n in rails}
     out, said, laid = [], [], []
-    for n in sorted(rails, key=lambda n: (octagon(points[n], RIM_MM).area, n)):
+    for n in sorted(rails, key=lambda n: (-balls[n], -len(points[n]), n)):
         name, of, best = pcb.nets[n].name, len(points[n]), None
         own = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n)
         for l in layers:

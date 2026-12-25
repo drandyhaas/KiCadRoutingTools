@@ -33,7 +33,9 @@ signal on the front.
    the block; and one in the midst of a group with a ring of signals round it, the route step's own picture of the block clear
    of that via. The way out of a pad over the body goes with the rest;
 14. two smaller pours of another net under a group, one across its rim, one in the midst of it: the block takes no ground of
-   theirs, nor any within the clearance, goes round the second whole, and reaches every pad all the same.
+   theirs, nor any within the clearance, goes round the second whole, and reaches every pad all the same;
+15. a strip between two wide tracks with room for one block: of two supplies along it the one with more pads gets it; where
+   the other's pads are balls of a chip's array, the other.
 """
 import contextlib
 import io
@@ -170,6 +172,25 @@ def main():
         touched = get_zone_model(pcb, z).query_component(via.x, via.y, size=via.size)
         check('13. and in a pocket of the block, which the route step sees clear of the via', here(now) == ['(start 50 11.5)', '(at 50 12.2)'] and not touched,
               f"{here(now)}, {off:.2f} mm off, {said['said'][-1]}")
+    with tempfile.TemporaryDirectory() as td:
+        f, got = os.path.join(td, 'strip.kicad_pcb'), []
+        for ball in (False, True):
+            row = [('S1', 2, 16, 'S', 'F.Cu', 0.6, 0.6), ('S2', 38, 16, 'S', 'F.Cu', 0.6, 0.6), ('G1', 2, 18, 'GND', 'th', 0.6, 0.6), ('T9', 37, 2, 'T', 'F.Cu', 0.6, 0.6)]
+            row += [(f'R{k}', x, 10.4, 'R', 'F.Cu', 0.6, 0.6) for k, x in enumerate(range(5, 36, 3))] + [(f'T{k}', x, 9.6, 'T', 'F.Cu', 0.6, 0.6) for k, x in enumerate(range(12, 27, 2)) if not ball]
+            writer()(f, row, [('GND', 'In1.Cu', [(0.5, 0.5), (39.5, 0.5), (39.5, 19.5), (0.5, 19.5)])], w=40, h=20, tracks=[
+                ('S', 'In2.Cu', 0.5, 7.4, 39.5, 7.4, 3.0), ('S', 'In2.Cu', 0.5, 12.6, 39.5, 12.6, 3.0), ('R', 'F.Cu', 5, 10.4, 35, 10.4, 0.2), ('T', 'B.Cu', 5, 2, 35, 2, 0.2)])
+            if ball:
+                t = open(f, encoding='utf-8').read()
+                n = re.search(r'\(net (\d+) "T"\)', t)[1]
+                pads = ''.join(f'\t\t(pad "{"ABCDEFGH"[r]}{c + 1}" smd circle (at {2 * c} {-r}) (size 0.5 0.5) (layers "F.Cu")' + (f' (net {n} "T")' if not r else '') + f' (uuid "{uuid.uuid4()}"))\n'
+                               for r in range(8) for c in range(8))
+                open(f, 'w', encoding='utf-8').write(t[:t.rindex(')')] + f'\t(footprint "synth:BGA64" (layer "F.Cu") (uuid "{uuid.uuid4()}") (at 12 9.6)\n\t\t(property "Reference" "U1" (at 0 1 0)'
+                                                     f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n' + pads + '\t)\n)\n')
+            p = read(f)
+            ids = {n.name: i for i, n in p.nets.items()}
+            blocks, said = SB.plan(p, [ids['R'], ids['T']], 0.2, 0.2, 0.5)
+            got.append((sum(len(p.pads_by_net[ids[n]]) for n in 'RT'), [p.nets[n].name for n, *_b in blocks], said))
+        check('15. where one block has room the balls go first, else the most pads', [g[:2] for g in got] == [(20, ['R']), (20, ['T'])], f'{got}')
     import autoroute as AP
 
     def G(*nets, drc=0):
