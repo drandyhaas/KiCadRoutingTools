@@ -1141,12 +1141,17 @@ class Search(Parties, Pairs, Buses, Leaving):
 
     # ---- laying
     @staticmethod
-    def bare(s, pts, start):
+    def begun(pts, start):
+        """the entry of `start` (one_sides.starts) by whose long step out of its ball the way `pts` begins; None: by an ordinary step"""
+        return max((t for t in start if t[2] and len(pts) > len(t[2]) and [q for _r, q in pts[:len(t[2])]] == t[2] and pts[len(t[2])] == (0, t[0])),
+                   key=lambda t: len(t[2]), default=None)
+
+    @classmethod
+    def bare(cls, s, pts, start):
         """a way's points on side s less its ball and the points passed inside its own pad: what stands there is the pad's -- but at a ball
         past its pad's end, where the track sticks out (Side.out)"""
         ball = pts[:1] if pts[0][1] in s.out else []
-        got = max((s for s in start if s[2] and len(pts) > len(s[2]) and [q for _r, q in pts[:len(s[2])]] == s[2] and pts[len(s[2])] == (0, s[0])),
-                  key=lambda s: len(s[2]), default=None)
+        got = cls.begun(pts, start)
         return ball + ([(0, q) for q in got[3]] + pts[len(got[2]):] if got else pts[1:])
 
     def copper(self, k, w):
@@ -1566,11 +1571,9 @@ class Search(Parties, Pairs, Buses, Leaving):
         """[what it costs] of way w among those party a may choose of; none: it is no longer one of them"""
         return [x for x, tr, v, needs in a.choices if (tuple(tr), v, needs) == (tuple(w[1]), w[2], w[3])]
 
-    @staticmethod
-    def walked(s, pts, start):
-        n = 0
-        got = max((t for t in start if t[2] and len(pts) > len(t[2]) and [q for _r, q in pts[:len(t[2])]] == t[2] and pts[len(t[2])] == (0, t[0])),
-                  key=lambda t: len(t[2]), default=None)
+    @classmethod
+    def walked(cls, s, pts, start):
+        got = cls.begun(pts, start)
         x = got[1] if got else 0.0
         for (r, c), (r2, c2) in zip(pts[len(got[2]) if got else 0:], pts[(len(got[2]) if got else 0) + 1:]):
             if r == r2:

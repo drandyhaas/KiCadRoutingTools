@@ -20,7 +20,8 @@
 10. a pad of its second leg's net is served by that leg's via, and its copper is in the way of the first leg alone.
 11. side by side the two keep their hand: every way they are given, to every place and by either hand, crosses itself nowhere past
    the balls it starts from;
-12. a leg that stands while the other is asked again keeps its very way, its via with it, whatever else would cost the same;
+12. a leg that stands while the other is asked again keeps its very way, its via with it, whatever else would cost the same; it goes on from any
+    point of that way but one in the middle of a long first step out of its ball;
 13. a lattice whose steps are longer than two legs may stand and be a pair (balls a millimetre apart, fine tracks): the pair has its way there all
     the same, at a price: what it walks so is walked by each leg alone, and past the rim they come together over as much again; the farther apart,
     the dearer; and where the steps are short enough it pays nothing;
@@ -314,6 +315,29 @@ for k in range(4):
     (way, via), _n = Q.both(A, W, held, two, W.told, 1, e, 1)[0]
     got.append((via, way[:k + 2] == pts[:k + 2]))
 check('12. the leg that stands goes on from its own via', got == [((7 + k) * 15 + 7, True) for k in range(4)], got)
+
+# (...and one whose first step out of its ball is a long one, on the diagonal over a point open to any track: from its end on, never from the middle of it)
+Q, A, B = bus((((7, 7), (7, 6)), ((5, 7), (5, 8))), ni=15, nj=15)
+P, W = Q.lanes['D_N'], Q.lanes['D_N'].walk[0]
+one, two = (Q.asked_end(L.ends[0], L, L.net, W) for L in (P, P.leg))
+ball, over, to = 7 * 15 + 7, 8 * 15 + 6, 9 * 15 + 5
+start = [(ball, 0.0, [], []), (to, 0.1, [ball, over], [over])]
+long_ = Q.led(A, W, [start, *one[1:4]])
+pts = [(0, ball), (0, over), (0, to), (0, to + 15), (0, to + 30)]
+held = Q.held_to(A, long_, pts, None, 0)
+W.settle((held[4], held[1], held[3]), (two[4], two[1], two[3]), rows=[0])
+ways, odd = 0, []
+for h, (q, _js) in W.rim.items():
+    for i, c in enumerate(W.edge):
+        if q[i] < 0 or W.told[h][0][q[i]][0][divmod(int(c), 15)] >= OS.NONE:
+            continue
+        way = Q.both(A, W, held, two, W.told, 0, i, h)[0][0][0]
+        ways += 1
+        try:
+            Q.walked(A, way, start)
+        except ValueError:
+            odd.append(way[:4])
+check(f'12. ...a long first step is the leg\'s whole or not at all: each of {ways} ways on from there has its price', ways > 20 and not odd, (len(odd), odd[:1]))
 
 # ---- 13: the balls by the rims, and (deep) ten steps in
 near_, deep = (((10, 8), (10, 6)), ((1, 8), (1, 6))), (((2, 8), (2, 7)), ((9, 8), (9, 7)))
