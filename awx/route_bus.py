@@ -5486,7 +5486,7 @@ def _site_via(sites):
     return lambda o: not hasattr(o, 'start_x') and any(b[0] <= o.x <= b[2] and b[1] <= o.y <= b[3] for b in sites)
 
 
-def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=None, grid=True):
+def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=None, grid=True, far=True):
     """['REF.PAD'] of `keys` ({ref: [pad number]}) caged on `pcb` with `fixed`'s copper the walls (`near`: {ref: the
     board _cropped round it}, reused; `drop`: ids of copper of `pcb` no wall, whatever its net -- what a remedy takes
     away). THE ONE CAGE QUESTION, the step's grade's and its remedies' alike: a ball free in its view whose net has a
@@ -5498,7 +5498,7 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
     Selected by the grid, a group's field named two pads beside a transceiver walled that the chain then joined,
     and the field laid again twice for them put a bus a rung down, 2500 s more; a memory bus's ways loop kept a way
     for a capacitor the raster read free, and the plan that way changed walled six balls in the lay.
-    THE FAR QUESTION IS ASKED WHEREVER THE NET'S OTHER PAD IS: the view's edge is a way out, so a ball whose net's
+    THE FAR QUESTION IS ASKED (`far`) WHEREVER THE NET'S OTHER PAD IS: the view's edge is a way out, so a ball whose net's
     pad stands inside the view was free in it by a way out to the edge that went nowhere -- a memory's calibration
     ball, its resistor 3 mm off, boxed in by the bus's lanes on both layers, free in the grade and in every remedy,
     and the route step found no way for it. Asked by the grade alone, the remedies could not see such a wall, and a
@@ -5544,7 +5544,7 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
                 # from its net, and the net shipped open past the locked lanes
                 q = by_num[n]
                 far_ = [o for o in (pcb.nets[q.net_id].pads if q.net_id in pcb.nets else ()) if o.component_ref != r]
-                if not far_ or q.net_id in poured_:
+                if not far or not far_ or q.net_id in poured_:
                     continue
                 asked[(q.net_id, r)].append((q, far_))
     if asked:
