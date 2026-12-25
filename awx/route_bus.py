@@ -1860,7 +1860,7 @@ def router_args(pcb, sizes):
     (ROUTER_SIZES: the clearance, the track, the via -- the hole and edge floors route.py resolves from the board, as
     in the chain: given its --hole-to-hole-clearance, route.py stamped that floor in the project, and two of the
     field's plane drops, laid closer, read as a violation the board did not have), every copper layer -- an inner one
-    that carries a pour at the price the chain's route steps give it after a bus step (autoroute's
+    that carries a pour at the price the chain's steps give a plane after a bus step (autoroute's
     PLANE_FALLBACK_COST, costs_after_bus: a plane carries only what could not route without it), two layers at 1 and
     1.5 --, autoroute's grid (0.05 mm where a part it fans out has a pitch of GRID_FINE_PITCH or less, else 0.1), and
     no BGA exclusion zone: the nets leave from escapes inside an array.
