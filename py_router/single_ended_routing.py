@@ -5504,6 +5504,7 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
     if span_mm <= SHORT_POWER_EDGE_MM:
         # Short edge: step the width down, widest-that-fits wins; segments use it.
         total_iters = result[1]
+        fwd, bwd = result[2], result[3]
         _seen_tm = set()
         for w in _power_width_ladder(net_w, neck_floor):
             _fw = tuple(_floored_neck_width(config, net_id, l, w) for l in config.layers)
@@ -5528,9 +5529,15 @@ def _route_main_connection(router, obstacles, config, sources, targets, track_ma
                 print(f"{print_prefix}{YELLOW}Wide {'power' if power_wide else 'impedance'} route blocked - routed short edge at "
                       f"{w:.4f}mm (down from {net_w:.4f}){RESET}")
                 return (r[0], total_iters) + r[2:] + (False, w)
+            # What stood in this width's way too, as on the long trunk below
+            # (#1400): the full width is stopped where the pads beside it
+            # stand, before it meets the track that shuts the edge in at any
+            # width, and the rip-up then took up nets it named by chance.
+            fwd = _union_frontier_cells(fwd, r[2])
+            bwd = _union_frontier_cells(bwd, r[3])
         # (The mid-retry _via_rung_retry that used to fire here was removed
         # 2026-08-05 -- see the note above _rung_search_pair.)
-        return _pad_entry_neck((result[0], total_iters) + result[2:])
+        return _pad_entry_neck((result[0], total_iters, fwd, bwd) + result[4:])
 
     # Long trunk: keep the existing single wide->narrow retry + neck-down.
     # Power necks to the LAYER width (base_track_margins: the impedance extra

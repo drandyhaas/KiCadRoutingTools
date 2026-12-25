@@ -909,7 +909,7 @@ def finish_rails(ch, a, board, grade):
     if not out:
         ch.end_step()
         return board, grade
-    got = ch.grade(out)
+    got = ch.grade(out, before=grade)
     said = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     if grade and (not got or got['open'] > grade['open'] or got['drc'] > grade['drc']):
         ch.end_step(result=said + ': not kept', grade=got, kept=False)
@@ -952,7 +952,7 @@ def lay_supplies(ch, a, board, grade, nth='', leave=()):
         '--power-nets', *nets, '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in rails + poured], '--max-ripup', '0',
         '--layers', *a['layers'], '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]],
         f'route_supplies{nth}', parent=planned('route_supplies'), hold=True)
-    got = ch.grade(out) if out else None
+    got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
         return board, grade
@@ -1051,7 +1051,7 @@ def pull_straight(ch, board, grade):
         with contextlib.redirect_stdout(sys.stderr):
             given = board_frame.shift_board(given, os.path.join(ch.work, 'given_frame.kicad_pcb'), *frame_text(ch.frame))
     out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *(['--given', given] if given else [])], 'straight', hold=True)
-    got = ch.grade(out) if out else None
+    got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
         return board, grade
@@ -1068,7 +1068,7 @@ def pour_ground(ch, a, board, grade):
     as it was where the step failed or its board grades worse"""
     ch.cur = board
     out, _, _ = ch.run('pour_last', ['{IN}', '{OUT}', *_exact_args('--net', a['grounds'][:1])], 'ground', hold=True)
-    got = ch.grade(out) if out else None
+    got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
         return board, grade
@@ -1791,7 +1791,18 @@ class Chain(ChainEvents):
         # the frame the fanouts and every step after them route in (field_frame, enter_frame), None in the board's own
         self.frame = None
 
-    def grade(self, board):
+    def open_nets(self, board, kicad=False):
+        """The nets check_connected reports open on BOARD, or None when it could not say. Its KiCad cross-check, which takes
+        KiCad's own fill for a pour where our model of one is too coarse to see a pad in it, is asked with KICAD only"""
+        env = _child_env()
+        if not kicad:
+            env['KICAD_NO_GRADE_RECONCILE'] = '1'
+        r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _CONN_PROBE, HERE, board],
+                           capture_output=True, text=True, env=env)
+        m = re.search(r'^AUTOROUTE_OPEN: (\[.*\])$', r.stdout, re.M)
+        return json.loads(m.group(1)) if r.returncode == 0 and m else None
+
+    def grade(self, board, before=None):
         """{'open': n, 'open_nets': [...], 'drc': n} for BOARD, or None when a
         checker could not grade it.
 
@@ -1799,17 +1810,25 @@ class Chain(ChainEvents):
         (no capped name list, no pad counts), with its KiCad cross-check off
         so the same board always grades the same. drc: check_drc's real
         violations at the board's recorded floors (else the chain's
-        clearance), the chain's input as baseline."""
-        env = _child_env()
-        env['KICAD_NO_GRADE_RECONCILE'] = '1'
-        r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _CONN_PROBE, HERE, board],
-                           capture_output=True, text=True, env=env)
-        m = re.search(r'^AUTOROUTE_OPEN: (\[.*\])$', r.stdout, re.M)
-        if r.returncode != 0 or not m:
+        clearance), the chain's input as baseline.
+
+        BEFORE: the grade of the board this one was made of, by a step on the
+        finished board (its supplies poured, its tracks pulled straight, its
+        power tracks drawn wide, the ground poured). A net open here and not
+        there is then asked of KiCad's fill, where there is a KiCad: a step is
+        not refused for what only our coarser model of a pour sees, and none
+        after it for what the one before it was already asked."""
+        open_nets = self.open_nets(board)
+        if open_nets is None:
             print(f"  grade: check_connected failed on {os.path.basename(board)}",
                   flush=True)
             return None
-        open_nets = json.loads(m.group(1))
+        if before and set(open_nets) - set(before['open_nets']):
+            asked = self.open_nets(board, kicad=True)
+            if asked is not None and len(asked) < len(open_nets):
+                print(f"  grade: {', '.join(sorted(set(open_nets) - set(asked)))} open by our model of a pour, joined by KiCad's fill",
+                      flush=True)
+                open_nets = asked
         d = self.check_drc(board)
         if d is None:
             return None
