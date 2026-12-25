@@ -981,6 +981,7 @@ One-line summaries below (all of these modules live in `py_router/`); the
 | `keep_away.py` | Pairwise keep-away between net groups (#1146): the per-net band cost and the in-band report; the design brief's `keep_away` rules, read for the router and the placement grade alike (#1253) |
 | `bresenham_utils.py` | Bresenham line-walking utilities for grid-based segment operations |
 | `geometry_utils.py` | Shared geometry calculations (point-to-segment distance, segment intersection, UnionFind) |
+| `eight_ways.py` | A track between any two points in the eight directions: a diagonal run and a straight one, in either order; a hair aside as a jog in the middle of the step |
 | `routing_constants.py` | Shared constants (default layer stack, power net patterns, tolerances) |
 | `terminal_colors.py` | ANSI color codes for terminal output |
 

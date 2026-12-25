@@ -98,6 +98,7 @@ W_KEEP = 20.0                                              # a pair, per mm of l
 SWEEPS = 2                                                 # clean-up sweeps against the others' real copper
 W_VIA = 1.0                                                # per mm a via stands from the plan's
 POSE_TRIES = 4                                             # a pair's pose combinations tried before one search asks if any can
+POSE_KEEP = 12                                             # ...of the so many best poses an end ("the dozen")
 POSE_HEADS = 3                                             # ...and where none can, the poses added of each heading the dozen lack
 W_SCALE = TW + CL                                          # the audit measures a turn over this much lane
 DIRS = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
@@ -1173,7 +1174,7 @@ def _route(n, strict=True, wide=False, neck=False):
             return POSE_OFF[key_]
         rank = lambda c_: c_[0] + 2.0 * off(c_)
         allc = [sorted(cands[k_], key=rank) for k_ in (0, 1)]
-        cands = [allc[k_][:12] for k_ in (0, 1)]
+        cands = [allc[k_][:POSE_KEEP] for k_ in (0, 1)]
         combos = sorted(((rank(c0) + rank(c1), x0, x1)
                          for x0, c0 in enumerate(cands[0]) for x1, c1 in enumerate(cands[1])))
         path = None
@@ -1218,7 +1219,7 @@ def _route(n, strict=True, wide=False, neck=False):
         # south, its line arriving at 45 degrees -- laid onto a pose heading south-west). Only the pose pairs holding
         # one of them are searched, in rank order, a pose struck off once one search finds no start reaches it (or it
         # reaches no end): each pose pair is a search of 2-3 s, and TX_D4's was the 137th in rank
-        more = [allc[k_][:12] + [c_ for h_ in sorted({c_[2] for c_ in allc[k_]} - {c_[2] for c_ in allc[k_][:12]})
+        more = [allc[k_][:POSE_KEEP] + [c_ for h_ in sorted({c_[2] for c_ in allc[k_]} - {c_[2] for c_ in allc[k_][:POSE_KEEP]})
                                  for c_ in [c_ for c_ in allc[k_] if c_[2] == h_][:POSE_HEADS]] for k_ in (0, 1)]
         # (an end with no candidate pose has no pose pair to search: the pair router panics on an empty list of starts
         # or ends, and the snap died with it -- zynq LVDS, TX_FRAME's 12 x 0 poses, the round laid nothing)

@@ -60,7 +60,7 @@ class Buses:
         first = t.passing.way(w[1][0], a, i, mid is not None and mid[1])
         s = t.side
         on = np.array([s.xy(c) for _r, c in inside], float).reshape(-1, 2)
-        return [(w[1][0], np.concatenate([x for x in (first, on, np.asarray(t.line(o, b), float) if t.line is not None else None) if x is not None and len(x)]))]
+        return [(w[1][0], np.concatenate([x for x in (first, on, np.asarray(t.line(o, b, w[1][1]), float) if t.line is not None else None) if x is not None and len(x)]))]
 
     def from_inside(self, k, w):
         """between -- of a party gone to a pad close by with its last steps out of its part in front, those on that layer"""
@@ -277,7 +277,7 @@ class Buses:
         return {j: (own, self.leave(j)) for L, pts in self.from_inside(k, w) for j in self.met(k, L, pts)}
 
     def meets_from(self, k, on=None):
-        """[edge point]: what the lanes of other buses in party k's straight way to its pad close by (`on`: by a via, on that layer) cost: it cannot leave its
+        """[edge point]: what the lanes of other buses in party k's way to its pad close by (`on`: by a via, on that layer) cost: it cannot leave its
         layer, so each is put off"""
         a = self.others[k]
         g, s = a.goal, a.side
@@ -289,7 +289,9 @@ class Buses:
         # (...and the step to the edge: `inner` [edge point] the point it is taken from)
         i, j = s.edge // s.nj, s.edge % s.nj
         inner = np.array([s.xy(int(c)) for c in np.clip(i, 1, s.ni - 2) * s.nj + np.clip(j, 1, s.nj - 2)], float)
-        hit = across(U, np.broadcast_to(np.asarray(g.points(0)[-1] if on is None else g.end[1], float), U.shape), seg) | across(inner, U, seg)
+        to = np.broadcast_to(np.asarray(g.points(0)[-1] if on is None else g.end[1], float), U.shape)
+        turn = g.turn.get(on, to)
+        hit = across(U, turn, seg) | across(turn, to, seg) | across(inner, U, seg)
         for i, j in enumerate(ks):
             if j != k and self.other_bus(j, k):
                 x += (self.p[j] if self.pen else self.pres) * hit[:, who == i].any(1)

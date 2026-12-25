@@ -304,7 +304,7 @@ check('9. ...its copper stands in the way of others there, and is gone with it; 
 # (its piece between the two parts stands on no lattice: another's there is asked for it too)
 Q.set_('L', w)
 po, pq, bars = pt(C, out), pb, (0.3, 0.4, 0.4, 0.5)
-t.line = lambda o, b: [tuple(po[o] + (pq[b] - po[o]) * k / 20) for k in range(21)]
+t.line = lambda o, b, _L: [tuple(po[o] + (pq[b] - po[o]) * k / 20) for k in range(21)]
 t.sides = [(C, bars, np.array([C.xy(i * C.nj)[0] for i in range(C.ni)]), np.array([C.xy(j)[1] for j in range(C.nj)]))]
 Q.off('L')
 Q.set_('L', w)

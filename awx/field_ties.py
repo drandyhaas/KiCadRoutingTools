@@ -1042,7 +1042,7 @@ def lay_beneath(board, arrays, skip=(), log=None):
     """THE BALLS JOINED BENEATH THEIR ARRAY, on `board` in place, before the array is fanned out: each net of
     beneath_nets that is one ball and one pad under it joined whole, as a hand lays a test point under its ball -- a
     dog-bone and a millimetre of track: a stub to a via on one of the four sites round the ball (the fanout's own
-    lattice), and a track on the far face from the via to the pad, straight or in two legs; a site off the pad
+    lattice), and a track on the far face from the via to the pad, a diagonal run and a straight one (eight_ways); a site off the pad
     before one in it. Fanned out as any signal's, such a ball's escape leads out to the array's edge on a layer of
     its own, away from the pad that stands under it; a ball beside it takes the site next to that pad, and no later
     step finds a way back in between the field's vias. The nets' joins are chosen together, the shortest that
@@ -1054,6 +1054,7 @@ def lay_beneath(board, arrays, skip=(), log=None):
     import time
     import braid as te
     import copper_gates
+    import eight_ways
     import rules as _rules
     t0 = time.time()
     a = _load(board)
@@ -1102,12 +1103,8 @@ def lay_beneath(board, arrays, skip=(), log=None):
             if on_pad(pad, q):
                 out.append((math.hypot(sx, sy) + 1.0, [(b, q, face)], q))       # (a via in the pad: after the others)
                 continue
-            dx, dy = c[0] - q[0], c[1] - q[1]
-            d = min(abs(dx), abs(dy))
-            step = (math.copysign(d, dx), math.copysign(d, dy))
-            for mid in (None, (q[0] + step[0], q[1] + step[1]), (c[0] - step[0], c[1] - step[1])):
-                legs = [(q, c, far)] if mid is None else [(q, mid, far), (mid, c, far)]
-                legs = [(u, v, L) for u, v, L in legs if math.hypot(v[0] - u[0], v[1] - u[1]) > 1e-6]
+            for mid in eight_ways.turn_of(q, c):
+                legs = [(u, v, far) for u, v in ((q, mid), (mid, c)) if math.dist(u, v) > 1e-6]
                 if all(track_ok(nid, far, u, v) for u, v, _L in legs):
                     out.append((math.hypot(sx, sy) + sum(math.hypot(v[0] - u[0], v[1] - u[1]) for u, v, _L in legs)
                                 + (0.5 if on_pad(pad, q, vsz / 2) else 0.0), [(b, q, face)] + legs, q))
@@ -1229,6 +1226,7 @@ def lay_rails(board, parts, lanes, log=None, first=(), searched=()):
     import types
     import braid as te
     import copper_gates
+    import eight_ways
     import rules as _rules
     from shapely.geometry import Point, Polygon
     t0 = time.time()
@@ -1273,7 +1271,7 @@ def lay_rails(board, parts, lanes, log=None, first=(), searched=()):
             not (obs(nid, L).point_violation(q, pad=vsz / 2 - tw(nid) / 2) or [0])[0] for L in layers)
 
     def menu(p):
-        """the pad's dog-bones, the cheapest first: (cost, [(a, b, layer)], the via's site)"""
+        """the pad's dog-bones, the cheapest first: (cost, [(a, b, layer)], the via's site): a track of a diagonal run and a straight one (eight_ways)"""
         nid, L = p.net_id, next(L_ for L_ in layers if L_ in p.layers)
         c = (p.global_x, p.global_y)
         rest = [q for q in a.footprints[p.component_ref].pads if q is not p]
@@ -1290,8 +1288,12 @@ def lay_rails(board, parts, lanes, log=None, first=(), searched=()):
             for i in range(13):
                 d = edge + vsz / 2 + 0.05 * i
                 q = (round(c[0] + dx * d, 4), round(c[1] + dy * d, 4))
-                if via_ok(nid, q) and obs(nid, L).seg_clear(c, q) and gates.track_ok(c, q, L, tw(nid), nid, cl):
-                    out.append((d + 0.1 * min(k, 16 - k), [(c, q, L)], q))
+                if not via_ok(nid, q):
+                    continue
+                legs = next((its for v in eight_ways.turn_of(c, q) for its in ([(a_, b_, L) for a_, b_ in ((c, v), (v, q)) if math.dist(a_, b_) > 1e-6],)
+                             if all(obs(nid, L).seg_clear(a_, b_) and gates.track_ok(a_, b_, L, tw(nid), nid, cl) for a_, b_, _L in its)), None)
+                if legs is not None:
+                    out.append((d + 0.1 * min(k, 16 - k), legs, q))
                     break
         return sorted(out, key=lambda o_: (o_[0], o_[2]))
 

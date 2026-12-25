@@ -406,7 +406,7 @@ for name, own in (('walled', False), ('open', True), ('left', False)):
         pts = [S.xy(int(c)) for c in S.edge]
         to = lambda t: np.array([0.5 * float(np.hypot(p[0] - t[0], p[1] - t[1])) if p[1] == 0 else OS.SHUT for p in pts])         # noqa: E731,B023
         end, zero = ([(5.0, -2.0), (6.0, -2.0)], (6.0, -2.0)), (np.zeros(len(pts)), np.zeros(len(pts)))
-        goal = OS.Goal('F', to((5.0, -2.0)) if own else np.full(len(pts), OS.SHUT), zero, g, lambda e, t=(5.0, -2.0), pts=pts: [pts[e], t], end,
+        goal = OS.Goal('F', to((5.0, -2.0)) if own else np.full(len(pts), OS.SHUT), zero, g, lambda e, L=None, pts=pts, end=end: [pts[e], (5.0, -2.0) if L is None else end[1]], end,
                        float(to(end[1]).min()) + (3.0 if name == 'left' else 20.0), cast(U), low={'B': (to(end[1]), zero)})
         S.agents = [OS.Agent('H', 7, S, [], flat=True, start=[(5 * 11 + 1, 0.0, [], [])], serves=('H',), goal=goal, walk=S.place(7))]
         s = OS.Search([S, T, U], ls, gap, ['L'], log=mute)

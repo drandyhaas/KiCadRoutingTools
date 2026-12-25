@@ -16,10 +16,14 @@ pitch is the rules' track plus the pair gap.
 """
 import bisect
 import math
+import os
 import re
+import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
-import rules as _rules
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router'))
+import eight_ways  # noqa: E402
+import rules as _rules  # noqa: E402
 
 Pt = Tuple[float, float]
 
@@ -400,8 +404,9 @@ def poly_dist(A, B) -> float:
 def end_legs(tips, esc, q, h, half: float, apart: float, grid: float, reach: float):
     """A pair's END CONNECTOR: its two legs from its tips (P, N) to where the pair router takes over at q, heading h,
     the legs there half its pitch either side of q across h, each on its own tip's side of the escape `esc`. Each leg
-    runs from its tip along the escape a knee's length (none, or whole grid steps up to `reach`), then straight to its
-    end. Neither folds -- its first move within 90 degrees of the escape, a turn at its knee and onto h of 45 at most
+    runs from its tip along the escape a knee's length (none, or whole grid steps up to `reach`), then to its end by one
+    diagonal run and one straight one, in either order (eight_ways). Neither folds -- its first move within 90 degrees of
+    the escape, a turn at its knee, on its way and onto h of 45 at most
     -- and the two keep `apart` between their lines. The pair step lays these legs as they are and runs the pair
     router from q (connect.connect_pair: the plan's connector), so the plan and the router share one end.
     -> the shortest such ([P points], [N points]), or None"""
@@ -424,18 +429,14 @@ def end_legs(tips, esc, q, h, half: float, apart: float, grid: float, reach: flo
         out = []
         for k in range(0, int(reach / grid) + 1):
             K = (T[0] + e[0] * k * grid, T[1] + e[1] * k * grid)
-            v = unit(K, E)
-            if v is None:
-                continue
-            first = e if k else v
-            if first[0] * e[0] + first[1] * e[1] <= 1e-9:
-                continue                             # folds back against its stub
-            if k and v[0] * e[0] + v[1] * e[1] < c45:
-                continue                             # a turn of more than 45 at the knee
-            if v[0] * u[0] + v[1] * u[1] < c45:
-                continue                             # ... or onto the router's heading
-            pts = [T] + ([K] if k else []) + [E]
-            out.append((sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])), pts))
+            for V in eight_ways.turn_of(K, E):
+                pts = [T] + ([K] if k else []) + ([V] if math.dist(V, E) > 1e-9 else []) + [E]
+                way = [unit(a, b) for a, b in zip(pts, pts[1:])]
+                if None in way or way[0][0] * e[0] + way[0][1] * e[1] <= 1e-9:
+                    continue                             # no way, or folds back against its stub
+                if any(v[0] * w[0] + v[1] * w[1] < c45 for v, w in zip(way, way[1:] + [u])):
+                    continue                             # a turn of more than 45: at the knee, on its way or onto the router's heading
+                out.append((sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])), pts))
         return sorted(out, key=lambda o: o[0])
     op, on = options(tips[0], ends[0]), options(tips[1], ends[1])
     best = None
