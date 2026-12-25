@@ -11,53 +11,6 @@ import os
 import time
 from typing import List, Tuple, Optional, Any, Dict, Set
 
-
-def _sample_path(path: List[Tuple[int, int, int]], step: int = 1) -> List[Tuple[int, int, int]]:
-    """
-    Sample along a simplified path to create a denser path, a net's lane.
-
-    Interpolates between consecutive waypoints, creating points every `step` grid units.
-
-    Args:
-        path: Simplified path as list of (gx, gy, layer) tuples
-        step: Grid step between sampled points (default 1 = every grid cell)
-
-    Returns:
-        Densely sampled path
-    """
-    if len(path) < 2:
-        return list(path)
-
-    sampled = []
-    for i in range(len(path) - 1):
-        x1, y1, layer1 = path[i]
-        x2, y2, layer2 = path[i + 1]
-
-        # Add start point
-        sampled.append((x1, y1, layer1))
-
-        # If layer change (via), just add the endpoint - no interpolation
-        if layer1 != layer2:
-            continue
-
-        # Interpolate between points
-        dx = x2 - x1
-        dy = y2 - y1
-        dist = max(abs(dx), abs(dy))  # Chebyshev distance
-
-        if dist > step:
-            # Normalize direction
-            steps = dist // step
-            for s in range(1, steps):
-                t = s / steps
-                ix = int(x1 + dx * t)
-                iy = int(y1 + dy * t)
-                sampled.append((ix, iy, layer1))
-
-    # Add final point
-    sampled.append(path[-1])
-    return sampled
-
 from routing_state import RoutingState, record_net_event, record_rip_ancestry, rip_exclude_set
 from memory_debug import get_process_memory_mb, estimate_track_proximity_cache_mb
 from obstacle_map import (
@@ -668,30 +621,6 @@ def route_single_ended_nets(
         stub_length = calculate_stub_length(pcb_data, net_id)
 
         # Route the net using the prepared obstacles
-        # A net with its own way in the plan keeps to that way, at a price
-        # (KICAD_GLOBAL_PLAN_LANE_COST > 0: global_plan.plan_lane_path, lane_price).
-        lane_path = None
-        _gp = getattr(config, '_global_plan', None)
-        if (_gp is not None and net_id in _gp.rough_paths
-                and env_knobs.GLOBAL_PLAN.get('lane_cost', 0) > 0):
-            # #658 river: predecessor's realized copper outranks the
-            # net's own probe corridor (follow-the-leader packing).
-            _riv = None
-            if env_knobs.GLOBAL_PLAN.get('river'):
-                from global_plan import river_lane_path
-                _riv = river_lane_path(config, net_id, pcb_data)
-            lane_path = _sample_path(_riv if _riv is not None
-                                     else _gp.rough_paths[net_id])
-        # #589 option 2 (KICAD_GLOBAL_PLAN_LAYER=pref): soft discount on the
-        # net's plan-assigned layer so corridor cliques pack N layers deep
-        # instead of all fighting for the probes' shared favorite layer.
-        # Unchanged cfg_route when the plan/knob is off or the net has no
-        # assignment.
-        from global_plan import plan_layer_config, power_layer_config
-        cfg_route = plan_layer_config(config, config, net_id)
-        # #658 power discipline: power nets get their own layer economics
-        # (off the highways, dive-fast) -- see power_layer_config.
-        cfg_route = power_layer_config(cfg_route, config, net_id)
         # #572: oracle forced links outrank endpoint derivation -- the
         # model's zone credit merges the exact-fill clusters, so both the
         # multipoint and plain derivations "see" no gap and succeed with
@@ -743,20 +672,17 @@ def route_single_ended_nets(
             elif _olinks:
                 print(f"  Routing {len(_olinks)} exact-fill oracle link(s) "
                       f"(#572 forced edges)")
-                result = route_oracle_links(pcb_data, net_id, cfg_route, obstacles,
-                                            _olinks,
-                                            lane_path=lane_path)
+                result = route_oracle_links(pcb_data, net_id, config, obstacles,
+                                            _olinks)
             elif multipoint_pads:
                 print(f"  Detected multi-point net with {len(multipoint_pads)} pads (Phase 1: main route only)")
-                result = route_multipoint_main(pcb_data, net_id, cfg_route, obstacles, multipoint_pads,
-                                               lane_path=lane_path, state=state)
+                result = route_multipoint_main(pcb_data, net_id, config, obstacles, multipoint_pads, state=state)
                 # Track for Phase 3 completion after length matching
                 if result and not result.get('failed') and result.get('is_multipoint'):
                     state.pending_multipoint_nets[net_id] = result
                     state.multipoint_taps_done.discard(net_id)
             else:
-                result = route_net_with_obstacles(pcb_data, net_id, cfg_route, obstacles,
-                                                  lane_path=lane_path)
+                result = route_net_with_obstacles(pcb_data, net_id, config, obstacles)
 
         elapsed = time.time() - start_time
         total_time += elapsed
@@ -1248,9 +1174,6 @@ def route_single_ended_nets(
                                 ripped_route_via_positions=state.ripped_route_via_positions
                             )
 
-                        # #656: keep the plan lane through rip retries
-                        from global_plan import plan_lane_path
-                        retry_lane_path = plan_lane_path(config, net_id, pcb_data)
                         # #572: a forced-link net retries its EXACT links
                         # against the post-rip board (same reason as the
                         # initial attempt: derivation is model-blind to the
@@ -1263,17 +1186,14 @@ def route_single_ended_nets(
                         if _olinks_r:
                             retry_result = route_oracle_links(
                                 pcb_data, net_id, config, retry_obstacles,
-                                _olinks_r,
-                                lane_path=retry_lane_path)
+                                _olinks_r)
                         elif retry_multipoint_pads:
-                            retry_result = route_multipoint_main(pcb_data, net_id, config, retry_obstacles, retry_multipoint_pads,
-                                                                 lane_path=retry_lane_path, state=state)
+                            retry_result = route_multipoint_main(pcb_data, net_id, config, retry_obstacles, retry_multipoint_pads, state=state)
                             # Track for Phase 3 completion after length matching
                             if retry_result and not retry_result.get('failed') and retry_result.get('is_multipoint'):
                                 state.pending_multipoint_nets[net_id] = retry_result
                         else:
-                            retry_result = route_net_with_obstacles(pcb_data, net_id, config, retry_obstacles,
-                                                                     lane_path=retry_lane_path)
+                            retry_result = route_net_with_obstacles(pcb_data, net_id, config, retry_obstacles)
 
                         if retry_result and not retry_result.get('failed'):
                             route_length = calculate_route_length(retry_result['new_segments'], retry_result.get('new_vias', []), pcb_data)

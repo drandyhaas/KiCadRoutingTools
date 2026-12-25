@@ -1591,21 +1591,15 @@ def _retry_victim_main_with_ripup(
                 ripped_route_layer_costs=state.ripped_route_layer_costs,
                 ripped_route_via_positions=state.ripped_route_via_positions)
 
-        # #656: phase-3 victim reroutes keep their PLAN lane too --
-        # churn on contested nets is where adherence erodes (#655).
-        from global_plan import plan_lane_path
-        lane_path = plan_lane_path(config, victim_id, pcb_data)
         if was_multipoint:
             multipoint_pads = get_multipoint_net_pads(pcb_data, victim_id, config)
             if multipoint_pads:
                 result = route_multipoint_main(pcb_data, victim_id, config, obstacles, multipoint_pads,
-                                               lane_path=lane_path, state=state)
+                                               state=state)
             else:
-                result = route_net_with_obstacles(pcb_data, victim_id, config, obstacles,
-                                                  lane_path=lane_path)
+                result = route_net_with_obstacles(pcb_data, victim_id, config, obstacles)
         else:
-            result = route_net_with_obstacles(pcb_data, victim_id, config, obstacles,
-                                              lane_path=lane_path)
+            result = route_net_with_obstacles(pcb_data, victim_id, config, obstacles)
 
         if result and not result.get('failed') \
                 and (result.get('path') or result.get('phase1_exhausted')):

@@ -533,13 +533,10 @@ A---+  (longest edge A-C)          A~~~+~~~C                   A~~~+~~~C
 #### Phase 1: Main Route
 - Compute MST between all pads using Manhattan distance
 - Sort MST edges by length (longest first)
-- Route the **longest** MST edge using standard A* routing — unless a
-  selection override picks a different main edge: a net with a lane (a
-  plan's way for it, `KICAD_GLOBAL_PLAN_LANE_COST`) routes the terminal
-  pair that spans the lane first, and `KICAD_MULTIPOINT_DENSE_FIRST=1`
-  prefers edges landing on a fanned-out dense package. Which edge goes
-  first matters because the deferred edges wait
-  for Phase 3, after every other net's main route.
+- Route the **longest** MST edge using standard A* routing —
+  `KICAD_MULTIPOINT_DENSE_FIRST=1` prefers edges landing on a fanned-out
+  dense package. Which edge goes first matters because the deferred edges
+  wait for Phase 3, after every other net's main route.
 - If that edge cannot route, Phase 1 tries the next one (up to 8 edges,
   #101), so one boxed pad does not fail the net. An edge that routes but
   whose terminal copper the terminal gate refuses — it would overlap a

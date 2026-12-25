@@ -188,7 +188,6 @@ REGISTRY = {
     'py_router/route_diff.py': ('reporting', 'phase timing prints'),
     'py_router/cli_banner.py': (
         'reporting', "the CLI's whole-run `Wall time:` line before EXIT="),
-    'py_router/global_plan.py': ('reporting', 'plan timing print'),
     'py_router/plan_together.py': (
         'reporting', "the plan's elapsed seconds in its round and summary lines and its "
         "record's `seconds`, which nothing compares"),

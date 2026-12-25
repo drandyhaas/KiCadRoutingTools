@@ -173,7 +173,7 @@ def congestion2_knobs():
 
 
 def congestion_bins(pcb_data, net_ids, num_layers, bin_mm,
-                    extra_demand_points=None, include_bins=None):
+                    include_bins=None):
     """THE demand/capacity census: {(bx,by): (free_area_mm2, owners)} plus
     per-net terminal coords, and the BIN IT ACTUALLY USED.
 
@@ -187,12 +187,6 @@ def congestion_bins(pcb_data, net_ids, num_layers, bin_mm,
     at the placement->routing handoff -- because every per-net gate
     (check_channels, check_reachability) passed run 23's board while two
     nets died in one bin whose demand/free-area no instrument ever printed.
-
-    extra_demand_points (#589): optional {net_id: [(x_mm, y_mm), ...]} of
-    predicted-corridor samples (the global plan's rough paths) folded into
-    each net's terminal set -- the net then claims demand along its whole
-    predicted path instead of only at its endpoints, and its own exemption
-    disks follow the corridor (owner-exempt by construction).
 
     include_bins (#709): optional iterable of (bx, by) keys to report EVEN
     WHEN NOTHING DEMANDS THEM. The result was keyed off `owners`, which only
@@ -253,8 +247,6 @@ def congestion_bins(pcb_data, net_ids, num_layers, bin_mm,
         for v in pcb_data.vias:
             if v.net_id == nid:
                 pts.append((v.x, v.y))
-        if extra_demand_points:
-            pts.extend(extra_demand_points.get(nid, ()))
         terminals[nid] = pts
         for (x, y) in pts:
             owners.setdefault((int(x // bin_mm), int(y // bin_mm)), set()).add(nid)
@@ -290,19 +282,15 @@ def congestion_bins(pcb_data, net_ids, num_layers, bin_mm,
     return bins, terminals, bin_mm
 
 
-def build_congestion2(pcb_data, config, net_ids_to_route,
-                      extra_demand_points=None):
+def build_congestion2(pcb_data, config, net_ids_to_route):
     """Precompute bins {(bx,by): (free_area_mm2, owners frozenset)} plus
-    per-net terminal coords. Returns None when disabled.
-
-    extra_demand_points (#589): see `congestion_bins` -- forwarded through."""
+    per-net terminal coords. Returns None when disabled."""
     k = congestion2_knobs()
     if k['cost'] <= 0:
         return None
     bin_mm = max(0.25, k['bin'])
     bins, terminals, bin_mm = congestion_bins(
-        pcb_data, net_ids_to_route, len(config.layers), bin_mm,
-        extra_demand_points=extra_demand_points)
+        pcb_data, net_ids_to_route, len(config.layers), bin_mm)
     n_hot = sum(1 for b, (fa, ow) in bins.items()
                 if len(ow) / fa > k['thresh'])
     print(f"Congestion2 field: {len(bins)} demand bins, {n_hot} above "

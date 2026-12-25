@@ -3227,9 +3227,9 @@ def oracle_reconnect(board_file: str, net_names, config,
                 for _vs, _vd in oracle_via_rungs(config, pcb_data, net_id):
                     # #658: the tier routes with the same per-net power
                     # layer discipline as the main ladder (closure over
-                    # _pw_cfg, bound per link before any tier call).
-                    _ecfg = _pw_cfg if _vs == config.via_size else \
-                        replace(_pw_cfg, via_size=_vs, via_drill=_vd)
+                    # config, bound per link before any tier call).
+                    _ecfg = config if _vs == config.via_size else \
+                        replace(config, via_size=_vs, via_drill=_vd)
                     _eobst = base_obstacles
                     if _vs != config.via_size:
                         _eobst, _ = build_base_obstacles(
@@ -3276,7 +3276,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                     _esc2 = None
                 if _esc2 and not _esc2.get('failed'):
                     _fl2 = {i for i, _c in
-                            enumerate(_pw_cfg.layer_costs or [])
+                            enumerate(config.layer_costs or [])
                             if _c is not None and _c < 0}
                     if _fl2 and any(
                             layer_map.get(_s.layer) in _fl2
@@ -3531,27 +3531,14 @@ def oracle_reconnect(board_file: str, net_names, config,
                                     routing_layers, (ax, ay),
                                     track_half=config.track_width / 2)
             anchor_layer = layer_map.get(al or bl or routing_layers[0], 0)
-            # #658: per-net POWER layer discipline reaches the weld leg --
-            # the oracle config carries the chain's base layer costs
-            # (73a1b15b); a power net's KICAD_POWER_LAYER_COSTS multipliers
-            # apply on top here, exactly as at the four routing hook sites.
-            # Helper lives in the plan module; guarded for trees without it.
-            # Layer costs are router-side only, so the obstacle-map memo and
-            # rung rebuilds key off the VIA SIZE as before.
-            _pw_cfg = config
-            try:
-                from global_plan import power_layer_config
-                _pw_cfg = power_layer_config(config, config, net_id)
-            except Exception:
-                _pw_cfg = config
             result = None
             used_via_size, used_via_drill = config.via_size, config.via_drill
             # Via-size ladder: a 0.5 via has nowhere to drop in a QFN pocket
             # (lumenpnp U5); the descent rung is the escalation policy's
             # (#1170), as at the fine-pitch tap escalation.
             for vs, vd in oracle_via_rungs(config, pcb_data, net_id):
-                rung_cfg = _pw_cfg if vs == config.via_size else \
-                    replace(_pw_cfg, via_size=vs, via_drill=vd)
+                rung_cfg = config if vs == config.via_size else \
+                    replace(config, via_size=vs, via_drill=vd)
                 rung_obstacles = base_obstacles
                 if vs != config.via_size:
                     rung_obstacles, _ = build_base_obstacles(
@@ -3702,7 +3689,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                 # is trunk-scale copper, which the main ladder now prices.
                 if _esc and not _esc.get('failed'):
                     _fl658 = {i for i, _c in
-                              enumerate(_pw_cfg.layer_costs or [])
+                              enumerate(config.layer_costs or [])
                               if _c is not None and _c < 0}
                     if _fl658 and any(
                             layer_map.get(_s.layer) in _fl658

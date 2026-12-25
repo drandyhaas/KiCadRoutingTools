@@ -214,10 +214,8 @@ DIRECTION_PREFERENCE_COST = 250  # Cost penalty per off-axis move (0 = disabled)
 # functionally inert. 250 (~25% of a move) keeps a real lane nudge without the
 # cost-5000 wall that made short diagonal diode/matrix hops unroutable.
 
-# A net's LANE -- a plan's way for the net, a pair leg's partner -- and the price of leaving it (lane_price)
-LANE_COST = 5.0  # a step off the lane costs 1 + this many steps on it
-LANE_FREE = 0.2  # mm - within this of the lane, on its layer, a cell is free
-LANE_RAMP = 1.0  # mm - the price rises over this to the full one
+# A pair leg's LANE, its partner's way beside it, and the price of leaving it (lane_price)
+PARTNER_LANE_COST = 15.0  # a step off the lane costs 1 + this many steps on it
 
 # Guide corridor - route selected nets through a user-drawn polyline (issue #7)
 GUIDE_CORRIDOR_ENABLED = False

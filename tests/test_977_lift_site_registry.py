@@ -115,9 +115,6 @@ REGISTRY = {
     ('py_router/blocking_analysis.py', 'mincut_probe_order'): (
         NOT_ROUTED, 'mincut feasibility probe; orders rip candidates, lays '
                     'nothing'),
-    ('py_router/global_plan.py', 'plan_global_routes'): (
-        NOT_ROUTED, 'rough global plan probe; produces a net order and '
-                    'reservation stamps, no copper'),
     ('py_router/ways_on.py', 'bare'): (
         NOT_ROUTED, 'the question whether the pieces of a net still to be '
                     'routed can meet; lays nothing. Unlifted, a pad under its '

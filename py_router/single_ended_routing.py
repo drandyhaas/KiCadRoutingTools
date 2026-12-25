@@ -5,7 +5,6 @@ Routes individual nets using A* pathfinding on a grid obstacle map.
 """
 from __future__ import annotations
 
-from lane_price import lane_terms
 import env_knobs
 import itertools
 import math
@@ -3560,8 +3559,7 @@ def island_launch_rows(pcb_data: PCBData, net_id: int, end, other,
 
 
 def route_oracle_links(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
-                       obstacles: GridObstacleMap, links,
-                       lane_path=None) -> Optional[dict]:
+                       obstacles: GridObstacleMap, links) -> Optional[dict]:
     """Route the plane-finalize oracle's EXACT remaining links (#572, fix
     direction 2). `links` are remaining_links-shaped endpoint pairs
     ((ax, ay, layer, kind), (bx, by, layer, kind)) whose coordinates are
@@ -3621,7 +3619,6 @@ def route_oracle_links(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
         rows_b = [(gbx, gby, layer_idx[l], bx, by) for l in lbs]
         result = route_net_with_obstacles(
             pcb_data, net_id, config, obstacles,
-            lane_path=lane_path,
             sources_override=rows_a, targets_override=rows_b)
         # The anchors' cells are obstacle-exempt, so the copper between them
         # can land inside the clearance of foreign copper beside the gap --
@@ -3649,7 +3646,6 @@ def route_oracle_links(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
             if isl_a or isl_b:
                 result = route_net_with_obstacles(
                     pcb_data, net_id, config, obstacles,
-                    lane_path=lane_path,
                     sources_override=isl_a or rows_a,
                     targets_override=isl_b or rows_b)
                 graze = _forced_link_graze(result, (ax, ay), (bx, by),
@@ -3743,8 +3739,7 @@ def route_net_with_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteCo
         # on a whole-board route only: a scoped one (a rescue's window or
         # gap, `bounds` / the endpoint overrides) sees part of the copper,
         # and would read a pour the rest of the board touches as untouched
-        _scope = dict(zip(('lane_path', 'bounds', 'sources_override',
-                           'targets_override'), args))
+        _scope = dict(zip(('bounds', 'sources_override', 'targets_override'), args))
         _scope.update(kwargs)
         _whole = all(_scope.get(k) is None for k in
                      ('bounds', 'sources_override', 'targets_override'))
@@ -3764,7 +3759,6 @@ def route_net_with_obstacles(pcb_data: PCBData, net_id: int, config: GridRouteCo
 
 def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridRouteConfig,
                               obstacles: GridObstacleMap,
-                              lane_path: Optional[List[Tuple[int, int, int]]] = None,
                               bounds: Optional[Tuple[int, int, int, int]] = None,
                               sources_override: Optional[List[Tuple]] = None,
                               targets_override: Optional[List[Tuple]] = None) -> Optional[dict]:
@@ -3775,8 +3769,6 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
         net_id: Net ID to route
         config: Routing configuration
         obstacles: Pre-built obstacle map
-        lane_path: Optional way the net is to keep to, at a price for leaving it
-                        (lane_price): [(gx, gy, layer)], a point a cell.
         bounds: Optional (gmin_x, gmin_y, gmax_x, gmax_y) grid-cell window the route
                 must stay inside (the scoped net_rescue window, #396). When set,
                 endpoints outside it are dropped (a long trunk segment pulled into a
@@ -3942,9 +3934,6 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
         if tgt_in_bga: zones.append("tgt:bga")
         print(f"  proximity_heuristic_cost={prox_h_cost} zones=[{', '.join(zones) if zones else 'none'}]")
 
-    # The net's lane (a plan's way for it): what leaving it costs (lane_price)
-    lane_free_grid, lane_ramp_grid, lane_prices = lane_terms(config, net_id, lane_path)
-
     router = GridRouter(via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
                         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
                         vertical_attraction_radius=attraction_radius_grid,
@@ -3952,14 +3941,7 @@ def _route_net_with_obstacles_impl(pcb_data: PCBData, net_id: int, config: GridR
                         layer_costs=config.get_layer_costs(),
                         proximity_heuristic_cost=prox_h_cost,
                         layer_direction_preferences=config.get_layer_direction_preferences(),
-                        direction_preference_cost=config.direction_preference_cost,
-                        lane_free=lane_free_grid, lane_ramp=lane_ramp_grid, lane_prices=lane_prices)
-
-    if lane_path:
-        router.set_lane_path(lane_path)
-        if config.verbose:
-            layers_in_path = set(p[2] for p in lane_path)
-            print(f"    Lane: {len(lane_path)} points, layers={layers_in_path}, free {lane_free_grid} + ramp {lane_ramp_grid} grid, prices {lane_prices}")
+                        direction_preference_cost=config.direction_preference_cost)
 
     # Per-layer fractional track margins (#156): the net's extra half-width --
     # power override OR impedance layer width -- over what the obstacle stamps
@@ -6657,25 +6639,16 @@ def _branch_config(config, net_id):
 
 
 def _select_multipoint_main_edge(pcb_data, pad_info, pad_components,
-                                 mst_edges, lane_path):
+                                 mst_edges):
     """Pick which MST edge Phase 1 routes NOW; the rest defer to Phase 3.
 
     Phase 3 runs after every other net's main route, so the deferred
     terminals route into whatever copper the neighbors left -- WHICH edge
     goes first decides which terminal still has open ground around it.
-    Longest-first is the historical default. Two overrides, in priority
-    order:
-
-    1. A net with a lane (a plan's way for it): the main edge must SPAN the
-       lane. The spanning terminal pair is re-realized from the lane's two
-       endpoints (the MST realizes each component link by its CLOSEST pair,
-       which for a BGA-to-chip net is typically pull-up-resistor-to-trunk
-       -- leaving the dense-ball tap deferred until its neighbours seal the
-       ball field). Only taps off the lane stay in Phase 3. Disable with
-       KICAD_BUS_MULTIPOINT_SPAN=0.
-    2. KICAD_MULTIPOINT_DENSE_FIRST=1 (experimental): edges landing on a
-       fanned-out high-density package (BGA/QFN/QFP) go first -- the same
-       seal risk exists without a lane.
+    Longest-first is the default. KICAD_MULTIPOINT_DENSE_FIRST=1
+    (experimental): edges landing on a fanned-out high-density package
+    (BGA/QFN/QFP) go first -- left for later, the ball's tap waits until its
+    neighbours seal the ball field.
 
     Returns the reordered edge list; element 0 is the main-edge candidate.
     """
@@ -6684,79 +6657,6 @@ def _select_multipoint_main_edge(pcb_data, pad_info, pad_components,
 
     def comp(i):
         return pad_components.get(i, i)
-
-    if lane_path and env_knobs.BUS_MULTIPOINT_SPAN:
-        p0 = lane_path[0]
-        p1 = lane_path[-1]
-        # Best cross-component terminal pair bridging the corridor's ends
-        # (orientation-free score, grid Manhattan like the MST itself).
-        best = None
-        n = len(pad_info)
-        for i in range(n):
-            gxi, gyi = pad_info[i][0], pad_info[i][1]
-            di0 = abs(gxi - p0[0]) + abs(gyi - p0[1])
-            di1 = abs(gxi - p1[0]) + abs(gyi - p1[1])
-            for j in range(i + 1, n):
-                if comp(j) == comp(i):
-                    continue
-                gxj, gyj = pad_info[j][0], pad_info[j][1]
-                dj0 = abs(gxj - p0[0]) + abs(gyj - p0[1])
-                dj1 = abs(gxj - p1[0]) + abs(gyj - p1[1])
-                score = min(di0 + dj1, di1 + dj0)
-                if best is None or score < best[0]:
-                    best = (score, i, j)
-        if best is not None:
-            _, si, sj = best
-            span_comps = {comp(si), comp(sj)}
-            for pos, (a, b, _d) in enumerate(mst_edges):
-                if {comp(a), comp(b)} != span_comps:
-                    continue
-                dist = (abs(pad_info[si][3] - pad_info[sj][3])
-                        + abs(pad_info[si][4] - pad_info[sj][4]))
-                if {a, b} != {si, sj}:
-                    pa = pad_info[si][5] if len(pad_info[si]) > 5 else None
-                    pb = pad_info[sj][5] if len(pad_info[sj]) > 5 else None
-
-                    def _nm(p, k):
-                        # Terminal may be a Pad or an _EndpointStub free end
-                        ref = getattr(p, 'component_ref', None)
-                        return (f"{ref}.{getattr(p, 'pad_number', '?')}"
-                                if ref else f"terminal {k}")
-                    print(f"  Lane: main edge re-realized to span it"
-                          f" ({_nm(pa, si)} <-> {_nm(pb, sj)},"
-                          f" length={dist:.2f}mm); taps off it deferred")
-                    # The ORIGINAL closest-pair realization stays behind the
-                    # span edge as the Phase-1 ladder's next candidate (a
-                    # boxed span terminal must not forfeit the trunk route
-                    # the closest pair could still win -- USB_D_P). The
-                    # duplicate component link is inert in Phase 3: the tap
-                    # loop only picks edges with exactly one routed side.
-                    return ([(si, sj, dist), (a, b, _d)] + mst_edges[:pos]
-                            + mst_edges[pos + 1:])
-                if pos != 0:
-                    print(f"  Lane: the MST edge that spans it"
-                          f" promoted to main (was #{pos + 1} by length)")
-                return ([(si, sj, dist)] + mst_edges[:pos]
-                        + mst_edges[pos + 1:])
-            # The spanning components join through intermediates: no single
-            # edge to re-realize; promote the best corridor-scoring edge.
-            def span_score(e):
-                a, b = e[0], e[1]
-                da0 = abs(pad_info[a][0] - p0[0]) + abs(pad_info[a][1] - p0[1])
-                da1 = abs(pad_info[a][0] - p1[0]) + abs(pad_info[a][1] - p1[1])
-                db0 = abs(pad_info[b][0] - p0[0]) + abs(pad_info[b][1] - p0[1])
-                db1 = abs(pad_info[b][0] - p1[0]) + abs(pad_info[b][1] - p1[1])
-                return min(da0 + db1, da1 + db0)
-            # Tie-break on the edge's pad indices, not on position in the list.
-            pos = min(range(len(mst_edges)),
-                      key=lambda k: (span_score(mst_edges[k]),
-                                     mst_edges[k][0], mst_edges[k][1]))
-            if pos != 0:
-                print(f"  Lane: the MST edge nearest it promoted"
-                      f" to main (was #{pos + 1} by length)")
-                return ([mst_edges[pos]] + mst_edges[:pos]
-                        + mst_edges[pos + 1:])
-            return mst_edges
 
     if env_knobs.MULTIPOINT_DENSE_FIRST:
         dense_refs = _dense_fanout_refs(pcb_data)
@@ -6845,7 +6745,6 @@ def _route_multipoint_main_impl(
     config: GridRouteConfig,
     obstacles: 'GridObstacleMap',
     pad_info: List[Tuple],
-    lane_path: Optional[List[Tuple[int, int, int]]] = None,
     state=None,
     _stub_switch_round: bool = False,
     _deferred_main_edges: frozenset = frozenset(),
@@ -6866,9 +6765,6 @@ def _route_multipoint_main_impl(
         config: Grid routing configuration
         obstacles: Pre-built obstacle map
         pad_info: List of (gx, gy, layer_idx, orig_x, orig_y, pad) from get_multipoint_net_pads()
-        lane_path: Optional way the net is to keep to (grid coords). The
-            main edge is chosen to SPAN it (see _select_multipoint_main_edge)
-            and leaving it is priced as in route_net_with_obstacles.
 
     Returns:
         Routing result dict with:
@@ -7074,8 +6970,8 @@ def _route_multipoint_main_impl(
         print(f"  POUR-LAUNCH v3: +{_pl_added} region-laddered target(s) "
               f"across {len(_pl_cells)} component(s) (phase 1)")
 
-    # Sort MST edges by length (longest first), then let the corridor /
-    # dense-first overrides pick which edge Phase 1 actually routes now
+    # Sort MST edges by length (longest first), then let the dense-first
+    # override pick which edge Phase 1 actually routes now
     # (everything else waits for Phase 3, AFTER all other nets' mains).
     # Tie-break on the pad indices, not on input order. Sorting by length alone
     # is STABLE, so equal-length edges kept whatever order
@@ -7090,8 +6986,7 @@ def _route_multipoint_main_impl(
     mst_edges = sorted(mst_edges, key=lambda e: (_is_branch(e), -e[2], e[0], e[1]))
     _edges_before = list(mst_edges)
     mst_edges = _select_multipoint_main_edge(pcb_data, pad_info,
-                                             pad_components, mst_edges,
-                                             lane_path)
+                                             pad_components, mst_edges)
     # A main edge whose terminal copper overlapped foreign copper on an earlier
     # pass goes to the back, not away: Phase 1 tries the next edge first and
     # Phase 3 still routes this one as a tap.
@@ -7100,12 +6995,11 @@ def _route_multipoint_main_impl(
         mst_edges = ([e for e in mst_edges if (e[0], e[1]) not in _deferred_main_edges]
                      + [e for e in mst_edges if (e[0], e[1]) in _deferred_main_edges])
     # Net-story note: how the main edge was chosen (longest-first default,
-    # lane-span re-realization/promotion, dense-first reorder, or the
+    # dense-first reorder, or the
     # terminal gate deferring the edge that would have gone first).
     if mst_edges and _edges_before and mst_edges[0] != _edges_before[0]:
         _sel_note = {'mode': ('terminal-gate-deferred'
                               if mst_edges[0] != _selected_front
-                              else 'lane-span' if lane_path
                               else 'dense-first'),
                      'main_edge': list(mst_edges[0][:2]),
                      'displaced_longest': list(_edges_before[0][:2])}
@@ -7160,9 +7054,6 @@ def _route_multipoint_main_impl(
         if tgt_in_bga: zones.append("tgt:bga")
         print(f"  proximity_heuristic_cost={prox_h_cost} zones=[{', '.join(zones) if zones else 'none'}]")
 
-    # The net's lane, as route_net_with_obstacles prices it (a multipoint member's main keeps to the corridor too)
-    lane_free_grid, lane_ramp_grid, lane_prices = lane_terms(config, net_id, lane_path)
-
     # Route farthest pair with probe routing (same as single-ended)
     router = GridRouter(via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
                         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
@@ -7171,14 +7062,7 @@ def _route_multipoint_main_impl(
                         layer_costs=config.get_layer_costs(),
                         proximity_heuristic_cost=prox_h_cost,
                         layer_direction_preferences=config.get_layer_direction_preferences(),
-                        direction_preference_cost=config.direction_preference_cost,
-                        lane_free=lane_free_grid, lane_ramp=lane_ramp_grid, lane_prices=lane_prices)
-
-    if lane_path:
-        router.set_lane_path(lane_path)
-        if config.verbose:
-            layers_in_path = set(p[2] for p in lane_path)
-            print(f"    Lane: {len(lane_path)} points, layers={layers_in_path}, free {lane_free_grid} + ramp {lane_ramp_grid} grid, prices {lane_prices}")
+                        direction_preference_cost=config.direction_preference_cost)
 
     # Per-layer fractional track margins (#156): exact extra half-width over
     # the stamps' reserve, no ceil, no +1 (see track_margins_for_net).
@@ -7315,7 +7199,7 @@ def _route_multipoint_main_impl(
             if new_pad_info:
                 retry = route_multipoint_main(
                     pcb_data, net_id, config, obstacles, new_pad_info,
-                    lane_path=lane_path, state=state,
+                    state=state,
                     _stub_switch_round=True)
             if retry and not retry.get('failed') and retry.get('path'):
                 print(f"  MULTIPOINT STUB SWITCH: main edge routed after "
@@ -7509,7 +7393,7 @@ def _route_multipoint_main_impl(
                   f"Phase 1 tries the next edge")
             retry = route_multipoint_main(
                 pcb_data, net_id, config, obstacles, pad_info,
-                lane_path=lane_path, state=state,
+                state=state,
                 _stub_switch_round=_stub_switch_round,
                 _deferred_main_edges=frozenset(_deferred))
             if retry is not None:
@@ -7928,13 +7812,6 @@ def _route_multipoint_taps_impl(
     if GridRouter is None:
         print("  GridRouter not available")
         return None
-
-    # #658 power discipline: Phase-3 tap/MST-edge routing is the bulk of a
-    # power net's copper (measured: 65 of 82 segments) and previously
-    # bypassed the SE loop's per-net config chain -- the leak that kept
-    # power trunks on forbidden layers. Same soft override as the loop.
-    from global_plan import power_layer_config
-    config = power_layer_config(config, config, net_id)
 
     pad_info = main_result['multipoint_pad_info']
     routed_indices = set(main_result['routed_pad_indices'])

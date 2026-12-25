@@ -5180,67 +5180,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         print(f"\nRouting {total_routes} single-ended net(s)...")
         print("=" * 60)
 
-    # Global planning pass (#589, KICAD_GLOBAL_PLAN=1 opt-in): rough-route
-    # every net once against a throwaway base-style map (probes commit
-    # nothing). Predicted paths become the plan's products: soft corridor
-    # reservations (folded owner-exempt into every obstacle build via
-    # global_plan.add_plan_source), a plan-informed net order (the #472
-    # direct-first partition is preserved), clique-aware per-net layer
-    # preferences (a soft step-cost discount applied in the SE loop), and
-    # optional plan-driven stub layer swaps. The pass runs HERE -- before
-    # the base obstacle map -- because the swaps MUTATE stub copper, which
-    # must precede every map/cache build (the MPS-swap precedent); its
-    # probe map is built and discarded locally either way. Engine-level,
-    # so the GUI gets it for free. Probe iterations join total_iterations
-    # so the pass is graded honestly against spending the same budget on
-    # detailed search.
-    # TOP-LEVEL RUNS ONLY: gated on final_reconcile, the structural
-    # recursion guard every internal sub-run clears (the reconcile laps and
-    # the repair_planes reconnects) -- planning exists to pre-route an open
-    # board, and on a finished board the probes are slow and useless
-    # (glasgow: the reconcile sub-run burned 11.6s / 92k iterations probing
-    # 19 nets against full copper for 0 usable conflicts). Coupling note: a
-    # deliberate top-level final_reconcile=False run also skips the plan.
-    from global_plan import (plan_global_routes, apply_plan_order,
-                             apply_plan_layer_swaps)
-    _gp_layer_map = {name: i for i, name in enumerate(config.layers)}
-    _gplan = (plan_global_routes(pcb_data, config, single_ended_nets,
-                                 _gp_layer_map, verbose=verbose,
-                                 net_clearances=net_clearances)
-              if final_reconcile else None)
-    if _gplan is not None:
-        config._global_plan = _gplan
-        _gp_nets_in = list(single_ended_nets)
-        single_ended_nets = order_by_priority(order_pin_joins_last(
-            apply_plan_order(single_ended_nets, _gplan,
-                             front_ids=_direct_front_ids)), config.net_priorities)
-        # #589 scorer dump: plan state as JSON for offline order/layer
-        # evaluation; _DUMP_EXIT stops here (before swaps mutate copper)
-        # so a dump run costs probe-time only.
-        if env_knobs.GLOBAL_PLAN.get('dump'):
-            from global_plan import dump_plan
-            dump_plan(env_knobs.GLOBAL_PLAN['dump'], _gplan, _gp_nets_in,
-                      single_ended_nets, _direct_front_ids, config)
-            if env_knobs.GLOBAL_PLAN.get('dump_exit'):
-                import sys as _sys
-                _sys.exit(0)
-        total_iterations += _gplan.probe_iterations
-        total_layer_swaps += apply_plan_layer_swaps(
-            pcb_data, config, _gplan, single_ended_nets,
-            all_segment_modifications, all_swap_vias,
-            all_stubs_by_layer=all_stubs_by_layer,
-            can_swap_to_top_layer=can_swap_to_top_layer, verbose=verbose)
-        # #589 escape fanout: dogbone the plan-assigned ends the swap path
-        # could not serve (bare pads / no pad-center via fit) -- still
-        # BEFORE the base map build, so all downstream maps see the copper.
-        from global_plan import apply_plan_escape_fanout
-        apply_plan_escape_fanout(pcb_data, config, _gplan,
-                                 single_ended_nets, all_swap_vias,
-                                 all_swap_segments, verbose=verbose)
-
     # #1842: a via-span step's escapes -- a via of the span at each surface
-    # pad -- laid BEFORE the base map build, like the plan's, so every later
-    # map sees the copper
+    # pad -- laid BEFORE the base map build, so every later map sees the
+    # copper
     _escape1842 = None
     if config.via_span and via_span_escape in ('route', 'only'):
         from via_span import escape_pads as _escape_pads1842
@@ -5910,16 +5852,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     # Congestion v2 (#424): demand/capacity bins + owner terminals; per-net
     # stamping happens at prepare (routing_context.stamp_congestion2).
-    # #589 'c2': when the global plan ran, its predicted corridors seed the
-    # demand map (rough paths ARE the demand map), replacing the
-    # endpoints-only estimate. No-op unless KICAD_CONGESTION2_COST > 0.
+    # No-op unless KICAD_CONGESTION2_COST > 0.
     from congestion_field import build_congestion2
-    _gp_c2 = (_gplan.demand_points(config)
-              if (_gplan is not None and env_knobs.GLOBAL_PLAN['c2'])
-              else None)
     config._congestion2 = build_congestion2(pcb_data, config,
-                                            list(all_net_ids_to_route),
-                                            extra_demand_points=_gp_c2)
+                                            list(all_net_ids_to_route))
 
     # History congestion (#590): fresh per-cell conflict field for this call
     # (rips + failed frontiers bump it; every prepare prices it). Env-gated
@@ -9480,10 +9416,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     # #581/#1290: its welds keep vias off same-net pads like
                     # every other copper of this run.
                     same_net_pad_clearance=config.same_net_pad_clearance)
-                # #658: power-net membership rides along so the weld leg's
-                # per-net KICAD_POWER_LAYER_COSTS multipliers
-                # (power_layer_config in oracle_reconnect) can fire; #1033:
-                # the per-net widths too, so the weld's width ladder (and its
+                # #1033: power-net membership and the per-net widths ride
+                # along, so the weld's width ladder (and its
                 # narrowing record) reads the net's own width -- a netclass or
                 # stored-impedance width, not only a --power-nets one. All by
                 # NAME (#1133): the oracle re-parses its board, and on the GUI

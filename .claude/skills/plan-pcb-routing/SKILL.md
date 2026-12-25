@@ -2389,33 +2389,21 @@ spells it that way.
    carries pours** — the inner layer adjacent to the largest BGA that its
    widest bus needs (orangecrab: In2, the RAM highway; pricing it cost
    completions every time it was tried).
-4. **The plan environment** (route step only, as env-var
-   prefixes on the command line so the manifest replays them):
-   `KICAD_GLOBAL_PLAN=1 KICAD_GLOBAL_PLAN_SEQ=1
-   KICAD_GLOBAL_PLAN_SEQ_COST=1.5 KICAD_GLOBAL_PLAN_VIA_COST=20
-   KICAD_GLOBAL_PLAN_ITERS=50000 KICAD_GLOBAL_PLAN_RIVER=1
-   KICAD_FINALIZE_REAUDIT=1 KICAD_PACK_INLINE=1`
-   (SEQ-negotiated global plan + river packing +
-   finalize re-audit. These are env knobs today, so they ride the
-   redo-manifest form of the plan but NOT the GUI plan JSON — see the
-   promotion note in Step 9. The recorder writes the knobs a step ran
-   with as that same `NAME=value` prefix on its `redo_commands.sh` line,
-   `redo_stress_test.py` applies it to the replayed step, and
-   `manifest_to_plan.py` names every knob its plan steps drop, #1302.)
-   **This stack is bundle-measured only.** Its evidence is the 62 → 23
-   bundle above (which also carried direction preference 5, the small
-   features and the layer pricing) and #589's merge gate, which replayed the 15 skill plans
-   12 identical / 3 better / 0 worse. That gate checks the merge did no
-   harm; it does not measure any one knob.
-   **On DENSE-tier boards (Step 5a-tuned gate), you MAY also prepend**
-   `KICAD_GLOBAL_PLAN_LAYER_MODE=clique KICAD_GLOBAL_PLAN_LAYER=pref` —
-   clique-negotiated layer assignment with preference-directed layers.
-   The evidence is ONE board: they unlocked a dense FPGA board's 22 → 15
-   hand-ladder descent, and measured 17 vs 18 unconnected on the skill's
-   own plan for it at equal wall time, which is within single-board wobble
-   and below the two-board bar. Treat it as retry-and-compare, not a
-   default. Leave them OFF for STANDARD boards — unmeasured there, and
-   standard boards already hit 0.
+4. **The nets planned together** (route step only, as an env-var
+   prefix on the command line so the manifest replays it):
+   `KICAD_PLAN_TOGETHER=1`
+   `route.py` then finds whole routes for all its nets with one another in
+   view before it lays one, the supplies first and the pads of the poured
+   nets with them (`docs/configuration.md`, "Planning the nets together");
+   `autoroute.py` runs every route step so. Measured on four dense boards of
+   four and six layers, one first pass each at the same sizes: 1 net left
+   open where the same step without it left 3, 12 % fewer vias, 10 % less
+   track. It is an env knob today, so it rides the redo-manifest form of the
+   plan but NOT the GUI plan JSON -- see the promotion note in Step 9. The
+   recorder writes the knobs a step ran with as that same `NAME=value` prefix
+   on its `redo_commands.sh` line, `redo_stress_test.py` applies it to the
+   replayed step, and `manifest_to_plan.py` names every knob its plan steps
+   drop, #1302.
 
 ### Step 2d: Guided iteration + endgame (dense boards)
 
@@ -2423,9 +2411,7 @@ When Step 2 leaves failures on a dense board, do NOT hand-tune — iterate:
 
 ```bash
 # each pass re-attempts only the failed/open tail (connected nets
-# gate-skip), with rip authority against the settled board; the plan
-# guidance persists through rips, which is what makes iteration
-# CONVERGE instead of plateauing
+# gate-skip), with rip authority against the settled board
 python3 -X utf8 py_router/route.py board_step2.kicad_pcb board_iter1.kicad_pcb --nets "*" <the Step 2 flag string, verbatim>
 python3 -X utf8 py_router/route.py board_iter1.kicad_pcb board_iter2.kicad_pcb --nets "*" <the Step 2 flag string, verbatim>
 ```

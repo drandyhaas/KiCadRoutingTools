@@ -5393,14 +5393,15 @@ def _route_hybrid_leg(pcb_data, net_id, config, obstacles, layer_names, coord,
     if _pts:
         # The partner leg as this leg's lane, tight and dear: free out to the
         # leg's place beside it (half the reach), the price rising over the
-        # other half to three times a bus corridor's -- the sibling's side
-        # must win against everything short of a hard obstacle, on its layer.
+        # other half to the full one -- the sibling's side must win against
+        # everything short of a hard obstacle, on its layer.
         try:
             _att_mm = env_knobs.HYBRID_COUPLE_RADIUS
         except ValueError:
             _att_mm = 1.0
-        from lane_price import lane_terms, lane_cost
-        _lane = lane_terms(config, net_id, _pts, cost=3 * lane_cost(config), free_mm=_att_mm / 2, ramp_mm=_att_mm / 2)
+        from lane_price import lane_terms
+        from routing_defaults import PARTNER_LANE_COST
+        _lane = lane_terms(config, _pts, cost=PARTNER_LANE_COST, free_mm=_att_mm / 2, ramp_mm=_att_mm / 2)
     router = GridRouter(
         via_cost=config.via_cost_units(), h_weight=config.heuristic_weight,
         turn_cost=config.turn_cost, via_proximity_cost=config.via_proximity_cost_int(),
