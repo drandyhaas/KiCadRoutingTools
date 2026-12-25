@@ -8,13 +8,14 @@ limit, no order that decides. The best state, the fewest waiting, is kept and go
 
 What it asks of a part is `Side`: points, steps, places, and what may not stand beside what as offsets. It never asks
 what kind of part it is. What lies between two parts of a bus is `Gap`: it chooses a lane's two ends, their layer and
-its place in the bus's order in one go. Python and numpy alone."""
+its place in the bus's order in one go. Python and numpy, the innermost loop compiled where the router has it (ends_kernels)."""
 import collections
 import math
 import time
 
 import numpy as np
 
+import ends_kernels
 from held import Held
 from one_buses import Buses
 from one_leaving import Leaving
@@ -398,8 +399,14 @@ class Side:
 
     def _relax(self, d, T, at, E=None, go=None):
         """every straight run of the rows `at` settled along both axes in turn, until nothing changes: a run's price from a
-        point is the difference of two running sums, so one pass settles whole runs"""
-        go, t = (self.go if go is None else go)[:, at], T[at]
+        point is the difference of two running sums, so one pass settles whole runs (ends_kernels.settle_rows: the same sums in the same order)"""
+        go = self.go if go is None else go
+        if ends_kernels.settle_rows is not None:
+            whole = np.ascontiguousarray            # (no copy of what is one piece of memory already)
+            ends_kernels.settle_rows(d, whole(T), [whole(g) for g in go], list(range(len(T))[at] if isinstance(at, slice) else at),
+                                     None if E is None else [whole(e.reshape(-1, self.ni, self.nj)) for e in E[0]])
+            return d
+        go, t = go[:, at], T[at]
         up, dn, rt, lf = (np.zeros_like(t) for _ in range(4))
         e = [t] * 4 if E is None else [t + E[0][k].reshape(-1, self.ni, self.nj)[at] for k in range(4)]
         up[:, 1:] = np.cumsum(go[0][:, :-1] + e[0][:, 1:], axis=1)
