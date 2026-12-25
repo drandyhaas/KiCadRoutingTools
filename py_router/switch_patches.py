@@ -1,4 +1,5 @@
-"""Patches of copper on both sides of a converter's coil, on a finished board, as short and as wide as the pads they join.
+"""Patches of copper at a converter's input and on both sides of its coil, on a finished board, as short and as wide as the
+pads they join.
 
     python3 py_router/switch_patches.py IN.kicad_pcb OUT.kicad_pcb [--at-least MM] [--via-size MM --via-drill MM]
 
@@ -25,6 +26,12 @@ outputs, with all of those pads in the pour, and lay nearly all others wide; a s
 in four: none is laid there.) A pad the other nets part from the coil is left out of it, and none is laid that would join the
 coil to nothing.
 
+THE INPUT gets one as well: the supply pin with the shortest loop from the switching pads over it to a capacitor to ground, the
+chip's pads of the net beside it, that capacitor, and what else of the net stands by them, joined as at the output. The
+capacitor gives the converter its current in pulses, and what of the loop is long or thin rings. (On 58 boards designers had
+joined 9 of 10 such pins to their capacitor on that face, half of them 0.3 mm wide and more, nearly all of those by a pour.)
+No vias of its own: the pulses are the capacitor's.
+
 WHERE ANOTHER NET IS POURED ON THAT FACE its pour gives way to the patch. One that would part a pad of that net from the
 rest of it (check_connected, on the fill model) is left out, and the others stay.
 
@@ -37,8 +44,8 @@ that would part another net's pour from a pad of its own, or leave one on a thre
 board: without a KiCad, no vias). A coil with no other pad by it gets its vias alone.
 
 OUT is the board with the patches, everything else of it as it was; none: OUT is IN. The last line, JSON_SUMMARY, holds
-{"patches": [{"net", "layer", "mm2", "neck_mm", "was_mm"}], "outputs": [{"net", "coil", "layer", "mm2", "pads", "of", "vias", "laid"}],
-"left": {net: why}}.
+{"patches": [{"net", "layer", "mm2", "neck_mm", "was_mm"}], "inputs": [{"net", "chip", "layer", "mm2", "pads", "of"}],
+"outputs": [{"net", "coil", "layer", "mm2", "pads", "of", "vias", "laid"}], "left": {net: why}}.
 """
 import json
 import math
@@ -49,8 +56,10 @@ KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: Pads of one part this near one another (mm) are one side of a patch
 SIDE_MM = 1.0
-#: Pads this near one another (mm) stand at one output
+#: Pads this near one another (mm) stand at one output, or at one input
 LINK_MM = 2.0
+#: A capacitor farther than this (mm) from a pin is not the one at its input
+REACH_MM = 4.0
 #: A part of this many round pads and more is a ball array: its balls have ways of their own
 BALLS = 60
 #: A neck is looked for up to this width, and told to this step (mm)
@@ -168,19 +177,67 @@ def _others(pcb, layer, net_id, window, clearance, classes):
     return out
 
 
-def output_pads(pcb, coil, net_id, layer, shape):
-    """[pad] of NET_ID on LAYER at the reference COIL's pad of it: that one, and each within LINK_MM of one of them"""
+def _linked(pcb, start, net_id, layer, shape):
+    """The pads START of NET_ID on LAYER and each other part's within LINK_MM of one of them, but those of a ball array"""
     from paste_apertures import pad_on_copper_side
     balls = {r for r, fp in pcb.footprints.items() if sum(p.shape == 'circle' and not p.drill for p in fp.pads) >= BALLS}
-    rest = [(p, shape(p)) for p in pcb.pads_by_net.get(net_id, ())
-            if p.pad_type != 'np_thru_hole' and pad_on_copper_side(p, layer) and p.component_ref not in balls]
-    out = [t for t in rest if t[0].component_ref == coil]
-    rest = [t for t in rest if t[0].component_ref != coil]
+    out, parts = [(p, shape(p)) for p in start], {p.component_ref for p in start}
+    rest = [(p, shape(p)) for p in pcb.pads_by_net.get(net_id, ()) if p.pad_type != 'np_thru_hole'
+            and pad_on_copper_side(p, layer) and p.component_ref not in balls and p.component_ref not in parts]
     for _p, at in out:                                      # (it grows while it is read)
         near = [t for t in rest if t[1].distance(at) <= LINK_MM]
         out += near
         rest = [t for t in rest if not any(t is n for n in near)]
     return [p for p, _s in out]
+
+
+def output_pads(pcb, coil, net_id, layer, shape):
+    """[pad] of NET_ID on LAYER at the reference COIL's pad of it: that one, and each within LINK_MM of one of them"""
+    from paste_apertures import pad_on_copper_side
+    return _linked(pcb, [p for p in pcb.footprints[coil].pads if p.net_id == net_id and p.pad_type != 'np_thru_hole'
+                         and pad_on_copper_side(p, layer)], net_id, layer, shape)
+
+
+def input_pads(pcb, nodes, shape):
+    """[(net id, face, chip, [its pins], the pad of their capacitor)] where the converters of NODES (power_switch_nodes)
+    take their current, each once: the shortest loop from a node's switching pads over a supply pin of the chip to a
+    capacitor to ground on that face, no more than REACH_MM from the pin; with the pin the chip's pads of the net beside it.
+    A supply pin is one by placement.grouping's reading, but none of a net the chip makes itself (its coils', or a pin typed
+    an output) nor of one that joins it to capacitors alone"""
+    from list_nets import board_grounds
+    from paste_apertures import pad_on_copper_side
+    from placement.grouping import decap_view
+    from placement.groups import is_decoupling_cap
+    grounds = board_grounds(pcb)
+    ground = {i for i, n in pcb.nets.items() if n.name in grounds}
+    caps = [p for ref, fp in sorted(pcb.footprints.items()) if nodes and is_decoupling_cap(fp, ref)
+            and any(p.net_id in ground for p in fp.pads) for p in fp.pads if p.net_id not in ground]
+    ids, supplies, makes, out = {n.name: i for i, n in pcb.nets.items()}, decap_view(pcb).supply_pins() if caps else {}, {}, {}
+    for node in nodes:
+        makes.setdefault(node['part'], set()).update(
+            {ids[node['net']], *(p.net_id for p in pcb.footprints[node['inductor']].pads if p.net_id not in ground)})
+    for node in nodes:
+        chip, pads, loops = node['part'], pcb.footprints[node['part']].pads, []
+        named = {(n, num) for n, at in supplies.items() if n not in makes[chip]
+                 and {q.component_ref for q in pcb.pads_by_net[n]} - {chip, *(q.component_ref for q in caps)} for ref, num in at if ref == chip}
+        at_node = [shape(p) for p in pads if p.net_id == ids[node['net']]]
+        for i, p in enumerate(pads):
+            if (p.net_id, str(p.pad_number)) not in named or 'out' in (p.pintype or '') or p.pad_type == 'np_thru_hole' or not at_node:
+                continue
+            here = shape(p)
+            for k, q in enumerate(caps):
+                far = here.distance(shape(q)) if q.net_id == p.net_id else math.inf
+                face = next((l for l in (pcb.board_info.copper_layers[0], pcb.board_info.copper_layers[-1])
+                             if far <= REACH_MM and pad_on_copper_side(p, l) and pad_on_copper_side(q, l)), None)
+                if face:
+                    loops.append((round(min(here.distance(s) for s in at_node) + far, 3), i, k, face))
+        if loops:
+            _d, i, k, face = min(loops)
+            mine = [p for p in pads if p.net_id == pads[i].net_id and p.pad_type != 'np_thru_hole' and pad_on_copper_side(p, face)]
+            beside = next(g for g in _sides([shape(p) for p in mine]) if any(s.equals(shape(pads[i])) for s in g))
+            pins = [p for p in mine if any(s.equals(shape(p)) for s in beside)]
+            out.setdefault((pads[i].net_id, face, chip, k, tuple(id(p) for p in pins)), (pads[i].net_id, face, chip, pins, caps[k]))
+    return list(out.values())
 
 
 class _Patches:
@@ -388,7 +445,7 @@ def patches(pcb, board, at_least, via=None):
     from paste_apertures import pad_on_copper_side
     from placement.emc_roles import power_switch_nodes
     from route_planes import _pad_copper_shape, _shape_geom
-    said = {'patches': [], 'outputs': [], 'left': {}}
+    said = {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}
     nodes = power_switch_nodes(pcb)
     if not nodes or not pcb.board_info.board_bounds:
         return [], [], said
@@ -431,42 +488,46 @@ def patches(pcb, board, at_least, via=None):
         done.laid.append([net_id, layer, piece, keep])
         said['patches'].append({'net': name, 'layer': layer, 'mm2': round(piece.area, 1), 'neck_mm': wide, 'was_mm': round(was, 3)})
         rows.append((done.laid[-1], said['patches'], said['patches'][-1], name, []))
-    # (each after every node: the node is the shorter and the noisier of the two)
+    # (each after every node, which is the shorter and the noisier, and the inputs before the outputs)
     at_nodes, todo = {ids[n['net']] for n in nodes}, {}
+    bare = lambda net_id, layer: not (net_id in held or (net_id, layer) in drawn or any(z.net_id == net_id and z.layer == layer for z in pours))  # noqa: E731
+    for net_id, layer, chip, pins, cap in input_pads(pcb, nodes, shape):
+        if bare(net_id, layer) and plain([*pins, cap]):
+            todo[0, net_id, layer, chip, str(pins[0].pad_number)] = pins, [p for p in _linked(pcb, [*pins, cap], net_id, layer, shape) if plain([p])]
     for node in nodes:
         for far in pcb.footprints[node['inductor']].pads:
             net_id = far.net_id
             layer = next((l for l in faces if pad_on_copper_side(far, l)), None)
-            if net_id in at_nodes or not net_id or layer is None or far.pad_type == 'np_thru_hole' or net_id in held or pcb.nets[net_id].name in grounds \
-                    or (net_id, layer) in drawn or any(z.net_id == net_id and z.layer == layer for z in pours):
+            if net_id in at_nodes or not net_id or layer is None or far.pad_type == 'np_thru_hole' or pcb.nets[net_id].name in grounds \
+                    or not bare(net_id, layer):
                 continue
             pads = [p for p in output_pads(pcb, node['inductor'], net_id, layer, shape) if plain([p])]
             if any(p.component_ref == node['inductor'] for p in pads):
-                todo[net_id, layer, node['inductor']] = pads
+                todo[1, net_id, layer, node['inductor'], ''] = [p for p in pads if p.component_ref == node['inductor']], pads
     behind = []
-    for (net_id, layer, coil), pads in sorted(todo.items(), key=lambda t: (sum(p.size_x * p.size_y for p in t[1]), t[0])):
-        of, own = len(pads), shapes(p for p in pads if p.component_ref == coil)
+    for (far, net_id, layer, part, _pin), (ends, pads) in sorted(todo.items(), key=lambda t: (t[0][0], sum(p.size_x * p.size_y for p in t[1][1]), t[0])):
+        of, own = len(pads), shapes(ends)
         while True:
             by = {}
             for p in pads:
                 by.setdefault(p.component_ref, []).append(p)
             if len(by) < 2:
-                behind.append((net_id, layer, coil, pads, of, None))
+                behind.append((far, net_id, layer, part, own, pads, of, None))
                 break
             piece, ground, keep = done.room(hulls(by.values()), net_id, layer, (own,))
-            on = [p for p in pads if piece is not None and (p.component_ref == coil or neck(ground, own, [shape(p)]) >= at_least - 1e-6)]
+            on = [p for p in pads if piece is not None and (any(p is q for q in ends) or neck(ground, own, [shape(p)]) >= at_least - 1e-6)]
             if len(on) == len(pads):
                 done.laid.append([net_id, layer, piece, keep])
-                behind.append((net_id, layer, coil, pads, of, done.laid[-1]))
+                behind.append((far, net_id, layer, part, own, pads, of, done.laid[-1]))
                 break
             pads = on
     # (every patch is there before one grows by its vias)
-    for net_id, layer, coil, pads, of, row in behind:
-        name, own = pcb.nets[net_id].name, shapes(p for p in pads if p.component_ref == coil)
-        more, laid = vias.beside(net_id, layer, shapes(pads)) if vias and pads else ([], 0)
+    for far, net_id, layer, part, own, pads, of, row in behind:
+        name, at = pcb.nets[net_id].name, f'{pcb.nets[net_id].name} at {part}'
+        more, laid = vias.beside(net_id, layer, shapes(pads)) if far and vias and pads else ([], 0)
         if row is None and not laid:
-            if of > sum(p.component_ref == coil for p in pads):
-                left[f'{name} at {coil}'] = 'the other nets part the coil from every other pad'
+            if of > len(own):
+                left[at] = f"the other nets part the {'coil' if far else 'chip'} from every other pad"
             continue
         if row is None:
             row = [net_id, layer, own[0], 0.0]
@@ -478,9 +539,11 @@ def patches(pcb, board, at_least, via=None):
             whole = unary_union([whole, *g])
             whole = whole if any(whole.convex_hull.intersects(o) for o in others) else whole.convex_hull
         row[2], _ground, row[3] = done.room(whole, net_id, layer, (own,))
-        said['outputs'].append({'net': name, 'coil': coil, 'layer': layer, 'mm2': round(row[2].area, 1), 'pads': len(pads), 'of': of, 'laid': laid,
-                                'vias': sum(v.net_id == net_id and row[2].contains(Point(v.x, v.y)) for v in pcb.vias) - laid})
-        rows.append((row, said['outputs'], said['outputs'][-1], f'{name} at {coil}', vias.laid[-laid:] if laid else []))
+        told = said['outputs' if far else 'inputs']
+        told.append({'net': name, 'coil' if far else 'chip': part, 'layer': layer, 'mm2': round(row[2].area, 1), 'pads': len(pads), 'of': of})
+        if far:
+            told[-1].update(laid=laid, vias=sum(v.net_id == net_id and row[2].contains(Point(v.x, v.y)) for v in pcb.vias) - laid)
+        rows.append((row, told, told[-1], at, vias.laid[-laid:] if laid else []))
     above, new = max((z.priority or 0 for z in pours), default=0), vias.laid if vias else []
     left.update(_leave_out_what_parts(pcb, done, pours, above, rows, new))
     return done.zones(above), new, said
@@ -524,6 +587,8 @@ def main():
         copy_siblings(args.input, args.output)
     for s in said['patches']:
         print(f"  {s['net']}: a patch of {s['mm2']:g} mm2 on {s['layer']}, {s['was_mm']:g} -> {s['neck_mm']:g} mm at its neck")
+    for s in said['inputs']:
+        print(f"  {s['net']}: a patch of {s['mm2']:g} mm2 on {s['layer']} joining {s['pads']} of {s['of']} pad(s) at the input of {s['chip']}")
     for s in said['outputs']:
         print(f"  {s['net']}: a patch of {s['mm2']:g} mm2 on {s['layer']} joining {s['pads']} of {s['of']} pad(s) at {s['coil']}, {s['vias']} via(s) in it, {s['laid']} added")
     for name, why in said['left'].items():

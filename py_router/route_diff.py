@@ -3380,8 +3380,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         summary['sense_branches'] = _sense
     # Net-filtered keep-outs: bound-net copper inside a region on the routed
     # board (absent when the run has none; route.py reports the same key).
-    from net_keepouts import audit as _nk_audit, format_audit as _nk_format
-    _nk_found = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias)
+    from net_keepouts import audit as _nk_audit, format_audit as _nk_format, graded as _nk_graded
+    _nk_found = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias, keepouts=_nk_graded(pcb_data))
     if _nk_found is not None:
         summary['net_keepouts'] = _nk_found
         print(f"{RED}{_nk_format(_nk_found, 'the routed board')}{RESET}"

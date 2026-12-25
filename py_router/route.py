@@ -4944,10 +4944,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # whose rule is gone must not keep the last run's regions. A nested
     # sub-run takes its parent's resolved list, as it takes the #498 map: the
     # output's .kicad_dru does not exist yet mid-run.
-    from net_keepouts import attach as _nk_attach
+    # (But for the ways held free to a converter's coil: what is still open when
+    # this run's own routing is done may take one, a thin switch node being the
+    # lesser harm.)
+    from net_keepouts import attach as _nk_attach, graded as _nk_graded
     _nk_attach(pcb_data, net_keepouts if net_keepouts is not None
                else getattr(getattr(config, 'rules', None), 'net_keepouts', None))
-    _reconcile_kwargs['net_keepouts'] = list(getattr(pcb_data, '_net_keepouts', None) or [])
+    _reconcile_kwargs['net_keepouts'] = _nk_graded(pcb_data)
     # #1678 / #1676: a nested run reads the output, whose .kicad_dru sibling
     # does not exist yet, so it carries what this run resolved.
     if edge_floors is not None:
@@ -8202,7 +8205,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # first pass's board (re-measured on the SHIPPED board at the end,
         # where it is printed; absent when the run has no keep-out).
         from net_keepouts import audit as _nk_audit
-        _nk_first = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias)
+        _nk_first = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias, keepouts=_nk_graded(pcb_data))
         if _nk_first is not None:
             summary['net_keepouts'] = _nk_first
         # #1760/#1761: copper inside a forbidding board rule area, likewise
@@ -11473,7 +11476,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if (final_reconcile and not _ckpt_stop and not _deferring
             and getattr(pcb_data, '_net_keepouts', None)):
         try:
-            from net_keepouts import audit as _nk_audit, format_audit
+            from net_keepouts import audit as _nk_audit, format_audit, graded
             _rd_nk = locals().get('results_data')
             _nk_board = _nk_copper = None
             if return_results and _rd_nk is not None:
@@ -11487,9 +11490,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _nk_copper = (_nk_board.segments, _nk_board.vias)
             if _nk_board is not None:
                 _nk_shipped = _nk_audit(_nk_board, *_nk_copper,
-                                        keepouts=pcb_data._net_keepouts)
-                _nk_line = format_audit(_nk_shipped, 'the shipped board')
-                print(f"\n{RED}  {_nk_line}{RESET}" if _nk_shipped else f"  {_nk_line}")
+                                        keepouts=graded(pcb_data))
+                if _nk_shipped is not None:
+                    _nk_line = format_audit(_nk_shipped, 'the shipped board')
+                    print(f"\n{RED}  {_nk_line}{RESET}" if _nk_shipped else f"  {_nk_line}")
                 if return_results and _rd_nk is not None:
                     _rd_nk['net_keepouts'] = _nk_shipped
         except Exception as _nke:                               # noqa: BLE001

@@ -693,14 +693,18 @@ def rail_widths(pcb, names, board):
 
 def switch_node_nets(pcb):
     """(the nets between a converter and its coil that the board proves to be such (placement.emc_roles.
-    power_switch_nodes), the nets on the coils' other side but ground): they carry a supply's current, and no pattern finds
-    them, the first by any name, the second where a filter stands before the net with the supply's."""
+    power_switch_nodes), the nets on the coils' other side and those the converters take their current from
+    (switch_patches.input_pads), but ground): they carry a supply's current, and no pattern finds them, the first by any
+    name, the others where a filter stands between them and the net with the supply's."""
     import _placer_path  # noqa: F401  (placement lives in py_placer/)
     from list_nets import board_grounds
     from placement.emc_roles import power_switch_nodes
+    from route_planes import _pad_copper_shape, _shape_geom
+    from switch_patches import input_pads
     nodes, grounds = power_switch_nodes(pcb), board_grounds(pcb)
     near = [n['net'] for n in nodes]
-    far = dict.fromkeys(pcb.nets[p.net_id].name for n in nodes for p in pcb.footprints[n['inductor']].pads if p.net_id)
+    far = dict.fromkeys([pcb.nets[p.net_id].name for n in nodes for p in pcb.footprints[n['inductor']].pads if p.net_id]
+                        + [pcb.nets[i[0]].name for i in input_pads(pcb, nodes, lambda p: _shape_geom(*_pad_copper_shape(p)))])
     return near, [n for n in far if n and n not in near and n not in grounds]
 
 
@@ -898,7 +902,7 @@ def leave_frame(ch, board):
 
 def finish_rails(ch, a, board, grade):
     """THE FINISHING STEP (route.py --rails-only): the power nets' tracks of BOARD, the board to ship, as wide as they
-    fit, and those of the switch nodes and of the nets behind their coils, which no step before it knows as power nets. Once, after every route pass: what it draws wide is room a later pass would not have, and no pass knows that it
+    fit, and those of the switch nodes and of the nets behind their coils and at their inputs, which no step before it knows as power nets. Once, after every route pass: what it draws wide is room a later pass would not have, and no pass knows that it
     is the last. (the board to ship, its grade): the finished one, graded again -- or BOARD as it was, where the step
     failed or its board grades worse"""
     ch.cur = board
@@ -1005,21 +1009,24 @@ def ship_by_supplies(ch, a, board, grade):
 
 
 def patch_switch_nodes(ch, a, board):
-    """A PATCH ON EACH SIDE OF A CONVERTER'S COIL on BOARD, the finished one (switch_patches.py): between the converter and
-    the coil, and from the coil to the capacitors by it, as short and as wide as the pads, where the other nets leave room
-    for as much as a power track, with vias on into the pour the output has elsewhere. The board with them, not graded (the
-    finishing step's grade is on both), or BOARD where there is none"""
+    """A PATCH AT A CONVERTER'S INPUT AND ON EACH SIDE OF ITS COIL on BOARD, the finished one (switch_patches.py): between
+    the converter and the capacitor at its input, between it and the coil, and from the coil to the capacitors by it, as short
+    and as wide as the pads, where the other nets leave room for as much as a power track, with vias on into the pour the
+    output has elsewhere. The board with them, not graded (the finishing step's grade is on both), or BOARD where there is
+    none"""
     ch.cur = board
     out, said, _ = ch.run('switch_patches', ['{IN}', '{OUT}', '--at-least', f'{RAIL_WIDTH:g}', '--via-size', str(a['via']), '--via-drill', str(a['drill'])],
                           'switch_nodes', hold=True)
-    laid, far, left = ((said or {}).get(k) or () for k in ('patches', 'outputs', 'left'))
-    ch.end_step(result=f'{len(laid)} patch(es) on the switch nodes, {len(far)} behind the coils, {len(left)} left to their tracks' if out else None)
+    laid, near, far, left = ((said or {}).get(k) or () for k in ('patches', 'inputs', 'outputs', 'left'))
+    ch.end_step(result=f'{len(laid)} patch(es) on the switch nodes, {len(near)} at the inputs, {len(far)} behind the coils, '
+                       f'{len(left)} left to their tracks' if out else None)
     if out:
-        ch.decide('switch_nodes', bool(laid or far), '; '.join(
+        ch.decide('switch_nodes', bool(laid or near or far), '; '.join(
             [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']}, {p['was_mm']:g} -> {p['neck_mm']:g} mm wide" for p in laid]
+            + [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']} joining {p['pads']} of {p['of']} pad(s) at the input of {p['chip']}" for p in near]
             + [f"{p['net']}: {p['mm2']:g} mm2 on {p['layer']} joining {p['pads']} of {p['of']} pad(s) at {p['coil']}, {p['vias']} via(s) in it, {p['laid']} added" for p in far]
             + [f'{n}: left to its tracks, {left[n]}' for n in left]))
-    return out if out and (laid or far) else board
+    return out if out and (laid or near or far) else board
 
 
 def finish_with_patches(ch, a, board, grade):
@@ -2151,9 +2158,9 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '
             'straight run and a diagonal take the place of the steps wherever they are clear')
     if a.get('switch_nodes') and not finish:
-        row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, and on the coil's "
-            'other side', 'the whole current of a converter runs there; as short and as wide as the pads, and only where that is '
-            'as wide as the next step makes a track at best')
+        row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, on the coil's "
+            "other side and at the converter's input", 'the whole current of a converter runs there; as short and as wide as '
+            'the pads, and only where that is as wide as the next step makes a track at best')
     if a['power_nets'] or a.get('switch_nodes'):
         row('rails', 'route', 'draw the power tracks as wide as they fit on the board to ship',
             'the finishing step (route.py --rails-only): after every step that lays copper, '
