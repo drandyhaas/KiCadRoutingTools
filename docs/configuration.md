@@ -1224,13 +1224,17 @@ again from what it gives, a pass at a time:
   copper standing in the
   piece to the main body, or to copper of the net standing in one, negotiated with the signals as a pad's via is
   (`Plan: N of M piece(s) of a pour off its main body joined to it by the same plan`; a join is named
-  `NET at PART.PAD piece`).
+  `NET at PART.PAD piece`). Several pieces of one net are joined one after another, the nearest first, each to the
+  main body or to a piece joined before it.
 
 The run prints `Plan: pass K over the pads not joined with the plan's routes laid: ...` for each pass. The vias a pass asks
 for are placed as the routes left by the rounds are, the other routes standing.
 `KICAD_PLAN_TAPS_PADS="PART.PAD, PART.PAD"` names pads outright: each has its copper from the plan's first round.
 It is what a second run of the same step is given for the pads the first left stranded after all its routes, the
 search's too, which the plan cannot foresee.
+
+A run whose nets all have a pour -- the supplies of a finished board, laid again into their areas -- is planned for its
+pads' copper alone.
 
 **The plan gives way to a net it walls in.** The planned routes are laid first and no lap of the run rips one, so a
 net searched after them whose only way one of them takes has none. Each net still open once the run's loop is done (but a net
