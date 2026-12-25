@@ -13,7 +13,8 @@ corners half the pair's distance off the line between them (pull_straight.legs_b
    members meet in passing (T) keeps the part before it and behind it apart;
 3. IT STAYS as it is: a pair on the board as it was given (G), held as matched (M), of a declared impedance (I), in a skew
    rule of the board that it keeps (H), and, without --given, a locked one (L); with --given L is pulled and locked again;
-4. ONLY ONE MEMBER STEPS (O): both stay, the way into a pad is no stretch;
+4. ONLY ONE MEMBER STEPS (O): the other stays, and that one is pulled by itself: no longer apart than it was, no more different in
+   length; not where it would be either;
 5. BOTH OR NEITHER: where either may not lie, where the new way of either cuts a pour from a pad, or would part a net, or the
    pair would come out more apart than it was, both stay;
 6. NO SHARP CORNER comes in, and one that is there may go;
@@ -154,7 +155,7 @@ def main():
                   all(y <= x + 1e-6 for x, y in zip(a.mm, b.mm)) and a.ends == b.ends and abs((a.mm[0] - a.mm[1]) - (b.mm[0] - b.mm[1])) < 1e-3
                   and abs(a.gap - b.gap) < 1e-3, f'{a.mm} -> {b.mm}, {a.gap:.4f} -> {b.gap:.4f}')
         check('1. no violation, no track at an odd angle', drc(done) == {} == drc(out) and not odd(pcb), f'{drc(done)} {drc(out)} {len(odd(pcb))}')
-        check('1. the step says how many pairs', '6 of 8 pair(s)' in said, said[-400:])
+        check('1. the step says how many pairs', '7 of 8 pair(s)' in said, said[-400:])
         rounds, PS.ROUNDS = PS.ROUNDS, 1
         one = read(done)
         PS.pull(one, done, read(given))
@@ -178,7 +179,8 @@ def main():
         alone, _said = step(done, os.path.join(td, 'alone.kicad_pcb'))
         check('3. without --given L stays, G goes', look(alone)['L'].tracks == was['L'].tracks and look(alone)['G'].corners == [2, 2])
         # ---- 4
-        check('4. O: both members stay', now['O'].tracks == was['O'].tracks, f"{was['O'].corners} -> {now['O'].corners}")
+        check('4. O: the one that steps goes by itself', was['O'].corners == [8, 0] and max(now['O'].corners) <= 2 and now['O'].ends == was['O'].ends
+              and abs(now['O'].mm[0] - now['O'].mm[1]) <= abs(was['O'].mm[0] - was['O'].mm[1]) + 1e-3, f"{was['O'].corners} -> {now['O'].corners}")
         # ---- 5
         L = line(0, 0, 3)
         p, n = PS.legs_beside(L, SIDE)
@@ -196,7 +198,7 @@ def main():
                 b = read(done)
                 pour_guard.PourSplitCheck.cut = lambda self, net_id, *_a, b=b, cuts=cuts, **_k: asked.append(net_id) or ('a pad' if b.nets[net_id].name.endswith(cuts) else None)
                 PS.pull(b, done, read(given))
-                check(f'5. none where {what} would cut a pour from a pad', {n: v.tracks for n, v in look(b).items()} == {n: v.tracks for n, v in was.items()} and asked)
+                check(f'5. none where {what} would cut a pour from a pad', {n: v.tracks for n, v in look(b).items() if n != 'O'} == {n: v.tracks for n, v in was.items() if n != 'O'} and asked)
         finally:
             pour_guard.PourSplitCheck.cut, pour_guard.PourSplitCheck.__init__ = real
         import check_connected as CC
@@ -207,7 +209,7 @@ def main():
             moved = PS.pull_pairs(b, PS.rules_of(b, done), {tuple(sorted(i for i, x in b.nets.items() if x.name.startswith('B3_'))): 0.1}, {id(s): s for s in b.segments})
         finally:
             CC.check_net_connectivity = whole
-        check('5. none that would part a net', calls and moved == 0)
+        check('5. none that would part a net', calls and moved == (0, 0))
         import net_queries as NQ
         count = NQ.diff_pair_coupling
         NQ.diff_pair_coupling = lambda *_a, p_tracks, **_k: {'uncoupled_mm': -len(p_tracks)}
@@ -215,7 +217,7 @@ def main():
             moved = PS.pull_pairs(b, PS.rules_of(b, done), {tuple(sorted(i for i, x in b.nets.items() if x.name.startswith('B3_'))): 0.1}, {id(s): s for s in b.segments})
         finally:
             NQ.diff_pair_coupling = count
-        check('5. none that would leave the pair more apart than it was', moved == 0)
+        check('5. none that would leave the pair more apart than it was', moved == (0, 0))
         # ---- 6
         square = [(0, 0), (3, 0), (3, 3), (6, 3), (6, 6)]
         p, n = PS.legs_beside(square, SIDE)
