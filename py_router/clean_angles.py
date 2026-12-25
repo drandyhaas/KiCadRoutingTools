@@ -107,6 +107,7 @@ class Room:
 
     def __init__(self, board, config):
         from check_drc import FilledCopperGate, board_edge_geometry, copper_keepout_gate, npth_slot_capsules
+        from kicad_parser import pad_drill_capsule
         from obstacle_map import resolve_hole_clearance
         from routing_defaults import NPTH_TO_TRACK_CLEARANCE
         self.board, self.config = board, config
@@ -115,10 +116,14 @@ class Room:
         self.edge = max(config.clearance, getattr(config, 'board_edge_clearance', 0.0) or 0.0)
         self.rings, self.outer, self.cutouts = board_edge_geometry(board.board_info)
         self.slots = npth_slot_capsules(board)
+        # (the pads' holes, where a rule of the board says how far copper stands off a hole; a via's is read with the vias)
+        self.rules = getattr(config, 'hole_rules', None)
+        self.holes = [(p, *pad_drill_capsule(p)) for f in board.footprints.values() for p in f.pads if p.drill] if self.rules is not None else []
         self.keepouts, self.art = copper_keepout_gate(board), FilledCopperGate(board)
 
     def __call__(self, net_id, x1, y1, x2, y2, layer, width) -> float:
         from check_drc import _point_on_board, _segment_to_rings_distance, segment_to_npth_slots_distance
+        from geometry_utils import segment_to_segment_distance
         from kicad_parser import Segment
         from pcb_modification import _own_net_npth_hole_dist
         from sense_branch import terminal_sense_dist
@@ -144,7 +149,9 @@ class Room:
         elif b.board_info.board_bounds:
             bx0, by0, bx1, by1 = b.board_info.board_bounds
             edge = min(edge, *(min(x - bx0, bx1 - x, y - by0, by1 - y) for x, y in ((x1, y1), (x2, y2))))
-        return min(copper, hole, edge - self.edge) - half
+        ruled = [segment_to_segment_distance(*line, *p, *q) - r - far for pad, p, q, r in self.holes if pad.net_id != net_id
+                 for far in (self.rules.pad_value(pad, layer),) if far is not None]
+        return min(copper, hole, edge - self.edge, *ruled) - half
 
 
 def contacts(board, s) -> list:
