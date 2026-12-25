@@ -13,8 +13,8 @@ for what stands in the net's way to move to: so the step then runs again as it d
    off both layers. The first rung's passes have the supplies' at SUPPLY_LAYER_COST, the ground's forbidden, then at
    PLANE_FALLBACK_COST. The rung after it, at the same sizes, has both forbidden, then both at PLANE_FALLBACK_COST, and
    starts from the board the first one started on.
-3. After a kept bus step the ground's is at PLANE_FALLBACK_COST from the first pass on, the supplies' at its own price, then
-   at the ground's.
+3. After a kept bus step: the first rung has the ground's at GROUND_AFTER_BUS_COST in every pass, on a board with no layer
+   of supplies too, the supplies' at its own price; the rung after it has both at PLANE_FALLBACK_COST, as every other step.
 4. The best board of both rungs ships: the first rung's where the second closes no net more; no second rung where nothing is
    open after the first, nor on a board with no layer of supplies alone; the second runs where the first gave no board.
 """
@@ -102,9 +102,13 @@ def main():
     expect(ch.inputs['route_shut'] == ch.inputs['route'] != ch.inputs['route_p2'], f'each rung from the board the step started on ({ch.inputs})')
 
     print('3. after a kept bus step')
-    got, _ch, _best = run(handoff=dict(nets=[], names=[], served=[]))
-    expect(got.get('route') == [1.0, plane, own, 1.0] and got.get('route_shut') == [1.0, plane, plane, 1.0],
-           f"the ground's at its price from the first pass ({got.get('route')}, {got.get('route_shut')})")
+    dear = AP.GROUND_AFTER_BUS_COST
+    for why, kw, third in (('a layer of supplies', {}, own), ('ground alone', dict(supply_layers=[]), dear)):
+        got, _ch, _best = run(handoff=dict(nets=[], names=[], served=[]), **kw)
+        passes = {t: c for t, c in got.items() if t.startswith('route')}
+        expect(passes == {**dict.fromkeys(('route', 'route_p2', 'route_p3'), [1.0, dear, third, 1.0]),
+                          **dict.fromkeys(('route_shut', 'route_shut_p2', 'route_shut_p3'), [1.0, plane, plane, 1.0])}
+               and got['diffpairs'] == [1.0, plane, plane, 1.0] and dear > plane, f"{why}: {passes}")
 
     print('4. which board ships')
     for why, leaves, ships, runs in (
