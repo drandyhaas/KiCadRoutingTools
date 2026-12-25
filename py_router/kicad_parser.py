@@ -8,6 +8,7 @@ from __future__ import annotations
 KRT_TOOL = {'scope': [], 'kind': 'instrument'}
 
 import collections
+import contextlib
 import functools
 import hashlib
 import pickle
@@ -8529,13 +8530,61 @@ def release_text_caches() -> None:
 # esp_prog parses 19 times for 7 distinct texts, a 10.8 MB board 48 times at
 # 2.5 s each. A hit costs a sha1 of the bytes plus one pickle.loads (0.03 s on
 # that board), and returns a FRESH object, because callers mutate PCBData
-# (art terminals, renumbered nets). The key is the path (PCBData records
-# source_path), the bytes' sha1 and the two layer arguments; the parse reads
-# nothing else. What the parse printed is recorded and said again on a hit.
-# KRT_PARSE_CACHE=0 turns it off.
+# (art terminals, renumbered nets). The key is the bytes' sha1 and the two
+# layer arguments; the parse reads nothing else, and the path only names the
+# result (source_path): the copies a step makes of one board, three in a row
+# before a bus is laid, are one text. What the parse printed is recorded and
+# said again on a hit. KRT_PARSE_CACHE=0 turns it off.
 _PARSE_CACHE = collections.OrderedDict()
 _PARSE_CACHE_SIZE = 4
 _PARSE_CACHE_LOCK = threading.Lock()
+
+# THE PARSES OF ONE RUN, SHARED BY ITS PROCESSES: a folder the run makes and
+# removes (shared_parses; its children are told of it by KRT_PARSE_STORE).
+# A step that lays seven buses reads one 39 MB board in seven processes at
+# once, and grades each of its boards in two more: a parse is 3.5 s, and 5 MB
+# read back in 0.03 s.
+_PARSE_STORE = None
+PARSE_STORE = 'KRT_PARSE_STORE'
+
+
+@contextlib.contextmanager
+def shared_parses(folder):
+    """Within, every board this process parses is kept in `folder` as well, and
+    one kept there is read back instead of parsed. For a run of several
+    processes: each child given {PARSE_STORE: folder} does the same."""
+    global _PARSE_STORE
+    os.makedirs(folder, exist_ok=True)
+    was, _PARSE_STORE = _PARSE_STORE, folder
+    try:
+        yield folder
+    finally:
+        _PARSE_STORE = was
+
+
+def _stored_parse(key, value=None):
+    """The (blob, said) kept under `key` in the run's folder, None where there
+    is none; or `value` kept there. Whatever goes wrong with a file there -- it
+    is not written whole, the folder is gone, another Python wrote it -- is a
+    parse not found."""
+    folder = _PARSE_STORE or os.environ.get(PARSE_STORE)
+    if not folder:
+        return None
+    name = hashlib.sha1(repr(key).encode()).hexdigest()
+    path = os.path.join(folder, name + '.parse')
+    try:
+        if value is None:
+            with open(path, 'rb') as f:
+                got = pickle.load(f)
+            pickle.loads(got[0])
+            return got
+        part = f'{path}.{os.getpid()}.{threading.get_ident()}'
+        with open(part, 'wb') as f:
+            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(part, path)
+    except Exception:
+        pass
+    return None
 
 
 def _parse_cache_key(filepath, guide_layer, keepout_layer):
@@ -8546,13 +8595,20 @@ def _parse_cache_key(filepath, guide_layer, keepout_layer):
             digest = hashlib.sha1(f.read()).hexdigest()
     except (OSError, TypeError):
         return None
-    return (os.path.abspath(filepath), digest, guide_layer, keepout_layer)
+    return (digest, guide_layer, keepout_layer)
 
 
 def clear_parse_cache() -> None:
     """Forget every cached parse (tests that patch the parser's internals)."""
     with _PARSE_CACHE_LOCK:
         _PARSE_CACHE.clear()
+
+
+def _remember_parse(key, value):
+    with _PARSE_CACHE_LOCK:
+        _PARSE_CACHE[key] = value
+        while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
+            _PARSE_CACHE.popitem(last=False)
 
 
 class _ParseOutputTee:
@@ -8606,9 +8662,10 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
     Returns:
         PCBData object containing all parsed data
 
-    A board whose text was parsed before in this process (the same path, the
-    same bytes, the same layers) is answered from that parse (`_PARSE_CACHE`):
-    a copy of its own, as a fresh parse would be.
+    A board whose text was parsed before in this process (the same bytes under
+    any name, the same layers), or in another of a run that shares its parses
+    (`shared_parses`), is answered from that parse (`_PARSE_CACHE`): a copy of
+    its own, as a fresh parse would be.
     """
     global _PARSE_MEMO
     key = _parse_cache_key(filepath, guide_layer, keepout_layer)
@@ -8617,11 +8674,17 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
             hit = _PARSE_CACHE.get(key)
             if hit is not None:
                 _PARSE_CACHE.move_to_end(key)
+        if hit is None:
+            hit = _stored_parse(key)
+            if hit is not None:
+                _remember_parse(key, hit)
         if hit is not None:
             blob, said = hit
             for err, text in said:
                 (sys.stderr if err else sys.stdout).write(text)
-            return pickle.loads(blob)
+            pcb = pickle.loads(blob)
+            pcb.source_path = os.path.abspath(filepath)
+            return pcb
     outer = _PARSE_MEMO is None
     if outer:
         _PARSE_MEMO = {'live': {}, 'masked_from': {}, 'ends': {}, 'shapes': {}}
@@ -8640,10 +8703,8 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
         except Exception:
             blob = None
         if blob is not None:
-            with _PARSE_CACHE_LOCK:
-                _PARSE_CACHE[key] = (blob, tuple(tee.said))
-                while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
-                    _PARSE_CACHE.popitem(last=False)
+            _remember_parse(key, (blob, tuple(tee.said)))
+            _stored_parse(key, (blob, tuple(tee.said)))
     return pcb
 
 

@@ -1345,10 +1345,19 @@ def route_buses(board, out, buses=None, k=None, inproc=False, log=print, json_ou
         out += '.kicad_pcb'
     work = out[:-len('.kicad_pcb')] + '.bus'
     os.makedirs(work, exist_ok=True)
+    import shutil
     import awx_settings
+    import kicad_parser
     import pairs as _pairs_d
-    with unrecorded(), bus_events.run(work), awx_settings.given({**awx_settings.environ(), _pairs_d.DECLARED: class_pairs_setting(board, log)}):
-        got = _route_buses(board, out, work, buses, k, inproc, log, json_out, pack, **sizes)
+    # (A BOARD'S TEXT IS PARSED ONCE IN THE STEP, whichever of its processes comes to it first: the captures and the lanes of every bus begin with
+    # one board, and each board they write is read again by the checks they start)
+    parses = os.path.join(work, 'parses')
+    try:
+        with kicad_parser.shared_parses(parses), unrecorded(), bus_events.run(work), \
+                awx_settings.given({**awx_settings.environ(), kicad_parser.PARSE_STORE: parses, _pairs_d.DECLARED: class_pairs_setting(board, log)}):
+            got = _route_buses(board, out, work, buses, k, inproc, log, json_out, pack, **sizes)
+    finally:
+        shutil.rmtree(parses, ignore_errors=True)
     if got[0] == 0 and not keep_work:
         tidy(work)
     return got
