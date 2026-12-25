@@ -1539,7 +1539,8 @@ fanout for their nets alone, kept where each net's stubs clear the lattice's
 copper. The step's `--nets`, `--escape-method`, `--allow-via-in-pad`,
 `--power-nets` and `--layer` are the stub fanout's and are not read; the step
 names the ones it was given. Its `--grid-step` is read: every lane's tip off
-that grid moves onto the nearest grid point whose short jog clears
+that grid moves onto the nearest grid point its line reaches clear by one last
+short piece at 45 degrees
 (`lattice_method._grid_tips`; a pair's two flush stubs as one), and the tips
 left off it are published as the stub fanout's are (`off_grid_ends`). A lane whose destination is a
 far-side pad under the part's pins dives at its pin instead (a via in its pad

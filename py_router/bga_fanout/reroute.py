@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from typing import List, Dict, Tuple, Optional, Set
 
+import eight_ways
 from kicad_parser import PCBData, Footprint
 from bga_fanout.types import (
     create_track,
@@ -243,7 +244,8 @@ def route_segments(route: 'FanoutRoute') -> List[Dict]:
         segs.append({'start': a, 'end': b})
 
     if getattr(route, 'neighbor_connection', False):
-        add(route.pad_pos, route.exit_pos)
+        add(route.pad_pos, route.stub_end)
+        add(route.stub_end, route.exit_pos)
         return segs
 
     if route.channel_point:
@@ -384,7 +386,14 @@ def clear_escapes_of_foreign_pads(routes: List['FanoutRoute'], tracks: List[Dict
                 c = cur - sign * (abs(cur - min_coord)) * (i / n_steps)
                 new_pt = (c, ey) if vary == 'x' else (ex, c)
                 route.exit_pos = new_pt
-                if route.is_edge:
+                if route.neighbor_connection:
+                    # A link steps aside at its start and runs beside its own
+                    # line, as far as it still ends in the ball it leads to.
+                    if not endpoint_on_pad(route.neighbor_pad, *new_pt, 0.0):
+                        break
+                    route.stub_end = min(eight_ways.turn_of(route.pad_pos, new_pt),
+                                         key=lambda q: math.dist(route.pad_pos, q))
+                elif route.is_edge:
                     route.stub_end = new_pt
                 if route_clear_of_foreign_pads(route, foreign_pads, layer_map, margin=margin,
                                                margin_fn=mfn):
@@ -708,27 +717,17 @@ def try_jogged_route(route: 'FanoutRoute',
         if not has_collision:
             # Reject candidate if any segment (incl. exit jog) crosses a foreign
             # pad / existing copper / via on this layer.
-            jog_end_check, _ = calculate_jog_end(
+            jog_end, jog_extension = calculate_jog_end(
                 exit_pos, route.escape_dir, layer, available_layers, jog_length,
                 is_diff_pair=route.pair_id is not None,
                 is_outside_track=False, pair_spacing=0
             )
-            check_segs = new_segments + [{'start': exit_pos, 'end': jog_end_check}]
+            jog = [exit_pos] + ([jog_extension] if jog_extension else []) + [jog_end]
+            check_segs = new_segments + [{'start': a, 'end': b} for a, b in zip(jog, jog[1:])]
             # Reject only a true foreign-pad short (see try_reroute_single_ended).
             if not segments_clear_of_foreign_pads(check_segs, layer, route.net_id,
                                                   foreign_pads, layer_map):
                 continue
-            # Calculate jog_end for the exit
-            jog_end, _ = calculate_jog_end(
-                exit_pos,
-                route.escape_dir,
-                layer,
-                available_layers,
-                jog_length,
-                is_diff_pair=route.pair_id is not None,
-                is_outside_track=False,
-                pair_spacing=0
-            )
 
             # Found a collision-free route
             new_route = FanoutRoute(
@@ -737,6 +736,7 @@ def try_jogged_route(route: 'FanoutRoute',
                 stub_end=stub_end,
                 exit_pos=exit_pos,
                 jog_end=jog_end,
+                jog_extension=jog_extension,
                 pre_channel_jog=jog_point,
                 channel=farther_channel,
                 escape_dir=route.escape_dir,
@@ -749,15 +749,9 @@ def try_jogged_route(route: 'FanoutRoute',
             # Create track dicts for this route (including jog at exit),
             # stamped with the NEW route's uid (#508 finding 6).
             new_tracks = [
-                create_track(route.pad_pos, stub_end, track_width, layer, route.net_id, route.pair_id,
-                             route_uid=route_uid(new_route)),
-                create_track(stub_end, jog_point, track_width, layer, route.net_id, route.pair_id,
-                             route_uid=route_uid(new_route)),
-                create_track(jog_point, exit_pos, track_width, layer, route.net_id, route.pair_id,
-                             route_uid=route_uid(new_route)),
-                create_track(exit_pos, jog_end, track_width, layer, route.net_id, route.pair_id,
-                             route_uid=route_uid(new_route)),
-            ]
+                create_track(s['start'], s['end'], track_width, layer, route.net_id, route.pair_id,
+                             route_uid=route_uid(new_route))
+                for s in check_segs]
 
             return new_route, layer, new_tracks
 

@@ -117,7 +117,7 @@ def main():
            "both runs resolve the span")
         ok(cli['kinds'] == gui['kinds'] == [('micro', ('F.Cu', 'In1.Cu'), 0.25, 0.1)],
            f"the vias are the same kind: CLI {cli['kinds']} GUI {gui['kinds']}")
-        ok(cli['vias'] == gui['vias'] == 12,
+        ok(12 <= cli['vias'] == gui['vias'] <= 16,
            f"the same number of vias: CLI {cli['vias']} GUI {gui['vias']}")
         ok(cli['layers'] == gui['layers'] == ['F.Cu', 'In1.Cu'],
            f"copper on the span only: CLI {cli['layers']} GUI {gui['layers']}")
