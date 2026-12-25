@@ -3870,6 +3870,16 @@ def main():
                          'plane opens when opened or graded before a refill (#910)')
     args = ap.parse_args()
 
+    if not args.dry_run:
+        # (every step asks this of itself: asked here, a router not built, or built of another version, ends the run with
+        # the reason and the command, not a chain of which no step could start)
+        from startup_checks import StartupCheckError, run_all_checks
+        try:
+            run_all_checks()
+        except StartupCheckError as e:
+            print(e)
+            return 1
+
     t_start = time.time()
     if args.board_rules and args.floor_first:
         ap.error('--board-rules and --floor-first pick different starting sizes; '
