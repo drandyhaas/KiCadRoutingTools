@@ -35,7 +35,9 @@ signal on the front.
 14. two smaller pours of another net under a group, one across its rim, one in the midst of it: the block takes no ground of
    theirs, nor any within the clearance, goes round the second whole, and reaches every pad all the same;
 15. a strip between two wide tracks with room for one block: of two supplies along it the one with more pads gets it; where
-   the other's pads are balls of a chip's array, the other.
+   the other's pads are balls of a chip's array, the other;
+16. a small group in the midst of a ring of another supply's pads, on a layer with room for both: both get a block, the small
+   one laid first, though the other has more pads.
 """
 import contextlib
 import io
@@ -190,6 +192,14 @@ def main():
             ids = {n.name: i for i, n in p.nets.items()}
             blocks, said = SB.plan(p, [ids['R'], ids['T']], 0.2, 0.2, 0.5)
             got.append((sum(len(p.pads_by_net[ids[n]]) for n in 'RT'), [p.nets[n].name for n, *_b in blocks], said))
+        ring = [(x, y) for x in range(8, 33, 4) for y in (4, 16)] + [(x, y) for x in (8, 32) for y in (8, 12)]
+        writer()(f, [('S1', 2, 2, 'S', 'F.Cu', 0.6, 0.6), ('G1', 2, 18, 'GND', 'th', 0.6, 0.6)] + [(f'R{k}', x, y, 'R', 'F.Cu', 0.6, 0.6) for k, (x, y) in enumerate(ring)]
+                 + [(f'T{k}', x, 10, 'T', 'F.Cu', 0.6, 0.6) for k, x in enumerate(range(14, 27, 2))], [('GND', 'In1.Cu', [(0.5, 0.5), (39.5, 0.5), (39.5, 19.5), (0.5, 19.5)])], w=40, h=20,
+                 tracks=[('R', 'F.Cu', 8, 4, 32, 4, 0.2), ('R', 'F.Cu', 8, 16, 32, 16, 0.2), ('R', 'F.Cu', 8, 4, 8, 16, 0.2), ('T', 'B.Cu', 14, 10, 26, 10, 0.2)])
+        p = read(f)
+        ids = {n.name: i for i, n in p.nets.items()}
+        blocks, said = SB.plan(p, [ids['R'], ids['T']], 0.2, 0.2, 0.5)
+        check('16. the small one first where that leaves room for both', [p.nets[n].name for n, *_b in blocks] == ['T', 'R'], f'{said}')
         check('15. where one block has room the balls go first, else the most pads', [g[:2] for g in got] == [(20, ['R']), (20, ['T'])], f'{got}')
     import autoroute as AP
 

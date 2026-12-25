@@ -24,7 +24,8 @@ ends at theirs.
 WHO GOES FIRST, where there is not room for all: the rail with the most pads on the chips' arrays of balls, for that is where
 the current goes, and of as many the one with the most pads. (Of four orders tried on boards whose designers' own pours are
 known this one gives an area to the most supplies that have one there, a chip's core supply before the larger one of its
-connectors, and it leaves the least track to lay.)
+connectors, and it leaves the least track to lay.) Where there is room for all of these with the least extended first, that
+order is taken if it leaves less to lay: a small block can stand in the midst of a large one, not the other way round.
 
 WHAT STAYS of a rail that gets a block is the copper of the pads its body does not reach: the way out of each -- the track to
 a via, REACH_MM long at most, and the via -- and the straight joins between two of them that stand next to each other, or to a
@@ -423,6 +424,7 @@ def plan(pcb, rails, clearance, width, edge):
     of each rail]) for the RAILS (net ids) of the finished board PCB"""
     from kicad_parser import detect_package_type, pour_zones
     from list_nets import board_grounds
+    from plane_split_raster import octagon
     from scipy import ndimage
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
@@ -450,45 +452,60 @@ def plan(pcb, rails, clearance, width, edge):
     points = {n: sorted({(round(p.global_x, 3), round(p.global_y, 3)) for p in pcb.pads_by_net[n] if p.pad_type != 'np_thru_hole'}) for n in rails}
     arrays = {ref for ref, part in pcb.footprints.items() if detect_package_type(part) in ('BGA', 'PGA')}
     balls = {n: sum(p.component_ref in arrays for p in pcb.pads_by_net[n]) for n in rails}
-    out, said, laid = [], [], []
-    for n in sorted(rails, key=lambda n: (-balls[n], -len(points[n]), n)):
-        name, of, best = pcb.nets[n].name, len(points[n]), None
-        own = sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n)
-        for l in layers:
-            b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else (), older.get(l))
-            if not b:
+    mm = {n: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in pcb.segments if s.net_id == n) for n in rails}
+    room, whole = raster.centre, {l: s.room.centre[l] for l, s in sheets.items()}
+
+    def lay(order):
+        """(the blocks, what is said, the track that is left to lay in mm) of the rails ORDER, one after another"""
+        out, said, laid, to_lay = [], [], [], 0.0
+        raster.centre = {l: a.copy() for l, a in room.items()}
+        for l, a in whole.items():
+            sheets[l].cut(a.copy())
+        for n in order:
+            name, of, best, own = pcb.nets[n].name, len(points[n]), None, mm[n]
+            for l in layers:
+                b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else (), older.get(l))
+                if not b:
+                    continue
+                taken = ndimage.binary_dilation(b[3], _disc(width / 2 + CELL_MM / 2))
+                parted, grows, left = sheets[l].under(b[2], taken) if l in sheets else (0, 0.0, None)
+                costs = _tree_mm(points[n], [b[0]]) + grows
+                key = (round(costs, 3), l not in sheets, b[1].area)
+                if best is None or key < best[0]:
+                    best = key, l, b, taken, parted, left
+            if not best:
+                said.append(f"{name}: left in tracks, no layer has a piece of room that {SHARE:.0%} of its {of} pads reach")
+                to_lay += own
                 continue
-            taken = ndimage.binary_dilation(b[3], _disc(width / 2 + CELL_MM / 2))
-            parted, grows, left = sheets[l].under(b[2], taken) if l in sheets else (0, 0.0, None)
-            costs = _tree_mm(points[n], [b[0]]) + grows
-            key = (round(costs, 3), l not in sheets, b[1].area)
-            if best is None or key < best[0]:
-                best = key, l, b, taken, parted, left
-        if not best:
-            said.append(f"{name}: left in tracks, no layer has a piece of room that {SHARE:.0%} of its {of} pads reach")
-            continue
-        (costs, _s, area), l, (on, outline, w, body), taken, parted, left = best
-        cut = f", {parted} via(s) of {pcb.nets[sheets[l].net].name} parted from the sheet" if parted > 0 else ''
-        if costs >= own:
-            said.append(f"{name}: left in tracks, {own:.0f} mm of them: a block on {l} would leave {costs:.0f} mm to lay{cut}")
-            continue
-        raster.take(l, w, taken)
-        if left is not None:
-            sheets[l].cut(left)
-        stay = what_stays(pcb, n, {points[n][i] for i in on}, lambda c: _meets(raster, c, l, w, body, width, laid))
-        for c in stay:
-            (at, on_it), its = (raster.cells('disc', (c.x, c.y, c.size / 2)), layers) if hasattr(c, 'drill') else (
-                raster.cells('capsule', (c.start_x, c.start_y, c.end_x, c.end_y, c.width / 2)), [k for k in layers if k == c.layer])
-            for k in its:
-                raster.take(k, at, on_it)
-            # (in a pocket of the outline that the body does not reach: no ground of the block touches it)
-            if l in its:
-                outline = _part_of(raster, outline.difference(_shape(c, CLEAR_MM)), w, body)
-        laid.append((l, outline))
-        rings = [[(round(x, 4), round(y, 4)) for x, y in list(ring.coords)[:-1]] for ring in (outline.exterior, *outline.interiors)]
-        out.append((n, l, rings, stay))
-        said.append(f"{name}: {l}, {len(on)} of {of} pads at its body, {area:.0f} mm2, {costs:.0f} mm of track to lay where there were {own:.0f}{cut}")
-    return out, said
+            (costs, _s, area), l, (on, outline, w, body), taken, parted, left = best
+            to_lay += min(costs, own)
+            cut = f", {parted} via(s) of {pcb.nets[sheets[l].net].name} parted from the sheet" if parted > 0 else ''
+            if costs >= own:
+                said.append(f"{name}: left in tracks, {own:.0f} mm of them: a block on {l} would leave {costs:.0f} mm to lay{cut}")
+                continue
+            raster.take(l, w, taken)
+            if left is not None:
+                sheets[l].cut(left)
+            stay = what_stays(pcb, n, {points[n][i] for i in on}, lambda c: _meets(raster, c, l, w, body, width, laid))
+            for c in stay:
+                (at, on_it), its = (raster.cells('disc', (c.x, c.y, c.size / 2)), layers) if hasattr(c, 'drill') else (
+                    raster.cells('capsule', (c.start_x, c.start_y, c.end_x, c.end_y, c.width / 2)), [k for k in layers if k == c.layer])
+                for k in its:
+                    raster.take(k, at, on_it)
+                # (in a pocket of the outline that the body does not reach: no ground of the block touches it)
+                if l in its:
+                    outline = _part_of(raster, outline.difference(_shape(c, CLEAR_MM)), w, body)
+            laid.append((l, outline))
+            rings = [[(round(x, 4), round(y, 4)) for x, y in list(ring.coords)[:-1]] for ring in (outline.exterior, *outline.interiors)]
+            out.append((n, l, rings, stay))
+            said.append(f"{name}: {l}, {len(on)} of {of} pads at its body, {area:.0f} mm2, {costs:.0f} mm of track to lay where there were {own:.0f}{cut}")
+        return out, said, to_lay
+    got = lay(sorted(rails, key=lambda n: (-balls[n], -len(points[n]), n)))
+    if len(rails) > 1:
+        other = lay(sorted(rails, key=lambda n: (octagon(points[n], RIM_MM).area, n)))
+        if {n for n, *_b in got[0]} <= {n for n, *_b in other[0]} and other[2] < got[2]:
+            got = other
+    return got[:2]
 
 
 def without_copper(text, names, stay=()):
