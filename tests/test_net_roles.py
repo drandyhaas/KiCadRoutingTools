@@ -16,6 +16,7 @@ capacitor to ground. A supply only the second knew and could not pour lay in tra
    not one drawn wide, not a neck at a pad; a net of three pads by its name alone.
 6. Where no net is NAMED a ground, the ground pins of the parts tell it: the net the most parts have theirs on, two at
    least; a name on one pad, or on a pin left open, names none. The plan pours it, and a capacitor to it tells a supply.
+7. A net called V_{IN}, as KiCad writes a subscript, reaches the step it is named to under its own name.
 """
 import contextlib
 import io
@@ -217,6 +218,23 @@ def t_unnamed_ground(tmp):
                f"{inner + 2} layers, a name that begins with a dash: poured where it is the one name passed, wide in any case ({a['planes']})")
 
 
+def t_name_of_a_place(tmp):
+    print('7. a name that looks like the place of the board')
+    tool, board = os.path.join(tmp, 'tool.py'), os.path.join(tmp, 'b.kicad_pcb')
+    with open(tool, 'w', encoding='utf-8') as f:
+        f.write('import shutil, sys\nshutil.copy(sys.argv[1], sys.argv[2])\nprint(sys.argv[3:])\n')
+    B().parse(tmp)
+    ch = autoroute.Chain(board, tmp)
+    autoroute.TOOLS['probe'] = tool
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            out, _, _ = ch.run('probe', ['{IN}', '{OUT}', '/Boost/V_{IN}', '/Boost/V_{OUT}'], 'probe')
+    finally:
+        del autoroute.TOOLS['probe']
+    said = open(os.path.join(tmp, ch.steps[-1]['log']), encoding='utf-8').read()
+    expect(out and said.strip() == "['/Boost/V_{IN}', '/Boost/V_{OUT}']", said.strip())
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='net_roles_') as tmp:
         t_declared(tmp)
@@ -225,6 +243,7 @@ def main():
         t_one_answer(tmp)
         t_last_lines(tmp)
         t_unnamed_ground(tmp)
+        t_name_of_a_place(tmp)
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 
