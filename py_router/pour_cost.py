@@ -24,15 +24,16 @@ def _area(ring):
     return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1]))) / 2.0
 
 
-def _clusters(pcb, nid, islands, least=None):
+def _clusters(pcb, nid, islands, least=None, held=None):
     """the net's pieces of copper (kicad_exact_fill.exact_clusters) over the fills `islands` [(layer, ring)], with its own
-    tracks at least `least` wide (None: with none of them)"""
+    tracks at least `least` wide (None: with none of them). `held`: what the tracks do not change, kept for the next ask
+    over the same fills"""
     import kicad_exact_fill as kf
     c = copy.copy(pcb)
     c.segments = [s for s in pcb.segments
                   if s.net_id != nid or (least is not None and s.width >= least - 1e-6)]
     with contextlib.redirect_stdout(io.StringIO()):
-        return kf.exact_clusters(c, nid, islands)
+        return kf.exact_clusters(c, nid, islands, held=held)
 
 
 def _points(cluster):
@@ -61,14 +62,14 @@ def _touching(islands):
     return root
 
 
-def pieces_of(pcb, nid, islands):
+def pieces_of(pcb, nid, islands, held=None):
     """THE PIECES OF A NET'S POUR, the largest first: its fills `islands` [(layer, ring)] joined by its vias, its plated
     pads and its pours on other layers -- by no track -- those a pad or a via of the net stands in.
     [{isl: {index}, vias: {(x, y)}, pads: {(part, number)}, area}]"""
     stand = {(round(v.x, 3), round(v.y, 3)) for v in pcb.vias if v.net_id == nid}
     root = _touching(islands)
     out = []
-    for c in _clusters(pcb, nid, islands):
+    for c in _clusters(pcb, nid, islands, held=held):
         if not c.get('islands'):
             continue
         g = dict(isl=set(c['islands']), vias=_points(c) & stand,
@@ -90,7 +91,8 @@ def cost_of(pcb, nid, islands, before=1):
     [{area, vias, loads, hangs_by}] its pieces, the largest first -- `loads`: the pads joined to that piece alone, by its
     own copper or standing in it (one whose copper runs on to another piece is a tap of that one's as well);
     `hangs_by`: the widest track by which it is joined to a larger piece, None for the largest and for one joined to none"""
-    G = pieces_of(pcb, nid, islands)
+    held = {}
+    G = pieces_of(pcb, nid, islands, held)
     if len(G) <= max(1, before):
         return None
     on = [set(g['pads']) for g in G]
@@ -103,7 +105,7 @@ def cost_of(pcb, nid, islands, before=1):
             on[its[0]] |= pads
     hangs, left = [None] * len(G), set(range(1, len(G)))
     for w in sorted({round(s.width, 4) for s in pcb.segments if s.net_id == nid}, reverse=True):
-        C = _clusters(pcb, nid, islands, w) if left else ()
+        C = _clusters(pcb, nid, islands, w, held) if left else ()
         for i in sorted(left):
             c = next((c for c in C if G[i]['isl'] & set(c.get('islands') or ())), None)
             if c is not None and any(G[j]['isl'] & set(c['islands']) for j in range(i)):
