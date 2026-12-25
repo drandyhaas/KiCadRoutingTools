@@ -1431,8 +1431,13 @@ def get_net_endpoints_anchor_split(pcb_data: PCBData, net_id: int,
 
     island_points: when the caller knows the actual copper PARTITION (the
     rescue's union-find components), pass the island side's points as a set
-    of (round(x,3), round(y,3)) -- assignment is then by MEMBERSHIP, never
-    proximity: island copper -> side B, everything else -> side A. Without
+    of (round(x,3), round(y,3), layer name) -- None for copper on every
+    layer -- assignment is then by MEMBERSHIP, never
+    proximity: island copper -> side B, everything else -> side A. The layer
+    tells a pad on the top from the net's own track that ends under it on
+    the back: by x and y alone that track's end stood on the pad's side, and
+    the search arrived on the copper it had left. (A point without a layer,
+    (x, y), stands for every one.) Without
     it, proximity mis-assigns whenever the gap is short and trunk copper
     passes nearer anchor B than the island does (dilemma M_COL4_L: a
     2.48mm gap put trunk cells on BOTH sides, the route joined
@@ -1450,7 +1455,9 @@ def get_net_endpoints_anchor_split(pcb_data: PCBData, net_id: int,
 
     def _add(x, y, layer_idx, gx, gy):
         if island_points is not None:
-            on_island = (round(x, 3), round(y, 3)) in island_points
+            at = (round(x, 3), round(y, 3))
+            on_island = any(k in island_points for k in
+                            (at, at + (None,), at + (config.layers[layer_idx],)))
             (side_b if on_island else side_a).append((gx, gy, layer_idx, x, y))
             return
         da = (x - ax) ** 2 + (y - ay) ** 2
