@@ -128,7 +128,8 @@ pass is graded: open nets as check_connected reports them (the KiCad
 cross-check off, so the grade is deterministic) and real violations as
 check_drc reports them. A pass is kept when it ranks above the best board so
 far, completion first: fewer open nets, then fewer violations at the same open
-count. The first pass that is not kept ends the passes. A further pass
+count, then fewer joins lacking at the same of both (_improves). The first pass
+that is not kept ends the passes. A further pass
 starts only while the router iterations spent, plus the last pass's again,
 stay within --effort-factor times the first pass's -- a forecast from counts
 the router reproduces exactly, not a cap on the pass itself -- and not at all
@@ -996,8 +997,8 @@ def ship_by_supplies(ch, a, board, grade):
     if not got or not got['open'] or not others:
         return out, got
     reach = supplies_reach(board, a['track'])
-    left = [(sum(n not in reach for n in g['open_nets']), g['open'], g['drc'], i) for i, (g, _b) in enumerate(others)]
-    for nth, (beyond, _open, _drc, i) in enumerate(sorted(left), 2):
+    left = [(sum(n not in reach for n in g['open_nets']), g['open'], g['drc'], g.get('joins', 0), i) for i, (g, _b) in enumerate(others)]
+    for nth, (beyond, _open, _drc, _joins, i) in enumerate(sorted(left), 2):
         if beyond >= got['open']:
             break
         g, b = others[i]
@@ -1554,7 +1555,9 @@ _CONN_PROBE = (
     "with contextlib.redirect_stdout(io.StringIO()):\n"
     "    issues = run_connectivity_check(sys.argv[2], quiet=True)\n"
     "print('AUTOROUTE_OPEN: ' + json.dumps(sorted({i['net_name'] for i in issues"
-    " if i.get('net_name')})))\n")
+    " if i.get('net_name')})))\n"
+    "print('AUTOROUTE_JOINS: %d' % sum(max(1, (i.get('num_components') or 2) - 1) for i in issues"
+    " if i.get('net_name')))\n")
 
 
 #: Prints ways_on.no_way's answer, {net: why no order of routing closes it}, one JSON object on its own line; run in a
@@ -1815,23 +1818,29 @@ class Chain(ChainEvents):
         self.frame = None
 
     def open_nets(self, board, kicad=False):
-        """The nets check_connected reports open on BOARD, or None when it could not say. Its KiCad cross-check, which takes
-        KiCad's own fill for a pour where our model of one is too coarse to see a pad in it, is asked with KICAD only"""
+        """(the nets check_connected reports open on BOARD, the joins they still lack: a net in three pieces lacks two), or
+        None when it could not say. Its KiCad cross-check, which takes KiCad's own fill for a pour where our model of one is
+        too coarse to see a pad in it, is asked with KICAD only"""
         env = _child_env()
         if not kicad:
             env['KICAD_NO_GRADE_RECONCILE'] = '1'
         r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _CONN_PROBE, HERE, board],
                            capture_output=True, text=True, env=env)
         m = re.search(r'^AUTOROUTE_OPEN: (\[.*\])$', r.stdout, re.M)
-        return json.loads(m.group(1)) if r.returncode == 0 and m else None
+        if r.returncode or not m:
+            return None
+        nets, j = json.loads(m.group(1)), re.search(r'^AUTOROUTE_JOINS: (\d+)$', r.stdout, re.M)
+        return nets, int(j.group(1)) if j else len(nets)
 
     def grade(self, board, before=None):
-        """{'open': n, 'open_nets': [...], 'drc': n} for BOARD, or None when a
-        checker could not grade it.
+        """{'open': n, 'open_nets': [...], 'joins': n, 'drc': n} for BOARD, or
+        None when a checker could not grade it.
 
         open: the nets check_connected reports unrouted or broken, every one
         (no capped name list, no pad counts), with its KiCad cross-check off
-        so the same board always grades the same. drc: check_drc's real
+        so the same board always grades the same. joins: what they lack
+        together (open_nets), the last word between two boards (_improves).
+        drc: check_drc's real
         violations at the board's recorded floors (else the chain's
         clearance), the chain's input as baseline.
 
@@ -1841,22 +1850,23 @@ class Chain(ChainEvents):
         there is then asked of KiCad's fill, where there is a KiCad: a step is
         not refused for what only our coarser model of a pour sees, and none
         after it for what the one before it was already asked."""
-        open_nets = self.open_nets(board)
-        if open_nets is None:
+        said = self.open_nets(board)
+        if said is None:
             print(f"  grade: check_connected failed on {os.path.basename(board)}",
                   flush=True)
             return None
+        open_nets, joins = said
         if before and set(open_nets) - set(before['open_nets']):
             asked = self.open_nets(board, kicad=True)
-            if asked is not None and len(asked) < len(open_nets):
-                print(f"  grade: {', '.join(sorted(set(open_nets) - set(asked)))} open by our model of a pour, joined by KiCad's fill",
+            if asked is not None and len(asked[0]) < len(open_nets):
+                print(f"  grade: {', '.join(sorted(set(open_nets) - set(asked[0])))} open by our model of a pour, joined by KiCad's fill",
                       flush=True)
-                open_nets = asked
+                open_nets, joins = asked
         d = self.check_drc(board)
         if d is None:
             return None
         ungraded = ungraded_rule_names(d)
-        return {'open': len(open_nets), 'open_nets': open_nets, 'drc': int(d['violations']),
+        return {'open': len(open_nets), 'open_nets': open_nets, 'joins': joins, 'drc': int(d['violations']),
                 'drc_by_type': dict(d.get('by_type') or {}),
                 'drc_items': _named_items(d),
                 # #2060: what the count is not -- the .kicad_dru rules it
@@ -3310,8 +3320,13 @@ def refan(ch, fans, decap):
 def _improves(g, best):
     """G ranks above BEST completion first: fewer open nets, then, at the same
     open count, fewer DRC violations. A pass that closes nets at the cost of
-    new violations is kept, and its violations are disclosed by the grade."""
-    return (g['open'], g['drc']) < (best['open'], best['drc'])
+    new violations is kept, and its violations are disclosed by the grade.
+
+    At the same nets and the same violations, the board whose open nets lack
+    fewer joins: one pass left a supply in three pieces, ten of its pads on
+    the second, the pass after it joined those and left one pad off, and
+    both read "1 open". Counted by nets alone, the first one shipped."""
+    return tuple(g.get(k, 0) for k in ('open', 'drc', 'joins')) < tuple(best.get(k, 0) for k in ('open', 'drc', 'joins'))
 
 
 def route_rungs(a):
