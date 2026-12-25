@@ -1,9 +1,10 @@
-"""ends_nudge.py OUT LANE X,Y [--kind=via|track] [--layer=L] [--via-at=X,Y] -- a CROWDED END's copper nudged clear on
+"""ends_nudge.py OUT LANE X,Y[,L][;X,Y[,L]..] [--kind=via|track] [--layer=L] [--via-at=X,Y] -- a CROWDED END's copper nudged clear on
 the round's fanout bench (BENCH0, else BENCH): the loop stopped on a lane found too close, at its tooth, to the escape
 copper of another bus lane (LANE, its via with --kind=via, or its track on layer L with --kind=track), and that lane's
 via or its tooth -- its stub's free end -- moves by the smallest step that stands its copper clear of the point X,Y (the
-finding's, in the board's frame) by a lane's clearance and a margin. With --via-at, the via standing at X,Y moves
-instead, any net's -- a plane ball's drop -- its own tracks ending at it with it (LANE then only names the finding).
+finding's, in the board's frame, on layer L where it is given: a track on another is not in its way) by a lane's
+clearance and a margin. With --via-at, the via standing at X,Y moves instead, any net's -- a plane ball's drop --
+its own tracks ending at it with it, and never out of a pad of its net it stands in (LANE then only names the finding).
 Every move is checked on the fanout's own obstacle model (braid.build_obstacles: every foreign pad, track and via, at
 the escapes' track and clearance) on every layer a via stands through, and hole to hole against every other drill; a
 tooth never steps back into its array. Writes OUT and its plan sidecar (the bench's, the tooth where it now stands).
@@ -24,6 +25,7 @@ from kicad_writer import add_tracks_and_vias_to_pcb, remove_segments_from_conten
 import braid as te  # noqa: E402
 import rules as _rules  # noqa: E402
 from coherent_nets import by_key, namer  # noqa: E402  the whole route's names for nets
+from pairs import in_pad  # noqa: E402
 
 MARGIN = 0.05                     # past the lane's clearance: the audit's bar, and a grid's rounding off it
 DIRS16 = [(math.cos(2 * math.pi * k / 16), math.sin(2 * math.pi * k / 16)) for k in range(16)]
@@ -39,7 +41,8 @@ LAYER = opt.get('--layer')
 VIA_AT = opt.get('--via-at')
 STEPS = [STEP * k for k in range(1, int(round((VIA_AT_MAX if VIA_AT else MOVE_MAX) / STEP)) + 1)]
 out, lane, pts_s = args[0], args[1], args[2]
-pts = [tuple(float(v) for v in p.split(',')) for p in pts_s.split(';') if p]
+pts = [tuple(float(v) for v in p.split(',')[:2]) for p in pts_s.split(';') if p]
+pt_layer = [(p.split(',') + [LAYER])[2] for p in pts_s.split(';') if p]
 R = _rules.active()
 FT, FC = R.fan_track, R.fan_clear
 H2H = R.hole_to_hole or 0.25
@@ -63,7 +66,7 @@ layers = list(pcb.board_info.copper_layers)
 # puts a via end's stub on the plan's layer, so a finding on that layer names a track the fanout bench has on another)
 _relaid = {}
 _key = lambda s_: tuple(sorted(((round(s_.start_x, 3), round(s_.start_y, 3)), (round(s_.end_x, 3), round(s_.end_y, 3)))))
-if LAYER and awx_settings.get('BENCH') and os.path.abspath(awx_settings.get('BENCH')) != os.path.abspath(bench):
+if any(pt_layer) and KIND != 'via' and awx_settings.get('BENCH') and os.path.abspath(awx_settings.get('BENCH')) != os.path.abspath(bench):
     _relaid = {_key(s_): s_.layer for s_ in parse_kicad_pcb(awx_settings.get('BENCH')).segments if s_.net_id == nid}
 eff_layer = lambda s_: _relaid.get(_key(s_), s_.layer)
 bar = te.TRACK / 2 + te.CLEAR + MARGIN
@@ -134,6 +137,10 @@ drills = [(v.x, v.y, v.drill) for v in pcb.vias if all(v is not w for w in stub_
     [(p.global_x, p.global_y, p.drill) for fp in pcb.footprints.values() for p in fp.pads if (p.drill or 0) > 0]
 
 
+# (the pads a via of another net's stands in -- a part's supply pad with its via inside: it stays in them, they hang on it)
+IN_PADS = [p for fp in pcb.footprints.values() for p in fp.pads if VIA_AT and p.net_id == nid and in_pad(_v0.x, _v0.y, p)]
+
+
 def try_move(obj, v):
     """the copper with `obj` ('via' or 'tooth') moved by v: (tracks, vias, new tooth), or None where it breaks a rule"""
     if obj == 'via':
@@ -141,6 +148,8 @@ def try_move(obj, v):
             return None
         v0 = stub_v[0]
         old_pt, new_pt = (v0.x, v0.y), (v0.x + v[0], v0.y + v[1])
+        if not all(in_pad(*new_pt, p) for p in IN_PADS):
+            return None
     else:
         old_pt, new_pt = tooth, (tooth[0] + v[0], tooth[1] + v[1])
         if (v[0] * tdir[0] + v[1] * tdir[1]) < -1e-9:
@@ -169,12 +178,12 @@ def try_move(obj, v):
 
 
 def goal(tracks, vs):
-    """(met, its clearance): the copper named -- its tracks on LAYER, its vias -- clear of the points by the bar"""
+    """(met, its clearance): the copper named -- its tracks on a point's layer, its vias -- clear of the points by the bar"""
     d = 9e9
-    for p in pts:
+    for p, L in zip(pts, pt_layer):
         if KIND in ('all', 'track'):
             for s, a2, b2 in tracks:
-                if LAYER is None or eff_layer(s) == LAYER:
+                if L is None or eff_layer(s) == L:
                     d = min(d, seg_d(p, a2, b2) - s.width / 2)
         if KIND in ('all', 'via'):
             for v_, p2 in vs:

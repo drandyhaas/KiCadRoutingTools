@@ -2774,7 +2774,8 @@ STATIC finding the stop named is read off the stopping round's audit, the
 copper it names found there:
 
 - another net's unlocked via (a plane ball's drop), at either end: moved off
-  the lane (`ends_nudge.py --via-at`);
+  the lane (`ends_nudge.py --via-at`), its own tracks counted on the lane's
+  layer alone, and never out of a pad of its net it stands in;
 - a bus lane's own unlocked via or stub track, at the teeth: nudged clear,
   0.25 mm at most (another net's via, 0.5 mm) (`ends_nudge.py`);
 - anything else right past a tooth -- another net's track or pad, a locked
