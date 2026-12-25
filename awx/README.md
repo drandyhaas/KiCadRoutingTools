@@ -1486,14 +1486,15 @@ its straight start alone, on the pads' layer, and its front -- the way straight
 on to the boundary -- is kept from every other way's track on that layer and
 every other net's via, so the route joins it to the pads in front on its own
 layer. A via there took the room in front a neighbouring pin needed for its own.
-A rail's way out of a power net (`list_nets.power_net_evidence`) that the
-lattice laid on the pads' layer alone, with no via, and that ends short of its
-net's pads (farther than a track and a clearance from each) is planned as before
-but not drawn (`lattice_qfn.RAIL_VIA`, `QfnLanes.rail_stops`, `rails`'
-`stopped`): the run is left to the route and the planes, its pads bare, rather
-than parked in the room in front with nothing to drop to. A way that ends at its
-cap is drawn, and on a board with no copper layer between its outer two every
-rail's way is drawn (no inner plane for the bare pins to come to).
+A ground's way out that the lattice laid on the pads' layer alone, with no via,
+and that ends short of its net's pads (farther than a track and a clearance from
+each) is planned as before but not drawn (`lattice_qfn.RAIL_VIA`,
+`QfnLanes.rail_stops`, `rails`' `stopped`): the run is left to the route and the
+ground's pour, its pads bare, rather than parked in the room in front with
+nothing to drop to. Any other supply's way is drawn as far as it goes, for no
+pour comes to its pins. A way that ends at its cap is drawn, and on a board with
+no copper layer between its outer two every ground's way is drawn (no inner
+plane for the bare pins to come to).
 
 - **The plan's places** (`lattice_plan.plan`, `lattice_qfn.PLAN_TARGETS`). Before
   anything is laid, the order on each layer is planned from the destinations.
