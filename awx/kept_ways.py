@@ -11,8 +11,8 @@ millimetre, needs several lanes of the bundle moved over together, and that is t
 
 So the PLAN is asked first (the bench from BENCH / NETS / DEST as every whole_* stage reads it). PLAN's lanes are
 read as copper on the bench -- a single's pieces a track wide, a pair's as one track over both its legs -- and the
-balls of the bus's parts on no bus net are given the step's own cage test (route_bus.walls_made, at the fab
-ladder's finest rung). For each ball that copper walls in and the bench alone does not, its way out is found
+balls of the bus's parts on no bus net are given the step's own cage test (route_bus.walls_made, at the finest
+a later step draws). For each ball that copper walls in and the bench alone does not, its way out is found
 BETWEEN the plan's lanes -- route_bus.ball_channel, the cage test's own way from the end of the ball's copper to
 the rest of its net or the edge of its view, never across a lane, the singles soft and the pairs walls, since the
 pairs are laid first and held -- and, where it asks a lane to move (route_bus.lanes_to_move: a way through room the

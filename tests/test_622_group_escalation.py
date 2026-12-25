@@ -220,15 +220,21 @@ dead['grade']['dead'] = ['U9']
 check('11. a group a bus of which wrote no board has no result, whatever the others\' grade',
       rb._group_key(dead)[0] == math.inf)
 
-# 12. the widths a cage is tested at
+# 12. the sizes a cage is asked at: the finest a later step draws
 import types  # noqa: E402
 PCB4 = types.SimpleNamespace(board_info=types.SimpleNamespace(copper_layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']))
-rr, _r = ladder('fab', **SIZES)
-check('12. under fab: the ladder\'s finest rung', rb._cage_rung(PCB4)[0] == min(
-    f['track_width'] for f in ft.escalation_rungs(4)), rb._cage_rung(PCB4))
-rr, _r = ladder('off', **SIZES)
+rr, rungs_ = ladder('fab', **SIZES)
 import rules as _rules  # noqa: E402
 prev = _rules.active()
+last = ft.escalation_rungs(4)[-1]
+try:
+    for name, r_ in (('at the run\'s own sizes', rr), ('on the group\'s last rung', rungs_[-1])):
+        _rules.install(r_)
+        check(f'12. under fab, {name}: the ladder\'s last via and clearance, and the track route.py\'s last retry ends at, the fab floor\'s',
+              rb._cage_rung(PCB4) == (ft.fab_floors(4)['track_width'], last['via_diameter'], last['clearance']) and last['track_width'] < rb._cage_rung(PCB4)[0], rb._cage_rung(PCB4))
+finally:
+    _rules.install(prev)
+rr, _r = ladder('off', **SIZES)
 _rules.install(rr)
 try:
     check('12. under off (no rung): the run\'s own sizes', rb._cage_rung(PCB4) == (rr.track, rr.via_size, rr.clearance),

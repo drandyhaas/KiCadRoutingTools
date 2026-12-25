@@ -407,7 +407,9 @@ the group's ends left N open, its DRC, N walled on the board).
 
 `walled=` counts the arrays' other balls the step walled in (#1348): reachable
 on the board as it came, and from nowhere once the locked lanes are laid, at
-the fab ladder's finest rung -- each one's net ships open. The walls are the
+the finest a later step draws (`_cage_rung`: the fab ladder's last via and
+clearance, and the track route.py's last retry ends at, the fab floor of the
+board's layer count) -- each one's net ships open. The walls are the
 copper no later step moves: the bus's, the nets an earlier step protected, a
 pour's, locked copper and the pads. Another net's escape is no wall, as the
 route step takes it up and lays it again -- save a via on an array's sites,
@@ -418,6 +420,12 @@ the eight drops and escapes round one ball's via passed a field whose route
 step found no way for that ball's net, and it shipped open
 (`tests/test_622_site_vias_wall_balls.py`; a poured net's ball is its
 pour's). They are named in the log and in the summary's `walled`.
+
+A pad that ALL the copper shuts in as it stands, the other nets' escapes
+with the bus's, is walled too, named apart (`by_all`): route.py is asked for
+its net first, and takes up what it may. The field asks the same of each ball
+in its own view (`group_ends.shut_in`) and is laid again with a site beside
+it left to its own net. A poured net's is named and left to its pour's steps.
 
 A pad beside the arrays LEFT IN A POCKET is walled in too, named apart
 (`pocket`; `route_bus._pocketed`). The cage test asks whether a pad reaches
@@ -440,8 +448,8 @@ for a way: a capacitor's pad under an array, the field's inner teeth across
 its one free site, and a connector's ground pin, a lane's via just behind its
 inner end and the lane's run over the pin on the other face, each passed
 every test of the step and shipped open. Such a pad, no copper of its net
-joining it, is asked for a via site its own layer reaches at the fab
-ladder's finest rung -- a point of the route step's tap grid where a via
+joining it, is asked for a via site its own layer reaches at the finest
+a later step draws -- a point of the route step's tap grid where a via
 fits on every layer -- or a via of its own net it reaches, within the cage's
 view: in a small view round the pad first, the whole view only where that
 finds none, so a few hundred pads take a few seconds. It is asked of the
@@ -525,7 +533,7 @@ the grade and by the remedies alike: its piece of pour (`_pour_pieces`: the
 net's pour read on the raster as the filler leaves it -- inside its zones,
 its minimum width and clearance clear of other copper -- joined through its
 own vias, the pieces on the view's edge the main one) is off the main one, and
-no track of the fab ladder's finest rung joins the two on any layer
+no track of the finest size a later step draws joins the two on any layer
 (`_pieces_with_way`, the cage question asked of the piece). A piece the route
 step can join on another layer is its to join, and no wall. The grade counts
 such a ball of `plane_balls_grade`'s `cut` walled (`pour_cut_walled`); the
@@ -882,7 +890,7 @@ are named in the log (`tests/test_622_supply_ties_packs.py`,
 `tests/test_622_tie_gate.py`, `tests/test_622_tie_takeout_remnants.py`).
 
 **The pockets** (`route_bus._pocket_ties`, `pocket_ways.py`), after the
-ties. The walls tests ask each pad alone, at the fab ladder's finest rung,
+ties. The walls tests ask each pad alone, at the finest a later step draws,
 and a way out serves one net: a capacitor between two lanes of its layer,
 one gap a track wide at the strip's end and no place inside for a via of
 the chain's, has a way for each of its two pads -- the same one -- and the

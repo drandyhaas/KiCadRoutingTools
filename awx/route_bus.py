@@ -46,8 +46,8 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
 6. It is graded there: the nets handed on connected (check_connected), no violation on a bus net and the whole
    board no worse than it came (check_drc, each board at its own project's floor; the rows of the board's .kicad_dru
    length and skew rules are named, not counted -- the bus is laid untuned, #1363). The arrays' other balls the step
-   WALLED IN -- reachable on the board as it came, and from nowhere past the locked lanes at the fab ladder's finest
-   rung -- are named (walled_grade: the BUS line's walled=, the summary's 'walled'); each such net ships open.
+   WALLED IN -- reachable on the board as it came, and from nowhere past the locked lanes at the finest
+   a later step draws -- are named (walled_grade: the BUS line's walled=, the summary's 'walled'); each such net ships open.
 7. Handed on only clean: OUT is the routed board, its routed nets protected in its project (#521: route.py's rip
    candidacy and the plane finalize leave them alone, as do the nets the board came with protected -- an earlier
    bus's), the open ones left to the chain's A* -- else OUT is the board as it came, and A* routes the whole bus.
@@ -177,7 +177,7 @@ def escalation_ladder(run_rules, board):
         # (the rung's pitches its own sizes', as the run's are its own: rules.pitches)
         lp, ep_ = _rules.pitches(w, run_rules.clearance)
         out.append(dataclasses.replace(run_rules, track=w, fan_track=fw, via_size=v, via_drill=dr, lane_pitch=lp,
-                                       exit_pitch=ep_, source=f'the fab escalation, rung {len(out) + 1}',
+                                       exit_pitch=ep_, run_track=run_rules.run_track or w0, source=f'the fab escalation, rung {len(out) + 1}',
                                        notes=past + held))
     return out
 
@@ -2896,7 +2896,7 @@ def _pocket_ties(board, step_out, step_json, sj, grp, log, sizes):
     track of its own layer to the first place past the gap a via of the chain's fits (pocket_ways.way_out: the
     chain's search does not take a gap that is an exact fit, and the step's own walls test, which asks the search's
     question, names the pad walled in once the tie stands on the pocket's one via site). The step's walls tests ask
-    each pad alone, at the fab ladder's finest rung, and pass such a part: each pad has its way, the same one.
+    each pad alone, at the finest a later step draws, and pass such a part: each pad has its way, the same one.
     Handed on so, the chain's route step gives that way to whichever net it asks first, and the other ships open.
 
     At the sizes the group stands at, then on each rung of the fab ladder below them FOR THOSE TIES ALONE, the
@@ -3454,7 +3454,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         """THE WAYS OUT of `balls` ('REF.PAD') that the router buses' routes wall in on OUT (routed from LAY_BOARD):
         each found between those routes as kept_ways finds one between a plan's lanes (ball_channel: the copper
         route.py laid the soft walls, every other wall hard -- the buses' lanes, the protected, the pours, the pads),
-        and recorded as kept_ways lays it: the fab ladder's finest track and a raster cell either side wide -- where it
+        and recorded as kept_ways lays it: the finest track a later step draws and a raster cell either side wide -- where it
         asks a route to move (lanes_to_move: a way through room the routes already leave frees the ball of no wall of
         theirs). A ball the route grid alone walls -- free to the raster, near and far (_caged_on's `grid`) -- is
         handed on before a way is sought: a way kept on the raster adds no point of the grid. ([way], [ball with none],
@@ -3529,7 +3529,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         """THE WAYS OUT OF THE POCKETS the routes on OUT closed at `pads` (pocket_fill's, and those the walls test names
         in a pocket: walled_grade's `pocket`), ON THE GROUP'S LAY, where they had them: each such pocket's pads -- those
         of an over-full pocket (pockets_full), else the part's bare pads on the pad's layer -- asked together there
-        (pocket_ways.ask, at the sizes the chain routes at, else at the walls test's, the fab ladder's finest), the way
+        (pocket_ways.ask, at the sizes the chain routes at, else at the walls test's, the finest a later step draws), the way
         of each that finds one recorded as kept_ways lays it -- that rung's track, its via at the way's end -- but a
         pad's of the router's own nets, whose way the routes are. `places`: the pads whose last place for a via the
         routes took (places_taken), each its way to that place, at the chain's sizes alone. ([way], [pad with none])"""
@@ -4480,7 +4480,7 @@ def plane_grade(pcb, board, routed, log=print):
 
 def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, stands=False):
     """(#1348) the balls of the step's arrays `refs` on no bus net (`names`) that the step WALLED IN: from the ball, a
-    track of the fab ladder's finest rung reaches the rest of its net on the board as it came and not as routed. The
+    track of the finest size a later step draws reaches the rest of its net on the board as it came and not as routed. The
     lanes are handed on locked, so no later step reaches such a ball, at any size, and its net ships open -- and no
     other check of the step's sees it: the bus's grade is its own nets', and the board's DRC finds no violation in a
     ball nothing reaches. Measured: imx6ulz's U2.F1 (VMEM), escaped by a stub to the array's face, a DDR lane on In2.Cu
@@ -4645,7 +4645,7 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
     nets_ = {f'{r}.{p.pad_number}': p.net_name for r in list(asked) + list(pads_) for p in b_out.footprints[r].pads}
     caged_k = [k for k in walled if k not in sited and k not in pocket and k not in by_all]
     if caged_k:
-        log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the fab ladder\'s finest): '
+        log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the finest a later step draws): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in caged_k) + ' -- each net ships open past the locked lanes')
     if by_all:
         log(f'  WALLED IN by the step, by other nets\' escapes with its own copper, as all of it stands at {rung[0]}/{rung[1]}/{rung[2]}: '
@@ -5389,17 +5389,20 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
 
 
 def _cage_rung(pcb):
-    """(track, via, clearance) the widths a cage is tested at: the finest rung of the fab ladder for `pcb` under the
-    step's escalation policy -- the narrowest copper a later step may lay -- and, where the policy has no rung (off:
-    nothing is narrowed), the run's own sizes"""
+    """(track, via, clearance) the sizes a cage is asked at: THE FINEST A LATER STEP DRAWS -- the clearance and the via of the fab ladder's last rung (autoroute's floor pass),
+    and the track of route.py's last retry of a net (net_rescue's terminal escalation), which narrows it to the fab floor of the board's layer count
+    (plane_pad_tap.fab_floor_clearance_track) and no further. Asked with the last rung's own track, which no later step lays, a supply ball let out between two lanes was free
+    by a door between them that nobody could pass: neither the step's word nor a remedy named it, and its net shipped open. The run's own track where that is
+    the narrower (`run_track`: whatever rung the group is on); its own sizes whole where the policy has no rung (off: nothing is narrowed)"""
     from list_nets import escalation_rungs
+    from plane_pad_tap import fab_floor_clearance_track
     import rules as _rules
+    r = _rules.active()
     rungs = escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4, extra_floors=_rules.rung_floors() or None)
     if not rungs:
-        r = _rules.active()
         return r.track, r.via_size, r.clearance
-    finest = rungs[-1]
-    return finest['track_width'], finest['via_diameter'], finest['clearance']
+    finest, (_clear, floor) = rungs[-1], fab_floor_clearance_track(pcb)
+    return max(finest['track_width'], min(r.run_track or r.track, floor)), finest['via_diameter'], finest['clearance']
 
 
 def _cage_balls(pcb, refs, bus):
@@ -7113,7 +7116,7 @@ def _piece_of(pieces, pad, view, step):
 
 def _pieces_with_way(pcb, nid, pc, view, step, rung, fixed):
     """THE CAGE QUESTION ASKED OF A PIECE OF POUR: the pieces of net `nid`'s pour (`pc`, _pour_pieces' over `view` at
-    `step`) other than the main one from which a track of the fab ladder's finest rung `rung` reaches the main piece --
+    `step`) other than the main one from which a track of `rung`, the finest a later step draws, reaches the main piece --
     on any layer, the layers joined wherever a via of the rung fits on every one -- past the copper no later step moves
     (`fixed`'s nets, locked or held copper, another bus's published lanes, every pad: _walls), the net's own copper
     and fill its own to cross. A piece with such a way is the route step's to join, on another layer if need be; one

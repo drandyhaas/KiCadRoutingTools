@@ -7,7 +7,7 @@
 A decoupling capacitor between a bus's lanes: its two pads, a rail's and the ground's, in a strip of their layer
 between two lanes, closed at one end, a gap one track wide between two of the bus's vias at the other, the lanes of
 the other layers across it at their pitch so that no via of the chain's size fits inside. The step's walls tests ask
-each pad alone, at the fab ladder's finest rung, and read both free: each has its way out, the same one. The chain's
+each pad alone, at the finest a later step draws, and read both free: each has its way out, the same one. The chain's
 route step gave the gap to whichever pad it asked first, and the other net shipped open.
 
 On a board of its own -- four layers, the ground poured on the first inner one, the rail not poured:
