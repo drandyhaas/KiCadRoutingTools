@@ -614,13 +614,13 @@ selected pad of its row, served or not, so a pad still to escape gets the stub a
 ## Stub Pattern
 
 ```
-   |
-   |                 the end of the row: turns at once
-    \    |
-     \   |           turns later, a pitch from the one before it
-      \   \    |
-       \   \   |  |     the middle of the row: straight
-    ●   ●   ●  ●  ●
+   \
+    \     \                           the end of the row turns at once,
+     \     \     \                    each pin nearer the middle further out,
+      \     \     |    |
+       \     |    |    |    |         and the middle goes straight
+        |    |    |    |    |    |
+        ●    ●    ●    ●    ●    ●
 ```
 
 A row turns like a bundle. Each tip lies as **deep** as the pin is far from the middle of its row (0
