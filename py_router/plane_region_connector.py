@@ -1668,9 +1668,9 @@ def _subsample_cell_points(cells, coord, max_pts: int = 400, interior_cache=None
 
 
 def _npth_holes(pcb_data):
-    """(x, y, drill) of every no-copper hole on the board, cached on pcb_data.
-    Net-tied NPTH mounting holes (#328) are included: no copper ring means the
-    NPTH-to-track floor applies whatever net the hole claims."""
+    """(x, y, drill, the pad's own clearance override or 0) of every no-copper hole on the
+    board, cached on pcb_data. Net-tied NPTH mounting holes (#328) are included: no copper
+    ring means the NPTH-to-track floor applies whatever net the hole claims."""
     holes = getattr(pcb_data, '_npth_holes_cache_390', None)
     if holes is None:
         from obstacle_map import _pad_has_copper
@@ -1679,7 +1679,8 @@ def _npth_holes(pcb_data):
         for pads in pcb_data.pads_by_net.values():
             for p in pads:
                 if p.drill > 0 and not _pad_has_copper(p):
-                    holes.extend(pad_drill_circles(p))
+                    lc = getattr(p, 'local_clearance', 0.0) or 0.0
+                    holes.extend((hx, hy, hdia, lc) for hx, hy, hdia in pad_drill_circles(p))
         pcb_data._npth_holes_cache_390 = holes
     return holes
 
@@ -1698,11 +1699,12 @@ def npth_floor_ok(x, y, pcb_data, track_half: float, config=None) -> bool:
     declares one above the 0.20 fab value (`resolve_hole_clearance`, raise-only
     and cached per board path). `config` is optional -- the read is driven by
     ``pcb_data.source_path``, so seed callers with no config in hand still get
-    the board's value; passing one only adds the explicit override."""
+    the board's value; passing one only adds the explicit override. A hole whose
+    pad has a clearance of its own is held at that (check_drc.npth_track_clearance)."""
     floor = max(defaults.NPTH_TO_TRACK_CLEARANCE,
-                resolve_hole_clearance(pcb_data, config)) + track_half
-    for hx, hy, hdia in _npth_holes(pcb_data):
-        if math.hypot(x - hx, y - hy) < hdia / 2.0 + floor:
+                resolve_hole_clearance(pcb_data, config))
+    for hx, hy, hdia, own in _npth_holes(pcb_data):
+        if math.hypot(x - hx, y - hy) < hdia / 2.0 + (max(floor, own) + track_half):
             return False
     return True
 
@@ -3478,13 +3480,14 @@ def wide_route_clear(route_points, width, pcb_data, net_id, config,
     refused there is routed again from the region's other anchors.
     Checks (same geometry as check_drc): foreign vias (all layers), foreign
     same-layer segments, pads (exact rotated-rect distance + local
-    override), Edge.Cuts rings incl. cutouts, NPTH drill floors, and (#1782)
+    override), Edge.Cuts rings incl. cutouts, NPTH drill floors (a hole's own
+    clearance override among them, check_drc.npth_track_clearance), and (#1782)
     the keep-outs `check_drc.copper_keepout_gate` judges: a board rule area
     forbidding tracks and a net-filtered keep-out binding `net_id`. Every
     leg is measured, the ones anchored on a seed cell included."""
     import math
     from check_drc import (board_edge_geometry, segment_to_pad_copper_distance,
-                           _segment_to_rings_distance, copper_keepout_gate)
+                           _segment_to_rings_distance, copper_keepout_gate, npth_track_clearance)
     from kicad_parser import pad_drill_circles
     half = width / 2.0
     EPS = 1e-4
@@ -3686,10 +3689,7 @@ def wide_route_clear(route_points, width, pcb_data, net_id, config,
                 if is_th:
                     # (its own clearance too, #326: the map stamps it for the
                     # minimum width alone, and a seed cell is exempt)
-                    npth_clr = max(config.clearance,
-                                   defaults.NPTH_TO_TRACK_CLEARANCE,
-                                   _hole_clr,
-                                   getattr(p, 'local_clearance', 0.0) or 0.0) \
+                    npth_clr = npth_track_clearance(p.local_clearance, config.clearance, _hole_clr) \
                         if p.pad_type == 'np_thru_hole' else None
                     if npth_clr is not None:
                         for hx, hy, hdia in pad_drill_circles(p):
