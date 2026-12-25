@@ -3,7 +3,8 @@ they happen to stand at.
 
   straight(a, b)   whether the line from a to b runs in one of the eight
   turn_of(u, t)    the turn of each of the two ways from u to t: by a diagonal run and a straight one, the diagonal first or the straight
-  turns(u, T)      the same to many points at once
+  ways(u, t)       those ways, each as its points
+  turns(u, T)      the turns to many points at once
   length(u, t)     how long either way is
   drawn(pts)       the points of a way as it is drawn: a step that leaves its direction by a hair (a track drawn a little off the via beside it) runs straight but for a jog in
                    its middle
@@ -33,6 +34,11 @@ def turn_of(u, t):
         return [tuple(t)]
     a, b = math.copysign(d, dx), math.copysign(d, dy)
     return [(u[0] + a, u[1] + b), (t[0] - a, t[1] - b)]
+
+
+def ways(u, t):
+    """[the points of each way from u to t: u, its turn (turn_of), t], or [[u, t]] where the line needs no turn"""
+    return [[u, t]] if straight(u, t) else [[u, q, t] for q in turn_of(u, t)]
 
 
 def turns(u, T):
