@@ -7,7 +7,8 @@ turned with it; a joint was closed by the line from a via to the middle of a pad
 
   1. clean_ways: every way joins the two points, every piece of it runs at 0, 45 or 90 degrees, none is longer than another, none
      has more than two corners; the first is an elbow, and one that goes on as the track before it did where there is one.
-  2. clean_way: an elbow blocked, the step aside is made elsewhere; a line no longer than the grid's step stays; None in a wall.
+  2. clean_way: an elbow blocked, the step aside is made elsewhere; a line no longer than the grid's step stays, and where it does not
+     fit a way exactly along the directions is taken; None in a wall.
   3. clean_way_into: a long pad is entered at its near side at a right angle, half the width deep, not run along to its middle; a
      pad across a corner at 45 degrees, a turned pad too.
   4. turn_odd_tracks: a tilted leg between two others is turned, its ends and the end of a track that joins it halfway stay, the
@@ -145,6 +146,11 @@ def main():
     expect(got and joined(got, (0.0, 0.0), (2.0, 0.2)) and all(wall(*p, *q) and clean(p, q) for p, q in got) and got[0][1][0] >= 0.6,
            f'no step aside before x = 0.6: it is made after ({got})')
     expect(clean_way((0.0, 0.0), (0.09, 0.03), lambda *_q: True, 0.1) == [((0.0, 0.0), (0.09, 0.03))], 'a bit no longer than the step: as it is')
+    # (two ends 54 um apart, one 2 um beside the other: the line between them is let be, and a wall beside it is a hair too near)
+    exact = lambda x1, y1, x2, y2: min(abs(x2 - x1), abs(y2 - y1), abs(abs(x2 - x1) - abs(y2 - y1))) < 1e-6  # noqa: E731
+    got = clean_way((0.0017, 0.0), (0.0, 0.054), exact, 0.05)
+    expect(got is not None and len(got) == 2 and got[0][0] == (0.0017, 0.0) and got[-1][1] == (0.0, 0.054) and all(exact(*p, *q) for p, q in got),
+           f'the short line does not fit, a way exactly along the directions does: that ({got})')
     expect(clean_way((0.0, 0.0), (2.0, 0.2), lambda *_q: False, 0.1) is None, 'nothing fits: no way')
 
     print('3. into a pad')

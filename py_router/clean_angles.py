@@ -43,11 +43,12 @@ def _turn(u, v) -> float:
     return 0.0 if c > 0.9999 else 1.0 if c > 0.7 else 1.5 if c > -1e-6 else 4.0
 
 
-def clean_ways(a, b, before=None, after=None):
+def clean_ways(a, b, before=None, after=None, beside=ASIDE):
     """The ways [[point, ..], ..] from `a` to `b` in the eight directions, by their corners: the two elbows, and those with one step
     aside (the shorter leg of an elbow in the midst of the longer, or half of it at either end). `before` and `after`: the
-    directions of the tracks that arrive at `a` and leave `b`, whose corners count too."""
-    if eight_ways.straight(a, b, ASIDE):
+    directions of the tracks that arrive at `a` and leave `b`, whose corners count too. An end `beside` one of the directions
+    by no more than this is on it."""
+    if eight_ways.straight(a, b, beside):
         return [[a, b]]
     ways = eight_ways.ways(a, b)
     for _a, t, _b in list(ways):
@@ -63,9 +64,11 @@ def clean_ways(a, b, before=None, after=None):
 
 def clean_way(a, b, fits, step: float, before=None, after=None):
     """The pieces [(p, q), ..] of the first way from `a` to `b` whose every piece `fits`(x1, y1, x2, y2), or None: where none does
-    there is no way, never a line at another angle, however clear."""
+    there is no way, never a line at another angle, however clear. A line short or near enough to one of the directions to be let
+    be is asked first, and the ways exactly along them after it: two track ends 54 um apart, the one 2 um beside the other, had
+    a third track at the very clearance beside them, and the line from end to end stood 1 um too near it."""
     a, b = tuple(a), tuple(b)
-    for pts in [[a, b]] if is_clean(*a, *b, step) else clean_ways(a, b, before, after):
+    for pts in ([[a, b]] if is_clean(*a, *b, step) else []) + clean_ways(a, b, before, after, beside=1e-6):
         if all(fits(*p, *q) for p, q in zip(pts, pts[1:])):
             return list(zip(pts, pts[1:]))
     return None
