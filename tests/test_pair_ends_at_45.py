@@ -116,6 +116,11 @@ def main():
     named = D._connector_grazes_foreign_copper(D._way_segments(p2, 1, 'F.Cu', 0.1) + D._way_segments(n2, 2, 'F.Cu', 0.1), across, 1, 2, CFG)
     check('2. no way clear of a foreign track: the legs clear of each other, that track named', bool(named) and gap(lay(p2, first[0], on[0]), lay(n2, first[1], on[1])) >= 0.2 - 1e-6 and not slanted(p2) + slanted(n2), (p2, n2, named))
 
+    # (a pose turned against two terminals 0.2 mm apart, as they stand: no way at 45 / 90 keeps the legs apart; straight on they run as they come)
+    ask = D._make_offset_connector_check((0.0, 0.0), (0.0, 0.2), (), 0.1, CFG, 1, 2)
+    check('2. a start straight on is offered, one turned across the terminals is not, and the check says it turned one away',
+          (ask(0.4, 0.1, 1, 0, layer='F.Cu'), ask.turned_away, ask(0.2, 0.5, 0.7, 0.7, layer='F.Cu'), ask.turned_away) == (True, False, False, True))
+
     # ---- 3
     def beside(grid, cfg=CFG, **kw):
         c = GridCoord(cfg.grid_step)

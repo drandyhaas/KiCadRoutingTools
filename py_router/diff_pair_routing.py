@@ -336,7 +336,9 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
     returns False where no two of them, P's and N's, are clear of each other on
     to the pair's own tracks, or where each of a leg's would clip the *partner*
     terminal's escape via (the obstacle map holds neither): the setback search
-    passes over such a start and picks a clearing one.
+    passes over such a start and picks a clearing one. `turned_away` on it says
+    whether it has passed over one for the pair's own legs: there is a launch
+    then where it is free, and copper laid beside it may be what closes it.
     """
     # A via this close to a terminal IS that terminal's own launch via (it need
     # not sit exactly on the stub tip) -- the connector legitimately starts on
@@ -396,7 +398,11 @@ def _make_offset_connector_check(p_term, n_term, escape_vias, spacing_mm, config
         def clear(*ways):
             p, n = ([*way, o] for way, o in zip(ways, on))
             return all(_seg_seg_distance(*a, *b, *c, *d) >= apart for a, b in zip(p, p[1:]) for c, d in zip(n, n[1:]))
-        return _joint_ways(*legs, *on, clear) is not None
+        if _joint_ways(*legs, *on, clear) is None:
+            check.turned_away = True
+            return False
+        return True
+    check.turned_away = False
     return check
 
 
@@ -2954,7 +2960,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         )
     if not src_candidates:
         # #764: is this "no room" or "a fanout I do not build"? Re-probe single-ended.
-        _diag = _coupled_launch_needs_fanout(
+        _diag = None if src_offset_check.turned_away else _coupled_launch_needs_fanout(
             center_src_x, center_src_y, src_dir_x, src_dir_y, src_layer,
             src_alt_layers, setback_src, src_pad_gap_half, "source",
             layer_names, config, connector_obstacles, coord, neighbor_stubs,
@@ -2987,7 +2993,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         )
     if not tgt_candidates:
         # #764: is this "no room" or "a fanout I do not build"? Re-probe single-ended.
-        _diag = _coupled_launch_needs_fanout(
+        _diag = None if tgt_offset_check.turned_away else _coupled_launch_needs_fanout(
             center_tgt_x, center_tgt_y, tgt_dir_x, tgt_dir_y, tgt_layer,
             tgt_alt_layers, setback_tgt, tgt_pad_gap_half, "target",
             layer_names, config, connector_obstacles, coord, neighbor_stubs,
