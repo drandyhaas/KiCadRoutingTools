@@ -1054,6 +1054,11 @@ python3 tests/stress/cloud_replay_sets.py --sets set1-set28 --label mine \
 python3 tests/stress/pair_arms.py $STRESS_DIR/cloud_base-kc_<sha> $STRESS_DIR/cloud_mine-kc_<sha>
 ```
 
+`pair_arms.py` and `ab_wave_report.py` name the boards on which KiCad has
+violations our check has not (`kicad_only`), marked `!!` above a handful: look
+at such a board before any other figure, because `drc_real` is what our check
+sees, and a board it read wrongly is 0 there in every arm.
+
 After the per-board net and DRC deltas, `pair_arms.py` prints the arms' cost:
 wall seconds, CPU seconds and peak RSS (totals, CPU per tool, and the `--top N`
 boards each moved most). Judge a speed change by CPU seconds, which a busy
