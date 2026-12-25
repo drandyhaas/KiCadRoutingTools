@@ -2615,11 +2615,12 @@ the router stamps round it.
 **Speed:** both searches run in the router's Rust core and only there -- a
 single's (`grid_router.lane_search`, which also names where a lane with no
 path is stuck) and a pair's (`grid_router.pair_search`); a binary without
-them is refused. A pair's end connectors -- each candidate pose's legs, and
-their clearance of the board's fixed copper -- are kept from one try of the
-lane to the next (its first, its wide one, each sweep), and their clearance of
-the copper placed since is measured against what stands within their reach
-alone. On the zynq LVDS bus a K47 round's pairs snap in 29 s, 194 s before.
+them is refused. Of a pair's end connectors only those are drawn that can be
+among the best asked for: every pose has a least its legs can measure, read
+for all of an end's at once (`end_poses.py`). Their legs, and their clearance
+of the board's fixed copper, are kept from one try of the lane to the next
+(its first, its wide one, each sweep), and their clearance of the copper
+placed since is measured against what stands within their reach alone.
 
 **Looking at a lane that did not snap:** `SNAP_DEBUG=LANE` (a comma list, or
 `*`) prints the map round where the lane's search stopped, each cell marked
@@ -3354,6 +3355,7 @@ With nothing supplied, as on the benches:
 | `source_realize.py` | a ball's asked escape laid by the production fan-out engine and audited |
 | `connect.py`, `corridor.py`, `topo_strings.py`, `taut_fast.py` | the real router, corridors (a lane's layers on its two pieces: `tests/test_622_piece_u.py`; a ring wound round the destination from a bundle arriving at a slant: `tests/test_622_wrap_spine_slant.py`), the taut relaxation |
 | `pairs.py` | a differential pair's rules: its hand, end connectors, dive room, crossover, staircase |
+| `end_poses.py` | the best poses a pair's end connector may stand on, for its lay: only those drawn that can be among them, by the least each one's legs can measure (`tests/test_622_end_poses.py`) |
 | `plan_audit.py`, `route_lanes.py` | a plan's checks before routing (run by `whole_audit.py`); a plan's lanes routed one at a time in band (`--plan`), with renders and a refused search's frontiers |
 | `ship_vias.py`, `rules.py` | Type VII on a via in a pad; the routing numbers |
 
