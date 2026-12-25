@@ -9,8 +9,8 @@ lane -- a rung down the ladder. Its net is one route.py joins on the group's boa
 net the lay left open is.
 
 1. walled_nets: the nets of the pads walled in, a net once with every pad of it, its parts every part it has a pad on;
-   a load cut off its supply island is not asked (the ties'); None where a pad is a supply net's (its pour's or its
-   wide track's to join), a pair's leg (the pair step's) or one the field walled in before any lane (the field's own
+   a load cut off its supply island is not asked (the ties'); None where a pad is a ground's or a poured net's (its
+   pour's to join) -- a supply's with no pour is the router's, however it is known for one --, a pair's leg (the pair step's) or one the field walled in before any lane (the field's own
    question), and nothing where nothing is walled in;
 2. router_first: a lay with a pad walled in and no net open is the router's; with a leftover open too, both nets; with
    a violation, a net open that is not the router's, or a pad walled in on a supply net, none of it is;
@@ -40,6 +40,7 @@ import shutil
 import sys
 import tempfile
 import traceback
+import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
@@ -136,7 +137,18 @@ try:
           named(got) == [('TWO', 'U1', 'J1')] and got[0]['walled'] == ['U1.4', 'U1.5'], got)
     got = rb.walled_nets(PCB, group_sj(walled=['U1.3'], cut=['J1.3 (GND)']), 'U1')
     check('1. a load cut off its island beside it: not asked', named(got) == [('SIG', 'U1', 'J1+R1')], got)
-    check('1. a pad of a supply net: None', rb.walled_nets(PCB, group_sj(walled=['U1.3', 'U1.6']), 'U1') is None)
+    check('1. a pad of a ground: None', rb.walled_nets(PCB, group_sj(walled=['U1.3', 'U1.6']), 'U1') is None)
+    import list_nets
+    was_ = list_nets.power_net_evidence
+    list_nets.power_net_evidence = lambda pcb_, zones=None: {n_.net_id: 'capacitors to ground' for n_ in pcb_.nets.values() if n_.name in ('TWO', 'GND')}
+    try:
+        check('1. a pad of a supply no pour serves: the router\'s, whatever tells that it is one', named(rb.walled_nets(PCB, group_sj(walled=['U1.4']), 'U1')) == [('TWO', 'U1', 'J1')])
+        zones_ = PCB.zones
+        PCB.zones = [types.SimpleNamespace(net_id=NETS.index('TWO'), net_name='TWO', layer='B.Cu', polygon=[(0, 0), (9, 0), (9, 9)], in_footprint=False, is_teardrop=False)]
+        check('1. ...poured: None', rb.walled_nets(PCB, group_sj(walled=['U1.4']), 'U1') is None)
+        PCB.zones = zones_
+    finally:
+        list_nets.power_net_evidence = was_
     check('1. a pair\'s leg: None', rb.walled_nets(PCB, group_sj(walled=['U1.7']), 'U1') is None)
     check('1. a pad the field walled in before any lane: None',
           rb.walled_nets(PCB, group_sj(walled=['U1.3'], field=['U1.3']), 'U1') is None)

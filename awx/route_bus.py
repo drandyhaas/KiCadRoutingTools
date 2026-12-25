@@ -2663,12 +2663,14 @@ def walled_nets(pcb, sj, group):
     same rings. route.py joined such a ball's net, moving one via, and the group graded clean at its own sizes; the
     chain's plan then found a way for 177 of the board's 210 open nets, against 208 of 213 on the group laid a rung
     down, and five were open after two passes. Its place is the field's to find, at those sizes or a rung's.
-    A PAD OF A SUPPLY NET (list_nets.power_net_evidence: a rail's or a ground's) is no such route's: its net is a pour
-    or a wide track, and the ties' to join. NOR A PAIR'S LEG: route.py lays a net, not a coupled pair (bus_leftovers).
+    A PAD OF A NET THE BOARD POURS, OR OF A GROUND (list_nets.board_grounds), is no such route's: its pour's to join, and the ties'. (Not every supply's: one
+    without a pour, a part's own regulator's, has nothing but a route to join it. Read as a supply by its capacitors it kept the router from a group with one pad
+    walled in, and the group was the ladder's.) NOR A PAIR'S LEG: route.py lays a net, not a coupled pair (bus_leftovers).
     Entries as bus_leftovers gives them, `walled` the pads each answers [{src, dest: every other part with a pad of
     it, group, nets, names, legs, walled}]; None where one of the pads is neither (the escalation's, as before)"""
     from coherent_nets import net_keys
-    from list_nets import power_net_evidence
+    from kicad_parser import pour_zones
+    from list_nets import board_grounds
     w = (sj.get('grade') or {}).get('walled') or {}
     cut = {c.split(' ', 1)[0] for c in w.get('supply_cut') or ()}
     pads = [k_ for k_ in w.get('walled') or () if k_ not in cut]
@@ -2677,14 +2679,15 @@ def walled_nets(pcb, sj, group):
     if set(pads) & set(w.get('by_field') or ()):
         return None
     keys = net_keys(pcb)
-    power, legs = power_net_evidence(pcb), pair_legs(set(keys.values()))
+    grounds, legs = board_grounds(pcb), pair_legs(set(keys.values()))
+    poured = {z.net_id for z in pour_zones(pcb.zones or ()) if z.net_id and not z.in_footprint}
     out = collections.OrderedDict()
     for k_ in pads:
         ref, _dot, num = k_.partition('.')
         pad = next((p for p in pcb.footprints[ref].pads if str(p.pad_number) == num), None) \
             if ref in pcb.footprints else None
         name = keys.get(pad.net_name, pad.net_name) if pad is not None and pad.net_id else None
-        if name is None or pad.net_id in power or name in legs:
+        if name is None or pad.net_id in poured or pad.net_name in grounds or name in legs:
             return None
         if name in out:
             out[name]['walled'].append(k_)
