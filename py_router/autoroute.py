@@ -109,7 +109,8 @@ congestion before the router starts:
 On the board to ship come the steps that need every net laid: the supplies
 poured (lay_supplies), the stairs taken out of the signal tracks
 (pull_straight), the switch nodes patched, the power tracks drawn wide
-(finish_rails), ground on the other layers (pour_ground).
+(finish_rails), ground on the other layers (pour_ground); and the locks the bus
+step set on its lanes come off (unlock_lanes).
 
 --finish runs step 6 alone on a board another chain has already prepared and
 routed (an agent's chain, say): the poured planes are read from the board's
@@ -1754,7 +1755,8 @@ class Chain(ChainEvents):
         self.last_iterations = None
         self.clearance = clearance
         self.baseline = baseline
-        # the board as the user has it: a track on it stays as it is drawn (pull_straight). The chain's input, but where a step of the run's own laid copper on that (chain_after_bus)
+        # the board as the user has it: a track on it stays as it is drawn (pull_straight), a lock on it locked
+        # (unlock_lanes). The chain's input, but where a step of the run's own laid copper on that (chain_after_bus)
         self.given = baseline
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
@@ -3589,6 +3591,45 @@ def _ship(src, dst):
     copy_board(src, dst)
 
 
+def unlock_lanes(board, given):
+    """The bus step's own locks off the finished BOARD (how many tracks and vias): it locks its lanes so that no step after it
+    moves them, and that is over. A lock is its own on a net the project's records hold as one of its lanes, but where the
+    board as the user has it (GIVEN) has the same track or via locked"""
+    from kicad_parser import find_matching_paren, parse_kicad_pcb
+    from protected_nets import pro_path_for_board, read_protected_nets
+    from pull_straight import LANES
+    lanes = {n for n, why in read_protected_nets(pro_path_for_board(board)).items() if why in LANES}
+    with open(board, encoding='utf-8', newline='') as fh:
+        text = fh.read()
+    if not lanes or '(locked yes)' not in text:
+        return 0
+    with contextlib.redirect_stdout(sys.stderr):
+        pcb, users = parse_kicad_pcb(board), parse_kicad_pcb(given) if given else None
+
+    def key(b, it):
+        at = sorted(((round(it.start_x, 4), round(it.start_y, 4)), (round(it.end_x, 4), round(it.end_y, 4)))) if hasattr(it, 'start_x') \
+            else (round(it.x, 4), round(it.y, 4))
+        return b.nets[it.net_id].name if it.net_id in b.nets else '', getattr(it, 'layer', ''), str(at)
+    kept = {key(users, it) for it in [*users.segments, *users.vias] if it.locked} if users else set()
+    ours = {it.uuid for it in [*pcb.segments, *pcb.vias] if it.locked and it.uuid and it.net_id in pcb.nets
+            and pcb.nets[it.net_id].name in lanes and key(pcb, it) not in kept}
+    out, i, n = [], 0, 0
+    for m in re.finditer(r'\((?:segment|arc|via)\b', text):
+        if m.start() < i:
+            continue
+        end = find_matching_paren(text, m.start())
+        block = text[m.start():end]
+        its = re.search(r'\((?:uuid|tstamp)\s+"?([^\s")]+)', block)
+        if its and its.group(1) in ours:
+            block, k = re.subn(r'\(locked yes\)\s*', '', block, count=1)
+            out += [text[i:m.start()], block]
+            i, n = end, n + k
+    if n:
+        with open(board, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(''.join(out) + text[i:])
+    return n
+
+
 def main():
     from redo_record import record_invocation
     record_invocation()  # stress-test redo manifest (#132); no-op unless REDO_MANIFEST set
@@ -3763,6 +3804,10 @@ def main():
             print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
             return 1
     _ship(final, out)
+    summary['unlocked'] = unlock_lanes(out, ch.given)
+    if summary['unlocked']:
+        print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
+              flush=True)
     summary['odd_angle_tracks'] = odd_angles(out, a['grid'], src)
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))

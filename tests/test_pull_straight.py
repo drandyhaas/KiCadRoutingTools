@@ -17,7 +17,9 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 5. nothing else of the file changes, and a board asked again is left as it is;
 6. autoroute.pull_straight: the board with the straight tracks ships where neither open nets nor violations grow; else, or
    where the step fails, the board as it was. It stands in the plan before the power tracks are drawn wide, and not in one
-   that only finishes another chain's board.
+   that only finishes another chain's board;
+7. autoroute.unlock_lanes: the bus step's locks come off the finished board (B), one that the given board has stays, a lane's
+   (K) as well, and so does one on a net that is no lane (G, locked by hand here).
 """
 import json
 import math
@@ -148,6 +150,21 @@ def main():
             'rails' not in tags or tags.index('straight') < tags.index('rails')) and max(i for i, t in enumerate(tags) if t.startswith('route'))
             < tags.index('straight'), f'{tags}')
         check('6. not where another chain is finished', 'straight' not in [r['tag'] for r in AP.plan_steps(a, finish=True)['steps']])
+        text = open(out, encoding='utf-8').read()
+        g = next(i for i, n in pcb.nets.items() if n.name == 'G')
+        hand = os.path.join(td, 'hand.kicad_pcb')
+        with open(hand, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(l.replace('(layer ', '(locked yes) (layer ', 1) if l.startswith('\t(segment') and f'(net {g})' in l else l
+                              for l in text.split('\n')))
+        with open(out[:-len('kicad_pcb')] + 'kicad_pro', encoding='utf-8') as f:
+            pro = f.read()
+        with open(hand[:-len('kicad_pcb')] + 'kicad_pro', 'w', encoding='utf-8') as f:
+            f.write(pro)
+        locked = {n for n, w in ways_of(read(hand)).items() if w[3]}
+        gone = AP.unlock_lanes(hand, given)
+        left = {n for n, w in ways_of(read(hand)).items() if w[3]}
+        check("7. the bus step's locks alone come off", locked == {'B', 'K', 'G'} and left == {'K', 'G'} and gone == len(now['B'][4]), f'{locked} -> {left}, {gone}')
+        check('7. nothing else changes', ways_of(read(hand)) == {n: (*w[:3], n in ('K', 'G'), w[4]) for n, w in now.items()})
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

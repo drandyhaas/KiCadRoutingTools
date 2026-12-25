@@ -3194,6 +3194,10 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    there. A board poured already
    (`--finish`) keeps its pours as they are.
 
+The bus step locks its lanes, so that no step after it moves them. The board that
+ships has those locks taken off again (`autoroute.unlock_lanes`); a track, via or
+part that was locked on the board the run was given stays locked.
+
 A step that fails is skipped and the chain continues from the last good board.
 
 Each route pass is graded: open nets are the nets `check_connected` reports
