@@ -1987,6 +1987,32 @@ def _late_strict_collapse1063(pcb_data, output_file, return_results, results_dat
         return 0, 0
 
 
+def _withdraw_own_copper(results_data, segments, vias):
+    """What a sub-run on this run's own board took off, out of every list this
+    run adds copper by: its results, and the copper outside any net's result (a
+    stub's layer-swap via and connector, and what the run's plan lays that way:
+    the supply pads' vias, the routes kept as far as they reach). Returns
+    (segments, vias) it did not lay -- the given board's -- which the caller
+    puts on the removal lists. Copper of this run must not go there: the plugin
+    removes first and adds after, so a removal of a track not yet added does
+    nothing and the track ships, a short where the sub-run has routed another
+    net by then."""
+    gone = {id(x) for x in list(segments) + list(vias)}
+    ours = set()
+    for r in results_data.get('results') or []:
+        for key in ('new_segments', 'new_vias'):
+            its = r.get(key) or []
+            if any(id(x) in gone for x in its):
+                ours |= gone & {id(x) for x in its}
+                r[key] = [x for x in its if id(x) not in gone]
+    for key in ('all_swap_segments', 'all_swap_vias'):
+        its = results_data.get(key) or []
+        ours |= gone & {id(x) for x in its}
+        its[:] = [x for x in its if id(x) not in gone]      # (in place: the run holds these lists too)
+    return ([s for s in segments if id(s) not in ours],
+            [v for v in vias if id(v) not in ours])
+
+
 def _merge_staged_oracle_copper(orc, results_data, pcb_data,
                                 all_swap_segments, all_swap_vias,
                                 entry_name, label):
@@ -8634,6 +8660,21 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             # has been measured (below); [] until then and with no such rule
             'length_moved_by_cleanup': [],
         }
+        # The plugin's twin of the command line's "Output reconcile" below:
+        # copper the run's own board no longer holds leaves the change-set.
+        # (The run that owns the board: a nested one is its caller's to merge.)
+        if final_reconcile and not keep_input_copper:
+            from cleanup_pipeline import change_set_only_copper
+            _co_s, _co_v = change_set_only_copper(
+                *_write_model_copper(_orig_seg_by_net, _orig_via_by_net,
+                                     results_data), pcb_data, sweep_scope_ids)
+            if _co_s or _co_v:
+                _cg_s, _cg_v = _withdraw_own_copper(results_data, _co_s, _co_v)
+                results_data['segments_to_remove'].extend(_cg_s)
+                results_data['vias_to_remove'].extend(_cg_v)
+                print(f"Output reconcile (GUI): took {len(_co_s)} segment(s) and "
+                      f"{len(_co_v)} via(s) out of the change-set that the "
+                      f"run's own board no longer holds")
         # #666 sequence point 1, GUI front: the CLI applies the main pass's
         # moves to the file it is about to write, mirrors them and re-welds
         # HERE, before the plane finalize and the reconciliation read the
@@ -9257,37 +9298,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                if id(v) not in _b4vid9]
                     _rm_s9 = [s for s in _b4segs9 if id(s) not in _cursid9]
                     _rm_v9 = [v for v in _b4vias9 if id(v) not in _curvid9]
-                    # A removal naming copper THIS run emitted must drop it
-                    # from our write-lists instead of riding the remove
-                    # channels (reconcile-merge pattern: the applier's
-                    # key-based remove would no-op on a not-yet-added
-                    # object and the withdrawn copper would ship).
-                    _ours_s9 = {id(s) for _r in results_data.get('results', [])
-                                for s in (_r.get('new_segments') or [])}
-                    _ours_v9 = {id(v) for _r in results_data.get('results', [])
-                                for v in (_r.get('new_vias') or [])}
-                    _drop_s9 = {id(s) for s in _rm_s9 if id(s) in _ours_s9}
-                    _drop_v9 = {id(v) for v in _rm_v9 if id(v) in _ours_v9}
-                    if _drop_s9 or _drop_v9:
-                        for _r in results_data.get('results', []):
-                            if _drop_s9:
-                                _r['new_segments'] = [
-                                    s for s in (_r.get('new_segments') or [])
-                                    if id(s) not in _drop_s9]
-                            if _drop_v9:
-                                _r['new_vias'] = [
-                                    v for v in (_r.get('new_vias') or [])
-                                    if id(v) not in _drop_v9]
+                    # A removal naming copper THIS run emitted drops it from
+                    # our write-lists instead of riding the remove channels.
+                    _given_s9, _given_v9 = _withdraw_own_copper(
+                        results_data, _rm_s9, _rm_v9)
                     if _new_s9 or _new_v9:
                         results_data.setdefault('results', []).append({
                             'net_name': '(plane finalize)',
                             'success': True,
                             'new_segments': _new_s9,
                             'new_vias': _new_v9})
-                    results_data.setdefault('segments_to_remove', []).extend(
-                        s for s in _rm_s9 if id(s) not in _drop_s9)
-                    results_data.setdefault('vias_to_remove', []).extend(
-                        v for v in _rm_v9 if id(v) not in _drop_v9)
+                    results_data.setdefault('segments_to_remove', []).extend(_given_s9)
+                    results_data.setdefault('vias_to_remove', []).extend(_given_v9)
                     print(f"  Plane finalize (GUI): +{len(_new_s9)} seg(s) "
                           f"+{len(_new_v9)} via(s), -{len(_rm_s9)} seg(s) "
                           f"-{len(_rm_v9)} via(s) merged into results")
@@ -10362,43 +10384,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     _rok += _lrok
                     _rfail = _lrfail
                     _rt += _lrt
-                    _our_new_segs = set()
-                    for _r in results_data.get('results', []):
-                        for _s in (_r.get('new_segments') or []):
-                            _our_new_segs.add(id(_s))
-                    _inner_strips = _rdata.get('segments_to_remove') or []
-                    _strip_ours = {id(_s) for _s in _inner_strips
-                                   if id(_s) in _our_new_segs}
-                    if _strip_ours:
-                        for _r in results_data.get('results', []):
-                            _r['new_segments'] = [
-                                _s for _s in (_r.get('new_segments') or [])
-                                if id(_s) not in _strip_ours]
                     results_data.setdefault('results', []).extend(
                         _rdata.get('results', []))
-                    results_data.setdefault('segments_to_remove', []).extend(
-                        _s for _s in _inner_strips if id(_s) not in _strip_ours)
-                    # #484 H2: mirror the segment "ours" de-dup for vias -- an
-                    # inner strip naming a via THIS run emitted must drop it from
-                    # our write-lists, not ride vias_to_remove (the GUI applier
-                    # removes before adding, so a positional collision could
-                    # leave the emitted via shipped un-removed).
-                    _our_new_vias = set()
-                    for _r in results_data.get('results', []):
-                        for _v in (_r.get('new_vias') or []):
-                            _our_new_vias.add(id(_v))
-                    _inner_vstrips = _rdata.get('vias_to_remove') or []
-                    _vstrip_ours = {id(_v) for _v in _inner_vstrips
-                                    if id(_v) in _our_new_vias}
-                    if _vstrip_ours:
-                        for _r in results_data.get('results', []):
-                            _r['new_vias'] = [
-                                _v for _v in (_r.get('new_vias') or [])
-                                if id(_v) not in _vstrip_ours]
-                    if _inner_vstrips:
-                        results_data.setdefault('vias_to_remove', []).extend(
-                            _v for _v in _inner_vstrips
-                            if id(_v) not in _vstrip_ours)
                     # #484 H2: pad_swaps / single_ended_target_swap_info were
                     # silently dropped -- a target/polarity swap performed by the
                     # reconciliation sub-run then never reached the GUI applier,
@@ -10409,6 +10396,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                  'exclusion_zone_lines', 'boundary_debug_labels'):
                         if _rdata.get(_key):
                             results_data.setdefault(_key, []).extend(_rdata[_key])
+                    # (after both, so that what the lap laid and took off itself goes too; #484 H2: vias as segments)
+                    _given_s, _given_v = _withdraw_own_copper(
+                        results_data, _rdata.get('segments_to_remove') or [],
+                        _rdata.get('vias_to_remove') or [])
+                    results_data.setdefault('segments_to_remove', []).extend(_given_s)
+                    if _given_v:
+                        results_data.setdefault('vias_to_remove', []).extend(_given_v)
                     # SNAP AGAIN. The sub-run above routed in float mm too, so the
                     # copper it just merged is back off-grid (8 coordinates on
                     # eth_tap step 11) even though we snapped before invoking it.
