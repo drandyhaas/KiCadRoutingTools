@@ -26,7 +26,9 @@
     the dearer; and where the steps are short enough it pays nothing;
 14. the answers held for one end of a pair are bounded: one dropped is asked again, and says the same;
 15. ...and one that makes room for others is kept packed, a small part of it: by it every way is traced back as by the whole, and nothing is worked out a
-    second time.
+    second time;
+16. what a pair would pay with nobody there is walked on the bare lattices once a search, however often it is asked; asked again when an end has become dearer
+    it says what a search says that never asked before.
 """
 import os
 import sys
@@ -395,6 +397,41 @@ del K
 check('15. ...and all of it goes with the question, no collector needed', gone_() is None)
 gc.enable()
 check('15. ...and packed an answer is a small part of the whole', len(sizes) > 50 and max(b / a for a, b in sizes) < 0.2, (len(sizes), max((b / a for a, b in sizes), default=0)))
+
+# ---- 16. the price with nobody there, asked again and again
+n_, settle_ = [], OP.Walk.settle
+OP.Walk.settle = lambda self, *a_, **k_: (n_.append(1), settle_(self, *a_, **k_))[1]
+
+
+def dearer(Q, by):
+    """an end at the edge points `by` costs a via more from now on"""
+    g = Q.gap_of['D_N']
+    g.front = lambda lane, was=g.front: [{L: v + np.isin(np.arange(len(v)), p_) for L, v in e.items()} for e, p_ in zip(was(lane), by)]
+
+
+pins = (((5, 8), (5, 6)), ((6, 6), (6, 8)))          # (the other way round at the second part: the legs meet there, and one is asked again beside the other)
+Q, A, B = bus(pins)
+first, one = Q.alone('D_N'), len(n_)
+again_, two = [Q.alone('D_N') for _ in range(3)], len(n_)
+check('16. asked four times it is walked once, one leg beside the other too, and says the same', one > 2 and two == one and again_ == [first] * 3 and first < OS.NONE, (one, two, first, again_))
+w = Q.pair('D_N', bare=True)
+by = [[w[4][0], w[5]['leg'][1][0]], [w[4][1], w[5]['leg'][1][1]]]
+Q2, _A, _B = bus(pins)
+for q_ in (Q, Q2):
+    dearer(q_, by)
+got = [(q[0], q[1], q[2], q[4], q[5]['leg']) for q in (w, Q.pair('D_N', bare=True), Q2.pair('D_N', bare=True))]
+check('16. ...and where the places it had have become dearer it takes others, the very ways a search asked for the first time takes', got[1] == got[2] and got[1][3] != got[0][3], got)
+# (a layer of solid ground, shut to the lanes when it is asked first and open the next time)
+Q3, Q4 = bus(pins)[0], bus(pins)[0]
+g3, g4 = Q3.gap_of['D_N'], Q4.gap_of['D_N']
+g3.ground = g4.ground = frozenset({'I1'})
+g3.shut = True
+n_.clear()
+while_shut, one = Q3.alone('D_N'), len(n_)
+g3.shut = False
+once_open, two = Q3.alone('D_N'), len(n_)
+check('16. ...nor again when the ground\'s layer opens: walked once for every layer, shut or not', one > 2 and two == one and once_open == Q4.alone('D_N'), (one, two, while_shut, once_open))
+OP.Walk.settle = settle_
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

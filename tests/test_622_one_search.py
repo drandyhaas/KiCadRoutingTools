@@ -32,7 +32,9 @@
 19. what every way pays that ends at one place of the part is asked once a place and layer, not of every two edge points: the way found is
    the one found by asking it of each, at the same price; what hangs on both ends is asked besides, and told what the place costs already;
 20. a track that does not stand on a lattice's points shuts an end of every step it lies across, however coarse the lattice -- and a coarse
-   lattice's own track the points of a fine one that lie across the middle of its steps; a lattice as fine as the bar loses no point by it.
+   lattice's own track the points of a fine one that lie across the middle of its steps; a lattice as fine as the bar loses no point by it;
+21. what a lane would pay with nobody there is asked for over and over: its ways over the bare lattices are found once a search, and the price is the one a search
+   says that never asked before, whatever its ends cost by then.
 """
 import heapq
 import math
@@ -550,6 +552,34 @@ for t in range(200):
     if [q.tolist() for q in got] != [sorted(q) for q in want]:
         wrong.append(t)
 check('a track off the lattice casts its shadow on every point within reach of it and on no other', not wrong, wrong[:5])
+
+# ---- 21. the price with nobody there
+Q, A, B = bus(6, [0, 3, 1, 2, 4, 5])
+found, inside, alone_, reach_ = [], [0], OS.Search.alone, OS.Side.reach
+
+
+def counted(self, k):
+    inside[0] += 1
+    try:
+        return alone_(self, k)
+    finally:
+        inside[0] -= 1
+
+
+OS.Search.alone = counted
+OS.Side.reach = lambda self, *a_, **k_: (found.append(1) if inside[0] else None, reach_(self, *a_, **k_))[1]
+ok = Q.run()
+check('21. in a whole search each lane is asked for its ways over the bare lattices once at either end', ok and len(found) == 2 * 6, len(found))
+OS.Search.alone, OS.Side.reach = alone_, reach_
+was = [Q.alone(f'L{k}') for k in range(6)]
+Q2, _A, _B = bus(6, [0, 3, 1, 2, 4, 5])
+fresh = [Q2.alone(f'L{k}') for k in range(6)]
+at = {k: Q.way[k][4] for k in Q.way}
+for q_ in (Q, Q2):
+    g = q_.gap_of['L0']
+    g.front = lambda lane, f=g.front: [{L: v + np.isin(np.arange(len(v)), [a_[e] for a_ in at.values()]) for L, v in end.items()} for e, end in enumerate(f(lane))]
+now = [Q.alone(f'L{k}') for k in range(6)], [Q2.alone(f'L{k}') for k in range(6)]
+check('21. ...and it says what a new search says, also once its places have become dearer', was == fresh and now[0] == now[1] and any(a_ > b_ for a_, b_ in zip(now[0], was)), (was, fresh, now))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
