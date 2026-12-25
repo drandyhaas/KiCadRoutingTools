@@ -35,7 +35,7 @@ and the pairs of lanes out of order counted; ONE PLACING of it, a lane that put 
 then; and THE FIELD it hands on (shared_field.kicad_pcb over prepared.kicad_pcb, and each bus's plan in group.json),
 with the pads a first field walled in, where one did. Every state drawn is the search's own: the group's ends are run
 again from its recorded inputs, through group_ends.py as the step runs it, under the settings it ran under, each
-process of starts as _measure_starts spawns it, watched (_trace_lattice, _SearchTrace: every way a party takes and is
+of its starts by a process of its own, watched (_trace_lattice, _SearchTrace: every way a party takes and is
 put off, and what the search counts), and the re-run's group.json, its field's copper and its starts' worths are
 compared with the run's (--check; a film whose re-run differs is refused without --force). It costs a run of the
 search, once: kept in the bus's movie directory (trace_ends.json and its events). The coda closes on the group's
@@ -986,7 +986,7 @@ def _copper_of(path):
 def _trace_lattice(gdir, out):
     """THE GROUP'S ENDS (group_ends.py, lattice_group.solve) run again from the group's recorded inputs -- the captures,
     the board and the flags of its run.json -- into a directory of its own, through group_ends.py as the step ran it,
-    each process of its starts spawned as the step spawns it and run watched (_SearchTrace: OUT.start<i>.jsonl).
+    but each of its starts by a process of its own (_measure_starts), run watched (_SearchTrace: OUT.start<i>.jsonl).
     Then what the re-run wrote compared with what the run wrote: group.json (every bus's plan), the shared field's
     copper (by place, layer, size and net), and each start's worth (starts/<i>.json): `identical` when all are"""
     sys.path.insert(0, HERE)
@@ -1002,7 +1002,9 @@ def _trace_lattice(gdir, out):
     sys.argv = [GE] + args
     t_start = time.time()
     # (the starts' processes, each run under the trace: lattice_group.py --measure ... as spawned, the film's own
-    # entry in front of it)
+    # entry in front of it. The step's are copies of the process that reads the board, where it may make any; they end alike)
+    import lattice_group
+    lattice_group.may_fork = lambda one_thread: False
     popen0 = subprocess.Popen
     traced = []
 

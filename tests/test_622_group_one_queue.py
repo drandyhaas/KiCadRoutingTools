@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['VECLIB_MAXIMUM_THREADS'] = '1'         # (before a library is loaded: 11 makes copies of this process, lattice_group.may_fork)
 try:
     import ortools  # noqa: F401  (the group's ends import CP-SAT)
 except ImportError as exc:
@@ -254,7 +255,7 @@ with tempfile.TemporaryDirectory() as td:
         at = SI.LAST.lanes[k].ends[i][0].xy(int(v))
         _Rs, w2, _own = lay(prev=st, ban={(round(at[0], 4), round(at[1], 4)): 0})
         now = SI.LAST.way
-    if LG.may_fork():
+    if LG.may_fork(True):
         with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
             alone = {}
             for s_ in range(LG.STARTS_AT_ONCE):
