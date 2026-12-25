@@ -19,7 +19,10 @@ them one such stair, with room all round it, for each net named under 2 and 3.
    where the step fails, the board as it was. It stands in the plan before the power tracks are drawn wide, and not in one
    that only finishes another chain's board;
 7. autoroute.unlock_lanes: the bus step's locks come off the finished board (B), one that the given board has stays, a lane's
-   (K) as well, and so does one on a net that is no lane (G, locked by hand here).
+   (K) as well, and so does one on a net that is no lane (G, locked by hand here);
+8. autoroute's grade of the straight board: a net that only our model of a pour sees open, KiCad's fill does not, and the board
+   before did not have open, is joined; one that KiCad sees open too is open, and so is any without a KiCad to ask; no other
+   grade asks KiCad.
 """
 import json
 import math
@@ -139,7 +142,7 @@ def main():
                 ('as good', 'new', {'open': 1, 'drc': 0}, 'new'), ('a net more open', 'new', {'open': 2, 'drc': 0}, 'old'),
                 ('a violation more', 'new', {'open': 1, 'drc': 1}, 'old'), ('not graded', 'new', None, 'old'), ('the step failed', None, None, 'old')):
             ended, asked = [], []
-            ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, grade=grade: grade, end_step=lambda **kw: ended.append(kw),
+            ch = SimpleNamespace(cur=None, given='the given', frame=None, grade=lambda board, before=None, grade=grade: grade, end_step=lambda **kw: ended.append(kw),
                                  run=lambda kind, args, tag, hold=False, made=made: (asked.append((kind, args)), (made, None, None))[1])
             got = AP.pull_straight(ch, 'old', old)
             check(f'6. {why}: {want} ships', got == (want, grade if want == 'new' else old) and len(ended) == 1
@@ -165,6 +168,26 @@ def main():
         left = {n for n, w in ways_of(read(hand)).items() if w[3]}
         check("7. the bus step's locks alone come off", locked == {'B', 'K', 'G'} and left == {'K', 'G'} and gone == len(now['B'][4]), f'{locked} -> {left}, {gone}')
         check('7. nothing else changes', ways_of(read(hand)) == {n: (*w[:3], n in ('K', 'G'), w[4]) for n, w in now.items()})
+        asked, real = [], AP.subprocess.run
+        ch = AP.Chain(done, td)
+        ch.check_drc = lambda board: {'violations': 0}
+        clean = {'open_nets': []}
+        for what, model, kicad, before, want, times in (
+                ('KiCad joins it', ['V'], [], clean, [], 2), ('KiCad has it open too', ['V'], ['V'], clean, ['V'], 2),
+                ('open before as well', ['V'], [], {'open_nets': ['V']}, ['V'], 1), ('no step that pulls', ['V'], [], None, ['V'], 1),
+                ('nothing open', [], [], clean, [], 1), ('no KiCad: the model speaks', ['V'], None, clean, ['V'], 2)):
+            asked.clear()
+
+            def run(argv, env=None, model=model, kicad=kicad, **_kw):
+                asked.append('KICAD_NO_GRADE_RECONCILE' not in env)
+                says = model if not asked[-1] or kicad is None else kicad
+                return SimpleNamespace(returncode=0, stdout='AUTOROUTE_OPEN: ' + json.dumps(says) + '\n', stderr='')
+            AP.subprocess.run = run
+            try:
+                got = ch.grade(done, before=before) if before else ch.grade(done)
+            finally:
+                AP.subprocess.run = real
+            check(f'8. {what}', got['open_nets'] == want and got['open'] == len(want) and len(asked) == times and not asked[0], f'{got["open_nets"]} {asked}')
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 
