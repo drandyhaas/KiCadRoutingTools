@@ -12,7 +12,9 @@ and beside a via pair each leg ran in one line from its last corner to a point a
 3. diff_pair_routing._process_via_positions: the legs beside a via pair, straight on and at a turn, on lanes long and short: every piece at 45 / 90, the pair's gap
    kept along the run, each track clear of the partner's via; ALIKE: the same number of points for two pitches;
 4. a board routed by route_diff.py, two parts' pads off the grid and off the pair's middle, one pair on one layer and one that has to change it: no track longer
-   than a grid step at another angle, connected, no violation.
+   than a grid step at another angle, connected, no violation;
+5. the strict collapse (pcb_modification.StrictRemovalModel) on a net whose length is graded: the piece by which a leg turns onto its lane inside its own pad stays, as
+   the pair was matched with it; it goes on any other net, and so does a piece between two tracks that both stand in the pad, on either.
 """
 import contextlib
 import io
@@ -105,6 +107,9 @@ def main():
     near = lambda w: min(D._seg_seg_distance(*a, *b, 10.55, 4.9, 10.9, 4.9) for a, b in zip(w, w[1:])) - 0.1     # noqa: E731
     check('2. a foreign track in the way of one order: the other', near(level) < 0.1 <= near(other) + 1e-9 and near(p1) >= 0.1 - 1e-9 and not slanted(p1), (near(level), near(other), p1))
 
+    p3, n3 = ends(((10.033, 5.205), (10.033, 5.395)), first, on)
+    check('2. pads 5 um off the pair\'s lines: each leg one straight piece, no turn too short to be laid', [len(p3), len(n3)] == [2, 2] and not slanted(p3) + slanted(n3)
+          and max(math.dist(p3[0], (10.033, 5.205)), math.dist(n3[0], (10.033, 5.395))) <= 0.01, (p3, n3))
     # (a track across every way of both: the pair's own legs still clear of each other, so the refusal names that track's net)
     across = Board([Segment(10.5, 4.0, 10.5, 7.0, 0.1, 'F.Cu', 3)])
     p2, n2 = ends(pads, first, on, across)
@@ -156,6 +161,22 @@ def main():
             q = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'check_drc.py'), b, '--clearance', '0.1', '--quiet'], capture_output=True, text=True)
             c = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'check_connected.py'), b, '--nets', '/A_P', '/A_N', '/B_P', '/B_N'], capture_output=True, text=True)
             check('4. connected, no violation', q.returncode == 0 and 'ALL NETS' in c.stdout, (q.stdout[-300:], c.stdout[-300:]))
+
+    # ---- 5
+    from kicad_parser import Pad
+    from pcb_modification import StrictRemovalModel, strict_removable_segments
+
+    def goes(tracks, graded, at=((0, 0), (10, 0.1), (0.1, 5))):
+        pads = [Pad(component_ref=f'U{i}', pad_number='1', global_x=x, global_y=y, local_x=0, local_y=0, size_x=0.6, size_y=0.6, shape='rect', layers=['F.Cu'], net_id=7,
+                    net_name='/N', rotation=0.0) for i, (x, y) in enumerate(at)]
+        m = StrictRemovalModel(7, [Segment(*t, 0.1, 'F.Cu', 7) for t in tracks], [], pads, ['F.Cu', 'B.Cu'], keep_centre_stubs=graded)
+        assert m.valid, 'BROKEN TEST: the model does not grade this net'
+        return strict_removable_segments(m)
+    leg = [(0, 0, 0.1, 0.1), (0.1, 0.1, 10, 0.1), (0.1, 0.1, 0.1, 5)]
+    check('5. a leg\'s turn inside its pad: kept where the length is graded, else it goes', (goes(leg[:2], True, ((0, 0), (10, 0.1))), goes(leg[:2], False, ((0, 0), (10, 0.1)))) == (set(), {0}),
+          (goes(leg[:2], True, ((0, 0), (10, 0.1))), goes(leg[:2], False, ((0, 0), (10, 0.1)))))
+    two = [(0.2, 0.1, 10, 0.1), (0.2, 0.1, 0.1, 0.0), (0.1, 0.0, 0.1, 5)]
+    check('5. a piece between two tracks that both stand in the pad goes on either', (goes(two, True), goes(two, False)) == ({1}, {1}), (goes(two, True), goes(two, False)))
 
     print(f'\n{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
