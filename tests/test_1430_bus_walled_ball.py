@@ -112,13 +112,13 @@ def test_ring_with_a_gap_walls_nothing():
         assert not any('WALLED IN' in ln for ln in lines), lines
 
 
-def test_ring_of_a_net_a_later_step_moves_is_named_apart():
-    # (no copper of the bus's: the ring may go, so nothing is walled -- but the ball is shut in as it stands, and said to be)
+def test_ring_of_a_net_a_later_step_moves_walls_it_in_too():
+    # (no copper of the bus's: the ring may go -- but the ball is shut in as it stands, and is counted: the later steps were trusted with it, and left its net open)
     got, lines = grade(board(), board(rings=('F.Cu', 'B.Cu')), bus='NONE')
-    assert got['walled'] == [] and got['shut'] == ['U1.5'], got
-    assert any('SHUT IN AS THE COPPER STANDS' in ln and 'U1.5 (SIG)' in ln for ln in lines), lines
+    assert got['walled'] == ['U1.5'] and got['by_all'] == ['U1.5'] and got['shut'] == [], got
+    assert any("WALLED IN by the step, by other nets' escapes" in ln and 'U1.5 (SIG)' in ln for ln in lines), lines
     got, _lines = grade(board(rings=('F.Cu', 'B.Cu')), board(rings=('F.Cu', 'B.Cu')), bus='NONE')
-    assert got['shut'] == [], got                       # (so on the board as it came)
+    assert got['walled'] == got['by_all'] == got['shut'] == [], got                       # (so on the board as it came)
 
 
 def test_unchanged_board_walls_nothing():
@@ -131,7 +131,7 @@ def test_unchanged_board_walls_nothing():
 if __name__ == '__main__':
     test_unchanged_board_walls_nothing()
     print('control ok')
-    test_ring_of_a_net_a_later_step_moves_is_named_apart()
+    test_ring_of_a_net_a_later_step_moves_walls_it_in_too()
     print('named apart ok')
     test_ring_with_a_gap_walls_nothing()
     print('gap ok')

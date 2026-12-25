@@ -4505,11 +4505,13 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
     A PAD LEFT NO VIA SITE OF ITS OWN is walled too (_sites_closed: its first join one via, every site within a via's
     reach of its copper under the step's copper, and not so on the board as it came), named apart (`no_site`).
     A SUPPLY PAD LEFT NO WAY -- of the pads, or a row part's own pin: no via site its layer reaches, no via of its net
-    (_ways_closed), and not so on the board as it came -- is named apart (`no_way`) and not counted with them; so is one shut in by every other net's copper together, some of
-    it a later step's to move (`shut`, asked with `stands`).
+    (_ways_closed), and not so on the board as it came -- is named apart (`no_way`) and not counted with them.
+    ONE SHUT IN BY EVERY OTHER NET'S COPPER TOGETHER, some of it a later step's to move (asked with `stands`), IS WALLED too, and named apart (`by_all`): route.py is asked for its net first
+    (walled_nets), and takes up what it may. Let pass as free once a later step had moved another net's escape, four of seven such pads on twenty-eight boards ended open, and no board had
+    another net open. A poured net's is its pour's to join: named (`shut`), not counted.
     `pads` False: the arrays' balls alone, their cages alone.
     {balls, pads, rung, walled: ['REF.PAD'], by_field: ['REF.PAD'], no_site: ['REF.PAD'], no_way: ['REF.PAD'],
-    shut: ['REF.PAD'], secs}"""
+    by_all: ['REF.PAD'], shut: ['REF.PAD'], secs}"""
     from kicad_parser import parse_kicad_pcb
     t0 = time.time()
     bus = set(names)
@@ -4609,8 +4611,8 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
             was_w = set(_ways_closed(b_in, _by_ref(now_w), _fixed_nets(b_in, board, bus), rung))
             no_way = [k for k in now_w if k not in was_w]
     # (AND WHO IS SHUT IN AS THE COPPER STANDS, every other net's a wall, and not so on the board as it came: free above only by what a later step
-    # takes up first -- another ball's escape beside it. NAMED, not counted)
-    shut = []
+    # takes up first -- another ball's escape beside it. COUNTED, but for a poured net's, which its pour's steps join)
+    shut, by_all = [], []
     if stands:
         all_ = {o.net_id for o in [*b_out.segments, *b_out.vias]} | fixed_out
         known = {*walled, *no_way, *now, *now_p}
@@ -4619,6 +4621,10 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
         b_in = on(board)
         was_a = set(_caged_on(b_in, _by_ref(shut), {o.net_id for o in [*b_in.segments, *b_in.vias]} | _fixed_nets(b_in, board, bus), rung, reach=reach))
         shut = [k for k in shut if k not in was_a]
+        poured_ = {z_.net_id for z_ in (b_out.zones or ()) if z_.net_id}
+        id_ = {f'{r}.{p.pad_number}': p.net_id for r in {*asked, *pads_} for p in b_out.footprints[r].pads}
+        by_all = [k for k in shut if id_[k] not in poured_]
+        walled, shut = walled + by_all, [k for k in shut if id_[k] in poured_]
     if field and walled:
         balls_ = {f'{r}.{n}' for r, ns in asked.items() for n in ns}
         on_field = caged_of(field, [k for k in walled if k in balls_ and k not in sited], balls=True) | \
@@ -4634,13 +4640,16 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
             on_field |= set(_pocketed(f_in, _by_ref(pocket), _fixed_nets(f_in, field, bus), rung))
         by_field = sorted(k for k in walled if k in on_field)
     out = dict(balls=sum(len(v) for v in asked.values()), pads=sum(len(v) for v in pads_.values()), rung=list(rung),
-               walled=walled, by_field=by_field, no_site=sited, pocket=pocket, no_way=no_way, shut=shut,
+               walled=walled, by_field=by_field, no_site=sited, pocket=pocket, no_way=no_way, by_all=by_all, shut=shut,
                secs=round(time.time() - t0, 1))
     nets_ = {f'{r}.{p.pad_number}': p.net_name for r in list(asked) + list(pads_) for p in b_out.footprints[r].pads}
-    caged_k = [k for k in walled if k not in sited and k not in pocket]
+    caged_k = [k for k in walled if k not in sited and k not in pocket and k not in by_all]
     if caged_k:
         log(f'  WALLED IN by the step, reached from nowhere at {rung[0]}/{rung[1]}/{rung[2]} (the fab ladder\'s finest): '
             + ', '.join(f'{k} ({nets_.get(k)})' for k in caged_k) + ' -- each net ships open past the locked lanes')
+    if by_all:
+        log(f'  WALLED IN by the step, by other nets\' escapes with its own copper, as all of it stands at {rung[0]}/{rung[1]}/{rung[2]}: '
+            + ', '.join(f'{k} ({nets_.get(k)})' for k in by_all))
     if sited:
         log(f'  WALLED IN by the step, no via site of its own within {_site_reach(rung):g} mm of its copper at '
             f'{rung[1]}/{rung[2]} (its first join one via): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in sited))
@@ -4655,7 +4664,7 @@ def walled_grade(board, routed, refs, names, log=print, field=None, pads=True, s
         log(f'  NO WAY left by the step, a supply pad that reaches no via site at {rung[0]}/{rung[1]}/{rung[2]} and no '
             f'via of its net (named, not counted): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in no_way))
     if shut:
-        log(f'  SHUT IN AS THE COPPER STANDS at {rung[0]}/{rung[1]}/{rung[2]}, free where a later step moves another net\'s escape first (named, not '
+        log(f'  SHUT IN AS THE COPPER STANDS at {rung[0]}/{rung[1]}/{rung[2]}, a poured net\'s, its pour\'s steps\' to join (named, not '
             f'counted): ' + ', '.join(f'{k} ({nets_.get(k)})' for k in shut))
     return out
 
