@@ -2327,6 +2327,22 @@ class RoundWays:
         return {n: int(v_) for n, v_, s_ in zip(ns, got.tolist(), side.tolist()) if v_ and s_}
 
 
+def places_kept(pcb, far, refs, via):
+    """THE PLACES KEPT FOR THE OWN VIA OF PADS THE FIELD BEFORE WALLED IN (`far`: 'REF.PAD'), off the arrays `refs`: [Via] one in the middle of each such pad, of the pad's net, no wider than the
+    pad where the fab ladder's last via fits it, `via` at most. A track that joins a net between two parts keeps off them as off a via that stands (pad_agents._Copper). Beneath an array the place is
+    its lattice's to keep (prepare); off the arrays nothing kept it: a net's way ran straight beneath a row of another part's pads, a track of the front on either side of the row, seven pads of five
+    nets had no place left for a via, and the round laid again for them was laid the same"""
+    from kicad_parser import Via
+    from list_nets import escalation_rungs
+    if not far:
+        return []
+    least = min([via] + [r_['via_diameter'] for r_ in escalation_rungs(len(pcb.board_info.copper_layers or ()) or 4)])
+    box = [(min(p.global_x for p in ps), min(p.global_y for p in ps), max(p.global_x for p in ps), max(p.global_y for p in ps)) for ps in (pcb.footprints[r_].pads for r_ in refs)]
+    return [Via(p.global_x, p.global_y, min(via, max(least, min(p.size_x, p.size_y))), least / 2, ['F.Cu', 'B.Cu'], p.net_id)
+            for ref, fp in pcb.footprints.items() if ref not in refs for p in fp.pads
+            if f'{ref}.{p.pad_number}' in far and p.net_id and not p.drill and '*.Cu' not in p.layers and not any(a <= p.global_x <= c and b <= p.global_y <= d for a, b, c, d in box)]
+
+
 def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), prev=None, forks=None):
     """SEVERAL BUSES OFF ONE SOURCE, each to its own parts, every one on a lattice: `caps` {bus: its capture}, laid in the one search's one
     queue (one_sides.search_group). Each is read as solve_pair reads it, in its own frame; the source's lattice is theirs all. `laid`
@@ -2346,6 +2362,7 @@ def solve_group(caps, Bp, rules, layers, ban=None, start=0, laid=None, far=(), p
     pcb = copy.copy(Bp)
     pcb.segments = [s_ for s_ in pcb.segments if s_.net_id not in nets]
     pcb.vias = [v_ for v_ in pcb.vias if v_.net_id not in nets]
+    pcb.places = places_kept(pcb, far, {src, *refs}, rules['via_size'])
     mids = [tuple((min(g_) + max(g_)) / 2 for g_ in zip(*[(p_.global_x, p_.global_y) for p_ in Bp.footprints[r_].pads])) for r_ in refs]
     group = types.SimpleNamespace(
         A=None, pcb=pcb, nets=nets, refs={src, *refs}, mid=tuple(sum(v_) / len(mids) for v_ in zip(*mids)), walled={},
@@ -2398,6 +2415,7 @@ def solve_pair(cap, Bp, rules, layers, ban=None, start=0, laid=None, far=(), pre
         pcb = copy.copy(pcb)
         pcb.segments = [s_ for s_ in pcb.segments if s_.net_id not in own]
         pcb.vias = [v_ for v_ in pcb.vias if v_.net_id not in own]
+        pcb.places = places_kept(pcb, far, {st['sref'], *drefs}, rules['via_size'])
     else:
         pcb = group.pcb
     import pairs as _pairs

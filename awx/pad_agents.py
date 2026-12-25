@@ -121,7 +121,7 @@ def tracks_to_pad(a, Q, pad):
 
 
 class _Copper:
-    """what a straight track of the run's width must clear on the board as it stands: other nets' pads, tracks and vias, holes with no copper
+    """what a straight track of the run's width must clear on the board as it stands: other nets' pads, tracks and vias, the places kept for a via (lattice_ends.places_kept), holes with no copper
     (board_rules.pad_off: the bar the lanes and the router keep off their walls), and the strip of a card
     edge (net_keepouts.derive_mating_keepouts): another finger's column, and what lies past its own finger's outer end"""
 
@@ -140,7 +140,7 @@ class _Copper:
                      if p.pad_type != 'np_thru_hole' and inside(p.global_x, p.global_y, 2.0 + RE.pad_reach(p))]
         self.segs = [(s, copper_width(s) / 2) for s in pcb.segments if s.layer in cu
                      and (inside(s.start_x, s.start_y, 2.0) or inside(s.end_x, s.end_y, 2.0))]
-        self.vias = [v for v in pcb.vias if inside(v.x, v.y, 2.0)]
+        self.vias = [v for v in (*pcb.vias, *getattr(pcb, 'places', ())) if inside(v.x, v.y, 2.0)]
         self.holes = [(x, y, d / 2, self.half + self.clr + board_rules.pad_off(pcb, p, self.clr) - 1e-6)
                       for fp in pcb.footprints.values() for p in fp.pads if p.pad_type == 'np_thru_hole'
                       for x, y, d in pad_drill_circles(p) if inside(x, y, 2.0 + d / 2)]
