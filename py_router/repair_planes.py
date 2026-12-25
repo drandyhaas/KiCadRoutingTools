@@ -2019,12 +2019,14 @@ def _repair_planes_all(
                                    file_strip_segments, file_strip_vias),
                             records=(_copper_provenance,),
                             ghosts=corridor_ghosts) if live else None
-                        n0, p0 = len(ripped_net_ids), len(partial_restores)
+                        # (this tap's own list: a net ripped for an earlier
+                        # pad, and still to be joined, is its victim again)
+                        taken, p0 = [], len(partial_restores)
                         rr = _tap_pad_with_ripup(
                             pad, pad_layer, net_id, pcb_data, tap_config, config,
                             max_search_radius, via_size, via_drill, max_rip_nets,
                             plane_net_ids | barred, first_failure,
-                            ripped_net_ids, verbose,
+                            taken, verbose,
                             distant_trace_radius=distant_radius,
                             shared_via_maps=shared_maps,
                             partial_restores=(partial_restores
@@ -2033,11 +2035,11 @@ def _repair_planes_all(
                             plane_oracle=plane_oracle,
                             corridor_ghosts=corridor_ghosts,
                             write_lists=(all_new_segments, all_new_vias))
+                        ripped_net_ids.extend(n for n in taken if n not in ripped_net_ids)
                         if not live:
                             return rr
                         off = list(dict.fromkeys(
-                            ripped_net_ids[n0:]
-                            + [e[0] for e in partial_restores[p0:]]))
+                            taken + [e[0] for e in partial_restores[p0:]]))
                         if rr is None:
                             if off:
                                 was.restore()
