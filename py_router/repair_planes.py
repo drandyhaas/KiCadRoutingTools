@@ -3921,8 +3921,8 @@ def _repair_planes_all(
 
     if dry_run:
         print("\nDry run - no output file written")
-    elif total_routes > 0 or total_pads_repaired > 0 or ripped_net_ids \
-            or partial_ids or inplace_reconnected_ids:
+    elif all_new_segments or all_new_vias or file_strip_segments or file_strip_vias \
+            or ripped_net_ids or partial_ids or inplace_reconnected_ids:
         print(f"\nWriting output to {output_file}...")
         # Strip the ripped signal nets' copper from the output - they are left
         # unrouted for a subsequent route.py pass to reconnect (#141 reverted).
