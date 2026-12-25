@@ -16,7 +16,7 @@ import re
 import numpy as np
 from collections import defaultdict, namedtuple
 from typing import List, Tuple, Set, Optional, Dict, Any
-from kicad_parser import parse_kicad_pcb, Segment, Via, Pad, PCBData
+from kicad_parser import parse_kicad_pcb, pad_on_layer, Segment, Via, Pad, PCBData
 from geometry_utils import (
     point_to_segment_distance,
     closest_point_on_segment,
@@ -3169,6 +3169,9 @@ def check_pad_segment_overlap(pad: Pad, seg: Segment, clearance: float,
     # Check if segment is on a layer the pad is on
     if seg.layer not in expanded_layers:
         return False, 0.0, None
+    # A padstack's copper on that layer, as KiCad measures it: the pad's own
+    # model is the largest over its layers.
+    pad = pad_on_layer(pad, seg.layer)
 
     # Custom comb/finger pads: measure against the real copper polygon(s), not the
     # bounding box, so a track legitimately threading a finger channel is not

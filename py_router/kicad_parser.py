@@ -492,7 +492,10 @@ class Pad:
     # A KiCad 9+ PADSTACK's per-layer copper: {layer: (size_x, size_y, shape,
     # rect_rotation, roundrect_rratio)}, board frame, for each copper layer
     # whose own copper is SMALLER than `size_x`/`size_y` -- those are the max
-    # over the pad's layers, which clearance keeps (DRC-safe). A track on such
+    # over the pad's layers, which clearance keeps (DRC-safe; where that shape
+    # does not hold every layer's copper, `polygons` has the outlines of them
+    # all, set_padstack_copper). A layer of custom shape, or off the pad's
+    # centre, has its own outlines as a sixth item. A track on such
     # a layer meets only that layer's copper: a DIP pad that is a 2.54 x 1.27
     # oval on F.Cu and a 2.6416 x 1.778 custom pad on B.Cu took F.Cu tracks
     # landing on B.Cu-only copper as joined, and KiCad graded them open.
@@ -528,33 +531,76 @@ def pad_on_layer(pad, layer=None, joins=False):
     import dataclasses
     kw = {'layer_copper': None, 'join_polygons': None}
     if entry is not None:
-        sx, sy, shape, rr, rratio = entry
+        sx, sy, shape, rr, rratio, *own = entry
         kw.update(size_x=sx, size_y=sy, shape=shape, rect_rotation=rr,
-                  roundrect_rratio=rratio, polygons=None, copper_box=None)
+                  roundrect_rratio=rratio, polygons=own[0] if own else None,
+                  copper_box=None)
     if jp is not None and (entry is None or pad.shape == 'custom'):
         kw['polygons'] = jp
     return dataclasses.replace(pad, **kw)
 
 
-def padstack_layer_copper(base_size, base_shape, base_rratio, layer_geom,
-                          pad_rotation, max_size, max_shape):
-    """`Pad.layer_copper` from per-layer padstack geometry, shared by both
-    parse paths. `layer_geom` = {layer: (frame_w, frame_h, shape, rratio)} for
-    each copper layer the pad is on (pad frame, KiCad's own per-layer values);
-    an entry whose board-frame copper differs from the max model
-    (`max_size`, `max_shape`) and is not custom (a custom layer keeps the
-    max model) becomes one row."""
+def set_padstack_copper(pad, layers, pad_rotation):
+    """Give `pad` the copper of its padstack's layers, shared by both parse
+    paths. `layers` = {layer: (frame_w, frame_h, shape, rratio, centre,
+    drawn)} for each copper layer the pad is on: KiCad's own per-layer values,
+    the size in the pad's frame, the copper's centre (a layer has an offset of
+    its own), and for a custom shape `drawn` = its outlines and their box
+    (x0, y0, x1, y1), all on the board.
+
+    The pad's own model -- what clearance keeps -- is its base shape at the
+    largest size of its layers. Where a layer's copper reaches past that (a
+    custom shape longer than its anchor, a rect's corners under an oval), the
+    obstacle map and check_drc were both blind to it and tracks ran through
+    it: the model is then a custom pad's, the outlines of all its layers.
+
+    `Pad.layer_copper` gets a row for each layer whose copper differs from
+    the model."""
+    from check_drc import point_to_pad_distance     # (it imports this module)
+    x, y, own = pad.global_x, pad.global_y, {}
+    for layer, (w, h, shape, rratio, centre, drawn) in layers.items():
+        if drawn is None and w > 0 and h > 0:
+            if shape in ('circle', 'oval', 'rect', 'roundrect'):
+                r = {'rect': 0.0, 'roundrect': rratio}.get(shape, 0.5) * min(w, h)
+                one = chamfered_rect_polygon(*centre, w, h, pad_rotation, (), 0.0, r)
+            else:               # (its box, already grown to hold the copper)
+                one = chamfered_rect_polygon(*centre, pad.size_x, pad.size_y,
+                                             -pad.rect_rotation, (), 0.0, 0.0)
+            drawn = [one], _outline_box(one)
+        if drawn is not None:
+            outlines, (x0, y0, x1, y1) = drawn
+            own[layer] = outlines, (x0 - x, y0 - y, x1 - x, y1 - y)
+    if any(point_to_pad_distance(px, py, pad) > 1e-3
+           for outlines, _box in own.values() for one in outlines for px, py in one):
+        polys = []
+        for outlines, _box in own.values():
+            polys += [one for one in outlines if one not in polys]
+        x0, y0 = (min(b[k] for _o, b in own.values()) for k in (0, 1))
+        x1, y1 = (max(b[k] for _o, b in own.values()) for k in (2, 3))
+        pad.shape, pad.polygons, pad.rect_rotation = 'custom', polys, 0.0
+        pad.size_x, pad.size_y = 2 * max(-x0, x1), 2 * max(-y0, y1)
+        pad.copper_box = copper_box_if_offset(x0, y0, x1, y1)
     out = {}
-    for layer, (fw, fh, shape, rratio) in layer_geom.items():
-        if shape == 'custom' or fw <= 0 or fh <= 0:
+    for layer, (outlines, box) in own.items():
+        w, h, shape, rratio, centre, _drawn = layers[layer]
+        if shape == 'custom' or math.dist(centre, (x, y)) > 1e-6:
+            if outlines != pad.polygons:
+                out[layer] = (2 * max(-box[0], box[2]), 2 * max(-box[1], box[3]),
+                              'custom', 0.0, 0.0, outlines)
             continue
-        sx, sy, rr = _resolve_pad_rect(fw, fh, pad_rotation)
-        if (abs(sx - max_size[0]) < 1e-6 and abs(sy - max_size[1]) < 1e-6
-                and shape == max_shape):
+        sx, sy, rr = _resolve_pad_rect(w, h, pad_rotation)
+        if (abs(sx - pad.size_x) < 1e-6 and abs(sy - pad.size_y) < 1e-6
+                and shape == pad.shape):
             continue
         out[layer] = (sx, sy, shape, rr,
                       rratio if shape == 'roundrect' else 0.0)
-    return out or None
+    pad.layer_copper = out or None
+
+
+def _outline_box(poly):
+    """The box `(x0, y0, x1, y1)` of an outline."""
+    xs, ys = zip(*poly)
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def _pad_circle_n(R):
@@ -655,11 +701,12 @@ def _pcbnew_pad_texts(fp):
     return blocks
 
 
-def _padstack_layer_geom(pad_text, base_size, base_shape, base_rratio,
-                         pad_layers, board_copper):
-    """{layer: (frame_w, frame_h, shape, rratio)} from a KiCad 9 `(padstack
-    ...)` for each copper layer the pad is on (the text path's half of
-    `padstack_layer_copper`), or None without a per-layer padstack."""
+def _padstack_layers(pad_text, base_size, base_shape, base_rratio, base_offset,
+                     pad_layers, board_copper, at, pad_rotation):
+    """`set_padstack_copper`'s `layers` from a KiCad 9 `(padstack ...)`, or
+    None without a per-layer padstack. `at` is the pad's own place, its copper
+    offset (`base_offset`) not in it: a layer with an entry has the offset that
+    entry names, none if it names none, and any other layer the pad's."""
     m = re.search(r'\(padstack\b', pad_text)
     if not m:
         return None
@@ -668,27 +715,49 @@ def _padstack_layer_geom(pad_text, base_size, base_shape, base_rratio,
     mode = mm.group(1) if mm else 'normal'
     if mode not in ('front_inner_back', 'custom'):
         return None
-    per = {}
+    per = {None: (*base_size, base_shape, base_rratio, base_offset, pad_text[:m.start()])}
     for lm in re.finditer(r'\(layer\s+"([^"]+)"', blk):
         lb = blk[lm.start():find_matching_paren(blk, lm.start())]
         sm = re.search(r'\(size\s+(%s)\s+(%s)\)' % (AT_NUM, AT_NUM), lb)
         shm = re.search(r'\(shape\s+(\w+)\)', lb)
         rm = re.search(r'\(roundrect_rratio\s+([\d.]+)\)', lb)
+        om = re.search(r'\(offset\s+(%s)\s+(%s)\)' % (AT_NUM, AT_NUM), lb)
         per[lm.group(1)] = (float(sm.group(1)) if sm else base_size[0],
                             float(sm.group(2)) if sm else base_size[1],
                             shm.group(1) if shm else base_shape,
-                            float(rm.group(1)) if rm else base_rratio)
-    on = [ln for ln in board_copper if '*.Cu' in pad_layers or ln in pad_layers]
-    base = (base_size[0], base_size[1], base_shape, base_rratio)
+                            float(rm.group(1)) if rm else base_rratio,
+                            (float(om.group(1)), float(om.group(2))) if om else (0.0, 0.0),
+                            lb)
+    rad = math.radians(-pad_rotation)
+    c, s = math.cos(rad), math.sin(rad)
     out = {}
-    for ln in on:
-        if ln == 'F.Cu':
-            out[ln] = base
-        elif mode == 'front_inner_back':
-            out[ln] = per.get('B.Cu' if ln == 'B.Cu' else 'Inner', base)
-        else:
-            out[ln] = per.get(ln, base)
+    for ln in board_copper:
+        if '*.Cu' not in pad_layers and ln not in pad_layers:
+            continue
+        key = ln if mode == 'custom' or ln == 'B.Cu' else 'Inner'
+        w, h, shape, rratio, (ox, oy), text = per[None if ln == 'F.Cu' or key not in per else key]
+        centre = at[0] + ox * c - oy * s, at[1] + ox * s + oy * c
+        out[ln] = (w, h, shape, rratio, centre,
+                   _custom_layer_copper(text, (w, h), *centre, pad_rotation)
+                   if shape == 'custom' else None)
     return out
+
+
+def _custom_layer_copper(text, size, x, y, pad_rotation):
+    """The outlines, and their box, of the custom copper drawn in `text` -- a
+    pad's own block or a padstack layer's -- about its centre (x, y) on the
+    board. Its anchor alone where it has no primitive, its box where it has
+    one we cannot outline."""
+    polys = _custom_pad_global_polygons(text, x, y, pad_rotation)
+    box = _custom_pad_board_box(text, pad_rotation, *size)
+    if box is None:
+        round_ = _custom_anchor_kind(text) != 'rect'
+        w, h = (min(size),) * 2 if round_ else size
+        polys = [chamfered_rect_polygon(x, y, w, h, pad_rotation, (), 0.0,
+                                        w / 2.0 if round_ else 0.0)]
+        return polys, _outline_box(polys[0])
+    x0, y0, x1, y1 = box[0] + x, box[1] + y, box[2] + x, box[3] + y
+    return polys or [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]], (x0, y0, x1, y1)
 
 
 _VIA_BIRTH_WATCH = None
@@ -2374,6 +2443,31 @@ def _pcbnew_custom_copper_is_anchor(pad, to_mm, eps: float = 1e-4) -> bool:
         return n > 0
     except Exception:
         return False
+
+
+def _pcbnew_padstack_layers(pad, copper, shape_name, to_mm, pad_rotation):
+    """`_padstack_layers` for a live pcbnew pad: {layer: ...} over `copper` =
+    {layer id: name}, a custom layer drawn by its effective polygon."""
+    at, rad, out = pad.GetPosition(), math.radians(-pad_rotation), {}
+    c, s = math.cos(rad), math.sin(rad)
+    for layer in pad.GetLayerSet().CuStack():
+        if layer not in copper:
+            continue
+        size, off = pad.GetSize(layer), pad.GetOffset(layer)
+        shape, drawn = shape_name(pad.GetShape(layer)), None
+        if shape == 'custom':
+            b = pad.GetEffectiveShape(layer).BBox()
+            x0, y0, x1, y1 = (to_mm(v) for v in (b.GetLeft(), b.GetTop(), b.GetRight(), b.GetBottom()))
+            polys = pad.GetEffectivePolygon(layer)
+            outlines = [[(to_mm(o.CPoint(i).x), to_mm(o.CPoint(i).y)) for i in range(o.PointCount())]
+                        for o in (polys.Outline(k) for k in range(polys.OutlineCount()))]
+            drawn = ([o for o in outlines if len(o) >= 3]
+                     or [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]]), (x0, y0, x1, y1)
+        out[copper[layer]] = (to_mm(size.x), to_mm(size.y), shape,
+                              pad.GetRoundRectRadiusRatio(layer),
+                              (to_mm(at.x) + to_mm(off.x) * c - to_mm(off.y) * s,
+                               to_mm(at.y) + to_mm(off.x) * s + to_mm(off.y) * c), drawn)
+    return out
 
 
 def _pcbnew_effective_pad_polygons(pad, to_mm):
@@ -5718,7 +5812,9 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
             # Ignoring it modelled the copper up to its full offset away from
             # reality -- the router laid tracks THROUGH real pad copper and
             # check_drc graded the shorts clean (piantor).
-            offset_match = re.search(r'\(offset\s+([-\d.]+)\s+([-\d.]+)\)', pad_text)
+            # (the pad's own: a padstack's layers name theirs in its block)
+            offset_match = re.search(r'\(offset\s+([-\d.]+)\s+([-\d.]+)\)',
+                                     pad_text.partition('(padstack')[0])
             pad_offset_x = float(offset_match.group(1)) if offset_match else 0.0
             pad_offset_y = float(offset_match.group(2)) if offset_match else 0.0
 
@@ -5835,17 +5931,18 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                                  or fp_zone_connection),
                 uuid=own_uuid_from_text(pad_text),
             )
-            # Per-layer padstack copper and the custom pad's join outline
-            # (Pad.layer_copper / join_polygons); the pcbnew path builds the
-            # same through the same two helpers.
+            # The padstack's copper, layer by layer, and the custom pad's join
+            # outline (Pad.layer_copper / join_polygons); the pcbnew path
+            # builds the same through the same two helpers.
             if sizes:
-                _plg = _padstack_layer_geom(
+                _stack = _padstack_layers(
                     pad_text, (float(sizes[0][0]), float(sizes[0][1])),
-                    pad_shape, roundrect_rratio, pad_layers, board_copper)
-                if _plg:
-                    pad.layer_copper = padstack_layer_copper(
-                        None, pad_shape, roundrect_rratio, _plg, pad_rotation,
-                        (pad.size_x, pad.size_y), pad.shape)
+                    pad_shape, roundrect_rratio, (pad_offset_x, pad_offset_y),
+                    pad_layers, board_copper,
+                    local_to_global(fp_x, fp_y, fp_rotation, local_x, local_y),
+                    pad_rotation)
+                if _stack:
+                    set_padstack_copper(pad, _stack, pad_rotation)
             if pad_shape == 'custom' and _anchor_size is not None:
                 _prims = _custom_pad_circle_prims(pad_text)
                 if _prims:
@@ -10540,19 +10637,11 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             # join_polygons), from pcbnew's own per-layer values.
             try:
                 if pad.Padstack().Mode() != pcbnew.PADSTACK.MODE_NORMAL:
-                    _geom = {}
-                    for _lyr in pad.GetLayerSet().CuStack():
-                        _ln = copper_id_to_name.get(_lyr)
-                        if _ln not in _board_cu_names:
-                            continue
-                        _s = pad.GetSize(_lyr)
-                        _geom[_ln] = (to_mm(_s.x), to_mm(_s.y),
-                                      get_pad_shape_name(pad.GetShape(_lyr)),
-                                      pad.GetRoundRectRadiusRatio(_lyr))
-                    pad_obj.layer_copper = padstack_layer_copper(
-                        None, shape, roundrect_rratio, _geom, pad_rotation,
-                        (pad_obj.size_x, pad_obj.size_y), pad_obj.shape)
-            except Exception:
+                    set_padstack_copper(pad_obj, _pcbnew_padstack_layers(
+                        pad, {i: n for i, n in copper_id_to_name.items()
+                              if n in _board_cu_names},
+                        get_pad_shape_name, to_mm, pad_rotation), pad_rotation)
+            except (AttributeError, TypeError):
                 pass  # KiCad < 9: no padstack, one copper for every layer
             if shape == 'custom':
                 # pcbnew's Python bindings do not expose a custom pad's
@@ -11942,7 +12031,10 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 flc = getattr(fp, 'layer_copper', None) or {}
                 if set(blc) != set(flc) or any(
                         not (close(blc[k][0], flc[k][0]) and close(blc[k][1], flc[k][1])
-                             and blc[k][2] == flc[k][2]) for k in blc):
+                             and blc[k][2] == flc[k][2]) or blc[k][2] == 'custom' and max(
+                                 _polygon_union_excess(blc[k][5], flc[k][5])[0],
+                                 _polygon_union_excess(flc[k][5], blc[k][5])[0]) >= tolerance
+                        for k in blc):
                     diffs.append(f"Pad {ref}:{bp.pad_number} layer_copper: "
                                  f"board={blc} file={flc}")
                 bjp = getattr(bp, 'join_polygons', None)
