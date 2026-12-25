@@ -81,7 +81,9 @@ def pad_contacts(pcb, segments=None, vias=None, clearance=0.0, area=None) -> Lis
     """Every via and track in contact with the copper of a pad of another net,
     sorted by pad; `item` is the copper object. `segments` / `vias` measure a
     copper list other than the board's own (the GUI's write model). A net tie's
-    partner pad is exempt, as check_drc and KiCad exempt it. With a `clearance`
+    partner pad is exempt, as check_drc and KiCad exempt it, and for a track the
+    pad one of its own net lies on as the board is given (PCBData.overlaid_pads;
+    `forced_contacts` names those). With a `clearance`
     a row also covers copper inside it (`short` false), at the 10% margin
     check_drc takes to filter grid quantization, and `overlap_mm` is measured
     from it. `area` (#1843, `config.area_clearance`) holds copper a rule
@@ -142,7 +144,7 @@ def pad_contacts(pcb, segments=None, vias=None, clearance=0.0, area=None) -> Lis
     for s in segments:
         if not s.net_id or getattr(s, 'graphic', False):
             continue
-        exempt = pcb.net_tie_exempt_pad_ids(s.net_id)
+        exempt = pcb.net_tie_exempt_pad_ids(s.net_id) | pcb.overlaid_pads(s.net_id).keys()
         clearance = (area.segment_clearance(s, base_clearance)
                      if area is not None and base_clearance else base_clearance)
         reach = copper_width(s) / 2.0 + clearance
@@ -360,15 +362,24 @@ def forced_contacts(pcb, segments=None, vias=None) -> List[dict]:
     own part's copper covers while touching another of the part's nets -- a printed antenna's feed pad under its
     polygon -- reached by a track or a via of the pad's net. KiCad reports each (`shorting_items`, or `clearance` at
     actual 0); no copper reaches such a pad without it, and check_drc accepts it as a counted `forced-contact` row.
-    [{'pad', 'net'}], one per pad. `segments`/`vias`: the copper to read, else the board's."""
-    from check_drc import forced_pad_windows
+    [{'pad', 'net'}], one per pad. `segments`/`vias`: the copper to read, else the board's.
+
+    And those of a track with another part's pad that one of its own net lies on as the board is given
+    (PCBData.overlaid_pads): [{'pad', 'net', 'own_pad'}], accepted and counted the same way."""
+    from check_drc import check_pad_segment_overlap, forced_pad_windows
+    segs = pcb.segments if segments is None else segments
+    out, layers = [], pcb.board_info.copper_layers
+    for net_id, net in pcb.nets.items():
+        for ours, theirs in pcb.overlaid_pads(net_id).values():
+            if any(t.net_id == net_id and not getattr(t, 'graphic', False)
+                   and check_pad_segment_overlap(theirs, t, 0.0, layers, 0.0)[0] for t in segs):
+                out.append({'pad': f'{theirs.component_ref}.{theirs.pad_number}', 'net': net.name,
+                            'own_pad': f'{ours[0].component_ref}.{ours[0].pad_number}'})
     wins = [w for ws in forced_pad_windows(pcb).values() for w in ws]
     if not wins:
-        return []
+        return out
     from shapely.geometry import LineString, Point
-    segs = pcb.segments if segments is None else segments
     vs = pcb.vias if vias is None else vias
-    out = []
     for w in wins:
         hit = any(not getattr(t, 'graphic', False) and t.net_id == w.net_id
                   and LineString([(t.start_x, t.start_y), (t.end_x, t.end_y)]).buffer(
@@ -389,10 +400,18 @@ def audit_forced(pcb, segments=None, vias=None) -> List[dict]:
     except Exception as exc:                                    # noqa: BLE001
         print(f"  WARNING: forced-contact disclosure skipped ({type(exc).__name__}: {exc})")
         return []
-    if rows:
-        print(f"\n  FORCED BY THE FOOTPRINT on the board this run ships: {len(rows)} pad(s) reached through part "
+    laid = [r for r in rows if 'own_pad' in r]
+    if laid:
+        print(f"\n  TWO PARTS' PADS ON EACH OTHER on the board this run ships: {len(laid)} pad(s) crossed by a track "
+              f"of the net whose own pad lies on them as the board is given -- "
+              + ', '.join(f"{r['pad']} under {r['own_pad']} [{r['net']}]" for r in laid)
+              + ". KiCad reports each (shorting_items, or clearance at actual 0), check_drc accepts and counts it "
+                "(forced-contact)")
+    drawn = [r for r in rows if 'own_pad' not in r]
+    if drawn:
+        print(f"\n  FORCED BY THE FOOTPRINT on the board this run ships: {len(drawn)} pad(s) reached through part "
               f"copper that covers them and touches another of the part's nets -- "
-              + ', '.join(f"{r['pad']} [{r['net']}]" for r in rows)
+              + ', '.join(f"{r['pad']} [{r['net']}]" for r in drawn)
               + ". No copper reaches such a pad without touching it; KiCad reports each (shorting_items, or "
                 "clearance at actual 0), check_drc accepts and counts it (forced-contact)")
     return rows

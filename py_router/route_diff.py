@@ -2227,10 +2227,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if progress_callback:
         progress_callback(0, 0, "Building diff-pair obstacle map...")
     dp_base_start = time.time()
-    diff_pair_base_obstacles = build_base_obstacle_map(pcb_data, config, all_net_ids_to_route,
-                                                       diff_pair_extra_clearance,
-                                                       net_clearances=net_clearances,
-                                                       progress_callback=progress_callback)
+    # (The lift records on the board stay those of `base_obstacles`, here and
+    # for each centreline map below: a single net of this step -- a member that
+    # did not couple, a casualty -- is routed on that map, and the rows of one
+    # stamped wider would take other copper's cells off it.)
+    from routing_context import _run_lift_records_kept
+    with _run_lift_records_kept(pcb_data):
+        diff_pair_base_obstacles = build_base_obstacle_map(
+            pcb_data, config, all_net_ids_to_route, diff_pair_extra_clearance,
+            net_clearances=net_clearances, progress_callback=progress_callback)
     dp_base_elapsed = time.time() - dp_base_start
     print(f"Diff pair obstacle map built in {dp_base_elapsed:.2f}s")
     if debug_memory:
@@ -2293,10 +2298,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                         progress_callback(
                             0, 0, f"Building diff-pair obstacle map "
                                   f"(width {geom[0]} / gap {geom[1]})...")
-                    diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
-                        pcb_data, replace(config, track_width=geom[0], diff_pair_gap=geom[1]),
-                        all_net_ids_to_route, _ec, net_clearances=net_clearances,
-                        progress_callback=progress_callback)
+                    with _run_lift_records_kept(pcb_data):
+                        diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
+                            pcb_data, replace(config, track_width=geom[0], diff_pair_gap=geom[1]),
+                            all_net_ids_to_route, _ec, net_clearances=net_clearances,
+                            progress_callback=progress_callback)
             if len(set(pair_diff_geom.values())) > 1:
                 print(f"  #435: {len(diff_pair_base_obstacles_by_geom)} distinct diff-pair "
                       f"geometries across {len(pair_diff_geom)} pair(s).")
@@ -2362,9 +2368,10 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             """#1742: the base centreline map of a pair narrowed to fit, built
             as its geometry's map is -- stamped at the narrowed widths, with
             the same connector regions blocked."""
-            dp_map = build_base_obstacle_map(
-                pcb_data, narrow_config, all_net_ids_to_route,
-                _cec1729(narrow_config), net_clearances=net_clearances)
+            with _run_lift_records_kept(pcb_data):
+                dp_map = build_base_obstacle_map(
+                    pcb_data, narrow_config, all_net_ids_to_route,
+                    _cec1729(narrow_config), net_clearances=net_clearances)
             _block_connector_regions(only_geom=geom, dp_map=dp_map)
             return dp_map
 

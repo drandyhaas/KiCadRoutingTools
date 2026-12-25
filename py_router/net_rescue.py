@@ -790,6 +790,7 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
     another board object -- or another rung's, at a different via size -- would
     answer for the wrong map on a cache hit.)"""
     from collections import OrderedDict
+    from obstacle_cache import open_overlaid_cells, overlaid_cells
     from obstacle_map import build_base_obstacle_map
 
     cache = getattr(parent_pcb, '_rescue_map_cache', None)
@@ -810,7 +811,8 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
                                                net_clearances=net_clearances)
         entry = (pristine,
                  (getattr(board, '_graphic_own_pad_lift', None) or {}).get(net_id),
-                 (getattr(board, '_graphic_own_pad_via_lift', None) or {}).get(net_id))
+                 (getattr(board, '_graphic_own_pad_via_lift', None) or {}).get(net_id),
+                 overlaid_cells(pristine, board, net_id, cfg, {}))
         # Stale-epoch entries can never hit again; drop them first, then LRU.
         for k in [k for k in cache if k[2] != epoch]:
             del cache[k]
@@ -819,13 +821,14 @@ def _pristine_rescue_map(board, parent_pcb, cfg, net_id, net_clearances,
             cache.popitem(last=False)
     else:
         cache.move_to_end(key)
-    pristine, _op_cells, _op_vias = entry
+    pristine, _op_cells, _op_vias, _on_pads = entry
     obstacles = pristine.clone_fresh()
     # No restore: the clone is this attempt's own map and is discarded with it.
     if _op_cells is not None and len(_op_cells):
         obstacles.remove_blocked_cell_spans_batch(_op_cells)
     if _op_vias is not None and len(_op_vias):
         obstacles.remove_blocked_via_spans_batch(_op_vias)
+    open_overlaid_cells(obstacles, _on_pads)
     return obstacles
 
 
