@@ -3094,7 +3094,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    them has to change layer at every net that lies across its way; one left open
    mostly lacks the way another took, and could have it only if several moved at
    once. Planned, every net has a way beside all the others' before the first is
-   laid, each found again while it stands on another's ground.
+   laid: the supplies' first, at their width, then the signals' round them, each
+   found again while it stands on another's ground.
 
    The grounds and every supply are power nets, each asked the widest width the
    board asks of it (a recorded

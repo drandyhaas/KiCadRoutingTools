@@ -88,11 +88,18 @@ them out, and what does not any more:
   standing): the legs on shared ground are taken up and found again from the rest of the tree. A leg is asked for the
   MAX_PADS - 1 pieces nearest the tree, the next ones only where those have no way: asked for all sixty, its window was
   the whole net's box. And a tree whose first piece is walled in begins on the next.
-- A WIDTH OF ITS OWN (--power-nets-widths). It is found at the run's track, so that it has a way wherever a track has
+- A WIDTH OF ITS OWN (--power-nets-widths; the ties of a poured net too). It is found at the run's track, so that it has a
+  way wherever a track has
   one; a step where its width has no room -- nearer the walls, a planned net's copper or another route than that width
   keeps -- costs NECK more; and it is DRAWN at its width where it fits beside all the plan lays and narrower, down to the
   run's track, where not (draw_wide: rail_widths.widen_rails, the finishing step's own rule). Drawn at its width
   wherever it ran, one such net stood in 20 clearance violations.
+- ...AND ITS ROOM IS HELD (room_of): the cells nearer its line than its width keeps, and the places of vias there, are as
+  much dearer to every other net. Nothing told the others: they were laid a pitch from a supply's line, and over a
+  corpus the supplies lost their width on two thirds more of their length than net by net. A designer draws the supplies
+  first, and wide: so the trees among them are found before any other net, as if alone, and hold their room until their
+  turn, when the legs that something stands on are found again; and at the end who still stands in such a room, and each
+  supply something stands beside, is asked once more for ground no other holds (make_room).
 - IT CAN BE KEPT IN PART, SO IT GIVES WAY FIRST (yields). A signal's leg lost is a signal lost; a tree's is one pad for the
   search. So a yielding net is not in the rounds: it is placed when no signal and no supply pad waits, its ground costs the
   others a fifth of a signal's, and it gives up only the legs another stands on. On equal terms one leg of a memory's
@@ -192,8 +199,12 @@ CUT_PASSES = 4         # the most passes that give a via to the supply pads the 
 WALL = 1.0e6           # another route's ground, priced for a search asked for a way that keeps off every route
 KIN = 0.1              # a step on the copper of its own net's other tap costs a supply pad's way so much of a step
 SMALL = 1.0            # a via at a place the run's own via does not fit costs so much of a via more
-NECK = 1.0             # a step where a net of its own width has no room for it costs so much of a step more: a way that
-                       # is wide is worth one twice as long that is not
+NECK = 3.0             # a step where a net of a width of its own has no room for it costs so much of a step more, and so does
+                       # any other net's step in the room such a net's route has (its via there as much as the stretch
+                       # that loses its width by it): a tight spot of a third of a millimetre is drawn narrow a
+                       # millimetre either side of it (rail_widths: no wide island), so a way round it is worth more than
+                       # the spot is long. At 1 half as much again stayed narrow; at 8 more than at 3: so much of the
+                       # ground is dear that the ways go where they can
 WIN_MM = 5.0           # (mm) a search's window: the box of its targets and of the net's copper within this of the
                        # nearest to them, this much wider each side...
 WIN_SPAN = 0.5         # ...or this share of the box's longer side, the larger -- and one more of it for each two
@@ -878,18 +889,49 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # copper or another route than its width keeps -- a step of its search is dearer (NECK): `tight` {a width: (the cells
     # the board's walls make so, each planned net's own copper's, how far a route's ground reaches past its own: a mask)}
     tight, wide = {}, {}
-    for nid in sorted(want):
+    for nid in sorted(want | tapn):
         w_ = max((config.get_net_track_width(nid, L) for L in layers), default=track) if nid in config.power_net_widths else track
         if w_ > track + 1e-9 and nid in pcb.nets:
             wide[nid] = w_ = round(w_, 6)
             if w_ not in tight:
                 from scipy import ndimage
-                r_ = (w_ - track) / 2.0 / h
+                # (how many cells more its reach has than the run's track's: rows of cells along an axis, and along a diagonal.
+                # The difference of the two in millimetres is less than a cell at many a track and grid, and so was none)
+                rows = lambda u: (math.ceil(((w_ + track) / 2.0 + clearance) / u - 1e-9)                # noqa: E731
+                                  - math.ceil((track + clearance) / u - 1e-9)) * u / h
+                r_ = max(rows(h), rows(h / SQ2))
                 near_ = np.stack([ndimage.distance_transform_edt(~blk[li]) <= r_ + 1e-9 for li in range(nL)])
                 k_ = int(math.ceil(r_))
                 d_ = np.arange(-k_, k_ + 1)
                 tight[w_] = (near_, _paint(pcb, want | tapn, layers, w_, clearance, h, I0, J0, W, H, rg=RG),
                              (d_[:, None] ** 2 + d_[None, :] ** 2 <= r_ * r_ + 1e-9)[None])
+    # ...AND ITS ROOM IS GROUND TOO (`room`): where such a route lies, the cells nearer it than its width keeps, and the
+    # places of vias, are dearer to every other net by as much, so that what is laid beside it stands off by its width where
+    # that costs little
+    ROOM_A, VROOM_A = (np.zeros(k_, dtype=np.int32) if wide and fast is not None else None for k_ in (nL * N, N))
+    ring_of = lambda r_: np.asarray([(di, dj) for k_ in (int(r_ / h) + 1,) for di in range(-k_, k_ + 1)           # noqa: E731
+                                     for dj in range(-k_, k_ + 1) if math.hypot(di, dj) * h < r_ - 1e-9], dtype=np.int64)
+    rings = {w_: (ring_of((w_ + track) / 2.0 + clearance), ring_of((w_ + via) / 2.0 + clearance)) for w_ in tight}
+    VIA_NECK = {w_: NECK * (w_ + via + 2.0 * clearance) / via_mm for w_ in tight}
+
+    def room_of(s, path):
+        """the room the way `path` of the wide net of `s` takes at its width: (its cells, the places of vias in it) -- none round
+        its own vias, which have theirs"""
+        P = np.asarray([u for leg in _legs(path) for k, u in enumerate(leg)
+                        if not any(0 <= m < len(leg) and leg[m] != u and (leg[m] - u) % N == 0 for m in (k - 1, k + 1))], dtype=np.int64)
+        li, j, i = P // N, P % N // W, P % W
+        out = []
+        for ring_, layered in zip(rings[wide[s['nid']]], (True, False)):
+            J, I_ = (j[:, None] + ring_[None, :, 1]).reshape(-1), (i[:, None] + ring_[None, :, 0]).reshape(-1)
+            ok = (J >= 0) & (J < H) & (I_ >= 0) & (I_ < W)
+            hit = np.zeros(nL * N if layered else N, dtype=bool)
+            hit[((np.repeat(li, len(ring_)) * N if layered else 0) + J * W + I_)[ok]] = True
+            out.append(np.flatnonzero(hit))
+        return out
+
+    def hold_room(room, sign):
+        ROOM_A[room[0]] += sign
+        VROOM_A[room[1]] += sign
     # THE FAB FLOOR'S VIA (`small`: its diameter, and the base map made with it): its places, for the nets and the supply
     # pads that have no way with the run's (search); a net's own SMD pads are open to it
     small_at = {}                                 # {a net's id: the places of its vias where only the small one fits}
@@ -1115,7 +1157,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             kin[s['nid']].append(s)
         s.pop('at', None)
         s['mine'] = set(srcpt)                    # (the cells of the copper the net has: no route's to dispute)
-        s['path'], s['stamp'], s['full'] = None, set(), False
+        s['path'], s['stamp'], s['room'], s['full'] = None, set(), None, False
         if s.get('tap'):
             # A SUPPLY PAD'S VIA: from the piece to any place within TAP_REACH of a pad of it on a layer its net
             # pours on (where the pour is the net's), or to a via the net has within the reach
@@ -1559,10 +1601,24 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             way = search_leg_wide(nid, pf, src, tgt, txy, win)
             picked.update(i_ for i_ in (own_vias(way) if way else ()) if VOWN_LIST[i_] not in (0, nid))
             return way
+        at = np.s_[win[1]:win[3] + 1, win[0]:win[2] + 1]
+        V2 = VHIST_A.reshape(H, W)
+        room_ = VROOM_A is not None and VROOM_A.reshape(H, W)[at] > 0
+        if room_ is not False and room_.any():
+            # (a via in another net's room is dearer: NECK)
+            had = V2[at].copy()
+            V2[at] += room_ * max(VIA_NECK.values())
+            try:
+                return search_leg_sized(nid, pf, src, tgt, txy, win, at, V2)
+            finally:
+                V2[at] = had
+        return search_leg_sized(nid, pf, src, tgt, txy, win, at, V2)
+
+    def search_leg_sized(nid, pf, src, tgt, txy, win, at, V2):
+        nonlocal VUSE_AT
         if VOWN_A is not VOWN_SA:
             return search_leg_wide(nid, pf, src, tgt, txy, win)
-        at = np.s_[win[1]:win[3] + 1, win[0]:win[2] + 1]
-        V2, big = VHIST_A.reshape(H, W), VOWN_RUN.reshape(H, W)[at]
+        big = VOWN_RUN.reshape(H, W)[at]
         was = V2[at].copy()
         run_ = np.where((big == 0) | (big == nid), (1.0 + was) * (1.0 + pf * VUSE_A.reshape(H, W)[at]), INF)
         less = (1.0 + was + SMALL) * (1.0 + pf * VUSE_SA.reshape(H, W)[at])
@@ -1579,17 +1635,22 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         return way
 
     def search_leg_wide(nid, pf, src, tgt, txy, win):
-        """search_leg_at, on the prices of the net's own width where it has one (NECK)"""
-        if nid not in wide or fast is None:
+        """search_leg_at, a step dearer (NECK) where a net of a width of its own has no room for it, and to every net in the
+        room another such net's route has"""
+        if ROOM_A is None:
             return search_leg_at(nid, pf, src, tgt, txy, win)
-        from scipy import ndimage
-        near_, theirs, disc = tight[wide[nid]]
         at = np.s_[:, win[1]:win[3] + 1, win[0]:win[2] + 1]
+        dear = ROOM_A.reshape(nL, H, W)[at] > 0
+        if nid in wide:
+            from scipy import ndimage
+            near_, theirs, disc = tight[wide[nid]]
+            own_ = theirs[at]
+            dear = near_[at] | ((own_ != 0) & (own_ != nid)) | ndimage.binary_dilation(dear | (USE_A.reshape(nL, H, W)[at] > 0), disc)
+        elif not dear.any():
+            return search_leg_at(nid, pf, src, tgt, txy, win)
         H3 = HIST_A.reshape(nL, H, W)
         was = H3[at].copy()
-        own_ = theirs[at]
-        H3[at] += NECK * (near_[at] | ((own_ != 0) & (own_ != nid))
-                          | ndimage.binary_dilation(USE_A.reshape(nL, H, W)[at] > 0, disc))
+        H3[at] += NECK * dear
         try:
             return search_leg_at(nid, pf, src, tgt, txy, win)
         finally:
@@ -1760,8 +1821,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             s['vstamp_s'] = _within(vst_s, vst_x, N)
             s['tn_s'] = _within(tn_s, tn_x, N)
             s['vat'] = vat
+            s['room'] = room_of(s, s['path']) if ROOM_A is not None and s['nid'] in wide else None
             c_ = np.asarray([u for u in s['path'] if u is not None], dtype=np.int64) % N
             s['box'] = (int((c_ % W).min()), int((c_ // W).min()), int((c_ % W).max()), int((c_ // W).max()))
+        if s.get('room') is not None:
+            hold_room(s['room'], sign)
         for u in s['stamp']:
             REACH[u] += sign
         for u in s.get('core', ()):
@@ -2001,6 +2065,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             out.discard(id(s))
             n, turns[id(s)] = n + 1, turns[id(s)] + 1
             s['placed'], s['contested'] = s.get('placed', 0) + 1, s.get('contested', 0) + 1
+            if s.get('first'):
+                hold_room(s['room'], -1)
+                s['path'] = s.pop('first')
+                stamp(s, +1)
+                take_up(s)
             if not ask(s, PLACE):
                 continue
             on = shared(s)
@@ -2037,6 +2106,56 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         log(f'  plan placed: {first} waited, {n} placings, {sum(bool(s.get("waits")) for s in left)} left '
             f'{[s["name"] for s in left if s.get("waits")][:12]}, {time.time() - t0:.1f} s')
         rep['placed'] = tuple(a + b for a, b in zip(rep.get('placed', (0, 0)), (first, n)))
+
+    def dear_at(nid, P):
+        """of the cells `P`, where a step of the net costs NECK more (search_leg_wide), its own route lifted"""
+        out = ROOM_A[P] > 0
+        if nid in wide:
+            near_, theirs, disc = tight[wide[nid]]
+            li, j, i = P // N, P % N // W, P % W
+            own_, k_ = theirs[li, j, i], disc.shape[1] // 2
+            dj, di = np.nonzero(disc[0])
+            at = li[:, None], np.clip(j[:, None] + dj - k_, 0, H - 1), np.clip(i[:, None] + di - k_, 0, W - 1)
+            out |= near_[li, j, i] | ((own_ != 0) & (own_ != nid)) | ((USE_A.reshape(nL, H, W)[at] > 0) |
+                                                                     (ROOM_A.reshape(nL, H, W)[at] > 0)).any(axis=1)
+        return out
+
+    def price_of(nid, path):
+        """what the way costs its net on ground no other route holds, NECK in it"""
+        c = 0.0
+        for leg in _legs(path):
+            P = np.asarray(leg, dtype=np.int64)
+            d, to = np.abs(np.diff(P)), P[1:]
+            at_via = d % N == 0
+            c += (via_mm * cmin * (1.0 + max(VIA_NECK.values()) * (VROOM_A[to[at_via] % N] > 0))).sum()
+            to, d = to[~at_via], d[~at_via]
+            c += (np.where((d == 1) | (d == W), h, h * SQ2) * np.asarray(LC)[to // N] * (1.0 + NECK * dear_at(nid, to))).sum()
+        return float(c)
+
+    def make_room():
+        """WHO STANDS IN A WIDE NET'S ROOM IS ASKED ONCE MORE, then each wide net something stands beside: a route is found
+        before the wide one next to it is, or beside where that one was first. The legs with no dear step stand, the rest is
+        found again on ground no other route holds, and taken where the whole costs less"""
+        moved = []
+        for of_width in (False, True):
+            for s in starts:
+                if not s['path'] or not s['full'] or (s['nid'] in wide) != of_width or shared(s):
+                    continue
+                stamp(s, -1)
+                was = s['path'], s['full'], s.get('tiny')
+                hold = [leg for leg in _legs(s['path']) if not dear_at(s['nid'], np.asarray(leg, dtype=np.int64)).any()
+                        and not any(VROOM_A[i] > 0 for i in own_vias(leg))]
+                if len(hold) < len(_legs(s['path'])):
+                    s['path'] = search(s, WALL, hold=hold)
+                    if s['path'] and s['full'] and price_of(s['nid'], s['path']) < price_of(s['nid'], was[0]) - 1e-6:
+                        stamp(s, +1)
+                        if not shared(s):
+                            moved.append(s['name'])
+                            continue
+                        stamp(s, -1)
+                    s['path'], s['full'], s['tiny'] = was
+                stamp(s, +1)
+        log(f'  plan: {len(moved)} route(s) moved for a supply\'s room, {time.time() - t0:.1f} s')
 
     def legs_of(s, path):
         """a route's legs as ways on the router's grid, each with the points of the net's copper it begins at and
@@ -2265,8 +2384,18 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     if fast is not None and not soft and rounds > 1:
         # (a tree gives way to every other route: it is not in the rounds, and waits for its turn from the start)
         trees = [s for s in starts if yields(s)]
-        negotiate([s for s in starts if not yields(s)])
+        # (...BUT A SUPPLY'S IS FOUND BEFORE ANY OTHER, as if alone, and holds its room from then on: at its turn the legs
+        # that still have it stand, and the rest is found again)
+        for s in trees if ROOM_A is not None else ():
+            if s['nid'] in wide:
+                s['first'] = search(s, 0.0)
+                if s['first']:
+                    s['room'] = room_of(s, s['first'])
+                    hold_room(s['room'], +1)
+        negotiate(sorted((s for s in starts if not yields(s)), key=lambda s: s['nid'] not in wide))
         place(trees)
+        if ROOM_A is not None:
+            make_room()
     else:
         negotiate(starts)
     # THE PADS THE ROUTES CUT OFF THEIR POUR (`cut`, the text at the taps): the routes as they stand judged, a pass

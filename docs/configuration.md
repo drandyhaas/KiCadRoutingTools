@@ -1167,8 +1167,11 @@ What is planned:
   a pour (its pads are planned, below), a net with a clearance of its own above the run's, a
   net held to a width along its whole route (an impedance's, or a `.kicad_dru` minimum above the run's track), a net a
   `.kicad_dru` rule keeps off a layer, and a net a keep-away rule prices. Those are the search's.
-- A power net, and the ties of a net with a pour, at the run's track, ground too narrow for its width costing it one step
-  more a step, and drawn at its width where that fits, narrower down to the run's track where not.
+- A power net, and the ties of a net with a pour, at the run's track, ground too narrow for its width costing it three
+  steps more a step, and drawn at its width where that fits, narrower down to the run's track where not. The room its width
+  needs is held for it: a step of another net in it, or a via, costs that net as much more. The supplies' trees are found
+  first, as if alone; at their turn the legs that another route stands on are found again. At the end each route in a
+  supply's room, and each supply with a route beside it, is asked once more for free ground.
 - A net or a supply pad with no way at the run's via is asked again with the smallest via the fab tier allows
   (`--fab-tier`, `--escalation`). A route that is placed takes at each via the cheaper of the two, the small one costing
   two of the run's, and each via keeps the room of its own size.
