@@ -1287,6 +1287,14 @@ cuts), which the lay after it reads. A group has one round.
   ball's via, or hang on its own net's lane. A ball let out flat, on its own
   layer, into a pocket the lanes close takes a via instead
   (`one_sides.shut_outside`).
+- **Every track runs in the eight directions** (`py_router/eight_ways.py`),
+  also where no lattice leads it: from a pad of another part to its via, from
+  a ball to its net's next pad close by, from one part's lattice over to the
+  next, from a pair's pads to where the router takes over. Such a way is one
+  diagonal run and one straight one. A pad has either order as a way of its
+  own; each is asked what it stands in, and stands in everybody's way, as it
+  is drawn. Where neither is clear there is no way: nothing is laid at the
+  angle two points happen to stand at (`tests/test_622_eight_ways.py`).
 - **Four orders at once**, each in a process of its own, a fifth only where
   none of the four lays everybody (`lattice_group._measure_starts`); the
   sight lines are read once for all of them. The state worth the most is laid:
@@ -1296,6 +1304,9 @@ cuts), which the lay after it reads. A group has one round.
 
 **The field, and what it teaches**
 
+- **A track a hair off the via beside it** runs straight, the hair a jog in
+  the middle of the lattice's step, and so do a pair's two legs drawn nearer
+  each other than the lattice has them.
 - **An independent reading.** The state is written back to the arrays and
   audited there (`lattice_ends.settle`, `audit`), and the drawn copper is
   read back (`read_back`): a ball the drawing cuts off is named, whatever the

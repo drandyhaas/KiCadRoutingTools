@@ -566,7 +566,7 @@ class Through:
     point of its near face (`into` [i], with the place `at` [i] in the bus's order and `run` {layer: [a, i]} what the way there from each
     edge point of the source costs), out at one of its far face (`out` [o]) and on to an end of the part behind (`link` {layer: [o, b]}).
     A lane so is a party there as at its own ends: its copper stands in the way of that part's pins and lanes and theirs in its. All of it
-    is laid: for the lanes' route the lane ends where it goes in, at the near face. `line(o, b)` the points in mm between the two
+    is laid: for the lanes' route the lane ends where it goes in, at the near face. `line(o, b, layer)` the points in mm between the two
     parts, `sides` [(side, bars, X, Y)] where they have a shadow (Goal.casts)"""
 
     def __init__(self, side, into, at, run, out, link, line=None, sides=(), passing=None):
@@ -591,7 +591,7 @@ class Through:
             return []
 
         def ask():
-            xy = self.line(o, b)
+            xy = self.line(o, b, L)
             got = [(S2, S2.cast(S2, bars, X2, Y2, xy, [L] * len(xy), None, 0.1, True)) for S2, bars, X2, Y2 in self.sides]
             return [(S2, sh) for S2, sh in got if len(sh[0]) or len(sh[1])]
         return self._cast((L, o, b), ask)
@@ -1049,7 +1049,7 @@ class Search(Parties, Pairs, Buses):
             passes = lambda sh, at, line=None: self.beside(sh, [], k, at, line) + (self.meeting(k, line) if line is not None and self.several else 0.0)          # noqa: E731
             ch = g.choose(L_, got[0][4], got[1][4], st, under, passes, least=self.at_least(k))
             way = g.choose_under(L_, got[0][4], got[1][4], st, self.maps,
-                                 lambda t, L, o, b: self.beside(t.casts(L, o, b), [(L, np.array(t.line(o, b), float), None, t.sides[0][1])] if t.sides else [], k),
+                                 lambda t, L, o, b: self.beside(t.casts(L, o, b), [(L, np.array(t.line(o, b, L), float), None, t.sides[0][1])] if t.sides else [], k),
                                  SHUT if ch is None else ch[0], passes) if g.thru else None
             if ch is None and way is None:
                 return None
@@ -1197,7 +1197,7 @@ class Search(Parties, Pairs, Buses):
             if w[5]['thru'] is None or w[5]['thru'][0].line is None:
                 return []
             t, _pts, _i, o = w[5]['thru']
-            return [(w[1][1], np.array(t.line(o, w[4][1]), float), None, t.sides[0][1])] if t.sides else []
+            return [(w[1][1], np.array(t.line(o, w[4][1], w[1][1]), float), None, t.sides[0][1])] if t.sides else []
         g = getattr(a, 'goal', None)
         if g is None or not g.sides or w[5] is None and (w[2] is None or g.end is None):
             return []
@@ -1825,6 +1825,11 @@ class Search(Parties, Pairs, Buses):
                 self.log(f'  ONE SEARCH: no way but {what}: {none}', flush=True)
 
     # ---- laid again where something has changed
+    def track_of(self, k, w):
+        """what of a pad's list says which track way w of pad k is: the place, the pad it is tied to, its end, where it turns"""
+        v = self.others[k].ways[w[6]]
+        return *v[2:5], *v[6:]
+
     def handed_on(self):
         """every party's way and count, and what the places cost in the end, as bytes: for a search of the same parties made later or elsewhere (go_on)"""
         import io
@@ -1835,7 +1840,7 @@ class Search(Parties, Pairs, Buses):
         class P(pickle.Pickler):
             def persistent_id(self, o):
                 return names.get(id(o))
-        entry = {k: self.others[k].ways[w[6]][2:5] for k, w in self.way.items() if w is not None and isinstance(self.others.get(k), Pad)}
+        entry = {k: self.track_of(k, w) for k, w in self.way.items() if w is not None and isinstance(self.others.get(k), Pad)}
         out = io.BytesIO()
         P(out).dump((self.way, entry, self.p, {s.name: (s.Ht, s.Hv) for s in self.sides}))
         return out.getvalue()
@@ -1861,7 +1866,7 @@ class Search(Parties, Pairs, Buses):
                            for (s, _st, _m), (_pts, v) in zip(L.ends, ends))
             a = self.others[k]
             if isinstance(a, Pad):
-                if w[6] >= len(a.ways) or a.ways[w[6]][2:5] != entry[k]:
+                if w[6] >= len(a.ways) or self.track_of(k, w) != entry[k]:
                     return False
                 s = a.ways[w[6]][1]
                 return w[2] is None or s is None or bool(s.place(a.net)[w[2]])

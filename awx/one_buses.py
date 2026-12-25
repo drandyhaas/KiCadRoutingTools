@@ -60,7 +60,7 @@ class Buses:
         first = t.passing.way(w[1][0], a, i, mid is not None and mid[1])
         s = t.side
         on = np.array([s.xy(c) for _r, c in inside], float).reshape(-1, 2)
-        return [(w[1][0], np.concatenate([x for x in (first, on, np.asarray(t.line(o, b), float) if t.line is not None else None) if x is not None and len(x)]))]
+        return [(w[1][0], np.concatenate([x for x in (first, on, np.asarray(t.line(o, b, w[1][1]), float) if t.line is not None else None) if x is not None and len(x)]))]
 
     def from_inside(self, k, w):
         """between -- of a party gone to a pad close by with its last steps out of its part in front, those on that layer"""

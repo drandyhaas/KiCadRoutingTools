@@ -2,7 +2,7 @@
 on from a via are offered as things stand, and what copper of its own net means to each.
 
 A ball or a pin (one_search.Agent): a via on a place beside it, a tie to a neighbour, a way on its own layer to a via, to copper of its net that
-stands, or to a pad close by (one_search.Goal). A pad of another part (`Pad`) stands on no point of a lattice: a straight track takes it to a
+stands, or to a pad close by (one_search.Goal). A pad of another part (`Pad`) stands on no point of a lattice: a track of one diagonal run and one straight one takes it to a
 via, to another pad of its net or to a barrel. And where a via is not the end -- its net has no pour, or none where the via stands -- its way
 on (`On`). Who ends on another's copper hangs on it, and is put off with it. Python and numpy alone."""
 import collections
@@ -33,32 +33,47 @@ def seg_near(a, b, c, d, bar):
 
 class Pad:
     """A PAD OF ANOTHER PART in the area of one or more sides, on no point of theirs: `ways` [(price of its track, side, the place its via stands on, the pad it is
-    tied to, (x, y) it runs to, the parties that would stand there too)] -- a straight track on its own layer from `at` to a via of its net on a
-    side's point (side, c), to another pad of its net, or to a barrel (neither). `cast`: on what its track has a shadow, [(side, bars, X, Y)].
+    tied to, (x, y) it runs to, the parties that would stand there too[, where it turns; None, or left out: straight there])] -- a track on its own layer from `at` to a via of its
+    net on a side's point (side, c), to another pad of its net, or to a barrel (neither), by one diagonal run and one straight one: each order that is clear a way of
+    its own, one behind the other (`shapes`). `cast`: on what its track has a shadow, [(side, bars, X, Y)].
     A via of a net no pour joins is not the end: `On`. The cheapest track first.
-    `near`: how many of its ways cost no more than a via over its cheapest -- what it has to choose from as long as nobody is in its way.
-    OR IT WALKS: `on` {side: ([c] what a straight track to that point beside it costs, SHUT where none; [c] what a via of its net there has still to go to its
-    pour, SHUT where none may stand; [c] the straight line's price: no way there costs less)}: from such a point along the lattice, on its own layer, to a via's place (Parties.walk). A straight track is all a pad has
-    where something stands across its way on every side but one. Those first pieces stand behind its straight ways in `ways`, from `straight` on"""
+    `near`: to how many places its ways cost no more than a via over its cheapest -- what it has to choose from as long as nobody is in its way.
+    OR IT WALKS: `on` {side: ([c] what a track to that point beside it costs, SHUT where none; [c] what a via of its net there has still to go to its
+    pour, SHUT where none may stand; [c] the straight line's price: no way there costs less; {c: [where each such track turns]})}: from such a point along the lattice, on its own
+    layer, to a via's place (Parties.walk). One such track is all a pad has
+    where something stands across its way on every side but one. Those first pieces stand behind its ways at one go in `ways`, from `straight` on"""
     __slots__ = ('key', 'net', 'ways', 'layer', 'at', 'cast', 'step', 'depth', 'num', 'H', 'memo', 'near', 'straight', 'on', 'piece_at')
 
     def __init__(self, key, net, ways, layer, at, cast, step, depth=98.0, on=None):
-        self.near = sum(w[0] <= ways[0][0] + 1.0 for w in ways) if ways else 1         # (prices are in vias)
+        self.near = len({(w[1], w[2], w[3], w[4]) for w in ways if w[0] <= ways[0][0] + 1.0}) if ways else 1         # (prices are in vias)
         self.straight, self.on, self.piece_at = len(ways), on or {}, {}
-        for s, (near, _left, _far) in self.on.items():
+        ways = list(ways)
+        for s, (near, _left, _far, *turns) in self.on.items():
             for c in np.flatnonzero(near < NONE).tolist():
                 self.piece_at[s, c] = len(ways)
-                ways = ways + [(float(near[c]), s, c, None, s.xy(c), ())]
+                ways += [(float(near[c]), s, c, None, s.xy(c), (), v) for v in (turns[0][c] if turns else (None,))]
         self.key, self.net, self.ways, self.layer, self.at, self.cast, self.step, self.depth = key, net, ways, layer, at, cast, step, depth
         self.num, self.H, self.memo = 0, np.zeros(len(ways)), {}
+
+    def track(self, i):
+        """[(x, y)] the track of its way i: from its middle by where it turns to its end"""
+        w = self.ways[i]
+        return [self.at, *((w[6],) if len(w) > 6 and w[6] is not None else ()), w[4]]
+
+    def shapes(self, i):
+        """its way i and the one behind it where that is the same track turning at the other end"""
+        return (i, i + 1) if i + 1 < len(self.ways) and self.ways[i][1:5] == self.ways[i + 1][1:5] and (i < self.straight) == (i + 1 < self.straight) else (i,)
 
     def copper(self, i, via=True):
         """[(side, (no tracks on points, its via, its net, shadow, what of it holds against its own net too))] of its way i (`via`: with the via at its end)"""
         got = self.memo.get((i, via))
         if got is None:
-            _x, s, v, _o, to, _b = self.ways[i]
-            n = max(1, int(math.ceil(math.dist(self.at, to) / self.step)))
-            line = [(self.at[0] + (to[0] - self.at[0]) * k / n, self.at[1] + (to[1] - self.at[1]) * k / n) for k in range(n + 1)]
+            s, v, _o, to = self.ways[i][1:5]
+            pts = self.track(i)
+            line = pts[:1]
+            for a, b in zip(pts, pts[1:]):
+                n = max(1, int(math.ceil(math.dist(a, b) / self.step)))
+                line += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
             got = self.memo[(i, via)] = self.shadows(line, s, v if via else None, to)
         return got
 
@@ -84,12 +99,12 @@ class Pad:
 
 class Hang(Pad):
     """A PAD ON A LANE'S OWN NET that is neither of its ends -- a strap's, a termination's --: it HANGS ON ITS LANE `lane` (`leg` 1: a pair's second leg),
-    on whatever of the lane's copper is cheapest as that stands: its via, its track, or by a via of its own its track on another layer. `ways`: a straight track
-    to each point of the lane's two sides that it sees, a via's place or not; `reach` {side: [c] what that track costs, SHUT where it sees none}.
+    on whatever of the lane's copper is cheapest as that stands: its via, its track, or by a via of its own its track on another layer. `ways`: a track
+    to each point of the lane's two sides that it sees (Pad), a via's place or not; `reach` {side: [c] what that track costs, SHUT where it sees none}.
     THE LANE PAYS for where it leaves the pad: at its end `end`, the one nearer the pad, its way is asked for with the pad's track to it (Side.reach_by). So it
     brings its via to the pad, or passes it, where that is cheap; the pad comes after it, and has what is cheapest then.
     OR IT IS LEFT TO THE LATER STEPS, which go round what stands there: `round` {side: [c] what that costs from the lane's copper on c}, as `ways`' entry number `later`,
-    no copper of the search's. A row of pads close together sees its lanes by straight tracks across one another: with none but those, one of them always waited,
+    no copper of the search's. A row of pads close together sees its lanes by tracks across one another: with none but those, one of them always waited,
     and whoever is asked when all are laid was never asked"""
     __slots__ = ('lane', 'leg', 'end', 'reach', 'index', 'round', 'later')
 
@@ -97,7 +112,7 @@ class Hang(Pad):
         super().__init__(key, net, ways, layer, at, cast, step)
         self.lane, self.leg, self.end, self.reach = lane, leg, end, reach
         self.index = {s: np.full(s.n, -1) for s in reach}
-        for i, w in enumerate(ways):
+        for i, w in reversed(list(enumerate(ways))):
             self.index[w[1]][w[2]] = i
         self.round, self.later = round_, None if round_ is None else len(self.ways)
         if round_ is not None:
@@ -468,7 +483,8 @@ class Parties:
         two parts (one_search.Search.loose)"""
         a = self.others.get(k)
         if isinstance(a, Pad) and a.at is not None:
-            return [] if isinstance(a, Hang) and w[6] == a.later else [(a.layer, [(a.at, a.ways[w[6]][4])])]
+            pts = [] if isinstance(a, Hang) and w[6] == a.later else a.track(w[6])
+            return [(a.layer, list(zip(pts, pts[1:])))] if pts else []
         got = [(L, [(tuple(p), tuple(q)) for p, q in zip(pts, pts[1:])]) for L, pts, *_its in self.loose(k, w)]
         return [(L, ls) for L, ls in got if ls]
 
@@ -503,7 +519,7 @@ class Parties:
         a, best, wait = self.others[k], None, []
         if not alone:
             self.after.pop(k, None)
-        for i, (x, s, v, o, _to, balls) in enumerate(a.ways[:a.straight]):
+        for i, (x, s, v, o, _to, balls, *_turn) in enumerate(a.ways[:a.straight]):
             if best is not None and x >= best[0]:
                 break           # (the track alone of every way after this costs as much)
             c = x + a.H[i]
@@ -539,13 +555,13 @@ class Parties:
         """the cheapest way of pad k that walks (Pad.on), where it costs less than `best`, its way as `pad` has them: (price, (), its via's place, None, None, None,
         which first piece, (side, [(row, c)..] from that piece's end to the via)). What the first piece puts off is asked where the choice falls on it"""
         a = self.others[k]
-        for s, (near, left, far) in a.on.items():
+        for s, (near, left, far, *_turns) in a.on.items():
             T, V, E = self.maps(s, a.num, a.net, True)
             end = V + left + self.VIA
             end[[c for c, its in s.at_via.items() if a.net in its.values()]] -= self.VIA
             if best is not None and float((far + end).min()) >= best[0] - 1e-9:
                 continue
-            r, asked = s.row[a.layer], set()
+            r, asked = s.row[a.layer], {}
             T = T.reshape(-1, s.ni, s.nj)
             on = near + T[r].reshape(-1) + (s.Pt[r * s.n:(r + 1) * s.n] if self.pen else 0.0)
             for _ in range(tries):
@@ -555,17 +571,17 @@ class Parties:
                 if x[c] >= NONE or best is not None and x[c] >= best[0] - 1e-5:
                     break
                 pts = s.back({int(q): float(on[q]) for q in np.flatnonzero(on < NONE)}, D, r, T, E, c)
-                i = a.piece_at[s, pts[0][1]]
-                w = (float(x[c]), (), c, None, None, None, i, (s, pts))
-                if i in asked:
-                    best = w
+                q = pts[0][1]
+                if q in asked:
+                    best = (float(x[c]), (), c, None, None, None, asked[q], (s, pts))
                     break
-                asked.add(i)
-                on[pts[0][1]] += a.H[i] + self.to_put_off(self.struck(k, a.copper(i, False)) | self.crosses(k, w))
+                more, asked[q] = min((float(a.H[i]) + self.to_put_off(self.struck(k, a.copper(i, False)) | self.crosses(k, (0.0, (), c, None, None, None, i, (s, pts)))), i)
+                                     for i in a.shapes(a.piece_at[s, q]))
+                on[q] += more
         return best
 
     def from_pad(self, a, s, T, V, E):
-        """[row, c]: what it costs to come from pad `a` (Hang) to a point of side s as things stand (maps): its straight track, on its own layer or by a via of its own on
+        """[row, c]: what it costs to come from pad `a` (Hang) to a point of side s as things stand (maps): its track, on its own layer or by a via of its own on
         any other -- or a point of the rim (Out) --, and on along the lattice"""
         near, out = a.reach[s], np.full((s.nl, s.n), SHUT)
         if a.at is None:
@@ -643,17 +659,18 @@ class Parties:
         for x, _n, c, mine, s in sorted(cands, key=lambda t: t[:4]):
             if self.stuck and x >= late[0] or best is not None and x >= best[0]:
                 break
-            i = int(a.index[s][c])
-            x += float(a.H[i])
-            f = self.struck(k, a.copper(i, mine)) if best is None or x < best[0] else ()
-            if a.lane in f or best is not None and x + self.to_put_off(f) >= best[0] or mine and a.cast and self.on_tip(k, s.xy(c), a.cast[0][1]):
-                continue                    # (a pair's other leg, or where that comes out; dearer than the best already)
-            f |= self.crosses(k, (x, (), None, a.lane, None, None, i))
-            if a.lane in f:
-                continue
-            x += self.to_put_off(f)
-            if best is None or x < best[0] - 1e-12:
-                best = x, s, c, mine, i
+            tip = mine and a.cast and self.on_tip(k, s.xy(c), a.cast[0][1])
+            for i in a.shapes(int(a.index[s][c])) if not tip else ():
+                y = x + float(a.H[i])
+                f = self.struck(k, a.copper(i, mine)) if best is None or y < best[0] else ()
+                if a.lane in f or best is not None and y + self.to_put_off(f) >= best[0]:
+                    continue                    # (a pair's other leg, or where that comes out; dearer than the best already)
+                f |= self.crosses(k, (y, (), None, a.lane, None, None, i))
+                if a.lane in f:
+                    continue
+                y += self.to_put_off(f)
+                if best is None or y < best[0] - 1e-12:
+                    best = y, s, c, mine, i
         if late[0] < (NONE if best is None else best[0] if self.stuck else 0.0):
             x, _n, r, c, s = late
             return x, (), None, a.lane, None, None, a.later, None, (s, r, c)

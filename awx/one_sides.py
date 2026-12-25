@@ -11,6 +11,7 @@ import numpy as np
 import board_rules
 import bus_events
 import change_places
+import eight_ways
 import lane_ways
 import lattice_array as RE
 import lattice_ends as FL
@@ -228,7 +229,7 @@ def rim_of(x, s):
 
 def lane_pads(x, S, bars, lines, legs):
     """THE PADS OF OTHER PARTS ON THE LANES' OWN NETS that are neither of the lane's ends, as parties: `legs` {leg: (its lane's key, 1 for a pair's second)}. One that sees its lane's
-    sides by a straight track hangs on its lane (OS.Hang), however far on ground the search knows (pad_agents.ground); off it the track is laid blind, and what laying it saves is the
+    sides by a track of its own (pad_agents) hangs on its lane (OS.Hang), however far on ground the search knows (pad_agents.ground); off it the track is laid blind, and what laying it saves is the
     via the steps after would need to come back to that lane: no farther there than that via is worth (rules.VIA_MM). Any other pad -- a drilled one too -- is a net that goes
     on elsewhere: for all of them the lane keeps ONE way out to a rim (OS.Out), and pays for that alone: what its end costs there, and how much farther off the pad that point is than
     the best. Not one under a lane's own ball that the via in it joins (via_in_ball), or one its own copper joins already"""
@@ -256,9 +257,10 @@ def lane_pads(x, S, bars, lines, legs):
         for s in dict.fromkeys(sides):
             reach[s] = np.full(s.n, OS.SHUT)
             may = np.flatnonzero(PA.outside(at, xy[s], known) < rules.VIA_MM) if L is not None else np.zeros(0, int)
-            for c in may[copper.seen(at, np.array(xy[s])[may], p.net_id, L)].tolist():
-                reach[s][c] = FL.STEP_MM * max(0.0, RE.pad_gap(p, xy[s][c], far=np.inf))
-                ways.append((float(reach[s][c]), s, c, None, xy[s][c], ()))
+            for q, turn, more in PA.each_way(copper, at, np.array(xy[s])[may], p.net_id, L):
+                c = int(may[q])
+                reach[s][c] = FL.STEP_MM * (max(0.0, RE.pad_gap(p, xy[s][c], far=np.inf)) + more)
+                ways.append((float(reach[s][c]), s, c, None, xy[s][c], (), turn))
         if not ways:
             away[l].append(p)
             continue
@@ -283,14 +285,14 @@ def lane_pads(x, S, bars, lines, legs):
 
 
 def board_copper(x, S, at):
-    """what a straight track clears on the board (pad_agents._Copper), wherever the sides `S` and the points `at` lie"""
+    """what a track clears on the board (pad_agents._Copper), wherever the sides `S` and the points `at` lie"""
     every = [s.xy(c) for s in S.values() for c in (0, s.n - 1)] + list(at)
     return PA._Copper(x.pcb, x.rules, (min(q[0] for q in every), min(q[1] for q in every), max(q[0] for q in every), max(q[1] for q in every)))
 
 
 def walks(x, S, a, copper):
-    """OS.Pad's `on` for pad `a` of another part (pad_agents): the sides whose lattice runs on its layer, the points beside it a straight track gets to -- no
-    farther than two steps beyond the nearest, for from there it walks --, and where a via of its net may stand"""
+    """OS.Pad's `on` for pad `a` of another part (pad_agents): the sides whose lattice runs on its layer, the points beside it a track of its own gets to -- no
+    farther than two steps beyond the nearest, for from there it walks --, by which turns, and where a via of its net may stand"""
     import lattice_array as RE
     got, (ref, n) = {}, a.key.rsplit('.', 1)
     pad = next(p for p in x.pcb.footprints[ref].pads if p.pad_number == n and p.net_id == a.net)
@@ -304,15 +306,18 @@ def walks(x, S, a, copper):
         d = np.hypot(*(xy - a.at).T)
         step = s.pitch
         cand = np.flatnonzero((d < out + 6 * max(step, x.rules['clearance'])) & (s.go[:, r].reshape(4, -1).min(0) < OS.NONE))
-        cand = cand[copper.seen(a.at, xy[cand], a.net, a.layer)] if len(cand) and ok.any() else cand[:0]
-        if not len(cand):
+        gap, turns = {}, collections.defaultdict(list)
+        for q, turn, more in PA.each_way(copper, a.at, xy[cand], a.net, a.layer) if len(cand) and ok.any() else ():
+            c = int(cand[q])
+            gap[c] = max(0.0, RE.pad_gap(pad, tuple(xy[c]), far=np.inf)) + more
+            turns[c].append(turn)
+        if not gap:
             continue
-        gap = np.array([max(0.0, RE.pad_gap(pad, tuple(xy[c]), far=np.inf)) for c in cand])
-        near = np.full(s.n, OS.SHUT)
-        for c, g in zip(cand, gap):
-            if g <= gap.min() + 2 * step + 1e-6:
+        near, far = np.full(s.n, OS.SHUT), min(gap.values()) + 2 * step + 1e-6
+        for c, g in gap.items():
+            if g <= far:
                 near[c] = FL.STEP_MM * g
-        got[s] = near, np.where(ok, 0.0 if left is None else left, OS.SHUT), FL.STEP_MM * np.maximum(0.0, d - out)
+        got[s] = near, np.where(ok, 0.0 if left is None else left, OS.SHUT), FL.STEP_MM * np.maximum(0.0, d - out), turns
     return got
 
 
@@ -360,8 +365,8 @@ def pads_of(x, S, bars, lines):
             got.setdefault(a.key, a)
             # (the price of the track alone: whether a via more is one is the search's to say)
             w = ways[a.key]
-            w += [(p - (0.0 if bs else FL.VIA) + left(q, a.net), s, q[0] * nj + q[1], None, xy, tuple(sorted(bs, key=str))) for p, q, xy, bs in a.places]
-            w += [t for t in [(p, None, None, ('pad', k2), None, ()) for p, k2 in a.ties] + [(p, None, None, None, xy, ()) for p, xy in a.barrels] if t not in w]
+            w += [(p - (0.0 if bs else FL.VIA) + left(q, a.net), s, q[0] * nj + q[1], None, xy, tuple(sorted(bs, key=str)), v) for p, q, xy, bs, v in a.places]
+            w += [t for t in [(p, None, None, ('pad', k2), None, (), v) for p, k2, v in a.ties] + [(p, None, None, None, xy, (), v) for p, xy, v in a.barrels] if t not in w]
     cast = [(S[R.ref], bars) + tuple(np.asarray(v) for v in lines[R.ref]) for R in x.Rs]
     # (a pad with no way, or tied to such alone, is no party)
     live = {k for k, w in ways.items() if any(t[3] is None for t in w)}
@@ -375,7 +380,7 @@ def pads_of(x, S, bars, lines):
     out, dead = [], sorted(set(ways) - live)
     for k in sorted(live):
         a = got[k]
-        w = sorted(((p, s, c, o, xy if o is None else got[o[1]].at, bs) for p, s, c, o, xy, bs in ways[k] if o is None or o[1] in live),
+        w = sorted(((p, s, c, o, xy if o is None else got[o[1]].at, bs, v) for p, s, c, o, xy, bs, v in ways[k] if o is None or o[1] in live),
                    key=lambda t: (t[0], str(t[3]), -1 if t[2] is None else t[2]))
         out.append(OS.Pad(('pad', k), a.net, w, a.layer, a.at, cast, min(s.pitch for s in S.values()) / 2, on=on[k]))
     here = collections.defaultdict(list)
@@ -493,8 +498,8 @@ def rails_(R):
 
 def told(S, search):
     """what the search chose for the balls of side S and the pads of other parts that hang on it, as it is drawn (lattice_ends.serve,
-    supply_copper): the plan (the vias, each ball's via or the ball it is tied to, the balls left), and the pads' copper [(pad, net, layer, its
-    middle, where its track runs to, the place of a via of its own or None, whether the board has a barrel there -- of one that hangs on a lane, the lane's pin
+    supply_copper): the plan (the vias, each ball's via or the ball it is tied to, the balls left), and the pads' copper [(pad, net, layer, [(x, y)] its track from its
+    middle on, the place of a via of its own at the end of that or None, whether the board has a barrel there -- of one that hangs on a lane, the lane's pin
     here (number, x, y, half its copper, layer))] and ways on [(net, points)]"""
     R, nj = S.R, S.nj
     pt = lambda c: divmod(int(c), nj)       # noqa: E731
@@ -518,13 +523,13 @@ def told(S, search):
         if isinstance(a, OS.Pad):
             if isinstance(a, OS.Hang) and w[6] == a.later:
                 continue                # (left to the later steps: nothing of it is drawn)
-            _p, s, v, o, to, _bs = a.ways[w[6]]
+            s, v, o = a.ways[w[6]][1:4]
             if type(a) is OS.Pad and len(w) > 7:
-                # (its first piece, its track along the lattice, its via: where that stands drawn as one more track, of no length)
+                # (its first piece, its track along the lattice, its via: where that stands one more track, of no length)
                 if s is S:
                     mine = k == min(search.vias(s, w[2], a.net), key=lambda j: (isinstance(search.others.get(j), OS.Pad), str(j)))
-                    pads.append((k[1], a.net, a.layer, a.at, to, None, False))
-                    pads.append((k[1], a.net, a.layer, tuple(S.xy(w[2])), tuple(S.xy(w[2])), pt(w[2]) if mine else None, False))
+                    pads.append((k[1], a.net, a.layer, a.track(w[6]), None, False))
+                    pads.append((k[1], a.net, a.layer, [tuple(S.xy(w[2]))], pt(w[2]) if mine else None, False))
                     ons.append((a.net, [(S.rows[r], pt(c)) for r, c in w[7][1]]))
                 continue
             if isinstance(a, OS.Hang) and s is S and w[7] is not None:
@@ -539,7 +544,7 @@ def told(S, search):
                 if isinstance(a, OS.Hang):
                     p = next(p for p in S.R.pads if p.net_id == a.net)
                     stands = (p.pad_number, p.global_x, p.global_y, min(p.size_x, p.size_y) / 2, S.R.pad_layer)
-                pads.append((k[1], a.net, a.layer, a.at, to, pt(v) if mine else None, stands))
+                pads.append((k[1], a.net, a.layer, a.track(w[6]), pt(v) if mine else None, stands))
     # (one let out by a way of its own is not left: write_back lays that way)
     out = {a.key[1] for a in S.agents for w in (search.way.get(a.key),) if w is not None and w[4] is not None}
     return (vnet, own, sorted(b for b in R.sup if b not in own and b not in out)), pads, ons
@@ -552,7 +557,7 @@ def held(S, search):
         w = search.way.get(k)
         if not isinstance(a, OS.Pad) or w is None:
             continue
-        _p, s, v, _o, to, _bs = a.ways[w[6]]
+        s, v, _o, to = a.ways[w[6]][1:5]
         if type(a) is OS.Pad and len(w) > 7:
             v, to = w[2], tuple(s.xy(w[2]))
         if s is S and not (isinstance(a, OS.Hang) and w[2] is None):
@@ -619,7 +624,7 @@ def write_back(S, search, names, across={}):
             # (its copper goes on, under the part in front, to that part's near face: the lane's end)
             t, way, _i, o = w[5]['thru']
             q = [t.side.xy(c) for _r, c in way]
-            r['under'] = {'part': t.ref, 'at': w[3][1], 'line': t.line(o, w[4][1])[::-1] + q[::-1], 'out': tuple(np.sign(np.subtract(q[0], q[1])))}
+            r['under'] = {'part': t.ref, 'at': w[3][1], 'line': t.line(o, w[4][1], w[1][1])[::-1] + q[::-1], 'out': tuple(np.sign(np.subtract(q[0], q[1])))}
         if e == 1:
             r['way'] = way_laid(search, k, w, nm == k)
         FL.put(R, nm, r)
@@ -642,9 +647,8 @@ def write_back(S, search, names, across={}):
         pts, v = (w[2] if nm == k else w[5]['leg'][0])[e]
         ps, on = [(S.rows[r], pt(c)) for r, c in pts], []
         if e == 0:
-            at = w[4] if nm == k else w[5]['leg'][1]
-            g = search.gap_of[k]
-            on = [tuple(map(float, g.B.xy(int(g.edges[1][at[1]]))))]
+            # (over to the other part's edge, by where it turns)
+            on = way_laid(search, k, w, nm == k)[w[1][0]][1:]
         run[b] = net, {'cost': w[0], 'pts': ps, 'via': None if v is None else pt(v), 'exit': ps[-1], 'on': on, 'end': None, 'end_of': e,
                        'mate': None if w[5].get('leg') is None else next(n2 for m2, (k2, e2, _b, n2) in across.items() if k2 == k and e2 == e and m2 != nm)}
     FL.let_out(R, {**{b: n for b, n in let.items() if '#%d.%s' % (n, num[b].pad_number) not in R.others}, **{b: t[0] for b, t in run.items()}})
@@ -937,6 +941,15 @@ def where_they_meet(s, xy, box, pb):
     return out
 
 
+def stepped(pts, step=0.1):
+    """[(x, y)] the line through `pts`, a point at least every `step` mm"""
+    out = [tuple(map(float, pts[0]))]
+    for a, b in zip(pts, pts[1:]):
+        n = math.ceil(math.dist(a, b) / step - 1e-9)
+        out += [(a[0] + (b[0] - a[0]) * m / n, a[1] + (b[1] - a[1]) * m / n) for m in range(1, n + 1)]
+    return out
+
+
 def within(xy, box, e=1e-6):
     """[point] does it lie inside the box (x0, y0, x1, y1), its edge left out"""
     u, v = np.asarray(xy, float).reshape(-1, 2).T
@@ -945,7 +958,7 @@ def within(xy, box, e=1e-6):
 
 def under(x, S, B, qb, front, sides):
     """[one_search.Through]: the ways under each part that stands in front of B's edge points `qb` (`front` {layer: in_front}), through that
-    part's own lattice (S its Side): in over its face turned to the source, out over the far one, and straight on to B's edge -- past
+    part's own lattice (S its Side): in over its face turned to the source, out over the far one, and on to B's edge by one diagonal run and one straight one -- past
     what stands there on the board, not across B's own lattice. Where the two lattices lie over each other the far face stands in B's
     already: the way passes from the one to the other at B's edge"""
     RW, got = x.RW, []
@@ -978,14 +991,25 @@ def under(x, S, B, qb, front, sides):
         ok = (side <= ahead + max(s.pitch, S[B.ref].pitch)) & (length <= np.hypot(d[..., 0], d[..., 1]) + 1e-6)
         ok[n_far:] &= np.hypot(d[n_far:, :, 0], d[n_far:, :, 1]) <= 1.5 * s.pitch
 
-        def line(o, b, po=po, pb=pb):
-            k = max(1, int(np.ceil(np.hypot(*(pb[b] - po[o])) / 0.1)))
-            return [tuple(po[o] + (pb[b] - po[o]) * m / k) for m in range(k + 1)]
-        here = {L: ok & np.array([r == ref for r in front[L]])[None] for L in layers}
-        free = np.zeros((*ok.shape, len(x.layers)), bool)
+        turn = {}           # {(place out, end, layer): where the way there turns: the first of the two that is clear}
+
+        def line(o, b, L, po=po, pb=pb, turn=turn):
+            return stepped([po[o], turn[o, b, L], pb[b]])
+        here, link, own = {L: ok & np.array([r == ref for r in front[L]])[None] for L in layers}, {}, FL.box_of(B)
         for o, b in zip(*np.nonzero(np.any(list(here.values()), axis=0))):
-            free[o, b] = (stands.spare(line(o, b))[0] >= 0).all(0)
-        link = {L: np.where(v & free[..., x.layers.index(L)], FL.STEP_MM * np.hypot(d[..., 0], d[..., 1]), OS.SHUT) for L, v in here.items()}
+            for v in eight_ways.turn_of(po[o], pb[b]):
+                its = stepped([po[o], v, pb[b]])
+                if within(its, own).any():
+                    continue            # (the turn takes it over B's own lattice)
+                clear = (stands.spare(its)[0] >= 0).all(0)
+                for L in layers:
+                    if here[L][o, b] and clear[x.layers.index(L)]:
+                        turn.setdefault((o, b, L), v)
+        for L, v in here.items():
+            free = np.zeros(v.shape, bool)
+            for o, b in ((o, b) for o, b, on_ in turn if on_ == L):
+                free[o, b] = True
+            link[L] = np.where(free, FL.STEP_MM * eight_ways.in_eight(d, 0.0), OS.SHUT)
         # (the way in is asked what a lane's own end is: may the lanes' route stand there for what is on the board already, and what
         # stands straight ahead of it)
         rim = round_room.Beside(x.pcb, x.layers, *planned(x.rules), edge=board_rules.edge_clear(x.pcb), skip={C.ref}, nets=set(x.nid.values())).spare(xy)[0] < 0
@@ -1069,11 +1093,48 @@ def across_parts(x):
     return y
 
 
-def gap_across(x, S, P, Q, bus):
+class Over:
+    """THE WAYS A NET GOES OVER by from the one lattice to the other where the two lie over each other (gap_across), as lane_ways.Between has a lane's: `turn`
+    {(layer, p, q): where the way turns} of those the board leaves clear, by one diagonal run and one straight one from P[p] to Q[q]. No passage on it, no way round"""
+
+    def __init__(self, layers, P, Q, turn):
+        self.W, self.like, self.P, self.Q, self.turn = self, dict.fromkeys(layers), P, Q, turn
+        self.mm = {L: np.full((len(P), len(Q)), lane_ways.NONE) for L in layers}
+        for L, p, q in turn:
+            self.mm[L][p, q] = eight_ways.in_eight(P[p], Q[q])
+
+    def passages(self, _k):
+        return np.zeros((0, 4)), None, None, np.zeros(0)
+
+    def crosses(self, _L, _pts):
+        return []
+
+    def length(self, L, round_=False):
+        return np.full(self.mm[L].shape, lane_ways.NONE) if round_ else self.mm[L]
+
+    def points(self, L, p, q, round_=False):
+        v = None if round_ else self.turn.get((L, p, q))
+        return None if v is None else np.array([self.P[p], *([v] if math.dist(v, self.Q[q]) > 1e-9 else []), self.Q[q]], float)
+
+    def drawn(self, L, p, q, round_=False):
+        pts = self.points(L, p, q, round_)
+        return None if pts is None else np.array(stepped(pts))
+
+    def cross(self, L, lines, round_=False):
+        hit = np.zeros(self.mm[L].shape, bool)
+        for on, p, q in self.turn:
+            if on == L and not round_:
+                pts = self.points(L, p, q)
+                hit[p, q] = lane_ways.across(pts[:-1], pts[1:], np.asarray(lines, float)).any()
+        return hit
+
+
+def gap_across(x, S, P, Q, bus, nets, every_side, copper):
     """the Gap of a net between parts P and Q whose lattices lie over each other (across_parts): no order asked of it -- its own number `bus`, so it and any lane cross
     where their ways meet (one_buses). Neither edge is a way out, one runs along the other's pads: a lane goes over from the one lattice to the other on a line
     between the pads that face each other -- on each layer the one with the most places open on both: near a part's pads the other's lattice is shut on their layer.
-    So all its copper lies on the two lattices, and stands in everybody's way as it is drawn"""
+    From the place on the one to the nearest on the other it goes as any track does, by one diagonal run and one straight one (Over) clear of the board's `copper` (board_copper)
+    for the net, `nets` its own and a pair's other; what it lays there stands on no lattice, and in everybody's way as it is drawn: on `every_side` [(side, bars, X, Y)]"""
     sides = S[P.ref], S[Q.ref]
     (p, q), (bp, bq) = (body_of(R) for R in (P, Q)), (FL.box_of(R) for R in (P, Q))
     ax = max((0, 1), key=lambda k: max(p[k] - q[k + 2], q[k] - p[k + 2]))
@@ -1096,13 +1157,22 @@ def gap_across(x, S, P, Q, bus):
     edges = [np.unique(np.concatenate([on[e] for _w, on in got.values()])) for e in (0, 1)]
     at = [v[c] for v, c in zip(xy, edges)]
     d = np.hypot(*(at[0][:, None] - at[1][None]).transpose(2, 0, 1))
-    run = np.where(d <= d.min(1, keepdims=True) + 1e-6, FL.STEP_MM * d, OS.SHUT)
-    zero = [{L: np.zeros(len(e)) for L in s.lay} for s, e in zip(sides, edges)]
-    g = OS.Gap(*sides, {L: run for L in x.layers}, lambda _lane: zero, np.zeros(len(edges[0])), {L: np.zeros(len(edges[1])) for L in sides[1].lay}, dive=DIVE,
-               must=FL.FRONT2, short=True, under=FL.VIA, ground=x.ground, bus=bus, edges=edges)
     # (a pair's second leg goes over beside the first, at the places its own spacing gives it on either lattice: not always the nearest, a step along the line off)
     step = max(float(np.diff(np.unique(np.round(v[:, 1 - ax], 6))).max(initial=0.0)) for v in at)
-    g.second = np.where(d <= d.min(1, keepdims=True) + step + 1e-6, FL.STEP_MM * d, OS.SHUT)
+    turn = {}
+    for L in got:
+        for p_, q_ in zip(*np.nonzero(d <= d.min(1, keepdims=True) + step + 1e-6)):
+            v = next((v for v in eight_ways.turn_of(at[0][p_], at[1][q_])
+                      if all(copper.clear(a_, b_, n, L) for n in nets for a_, b_ in ((at[0][p_], v), (v, at[1][q_])) if math.dist(a_, b_) > 1e-9)), None)
+            if v is not None:
+                turn[L, int(p_), int(q_)] = v
+    W = Over(x.layers, *at, turn)
+    run = {L: np.where((d <= d.min(1, keepdims=True) + 1e-6) & (W.mm[L] < lane_ways.NONE), FL.STEP_MM * W.mm[L], OS.SHUT) for L in x.layers}
+    zero = [{L: np.zeros(len(e)) for L in s.lay} for s, e in zip(sides, edges)]
+    g = OS.Gap(*sides, run, lambda _lane: zero, np.zeros(len(edges[0])), {L: np.zeros(len(edges[1])) for L in sides[1].lay}, dive=DIVE,
+               must=FL.FRONT2, short=True, under=FL.VIA, passing=Passing(W, every_side), ground=x.ground, bus=bus, edges=edges)
+    g.passing.many = g.passing.tells = True
+    g.second = np.where(d <= d.min(1, keepdims=True) + step + 1e-6, FL.STEP_MM * eight_ways.in_eight(at[0][:, None], at[1][None]), OS.SHUT)
     g.ways = tuple(float(np.sign(q[ax] + q[ax + 2] - p[ax] - p[ax + 2])) if k == ax else 0.0 for k in (0, 1))
     return g
 
@@ -1287,7 +1357,9 @@ def search_group(xs, told=None):
             if t.passing is not None:
                 t.passing.many, t.passing.tells = len(xs) > 1, True
     x, goals, taken = whole_, {R.ref: {} for R in whole_.Rs}, {}
-    kin = {l: gap_across(xs[0], S, x.src_of[l], x.dst_of[l], len(xs) + i) for i, l in enumerate(x.src_of)}
+    copper = board_copper(x, S, []) if x.src_of else None
+    kin = {l: gap_across(xs[0], S, x.src_of[l], x.dst_of[l], len(xs) + i, {x.nid[m] for m in (l, x.mate.get(l)) if m in x.src_of}, list(over.values()), copper)
+           for i, l in enumerate(x.src_of)}
     for x_ in xs:
         # (a short net at the source: in the order of the bus whose front its pad stands farthest out of)
         for ref, got in targets(x_, S, gaps, {R.ref: boxes[R.ref] for R in x_.Rs}, over_all, set(x.nid.values()), {R.ref for R in x.Rs}, taken).items():
@@ -1674,23 +1746,6 @@ def side_bars(rules):
     return (w + clr + 0.005 + grid / 2, near, max(near, via / 2 + clr + 0.005 + rules['track'] / 2 + grid / 2), RE.via_pitch(via, clr, rules))
 
 
-def turn_of(u, t):
-    """[the turn of each way from u to t by one diagonal run and one straight one: the diagonal first, the straight first], or [t] where the line
-    between them is one of the eight directions itself"""
-    dx, dy = t[0] - u[0], t[1] - u[1]
-    d = min(abs(dx), abs(dy))
-    if d < 1e-6 or abs(abs(dx) - abs(dy)) < 1e-6:
-        return [tuple(t)]
-    a, b = math.copysign(d, dx), math.copysign(d, dy)
-    return [(u[0] + a, u[1] + b), (t[0] - a, t[1] - b)]
-
-
-def in_eight(u, t):
-    """how long the way from u to t is (u: [n, 2] too) in the eight directions a track runs in"""
-    d = np.abs(np.asarray(t, float) - np.asarray(u, float))
-    return d.max(-1) + (math.sqrt(2) - 1) * d.min(-1)
-
-
 def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     """{part: {ball: Goal}}: THE SHORT NETS THAT ARE NO LANES -- each ball or pin of no poured net, no rail and no lane whose net's nearest other pad stands
     outside its part, on its pads' layer: in the area of the bus's parts, where the bus's lanes pass, or no farther off than the two vias it saves
@@ -1754,11 +1809,11 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
                 """([edge point] the price of the way from there to t, SHUT where none is clear; [edge point, 2] its turn, t itself where it has none)"""
                 run, turn = np.full(len(pts), OS.SHUT), np.tile(np.array(t, float), (len(pts), 1))
                 for i, u in enumerate(pts):
-                    for v in turn_of(u, t):
+                    for v in eight_ways.turn_of(u, t):
                         # (out of the part's lattice at once, and not along its rim: what stands on that is the search's)
                         k = 0.05 / max(math.dist(u, v), 0.05)
                         if not inside((u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k), rim, -1e-6) and clear(u, v, near, lines_) and clear(v, t, near, lines_):
-                            run[i], turn[i] = FL.STEP_MM * in_eight(u, t), v
+                            run[i], turn[i] = FL.STEP_MM * eight_ways.in_eight(u, t), v
                             break
                 return run, turn
             run, turn = ways(t, near, lines_)
@@ -1800,15 +1855,13 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             room = None if end is None else np.hypot(*np.meshgrid(*[np.array([s.xy(c)[k] for c in cs]) - end[1][k] for k, cs in ((0, range(0, s.n, s.nj)), (1, range(s.nj)))],
                                                                   indexing='ij')).ravel() >= RE.via_pitch(x.rules['via_size'], x.rules['clearance'], x.rules) - 1e-6
             out[R.ref][R.ball[q.pad_number]] = OS.Goal(pl, run, at, g, points, end, (2 if theirs else 3) * FL.VIA, sides, x.along(t) - x.GP.face, theirs, low, room,
-                                                         np.minimum(FL.STEP_MM * in_eight(np.array(pts), t) + rim_of(x, s), OS.SHUT)[:s.nl], turn)
+                                                         np.minimum(FL.STEP_MM * eight_ways.in_eight(np.array(pts), t) + rim_of(x, s), OS.SHUT)[:s.nl], turn)
     return out
 
 
 def pad_via(x, p, t, taken):
     """([(x, y)] the track from pad p's middle t to the nearest place a via of its net stands clear of the board's pads and vias and of the vias
-    `taken`, that place) or None: none within three vias of it"""
-    import math
-
+    `taken`, that place, where the track turns) or None: none within three vias of it"""
     via, clr, w = x.rules['via_size'], x.rules['clearance'], max(x.rules['fan_track'], x.rules['track'])
     vv, grid, reach = RE.via_pitch(via, clr, x.rules), x.rules.get('grid', 0.025), 3 * via
     pads = [(o, RE.pad_reach(o)) for f in x.pcb.footprints.values() for o in f.pads if o.net_id != p.net_id
@@ -1821,11 +1874,12 @@ def pad_via(x, p, t, taken):
         if d * 2 * grid > reach or any(math.hypot(q[0] - v[0], q[1] - v[1]) < vv for v in vias) \
                 or any(b[0] <= q[0] <= b[2] and b[1] <= q[1] <= b[3] for b in boxes):
             continue
-        n = max(1, int(math.ceil(d * 2 * grid / 0.1)))
-        line = [(t[0] + (q[0] - t[0]) * m / n, t[1] + (q[1] - t[1]) * m / n) for m in range(n + 1)]
-        if all(RE.pad_gap(o, q) >= via / 2 + clr - 1e-6 and (p.layers[0] not in o.layers and not o.drill or all(RE.pad_gap(o, u) >= w / 2 + clr - 1e-6 for u in line))
-               for o, _r in pads):
-            return line, q
+        if any(RE.pad_gap(o, q) < via / 2 + clr - 1e-6 for o, _r in pads):
+            continue
+        for v in eight_ways.turn_of(t, q):
+            line = stepped([t, v, q])
+            if all(p.layers[0] not in o.layers and not o.drill or all(RE.pad_gap(o, u) >= w / 2 + clr - 1e-6 for u in line) for o, _r in pads):
+                return line, q, v
     return None
 
 
@@ -1915,9 +1969,9 @@ def worth(x, nid=None, count=None, lines=None):
     for R in x.Rs if count is None else count:
         bad += len(FL.unserved(R) - R.un0) + sum(1 for k in R.others if k not in R.routes and k not in x.walled0[R.ref])
         # (the pads that hang on the lanes: a via of their own, their tracks)
-        hung = [t for t in (R.told[1] if getattr(R, 'told', None) is not None else ()) if isinstance(t[6], tuple)]
-        vias += sum(t[5] is not None for t in hung)
-        mm += sum(float(np.hypot(*np.subtract(t[3], t[4]))) for t in hung) + sum((len(pts) - 1) * R.h / R.m for net, pts in (R.told[2] if hung else ()) if net in {t[1] for t in hung})
+        hung = [t for t in (R.told[1] if getattr(R, 'told', None) is not None else ()) if isinstance(t[5], tuple)]
+        vias += sum(t[4] is not None for t in hung)
+        mm += sum(math.dist(p, q) for t in hung for p, q in zip(t[3], t[3][1:])) + sum((len(pts) - 1) * R.h / R.m for net, pts in (R.told[2] if hung else ()) if net in {t[1] for t in hung})
     bad += sum(len(getattr(B, 'loose', ())) for B in x.Bs)
     # (the pads of the lanes' nets left to the later steps: two vias each, and how far off their lane they stand)
     late = [d for B in x.Bs for d in getattr(B, 'later', ())]
