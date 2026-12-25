@@ -3134,9 +3134,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    would pour (`poured_supplies.py`: 17 pads on four layers, 10 on six, 6 on
    eight; no reference, nothing two flat groups of tracks join) and that has no
    pour a block of an inner layer without a ground pour: an octagon round each
-   group of its pads and corridors between them, through the room the finished
-   copper leaves. A layer that is one supply's sheet may be cut into, one via of
-   the sheet parted for five pads taken up. Then `route.py` lays those supplies
+   group of its pads and corridors between what hangs together of them, through
+   the room the finished copper leaves. A layer that is one supply's sheet may be
+   cut into: the block parts the sheet's vias inside it and behind it. What it
+   costs is the track that joins those again and the supply's pads it does not
+   reach; it lies on the layer where that is least, and only where it is less
+   than the supply's own tracks. Then `route.py` lays those supplies
    alone again, nearly every pad into the pour by a via of its own, the nets
    poured before with them, nothing else touched (`--max-ripup 0`). The board is
    kept where neither its open nets nor its violations grow. It takes more vias

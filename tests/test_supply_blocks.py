@@ -12,7 +12,8 @@ signal on the front.
 2. R's tracks and vias are gone, every other line of the board is as it was; the poured nets, GND and V, are named, to go
    along when R is laid again;
 3. a wall of signals across that layer, no way round: R stays in tracks, the board as it was, and the step says why;
-4. V's vias dense where the block would go: too many for the pads it takes up, R stays in tracks;
+4. V's vias dense where the block goes: those it parts from the sheet cost the tracks that join them again. R's own tracks
+   are longer: the block lies there; they are shorter: R stays in tracks, and the step says what a block would cost;
 5. the first inner layer free of ground, the wall on the second: the block goes to the first;
 6. a locked track of R: R is left as it is;
 7. autoroute.lay_supplies: the board with the supplies laid again ships where neither open nets nor violations grow; else,
@@ -21,6 +22,10 @@ signal on the front.
    through the step too, those with the fewest open nets that are neither a supply it may pour nor a poured net first, as
    long as these are fewer than what is open; the fewest open ships, of as many the first; nothing is asked where nothing
    is open. supplies_reach: R and the poured nets, not the signal.
+9. a signal through the middle of one group, a way round its end: a corridor joins the two halves, no pad is left out;
+10. a corridor goes round the end of a track at 45 degrees, not through it: two cells of its grid that only have their
+   corners on either side of the track are no neighbours; and round vias of the layer's own supply on the straight way;
+11. the grid's cells inside a polygon with a hole are those whose centre it holds.
 """
 import contextlib
 import io
@@ -50,13 +55,13 @@ def cap(ref, x, y, ids):
             f' (layer "F.SilkS") (uuid "{uuid.uuid4()}") (effects (font (size 0.5 0.5) (thickness 0.08))))\n' + pad(1, 0, 'R') + pad(2, 1, 'GND') + '\t)\n')
 
 
-def board(path, wall=(), sheet_vias=None, ground='In1.Cu', lock=False):
+def board(path, wall=(), sheet_vias=None, ground='In1.Cu', lock=False, own=(('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3))):
     box = [(0.5, 0.5), (59.5, 0.5), (59.5, 39.5), (0.5, 39.5)]
     pads = [(f'U{i}{k}', x + 1.2 * k, y + 2.5, 'R', 'F.Cu', 0.6, 0.6) for i, (x, y) in enumerate(GROUPS) for k in range(3)]
     at = sheet_vias if sheet_vias is not None else [(x, y) for x in range(4, 58, 9) for y in (4, 20, 37)]
     pads += [(f'V{k}', x, y, 'V', 'th', 0.6, 0.6) for k, (x, y) in enumerate(at)]
     pads += [('G1', 3, 38, 'GND', 'th', 0.6, 0.6), ('S1', 20, 3, 'S', 'F.Cu', 0.6, 0.6), ('S2', 40, 3, 'S', 'F.Cu', 0.6, 0.6)]
-    tracks = [('R', 'F.Cu', 8, 8, 50, 9, 0.3), ('R', 'B.Cu', 30, 9, 30, 32, 0.3), ('S', 'F.Cu', 20, 3, 40, 3, 0.2), *wall]
+    tracks = [*own, ('S', 'F.Cu', 20, 3, 40, 3, 0.2), *wall]
     writer()(path, pads, [('GND', ground, box), ('V', 'In2.Cu', box)], w=60, h=40, tracks=tracks)
     t = open(path, encoding='utf-8').read()
     ids = {n: int(i) for i, n in re.findall(r'\(net (\d+) "([^"]+)"\)', t)}
@@ -92,12 +97,33 @@ def main():
         was, now, pcb, said = run(td, 'walled', wall=wall)
         check('3. no way round the wall: as it was, and said', now == was and said['rails'] == [] and any('R: left in tracks' in s for s in said['said']), f"{said['said']}")
         dense = [(4, 20), (56, 20), (20, 36), (44, 20)] + [(x + dx, y + dy) for x, y in GROUPS for dx in (-0.9, 0.7, 2.3) for dy in (1.25, 3.6)]
-        was, now, pcb, said = run(td, 'dense', sheet_vias=dense)
-        check('4. too many vias of the sheet for its pads', now == was and any('would part' in s for s in said['said']), f"{said['said']}")
+        for name, own, laid in (('dense', {}, True), ('dense, R short', {'own': [('R', 'F.Cu', 8, 8, 18, 8, 0.3)]}, False)):
+            was, now, pcb, said = run(td, name, sheet_vias=dense, **own)
+            told = next(s for s in said['said'] if s.startswith('R: '))
+            check(f"4. {name}: {'the block' if laid else 'left in tracks'}, its price said", (now != was) == laid and said['rails'] == (['R'] if laid else [])
+                  and ('mm of track to lay where there were 65, ' if laid else 'left in tracks, 10 mm of them: a block on In2.Cu would leave ') in told
+                  and told.endswith('via(s) of V parted from the sheet'), told)
         was, now, pcb, said = run(td, 'other layer', wall=wall, ground='B.Cu')
         check('5. the other inner layer', [z.layer for z in pcb.zones if z.net_name == 'R'] == ['In1.Cu'], f"{said['said']}")
+        was, now, pcb, said = run(td, 'cut group', wall=[('S', 'In2.Cu', 5, 9.25, 14.5, 9.25, 0.2)])
+        check('9. both halves of a group a signal cuts', any('17 of 17 pads at its body' in s for s in said['said']), f"{said['said'][-1]}")
         was, now, pcb, said = run(td, 'locked', lock=True)
         check('6. a locked track: left', now == was and any('locked' in s for s in said['said']), f"{said['said']}")
+    import numpy as np
+    import supply_blocks as SB
+    r = object.__new__(SB.Raster)
+    r.x0 = r.y0 = 0.0
+    r.X = r.Y = (np.arange(400) + 0.5) * SB.CELL_MM
+    i, j = np.indices((400, 400))
+    way = r.corridors(~((abs(i - j) <= 6) & (i + j < 500)), (0, 400, 0, 400), [(i < 40) & (j > 360), (i > 360) & (j < 40)])
+    check('10. round the end of the track', len(way) == 1 and max(x + y for x, y in way[0]) > 499 * SB.CELL_MM, f'{max(x + y for x, y in way[0]):.2f} mm')
+    vias = [(8, 10), (10, 10.3), (12, 9.9)]
+    near = [min(Point(v).distance(Point(p)) for p in way[0] for v in vias) for way in
+            [r.corridors(np.ones((400, 400), bool), (0, 400, 0, 400), [(i < 20) & (abs(j - 200) < 20), (i > 380) & (abs(j - 200) < 20)], shy) for shy in ((), vias)]]
+    check('10. round the vias of the sheet', near[0] < 1 and near[1] > SB.HALF_MM - 0.2, f'{near[0]:.2f} mm from the next of them, {near[1]:.2f} where they count')
+    shape = Polygon([(2, 2), (17, 4.1), (12.3, 18), (9, 8), (3, 15)], [[(6, 5), (8, 5), (7, 7)]])
+    holds = np.array([[shape.contains(Point(x, y)) for y in r.Y[60:380:7]] for x in r.X[30:390:7]])
+    check('11. the cells inside a polygon', (r.inside(shape, (30, 390, 60, 380))[::7, ::7] == holds).all() and 0 < holds.sum() < holds.size, f'{holds.sum()} of {holds.size}')
     import autoroute as AP
     was = {'open': 1, 'drc': 0}
     a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], layer_costs=[1.0, -1.0, -1.0, 1.0], clearance=0.1, track=0.1, via=0.45, drill=0.2, grid=0.1, power_widths={'R': 0.4})
