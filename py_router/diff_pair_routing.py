@@ -3509,6 +3509,27 @@ def _pending_swap(pcb_data, swap_info):
     return pp, nn, view
 
 
+class _Near:
+    """Items standing in boxes, asked for the ones near a track.
+
+    A new piece of a pair is measured against foreign copper item by item, and
+    all but a few of a board's items are nowhere near it. ``boxes``: per item
+    (x0, y0, x1, y1, how far out it is measured, half a track's width not
+    counted). `of` gives every item within that of the track's own box, in the
+    order they came; which of them are too near is the caller's to say."""
+
+    def __init__(self, items, boxes):
+        self.items = items
+        self.boxes = np.array(boxes, dtype=float).reshape(-1, 5)
+
+    def of(self, seg):
+        x0, y0, x1, y1, out = self.boxes.T
+        out = out + seg.width / 2 + 1e-6
+        return [self.items[i] for i in np.flatnonzero(
+            (x0 - out <= max(seg.start_x, seg.end_x)) & (x1 + out >= min(seg.start_x, seg.end_x))
+            & (y0 - out <= max(seg.start_y, seg.end_y)) & (y1 + out >= min(seg.start_y, seg.end_y)))]
+
+
 def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id, config):
     """Issue #165: the pair's connector/setback segments are clearance-checked
     during routing against an obstacle map that excludes BOTH halves of the pair,
@@ -3588,42 +3609,56 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
         return v
     pads_by_net = getattr(pcb_data, 'pads_by_net', None) or {}
     vias = getattr(pcb_data, 'vias', None) or []
-    # Foreign tracks (not on either pair net), bucketed by layer for a cheap prefilter.
-    foreign_tracks_by_layer = {}
+    # Foreign tracks (not on either pair net), by layer.
+    foreign_tracks_by_layer = {seg.layer: [] for seg in pair_segs}
     for o in (getattr(pcb_data, 'segments', None) or []):
-        if o.net_id in own:
-            continue
-        foreign_tracks_by_layer.setdefault(o.layer, []).append(o)
+        if o.net_id not in own and o.layer in foreign_tracks_by_layer:
+            foreign_tracks_by_layer[o.layer].append(o)
+
+    # The items near each piece, picked by their boxes: no value a piece is held
+    # to is above `_most`, and a pad's override is counted per pad.
+    _most = max([_pad_reach, *(_obs_clr(n, layer) for layer, its in foreign_tracks_by_layer.items()
+                               for n in {o.net_id for o in (*vias, *its)})])
+    _wide = max(s.width for s in pair_segs)
+    near_pads = _Near(
+        [(net, pad) for net, pads in pads_by_net.items() for pad in pads],
+        [(pad.global_x, pad.global_y, pad.global_x, pad.global_y,
+          max(_most, config.pad_override_clearance(0.0, pad)) + max(pad.size_x, pad.size_y) / 2)
+         for pads in pads_by_net.values() for pad in pads])
+    near_vias = _Near(vias, [(v.x, v.y, v.x, v.y, _most + v.size / 2) for v in vias])
+    near_tracks = {
+        layer: _Near(its, [(min(o.start_x, o.end_x), min(o.start_y, o.end_y), max(o.start_x, o.end_x),
+                            max(o.start_y, o.end_y), _most + (getattr(o, 'width', 0) or _wide) / 2) for o in its])
+        for layer, its in foreign_tracks_by_layer.items()}
 
     for seg in pair_segs:
         sxmin, sxmax = min(seg.start_x, seg.end_x), max(seg.start_x, seg.end_x)
         symin, symax = min(seg.start_y, seg.end_y), max(seg.start_y, seg.end_y)
         # vs foreign pads (includes the partner net's pads)
-        for pad_net, pads in pads_by_net.items():
+        for pad_net, pad in near_pads.of(seg):
             if pad_net == seg.net_id:
                 continue  # the connector legitimately lands on its own-net pad
+            # Coarse bounding-box reject before pricing the pad and the
+            # exact rect-distance test.
+            pm = (max(_pad_reach, config.pad_override_clearance(0.0, pad))
+                  + seg.width / 2 + max(pad.size_x, pad.size_y) / 2)
+            if (pad.global_x < sxmin - pm or pad.global_x > sxmax + pm or
+                    pad.global_y < symin - pm or pad.global_y > symax + pm):
+                continue
             # the partner's pad: at a rule binding P against N where one
             # does (#1293 / #1526 / #1542), as check_drc grades it
             _cv = (_pair_value(seg.net_id, pad_net, 'pad', seg.layer)
                    if pad_net in own else None)
-            for pad in pads:
-                # Coarse bounding-box reject before pricing the pad and the
-                # exact rect-distance test.
-                pm = (max(_pad_reach, config.pad_override_clearance(0.0, pad))
-                      + seg.width / 2 + max(pad.size_x, pad.size_y) / 2)
-                if (pad.global_x < sxmin - pm or pad.global_x > sxmax + pm or
-                        pad.global_y < symin - pm or pad.global_y > symax + pm):
-                    continue
-                # per-pad override (#326) REPLACES the pair value (KiCad, measured)
-                pc = (config.pad_override_clearance(_cv, pad, layer=seg.layer) if _cv is not None
-                      else config.pad_pair_clearance(pad, seg.net_id, seg.layer,
-                                                     other_type='track'))
-                hit, overlap, _ = check_pad_segment_overlap(
-                    pad, seg, pc, routing_layers, _DRC_CLEARANCE_MARGIN)
-                if hit:
-                    return ('pad', pad, seg, overlap)
+            # per-pad override (#326) REPLACES the pair value (KiCad, measured)
+            pc = (config.pad_override_clearance(_cv, pad, layer=seg.layer) if _cv is not None
+                  else config.pad_pair_clearance(pad, seg.net_id, seg.layer,
+                                                 other_type='track'))
+            hit, overlap, _ = check_pad_segment_overlap(
+                pad, seg, pc, routing_layers, _DRC_CLEARANCE_MARGIN)
+            if hit:
+                return ('pad', pad, seg, overlap)
         # vs foreign vias (includes the partner net's escape/underpad vias)
-        for via in vias:
+        for via in near_vias.of(seg):
             if via.net_id == seg.net_id:
                 continue  # the connector legitimately lands on its own-net via
             if not via_on_layer(via, seg.layer):
@@ -3642,7 +3677,7 @@ def _connector_grazes_foreign_copper(new_segments, pcb_data, p_net_id, n_net_id,
             if hit:
                 return ('via', via, seg, overlap)
         # vs foreign tracks on the same layer (issue #246)
-        for o in foreign_tracks_by_layer.get(seg.layer, ()):
+        for o in near_tracks[seg.layer].of(seg):
             ow = o.width if getattr(o, 'width', 0) else seg.width
             need = _obs_clr(o.net_id, seg.layer) + seg.width / 2 + ow / 2 - _DRC_CLEARANCE_MARGIN
             if need <= 0:

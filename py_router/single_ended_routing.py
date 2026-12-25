@@ -5786,11 +5786,22 @@ def _keepout_gate(pcb_data):
     """`check_drc.copper_keepout_gate` for this board (#1777), or None when
     nothing on it forbids copper (or there is no board): the one "may this
     copper be laid" keep-out test, so a terminal the router lays is refused
-    exactly where check_drc and KiCad's items_not_allowed would flag it."""
+    exactly where check_drc and KiCad's items_not_allowed would flag it.
+
+    Built once for the keep-outs the board has: every path that is made into
+    tracks asks for it, some thousands a run, and building it walks all of
+    them. (Kept with the board it was built for, since a view of a part of the
+    board takes its attributes along.)"""
     if pcb_data is None:
         return None
-    from check_drc import copper_keepout_gate
-    return copper_keepout_gate(pcb_data)
+    of = (pcb_data, getattr(getattr(pcb_data, 'board_info', None), 'keepouts', None),
+          getattr(pcb_data, '_net_keepouts', None))
+    many = [len(its or ()) for its in of[1:]]
+    kept = getattr(pcb_data, '_keepout_gate_kept', None)
+    if kept is None or kept[1] != many or any(a is not b for a, b in zip(kept[0], of)):
+        from check_drc import copper_keepout_gate
+        kept = pcb_data._keepout_gate_kept = of, many, copper_keepout_gate(pcb_data)
+    return kept[2]
 
 
 def _track_refused(gate, net_id, config, layer, a, b) -> str:
