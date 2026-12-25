@@ -765,7 +765,11 @@ of a pair among the nets a round follows only one that joined every net and
 broke no rule (`rounds_go_on`): where the pair router had no way for it
 route.py lays a pair as two nets, and what
 joins them against odds takes them apart, where the rung lays them side by
-side (`tests/test_622_walled_pad_routed.py` 6, 7). The board stands only
+side (`tests/test_622_walled_pad_routed.py` 6, 7). A small part's pad walled
+in on a pair's leg is the router's as well where a bus of the group has laid
+that leg: no pair is left to lay there, one short track is (1 there). For one
+such pad the router was not asked for seven nets left open beside it, and the
+group went two rungs down. The board stands only
 where it then grades clean by the step's own grade (nets open, violations,
 balls walled in, the pockets the router's routes fill); else what the two
 laid is thrown away and the escalation goes on from the lay. Either fault
@@ -1390,6 +1394,11 @@ cuts), which the lay after it reads. A group has one round.
   end on a via, the layers no part blocks so near before its exit that no via
   fits between (the plan's `end_layers`: the solve keeps that end off every
   other layer; none open, nothing is told).
+- **Four starts, side by side** (`lattice_group.Forks`): the ends are searched
+  from four orders of the lanes, each in a process of its own, and the best is
+  laid. One that ends by an error is named on the step's console, with what it
+  said last, and the best of the others is taken; only where every one fails
+  does the group end (`tests/test_622_group_one_queue.py` 11).
 - **The pads the field walls in** (`group_ends.field_walls`, the step's own
   cage test of the field as laid): the sites its lesson names are left to
   that pad's own net and the field is laid again, the search going on from

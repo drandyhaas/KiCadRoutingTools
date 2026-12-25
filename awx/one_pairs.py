@@ -457,11 +457,13 @@ class Pairs:
         return *out, got
 
     def held_to(self, s, q, pts, v, r):
-        """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself"""
+        """leg record q (led) held to the way `pts` it was found on, from any point of which on row r it may go on by itself -- but from none in the middle of a long
+        first step out of its ball (one_sides.starts): that step is one piece, its copper and its price asked for whole"""
         D = q[8] if len(q) > 6 else q[4]
-        k = max((k for k, x in enumerate(pts) if x == (0, v)), default=0) if r else 0
+        k, first = max((k for k, x in enumerate(pts) if x == (0, v)), default=0) if r else 0, self.begun(pts, q[0])
+        within = range(1, len(first[2]) if first else 1)
         # (of two ways on as cheap the one that leaves later: along the copper that stands)
-        seeds = {c: float(D[a][c]) - 1e-4 * n for n, (a, c) in enumerate(pts[k:]) if a == r and D[a][c] < NONE}
+        seeds = {c: float(D[a][c]) - 1e-4 * n for n, (a, c) in enumerate(pts[k:]) if a == r and D[a][c] < NONE and k + n not in within}
         E = np.full_like(D, SHUT)
         E[r] = s.through(seeds, r, q[5], q[3])
         return [*q[:4], E, q[5], seeds, (list(pts), v), D]

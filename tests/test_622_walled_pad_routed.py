@@ -10,8 +10,8 @@ net the lay left open is.
 
 1. walled_nets: the nets of the pads walled in, a net once with every pad of it, its parts every part it has a pad on;
    a load cut off its supply island is not asked (the ties'); None where a pad is a ground's or a poured net's (its
-   pour's to join) -- a supply's with no pour is the router's, however it is known for one --, a pair's leg (the pair step's) or one the field walled in before any lane (the field's own
-   question), and nothing where nothing is walled in;
+   pour's to join) -- a supply's with no pour is the router's, however it is known for one --, a pair's leg (the pair step's), but where a bus of the group has laid that leg and only
+   the pad hangs, or one the field walled in before any lane (the field's own question), and nothing where nothing is walled in;
 2. router_first: a lay with a pad walled in and no net open is the router's; with a leftover open too, both nets; with
    a violation, a net open that is not the router's, or a pad walled in on a supply net, none of it is;
 3. cheap_first: a load cut and a pad walled in: the loads tied first, then the pad's net; cuts_first names the loads
@@ -105,11 +105,11 @@ if len(PCB.footprints) != len(PARTS) or not all(PCB.nets[i].pads for i in range(
     raise SystemExit('BROKEN TEST: the board does not parse as it was written')
 
 
-def group_sj(open_=(), walled=(), cut=(), drc=0, field=()):
-    """a group's summary: the bus U1 -> U2 of B0 and B1, the nets `open_` open, the pads `walled` walled in (`field`:
+def group_sj(open_=(), walled=(), cut=(), drc=0, field=(), more=()):
+    """a group's summary: the bus U1 -> U2 of B0 and B1 (and `more`), the nets `open_` open, the pads `walled` walled in (`field`:
     those the field walled in already) and the loads `cut` ('REF.PAD (net)') cut off their island"""
     p_ = os.path.join(tmp, 'bus.summary.json')
-    bus = ('B0', 'B1')
+    bus = ('B0', 'B1', *more)
     json.dump({'routed': [n for n in bus if n not in open_], 'refused': {n: 'open' for n in bus if n in open_}},
               open(p_, 'w'))
     w = {'walled': list(walled) + [c.split(' ', 1)[0] for c in cut], 'by_field': list(field)}
@@ -149,7 +149,10 @@ try:
         PCB.zones = zones_
     finally:
         list_nets.power_net_evidence = was_
-    check('1. a pair\'s leg: None', rb.walled_nets(PCB, group_sj(walled=['U1.7']), 'U1') is None)
+    leg = next(p_.net_name for p_ in PCB.footprints['U1'].pads if p_.pad_number == '7')
+    check('1. a pair\'s leg of no bus of the group: None', rb.walled_nets(PCB, group_sj(walled=['U1.7']), 'U1') is None)
+    check('1. ...one a bus of the group has laid: the router\'s, the pad alone is left', [r['names'] for r in rb.walled_nets(PCB, group_sj(walled=['U1.7'], more=[leg]), 'U1') or ()] == [[leg]], leg)
+    check('1. ...left open by it: None', rb.walled_nets(PCB, group_sj(walled=['U1.7'], more=[leg], open_=[leg]), 'U1') is None)
     check('1. a pad the field walled in before any lane: None',
           rb.walled_nets(PCB, group_sj(walled=['U1.3'], field=['U1.3']), 'U1') is None)
     check('1. nothing walled in: nothing', rb.walled_nets(PCB, group_sj(), 'U1') == [])

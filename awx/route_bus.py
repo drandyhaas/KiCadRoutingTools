@@ -2704,7 +2704,9 @@ def walled_nets(pcb, sj, group):
     down, and five were open after two passes. Its place is the field's to find, at those sizes or a rung's.
     A PAD OF A NET THE BOARD POURS, OR OF A GROUND (list_nets.board_grounds), is no such route's: its pour's to join, and the ties'. (Not every supply's: one
     without a pour, a part's own regulator's, has nothing but a route to join it. Read as a supply by its capacitors it kept the router from a group with one pad
-    walled in, and the group was the ladder's.) NOR A PAIR'S LEG: route.py lays a net, not a coupled pair (bus_leftovers).
+    walled in, and the group was the ladder's.) NOR A PAIR'S LEG: route.py lays a net, not a coupled pair (bus_leftovers) -- but where
+    a bus of the group has LAID it: what is left of it is the way from a small part's pad to that lane, one track. For one resistor's pad on a pair's leg the router
+    was not asked for seven nets left open beside it, which it joins in half a minute, and the group went two rungs down.
     Entries as bus_leftovers gives them, `walled` the pads each answers [{src, dest: every other part with a pad of
     it, group, nets, names, legs, walled}]; None where one of the pads is neither (the escalation's, as before)"""
     from coherent_nets import net_keys
@@ -2720,13 +2722,14 @@ def walled_nets(pcb, sj, group):
     keys = net_keys(pcb)
     grounds, legs = board_grounds(pcb), pair_legs(set(keys.values()))
     poured = {z.net_id for z in pour_zones(pcb.zones or ()) if z.net_id and not z.in_footprint}
+    laid = set().union(*((_bus_nets(r) or set()) for r in sj.get('buses') or ())) - {keys.get(n, n) for n in sj['grade'].get('open') or ()}
     out = collections.OrderedDict()
     for k_ in pads:
         ref, _dot, num = k_.partition('.')
         pad = next((p for p in pcb.footprints[ref].pads if str(p.pad_number) == num), None) \
             if ref in pcb.footprints else None
         name = keys.get(pad.net_name, pad.net_name) if pad is not None and pad.net_id else None
-        if name is None or pad.net_id in poured or pad.net_name in grounds or name in legs:
+        if name is None or pad.net_id in poured or pad.net_name in grounds or name in legs - laid:
             return None
         if name in out:
             out[name]['walled'].append(k_)

@@ -284,15 +284,21 @@ with tempfile.TemporaryDirectory() as td:
         check('11. ...the best one\'s ways stand on the arrays, exactly', forks.chosen == best and list(w_) == alone[best][0] and repr([sorted(R.routes.items()) for R in Rs]) == alone[best][1], (forks.chosen, best))
         check('11. ...each one\'s console is its own', all(open(os.path.join(td, 'starts', f'{s_}.log')).read().startswith(f'start {s_} by a copy') for s_ in alone),
               {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read()[:80] for s_ in alone})
-        with contextlib.redirect_stdout(io.StringIO()):
-            bad = LG.Forks(td)
-            said_ = None
-            try:
-                if bad.go() is not None:
-                    os._exit(3 if bad.mine == 2 else 0)
-            except SystemExit as err:
-                said_ = str(err)
-        check('11. ...a copy that fails is named with its console', said_ is not None and '2.log' in said_ and 'ended 3' in said_, said_)
+        for every in (False, True):
+            with contextlib.redirect_stdout(io.StringIO()) as told:
+                bad, said_ = LG.Forks(td), None
+                try:
+                    if bad.go() is not None:
+                        print('no room left', file=sys.__stdout__, flush=True)
+                        os._exit(3 if every or bad.mine == 2 else 0)
+                except SystemExit as err:
+                    said_ = str(err)
+            lines = [ln for ln in told.getvalue().splitlines() if ln.startswith('group ends: START 2 ')]
+            if every:
+                check('11. ...every one of them, and there are no ends: the group ends so', said_ is not None and 'every start ended by an error' in said_ and not bad.seen, (said_, bad.seen))
+                continue
+            check('11. ...one that ends by an error is named, with what it said last and its console, and the best of the others is taken', said_ is None and sorted(bad.seen) == [0, 1, 3]
+                  and bad.chosen == min((0, 1, 3), key=lambda s_: (tuple(alone[s_][0]), s_)) and len(lines) == 1 and all(t_ in lines[0] for t_ in ('(3)', 'no room left', '2.log')), (said_, bad.seen, lines))
     text = out.getvalue()
     check('9. nothing changed: every way as it was, and nobody asked again', same[0] == set(was) and w1[:3] == w0[:3] and 'went on from the field before: 0 of' in text, (same, w0, w1, [ln for ln in text.splitlines() if 'went on' in ln]))
     moved = {q for q, w in now.items() if w is None or was[q] is None or (w[1], w[4], w[2]) != (was[q][1], was[q][4], was[q][2])}
