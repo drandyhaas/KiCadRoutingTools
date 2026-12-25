@@ -16,7 +16,11 @@ signal on the front.
 5. the first inner layer free of ground, the wall on the second: the block goes to the first;
 6. a locked track of R: R is left as it is;
 7. autoroute.lay_supplies: the board with the supplies laid again ships where neither open nets nor violations grow; else,
-   where no supply finds a place, or a step fails, the board as it was; the route names R and V alone and rips nothing.
+   where no supply finds a place, or a step fails, the board as it was; the route names R and V alone and rips nothing;
+8. autoroute.ship_by_supplies: where the best board still has a net open after that, the best boards of the other starts go
+   through the step too, those with the fewest open nets that are neither a supply it may pour nor a poured net first, as
+   long as these are fewer than what is open; the fewest open ships, of as many the first; nothing is asked where nothing
+   is open. supplies_reach: R and the poured nets, not the signal.
 """
 import contextlib
 import io
@@ -116,6 +120,41 @@ def main():
             ok = ok and args[k + 1:k + 3] == ['[R/]', '[V/]'] and args[args.index('--max-ripup') + 1] == '0' and '--rip-existing-nets' not in args \
                 and args[args.index('--power-nets-widths') + 1] == '0.4' and args[args.index('--layer-costs') + 2] == '3.0'
         check(f'7. {why}: {want} ships', ok, f'{got} {args if why == "as good" else ""}')
+
+    def G(*nets, drc=0):
+        return {'open': len(nets), 'open_nets': list(nets), 'drc': drc}
+
+    def ships(first, others, after):
+        """(what ships, its open nets, the boards the step was run on in turn): FIRST and OTHERS (name, grade); AFTER {name: grade}; R and V in reach"""
+        ran, said = [], []
+
+        def lay(ch, a, board, grade, nth=''):
+            ran.append((board, nth))
+            return board + '+', after[board]
+        ch = SimpleNamespace(starts=[(g, b) for b, g in (first, *others)], decide=lambda tag, kept, why, **kw: said.append((kept, why)))
+        real = AP.lay_supplies, AP.supplies_reach
+        AP.lay_supplies, AP.supplies_reach = lay, lambda board, track: {'R', 'V'}
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                out, g = AP.ship_by_supplies(ch, a, *first)
+        finally:
+            AP.lay_supplies, AP.supplies_reach = real
+        return (out, g['open_nets'], [b for b, _n in ran], [n for _b, n in ran], [k for k, _w in said])
+    got = ships(('a', G('S')), [('b', G('S')), ('c', G('R'))], {'a': G('S'), 'c': G()})
+    check('8. a signal open on the best board, a supply on another start\'s: that one ships, joined; one with a signal open is not asked',
+          got == ('c+', [], ['a', 'c'], ['', '_2'], [True]), got)
+    got = ships(('a', G('S')), [('b', G('R')), ('c', G('V'))], {'a': G('S'), 'b': G('R'), 'c': G()})
+    check('8. ...where the first does not come out better the next is asked', got == ('c+', [], ['a', 'b', 'c'], ['', '_2', '_3'], [False, True]), got)
+    got = ships(('a', G('S', 'T')), [('b', G('R', 'V', 'T')), ('c', G('R', 'S', 'T'))], {'a': G('S', 'T'), 'b': G('T')})
+    check('8. ...nor one that has as many open that the step does not lay as are open now', got == ('b+', ['T'], ['a', 'b'], ['', '_2'], [True]), got)
+    got = ships(('a', G('S')), [('b', G('R'))], {'a': G('S'), 'b': G('R')})
+    check('8. as many open: the first stays', got == ('a+', ['S'], ['a', 'b'], ['', '_2'], [False]), got)
+    got = ships(('a', G('R')), [('b', G('V'))], {'a': G(), 'b': G()})
+    check('8. nothing open after the step: nothing else is asked', got == ('a+', [], ['a'], [''], []), got)
+    with tempfile.TemporaryDirectory() as td:
+        f = os.path.join(td, 'reach.kicad_pcb')
+        run(td, 'reach')
+        check('8. the nets in the step\'s reach', AP.supplies_reach(f, 0.1) == {'GND', 'V', 'R'}, AP.supplies_reach(f, 0.1))
     print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
     return 1 if BAD else 0
 

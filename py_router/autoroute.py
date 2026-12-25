@@ -102,7 +102,9 @@ congestion before the router starts:
                    cross the planes); then, while nets stay open, the same
                    passes from the step's start with the supplies' layer a
                    plane like the ground's, and at each narrower size rung,
-                   shipping the best pass
+                   shipping the best pass; where that has a net open after
+                   the supplies are poured as well, the best of another start,
+                   whose open nets that step may join (ship_by_supplies)
 
 --finish runs step 6 alone on a board another chain has already prepared and
 routed (an agent's chain, say): the poured planes are read from the board's
@@ -900,22 +902,25 @@ def finish_rails(ch, a, board, grade):
     return out, got
 
 
-def lay_supplies(ch, a, board, grade):
+def lay_supplies(ch, a, board, grade, nth=''):
     """THE SUPPLIES THAT LIE IN TRACKS, POURED (supply_blocks.py): each gets a block of an inner layer of BOARD, the
     finished one, where its signals leave room, and route.py lays those supplies alone again, a pad into its pour by a via
     of its own; no other net's copper is touched (--max-ripup 0). The nets poured before go with them: a new via can part
     a pad of theirs from its pour, and only a net in the step's scope is joined again. (the board to go on with, its grade): that one, or
-    BOARD where no supply finds a place, a step failed, or it grades worse"""
+    BOARD where no supply finds a place, a step failed, or it grades worse. NTH: what the steps' tags end in on a board tried
+    after the first (ship_by_supplies)"""
     ch.cur = board
-    out, said, _ = ch.run('supply_blocks', ['{IN}', '{OUT}', '--track', str(a['track'])], 'supplies', hold=True)
+    planned = (lambda tag: tag) if nth else (lambda tag: None)
+    out, said, _ = ch.run('supply_blocks', ['{IN}', '{OUT}', '--track', str(a['track'])], f'supplies{nth}', parent=planned('supplies'), hold=True)
     rails, poured = ((said or {}).get(k) or [] for k in ('rails', 'poured'))
     ch.end_step(result=(f"poured: {', '.join(rails)}" if rails else 'no supply to pour') if out else None)
     if out:
         ch.decide('supplies', bool(rails), '; '.join((said or {}).get('said') or ()) or 'every supply designers pour has a pour')
     if not out or not rails:
-        ch.started.add('route_supplies')
-        emit('AUTOROUTE_STEP', {'tag': 'route_supplies', 'tool': 'route', 'parent': None, 'state': 'skipped',
-                                't': round(time.time(), 3), 'reason': 'no supply was poured'})
+        if not nth:
+            ch.started.add('route_supplies')
+            emit('AUTOROUTE_STEP', {'tag': 'route_supplies', 'tool': 'route', 'parent': None, 'state': 'skipped',
+                                    't': round(time.time(), 3), 'reason': 'no supply was poured'})
         return board, grade
     nets = [_glob(n) for n in rails + poured]
     ch.cur = out
@@ -925,7 +930,7 @@ def lay_supplies(ch, a, board, grade):
         *(['--class-track-widths'] if a.get('board_rules') else []),
         '--power-nets', *nets, '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in rails + poured], '--max-ripup', '0',
         '--layers', *a['layers'], '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]],
-        'route_supplies', hold=True)
+        f'route_supplies{nth}', parent=planned('route_supplies'), hold=True)
     got = ch.grade(out) if out else None
     if not out:
         ch.end_step()
@@ -934,6 +939,51 @@ def lay_supplies(ch, a, board, grade):
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
     ch.end_step(result=said + (': kept' if kept else ': not kept, the supplies stay in tracks'), grade=got, kept=kept)
     return (out, got) if kept else (board, grade)
+
+
+def supplies_reach(board, track):
+    """The nets of BOARD the supplies' step lays again, so that one left open may still be joined: the supplies it may pour
+    and the nets that have a pour (supply_blocks.may_pour)"""
+    import contextlib
+    import io as _io
+    from kicad_parser import parse_kicad_pcb
+    from supply_blocks import may_pour
+    with contextlib.redirect_stdout(_io.StringIO()), contextlib.redirect_stderr(_io.StringIO()):
+        names, _why, poured = may_pour(parse_kicad_pcb(board), track)
+    return {*names, *poured}
+
+
+def ship_by_supplies(ch, a, board, grade):
+    """(the board to go on with, its grade): BOARD, the best of the route passes, with its supplies laid (lay_supplies), or
+    another start's.
+
+    THE STARTS ARE RANKED BY WHAT IS OPEN AFTER THE SUPPLIES' STEP. It joins a supply the passes left open where its pour
+    finds room, and never a signal: of two starts that end with one net open the one with the supply may ship whole. So
+    where BOARD still has a net open after it, the best board of every other start (`ch.starts`) goes through the step too,
+    the one with the fewest nets open that the step does not lay (supplies_reach) first, as long as these are fewer than
+    what is open by then. The fewest open ships, and of as many the first."""
+    out, got = lay_supplies(ch, a, board, grade)
+    others = [(g, b) for g, b in getattr(ch, 'starts', None) or () if g and b != board]
+    if not got or not got['open'] or not others:
+        return out, got
+    reach = supplies_reach(board, a['track'])
+    left = [(sum(n not in reach for n in g['open_nets']), g['open'], g['drc'], i) for i, (g, _b) in enumerate(others)]
+    for nth, (beyond, _open, _drc, i) in enumerate(sorted(left), 2):
+        if beyond >= got['open']:
+            break
+        g, b = others[i]
+        print(f"  {got['open']} net(s) open after the supplies' step: {os.path.basename(b)} through it too, with "
+              f"{', '.join(g['open_nets'])} open", flush=True)
+        o, its = lay_supplies(ch, a, b, g, f'_{nth}')
+        better = bool(its) and _improves(its, got)
+        ch.decide('supplies', better, f"{os.path.basename(b)}, another start's best board, had {', '.join(g['open_nets'])} open and has "
+                  f"{its['open'] if its else '?'} net(s) open after this step, {got['open']} on the one before it: "
+                  + ('it ships' if better else 'it does not ship'))
+        if better:
+            out, got = o, its
+            if not got['open']:
+                break
+    return out, got
 
 
 def patch_switch_nodes(ch, a, board):
@@ -2027,7 +2077,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
             'copper leaves it room', 'as designers do (poured_supplies); poured before the routing every step would fill '
             'them again and the arrays would lose the room')
         row('route_supplies', 'route', 'route those supplies alone again, into their pours',
-            'nothing else is touched, and the board ships only where it grades no worse', optional=True)
+            'nothing else is touched, and the board ships only where it grades no worse; with a net still open the best board '
+            'of another start goes through both steps too, where fewer of its open nets are none of theirs', optional=True)
     if a.get('switch_nodes') and not finish:
         row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, and on the coil's "
             'other side', 'the whole current of a converter runs there; as short and as wide as the pads, and only where that is '
@@ -3346,7 +3397,7 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
         if '--clearance-ceiling' in b:
             b[b.index('--clearance-ceiling') + 1] = None
         return b
-    done = False
+    done, ch.starts = False, []        # (STARTS: the best board of every rung and its grade: ship_by_supplies)
     for k, r in enumerate(rungs):
         layer_costs = rung_costs(a, r, L, costs)
         crossing = [str(PLANE_FALLBACK_COST) if float(c) < 0 else c for c in layer_costs]
@@ -3444,6 +3495,8 @@ def route_passes(ch, a, L, costs, effort_factor=2.0, finish=False, rip=(), rerou
                 skip_from(k, i + 1, 'no open net left')
                 done = True
                 break
+        if rung_best:
+            ch.starts.append(rung_best)
         if done:
             break
         if (best is None or best[0] is None) and not r.get('priced'):
@@ -3625,7 +3678,7 @@ def main():
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
     if final and len(a['layers']) > 2 and not args.finish:
-        final, grade = lay_supplies(ch, a, final, grade)
+        final, grade = ship_by_supplies(ch, a, final, grade)
     if final and (a['power_nets'] or a['switch_nodes']):
         # (before the plan and the summary are written: they name the board that ships)
         final, grade = finish_rails(ch, a, final, grade) if args.finish else finish_with_patches(ch, a, final, grade)

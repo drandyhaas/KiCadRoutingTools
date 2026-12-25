@@ -116,8 +116,11 @@ def main():
             ('it closes no more', {'route': 1, 'route_p2': 1, 'route_shut': 2, 'route_shut_p2': 1, 'route_shut_p3': 1}, 'route', True),
             ('nothing open after the first', {'route': 0}, 'route', False),
             ('the first gives no board', {'route': None, 'route_shut': 0}, 'route_shut', True)):
-        got, _ch, best = run(leaves=leaves)
+        got, ch, best = run(leaves=leaves)
         expect(best == ships and ('route_shut' in got) == runs, f'{why}: {ships} ({best}, {sorted(t for t in got if t.startswith("route"))})')
+        kept = [(ch.of[b], g['open']) for g, b in ch.starts]
+        want = [(t, leaves[t]) for t in ((['route'] if leaves['route'] is not None else []) + ([ships if ships != 'route' else 'route_shut_p2'] if runs else []))]
+        expect(kept == want, f"...the best board of each start kept for the supplies' step ({kept})")
     got, _ch, _best = run(supply_layers=[])
     expect(got.get('route') == shut and not any('shut' in t for t in got), f'no layer of supplies alone: the step as it was ({got})')
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
