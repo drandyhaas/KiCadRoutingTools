@@ -7,17 +7,16 @@ Rows:
   1. `static_boxin_hint` advises a clearance / track only when it is NARROWER
      than the run's: a run at 0.09 / 0.0762 gets the grid advice alone, a run
      at 0.2 / 0.2 is still offered 0.15 / 0.15.
-  2. The 4-layer rp2350 chain (rip ladder to N=5 on nets that stay blocked):
-     every "All rip-up attempts failed" is followed by an HONEST line -- the
-     main pass's "ROUTE FAILED - ripping N blocker net(s) (...) did not free
-     a path", or the phase-3 re-route's "RIP-RESTORE" of the victim -- never by
+  2. A pad no rip can free: another net's track runs past the only opening of
+     the wall round it, and beyond that track a second wall is closed, with a
+     plate of other copper beneath it all. The ladder rips the track and still
+     fails, whatever the router learns (a real board stood here until every net
+     of it routed). Every "All rip-up attempts failed" is followed by an HONEST
+     line -- the main pass's "ROUTE FAILED - ripping N blocker net(s) (...) did
+     not free a path", or a re-route's "RIP-RESTORE" of the victim -- never by
      "no rippable blockers found" or a "search exhausted" static verdict.
-     Which site the board's ladders land in moves with routing changes
-     elsewhere (the main pass's ladder on one tree, only the re-route's on
-     another), so the row holds every site to the contract rather than
-     requiring one of them.
 
-    python3 tests/test_1394_ladder_failure_message.py     (about 1.5 min)
+    python3 tests/test_1394_ladder_failure_message.py     (a few seconds)
 """
 import os
 import re
@@ -31,6 +30,37 @@ ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
 from routing_diagnostics import static_boxin_hint               # noqa: E402
+
+
+
+def _pad(num, x, y, w, h, net, layer='F.Cu'):
+    return (f'  (pad "{num}" smd rect (at {x} {y}) (size {w} {h}) '
+            f'(layers "{layer}") (net "{net}") (uuid "{net}{num}{x}{y}"))\n')
+
+
+def _part(ref, x, y, pads):
+    return (f' (footprint "t:{ref}" (layer "F.Cu") (uuid "{ref}") (at {x} {y})\n'
+            f'  (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS"))\n'
+            + ''.join(pads) + ' )\n')
+
+
+#: P2.1 stands in a wall open to the right; WAY's track runs from pad to pad
+#: past the opening, with room for that one track; the wall beyond is closed.
+BOARD = ("""(kicad_pcb (version 20241229) (generator "pcbnew") (general (thickness 1.6))
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (5 "F.SilkS" user) (25 "Edge.Cuts" user))
+ (setup (pad_to_mask_clearance 0))
+ (gr_rect (start 0 0) (end 30 16) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+"""
+         + _part('P1', 4, 8, [_pad(1, 0, 0, 0.6, 0.6, 'SHUT')])
+         + _part('P2', 22, 8, [
+             _pad(1, 0, 0, 0.6, 0.6, 'SHUT'),
+             _pad(2, -0.9, 0, 0.6, 2.4, 'WALL'), _pad(3, 0, -0.9, 2.4, 0.6, 'WALL'),
+             _pad(4, 0, 0.9, 2.4, 0.6, 'WALL'),
+             _pad(5, 1.55, -2.5, 0.3, 0.3, 'WAY'), _pad(6, 1.55, 2.5, 0.3, 0.3, 'WAY'),
+             _pad(7, 0.05, -3.3, 4.9, 0.6, 'WALL'), _pad(8, 0.05, 3.3, 4.9, 0.6, 'WALL'),
+             _pad(9, -2.1, 0, 0.6, 7.2, 'WALL'), _pad(10, 2.2, 0, 0.6, 7.2, 'WALL'),
+             _pad(11, 0.05, 0, 6.1, 8.4, 'PLATE', 'B.Cu')])
+         + ')\n')
 
 FAILS = []
 
@@ -53,20 +83,14 @@ def main():
           '--clearance 0.15' in h and '--track-width 0.15' in h, h)
 
     tmp = tempfile.mkdtemp(prefix='t1394_')
-    bare = os.path.join(tmp, 'bare.kicad_pcb')
-    out = os.path.join(tmp, 'out.kicad_pcb')
-    subprocess.run([sys.executable, '-X', 'utf8', 'tests/stress/strip_copper_only.py',
-                    'kicad_files/rp2350_fpga_eensy_prePlane.kicad_pcb', bare],
-                   cwd=ROOT, capture_output=True)
+    board = os.path.join(tmp, 'shut_in.kicad_pcb')
+    with open(board, 'w', encoding='utf-8') as fh:
+        fh.write(BOARD)
     r = subprocess.run(
-        [sys.executable, '-X', 'utf8', 'py_router/route.py', bare, out, '--nets', '*',
-         '--track-width', '0.0762', '--clearance-ceiling', '0.09', '--via-size', '0.25',
-         '--via-drill', '0.15', '--layers', 'F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu',
-         '--layer-costs', '1.0', '6.0', '2.5', '1.0', '--no-bga-zones', '--max-ripup', '5',
-         '--power-nets', 'GND', '+3V3', 'Net-(D2-K)', '/VIN', 'Net-(D2-A)', 'Net-(U7-SW)',
-         '+1V1', '/RP2354A/1V1', 'Net-(U6-VREG_LX)', 'Net-(U6-VREG_AVDD)',
-         '--power-nets-widths', '0.7', '0.7', '0.7', '0.7', '0.7', '0.7', '0.5', '0.5',
-         '0.5', '0.3'],
+        [sys.executable, '-X', 'utf8', 'py_router/route.py', board,
+         os.path.join(tmp, 'out.kicad_pcb'), '--nets', 'SHUT', 'WAY',
+         '--track-width', '0.2', '--clearance', '0.15', '--via-size', '0.5',
+         '--via-drill', '0.3', '--layers', 'F.Cu', 'B.Cu', '--max-ripup', '5'],
         cwd=ROOT, capture_output=True, text=True, encoding='utf-8', errors='replace')
     lines = (r.stdout + r.stderr).splitlines()
     after = [i for i, l in enumerate(lines)
