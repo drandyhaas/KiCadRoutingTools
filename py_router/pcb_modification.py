@@ -544,6 +544,10 @@ def _safe_prune_net(net_id, prunable, vias, pads, zones,
                                                 vias=vias, pads=pads, tol=tol,
                                                 keep_terminal_escapes=not aggressive,
                                                 fill_anchor=_fa)
+    if removed:
+        _, removed = _put_back_joints(anchor + kept, removed, vias, pads)
+        gone = {id(s) for s in removed}
+        kept = [s for s in prunable if id(s) not in gone]
     return kept, removed
 
 
@@ -1988,6 +1992,70 @@ def _rk3(x, y):
     return (round(x, 3), round(y, 3))
 
 
+def _put_back_joints(kept, removed, vias, pads):
+    """What a pass over one net's tracks may not take out: a piece that joined
+    two others and leaves both, with nothing else joining them end to end.
+
+    A pass that asks only whether the net still holds together lets such a
+    piece go however it came to look at it, for the caps of the two still
+    overlap: as a loop (its two ends fall into one node), as a link of a dead
+    end's chain, as debris. So every pass that takes tracks out hands its
+    answer through here, and there is no length below which a joint does not
+    count: a step of a few um at 45 degrees, from an end off the grid to the
+    track that goes on from it, is what holds the two together. (One that moves
+    the two together, as the weld in add_route_to_pcb_data does, needs none.)
+
+    A chain of such pieces goes back whole, of two alike one. Where one via or
+    pad holds all the ends it joined, that is their joint, and the piece may
+    go. Moves tracks from `removed` to `kept` only; returns both."""
+    small = [r for r in removed if math.hypot(r.end_x - r.start_x, r.end_y - r.start_y)
+             < max(r.width or 0.0, COINCIDENCE_TOL)]
+    if not small:
+        return kept, removed
+    from collections import defaultdict
+    from connectivity import strict_joint_roots
+    from geometry_utils import UnionFind
+    roots, layers = strict_joint_roots(kept, vias, pads), {r.layer for r in small}
+    ends, bodies = defaultdict(set), defaultdict(list)
+    for k in kept:
+        if k.layer in layers:
+            bodies[k.layer].append(k)
+            for x, y in ((k.start_x, k.start_y), (k.end_x, k.end_y)):
+                ends[(k.layer, _rk3(x, y))].add(roots[id(k)])
+    chains, links = UnionFind(), {}
+    for r in small:
+        a, b = ((r.layer, _rk3(x, y)) for x, y in ((r.start_x, r.start_y), (r.end_x, r.end_y)))
+        chains.union(a, b)
+        links[id(r)] = r, a, b
+    met = defaultdict(lambda: (set(), []))              # a chain -> the parts it touches, where
+    for r, a, b in links.values():
+        for (layer, (x, y)) in (a, b):
+            on = ends.get((layer, (x, y))) or {
+                roots[id(k)] for k in bodies[layer]
+                if _pt_seg_dist(x, y, k.start_x, k.start_y, k.end_x, k.end_y) <= 1e-3}
+            if on:
+                parts, at = met[chains.find(a)]
+                parts |= on
+                at.append((x, y, (r.width or 0.0) / 2.0, layer))
+    back = set()
+    for chain, (parts, at) in met.items():
+        if len(parts) > 1 and not any(
+                all(endpoint_reaches_via(x, y, rad, v, (la,)) for x, y, rad, la in at)
+                for v in vias or ()) and not any(
+                all(endpoint_reaches_pad(x, y, rad, (la,), p) for x, y, rad, la in at)
+                for p in pads or ()):
+            back.add(chain)
+    if not back:
+        return kept, removed
+    go, laid = [], UnionFind()
+    for r, a, b in links.values():
+        if chains.find(a) in back and laid.find(a) != laid.find(b):
+            laid.union(a, b)
+            go.append(r)
+    ids = {id(r) for r in go}
+    return list(kept) + go, [r for r in removed if id(r) not in ids]
+
+
 def _soft_joint_pairs(segs, vias, pads, min_gap=None):
     """Canonical set of SOFT-JOINT pairs among ``segs``: same-layer degree-1
     free ends (not anchored on a same-net via/pad) whose round end caps overlap
@@ -2083,6 +2151,7 @@ def _restore_soft_joint_bridges(kept, removed, vias, pads):
     """
     if not removed:
         return kept, removed
+    kept, removed = _put_back_joints(kept, removed, vias, pads)
     baseline = _soft_joint_pairs(list(kept) + list(removed), vias, pads)
     for _ in range(len(removed)):
         new_pairs = _soft_joint_pairs(kept, vias, pads) - baseline
@@ -9733,8 +9802,10 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
     # ends touch other segments is a micro-bridge (sub-grid geometry like
     # bisector offsets can produce um-scale bridges between a connector and the
     # parallel path) - weld its neighbors together so no gap is left behind.
-    # One-ended micro-stubs (e.g. collapsed appendices) are dropped as before,
-    # without disturbing the junction they hang off.
+    # Where it cannot be welded -- one of the two is copper the net already has,
+    # or a junction -- it stays (`_put_back_joints`). One-ended micro-stubs (e.g.
+    # collapsed appendices) are dropped, without disturbing the junction they
+    # hang off.
     #
     # The weld keeps the LONGER neighbour's own end and moves the other
     # neighbour's end onto it (#1979). Moving both to the bridge's midpoint
@@ -9798,9 +9869,19 @@ def add_route_to_pcb_data(pcb_data: PCBData, result: dict, debug_lines: bool = F
             continue
         start_touch = touching(seg, seg.start_x, seg.start_y)
         end_touch = touching(seg, seg.end_x, seg.end_y)
-        if len(start_touch) != 1 or len(end_touch) != 1 or start_touch[0] is end_touch[0]:
-            # Not a simple chain bridge (dangling micro-stub, junction, or
-            # T-tap) - drop it without disturbing the neighbors
+        laid = [s for s in pcb_data.segments if s.net_id == seg.net_id and s.layer == seg.layer]
+        met = {_rk3(x, y) for s in laid for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))}
+        if (len(start_touch) != 1 or len(end_touch) != 1 or start_touch[0] is end_touch[0]
+                or met & {_rk3(seg.start_x, seg.start_y), _rk3(seg.end_x, seg.end_y)}):
+            # No simple chain of this route's own pieces (a junction, a T-tap,
+            # copper of the net from before at one end), or a dangling
+            # micro-stub: only the last goes.
+            if not _put_back_joints(
+                    laid + [s for s in cleaned_segments
+                            if s.net_id == seg.net_id and s is not seg], [seg],
+                    [v for v in [*new_vias, *pcb_data.vias] if v.net_id == seg.net_id],
+                    pcb_data.pads_by_net.get(seg.net_id, []))[1]:
+                kept_segments.append(seg)
             continue
         weld_x, weld_y = weld_point(seg, start_touch[0], end_touch[0])
         if any(aside(other, ax, ay, weld_x, weld_y) > max(0.005, aside(other)) + 1e-9

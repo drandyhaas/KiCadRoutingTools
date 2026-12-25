@@ -21,9 +21,9 @@ end and the shorter neighbour's end moves onto it.
      eight directions it runs in, the jog stays and nothing moves;
   3b. two micro segments in a row: in line, the second takes the first's
      move and is kept as a 0.012 mm piece (the midpoint weld left 9 um
-     between the legs); bent, both are dropped and the legs stay 8.49 um
-     apart, under the 0.010 mm soft-joint gap (the midpoint weld left
-     6.71 um);
+     between the legs); bent, the second takes the first's end and stays, for
+     it is what joins the two legs (both used to go, and left them 8.49 um
+     apart);
   4. a same-net via at the joint changes nothing: the leg keeps its bearing;
   5. the issue's route: Z3's and Z11's legs are exact and the pairs read
      their coupled length (Z3 1.8 mm and Z11 15.6 mm before).
@@ -177,16 +177,12 @@ def two_in_a_row():
        f"in line: the second takes the first's 6 um and stays, 0.012 mm, the legs untouched "
        f"(the midpoint weld left the legs 9 um apart): {[ends(s) for s in kept]}")
     # bent: after the first's weld the second still sees the first, so it is
-    # dropped unwelded and the legs stay apart, inside the soft-joint gap
-    from routing_constants import SOFT_JOINT_MIN_GAP
+    # not welded either; it joins the legs, so it stays
     a, m1, m2, b = (seg((0, 0), (1, 0)), seg((1, 0), (1.006, 0)), seg((1.006, 0), (1.006, 0.006)),
                     seg((1.006, 0.006), (3.006, 2.006)))
     kept = commit([a, m1, m2, b])
-    gap = math.hypot(b.start_x - a.end_x, b.start_y - a.end_y)
-    ok(len(kept) == 2 and ends(a) == ((0, 0), (1, 0)) and ends(b) == ((1.006, 0.006), (3.006, 2.006))
-       and abs(gap - 0.006 * math.sqrt(2)) < 1e-12 and gap < SOFT_JOINT_MIN_GAP,
-       f"bent: both dropped, the legs untouched and {gap * 1000:.2f} um apart, under the "
-       f"{SOFT_JOINT_MIN_GAP} mm soft-joint gap (the midpoint weld left 6.71 um)")
+    ok([ends(s) for s in kept] == [((0, 0), (1, 0)), ((1, 0), (1.006, 0.006)), ((1.006, 0.006), (3.006, 2.006))],
+       f"bent: the second joins the legs from end to end, the legs untouched: {[ends(s) for s in kept]}")
 
 
 def via_end():
