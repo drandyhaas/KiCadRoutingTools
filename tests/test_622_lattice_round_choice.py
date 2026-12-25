@@ -113,8 +113,8 @@ def run(script, own=()):
                 every[key_] = [list(what_)]
         return got
 
-    saved = (LG._solve, LG._measure_starts, ge.field_walls)
-    LG._solve, LG._measure_starts, ge.field_walls = solve_stub, measure_stub, walls_stub
+    saved = (LG._solve, LG._measure_starts, ge.field_walls, LG.may_fork)
+    LG._solve, LG._measure_starts, ge.field_walls, LG.may_fork = solve_stub, measure_stub, walls_stub, lambda: False
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
@@ -123,7 +123,7 @@ def run(script, own=()):
         # (the loop asked for a lay the script has not: its decisions are not the ones tested for)
         rc = f'off the script: {e}'
     finally:
-        LG._solve, LG._measure_starts, ge.field_walls = saved
+        LG._solve, LG._measure_starts, ge.field_walls, LG.may_fork = saved
     return rc, state['laid'], state['searches'], buf.getvalue()
 
 

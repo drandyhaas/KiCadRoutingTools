@@ -579,7 +579,7 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
                              '--board=' + board]
                             + (['--rungs-below=' + ','.join(f'{t_:g}:{v_:g}' for t_, v_ in rungs_below)]
                                if rungs_below else []),
-                            cwd=HERE, env=_env0(), stdout=f, stderr=subprocess.STDOUT).returncode
+                            cwd=HERE, env={**_env0(), **ONE_THREAD}, stdout=f, stderr=subprocess.STDOUT).returncode
     for ln in open(glog, encoding='utf-8', errors='replace'):
         if ln.startswith('group ends: '):
             log('  ' + ln.rstrip()[:300])
@@ -597,6 +597,10 @@ def route_grouped(board, out, buses, k=None, inproc=False, log=print, json_out=N
     log(f'  the group\'s ends in {int(time.time() - t_r)} s')
     return route_on_field(board, os.path.join(group, 'shared_field.kicad_pcb'), out, buses, k, inproc, log, json_out,
                           t0=t0, settings={'GROUP_ENDS': group, **of_group}, **sizes)
+
+
+# (the ends' process goes on as several copies of itself, lattice_group.Forks: no library in it may have threads of its own by then)
+ONE_THREAD = dict.fromkeys(('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS'), '1')
 
 
 def _env0():
