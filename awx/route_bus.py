@@ -7604,7 +7604,10 @@ def put_back(path, board, pcb, back):
 def _clear_blocks(path, txt, blocks, came=None):
     """the `blocks` [(token, text)] -- a net's segments and vias -- that stand clear of every other net's copper on the
     board `txt` (written beside `path` to be read): a segment on its layer, a via on every copper layer, at the run's
-    clearance (escape_plan.Copper: pads, vias, segments).
+    clearance, measured as the checker measures it (escape_plan.Copper's `exact`: pads, vias, segments). A pad read as
+    its box, round corners and all, and a gap of exactly the clearance refused by a last bit, took legal copper from a
+    net that was only to get back what it had: a via beside a resistor's pad, 0.104 mm off it at 0.1, and with it the
+    whole escape it ended.
 
     `came`: the board the blocks are taken from, read. A pad a block stood on THERE is no copper met since -- the
     block came with it (_came_with). A step reads a net's pull pads off their net, and a via the plan before stood in
@@ -7640,7 +7643,7 @@ def _clear_blocks(path, txt, blocks, came=None):
         ok = True
         for w, a, z, L in checks:
             if w not in cu:
-                cu[w] = ep.Copper(now, w, clear)
+                cu[w] = ep.Copper(now, w, clear, exact=True)
             if not cu[w].seg_clear(a, z, L, nid)[0]:
                 ok = False
                 break
