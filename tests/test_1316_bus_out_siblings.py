@@ -11,7 +11,8 @@ Two rows:
     minute, one routing process): OUT.kicad_dru is beside OUT, the step laid
     tracks on nets the length rule names, and check_drc on OUT reads the length
     rule's rows. The tracks are asserted because rows measured on nets the step
-    left unrouted would pass the check without testing it.
+    left unrouted would pass the check without testing it. The step's own word
+    on that rule's group (#1363) is asserted beside them.
 """
 import os
 import shutil
@@ -79,6 +80,14 @@ def test_route_bus_out_keeps_the_rules_file():
                             os.path.join(ROOT, 'py_router', 'check_drc.py'), out, '--clearance-margin', '0.1'],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=ROOT)
         assert 'Length rules' in g.stdout, g.stdout[-800:]
+        # (#1363: ...and the step says the rule's group itself, net by net, as check_drc grades it: on its console and in its summary)
+        import json
+        import re
+        with open(evidence(os.path.join(tmp, 'bus', 'syn_bus.bus', 'summary.json'), 'the step summary'), encoding='utf-8') as f:
+            said = json.load(f)['length_groups']
+        rows = int(re.search(r'(\d+) out of range', g.stdout)[1])
+        assert [x['rule'] for x in said] == ['bus'] and rows and len(said[0]['over']) == rows and not said[0]['lacks'], (rows, said)
+        assert "route_bus: lengths, rule 'bus' (0 to 1 mm)" in r.stdout and f'{rows} too long by: ' in r.stdout, r.stdout[-1500:]
 
 
 if __name__ == '__main__':

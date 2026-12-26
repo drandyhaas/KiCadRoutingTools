@@ -6103,6 +6103,71 @@ def length_moved_out_of_window(before, after, tol=1e-4):
     return rows
 
 
+def length_groups(pcb_data, path, scope_ids=None):
+    """The groups the board's length and skew rules hold together, NET BY NET:
+    how long each net is, where its rule lets it be, and how much it lacks or
+    has too much. The two passes give a row a net that breaks a rule; this is
+    the whole group round it, for whoever lays or tunes its nets.
+
+    [{'rule', 'kind': 'length' | 'skew', 'unit': 'mm' | 'ps', 'min', 'max',
+      'lengths': {net: value}, 'unmeasured': [net], 'window': (lo, hi),
+      'lacks': {net: by how much below the window},
+      'over': {net: by how much above it}}]
+
+    Read as the passes read them (length_rule_nets, skew_rule_groups, the
+    tuning profiles' delays for a rule in ps), so `lacks` and `over` together
+    hold exactly the nets of the length-out-of-range and skew-out-of-range
+    rows. A length rule's window is its own bounds. A skew rule bounds how
+    much shorter than its group's LONGEST net a net may be: its window goes
+    from the longest less the rule's max to the longest less its min. A group
+    with a net that no track joins yet (`unmeasured`) has no longest net, and
+    KiCad grades none of it: its window is None and nobody lacks anything.
+    A pair rule (`within_diff_pairs`) is a pair's own and no group here.
+    `scope_ids`: only the groups with one of these nets among theirs."""
+    from kicad_dru import board_skew_rules
+    from list_nets import net_class_memberships
+    names = {i: n.name for i, n in pcb_data.nets.items() if i and n.name}
+    member = net_class_memberships(path, names)
+    timing = _TimeDomain(path, pcb_data, member, names)
+    found = []
+    lr = length_rule_nets(path, pcb_data, time_domain=True)
+    by_rule: Dict[int, tuple] = {}
+    for nid, rule in lr.bound.items():
+        by_rule.setdefault(id(rule), (rule, []))[1].append(nid)
+    found.extend(by_rule.values())
+    # (every skew rule asked, the last that matches a net its own, and the pair
+    # rules' groups dropped after: a pair a later pair rule binds is in no group)
+    skew = board_skew_rules(path, kinds=('skew',), time_domain=True)[0]
+    found.extend((r, ids) for r, ids in skew_rule_groups(
+        path, pcb_data, skew, names=names, member=member)[0]
+        if not r.within_diff_pairs)
+    out = []
+    for rule, ids in found:
+        if scope_ids is not None and not any(i in scope_ids for i in ids):
+            continue
+        value = {i: timing.delay(i, rule, {}) if rule.unit == 'ps'
+                 else _skew_member_length(pcb_data, path, rule, i) for i in ids}
+        lengths = {names[i]: round(v, 4) for i, v in value.items() if v is not None}
+        unmeasured = sorted(names[i] for i, v in value.items() if v is None)
+        lo, hi = rule.min_mm, rule.max_mm
+        if rule.kind == 'skew':
+            top = max(lengths.values(), default=None)
+            lo, hi = ((None, None) if unmeasured or top is None else
+                      (None if rule.max_mm is None else top - rule.max_mm,
+                       top - (rule.min_mm or 0.0)))
+        out.append({
+            'rule': rule.name, 'kind': rule.kind,
+            'unit': 'ps' if rule.unit == 'ps' else 'mm',
+            'min': rule.min_mm, 'max': rule.max_mm, 'lengths': lengths,
+            'unmeasured': unmeasured,
+            'window': None if lo is None and hi is None else (lo, hi),
+            'lacks': {n: round(lo - v, 4) for n, v in lengths.items()
+                      if lo is not None and v < lo - 1e-6},
+            'over': {n: round(v - hi, 4) for n, v in lengths.items()
+                     if hi is not None and v > hi + 1e-6}})
+    return out
+
+
 def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet):
     """Grade every `.kicad_dru` skew and diff_pair_uncoupled rule (#1303).
 

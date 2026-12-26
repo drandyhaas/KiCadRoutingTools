@@ -1603,11 +1603,13 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
             + (f'not counted ({no_cuts})' if cuts is None else '; '.join(pours.said(c_) for c_ in cuts) or 'none')
             + (' -- a cost, no part of the verdict' if cuts else ''))
     slants = slanted(out, board, log) if runs else []
+    lengths = lengths_said(out, nets_, log) if runs else []
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
         json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers, odd_angle_tracks=len(slants),
                        pours_cut=cuts if cuts is not None else dict(skipped=no_cuts),
                        pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or [],
                        **({'rules_not_obeyed': unheld} if unheld else {}),
+                       **({'length_groups': lengths} if lengths else {}),
                        **({'escape_group': escaped} if escaped else {})),
                   f, indent=1)
     if not runs:
@@ -1626,6 +1628,39 @@ def slanted(out, board, log):
            for mm, _off, s in odd_angle_tracks(pcb, _route_grid(pcb), before=parse_kicad_pcb_quiet(board))]
     log(f'route_bus: tracks at no multiple of 45 degrees: {len(got) or "none"}'
         + (' -- ' + ', '.join(f'{n} {L} {mm:g} mm' for n, L, mm in got[:12]) + (', ...' if len(got) > 12 else '') if got else ''))
+    return got
+
+
+def lengths_said(out, names, log):
+    """THE LENGTHS THE BOARD'S OWN RULES ASK OF THE BUSES' NETS, group by group, on the board OUT the step hands on (check_drc.length_groups, the grade's
+    own reading): every group of a length or a skew rule with one of NAMES in it (full, or as the whole route says them) -- how long its nets are, where the
+    rule wants them, and what each lacks or has too much. The lanes are laid with no length target (net_rules names the rules, `rules_not_obeyed`), and a grade
+    has one row a net: neither says how much meander a group needs, nor which one net keeps all others waiting. No part of any verdict"""
+    if not os.path.isfile(os.path.splitext(out)[0] + '.kicad_dru'):
+        return []
+    from check_drc import length_groups
+    from coherent_nets import namer
+    pcb = parse_kicad_pcb_quiet(out)
+    sn = namer(pcb)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = length_groups(pcb, out, {i for i, n in pcb.nets.items() if n.name and (n.name in names or sn(n.name) in names)})
+    except Exception as e:      # noqa: BLE001 -- (said, and no reason to hold the board back)
+        log(f'route_bus: the lengths the board\'s rules ask: not read ({type(e).__name__}: {e})')
+        return []
+    for g in got:
+        u, v = g['unit'], sorted(g['lengths'].values())
+        ask = (f'{g["min"] or 0:g} to {g["max"]:g} {u}' if g['max'] is not None else f'{g["min"]:g} {u} or more') if g['kind'] == 'length' else \
+            f'no shorter than the longest by {"more than " + format(g["max"], "g") if g["max"] is not None else "less than " + format(g["min"], "g")} {u}'
+        n_ = len(v) + len(g['unmeasured'])
+        if g['kind'] == 'skew' and g['unmeasured']:
+            log(f"route_bus: lengths, rule '{g['rule']}' ({ask}): {len(g['unmeasured'])} of its {n_} nets not joined by tracks yet, so none is graded")
+            continue
+        most = 16
+        said = '; '.join(f'{len(g[k])} {w}: ' + ', '.join(f'{sn(n)} {d:.2f}' for n, d in sorted(g[k].items(), key=lambda t: (-t[1], t[0]))[:most])
+                         + (f' and {len(g[k]) - most} more' if len(g[k]) > most else '') for k, w in (('lacks', 'too short by'), ('over', 'too long by')) if g[k])
+        log(f"route_bus: lengths, rule '{g['rule']}' ({ask}): " + (f'{n_} nets of {v[0]:.2f} to {v[-1]:.2f} {u}' if v else f'{n_} nets')
+            + (f', {len(g["unmeasured"])} not joined yet' if g['unmeasured'] else '') + (f' -- {said}' if said else ' -- all as asked' if v else ''))
     return got
 
 

@@ -3276,7 +3276,11 @@ the log and in the step's summary (`rules_not_obeyed`): a clearance a rule
 asks between some of its copper and other copper above that one clearance, a
 kind the step does not hold (a via count, a track angle, a length or skew
 window, a hole clearance), a `disallow` of a track or a through via, a
-condition the resolver cannot read. A board with no rules file is not read at
+condition the resolver cannot read. Of a length or skew rule the step says
+more, on the board it hands on: how long each net of the rule's group is,
+where the rule wants it and what it lacks or has too much, as `check_drc`
+grades them (`route_bus.lengths_said`, `check_drc.length_groups`, the
+summary's `length_groups`). A board with no rules file is not read at
 all (`region_sizes` returns the very sizes before it parses anything, and
 `rule_widths` the very tracks), so it is routed exactly as before
 (`tests/test_622_bus_board_rules.py`).
