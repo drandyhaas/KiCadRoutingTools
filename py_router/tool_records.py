@@ -39,6 +39,12 @@ file and from memory. Every save THIS repo's code makes goes through
 does not, and on those versions loses the board copy as it loses the
 project's in-session records.
 
+THE IPC PLUGIN has no board of pcbnew's. It writes the project file and gives
+KiCad the namespace as that text variable (``kicad_ipc_adapter.
+keep_live_records``), which each save of KiCad's then writes onto the board;
+a project that has one gets every later revision there too
+(:func:`stamp_revision`), or the next save would put the older one on the board.
+
 WHICH COPY WINS. Each copy carries ``records_rev``. A writer starts from the
 winning copy and stores it with ``records_rev + 1``; the newer copy wins, a
 tie goes to the project (the two then hold the same content), and a project
@@ -147,8 +153,7 @@ def kicad_escape(s: str) -> str:
 def board_property_sexpr(ns: dict) -> str:
     """The ``(property ...)`` node KiCad writes for ``ns`` -- for fixtures
     that must not need pcbnew to put a board copy on a file."""
-    return (f'(property "{BOARD_PROPERTY}" '
-            f'"{kicad_escape(json.dumps(ns, sort_keys=True, separators=(",", ":")))}")')
+    return f'(property "{BOARD_PROPERTY}" "{kicad_escape(as_text(ns))}")'
 
 
 def revision(ns) -> int:
@@ -258,6 +263,14 @@ def stamp_revision(proj: dict) -> None:
     ns = proj.get(NAMESPACE)
     if isinstance(ns, dict) and ns:
         ns[REV_KEY] = revision(ns) + 1
+        variables = proj.get('text_variables')
+        if isinstance(variables, dict) and BOARD_PROPERTY in variables:
+            variables[BOARD_PROPERTY] = as_text(ns)
+
+
+def as_text(ns: dict) -> str:
+    """``ns`` as the board's property and the project's text variable hold it."""
+    return json.dumps(ns, sort_keys=True, separators=(',', ':'))
 
 
 # --- the LIVE board (the GUI) -------------------------------------------------
@@ -293,7 +306,7 @@ def live_board_namespace(board):
 
 def set_live_board_namespace(board, ns: dict) -> None:
     """Store ``ns`` on the live board, where pcbnew's next save persists it."""
-    text = json.dumps(ns, sort_keys=True, separators=(',', ':'))
+    text = as_text(ns)
     try:
         props = board.GetProperties()
         props[BOARD_PROPERTY] = text

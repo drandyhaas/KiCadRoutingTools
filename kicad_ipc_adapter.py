@@ -2330,9 +2330,7 @@ def set_live_rules(project_file, before, board=None) -> str:
     and the user's next save wrote them over the file, so that a reload did not
     help either. KiCad 11 takes them over its API; an older one does not. Only
     what the step changed: anything else may be the user's own edit in Board
-    Setup, which the file does not have before KiCad saves it. What the plugin
-    records beside the rules (`kicad_routing_tools`) KiCad takes from nobody."""
-    import os
+    Setup, which the file does not have before KiCad saves it."""
     reload = "reload the project (close and open it, or File - Revert) so that KiCad uses them"
     try:
         board = board if board is not None else get_board()
@@ -2374,12 +2372,8 @@ def set_live_rules(project_file, before, board=None) -> str:
             if patterns:
                 from google.protobuf.empty_pb2 import Empty
                 from kipy.proto.common.types import MapMergeMode
-                # (KiCad's own word for its project lacks the closing
-                # separator that this command compares it with)
-                project = type(board._doc.project)(name=board._doc.project.name,
-                                                   path=os.path.join(board._doc.project.path, ''))
                 kicad.send(said['SetNetClassAssignments'](
-                    project=project.SerializeToString(),
+                    project=_live_project(board).document.project.SerializeToString(),
                     merge_mode=MapMergeMode.MMM_MERGE, pattern_assignments=patterns), Empty)
         # (a severity lowered at the user's wish: only the file has it)
         left = any(k[0] == 'severity' for k in new)
@@ -2390,6 +2384,55 @@ def set_live_rules(project_file, before, board=None) -> str:
         left = True
     _RULES_LEFT[0] = _RULES_LEFT[0] or left
     return reload if left else ''
+
+
+#: (project file, records) the open KiCad was last given.
+_RECORDS_GIVEN = [None]
+
+
+def keep_live_records(project_file, board=None) -> bool:
+    """Give the open KiCad the plugin's records in PROJECT_FILE
+    (`kicad_routing_tools`: the protected nets, the impedances, ...), as main's
+    plugin puts them on its live board. True when KiCad has them, or there are
+    none.
+
+    KiCad's save writes the project file from what it loaded, so the user's
+    next one dropped them: a pair routed coupled was then a net like any other
+    to the step after it. A text variable of the project KiCad keeps, and
+    writes into the board as one of its properties at each save; there
+    tool_records reads them. Setting it has KiCad save its project at once, so
+    the file is put back as it was."""
+    import tool_records
+    records = tool_records.project_namespace(project_file)
+    text = tool_records.as_text(records)
+    if not records or _RECORDS_GIVEN[0] == (project_file, text):
+        return True
+    try:
+        board = board if board is not None else get_board()
+        from kipy.project_types import TextVariables
+        new = TextVariables(None)
+        new[tool_records.BOARD_PROPERTY] = text
+        with ipc_lock():
+            with open(project_file, 'rb') as fh:
+                held = project_file, fh.read()
+            _live_project(board).set_text_variables(new)
+            _restore_project_file(held)
+    except Exception as e:                                       # noqa: BLE001
+        # (a stand-in has no project of KiCad's)
+        if hasattr(board, '_kicad'):
+            print(f"(the running KiCad was not given the plugin's records: {e}; its next save drops them)")
+        return False
+    _RECORDS_GIVEN[0] = (project_file, text)
+    return True
+
+
+def _live_project(board):
+    """kicad-python's Project of BOARD. (KiCad's own word for the project's
+    folder lacks the closing separator 11.0.0-rc1 then compares it with.)"""
+    import os
+    project = board.get_project()
+    project.document.project.path = os.path.join(project.document.project.path, '')
+    return project
 
 
 def _set_class_size(c, attr, nm):

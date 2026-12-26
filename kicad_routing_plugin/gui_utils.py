@@ -567,12 +567,12 @@ def persist_live_tool_records(board=None, same_net_pad_clearance=None):
     unchecked keeps the floors where they are, it must not void the step's
     records (#1415).
 
-    Into the board's records through protected_nets (tool_records): the
-    project AND the board file. kipy cannot write the live board's
-    properties, so `board` is unused (main's tabs pass theirs) and the path
-    comes from the adapter; KiCad shows the board-file copy only after a
-    reload, the known IPC gap. Each consume empties its queue, so calling
-    this twice records nothing twice. Best-effort: never raises."""
+    Into the open board's project file, through protected_nets
+    (tool_records), and from there into the open KiCad
+    (kicad_ipc_adapter.keep_live_records), whose own save would drop them.
+    `board` is unused (main's tabs pass theirs): the path comes from the
+    adapter. Each consume empties its queue, so calling this twice records
+    nothing twice. Best-effort: never raises."""
     try:
         from protected_nets import (consume_protection_candidates,
                                     consume_impedance_specs,
@@ -612,6 +612,8 @@ def persist_live_tool_records(board=None, same_net_pad_clearance=None):
         persist_deferred_audits(_pro, _consume_deferred())
         if same_net_pad_clearance is not None and same_net_pad_clearance > 0:
             persist_same_net_pad_clearance(_pro, same_net_pad_clearance)
+        from kicad_ipc_adapter import keep_live_records
+        keep_live_records(_pro)
     except Exception:
         pass
 

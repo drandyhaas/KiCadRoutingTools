@@ -1865,11 +1865,12 @@ class PlanExecutor:
                     from protected_nets import persist_lap_history
                     persist_lap_history(_pro, consume_lap_history())
                     # --defer-audits: the record a route step left, if not
-                    # yet written. Into the project file only: the IPC plugin
-                    # holds no live pcbnew board to mirror records onto.
+                    # yet written.
                     from deferred_audits import consume as _consume_deferred
                     from protected_nets import persist_deferred_audits
                     persist_deferred_audits(_pro, _consume_deferred())
+                    from kicad_ipc_adapter import keep_live_records
+                    keep_live_records(_pro)
                 except Exception as _pe:
                     self.log(f"AI plan: protected-nets record skipped: {_pe}")
                 if _fixdrc693:

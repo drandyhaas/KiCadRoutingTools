@@ -54,8 +54,21 @@ after each commit, as the stand-in flushes them; a watchdog stops a server
 whose gate is gone; KiCad's config, documents and cache go to an isolated
 home. A gate that never opened a live board (it re-exec'd into a KiCad python
 with pcbnew, say) is named, since its verdict says nothing about the server.
+With `--python` a KiCad 10 python that has wx, kicad-python AND pcbnew, the
+gates that build their board with pcbnew run there too; under any other they
+skip.
 
 ## Gate index
+
+What KiCad itself does with an item (written for the api-server lane; the first
+two run beside the stand-in as well):
+- `test_polarity_swap_gui.py` — a pair's polarity swap: the two pads have each
+  other's nets on the open board, as in the CLI's file.
+- `test_apply_side_change.py` — a result with parts on the other side: pads and
+  poses as pcbnew's own Flip leaves them, two undo steps, and nothing changed
+  where KiCad does not take it.
+- `test_user_save_keeps_the_plugins_words_gui.py` — a step's rules, net classes
+  and records are in what KiCad's own Save writes (a real KiCad alone).
 
 Whole plans through the real dialog:
 - `replay_plan_vs_run.py` — a stress run's plan against its CLI chain replayed

@@ -943,8 +943,9 @@ def run_apply(board, plan):
     stats['rules'] = apply_rules(plan.result_path, fix_drc=plan.fix_drc)
     if plan.classes and plan.fix_drc:
         stats['rules'] += apply_classes(plan.classes)
+    from kicad_ipc_adapter import keep_live_records, refill_pours
+    keep_live_records(_live_project_path(), board)
     # The new pours are built, not copied with their fills, and the kept ones
     # stand around the old copper: KiCad fills them all, by the rules it has now.
-    from kicad_ipc_adapter import refill_pours
     refill_pours(board)
     return stats
