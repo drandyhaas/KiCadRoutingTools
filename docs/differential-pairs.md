@@ -12,7 +12,9 @@ Differential pairs are routed using a **centerline + offset** approach with **po
 4. **P/N offset generation** - Create P and N paths as perpendicular offsets from centerline
 5. **Via handling** - Add approach/exit tracks at layer changes to keep P/N parallel
 
-The pose-based approach treats routing as searching through (x, y, θ) space, ensuring routes properly respect entry/exit angles at pads.
+The pose-based approach treats routing as searching through (x, y, θ) space, ensuring routes properly respect entry/exit angles at pads. Every piece of both tracks runs at 0, 45 or 90 degrees, their ways from the pads to the coupled run included.
+
+A pair is routed before the single nets, and no later step moves it. So the step takes care that it [leaves the other nets a way](#a-pair-leaves-the-other-nets-a-way).
 
 ## Identifying Differential Pairs
 
@@ -764,18 +766,11 @@ from the terminal escapes (`_route_direct_coupled_middle`):
 
    **Boxed-endpoint handling.** A bare-pad stub tip can sit in a foreign keep-out
    tight enough that the leg can't get a via in *at the tip* — but a via still
-   fits a short walk away. This used to need a local escape (`apply_endpoint_escape`),
-   because the obstacle map's approximations near a diagonal stub were wrong: the
-   conservative **square** track stamp blocked the tip's Euclidean-legal neighbours
-   (so the leg couldn't step off it), and the bresenham via-block **under-covered**
-   the diagonal stub (so an escape via landed a hair too close). Both are now fixed
-   *globally* by the **exact (capsule) obstacle keep-out** (`build_base` measures
-   track and via clearance from the true float segment, matching the cache —
-   issue #173). With exact geometry the boxed tip's clear cells are no longer
-   falsely blocked and the escape via lands clean, so the special-case escape code
-   was retired. This is what routes the stock *surface-fanned* watchy `USB_D` pair
-   (boxed by the adjacent `USB_DET` stub, ~0.225 mm away) 1/1 with no hand-placed
-   vias — issue #197.
+   fits a short walk away. The leg finds it, because the obstacle maps measure the
+   clearance of a diagonal stub from the stub's own line (`build_base_obstacle_map`,
+   #173): no clear cell beside the tip is blocked, and the via lands clean. The
+   surface-fanned `USB_D` pair of the example board `watchy`, boxed by the adjacent
+   `USB_DET` stub about 0.225 mm away, routes this way (#197).
 
    **The middle must carry the signal (#1303).** A net's own copper is no
    obstacle to its legs, so a leg that cannot reach the middle's near end
@@ -857,6 +852,29 @@ signal that the pair's terminals want a coupled fanout (see `bga_fanout.py
 Deliberately *not* demoted to `partial`: a partial pair's terminals are peeled to a
 downstream single-ended pass, whereas a hybrid's are already routed, so demoting
 would drop it out of the routed column and imply follow-up work that does not exist.
+
+## A Pair Leaves the Other Nets a Way
+
+No later step moves a routed pair, so a net whose last way a pair takes would stay
+open. Before a pair is laid, the step therefore asks of each net nearby that is still
+to be routed: can its pieces still meet once this copper is down? It asks by the
+router's own search, at the finest sizes a later step draws (`ways_on.py`).
+
+- **A pair that would cut a net off is routed once more**, with that net's way held
+  free. The second route is taken where it is whole, cuts off fewer nets and is
+  coupled as the first was, with at most three vias on each of its tracks unless the
+  first route had more. Its length does not matter.
+- **A pair that found room only by taking others up** is not laid where it then cuts
+  one of those off for good: they are put back.
+- **At the end of the step each laid pair is asked about again.** One that keeps
+  another net from the only way it has is taken up, and its two nets are routed as
+  single nets, which a later step can move. The run says `<pair> taken up again: it kept
+  <nets> from the only way there is`, and the pair's report has the reason
+  `shuts-others-in`.
+
+A net that is still cut off at the end is named, with the pair and why, on the console
+(`Cut apart: ...`) and in `JSON_SUMMARY.nets_cut_apart`. A net with a pour is not asked
+about: its pads are joined by the pour.
 
 ## How a Pair Is Graded: the Copper It Ships (#1303)
 

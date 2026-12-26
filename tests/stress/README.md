@@ -173,8 +173,10 @@ python3 tests/stress/ab_replay_grade.py --compare ab/old/summary.json ab/new/sum
 The two waves must be sequential (they share the live repo's git state), but the
 boards within a wave run in parallel (`--jobs`, default 4). To leave the working
 tree alone, check the other side out in a git worktree and point the wave at it
-with `--extra-remap /repo/:/repo/.claude/worktrees/<wt>/` (manifests bake tool
-paths absolutely).
+with `--extra-remap /repo/:/repo/.claude/worktrees/<wt>/`: then both sides are
+graded by the checkout you start the waves from. (Without it a replay runs, and
+is graded by, the tools of the checkout it is started from, whatever path the
+manifest recorded.)
 
 **Provenance — every output dir records its checkout.** Each wave dir gets a
 `git_version.txt` (+ `git_version.json`) naming the exact commit that produced it
@@ -251,7 +253,7 @@ finished coupled route the audit contradicted (`outcome: "incomplete"`).
 Both are documented in depth in `RUNBOOK.md` → "Multi-set waves & release
 sign-off", including the run-for-hours checklist: detach with `nohup`, wrap in
 `caffeinate -s`, attach a monitor that greps failures as well as progress, freeze
-the working tree for the whole wave (manifests bake tool paths absolutely), and
+the working tree for the whole wave (each replay runs the tools as they stand in it at that moment), and
 **re-grade baselines rather than diffing stored numbers** — graders here drift
 within days.
 

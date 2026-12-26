@@ -55,6 +55,11 @@ Parse a `.kicad_pcb` file and return a fully populated [`PCBData`](#pcbdata).
   one line is reflowed, each with a `NOTE` on stderr. A reference claimed by
   two footprint blocks prints a `WARNING` on stderr too (see
   [Gotchas](#gotchas)); stdout stays clean for tools that print JSON
+- Answers a board it has parsed before in this process (the same bytes under any
+  name, the same two layers) from memory, with an object of its own each time, so
+  changing one leaves the next as the file has it. The last four boards are kept;
+  `clear_parse_cache()` forgets them, `KRT_PARSE_CACHE=0` turns this off, and
+  `with shared_parses(folder):` shares them between the processes of one run
 - Keeps nothing of the board's text once it returns. Three whole-file
   questions (pad primitives masked, footprint blocks, footprint edge points)
   are memoised so one parse asks each once, and the memos are keyed on the
@@ -140,6 +145,7 @@ The top-level container returned by both entry points.
 | `paste_apertures` | `List[PasteAperture]` | Every solder-paste OPENING (#962), from `paste_apertures.build_paste_apertures`. Sources: `pad` (a pad on a paste layer, grown by its resolved paste margin -- pad, then footprint, then board setup, per axis, ratio and margin independently, clamped at -size/2 except for a custom pad, which KiCad does not clamp), `paste_only_pad` (a pad on a paste layer with no copper, e.g. windowpanes) and `graphic` (a paste-layer shape, e.g. esp_prog U2's F.Paste tab). Which nets an opening concerns is `paste_apertures.aperture_nets` (the per-net lists `apertures_by_net` / `apertures_for_net` are memoised): a pad opening its pad's net, a graphic or paste-only one the nets of the owner's copper it overlaps. Both parse paths feed the one builder, and the GUI's pre-step re-sync rebuilds it from the live board (`resync_live_paste_apertures`) once the parts are current, so a part moved in the session moves its openings |
 | `graphic_copper_unmeasured` | `List[dict]` | Footprint copper the parser does NOT model, per owner (`{owner_ref, kind, reason}`, kind `logo` / `curve` / `text`), so the off-outline grade can say what it did not measure (#962) |
 | `sense_branches` | `List[SenseBranch]` | One entry per KiCad group named `sense:<REF>.<PAD>` (#1279, `sense_branch.py`): a protected Kelvin sense branch whose join pad is `REF.PAD`, its member copper resolved by uuid, its sense pads, and the `reason` it is refused when it cannot be protected. Both parse paths resolve it the same way (`board.Groups()` on the live board) and `compare_pcb_data` diffs it. Separate from `groups` |
+| `use_height_for_length_calcs` | `Optional[bool]` | Whether KiCad counts via heights in a net's length (Board Setup, "Use stackup height for length calculations"), as the live board has it; `None` on a file-parsed board, where the sibling project is asked. Read it through `net_queries.via_height_in_length(pcb)` |
 | `copper_groups` | `Dict[str, FrozenSet[str]]` | Every KiCad `(group ...)` member by uuid, as `{uuid: names}`: the name of the group that lists it and of every group that group is nested in -- what a rule's `memberOfGroup()` reads of a track or a via (`DesignRules.track_item` / `via_item` carry it; the scoped clearance channel and check_drc price a grouped track or via with it). Both file dialects; both parse paths read it from the board file's text (`extract_copper_groups`). `{}` on a board with no group |
 
 ### `PCBData.get_via_barrel_length`
@@ -418,6 +424,7 @@ layers only.
 | `pad_to_paste_clearance`, `pad_to_paste_clearance_ratio` | float | The board-level paste margin and ratio from `(setup ...)`, the last term of a pad's paste-margin resolution (#962) |
 | `pad_to_mask_clearance` | float | The board-level solder-mask margin from `(setup ...)`, the last term of a pad's mask-margin resolution |
 | `mask_to_copper_clearance` | float | The project's `solder_mask_to_copper_clearance` (mm), what KiCad's `solder_mask_bridge` check asks for past a mask opening; `0` when the project declares none |
+| `mask_artwork`, `mask_keepouts` | Optional[List[dict]], Optional[bool] | Openings drawn on `F.Mask` / `B.Mask` (artwork that is to stay bare), as keep-out dicts of the shape of `keepouts`, read on first use by `mask_artwork.board_mask_artwork`; and whether routing keeps new copper out of them (`None` = the default, yes; `route.py --no-mask-keepouts` turns it off) |
 | `via_protection_setup` | Dict[str, str] | The board's via protection policy, `{token: inner}` for all five tokens (`tenting`, `covering`, `plugging`, `capping`, `filling`), canonicalised from KiCad 10's per-token form and the legacy `(tenting front back)` form; a token the board does not declare takes KiCad's factory value (#962) |
 
 **Paste overrides** (#962). `Pad.paste_margin` / `paste_margin_ratio` and
@@ -722,6 +729,7 @@ pad_is_aperture_only(pad) -> bool       # a paste/mask window: no copper, no dri
 non_aperture_pads(fp) -> List[Pad]      # fp.pads without those windows
 is_immutable_copper(item) -> bool       # KiCad-locked, or held by a sense: group
 pour_zones(zones) -> List[Zone]         # every zone but the teardrops
+plane_net_ids(pcb) -> set               # nets poured on an inner layer (on a board that pours none: every poured net)
 ```
 
 Ask "does this pad connect layers" with `pad_is_plated_through`, never bare

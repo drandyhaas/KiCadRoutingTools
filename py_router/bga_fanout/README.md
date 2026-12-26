@@ -1,6 +1,10 @@
 # BGA Fanout Generator
 
-Creates escape routing for BGA (Ball Grid Array) packages in KiCad PCB files.
+The inner balls of a BGA (ball grid array) cannot be reached by a router working from outside. `bga_fanout.py` leads a
+track or a via from every ball that needs one out of the array, to a point where `route.py` can take it up. Run it for
+each such part before the routing steps; the
+[autorouter](../../docs/utilities.md#deterministic-plan-router-autoroutepy) and the `/plan-pcb-routing` skill do so by
+themselves.
 
 ## Features
 
@@ -18,9 +22,8 @@ Creates escape routing for BGA (Ball Grid Array) packages in KiCad PCB files.
   mirrored about the board's centre line, every layer swapped, pad locals re-derived
   under the parser's convention), the pipeline runs on the part now on F -- the
   rotation transform above still applies after it -- and the copper is mirrored back
-  (`bga_fanout/flip_frame.py`). Measured before this on a board and its mirror, 18 of
-  51 escapes differed (gaps along a face assigned in the other order, one net on the
-  other layer with an extra via); after it, none. A part on the front skips it entirely.
+  (`bga_fanout/flip_frame.py`), so a board and its mirror get the same escapes. A part on the
+  front skips it entirely.
 - **Differential pair routing** - P/N pairs routed together on same layer
 - **Collision-free routing** - Automatic layer assignment to avoid conflicts
 - **Multi-layer support** - Distributes routes evenly across available layers

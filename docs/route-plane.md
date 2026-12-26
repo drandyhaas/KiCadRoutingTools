@@ -1,25 +1,29 @@
-# Power/Ground Plane Via Connections
+# Power and Ground Planes
 
-The `route_planes.py` script creates copper pour zones (plus via features: thermal via arrays under exposed pads, and optionally area stitching, a board-edge via fence and GND return vias).
+`route_planes.py` pours copper planes for ground and supply nets on the layers you name. It can also place vias: arrays under exposed pads, a grid of stitching vias, a fence of them along the board's edge, and ground vias beside signal vias.
 
-> **Since #562 the plane step does NO ROUTING — unconditionally.** This
-> tool places **no tap vias and draws no traces** for pads that need to
-> reach the plane; there is no flag or environment variable that re-enables
-> the old tap mode (the machinery is deleted, not gated). Every such pad is
-> left for the **route step**, which welds it into the pour with the full
-> routing machinery (pour-launch) and taps whatever the fill cannot reach
-> in its **in-run plane finalize**. Consequence for readers: a bare pour
-> "leaving pads unconnected" is expected — run `route.py` with the plane
-> nets inside its `--nets` scope (e.g. `--nets '*'`, the plane nets also in
-> `--power-nets` for their width) and grade after that, not after the pour.
-> A plane net outside a route step's `--nets` gets no weld and no finalize:
-> the step says so in red and records it as `finalize_excluded_nets` in its
-> summary, and the net's pads ship open unless a later route step covers it.
+The [autorouter](utilities.md#deterministic-plan-router-autoroutepy) and the [`/plan-pcb-routing`](claude-skills.md#plan-pcb-routing) skill choose the planes and run this step by themselves, before the fanouts and the routing. By hand, run it first as well.
+
+> **A pour is not yet a connection.** After this step many pads of the plane's
+> net still count as unconnected, and that is expected: this tool draws no
+> tracks and places no vias from pads to the plane (#562). The **route step**
+> joins them. Run `route.py` with the plane nets among its `--nets`
+> (`--nets '*'` has them; name them in `--power-nets` too, for their width), and
+> check the board after that, not after the pour. It gives each pad that needs
+> one a via into the plane, and at its end repairs what the fill could not reach
+> (its *plane finalize*). A plane net that is not among a route step's `--nets`
+> stays open: the step says so in red and lists it in its summary as
+> `finalize_excluded_nets`.
 >
-> Exposed/thermal pads are the one exemption: they still get their **via
-> array** here (#487), because that stamps vias without drawing traces and
-> nothing else in the chain places one. If the array cannot be fitted, the
-> pad is deferred to the route step rather than traced to.
+> Exposed pads are the one exception: they get their **via array** here (#487),
+> since nothing else in the chain places one. An array that does not fit is left
+> to the route step.
+
+What a pour stays away from without being told: other nets' copper and holes, milled
+slots, on an outer layer the openings of other nets' pads in the solder mask, and
+printed antennas. An antenna is recognised by its drawn copper; where the board has no
+rule area over it, the step draws one on the layers it pours, 2 mm round the antenna,
+and says so (`A printed antenna at (x, y): no pour within 2 mm of it ...`).
 
 ## Overview
 

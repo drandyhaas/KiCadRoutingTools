@@ -217,7 +217,7 @@ answered nothing.
 For a quick look, `modal_app.py --limit N` keeps the N *cheapest* boards — the
 default order is longest-first, which is right for throughput but would hand you
 the 50-minute board first. A negative N drops the |N| *slowest* instead
-(`cloud_replay_sets.py` passes `-3` by default). Both rank by
+(`cloud_replay_sets.py` passes `-5` by default). Both rank by
 `sweep_lib.load_cost_table`: each board's newest harvested cloud replay time,
 else its original stress run's agent-session time.
 

@@ -1,6 +1,9 @@
 # QFN/QFP Fanout Generator
 
-Creates escape routing for QFN (Quad Flat No-leads) and QFP (Quad Flat Package) packages in KiCad PCB files.
+The pins of a fine-pitch QFN or QFP stand closer together than the router's grid. `qfn_fanout.py` leads a track from
+each pin away from the part, to a point where `route.py` can take it up. Run it for each such part before the routing
+steps; the [autorouter](../../docs/utilities.md#deterministic-plan-router-autoroutepy) and the `/plan-pcb-routing` skill
+do so by themselves.
 
 A part is fanned out by one of two methods: the **stub fanout** described below, or the part's **lattice** (every lane
 of the part planned together, the stub fanout its backup part by part). The default, `--method auto`, lays the lattice
@@ -25,11 +28,9 @@ on a board with a copper layer between its outer two and the stub fanout on a bo
 - **Neighbour escape room** - A stub stops at the midline of any gap it shares with
   another chip's pins (a QFN, QFP or two-row IC with at least 8 perimeter pads):
   each chip's would-be stubs, cut at that midline, are copper the other's must
-  clear. Only what lies past the straight escape yields; the escape never does. Before
-  this, whichever chip the chain fanned FIRST took the whole gap -- on rein_r1
-  (two RP2040s, pin rows 1.7 mm apart) the second chip's USB pair could not escape
-  in one order and coupled in the other. The result is now the same in either
-  order (`tests/test_qfn_neighbour_escape_room.py`).
+  clear. Only what lies past the straight escape yields; the escape never does. So two
+  chips side by side get the same stubs whichever is fanned out first
+  (`tests/test_qfn_neighbour_escape_room.py`).
 - **A stub ends on a same-net pad it reaches** (#1332) - every clearance test skips
   same-net pads, so a fan could clip its pin's own decoupling cap and run on past it,
   leaving a dangling tail route.py keeps as input copper. Each stub is now walked

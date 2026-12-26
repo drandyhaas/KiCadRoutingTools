@@ -11,6 +11,37 @@ Power nets (GND, VCC, etc.) typically require wider tracks than signal nets to h
 
 A board whose net classes already size its power nets needs neither: when `--track-width` is omitted, every net routes at its own net class's track width (and any `.kicad_dru` `track_width` rule that matches it), so a `Power` class drawn at 0.5 mm routes at 0.5 mm. `--power-nets` is for the nets the classes do not size, and outranks the class width for the nets it names.
 
+## Power and Ground on a Whole Board
+
+`autoroute.py`, and with it the plugin's Autorouter tab, looks after power and ground from
+the first step to the last, without being told any net. The chain of an agent
+(`/plan-pcb-routing`) does the same, and leaves the last steps to `autoroute.py --finish`.
+In a chain of your own each of these is a command:
+
+| When | What happens | Command |
+|------|--------------|---------|
+| First | The ground, and on four and more layers the largest supply, are poured as planes | [`route_planes.py`](route-plane.md) |
+| While routing | Every other supply is routed at a width of its own, 0.3 mm at least. The [plan of all nets](planning-together.md) keeps the room for it, and gives each pad of a poured net its via | `route.py --power-nets ... --power-nets-widths ...` (below) |
+| On the finished board | A larger supply that ended in tracks gets an area of an inner layer, and its pads a via each into it (four and more layers) | `supply_blocks.py`, then `route.py` for those nets |
+| | A voltage converter gets patches of copper: between the chip and its coil, behind the coil, and at its input | `switch_patches.py` |
+| | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
+| Last | Ground is poured on every copper layer that has none | `pour_last.py --net GND` |
+
+How each of the last steps works, and how to run it by itself:
+[Its last steps by themselves](utilities.md#its-last-steps-by-themselves).
+
+**Which nets are supplies** the tools read off the board: by the net's name, by the parts'
+power pins, by its capacitors, and for a small supply without a telling name by what its
+current runs through, such as a fuse, a ferrite bead or a switch
+([the rules](utilities.md#what-a-net-is-a-ground-a-supply-a-reference)). To see what is taken
+for a supply on your board, and what told it:
+
+```bash
+python3 py_router/autoroute.py my_board.kicad_pcb out.kicad_pcb --dry-run    # `supplies` in its AUTOROUTE_ANALYSIS line
+```
+
+At the end `autoroute.py` names each supply that still lies in tracks narrower than asked.
+
 ## Command-Line Options
 
 | Option | Default | Description |

@@ -461,7 +461,7 @@ Validate routed boards against the *real* spec, with the right checker — most
   boards at the netclasses that survived (`kicad_drc_compare._staged_copy`).
 
 - **The whole suite is `python3 tests/run_all.py`, and it fans out onto Modal.**
-  ~770 files, ~40 minutes of one laptop -- so on battery, or when you just want
+  ~2000 files, more than an hour of one laptop -- so on battery, or when you just want
   the answer, use `modal run tests/stress/modal_suite/run_all_modal.py`
   (default 50 shards, about the length of the slowest shard). `--shards N`,
   `--filters "908 910"` for one family, `--fast` for the unit lane.
@@ -498,8 +498,8 @@ Validate routed boards against the *real* spec, with the right checker — most
     That recipe (`from_registry` + `USER root`, since the official image runs
     as USER kicad; + `python-is-python3`, since Modal's builder shells out to
     `python -m pip`; + `--break-system-packages` for PEP 668) is the proven
-    way to give the suite image KiCad too, and would recover exactly the
-    genuinely KiCad-gated self-skips: `test_910_fill_for_delivery` and the two
+    way to give the suite image KiCad too, and would recover the
+    KiCad-gated self-skips, among them `test_910_fill_for_delivery` and the two
     `test_1279_*_pcbnew` tests (each wants KiCad's bundled python), and the three whose pcbnew/wx half re-runs under
     KiCad's python and exits 77 without one -- `test_505_min_connection_clamp`,
     `test_505_gui_half_runs` and `test_engine_kwarg_parity_launch` -- plus
@@ -512,7 +512,7 @@ Validate routed boards against the *real* spec, with the right checker — most
     `test_622_*` tests that plan with CP-SAT skip without `ortools`. It is the
     bus step's dependency, listed in `requirements.txt` (#1355), so the suite
     image has it and runs them; a local Python without it still skips them.
-    `tests/README.md` keeps the full list.
+    `tests/README.md` has more on both kinds.
   - The image is a clean checkout of HEAD, so it is reproducible and you can
     keep editing while it runs; `KICAD_SWEEP_DIRTY=1` ships the working tree
     instead and stamps the provenance `+dirty` (use it to run the suite over

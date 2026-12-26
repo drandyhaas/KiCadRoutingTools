@@ -530,8 +530,9 @@ def pad_on_layer(pad, layer=None, joins=False):
     carrying that layer's size and shape when they differ from the pad's
     max-over-layers model (`Pad.layer_copper`), else the pad itself.
     `joins=True` also swaps in the copper KiCad's connectivity joins through
-    (`Pad.join_polygons`). For CONNECTIVITY and pad LANDING only: clearance
-    keeps the max model."""
+    (`Pad.join_polygons`). Connectivity, pad landing and check_drc's
+    track-to-pad grade read the pad this way; the obstacle maps keep the max
+    model."""
     lc = getattr(pad, 'layer_copper', None)
     entry = lc.get(layer) if (lc and layer is not None) else None
     jp = getattr(pad, 'join_polygons', None) if joins else None

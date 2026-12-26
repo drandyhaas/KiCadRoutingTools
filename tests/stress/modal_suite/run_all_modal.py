@@ -17,8 +17,8 @@ KICAD_SWEEP_DIRTY=1 to ship the WORKING TREE instead -- for a suite run over an
 uncommitted change. It warns, and the provenance printed in the report is
 suffixed `+dirty`.
 
-Why this exists: the suite is ~770 files and (when last measured) ~40 min of
-laptop (and of battery). Fifty containers turn it into the length of its
+Why this exists: the suite is ~2000 files and more than an hour of laptop
+(and of battery). Fifty containers turn it into the length of its
 slowest shard.
 
 WHAT THE EXIT CODE MEANS. Each shard's OWN exit code decides that shard, and

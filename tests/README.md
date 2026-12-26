@@ -1,6 +1,6 @@
 # Tests
 
-This directory holds the repo's tests: about 770 standalone `test_*.py`
+This directory holds the repo's tests: about 2000 standalone `test_*.py`
 scripts (unit tests and CLI/board integration chains), the runner that drives
 them (`run_all.py`), the GUI/CLI parity gates (`gui_parity/`, see
 [its README](gui_parity/README.md)), checked-in fixtures (`fixtures/`), the
@@ -47,8 +47,9 @@ line: the test asserted nothing, and it is never counted as a pass).
 
 ### ...on Modal, fanned out
 
-The suite is about 770 files and, last measured, roughly 40 minutes of one
-laptop. `--shard I/N` splits it into N disjoint slices, and the Modal driver
+The suite is about 2000 files. The measured seconds in
+`tests/run_all_durations.json` add up to 4.8 hours, a bit over an hour at four
+at a time. `--shard I/N` splits it into N disjoint slices, and the Modal driver
 runs them in parallel containers, so a full run takes about as long as its
 slowest shard:
 
@@ -103,16 +104,13 @@ Three things to know before you trust its output:
 
   The suite image's self-skips have different reasons, so read each
   `SKIP:` line rather than assuming:
-  - **No KiCad.** Eight would be recovered by giving the suite image KiCad:
-    `test_910_fill_for_delivery`, the two `test_1279_*_pcbnew` tests and
-    `test_1450_chamfered_pad_pcbnew` (each wants KiCad's bundled python), and three that run a pcbnew/wx half under
-    KiCad's python and self-skip without one (found reviewing #1272: such a
-    half used to print a skip and pass, so it ran nowhere):
-    `test_505_min_connection_clamp`, `test_505_gui_half_runs` and
-    `test_engine_kwarg_parity_launch`. An eighth needs kicad-cli rather than
-    KiCad's python: `test_1449_inrun_edge_floor` routes on every host, but
-    its oracle half -- KiCad's refill at the pinned edge -- runs only with
-    kicad-cli, and without it the file exits 77 (#1643).
+  - **No KiCad.** Some tests need KiCad's bundled python (pcbnew, wx) or
+    `kicad-cli` for all they check (`test_1450_chamfered_pad_pcbnew`,
+    `test_910_fill_for_delivery`), others for one part of it: they run the rest,
+    then exit 77 all the same, so that the part that did not run is seen
+    (`test_1449_inrun_edge_floor`, `test_1850_hole_clearance_board_minimum`).
+    The `SKIP:` line says which. Giving the suite image KiCad would recover
+    them.
   - **No `ortools`** (a local Python only). The `test_622_*` tests that plan
     with CP-SAT skip without it. `requirements.txt` lists it -- the bus step
     needs it (#1355) -- so the suite image installs it and runs them.

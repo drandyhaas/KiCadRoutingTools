@@ -290,8 +290,8 @@ harmless.
      for that run, so a late step's wider `--clearance` routes wider than the
      floor an earlier step lowered the project to.
    - VIA: use the printed WORKING via (`--via-size`/`--via-drill` from the
-     manufacturing floor = the board's `min_via_diameter`/`min_through_hole`,
-     floored at the JLC min), NOT the net-class `via_diameter`. The net-class via
+     manufacturing floor = the board's `min_via_diameter` /
+     `min_through_hole_diameter`, floored at the JLC min), NOT the net-class `via_diameter`. The net-class via
      is only a drawing default (a max), far too big for fine-pitch escape — using
      it everywhere was #115 (butterstick 0.8 vs the original's 0.45; lily58/crkbd
      QFN escapes need ~0.45-0.6, unroutable at 0.8).
@@ -311,6 +311,9 @@ harmless.
      (repair_planes), Step 5c (reconnect the nets it ripped) and
      Step 5d (final plane verify) are all GONE from recorded chains: just
      make sure a route step runs LAST, and its finalize does all three.
+     After it comes only the skill's finishing command ("Finish the board"):
+     `autoroute.py <last board> <final board> --finish --given <input board>`,
+     once, as the last command that writes the board.
      `KICAD_PLANE_FINALIZE=0` is the kill switch. The standalone
      `repair_planes.py` (engine now `repair_planes`, alias kept)
      is only for repairing a board routed OUTSIDE this chain.
@@ -754,8 +757,9 @@ LLM. A step run under env knobs carries them as a leading `NAME=value` prefix
 (#1302; interpreter, kicad-cli, directory and harness variables are left out,
 `env_knobs.replay_env_knobs`), which `redo_stress_test.py` applies as the
 replayed step's environment; a manifest recorded before #1302 has no prefix
-and replays at the defaults. Manifests reference tools by **absolute repo path**, so a replay always runs
-whatever is checked out — this is how you A/B an engine change. DRC is always
+and replays at the defaults. A replay runs the tools of the **checkout it is started from**, whatever
+absolute path the manifest recorded — this is how you A/B an engine change (`--recorded-engine` runs those
+at the recorded path, `--remap` / `--extra-remap` another checkout's). DRC is always
 graded at each board's own routed `--clearance` (parsed from the manifest); never
 grade stricter or you manufacture phantom grazes.
 
@@ -846,7 +850,7 @@ boards" and "which commit broke connectivity".
   run**. `--no-kicad` builds `debian_slim` instead, and there every oracle leg
   is **DEAD, not degraded** -- `oracle_reconnect` returns `available=False` the
   moment `find_kicad_cli()` is None -- so a change acting through the finalize
-  audit, the plane/oracle recheck or #589 measures as exactly zero on such a
+  audit or the plane/oracle recheck measures as exactly zero on such a
   wave. Prefer the default unless you are deliberately reproducing an old one.
 
   A KiCad wave suffixes its label `-kc`, because the results volume RESUMES by
@@ -896,7 +900,17 @@ boards" and "which commit broke connectivity".
   # BOTH arms (each container rewrites its own manifest copy; the corpus
   # volume is untouched, and the label gains a -strip<hash> suffix)
   ... --label qfnbase --strip-flag qfn_fanout.py:--clearance
+  # or the AUTOROUTER: one autoroute.py per board, on the input its recorded
+  # chain started from, in place of that chain
+  ... --label auto --autoroute --no-baseline
+  ... --label autorules --autoroute --autoroute-args "--board-rules" --no-baseline
   ```
+
+  A change to `autoroute.py`'s own steps shows only in autorouter arms: no
+  recorded chain of sets 1-28 runs them (most of the benchmark sets 31-33 are
+  recorded as one `autoroute.py` run). An autorouter arm's chains differ from
+  every replay arm's, so pair two of them, or one with a replay arm, by
+  `pair_arms.py BASE NEW --any-final`.
 
 - **`corpus_bisect.sh`** — score ONE engine commit across the corpus, for
   bisecting a regression: `bash tests/stress/corpus_bisect.sh <sha> <tag>`.
@@ -1033,7 +1047,8 @@ python3 tests/stress/build_corpus.py      # sets 1-28 into $STRESS_DIR
 
 `build_corpus.py` downloads every board from its upstream repo, strips it with
 KiCad's bundled python (`--kicad-python`, else `$KICAD_PYTHON`, else the
-installed KiCad), and installs the chains into `runs_<set>/<board>/`. Prep runs
+installed KiCad), and installs the chains into `runs_<set>/<board>/`
+(`--chains-only` does only that last part). Prep runs
 one board at a time, a few seconds each; the whole corpus takes about 3 GB of
 disk (sources included), and `--sets set10,set11` builds some sets. Each set takes `fetch_setN.py`'s download, so a repo that
 has since disappeared drops its boards; they are listed at the end and are
@@ -1385,8 +1400,8 @@ they interoperate with `--compare` and `--regrade`.
   one that matches only the happy path is silent through a crashloop:
   `tail -f wave.log | grep -E --line-buffered
   "chain=BROKEN|NORESULT|ALL DONE|Traceback|Killed|MemoryError|PROGRESS"`.
-- **Freeze the working tree for the whole wave.** Manifests bake tool paths
-  absolutely, so a replay runs whatever is checked out *right now*; editing a
+- **Freeze the working tree for the whole wave.** Each replay runs the tools of
+  the checkout it was started from as they stand *right now*; editing a
   routing module mid-wave means early boards ran different code than late ones,
   silently. Adding new files is safe. Two waves must therefore run sequentially.
 - **Regrade the baseline — never diff against stored numbers.** Every grader here

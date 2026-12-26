@@ -269,7 +269,7 @@ def main(argv=None):
     ap.add_argument('--cell', type=float, default=2.0, help='congestion grid cell, mm (default 2)')
     ap.add_argument('--hot', type=float, default=0.5,
                     help='occupancy that makes a cell congested (default 0.5)')
-    ap.add_argument('--top', type=int, default=8, help='rows per list (default 8)')
+    ap.add_argument('--top', type=int, default=8, help='rows per list (default 8); the open nets are all listed')
     ap.add_argument('--json', help='write the review here')
     a = ap.parse_args(argv)
     try:

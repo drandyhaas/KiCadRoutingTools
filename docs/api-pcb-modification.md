@@ -394,6 +394,17 @@ simplify_path(path: List[Tuple[int, int, str]]) -> List[...]
 Removes collinear intermediate points from an A* path. Note: operates on
 **grid** coordinates `(gx, gy, layer)`, not mm.
 
+```python
+off_eight_directions(dx, dy) -> float      # mm the end of a track (dx, dy) stands beside
+                                           # the nearest of 0, 45, 90 ... degrees
+odd_angle_tracks(pcb_data, longer_than, aside=0.005, before=None)
+    -> List[Tuple[float, float, Segment]]  # (length, mm aside, segment), longest first
+```
+
+`odd_angle_tracks` is what `check_orthonormal.py` lists: the tracks longer than
+`longer_than` (the grid step) at no multiple of 45 degrees, without those that
+lie the same in `before`, the board a run was given.
+
 ### Which layers a via has copper on
 
 ```python

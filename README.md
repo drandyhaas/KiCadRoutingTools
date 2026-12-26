@@ -45,8 +45,8 @@ cloud computing and AI-assisted development.
 
 The compute is not incidental. Every change to the router is A/B-tested by
 replaying a corpus of real open-source boards on rented cores and grading each
-one for DRC violations and unconnected nets, and the ~770-file test suite fans
-out the same way. It is what stops a change that helps one board from quietly
+one for DRC violations and unconnected nets, and the test suite, some 2,000 files,
+fans out the same way. It is what stops a change that helps one board from quietly
 breaking ten others.
 
 - **[☕ Donate on Ko-fi](https://ko-fi.com/drandyhaas)** — card or PayPal, no account needed.
@@ -80,6 +80,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 - [Wider power-net routing](docs/power-nets.md) with automatic neck-down at fine-pitch pads
 - Plane pours (pads are welded by the route step, #562) and plane layers several nets share (split round spines routed on the layer) with resistance / max-current reporting
 - Disconnected-plane-region repair (region joins + pad taps) and GND return-via placement
+- [The last steps on the finished board](docs/power-nets.md#power-and-ground-on-a-whole-board), which `autoroute.py` takes by itself: an area for each larger supply that ended in tracks, patches of copper at a voltage converter, power tracks as wide as they fit, ground on every layer
 
 **Signal integrity**
 - [Length matching](docs/length-matching.md) — trombone meanders, auto DQ/DQS grouping, via-barrel aware
@@ -95,6 +96,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 
 **Cleanup & verification** — see [Utilities](docs/utilities.md)
 - Post-route copper cleanup reconciled against the connectivity model (no orphaned or ripped-and-not-restored copper), with gap-snap connectors
+- Every track at 0, 45 or 90 degrees, and at the end the little stairs pulled out of them, of single tracks and of both tracks of a pair (`pull_straight.py`)
 - **KiCad-oracle reconnect** — routes the exact links KiCad's own DRC reports as unconnected
 - Checkers for DRC, connectivity, orphan stubs, copper hygiene (`check_weird.py`), and pad geometry
 
@@ -269,6 +271,11 @@ python3 py_router/route_diff.py capclean.kicad_pcb diffed.kicad_pcb --nets "*lvd
 # This step ends with the in-run plane finalize that completes the planes.
 python3 py_router/route.py diffed.kicad_pcb routed.kicad_pcb --nets "*" \
     --power-nets GND --power-nets-widths 0.3
+
+# The autorouter's last steps on the result: a further pass while a net is open, areas
+# for the supplies, straight tracks, wide power tracks, ground on every layer.
+# --given names the board you started from, whose own tracks stay as they are.
+python3 py_router/autoroute.py routed.kicad_pcb finished.kicad_pcb --finish --given my_board.kicad_pcb
 ```
 
 ---
@@ -344,9 +351,10 @@ The full release flow — version bump, GitHub Release, and the merge request to
 
 Short version:
 
-1. Bump `VERSION` and the `versions[]` entry in `metadata.json` (and `rust_router/Cargo.toml` only when the Rust crate changed); `python3 check_release_version.py --tag vX.Y.Z` checks they agree.
-2. `git tag v0.15.6 && git push --tags` — CI builds all 4 platform binaries, packages a single `KiCadRoutingTools-<ver>.zip` (the PCM validator rejects duplicate version strings, so we ship one cross-platform zip), patches `metadata.json` with real sha256/size values, and attaches everything to the GitHub Release.
-3. Append the new version to the metadata file in your fork of `gitlab.com/kicad/addons/metadata` and open an MR. See the docs page for the exact commands.
+1. Go through the checks before a release (steps 1–4 there): the plugin against the command line, the obstacle map, the documentation, the movies.
+2. Bump `VERSION` and the `versions[]` entry in `metadata.json` (and `rust_router/Cargo.toml` only when the Rust crate changed); `python3 check_release_version.py --tag vX.Y.Z` checks they agree.
+3. `git tag v0.15.6 && git push --tags` — CI builds all 4 platform binaries, packages a single `KiCadRoutingTools-<ver>.zip` (the PCM validator rejects duplicate version strings, so we ship one cross-platform zip), patches `metadata.json` with real sha256/size values, and attaches everything to the GitHub Release.
+4. Append the new version to the metadata file in your fork of `gitlab.com/kicad/addons/metadata` and open an MR. See the docs page for the exact commands.
 
 To build a zip locally for testing:
 
@@ -434,10 +442,10 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
 
 **Bus Tab** (the bus step, [`awx/route_bus.py`](docs/bus-routing.md#buses-between-two-arrays-the-topo-bus-step-experimental), experimental):
 - Runs the step as a **child process** on a snapshot of the open board, in a temp work folder -- its solver, OR-Tools, is never loaded into KiCad's process -- with the CLI's own command line, so a GUI run and a terminal run of the same arguments are the same run (and, with `REDO_MANIFEST` set, the same `redo_commands.sh` line)
-- **Buses**: on first showing, `route_bus.py --find` at the shared sizes lists the buses it would route (source -> destinations, nets, why), each checked, and the ones it does not take with why. Uncheck, reorder (the order is the routing order), add or edit a bus -- a source array and a SET of destinations (`U1:U4+U3`) -- and the run names each checked bus with `--bus`; left as found, it names none and the step finds the same buses itself
-- **Options**: the step's own -- the fanout track width, the ladder's first K nets, stages in one process, packing the laid lanes (off by default) -- and its sizes from the shared panel's override boxes (Min Clearance as `--clearance-ceiling` with the Clearance ceiling box ticked, else `--clearance`; an unticked one omitted, which the step resolves from the board's Default class as `route.py` does)
+- **Buses**: on first showing, `route_bus.py --find` at the shared sizes lists the buses it would route (source -> destinations, nets, why), each checked, and the ones it does not take with why. Uncheck, reorder, add or edit a bus -- a source array and one destination or several (`U1:U4+U3`: one bus to both) -- and the run names each checked bus with `--bus` (the buses off one source are routed at the same time, the sources in the order of the list); left as found, it names none and the step finds the same buses itself
+- **Options**: the step's own -- the fanout track width, only the first K nets of each bus (to debug), stages in one process (faster), packing the laid lanes (off by default) -- the shared **Escalation** choice, and its sizes from the shared panel's override boxes (Min Clearance as `--clearance-ceiling` with the Clearance ceiling box ticked, else `--clearance`; an unticked one omitted, which the step resolves from the board's Default class as `route.py` does)
 - **Python**: the step needs OR-Tools beyond what routing needs. It keeps KiCad's `pcbnew` out of its processes (OR-Tools cannot share one with it), so KiCad's own Python serves once OR-Tools is installed in it. **Check Python** probes the step's python in a child process and says what is missing (**Install OR-Tools** pip-installs it there, and **Use It** offers a `python3` on PATH that is ready); the *Python* field picks another interpreter for the step
-- **Progress** from the step's events file (`<OUT>.bus/events.jsonl`): one row per group, per bus and per stage (capture, the group's ends with what the search is doing and how much is left, routing, merge, grade; each bus's ends taken from the field, solve, coupled solve, loop, lay), each with its state, time and result (a bus's lanes, vias, copper, open nets, DRC, walled balls); the gauges count the group's stages ended and the buses finished, and a solve shows its elapsed time. The step's console goes to the Log tab
+- **Progress** from the step's events file (`<OUT>.bus/events.jsonl`): one row per group, per bus and per stage (capture, the group's ends with what the search is doing and how much is left, routing, merge, grade; each bus's ends taken from the field, solve, coupled solve, loop, lay), each with its state, time and result (a bus's lanes, vias, copper, open nets and DRC; for a group also the balls its lanes walled in); the gauges count the group's stages ended and the buses finished, and a solve shows its elapsed time. The step's console goes to the Log tab
 - **Stop**, **Apply Result to Board** (as the Autorouter tab: tracks and vias -- the lanes KiCad-locked --, poses, zones, the design rules and the records, the bus nets' protection among them), **Open Folder**, **Open Log**
 
 **Planes Tab** (pour creation only since #562 — plane repair runs inside
@@ -758,7 +766,7 @@ python3 tests/test_fanout_and_route.py --all
 # Quick mode for faster testing
 python3 tests/test_fanout_and_route.py --all --quick
 
-# The whole suite (~770 files, about 40 minutes on one machine when last measured)
+# The whole suite (some 2,000 files; about five hours of computing, four files at a time)
 python3 tests/run_all.py
 ```
 
@@ -777,6 +785,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [Differential Pairs](docs/differential-pairs.md) | P/N pairing, polarity swaps, via handling |
 | [Net Ordering](docs/net-ordering.md) | MPS algorithm, inside-out ordering, strategy comparison |
 | [Rip-Up and Reroute](docs/rip-up-reroute.md) | Blocking analysis, progressive N+1 escalation, reroute loop |
+| [Deferred Audits](docs/deferred-audits.md) | `--defer-audits`: several route steps in a row without the closing audits of each |
 | [Length Matching](docs/length-matching.md) | Trombone meanders, via barrel lengths, DDR auto-grouping, time matching |
 | [Bus Routing](docs/bus-routing.md) | The topo bus step: which nets are a bus, how it is planned and laid, what it hands on, the Bus tab |
 | [Guide Corridor](docs/configuration.md#guide-corridor-options-preferred-route) | User-layer guide paths, waypoints, best-effort following |
@@ -787,7 +796,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [BGA Fanout](py_router/bga_fanout/README.md) | BGA escape routing generator |
 | [QFN Fanout](py_router/qfn_fanout/README.md) | QFN/QFP escape routing generator |
 | [Rust Router](rust_router/README.md) | Building and using the Rust A* module |
-| [Power Net Analysis](docs/power-nets.md) | Power net detection, AI analysis, track width guidelines |
+| [Power Net Analysis](docs/power-nets.md) | Which nets are supplies, their track widths, what the tools do with power and ground on a whole board, AI analysis |
 | [Claude Skills](docs/claude-skills.md) | All eleven AI skills: placement and routing end to end, routing plans, power/high-speed/diff-pair analysis, stackup, plane mappings, failure diagnosis, board review, the 3D movie |
 | [Placement](py_placer/placement/README.md) | Placement by function: groups, one annealed objective, legality, the floorplan intent's grade |
 | [Integration Tests](tests/README.md) | Test scripts and performance benchmarks |
@@ -797,7 +806,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 
 ```
 KiCadRoutingTools/
-├── py_router/                # Routing engine + CLI entry points (~130 modules)
+├── py_router/                # Routing engine + CLI entry points (~200 modules)
 │   ├── route.py                  # Main CLI - single-ended routing (ends with the in-run plane finalize, #562)
 │   ├── route_diff.py             # Main CLI - differential pair routing
 │   ├── route_planes.py           # Main CLI - power/ground plane pours
@@ -807,6 +816,12 @@ KiCadRoutingTools/
 │   ├── make_plan.py              # Recorded command chain -> GUI routing plan (plan.json)
 │   ├── run_plan.py               # Run a GUI routing plan headless, through the real plugin dialog
 │   ├── autoroute.py              # Build a routing chain from the board itself and run it, no agent
+│   ├── supply_blocks.py          # Last steps: an area of an inner layer for each supply that lies in tracks
+│   ├── pull_straight.py          # Last steps: the stairs pulled out of the tracks
+│   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
+│   ├── pour_last.py              # Last steps: ground on every copper layer that has none
+│   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
+│   ├── plan_together.py          # Whole routes for all nets of a run, before one is laid
 │   ├── add_rule_area.py          # Write a copper keep-out rule area onto a board
 │   ├── plane_io.py               # Plane I/O utilities (zone extraction, output writing)
 │   ├── plane_obstacle_builder.py # Obstacle map building for plane via placement
@@ -841,7 +856,10 @@ KiCadRoutingTools/
 │   ├── cleanup_pipeline.py       # The one ordered post-route cleanup pipeline (both routing fronts)
 │   ├── fix_kicad_drc_settings.py # Make .kicad_pro DRC constraints consistent with the routed floors
 │   ├── copy_board.py             # Copy a board WITH its sibling .kicad_pro/.kicad_dru
-│   ├── list_nets.py              # List nets on a component
+│   ├── list_nets.py              # List nets on a component; which nets are grounds and supplies
+│   ├── cmd_timing.py             # What a recorded run spent its time on
+│   ├── drc_rule_audit.py         # Sort KiCad's DRC violations by whether the router reads their rule
+│   ├── palette_audit.py          # Measure the colours of the renderers
 │   ├── startup_checks.py         # Startup checks (Python deps, Rust library version)
 │   ├── bga_fanout.py             # BGA fanout CLI wrapper
 │   ├── bga_fanout/               # BGA fanout package (escape, reroute, layer balance, under-pad escape, ...)
@@ -856,6 +874,7 @@ KiCadRoutingTools/
 │   ├── place_pose.py             # Set, turn, face, lock or replicate parts by hand
 │   ├── place_fanout_clearance.py # Move decoupling caps off fanout vias
 │   ├── beautify_labels.py        # Tidy the reference-designator silkscreen
+│   ├── trial_pair_series.py      # Try places for the two series parts of a differential pair
 │   ├── converge.py               # The milestone ledger: record, where, verdict
 │   ├── placement/                # Component placement package — see py_placer/placement/README.md
 │   │   ├── simple.py             # The placer's cost model
@@ -892,14 +911,20 @@ KiCadRoutingTools/
 │   ├── route_review.py           # What to move after a route
 │   ├── render_nets.py            # Chosen nets' copper on several boards side by side
 │   ├── render_power.py           # A board's power components over its rails
+│   ├── edge_closeup.py           # Close-up pictures of the parts at the board's edge
+│   ├── fit_template.py           # Fit a datasheet's layout sketch to the board's parts
+│   ├── pdf_text.py               # Find and print the pages of a datasheet PDF
+│   ├── kicad_cli_path.py         # Where kicad-cli is on this machine
 │   ├── board_score.py            # One score for a board: blocking, then quality
 │   ├── quick_score.py            # Score a route.py --quick 2 board (the placement seed judge)
 │   ├── check_reachability.py     # Is this pad reachable, or is the geometry to blame?
+│   ├── trial_power_crossing.py   # Try one signal across a pour and read what the cut costs the loads
 │   ├── check_join.py             # Verify a hand-drawn join against all board copper before committing it
 │   ├── fill_for_delivery.py      # Write a filled copy of a routed board (#910)
+│   ├── repo_metrics.py           # The project's installs and downloads, for the metrics page (maintainers)
 │   └── _path.py                  # sys.path bootstrap so the tools import py_router
 │
-├── tests/                    # Tests (~770 files) and the stress/A-B harness
+├── tests/                    # Tests (some 2,000 files) and the stress/A-B harness
 │   ├── run_all.py                # The whole suite (tests/stress/modal_suite/ fans it out onto Modal)
 │   ├── test_fanout_and_route.py  # Full integration test (fanout + route)
 │   ├── test_kit_route.py         # Pad-to-pad routing test (no fanout)
@@ -937,6 +962,7 @@ KiCadRoutingTools/
 ├── krt_registry.py           # Every runnable tool in the clone, its purpose and kind
 ├── krt_capabilities.py       # What this clone can do, as JSON (also route.py --capabilities)
 ├── package_pcm.py            # Build the KiCad PCM zip (maintainers)
+├── update_metadata.py        # Write the zip's size and checksum into metadata.json (maintainers)
 ├── requirements.txt          # Python dependencies
 ├── kicad_files/              # Example and test boards
 ├── docs/                     # Documentation
@@ -1108,7 +1134,8 @@ for `GridRouteConfig` fields. The tool-specific guides go deeper on their area:
 | `route_movie.py` / `place_movie.py` | Movie of a routing run / of a placement, step by step | [Utilities](docs/utilities.md#routing-movie-route_moviepy) |
 | `render_power.py` | A board's power components over its rails | [Utilities](docs/utilities.md#power-view-render_powerpy) |
 | `make_plan.py` / `run_plan.py` | Build a GUI routing plan from a recorded chain / run one headless | [Plans from the CLI](docs/claude-skills.md#plans-from-the-command-line) |
-| `autoroute.py` | Route a board end to end with no agent: a plane, fanout, decap, diff-pair and route chain built from the board itself | [Utilities](docs/utilities.md#deterministic-plan-router-autoroutepy) |
+| `autoroute.py` | Route a board end to end with no agent: a plane, fanout, decap, diff-pair and route chain built from the board itself; `--finish`: its last steps on a board routed another way | [Utilities](docs/utilities.md#deterministic-plan-router-autoroutepy) |
+| `supply_blocks.py`, `pull_straight.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py` | Those last steps one by one | [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board) |
 
 ```bash
 # Full option list for any tool
