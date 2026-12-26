@@ -95,15 +95,16 @@ def widened(board, out, clearance, edge, before, log=None):
     from check_drc import BoardEdgeGate
     from copy_board import copy_board
     from kicad_parser import is_immutable_copper, parse_kicad_pcb
-    from kicad_writer import modify_segment_layers
-    spot = lambda s: (s.layer, *sorted(((round(s.start_x, 4), round(s.start_y, 4)), (round(s.end_x, 4), round(s.end_y, 4)))))       # noqa: E731
+    from kicad_writer import POSITION_DECIMALS, modify_segment_layers
+    spot = lambda s, to=4: (s.layer, *sorted(((round(s.start_x, to), round(s.start_y, to)), (round(s.end_x, to), round(s.end_y, to)))))       # noqa: E731
     want = {(p, n): w for _b, p, n, _s, *ws in pairs.declared() for w in ws if w}
     if not want:
         return None
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(board)
         came = {spot(s) for s in parse_kicad_pcb(before).segments if is_immutable_copper(s)}
-    ids, by, mods, told = {q.name: i for i, q in pcb.nets.items() if q.name}, collections.defaultdict(list), [], {}
+    # (`mods` {a net and a place: its change}: a track drawn twice there is one, the writer changes both)
+    ids, by, mods, told = {q.name: i for i, q in pcb.nets.items() if q.name}, collections.defaultdict(list), {}, {}
     for s in pcb.segments:
         by[s.net_id].append(s)
     gate = BoardEdgeGate(pcb, edge)
@@ -128,7 +129,7 @@ def widened(board, out, clearance, edge, before, log=None):
                     done += d
                 elif spot(s) not in came and copper.clear(a, b, net, s.layer) and not gate.segment_refused(*a, *b, w):
                     done += d
-                    mods.append({'start': a, 'end': b, 'net_id': net, 'net_name': pcb.nets[net].name, 'old_layer': s.layer, 'new_layer': s.layer, 'new_width': w})
+                    mods[net, spot(s, POSITION_DECIMALS)] = {'start': a, 'end': b, 'net_id': net, 'net_name': pcb.nets[net].name, 'old_layer': s.layer, 'new_layer': s.layer, 'new_width': w}
         if full:
             told[(p, n)] = done, full
     if not mods:
@@ -136,7 +137,7 @@ def widened(board, out, clearance, edge, before, log=None):
     copy_board(board, out)
     with open(board, encoding='utf-8') as f:
         missed = []
-        text, _layers = modify_segment_layers(f.read(), mods, missed)
+        text, _layers = modify_segment_layers(f.read(), list(mods.values()), missed)
     if missed:
         raise RuntimeError(f'pair_legs: {len(missed)} tracks to widen are not in {board} as read')
     with open(out, 'w', encoding='utf-8') as f:
