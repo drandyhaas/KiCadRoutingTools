@@ -3932,6 +3932,8 @@ def main():
     t_start = time.time()
     if args.given and not args.finish:
         ap.error('--given goes with --finish: a full chain knows the board it starts from')
+    if args.given and not os.path.isfile(args.given):
+        ap.error(f'--given: no board at {args.given}')
     if args.board_rules and args.floor_first:
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')

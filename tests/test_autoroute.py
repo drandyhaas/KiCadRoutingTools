@@ -718,6 +718,8 @@ def test_run():
         expect(r.returncode == 0 and laid(again) == laid(out), "--finish --given the board the chain started from: the whole chain's copper")
         r = _autoroute(BOARD, again, '--given', BOARD)
         expect(r.returncode == 2 and '--given goes with --finish' in r.stderr, "--given without --finish is refused")
+        r = _autoroute(out, again, '--finish', '--given', BOARD + '.gone')
+        expect(r.returncode == 2 and '--given: no board at' in r.stderr, "--given with a board that is not there is refused")
         expect(('GND', 'B.Cu') in [tuple(p) for p in fplan['analysis']['planes']],
                "--finish reads the poured plane from the board's pours")
         expect(_connected(fin)[0] == 0, "check_connected: still fully routed")

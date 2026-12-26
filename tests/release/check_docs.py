@@ -92,7 +92,6 @@ NOT_OF_THE_REPO = {
     'what a run writes': '''agent_narrative.md FINDINGS.md REPORT.md plan.sh fetch_setN.py prep_setN.sh redo_commands.sh''',
     'the reader\'s own': 'my_example.py test_x.py file1.py file2.py',
     'another repository\'s': 'validate.sh',
-    'the movies\' release check, which comes with a branch of its own': 'check_movies.py',
 }
 #: Tools whose options need no document: their --help is one.
 OPTIONS_IN_HELP = {

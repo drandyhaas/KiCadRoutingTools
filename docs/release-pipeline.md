@@ -206,10 +206,26 @@ and ask of each new tool, option, step, setting and changed default:
 ### 4. The movies show what the programs do
 
 ```bash
-python3 -X utf8 tests/release/check_movies.py
+python3 -X utf8 tests/release/check_movies.py --self-test   # its own logic, a second
+python3 -X utf8 tests/release/check_movies.py               # the four movies, about four minutes
 ```
 
-Then look at each movie once, from start to end.
+It makes each movie with today's programs, of runs on small boards of the repository,
+and holds it against the run's own record and boards: every step shown, in order, with
+what it is for; the last frame the shipped board's copper; the counts in the captions
+the run's. A step, tool or stage the programs gained fails it until the movie knows it.
+Exit 1 is a fault. Exit 3 is no pass: the line names what this machine lacks (node with
+`npm ci` in `movie3d/`, ffmpeg, ortools, KiCad's 3D models). `--only bus 3d` makes some;
+`--workdir DIR` keeps them in a new folder.
+
+Then watch each film from start to end:
+
+- Would a stranger understand every caption, and can it be read in time?
+- Does the picture jump, or does something hide what is spoken of?
+- In 3D, do the parts stand on their pads?
+- Is what changed most since the last release to be seen?
+
+Hear one with `--sound`.
 
 ### 5. Bump and edit metadata
 
