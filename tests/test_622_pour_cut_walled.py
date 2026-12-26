@@ -354,8 +354,8 @@ els = src_lw[src_lw.index('    def walls_elsewhere('):src_lw.index('    def cut_
 check('7. ...its check asks `pour` too', 'pour=True' in els)
 check('7. ...a cut ball answered by its piece\'s way, once a piece', "parted(k, pad, 'pour')" in src_lw
       and 'rb.pour_channel(' in src_lw and 'tried_' in src_lw)
-check('7. ...a lane it crosses routed again off the layer or round, in no band where its band has no room',
-      "tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR), (True, 0.0))" in src_lw)
+check('7. ...a lane it crosses routed again off the layer or round, in no band where its band has no room, the other buses\' plans kept if they can be',
+      "tries=((False, 0.0, True), (False, bd.TRACK + bd.CLEAR, True), (True, 0.0, True), *([(True, 0.0, False)] if planned()[0] else ()))" in src_lw)
 check('7. ...the grid\'s balls asked a second time, the far way', 'answer(k, who, far_chan)' in src_lw
       and 'far=far_' in src_lw and 'spare=spare' in src_lw)
 src_g = inspect.getsource(rb.board_grade)

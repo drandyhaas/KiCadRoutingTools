@@ -413,12 +413,13 @@ def foreign(pcb, every=False):
     Only under JOINT_FOREIGN: 'all' every other bus's, 'finished' only a bus's whose whole route has ended (its laid
     copper final: a round's first solve, which the coupled solve builds again, and the coupled solve itself -- the buses
     still routing are coupled there, not copper). Under a standing order (`stands`) a bus's PLANNED lanes are copper
-    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus. `every`: each
-    bus's plan, whatever the order -- to a move of copper that is no bus's own, which they all planned round where it stood"""
+    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus. `every` (JOINT_EVERY for a whole
+    stage): each bus's plan, whatever the order -- to a move of copper that is no bus's own, or of a lane laid again by itself, which they all planned round where it stood"""
     me = _me()
     mode = awx_settings.get('JOINT_FOREIGN')
     if me is None or mode not in ('all', 'finished'):
         return 0
+    every = every or awx_settings.get('JOINT_EVERY') == '1'
     jd, bus, (q, cx, cy) = me
     d = os.path.join(jd, 'lanes')
     if not os.path.isdir(d):
@@ -456,6 +457,8 @@ def foreign(pcb, every=False):
             src_ = pinned[f[:-len('.json')]]
             if not src_:
                 continue                        # (the peer had published nothing by then)
+            if every:
+                src_ = real_pin(jd, src_)       # (its bench alone, where this bus does not plan round it: its lanes are asked for here)
         try:
             doc = json.load(open(src_))
         except (OSError, ValueError):

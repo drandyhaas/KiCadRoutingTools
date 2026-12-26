@@ -13,6 +13,9 @@ far off), its pin 5 on the bus's net L0; a sheet of a fixed net W0 on the front 
    (walls_made asks a supply pin for a way: walls_elsewhere); the next site's route, clear of pin 2, kept.
 2. ...AND NEVER FOUR VIAS ON A TRACK: laid again in no band a lane is asked on its own layers first, then on any; one that comes back with more vias on its way
    than a lane may have is not kept, and the next site is tried.
+3. ...AND NOT ACROSS WHAT THE OTHER BUSES HAVE PLANNED: laid again in no band it is given their planned lanes and vias to keep off (joint_lanes.foreign, every
+   bus's, whatever the standing order); in its band, which was made with them, it is not.
+   Where no via site serves so, those no lane found a way round are asked again without them, last of all.
 """
 import contextlib
 import io
@@ -249,6 +252,38 @@ try:
     check('2. a lane is asked on the layers it was laid on before it is asked on any', asked[:3] == [(False, None), (True, {s.layer for s in lane0}), (True, None)], asked[:4])
     check('2. four vias on its way are refused, none of that copper left on the board; the next site with three is kept',
           ends_ == 0 and len(laid['L0'][2]) == 3 == sum(v.net_id == l0 for v in ctx.pcb.vias), (ends_, len(laid['L0'][2]), sum(v.net_id == l0 for v in ctx.pcb.vias), asked))
+
+    # 3. the other buses' plans: a lane and a via of one that is not laid yet -- in the frame the lanes are laid in, the board turned over in memory or not
+    import joint_lanes
+    real = joint_lanes.foreign
+    for M in (None, lambda x, y: (x, 50.0 - y)):
+        pcb, given, told = load(path), [], []
+
+        def foreign(on, every=False):
+            given.append(every)
+            on.segments.append(Segment(start_x=30.0, start_y=5.0, end_x=30.0, end_y=45.0, width=0.09, layer='F.Cu', net_id=gnd, uuid='joint-K-0'))
+            on.vias.append(Via(x=30.0, y=44.0, size=VIA, drill=0.15, layers=['F.Cu', 'B.Cu'], net_id=gnd, uuid='joint-K-v1'))
+            return 2
+        line, via = (((30.0, 5.0), (30.0, 45.0), 'F.Cu'), (30.0, 44.0)) if M is None else (((30.0, 45.0), (30.0, 5.0), 'B.Cu'), (30.0, 6.0))
+
+        class Reader(Lanes):
+            def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
+                told.append((free, line in virt, via in virt_vias))          # noqa: B023
+        n0 = len(pcb.segments), len(pcb.vias)
+        ctx = types.SimpleNamespace(pcb=pcb, src_ref={'L0': 'U1'}, M=M)
+        lane0 = [s for s in pcb.segments if s.net_id == l0 and s.start_x == 11]
+        joint_lanes.foreign = foreign
+        try:
+            with contextlib.redirect_stdout(out):
+                rl.lift_walls(ctx, {'L0': (Reader(), list(lane0), [])}, {'L0'}, path, ['L0', 'W0'], 'U1+J1', [s for s in pcb.segments if s not in lane0], list(pcb.vias))
+        finally:
+            joint_lanes.foreign = real
+        free_ = [t for t in told if t[0]]
+        kept = sum(t[1] for t in free_)
+        check(f'3. in no band it is given every other bus\'s planned lanes and vias to keep off, in its band not{"" if M is None else " (the board turned over)"}',
+              free_ and all(all(t) for t in free_[:kept]) and not any(a_ or b_ for f_, a_, b_ in told if not f_) and given == [True], (told[:4], given))
+        check('3. ...without them only when every site has been asked with them', kept > 2 and len(free_) == 2 * kept and not any(a_ or b_ for _f, a_, b_ in free_[kept:]), (kept, free_))
+        check('3. ...none of which stays on the board', (len(ctx.pcb.segments), len(ctx.pcb.vias)) == n0, (len(ctx.pcb.segments), len(ctx.pcb.vias), n0))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

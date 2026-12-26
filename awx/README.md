@@ -501,6 +501,22 @@ holds its way and site reserved while the next is routed: a lane routed
 again for the ground pad took the site it had just been routed round for the
 rail pad beside it, and walled that pad in once more.
 
+Where a lane's band has no room round the way it is routed again in no band,
+and there it keeps off what every OTHER BUS of the group has planned, laid or
+not and whatever the standing order (`joint_lanes.foreign`'s `every`), as it
+does off its own bus's lanes not laid yet: they planned round it where it
+lay. One lane of the first bus, moved so for a capacitor's pad onto an inner
+layer, lay there across eleven of another bus's sixteen, and all eleven were
+left to the group's router; kept off them, another via site of that pad
+serves. Where none does, those no lane found a way round are asked again
+without the other buses' plans, last of all: a pad shut in for good weighs
+more than lanes still to be laid (`tests/test_622_supply_way_lanes.py`).
+The few lanes a bus's lay leaves open, planned again by themselves
+(`whole_route.mini_reroute`), are held to the same: first round what the
+buses after it have planned (`JOINT_EVERY`), and without it only where that
+lays no more of them. Two lanes planned again across the next bus's plans
+cost it three of its ten.
+
 A ball that leaves walled in all the same has its WHOLE way out kept,
 BETWEEN the lanes (`route_bus.ball_channel`): the cage test's own way from
 the end of the ball's copper to the rest of its net or the edge of its view,

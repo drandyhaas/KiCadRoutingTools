@@ -5,7 +5,8 @@ Under the standing order a bus reads of a LATER bus its bench's copper alone, an
 as it is relayed for the round's coupled plan (joint_lanes.publish_bench, bench_path). joint_lanes.pins gives that
 publication for such a peer not yet at the round's coupled plans, and still waits for a peer whose planned lanes this
 bus reads (one standing against it), for any peer at any other cut, and for every peer where no standing order is set;
-real_pin gives the numbered version a bench pin stands for. Made-up negotiation directories, no board."""
+real_pin gives the numbered version a bench pin stands for, and who asks for every bus's lanes, whatever the order (foreign's
+`every`, JOINT_EVERY), is given those of the bus whose bench alone it is pinned at. Made-up negotiation directories, no board."""
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'awx'))
@@ -93,6 +95,13 @@ if HAS:
               os.path.join(jd, 'lanes', 'B.v', '000002.json') and jl.real_pin(jd, '') == '')
         check('a bench path is told from a numbered version', jl.bench_round(jl.bench_path(jd, 'D', 3)) == ('D', 3)
               and jl.bench_round(os.path.join(jd, 'lanes', 'D.v', '000002.json')) is None)
+        pcb = types.SimpleNamespace(nets={1: types.SimpleNamespace(name='n')}, segments=[], vias=[])
+        pins_ = ';'.join(f'{b}={jl.bench_path(jd, b, 1)}' for b in 'BCD')
+        with awx_settings.given({'JOINT_DIR': jd, 'JOINT_BUS': 'A', 'JOINT_TURN': '0,0,0', 'JOINT_ORDER': 'A,B,C,D', 'JOINT_FOREIGN': 'all', 'JOINT_PINS': pins_}):
+            n_ = jl.foreign(pcb), jl.foreign(pcb, every=True)
+            with awx_settings.given({**awx_settings.environ(), 'JOINT_EVERY': '1'}):
+                n_ += (jl.foreign(pcb),)
+        check('the lanes of the buses after it are no copper to a bus, and given where every bus\'s are asked for, by the caller or for a whole stage', n_ == (0, 3, 3), n_)
         jl.mark(jd, 'A', (1, 1, 1, 1))
         bench('E')
         jl.mark(jd, 'E', (1, 0, 0, 0))
@@ -102,6 +111,12 @@ if HAS:
         p = jl.pins(jd, 'A', ['E'], CUT, wait=0.2, poll=0.05)
         check('with no standing order a bench is never taken: every bus\'s planned lanes are copper then', '.b' not in p, rel(p))
     shutil.rmtree(root, ignore_errors=True)
+
+# where it is wired: lanes a bus's lay left open, planned again by themselves, keep off the plans of the buses after it first, and only then are asked without them
+src = open(os.path.join(HERE, '..', 'awx', 'whole_route.py'), encoding='utf-8').read()
+src = src[src.index('    def mini_reroute('):src.index('    def mini_planned(')]
+with_, without = src.find("mini_planned(r, dj, res, {**env_, 'JOINT_EVERY': '1'}"), src.rfind('mini_planned(r, dj, res, env_,')
+check('a bus\'s few open lanes are planned again round the later buses\' plans first, then without', -1 < src.find('peer_lanes(env)') < with_ < without, (with_, without))
 
 print(f'\n{"FAILED: " + ", ".join(FAILS) if FAILS else "ALL PASS"}')
 sys.exit(1 if FAILS else 0)

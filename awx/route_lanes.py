@@ -63,6 +63,12 @@ WALL_SITES = 6      # (lift_walls) the via sites a walled ball's lanes are route
 LANE_VIAS = 3       # ...and the vias a lane may have on its way then, its ends' with them: never four on a track, or no more than it had
 
 
+def of_the_board(ctx):
+    """(a point, a layer) of the frame the lanes are laid in as the board has them -- and back: a bus of the other chirality is laid on the board turned over in memory (braid.setup)"""
+    from bga_fanout.flip_frame import other_layer
+    return (ctx.M, other_layer) if getattr(ctx, 'M', None) is not None else ((lambda x, y: (x, y)), (lambda L: L))
+
+
 def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
     """The balls of the source and `dest`'s parts on no bus net the lay walled in, against the bench as it came
     (`base_s`, `base_v`): each one's walling lanes (`laid`'s singles) lifted, the ball's way -- the via site its layer
@@ -111,11 +117,23 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
         beside the arrays, not of their balls)"""
         return r not in refs and bool(rb._pocketed(ctx.pcb, {r: [n]}, fixed, rung))
 
-    held = {'lines': [], 'vias': []}
+    held, others = {'lines': [], 'vias': []}, []
 
-    def again(lanes, vline, sites, tries=((False, 0.0), (True, 0.0))):
+    def planned():
+        """([(a, b, layer)], [(x, y)]) WHAT THE OTHER BUSES HAVE PLANNED, laid or not yet (joint_lanes.foreign, every one's): kept off by a lane routed again in no band, as what is left
+        of its own bus is. They planned round it where it lay; put down across them on their own layer it left eleven of a bus's sixteen lanes no way through"""
+        if not others:
+            import joint_lanes
+            on = copy.copy(ctx.pcb)
+            on.segments, on.vias = [], []
+            joint_lanes.foreign(on, every=True)
+            M, OL = of_the_board(ctx)
+            others.append(([(M(s.start_x, s.start_y), M(s.end_x, s.end_y), OL(s.layer)) for s in on.segments], [M(v.x, v.y) for v in on.vias]))
+        return others[0]
+
+    def again(lanes, vline, sites, tries=((False, 0.0, True), (True, 0.0, True))):
         """`lanes` (lifted) routed again in turn round the reserved lines `vline` and via sites `sites`, each by the
-        first of `tries` that routes it ((in no band, its band's slack): in its band, else in none -- there first on the
+        first of `tries` that routes it ((in no band, its band's slack, are the other buses' plans kept): in its band, else in none -- there first on the
         layers it was laid on, then on any): ({lane: its copper}, every one routed, how each). WITH NO MORE VIAS THAN A
         LANE MAY HAVE (LANE_VIAS): in no band the router changes layer where that is cheapest, and a lane planned on one
         layer came back from round a capacitor's via site with four. THE WAYS AND SITES A REMEDY KEPT BEFORE ARE RESERVED TOO
@@ -131,11 +149,13 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             # (its ends' vias, a branch's to a third pad not among them: that is no part of its way)
             most_ = max(LANE_VIAS - min(2, sum(v.net_id == byk[m][0] for v in ctx.pcb.vias)), len(laid[m][2]))
             own_ = {s.layer for s in laid[m][1]}
-            for free_, slack_, on_ in [(f_, s_, L_) for f_, s_ in tries for L_ in ((own_, None) if f_ and own_ else (None,))]:
+            for free_, slack_, keep_, on_ in [(f_, s_, k_, L_) for f_, s_, k_ in tries for L_ in ((own_, None) if f_ and own_ else (None,))]:
                 said_ = ('free on its layers' if on_ else 'free') if free_ else f'in band +{slack_:g}' if slack_ else 'in band'
+                lines_, vias_ = planned() if free_ and keep_ else ([], [])
+                said_ += '' if keep_ else ', across what another bus has planned'
                 try:
-                    r_ = cm.route_lane(m, list(cm.virtual_of(later)) + vline,
-                                       list(cm.virtual_vias_of(later) or []) + list(sites), free=free_, slack=slack_, layers=on_)
+                    r_ = cm.route_lane(m, list(cm.virtual_of(later)) + vline + lines_,
+                                       list(cm.virtual_vias_of(later) or []) + list(sites) + vias_, free=free_, slack=slack_, layers=on_)
                 except Exception as e_:
                     # (a crash said as one, not read as "not routed again" -- main() books such crashes as errors)
                     print(f'  lift_walls: {m} {said_}: route_lane raised {type(e_).__name__}: {e_}', file=sys.stderr)
@@ -223,10 +243,10 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
                         lines_ += [((ax_ + ox_, ay_ + oy_), (bx_ + ox_, by_ + oy_), L_),
                                    ((ax_ - ox_, ay_ - oy_), (bx_ - ox_, by_ - oy_), L_)]
                 got, ok_, how = again(lanes, lines_, ch['vias'],
-                                      tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR), (True, 0.0)))
+                                      tries=((False, 0.0, True), (False, bd.TRACK + bd.CLEAR, True), (True, 0.0, True), *([(True, 0.0, False)] if planned()[0] else ())))
             else:
                 got, ok_, how = again(lanes, list(ch['lines']), ch['vias'],
-                                      tries=((False, 0.0), (False, bd.TRACK + bd.CLEAR)))
+                                      tries=((False, 0.0, True), (False, bd.TRACK + bd.CLEAR, True)))
             if chan == 'pour':
                 freed = ok_ and not cut_off(pad)
             else:
@@ -354,7 +374,10 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             return
         keep_s, keep_v = list(ctx.pcb.segments), list(ctx.pcb.vias)
         done_, said_, by_ = False, None, lanes
-        for n_way, (lanes_, ((sx, sy), home, wpts)) in enumerate(tries):
+        # (...and where no site serves with the other buses' plans kept, those no lane found a way round, again without them: a pad shut in for good weighs more than lanes still to be laid)
+        turns = [(n_, t_, ()) for n_, t_ in enumerate(tries)]
+        while turns:
+            n_way, (lanes_, ((sx, sy), home, wpts)), how_ = turns.pop(0)
             # (the WAY reserved, as the ball reaches the site: a straight line from the ball crossed the walling
             # lane's own fanout run where the way went round its end, and the lane routed again took that end and
             # walled the ball once more -- a source ball beside an Ethernet lane's tooth run)
@@ -364,7 +387,9 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             ctx.pcb.segments = [s for s in keep_s if id(s) not in drop_]
             ctx.pcb.vias = [v for v in keep_v if id(v) not in drop_]
             routed.difference_update(lanes_)
-            got, ok_, how = again(lanes_, vline, [(sx, sy)])
+            got, ok_, how = again(lanes_, vline, [(sx, sy)], *how_)
+            if not ok_ and not how_ and planned()[0]:
+                turns.append((n_way, tries[n_way], (((True, 0.0, False),),)))
             fixed_ = rb._fixed_nets(ctx.pcb, board, whole)
             # (reached, and left a via site of its own where its first join is one via: _sites_closed; out of its
             # pocket where it is another part's pad: _pocketed; a way of its own where it is a supply pad: _ways_closed)
@@ -768,7 +793,6 @@ def write(ctx, board, out, base_s, base_v):
     """the bench plus every segment and via the run added, its project stamped at the routed floor"""
     from kicad_writer import add_tracks_and_vias_to_pcb
     from fix_kicad_drc_settings import fix_project_for_output
-    from bga_fanout.flip_frame import other_layer
     cfg = ctx.cfg
     old_s, old_v = set(map(id, base_s)), set(map(id, base_v))
     segs = [s_ for s_ in ctx.pcb.segments if id(s_) not in old_s]
@@ -776,7 +800,7 @@ def write(ctx, board, out, base_s, base_v):
     # the copper back in the board's own frame: the braid's setup turns a board of the other
     # chirality over (ctx.M maps a point of the turned board back, and the layers swap), and every lane here was laid
     # on the turned board -- written as laid, it lands mirrored (K15's own fanout: four nets open, a lane over a pad)
-    M, OL = (ctx.M, other_layer) if getattr(ctx, 'M', None) is not None else ((lambda x, y: (x, y)), (lambda L: L))
+    M, OL = of_the_board(ctx)
     add_tracks_and_vias_to_pcb(board, out,
                                [dict(start=M(s_.start_x, s_.start_y), end=M(s_.end_x, s_.end_y), width=s_.width,
                                      layer=OL(s_.layer), net_id=s_.net_id) for s_ in segs],

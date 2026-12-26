@@ -354,7 +354,7 @@ def _tracks_of(bench):
                            if f_.endswith('.json'))) if os.path.isdir(jd_) else ()
     if _PINS[0] is not None:
         jf_ = _PINS[0]
-    key = (os.path.abspath(bench), st_.st_mtime_ns, st_.st_size, awx_settings.get('JOINT_FOREIGN') or '', jf_)
+    key = (os.path.abspath(bench), st_.st_mtime_ns, st_.st_size, awx_settings.get('JOINT_FOREIGN') or '', awx_settings.get('JOINT_EVERY') or '', jf_)
     if key not in _TRACKS:
         import route_layers
         sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
@@ -3680,6 +3680,20 @@ def _chain(K, o, base, dest, settings=None):
         env_ = {**env, 'BENCH': bench_m, 'NETS': ','.join(sub_m), 'DEST': dest, 'JOINT_QUIET': '1'}
         for k_ in ('BENCH0', 'VIA_ENDS', 'VBAN_WALLS', 'WALLS_STAND', 'WALLS_LAST'):
             env_.pop(k_, None)
+        # (KEPT OFF WHAT THE BUSES AFTER THIS ONE HAVE PLANNED, first (JOINT_EVERY): they planned round its lanes as they were, and two lanes planned again across their plans cost the
+        # next bus three of its ten. Where that leaves as many open, without them)
+        if env.get('JOINT_ORDER') and peer_lanes(env):
+            res2 = mini_planned(r, dj, res, {**env_, 'JOINT_EVERY': '1'}, bench_m, sub_m)
+            if res2 is not None:
+                return res2
+            say("  the mini re-route: again without the lanes the buses after this one have planned")
+            dj = os.path.join(d, 'mini_b')
+            shutil.rmtree(dj, ignore_errors=True)
+            os.makedirs(dj)
+        return mini_planned(r, dj, res, env_, bench_m, sub_m)
+
+    def mini_planned(r, dj, res, env_, bench_m, sub_m):
+        """mini_reroute's solve, loop and lay of the nets `sub_m` on `bench_m` in directory `dj`, the stages read by `env_`: the result where it leaves fewer open than `res`, else None"""
         solve = os.path.join(dj, 'solve.json')
         run(['whole_solve.py', solve], {**env_, 'SOLVE_UNPROVED': '1'}, log_path=os.path.join(dj, 'solve.log'))
         for ln in grep(os.path.join(dj, 'solve.log'), r'whole_solve:'):
