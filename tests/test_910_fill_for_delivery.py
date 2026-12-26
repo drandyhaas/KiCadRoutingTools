@@ -6,8 +6,9 @@ KiCad before a refill -- or graded by `kicad-cli pcb drc` WITHOUT
 `--refill-zones` -- it reports plane-net opens that are not real.
 
 Invariants gated here:
-  1. `write_filled_board` REFUSES rather than crashes when KiCad's python is
-     absent, and leaves the destination untouched.
+  1. `write_filled_board` REFUSES rather than crashes where there is no KiCad
+     (neither a python with pcbnew nor a kicad-cli), and leaves the destination
+     untouched.
   2. It writes the destination only on success (no half-written deliverable).
   3. On a real zoned board it produces `filled_polygon` blocks, and the
      unconnected count read WITHOUT `--refill-zones` drops -- the phantom
@@ -24,8 +25,9 @@ Invariants gated here:
      the `.kicad_pro` alone, flat_hierarchy's fill shipped 202 pad-to-zone
      errors against that rule while KiCad's own refill gave none.
 
-Arms 3-5 need KiCad's bundled python. Without it the file exits 77 (SKIP),
-which `run_all` counts apart from a pass -- it does NOT quietly report green.
+Arms 3-6 need a KiCad: its bundled python, or the kicad-cli of KiCad 10 and
+later. Without one the file exits 77 (SKIP), which `run_all` counts apart from
+a pass -- it does NOT quietly report green.
 
 Run:
     python3 tests/test_910_fill_for_delivery.py
@@ -44,7 +46,7 @@ sys.path.insert(0, os.path.join(ROOT_DIR, 'py_router'))  # #522
 sys.path.insert(0, os.path.join(ROOT_DIR, 'py_tools'))  # #522
 
 from run_utils import check, evidence, tool
-from kicad_exact_fill import write_filled_board, find_kicad_python
+from kicad_exact_fill import write_filled_board
 from kicad_parser import find_matching_paren
 
 #: Four `kicad-cli pcb drc` invocations (two here, two inside the CLI),
@@ -111,24 +113,26 @@ def main():
     evidence(BOARD, 'the zoned fixture board')
     tmp = tempfile.mkdtemp(prefix='t910_')
     try:
-        # --- 1/2: the refusal path, with no KiCad python -------------------
+        # --- 1/2: the refusal path, with no KiCad --------------------------
         import kicad_exact_fill as kef
+        import kicad_oracle
         src = os.path.join(tmp, 'in.kicad_pcb')
         shutil.copyfile(BOARD, src)
         dst = os.path.join(tmp, 'out_refused.kicad_pcb')
-        real = kef.find_kicad_python
+        real = kef.find_kicad_python, kicad_oracle.find_kicad_cli
         try:
             kef.find_kicad_python = lambda: None
+            kicad_oracle.find_kicad_cli = lambda warn=True: None
             st = write_filled_board(src, dst)
         finally:
-            kef.find_kicad_python = real
-        ck('no KiCad python: refuses with a REASON, not a crash',
+            kef.find_kicad_python, kicad_oracle.find_kicad_cli = real
+        ck('no KiCad: refuses with a REASON, not a crash',
            (not st.ok) and st.reason == 'no_kicad_python', f'{st.reason}')
-        ck('no KiCad python: the destination is untouched',
+        ck('no KiCad: the destination is untouched',
            not os.path.exists(dst))
 
-        if find_kicad_python() is None:
-            print("\nSKIP: KiCad's bundled python not found; arms 3-5 need it.")
+        if kef._no_kicad():
+            print("\nSKIP: no KiCad found; arms 3-6 need one.")
             return SKIP_EXIT
 
         # --- 3: the phantom opens, before and after ------------------------

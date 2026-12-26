@@ -4740,8 +4740,10 @@ rather than changing it.
 
 ### Requirements and exit codes
 
-Needs KiCad's bundled python (`KICAD_PYTHON` overrides the search). Without
-it the step reports `no_kicad_python` and writes no fill — the copied board
+Needs KiCad's bundled python (`KICAD_PYTHON` overrides the search) or, where
+that has no pcbnew (KiCad 11), the `kicad-cli` of KiCad 10 or later
+(`KICAD_CLI`); the copy is then in that KiCad's file format. Without either
+the step reports `no_kicad_python` and writes no fill — the copied board
 is simply unfilled, and `kicad-cli pcb drc --refill-zones` (or **B** in
 KiCad) still grades it correctly. When a net class went missing it removes
 the output and its siblings instead. Exit 0 when filled with classes intact,

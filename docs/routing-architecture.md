@@ -181,7 +181,8 @@ happens on both fronts.
     already welded into the fill during routing; the finalize runs the
     `repair_planes` engine in-run for whatever the fill cannot reach (pad
     taps, region joins, with rip authority over unprotected blockers) and a
-    KiCad-oracle pass against the exact fill. It runs even when the step had
+    KiCad-oracle pass against the exact fill (from pcbnew, or from kicad-cli
+    where no Python has it, as with KiCad 11). It runs even when the step had
     nothing else to route (#1112). `KICAD_PLANE_FINALIZE=0` is the kill
     switch.
 12. **Final reconciliation.** Up to three laps that re-run `batch_route` on

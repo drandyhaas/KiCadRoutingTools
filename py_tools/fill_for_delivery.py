@@ -51,6 +51,7 @@ import _path  # noqa: F401  (#522: puts ../py_router on sys.path)
 import argparse
 import json
 import os
+import re
 import sys
 
 
@@ -101,6 +102,13 @@ def _unconnected(pcb_path):
                 os.unlink(out)
             except OSError:
                 pass
+
+
+def _file_format(path):
+    """The board file's format version (20260206 is KiCad 10.0's)."""
+    with open(path, encoding='utf-8', errors='replace') as fh:
+        m = re.search(r'\(version\s+(\d+)\)', fh.read(4096))
+    return int(m.group(1)) if m else None
 
 
 def _remove_output(output):
@@ -204,10 +212,12 @@ def main() -> int:
         baseline_pd = parse_kicad_pcb(args.baseline)
     in_viol = _via_in_paste_violations(args.input_file, baseline_pd)
 
+    was, now = _file_format(args.input_file), _file_format(args.output)
+    if was != now:
+        print(f"  file format: {was} -> {now} (the installed KiCad's; an "
+              f"older one may not open this copy)")
     rec = st.via_protection
     if rec:
-        print(f"  file format: {rec['format_in']} -> {rec['format_out']} "
-              f"(the re-save is KiCad 10's; KiCad 9 cannot open this copy)")
         print(f"  via protection: {rec['stripped']} via(s) given back the "
               f"board's own policy (the re-save's explicit 'no' tokens "
               f"removed)")

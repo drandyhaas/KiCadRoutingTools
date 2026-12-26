@@ -13454,7 +13454,7 @@ For differential pair routing, use route_diff.py:
             if _fst.ok and _fst.via_protection:
                 _vp = _fst.via_protection
                 print(f"  --write-fill: the re-save moved the file format "
-                      f"{_vp['format_in']} -> {_vp['format_out']} (KiCad 10's);"
+                      f"{_vp['format_in']} -> {_vp['format_out']} (the installed KiCad's);"
                       f" the vias under solder are declared Type VII")
             if _fst.ok:
                 with open(args.output_file, encoding='utf-8',
