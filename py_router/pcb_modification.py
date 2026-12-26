@@ -6455,6 +6455,19 @@ def pad_field_is_corridor(footprint, track_width: float, clearance: float,
     return (pitch - pad) < channels * chan
 
 
+def fine_pitch_field_pads(footprint, bounds, reach: float):
+    """[(x0, y0, x1, y1)]: the footprint's pads inside `bounds` (its
+    fine_pitch_field_bounds), each grown by `reach`: the corridor."""
+    out = []
+    for q in footprint.pads or []:
+        hx, hy = q.size_x / 2.0, q.size_y / 2.0
+        if (q.global_x + hx > bounds[0] and q.global_x - hx < bounds[2]
+                and q.global_y + hy > bounds[1] and q.global_y - hy < bounds[3]):
+            out.append((q.global_x - hx - reach, q.global_y - hy - reach,
+                        q.global_x + hx + reach, q.global_y + hy + reach))
+    return out
+
+
 def fine_pitch_field_bounds(footprint, isolation: float = 4.0,
                             min_isolation_mm: float = 1.0):
     """The fine-pitch field's box: `get_footprint_bounds` over the pads that
@@ -7280,6 +7293,13 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
     # each lap. Measured -- an earlier cut keyed on waiting pads and
     # destabilised ottercast_audio's five-pass chain (2 -> 4 nets incomplete)
     # while fixing ft2232h_jtag. A package does not move between passes.
+    # How far from a pad its corridor reaches: one escape via with a track
+    # beside it. The pads of an array leave nothing between them farther off,
+    # so its whole box is guarded; the empty middle of a quad package is not
+    # (a 64-pin QFP's 13 x 13 mm box held 1171 one-cell steps of four tracks
+    # that crossed under it, most on the other side of the board).
+    _corridor = ((getattr(config, 'via_size', None) or 0.5)
+                 + (getattr(config, 'track_width', None) or 0.15) + 2 * clearance)
     _dense_boxes = []
     try:
         from kicad_parser import detect_bga_pitch, get_footprint_bounds
@@ -7288,15 +7308,26 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                     _fp, getattr(config, 'track_width', None) or 0.15,
                     clearance):
                 continue
-            _dense_boxes.append(fine_pitch_field_bounds(_fp))
+            _fb = fine_pitch_field_bounds(_fp)
+            _dense_boxes.append((*_fb, fine_pitch_field_pads(_fp, _fb, _corridor)))
     except Exception:
         _dense_boxes = []
-
     def _in_dense_field(x1, y1, x2, y2):
-        for (bx0, by0, bx1, by1) in _dense_boxes:
-            if (min(x1, x2) <= bx1 and max(x1, x2) >= bx0
-                    and min(y1, y2) <= by1 and max(y1, y2) >= by0):
-                return True
+        lo_x, hi_x, lo_y, hi_y = min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2)
+        for (bx0, by0, bx1, by1, near_pads) in _dense_boxes:
+            if lo_x > bx1 or hi_x < bx0 or lo_y > by1 or hi_y < by0:
+                continue
+            for (px0, py0, px1, py1) in near_pads:
+                if lo_x > px1 or hi_x < px0 or lo_y > py1 or hi_y < py0:
+                    continue
+                # the stretch of the leg between the box's sides, in x then y
+                t0, t1 = 0.0, 1.0
+                for p, d, side0, side1 in ((x1, x2 - x1, px0, px1), (y1, y2 - y1, py0, py1)):
+                    if d:
+                        t0 = max(t0, min((side0 - p) / d, (side1 - p) / d))
+                        t1 = min(t1, max((side0 - p) / d, (side1 - p) / d))
+                if t0 <= t1:
+                    return True
         return False
 
     # Foreign-net POURS: a shortcut inside one is DRC-legal -- the refill
