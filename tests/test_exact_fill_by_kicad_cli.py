@@ -81,10 +81,14 @@ def scripted(tmp):
             with open(staged, 'w', encoding='utf-8') as f:
                 f.write(text.replace('\t\t(polygon ', poured + '\t\t(polygon '))
         return subprocess.CompletedProcess(argv, 0 if ok[0] else 3, '', '' if ok[0] else 'Failed to load board')
-    was = kef.find_kicad_python, kicad_oracle.find_kicad_cli, kef.run_child
+    was = kef.find_kicad_python, kicad_oracle.find_kicad_cli, kef.run_child, kicad_oracle.run_child
     ok = [True]
+
+    def runs(f):
+        kef.run_child = kicad_oracle.run_child = f
     try:
-        kef.find_kicad_python, kef.run_child = (lambda: None), child
+        kef.find_kicad_python = lambda: None
+        runs(child)
         kicad_oracle.find_kicad_cli = lambda warn=True: None
         isl, st = kef.refill_islands_ex(path)
         check('1. neither pcbnew nor kicad-cli: no fill, and why', isl is None and st.reason == 'no_kicad_python' and 'no kicad-cli' in st.why(), st)
@@ -114,13 +118,13 @@ def scripted(tmp):
         with open(path, 'a') as f:
             f.write('\n')
         del asked[:]
-        kef.run_child = lambda argv, **_k: asked.append((argv,)) or subprocess.CompletedProcess(argv, 4, '', 'died while it filled')
+        runs(lambda argv, **_k: asked.append((argv,)) or subprocess.CompletedProcess(argv, 4, '', 'died while it filled'))
         got = kef.refill_islands_ex(path)[1]
         check('   where a python has pcbnew it alone is asked', [a[0][0] for a in asked] == ['PYTHON'] and 'died' in got.why(), (asked, got))
         del asked[:]
         ok[0] = True
-        kef.run_child = lambda argv, **_k: child(argv) if argv[0] == 'KICAD-CLI' else (
-            asked.append((argv,)) or subprocess.CompletedProcess(argv, 3, 'REFILL_FAIL LoadBoard returned None', ''))
+        runs(lambda argv, **_k: child(argv) if argv[0] == 'KICAD-CLI' else (
+            asked.append((argv,)) or subprocess.CompletedProcess(argv, 3, 'REFILL_FAIL LoadBoard returned None', '')))
         for _ in range(2):
             with open(path, 'a') as f:
                 f.write('\n')
@@ -129,7 +133,7 @@ def scripted(tmp):
               st.ok and isl == {G: [[(1.5, 1.5), *FULL[1:]]]} and [a[0][0] for a in asked] == ['PYTHON', 'KICAD-CLI', 'KICAD-CLI'],
               (st, [a[0][0] for a in asked]))
     finally:
-        kef.find_kicad_python, kicad_oracle.find_kicad_cli, kef.run_child = was
+        kef.find_kicad_python, kicad_oracle.find_kicad_cli, kef.run_child, kicad_oracle.run_child = was
         kef._LATER_FORMATS.clear()
 
 

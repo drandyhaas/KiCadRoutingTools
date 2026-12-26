@@ -225,6 +225,25 @@ def _warn_no_kicad_cli() -> None:
     return None
 
 
+#: What kicad-cli 11 says as it stops, without a report, where it cannot
+#: compile the `.kicad_dru` beside the board. KiCad 10 goes on without it.
+RULES_NOT_COMPILED = 'could not compile custom design rules'
+
+
+def run_staged_check(argv, staged: str, timeout: int):
+    """ARGV, a `kicad-cli pcb drc` of the board STAGED in a folder of our own,
+    run: the finished process. Where KiCad 11 cannot compile the rules file
+    staged beside it, once more without that file: so KiCad 10 goes on, and
+    so the open KiCad 11 fills its pours (measured). The run is told that none
+    of the file's rules is enforced (`dru_load`)."""
+    r = run_child(argv, timeout=timeout)
+    rules = os.path.splitext(staged)[0] + '.kicad_dru'
+    if r.returncode and os.path.isfile(rules) and RULES_NOT_COMPILED in (r.stdout or '') + (r.stderr or ''):
+        os.unlink(rules)
+        r = run_child(argv, timeout=timeout)
+    return r
+
+
 def quiet_checks(project_file: str) -> None:
     """Set every check in PROJECT_FILE (made where there is none) to 'ignore'
     but the one for unconnected items (#420); its rules and classes stay."""
@@ -386,10 +405,10 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     doing('KiCad checks what is joined')
     t0 = time.monotonic()
     try:
-        r = run_child(
-            [kicad_cli, 'pcb', 'drc', staged, '--format', 'json',
-             '-o', out, '--severity-all', '--refill-zones'],
-            timeout=timeout)
+        argv = [kicad_cli, 'pcb', 'drc', staged, '--format', 'json',
+                '-o', out, '--severity-all', '--refill-zones']
+        r = (run_staged_check(argv, staged, timeout) if tmpdir
+             else run_child(argv, timeout=timeout))
         if r.returncode not in (0, 5):  # 5 = violations exist, still wrote json
             return None
         with open(out) as f:

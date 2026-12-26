@@ -661,15 +661,15 @@ def _refill_by_cli(cli: str, staged: str, timeout: int):
     but the one for open links are off.
     The stored fills go first: as KiCad loads a board it gives copper that
     touches one the pour's own net (`repin_netcodes_from_file`)."""
-    from kicad_oracle import quiet_checks
+    from kicad_oracle import quiet_checks, run_staged_check
     with open(staged, encoding='utf-8') as f:
         text = f.read()
     with open(staged, 'w', encoding='utf-8') as f:
         f.write(_without_fills(text))
     quiet_checks(os.path.splitext(staged)[0] + '.kicad_pro')
-    return run_child([cli, 'pcb', 'drc', '--refill-zones', '--save-board',
-                      '--format', 'json', '-o', staged + '.json', staged],
-                     timeout=timeout)
+    return run_staged_check([cli, 'pcb', 'drc', '--refill-zones', '--save-board',
+                             '--format', 'json', '-o', staged + '.json', staged],
+                            staged, timeout)
 
 
 def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,

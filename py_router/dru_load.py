@@ -2,7 +2,8 @@
 
 KiCad drops a whole rules file it cannot load: it then enforces none of the
 file's rules and says nothing (exit 0, the JSON report and the console the
-same as a run with no rules file). `design_rules.dru_refusals` is a
+same as a run with no rules file). From KiCad 11 on kicad-cli stops instead and
+names the reason, which is an answer too. `design_rules.dru_refusals` is a
 hand-written model of what makes it do that (#1690), and KiCad's grammar is
 irregular enough that the model misses forms (#1840 measured 31). So when
 kicad-cli is installed, KiCad is asked:
@@ -250,6 +251,7 @@ def kicad_loads_dru(text: str, board_path: Optional[str] = None,
     with ``board_path``'s layer table (or ``copper_layers``).
 
     -> ``{'loaded': True | False, 'kicad_version': str, 'cached': bool}``,
+    with KiCad's own reason under ``'said'`` where it gives one (KiCad 11),
     or ``{'loaded': None, 'why': str}`` when KiCad cannot be asked (no
     kicad-cli, a timeout, no report). Never raises."""
     cli = _find_cli()
@@ -284,7 +286,9 @@ def kicad_loads_dru(text: str, board_path: Optional[str] = None,
         except subprocess.TimeoutExpired:
             return {'loaded': None, 'why': f'kicad-cli timed out after {timeout:g} s'}
         report = _read_json(out)
-        if report is None:
+        from kicad_oracle import RULES_NOT_COMPILED
+        _, stopped, said = ((r.stdout or '') + (r.stderr or '')).partition(RULES_NOT_COMPILED)
+        if report is None and not stopped:
             return {'loaded': None,
                     'why': f'kicad-cli wrote no report of the stub board (rc={r.returncode}: '
                            f'{(r.stderr or "").strip()[:200]})'}
@@ -293,8 +297,13 @@ def kicad_loads_dru(text: str, board_path: Optional[str] = None,
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     tag = f"(rule '{name}'"
-    loaded = any(tag in (v.get('description') or '') for v in report.get('violations') or ())
+    loaded = any(tag in (v.get('description') or '') for v in (report or {}).get('violations') or ())
     answer = {'loaded': loaded, 'kicad_version': version}
+    if stopped:
+        # ("ERROR: Unrecognized layer 'X'. in '<the stub's file>', line 3, offset 19."; line 0: it does not know)
+        m = re.search(r"^\W*(?:ERROR:\s*)?(.+?)\.?(?:\s+in\s+'[^']*\.kicad_dru')?,\s*line (\d+)", said, re.S)
+        answer['said'] = said.strip(' .\n')[:200] if m is None else m.group(1).strip() + (
+            f' (line {m.group(2)})' if m.group(2) != '0' else '')
     _MEMO[key] = answer
     _write_json(path, answer)
     return dict(answer, cached=False)
@@ -322,6 +331,9 @@ def refusals(text: Optional[str], model: Sequence[dict], board_path: Optional[st
     if model:
         return [dict(r, kicad_version=version) for r in model]
     from design_rules import _KICAD_REFUSES
+    if ans.get('said'):
+        return [{'rule': '', 'kicad_version': version,
+                 'reason': f"{_KICAD_REFUSES} this file: kicad-cli {version} cannot compile it: {ans['said']}"}]
     return [{'rule': '', 'kicad_version': version,
              'reason': (f"{_KICAD_REFUSES} this file: kicad-cli {version} enforced no rule of "
                         f"it on a stub board with this board's layers (a probe rule appended "
