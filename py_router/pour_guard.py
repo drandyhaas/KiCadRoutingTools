@@ -724,6 +724,18 @@ def _eroded(shape, rim, quad_segs=16):
     return parts[~shapely.is_empty(parts)]
 
 
+def _in_box(shape, x0, y0, x1, y1):
+    """What of SHAPE, a fill or a stretch of one, lies in the box: its areas only, empty where it just touches the box.
+    Not `shapely.clip_by_rect`: where an edge of the shape runs through a corner of the box it can give back the part outside
+    the shape, and at a sliver of next to no area (two cuts of a fill leave one) it can raise "Invalid number of points in
+    LinearRing found 3", which ended the route pass."""
+    import shapely
+    got = shapely.intersection(shape, shapely.box(x0, y0, x1, y1))
+    if got.geom_type in ('Polygon', 'MultiPolygon'):
+        return got
+    return shapely.union_all([p for p in shapely.get_parts(got) if p.geom_type in ('Polygon', 'MultiPolygon')])
+
+
 def _seg_shape(s, grow: float = 0.0):
     from shapely.geometry import LineString, Point
     r = s.width / 2.0 + grow
@@ -1081,7 +1093,7 @@ class PourSplitCheck:
         band = plane_fill_model._PINCH_BAND
         x0, y0, x1, y1 = bite.bounds
         m = least + band + 0.1
-        was, now = (shapely.clip_by_rect(g, x0 - m, y0 - m, x1 + m, y1 + m) for g in (before, after))
+        was, now = (_in_box(g, x0 - m, y0 - m, x1 + m, y1 + m) for g in (before, after))
         out = []
         for j in range(1, self.NECK_STEPS):
             if j % (self.NECK_STEPS // self.SQUEEZE_STEPS) == 0:
@@ -1226,12 +1238,12 @@ class PourSplitCheck:
                        max(win[2], px1 + 0.1), max(win[3], py1 + 0.1))
             g = half + 0.05
             wx = (win[0] - g, win[1] - g, win[2] + g, win[3] + g)
-            base = shapely.clip_by_rect(P, *wx)
+            base = _in_box(P, *wx)
             if base.is_empty:
                 return None
             ko = self._knockouts_kept(zn, layer, wx, zclr, skip)
             before = base.difference(legs_b)
-            after = shapely.clip_by_rect(shapely.union(base, regrow), *wx)
+            after = _in_box(shapely.union(base, regrow), *wx)
             if ko is not None:
                 before = before.difference(ko)
                 after = after.difference(ko)
