@@ -35,6 +35,8 @@ THE ROUTER ACROSS THE PLANES
 12. a run route.py's improvement gate threw away for the pour it cut alone is routed again with that gate set aside;
 13. ...one it threw away for a net it lost as well is not: no verdict, no lesson;
 14. the same nets on a board whose pour does not span their way: nothing cut, the run stands.
+17. one of the nets shut in on every layer: route.py's plan says so in its first second, and the lay is given back as it
+   was -- the other net not routed, nothing graded, no net asked by itself.
 
 A POCKET THE LANES SHUT A PAD IN
 15. a lay with a net the router takes and a pocket its lanes left with fewer ways out than pads, one of them left
@@ -331,14 +333,22 @@ WALL = ('\t(segment\n\t\t(start 20 0.4)\n\t\t(end 20 29.6)\n\t\t(width 0.2)\n\t\
         '\t\t(layer "B.Cu")\n\t\t(net "WALL")\n\t\t(uuid "00000000-0000-0000-0000-000000000001")\n\t)\n')
 
 
-def crosscut(path, span=True, more=0):
+def ring(x, y, r):
+    """locked tracks of another net round (x, y) on both layers: no way in or out"""
+    q = [(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)]
+    return ''.join(f'\t(segment\n\t\t(start {a[0]} {a[1]})\n\t\t(end {b[0]} {b[1]})\n\t\t(width 0.2)\n\t\t(locked yes)\n\t\t(layer "{L}")\n'
+                   f'\t\t(net "WALL")\n\t\t(uuid "00000000-0000-0000-0001-{i:011d}{k}")\n\t)\n'
+                   for k, L in enumerate(('F.Cu', 'B.Cu')) for i, (a, b) in enumerate(zip(q, q[1:] + q[:1])))
+
+
+def crosscut(path, span=True, more=0, shut=False):
     """SIG from J1, inside a ZONE_NET pour on F.Cu, to J2; SIG2 from J5 to J6 across that pour, whose two pads (at its
     top and bottom ends) it joins and nothing else does -- tests/test_1260_pour_cut_audit.py's board, B.Cu walled
     across -- `span` False: the pour, and its second pad, stop short of SIG2's way. `more`: so many pads more at each
-    end of the pour -- a cut then takes more of its pads apart than the two nets join"""
+    end of the pour -- a cut then takes more of its pads apart than the two nets join. `shut`: J6 with a ring round it"""
     parts = [_HEAD, _pad_fp('J1', 20, 15, 'SIG'), _pad_fp('J2', 35, 15, 'SIG'),
              _pad_fp('J3', 20, 1.2, 'ZONE_NET'), _pad_fp('J4', 20, 28.8 if span else 11, 'ZONE_NET'),
-             _pad_fp('J5', 5, 21, 'SIG2'), _pad_fp('J6', 35, 21, 'SIG2'), WALL]
+             _pad_fp('J5', 5, 21, 'SIG2'), _pad_fp('J6', 35, 21, 'SIG2'), WALL, ring(35, 21, 2) if shut else '']
     parts += [_pad_fp(f'J{10 * e + i}', 22 + 2 * i, y, 'ZONE_NET') for e, y in ((3, 1.2), (4, 28.8)) for i in range(more)]
     corners = [(0, 0), (40, 0), (40, 30), (0, 30)]
     parts += [_edge(*corners[i], *corners[(i + 1) % 4]) for i in range(4)]
@@ -461,6 +471,14 @@ with tempfile.TemporaryDirectory() as td:
     check('14. the pour short of their way: nothing cut, the run stands, both nets joined',
           got14[4]['open'] == [] and not got14[4]['mute'] and 'Pour cut' not in logs14['r1.log'],
           (got14[4]['open'], got14[4]['mute']))
+    got17, said17, logs17 = router_run(td, 'shut', shut=True, lay_walled=['J6.1'])
+    lay17 = os.path.join(td, 'shut.kicad_pcb')
+    check('17. a net with no way at any size: the lay given back as it was, thrown away by its own key',
+          got17[0] == lay17 and got17[4] is None and rb._group_key(got17[3]) == (0, 0, 1), (got17[0], got17[4], rb._group_key(got17[3])))
+    check('17. ...route.py asked once, ended by its plan before it routed, the net named',
+          sorted(logs17) == ['r1.log'] and 'Plan: no way for SIG2, and the run counts only whole' in logs17['r1.log']
+          and not os.path.exists(os.path.join(td, 'shut.router', 'r1.kicad_pcb')) and any('no way for SIG2' in s_ for s_ in said17),
+          (sorted(logs17), said17))
 
 # ---- 16. the pocket's pads asked of route.py together
 def shut_of(td, joins, poured=(), had=(), why=None):

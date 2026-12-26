@@ -3264,6 +3264,13 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
                               joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured),
                               small=small, progress=progress,
                               verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
+    if env_knobs.PLAN_WHOLE and rep['boxed'] and not env_knobs.PLAN_ONLY:
+        # (a run that counts only with every net joined: one with no way at any size of the run ends it here)
+        import json
+        with open(env_knobs.PLAN_WHOLE, 'w', encoding='utf-8') as f:
+            json.dump(dict(boxed=rep['boxed']), f)
+        print(f"Plan: no way for {', '.join(rep['boxed'])}, and the run counts only whole: it ends here", flush=True)
+        raise SystemExit(0)
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, config, small)
     route_trace.plan_told(pcb_data)
