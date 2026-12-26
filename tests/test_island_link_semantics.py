@@ -17,6 +17,10 @@ Guards two regressions:
      the pad-oriented checker rightly grades trivially complete -- KiCad's
      demand there is via-level, asserted against kicad-cli only).
 
+The checker's own grade must also REACH the THT variant: its GND has no
+track and no via, only the pour, and a grade that starts from tracks and vias
+never asked about it (autoroute grades without the kicad-cli cross-check).
+
 kicad-cli parts skip cleanly when the tool is unavailable.
 """
 import json
@@ -30,7 +34,7 @@ sys.path.insert(0, os.path.join(os.path.join(os.path.dirname(__file__), '..'), '
 sys.path.insert(0, os.path.join(os.path.join(os.path.dirname(__file__), '..'), 'py_tools'))  # #522
 
 from kicad_parser import parse_kicad_pcb  # noqa: E402
-from check_connected import check_net_connectivity  # noqa: E402
+from check_connected import check_net_connectivity, run_connectivity_check  # noqa: E402
 
 FIXTURES = os.path.join(os.path.dirname(__file__), 'fixtures',
                         'island_semantics')
@@ -69,8 +73,38 @@ def _kicad_unconnected_count(board, cli):
             pass
 
 
+def _own_grade(board):
+    """Names of the nets the checker's default grade reports open, kicad-cli not asked."""
+    old = os.environ.get('KICAD_NO_GRADE_RECONCILE')
+    os.environ['KICAD_NO_GRADE_RECONCILE'] = '1'
+    try:
+        return sorted(i['net_name'] for i in run_connectivity_check(board, quiet=True))
+    finally:
+        if old is None:
+            del os.environ['KICAD_NO_GRADE_RECONCILE']
+        else:
+            os.environ['KICAD_NO_GRADE_RECONCILE'] = old
+
+
+def _pour_only_net_is_graded():
+    board = os.path.join(FIXTURES, 'two_islands_tht.kicad_pcb')
+    got = _own_grade(board)
+    assert got == ['GND'], f"GND, on its pour alone, is in two islands: graded open {got}, expected ['GND']"
+    # control: with the SIG track that splits it cut short the pour goes round and joins both pads
+    with open(board, encoding='utf-8') as f:
+        text = f.read()
+    assert text.count('(end 10 19.5)') == 1, "the fixture's SIG track was not found"
+    with tempfile.TemporaryDirectory() as d:
+        joined = os.path.join(d, 'one_island.kicad_pcb')
+        with open(joined, 'w', encoding='utf-8') as f:
+            f.write(text.replace('(end 10 19.5)', '(end 10 4)'))
+        got = _own_grade(joined)
+    assert 'GND' not in got, f"one island joins both GND pads, yet graded open: {got}"
+
+
 def main():
     cli = _find_kicad_cli()
+    _pour_only_net_is_graded()
     for name, spec in VARIANTS.items():
         board = os.path.join(FIXTURES, name)
         pcb = parse_kicad_pcb(board)
@@ -97,7 +131,6 @@ def main():
     # KiCad's demand is via-level). Full grading must now surface it as a
     # kicad_only issue instead of shipping it silently.
     if cli:
-        from check_connected import run_connectivity_check
         issues = run_connectivity_check(
             os.path.join(FIXTURES, 'two_islands_via_only.kicad_pcb'),
             quiet=True)

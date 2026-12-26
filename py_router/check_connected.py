@@ -2401,6 +2401,8 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
 
     # Determine which nets to check
     nets_to_check = []
+    on_pour_alone = set()  # those of them with a pour and no track or via
+    _jumpers = None
     for net_id, net_info in pcb_data.nets.items():
         # Net 0 is the no-net pseudo-net, never a net to connect (#1180). Its
         # "has copper" test used to exclude it, until #908 parsed footprint
@@ -2426,6 +2428,16 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
             # can bridge opposite-layer pads it overlaps, issue #285) and pads
             if (net_id in segments_by_net or net_id in vias_by_net) and net_id in pads_by_net:
                 nets_to_check.append((net_id, net_info.name))
+            elif net_id in zones_by_net and net_id in pads_by_net:
+                # ... or a pour: its fill alone joins the pads, and may leave
+                # one off. Not where the parts themselves declare every pad
+                # joined (#1405).
+                if _jumpers is None:
+                    _jumpers = read_jumper_declarations(pcb_file)
+                if not (_jumpers and pads_joined_inside_parts(
+                        pads_by_net[net_id], _jumpers)):
+                    nets_to_check.append((net_id, net_info.name))
+                    on_pour_alone.add(net_id)
 
     # Multi-board files (a panel / module + control board drawn as separate
     # Edge.Cuts outlines, e.g. len42_filter2, #479): a net whose pads span two
@@ -2469,7 +2481,6 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
     skipped_noconnect = 0
     skipped_noconnect_multi = []  # (name, pad_count): >=2 pads, now counted OPEN (#1405)
     skipped_noconnect_shared = []  # (name, footprints): one auto-name on several parts
-    _jumpers = None
     if not routed_only:
         copper_layers = pcb_data.board_info.copper_layers or ['F.Cu', 'B.Cu']
         for net_id, net_info in pcb_data.nets.items():
@@ -2734,8 +2745,9 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
     # connected (reported, not silent).
     #
     # Reverse (refill divergence): a net this grading passed -- or never
-    # graded at all: a pour-only net has no tracks to enter the copper check
-    # -- while KiCad's refill still demands links. Causes: the refill
+    # graded at all: copper with no pad -- while KiCad's refill still demands
+    # links. A net on its pour alone rests on the modelled fill and nothing
+    # else, so KiCad's answer replaces ours for it. Causes: the refill
     # regrowing at a looser clearance than the fill the router verified,
     # pad-less copper clusters (a dangling via) invisible to pads-only
     # grading (KiCad demands links between ALL copper clusters -- the
@@ -2846,9 +2858,11 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                     except Exception:                         # noqa: BLE001
                         return []
 
-                _issue_names = {i['net_name'] for i in issues}
-                _skip_names = (set(skipped_cross_board) | set(skipped_off_board)
-                               | {n for n, _ in skipped_overlap})
+                _issue_names = {i['net_name'] for i in issues
+                                if i['net_id'] not in on_pour_alone}
+                _skip_names = ((set(skipped_cross_board) | set(skipped_off_board)
+                                | {n for n, _ in skipped_overlap})
+                               - {pcb_data.nets[i].name for i in on_pour_alone})
                 _zone_net_ids = {_z.net_id for _z in pcb_data.zones}
                 _eligible = {}
                 for _nid, _n in pcb_data.nets.items():
@@ -2903,6 +2917,13 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                                                 f"{_ep(lk[2])}"
                                                 for lk in _nl[:4])),
                     })
+                # KiCad's answer for the nets on their pour alone: open where
+                # it finds a link, on our row where we have one
+                _found = {r['net_id'] for r in _rev}
+                issues[:] = [i for i in issues if i['net_id'] in _found
+                             or i['net_id'] not in on_pour_alone]
+                _ours = {i['net_id'] for i in issues}
+                _rev = [r for r in _rev if r['net_id'] not in _ours]
                 if open_art and not quiet:
                     print(f"  {len(open_art)} net(s) open in KiCad only where "
                           f"net-tagged copper art no route has reached (#659: "
