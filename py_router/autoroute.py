@@ -1734,8 +1734,9 @@ def step_summary(kind, text, summary, summary_min):
         refs = [str(m.get('ref', m)) if isinstance(m, dict) else str(m)
                 for m in s.get('moved') or ()]
         d = {'moved': len(refs), 'moved_refs': refs, 'legal': s.get('legal')}
+        # (place_pose writes no placement worse than it was given; 'legal' says whether the whole of it is clean)
         return d, (f"moved {', '.join(refs) or 'nothing'}"
-                   + (f", legal {d['legal']}" if d['legal'] is not None else ''))
+                   + {True: ', the placement clean', False: ', the placement no worse than it was'}.get(d['legal'], ''))
     if kind == 'decap':
         m = _DECAP_MOVED.search(text or '')
         if not m:
@@ -2043,7 +2044,7 @@ class Chain(ChainEvents):
             compact = {}
             result = ((f"exit code {rc}" if rc else "exit code 0 but no output board")
                       + "; the chain continues from the board before it")
-        self.steps.append({'tool': kind, 'tag': tag, 'rc': rc, 'ok': ok,
+        self.steps.append({'tool': kind, 'tag': tag, 'parent': parent, 'rc': rc, 'ok': ok,
                            'iterations': self.last_iterations,
                            'argv': argv[4:], 'log': os.path.basename(log),
                            'seconds': seconds, 'summary': compact,
@@ -3998,10 +3999,13 @@ def main():
         final, grade = finish_with_patches(ch, a, final, grade)
     if final and a.get('grounds'):
         final, grade = pour_ground(ch, a, final, grade)
-    with open(os.path.join(work, 'plan.json'), 'w') as fh:
-        json.dump({'analysis': a, 'plan': plan, 'steps': ch.steps,
-                   'decisions': ch.decisions, 'final': final,
-                   'grade': grade}, fh, indent=1)
+
+    def record():
+        with open(os.path.join(work, 'plan.json'), 'w') as fh:
+            json.dump({'analysis': a, 'plan': plan, 'steps': ch.steps,
+                       'decisions': ch.decisions, 'final': final,
+                       'grade': grade}, fh, indent=1)
+    record()
     final_tag = None
     if final:
         final_tag = next((s['tag'] for s in ch.steps
@@ -4040,6 +4044,7 @@ def main():
             summary['error'] = "the routed board could not be shifted back out of the chain's frame"
             print("AUTOROUTE_SUMMARY: " + json.dumps(summary), flush=True)
             return 1
+        record()                       # (with the shift back, the last step of the board that ships)
     _ship(final, out)
     summary['unlocked'] = unlock_lanes(out, ch.given)
     if summary['unlocked']:

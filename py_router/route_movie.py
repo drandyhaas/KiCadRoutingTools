@@ -11,7 +11,8 @@ A run dir plays the LINEAGE of its final board, in the order its
 redo_commands.sh writes it (#1638): the boards a replay of the chain would
 make, without the tries the run went back from or the branches nothing went
 on from. The final board is `--final` when given, else the last board the
-chain writes whose name says `final`, else the last board it writes -- the
+chain writes whose name says `final`, and what the finishing command
+(`autoroute.py .. --finish`) made of it, else the last board it writes -- the
 manifest cannot say which board the run kept, so a run whose last try was
 rejected names its kept board. Without a manifest, a run dir plays `stepN` in
 the name, else the order the boards were written, a `final*` board last. Play
@@ -20,18 +21,24 @@ first board `redo_commands.sh` reads -- when it can be found.
 
 An Autorouter run is played from its work folder (`<output>.autoroute`, or the
 output board beside it): the steps that made the board it shipped, read back
-from its plan.json, and none of the tries it did not keep.
+from its plan.json, and none of the tries it did not keep. The run's own words
+stand under each step: what it is for as it opens, how it ended at its end.
+The finishing command of another chain is played by its own steps too.
 
 Where a step left a `<board>_routetrace.json` (route.py / route_diff.py run
-with KICAD_ROUTE_TRACE=1), its copper plays one router event per frame, and
+with KICAD_ROUTE_TRACE=1), the movie first shows THE PLAN AT WORK, before a net
+is laid: every net's way drawn thin in its layers' colours, white the ones that
+stand on another's ground, round by round until none do, and then the plan as
+it is kept, faint until each way is laid. Its copper then plays one router
+event per frame, and
 the caption says what it is: a track laid as the step's one plan has it, a net
 routed by itself, copper ripped (red and dashed before it goes) and put back
 (cyan). New copper flashes white. What the step changed beyond its events (its
 closing passes; or all of it, in a step with no trace) then follows, told
 apart by comparing the two boards (`step_changes`): copper taken off, nets
-drawn again another way, tracks made wider, tracks laid -- until the frame is
-the board the step wrote. The caption names the step, what happened and the
-nets.
+drawn again another way, tracks made wider, tracks laid, pours, parts moved --
+until the frame is the board the step wrote. The caption names the step, what
+happened and the nets.
 
 Frames are drawn by `route_render`. The movie is an .mp4 through `ffmpeg` when
 it is on PATH, else a GIF beside it.
@@ -41,6 +48,7 @@ it is on PATH, else a GIF beside it.
 KRT_TOOL = {'scope': ['routing'], 'kind': 'instrument'}
 
 import argparse
+import collections
 import glob
 import json
 import math
@@ -58,8 +66,11 @@ if _HERE not in sys.path:
 SIZE = 1000         # longest frame side, px
 FPS = 12.0          # twice the August movie's 6: the same frames, played at double speed
 RIP_HOLD = 2        # frames a rip shows red before it goes
+WORDS_HOLD = 8      # frames the run's own words hold: what a step is for, what it did besides tracks, how it ended
+ROUND_HOLD = 5      # frames a round of a step's plan holds, and each change its closing passes made
+PLAN_FRAMES = 120   # frames the placing of the plan's last routes takes at most (10 s at 12 fps): past this many, several share one
 CHUNKS = 6          # frames for a step's untraced copper
-END_HOLD = 0.75     # seconds on the last frame
+END_HOLD = 1.5      # seconds on the last frame
 MAX_FRAMES = 2400   # traced events past this share frames (200 s at 12 fps)
 WORDS = {'plan': 'laid as planned', 'route': 'routed', 'rip': 'ripped', 'restore': 'put back'}  # an event, said
 ZONE_TINT = 0.2     # a pour's share of its layer's colour (the stills' 0.45 hides a track on it)
@@ -194,8 +205,9 @@ def step_changes(live_s, live_v, want_s, want_v):
 
       off     nets that lost copper and got none
       wider   tracks on the line of one that stood there, and wider
-      laid    nets that got copper, and lost none or little (a stub's end)
-      again   nets that got about as much as they lost: drawn another way
+      laid    nets that lost none, or have far more now than they had (a net
+              routed from its stub, whose end was trimmed)
+      again   nets with about as much as before, drawn another way
       same    the same line cut into other pieces, or narrower, and a via of
               another size at its place: nothing a viewer would call a change
 
@@ -227,11 +239,17 @@ def step_changes(live_s, live_v, want_s, want_v):
         (out['same'][0] if at(v) in n_at else went).append(v)
     for v in new_v:
         (out['same'][1] if at(v) in g_at else came).append(v)
-    lost, got = {}, {}
-    for d, items in ((lost, went), (got, came)):
+
+    def size(items):
+        d = collections.defaultdict(float)
         for o in items:
-            d[o.net_id] = d.get(o.net_id, 0.0) + (1.0 if isinstance(o, _V) else _mm([o]))
-    kind = {n: 'off' if n not in got else 'laid' if got[n] > 2 * lost.get(n, 0.0) else 'again' for n in {*lost, *got}}
+            d[o.net_id] += 1.0 if isinstance(o, _V) else _mm([o])
+        return d
+    lost, got = size(went), size(came)
+    # (what a net has more: a new piece may lie along an old one, so what came less what went says too much)
+    had, has = (size([o for o in [*a.values(), *b.values()] if o.net_id in got]) for a, b in ((live_s, live_v), (want_s, want_v)))
+    kind = {n: 'off' if n not in got else 'laid' if n not in lost or has[n] - had[n] > got[n] / 2 else 'again'
+            for n in {*lost, *got}}
     for o in went:
         out[kind[o.net_id]][0].append(o)
     for o in came:
@@ -249,7 +267,14 @@ def names_of(pcb, items, most=3):
 def event_label(step, i, n_batch, n, ev):
     """The caption of one router event (or of the last of `n_batch`)."""
     span = f"{i + 1}" if n_batch == 1 else f"{i + 1}-{i + n_batch}"
-    return f"{step}: {span}/{n} {WORDS.get(ev.get('event'), ev.get('event', ''))} {ev.get('net_name', '')}"
+    pads = ev.get('pads')
+    return (f"{step}: {span}/{n} {WORDS.get(ev.get('event'), ev.get('event', ''))}: "
+            + (f"the vias of {_n(pads, 'supply pad')} of " if pads else '') + ev.get('net_name', ''))
+
+
+def _n(n, one):
+    """`n` of a thing named `one`"""
+    return f"{n} {one}{'' if n == 1 else 's'}"
 
 
 def change_frames(step, pcb, ch, traced, chunks=CHUNKS):
@@ -268,7 +293,7 @@ def change_frames(step, pcb, ch, traced, chunks=CHUNKS):
         out.append((f"{step}: taken off{end}, {_mm(went):.1f} mm" + (f" and {v} via{'' if v == 1 else 's'}" if v else '')
                     + f": {names_of(pcb, went)}", went, came, went))
     went, came = ch['again']
-    if went:
+    if came:
         # (the nets' whole change of length: a piece that came may lie along one that stood)
         ids = {o.net_id for o in went}
         less = sum(_mm([o for o in g if o.net_id in ids]) - _mm([o for o in c if o.net_id in ids]) for g, c in ch.values())
@@ -301,11 +326,10 @@ def board_shift(a, b):
     """(dx, dy) when board `b` is board `a` moved as a whole -- every part of
     it by the same distance, the way the Autorouter puts a board on the
     routing grid and back -- else None."""
-    moves = {(round(fp.x - a.footprints[r].x, 4), round(fp.y - a.footprints[r].y, 4))
-             for r, fp in b.footprints.items() if r in a.footprints}
-    if len(moves) != 1 or len(b.footprints) < 2:
+    moves = [(fp.x - a.footprints[r].x, fp.y - a.footprints[r].y) for r, fp in b.footprints.items() if r in a.footprints]
+    if len(moves) < 2 or any(max(d) - min(d) > 1e-5 for d in zip(*moves)):
         return None
-    (d,) = moves
+    d = tuple(round(v, 6) for v in moves[0])            # (a shift is exact to the nanometre: board_frame)
     return d if max(map(abs, d)) > 1e-3 else None
 
 
@@ -326,10 +350,10 @@ def shifted(live_s, live_v, dx, dy):
 
 
 def poured(a, b):
-    """The nets board `b` pours on a layer board `a` does not."""
-    had = {(z.net_id, z.layer) for z in getattr(a, 'zones', None) or ()}
-    ids = dict.fromkeys(z.net_id for z in getattr(b, 'zones', None) or () if (z.net_id, z.layer) not in had)
-    return [b.nets[n].name for n in ids if n in b.nets and b.nets[n].name]
+    """The pours of a net board `b` has more of on a layer than board `a`."""
+    n = [collections.Counter((z.net_id, z.layer) for z in getattr(p, 'zones', None) or ()) for p in (a, b)]
+    return [z for z in getattr(b, 'zones', None) or () if n[1][z.net_id, z.layer] > n[0][z.net_id, z.layer]
+            and z.net_id in b.nets and b.nets[z.net_id].name]
 
 
 def step_opening(step, a, b, shift):
@@ -343,9 +367,12 @@ def step_opening(step, a, b, shift):
         if mv:
             said.append(f"{len(mv)} part{'' if len(mv) == 1 else 's'} moved: {', '.join(mv[:4])}"
                         + (f" +{len(mv) - 4}" if len(mv) > 4 else ''))
-    pours = poured(a, b)
-    if pours:
-        said.append('poured ' + ', '.join(pours[:4]) + (f" +{len(pours) - 4}" if len(pours) > 4 else ''))
+    on = {}
+    for z in poured(a, b):
+        on.setdefault(b.nets[z.net_id].name, dict.fromkeys(()))[z.layer] = 1
+    if on:
+        said.append('poured ' + ', '.join(f"{n} on {' and '.join(la)}" for n, la in list(on.items())[:4])
+                    + (f" +{len(on) - 4}" if len(on) > 4 else ''))
     return f"{step}: {'; '.join(said)}" if said else None
 
 
@@ -377,14 +404,15 @@ def chain_order(manifest, run_dir, final=None):
     else the last board it writes -- a manifest records which boards were
     written, not which one the run KEPT, so a run whose last try was
     rejected names its kept board with `final` (`--final`, or a `final*`
-    copy at the end)."""
+    copy at the end). A board named `final` that the chain's last commands go
+    on from (`finished_from`) is not the end: theirs is."""
     R = _manifest_reader()
     cmds = R.parse_manifest(manifest)
     outs = [R.board_io(argv)[1] for _cwd, argv in cmds
             if not R.is_check_cmd(argv)]
     outs = [o for o in outs if o]
     if final is None:
-        final = next((o for o in reversed(outs) if 'final' in o.lower()), None)
+        final = finished_from(cmds, next((o for o in reversed(outs) if 'final' in o.lower()), None))
     keep, info = R.compute_prune_keep(
         cmds, final_board=os.path.basename(final) if final else None)
     if final and info.get('final_board') != os.path.basename(final):
@@ -399,6 +427,23 @@ def chain_order(manifest, run_dir, final=None):
             if os.path.isfile(path) and path not in out:
                 out.append(path)
     return out
+
+
+def finished_from(cmds, board):
+    """The board a chain's last commands make of `board`: the finishing one
+    (autoroute.py --finish) and the shift of the finished board out of the
+    frame it was routed in (board_frame.py)."""
+    R = _manifest_reader()
+    for _cwd, argv in cmds:
+        ins, out = R.board_io(argv)
+        if board and out and ins[:1] == [board] and (tool_of(argv) == 'board_frame.py' or '--finish' in argv):
+            board = out
+    return board
+
+
+def tool_of(argv):
+    """The tool a recorded command runs, by its file's name."""
+    return next((os.path.basename(a) for a in argv if a.endswith('.py')), os.path.basename(argv[0]) if argv else '')
 
 
 def autoroute_plan(run_dir):
@@ -439,6 +484,56 @@ def autoroute_boards(run_dir, plan, final=None):
         line.append(at)
         at = made[at]
     return [p for p in (os.path.join(run_dir, b) for b in reversed(line)) if os.path.isfile(p)]
+
+
+def run_words(folder):
+    """{a board's file name: (what its step is for, how it ended)} in the run's
+    own words: an Autorouter's folder by its plan.json (the planned step's
+    `what`, or why a decision made the board; the step's result, of a shift of
+    the board by how much alone), any other by its redo_commands.sh (the tool
+    that wrote the board)."""
+    name = lambda p: os.path.basename(p) if p else None                          # noqa: E731
+    plan, manifest, out = autoroute_plan(folder), os.path.join(folder, 'redo_commands.sh'), {}
+    if plan:
+        rows = {r['tag']: r for r in (plan.get('plan') or {}).get('steps') or ()}
+        for s in plan['steps']:
+            bs = [name(x) for x in s.get('argv') or () if str(x).endswith('.kicad_pcb')]
+            row = next((rows[k] for k in (s.get('tag'), s.get('parent')) if k in rows and rows[k]['tool'] == s.get('tool')), {})
+            if len(bs) >= 2:
+                by = re.search(r' shifted by (\(.*?\) mm)', s.get('result') or '')
+                out[bs[1]] = row.get('what', ''), f'the whole board moved by {by[1]}' if by else s.get('result') or ''
+        for d in plan.get('decisions') or ():
+            if d.get('board'):
+                out.setdefault(name(d['board']), (d.get('why') or '', ''))
+    elif os.path.isfile(manifest):
+        R = _manifest_reader()
+        out = {R.board_io(argv)[1]: (tool_of(argv), '') for _cwd, argv in R.parse_manifest(manifest) if not R.is_check_cmd(argv)}
+    return out
+
+
+def chain_steps(boards):
+    """The steps a chain's `boards` are played in: [(name, board, what it is
+    for, how it ended)], a step named by its board's file. A step that is an
+    Autorouter run of its own (a chain's finishing command) is played by ITS
+    steps, from the folder beside its board, named after it."""
+    out, words = [], {}
+    for b in boards:
+        folder, file = os.path.split(os.path.abspath(b))
+        if folder not in words:
+            words[folder] = run_words(folder)
+        name, plan = os.path.splitext(file)[0], autoroute_plan(b + '.autoroute')
+        its = chain_steps(autoroute_boards(b + '.autoroute', plan)) if plan else []
+        out += [(f'{name} {s[0]}', *s[1:]) for s in its] or [(name, b, *words[folder].get(file, ('', '')))]
+    return out
+
+
+def shipped_words(boards):
+    """The last frame's words: the last of `boards`, and how the board an
+    Autorouter ships graded."""
+    last = os.path.abspath(boards[-1])
+    grade = next((p.get('grade') for p in map(autoroute_plan, (last + '.autoroute', os.path.dirname(last))) if p), None)
+    return f"{os.path.splitext(os.path.basename(last))[0]}: the " + (
+        f"board that ships, {_n(grade['open'], 'net')} open, {_n(grade['drc'], 'rule violation')}" if grade else 'final board')
 
 
 def run_boards(run_dir, manifest=None, final=None):
@@ -494,6 +589,87 @@ def chain_input(run_dir):
     return None
 
 
+def plan_frames(step, plan, most=PLAN_FRAMES):
+    """HOW A STEP'S PLAN OF ITS NETS CAME ABOUT (its trace's 'plan':
+    route_trace.plan_watch), before it lays one: [(caption, the ways as they
+    stand {route: its legs}, the routes lit, frames)] -- first the supplies,
+    which keep room for their width; the rounds, lit the routes on another's
+    ground; the last routes placed one at a time, lit the one placed (in
+    `most` frames at most); what gave way after that; and what is kept of it,
+    the rest left to the step's search."""
+    who, ways, out = plan['who'], {}, []
+    left = sum(m['what'] in ('placed', 'left') for m in plan['moments'])
+    per, hold, held, lit = max(1, math.ceil(left / most)), max(1, min(ROUND_HOLD, most // max(1, left))), 0, set()
+    for m in plan['moments']:
+        what, changed = m['what'], {k: legs for k, legs in m['ways']}
+        ways = {k: legs for k, legs in {**ways, **changed}.items() if legs}
+        nets, pads = (sum(w[2] == k for w in who[:m['of']]) for k in (0, 1))
+        if what in ('placed', 'left'):
+            left, held = left - 1, held + 1
+            lit |= {k for k in changed if k in ways and (what == 'left' or who[k][1] == m['name'])}
+            if held < per and left:
+                continue
+            said = (f"one route at a time: {m['name']} " + ("has had its turns, the search's now" if what == 'left' else 'placed'
+                    + (f", {_n(m['off'], 'other')} taken up for it" if m['off'] else '')) + f", {m['wait']} to go"
+                    if per == 1 else f"one route at a time: {held} placed, {m['wait']} to go")
+            out.append((f'{step}: the plan, {said}', ways, lit & set(ways), hold))
+            held, lit = 0, set()
+            continue
+        lit = set(changed) & set(ways)
+        if what == 'supplies':
+            its = [f"{_n(nets, 'net')}"] * bool(nets) + [f"the vias of {_n(pads, 'supply pad')}"] * bool(pads)
+            said = (f"before a net is laid: {' and '.join(its)} together"
+                    + (f", {_n(m['found'], 'supply').replace('ys', 'ies')} first" if m['found'] else ''))
+        elif what == 'round':
+            lit = set(m['on']) & set(ways)
+            said = (f"round {m['n']}: {_n(m['found'], 'route')} found{' again' if m['n'] > 1 else ''}, "
+                    f"{len(m['on'])} of {m['of']} on another's ground")
+        elif what == 'cut':
+            said = "its routes cut a pour: " + ', '.join(f'{_n(n, one)} {how}' for n, one, how in (
+                (m['pads'], 'pad', 'given a way back to it'), (m['again'], 'via', 'found again')) if n)
+        elif what == 'room':
+            said = f"{_n(m['moved'], 'route')} moved to leave the supplies their width"
+        elif what != 'kept':
+            raise ValueError(f'the plan tells of a moment "{what}", which this movie has no picture of yet: give it one here')
+        else:
+            ways, lit = {k: ways[k] for k in m['kept'] if k in ways}, set()
+            said = f"made in {_n(m['rounds'], 'round')}: " + ', '.join(
+                [f"{m['planned']} of {_n(m['nets'], 'net')}"] * bool(m['nets']) + [f"{m['part']} more in part"] * bool(m['part'])
+                + [f"{m['pads_kept']} of {_n(m['pads'], 'supply pad')}"] * bool(m['pads']))
+        out.append((f'{step}: the plan, {said}', ways, lit, WORDS_HOLD if what in ('supplies', 'kept') else ROUND_HOLD))
+        lit = set()
+    return out
+
+
+def draw_ways(ways, lit, layers, faint=False):
+    """An overlay of planned `ways` {route: its legs}: thin lines in their
+    layers' colours, a dot where a way changes layer, the `lit` ones in the
+    new copper's white; `faint`: weaker, a plan still to be laid."""
+    def draw(d, rr):
+        body, new = rr.theme.rgb('board_body'), rr.theme.rgb('event_new')
+        shade = lambda c: tuple((2 * a + b) // 3 for a, b in zip(c, body)) if faint else c           # noqa: E731
+        r = max(1.5, rr.tf.length(0.15))
+        for k in sorted(ways, key=lambda k: k in lit):
+            for (x1, y1, a), (x2, y2, b) in ((p, q) for leg in ways[k] for p, q in zip(leg, leg[1:])):
+                c = new if k in lit else shade(rr.palette.get(layers[a], new))
+                (x, y), to = rr.tf.pt(x1, y1), rr.tf.pt(x2, y2)
+                if a == b:
+                    d.line([(x, y), to], fill=c, width=max(1, 2 * rr.ss - faint))
+                else:
+                    d.ellipse([x - r, y - r, x + r, y + r], fill=c)
+    return draw
+
+
+def light_pours(zones):
+    """An overlay of the outlines of pours, lit: a step's new ones, which one
+    on a layer above may hide."""
+    def draw(d, rr):
+        for z in zones:
+            pts = [rr.tf.pt(x, y) for x, y in z.polygon]
+            d.line(pts + pts[:1], fill=rr.theme.rgb('event_new'), width=2 * rr.ss)
+    return draw
+
+
 def _cue(movie, kind, x=0.5):
     """an effect at the present frame, where the movie has a sound track (--sound: awx/film_sound.SoundFilm)"""
     if hasattr(movie, 'cue'):
@@ -508,29 +684,35 @@ def _scene(movie, key, stage):
 
 
 def shoot(movie, r, live_s, live_v, label, hl_s=(), hl_v=(), role='event_new', rips=(),
-          times=1):
+          times=1, over=()):
     """One frame: `live_*` copper on `r`'s board, `hl_*` lit in the theme's
-    `role` colour, `rips` red and dashed over it, `label` top left."""
-    ov = None
+    `role` colour, `rips` red and dashed over it, then the overlays `over`,
+    `label` top left."""
+    over = list(over)
     if rips:
-        def ov(d, rr):
-            rr._draw_segments(d, rips, color=rr.theme.rgb('event_ripped'), mark='dashed')
+        over.insert(0, lambda d, rr: rr._draw_segments(d, rips, color=rr.theme.rgb('event_ripped'), mark='dashed'))
     movie.add(r.frame(segments=list(live_s.values()), vias=list(live_v.values()),
                       highlight_segments=list(hl_s), highlight_vias=list(hl_v),
-                      highlight_color=r.theme.rgb(role), label=label,
-                      overlays=[ov] if ov else None), times)
+                      highlight_color=r.theme.rgb(role), label=label, overlays=over), times)
+
+
+def traces_of(steps):
+    """{board: its step's route trace} of `chain_steps`, where a step left one."""
+    paths = {b: os.path.splitext(b)[0] + '_routetrace.json' for _name, b, *_w in steps}
+    return {b: json.load(open(p)) for b, p in paths.items() if os.path.isfile(p)}
 
 
 def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames=MAX_FRAMES,
                prefix='', first_label='input', zone_tint=ZONE_TINT):
-    """Play `boards` (chain order) into `movie` from `first`, the board the
-    chain started from (None: its first board's pads and no copper). Each
+    """Play the steps of `boards` (chain order: `chain_steps`) into `movie`
+    from `first`, the board the chain started from (None: its first board's
+    pads and no copper): what each is for, what it did, how it ended. Each
     caption starts with `prefix`. Returns the last step's (renderer, tracks,
     vias) so a caller can go on from the board it ends on."""
     from kicad_parser import parse_kicad_pcb
     from route_render import BoardRenderer
-    traces = {b: os.path.splitext(b)[0] + '_routetrace.json' for b in boards}
-    traces = {b: json.load(open(t)) for b, t in traces.items() if os.path.isfile(t)}
+    steps = chain_steps(boards)
+    traces = traces_of(steps)
     n_events = sum(len(t.get('events', ())) for t in traces.values())
     per = max(1, math.ceil(n_events / max_frames)) if max_frames else 1
 
@@ -544,33 +726,40 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
     _scene(movie, 'input', 'input')
     draw(r, live_s, live_v, prefix + first_label)
     before = pcb0 if first else None
-    for board in boards:
-        step = prefix + os.path.splitext(os.path.basename(board))[0]
-        _scene(movie, os.path.splitext(os.path.basename(board))[0], 'step')
+    for name, board, what, result in steps:
+        step = prefix + name
+        _scene(movie, name, 'step')
+        if what:                                        # (said over the board the step is given)
+            draw(r, live_s, live_v, f'{step}: {what}', times=WORDS_HOLD)
         pcb = parse_kicad_pcb(board)
         r = BoardRenderer(pcb, size=size, supersample=1, theme=theme, zone_tint=zone_tint)
-        layers = list(pcb.board_info.copper_layers)
-        events = traces.get(board, {}).get('events', [])
-        tlayers = traces.get(board, {}).get('layers') or layers
-        shown, shift = 0, None
+        layers, trace = list(pcb.board_info.copper_layers), traces.get(board, {})
+        events, tlayers = trace.get('events', []), trace.get('layers') or layers
+        said, shift, plan = None, None, {}
         if before is not None:
             shift = board_shift(before, pcb)
             if shift:
                 live_s, live_v = shifted(live_s, live_v, *shift)
             said = step_opening(step, before, pcb, shift)
             if said:
-                draw(r, live_s, live_v, said, times=RIP_HOLD)
-                shown += 1
+                draw(r, live_s, live_v, said, times=WORDS_HOLD, over=[light_pours(poured(before, pcb))])
         before = pcb
+        for label, plan, lit, times in plan_frames(step, trace['plan']) if trace.get('plan') else ():
+            _cue(movie, 'blip' if ' at a time' in label else 'ping', 0.5)
+            draw(r, live_s, live_v, label, times=times, over=[draw_ways(plan, lit, tlayers)])
         for i in range(0, len(events), per):
             batch = events[i:i + per]
             label = event_label(step, i, len(batch), len(events), batch[-1])
+            if plan:                                    # (what is laid is no plan any more)
+                nets = {e.get('net') for e in batch}
+                plan = {k: legs for k, legs in plan.items() if trace['plan']['who'][k][0] not in nets}
+            over = [draw_ways(plan, (), tlayers, faint=True)] if plan else []
             added, ripped = {}, {}
             for e in batch:
                 ds, dv = _trace_rows(e, 'del', tlayers)
                 if len(batch) == 1 and (ds or dv):      # the rip shows, then goes
                     draw(r, live_s, live_v, label, rips=ds, hl_v=dv, role='event_ripped',
-                         times=RIP_HOLD)
+                         times=RIP_HOLD, over=over)
                 for s in ds:
                     live_s.pop(_skey(s), None)
                     ripped[_skey(s)] = s
@@ -593,7 +782,7 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
                 role = 'event_restored' if all(e.get('event') == 'restore' for e in batch) \
                     else 'event_new'
                 rips = [s for k, s in ripped.items() if k not in live_s] if len(batch) > 1 else ()
-                draw(r, live_s, live_v, label, hl_s, hl_v, role, rips=rips)
+                draw(r, live_s, live_v, label, hl_s, hl_v, role, rips=rips, over=over)
         # the rest of what the step changed, until the frame is the board it wrote
         want_s, want_v = _board_copper(pcb)
         frames = change_frames(step, pcb, step_changes(live_s, live_v, want_s, want_v), bool(events))
@@ -603,7 +792,7 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
             off = bool(show) and any(o is show[0] for o in went)
             if off:                                     # it shows red, then goes with the next frame
                 draw(r, live_s, live_v, label, rips=[o for o in show if isinstance(o, _S)],
-                     hl_v=[o for o in show if isinstance(o, _V)], role='event_ripped', times=RIP_HOLD)
+                     hl_v=[o for o in show if isinstance(o, _V)], role='event_ripped', times=ROUND_HOLD)
             for o in went:
                 (live_s.pop(_skey(o), None) if isinstance(o, _S) else live_v.pop(_vkey(o), None))
             for o in came:
@@ -613,26 +802,46 @@ def play_chain(movie, boards, first=None, *, size=SIZE, theme='dark', max_frames
                     live_v[_vkey(o)] = o
             _cue(movie, 'snap' if off else 'pluck', 0.2 + 0.6 * j / len(frames))
             lit = () if off else show
-            draw(r, live_s, live_v, label, [o for o in lit if isinstance(o, _S)], [o for o in lit if isinstance(o, _V)])
+            draw(r, live_s, live_v, label, [o for o in lit if isinstance(o, _S)], [o for o in lit if isinstance(o, _V)],
+                 times=1 if off else ROUND_HOLD)
         live_s, live_v = want_s, want_v                 # (the same pieces, in the board's own drawables)
-        if not events and not frames and not shown:
+        if not events and not frames and not said:
             draw(r, live_s, live_v, f"{step}: no copper changed")
+        if result and result not in (said or ''):
+            draw(r, live_s, live_v, f'{step}: {result}', times=WORDS_HOLD)
     return r, live_s, live_v
 
 
+def aloud(text):
+    """The run's words as a voice can say them: `2 pair(s)` two pairs, `31/31` 31 of 31, `359 -> 344` 359 to 344, a
+    layer by its place, `1 DRC` one rule violation."""
+    many = lambda n, one, more='s': f"{n} {one}{'' if n == '1' else more}"                              # noqa: E731
+    text = re.sub(r'(\d+)/(\d+)', r'\1 of \2', text)
+    text = re.sub(r'\s*->\s*', ' to ', text)
+    text = re.sub(r'(\d+)((?: [A-Za-z-]+){1,3})\((e?s)\)', lambda m: many(m[1], m[2][1:], m[3]), text)
+    text = re.sub(r'\((e?s)\)', r'\1', text)
+    text = re.sub(r'(\d+) open\b(?!,? net)', lambda m: many(m[1], 'net') + ' open', text)
+    text = re.sub(r'(\d+) DRC\b', lambda m: many(m[1], 'rule violation'), text)
+    text = re.sub(r'([\d.]+)\)? mm\b', lambda m: many(m[1], 'millimetre') if ')' not in m[0] else f'{m[1]}) millimetres', text)
+    text = re.sub(r'\b(F|B|In(\d+))\.Cu\b', lambda m: {'F': 'the front', 'B': 'the back'}.get(m[1], f'inner layer {m[2]}'), text)
+    return re.sub(r'Net-\(([^)]*)\)', r'net \1', text).replace('.py', '').replace('_', ' ')
+
+
 def step_lines(boards):
-    """{scene: its spoken line} for a --sound movie: the input, each step by its name and what its router events
-    were (from its trace, where it left one), and the result"""
-    def said(name):
-        name = re.sub(r'^step0*(\d+)_', r'step \1, ', name)
-        return name.replace('_', ' ')
-    lines = {'input': 'The board before this run.', 'final': 'The board the run kept.'}
-    for b in boards:
-        key = os.path.splitext(os.path.basename(b))[0]
-        tr = os.path.splitext(b)[0] + '_routetrace.json'
-        ev = [e.get('event') for e in json.load(open(tr)).get('events', ())] if os.path.isfile(tr) else []
+    """{scene: its spoken line} for a --sound movie: the input, each step by its name, what it is for, what its plan
+    and its router's events came to (from its trace, where it left one) and how it ended; and the board that ships"""
+    said = lambda name: re.sub(r'step0*(\d+)_', r'step \1, ', name).replace('_', ' ')                    # noqa: E731
+    steps = chain_steps(boards)
+    traces = traces_of(steps)
+    lines = {'input': 'The board before this run.', 'final': aloud(said(shipped_words(boards))) + '.'}
+    for name, board, what, result in steps:
+        tr = traces.get(board, {})
+        plan, ev = plan_frames('', tr['plan']) if tr.get('plan') else [], [e.get('event') for e in tr.get('events', ())]
         done = [f"{ev.count(k)} {w}" for k, w in WORDS.items() if ev.count(k)]
-        lines[key] = said(key).capitalize() + (': ' + ', '.join(done) + '.' if done else '.')
+        words = [w for w in (what, plan[-1][0][2:] if plan else '', ', '.join(done), result) if w]
+        name_ = said(name)
+        lines[name] = aloud(name_[:1].upper() + name_[1:] + (': ' if words else '')
+                            + '. '.join(w if k == 0 else w[:1].upper() + w[1:] for k, w in enumerate(words)) + '.')
     return lines
 
 
@@ -675,7 +884,7 @@ def make_movie(inputs, out=None, size=SIZE, fps=FPS, theme='dark', max_frames=MA
                                    max_frames=max_frames)
     _scene(movie, 'final', 'final')
     _cue(movie, 'chord', 1.0)
-    shoot(movie, r, live_s, live_v, os.path.splitext(os.path.basename(boards[-1]))[0])
+    shoot(movie, r, live_s, live_v, shipped_words(boards))
     path = movie.close(hold=END_HOLD)
     say(f"route_movie: {path} ({movie.n} frames, {movie.n / fps:.0f} s{', with sound' if sound else ''})")
     return path

@@ -8,17 +8,25 @@ only cut its tracks into fewer pieces turned them all red. And an Autorouter run
 names, the tries it did not keep among them. This pins:
 
 1. step_changes: a track cut into other pieces, or narrower, or a via of another size at its place, is no change; one on
-   the same line and wider is `wider`; a net that lost and got about as much is `again`, one that only lost `off`, one
-   that got copper `laid`, a trimmed stub's end or not;
+   the same line and wider is `wider`; a net with about as much copper as before, drawn another way, is `again` (its stairs
+   taken out too, where a new straight piece lies along most of the old), one that only lost `off`, one that got copper
+   `laid`, a trimmed stub's end or not;
 2. change_frames: what goes and what comes over the frames is the whole difference, and only what is new is lit, only
    what was taken off red;
 3. autoroute_boards: the boards behind the one plan.json ships, from any folder, without the tries, with a board made
-   between two steps in its place; an unknown --final refused by name; chain_input the run's own input;
-4. a step's opening says the parts it moved, the nets it poured and the board moved as a whole, and the copper on screen
-   moves with it;
-5. route_trace: the copper the run's plan lays before its nets comes first, an event a net, named `plan`, and so does a
-   route taken from the plan;
-6. the 2D and the 3D player end every step on the copper of that step's board.
+   between two steps in its place; an unknown --final refused by name; chain_input the run's own input; chain_steps: each
+   step's words are the run's own (the planned row's, its parent's, a decision's; its result);
+3b. a chain an agent planned: it ends on the board its finishing command made (autoroute.py --finish --given B, and the
+   shift out of the frame), never on B; that command is played by the steps of its own folder; the stress harness's
+   final board is the same;
+4. a step's opening says the parts it moved, the nets it poured, by layer, and the board moved as a whole -- by any shift
+   the chain may choose --, and the copper on screen moves with it;
+5. route_trace: the copper the run's plan lays before its nets comes first, an event a net, named `plan` with its supply
+   pads counted, and so does a route taken from the plan; HOW THE PLAN CAME ABOUT is kept a moment at a time, only the ways
+   that changed, and plan_frames tells it: rounds, the last routes placed, what is kept; a moment it does not know is
+   refused, not told as another. A narrated movie says the run's words as a voice can say them;
+6. the 2D and the 3D player end every step on the copper of that step's board and say the same words; the plan's ways
+   stand on the board until their net is laid, and go without a red frame.
 """
 import contextlib
 import io
@@ -73,6 +81,8 @@ got = kinds([S(0, 0, 10, 0)], [S(0, 0, 0, 3), S(0, 3, 10, 3), S(10, 3, 10, 0)])
 check(got == {'again': (1, 3)}, '1. a net drawn another way: `again`', got)
 got = kinds([S(0, 0, 1, 0), S(1, 0, 1, 0.5)], [S(0, 0, 1, 0), S(1, 0, 30, 0), V(30, 0)])
 check(got == {'laid': (1, 2)}, '1. a net routed, its stub\'s end trimmed: `laid`', got)
+got = kinds([S(0, 0, 20, 0), S(20, 0, 20.2, 0.2), S(20.2, 0.2, 21, 0.2)], [S(0, 0, 20.8, 0), S(20.8, 0, 21, 0.2)])
+check(got == {'same': (1, 0), 'again': (2, 2)}, '1. a net\'s last corner moved on, its new straight piece along the old one: `again`', got)
 got = kinds([S(0, 0, 10, 0, net=1)], [S(0, 0, 10, 0, net=1, layer='B.Cu')])
 check(got == {'again': (1, 1)}, '1. the same line on another layer is no `same`', got)
 
@@ -119,12 +129,65 @@ with tempfile.TemporaryDirectory() as td:
     except ValueError as e:
         check('nope.kicad_pcb' in str(e), '3. a board no step writes is refused by name', e)
     check(rm.chain_input(td) == os.path.join(td, 'input.kicad_pcb'), '3. it starts from the run\'s own input')
+    for s, more in zip(plan['steps'], ({'tool': 'planes', 'result': 'poured'}, {'tool': 'qfn', 'result': 'escaped 3/4'}, {'tool': 'qfn', 'parent': 'fanout'},
+                                       {'tool': 'diff'}, {'tool': 'route', 'result': '0 open'}, {'tool': 'route'}, {'tool': 'route', 'parent': 'fanout'})):
+        s.update(more)
+    plan['decisions'][1]['why'] = 'took it up'
+    plan['plan'] = {'steps': [{'tag': 'planes', 'tool': 'planes', 'what': 'pour GND'}, {'tag': 'fanout', 'tool': 'qfn', 'what': 'fan out U1'},
+                              {'tag': 'route', 'tool': 'route', 'what': 'route every net'}]}
+    json.dump(plan, open(os.path.join(td, 'plan.json'), 'w'))
+    got = [(n[4:6], what, how) for n, _b, what, how in rm.chain_steps(rm.run_boards(td))]
+    check(got == [('01', 'pour GND', 'poured'), ('03', 'fan out U1', ''), ('04', '', ''), ('05', 'took it up', ''), ('06', 'route every net', '0 open'),
+                  ('08', '', '')], '3. each step in the run\'s own words: its row\'s, its parent\'s of the same tool, a decision\'s', got)
+    plan['grade'] = {'open': 1, 'drc': 0}
+    json.dump(plan, open(os.path.join(td, 'plan.json'), 'w'))
+    check(rm.shipped_words(rm.run_boards(td)) == 'step08_rails: the board that ships, 1 net open, 0 rule violations', '3. ...and the board it ships its grade',
+          rm.shipped_words(rm.run_boards(td)))
+    json.dump({'steps': [{'tag': 'frame_back', 'tool': 'frame', 'argv': ['x.py', 'a.kicad_pcb', 'b.kicad_pcb', '--shift', '0.05', '-0.02'],
+                          'result': 'b.kicad_pcb = a.kicad_pcb shifted by (0.05, -0.02) mm, every pad checked'}], 'final': 'b.kicad_pcb'},
+              open(os.path.join(td, 'plan.json'), 'w'))
+    check(rm.run_words(td)['b.kicad_pcb'][1] == 'the whole board moved by (0.05, -0.02) mm', '3. a shift of the board is told by how much, no more',
+          rm.run_words(td))
     os.remove(os.path.join(td, 'plan.json'))
     check(len(rm.run_boards(td)) == 8, '3. a folder with no plan.json is played by its files, as before')
     stopped = os.path.join(td, 'x.kicad_pcb.autoroute')
     os.makedirs(stopped)
     open(os.path.join(stopped, 'input.kicad_pcb'), 'w').close()
     check(rm.chain_input(stopped) == os.path.join(stopped, 'input.kicad_pcb'), '3. an Autorouter run that did not finish starts from its input too')
+
+# ---- 3b. an agent's chain, its finishing command last
+sys.path.insert(0, os.path.join(ROOT, 'tests', 'stress'))
+from render_run import final_board_of  # noqa: E402
+with tempfile.TemporaryDirectory() as td:
+    def files(*ns):
+        for n in ns:
+            open(os.path.join(td, n + '.kicad_pcb'), 'w').close()
+
+    def chain(*cmds):
+        open(os.path.join(td, 'redo_commands.sh'), 'w').write(''.join(f'python3 -X utf8 {c}\n' for c in cmds))
+        return [n for n, *_x in rm.chain_steps(rm.run_boards(td))]
+    route = ('py_router/route_planes.py /b/board.kicad_pcb s1.kicad_pcb --nets GND', 'py_router/route.py s1.kicad_pcb s2_try.kicad_pcb',
+             'py_router/route.py s1.kicad_pcb board_final.kicad_pcb')
+    finish = 'py_router/autoroute.py board_final.kicad_pcb board_finished.kicad_pcb --finish --given /b/board.kicad_pcb'
+    files('s1', 's2_try', 'board_final', 'board_finished', 'home')
+    check(chain(*route) == ['s1', 'board_final'], '3b. the board named final ends the chain', chain(*route))
+    got = chain(*route, finish)
+    check(got == ['s1', 'board_final', 'board_finished'], '3b. ...and where a finishing command goes on from it, the board that one made', got)
+    check(os.path.basename(final_board_of(td)) == 'board_finished.kicad_pcb', '3b. ...for the stress harness too', final_board_of(td))
+    got = chain(*route, finish, 'py_router/board_frame.py board_finished.kicad_pcb home.kicad_pcb --shift 0.01 0', 'py_tools/check_drc.py home.kicad_pcb')
+    check(got == ['s1', 'board_final', 'board_finished', 'home'], '3b. ...and the shift out of its frame', got)
+    inner = os.path.join(td, 'board_finished.kicad_pcb.autoroute')
+    os.makedirs(inner)
+    for n in ('input', 'step01_straight', 'step02_ground'):
+        open(os.path.join(inner, n + '.kicad_pcb'), 'w').close()
+    json.dump({'steps': [{'tag': t_, 'tool': t_, 'argv': ['x.py', a + '.kicad_pcb', b + '.kicad_pcb', '--given', '/b/board.kicad_pcb'], 'result': 'kept'} for t_, a, b in
+                         (('straight', 'input', 'step01_straight'), ('ground', 'step01_straight', 'step02_ground'))],
+               'plan': {'steps': [{'tag': 'ground', 'tool': 'ground', 'what': 'pour GND'}]}, 'final': 'step02_ground.kicad_pcb'},
+              open(os.path.join(inner, 'plan.json'), 'w'))
+    chain(*route, finish)
+    got = [(n, what, how) for n, _b, what, how in rm.chain_steps(rm.run_boards(td))]
+    check(got == [('s1', 'route_planes.py', ''), ('board_final', 'route.py', ''), ('board_finished step01_straight', '', 'kept'),
+                  ('board_finished step02_ground', 'pour GND', 'kept')], '3b. the finishing command is played by its own steps, the others named by their tool', got)
 
 # ---- 4. a step's opening
 def board(parts, zones=()):
@@ -135,7 +198,12 @@ def board(parts, zones=()):
 b0 = board({'U1': (10, 10, 0), 'C1': (5, 5, 90), 'C2': (7, 5, 90)}, [(1, 'In1.Cu')])
 b1 = board({'U1': (10, 10, 0), 'C1': (5, 5.4, 90), 'C2': (7, 5, 90)}, [(1, 'In1.Cu'), (2, 'In2.Cu')])
 b2 = board({'U1': (10.05, 9.975, 0), 'C1': (5.05, 4.975, 90), 'C2': (7.05, 4.975, 90)}, [(1, 'In1.Cu')])
-check(rm.step_opening('s', b0, b1, rm.board_shift(b0, b1)) == 's: 1 part moved: C1; poured B', '4. a part moved and a net poured')
+check(rm.step_opening('s', b0, b1, rm.board_shift(b0, b1)) == 's: 1 part moved: C1; poured B on In2.Cu', '4. a part moved and a net poured')
+b3 = board({'U1': (10, 10, 0)}, [(1, 'In1.Cu'), (1, 'F.Cu'), (1, 'B.Cu')])
+check(rm.step_opening('s', board({'U1': (10, 10, 0)}, [(1, 'In1.Cu')]), b3, None) == 's: poured A on F.Cu and B.Cu', '4. a net poured on more layers, by layer')
+off = [(dx, dy) for dx in (0.01235, -0.02415, 0.035715) for dy in (0.04995, 0.0, -0.00125)
+       if rm.board_shift(b0, board({r: (f.x + dx, f.y + dy, f.rotation) for r, f in b0.footprints.items()})) != (dx, dy)]
+check(not off, '4. any shift to the nanometre is one', off)
 check(rm.board_shift(b0, b2) == (0.05, -0.025) and rm.board_shift(b0, b1) is None, '4. the board moved as a whole is told from a part moved',
       rm.board_shift(b0, b2))
 check(rm.step_opening('s', b0, b0, None) is None, '4. nothing moved, nothing said')
@@ -144,7 +212,8 @@ check(kinds(list(ls.values()) + list(lv.values()), [S(0.05, -0.025, 10.05, -0.02
 
 # ---- 5. the plan's copper in the trace
 pd = types.SimpleNamespace(_route_trace={'layers': ['F.Cu', 'B.Cu'], 'events': []}, nets=pcb.nets)
-route_trace.planned(pd, [{'new_segments': [S(0, 0, 1, 0, net=1)], 'new_vias': [V(1, 0, net=1)]}, {'new_segments': [], 'new_vias': [V(3, 3, net=2)]},
+route_trace.planned(pd, [{'new_segments': [S(0, 0, 1, 0, net=1)], 'new_vias': [V(1, 0, net=1)]}, {'new_segments': [], 'new_vias': [], 'tap': 'B at C2.1', 'net_id': 2},
+                         {'new_segments': [], 'new_vias': [V(3, 3, net=2)], 'tap': 'B at C1.1', 'net_id': 2},
                          {'new_segments': [S(4, 0, 5, 0, net=1)], 'new_vias': []}])
 route_trace.record(pd, [S(0, 5, 9, 5, net=3)], [], {'net_id': 3, 'by_plan': True}, 'route')
 route_trace.record(pd, [S(0, 7, 9, 7, net=4)], [], {'net_id': 4}, 'route')
@@ -152,7 +221,70 @@ route_trace.record(pd, [S(0, 5, 9, 5, net=3)], [], {'net_id': 3, 'by_plan': True
 got = [(e['event'], e['net_name'], len(e.get('add_s', ())), len(e.get('add_v', ()))) for e in pd._route_trace['events']]
 check(got == [('plan', 'A', 2, 1), ('plan', 'B', 0, 1), ('plan', 'C', 1, 0), ('route', 'D', 1, 0), ('rip', 'C', 0, 0)],
       '5. the plan\'s own copper first, an event a net; a planned route `plan`, any other `route`, a rip a rip', got)
-check(rm.event_label('s', 0, 1, 5, pd._route_trace['events'][0]) == 's: 1/5 laid as planned A', '5. and said so')
+check([rm.event_label('s', 0, 1, 5, e) for e in pd._route_trace['events'][:2]] ==
+      ['s: 1/5 laid as planned: A', 's: 1/5 laid as planned: the vias of 2 supply pads of B'], '5. and said so, two pads with one way as two')
+
+pd = types.SimpleNamespace(_route_trace={'layers': ['F.Cu', 'B.Cu'], 'events': []}, nets=pcb.nets,
+                           board_info=types.SimpleNamespace(copper_layers=['F.Cu', 'B.Cu'], board_bounds=None))
+os.environ.pop('KICAD_ROUTE_TRACE', None)
+route_trace.plan_watch(pd)
+check(getattr(pd, '_plan_watch', None) is None, '5. a run not recorded keeps nothing of its plan')
+os.environ['KICAD_ROUTE_TRACE'] = '1'
+route_trace.plan_watch(pd)
+starts = [dict(nid=2, name='B', first=[1]), dict(nid=3, name='C'), dict(nid=4, name='D'), dict(nid=1, name='A at C1.1', tap=((), (), (), ()))]
+way = lambda ps: {k: [[[p[0], 0.0, 'F.Cu'], [p[0], 5.0, 'F.Cu'], [p[0], 5.0, 'B.Cu'], [9.0, 5.0, 'B.Cu']]] for k, p in ps.items()}   # noqa: E731
+tell = lambda what, on=(), **m: pd._plan_watch(what, starts, way, [starts[k] for k in on], **m)                                      # noqa: E731
+tell('supplies', found=1)
+for k, c in enumerate((2, 3, 4), 1):
+    starts[k]['path'] = [c]
+tell('round', on=(1, 2), n=1, found=3)
+starts[1]['path'] = [2]                             # (found again, and the same way: no change)
+starts[2]['path'] = [6]
+tell('round', on=(1, 2), n=2, found=2)
+starts[1]['path'], starts[2]['path'] = [7], None
+tell('placed', name='C', off=1, wait=2)
+starts[0].pop('first')
+starts[0]['path'] = [1]
+tell('placed', name='B', off=0, wait=1)
+starts[2]['path'] = [6]
+tell('left', name='D', wait=0)
+tell('kept', kept=[0, 1, 3], nets=3, planned=2, part=0, rounds=2, pads=1, pads_kept=1)
+route_trace.plan_told(pd)
+got = [[k for k, _w in m['ways']] for m in pd._plan_trace['moments']]
+check(got == [[0], [1, 2, 3], [2], [1, 2], [], [2], []], '5. how the plan came about: a moment keeps the ways that changed, no more', got)
+pd._route_trace['events'] = [{'event': 'plan'}]
+with tempfile.TemporaryDirectory() as td:
+    with contextlib.redirect_stdout(io.StringIO()):
+        route_trace.dump(pd, os.path.join(td, 'x.kicad_pcb'))
+    PLAN = json.load(open(os.path.join(td, 'x_routetrace.json')))['plan']
+os.environ.pop('KICAD_ROUTE_TRACE')
+fr = rm.plan_frames('s', PLAN)
+check([f[0] for f in fr] == ['s: the plan, before a net is laid: 3 nets and the vias of 1 supply pad together, 1 supply first',
+                             's: the plan, round 1: 3 routes found, 2 of 4 on another\'s ground',
+                             's: the plan, round 2: 2 routes found again, 2 of 4 on another\'s ground',
+                             's: the plan, one route at a time: C placed, 1 other taken up for it, 2 to go',
+                             's: the plan, one route at a time: B placed, 1 to go',
+                             's: the plan, one route at a time: D has had its turns, the search\'s now, 0 to go',
+                             's: the plan, made in 2 rounds: 2 of 3 nets, 1 of 1 supply pad'], '5. ...and is told so', [f[0] for f in fr])
+got = [(sorted(ways), sorted(lit)) for _l, ways, lit, _n in fr]
+check(got == [([0], [0]), ([0, 1, 2, 3], [1, 2]), ([0, 1, 2, 3], [1, 2]), ([0, 1, 3], [1]), ([0, 1, 3], []), ([0, 1, 2, 3], [2]), ([0, 1, 3], [])],
+      '5. ...the ways that stand at each, lit those on another\'s ground and the one placed', got)
+got = rm.plan_frames('s', PLAN, most=2)
+check([f[0][13:] for f in got[3:5]] == ['one route at a time: 2 placed, 1 to go', 'one route at a time: 1 placed, 0 to go'] and len(got) == 6,
+      '5. ...several placings to a frame past the most it may take', [f[0] for f in got])
+for text, want in (('1 pair(s) routed, 0 failed, 1 left', '1 pair routed, 0 failed, 1 left'), ('2/2 bus(es) handed on routed, U1->J1 lanes 9/9', '2 of 2 buses handed on routed, U1 to J1 lanes 9 of 9'),
+                   ('359 -> 344 corners, 0.67 mm less track; 0 open, 1 DRC: kept', '359 to 344 corners, 0.67 millimetres less track; 0 nets open, 1 rule violation: kept'),
+                   ('pour GND on In1.Cu, +3V3 on B.Cu', 'pour GND on inner layer 1, +3V3 on the back'), ('nudge U4 by (-0.02, -0.01) mm', 'nudge U4 by (-0.02, -0.01) millimetres'),
+                   ('2 pair net(s) it could not couple (23 track(s), 0 via(s))', '2 pair nets it could not couple (23 tracks, 0 vias)'),
+                   ('a patch on each switch node, Net-(D5-A)', 'a patch on each switch node, net D5-A'), ('step 1, planes: route_planes.py', 'step 1, planes: route planes'),
+                   ('the board that ships, 1 net open, 0 rule violations', 'the board that ships, 1 net open, 0 rule violations')):
+    check(rm.aloud(text) == want, f'5. said aloud: {want}', rm.aloud(text))
+try:
+    rm.plan_frames('s', dict(PLAN, moments=PLAN['moments'] + [dict(PLAN['moments'][-1], what='mended')]))
+    check(False, '5. ...a moment the movie has no picture of is refused')
+except ValueError as e:
+    check('"mended"' in str(e), '5. ...a moment the movie has no picture of is refused by name', e)
+check(rm.step_lines(['/nowhere/x.kicad_pcb'])['x'] == 'X.' and rm.WORDS.keys() >= {'plan', 'route', 'rip', 'restore'}, '5. a step with nothing recorded is named')
 
 # ---- 6. both players, on boards of tracks alone
 PCB = '''(kicad_pcb (version 20221018) (generator test) (general (thickness 1.6))
@@ -178,7 +310,7 @@ with tempfile.TemporaryDirectory() as td:
     json.dump({'layers': ['F.Cu', 'B.Cu'], 'events': [
         {'event': 'plan', 'net': 2, 'net_name': 'B', 'add_s': [[2, 14, 20, 14, 0.2, 0]]},
         {'event': 'rip', 'net': 2, 'net_name': 'B', 'del_s': [[2, 14, 20, 14, 0.2, 0]]},
-        {'event': 'route', 'net': 2, 'net_name': 'B', 'add_s': [[2, 13, 20, 13, 0.2, 0]]}]},
+        {'event': 'route', 'net': 2, 'net_name': 'B', 'add_s': [[2, 13, 20, 13, 0.2, 0]]}], 'plan': PLAN},
         open(os.path.join(td, 'step2_route_routetrace.json'), 'w'))
     want = []
     from kicad_parser import parse_kicad_pcb
@@ -187,8 +319,8 @@ with tempfile.TemporaryDirectory() as td:
             want.append({rm._skey(s) for s in rm._board_copper(parse_kicad_pcb(p))[0].values()})
     shots = []
     shoot0 = rm.shoot
-    rm.shoot = lambda m, r, ls, lv, label, hl_s=(), hl_v=(), role='event_new', rips=(), times=1: shots.append(
-        (label, set(ls), len(hl_s), len(rips)))
+    rm.shoot = lambda m, r, ls, lv, label, hl_s=(), hl_v=(), role='event_new', rips=(), times=1, over=(): shots.append(
+        (label, set(ls), len(hl_s), len(rips), len(over)))
     try:
         rm.play_chain(None, b, first)
     finally:
@@ -197,19 +329,24 @@ with tempfile.TemporaryDirectory() as td:
     check([e[1] for e in ends] == want, '6. 2D: each step ends on its board\'s copper', [e[0] for e in ends])
     said = [s[0] for s in shots]
     check(said[:3] == ['input', 'step1_move: 1 part moved: R1', 'step1_move: the same tracks, in more pieces'], '6. 2D: the first step\'s words', said[:4])
+    first_ = said.index('step2_route: 1/3 laid as planned: B')
+    check(said[first_ - len(fr):first_] == ['step2_route' + f[0][1:] for f in fr] and [s[4] for s in shots[first_ - len(fr):first_ + 1]] == [1] * (len(fr) + 1),
+          '6. 2D: how the plan came about before its first net is laid, its ways over the board, those not laid yet beside the first', said[first_ - 9:first_ + 1])
     check('step2_route: drawn again at its end: B' in said and 'step3_rails: made wider, 1/1: A' in said
           and 'step4_off: taken off, 18.0 mm: B' in said, '6. 2D: redrawn, widened, taken off', said)
-    check(not any(r for lb, _s, _h, r in shots if 'step1' in lb or 'step3' in lb), '6. 2D: nothing red where nothing was taken off')
+    check(not any(r for lb, _s, _h, r, _o in shots if 'step1' in lb or 'step3' in lb), '6. 2D: nothing red where nothing was taken off')
 
     class Rec:                                     # (the 3D recorder's part of the player: parts by name, a row a shot)
         idx, rows = {'R1': 0}, []
 
         def copper_shot(self, label, times=1, **_k):
             c = self.cop
-            alive = {(*r[:5], r[5]) for r in c.segs if r[6] <= c.tick and not 0 <= r[7] < c.tick}
+            way = {id(r) for _l, rows in c.plan.values() for r in rows}
+            alive = {(*r[:5], r[5]) for r in c.segs if r[6] <= c.tick and not 0 <= r[7] < c.tick and id(r) not in way}
             red = [r for r in c.segs if r[7] == c.tick]
             new = [r for r in c.segs if r[6] == c.tick]
-            self.rows.append((label, alive, len(new), len(red), dict(getattr(self, 'route_poses', {}))))
+            self.rows.append((label, alive, len(new), len(red), dict(getattr(self, 'route_poses', {})), sorted(c.plan),
+                              sorted(k for k, (_l, rows) in c.plan.items() if any(r[6] == c.tick for r in rows))))
     rec = Rec()
     rec.cop = route3d.Copper(['F.Cu', 'B.Cu'], [(0, 0), (30, 0), (30, 20), (0, 20)], [])
     route3d.play_chain(rec, rec.cop, b, first)
@@ -219,6 +356,10 @@ with tempfile.TemporaryDirectory() as td:
     check([r[0] for r in rec.rows] == [lb for k, (lb, *_x) in enumerate(shots)], '6. 3D: the same words as the 2D movie',
           [r[0] for r in rec.rows])
     check(all(r[3] == 0 for r in rec.rows if 'step1' in r[0] or 'step3' in r[0]), '6. 3D: nothing red where nothing was taken off')
+    got = [(r[5], r[6], r[3]) for r in rec.rows if ': the plan, ' in r[0]]
+    check(got == [(sorted(ways), sorted(lit), 0) for _l, ways, lit, _n in fr], '6. 3D: the plan\'s ways as they stand, lit and never red', got)
+    laid = next(r for r in rec.rows if r[0] == 'step2_route: 1/3 laid as planned: B')
+    check(laid[5] == [1, 3] and laid[3] == 0 and not rec.cop.plan, '6. 3D: a way goes when its net is laid, the rest at the step\'s end', laid[5])
     check(ends[0][4]['R1'][0] == 11 and rec.rows[0][4]['R1'][0] == 10, '6. 3D: a part a step moved stands where the step put it')
 
 print(f'\n{"FAIL" if fails else "PASS"}: {len(fails)} failure(s)')
