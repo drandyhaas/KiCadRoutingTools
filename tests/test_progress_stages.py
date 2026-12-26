@@ -272,10 +272,11 @@ def main():
             progress_callback(i + 1, 4, 'net')
         upto(progress_callback, 0.6)
         progress_callback(0, 0, 'Cleanup: graze prune...')
-        for _a in ticking(range(5)):
-            clock.t += 1
+        for turn in ticking(range(5)):
             for _b in ticking(range(3)):
-                clock.t += 1
+                clock.t += 1 if turn == 4 else 0.15
+                for _c in ticking(range(2)):
+                    clock.t += 0.15
         upto(progress_callback, 1.0)
         lap(progress_callback=lambda c, t, m: progress_callback(c, t, f'Final reconcile: {m}'))
         lap(progress_callback=lambda c, t, m: progress_callback(c, t, f'Final reconcile: {m}'))
@@ -288,9 +289,9 @@ def main():
     nets = [g[0] for g in got if g[2].startswith('net ')]
     check("the one loop of a stage fills it, up to where the engine said", nets == [125, 250, 375, 500], nets)
     prune = [(g[0], g[2]) for g in got if g[2].startswith('Cleanup')]
-    check("the outer deep loop's count beside the stage's name, the inner one's never",
-          {m for _v, m in prune} == {'Cleanup: graze prune...'} | {f'Cleanup: graze prune ({i}/5)' for i in range(2, 6)},
-          sorted({m for _v, m in prune}))
+    check("the outer deep loop's count beside the stage's name, the one inside it beside that where a turn takes long",
+          {m for _v, m in prune} == {'Cleanup: graze prune...', 'Cleanup: graze prune (5/5), 2/3', 'Cleanup: graze prune (5/5), 3/3'}
+          | {f'Cleanup: graze prune ({i}/5)' for i in range(1, 6)}, sorted({m for _v, m in prune}))
     check("a stage is not left before the engine says so", max(v for v, _m in prune) <= 600, prune[-1])
     laps = [(g[0], g[2]) for g in got if g[2].startswith('Final')]
     check("a run inside the run: its label with its own count, its share rising, a second one after the first",

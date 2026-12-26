@@ -125,14 +125,16 @@ class Stages:
 
 class _Loops:
     """What loops() hands an engine (its text): a progress_callback that maps every loop it hears onto one fraction."""
-    __slots__ = ('whole', 'stage', 'part', 'left', 'cancel', 'loop', 'total', 'cur', 'said', 'named', 'text', 'inner', 't')
+    __slots__ = ('whole', 'stage', 'part', 'left', 'cancel', 'loop', 'total', 'cur', 'said', 'named', 'at', 'what',
+                 'depth', 't', 'since')
 
     def __init__(self, callback, cancel):
         self.whole = self.stage = self.part = Stages(callback)
         self.left, self.cancel = None, cancel
         self.loop = self.total = self.cur = None
-        self.said = self.text = ''             # (its last report, and as a tick showed it last: with a count)
-        self.named, self.inner, self.t = True, False, 0.0
+        self.said, self.named = '', True        # (its last report; a stage's name, with no count of its own)
+        self.at, self.what = None, ''           # (since then: how far a loop deep inside is; doing)
+        self.depth, self.t, self.since = 0, 0.0, 0.0
 
     def ask(self):
         if self.cancel is not None and self.cancel():
@@ -154,13 +156,13 @@ class _Loops:
     def _count(self, current, total, text):
         if self.loop is None or total != self.total or current < self.cur:
             self.loop = self._next()
-        self.total, self.cur, self.text = total, current, text
+        self.total, self.cur = total, current
         self.loop._emit(current / float(total), text, text)
 
     def __call__(self, current, total, label=''):
         self.ask()
-        self.said, self.t = str(label), time.monotonic()
-        self.text = self.said
+        self.said, self.at, self.what = str(label), None, ''
+        self.t = self.since = time.monotonic()
         if not total:
             self.named, self.loop = True, None
             self.part.report(None, self.said)
@@ -171,19 +173,34 @@ class _Loops:
             self.said = f'{self.said} ({current}/{total})'
         self._count(current, total, self.said)
 
-    def tick(self, current, total):
+    def text(self):
+        said = self.said
+        if self.at is not None:
+            i, n = self.at
+            said = f"{said.rstrip('.')} ({i}/{n})" if self.named else f'{said}, {i}/{n}'
+        return f"{said.rstrip('.')}: {self.what}" if self.what else said
+
+    def _on(self, text):
+        at = self.part.at()
+        self.part._emit(at + 0.01 * (1.0 - at), text, text)
+
+    def doing(self, what):
+        self.ask()
+        self.what = what
+        self._on(self.text())
+
+    def tick(self, current, total, within=False):
         now = time.monotonic()
+        if total and not within:
+            self.at, self.what, self.since = (current, total), '', now
         if now - self.t < 0.1:
             return
         self.t = now
         self.ask()
-        if total and self.named:
-            self._count(current, total, f"{self.said.rstrip('.')} ({current}/{total})")
-            return
-        if total:
-            self.text = f'{self.said}, {current}/{total}'
-        at = self.part.at()
-        self.part._emit(at + 0.01 * (1.0 - at), self.text, self.text)
+        if total and self.named and not within:
+            self._count(current, total, self.text())
+        else:                   # (within: a loop inside the one that counts, shown where one turn of that takes a while)
+            self._on(self.text() + (f', {current}/{total}' if within and now - self.since > 1.0 else ''))
 
 
 def loops(callback, cancel=None):
@@ -215,8 +232,10 @@ def a_run(engine):
             return engine(*args, **kw)
         outer = getattr(_NOW, 'run', None)
         _NOW.run = _Loops(progress_callback, cancel_check)
+        if cancel_check is not None:
+            kw['cancel_check'] = cancel_check
         try:
-            return engine(*args, progress_callback=_NOW.run, cancel_check=cancel_check, **kw)
+            return engine(*args, progress_callback=_NOW.run, **kw)
         finally:
             _NOW.run = outer
     return run
@@ -239,21 +258,44 @@ def tick(current=None, total=None):
         run.tick(current, total)
 
 
+def doing(what):
+    """WHAT a function deep inside an engine's run is at, beside what the engine said last ('Rescue: a net (3/9): KiCad
+    fills the pours'), until the engine says something else."""
+    run = getattr(_NOW, 'run', None)
+    if run is not None:
+        run.doing(what)
+
+
+def follow(callback):
+    """THIS THREAD'S RUN from here on, where no engine's is at work (a_run): a process of the bus step, whose own loops
+    and the functions of the engines it calls tick() as an engine's do. CALLBACK hears it (as often as _sparse says; None:
+    nobody does any more); the run returned is told what the process is at as an engine tells its progress_callback."""
+    if callback is None:
+        _NOW.run = None
+    elif getattr(_NOW, 'run', None) is None:
+        _NOW.run = _Loops(_sparse(callback, 1.0), None)
+    return _NOW.run
+
+
 def ticking(items):
     """ITEMS, one tick() each: ``for net in ticking(nets)``. The outermost such loop of what the engine said last
-    counts; one inside it, or one an engine has said something else in since, says only that it goes on."""
+    counts, and one inside it beside it where one turn of that takes long; one deeper, or one an engine has said
+    something else in since, says only that it goes on."""
     run = getattr(_NOW, 'run', None)
     if run is None:
         yield from items
         return
-    said, total, was = run.said, len(items), run.inner
-    run.inner = True
+    said, total, depth = run.said, len(items), run.depth
+    run.depth = depth + 1
     try:
         for i, item in enumerate(items):
-            run.tick(*((None, None) if was or run.said != said else (i + 1, total)))
+            if depth > 1 or run.said != said:
+                run.tick(None, None)
+            else:
+                run.tick(i + 1, total, within=depth == 1)
             yield item
     finally:
-        run.inner = was
+        run.depth = depth
 
 
 def run_child(argv, timeout=None, **kw):
@@ -303,19 +345,9 @@ def parse_line(line):
     return c, (_Whole(t) if frac else t), label
 
 
-def line_callback(stream=None, interval=0.25):
-    """The progress_callback a CLI main hands its engine: with the KICAD_PROGRESS_LINES knob on -- a front-end running
-    the CLI as a child sets it (the Autorouter tab, the Fanout tab's lattice child) -- each report a format_line line on
-    stdout, flushed -- at most every ``interval`` seconds while the same loop goes on: a counted report's total, a
-    fraction report's label but for its numbers; an uncounted one (a stage's name) as it comes; without the knob None,
-    and the run prints what it always printed."""
-    import env_knobs
-    if not getattr(env_knobs, 'PROGRESS_LINES', False):
-        return None
-    import sys
-    # (the stream as the main has it now: a stage that hushes its own prints -- the lattice redirects stdout while it
-    # lays -- must not hush its progress)
-    out = stream or sys.stdout
+def _sparse(say, interval):
+    """SAY, a progress_callback, told each new stage at once -- an uncounted report, another total, a fraction report's
+    label changed in more than its numbers -- and one that goes on every ``interval`` seconds at most."""
     last = {'t': 0.0, 'loop': None}
 
     def cb(current, total, label=''):
@@ -324,9 +356,59 @@ def line_callback(stream=None, interval=0.25):
         if total and loop == last['loop'] and now - last['t'] < interval:
             return
         last['t'], last['loop'] = now, loop
-        try:
-            out.write(format_line(current, total, label) + '\n')
-            out.flush()
-        except Exception:                                                  # noqa: BLE001
-            pass
+        say(current, total, label)
     return cb
+
+
+def line_callback(stream=None, interval=0.25):
+    """The progress_callback a CLI main hands its engine: with the KICAD_PROGRESS_LINES knob on -- a front-end running
+    the CLI as a child sets it (the Autorouter tab, the Fanout tab's lattice child) -- each report a format_line line on
+    stdout, flushed (as often as _sparse says); under a bus step, whose front reads its events file (BUS_EVENTS,
+    awx/bus_events.py), a "progress" event there; with neither None, and the run prints what it always printed."""
+    import env_knobs
+    import os
+    import sys
+    said = []
+    if getattr(env_knobs, 'PROGRESS_LINES', False):
+        # (the stream as the main has it now: a stage that hushes its own prints -- the lattice redirects stdout while
+        # it lays -- must not hush its progress)
+        out = stream or sys.stdout
+
+        def line(current, total, label=''):
+            try:
+                out.write(format_line(current, total, label) + '\n')
+                out.flush()
+            except Exception:                                              # noqa: BLE001
+                pass
+        said.append(_sparse(line, interval))
+    path, bus = os.environ.get('BUS_EVENTS'), os.environ.get('BUS_EVENTS_BUS') or None
+    if path:
+        def event(current, total, label=''):
+            append_event(path, dict(
+                v=1, t=round(time.time(), 3), pid=os.getpid(), stage='work', kind='progress', bus=bus,
+                group=bus.split(':', 1)[0] if bus else None,
+                said=str(label) if not total or is_fraction(total) else f'{label} ({current}/{total})'))
+        said.append(_sparse(event, 1.0))
+    if not said:
+        return None
+
+    def cb(*report):
+        for say in said:
+            say(*report)
+    return cb
+
+
+def append_event(path, rec):
+    """REC as one line of JSON at the end of the file PATH: ONE os.write on a descriptor opened O_APPEND, so the lines
+    of several processes interleave whole. A write that fails is dropped."""
+    import json
+    import os
+    try:
+        line = (json.dumps(rec, default=str, separators=(',', ':')) + '\n').encode('utf-8')
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except (OSError, TypeError, ValueError):
+        pass

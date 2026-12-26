@@ -217,6 +217,26 @@ does that.
 the zones and places no per-pad taps (#562 bare pour). See
 [Plane Routing](route-plane.md).
 
+### Progress and Cancel
+
+An engine's entry (`batch_route`, `batch_route_diff_pairs`, `create_plane`, the
+fanouts, ...) is wrapped by `progress_stages.a_run`: whatever counted loops the
+engine reports to its `progress_callback(current, total, label)` arrive as ONE
+rising fraction, and each report is a place where a run whose `cancel_check`
+says so ends, by `RoutingCancelled` -- a `BaseException`, so that no pass's
+`except Exception` goes on without its step. The caller throws the run away.
+
+- `upto(progress_callback, 0.77, 1)`: what the run reports from here fills it to
+  77 %, by one loop.
+- `for net in ticking(nets)`, `tick()`: a pass deep inside, which is handed no
+  callback, counts beside what the engine said last, and can be cancelled.
+- `doing('KiCad fills the pours')`: what such a function is at.
+- `run_child(argv)`: a program the run waits for ends with a cancelled run.
+
+All of it is nothing at all in a run no front-end started. One call into the
+compiled router can neither report nor be interrupted: a long search holds the
+window for its seconds.
+
 ## Grid Coordinate System
 
 The router operates on an integer grid for efficient pathfinding. The `GridCoord` class handles conversions:
