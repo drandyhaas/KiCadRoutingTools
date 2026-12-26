@@ -4,6 +4,7 @@ KiCad Routing Tools - wxPython GUI for SWIG plugin
 Provides a wx-based dialog for routing configuration.
 """
 
+import collections
 import os
 import re
 import sys
@@ -32,6 +33,7 @@ for _sib in ('py_placer', 'py_tools'):
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
 from keep_away_specs import split_keep_away_specs
+from routing_exceptions import RoutingCancelled
 
 # What a failed startup check can look like coming out of `import route`.
 # SystemExit is the historical form; StartupCheckError is what the checks raise
@@ -45,7 +47,8 @@ except ImportError:  # pragma: no cover - stale checkout
 
 
 from .fanout_gui import NetSelectionPanel
-from .gui_utils import (StdoutRedirector, apply_track_mask,
+from .gui_utils import (CANCELLING, StdoutRedirector, WorkerReports, apply_status,
+                        apply_track_mask, discard_run,
                         board_minima_from_live, note_for_the_log)
 from .settings_persistence import get_dialog_settings, restore_dialog_settings
 from .tab_names import AUTO_PAGE, AUTO_SUBTABS, page_index
@@ -260,6 +263,8 @@ class RoutingDialog(wx.Dialog):
         self.pcb_data = pcb_data
         self.board_filename = board_filename
         self._cancel_requested = False
+        self._reports = WorkerReports(self)
+        self._log_waiting, self._log_due = collections.deque(), False
         self._routing_thread = None
         self._connectivity_cache = {}  # Cache: net_id -> is_connected
         self._saved_settings = saved_settings  # Settings to restore after init
@@ -2057,11 +2062,8 @@ class RoutingDialog(wx.Dialog):
         if self._routing_thread and self._routing_thread.is_alive():
             # Routing is running - cancel it
             self._cancel_requested = True
-            self.status_text.SetLabel("Cancelling...")
-            # Also notify the differential tab if it has a routing operation running
-            if hasattr(self, 'differential_tab'):
-                self.differential_tab.request_cancel()
-        else:
+            self.status_text.SetLabel(CANCELLING)
+        elif self.route_btn.IsEnabled():
             # Not routing - close the modal dialog
             self.EndModal(wx.ID_CANCEL)
 
@@ -2851,27 +2853,36 @@ class RoutingDialog(wx.Dialog):
             traceback.print_exc()
             return False
 
-    def _check_connectivity_with_progress(self):
-        """Check connectivity for all nets with progress display."""
+    def _check_connectivity_with_progress(self, bar=True):
+        """Check connectivity for all nets with progress display. BAR False:
+        after a run, whose bar stands where the run left it."""
         # Check which nets need connectivity check (not in cache)
         uncached_nets = [(name, net_id) for name, net_id in self.all_nets
                          if net_id not in self._connectivity_cache]
 
         if uncached_nets:
-            self.progress_bar.SetRange(len(uncached_nets))
-            self.progress_bar.SetValue(0)
+            if bar:
+                self.progress_bar.SetRange(len(uncached_nets))
+                self.progress_bar.SetValue(0)
 
+            shown = 0.0
             for i, (name, net_id) in enumerate(uncached_nets):
                 is_connected = self._is_net_connected(net_id)
                 self._connectivity_cache[net_id] = is_connected
 
-                self.progress_bar.SetValue(i + 1)
+                # (the window's turn, twenty times a second at most: one a net took longer than the check)
+                if time.monotonic() - shown < 0.05 and i + 1 < len(uncached_nets):
+                    continue
+                shown = time.monotonic()
+                if bar:
+                    self.progress_bar.SetValue(i + 1)
                 self.status_text.SetLabel(f"Checking connectivity... {i + 1}/{len(uncached_nets)}")
                 wx.Yield()
 
         # Note: Don't refresh here - caller (refresh_from_board) will do it
         # after restoring selections
-        self.progress_bar.SetValue(0)
+        if bar:
+            self.progress_bar.SetValue(0)
 
     def _update_net_list(self):
         """Update the net list - delegates to panel and updates status."""
@@ -3423,17 +3434,31 @@ class RoutingDialog(wx.Dialog):
         self.status_text.SetLabel("Settings reset to defaults")
 
     def _append_log(self, text):
-        """Append text to the log (thread-safe via CallAfter).
+        """Append text to the log, from any thread.
 
-        Main-thread callers append DIRECTLY: a UI-thread step (fanout, the
-        apply phases) blocks the loop, so a CallAfter'd append would queue
-        until the step ENDED and the log would arrive in one burst. Direct
-        append + the ui_thread_status UI-category pump makes it live.
+        A worker's text waits and goes in a few times a second, in one piece:
+        an append a printed line filled the window's queue and froze it (see
+        gui_utils.WorkerReports). Main-thread callers append DIRECTLY: a
+        UI-thread step (the apply phases) blocks the loop, so a CallAfter'd
+        append would queue until the step ENDED and the log would arrive in
+        one burst. Direct append + the ui_thread_status UI-category pump makes
+        it live.
         """
+        self._log_waiting.append(text)
         if wx.IsMainThread():
-            self._do_append_log(text)
-        else:
-            wx.CallAfter(self._do_append_log, text)
+            self._flush_log()
+        elif not self._log_due:
+            self._log_due = True
+            wx.CallAfter(wx.CallLater, 200, self._flush_log)
+
+    def _flush_log(self):
+        """Put what waits into the log (main thread)."""
+        self._log_due = False
+        waiting = []
+        while self._log_waiting:
+            waiting.append(self._log_waiting.popleft())
+        if self and waiting:
+            self._do_append_log(''.join(waiting))
 
     def _do_append_log(self, text):
         """Actually append text to log (must be called on main thread).
@@ -3930,6 +3955,8 @@ class RoutingDialog(wx.Dialog):
         # executor start the NEXT step before this one's tracks landed
         # (Andy's 'tracks don't all appear, rerun fixes it').
         self._apply_pending = True
+        self._reports = WorkerReports(self)
+        self.progress_bar.SetValue(0)
         # (no App Nap while it runs: app_nap; ended in _poll_routing)
         from . import app_nap
         app_nap.hold(self, 'KiCad Routing Tools: routing')
@@ -4020,14 +4047,6 @@ class RoutingDialog(wx.Dialog):
                 if captured_output.strip():
                     raise RuntimeError(captured_output.strip())
                 raise RuntimeError(f"Startup check failed: {e}")
-
-            def check_cancel():
-                return self._cancel_requested
-
-            def on_progress(current, total, net_name=""):
-                wx.CallAfter(self._update_progress, current, total, net_name)
-                # Brief sleep releases GIL, allowing main thread to process CallAfter events
-                time.sleep(0.01)
 
             # Build net_clearances for ALL nets on the PCB
             # This ensures obstacles from nets with larger clearance (e.g., Wide class pads)
@@ -4293,8 +4312,8 @@ class RoutingDialog(wx.Dialog):
                     debug_memory=config.get('debug_memory', False),
                     collect_stats=config.get('stats', False),
                     debug_lines=config['debug_lines'],
-                    cancel_check=check_cancel,
-                    progress_callback=on_progress,
+                    cancel_check=self._reports.cancelled,
+                    progress_callback=self._reports.progress,
                     return_results=True,
                     pcb_data=self.pcb_data,
                     net_clearances=net_clearances,
@@ -4332,6 +4351,8 @@ class RoutingDialog(wx.Dialog):
                              self._apply_results_to_board, results_data,
                              successful, failed, wall_time, config)
 
+        except RoutingCancelled:
+            wx.CallAfter(self._routing_finished, self._routing_cancelled)
         except Exception as e:
             wx.CallAfter(self._routing_finished, self._routing_error, str(e))
         finally:
@@ -4341,7 +4362,9 @@ class RoutingDialog(wx.Dialog):
     def _routing_finished(self, handler, *args):
         """Main-thread completion wrapper: run the apply/cancel/error
         handler, then clear _apply_pending so _poll_routing may re-enable
-        the button (the plan executor's busy signal)."""
+        the button (the plan executor's busy signal). The run is over: it can
+        no longer be cancelled, and the dialog not yet be closed."""
+        self.cancel_btn.Disable()
         try:
             handler(*args)
             # The apply handler returned: this step's result is on the board.
@@ -4356,48 +4379,19 @@ class RoutingDialog(wx.Dialog):
         """Poll for routing thread completion AND results application."""
         if (self._routing_thread and self._routing_thread.is_alive()) \
                 or getattr(self, '_apply_pending', False):
-            if self._routing_thread and self._routing_thread.is_alive() \
-                    and not self._cancel_requested:
-                from .gui_utils import tick_stage_clock
-                tick_stage_clock(self, self.status_text)
+            if self._routing_thread and self._routing_thread.is_alive():
+                self._reports.show()
             wx.CallLater(100, self._poll_routing)
         else:
             from . import app_nap
             app_nap.release(self)
             self.route_btn.Enable()
             self.cancel_btn.SetLabel("Close")
-
-    def _update_progress(self, current, total, step_name):
-        """Update progress bar and status."""
-        if total > 0:
-            # Range first, then a clamped value (#1751): wx asserts on a
-            # position past the range, and this bar's range is the net count
-            # after a cache pass.
-            from .gui_utils import progress_view
-            pct, text = progress_view(current, total, step_name)
-            self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(pct)
-            self.status_text.SetLabel(text)
-        else:
-            # Setup phase - no count, just show the step name
-            self.progress_bar.Pulse()  # Indeterminate progress
-            self.status_text.SetLabel(step_name)
+            self.cancel_btn.Enable()
 
     def _apply_status(self, message):
-        """Status update for the APPLY phase, which runs on the UI thread.
-
-        _update_progress is fed by the engine thread through wx.CallAfter, so
-        the main loop paints it. Apply runs ON the main thread and blocks it,
-        so a bare SetLabel would not repaint until apply finished -- leaving
-        the engine's LAST message ("Plane finalize: ...", "Cleanup: ...") on
-        screen for the whole apply and reading as a hang. Force the repaint.
-        Guarded: a status update must never be able to break the apply. See
-        gui_utils.ui_thread_status for why the repaint is deliberately narrow
-        (no Gauge.Pulse) inside an action plugin.
-        """
-        from .gui_utils import ui_thread_status
-        ui_thread_status(getattr(self, 'status_text', None),
-                         getattr(self, 'progress_bar', None), message)
+        """The APPLY phase runs on the UI thread: gui_utils.apply_status."""
+        apply_status(self, message)
 
     def _clear_user_layer_graphics(self, board, layer_name):
         """Remove graphic shapes (lines/polys/rects) on a User layer from the board.
@@ -4822,12 +4816,11 @@ class RoutingDialog(wx.Dialog):
         self._sync_pcb_data_from_board()
 
         # Update UI and show completion message
-        self.progress_bar.SetValue(100)
-        self.status_text.SetLabel(f"Complete: {successful} routed, {failed} failed")
+        done = f"Complete: {successful} routed, {failed} failed"
 
         _rails = results_data.get('rail_widths') if config.get('rails_only') else None
         if _rails is not None:
-            self.status_text.SetLabel(f"Complete: {_rails['mm']:.1f} mm of power track widened")
+            done = f"Complete: {_rails['mm']:.1f} mm of power track widened"
             msg = (f"Power tracks widened: {_rails['mm']:.1f} mm on {len(_rails['nets'])} net(s)\n"
                    f"Under the width asked for: {_rails['under_mm_before']:.1f} -> "
                    f"{_rails['under_mm']:.1f} mm\n")
@@ -4859,6 +4852,7 @@ class RoutingDialog(wx.Dialog):
                 print(f"Warning: failed to build routing suggestions: {e}")
         msg += "\nUse Edit -> Undo to revert changes."
 
+        self.status_text.SetLabel(done)
         if getattr(getattr(self, 'GetTopLevelParent', lambda: self)(), '_suppress_completion_popups', False):
             print(msg)  # unattended plan run: no per-step OK dialog
         else:
@@ -4876,11 +4870,13 @@ class RoutingDialog(wx.Dialog):
                     check_list.Check(i, False)
 
         # Check connectivity after dialog is dismissed
-        self._check_connectivity_with_progress()
+        self._check_connectivity_with_progress(bar=False)
 
         # Refresh net list to hide newly connected nets (don't sync from visible since we just cleared)
         self.net_panel.refresh(sync_from_visible=False)
         self._update_status_bar()
+        self.status_text.SetLabel(done)
+        self.progress_bar.SetValue(100)
 
         # The finishing step routed nothing: no landing to pull back, no floor
         # to state (as route.py --rails-only carries the project through).
@@ -5033,15 +5029,13 @@ class RoutingDialog(wx.Dialog):
 
     def _routing_cancelled(self):
         """Handle routing cancellation."""
-        self.route_btn.Enable()
-        self.cancel_btn.SetLabel("Close")
+        discard_run(self._sync_pcb_data_from_board)
         self.progress_bar.SetValue(0)
         self.status_text.SetLabel("Cancelled")
 
     def _routing_error(self, error_msg):
         """Handle routing error."""
-        self.route_btn.Enable()
-        self.cancel_btn.SetLabel("Close")
+        discard_run(self._sync_pcb_data_from_board)
         self.progress_bar.SetValue(0)
         self.status_text.SetLabel("Error")
         wx.MessageBox(

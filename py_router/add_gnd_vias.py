@@ -12,6 +12,7 @@ import fab_tiers
 from kicad_parser import PCBData, Via, Zone, pad_drill_capsule, pour_zones
 from geometry_utils import point_to_segment_distance
 from mask_openings import pad_asks
+from progress_stages import a_run, ticking
 from routing_config import GridRouteConfig, GridCoord
 import rust_alloc  # noqa: F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 from grid_router import GridObstacleMap
@@ -30,6 +31,7 @@ def _zones_after_pour(pcb_data: PCBData, poured_now) -> List[Zone]:
                     polygon=list(z['polygon_points'])) for z in fresh])
 
 
+@a_run
 def add_gnd_vias_to_existing_board(
     pcb_data: PCBData,
     gnd_net_name: str,
@@ -39,7 +41,9 @@ def add_gnd_vias_to_existing_board(
     coord: GridCoord,
     net_clearances: Dict[int, float] = None,
     poured_now: List[dict] = None,
-    warnings: List[str] = None
+    warnings: List[str] = None,
+    progress_callback=None,
+    cancel_check=None
 ) -> List[Via]:
     """
     Add GND vias near existing signal vias in a PCB that don't already have a nearby GND via.
@@ -407,7 +411,9 @@ def add_gnd_vias_to_existing_board(
     skipped_too_few_pours: Dict[int, int] = {}
     placement_distances = []  # Track distances where GND vias were placed
 
-    for sig_via in signal_vias:
+    if progress_callback:
+        progress_callback(0, 0, "GND vias beside the signals' vias...")
+    for sig_via in ticking(signal_vias):
         sx, sy = sig_via.x, sig_via.y
         via_gnd_net_id = _return_net_for(sig_via)
 

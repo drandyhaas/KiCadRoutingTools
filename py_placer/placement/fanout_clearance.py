@@ -44,6 +44,7 @@ from kicad_parser import (PCBData, Segment, find_components_by_type,
                           is_immutable_copper)
 import routing_defaults as defaults
 from net_queries import pad_on_layer
+from progress_stages import a_run
 from bga_fanout.grid import analyze_bga_grid
 from placement.parser import (extract_courtyard_bboxes,
                               extract_courtyard_shapes, extract_locked_refs)
@@ -4082,6 +4083,7 @@ def _cap_rotations(cap, claim, allow_rotations, rotate) -> List[float]:
     return out1122
 
 
+@a_run
 def repair_fanout_clearance(pcb_data: PCBData, pcb_file: str,
                             clearance: Optional[float] = None,
                             netclass_ceiling: Optional[float] = None,

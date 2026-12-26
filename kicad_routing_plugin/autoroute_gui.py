@@ -80,6 +80,11 @@ _STATE_COLOURS = {
     'pending': wx.Colour(80, 80, 80),
 }
 
+#: What a step of a kind takes beside the others, for the bar (measured on
+#: boards of 24 to 340 nets: a fan-out or a last step seconds, the route steps
+#: most of the run, the bus step as long as all of them); 1 for the rest.
+_STEP_WEIGHTS = {'route': 10, 'bus': 40, 'diff': 3}
+
 _COLUMNS = (("#", 34), ("Step", 150), ("State", 96), ("Time", 56), ("Result", 420))
 
 _LOG_TAIL_LINES = 14
@@ -318,7 +323,7 @@ class AutorouteTab(wx.Panel):
 
     def _reset_run_state(self):
         self.rows = []              # one dict per checklist row
-        self._tail_t = 0.0          # (the last poll of a step's events file)
+        self.between = None         # (what the run does between two steps, as it says it)
         self.plan = None
         self.summary = None
         self.decisions = []
@@ -608,17 +613,14 @@ class AutorouteTab(wx.Panel):
             self._finished()
 
     def _poll_tails(self):
-        """Read what a running step's events file (the bus step's) gained,
-        at most once a second; True when a row's live line changed."""
+        """Read what a running step's events file (the bus step's), or its log,
+        gained; True when a row's live line changed."""
         now = time.time()
-        if now - self._tail_t < 1.0:
-            return False
-        self._tail_t = now
         changed = False
         for row in self.rows:
             tail = row.get('tail')
             if tail is not None and row.get('state') == 'running' and tail.poll():
-                row['live'] = tail.live(now)
+                row['live'], row['frac'] = tail.live(now), tail.model.fraction()
                 changed = True
             pt = row.get('ptail')
             if pt is not None and row.get('state') == 'running' and pt.poll():
@@ -633,7 +635,11 @@ class AutorouteTab(wx.Panel):
     def _handle_line(self, line):
         ev = parse_event(line)
         if ev is None:
-            if line.strip():
+            from progress_stages import parse_line
+            said = parse_line(line)
+            if said is not None:
+                self.between = said[2]
+            elif line.strip():
                 self.other_lines.append(line)
                 self.append_log(line + "\n")
             return False
@@ -692,6 +698,7 @@ class AutorouteTab(wx.Panel):
             row['ptail'] = None
             row['live'] = None
             row['frac'] = None
+        self.between = None
         for k in ('n', 'cmd', 'log', 'board', 'input', 'rc', 'seconds', 'summary',
                   'result', 'error_tail', 'grade', 'kept', 'reason', 'iterations'):
             if k in p:
@@ -809,16 +816,24 @@ class AutorouteTab(wx.Panel):
             c[r.get('state', 'pending')] = c.get(r.get('state', 'pending'), 0) + 1
         return c
 
+    def _done(self):
+        """How far the run is, 0..1: its steps ended and the running one's own
+        fraction, each weighed by what such a step takes beside the others."""
+        whole = done = 0.0
+        for r in self.rows:
+            w = _STEP_WEIGHTS.get(r.get('tool'), 1)
+            whole += w
+            st = r.get('state')
+            done += w * ((r.get('frac') or 0.0) if st == 'running' else st != 'pending')
+        return done / whole if whole else 0.0
+
     def _update_status(self):
-        if not self.is_running():
+        if not self.is_running() or self._stopped:
             return
         c = self._counts()
-        total = len(self.rows) or 1
         running = [r for r in self.rows if r.get('state') == 'running']
-        # (the running step's own fraction, where its progress lines give one)
-        part = sum(r.get('frac') or 0.0 for r in running)
-        self.progress_bar.SetValue(
-            min(100, int(100 * (c['done'] + c['failed'] + c['skipped'] + part) / total)))
+        # (never back: a step the plan did not list makes the whole longer)
+        self.progress_bar.SetValue(max(self.progress_bar.GetValue(), int(100 * self._done())))
         el = _fmt_secs(time.time() - (self.t_start or time.time()))
         if running:
             r = running[0]
@@ -828,7 +843,7 @@ class AutorouteTab(wx.Panel):
         elif self.plan is None:
             what = "analysing the board"
         else:
-            what = "grading / between steps"
+            what = self.between or "between two steps"
         self.set_status(f"{el} -- {what}; {c['done']} done, {c['failed']} failed, "
                         f"{c['skipped']} skipped, {c['pending']} to go")
 

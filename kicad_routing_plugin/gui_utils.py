@@ -212,6 +212,118 @@ def tick_stage_clock(owner, status_text):
         pass
 
 
+#: A tab's status text from its Cancel to the end of its run.
+CANCELLING = "Cancelling..."
+#: The part of a step's bar its engine fills; the rest is the apply's.
+ENGINE_SHARE = 0.95
+
+
+class WorkerReports:
+    """What the engine on a tab's WORKER THREAD says to the window: kept here,
+    the newest report alone, until the tab's own poll shows it (`show`).
+
+    Keeping it is all the engine pays, however often it reports: no wx call and
+    no sleep. A wx.CallAfter a report (and one a printed line) filled the
+    window's queue, which wx empties before it paints or takes a click, each
+    entry waiting for the interpreter the engine holds: a chatty engine froze
+    the window it reported to. `progress` and `cancelled` are the engine's
+    progress_callback and cancel_check; a report of a run that was cancelled
+    ends it (RoutingCancelled)."""
+
+    def __init__(self, tab):
+        self.tab = tab
+        self.said = self.shown = None
+
+    def progress(self, current, total, label=''):
+        if self.cancelled():
+            from routing_exceptions import RoutingCancelled
+            raise RoutingCancelled
+        self.said = current, total, label
+
+    def cancelled(self):
+        return self.tab._cancel_requested
+
+    def show(self):
+        """The newest report on the tab's status line and bar, or the seconds
+        the last one has stood (tick_stage_clock); once Cancel was pressed,
+        CANCELLING and nothing else until the run has ended."""
+        tab, said = self.tab, self.said
+        if tab._cancel_requested:
+            if tab.status_text.GetLabel() != CANCELLING:
+                tab.status_text.SetLabel(CANCELLING)
+        elif said is self.shown:
+            tick_stage_clock(tab, tab.status_text)
+        else:
+            self.shown = said
+            pct, text = progress_view(*said)
+            if pct is not None:
+                if tab.progress_bar.GetRange() != 100:
+                    tab.progress_bar.SetRange(100)
+                tab.progress_bar.SetValue(int(ENGINE_SHARE * pct))
+            tab.status_text.SetLabel(text)
+
+
+def engine_beside_window(tab, engine, *args, **kw):
+    """ENGINE(*args, progress_callback=.., **kw) on a worker thread, for a step
+    a handler of the window runs itself (the cap pass): the window goes on
+    meanwhile, shows how far it is and takes a Cancel. Returns what it
+    returned, raises what it raised."""
+    import threading
+    import wx
+    reports, box = WorkerReports(tab), {}
+
+    def work():
+        try:
+            box['got'] = engine(*args, progress_callback=reports.progress, **kw)
+        except BaseException as e:                          # noqa: BLE001
+            box['raised'] = e
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        worker.join(0.05)
+        reports.show()
+        if _UI_STATUS_MIRROR is not None:
+            _UI_STATUS_MIRROR(tab.status_text.GetLabel())
+        wx.YieldIfNeeded()
+    if 'raised' in box:
+        raise box['raised']
+    return box['got']
+
+
+def apply_status(tab, message):
+    """A step's work on the WINDOW'S thread -- its result applied to the board
+    -- says what it is at (ui_thread_status), the tab's bar a part of what is
+    left further on."""
+    status_text, bar = getattr(tab, 'status_text', None), getattr(tab, 'progress_bar', None)
+    at = None
+    try:
+        at = 100.0 * bar.GetValue() / (bar.GetRange() or 1)
+        at += (100.0 - at) / 4
+    except Exception:                                       # noqa: BLE001
+        pass
+    ui_thread_status(status_text, bar, message, percent=at)
+
+
+def discard_run(sync_pcb_data=None):
+    """A run that was cancelled, or failed, thrown away: nothing of it reaches
+    the board, and nothing of it may stay behind. The engine worked on the
+    dialog's own model of the board, which SYNC_PCB_DATA reads back from the
+    board -- the Planes and Fanout tabs start from that model as it stands, and
+    met copper no board has. And the records it noted for this step's apply
+    (persist_live_tool_records) are dropped, or the next step's apply writes
+    them onto a board without the copper they speak of."""
+    import deferred_audits
+    import improvement_gate
+    import protected_nets as pn
+    for consume in (pn.consume_protection_candidates, pn.consume_impedance_specs,
+                    pn.consume_intra_pair_tolerances, pn.consume_power_widths,
+                    pn.consume_pour_served_pads, pn.consume_qfn_lattice_parts,
+                    improvement_gate.consume_lap_history, deferred_audits.consume):
+        consume()
+    if sync_pcb_data is not None:
+        sync_pcb_data()
+
+
 def ui_thread_status(status_text, progress_bar, message, percent=None):
     """Show `message` for work running ON the wx main thread.
 

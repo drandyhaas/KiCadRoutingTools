@@ -2175,14 +2175,14 @@ class PlanExecutor:
             wx.CallLater(self.POLL_MS, self._poll_until_idle, index, busy, polls + 1, False)
             return
         if self._stop_requested:
+            from .gui_utils import PLAN_STEP_PRODUCED
             _owner = self._action_owner(self.steps[index]["action"])
-            if _owner is not None and hasattr(_owner, '_cancel_requested'):
-                # Stop was pressed while this step ran and its tab is
-                # cancellable: the engine aborted at its next safe boundary
-                # and the tab discarded the partial results, so the step did
-                # NOT complete -- mark it stopped (and leave it checked for a
-                # re-run), never "[ok]". A non-cancellable tab (fanout) ran
-                # its step to completion, so it falls through to "done".
+            if _owner is not None and getattr(_owner, PLAN_STEP_PRODUCED, False) is not True:
+                # Stop was pressed while this step ran: its engine ended and
+                # its tab threw the run away, so the step did NOT complete --
+                # mark it stopped (and leave it checked for a re-run), never
+                # "[ok]". One whose result was already on its way onto the
+                # board is done.
                 self.on_status(index, "stopped")
                 self.log(f"AI plan: step {index + 1} stopped (cancelled)")
                 self._next_step()

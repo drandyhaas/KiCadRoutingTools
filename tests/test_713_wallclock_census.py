@@ -219,7 +219,8 @@ REGISTRY = {
         'comparison and the honest answer was to reclassify it, not to widen '
         'the reporting rule.'),
     'kicad_routing_plugin/swig_gui.py': (
-        'reporting', 'wall_time reported after a routing run'),
+        'throttle', 'wall_time reported after a routing run, and how often the '
+        "net list's connectivity check gives the window its turn"),
     'kicad_routing_plugin/about_tab.py': (
         'throttle',
         "the Donate button's shimmer (#1080): time.monotonic() gives the "
@@ -321,10 +322,7 @@ REGISTRY = {
 
     # --- an event-loop yield ------------------------------------------------
     'kicad_routing_plugin/differential_gui.py': (
-        'reporting', "the run's wall_time shown after a routing run (#1780), "
-        'and time.sleep(0.01) yielding to the wx event loop'),
-    'kicad_routing_plugin/planes_gui.py': (
-        'throttle', '_time.sleep(0.01) yielding to the wx event loop'),
+        'reporting', "the run's wall_time shown after a routing run (#1780)"),
     'kicad_routing_plugin/labels_gui.py': (
         'throttle', "time.sleep(0.01) in Beautify Labels' progress callback, "
         'yielding to the wx event loop so the bar paints'),

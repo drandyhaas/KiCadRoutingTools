@@ -21,9 +21,10 @@ it is tested on its own:
                            RunModel (the Autorouter tab's bus step row)
   plan_bus_line            autoroute's plan record of the bus step as a line
 
-Nothing here estimates: a gauge is a count of things that ended out of things
-that will run (a group's stages, a group's buses), and a solve shows its
-elapsed time, never a percentage.
+Nothing here estimates a time: a gauge is a count of things that ended out of
+things that will run (a group's stages, a group's buses), the stage at work
+bringing it on by what it says itself (its buses' stages ended, a hair for each
+of its progress events), and a solve shows its elapsed time, never a percentage.
 """
 
 import ast
@@ -41,6 +42,9 @@ EVENTS_NAME = 'events.jsonl'
 # of their boards and its grade. A group laid again (a rung down the fab ladder)
 # runs them all again.
 GROUP_STAGES = ('capture', 'ends', 'route', 'merge', 'grade')
+
+# ...and a bus's own on the field.
+BUS_STAGES = ('fanout', 'solve', 'loop', 'lay')
 
 _STAGE_NAMES = {
     'capture': "captured",
@@ -331,7 +335,10 @@ def progress_text(ev):
     plan proved best. The gap is the solver's own measure, not a share of the
     time: a solve can stand at a gap a long while and then close it.
     The search of the group's ends says instead what it is doing and how many
-    lanes and balls still wait, one order of them beside the others."""
+    lanes and balls still wait, one order of them beside the others; a tool the
+    step runs says its own progress in its own words (`said`)."""
+    if ev.get('said'):
+        return str(ev['said'])
     if ev.get('left') is not None:
         t = f", {_fmt_secs(ev['secs'])}" if ev.get('secs') is not None else ''
         return f"{ev.get('label') or 'the search'}: {ev.get('doing')}, {ev['left']} of {ev.get('of')} still to go{t}"
@@ -573,6 +580,7 @@ class RunModel:
             r = next((r for r in reversed(rows) if r.get('stage') == st), rows[-1] if rows else None)
             if r is not None and ev.get('phase') != 'capture':
                 r['result'] = progress_text(ev)
+                r['part'] = 1.0 - 0.98 * (1.0 - r.get('part', 0.0))
             return
         if st == 'group':
             g = self._group(grp)
@@ -779,6 +787,23 @@ class RunModel:
                     route = r
         buses = (len(route['exited']), len(route['buses'])) if route else (0, 0)
         return {'stages': (done, max(total, done)), 'buses': buses}
+
+    def fraction(self):
+        """How far the run is, 0..1: the groups' stages ended of those that will
+        run, and the part of the ones at work that is done -- of the routing
+        stage, its buses' own stages ended; of another, what its progress events
+        brought it on."""
+        done, total = self.fractions()['stages']
+        for r in (r for k in self.order for r in self._stage_rows(self.rows[k])):
+            if r['state'] != 'running':
+                continue
+            if r.get('stage') == 'route' and r.get('buses'):
+                own = [x['state'] != 'running' for spec in r['buses'] for x in self._stage_rows(self._bus(spec))
+                       if x.get('stage') in BUS_STAGES]
+                done += min(1.0, sum(own) / (len(BUS_STAGES) * len(r['buses'])))
+            else:
+                done += r.get('part', 0.0)
+        return min(1.0, done / total) if total else 0.0
 
     def status_line(self, now):
         if self.latest is None:

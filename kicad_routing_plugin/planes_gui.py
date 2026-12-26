@@ -32,7 +32,9 @@ for _sib in ('py_placer', 'py_tools'):
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
 from .fanout_gui import NetSelectionPanel
-from .gui_utils import StdoutRedirector, board_minima_from_live
+from routing_exceptions import RoutingCancelled
+from .gui_utils import (CANCELLING, StdoutRedirector, WorkerReports, apply_status,
+                        board_minima_from_live, discard_run)
 
 
 def _live_board_edge_clearance():
@@ -615,6 +617,7 @@ class PlanesTab(wx.Panel):
         self.sync_pcb_data_callback = sync_pcb_data_callback
         self._routing_thread = None
         self._cancel_requested = False
+        self._reports = WorkerReports(self)
 
         self._create_ui()
 
@@ -810,8 +813,8 @@ class PlanesTab(wx.Panel):
         """Handle cancel/close button."""
         if self._routing_thread and self._routing_thread.is_alive():
             self._cancel_requested = True
-            self.status_text.SetLabel("Cancelling...")
-        else:
+            self.status_text.SetLabel(CANCELLING)
+        elif self.action_btn.IsEnabled():
             self.GetTopLevelParent().EndModal(wx.ID_CANCEL)
 
     def _on_action(self, event):
@@ -854,8 +857,9 @@ class PlanesTab(wx.Panel):
         self.cancel_btn.SetLabel("Cancel")
         self._cancel_requested = False
 
+        self._reports = WorkerReports(self)
         self.status_text.SetLabel("Creating planes...")
-        self.progress_bar.Pulse()
+        self.progress_bar.SetValue(0)
         wx.Yield()
 
         # Run in thread
@@ -903,6 +907,9 @@ class PlanesTab(wx.Panel):
             from fab_tiers import finish_design_rules
             finish_design_rules(None, 0)
 
+        except RoutingCancelled:
+            self._operation_result = None
+
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -911,47 +918,9 @@ class PlanesTab(wx.Panel):
         finally:
             sys.stdout = original_stdout
 
-    def _make_progress_callback(self):
-        """Engine progress hook (issue #364): marshals engine-thread milestone
-        updates onto the UI thread so the status bar / gauge track the plane
-        create/repair phases instead of freezing on "Creating planes...".
-        The plan executor mirrors status_text/progress_bar into the AI
-        tab via _status_source, so it lights up there too."""
-        import time as _time
-
-        def on_progress(current, total, label=""):
-            wx.CallAfter(self._update_progress, current, total, label)
-            # Brief sleep releases the GIL so the main thread can paint the
-            # CallAfter update (same pattern as the route tab's callback).
-            _time.sleep(0.01)
-        return on_progress
-
-    def _update_progress(self, current, total, label):
-        """Update progress bar and status text (must run on the UI thread)."""
-        if total > 0:
-            from .gui_utils import progress_view
-            pct, text = progress_view(current, total, label)
-            self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(pct)
-            self.status_text.SetLabel(text)
-        else:
-            self.progress_bar.Pulse()  # Indeterminate phase
-            self.status_text.SetLabel(label)
-
     def _apply_status(self, message):
-        """Status update for work running ON the UI thread (the apply path).
-
-        _update_progress is marshalled from the engine thread via CallAfter, so
-        the main loop paints it. Anything running ON the main thread blocks that
-        loop, so a bare SetLabel would not repaint until the work finished --
-        leaving the previous phase's label on screen and reading as a hang.
-        Guarded: a status update must never break the apply. See
-        gui_utils.ui_thread_status for why the repaint is deliberately narrow
-        (no Gauge.Pulse) inside an action plugin.
-        """
-        from .gui_utils import ui_thread_status
-        ui_thread_status(getattr(self, 'status_text', None),
-                         getattr(self, 'progress_bar', None), message)
+        """The apply runs on the UI thread: gui_utils.apply_status."""
+        apply_status(self, message)
 
     def _run_create_planes(self, config):
         """Run plane creation."""
@@ -1186,8 +1155,8 @@ class PlanesTab(wx.Panel):
                 net_clearances=_plane_net_clearances,
                 clamp_netclasses=_plane_clamp,
                 clearance_ceiling=_plane_ceiling,
-                progress_callback=self._make_progress_callback(),
-                cancel_check=lambda: self._cancel_requested,
+                progress_callback=self._reports.progress,
+                cancel_check=self._reports.cancelled,
             )
 
             total_vias = vias
@@ -1276,7 +1245,8 @@ class PlanesTab(wx.Panel):
                     # (the same clamped map the plane step used above).
                     obstacles = build_base_obstacle_map(
                         self.pcb_data, gnd_config, [],
-                        net_clearances=_plane_net_clearances)
+                        net_clearances=_plane_net_clearances,
+                        progress_callback=self._reports.progress)
 
                     # Add GND vias near existing signal vias. self.pcb_data does
                     # not hold this call's pours yet (the applier adds them), so
@@ -1290,7 +1260,9 @@ class PlanesTab(wx.Panel):
                         coord,
                         net_clearances=_plane_net_clearances,
                         poured_now=new_zones,
-                        warnings=gnd_via_warnings
+                        warnings=gnd_via_warnings,
+                        progress_callback=self._reports.progress,
+                        cancel_check=self._reports.cancelled
                     )
 
                     # Add to new vias list
@@ -1367,11 +1339,7 @@ class PlanesTab(wx.Panel):
     def _poll_operation(self):
         """Poll for operation completion."""
         if self._routing_thread and self._routing_thread.is_alive():
-            if self._cancel_requested:
-                self.status_text.SetLabel("Cancelling...")
-            else:
-                from .gui_utils import tick_stage_clock
-                tick_stage_clock(self, self.status_text)
+            self._reports.show()
             wx.CallLater(100, self._poll_operation)
         else:
             self._on_operation_complete()
@@ -1380,7 +1348,9 @@ class PlanesTab(wx.Panel):
         """Handle operation completion."""
         # Button re-enabled AFTER apply (finally): it is the plan executor's
         # busy signal, and error/completion MessageBoxes pump events -- an
-        # early enable let the executor start the next step mid-apply.
+        # early enable let the executor start the next step mid-apply. The
+        # run is over: it can no longer be cancelled, nor the dialog be closed.
+        self.cancel_btn.Disable()
         try:
             self._on_operation_complete_body()
         finally:
@@ -1388,12 +1358,13 @@ class PlanesTab(wx.Panel):
             app_nap.release(self)
             self.action_btn.Enable()
             self.cancel_btn.SetLabel("Close")
+            self.cancel_btn.Enable()
 
     def _on_operation_complete_body(self):
-        self.progress_bar.SetValue(0)
-
         if self._cancel_requested:
             self._cancel_requested = False
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
             self.status_text.SetLabel("Cancelled")
             return
 
@@ -1403,6 +1374,8 @@ class PlanesTab(wx.Panel):
             return
 
         if 'error' in result:
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
             self.status_text.SetLabel(f"Error: {result['error']}")
             wx.MessageBox(
                 f"Plane operation failed:\n\n{result['error']}",
@@ -1462,6 +1435,7 @@ class PlanesTab(wx.Panel):
         if failed_pads:
             status += f", {failed_pads} failed"
         self.status_text.SetLabel(status)
+        self.progress_bar.SetValue(100)
 
         # If any pads failed to get a via, append heuristic suggestions.
         if result.get('failed_pads', 0) > 0:

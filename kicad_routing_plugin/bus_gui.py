@@ -395,7 +395,8 @@ class BusTab(wx.Panel):
         self.progress_bar = wx.Gauge(self, range=100)
         self.progress_bar.SetToolTip("The groups' stages ended, of those that will run "
                                      "(capture, ends, routing, merge and grade, for each "
-                                     "group and each time it is laid)")
+                                     "group and each time it is laid), and the part of "
+                                     "the one at work that is done")
         gauges.Add(self.progress_bar, 1, wx.EXPAND)
         self.stage_count = wx.StaticText(self, label="", size=(110, -1))
         gauges.Add(self.stage_count, 0, wx.ALIGN_CENTER_VERTICAL)
@@ -829,12 +830,12 @@ class BusTab(wx.Panel):
         self._rows = rows
         fr = self.model.fractions()
         done, total = fr['stages']
-        self.progress_bar.SetValue(int(100 * done / total) if total else 0)
+        self.progress_bar.SetValue(max(self.progress_bar.GetValue(), int(100 * self.model.fraction())))
         self.stage_count.SetLabel(f"{done} of {total}" if total else "")
         fin, buses = fr['buses']
         self.bus_gauge.SetValue(int(100 * fin / buses) if buses else 0)
         self.bus_count.SetLabel(f"{fin} of {buses}" if buses else "")
-        if self._child is not None:
+        if self._child is not None and not self._child.stopped:
             el = _fmt_secs(now - (self.t_start or now))
             line = self.model.status_line(now)
             self.set_status(f"{el} running -- {line}" if line else f"{el} running -- starting")
