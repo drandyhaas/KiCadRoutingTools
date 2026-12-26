@@ -33,6 +33,7 @@ import eight_ways  # noqa: E402
 import held  # noqa: E402
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
+import one_buses  # noqa: E402
 import part_rows as PT  # noqa: E402
 from lattice_ends import ORTH  # noqa: E402
 
@@ -349,7 +350,7 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False):
             seen, kept = _measure_starts(cap_dir, board, out, ban, far)
             for s_ in sorted(seen):
                 print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(seen[s_][:3])}', flush=True)
-            chosen = min(seen, key=lambda s_: (tuple(seen[s_]), s_))
+            chosen = best_of(seen)
             laid = kept.get(chosen)
             print(f'  the best of {len(seen)} starts, searched {min(STARTS_AT_ONCE, len(seen))} at once: {chosen} '
                   f'({START_NAMES[chosen]})  [{time.time() - t_:.1f} s]', flush=True)
@@ -495,6 +496,26 @@ def may_fork(one_thread):
     return hasattr(os, 'fork') and (sys.platform != 'darwin' or one_thread)
 
 
+def best_of(seen):
+    """the start worth the most of those searched, `seen` {start: its worth}"""
+    return min(seen, key=lambda s_: (tuple(seen[s_]), s_))
+
+
+def batches(seen, again):
+    """[([start], told)] THE STARTS SEARCHED SIDE BY SIDE, a lot at a time once the one before has ended; what came of those is read in `seen` {start: worth}. The first STARTS_AT_ONCE.
+    THE STARTS BEYOND THEM ONLY WHERE NONE OF THOSE LAID EVERYTHING: they take as long again as those took, and over 103 runs of all five the fifth was the best by itself in 14, by half a
+    via a run. And THE BEST ONE ONCE MORE, `told`, where on its field two lanes of two buses cross and neither has room for a dive (`again`: Search.no_room): with that known from its first
+    round on (one_buses.Buses.dives_told); then the next, if that is the best now and has such a crossing too"""
+    for at in range(0, STARTS, STARTS_AT_ONCE):
+        if any(w_[0] == 0 for w_ in seen.values()):
+            break
+        yield list(range(at, min(STARTS, at + STARTS_AT_ONCE))), False
+    done = set()
+    while seen and best_of(seen) in again - done:
+        done.add(best_of(seen))
+        yield [best_of(seen)], True
+
+
 class Forks:
     """THE STARTS SEARCHED FROM ONE READING OF THE BOARD, STARTS_AT_ONCE side by side: the board read, this process goes on as so many copies of itself (go), each with a start of its
     own; each one's console in OUT/starts/<start>.log, its worth and its state, as _measure_starts' processes leave them, beside it. The process itself waits, and has the best one's
@@ -542,12 +563,9 @@ class Forks:
 
     def go(self):
         """the start this copy is to search; None in the process itself, once every copy has ended"""
-        kept, t0 = {}, time.time()
-        for at in range(0, STARTS, STARTS_AT_ONCE):
-            if any(w_[0] == 0 for w_ in self.seen.values()):
-                break                   # (_measure_starts: the starts beyond the first)
-            todo, its = list(range(at, min(STARTS, at + STARTS_AT_ONCE))), {}
-            many = self.at_once(len(todo))
+        kept, again, t0 = {}, set(), time.time()
+        for todo, told in batches(self.seen, again):
+            its, many = {}, self.at_once(len(todo))
             while todo or its:
                 if todo and len(its) < many:
                     _still()
@@ -555,10 +573,10 @@ class Forks:
                     pid = os.fork()
                     if not pid:
                         bus_events.hush()           # (its search has words of its own: search_progress)
-                        log = os.open(os.path.join(self.wd, f'{i}.log'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+                        log = os.open(os.path.join(self.wd, f'{i}.log'), os.O_WRONLY | os.O_CREAT | (os.O_APPEND if told else os.O_TRUNC), 0o644)
                         os.dup2(log, 1)
                         os.dup2(log, 2)
-                        self.mine = i
+                        self.mine, one_buses.Buses.dives_told = i, told
                         return i
                     its[pid] = i
                     continue
@@ -568,21 +586,25 @@ class Forks:
                     start_lost(i, rc, os.path.join(self.wd, f'{i}.log'))
                     continue
                 with open(os.path.join(self.wd, f'{i}.pkl'), 'rb') as f:
-                    self.seen[i], kept[i] = pickle.load(f)
+                    worth, state, no_room = pickle.load(f)
+                if told and worth[0] > self.seen[i][0]:
+                    continue                        # (not all find a way then: it stays as it was)
+                self.seen[i], kept[i] = worth, state
+                again |= {i} if no_room else set()
         if not self.seen:
             raise SystemExit(f'lattice_group: every start ended by an error -- {self.wd}')
         for s_ in sorted(self.seen):
             print(f'  START {s_} ({START_NAMES[s_]}): (what must not be, vias + 2 x dips, crossings) {tuple(self.seen[s_][:3])}', flush=True)
         gc.unfreeze()
-        self.chosen = min(self.seen, key=lambda s_: (tuple(self.seen[s_]), s_))
+        self.chosen = best_of(self.seen)
         self.best = kept[self.chosen]
         print(f'  the best of {len(self.seen)} starts, searched {min(STARTS_AT_ONCE, len(self.seen))} at once: {self.chosen} ({START_NAMES[self.chosen]})  [{time.time() - t0:.1f} s]', flush=True)
         return None
 
-    def done(self, worth, state):
-        """a copy's end"""
+    def done(self, worth, state, no_room=()):
+        """a copy's end; `no_room` Search.no_room's"""
         with open(os.path.join(self.wd, f'{self.mine}.pkl'), 'wb') as f:
-            pickle.dump((list(worth), state), f)
+            pickle.dump((list(worth), state, bool(no_room)), f)
         with open(os.path.join(self.wd, f'{self.mine}.json'), 'w') as f:
             json.dump({str(self.mine): list(worth)}, f)
         sys.stdout.flush()
@@ -608,11 +630,9 @@ def _still():
 
 
 def _measure_starts(cap_dir, board, out, ban, far=()):
-    """({start: its worth (the search's est)}, {start: its state}) of the starts searched, STARTS_AT_ONCE side by side, each in a process of its
+    """({start: its worth (the search's est)}, {start: its state}) of the starts searched (batches), side by side, each in a process of its
     own (lattice_group.py --measure), on the captures and the board as given (`ban`, `far`: _solve's), nothing laid; each one's console in
     OUT/starts/<start>.log, its state (the arrays', the ends at the row parts: _solve's `keep`) in OUT/starts/<start>.pkl, read back here.
-    THE STARTS BEYOND THE FIRST STARTS_AT_ONCE ARE SEARCHED ONLY WHERE NONE OF THOSE LAID EVERYTHING: they run when the others are done, as
-    long again as those took, and over 103 runs of all five the fifth was the best by itself in 14, by half a via a run.
     WHAT STANDS BETWEEN THE PARTS IS THE SAME TO ALL: each works out its share of it, and so does this process after them (lane_ways.pieces, in OUT/starts/ways)"""
     import subprocess
 
@@ -623,16 +643,14 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
     jb = os.path.join(wd, 'ban.json')
     with open(jb, 'w') as f:
         json.dump({'ban': [[*at_, n_] for at_, n_ in sorted(ban.items(), key=lambda t_: (len(t_[0]), t_[0]))], 'far': sorted(far)}, f)
-    seen, kept = {}, {}
-    for at in range(0, STARTS, STARTS_AT_ONCE):
-        if any(w_[0] == 0 for w_ in seen.values()):
-            break
+    seen, kept, again = {}, {}, set()
+    for todo, told in batches(seen, again):
         procs = []
-        for i in range(at, min(STARTS, at + STARTS_AT_ONCE)):
+        for i in todo:
             res = os.path.join(wd, f'{i}.json')
-            log_ = open(os.path.join(wd, f'{i}.log'), 'w')
+            log_ = open(os.path.join(wd, f'{i}.log'), 'a' if told else 'w')
             procs.append((i, subprocess.Popen([sys.executable, '-u', '-X', 'utf8', os.path.abspath(__file__), '--measure', cap_dir,
-                                               board, res, jb, str(i)], stdout=log_, stderr=subprocess.STDOUT), res, log_))
+                                               board, res, jb, str(i), *(['told'] if told else [])], stdout=log_, stderr=subprocess.STDOUT), res, log_))
         for i, p_, res, log_ in procs:
             rc_ = p_.wait()
             log_.close()
@@ -640,11 +658,15 @@ def _measure_starts(cap_dir, board, out, ban, far=()):
                 start_lost(i, rc_, log_.name)
                 continue
             with open(res) as f:
-                seen.update({int(k_): v_ for k_, v_ in json.load(f).items()})
+                its = {int(k_): v_ for k_, v_ in json.load(f).items()}
+            if told and its[i][0] > seen[i][0]:
+                continue                            # (Forks.go: not all find a way then)
+            seen.update(its)
             with open(res[:-len('.json')] + '.pkl', 'rb') as f:
                 k_ = pickle.load(f)
             if k_:
                 kept[k_['start']] = k_['state']
+                again |= {k_['start']} if k_['no_room'] else set()
             if i not in seen:
                 raise SystemExit(f'lattice_group: start {i} was not searched -- {log_.name}')
     if not seen:
@@ -798,7 +820,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
             print(f'  START {start_} ({START_NAMES[start_]}): (what must not be, vias + 2 x dips, crossings) {w_[:3]}'
                   + ('  -- its state as its own process found it, put on the arrays here' if laid is not None or forks is not None and forks.mine is None else ''), flush=True)
             if forks is not None and forks.mine is not None:
-                forks.done(w_, tuple(FL.state(R_) for R_ in Rs_))
+                forks.done(w_, tuple(FL.state(R_) for R_ in Rs_), Rs_[0].no_room)
         except BaseException:
             if forks is None or forks.mine is None:
                 raise
@@ -809,7 +831,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
             best_ = (w_, start_, Rs_, own_)
     if measure_only:
         if keep is not None and best_ is not None:
-            keep.update(start=best_[1], state=tuple(FL.state(R_) for R_ in best_[2]))
+            keep.update(start=best_[1], state=tuple(FL.state(R_) for R_ in best_[2]), no_room=bool(best_[2][0].no_room))
         return seen_
     w_, s_best, Rs_, own_ = best_
     bus_events.doing('the ends laid as the search found them')
@@ -1127,10 +1149,11 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
 
 
 if __name__ == '__main__' and sys.argv[1:2] == ['--measure']:
-    # (a process of starts, _measure_starts: CAP_DIR BOARD RESULT.json BAN.json START,START.. -- under the
+    # (a process of starts, _measure_starts: CAP_DIR BOARD RESULT.json BAN.json START,START.. [told] -- under the
     # group's settings as the step's group_ends sets them before its ends, the starts named searched, their worths
-    # written, and beside them the state of the best of them)
+    # written, and beside them the state of the best of them; `told`: batches')
     cap_dir_, board_, res_, jb_, sts_ = sys.argv[2:7]
+    one_buses.Buses.dives_told = sys.argv[7:8] == ['told']
     import awx_settings
     import group_ends as ge_
     first_ = next(pickle.load(open(os.path.join(cap_dir_, f_), 'rb')) for f_ in sorted(os.listdir(cap_dir_)) if f_.endswith('.ends.pkl'))

@@ -18,7 +18,8 @@ The array in the middle, one connector far to its east, the other close on its w
    placings as there are lanes) alike where that is enough, and where it is not nothing is handed back;
 10. every track of the field, whoever's, runs in one of the eight directions;
 11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
-    one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step;
+    one's state stands on the arrays afterwards, each one's console is its own; the best one is searched once more, by a copy told of it, where two lanes of two buses cross on its field
+    with no room for a dive; a copy that fails is named with its console, and never comes back into the step;
 12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both; the starts one at a time, two or four, end alike to the last place; and
     a copy that writes to a table all of them read ends by an error that says so, with nobody's numbers changed.
 """
@@ -284,8 +285,8 @@ with tempfile.TemporaryDirectory() as td:
                     if forks.mine is not None:
                         print(repr([sorted(R.routes.items()) for R in Rs]))
                         sys.stdout = sys.__stdout__
-                        print(f'start {forks.mine} by a copy', flush=True)
-                        forks.done(w_, tuple(FL.state(R) for R in Rs))
+                        print(f'start {forks.mine} by a copy' + (', told' if SI.OS.Search.dives_told else ''), flush=True)
+                        forks.done(w_, tuple(FL.state(R) for R in Rs), Rs[0].no_room)
                 except BaseException:
                     if forks.mine is not None:
                         traceback.print_exc()
@@ -299,6 +300,14 @@ with tempfile.TemporaryDirectory() as td:
         check('11. ...the best one\'s ways stand on the arrays, exactly', forks.chosen == best and list(w_) == alone[best][0] and repr([sorted(R.routes.items()) for R in Rs]) == alone[best][1], (forks.chosen, best))
         check('11. ...each one\'s console is its own', all(open(os.path.join(td, 'starts', f'{s_}.log')).read().startswith(f'start {s_} by a copy') for s_ in alone),
               {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read()[:80] for s_ in alone})
+        no_room, SI.OS.Search.no_room = SI.OS.Search.no_room, lambda self: [] if its[0].mine != best or self.dives_told else ['one', 'other']
+        with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
+            told = by_copies()[0]
+        SI.OS.Search.no_room = no_room
+        logs = {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read() for s_ in alone}
+        check('11. ...the best one alone is searched once more, told of a crossing with no room for a dive on its field', logs == {
+              s_: f'start {s_} by a copy\n' + f'start {s_} by a copy, told\n' * (s_ == best) for s_ in alone} and {s_: v_ for s_, v_ in told.seen.items() if s_ != best} == {
+              s_: v_[0] for s_, v_ in alone.items() if s_ != best} and told.chosen == LG.best_of(told.seen) and not SI.OS.Search.dives_told, (told.seen, logs))
         # (one at a time, two; then one of the four writes to a table of all)
         their, at_once, run = [], LG.Forks.at_once, SI.OS.Search.run
         for many in (1, 2):

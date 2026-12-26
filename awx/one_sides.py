@@ -614,7 +614,7 @@ def shut_outside(x, S, search, stands, reach=2.0):
     the lanes' ways between the parts and all else that stands, no place for a via within `reach` mm; `stands` (round_room.Beside) the board's. The lanes' route knows nothing of such a ball: it runs its
     lanes either side of the way out and others beneath it"""
     out, (trk, clr, grid, _pitch) = [], planned(x.rules)
-    more, lines = (x.rules['via_size'] - trk) / 2, [(*q, trk, L) for L, (seg, _who, _ks) in search.laid().items() for q in seg.tolist()]
+    more, lines = (x.rules['via_size'] - trk) / 2, [(*q, trk, L) for L, (seg, *_whose) in search.laid().items() for q in seg.tolist()]
     for R in x.Rs:
         s, box = S[R.ref], FL.box_of(R)
         its = [(a, search.way[a.key]) for a in s.agents if a.flat and a.goal is None and search.way.get(a.key) is not None and not (a.tie is not None and a.tie.whole)]
@@ -1525,6 +1525,9 @@ def search_group(xs, told=None, forks=None, brief=False):
         print(f'  ONE SEARCH: let out flat into a pocket between the lanes: {", ".join(nm[a.key] for a in stuck)} -- ' + ('by a via now' if ok_ else 'no other way for them'), flush=True)
         if not ok_:
             break
+    x.A.no_room = search[0].no_room() if search[0].several else []
+    if x.A.no_room:
+        print(f'  ONE SEARCH: {len(x.A.no_room)} lane(s) cross another bus\'s where neither has room for a dive: {", ".join(x.A.no_room[:6])}', flush=True)
     if search[0].boths:
         print(f'  ONE SEARCH: pairs that leave apart: {search[0].told_apart(lambda n: x.pcb.nets[n].name) or "none"}', flush=True)
     x.A.ways = search[0].handed_on()

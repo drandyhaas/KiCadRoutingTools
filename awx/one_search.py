@@ -1867,7 +1867,7 @@ class Search(Parties, Pairs, Buses, Leaving):
                 return names.get(id(o))
         entry = {k: self.track_of(k, w) for k, w in self.way.items() if w is not None and isinstance(self.others.get(k), Pad)}
         out = io.BytesIO()
-        P(out).dump((self.way, entry, self.p, {s.name: (s.Ht, s.Hv) for s in self.sides}))
+        P(out).dump((self.way, entry, self.p, {s.name: (s.Ht, s.Hv) for s in self.sides}, self.dives_told))
         return out.getvalue()
 
     def go_on(self, told, most=None):
@@ -1881,7 +1881,7 @@ class Search(Parties, Pairs, Buses, Leaving):
         class U(pickle.Unpickler):
             def persistent_load(it, o):
                 return sides[o[1]] if o[0] == 'side' else self.gap_of[o[1]].thru[o[2]]
-        way, entry, p, H = U(io.BytesIO(told)).load()
+        way, entry, p, H, self.dives_told = U(io.BytesIO(told)).load()
 
         def may(k, w):
             if w is None:
@@ -1926,6 +1926,16 @@ class Search(Parties, Pairs, Buses, Leaving):
             self.better(only=only)
             self.apart()
         return ok
+
+    def no_room(self):
+        """[lane] WHO CROSSES A LANE OF ANOTHER BUS WHERE NEITHER HAS ROOM FOR A DIVE (one_buses.meet), of a field searched without knowing of it (Buses.dives_told). It is asked of a field
+        that has settled, and the best start is searched once more with that told (lattice_group.batches): told to every search from its first round on, one that ends with no such crossing
+        came out another, the starts lie further apart than what one crossing costs, and a bus was left with ends no plan was found for. Who is in the way laid again round the settled
+        field instead, two of them came out 2 and 20 vias dearer than searched anew"""
+        told, self.dives_told = self.dives_told, True
+        got = sorted(str(k) for k, w in self.way.items() if w is not None and self.bus_of(k) is not None and any(Gap.clash(*two) for two in self.meetings(k, w).values()))
+        self.dives_told = told
+        return got
 
     def lay_again(self, keys):
         """the parties `keys`, whose ways are no longer theirs to have, laid again at the counts the search settled at; False: not all found one, and all is as it was"""

@@ -5,7 +5,8 @@
 
 1. two lanes of two buses whose ways meet run on two layers, though each stands in its bus's order as if the other were not there; two whose ways do not
    meet share a layer, though their places in the two orders would have them cross;
-2. held to one layer, the meeting costs the cheaper of their dives, once in the whole; where neither can dive one is put off for the other;
+2. held to one layer, the meeting costs the cheaper of their dives, once in the whole; where neither can dive one is put off for the other -- and near an end of its own no lane
+   can: the change before the place has no room. A field searched without knowing of that says who crosses so, and stays as it is; one that is told has no such crossing, or not all have a way;
 3. a passage between things that stand is counted for both buses, by its place on the board;
 4. a party on its way to a pad close by, in one bus's order, pays for the lanes of the other whose ways it meets;
 5. a pad's track across a lane's way between the parts, on its layer and of another net: whichever of the two comes puts the other off;
@@ -69,12 +70,12 @@ class Straight:
         return (asks((), at, (L, self.way(L, a, b), own)) if asks else 0.0), (L, False, 0.0, (), at) if at else None
 
 
-def two(b_y, layers=('F', 'B'), only=None, gate=None, dive=(2.0, 1.0, 12.0), short=False, free=True):
-    """a source and two parts to the east of it, the first straight on, the second `b_y` mm above that; lane a (bus 0) leaves high and lane b (bus 1) low,
-    each by its own row and no other: with the second part above the first their ways cross, with it below they do not. `only` {lane: its
+def two(b_y, layers=('F', 'B'), only=None, gate=None, dive=(2.0, 1.0, 12.0), short=False, free=True, apart=5):
+    """a source and two parts to the east of it, the first straight on, the second `b_y` mm above that; lane a (bus 0) leaves high and lane b (bus 1) low, `apart` rows
+    between the two, each by its own row and no other: with the second part above the first their ways cross, with it below they do not. `only` {lane: its
     layers}, `free` False: no place for a change of layer"""
     A, B, C = side('A', layers, 0.0, 0.0), side('B', layers, 12.0, 0.0), side('C', layers, 12.0, b_y)
-    lanes, gaps, rows = [], {}, {'a': (7, 5), 'b': (2, 5)}
+    lanes, gaps, rows = [], {}, {'a': ((9 + apart) // 2, 5), 'b': ((9 - apart) // 2, 5)}
     for bus, (S, key) in enumerate(((B, 'a'), (C, 'b'))):
         d = Straight(A, S, gate)
         run = np.array([[0.05 * float(np.hypot(p[0] - q[0], p[1] - q[1])) for q in d.q] for p in d.p])
@@ -102,12 +103,12 @@ check('1. two whose ways part share the layer they like best, though their place
 
 # ---- 2
 one = {'a': ('F',), 'b': ('F',)}
-Q = two(8.0, only=one)
+Q = two(4.0, only=one, apart=7)
 ok, own = Q.run(), None
 own = Q.own('a') + Q.own('b')
 check('2. held to one layer, with a place for a dive: they meet, at the cheaper of the two dives, once in the whole', ok and on(Q) == {'a': 'F', 'b': 'F'} and abs(Q.total() - own - 2.0) < 1e-9
       and abs(Q.crossed_cost('a') - 2.0) < 1e-9 and Q.in_way('a', Q.way['a']) == set(), (ok, on(Q), Q.total(), own))
-Q = two(8.0, only=one, free=False)
+Q = two(4.0, only=one, free=False, apart=7)
 Q.pen, Q.cu, Q.off_grid = True, {}, {}
 Q.set_('b', Q.ask('b'))
 w = Q.ask('a')
@@ -115,6 +116,35 @@ check('2. ...with none, one must be put off for the other, and it pays that one\
 Q.p['b'] = 7.0
 Q.set_('b', Q.way['b'])
 check('2. ...whatever that is', abs(Q.ask('a')[0] - (Q.alone('a') + 7.0)) < 1e-6, Q.ask('a')[0])
+# (as they come out of the source: 1.5 and 2 mm from their ends there, where the solve between the buses grants neither a change of layer before the place)
+Q = two(8.0, only=one)
+Q.pen, Q.cu, Q.off_grid, Q.dives_told = True, {}, {}, True
+Q.set_('b', Q.ask('b'))
+w = Q.ask('a')
+(L, line), = Q.between('a', w)
+_m, mine, theirs = OB.meet(OB.pieces(line), OB.pieces(Q.between('b', Q.way['b'])[0][1]))
+check('2. ...nor where they meet too near the end of either for the change before it: one is put off', mine.tolist() == theirs.tolist() == [True] and w[5]['dive'] == 2.0 and Q.in_way('a', w) == {'b'},
+      (mine, theirs, Q.in_way('a', w)))
+got = []
+for p in (1.0, 7.0):
+    Q.p['b'] = p
+    Q.set_('b', Q.way['b'])
+    got.append(Q.ask('a')[0] - Q.alone('a'))
+check('2. ...at what that one costs, and never for less than the dive', np.allclose(got, (2.0, 7.0)), got)
+# (a dive cheaper than the other layer: they cross by one where it has room, and where it has none one goes to the other layer, if it can)
+got = []
+for b_y, apart, may in ((4.0, 7, None), (8.0, 5, None), (8.0, 5, one)):
+    Q, T_ = (two(b_y, dive=(0.5, 0.5, 12.0), apart=apart, only=may) for _ in range(2))
+    T_.dives_told = True
+    ok, was = Q.run(), dict(Q.way)
+    got.append((ok, sorted(on(Q).values()), Q.no_room(), all(Q.way[k] is was[k] for k in was), T_.run(), sorted(v for v in on(T_).values() if v), T_.no_room()))
+check('2. a field that has settled says who crosses so, and stands as it did; told of it from the start none does, or not all have a way', got ==
+      [(True, ['F', 'F'], [], True, True, ['F', 'F'], []), (True, ['F', 'F'], ['a', 'b'], True, True, ['B', 'F'], []), (True, ['F', 'F'], ['a', 'b'], True, False, ['F'], [])], got)
+over = [OB.pieces([(x, -5.0), (x, 5.0)]) for x in (5.0, 8.0, 12.0)]
+got = OB.meet(OB.pieces([(0.0, 0.0), (2.0, 0.0), (10.0, 0.0)]), tuple(map(np.concatenate, zip(*over))))
+check('2. ...where one way meets others, and whether too near an end of either, by how far along each it is', [v.tolist() for v in got] == [[0, 1], [False, True], [False, False]], got)
+got = OB.meet(OB.pieces([(0.0, 2.0), (0.0, 4.0), (10.0, 4.0)]), OB.pieces([(0.0, -4.0), (0.0, 8.0)]))
+check('2. ...of two that run a while one on the other, where they part', [v.tolist() for v in got] == [[0], [True], [False]], got)
 
 # ---- 3
 for room, want in ((1.0, {'b'}), (2.0, set())):
@@ -159,7 +189,7 @@ w = (0.0, None, None, None, [(0, c - 2 * A.nj), (0, c - A.nj), (0, c)], (0, e))
 got = []
 for y0, y1 in ((-1.0, 1.0), (1.0, -1.0)):
     run = np.array([[A.xy(c)[0], A.xy(c)[1] + y0, A.xy(c)[0], A.xy(c)[1] + y1]])
-    Q._laid = {'F': (run, np.zeros(1, int), ['b'])}
+    Q._laid = {'F': (run, np.zeros(1, int), ['b'], OB.pieces(run.reshape(-1, 2))[1:])}
     got.append((set(Q.meetings('p', w)), bool(Q.meets_from('p')[e]), set(Q.meetings('p', (*w[:4], [(1, c - A.nj)] + w[4][1:], w[5])))))
 check('4. ...and a lane round the part, along the edge it leaves by, lies across its way out', got == [({'b'}, True, {'b'})] * 2, got)
 Q._laid = None
@@ -259,7 +289,7 @@ def lay(Q):
 
 DEAR = (12.0,) * 3
 got = {}
-for what, kw in (('cross on two layers', {'b_y': 8.0, 'dive': DEAR}), ('cross on one, by a dive', {'b_y': 8.0, 'only': {'a': ('F',), 'b': ('F',)}}), ('part', {'b_y': -8.0, 'dive': DEAR})):
+for what, kw in (('cross on two layers', {'b_y': 8.0, 'dive': DEAR}), ('cross on one, by a dive', {'b_y': 4.0, 'apart': 7, 'only': {'a': ('F',), 'b': ('F',)}}), ('part', {'b_y': -8.0, 'dive': DEAR})):
     Q = two(**kw)
     got[what] = lay(Q), len(set(on(Q).values())), Q.kept_apart(0.2)
 check('7. two of two buses whose ways cross, laid on two layers, are both kept to them', got['cross on two layers'] == (True, 2, {'a', 'b'}), got)

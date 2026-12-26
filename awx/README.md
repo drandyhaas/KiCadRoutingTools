@@ -1334,7 +1334,13 @@ cuts), which the lay after it reads. A group has one round.
   the passages it takes and how many lanes fit them, and whether a change of
   layer has a place (`change_places.py`, the one reading of it for this
   search and for the lanes' solve). Two lanes of two buses cross where their
-  ways meet as drawn (`one_buses.py`).
+  ways meet as drawn (`one_buses.py`), and one dives there only where the
+  place is farther than `whole_joint.STRETCH` from both its ends: the solve
+  between the buses grants it no change of layer nearer. A search does not know
+  of that at first: a field that has settled says who crosses so
+  (`Search.no_room`), and the best start, where it has such a crossing, is
+  searched once more, told of it from its first round on
+  (`lattice_group.batches`). No other start is touched, nor a field without one.
 - **Several buses** (`one_buses.py`). Each bus's own solve chooses its lanes'
   layers again and knows nothing of the others': the lanes whose layers are
   what keeps them off another bus's are held to them (`kept_apart`, the

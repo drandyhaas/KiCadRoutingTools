@@ -22,7 +22,8 @@ searches from every start (_measure_starts) stand in, so only the round loop's o
   5. an island the field cuts counts as a join left to the later steps, two vias a piece, with a lesson or without, where rounds are ranked, and the field gets one brief try
      for it (in as many placings as it has lanes; not settled in so many, it stands as it was, and what else there was to lay it again for is laid on it); one that leaves LOADS
      off its balls (group_ends.island_cuts) counts as a pad walled in, and the field is laid again for it to the end;
-  6. the starts beyond the first four are searched only where none of the four laid everything (_measure_starts, its processes standing in).
+  6. the starts beyond the first four are searched only where none of the four laid everything (_measure_starts, its processes standing in); the best one once more where two lanes
+     of two buses cross on its field and neither has room for a dive, told of it, then the next that is the best now and has such a crossing; nobody else, and nobody twice.
 
     python3 tests/test_622_lattice_round_choice.py
 """
@@ -218,18 +219,21 @@ import pickle  # noqa: E402
 import subprocess  # noqa: E402
 
 
-def starts(worth, dead=()):
+def starts(worth, dead=(), cross=(), told=None):
+    """(who was asked, as asked, whose worth is known, their states, what the best is worth) of starts worth `worth` [start], those of `cross` with such a crossing on their field; `told`
+    {start: what it is worth told of it}"""
     asked = []
 
     class Popen:
         def __init__(self, argv, **_kw):
-            res, start = argv[argv.index('--measure') + 3], int(argv[-1])
-            asked.append(start)
+            res, _ban, start, *known = argv[argv.index('--measure') + 3:]
+            start = int(start)
+            asked.append((start, *known) if known else start)
             self.rc = int(start in dead)
             with open(res, 'w') as f:
-                json.dump({str(start): worth[start]}, f)
+                json.dump({str(start): told[start] if known else worth[start]}, f)
             with open(res[:-4] + 'pkl', 'wb') as f:
-                pickle.dump({'start': start, 'state': f'state {start}'}, f)
+                pickle.dump({'start': start, 'state': ' '.join([f'state {start}', *known]), 'no_room': start in cross and not known}, f)
 
         def wait(self):
             return self.rc
@@ -239,7 +243,7 @@ def starts(worth, dead=()):
             seen, kept = LG._measure_starts('caps', 'board', out, {})
     finally:
         subprocess.Popen = was
-    return asked, sorted(seen), kept
+    return asked, sorted(seen), kept, seen
 
 
 whole, not_ = (0, 50.0, 0, 1.0), (1, 40.0, 0, 1.0)
@@ -255,6 +259,16 @@ try:
 except SystemExit as err:
     said = str(err)
 check('6. ...every one of them: no ends, and it says so', 'every start ended by an error' in str(said), said)
+four = [(0, w_, 0, 1.0) for w_ in (50.0, 40.0, 60.0, 45.0)]
+for what, cross, told_, more, last in (
+        ('the best one has such a crossing: searched once more, told of it, and that is its field', (1, 2), {1: (0, 42.0, 0, 1.0)}, [(1, 'told')], (1, 42.0, 'state 1 told')),
+        ('...dearer then than the next, which has none: that one', (1,), {1: (0, 47.0, 0, 1.0)}, [(1, 'told')], (3, 45.0, 'state 3')),
+        ('...which has one too: searched once more as well', (1, 3), {1: (0, 47.0, 0, 1.0), 3: (0, 46.0, 0, 1.0)}, [(1, 'told'), (3, 'told')], (3, 46.0, 'state 3 told')),
+        ('...not all find a way then: it stays as it was, and is not asked again', (1,), {1: (1, 30.0, 0, 1.0)}, [(1, 'told')], (1, 40.0, 'state 1')),
+        ('another has one, not the best: nobody is asked', (0, 2), {}, [], (1, 40.0, 'state 1'))):
+    asked, _who, kept, seen = starts(four, cross=cross, told=told_)
+    best = LG.best_of(seen)
+    check(f'6. {what}', (asked, (best, seen[best][1], kept[best])) == ([0, 1, 2, 3, *more], last), (asked, seen, kept))
 
 # 6. the balls a lay's lanes shut in have a via of their own on the field that lay had: the search goes on from its best round once no other lesson is left, and a field without them is laid no more
 rc, laid, searches, text = run([field((0, 100.0, 0, 0.0), walls=[pad('P1.1')], full=True), field((0, 90.0, 0, 0.0)), field((0, 95.0, 0, 0.0))], own=['A.7'])
