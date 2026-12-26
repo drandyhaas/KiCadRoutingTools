@@ -1707,7 +1707,8 @@ class QfnLanes:
 
     def read_rail_runs(self, pcb, plane_nets):
         """key -> (net, the pin its way starts from, the pad elsewhere it heads for): each run of a rail's pins side by
-        side along a face -- a supply net with no pour, not the exposed pad's -- one way"""
+        side along a face -- a supply net with no pour, not the exposed pad's -- one way; none for a pin whose way out the
+        board carries already"""
         R, out = self.R, {}
         self._run_pins = {}
         ep_ = R.geo['ep']
@@ -1715,7 +1716,8 @@ class QfnLanes:
             runs_, cur = [], []
             for p in ps:
                 rail = p.net_id and p.net_id in R.supply_nets and p.net_id not in plane_nets \
-                    and not (ep_ is not None and p.net_id == ep_.net_id) and R.way.get(p.pad_number) in ('in', 'out')
+                    and not (ep_ is not None and p.net_id == ep_.net_id) and R.way.get(p.pad_number) in ('in', 'out') \
+                    and p.pad_number not in R.finished
                 if rail and cur and cur[-1].net_id == p.net_id:
                     cur.append(p)
                     continue

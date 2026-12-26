@@ -2268,7 +2268,7 @@ class QfnArray(Array):
         # (...and a pin whose way out the board carries already -- rules 'finished_pins' {part: pins}, qfn_fanout.
         # lattice_method._finished: a bus step's or an earlier step's copper from its pad out past the part's rim or to a
         # via -- has none either, and asks no service: that copper is the board's, every lane kept off it)
-        finished = set((rules.get('finished_pins') or {}).get(ref, ()))
+        self.finished = finished = set((rules.get('finished_pins') or {}).get(ref, ()))
         dived = set((rules.get('dive_pins') or {}).get(ref, ())) | finished
         every = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets
                  and p.pad_number not in dived and lane_dest_pads(pcb, ref, p.net_id)}
