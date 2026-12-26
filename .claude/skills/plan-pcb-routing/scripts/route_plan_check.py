@@ -148,6 +148,18 @@ def is_kept_join(argv):
     return tool_of(argv) == 'check_join.py' and '--keep-staged' in argv
 
 
+def is_finish(argv):
+    """`autoroute.py --finish`: the chain's last steps, the autorouter's own."""
+    return tool_of(argv) == 'autoroute.py' and '--finish' in argv
+
+
+def is_finishing(argv):
+    """The finishing command: `autoroute.py --finish`, or the one of its
+    steps that draws the power tracks wide by itself (`route.py
+    --rails-only`). No rule about route.py steps reads either as one."""
+    return is_finish(argv) or tool_of(argv) == 'route.py' and '--rails-only' in argv
+
+
 def is_check(argv):
     """A read-only grader, by the repo's own convention (`check_*`) -- not
     a kept join, which writes a board."""
@@ -195,7 +207,7 @@ class Plan:
         return [split_env_prefix(argv)[1] for _cwd, argv in self.cmds]
 
     def by_tool(self, *names):
-        return [a for a in self.argvs if tool_of(a) in names]
+        return [a for a in self.argvs if tool_of(a) in names and not is_finishing(a)]
 
     @property
     def mutating(self):
@@ -208,6 +220,14 @@ class Plan:
                     and any('out' in placeholders(t) for t in a)]
         return [a for a in self.argvs if not is_check(a) and boards_in(a)
                 and tool_of(a)]
+
+    @property
+    def laying(self):
+        """`mutating`, but for the shift of the whole board onto the routing
+        grid and back (board_frame.py): it moves what is there and lays
+        nothing, so the board shifted back after the last step is that
+        step's board."""
+        return [a for a in self.mutating if tool_of(a) != 'board_frame.py']
 
 
 def _plan_sizes(p):
@@ -366,8 +386,11 @@ def r_ends_on_route(p):
 
     The one exception: hand joins (`check_join.py --keep-staged`) FOLLOW the
     final route.py, since a route step after a join may rip its net (#1360,
-    #1646). They are the only commands that may come after it."""
-    muts = list(p.mutating)
+    #1646). They and the finishing command (is_finishing,
+    r_finishing_step_is_last) are the only ones that may come after it."""
+    muts = list(p.laying)
+    if muts and is_finishing(muts[-1]):
+        muts.pop()
     if not muts:
         return ['the plan has no board-mutating command at all']
     while muts and is_kept_join(muts[-1]):
@@ -378,11 +401,56 @@ def r_ends_on_route(p):
     last = tool_of(muts[-1])
     if last != 'route.py':
         after = (' (the hand joins after it do not change that)'
-                 if len(muts) < len(p.mutating) else '')
+                 if len(muts) < len(p.laying) else '')
         return [f'the last board-mutating command is {last}, not route.py{after}. '
                 f'Only route.py finalizes planes, so this ships a board whose '
                 f'welds and taps nothing verified. Only a hand join '
                 f'(check_join.py --keep-staged) may follow the final route.py.']
+    return []
+
+
+def r_finishing_step_is_last(p):
+    """The finishing command pours the supplies, draws the power tracks as
+    wide as they fit and pours ground on the finished board. A step after it
+    that lays copper finds less room than it would have had, and may leave a
+    net open for it, so it is the last command that writes a board, hand joins
+    included."""
+    muts = list(p.laying)
+    early = [k for k, a in enumerate(muts, 1) if is_finishing(a) and k < len(muts)]
+    if not early:
+        return []
+    return [f'{tool_of(muts[early[0] - 1])} finishes the board as board-mutating command '
+            f'{early[0]} of {len(muts)}: every command after it lays copper beside power '
+            f'tracks already drawn wide. Run it once, as the last one.']
+
+
+def r_ends_finished(p):
+    """SKILL.md "Finish the board" -- the last command is `autoroute.py
+    --finish --given <the plan's input>`: the steps the autorouter ends every
+    board with (supplies poured, tracks straightened, switch nodes patched,
+    power tracks widened, ground on every layer). A chain without it ships a
+    board the autorouter would not: its supplies in thin tracks, no ground on
+    the outer layers. `--given` is the board the chain started from; another
+    one, an intermediate board above all, has the chain's own tracks taken for
+    the user's, and none is straightened."""
+    if not p.mutating:
+        return []
+    last = (p.laying or p.mutating)[-1]
+    if not is_finish(last):
+        return ['the last board-mutating command is not the finishing one: end the plan with '
+                '`python3 -X utf8 py_router/autoroute.py <the last board> <the finished one> '
+                '--finish --given <the board the plan starts from>`']
+    given, first = (values(last, '--given') or [None])[0], next(iter(boards_in(p.mutating[0])), None)
+    # (the board itself, a copy of it, or it in the frame the plan routes in)
+    same = {os.path.basename(first or '')}
+    for argv in p.mutating:
+        its = [os.path.basename(b) for b in boards_in(argv)]
+        if tool_of(argv) in ('copy_board.py', 'board_frame.py') and len(its) > 1 and its[0] in same:
+            same.add(its[1])
+    if given is None or os.path.basename(given) not in same:
+        return [f'the finishing command takes --given {first or "<the board the plan starts from>"}'
+                + (f', not {given}' if given else '') + ": without it every track of the board is "
+                "taken for the user's own, and none is straightened"]
     return []
 
 
@@ -955,7 +1023,12 @@ def r_fanout_layers_exclude_planes(p):
         the skill's own remedy.
 
     Hence: inner layers only, and only when unpriced.
+
+    After a bus step a price is enough: its lanes cross the planes, so the
+    steps after it may too, at a price (autoroute.py's GROUND_AFTER_BUS_COST).
     """
+    tools = [tool_of(a) for a in p.argvs]
+    bus_at = tools.index('route_bus.py') if 'route_bus.py' in tools else len(tools)
     plane_layers = set()
     for argv in p.by_tool('route_planes.py', 'repair_planes.py'):
         plane_layers |= set(values(argv, '--plane-layers'))
@@ -971,7 +1044,7 @@ def r_fanout_layers_exclude_planes(p):
         if len(costs) == len(layers):
             for name, cost in zip(layers, costs):
                 try:
-                    if float(cost) < 0:
+                    if float(cost) < 0 or float(cost) > 1 and p.argvs.index(argv) > bus_at:
                         forbidden.add(name)
                 except ValueError:
                     pass
@@ -1097,6 +1170,10 @@ RULES = (
      r_last_route_step_runs_its_audits),
     ('R21', 'a board with a bus runs the bus step [needs --board, --bus-step]', 'Step 1a',
      r_buses_routed_by_the_bus_step),
+    ('R22', 'the finishing command is the last that writes a board', 'Finish the board',
+     r_finishing_step_is_last),
+    ('R23', 'the plan ends with the finishing command', 'Finish the board',
+     r_ends_finished),
 )
 
 
@@ -1104,6 +1181,8 @@ RULES = (
 NOT_ASKED_OF_A_CHAIN = {
     'R01': 'not asked of a judging chain: judge_seeds runs every step from '
            'the repo root',
+    'R23': 'not asked of a judging chain: its board is a verdict on a '
+           'placement and never ships',
 }
 
 

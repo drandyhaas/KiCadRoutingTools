@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A run's nets planned together (py_router/plan_together.py, KICAD_PLAN_TOGETHER=1).
+"""A run's nets planned together (py_router/plan_together.py).
 
   python3 tests/test_plan_together.py
 
@@ -13,9 +13,9 @@ with each to one side. A third net, of three pads, lies clear of the walls.
 2. the two nets planned together both pass the corridor, a pitch apart;
 3. the three-pad net's route reaches every pad: two legs, the second from the first;
 4. the crate's search (grid_router.plan_search) and the module's own return the same routes;
-5. route.py with KICAD_PLAN_TOGETHER=1 routes the three nets by the plan, every net joined, and check_drc finds
-   nothing;
-6. ...and with no knob there is no plan;
+5. route.py routes the three nets by the plan, every net joined, and check_drc finds nothing;
+6. ...with KICAD_PLAN_TOGETHER=0 there is no plan, and a run cancelled while its nets are planned stops there, with none;
+   The plan says how far it is: the run's progress_callback is told of its rounds, one rising fraction;
 7. the hooks of a step that runs the plan for its own ends: KICAD_PLAN_ONLY=<file> has the plan's report written
    there and the run ended before it routes anything; KICAD_PLAN_ROUNDS and KICAD_PLAN_MAX_PADS are the plan's rounds
    and the most pads a planned net may have.
@@ -25,7 +25,7 @@ far layer -- the one way out a via in the pad itself, which the router's search 
 
 8. the plan finds that way: the net planned, its via inside its own pad (read "no way", it was left to the search
    after every planned route had taken its ground);
-9. route.py with KICAD_PLAN_TOGETHER=1 routes it by the plan, joined, and check_drc finds nothing;
+9. route.py routes it by the plan, joined, and check_drc finds nothing;
 10. ...and the same pad UNFENCED, its own layer priced above the far one so that a via in the pad is the cheapest way
    down: the plan's via stands beside the pad, not in it -- a via in a pad is one the fab must fill and cap, taken
    only where the pad has no other way out.
@@ -174,6 +174,11 @@ with tempfile.TemporaryDirectory() as td:
           len(legs) == 2 and len(ends) == 2 and ends <= c_pads, f'{len(legs)} leg(s), ending at {sorted(ends)}')
     import grid_router
     own, _r = plan(['A', 'B', 'C'], search='py')
+    told = []
+    plan(['A', 'B', 'C'], progress=lambda i, n, label='': told.append((i / n if n else None, label)))
+    part = [f for f, _l in told if f is not None]
+    check('4. the plan says how far it is, a fraction that never falls', bool(part) and part == sorted(part) and part[-1] <= 1.0
+          and 'Planning the nets together, round 1' in told[0][1], f'{told[:2]} .. {told[-1:]}')
     check('4. the crate\'s search and the module\'s own return the same routes',
           hasattr(grid_router, 'plan_search') and own == both and len(both) == 3,
           'the crate has no plan_search' if not hasattr(grid_router, 'plan_search') else f'{len(both)} net(s)')
@@ -187,7 +192,7 @@ with tempfile.TemporaryDirectory() as td:
                             '--via-drill', '0.3', '--grid-step', str(STEP)], env=e, capture_output=True, text=True)
         return out, r.stdout + r.stderr
 
-    out, log = route('planned', {'KICAD_PLAN_TOGETHER': '1'})
+    out, log = route('planned', {})
     made = os.path.isfile(out)
     joined, drc = [], '(no board)'
     if made:
@@ -201,16 +206,23 @@ with tempfile.TemporaryDirectory() as td:
         d = subprocess.run([sys.executable, tool('check_drc.py'), out, '--clearance', str(CLEAR)],
                            capture_output=True, text=True)
         drc = 'clean' if d.returncode == 0 else (d.stdout + d.stderr)[-400:]
-    check('5. route.py with the knob routes the three nets by the plan, every net joined, check_drc clean',
+    check('5. route.py routes the three nets by the plan, every net joined, check_drc clean',
           made and 'Plan: 3 of 3 net(s)' in log and log.count('Routed by the plan') == 3 and joined == [True] * 3
           and drc == 'clean',
           f'{log.count("Routed by the plan")} by the plan, joined {joined}, check_drc {drc}'
           if made else log[-600:])
-    _out, log = route('plain', {})
-    check('6. with no knob there is no plan', 'Plan:' not in log and 'Routed by the plan' not in log)
+    _out, log = route('plain', {'KICAD_PLAN_TOGETHER': '0'})
+    check('6. switched off there is no plan', 'Plan:' not in log and 'Routed by the plan' not in log)
+    from routing_exceptions import RoutingCancelled
+    asked, ended = [], False
+    try:
+        quiet(pt.plan_run, pcb, cfg, [(n, ids[n]) for n in 'ABC'], cancel_check=lambda: asked.append(1) or len(asked) > 2)
+    except RoutingCancelled:
+        ended = True
+    check('6. ...and a run cancelled while its nets are planned ends there, at the next search, with none',
+          ended and len(asked) == 3 and not getattr(cfg, '_planned_routes', None), f'asked {len(asked)} time(s)')
     rep = os.path.join(td, 'plan.json')
-    out, log = route('only', {'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_ONLY': rep, 'KICAD_PLAN_ROUNDS': '1',
-                              'KICAD_PLAN_MAX_PADS': '2'})
+    out, log = route('only', {'KICAD_PLAN_ONLY': rep, 'KICAD_PLAN_ROUNDS': '1', 'KICAD_PLAN_MAX_PADS': '2'})
     try:
         with open(rep, encoding='utf-8') as f:
             d = json.load(f)

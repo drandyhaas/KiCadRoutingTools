@@ -40,7 +40,8 @@ __all__ = ['merge_summaries', 'merge_route_summaries', 'summary_min',
            'apply_improvement_gate', 'SHIPPED_RULES_RE',
            'sink_summary', 'restamp_shipped_rules',
            'apply_shipped_rules', 'SHIPPED_AUDIT_RE',
-           'DESIGN_RULES_PER_RUN', 'STEP_RULE_KEYS', 'stamp_design_rules']
+           'DESIGN_RULES_PER_RUN', 'STEP_RULE_KEYS', 'stamp_design_rules',
+           'PUT_BACK_RE', 'put_back']
 
 SUMMARY_RE = re.compile(r'JSON_SUMMARY: (\{.*\})')
 # #962: `fab_notes`' ship-time via_in_pad record, printed after the summaries
@@ -61,6 +62,11 @@ SHIPPED_RULES_RE = re.compile(r'JSON_SHIPPED_RULES: (\{.*\})')
 # route.py sets the same keys on the merged `--json-out` document, so a reader
 # of the log alone (merge_route_summaries) must apply them too.
 SHIPPED_AUDIT_RE = re.compile(r'JSON_SHIPPED_AUDIT: (\{.*\})')
+
+
+# The reconciliation laps whose board was put back (reconcile_laps): how many
+# of the summaries printed before this line describe them.
+PUT_BACK_RE = re.compile(r'JSON_LAPS_PUT_BACK: (\{.*\})')
 
 
 def apply_improvement_gate(merged: Optional[Dict], gate: Optional[Dict]):
@@ -122,6 +128,24 @@ def sink_summary(summary: Dict) -> None:
     every run print `JSON_SHIPPED_RULES`."""
     SUMMARY_SINK.append(summary)
     PRINTED_RULES.append(_rules_text(summary))
+
+
+def put_back(kept: int) -> None:
+    """The run went on with the board it had after its first `kept`
+    summaries: the later ones describe laps whose board was put back. They
+    are marked, and printed for `merge_route_summaries` to mark in a log.
+    A marked summary still counts as work done and still names nets to
+    re-grade; nothing else is read off it."""
+    undone = SUMMARY_SINK[kept:]
+    for s in undone:
+        s['put_back'] = True
+    if undone:
+        print('JSON_LAPS_PUT_BACK: ' + json.dumps({'summaries': len(undone)}))
+
+
+def _on_board(summaries: Iterable[Dict]) -> List[Dict]:
+    """The summaries of the passes whose copper is on the board."""
+    return [s for s in summaries if not s.get('put_back')]
 
 
 #: The keys of `design_rules` that come from one run's config, not the ledger
@@ -246,6 +270,7 @@ def merge_summaries(summaries: List[Dict], aborted: bool = False,
       earlier lap left broken outside that retry set is invisible to it --
       which is the hole the re-grade closes. Summing pad counts would
       double-count either way.
+    * A lap whose board was PUT BACK (`put_back`) counts as effort only.
     * EFFORT is SUMMED: both passes are work this run cost the router, and an
       iteration tiebreak should see all of it. Taking effort from the last
       summary would make a badly failing candidate look cheap, since the
@@ -267,10 +292,10 @@ def merge_summaries(summaries: List[Dict], aborted: bool = False,
     """
     if not summaries:
         return None
+    effort = {key: sum(s.get(key, 0) for s in summaries) for key in EFFORT_KEYS}
+    summaries = _on_board(summaries)
     merged = dict(summaries[0] if aborted else summaries[-1])
-
-    for key in EFFORT_KEYS:
-        merged[key] = sum(s.get(key, 0) for s in summaries)
+    merged.update(effort)
 
     # INCOMPLETENESS IS STICKY. `complete: false` marks a run that did not
     # finish, and merging is last-wins for everything not named
@@ -517,6 +542,7 @@ def apply_unregraded_tally(merged: Optional[Dict], summaries: List[Dict]):
     pads still named failed. The failure lists themselves are left as merged.
     Still a claim, not a grade: the step's `deferred_audits` says so.
     """
+    summaries = _on_board(summaries)
     if not merged or len(summaries) < 2:
         return merged
     broken = (set(merged.get('failed_single') or [])
@@ -631,6 +657,7 @@ def regrade_record(summaries: List[Dict], grades: Dict[str, Dict],
     broken net exactly once. The pad tallies cover every graded multipoint
     net, connected ones included, so they are a whole-run denominator.
     """
+    summaries = _on_board(summaries)
     last: Dict[str, str] = {}
     for s in summaries:
         last.update(_classify(s))
@@ -772,6 +799,10 @@ def merge_route_summaries(log: str) -> Optional[Dict]:
     if not raw:
         return None
     summaries = [json.loads(s) for s in raw]
+    for m in PUT_BACK_RE.finditer(log):
+        at = len(SUMMARY_RE.findall(log[:m.start()]))
+        for s in summaries[at - json.loads(m.group(1))['summaries']:at]:
+            s['put_back'] = True
     aborted = log.rfind(RECONCILE_ABORTED) > log.rfind(raw[-1])
     # #1069: the re-grade belongs to this run only if it follows the run's
     # last summary; one printed before it describes an earlier run.

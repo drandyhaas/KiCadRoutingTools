@@ -4,9 +4,9 @@
 
   python3 tests/test_boxed_way_among_plan.py
 
-The run lays the plan's routes before it searches, and no lap rips one. So a way a net has on the board alone is no
-way at its turn when a planned route stands on it, and asked before the plan's routes are on the board, such a net
-was left to the search and shipped open.
+The run lays the plan's routes before it searches, and no lap rips one. A net the plan left was put off by the plan itself,
+so none of the plan's routes moves for it here: a way it has among them is taken, and one it has only without them is left
+to the exchange after the run's loop (plan_gives_way), which is taken whole or not at all.
 
 The board, one copper layer, 20 x 10 mm: a foreign wall crosses it at x = 10, edge to edge, with one gap a single track
 passes. Net A has a pad each side of the wall, its straight way through the gap. Net B's two pads stand 1 mm apart
@@ -14,15 +14,12 @@ west of the wall; its planned route (`keep`) runs from one round a loop whose fa
 closer to the wall than any track and its clearance fit, and back to the other: with it standing A has no way at
 any grid or size, and B has a straight way of its own. Net C has two pads in the open.
 
-1. A is joined first, at the run's own grid: its way exists only without B's planned route;
-2. ...B's planned route gives way to it, and B is joined here by a way of its own;
+1. A, whose way exists only without B's planned route, is not joined here;
+2. ...and B's planned route stands: no result here is for a planned net;
 3. C, with a way among the plan's routes, has it kept: joined here, at the run's own grid;
-4. the board laid as the run lays it (the results, and the planned routes that did not give way) joins A, B and C,
-   and no net's copper there stands within the clearance of another's;
+4. the board laid as the run lays it (the plan's routes and the results) joins B and C, and no net's copper there stands
+   within the clearance of another's;
 5. route_boxed_first leaves the board as it found it.
-
-Checks 1 to 4 fail on a tree that asks for the way before the plan's routes are on the board and leaves a net that
-has one there to the search; 5 is a control.
 """
 import contextlib
 import io
@@ -91,7 +88,7 @@ config = cfg()
 before = (sorted(id(s) for s in pcb.segments), sorted(id(v) for v in pcb.vias))
 buf = io.StringIO()
 with contextlib.redirect_stdout(buf):
-    first, gave = net_rescue.route_boxed_first(pcb, config, [A, C], keep=planned)
+    first = net_rescue.route_boxed_first(pcb, config, [A, C], keep=planned)
 log = buf.getvalue()
 after = (sorted(id(s) for s in pcb.segments), sorted(id(v) for v in pcb.vias))
 
@@ -103,16 +100,12 @@ def grid_of(name):
     return float(m.group(1)) if m else None
 
 
-check('1. A is joined first, at the run\'s own grid: its way exists only without B\'s planned route',
-      A in first and grid_of('A') == STEP,
-      f'results for {sorted(first)}; ' + next((ln.strip() for ln in log.splitlines() if 'Routed first' in ln
-                                              and ': A (' in ln), '(A not routed first)'))
-check('2. ...B\'s planned route gives way to it, and B is joined here by a way of its own',
-      B in gave and B in first, f'gave {sorted(gave)}, results for {sorted(first)}')
+check('1. A, with a way only where B\'s planned route runs, is not joined here', A not in first and 'open: A' in log,
+      f'results for {sorted(first)}')
+check('2. ...and B\'s planned route stands', B not in first and set(first) <= {A, C}, f'results for {sorted(first)}')
 check('3. C, with a way among the plan\'s routes, has it kept: joined here, at the run\'s own grid',
       C in first and grid_of('C') == STEP, f'results for {sorted(first)}')
-laid = {n: r for n, r in planned.items() if n not in gave}
-laid.update(first)
+laid = {**planned, **first}
 for r in laid.values():
     pcb.segments.extend(r['new_segments'])
     pcb.vias.extend(r.get('new_vias') or ())
@@ -120,8 +113,8 @@ pcb._copper_epoch = getattr(pcb, '_copper_epoch', 0) + 1
 parts = {n: net_rescue._net_component_info(pcb, n)[0] for n in (A, B, C)}
 foes = {n: sorted(conflict_owner_ids(pcb, config, {n}, r['new_segments'], r.get('new_vias') or ()))
         for n, r in laid.items()}
-check('4. the board laid as the run lays it joins A, B and C, and no net\'s copper stands within another\'s clearance',
-      all(v == 1 for v in parts.values()) and not any(foes.values()), f'parts {parts}, conflicts {foes}')
+check('4. the board laid as the run lays it joins B and C, and no net\'s copper stands within another\'s clearance',
+      parts[B] == parts[C] == 1 and not any(foes.values()), f'parts {parts}, conflicts {foes}')
 check('5. route_boxed_first leaves the board as it found it', before == after,
       f'{len(before[0])} -> {len(after[0])} tracks, {len(before[1])} -> {len(after[1])} vias')
 if BAD:

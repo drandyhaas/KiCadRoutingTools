@@ -2,9 +2,6 @@
 """synth_handoff.py -- the whole route's trunk-to-ring HANDOFF on generated cases, in every situation (#622).
 
   python3 synth_handoff.py [--only TAG,..] [--jobs N] [--outdir DIR] [--list]
-  python3 synth_handoff.py --modal APP [--keep-app] ...   (each case in its own container, the app stopped at the end;
-                                                           APP deployed first: modal deploy --name APP awx/modal_whole.py)
-  python3 synth_handoff.py --collect --outdir DIR          (a --modal run whose client went away)
 
 Each case is a synth_bus.py bus whose destination takes some of its lanes on its north and/or south face (--ring-n /
 --ring-s), so the whole route hands them from its trunk to a ring round the destination's corner; with 0402s at that
@@ -14,11 +11,13 @@ stacked, on F or on B, either way round; the facing column's lanes packed agains
 (--dst-dy); the lanes in order or crossing; a pair among them. And the obstacles round them (--part): a passive whose
 two pads a lane must pass between, a row of them a lane's gap apart (and one with no gap), a passive square in front
 of a berth's or a tooth's stub, PTH header rows across the channel, in the ring's path and in front of the facing
-column, mounting holes, rows of via-sized barrels, and all of it at once. make_bench.py prepares it and whole_route.py routes it
-(BASE = the bench, DEST = SD1), and each case is graded on the route -- connected, DRC, open nets, vias, from the
-route's own WHOLE line -- and on the handoff itself, read off the round that laid the result (its last geometry):
+column, mounting holes, rows of via-sized barrels, and all of it at once. The bus step routes it
+(synth_bus.step: route_bus.py on the board, its ends found with it), and each case is graded on the board it hands on --
+open nets, DRC, walled balls, vias -- and on the handoff itself, read off the round that laid the result (its last
+geometry):
 
-  rings  the classes the solve saw; a case with no ring lane tests nothing here, and FAILS
+  rings  the classes the solve saw; the step finds its own ends, and a case it gives no ring lane (NO RING) is graded on
+         the route alone
   gap    the largest jump between two consecutive pieces of any lane: 0 when every join is drawn
   turn   the sharpest turn of any lane, in degrees: a lane stepping past a corner and back turns near 180 (a lane
          turns 90 into a berth's stub)
@@ -26,8 +25,7 @@ route's own WHOLE line -- and on the handoff itself, read off the round that lai
   static what it paid keeping lanes off parts (reported, not graded: a part a lane cannot be kept off goes back to
          the solve as a cut)
 
-A case PASSES when it is connected, DRC-clean, has no open net, has ring lanes, gap 0, turn under 135 and nothing
-paid on the hold. The table goes to OUTDIR/handoff.tsv (default tmp/synth_handoff); each case's files to OUTDIR/TAG.
+A case PASSES when it is connected, DRC-clean, has no open net, gap 0, turn under 135 and nothing paid on the hold. The table goes to OUTDIR/handoff.tsv (default tmp/synth_handoff); each case's files to OUTDIR/TAG.
 """
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # #937: a research tool (awx), catalogued, shown at no door
 
@@ -126,8 +124,8 @@ CASES = [
 # berths 0.425 mm west of its facing column (dw: U west), SYN04's on V 2.0, SYN06's on 3.6; its south face's berths
 # 0.425 mm down from it (ds: U east of its west end, V down from its face), on the columns at U 1.6, 2.4, 3.2. A
 # 0402 lengthwise (h) reaches 0.75 mm either side of its middle, across (v) 0.32; so lengthwise on a row its near
-# pad stands G = U - 1.175 past a tooth's or a berth's exit (a case's _gNN: G in hundredths of a mm). G measures the case against the ends model's own front
-# (whole_ends.exit_front: the run out of an exit, 1.2 mm, a via's room 0.33 mm off copper): G < 0 the stub's own
+# pad stands G = U - 1.175 past a tooth's or a berth's exit (a case's _gNN: G in hundredths of a mm). G measures the case against an exit's front
+# (end_front.front: the run out of an exit, 1.2 mm, a via's room 0.33 mm off copper): G < 0 the stub's own
 # room taken, 0.1 none for a via, 0.35 room for just one at the exit, 0.6 and 1.0 more, 1.25 just in its reach and
 # 1.4 just out, 2.5 far
 def _g(tag, side, gs, v, more=()):
@@ -200,7 +198,7 @@ WALLS = (
 )
 CASES += WALLS
 
-# WALLS IN THE CHANNEL, past the ends model's reach (the channel runs x 1.2 .. 13.2, the board y -11.2 .. 11.2, the arrays
+# WALLS IN THE CHANNEL, past the reach of an exit's front (the channel runs x 1.2 .. 13.2, the board y -11.2 .. 11.2, the arrays
 # y -5.2 .. 5.2): the same row 2.5 mm past the teeth, mid-channel, nearly the board's height (no way round its ends), on
 # B, one on F and one on B further on (two changes a lane), 2.5 mm short of the berths, off the bus's middle, a
 # stitching row of vias (no layer answers it: round its ends), turned 45 degrees
@@ -241,30 +239,25 @@ def handoff_marks(geo):
     return gap, turn
 
 
-def one(tag, K, args, outdir, timeout, copper=2, fanout_layers=None):
+def one(tag, K, args, outdir, timeout, copper=2):
+    import synth_bus as sb
     d = os.path.join(outdir, tag)
     args = list(args) + (['--copper', str(copper)] if copper != 2 else [])
     os.makedirs(d, exist_ok=True)
-    raw, bench = os.path.join(d, 'raw.kicad_pcb'), os.path.join(d, 'bench.kicad_pcb')
+    raw = os.path.join(d, 'raw.kicad_pcb')
     row = {'tag': tag, 'k': K, 'args': ' '.join(args)}
     if run([PY, 'synth_bus.py', raw, '--k', str(K)] + args, os.path.join(d, 'gen.log')):
         return dict(row, verdict='GEN FAILED')
-    if run([PY, 'make_bench.py', raw, 'SU1', 'SD1', bench] + (['--fanout-layers', fanout_layers] if fanout_layers else []),
-           os.path.join(d, 'bench.log')) or not os.path.isfile(bench):
-        return dict(row, verdict='BENCH FAILED')
     t0 = time.time()
-    rc = run([PY, 'whole_route.py', str(K), os.path.join(d, 'run')], os.path.join(d, 'run.log'),
-             env=dict(os.environ, BASE=bench, DEST='SD1'), timeout=timeout)
+    rc, got, run_dir = sb.step(raw, d, timeout=timeout)
     row['secs'] = round(time.time() - t0)
-    whole = [ln for ln in open(os.path.join(d, 'run.log')) if ln.startswith('WHOLE')]
-    if not whole:
-        return dict(row, verdict=f'NO RESULT (rc {rc})')
-    w = dict(re.findall(r'(\w+)=(\S+)', whole[-1]))
-    row.update({k: w.get(k) for k in ('round', 'lanes', 'vias', 'connected', 'drc', 'open')})
-    cl = [ln for ln in open(os.path.join(d, 'run', 'r1', 'solve.log')) if ln.startswith('classes:')] \
-        if os.path.isfile(os.path.join(d, 'run', 'r1', 'solve.log')) else []
+    if got is None:
+        return dict(row, verdict=f'NO RESULT (exit {rc})')
+    row.update(got)
+    slog = os.path.join(run_dir, 'r1', 'solve.log')
+    cl = [ln for ln in open(slog) if ln.startswith('classes:')] if os.path.isfile(slog) else []
     row['rings'] = re.sub(r'\s+', '', cl[0].split('}')[0].split(':', 1)[1] + '}') if cl else '?'
-    gs = sorted(glob.glob(os.path.join(d, 'run', f'r{w.get("round", 1)}', 'loop', 'g*.json')),
+    gs = sorted(glob.glob(os.path.join(run_dir, f'r{got["round"]}', 'loop', 'g*.json')),
                 key=lambda p: int(re.sub(r'\D', '', os.path.basename(p)) or 0))
     if gs:
         gap, turn = handoff_marks(json.load(open(gs[-1])))
@@ -273,63 +266,13 @@ def one(tag, K, args, outdir, timeout, copper=2, fanout_layers=None):
         st = re.search(r'PAID static (\d+)', paid)
         row.update(gap=round(gap, 3), turn=round(turn, 1), hold=int(m.group(1)) if m else 0,
                    static=int(st.group(1)) if st else 0)
-    ok = (w.get('connected') == '1' and w.get('drc') == '0' and w.get('open') == '0' and ("'S'" in row['rings']
-          or "'N'" in row['rings']) and row.get('gap', 1) < 1e-6 and row.get('turn', 180) < 135 and row.get('hold', 1) == 0)
-    return dict(row, verdict='PASS' if ok else 'FAIL')
+    ringed = "'S'" in row['rings'] or "'N'" in row['rings']
+    ok = (not (got['open'] or got['drc'] or got['walled']) and row.get('gap', 1) < 1e-6 and row.get('turn', 180) < 135 and row.get('hold', 1) == 0)
+    return dict(row, verdict='FAIL' if not ok else 'PASS' if ringed else 'NO RING')
 
 
-COLS = ('tag', 'k', 'verdict', 'rings', 'round', 'lanes', 'vias', 'connected', 'drc', 'open', 'gap', 'turn', 'hold',
+COLS = ('tag', 'k', 'verdict', 'rings', 'round', 'vias', 'copper', 'drc', 'open', 'walled', 'gap', 'turn', 'hold',
         'static', 'secs', 'args')
-
-
-def modal_rows(a, cases):
-    """--modal: each case spawned on the deployed app's run_synth (modal_whole.py), the call ids kept in
-    OUTDIR/calls.json, every case's files unpacked into OUTDIR/TAG as it finishes; --collect: the same from the kept
-    calls. The rows once every case is in -- and then the app stopped, its work done (--keep-app keeps it) -- else None
-    (the rest still running: --collect again)"""
-    import io
-    import tarfile
-    import modal
-    cf = os.path.join(a.outdir, 'calls.json')
-    if a.modal:
-        fn = modal.Function.from_name(a.modal, 'run_synth')
-        calls = {tag: fn.spawn(tag).object_id for tag, _K, _args in cases}
-        with open(cf, 'w') as fh_w_:
-            json.dump({'app': a.modal, 'calls': calls}, fh_w_, indent=1)
-        print(f'{len(calls)} cases spawned on {a.modal}; calls in {cf}', flush=True)
-    kept = json.load(open(cf))
-    calls, app = (kept['calls'], kept.get('app')) if 'calls' in kept else (kept, None)
-    rows, wait = {}, time.time()
-    while True:
-        for tag, cid in calls.items():
-            if tag in rows:
-                continue
-            try:
-                res = modal.FunctionCall.from_id(cid).get(timeout=0)
-            except TimeoutError:
-                continue
-            with tarfile.open(fileobj=io.BytesIO(res['tgz']), mode='r:gz') as t:
-                t.extractall(a.outdir, filter='data')
-            with open(os.path.join(a.outdir, f'{tag}.modal.log'), 'w') as fh_w_:
-                fh_w_.write(res['log'])
-            r = res['row'] or {'tag': tag, 'verdict': f'NO ROW (rc {res["rc"]})'}
-            rows[tag] = r
-            print('  '.join(f'{c}={r.get(c)}' for c in COLS if c != 'args'), flush=True)
-        if len(rows) == len(calls):
-            if app and not a.keep_app:
-                r = subprocess.run([sys.executable, '-m', 'modal', 'app', 'stop', '-y', app], capture_output=True,
-                                   text=True)
-                print(f'every case in: app {app} ' + ('stopped' if r.returncode == 0 else
-                                                      f'NOT stopped (rc {r.returncode}): {r.stderr.strip()[-200:]}'),
-                      flush=True)
-            return list(rows.values())
-        if a.collect and not a.modal:
-            print(f'{len(rows)}/{len(calls)} in; the rest still running -- --collect again')
-            return None
-        if time.time() - wait > a.timeout * 3:
-            print(f'{len(rows)}/{len(calls)} in after {round(time.time() - wait)} s; --collect later')
-            return None
-        time.sleep(15)
 
 
 def main(argv=None):
@@ -339,17 +282,8 @@ def main(argv=None):
     ap.add_argument('--outdir', default=os.path.join(HERE, 'tmp', 'synth_handoff'))
     ap.add_argument('--timeout', type=int, default=1800, help='each whole route, s')
     ap.add_argument('--list', action='store_true', help='print the cases and stop')
-    ap.add_argument('--fanout-layers', help='the bench\'s source fanout layers (make_bench --fanout-layers; default '
-                    'the routing layers)')
     ap.add_argument('--copper', type=int, default=2, choices=(2, 4), help='each board\'s copper layers (synth_bus '
                     '--copper): 4 for the routing layers ROUTE_LAYERS names from the environment, as F.Cu,B.Cu,In2.Cu')
-    ap.add_argument('--modal', metavar='APP', help='run each case in its own container on Modal (up to 50 at once), '
-                    'on the app deployed from this tree (modal deploy --name APP awx/modal_whole.py); the calls are '
-                    'kept in OUTDIR/calls.json')
-    ap.add_argument('--collect', action='store_true', help='gather a --modal run from OUTDIR/calls.json (its client '
-                    'gone): every finished case, the table once all are in')
-    ap.add_argument('--keep-app', action='store_true', help='--modal / --collect: leave the app deployed once every '
-                    'case is in (it is stopped by default)')
     a = ap.parse_args(argv)
     cases = [c for c in CASES if not a.only or c[0] in a.only.split(',')]
     if a.list:
@@ -357,30 +291,22 @@ def main(argv=None):
             print(f'{tag:10s} K={K:2d} {" ".join(args)}')
         return 0
     os.makedirs(a.outdir, exist_ok=True)
-    if (a.copper != 2 or a.fanout_layers) and (a.modal or a.collect):
-        raise SystemExit('synth_handoff: --copper runs here only (the Modal app builds its boards with two)')
-    if a.modal or a.collect:
-        rows = modal_rows(a, cases)
-        if rows is None:
-            return 2
-    else:
-        rows = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as ex:
-            futs = {ex.submit(one, tag, K, args, os.path.abspath(a.outdir), a.timeout, a.copper,
-                                a.fanout_layers): tag for tag, K, args in cases}
-            for f in concurrent.futures.as_completed(futs):
-                r = f.result()
-                rows.append(r)
-                print('  '.join(f'{c}={r.get(c)}' for c in COLS if c != 'args'), flush=True)
+    rows = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as ex:
+        futs = {ex.submit(one, tag, K, args, os.path.abspath(a.outdir), a.timeout, a.copper): tag for tag, K, args in cases}
+        for f in concurrent.futures.as_completed(futs):
+            r = f.result()
+            rows.append(r)
+            print('  '.join(f'{c}={r.get(c)}' for c in COLS if c != 'args'), flush=True)
     order = {c[0]: i for i, c in enumerate(CASES)}
     rows.sort(key=lambda r: order[r['tag']])
     with open(os.path.join(a.outdir, 'handoff.tsv'), 'w') as fh:
         fh.write('\t'.join(COLS) + '\n')
         for r in rows:
             fh.write('\t'.join(str(r.get(c, '')) for c in COLS) + '\n')
-    n_pass = sum(r['verdict'] == 'PASS' for r in rows)
-    print(f'\n{n_pass}/{len(rows)} PASS -- {os.path.join(a.outdir, "handoff.tsv")}')
-    return 0 if n_pass == len(rows) else 1
+    n_ = {v: sum(r['verdict'] == v for r in rows) for v in ('PASS', 'NO RING')}
+    print(f'\n{n_["PASS"] + n_["NO RING"]}/{len(rows)} clean, {n_["PASS"]} of them with ring lanes -- {os.path.join(a.outdir, "handoff.tsv")}')
+    return 0 if sum(n_.values()) == len(rows) else 1
 
 
 if __name__ == '__main__':

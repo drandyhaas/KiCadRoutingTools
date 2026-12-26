@@ -456,9 +456,10 @@ def off_centre_via_ends(segments, vias, copper_layers=None):
     at the via pad and measures it to the centre, so the routed copper and
     KiCad's length disagree there (#1583).
 
-    An end that a segment on its layer carries on to the via's centre (a
-    via-centre bridge, `close_soft_joints`) is not off-centre: the copper
-    reaches the centre, which is where KiCad measures it to.
+    An end that the tracks on its layer carry on to the via's centre inside
+    the via's own copper (a via-centre bridge, `close_soft_joints`, one piece
+    or the two of an elbow) is not off-centre: the copper reaches the centre,
+    which is where KiCad measures it to.
 
     Graphic (footprint / board art) copper and net 0 are skipped."""
     from collections import defaultdict
@@ -476,6 +477,22 @@ def off_centre_via_ends(segments, vias, copper_layers=None):
         grid[(v.net_id, math.floor(v.x / cell), math.floor(v.y / cell))].append(v)
     spans = {}
     out = []
+
+    def carried(s, x, y, v, r):
+        """whether tracks go on from (x, y) to the centre of v, no vertex of theirs outside it"""
+        todo, seen = [(x, y)], set()
+        while todo:
+            key = (s.net_id, s.layer, *(round(q, 4) for q in todo.pop()))
+            if key in seen:
+                continue
+            seen.add(key)
+            for fx, fy in at_vertex[key]:
+                d = math.hypot(fx - v.x, fy - v.y)
+                if d <= VIA_CENTRE_TOL:
+                    return True
+                if d <= r + 1e-9:
+                    todo.append((fx, fy))
+        return False
     for s in segments:
         if not s.net_id or getattr(s, 'graphic', False):
             continue
@@ -489,8 +506,7 @@ def off_centre_via_ends(segments, vias, copper_layers=None):
                 d = math.hypot(x - v.x, y - v.y)
                 if not (VIA_CENTRE_TOL < d <= r + 1e-9):
                     continue
-                if any(math.hypot(fx - v.x, fy - v.y) <= VIA_CENTRE_TOL for fx, fy in
-                       at_vertex[(s.net_id, s.layer, round(x, 4), round(y, 4))]):
+                if carried(s, x, y, v, r):
                     continue
                 span = spans.get(id(v))
                 if span is None:
@@ -1415,8 +1431,13 @@ def get_net_endpoints_anchor_split(pcb_data: PCBData, net_id: int,
 
     island_points: when the caller knows the actual copper PARTITION (the
     rescue's union-find components), pass the island side's points as a set
-    of (round(x,3), round(y,3)) -- assignment is then by MEMBERSHIP, never
-    proximity: island copper -> side B, everything else -> side A. Without
+    of (round(x,3), round(y,3), layer name) -- None for copper on every
+    layer -- assignment is then by MEMBERSHIP, never
+    proximity: island copper -> side B, everything else -> side A. The layer
+    tells a pad on the top from the net's own track that ends under it on
+    the back: by x and y alone that track's end stood on the pad's side, and
+    the search arrived on the copper it had left. (A point without a layer,
+    (x, y), stands for every one.) Without
     it, proximity mis-assigns whenever the gap is short and trunk copper
     passes nearer anchor B than the island does (dilemma M_COL4_L: a
     2.48mm gap put trunk cells on BOTH sides, the route joined
@@ -1434,7 +1455,9 @@ def get_net_endpoints_anchor_split(pcb_data: PCBData, net_id: int,
 
     def _add(x, y, layer_idx, gx, gy):
         if island_points is not None:
-            on_island = (round(x, 3), round(y, 3)) in island_points
+            at = (round(x, 3), round(y, 3))
+            on_island = any(k in island_points for k in
+                            (at, at + (None,), at + (config.layers[layer_idx],)))
             (side_b if on_island else side_a).append((gx, gy, layer_idx, x, y))
             return
         da = (x - ax) ** 2 + (y - ay) ** 2

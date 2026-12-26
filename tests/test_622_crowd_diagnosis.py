@@ -4,18 +4,17 @@ diagnosis).
 
   python3 tests/test_622_crowd_diagnosis.py
 
-The zynq LVDS bus on four layers: rounds 1 and 3 of the whole route had no plan from the solve, and the round's
-feedback named the lanes the ENDS MODEL names (its nets over two vias, its loaded or most crossed lanes) -- five
-lanes in round 1, one in round 3, none of them the trouble. Switched off lane by lane, the solve's crossing room (each
-lane's crossings spaced along it per layer, and the stack of crossers at one point) had to give on TX_D4 and DATA_CLK
-in round 1 and on DATA_CLK alone in round 3 -- two pairs ending on the destination's facing face, every crossing of
-theirs in the few millimetres between the arrays. The diagnosis solves the model again with that room -- and the
-layers the lane's crossings and ends need -- free to break lane by lane, the fewest lanes there can be, and names them
-(OUT.crowded.json; whole_route says them in the round's log, and a round with no plan names them to the next round's
-fanout).
+The zynq LVDS bus on four layers: rounds 1 and 3 of the whole route had no plan from the solve. Switched off lane by
+lane, the solve's crossing room (each lane's crossings spaced along it per layer, and the stack of crossers at one
+point) had to give on TX_D4 and DATA_CLK in round 1 and on DATA_CLK alone in round 3 -- two pairs ending on the
+destination's facing face, every crossing of theirs in the few millimetres between the arrays. The diagnosis solves
+the model again with that room -- and the layers the lane's crossings and ends need -- free to break lane by lane, the
+fewest lanes there can be, and names them (OUT.crowded.json; whole_route says them in the round's log, and a round
+with no plan leaves them out first in its last resort).
 
-On a generated four-copper bus (16 lanes, shuffled, a 2.0 mm channel), its round-1 bench laid by one round of the
-whole route, this pins:
+On a generated four-copper bus (16 lanes, shuffled, a 2.0 mm channel: synth_bus --k 16 --gap 2.0 --pattern shuffle
+--seed 1 --copper 4) with ends that leave its crossings little room (recorded: tests/fixtures/crowded_ends; the ends the
+bus step finds for that bus leave a plan whatever its crossings' spacing), this pins:
 
 1. as generated the solve has a plan, and the diagnosis on that model names no lane;
 2. with a mover's crossings spaced as a stayer's (whole_solve.K_SWEEP 0) the solve finds no plan at all, and the
@@ -30,6 +29,7 @@ whole route, this pins:
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,6 +42,10 @@ except ImportError as exc:
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AWX = os.path.join(ROOT, 'awx')
+FIXTURE = os.path.join(ROOT, 'tests', 'fixtures', 'crowded_ends')
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+from run_utils import evidence  # noqa: E402
+
 LAYERS = 'F.Cu,B.Cu,In1.Cu,In2.Cu'
 
 if os.environ.get('_CROWD_CHILD'):
@@ -77,22 +81,11 @@ if os.environ.get('_CROWD_CHILD'):
     sys.exit(0)
 
 
-class _Kept:
-    def __init__(self, d):
-        self.d = d
-
-    def __enter__(self):
-        return self.d
-
-    def __exit__(self, *a):
-        return False
-
-
 def env_of(**more):
     e = dict(os.environ)
     for k in ('_CROWD_CHILD', '_CROWD_K_SWEEP', 'SOLVE_CROWD', 'SOLVE_UNPROVED'):
         e.pop(k, None)
-    e.update(ROUTE_LAYERS=LAYERS, DEST='SD1', OMP_NUM_THREADS='1', BRAID_EXACT_PAGES='0')
+    e.update(ROUTE_LAYERS=LAYERS, DEST='SD1', OMP_NUM_THREADS='1')
     e.update(more)
     return e
 
@@ -113,33 +106,12 @@ def main():
     print('the whole solve\'s CROWD diagnosis')
     print('=' * 60)
     fails = []
-    keep = os.environ.get('CROWD_TEST_DIR')              # (a directory to work in and keep, to look at afterwards)
-    if keep:
-        os.makedirs(keep, exist_ok=True)
-    with (tempfile.TemporaryDirectory() if not keep else _Kept(keep)) as td:
-        raw, bench0 = os.path.join(td, 'raw.kicad_pcb'), os.path.join(td, 'bench.kicad_pcb')
-        # (the bench and its round as a shell makes them, four routing layers throughout: whole_route sets its own
-        # stage policy as it starts its stages)
-        e = {k: v for k, v in os.environ.items() if not k.startswith('_CROWD')}
-        # (the source's menu the bench crowds under: no climbs, no inner runs -- with the step's own, six-pitch climbs
-        # on the inner layers, the ends find this bench room, and the check has nothing to diagnose)
-        e.update(ROUTE_LAYERS=LAYERS, SRC_CLIMB='0', SRC_RUN_INNER='0', DST_ALONG='0')
-        # (the channel 2.0 mm: at 2.5 the ends the whole route chooses for this bench leave a plan even with movers
-        # spaced as stayers -- 27 crossings and two changes -- and the diagnosis below had nothing to name)
-        for cmd in (['synth_bus.py', raw, '--k', '16', '--gap', '2.0', '--pattern', 'shuffle', '--seed', '1',
-                     '--copper', '4'], ['make_bench.py', raw, 'SU1', 'SD1', bench0]):
-            r = subprocess.run([sys.executable] + cmd, cwd=AWX, capture_output=True, text=True, timeout=600, env=e)
-            if r.returncode != 0:
-                raise SystemExit(f'BROKEN TEST: {cmd[0]} failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
-        run = os.path.join(td, 'run')
-        r = subprocess.run([sys.executable, 'whole_route.py', '16', run, '1'], cwd=AWX, capture_output=True,
-                           text=True, timeout=1800, env=dict(e, BASE=bench0, DEST='SD1'))
-        bench = os.path.join(run, 'r1', 'fo.kicad_pcb')
-        if not os.path.isfile(bench):
-            raise SystemExit(f'BROKEN TEST: one round laid no bench:\n{r.stdout[-2000:]}{r.stderr[-2000:]}')
-        nets = [ln.strip() for ln in open(os.path.join(run, 'r1', 'nets.lines')) if ln.strip()]
-        if len(nets) != 16:
-            raise SystemExit(f'BROKEN TEST: the round ran {len(nets)} nets, not the 16 generated')
+    with tempfile.TemporaryDirectory() as td:
+        # (a copy: a stage may write beside its bench)
+        for x in ('kicad_pcb', 'kicad_pro', 'plan.json'):
+            shutil.copy(evidence(os.path.join(FIXTURE, 'bench.' + x)), td)
+        bench = os.path.join(td, 'bench.kicad_pcb')
+        nets = [ln.strip() for ln in open(evidence(os.path.join(FIXTURE, 'bench.nets'))) if ln.strip()]
         # 1
         a = child('solve', bench, nets)
         c = child('crowd', bench, nets)

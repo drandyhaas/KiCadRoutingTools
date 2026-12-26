@@ -24,6 +24,12 @@ T3 THE PAIR STEP GOES ON: route_diff on the teeth board routes B coupled from it
    left it (B's dog-bones stacked a pitch apart) it does not.
 T4 ONLY A SERVED ARRAY: on the board as the step was given it (a group that laid nothing), no tooth is laid, the record
    names the array unserved, and the hand-off reads it as not served, so the chain fans it out.
+T5 NOBODY SHUT IN: a ball let out flat between two legs, its track ending past the array's last row with no via: a tooth
+   whose legs come together over that end leaves it no place for a via and is refused; one whose legs run on, or come
+   together a via's room farther out, is not; nor is one where the end had no way on before.
+T6 ONE WAY OUT A LEG: the field runs a served ball's net on from its via to the array's edge. B's tooth from the vias is
+   the same with such ways on standing in its lines, and they are gone: each leg has one end, the tooth's; what the
+   ball and its via have stays, and so does the way on of a pair with no tooth.
 """
 import contextlib
 import io
@@ -218,6 +224,39 @@ def main():
         else:
             check(False, 'T1: no tooth was laid at all')
 
+    # ---- T6
+    if rec and rec.get('board') and b_:
+        edge, laid_ = Y0 + N * PITCH, []
+        for n, (i, j), L in ((3, (4, 4), b_['layer']), (4, (4, 5), b_['layer']), (11, (6, 6), 'In1.Cu')):
+            x, y = ball(i, j)[0] - 0.4, ball(i, j)[1] + 0.4
+            while y < edge - 1e-6:          # (a step of the lattice at a time, as the search draws it)
+                y2 = min(y + 0.4, edge)
+                laid_.append('\t(segment\n\t\t(start %.3f %.3f)\n\t\t(end %.3f %.3f)\n\t\t(width %s)\n\t\t(layer "%s")\n\t\t(net %d)\n\t\t(uuid "on-%d-%.1f")\n\t)\n'
+                             % (x, y, x, y2, TRACK, L, n, n, y))
+                y = y2
+        field2, teeth2 = os.path.join(work, 'field2.kicad_pcb'), os.path.join(work, 'teeth2.kicad_pcb')
+        text = board_text()
+        with open(field2, 'w') as f:
+            f.write(text[:text.rstrip().rfind(')')] + ''.join(laid_) + ')\n')
+        with open(field2[:-len('.kicad_pcb')] + '.kicad_dru', 'w') as f:
+            f.write(DRU)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rec2 = sp.lay_teeth(field2, teeth2, before=pre, arrays=['U1'], sizes=dict(clearance=CLEAR, track_width=TRACK, via_size=VIA, via_drill=DRILL), log=lambda *a, **k: None)
+        b2 = {tuple(t['legs']): t for t in rec2['teeth']}.get(('SB_P', 'SB_N'))
+        check(b2 is not None and (b2['kind'], b2['layer'], b2['tips']) == (b_['kind'], b_['layer'], b_['tips']),
+              f'T6: ways on in its lines: the tooth is the one it was (got {b2})')
+        p2 = parse(teeth2)
+        ids = {n.name: i for i, n in p2.nets.items()}
+        for k, nm in enumerate(('SB_P', 'SB_N')):
+            segs = [s for s in p2.segments if s.net_id == ids[nm]]
+            at = [(round(x, 3), round(y, 3)) for s in segs for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+            v = next(v for v in p2.vias if v.net_id == ids[nm])
+            x, y = ball(4, 4 + k)
+            free = {q for q in at if at.count(q) == 1 and q not in ((round(v.x, 3), round(v.y, 3)), (round(x, 3), round(y, 3)))}
+            check(b2 and free == {tuple(round(c, 3) for c in b2['tips'][k])} and any(s.uuid.startswith('s-') for s in segs) and not any(s.uuid.startswith('on-') for s in segs),
+                  f'T6: {nm} has one end, the tooth\'s, and its ball\'s own track ({sorted(free)})')
+        check(sum(s.uuid.startswith('on-11') for s in p2.segments) == sum('"on-11' in t for t in laid_) > 0, 'T6: the way on of a pair with no tooth stays')
+
     # ---- T2
     import autoroute as ar
     summary = {'pair_teeth': (rec or {}).get('teeth') or []}
@@ -287,12 +326,40 @@ def main():
           f"{share0 * 100:.0f}% coupled"
           + ('; "no valid position"' if 'no valid position' in text0 else '') + ')')
 
+    t5()
     print()
     if BAD:
         print(f'FAILED: {len(BAD)} check(s)')
         return 1
     print('PASSED')
     return 0
+
+
+def t5():
+    import served_pairs as sp
+    from kicad_parser import Segment, parse_kicad_pcb
+    from routing_config import GridRouteConfig
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, 'b.kicad_pcb')
+        with open(f, 'w', encoding='utf-8') as fh:
+            fh.write(board_text(copper=False))
+        with contextlib.redirect_stdout(io.StringIO()):
+            pcb = parse_kicad_pcb(f)
+    cfg = GridRouteConfig(track_width=TRACK, clearance=CLEAR, via_size=VIA, via_drill=DRILL, layers=LAYERS)
+    seg = lambda net, *q: [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=TRACK, layer='F.Cu', net_id=net) for a, b in zip(q, q[1:])]   # noqa: E731
+    x, y = ball(4, 0)
+    pcb.segments += seg(7, (x, y), (x, y - PITCH))
+    # (another net's track on the far face right under its end: no via there, one a little farther out)
+    pcb.segments.append(Segment(start_x=x - 1, start_y=y - PITCH, end_x=x + 1, end_y=y - PITCH, width=TRACK, layer='B.Cu', net_id=8))
+    left, right = [(x - 0.4, y), (x - 0.4, y - PITCH)], [(x + 0.4, y), (x + 0.4, y - PITCH)]
+    over = lambda up: seg(3, *left, (x - 0.4, y - PITCH - up - 0.6)) + seg(4, *right, (x + 0.4, y - PITCH - up), (x - 0.2, y - PITCH - up - 0.6))        # noqa: E731
+    ways = sp.WaysOut(pcb, 'U1', {3, 4}, cfg, 0.0)
+    check([e[0] for e in ways.ends] == [7], f'T5: the one flat end is a way out ({ways.ends})')
+    check(ways.shut(over(0.1)) == 7, 'T5: legs that come together over it shut it in')
+    check(ways.shut(over(0.9)) is None, 'T5: ...a via\'s room farther out they do not')
+    check(ways.shut(seg(3, *left, (x - 0.4, y - 3)) + seg(4, *right, (x + 0.4, y - 3))) is None, 'T5: ...nor where they run on side by side')
+    pcb.segments += seg(8, (x - 0.25, y - 0.1), (x - 0.25, y - 1.05), (x + 0.25, y - 1.05), (x + 0.25, y - 0.1))
+    check(sp.WaysOut(pcb, 'U1', {3, 4}, cfg, 0.0).shut(over(0.1)) is None, 'T5: an end that had no way on is not its doing')
 
 
 if __name__ == '__main__':

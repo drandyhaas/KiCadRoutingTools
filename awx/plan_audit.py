@@ -460,15 +460,6 @@ def check_swim(ctx, corridors, only=None):
     return bad_all
 
 
-def _pad_edge(x, y, pd, g=0.0):
-    """signed distance to a pad's copper as KiCad draws it: rounded corners, a stadium for an oval -- less, in its
-    corner zone, the router's corner buffer for a grid of step g (pairs.pad_corner_buffer; g 0: none)"""
-    cr = _pairs.pad_corner_radius(pd)
-    dx, dy = _pairs.into_pad(x - pd.global_x, y - pd.global_y, _pairs.pad_tilt(pd))
-    return float(_pairs.pad_distance(dx, dy, pd.size_x / 2, pd.size_y / 2, cr)
-                 - _pairs.pad_corner_buffer(dx, dy, pd.size_x / 2, pd.size_y / 2, cr, g))
-
-
 def _straight_len(pieces, s, u, tol=1e-6):
     """how far a centreline [(p, q, layer)] runs straight from s along the unit heading u, its pieces on that line
     joined end to end in any order and across layers (the pair router's straight runs on through a dive): 0 when no
@@ -552,6 +543,16 @@ def _arriving(pieces, s):
     return None
 
 
+def _stands(ctx, layers):
+    """what stands on the bench, on `layers` (round_room.Beside: the one reading of it), every net's -- the lanes' stubs and teeth too, for each lane is audited against
+    the others' --, vias left to the asker"""
+    import board_rules
+    import round_room
+    cfg = ctx.cfg
+    return round_room.Beside(ctx.pcb, layers, cfg.track_width, cfg.clearance, cfg.grid_step, 0.0, edge=board_rules.edge_clear(ctx.pcb),
+                             segments=ctx.base_segments, vias=ctx.base_vias)
+
+
 def check_dives(ctx, corridors, show_all=False):
     cfg = ctx.cfg
     VR, CL, TW = cfg.via_size / 2, cfg.clearance, cfg.track_width
@@ -569,15 +570,12 @@ def check_dives(ctx, corridors, show_all=False):
     r_line = VR + TW / 2 + CL + _pairs.pitch(TW) / 2
     r_via = 2 * VR + CL
     name = lambda i: (ctx.net_key(ctx.pcb.nets[i].name) if i in ctx.pcb.nets else str(i))
-    pads = [(fp.reference, pd) for fp in ctx.pcb.footprints.values() for pd in fp.pads
-            if pd.pad_type != 'np_thru_hole' and any(L.endswith('.Cu') for L in pd.layers)]
-    # an unplated hole has no copper, but a via's drill keeps the hole-to-hole rule from it, as the router keeps it
-    holes = [(fp.reference, pd) for fp in ctx.pcb.footprints.values() for pd in fp.pads
-             if pd.pad_type == 'np_thru_hole' and (pd.drill or 0) > 0]
-    # static copper that can come within a via's bars, by its centre: the largest pad's half diagonal and the bars (a
-    # stub is measured by its whole length, wherever it starts)
-    REACH_ = (max([math.hypot(pd.size_x, pd.size_y) / 2 for _r, pd in pads] + [pd.drill / 2 for _r, pd in holes] + [0.0])
-              + max(VR + CL, c2c) + TW + 2 * g)
+    # what stands there, on every copper layer (a via's barrel meets them all) -- and, where a hole asks more than the copper round it, its bar
+    stands = _stands(ctx, list(ctx.pcb.board_info.copper_layers))
+    import board_rules
+    standing = board_rules.standing_holes(ctx)
+    told = lambda kind, nm, i, on: (f'{lay_tag(stands.layers[int(np.argmax(on))])} copper {name(i)}' if kind == 'track' else f'via {name(i)}' if kind == 'via' else      # noqa: E731
+                                    f'pad {nm} {name(i)}' if kind == 'pad' else f'hole {nm}' if kind == 'hole' else nm)
     fail = collections.Counter()
     nudge, n_near = NUDGE_FRAC * g, [0]
 
@@ -619,10 +617,7 @@ def check_dives(ctx, corridors, show_all=False):
         # pair router could not lay the 0.4 mm straight the crossover needs past it
         def room_at(nm, x, y):
             r_ = [dseg(x, y, p, q) - ring[om] for om in M if om != nm for (p, q, _L) in ring_lines[om]]
-            r_ += [dseg(x, y, (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)) - s_.width / 2 - (VR + CL)
-                   for s_ in ctx.base_segments if s_.net_id not in own[nm]]
-            r_ += [_pad_edge(x, y, pd, 0.0) - (VR + CL) for _r, pd in pads if pd.net_id not in own[nm]
-                   and abs(pd.global_x - x) < REACH_ and abs(pd.global_y - y) < REACH_]
+            r_ += [float(d_[0]) - (VR + CL) for kind_, _n, _i, _on, d_, _m in stands.each((x, y), None, own[nm]) if kind_ in ('pad', 'track')]
             return min(r_, default=9.0)
         xsite = {}
         for nm in M:
@@ -651,29 +646,20 @@ def check_dives(ctx, corridors, show_all=False):
                 n_sites += 1
                 hits = []
                 for (x, y) in barrels[nm][s]:
-                    near = lambda px, py: abs(px - x) < REACH_ and abs(py - y) < REACH_
                     vo = boff(nm, x, y)
                     need_static = VR + CL + g2 * vo
-                    # (distance, its bar, what): a via's bar is the via-to-via
-                    # rule (copper and drill), everything else copper's
-                    st = min([(_pad_edge(x, y, pd, 0.0 if nm in pairs else g), need_static, f'pad {ref}.{pd.pad_number} {name(pd.net_id)}')
-                              for ref, pd in pads if pd.net_id not in own[nm] and near(pd.global_x, pd.global_y)]
-                             + [(dseg(x, y, (s_.start_x, s_.start_y), (s_.end_x, s_.end_y)) - s_.width / 2,
-                                 need_static, f'{lay_tag(s_.layer)} copper {name(s_.net_id)}')
-                                for s_ in ctx.base_segments if s_.net_id not in own[nm]]     # a stub by its length
-                             + [(math.hypot(v.x - x, v.y - y),
-                                 max(VR + v.size / 2 + CL, cfg.via_drill / 2 + v.drill / 2 + h2h) + g2 * vo,
-                                 f'via {name(v.net_id)}')
-                                for v in ctx.base_vias if v.net_id not in own[nm] and near(v.x, v.y)]
-                             + [(math.hypot(pd.global_x - x, pd.global_y - y),
-                                 cfg.via_drill / 2 + pd.drill / 2 + h2h + g2 * vo, f'hole {ref}.{pd.pad_number}')
-                                for ref, pd in holes if near(pd.global_x, pd.global_y)],
+                    # (distance, its bar, what)
+                    st = min([(float(d_[0]), need_static + (more_ if kind_ != 'hole' else 0.0), told(kind_, nm_, i_, on_))
+                              for kind_, nm_, i_, on_, d_, more_ in stands.each((x, y), None, own[nm], 0.0 if nm in pairs else g)]
+                             # (...and, where the holes ask more than that copper, their bar: board_rules.standing_holes)
+                             + [(math.hypot(hx_ - x, hy_ - y), d_ + g2 * vo, lab_)
+                                for hx_, hy_, d_, i_, lab_ in standing if i_ not in own[nm]],
                              key=lambda r: r[0] - r[1], default=(9, 0, ''))
                     if short(st[0], st[1]):
                         hits.append(f'static {st[0]:+.3f}/{st[1]:.3f} ({st[2]})')
                         fail['static'] += 1
-                    # a via keeps a track's grid cells out of its RING (pairs.via_ring: the clearance rounded up to
-                    # whole cells plus a quarter, and as far again as the via stands off its grid point); a pair's
+                    # a via keeps a track's grid cells out of its RING (pairs.via_ring), and here as far again as it stands
+                    # off its grid point; a pair's
                     # centreline by the pair's ring -- the router's pair map is its centreline's
                     # (a site ON the grid is where the router puts it: its barrels' own offsets. A site not yet
                     # placed is charged none: short of the bar by half a step at most, it does not fail -- the snap
@@ -813,7 +799,8 @@ def check_dives(ctx, corridors, show_all=False):
 def keepout_areas(pcb, layers):
     """the board's KEEP-OUT rule areas with tracks not allowed, on the routing layers `layers`: [(polygon, holes, the
     layers it keeps tracks off, its bbox)] -- resolved as the router's obstacle map resolves them (obstacle_map.
-    add_rule_area_keepout_obstacles: '*.Cu' every layer, 'F&B.Cu' the outer two, none listed every layer)"""
+    add_rule_area_keepout_obstacles: '*.Cu' every layer, 'F&B.Cu' the outer two, none listed every layer) -- then the
+    board's CUT-OUTS, on every layer (_keepout_rows)"""
     return [r_[:4] for r_ in _keepout_rows(pcb, layers)]
 
 
@@ -827,15 +814,15 @@ def keepout_clearances(pcb, layers):
     return [r_[4] for r_ in _keepout_rows(pcb, layers)]
 
 
-def _keepout_rows(pcb, layers):
-    """keepout_areas' rows, each with the area's own clearance (None: the copper clearance) after its bbox"""
+def _keepout_rows(pcb, layers, what='tracks'):
+    """keepout_areas' rows, each with the area's own clearance (None: the copper clearance) after its bbox; `what` 'vias': of the areas that keep vias off"""
     # (the keep-outs the router stamps, mask_artwork.routing_keepouts: the rule areas AND the mask artwork -- the lay
     # refuses a lane across an exposed-copper logo, so the plan must not put one there)
     from mask_artwork import routing_keepouts
     out = []
     for ko in routing_keepouts(pcb):
         poly = ko.get('polygon') or []
-        if ko.get('tracks_allowed', True) or len(poly) < 3:
+        if ko.get(f'{what}_allowed', True) or len(poly) < 3:
             continue
         kl = ko.get('layers') or set()
         lays = set()
@@ -853,26 +840,15 @@ def _keepout_rows(pcb, layers):
             out.append((P_, [np.array(h, float) for h in ko.get('holes') or [] if len(h) >= 3], lays,
                         (float(P_[:, 0].min()), float(P_[:, 1].min()), float(P_[:, 0].max()), float(P_[:, 1].max())),
                         None if ko.get('clearance') is None else float(ko['clearance'])))
-    return out
-
-
-def bus_areas():
-    """the AREAS the agent driving the step asked the bus's lanes to keep out of (whole_route's ROUND EDITS `areas`,
-    BUS_AREAS -- in the PLAN's frame already): [(polygon, holes, the layers it keeps lanes off, its bbox, the lanes it
-    holds or None for every lane)], read as keepout_areas reads a rule area"""
-    import awx_settings
-    import json
-    f_ = awx_settings.get('BUS_AREAS')
-    if not f_ or not os.path.isfile(f_):
-        return []
-    out = []
-    for a_ in json.load(open(f_)):
-        P_ = np.array(a_['poly'], float)
-        if len(P_) < 3 or not a_.get('layers'):
-            continue
-        out.append((P_, [], set(a_['layers']),
-                    (float(P_[:, 0].min()), float(P_[:, 1].min()), float(P_[:, 0].max()), float(P_[:, 1].max())),
-                    set(a_['lanes']) if a_.get('lanes') else None))
+    # ...and the board's CUT-OUTS, last (an area's K number is its place here): no copper on any layer within the edge's
+    # clearance of one, as the router stamps them (obstacle_map.add_board_edge_obstacles) and as the group's ends are
+    # held to. On no list between the two, a slot beside a part's corner was open board to the plan: a lane was planned
+    # through it round after round, every audit clean, and the lay found no way
+    import board_rules
+    for c in board_rules.cutouts(pcb):
+        P_ = np.array([q[:2] for q in c], float)
+        out.append((P_, [], set(layers), (float(P_[:, 0].min()), float(P_[:, 1].min()), float(P_[:, 0].max()),
+                                          float(P_[:, 1].max())), board_rules.edge_clear(pcb)))
     return out
 
 
@@ -916,34 +892,8 @@ def check_static(ctx, corridors, only=None):
     need = TW / 2 + CL + g / 2                   # the bar for a lane piece off the grid (it lands up to half a step off)
     cut = _neck_cut(ctx)
     pairs = getattr(ctx, 'pairs', {}) or {}
-    # (a hole with no copper: what the router keeps a track off its wall past the clearance, taken off its distance --
-    # board_rules.hole_track_clear: graded at the clearance alone, a lane the audit passed there the router refused)
-    import board_rules
-    hole_more = board_rules.hole_track_clear(ctx.pcb, CL) - CL
-    pads = []
-    for fp in ctx.pcb.footprints.values():
-        for pd in fp.pads:
-            drilled = bool(pd.drill and pd.drill > 0)
-            if pd.pad_type == 'np_thru_hole':
-                pads.append((fp.reference, pd, set(ctx.cfg.layers), 'hole'))
-            elif drilled or '*.Cu' in pd.layers:
-                pads.append((fp.reference, pd, set(ctx.cfg.layers), 'pad'))
-            else:
-                Ls = {L for L in pd.layers if L in ctx.cfg.layers}
-                if Ls:
-                    pads.append((fp.reference, pd, Ls, 'pad'))
+    stands = _stands(ctx, ctx.cfg.layers)
     name = lambda i: (ctx.net_key(ctx.pcb.nets[i].name) if i in ctx.pcb.nets else str(i))
-    kos = keepout_areas(ctx.pcb, ctx.cfg.layers)
-    # (...and the areas the agent asked the lanes to keep out of, after the board's own: their K numbers whole_route's
-    # cuts read back the same way -- each for every lane, or those it names)
-    ko_lanes = [None] * len(kos)
-    # (...each area's bar less than a copper's by what its OWN clearance is less than the copper clearance: the
-    # router's stamp for it, keepout_clearances)
-    ko_less = [0.0 if c_ is None else CL - c_ for c_ in keepout_clearances(ctx.pcb, ctx.cfg.layers)]
-    for a_ in bus_areas():
-        kos.append(a_[:4])
-        ko_lanes.append(a_[4])
-        ko_less.append(0.0)
     hits, near_ = {}, set()
     for c in corridors:
         for nm in c.members:
@@ -974,53 +924,45 @@ def check_static(ctx, corridors, only=None):
                 # the ring its grid point keeps a track's cells off -- a ring that covers the next berth of a fine row
                 # is no fault of the lane ending on it)
                 at_end = _near_ends(P, ne_, g * math.sqrt(0.5) + 1e-6)
-                x0, y0 = P.min(0) - 4 * bd.LANE_MIN       # the static copper near the lane: a few lane pitches round it
+                vias = []                                 # (each with its reach for a lane, pairs.svia_reach)
+
+                def lands_open(Q):
+                    """per point of Q: the grid point nearest it is one the router leaves open beside every via near the
+                    lane -- its ring about the point the via rounds to, grown by the via's way off that point"""
+                    c_ = np.round(np.asarray(Q, float) / g)
+                    return np.array([np.hypot(c_[:, 0] - round(v.x / g), c_[:, 1] - round(v.y / g)) * g
+                                     >= r_ + TW / 2 + CL - 1e-9 for v, r_ in vias]).reshape(-1, len(c_)).all(0)
+                x0, y0 = P.min(0) - 4 * bd.LANE_MIN       # the vias near the lane: a few lane pitches round it
                 x1, y1 = P.max(0) + 4 * bd.LANE_MIN
                 inb = lambda x, y: x0 <= x <= x1 and y0 <= y <= y1
-                cand = []
-                for ref, pd, Ls, kind in pads:
-                    if L not in Ls or pd.net_id in own or not inb(pd.global_x, pd.global_y):
-                        continue
-                    if kind == 'hole':
-                        d = np.hypot(P[:, 0] - pd.global_x, P[:, 1] - pd.global_y) - (pd.drill or 0) / 2 - hole_more
-                    else:       # the copper as KiCad draws it: rounded corners, a stadium for an oval -- and, a
-                        # single's, in its corner zone as far again as the router's corner buffer
-                        cr_ = _pairs.pad_corner_radius(pd)
-                        dx_, dy_ = _pairs.into_pad(P[:, 0] - pd.global_x, P[:, 1] - pd.global_y, _pairs.pad_tilt(pd))
-                        d = _pairs.pad_distance(dx_, dy_, pd.size_x / 2, pd.size_y / 2, cr_)
-                        if nm not in pairs:
-                            d = d - _pairs.pad_corner_buffer(dx_, dy_, pd.size_x / 2, pd.size_y / 2, cr_, g)
-                    cand.append((d, f'{kind} {ref}.{pd.pad_number} {name(pd.net_id)}'))
-                for s in ctx.base_segments:
-                    if s.layer != L or s.net_id in own or not (inb(s.start_x, s.start_y) or inb(s.end_x, s.end_y)):
-                        continue
-                    d = _dist_to_segs(P, [(np.array([s.start_x, s.start_y]), np.array([s.end_x, s.end_y]), L)], L)
-                    cand.append((d - s.width / 2, f'copper {name(s.net_id)}'))
-                for v in ctx.base_vias:
-                    if v.net_id in own or not inb(v.x, v.y):
-                        continue
-                    cand.append((np.hypot(P[:, 0] - v.x, P[:, 1] - v.y)
-                                 - np.where(at_end, v.size / 2, _pairs.svia_reach(cfg, v.x, v.y, v.size)),
-                                 f'via {name(v.net_id)}'))
-                # (a KEEP-OUT rule area whose tracks are not allowed on L: the samples' signed distance to it, inside
-                # negative -- the router stamps it as it stamps copper, at the area's own clearance where it has one,
-                # and refuses a lane in it)
-                less_of = {}
-                for k_, (poly_, holes_, lays_, bb_) in enumerate(kos):
-                    if ko_lanes[k_] is not None and nm not in ko_lanes[k_]:
-                        continue
-                    if L in lays_ and bb_[0] <= x1 and x0 <= bb_[2] and bb_[1] <= y1 and y0 <= bb_[3]:
-                        cand.append((keepout_dist(P, poly_, holes_), f'keepout K{k_} ' + '+'.join(sorted(lays_))))
-                        less_of[cand[-1][1]] = ko_less[k_]
+                # (each thing's distance less what it asks past the clearance -- a pad's own, a hole's wall, a keep-out's less than it --, as the router keeps it:
+                # graded at the clearance alone, a lane the audit passed there the router refused; a single's off a pad with the router's corner buffer)
+                cand = [(d_ - more_, f'keepout {nm_[8:]} ' + '+'.join(sorted(l_ for l_, o_ in zip(stands.layers, on_) if o_)) if kind_ == 'keepout' else
+                         f'copper {name(i_)}' if kind_ == 'track' else f'pad {nm_} {name(i_)}' if kind_ == 'pad' else f'hole {nm_} {name(i_)}')
+                        for kind_, nm_, i_, on_, d_, more_ in stands.each(P, L, own, 0.0 if nm in pairs else g) if kind_ != 'via']
+                vias += [(v, _pairs.svia_reach(cfg, v.x, v.y, v.size)) for v in ctx.base_vias
+                         if v.net_id not in own and inb(v.x, v.y)]
+                # (a lane leaving its own end past a via the END stands nearer than the bar -- its neighbour's, in a fine
+                # row -- has one way out and no other place to be: it is read on the grid points it lands on, not half a
+                # step off its line. A row 0.4 mm from each of two vias lands 16 steps from both wherever the grid falls,
+                # and passed or failed by where it fell. Only where the end's own point is open too: from a closed one
+                # the lane gets out on a slant or not at all, by copper this check reads one piece at a time)
+                out_ = lands_open(P) if len(ne_) else None
+                free_ = [(e_, out_ & _near_ends(P, e_[None], bd.LANE_MIN)) for e_ in ne_ if lands_open(e_[None])[0]]
+                for v, r_ in vias:
+                    d = np.hypot(P[:, 0] - v.x, P[:, 1] - v.y) - np.where(at_end, v.size / 2, r_)
+                    for e_, m_ in free_:
+                        if math.hypot(e_[0] - v.x, e_[1] - v.y) - r_ < need - cut:
+                            d = np.where(m_, np.maximum(d, NEED), d)
+                    cand.append((d, f'via {name(v.net_id)}'))
                 for d, what in cand:
-                    nd_ = NEED - less_of.get(what, 0.0)
-                    k = int(np.argmin(d - nd_))
-                    if nd_[k] - NUDGE_FRAC * g <= d[k] < nd_[k] - 1e-6:
+                    k = int(np.argmin(d - NEED))
+                    if NEED[k] - NUDGE_FRAC * g <= d[k] < NEED[k] - 1e-6:
                         near_.add((nm, L, what))
-                    if d[k] < nd_[k] - NUDGE_FRAC * g:
+                    if d[k] < NEED[k] - NUDGE_FRAC * g:
                         key = (nm, L, what)
-                        if key not in hits or d[k] - nd_[k] < hits[key][0] - hits[key][2]:
-                            hits[key] = (float(d[k]), tuple(P[k]), float(nd_[k]))
+                        if key not in hits or d[k] - NEED[k] < hits[key][0] - hits[key][2]:
+                            hits[key] = (float(d[k]), tuple(P[k]), float(NEED[k]))
     rows = sorted((v[0], k[0], k[1], k[2], v[1], v[2]) for k, v in hits.items())
     _nudge_line('static', len(near_ - set(hits)), g)
     for d, nm, L, what, xy, nd in rows:

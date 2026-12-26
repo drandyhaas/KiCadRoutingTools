@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import List, Tuple, Dict, Set, Optional
 from dataclasses import dataclass, field
+import copy
 import math
 import numpy as np
 
@@ -1300,6 +1301,73 @@ def _collect_via_obstacles(via, coord: GridCoord, num_layers: int,
     blocked_vias.append(center + via_offs)
 
 
+def overlaid_cells(obstacles, pcb_data: PCBData, net_id: int, config: GridRouteConfig,
+                   cache: Dict[int, NetObstacleData]) -> List["np.ndarray"]:
+    """The track cells to take off `obstacles`, the map `net_id` is about to be
+    routed on (its own copper out of it already), so that it can leave its pads
+    across those of other parts they lie on as the board is given
+    (PCBData.overlaid_pads). No via cell is among them.
+
+    Only for a pad with no free cell of its own: a shunt's pad with a small one
+    on it is reached beside the small one, and a track across that would shut
+    in the only way the small one has.
+
+    Rows the map holds and no others, so putting them back balances: where the
+    foreign pad is in the base map, those the build recorded for it; where its
+    net has an entry in `cache` (the entries laid over the base), those of the
+    entry's that it alone blocks: a cell that another pad or a via of its net
+    blocks too is one row there, and stays. A net this step does not route is
+    in both."""
+    pairs = pcb_data.overlaid_pads(net_id)
+    if not pairs:
+        return []
+    from net_queries import expand_pad_layers
+    from single_ended_routing import _free_on_pad_cells
+    coord, layer_map = GridCoord(config.grid_step), {n: i for i, n in enumerate(config.layers)}
+
+    def shut(pad):
+        on = [layer_map[n] for n in expand_pad_layers(pad.layers, config.layers) if n in layer_map]
+        at = coord.to_grid(pad.global_x, pad.global_y)
+        return all(obstacles.is_blocked(*at, li)
+                   and not _free_on_pad_cells(pad, li, config, obstacles, coord) for li in on)
+
+    def near(p, q, more):
+        return math.hypot(p[0] - q.global_x, p[1] - q.global_y) < more + math.hypot(q.size_x, q.size_y) / 2.0 \
+            + 2.0 * (config.clearance + config.track_width) + 1.0
+
+    def entry(net, pads, vias=()):
+        view, items = copy.copy(pcb_data), _NetItems()
+        view.pads_by_net, items.vias = {net: pads}, list(vias)
+        return precompute_net_obstacles(view, net, config, _small_pass=True, _items=items).blocked_cells
+
+    def key(rows):
+        rows = np.asarray(rows, dtype=np.int64).reshape(-1, 3)
+        return (rows[:, 0] << 40) + (rows[:, 1] << 8) + rows[:, 2]
+    recorded, out = getattr(pcb_data, '_net_tie_lift', None) or {}, []
+    for ours, theirs in pairs.values():
+        if not any(shut(p) for p in ours):
+            continue
+        out += recorded.get(('overlaid', id(theirs)), [])
+        n = theirs.net_id
+        if n in cache:
+            its = entry(n, [theirs])
+            rest = entry(n, [p for p in pcb_data.pads_by_net.get(n, []) if p is not theirs
+                             and near((p.global_x, p.global_y), theirs, math.hypot(p.size_x, p.size_y) / 2.0)],
+                         [v for v in pcb_data.vias if v.net_id == n and near((v.x, v.y), theirs, v.size)])
+            out.append(its[np.isin(key(its), key(cache[n].blocked_cells)) & ~np.isin(key(its), key(rest))])
+    return [a for a in out if len(a)]
+
+
+def open_overlaid_cells(obstacles, rows: List["np.ndarray"]) -> None:
+    """Take `rows` (`overlaid_cells`) off the map, at the price that leads a
+    track out of the foreign pad the shortest way, not across it."""
+    for cells in rows:
+        obstacles.remove_blocked_cells_batch(cells)
+        obstacles.set_layer_proximity_batch(np.column_stack(
+            [cells[:, 2], cells[:, 0], cells[:, 1],
+             np.full(len(cells), int(1000 * defaults.OVERLAID_PAD_COST))]).astype(np.int32))
+
+
 def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
                             config: GridRouteConfig, extra_clearance: float,
                             blocked_cells: List["np.ndarray"],
@@ -1338,7 +1406,7 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
     # minimum (KiCad semantics, measured) -- parity with _add_pad_obstacle.
     def _layer_clr(layer_name):
         return config.pad_override_clearance(
-            config.layer_clearance(layer_name, clearance, pad=pad), pad)
+            config.layer_clearance(layer_name, clearance, pad=pad), pad, layer=layer_name)
 
     def _clr_groups(expanded):
         # keyed by reach past the pad (the stamped track's half-width plus
@@ -1356,10 +1424,12 @@ def _collect_pad_obstacles(pad, coord: GridCoord, layer_map: Dict[str, int],
     def _via_clr(expanded):
         # a via's DRILL keeps the board's copper-to-hole floor off the pad
         # too (obstacle_map._via_hole_copper_floor), as _add_pad_obstacle's
+        # and, as there, the pad's mask opening on either outer side
+        from mask_openings import keep as mask_keep
         from obstacle_map import _via_hole_copper_floor
         return max(max((_layer_clr(l) for l in expanded if l.endswith('.Cu')),
                        default=config.pad_override_clearance(clearance, pad)),
-                   _via_hole_copper_floor(config))
+                   _via_hole_copper_floor(config), mask_keep(pad))
 
     clearance = config.pad_override_clearance(clearance, pad)
 

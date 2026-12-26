@@ -2575,7 +2575,13 @@ def install_layer_clearances(config, layer_clearances, input_file, pcb_data=None
     ``net_keepouts``: the caller stamps net-filtered keep-outs (route.py /
     route_diff.py / repair_planes.py), so the design rules derive them
     (net_keepouts.py). ``honour_areas``: the rules report names the rule
-    regions as honoured without them (`design_rules.install_design_rules`)."""
+    regions as honoured without them (`design_rules.install_design_rules`).
+    With them goes the board's own hole rule (`config.board_hole_rule`)."""
+    from obstacle_map import declared_hole_clearance
+    try:
+        config.board_hole_rule = float(declared_hole_clearance(pcb_data, input_file)[0] or 0.0)
+    except Exception:                                          # noqa: BLE001
+        pass
     if layer_clearances is not None:
         config.layer_clearances = dict(layer_clearances)
         _install_rules_quietly(config, input_file, pcb_data, net_keepouts, honour_areas)

@@ -3,9 +3,7 @@ The relaxation of detect_buses.taut_paths.
 
 The model is curve shortening on a densified
 polyline against discs and capsules, the ends frozen, a shortcut every
-so often, with three choices that were measured to matter
-(README, "The taut memo, sharded; and why the relaxation itself is
-not fast", 2026-09-08):
+so often, with three choices that were measured to matter:
 
 1. CONTACT IS A CONSTRAINT, NOT A COLLISION. A point pushed out of an
    obstacle lands ON its boundary (plus a micron), not 0.01 mm past it.

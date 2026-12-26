@@ -24,7 +24,11 @@ What must hold:
   3. control: the bracket with no W track -- PE's side is the pour's own,
      nothing splits;
   4. control: only the bracket's lower leg, W standing -- PX still reaches
-     the pour round it, nothing splits.
+     the pour round it, nothing splits;
+  5. a fill of two pieces apart, one with a hole, keeps both with a rim
+     taken off (two pieces of a real fill, brought down to a few corners:
+     the geometry library loses the second when it is asked of both at
+     once, and what it left of the whole fill ended a route pass).
 Check 1 fails on a check without the wider read (it answers no split).
 
     python3 tests/test_pour_split_window.py
@@ -37,7 +41,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 
 from kicad_parser import Pad, Net, PCBData, BoardInfo, Segment, Zone
-from pour_guard import PourSplitCheck
+from pour_guard import PourSplitCheck, _eroded
 
 CLR = 0.1
 POUR = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 10.0)]
@@ -101,7 +105,14 @@ def main():
     check("3. control, no W track: nothing splits", hit3 is None, f"{hit3}")
     hit4 = cut(board(), BRACKET[:2])
     check("4. control, the lower leg alone: nothing splits", hit4 is None, f"{hit4}")
-    print(f"{4 - len(fails)}/4 checks passed")
+    from shapely.geometry import MultiPolygon, Polygon
+    whole, holed = (Polygon([(3.59, -2.12), (3.875, -1.835), (3.904, -1.908), (3.916, -1.936), (3.916, -3.731)]),
+                    Polygon([(0.0, 0.0), (1.901, -1.901), (1.916, -1.936), (1.807, -3.326), (-2.858, -3.818)],
+                            [[(-0.135, -0.743), (-0.27, -0.769), (-1.135, -3.072)]]))
+    got, want = _eroded(MultiPolygon([whole, holed]), 0.065), [p.buffer(-0.065).area for p in (whole, holed)]
+    check("5. a fill of two pieces apart keeps both with a rim taken off", [round(p.area, 6) for p in got] == [round(a, 6) for a in want]
+          and want[1] > 8, f"{[round(p.area, 2) for p in got]}, each by itself {[round(a, 2) for a in want]}, both at once {MultiPolygon([whole, holed]).buffer(-0.065).area:.2f}")
+    print(f"{5 - len(fails)}/5 checks passed")
     return 1 if fails else 0
 
 

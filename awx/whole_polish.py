@@ -286,78 +286,68 @@ def drop_faults():
 
 
 # ------------------------------------------------------------------ static copper of other nets, per layer
-STATIC = []          # (kind, layers, net, data): pads ('rect' cx cy hx hy cr tilt), holes and vias ('circ' cx cy r), segs (x0 y0 x1 y1 hw)
-RL = set(cfg.layers)  # the routing layers (connect.make_config): a hole's, a drilled pad's and a via's copper on every one
-for ref_, fp in ctx.pcb.footprints.items():            # (labelled by the board's key: a repeated reference has its own)
-    for pd in fp.pads:
-        if pd.pad_type == 'np_thru_hole':
-            STATIC.append(('circ', set(RL), pd.net_id, (pd.global_x, pd.global_y, (pd.drill or 0) / 2), f'hole {ref_}.{pd.pad_number}'))
-            continue
-        Ls = set(RL) if (pd.drill and pd.drill > 0) or '*.Cu' in pd.layers \
-            else {L for L in pd.layers if L in RL}
-        if not Ls:
-            continue
-        # a pad as KiCad draws its copper: a rectangle with its corners rounded (a circle's and an oval's by half its
-        # width), where the router's corner buffer takes over from the flat bar (pad_dist) -- turned by its tilt
-        # (pairs.into_pad: each measure is taken in the pad's own frame)
-        STATIC.append(('rect', Ls, pd.net_id, (pd.global_x, pd.global_y, pd.size_x / 2, pd.size_y / 2,
-                                               _pairs.pad_corner_radius(pd), _pairs.pad_tilt(pd)),
-                       f'pad {ref_}.{pd.pad_number}'))
-for s in ctx.base_segments:
-    STATIC.append(('seg', {s.layer}, s.net_id, (s.start_x, s.start_y, s.end_x, s.end_y, s.width / 2), 'copper'))
-for v in ctx.base_vias:
-    # (its radius for a via's bar, and its reach for a lane's: the router's ring -- pairs.svia_reach)
-    STATIC.append(('circ', set(RL), v.net_id, (v.x, v.y, v.size / 2, _pairs.svia_reach(cfg, v.x, v.y, v.size)),
-                   whole_ctx.joint_via_island(ctx, v) or 'via'))
+import board_rules  # noqa: E402
+import round_room  # noqa: E402
+# (what stands on the board, for a lane on its layer and for a via on every one: round_room.Beside)
+STANDS = round_room.Beside(ctx.pcb, ctx.pcb.board_info.copper_layers, TW, CL, cfg.grid_step, 0.0, segments=ctx.base_segments, vias=ctx.base_vias)
+LAB = [f'{k_} {n_}' if k_ in ('pad', 'hole') else 'copper' for k_, n_ in zip(STANDS.kind, STANDS.name)][:len(STANDS.kind) - len(ctx.base_vias)] \
+    + [whole_ctx.joint_via_island(ctx, v) or 'via' for v in ctx.base_vias]
+_LI = {L: k for k, L in enumerate(STANDS.layers)}
+
+
+def also(rows, lab):
+    """`rows` (round_room._track, _via) stand there too, by the name `lab`"""
+    STANDS._add(rows, STANDS)
+    LAB.extend([lab] * len(rows))
+
+
+def track_rows(pts, width, layers, net=0):
+    return [round_room._track(*a_[:2], *b_[:2], width, [L in layers for L in STANDS.layers], net) for a_, b_ in zip(pts, pts[1:])]
+
+
 # a held pair's END LEGS are laid where they are drawn: copper the singles are fitted round -- and a crossed pair's
 # crossover, its legs and its two barrels (in name order: a set's would follow the hash seed, and this order is the
 # static list's and so the LP's rows')
 for n in sorted(HELD):
     for e_ in geo['lanes'][n].get('ends', []):
         for pts, leg in zip(e_['legs'], prs[n]):
-            for a_, b_ in zip(pts, pts[1:]):
-                STATIC.append(('seg', {e_['layer']}, ctx.byname[leg][0], (a_[0], a_[1], b_[0], b_[1], TW / 2),
-                               f'{n} end leg'))
+            also(track_rows(pts, TW, (e_['layer'],), ctx.byname[leg][0]), f'{n} end leg')
     xo = geo['lanes'][n].get('cross')
     if xo:
         legs_ = dict(zip(('P', 'N'), prs[n]))
         for k_, runs in xo['legs'].items():
             for pts, L_ in runs:
-                for a_, b_ in zip(pts, pts[1:]):
-                    STATIC.append(('seg', {L_}, ctx.byname[legs_[k_]][0], (a_[0], a_[1], b_[0], b_[1], TW / 2),
-                                   f'{n} crossover leg'))
+                also(track_rows(pts, TW, (L_,), ctx.byname[legs_[k_]][0]), f'{n} crossover leg')
         for vx_, vy_, k_ in xo['vias']:
-            STATIC.append(('circ', set(RL), ctx.byname[legs_[k_]][0], (vx_, vy_, VR), f'{n} crossover via'))
+            also([round_room._via(vx_, vy_, 2 * VR, [True] * len(STANDS.layers), ctx.byname[legs_[k_]][0])], f'{n} crossover via')
+# ...and the edges of all that keeps copper off with none of its own, each by its own clearance: the board's outline -- the
+# geometry's window keeps a lane's middle in, a VIA is wider: one planned 0.26 mm from the edge passed every audit, and the
+# snap found no place for it, round after round --, its cut-outs, the areas no track may enter, and those no via may (on no
+# layer: a via's alone)
+for rings_, ls_, own_, lab_ in [([r_], STANDS.layers, board_rules.edge_clear(ctx.pcb), 'board edge') for r_ in board_rules.outlines(ctx.pcb)] + \
+        [([P_, *H_], ls_, own_, 'keep-out') for P_, H_, ls_, _bb, own_ in pa._keepout_rows(ctx.pcb, cfg.layers)] + \
+        [([P_, *H_], (), own_, 'keep-out') for P_, H_, _ls, _bb, own_ in pa._keepout_rows(ctx.pcb, cfg.layers, 'vias')]:
+    for r_ in rings_:
+        also(track_rows([*r_, r_[0]], 2 * ((CL if own_ is None else own_) - CL), ls_), lab_)
 OWN = {n: {ctx.byname[n][0]} | {ctx.byname[leg][0] for leg in prs.get(n, ()) if leg in ctx.byname} for n in LANES}
-# static objects binned by bounding box; a query looks SREACH round its point: the widest bar to static copper
+HOLES = board_rules.standing_holes(ctx)
+PAD = STANDS.kind == 'pad'
+_CB = _pairs.corner_buffer(cfg.grid_step)
+# how much farther off a lane keeps than from its copper: what it asks past the clearance, and round a via the router's ring (pairs.svia_reach)
+ASKS = STANDS.asks(slice(None))
+MORE = ASKS + np.array([_pairs.svia_reach(cfg, x_, y_, 2 * r_) - r_ if l_ == 'via' or l_.startswith('svia ') else 0.0 for (x_, y_, r_), l_ in zip(STANDS.at[:, :3], LAB)])
+SLO, SHI = STANDS.boxes()
+# a query looks SREACH round its point: the widest bar to static copper
+SREACH = max(NEED_VST + OFF + g2, NEED_ST + HALF_SNAP + g2, BLOCK + 2 * (HALF_SNAP + g2)) + MARGIN + _CB
 SCELL = 2 * _pairs.pitch(TW)
-# the layers a via's barrel meets: the two pages, then a board's inner layers, whose copper no lane meets and every via
-# does (a 2-layer board: the pages alone, in the order the rows were always built)
-VIA_LAYERS = ('F.Cu', 'B.Cu') + tuple(L for L in ctx.pcb.board_info.copper_layers if L not in ('F.Cu', 'B.Cu'))
-SREACH = (max(NEED_VST + OFF + g2, NEED_ST + HALF_SNAP + g2, BLOCK + 2 * (HALF_SNAP + g2)) + MARGIN
-          + _pairs.corner_buffer(cfg.grid_step))            # (a pad's corner buffer: pad_dist)
-SGRID = collections.defaultdict(list)
-for k_, (kind, Ls, net, d, lab) in enumerate(STATIC):
-    if kind == 'circ':
-        lo, hi = (d[0] - d[2], d[1] - d[2]), (d[0] + d[2], d[1] + d[2])
-    elif kind == 'rect':
-        ex_, ey_ = _pairs.pad_extent(d[2], d[3], d[5])
-        lo, hi = (d[0] - ex_, d[1] - ey_), (d[0] + ex_, d[1] + ey_)
-    else:
-        lo, hi = (min(d[0], d[2]) - d[4], min(d[1], d[3]) - d[4]), (max(d[0], d[2]) + d[4], max(d[1], d[3]) + d[4])
-    for cx in range(int(math.floor(lo[0] / SCELL)), int(math.floor(hi[0] / SCELL)) + 1):
-        for cy in range(int(math.floor(lo[1] / SCELL)), int(math.floor(hi[1] / SCELL)) + 1):
-            SGRID[(cx, cy)].append(k_)
 
 
 # each island's pads on each layer (the geometry's islands, 'REF.N' -> its island; a pad of none its own): a lane found
 # inside one is pushed out of them all (gather's static rows)
 _GI = geo.get('islands') or {}
-ISL_PADS = collections.defaultdict(list)          # (island, layer) -> [(cx, cy, hx, hy, cr)]
-for kind_, Ls_, _net, d_, lab_ in STATIC:
-    if kind_ == 'rect' and lab_.startswith('pad '):
-        for L_ in Ls_:
-            ISL_PADS[(_GI.get(lab_[4:], lab_), L_)].append(d_)
+ISL_PADS = collections.defaultdict(list)          # island -> its pads' places in the list
+for k_ in np.flatnonzero(PAD).tolist():
+    ISL_PADS[_GI.get(LAB[k_][4:], LAB[k_])].append(k_)
 
 
 # gather looks at every lane segment at once: segments and static objects binned by cell on each layer, as sorted keys
@@ -366,8 +356,9 @@ def _ckey(ly, cx, cy):
     return (ly << 42) | ((cx + (1 << 20)) << 21) | (cy + (1 << 20))
 
 
-def _cell_boxes(x0, x1, y0, y1):
-    """each box of cells x0..x1 by y0..y1 (inclusive) as its cells: (the box's index, cx, cy) per cell"""
+def _cell_boxes(lo, hi):
+    """each box (lo, hi [n, 2], mm) as the cells it meets: (the box's index, cx, cy) per cell"""
+    (x0, y0), (x1, y1) = np.floor(lo / SCELL).astype(np.int64).T, np.floor(hi / SCELL).astype(np.int64).T
     nx_, ny_ = x1 - x0 + 1, y1 - y0 + 1
     cnt = nx_ * ny_
     k = np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt)
@@ -375,10 +366,18 @@ def _cell_boxes(x0, x1, y0, y1):
     return np.repeat(np.arange(len(x0)), cnt), np.repeat(x0, cnt) + k // nyr, np.repeat(y0, cnt) + k % nyr
 
 
-def _join(ly, x0, x1, y0, y1, keys, ids):
+def _binned(ly, lo, hi):
+    """(keys sorted, the box of each) of the boxes lo, hi on their layers ly"""
+    o, cx, cy = _cell_boxes(lo, hi)
+    key = _ckey(ly[o], cx, cy)
+    at = np.argsort(key, kind='stable')
+    return key[at], o[at]
+
+
+def _join(ly, lo, hi, keys, ids):
     """(query, item) for each item binned (keys sorted, ids theirs) in a cell of a query's box on its layer ly -- an item
     once per cell the two share"""
-    q, cx, cy = _cell_boxes(x0, x1, y0, y1)
+    q, cx, cy = _cell_boxes(lo, hi)
     kq = _ckey(ly[q], cx, cy)
     lo = np.searchsorted(keys, kq, 'left')
     cnt = np.searchsorted(keys, kq, 'right') - lo
@@ -386,108 +385,57 @@ def _join(ly, x0, x1, y0, y1, keys, ids):
     return np.repeat(q, cnt), ids[pos]
 
 
-_LC = {L: k for k, L in enumerate(sorted(RL | {L for ln in LANES.values() for L in ln['L']}))}
-# each static object on each of its layers, binned by its box grown by its reach in static_seg's first look (a via's
-# ring, a stub's half width, a pad's corner buffer) and the widest cut a lane asks there: (x0, y0, x1, y1, reach)
-_SBOX = np.zeros((len(STATIC), 5))
-_SNET = np.array([net for _k, _L, net, _d, _l in STATIC], np.int64)
-_sk, _so = [], []
-_GROW = max(hw.values(), default=0.0) + NEED_ST + MARGIN + 1e-6
-for k_, (kind_, Ls_, _net, d_, _lab) in enumerate(STATIC):
-    if kind_ == 'circ':
-        _SBOX[k_] = (d_[0], d_[1], d_[0], d_[1], d_[3] if len(d_) > 3 else d_[2])
-    elif kind_ == 'seg':
-        _SBOX[k_] = (min(d_[0], d_[2]), min(d_[1], d_[3]), max(d_[0], d_[2]), max(d_[1], d_[3]), d_[4])
-    else:
-        ex_, ey_ = _pairs.pad_extent(d_[2], d_[3], d_[5])
-        _SBOX[k_] = (d_[0] - ex_, d_[1] - ey_, d_[0] + ex_, d_[1] + ey_, _pairs.corner_buffer(cfg.grid_step))
-    g_ = _SBOX[k_, 4] + _GROW
-    c0_ = np.floor((_SBOX[k_, :2] - g_) / SCELL).astype(np.int64)
-    c1_ = np.floor((_SBOX[k_, 2:4] + g_) / SCELL).astype(np.int64)
-    for L_ in sorted(Ls_):
-        if L_ in _LC:
-            _sk.append((_LC[L_], c0_[0], c1_[0], c0_[1], c1_[1])); _so.append(k_)
-if _sk:
-    _sk = np.array(_sk, np.int64)
-    _o, _cx, _cy = _cell_boxes(_sk[:, 1], _sk[:, 2], _sk[:, 3], _sk[:, 4])
-    _kk = _ckey(_sk[_o, 0], _cx, _cy)
-    _oo = np.argsort(_kk, kind='stable')
-    _SKEY, _SOBJ = _kk[_oo], np.array(_so, np.int64)[_o][_oo]
-else:
-    _SKEY, _SOBJ = np.zeros(0, np.int64), np.zeros(0, np.int64)
+# each static object on each of its layers, binned by its box grown by the widest cut a lane asks there
+_REACH = MORE - ASKS + _CB * PAD
+_SIDS, _sl = np.nonzero(STANDS.on)
+_g = (_REACH + max(hw.values(), default=0.0) + NEED_ST + MARGIN + 1e-6)[_SIDS, None]
+_SKEY, _so = _binned(_sl, SLO[_SIDS] - _g, SHI[_SIDS] + _g)
+_SOBJ = _SIDS[_so]
 _OWNA = np.full((len(LANES), max((len(v) for v in OWN.values()), default=1)), -1, np.int64)
 for l_, n in enumerate(LANES):
     _OWNA[l_, :len(OWN[n])] = sorted(OWN[n])
 
 
+def into(k, P):
+    """point P in the frame of the thing at place k of the list"""
+    x, y, _hx, _hy, c, s = STANDS.at[k, :6]
+    return np.array([(P[0] - x) * c + (P[1] - y) * s, (P[1] - y) * c - (P[0] - x) * s])
+
+
+def outward(k, v):
+    """vector v of that frame as a unit vector on the board; None where it has no length"""
+    c, s = STANDS.at[k, 4:6]
+    d = float(np.linalg.norm(v))
+    return np.array([v[0] * c - v[1] * s, v[0] * s + v[1] * c]) / d if d > 1e-9 else None
+
+
 def way_out(P, nv, L, lab, need):
-    """how far P moves along the unit vector nv to stand `need` off every pad of pad `lab`'s island on layer L (their
+    """how far P moves along the unit vector nv to stand `need` off every pad of pad `lab`'s island on layer L (None: on any; their
     boxes grown by it): past one pad's, on to the next it then stands in"""
-    pads = ISL_PADS.get((_GI.get(lab[4:], lab), L)) or []
+    pads = [k for k in ISL_PADS[_GI.get(lab[4:], lab)] if L is None or STANDS.on[k, _LI[L]]]
     t = 0.0
     for _ in range(len(pads) + 1):
-        Q = P + nv * t
-        for cx, cy, hx, hy, _cr, tl_ in pads:
-            # (in the pad's own frame: its box, grown, is axis-aligned there -- pairs.into_pad)
-            qx, qy = _pairs.into_pad(Q[0] - cx, Q[1] - cy, tl_)
-            ux, uy = _pairs.into_pad(nv[0], nv[1], tl_)
-            x0, x1, y0, y1 = -hx - need, hx + need, -hy - need, hy + need
-            if x0 < qx < x1 and y0 < qy < y1:
-                tx = (x1 - qx) / ux if ux > 1e-12 else (x0 - qx) / ux if ux < -1e-12 else math.inf
-                ty = (y1 - qy) / uy if uy > 1e-12 else (y0 - qy) / uy if uy < -1e-12 else math.inf
-                t += min(tx, ty) + 1e-6
+        for k in pads:
+            # (in the pad's own frame: its box, grown, is axis-aligned there)
+            q, u = into(k, P + nv * t), into(k, STANDS.at[k, :2] + nv)
+            h = STANDS.at[k, 2:4] + MORE[k] + need
+            if (abs(q) < h).all():
+                t += min((h[a_] - abs(q[a_]) if q[a_] * u[a_] >= 0 else h[a_] + abs(q[a_])) / abs(u[a_]) if abs(u[a_]) > 1e-12 else math.inf for a_ in (0, 1)) + 1e-6
                 break
         else:
             return t
     return t
 
 
-def pad_dist(P, d, pair):
-    """(distance from P to a pad's copper, less -- a single's (not `pair`) -- the router's corner buffer where P stands
-    in its corner zone (pairs.pad_corner_buffer), the pad's nearest point -- None inside), for a pad d = (cx, cy, hx, hy,
-    cr, tilt): the rounded rectangle is its inner rectangle grown by cr, measured in the pad's own frame (pairs.into_pad)
-    and its nearest point turned back"""
-    cx, cy, hx, hy, cr, tl_ = d
-    ix, iy = hx - cr, hy - cr
-    lx, ly = _pairs.into_pad(P[0] - cx, P[1] - cy, tl_)
-    q = np.array([min(max(lx, -ix), ix), min(max(ly, -iy), iy)])
-    v = np.array([lx, ly]) - q; dd = float(np.linalg.norm(v))
-    cb = 0.0 if pair else float(_pairs.pad_corner_buffer(lx, ly, hx, hy, cr, cfg.grid_step))
-    if dd <= 1e-9:                      # inside the inner rectangle: no normal
-        return -min(hx - abs(lx), hy - abs(ly)) - cb, None
-    q = q + v / dd * cr                 # (within the rounding, inside or out: its signed distance and its normal)
-    return dd - cr - cb, np.array([cx, cy]) + np.array(_pairs.out_of_pad(q[0], q[1], tl_))
-
-
 def static_near(P, L, own, pair=False):
-    """(distance to the object's edge, the object's nearest point) for every static object of other nets on L near P
-    (a pad's as pad_dist reads it; `pair`: a pair's copper)"""
+    """(distance from P to the copper less what it asks past the clearance, the way off it -- None right inside --, its name) of every static object of other
+    nets near P on layer L, or, L None, on any: a via's question. A single's (not `pair`): less the router's corner buffer where P stands in a pad's corner zone"""
     out = []
-    ks = set()
-    for cx in range(int(math.floor((P[0] - SREACH) / SCELL)), int(math.floor((P[0] + SREACH) / SCELL)) + 1):
-        for cy in range(int(math.floor((P[1] - SREACH) / SCELL)), int(math.floor((P[1] + SREACH) / SCELL)) + 1):
-            ks.update(SGRID.get((cx, cy), ()))
-    for k_ in ks:
-        kind, Ls, net, d, lab = STATIC[k_]
-        if L not in Ls or net in own:
-            continue
-        if kind == 'circ':
-            cx, cy, r = d[:3]
-            v = P - np.array([cx, cy]); dd = np.linalg.norm(v)
-            if dd < 1e-9:
-                continue
-            out.append((dd - r, np.array([cx, cy]) + v / dd * r, lab))
-        elif kind == 'rect':
-            dd, q = pad_dist(P, d, pair)
-            out.append((dd, q, lab))                     # inside: no normal (q None)
-        else:
-            x0, y0, x1, y1, r = d
-            a, b = np.array([x0, y0]), np.array([x1, y1]); ab = b - a; l2 = ab @ ab
-            t = 0.0 if l2 < 1e-12 else max(0.0, min(1.0, ((P - a) @ ab) / l2))
-            c = a + ab * t; v = P - c; dd = np.linalg.norm(v)
-            if dd < 1e-9:
-                continue
-            out.append((dd - r, c + v / dd * r, lab))
+    for k in np.flatnonzero((SLO - SREACH < P).all(1) & (SHI + SREACH > P).all(1) & (True if L is None else STANDS.on[:, _LI[L]]) & ~np.isin(STANDS.net, list(own))).tolist():
+        q, (hx, hy), cr = into(k, P), STANDS.at[k, 2:4], STANDS.at[k, 6]
+        v = q - np.clip(q, (cr - hx, cr - hy), (hx - cr, hy - cr))
+        cb = float(_pairs.pad_corner_buffer(q[0], q[1], hx, hy, cr, cfg.grid_step)) if PAD[k] and not pair else 0.0
+        out.append((float(_pairs.pad_distance(q[0], q[1], hx, hy, cr)) - cb - ASKS[k], outward(k, v), LAB[k]))
     return out
 
 
@@ -505,96 +453,41 @@ def mitre(n, i):
     return max(HALF / max(math.cos(math.radians(min(worst, 120.0)) / 2), 0.3), HALF_SNAP) + g2
 
 
-def static_seg(p0, p1, L, own, cut=math.inf, pair=False):
-    """(edge distance, parameter on p0p1, the object's nearest point) for other nets' static copper on L near the
-    segment p0p1 -- exact: circles and stubs by segment-segment distance, a pad by its inner rectangle's four edges
-    grown by its corner radius (seg_rrect), and -- a single's (not `pair`) -- the part of the segment in each of the
-    pad's corner zones again, less the router's corner buffer (pad_dist), the worst of them. An object whose bounding
-    box stands further than cut (and a pad's buffer) from the segment's is further still, and left out"""
+def static_seg(p0, p1, ks, pair=False):
+    """(distance to the copper less what it asks a lane past the clearance, parameter on p0p1, the way off it, its name) for the static objects at the places `ks`
+    and the segment p0p1 -- exact: to its inner rectangle's four edges, grown by its corner radius (seg_rect), and, a pad, a single's (not `pair`), the part of the segment in each
+    of the pad's corner zones again, less the router's corner buffer, the worst of them. Inside a pad: no way off"""
     out = []
-    sx0, sy0, sx1, sy1 = min(p0[0], p1[0]), min(p0[1], p1[1]), max(p0[0], p1[0]), max(p0[1], p1[1])
-    cut2 = (cut + 1e-9) * (cut + 1e-9)
-
-    def far(bx0, by0, bx1, by1, grow):
-        gx, gy = max(0.0, bx0 - grow - sx1, sx0 - bx1 - grow), max(0.0, by0 - grow - sy1, sy0 - by1 - grow)
-        return gx * gx + gy * gy > cut2
-    mid = (p0 + p1) / 2
-    reach = np.linalg.norm(p1 - p0) / 2 + SREACH
-    ks = set()
-    for cx in range(int(math.floor((mid[0] - reach) / SCELL)), int(math.floor((mid[0] + reach) / SCELL)) + 1):
-        for cy in range(int(math.floor((mid[1] - reach) / SCELL)), int(math.floor((mid[1] + reach) / SCELL)) + 1):
-            ks.update(SGRID.get((cx, cy), ()))
-    for k_ in ks:
-        kind, Ls, net, d, lab = STATIC[k_]
-        if L not in Ls or net in own:
-            continue
-        if kind == 'circ':
-            r_ = d[3] if len(d) > 3 else d[2]          # (a via on the board: its reach for a lane, pairs.svia_reach)
-            if far(d[0], d[1], d[0], d[1], r_):
-                continue
-            c = np.array([d[0], d[1]])
-            dd, s, _t = seg_seg(p0, p1, c, c)
-            P = p0 + (p1 - p0) * s
-            v = P - c; nv_ = np.linalg.norm(v)
-            out.append((dd - r_, s, (c + v / nv_ * r_) if nv_ > 1e-9 else None, lab))
-        elif kind == 'seg':
-            if far(min(d[0], d[2]), min(d[1], d[3]), max(d[0], d[2]), max(d[1], d[3]), d[4]):
-                continue
-            a, b = np.array([d[0], d[1]]), np.array([d[2], d[3]])
-            dd, s, t_ = seg_seg(p0, p1, a, b)
-            P, C = p0 + (p1 - p0) * s, a + (b - a) * t_
-            v = P - C; nv_ = np.linalg.norm(v)
-            out.append((dd - d[4], s, (C + v / nv_ * d[4]) if nv_ > 1e-9 else None, lab))
-        else:
-            cx, cy, hx, hy, cr, tl_ = d
-            ex_, ey_ = _pairs.pad_extent(hx, hy, tl_)
-            if far(cx - ex_, cy - ey_, cx + ex_, cy + ey_, _pairs.corner_buffer(cfg.grid_step)):
-                continue
-            # (measured in the pad's own frame, the pad at its origin -- pairs.into_pad: a parameter along the segment
-            # is the same in either frame, the nearest point turned back)
-            q0 = np.array(_pairs.into_pad(p0[0] - cx, p0[1] - cy, tl_))
-            q1 = np.array(_pairs.into_pad(p1[0] - cx, p1[1] - cy, tl_))
-            dl_ = (0.0, 0.0, hx, hy, cr)
-            inside = [s for s in (0.0, 0.5, 1.0)       # (in the copper, its corners rounded: not the box)
-                      if _pairs.pad_distance(*(q0 + (q1 - q0) * s), hx, hy, cr) <= 0.0]
-            if inside:
-                out.append((-1.0, inside[0], None, lab)); continue
-            # the rounded rectangle's distance, and within each corner's zone (the router's corner buffer: pad_dist)
-            # the part of the segment there, less the buffer -- the worst of them
-            best = seg_rrect(q0, q1, dl_)
-            ax_, ay_ = _pairs.corner_zone(hx, hy, cr, cfg.grid_step)
-            cb = 0.0 if pair else _pairs.corner_buffer(cfg.grid_step)
-            for sx in ((-1.0, 1.0) if cb > 0 else ()):
-                for sy in (-1.0, 1.0):
-                    t = clip_quadrant(q0, q1, sx * ax_, sy * ay_, sx, sy)
-                    if t is None:
-                        continue
-                    a_, b_ = q0 + (q1 - q0) * t[0], q0 + (q1 - q0) * t[1]
-                    dd, s_, q = seg_rrect(a_, b_, dl_)
-                    if dd - cb < best[0]:
-                        best = (dd - cb, t[0] + s_ * (t[1] - t[0]), q)
-            qb_ = None if best[2] is None else \
-                np.array([cx, cy]) + np.array(_pairs.out_of_pad(best[2][0], best[2][1], tl_))
-            out.append((best[0], best[1], qb_, lab))
+    for k in ks:
+        (hx, hy), cr = STANDS.at[k, 2:4], STANDS.at[k, 6]
+        q0, q1 = into(k, p0), into(k, p1)
+        inside = [s for s in (0.0, 0.5, 1.0) if _pairs.pad_distance(*(q0 + (q1 - q0) * s), hx, hy, cr) <= MORE[k]] if PAD[k] else []
+        if inside:
+            out.append((-1.0, inside[0], None, LAB[k])); continue
+        best = seg_rect(q0, q1, hx - cr, hy - cr)
+        ax_, ay_ = _pairs.corner_zone(hx, hy, cr, cfg.grid_step)
+        for sx in ((-1.0, 1.0) if PAD[k] and not pair else ()):
+            for sy in (-1.0, 1.0):
+                t = clip_quadrant(q0, q1, sx * ax_, sy * ay_, sx, sy)
+                if t is None:
+                    continue
+                dd, s_, v = seg_rect(q0 + (q1 - q0) * t[0], q0 + (q1 - q0) * t[1], hx - cr, hy - cr)
+                if dd - _CB < best[0]:
+                    best = (dd - _CB, t[0] + s_ * (t[1] - t[0]), v)
+        out.append((best[0] - cr - MORE[k], best[1], outward(k, best[2]), LAB[k]))
     return out
 
 
-def seg_rrect(p0, p1, d):
-    """(distance, parameter on p0p1, nearest point of the pad) from segment p0p1 to a pad d = (cx, cy, hx, hy, cr)
-    outside it: its inner rectangle's four edges, grown by cr"""
-    cx, cy, hx, hy, cr = d
-    ix, iy = hx - cr, hy - cr
-    corners = [np.array(q) for q in ((cx - ix, cy - iy), (cx + ix, cy - iy), (cx + ix, cy + iy), (cx - ix, cy + iy))]
+def seg_rect(p0, p1, ix, iy):
+    """(distance, parameter on p0p1, the vector from the nearest point of the other) from segment p0p1 to a rectangle round the origin, half sizes ix, iy, outside it:
+    to its four edges -- a segment's or a point's where it has no width"""
+    corners = [np.array(q) for q in ((-ix, -iy), (ix, -iy), (ix, iy), (-ix, iy))]
     best = None
-    for e in range(4):
-        a, b = corners[e], corners[(e + 1) % 4]
+    for a, b in list(zip(corners, corners[1:] + corners[:1]))[:4 if ix > 1e-9 and iy > 1e-9 else 1 if ix >= iy else 2]:
         dd, s, t_ = seg_seg(p0, p1, a, b)
         if best is None or dd < best[0]:
-            best = (dd, s, a + (b - a) * t_)
-    dd, s, qi = best
-    P = p0 + (p1 - p0) * s
-    v = P - qi; nv_ = np.linalg.norm(v)
-    return dd - cr, s, (qi + v / nv_ * cr) if nv_ > 1e-9 else qi
+            best = (dd, s, p0 + (p1 - p0) * s - a - (b - a) * t_)
+    return best
 
 
 def clip_quadrant(p0, p1, x0, y0, sx, sy):
@@ -727,7 +620,7 @@ def gather():
     SL, SI, MT, SD = np.array(SL, np.int64), np.array(SI, np.int64), np.array(MT, float), np.array(SD, float)
     K = len(SL)
     P0, P1 = (np.concatenate(P0), np.concatenate(P1)) if K else (np.zeros((0, 2)), np.zeros((0, 2)))
-    LY = np.array([_LC[LANES[nm[l_]]['L'][i]] for l_, i in zip(SL.tolist(), SI.tolist())], np.int64)
+    LY = np.array([_LI[LANES[nm[l_]]['L'][i]] for l_, i in zip(SL.tolist(), SI.tolist())], np.int64)
     PR = np.array([n in prs for n in nm], bool)[SL]
     RK = np.array([rank_[n] for n in nm], np.int64)[SL]
     # (two kinds of nets a rule spaces apart: each two lanes' extra, and each segment outside the fields' boxes)
@@ -740,10 +633,7 @@ def gather():
     NK[np.lexsort((SI, RK))] = np.arange(K)
     LO, HI = np.minimum(P0, P1), np.maximum(P0, P1)
     C0, C1 = np.floor(LO / CELL).astype(np.int64), np.floor(HI / CELL).astype(np.int64)
-    own_, cx_, cy_ = _cell_boxes(C0[:, 0], C1[:, 0], C0[:, 1], C1[:, 1])
-    key_ = _ckey(LY[own_], cx_, cy_)
-    o_ = np.argsort(key_, kind='stable')
-    RKEY, RID = key_[o_], own_[o_]
+    RKEY, RID = _binned(LY, LO, HI)
 
     near_memo = {}                  # (the cells a query spans -> its answer: neighbouring segments span the same cells)
 
@@ -762,9 +652,7 @@ def gather():
         """(query, segment) for every segment in a cell within r[k] of P[k] (each query segment q[k]'s midpoint by
         default) on q[k]'s own layer -- a segment once per cell it shares"""
         P = (P0[q] + P1[q]) / 2 if P is None else P
-        a_, b_ = _join(LY[q], np.floor((P[:, 0] - r) / CELL).astype(np.int64), np.floor((P[:, 0] + r) / CELL).astype(np.int64),
-                       np.floor((P[:, 1] - r) / CELL).astype(np.int64), np.floor((P[:, 1] + r) / CELL).astype(np.int64),
-                       RKEY, RID)
+        a_, b_ = _join(LY[q], P - np.reshape(r, (-1, 1)), P + np.reshape(r, (-1, 1)), RKEY, RID)
         return q[a_], b_
 
     def sand(q):
@@ -833,7 +721,7 @@ def gather():
                     continue
                 Y = LANES[m]['X']
                 d, _s, t = seg_seg(B, B, Y[j], Y[j + 1])
-                # the router's RING round the via (pairs.via_ring: rounded up to whole cells; a pair's centreline
+                # the router's RING round the via (pairs.via_ring; a pair's centreline
                 # by the pair's), plus a grid step: the snap's share of the gap holds a row
                 need = (RING_PAIR if m in prs else RING) + vx + 2 * g2
                 if d >= need + MARGIN or d < 1e-9:
@@ -854,30 +742,34 @@ def gather():
                         continue
                     nv = (B - C) / d
                     rows.append(([(n, i, nv), (m, k, -nv)], need + EPS - d, 'via-via', f'{n}~{m}', d - need))
-            for L in VIA_LAYERS:
-                for dd, q, lab in static_near(B, L, OWN[n], pair=n in prs):
-                    need = NEED_VST + vx
-                    if lab.endswith((' end leg', ' crossover leg')):
-                        # a held pair's leg is a TRACK, off the grid: the router keeps the via's ring (pairs.via_ring,
-                        # rounded up to whole cells) and half a step from it, as the audit and the snap bar it -- the
-                        # via-to-track clearance alone stood 0.306 where they ask 0.319
-                        need = RING - TW / 2 + g2 + vx
-                    if dd >= need + MARGIN:
-                        continue
-                    if q is None:
-                        # (inside a pad: out of its island the shortest way, along the lane or across it, as a lane
-                        # is -- a row with no way out moved nothing)
-                        if lab.startswith('pad ') and 0 < i < len(X) - 1:
-                            u = X[i + 1] - X[i - 1]
-                            u = u / max(float(np.linalg.norm(u)), 1e-12)
-                            t_, nv = min((way_out(B, w_, L, lab, need), tuple(w_)) for w_ in
-                                         (u, -u, np.array([-u[1], u[0]]), np.array([u[1], -u[0]])))
-                            rows.append(([(n, i, np.array(nv))], t_ + EPS, 'via-static', f'{n} inside {lab}', -t_))
-                        else:
-                            rows.append(([], 1.0, 'via-static', f'{n} inside {lab}', dd - need))
-                        continue
-                    nv = (B - q) / np.linalg.norm(B - q)
+            for dd, nv, lab in static_near(B, None, OWN[n], pair=n in prs):
+                need = NEED_VST + vx
+                if lab.endswith((' end leg', ' crossover leg')):
+                    # a held pair's leg is a TRACK, off the grid: the router keeps the via's ring (pairs.via_ring)
+                    # and half a step from it, as the audit and the snap bar it -- the
+                    # via-to-track clearance alone stood 0.306 where they ask 0.319
+                    need = RING - TW / 2 + g2 + vx
+                if dd >= need + MARGIN:
+                    continue
+                if nv is not None:
                     rows.append(([(n, i, nv)], need + EPS - dd, 'via-static', f'{n}~{lab}', dd - need))
+                elif lab.startswith('pad ') and 0 < i < len(X) - 1:
+                    # (inside a pad: out of its island the shortest way, along the lane or across it, as a lane
+                    # is -- a row with no way out moved nothing)
+                    u = X[i + 1] - X[i - 1]
+                    u = u / max(float(np.linalg.norm(u)), 1e-12)
+                    t_, nv = min((way_out(B, w_, None, lab, need), tuple(w_)) for w_ in
+                                 (u, -u, np.array([-u[1], u[0]]), np.array([u[1], -u[0]])))
+                    rows.append(([(n, i, np.array(nv))], t_ + EPS, 'via-static', f'{n} inside {lab}', -t_))
+                else:
+                    rows.append(([], 1.0, 'via-static', f'{n} inside {lab}', dd - need))
+            # ...and the holes on the board that keep a via farther off than their copper does (board_rules.standing_holes)
+            for hx, hy, dist, net, lab in HOLES:
+                need = dist + g2 + vx
+                nv = B - (hx, hy)
+                dd = float(np.hypot(*nv))
+                if net not in OWN[n] and 1e-9 < dd < need + MARGIN:
+                    rows.append(([(n, i, nv / dd)], need + EPS - dd, 'via-static', f'{n}~{lab}', dd - need))
         if n in prs:
             # the cells the pair router checks for the dive, each kept off the other lanes by its bar plus a grid step
             # (the snap's share of the gap holds a row); a pair not yet laid half a step more (the snap rounds its dive)
@@ -943,16 +835,13 @@ def gather():
                         rows.append(([(n, i + 1, u), (n, i, -u)], EPS - val, 'stub join', f'{n}{"<>"[end]}', val))
     # static: each lane SEGMENT vs other nets' copper on its layer, at the exact nearest points -- a segment no object
     # stands within static_seg's cut of (its box grown by the object's reach, as static_seg's own first look) left out
-    a, o_ = _join(LY, C0[:, 0], C1[:, 0], C0[:, 1], C1[:, 1], _SKEY, _SOBJ)
-    gx = np.maximum(np.maximum(0.0, _SBOX[o_, 0] - _SBOX[o_, 4] - HI[a, 0]), LO[a, 0] - _SBOX[o_, 2] - _SBOX[o_, 4])
-    gy = np.maximum(np.maximum(0.0, _SBOX[o_, 1] - _SBOX[o_, 4] - HI[a, 1]), LO[a, 1] - _SBOX[o_, 3] - _SBOX[o_, 4])
+    a, o_ = _join(LY, LO, HI, _SKEY, _SOBJ)
+    g_ = np.maximum(np.maximum(0.0, SLO[o_] - _REACH[o_, None] - HI[a]), LO[a] - SHI[o_] - _REACH[o_, None])
     cut_ = NEED_ST + np.array([hw[n] for n in nm], float)[SL[a]] + MARGIN + 1e-6
-    k_ = (gx * gx + gy * gy <= cut_ * cut_) & ~(_SNET[o_][:, None] == _OWNA[SL[a]]).any(axis=1)
-    near_ = np.zeros(K, bool)
-    near_[a[k_]] = True
-    at_ = collections.defaultdict(list)
-    for l_, i in zip(SL[near_].tolist(), SI[near_].tolist()):
-        at_[l_].append(i)
+    k_ = ((g_ * g_).sum(1) <= cut_ * cut_) & ~(STANDS.net[o_][:, None] == _OWNA[SL[a]]).any(axis=1)
+    at_ = collections.defaultdict(lambda: collections.defaultdict(list))         # lane -> {its segment: what stands near it}
+    for k, o in np.unique(np.stack([a[k_], o_[k_]], 1), axis=0).tolist():
+        at_[SL[k]][int(SI[k])].append(o)
     for l_, (n, ln) in enumerate(LANES.items()):
         X, Ls = ln['X'], ln['L']
         # (a pair not yet laid: its centreline's first and last stretch, from its tips' midpoint onto its pose, is its
@@ -964,7 +853,7 @@ def gather():
         if n in prs and n not in HELD and not geo['lanes'][n].get('ends'):
             s_ = arclen(X)
             cu = (_pairs.end_connector(cfg, ctx.pair_ends[n][0]), s_[-1] - _pairs.end_connector(cfg, ctx.pair_ends[n][1]))
-        for i in at_.get(l_, ()):
+        for i, near_ in at_[l_].items():
             t0, t1 = 0.0, 1.0
             if cu is not None:
                 if s_[i + 1] <= cu[0] + 1e-9 or s_[i] >= cu[1] - 1e-9:
@@ -974,21 +863,18 @@ def gather():
                 if t1 <= t0:                     # (a lane no longer than its two connectors: nothing between them)
                     continue
             A_, B_ = X[i] + (X[i + 1] - X[i]) * t0, X[i] + (X[i + 1] - X[i]) * t1
-            for dd, s, q, lab in static_seg(A_, B_, Ls[i], OWN[n], cut=NEED_ST + hw[n] + MARGIN, pair=n in prs):
+            for dd, s, nv, lab in static_seg(A_, B_, near_, pair=n in prs):
                 s = t0 + s * (t1 - t0)
                 need = NEED_ST + hw[n]
                 if dd >= need + MARGIN:
                     continue
-                P = X[i] + (X[i + 1] - X[i]) * s
-                if q is None or np.linalg.norm(P - q) < 1e-9:
-                    if lab.startswith('pad '):
-                        inside_.append((i, s, P, Ls[i], lab, need))
-                    else:
-                        rows.append(([], 1.0, 'static', f'{n} inside {lab}', dd - need))
-                    continue
-                nv = (P - q) / np.linalg.norm(P - q)
-                rows.append(([(n, i, nv * (1 - s)), (n, i + 1, nv * s)], need + EPS - dd, 'static',
-                             f'{n}~{lab}', dd - need))
+                if nv is not None:
+                    rows.append(([(n, i, nv * (1 - s)), (n, i + 1, nv * s)], need + EPS - dd, 'static',
+                                 f'{n}~{lab}', dd - need))
+                elif lab.startswith('pad '):
+                    inside_.append((i, s, X[i] + (X[i + 1] - X[i]) * s, Ls[i], lab, need))
+                else:
+                    rows.append(([], 1.0, 'static', f'{n} inside {lab}', dd - need))
         # a lane INSIDE a pad has no nearest edge to be pushed off: it is pushed out of the pad's whole island (the
         # geometry's: its part, or parts no lane passes between) across its own line, on ONE side of it for every
         # sample in the island -- the side with less of the way out -- so its samples are not pushed apart; the lanes
@@ -1483,7 +1369,7 @@ for r in bad:
     for i in range(len(X)):
         if (s[i] < 2 * W_SCALE) if end == '<' else (s[-1] - s[i] < 2 * W_SCALE):
             L = Ls[min(i, len(Ls) - 1)]
-            near += [(dd, island_of(lab)) for dd, _q, lab in static_near(X[i], L, OWN[lane_], pair=lane_ in prs) if island_of(lab)]
+            near += [(dd, island_of(lab)) for dd, _nv, lab in static_near(X[i], L, OWN[lane_], pair=lane_ in prs) if island_of(lab)]
     if near:
         flips.add((lane_, min(near)[1]))
 res['flips'] = sorted(flips)

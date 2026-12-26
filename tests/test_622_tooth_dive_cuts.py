@@ -13,7 +13,8 @@ pair router could not lay it, and the dive, moved on along the face, crowded a n
 1. dive_clear: nothing near the dive is clear; another net's via on a barrel is not, the pair's own net's via is;
 2. ...another net's segment across a leg's run beside the dive is not, one well apart is;
 3. ...another net's pad on a barrel is not, a non-plated hole's is ignored;
-4. ...the dive turns with its line: a via beside the line's barrels on one heading is clear of them on the other;
+4. ...the dive turns with its line: a via beside the line's barrels on one heading is clear of them on the other; and a
+   hole that keeps a via farther off than its copper does (board_rules.standing_holes) keeps each barrel so;
 5. _seg_seg: 0 where two segments cross, else their least distance;
 6. blocked_spans merges blocked places a step apart into spans;
 7. the solve tests every surface-tooth pair's window and cuts it plainly (a built-in cut is waived in that window).
@@ -84,6 +85,9 @@ check('4. ...a pad 0.8 mm ahead of the dive on its line is clear of it, on eithe
 check('4. ...a pad 0.5 mm beside the line along x blocks a barrel, ahead of it along y it is clear of the barrels '
       'but meets a leg\'s run', (clear(pads=[pad(0.0, 0.5, 9)]), clear(pads=[pad(0.0, 0.5, 9)], t=(0.0, 1.0))),
       (False, False))
+hole = lambda net: ws.dive_clear([], [], [], OWN, P, T, OFF, HALF, LD, holes=[(0.0, 1.0, 0.8, net, 'via')])      # noqa: E731
+check('4. a hole that keeps a via 0.8 off (board_rules.standing_holes) blocks a barrel 0.7 from it, the pair\'s own not',
+      (hole(9), hole(1)), (False, True))
 check('5. two crossing segments are 0 apart', ws._seg_seg((0, -1), (0, 1), (-1, 0), (1, 0)), 0.0)
 check('5. two parallel segments 0.5 apart are 0.5 apart',
       round(ws._seg_seg((0, 0), (1, 0), (0, 0.5), (1, 0.5)), 9), 0.5)

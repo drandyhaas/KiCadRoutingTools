@@ -159,7 +159,8 @@ UUIDs, coordinates to 6 decimals). Use them if you're assembling file content
 yourself:
 
 ```python
-generate_segment_sexpr(start, end, width, layer, net_id, net_name=None) -> str
+generate_segment_sexpr(start, end, width, layer, net_id, net_name=None,
+                       mask_exposed=False, mask_margin=None) -> str
 generate_via_sexpr(x, y, size, drill, layers, net_id,
                    free=False, net_name=None, tenting_attrs=None,
                    inherit_when_unspecified=False, via_type=None,
@@ -170,7 +171,7 @@ generate_zone_sexpr(net_id, net_name, layer, polygon_points,
                     clearance=0.2, min_thickness=0.1,
                     thermal_gap=0.2, thermal_bridge_width=0.2,
                     direct_connect=True, use_net_name=False,
-                    priority=0) -> str
+                    priority=0, holes=()) -> str   # holes: cut-out outlines
 generate_rule_area_sexpr(layers, polygon_points, name,
                          not_allowed=('tracks', 'vias', 'copperpour'),
                          use_net_name=False) -> str
@@ -437,11 +438,24 @@ in-memory counterpart is
 [`pcb_modification.swap_pad_nets_in_pcb_data`](api-pcb-modification.md#swap_pad_nets_in_pcb_data) —
 apply both if you keep routing afterwards.
 
+### Changing a track's width
+
+```python
+set_track_widths(content, widths) -> Tuple[str, set]   # {uuid: mm}
+```
+
+Gives the `(segment ...)` and `(arc ...)` blocks named by uuid that width where
+they stand and leaves the rest of each as it is: its uuid, and with it its
+group, its arc, lock and solder-mask opening. Returns the uuids changed; one
+that is on no block, or on more than one, is not among them. Prefer it to
+removing a track and laying it again wider.
+
 ### Removing copper
 
 ```python
 remove_segments_from_content(content, segments, net_id_to_name=None,
-                             unmatched_out=None) -> Tuple[str, int]
+                             unmatched_out=None,
+                             match_width=False) -> Tuple[str, int]
 remove_vias_from_content(content, vias, net_id_to_name=None,
                          unmatched_out=None) -> Tuple[str, int]
 assert_balanced_sexpr(text, label='board')   # raises ValueError
@@ -452,7 +466,9 @@ Delete whole `(segment ...)` / `(via ...)` blocks matching the given
 net, a via by position and net. Each net token is read in whichever dialect
 its own block uses, so a mixed-dialect file still matches. Removal is a
 counted multiset: of N identical blocks, only as many as you list go.
-`unmatched_out` collects the objects that matched nothing.
+`unmatched_out` collects the objects that matched nothing. Where several
+segments of different widths lie on one span, the block of the target's own
+width is taken first; `match_width=True` takes only that one.
 `assert_balanced_sexpr` is the backstop before a write (#523): a text
 transform that ate or duplicated a paren would ship a file KiCad cannot load
 while this repo's own text checkers grade it normally.

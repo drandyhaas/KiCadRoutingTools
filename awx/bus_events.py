@@ -3,22 +3,23 @@ the step while it runs (the GUI's Bus tab, a person with `tail -f`).
 
 One JSON object a line, appended to the file the BUS_EVENTS setting names. The step sets it (run: <OUT stem>.bus/
 events.jsonl, started empty) unless the caller already did, and every stage's process inherits it with the rest of the
-step's settings, so the capture processes, the group's model and each bus's own process all write to the one file.
+step's settings, so the capture processes, the group's ends and each bus's own process all write to the one file.
 With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness.
 
     {"v": 1, "t": <epoch s>, "pid": <process>, "stage": "solve", "kind": "end", "group": "U1", "bus": "U1:U2",
      "phase": "capture", ...payload}
 
-  stage, kind  what happened: a stage's "start" and "end", or another kind of its own (stage "ends", kind "solve": one
-               solve of the group's model). The step's stages and their payloads: docs/bus-routing.md, "Progress
+  stage, kind  what happened: a stage's "start" and "end", or another kind of its own. The step's stages and their payloads: docs/bus-routing.md, "Progress
                events"
   group        the source part: each source's buses are one group (route_bus.route_buses)
   bus          "SRC:DEST" as --bus names it (DEST may be U4+U3), or null for the group's own events
-  phase        "capture" in a bus's ends-model capture (route_bus under ENDS_ONLY), whose process is stopped as soon as
+  phase        "capture" in a bus's capture (route_bus under ENDS_CAPTURE), whose process is stopped as soon as
                its capture stands; absent otherwise
 
-A long CP-SAT solve says how far it has come (solver_progress: kind "progress", the best plan's cost and the bound the
-search has proved, from the solver's own progress lines -- the gap between them closes as the search proves its plan).
+A search says how far it has come (kind "progress": the best plan's cost and the bound proved for it, the gap between
+them closing as the plan is proved): a CP-SAT solve from the solver's own progress lines (solver_progress), the search a
+few lanes at a time that follows it (lane_lns), after every round of its own (plan_progress).
+The search of the group's ends says what it is doing, and how many lanes and balls still wait for a place (search_progress).
 
 A process routing one bus says so once (for_bus: the BUS_EVENTS_BUS setting, beside its other settings), and its
 events -- and its stages' -- carry that bus unless they name another. An appended line is ONE os.write on a descriptor
@@ -30,9 +31,14 @@ import json
 import math
 import os
 import re
+import sys
 import time
 
 import awx_settings
+# (last on the path: nothing that was found before is found elsewhere now)
+sys.path.append(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router')))
+import progress_stages  # noqa: E402
+from progress_stages import ticking  # noqa: E402, F401  (for LOOP in ticking(ITEMS): counted beside what `doing` said)
 
 V = 1
 ENV = 'BUS_EVENTS'              # the events file
@@ -83,7 +89,7 @@ _GROUP = [None]            # (for_group: the group this process works for)
 
 
 def for_group(src):
-    """This process works for the group of buses off SRC (the group's ends model): its events that name no bus and no
+    """This process works for the group of buses off SRC (the group's ends): its events that name no bus and no
     group carry it"""
     _GROUP[0] = src
 
@@ -102,18 +108,10 @@ def emit(stage, kind, group=_FROM_SETTINGS, bus=_FROM_SETTINGS, **payload):
         group = (bus or own).split(':', 1)[0] if (bus or own) else _GROUP[0]
     rec = {'v': V, 't': round(time.time(), 3), 'pid': os.getpid(), 'stage': stage, 'kind': kind,
            'group': group, 'bus': bus}
-    if bus and awx_settings.get('ENDS_ONLY'):
+    if bus and awx_settings.get('ENDS_CAPTURE'):
         rec['phase'] = 'capture'
     rec.update(payload)
-    try:
-        line = (json.dumps(rec, default=str, separators=(',', ':')) + '\n').encode('utf-8')
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o644)
-        try:
-            os.write(fd, line)
-        finally:
-            os.close(fd)
-    except (OSError, TypeError, ValueError):
-        pass
+    progress_stages.append_event(path, rec)
 
 
 def read(path, offset=0):
@@ -139,30 +137,38 @@ def read(path, offset=0):
     return out, offset + end + 1
 
 
+def doing(said):
+    """What this process is at, in words, until it says something else: a "progress" event, which the row of the stage at
+    work shows -- and after it, with their counts, what its loops and the functions it calls say of how far they are
+    (progress_stages: ticking, doing). The tools the step runs as children say theirs themselves (line_callback)"""
+    if awx_settings.get(ENV):
+        run_ = progress_stages.follow(_said)
+        if run_.said != said:
+            run_(0, 0, said)
+
+
+def _said(current, total, label=''):
+    emit('work', 'progress', said=label)
+
+
+def hush():
+    """a copy of a process (os.fork) says nothing of what it helps the process itself with, or has words of its own"""
+    progress_stages.follow(None)
+
+
 _PROGRESS = re.compile(r'^#(?:Bound|\d+)\s.*?best:(\S+)\s+next:\[([^,\]]+)')
 
 
-def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SETTINGS):
-    """A CP-SAT log callback's reader (the solver's parameters log_search_progress on, log_to_stdout off): each of the
-    search's progress lines -- '#Bound' and '#n', 'best:B next:[L,U]' -- becomes a "progress" event of STAGE: LABEL,
-    the best plan's cost and the proven bound, both over SCALE (a via's worth), and the seconds since the reader was
-    made. A first plan, and a better one, at once (better ones a fifth of a second apart at most), else at most one
-    every EVERY seconds. THEN, a callable, is given
-    every line after (the solve's own reader); BUS as emit takes it. Nothing here touches the search: it reads the lines the solver writes.
-    Returns the callback."""
+def plan_progress(stage, label, scale=1.0, every=5.0, bus=_FROM_SETTINGS):
+    """What a search that betters a plan says of how far it has come: a callable (the best plan's cost, the bound proved;
+    None where there is none) -> a "progress" event of STAGE: LABEL, both over SCALE (a via's worth), and the seconds
+    since the callable was made. A first plan, and a better one, at once (better ones a fifth of a second apart at most),
+    else at most one every EVERY seconds. BUS as emit takes it. Nothing here touches the search"""
     st = {'t0': time.time(), 'last': -math.inf, 'best': None}
 
-    def feed(line):
-        if then is not None:
-            then(line)
-        m = _PROGRESS.match(line)
-        if not m or not awx_settings.get(ENV):
+    def feed(best, bound):
+        if not awx_settings.get(ENV):
             return
-        try:
-            best, lo = float(m.group(1)), float(m.group(2))
-        except ValueError:
-            return
-        best = best if math.isfinite(best) else None
         now = time.time()
         first = best is not None and st['best'] is None
         better = best is not None and st['best'] is not None and best < st['best']
@@ -170,7 +176,47 @@ def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SET
             return
         st['last'], st['best'] = now, best
         emit(stage, 'progress', bus=bus, label=label, best=None if best is None else round(best / scale, 1),
-             bound=round(lo / scale, 1) if math.isfinite(lo) else None, secs=round(now - st['t0']))
+             bound=None if bound is None else round(bound / scale, 1), secs=round(now - st['t0']))
+    return feed
+
+
+def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SETTINGS):
+    """A CP-SAT log callback's reader (the solver's parameters log_search_progress on, log_to_stdout off): each of the
+    search's progress lines -- '#Bound' and '#n', 'best:B next:[L,U]' -- told to plan_progress. THEN, a callable, is given
+    every line after (the solve's own reader). It reads the lines the solver writes. Returns the callback."""
+    tell = plan_progress(stage, label, scale, every, bus)
+
+    def feed(line):
+        if then is not None:
+            then(line)
+        m = _PROGRESS.match(line)
+        if not m:
+            return
+        try:
+            best, lo = float(m.group(1)), float(m.group(2))
+        except ValueError:
+            return
+        tell(best if math.isfinite(best) else None, lo if math.isfinite(lo) else None)
+    return feed
+
+
+def search_progress(stage, label, every=2.0, bus=None):
+    """What a search that lays its parties one by one says of how far it is (one_search.Search.tell): a callable (what it
+    is doing, how many parties still wait for a place, of how many) -> a "progress" event of STAGE, LABEL its name: a new
+    thing it does at once, else at most one every EVERY seconds. With no `doing` it is still at what it said last, `left`
+    of them to go by now (not given: as many). Nothing here touches the search"""
+    st = {'t0': time.time(), 'last': -math.inf, 'said': None}
+
+    def feed(doing=None, left=None, of=None):
+        now, was = time.time(), st['said']
+        if doing is None:
+            if was is None:
+                return
+            doing, left, of = was[0], was[1] if left is None else left, was[2]
+        st['said'] = doing, left, of
+        if was is None or doing != was[0] or now - st['last'] >= every:
+            st['last'] = now
+            emit(stage, 'progress', bus=bus, label=label, doing=doing, left=int(left), of=int(of), secs=round(now - st['t0']))
     return feed
 
 

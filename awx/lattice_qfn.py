@@ -3,7 +3,7 @@ pin's lane from its pad to the lattice's boundary, there in the order and on a l
 destination without crossing another.
 
 The array is prepared, served and gated as a ball array is (lattice_ends.prepare, serve, settle, audit), and each lane
-is routed by lattice_ends.route under a price of its exit -- lattice_group's prices, as solve_array lays a source's
+is routed by lattice_ends.route under a price of its exit, as an array's lanes were laid one at a time before the one search: a source's
 lanes, with two that a row part's destinations ask otherwise:
 
   THE RUN BEYOND THE BOUNDARY. A lane leaves the boundary at its exit s and runs round it to where it is headed, its
@@ -131,16 +131,16 @@ PAIR_APART = 2.0        # (a pair as a pair at the boundary, its legs laid apart
 # other net's via, so the route after joins it to the pads in front on its own layer. A via there only took the room in
 # front a pin beside it needed for its own via, and the route after came back up to the pads' layer. 0 off)
 FRONT_FLAT = 1
-# (A SUPPLY WAY WITH NO VIA STOPS AT ITS PAD: a rail's way out (RAIL_WAYS) of a POWER net -- one the board reads as
-# power or ground: list_nets.power_net_evidence, the rules a chain's --power-nets are built from -- is drawn only where
-# it takes a via -- in the fan, onto a layer beneath the pads' -- or where it ends at a pad of its net (within a track
-# and a clearance of it: the cap it was headed for, joined by the route in one step). Such a way laid on the pads'
-# layer alone and ending short of its net's pads is planned as before (the lanes laid round it) but not drawn
-# (rail_stops, qfn_lattice.draw): the run is left to the route and the planes, its pads bare. A signal net on two pins
-# of the part (a rail by its pins alone) keeps its way. Such a way ran out into the room in front with nothing to drop
-# to and parked there, among the parts in front, where another net had to launch. Only on a board with a copper layer
-# between its outer two: on a board of two the pins left bare have no inner plane to come to, and the way to the cap
-# on the pads' layer is the route's own (the stub fanout lays such a board under --method auto). 0 off)
+# (A GROUND'S WAY WITH NO VIA STOPS AT ITS PAD: a rail's way out (RAIL_WAYS) of a GROUND (list_nets.board_grounds) is
+# drawn only where it takes a via -- in the fan, onto a layer beneath the pads' -- or where it ends at a pad of its net
+# (within a track and a clearance of it: the cap it was headed for, joined by the route in one step). Laid on the pads'
+# layer alone and ending short of its net's pads it is planned as before (the lanes laid round it) but not drawn
+# (rail_stops, qfn_lattice.draw): the ground is poured, if not before the fanout then after it, and the pins left bare
+# come down to that; drawn, the way ran out into the room in front with nothing to drop to and parked there, among the
+# parts in front, where another net had to launch. Any other net's way is drawn as far as it goes: a net the board pours
+# has none here (read_rail_runs), so nothing but a track will join the pins it left bare. Only on a board with a copper
+# layer between its outer two: on a board of two the pins left bare have no inner plane to come to, and the way to the
+# cap on the pads' layer is the route's own (the stub fanout lays such a board under --method auto). 0 off)
 RAIL_VIA = 1
 STARTS = ('by name', 'round the part', 'round the part, the other way', 'by target', 'crossers first')
 #: PROGRESS (QfnLanes' `progress`): the shares of a lattice's work its preparation and its last pair fix take; each start
@@ -335,7 +335,7 @@ class QfnLanes:
         t0 = time.time()
         geo = RE.qfn_geometry(pcb.footprints[ref])
         if geo is None:
-            raise ValueError(f'{ref} is not a row part on four faces')
+            raise ValueError(f'{ref} is not a row part: pins in rows on two faces or more')
         # (each pin's destination, the nearest pad of its net on another part: the boundary grows toward them)
         dests = {}
         for p in pcb.footprints[ref].pads:
@@ -594,12 +594,13 @@ class QfnLanes:
         # (the lanes kept on the pads' layer by order alone: the most whose targets stand in the pins' order)
         # ---- RAIL_WAYS: each run of a rail's pins side by side, one way out, toward its nearest other pad
         self.rail_tgt = {}
-        # (RAIL_VIA: the nets the board reads as power or ground -- on a board with a copper layer between its outer two)
-        self.power_nets = set()
+        # (RAIL_VIA: the grounds -- on a board with a copper layer between its outer two)
+        self.grounds = set()
         self.rail_via = bool(RAIL_VIA) and len(pcb.board_info.copper_layers or ()) >= 3
         if self.rail_via and self.rail_runs:
-            from list_nets import power_net_evidence
-            self.power_nets = set(power_net_evidence(pcb))
+            from list_nets import board_grounds
+            named = board_grounds(pcb)
+            self.grounds = {i_ for i_, n_ in pcb.nets.items() if n_.name in named}
         for key, (net_, p_, q_) in self.rail_runs.items():
             R.others[key] = (net_, [p_])
             self.rail_tgt[key] = R.toward((q_.global_x, q_.global_y))
@@ -612,14 +613,14 @@ class QfnLanes:
         self._held = {}                               # (held_by's, by the sites kept and the way)
 
     def rail_stops(self, key):
-        """RAIL_VIA: whether rail way `key` (laid) is not drawn -- a power net's way with no via whose end stands farther
-        than a track and a clearance from every pad of its net on another part, on a board with inner copper"""
+        """RAIL_VIA: whether rail way `key` (laid) is not drawn -- a ground's way with no via whose end stands farther than
+        a track and a clearance from every pad of its net on another part, on a board with inner copper"""
         R = self.R
         r = R.routes.get(key)
         if not self.rail_via or key not in self.rail_tgt or r is None or r['via'] is not None:
             return False
         net = R.others[key][0]
-        if net not in self.power_nets:
+        if net not in self.grounds:
             return False
         x_, y_ = R.xy(r['pts'][-1][1])
         reach = self.rules['track'] + self.rules['clearance']
@@ -1706,7 +1707,8 @@ class QfnLanes:
 
     def read_rail_runs(self, pcb, plane_nets):
         """key -> (net, the pin its way starts from, the pad elsewhere it heads for): each run of a rail's pins side by
-        side along a face -- a supply net with no pour, not the exposed pad's -- one way"""
+        side along a face -- a supply net with no pour, not the exposed pad's -- one way; none for a pin whose way out the
+        board carries already"""
         R, out = self.R, {}
         self._run_pins = {}
         ep_ = R.geo['ep']
@@ -1714,7 +1716,8 @@ class QfnLanes:
             runs_, cur = [], []
             for p in ps:
                 rail = p.net_id and p.net_id in R.supply_nets and p.net_id not in plane_nets \
-                    and not (ep_ is not None and p.net_id == ep_.net_id) and R.way.get(p.pad_number) in ('in', 'out')
+                    and not (ep_ is not None and p.net_id == ep_.net_id) and R.way.get(p.pad_number) in ('in', 'out') \
+                    and p.pad_number not in R.finished
                 if rail and cur and cur[-1].net_id == p.net_id:
                     cur.append(p)
                     continue
@@ -1866,7 +1869,7 @@ class QfnLanes:
         return memo[k]
 
     def do(self, k, deep=0, inn=None):
-        """lane k laid again -- lattice_group.solve_array's do(): its cheapest way, the lanes it stands on moved and laid
+        """lane k laid again: its cheapest way, the lanes it stands on moved and laid
         again after it, every change through the one gate (FL.settle) -- True where it is out"""
         R = self.R
         name = self.name[k]
@@ -1920,7 +1923,7 @@ class QfnLanes:
 
     def lay(self, start=0, passes=4):
         """every lane laid from the array as prepared, in the order of start `start` (STARTS), then again in passes
-        while one moves, then the lanes not out repaired as solve_array repairs them; the state's worth"""
+        while one moves, then the lanes not out repaired; the state's worth"""
         R = self.R
         self.budget = [600]
         if start == 0:
@@ -1933,7 +1936,7 @@ class QfnLanes:
             order = [k for k in self.round_ if k not in self.keepers] + [k for k in self.round_ if k in self.keepers]
         self.order = order
         n0 = FL.N_ROUTE[0]
-        # (the other nets' ways first -- a rail's to its cap -- on the bare array, as solve_array lays them)
+        # (the other nets' ways first -- a rail's to its cap -- on the bare array)
         self._tick(0.0, 'laying: the rails\' ways first')
         self.walled0 = R.walled0 = [key for key in sorted(R.others) if key not in R.routes and not self.escape(key)]
         for i_, k in enumerate(order):
@@ -1958,7 +1961,7 @@ class QfnLanes:
             hist.append(self.est())
             if not moved:
                 break
-        # (the last repairs: a lane still in forced through the others, which are laid again -- solve_array's)
+        # (the last repairs: a lane still in forced through the others, which are laid again)
         for _rnd in range(3):
             gone = [k for k in self.lanes if self.name[k] not in R.routes]
             if not gone:
@@ -2011,7 +2014,7 @@ class QfnLanes:
                     elif not self.relay(self.key_of[m_]):
                         queue.append(self.key_of[m_])
         # (A LANE STILL IN, ITS NEIGHBOURHOOD LAID AGAIN WITH IT FIRST: the lanes near its ball taken off, it laid, then
-        # they -- kept where the state is worth more; solve_array's local repair of a leg)
+        # they -- kept where the state is worth more)
         for rnd in range(3):
             bad = [k for k in self.lanes if self.name[k] not in R.routes]
             if not bad:

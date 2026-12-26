@@ -17,9 +17,12 @@ refused bridge is skipped (the joint it would firm is already electrical).
   2. snap_stub_gaps' `_connector_clear` refuses a connector inside the area
      and passes the same connector with the area elsewhere;
   3. end to end, the issue's esp_prog repro: with the same-net via and NO
-     area the bridge fires (non-vacuity); with the area it does not, check_drc
+     area the bridge fires (non-vacuity); with the area check_drc
      finds no keep-out copper, the net is connected, and the run's summary
-     carries `rule_area_keepouts: []`.
+     carries `rule_area_keepouts: []`;
+  4. close_soft_joints itself: the bridge goes into the pad by its near side,
+     short of an area over the pad's middle; with the area over the near side
+     too there is none.
 
     python3 tests/test_1760_bridge_keepout.py
 """
@@ -149,7 +152,6 @@ def end_to_end(tmp):
         run_utils.evidence(out, f'routed board {name}')
     ok('control (via, no area): the bridge fires',
        'Bridged 1 same-net soft joint' in logs['av'])
-    ok('with the area: no bridge laid', 'Bridged' not in logs['kv'])
     out = os.path.join(tmp, 'r_kv.kicad_pcb')
     rc, o = py('py_router/check_drc.py', out)
     ok('check_drc: no keep-out copper', 'KEEPOUT' not in o and 'keep-out rule area' not in o,
@@ -162,12 +164,29 @@ def end_to_end(tmp):
        repr(s.get('rule_area_keepouts', '<absent>')))
 
 
+def bridge_checks(tmp, nid):
+    print('4. close_soft_joints beside the area')
+    from pcb_modification import close_soft_joints
+    from routing_config import GridRouteConfig
+    cfg = GridRouteConfig(clearance=0.1, track_width=0.1, via_size=0.5, via_drill=0.3, layers=['F.Cu', 'B.Cu'], grid_step=0.1)
+    a = os.path.join(tmp, 'a.kicad_pcb')
+    for why, edge, n in (("over the pad's middle", 103.654, 1), ('over all of the pad', 104.35, 0)):
+        k = with_area(a, os.path.join(tmp, f'k{n}.kicad_pcb'), (129.45, 101.0, 130.4, edge), layers=('F.Cu', 'B.Cu'))
+        pcb, out = parse(add_via(k, os.path.join(tmp, f'v{n}.kicad_pcb'))), []
+        got = close_soft_joints(out, pcb, {nid}, cfg)
+        laid = [s for r in out for s in r['new_segments']]
+        gate = copper_keepout_gate(pcb)
+        ok(f'the area {why}: {n} bridge(s), none in it', got == n == len(laid) and not (laid and gate(laid)),
+           str([(s.start_x, s.start_y, s.end_x, s.end_y) for s in laid]))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='t1760_')
     try:
         here, nid = gate_checks(tmp)
         connector_checks(tmp, here, nid)
         end_to_end(tmp)
+        bridge_checks(tmp, nid)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if failures:

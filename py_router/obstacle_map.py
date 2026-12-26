@@ -17,10 +17,12 @@ from kicad_parser import PCBData, Segment, Via, Pad, pad_drill_circles, pad_dril
     plated_drill_exposed, flush_drill_peg
 from routing_config import GridRouteConfig, GridCoord, extra_on_layer, extra_layer_groups
 import routing_defaults as defaults
+from mask_openings import keep as mask_keep
 from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_cells_array, \
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
     capsule_axis_gap_cells
 from net_queries import expand_pad_layers
+from progress_stages import tick
 
 # Import Rust router
 import sys
@@ -302,7 +304,9 @@ def _obstacle_progress_reporter(progress_callback, label: str = ""):
         if phase != cur[0]:
             _close(now)
             cur[0], cur[1] = phase, now
-        if progress_callback and (force or now - last_cb[0] >= 0.25):
+        if not progress_callback:
+            tick()          # (a map a pass deep in a run builds: a rescue's window)
+        elif force or now - last_cb[0] >= 0.25:
             last_cb[0] = now
             progress_callback(i, n, f"Obstacles: {phase}")
         if now - last_print[0] >= 5.0:
@@ -551,6 +555,9 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
             grid: routing_utils.axis_gap_cells). The router's own maps keep the
             default: its search tests a diagonal on its two end cells alone,
             which is what the margin is for.
+            Or a FUNCTION of the reach, mm -> mm: the vias alone, each about its TRUE centre at what
+            it makes of the reach -- for a search that tests a diagonal step on its two end cells
+            only and brings the room its middle needs with it (awx's lanes: pairs.via_stamp).
     """
     # #1842: under a via span this reads the board as the span sees it
     # (via_span.obstacle_board), at every call -- the run's first build and
@@ -690,8 +697,14 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
                       if _only_copper is None else {})
     _tie_partner_pad_ids = {pid for c in _tie_corridors.values()
                             for pid in c['partner_pad_ids']}
+    # ... and the pads of other parts that a net's own pads lie on as the board
+    # is given (PCBData.overlaid_pads): recorded whole, and stamped where a
+    # lift can reach them (`_lift_target`).
+    _overlaid_nets = ({nid for nid in pcb_data.pads_by_net if pcb_data.overlaid_pads(nid)}
+                      if _only_copper is None else set())
+    _overlaid_pad_ids = {pid for nid in _overlaid_nets for pid in pcb_data.overlaid_pads(nid)}
     _tie_recorded: List[tuple] = []  # ('pad', pad_id, cells array)
-    if _only is not None and _only & set(_tie_corridors):
+    if _only is not None and _only & (set(_tie_corridors) | _overlaid_nets):
         raise DeltaIneligible('net-tie corridor')
 
     # #556: sub-phase progress (GUI percentage + throttled log lines) so a
@@ -842,7 +855,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         cells_arr = segment_blocked_spans(
             seg.start_x, seg.start_y, seg.end_x, seg.end_y,
             expansion_mm, coord.grid_step)
-        if via_exact:
+        if via_exact is True:
             # the map of a search that takes an axis step on its two ends
             # alone (the module's `via_exact`): an end cap off the grid closes
             # both ends of a step that passes inside it, as the via's does
@@ -1003,14 +1016,15 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         # a diagonal cell-offset too close (e.g. (3,2) cells = 0.36mm when 0.39mm is
         # required) -- a real cross-net via-via DRC violation the router never saw.
         via_via_expansion_grid = max(1.0, via_via_mm * coord.inv_step)
+        _reach_mm = _via_track_reach_mm_per_layer(via_size, config, via_clearance, extra_clearance,
+                                                  net_id=via.net_id, via=via) if via_exact else None
         # diagonal_margin=DIAGONAL_MARGIN to MATCH the per-net cache (_collect_via_obstacles):
         # the base map holds the excluded nets' (GND/P3.3V) fanout vias, and without
         # the diagonal margin a 45deg track grazes them a sub-cell under clearance.
         _add_via_obstacle(obstacles, via, coord, num_layers, via_track_expansion_grid,
                           via_via_expansion_grid, diagonal_margin=defaults.DIAGONAL_MARGIN, routing_layers=config.layers,
-                          exact=(_via_track_reach_mm_per_layer(via_size, config, via_clearance, extra_clearance,
-                                                               net_id=via.net_id, via=via), via_via_mm)
-                          if via_exact else None)
+                          exact=None if not via_exact else (_reach_mm, via_via_mm) if via_exact is True
+                          else ([via_exact(r) for r in _reach_mm], via_via_mm, False))
     if _only_copper is not None:
         # The vias' drills, as add_drill_hole_obstacles stamps every via's
         # (net-independent, one additive disc per hole); nothing else a
@@ -1036,10 +1050,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         if _skip(net_id) or not stamp_pads:
             continue
         for pad in pads:
-            if _only is not None and id(pad) in _tie_partner_pad_ids:
+            _shared = id(pad) in _overlaid_pad_ids
+            if _only is not None and (_shared or id(pad) in _tie_partner_pad_ids):
                 raise DeltaIneligible('net-tie partner pad')
-            if id(pad) in _tie_partner_pad_ids:
-                _rec = _RecordingObstacles(obstacles)
+            if _shared or id(pad) in _tie_partner_pad_ids:
+                _rec = _RecordingObstacles(_lift_target if _shared else obstacles)
                 _add_pad_obstacle(_rec, pad, coord, layer_map, config, extra_clearance,
                                   clearance_override=_obstacle_clearance(net_id, pad))
                 if _rec.cell_batches:
@@ -1108,6 +1123,11 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
         for _arr in pcb_data._net_tie_lift.get(next(iter(nets_to_route_set)), []):
             if len(_arr):
                 obstacles.remove_blocked_cells_batch(_arr)
+    # The same record carries, under ('overlaid', the pad's id), the stamp of
+    # each pad that a net's own lies on. Lifted nowhere here: each path that
+    # routes a net lifts it on the map it routes on (obstacle_cache.overlaid_cells).
+    pcb_data._net_tie_lift.update({('overlaid', _pid): [_arr] for _kind, _pid, _arr in _tie_recorded
+                                   if _pid in _overlaid_pad_ids})
 
     # #908 own-pad lift rows, per net. A footprint's own copper carries no
     # net, so the loops above stamp it as foreign copper to EVERY net --
@@ -1180,7 +1200,7 @@ def build_base_obstacle_map(pcb_data: PCBData, config: GridRouteConfig,
     # Add hole-to-hole clearance blocking for existing drills
     _report("drill holes", 0, 0, force=True)
     add_drill_hole_obstacles(obstacles, pcb_data, config, nets_to_route_set,
-                             extra_clearance, axis_steps=via_exact)
+                             extra_clearance, axis_steps=via_exact is True)
     _report.finish()
 
     # #422: return the real map (never the stamp proxy) so downstream clone/
@@ -5462,18 +5482,19 @@ def _add_via_obstacle(obstacles: GridObstacleMap, via, coord: GridCoord,
                The track keep-out also closes both cells of an axis step whose two ends the
                disc leaves open and which passes inside it (capsule_axis_gap_cells: a via off
                the grid, its chord along a grid line between two centres) -- such a search
-               takes an axis step on its two ends alone. The other three arguments of the
-               stamp are not read then.
+               takes an axis step on its two ends alone -- unless a third member is False: a
+               reach that is wide enough for both kinds of step already (`via_exact` a
+               function). The other three arguments of the stamp are not read then.
     """
     if exact is not None:
-        track_mm, via_mm = exact
+        track_mm, via_mm, *_steps = exact
         span = via_span_layer_indices(via, routing_layers, num_layers)
         if not isinstance(obstacles, _RungViaSink):
             for layer_idx in span:
                 _batch_cells_one_layer(obstacles, segment_blocked_cells_array(
                     via.x, via.y, via.x, via.y, track_mm[layer_idx], coord.grid_step), layer_idx, blocked_cells)
-                _gap = capsule_axis_gap_cells(via.x, via.y, via.x, via.y, track_mm[layer_idx],
-                                              coord.grid_step)
+                _gap = () if _steps == [False] else capsule_axis_gap_cells(via.x, via.y, via.x, via.y, track_mm[layer_idx],
+                                                                           coord.grid_step)
                 if len(_gap):
                     _batch_cells_one_layer(obstacles, _gap, layer_idx, blocked_cells)
         _batch_vias(obstacles, segment_blocked_cells_array(via.x, via.y, via.x, via.y, via_mm, coord.grid_step),
@@ -5975,7 +5996,7 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
     # board without rules or overrides takes exactly the old single-margin path.
     def _layer_clr(layer_name):
         return config.pad_override_clearance(
-            config.layer_clearance(layer_name, clearance, pad=pad), pad)
+            config.layer_clearance(layer_name, clearance, pad=pad), pad, layer=layer_name)
 
     def _clr_groups(expanded):
         # keyed by the track keep-out's two per-layer terms: its reach past
@@ -5996,9 +6017,11 @@ def _add_pad_obstacle(obstacles: GridObstacleMap, pad, coord: GridCoord,
         # it -> stack max of the per-layer resolution; its DRILL keeps the
         # board's copper-to-hole floor off the pad even where the pad's own
         # override relaxes copper clearance (_via_hole_copper_floor).
+        # (and it reaches both outer sides, where the pad's mask may open,
+        # whichever layers the run routes)
         return max(max((_layer_clr(l) for l in expanded if l.endswith('.Cu')),
                        default=max(clearance, lc)),
-                   _via_hole_copper_floor(config))
+                   _via_hole_copper_floor(config), mask_keep(pad))
 
     if lc > clearance:
         clearance = lc
@@ -6117,7 +6140,8 @@ def graded_via_hole_clearance(pcb_data, input_file) -> float:
     (obstacle_map.declared_hole_clearance), else KiCad's factory 0.25 mm,
     which is what it loads for a rule the project leaves out. 0.0 otherwise:
     the writeback records the hole clearance the run routed to, so the
-    shipped board is graded at that. Both routing engines install it on
+    shipped board is graded at that (_via_hole_copper_floor holds the least it
+    can record). Both routing engines install it on
     their config (route.batch_route, route_diff.batch_route_diff_pairs)."""
     import fab_tiers
     if not fab_tiers.routes_to_graded_rules():
@@ -6129,15 +6153,33 @@ def graded_via_hole_clearance(pcb_data, input_file) -> float:
     return float(KICAD_FACTORY_HOLE_CLEARANCE)
 
 
-def _via_hole_copper_floor(config) -> float:
-    """The via-copper to foreign-pad-copper distance that keeps a via's
-    DRILL ``config.via_hole_clearance`` off the pad: that floor less the via's
-    annular ring. 0.0 when unset."""
+def shipped_hole_rule(config) -> float:
+    """The copper-to-hole distance KiCad grades a via's own DRILL at on the
+    board as this run ships it, at the least, for copper laid at ``config``.
+
+    ``config.via_hole_clearance`` where the run routes to the declared rules
+    (graded_via_hole_clearance). Otherwise the writeback lowers the declared
+    rule to what the run routed at, and never below that
+    (fix_kicad_drc_settings.held_hole_clearance): the clearance of ``config``
+    -- a rung's own, where a rung descends -- or the declared rule where that
+    is smaller still."""
     hc = getattr(config, 'via_hole_clearance', 0.0) or 0.0
-    if hc <= 0:
-        return 0.0
+    if hc > 0:
+        return hc
+    rule = getattr(config, 'board_hole_rule', 0.0) or 0.0
+    return min(rule, config.clearance) if rule > 0 else config.clearance
+
+
+def _via_hole_copper_floor(config) -> float:
+    """The via-copper to foreign-pad-copper distance that keeps a via's DRILL
+    the shipped board's hole rule (shipped_hole_rule) off the pad: that rule
+    less the via's annular ring.
+
+    Copper held at the clearance keeps the hole that far off by itself, so
+    this binds only where a pad's own clearance override lets the via nearer:
+    KiCad grades the hole apart from the copper."""
     ring = max(0.0, (config.via_size - config.via_drill) / 2.0)
-    return max(0.0, hc - ring)
+    return max(0.0, shipped_hole_rule(config) - ring)
 
 
 def _pad_via_keepout_cells(pad, coord: GridCoord, config: GridRouteConfig,

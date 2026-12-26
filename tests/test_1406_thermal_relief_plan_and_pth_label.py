@@ -37,6 +37,8 @@ python3 -u -X utf8 py_router/route_planes.py in.kicad_pcb pour.kicad_pcb \
 # cwd=/repo
 python3 -u -X utf8 py_router/route.py pour.kicad_pcb final.kicad_pcb \
 --nets '*' --power-nets GND --power-nets-widths 0.5 --clearance 0.09
+# cwd=/repo
+python3 -u -X utf8 py_router/autoroute.py final.kicad_pcb finished.kicad_pcb --finish --given in.kicad_pcb
 # Verification
 #   python3 -X utf8 py_router/check_drc.py final.kicad_pcb
 #   python3 -X utf8 py_router/check_connected.py final.kicad_pcb

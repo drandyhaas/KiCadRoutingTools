@@ -103,17 +103,13 @@ def main():
     check(ends.get(B) == 2 and ends.get(C) == 2,
           'the kept chain meets at shared vertices at both connector ends')
 
-    print('3. control: below the soft-joint floor the connector is still '
-          'pruned')
-    d = 0.006
-    removed, _kept, (B, C) = prune(board, d)
-    check((B, C) in removed,
-          f'a {math.hypot(d, d):.4f} mm connector is pruned as coincident')
-    d = 0.013
-    removed, _kept, (B, C) = prune(board, d)
-    check((B, C) not in removed,
-          f'a {math.hypot(d, d):.4f} mm connector (warning band) is kept: '
-          f'its removal would leave a soft joint')
+    print('3. a shorter one stays as well: there is no length below which a '
+          'joint does not count')
+    for d in (0.013, 0.006, 0.001):
+        removed, _kept, (B, C) = prune(board, d)
+        check((B, C) not in removed,
+              f'a {math.hypot(d, d):.4f} mm connector is kept: without it the '
+              f'two tracks it joins end apart')
 
     if FAILS:
         print(f'\nFAILED ({len(FAILS)})')

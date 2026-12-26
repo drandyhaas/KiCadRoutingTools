@@ -26,8 +26,6 @@ room for a change of layer, no place at all. Two lanes that arrive on one side r
    layers: three lanes on three layers in a window of two steps -- one has no place;
 8. the count for one lane against the others as they stand is the whole bus's count for it (random buses);
 9. the gap as the route's frame reads it: the face turned to the source, the rings, the far face by its cut;
-10. a gap with room for every two of its bus's lanes to cross a lane pitch apart is not counted, and the count of
-    such a bus is nothing (random buses) -- none where a lane is held to its layer.
 """
 import os
 import random
@@ -48,7 +46,7 @@ def check(what, ok, got=None):
     print(('ok   ' if ok else 'FAIL ') + what + ('' if ok or got is None else f' -- got {got}'))
 
 
-if not all(hasattr(FL, n_) for n_ in ('gap_sizes', 'Gap', 'gap_over', 'gap_others', 'gap_one', 'gap_roomy')):
+if not all(hasattr(FL, n_) for n_ in ('gap_sizes', 'Gap', 'gap_over', 'gap_others', 'gap_one')):
     check('the lattice counts the crossings in the gap against its room (lattice_ends.gap_over)', False,
           'no such count: a crossing is counted only where the two lanes share a layer')
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed')
@@ -145,30 +143,6 @@ check('9. ...a lane there ends in the gap; one on a side face rides that side\'s
 check('9. ...on the far face, the ring of its side of the cut: before it the ring passed before the far face',
       g.side('E', True) == g.side(g.pre, False) and g.side('E', False) != g.side('E', True))
 check('9. ...and the gap\'s line runs from the source\'s middle to the destination\'s', abs(g.u((19.0, 5.0)) - g.u((5.0, 5.0)) - 14.0) < 1e-9)
-
-# 10. a gap with room for whatever its lanes ask is not counted
-roomy = counted = wrong = 0
-for _ in range(1500):
-    n = rng.randint(2, 30)
-    sbox = (0.0, 0.0, 8.0, 8.0)
-    dbox = (8.0 + rng.uniform(0.5, 12.0), 0.0, 28.0, 8.0)
-    g = FL.Gap(sbox, dbox)
-    side = np.array([rng.choice([0, 0, 1, 2]) for _i in range(n)])
-    # (each lane leaves anywhere on the source's ring and arrives anywhere on the destination's; a ring's lane leaves
-    # the gap at the arrival line)
-    entry = np.array([g.u((rng.choice([0.0, 8.0, rng.uniform(0.0, 8.0)]), rng.uniform(0.0, 8.0))) for _i in range(n)])
-    ends = np.array([g.u((rng.choice([dbox[0], dbox[2], rng.uniform(dbox[0], dbox[2])]), rng.uniform(0.0, 8.0))) for _i in range(n)])
-    h = float(ends[side == 0].min()) if (side == 0).any() else g.hbox
-    got = FL.gap_over(np.array(rng.sample(range(100), n), float), np.array(rng.sample(range(100), n), float), side, entry,
-                      np.where(side == 0, ends, h), np.array([rng.randrange(4) for _i in range(n)]), np.zeros(n, bool), SZ)
-    counted += bool(got.sum())
-    if FL.gap_roomy(g, sbox, dbox, n, False, SZ):
-        roomy += 1
-        wrong += bool(got.sum())
-check('10. a gap with room for every two of its lanes a lane pitch apart is not counted, and the count of such a bus '
-      'is nothing: 1500 random buses', wrong == 0 and roomy > 100 and counted > 20, (roomy, counted, wrong))
-check('10. ...none where a lane is held to its layer', not FL.gap_roomy(FL.Gap((0.0, 0.0, 8.0, 8.0), (60.0, 0.0, 68.0, 8.0)),
-                                                                     (0.0, 0.0, 8.0, 8.0), (60.0, 0.0, 68.0, 8.0), 4, True, SZ))
 
 print(f'\n{N[0] - len(BAD)} of {N[0]} checks passed')
 sys.exit(1 if BAD else 0)

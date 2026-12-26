@@ -12,12 +12,12 @@ writeback keeps `fix_kicad_drc_settings.MICRO_VIA_RULE`, conditioned on
 
 The fixture is tests/fixtures/1842/bga_under (see
 tests/test_1842_via_span_fanout.py), fanned out with `--via-span F.Cu
-In1.Cu`: 12 micro vias in the balls.
+In1.Cu`: micro vias in the inner balls.
 
 Checks:
   1. the fan-out leaves the project's annular and copper-to-hole minimums at
-     the board's own and writes the rule: ring 0.075 mm, hole clearance the
-     micro vias' smallest, under the board's 0.2;
+     the board's own and writes the rule: ring 0.075 mm, and the micro vias'
+     smallest hole clearance where that is under the board's 0.2;
   2. the rules file is merged, never overwritten: a board's own rule stays
      as it was (CRLF kept), the micro via rule is added once, a re-run
      writes nothing, a lower value replaces it in place, a higher one does
@@ -42,6 +42,7 @@ REPO = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 sys.path.insert(0, TESTS)
 from run_utils import check, evidence  # noqa: E402
+from geometry_utils import point_to_segment_distance  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 import fix_kicad_drc_settings as fx  # noqa: E402
 
@@ -90,9 +91,14 @@ def main():
         doc = rule_text(evidence(dru, 'the rules file'))
         ok(doc.count(f'(rule "{fx.MICRO_VIA_RULE}"') == 1
            and f'(condition "{fx.MICRO_VIA_CONDITION}")' in doc
-           and '(constraint annular_width (min 0.075mm))' in doc
-           and '(constraint hole_clearance (min 0.1' in doc,
-           f"and the rule holds the micro vias:\n{doc}")
+           and '(constraint annular_width (min 0.075mm))' in doc,
+           f"and the rule holds the micro vias' ring:\n{doc}")
+        pcb = parse_kicad_pcb(evidence(out, 'the fanned board'))
+        near = min(point_to_segment_distance(v.x, v.y, s.start_x, s.start_y, s.end_x, s.end_y)
+                   - s.width / 2 - v.drill / 2 for v in pcb.vias for s in pcb.segments
+                   if s.net_id != v.net_id and s.layer in v.layers)
+        ok(('(constraint hole_clearance (min 0.1' in doc) == (near < own['min_hole_clearance'] - 1e-6),
+           f"and their holes' clearance where a track comes nearer than the board's: {near:.4f}")
         ok("Micro via rule (#1842)" in log, "the run says so")
 
         print("2. the rules file is merged")

@@ -11,6 +11,37 @@ Power nets (GND, VCC, etc.) typically require wider tracks than signal nets to h
 
 A board whose net classes already size its power nets needs neither: when `--track-width` is omitted, every net routes at its own net class's track width (and any `.kicad_dru` `track_width` rule that matches it), so a `Power` class drawn at 0.5 mm routes at 0.5 mm. `--power-nets` is for the nets the classes do not size, and outranks the class width for the nets it names.
 
+## Power and Ground on a Whole Board
+
+`autoroute.py`, and with it the plugin's Autorouter tab, looks after power and ground from
+the first step to the last, without being told any net. The chain of an agent
+(`/plan-pcb-routing`) does the same, and leaves the last steps to `autoroute.py --finish`.
+In a chain of your own each of these is a command:
+
+| When | What happens | Command |
+|------|--------------|---------|
+| First | The ground, and on four and more layers the largest supply, are poured as planes | [`route_planes.py`](route-plane.md) |
+| While routing | Every other supply is routed at a width of its own, 0.3 mm at least. The [plan of all nets](planning-together.md) keeps the room for it, and gives each pad of a poured net its via | `route.py --power-nets ... --power-nets-widths ...` (below) |
+| On the finished board | A larger supply that ended in tracks gets an area of an inner layer, and its pads a via each into it (four and more layers) | `supply_blocks.py`, then `route.py` for those nets |
+| | A voltage converter gets patches of copper: between the chip and its coil, behind the coil, and at its input | `switch_patches.py` |
+| | The power tracks are drawn as wide as they fit | [`route.py --rails-only`](#the-finishing-step-power-tracks-as-wide-as-they-fit) |
+| Last | Ground is poured on every copper layer that has none | `pour_last.py --net GND` |
+
+How each of the last steps works, and how to run it by itself:
+[Its last steps by themselves](utilities.md#its-last-steps-by-themselves).
+
+**Which nets are supplies** the tools read off the board: by the net's name, by the parts'
+power pins, by its capacitors, and for a small supply without a telling name by what its
+current runs through, such as a fuse, a ferrite bead or a switch
+([the rules](utilities.md#what-a-net-is-a-ground-a-supply-a-reference)). To see what is taken
+for a supply on your board, and what told it:
+
+```bash
+python3 py_router/autoroute.py my_board.kicad_pcb out.kicad_pcb --dry-run    # `supplies` in its AUTOROUTE_ANALYSIS line
+```
+
+At the end `autoroute.py` names each supply that still lies in tracks narrower than asked.
+
 ## Command-Line Options
 
 | Option | Default | Description |
@@ -44,9 +75,10 @@ Patterns are matched in order - first matching pattern determines the width. Obs
 
 **Fanout stubs come first.** `qfn_fanout.py` takes `--power-nets`/`--power-nets-widths` too, and lays a
 power net's SURFACE stub at that width where it fits (#1318); its via-drop stub (the under-pad escape, and
-the interior pads a stub run's `--nets` selects) is always drawn at `--width`. `route.py` keeps fanout copper
-as it finds it, so a stub drawn narrow ships narrow. The fanout names each such stub on a net that reads as
-power or ground in its `JSON_SUMMARY` `power_stubs_at_width` (#1743; see `py_router/qfn_fanout/README.md`).
+the interior pads a stub run's `--nets` selects) is always drawn at `--width`. `route.py` keeps the course
+of fanout copper as it finds it. The fanout names each such stub on a net that reads as
+power or ground in its `JSON_SUMMARY` `power_stubs_at_width` (#1743; see `py_router/qfn_fanout/README.md`). Its tracks are widened where they lie, as
+every step's are, by the finishing step below.
 
 ## Neck-Down for Failed Power Routes
 
@@ -85,6 +117,72 @@ its taper together stay within 2 mm at each pad. The trunk keeps the power width
 the pin entry narrows. When no such route exists the edge fails at the power width rather
 than shipping a thin trunk, and the log says so: `Neck-down refused (--escalation off)`
 with the edge's span, and a hint naming the allowance instead of advising a smaller track.
+
+## The Finishing Step: Power Tracks as Wide as They Fit
+
+The search asks for a power net's width and necks where it does not fit. Other copper of the
+net does not come from the search: a plan's tap, a fanout's escape, a bus step's tie. It is
+drawn at the run's track width, often with room for the whole width beside it. Each `route.py`
+step says how many mm that is, and the finishing step draws them:
+
+```bash
+python3 py_router/route.py routed.kicad_pcb finished.kicad_pcb --rails-only
+```
+
+It routes nothing: every track of a net asked for a width, whichever step laid it, is drawn as
+wide as it fits where it lies, up to the width asked for (`rail_widths.widen_rails`). No track
+moves, and the project is carried through as it is. One thing goes: the bit of a widened track
+that lies wholly on a pad or via of its net and joins nothing any more, because the wide track
+ends well inside the pad without it. The widths are the ones the route steps
+were given, as the board's records hold them (`power_widths`); `--power-nets` /
+`--power-nets-widths` add to them.
+
+**Run it once, last.** What it draws wide is room a later step no longer has, and no step can
+know that it is the last. So an ordinary route step widens nothing: it says how many mm have
+room. To route on, start from the board before the finishing step. `autoroute.py` runs it on
+the board it ships, after every route pass, and grades that board again; so does
+`autoroute.py --finish`, the last command of an agent's chain. In the GUI it is the
+Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_only`).
+
+- **What fits** is everything that binds the net's tracks while it routes, asked by the one
+  question the smoothing pass asks too (`pcb_modification.track_clears_fn`): each pair's
+  clearance (net class, pad override, every `.kicad_dru` scope), holes, the board edge and
+  milled slots, every keep-out -- the net-bound ones as well, such as the bands between an edge
+  connector's fingers -- guarded pours, and no more track in a `--keep-away` band than before.
+  Nor is a track widened into the solder-mask opening of another net's pad, which may reach
+  farther than the clearance. Nets are taken one at a time, each on the board as it then
+  stands.
+- **Another net's pour is neither parted nor squeezed.** A wide track takes more of the fill it
+  lies in; where that would leave a pad off its pour, or hanging on a neck too thin above the
+  pour's least width for the router's own fill model to be sure of it, or give the pour a new
+  web under the board's least connection width, the track is raised piece by piece, only as far
+  as that allows.
+- **No joint is made of copper that only touches**: two free ends of the net a hair apart, or a
+  pad's corner beside the track that it would graze by less than the board's least connection
+  width. Such a track keeps its width.
+- **Thermal spokes are not looked at.** A track drawn wide beside another net's pad can take one of the spokes that join
+  the pad to its pour; the pad stays joined by the others, and KiCad may report `starved_thermal`.
+- **It stays as it is:** locked and sense-held copper; a branch to pads that carry no current
+  (next section); a net recorded as a coupled pair or a matched group, or drawn at an impedance
+  width; and a track in a rule area with a track width of its own. Unlocked tracks drawn by
+  hand are widened too: lock a track to keep its width. Within `--neckdown-length` of a pad no
+  track is wider than the pad's short side.
+- **One item, one width.** A track that takes one width whole gets it where it lies: it keeps
+  its uuid, its group and everything else about it. An arc is widened as an arc, and a track
+  with exposed copper keeps its solder-mask opening, which stays clear of other nets' copper;
+  neither is cut, so a tight spot sets the width of the whole of it. Only a track cut into
+  pieces is replaced by them (and leaves its group).
+- **No saw of tiny pieces.** No other track is cut into pieces shorter than the width asked for, a
+  piece takes one of eight widths between the narrowest track and that width, and a wide run no
+  longer than twice `--neckdown-taper-length` with a narrower one beside it stays narrow.
+
+`--json-out` (and the GUI's results) carry `rail_widths`: `under_mm_before` and `under_mm`, the
+mm of those tracks under the width asked for; `tracks`, `pieces`, `mm` widened, `shortest_mm`;
+`pour_held`, the tracks held for another net's pour; and `narrowest_strap`, the piece of a cut
+pour with three loads or more that hangs by the narrowest track (`net`, `width_mm`, `loads`,
+`area_mm2`), read on KiCad's own fill of the written board. That one is a track with one tight
+spot, or a pour that wants a second layer: widening in place does not cure it. An ordinary route
+step carries `rail_widths` as `under_mm` and `room_mm`.
 
 ## Trunk First: Pads That Carry No Current
 

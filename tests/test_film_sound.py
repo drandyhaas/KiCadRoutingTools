@@ -89,10 +89,10 @@ def main():
     d = tempfile.mkdtemp(prefix='test_film_sound_run_')
     for name in ('step01_planes', 'step03_route'):
         open(os.path.join(d, name + '.kicad_pcb'), 'w').close()
-    json.dump({'events': [{}, {}, {}]}, open(os.path.join(d, 'step03_route_routetrace.json'), 'w'))
+    json.dump({'events': [{'event': k} for k in ('plan', 'route', 'route', 'rip')]}, open(os.path.join(d, 'step03_route_routetrace.json'), 'w'))
     sl = route_movie.step_lines([os.path.join(d, 'step01_planes.kicad_pcb'), os.path.join(d, 'step03_route.kicad_pcb')])
     assert sl['step01_planes'] == 'Step 1, planes.', sl
-    assert sl['step03_route'] == 'Step 3, route: 3 router events.', sl
+    assert sl['step03_route'] == 'Step 3, route: 1 laid as planned, 2 routed, 1 ripped.', sl
     assert 'input' in sl and 'final' in sl
     print('  route_movie.step_lines: each step named, its events counted')
     print('test_film_sound: PASS')

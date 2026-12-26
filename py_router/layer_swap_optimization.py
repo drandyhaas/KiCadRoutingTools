@@ -18,6 +18,7 @@ from routing_config import GridRouteConfig, DiffPairNet
 from connectivity import is_edge_stub
 from stub_layer_switching import (
     get_stub_info, apply_stub_layer_switch, apply_bare_pad_target_via,
+    bare_pad_stubs_refusal,
     collect_stubs_by_layer,
     collect_stub_endpoints_by_layer, validate_swap, validate_single_swap,
     collect_single_ended_stubs_by_layer, revert_stub_layer_switch,
@@ -970,52 +971,8 @@ def apply_diff_pair_layer_swaps(
                     # the neighbouring BGA ball's pad). Same validators the solo
                     # switch path uses.
                     if fit:
-                        from stub_layer_switching import (stub_clear_of_foreign_pads,
-                                                          stub_clear_of_foreign_tracks)
-                        _partners = {pair.p_net_id, pair.n_net_id}
-                        for _stub, _snid in ((stub_p, pair.p_net_id),
-                                             (stub_n, pair.n_net_id)):
-                            ok_p, why_p = stub_clear_of_foreign_pads(
-                                [_stub], fan_layer, _snid, pcb_data, config, _partners)
-                            ok_t, why_t = (True, "") if not ok_p else                                 stub_clear_of_foreign_tracks(
-                                    [_stub], fan_layer, _snid, pcb_data, config, _partners)
-                            if not (ok_p and ok_t):
-                                fit, why = False, (why_p if not ok_p else why_t)
-                                break
-                    if fit:
-                        # INTRA-PAIR clearance (issue #357): the foreign checks
-                        # above exclude both pair nets, so the two synthesized
-                        # stubs -- and each stub vs the PARTNER's anchor via --
-                        # were never validated against each other. Grade at the
-                        # intra-pair floor min(clearance, diff_pair_gap), the
-                        # same floor the clearance ledger grades the pair at.
-                        from geometry_utils import segment_to_segment_distance
-                        intra = min(config.clearance, config.diff_pair_gap)
-                        wp = stub_p.width / 2
-                        wn = stub_n.width / 2
-                        d_ss = segment_to_segment_distance(
-                            stub_p.start_x, stub_p.start_y, stub_p.end_x, stub_p.end_y,
-                            stub_n.start_x, stub_n.start_y, stub_n.end_x, stub_n.end_y)
-                        if d_ss - wp - wn < intra - 1e-6:
-                            fit, why = False, (f"synthesized P/N stubs pinch "
-                                               f"(gap {d_ss - wp - wn:.3f}mm)")
-                        if fit:
-                            # each stub vs the partner's anchor via (stub start
-                            # IS the anchor; a reused via sits there too)
-                            vp_r = (via_p.size if via_p else config.via_size) / 2
-                            vn_r = (via_n.size if via_n else config.via_size) / 2
-                            d_pv = point_to_segment_distance(
-                                stub_p.start_x, stub_p.start_y,
-                                stub_n.start_x, stub_n.start_y, stub_n.end_x, stub_n.end_y)
-                            d_nv = point_to_segment_distance(
-                                stub_n.start_x, stub_n.start_y,
-                                stub_p.start_x, stub_p.start_y, stub_p.end_x, stub_p.end_y)
-                            if d_pv - vp_r - wn < intra - 1e-6:
-                                fit, why = False, (f"N stub grazes P pad via "
-                                                   f"(gap {d_pv - vp_r - wn:.3f}mm)")
-                            elif d_nv - vn_r - wp < intra - 1e-6:
-                                fit, why = False, (f"P stub grazes N pad via "
-                                                   f"(gap {d_nv - vn_r - wp:.3f}mm)")
+                        why = bare_pad_stubs_refusal(stub_p, stub_n, via_p, via_n, pcb_data, config)
+                        fit = not why
                     if fit:
                         break
                     # undo this candidate before trying the next

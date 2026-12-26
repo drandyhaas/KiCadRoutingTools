@@ -4,7 +4,7 @@ Data types for QFN/QFP fanout routing.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from kicad_parser import Pad
 
@@ -50,20 +50,36 @@ class PadInfo:
 
 @dataclass
 class FanoutStub:
-    """A fanout stub from a QFN pad - two segments: straight then 45 degrees."""
+    """A fanout stub from a QFN pad: straight out of the pad to `corner_pos`, the
+    least copper that leaves it, and on to `stub_end` in pieces at multiples of
+    45 degrees (`way`: geometry.escape_way)."""
     pad: Pad
     pad_pos: Tuple[float, float]
-    corner_pos: Tuple[float, float]  # Where straight meets 45 degrees
-    stub_end: Tuple[float, float]    # Final fanned-out endpoint
+    corner_pos: Tuple[float, float]  # the end of the straight escape
+    stub_end: Tuple[float, float]    # the tip the route goes on from
     side: str
     layer: str = "F.Cu"
+    # every point of the stub from pad_pos to stub_end; None = straight to the
+    # corner and from there to the end
+    way: Optional[List[Tuple[float, float]]] = None
     # #1332: the stub reached a SAME-NET pad and ends on it. `joined_pad`
-    # names it ("REF.PAD"); `join_end`, when set, is a short closing segment
-    # from stub_end into that pad, laid when the deepest contact point is
-    # still outside the copper (a corner graze) so the joint is not a sliver.
+    # names it ("REF.PAD"); `join`, when set, is a short closing piece (or two,
+    # each at a multiple of 45 degrees) from stub_end into that pad, laid when
+    # the deepest contact point is still outside the copper (a corner graze) so
+    # the joint is not a sliver.
     joined_pad: Optional[str] = None
-    join_end: Optional[Tuple[float, float]] = None
+    join: Tuple[Tuple[float, float], ...] = ()
 
     @property
     def net_id(self) -> int:
         return self.pad.net_id
+
+    @property
+    def points(self) -> List[Tuple[float, float]]:
+        """The stub's points, pad_pos to stub_end, its closing piece left out."""
+        return self.way or [self.pad_pos, self.corner_pos, self.stub_end]
+
+    @property
+    def join_end(self) -> Optional[Tuple[float, float]]:
+        """Where the closing piece ends, None where there is none."""
+        return self.join[-1] if self.join else None

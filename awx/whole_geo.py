@@ -42,7 +42,6 @@ import route_layers
 import corridor as _cor
 import braid as bd
 import pairs as _pairs
-import board_rules
 
 # every length below is in the design rules' own units: track, clearance, via size, a via's room, the lane pitch
 P_MIN = bd.LANE_MIN
@@ -280,28 +279,16 @@ _CU = lambda p_: bool(p_.drill and p_.drill > 0) or any(L in p_.layers for L in 
 ISLAND = whole_ctx.part_islands(ctx, skip=(SRC_REF, *Fr.dests), split=lambda ref: len(
     [p_ for p_ in ctx.pcb.footprints[ref].pads if _CU(p_)]) == 2 and _cor.pads_across(
     _SPINES, [(p_.global_x, p_.global_y) for p_ in ctx.pcb.footprints[ref].pads if _CU(p_)]))
-for ref, fp in ctx.pcb.footprints.items():
-    if ref in (SRC_REF, *Fr.dests):
-        continue
-    for i_, p in enumerate(fp.pads):
-        drilled = bool(p.drill and p.drill > 0)
-        if p.pad_type == 'np_thru_hole':
-            # (a hole with no copper grown by what the router keeps a track off its wall past the clearance --
-            # board_rules.hole_track_clear: held at the clearance alone, a lane the geometry laid there the router refused)
-            hx = hy = (p.drill or 0) / 2 + board_rules.hole_track_clear(ctx.pcb, CL) - CL; Ls = ALL()
-        else:
-            # (a tilted pad by the box round its copper turned -- pairs.pad_extent: its own (hx x hy) on the board's
-            # axes left a 0402 turned 45 degrees up to 0.09 mm short of its copper)
-            hx, hy = _pairs.pad_extent(p.size_x / 2, p.size_y / 2, _pairs.pad_tilt(p), _pairs.pad_corner_radius(p))
-            Ls = ALL() if drilled else {F(L) for L in LNAME if L in p.layers}
-        if Ls and BX0 < p.global_x < BX1 and BY0 < p.global_y < BY1:
-            # (a round pad or hole: the cross that covers it, not its box's square -- corridor.round_cover)
-            ISL.setdefault((ISLAND[(ref, i_)], frozenset(Ls)), []).extend(
-                _cor.round_cover(p.global_x, p.global_y, hx, hy)
-                if (p.pad_type == 'np_thru_hole' or p.shape == 'circle') and abs(hx - hy) < 1e-9 else
-                [(p.global_x - hx, p.global_y - hy, p.global_x + hx, p.global_y + hy)])
+import round_room
+import whole_passages as _wp
+_pads = round_room.Beside(ctx.pcb, LNAME, TW, CL, 0.0, 0.0, skip={SRC_REF, *Fr.dests}, segments=(), vias=())
+for who_, on_, at_, lo_, hi_ in zip(_pads.pads, _pads.on, _pads.at.tolist(), *(b_.tolist() for b_ in _pads.boxes())):
+    if BX0 < at_[0] < BX1 and BY0 < at_[1] < BY1:
+        # (a round pad or hole: the cross that covers it, not its box's square -- corridor.round_cover)
+        ISL.setdefault((ISLAND[who_], frozenset(F(L) for L, y_ in zip(LNAME, on_) if y_)), []).extend(
+            _cor.round_cover(*at_[:2], (hi_[0] - lo_[0]) / 2, (hi_[1] - lo_[1]) / 2) if at_[6] > max(at_[2:4]) - 1e-9 else [(*lo_, *hi_)])
 # ...and the board's KEEP-OUT areas -- the rule areas with tracks not allowed and the mask artwork, no copper but no
-# lane's way on their layers -- each an island on those layers, in the pieces the census cuts it into
+# lane's way on their layers -- each an island on those layers, in the pieces a lane goes round
 # (whole_passages.keepout_pieces), grown from the copper clearance to the area's own where it has one
 # (plan_audit.keepout_clearances: the bar the router and the audit hold a lane to there). Unknown here, a logo in the
 # mask a millimetre in front of an array's face was open board to this layout: four lanes of the face's layer were
@@ -309,9 +296,8 @@ for ref, fp in ctx.pcb.footprints.items():
 # the array and the logo, or round the logo's far corner -- and two lanes the plan keeps apart stood across each
 # other, which no round of it mends: a pitch finding two rounds running, and the lane left open
 import plan_audit as _pa_ko
-import whole_passages as _wp_ko
 _koc = _pa_ko.keepout_clearances(ctx.pcb, LNAME)
-for i_, lab_, la_, bxs_ in _wp_ko.keepout_pieces(ctx.pcb, LNAME, P_MIN):
+for i_, lab_, la_, bxs_ in _wp.keepout_pieces(ctx.pcb, LNAME, P_MIN):
     d_ = (_koc[i_] - CL) if _koc[i_] is not None else 0.0
     bxs_ = [(min(x0_ - d_, (x0_ + x1_) / 2), min(y0_ - d_, (y0_ + y1_) / 2),
              max(x1_ + d_, (x0_ + x1_) / 2), max(y1_ + d_, (y0_ + y1_) / 2)) for x0_, y0_, x1_, y1_ in bxs_]
@@ -368,22 +354,9 @@ def stub_pieces(reach, lanes=False):
     the pages' copper only (a piece on an inner layer is a via's, on both pages)"""
     out = []
     for s_ in ctx.base_segments:
-        inner = s_.layer not in OUTER
-        if inner and lanes:
-            continue
-        own_ = NET_LANE.get(s_.net_id)
-        for (ax, ay), (bx_, by_) in (((s_.start_x, s_.start_y), (s_.end_x, s_.end_y)), ((s_.end_x, s_.end_y), (s_.start_x, s_.start_y))):
-            near = any(min(abs(ax - b[0]), abs(ax - b[2])) < reach and b[1] - reach <= ay <= b[3] + reach or
-                       min(abs(ay - b[1]), abs(ay - b[3])) < reach and b[0] - reach <= ax <= b[2] + reach for b in BOX)
-            if not near:
-                continue
-            L_ = math.hypot(bx_ - ax, by_ - ay)
-            f_ = min(1.0, reach / L_) if L_ > 1e-9 else 0.0
-            cx, cy = ax + (bx_ - ax) * f_, ay + (by_ - ay) * f_
-            r = s_.width / 2
-            out.append((min(ax, cx) - r, min(ay, cy) - r, max(ax, cx) + r, max(ay, cy) + r,
-                        ALL() if inner else {F(s_.layer)},
-                        'stub ' + (own_ or whole_ctx.copper_name(ctx, s_)), own_))
+        own_, inner = NET_LANE.get(s_.net_id), s_.layer not in OUTER
+        for a_, b_ in _wp.ends_on(s_, BOX, reach) if not (inner and lanes) else ():
+            out.append((*_wp.around(a_, b_, s_.width), ALL() if inner else {F(s_.layer)}, 'stub ' + (own_ or whole_ctx.copper_name(ctx, s_)), own_))
     return out
 
 
@@ -394,29 +367,20 @@ FIELD_MARGIN = 5.0          # the FIELD the lanes cross: the arrays' boxes and t
 VSTUB = stub_pieces(REACH) + VIA_ONLY        # (x0, y0, x1, y1, {layer}, label, owner)
 LSTUB = stub_pieces(TW + CL, lanes=True)
 # base VIAS near the box lines (a stub ending in a via: SDQM1's berth) -- discs on both layers
+fx0_, fy0_ = min(b[0] for b in BOX) - FIELD_MARGIN, min(b[1] for b in BOX) - FIELD_MARGIN
+fx1_, fy1_ = max(b[2] for b in BOX) + FIELD_MARGIN, max(b[3] for b in BOX) + FIELD_MARGIN
 for v_ in ctx.base_vias:
-    own_ = NET_LANE.get(v_.net_id)
-    if any(b[0] - REACH <= v_.x <= b[2] + REACH and b[1] - REACH <= v_.y <= b[3] + REACH for b in BOX):
-        # (its reach for a lane: the router's ring about the grid point it rounds to -- pairs.svia_reach)
-        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), whole_ctx.joint_via_island(ctx, v_)
-                      or 'svia ' + (own_ or whole_ctx.copper_name(ctx, v_)), own_))
-    elif v_.net_id not in NET_LANE and whole_ctx.joint_via_island(ctx, v_):
-        # ...and every via of ANOTHER negotiated BUS, wherever it stands: an island of its own whose side the loop
-        # may flip (whole_ctx.joint_via_island) -- beyond the field it was no island at all, and a lane laid through
-        # it was found only by the audit, which no cut answers
-        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), whole_ctx.joint_via_island(ctx, v_), None))
-    elif v_.net_id not in NET_LANE and (min(b[0] for b in BOX) - FIELD_MARGIN <= v_.x <= max(b[2] for b in BOX)
-                                        + FIELD_MARGIN and min(b[1] for b in BOX) - FIELD_MARGIN <= v_.y
-                                        <= max(b[3] for b in BOX) + FIELD_MARGIN):
-        # ...and every OTHER net's via in the FIELD the lanes cross, away from the boxes: a bus an earlier step routed
-        # drops its lanes there (sdi_mipi_conv's DDR3 bus, south of U11, where the SDI lanes pass on the plane layers:
-        # the audit found one lane 0.007 short of such a via round after round, a static no cut answers, and the
-        # geometry had never seen it) -- a disc on every layer, the router's ring about it, as a stub's via
-        r = max(v_.size / 2, _pairs.svia_reach(ctx.cfg, v_.x, v_.y, v_.size))
-        VSTUB.append((v_.x - r, v_.y - r, v_.x + r, v_.y + r, ALL(), 'svia ' + ctx.net_key(ctx.pcb.nets[v_.net_id].name)
-                      if v_.net_id in ctx.pcb.nets else 'svia', None))
+    # ...and every via of ANOTHER negotiated BUS, wherever it stands: an island of its own whose side the loop
+    # may flip (whole_ctx.joint_via_island) -- beyond the field it was no island at all, and a lane laid through
+    # it was found only by the audit, which no cut answers
+    # ...and every OTHER net's via in the FIELD the lanes cross, away from the boxes: a bus an earlier step routed
+    # drops its lanes there (another bus's lanes south of a connector, where this one's pass on the plane layers:
+    # the audit found one lane 0.007 short of such a via round after round, a static no cut answers, and the
+    # geometry had never seen it)
+    own_, isl_ = NET_LANE.get(v_.net_id), whole_ctx.joint_via_island(ctx, v_)
+    if any(b[0] - REACH <= v_.x <= b[2] + REACH and b[1] - REACH <= v_.y <= b[3] + REACH for b in BOX) or \
+            own_ is None and (isl_ or fx0_ <= v_.x <= fx1_ and fy0_ <= v_.y <= fy1_):
+        VSTUB.append((*_wp.via_box(ctx, v_), ALL(), isl_ or 'svia ' + (own_ or whole_ctx.copper_name(ctx, v_)), own_))
 # ...and every OTHER net's TRACK in the FIELD, on a routing layer: an earlier step's lane (a bus routed before this
 # one) runs there as its vias stand -- each track in pieces of FIELD_PIECE, each piece a static a lane on its layer
 # goes round, the pieces of one net's copper one wall with its vias (the row below: one side for a lane). Seen by the
@@ -424,26 +388,15 @@ for v_ in ctx.base_vias:
 # across its turn into its via -- static every round, laid open -- where a way past the far side of the via was free
 FIELD_PIECE = 0.5
 STRK = []
-fx0_, fy0_ = min(b[0] for b in BOX) - FIELD_MARGIN, min(b[1] for b in BOX) - FIELD_MARGIN
-fx1_, fy1_ = max(b[2] for b in BOX) + FIELD_MARGIN, max(b[3] for b in BOX) + FIELD_MARGIN
 for s_ in ctx.base_segments:
     if s_.net_id in NET_LANE or s_.layer not in LNAME:
         continue
-    L_ = math.hypot(s_.end_x - s_.start_x, s_.end_y - s_.start_y)
-    k_ = max(1, int(math.ceil(L_ / FIELD_PIECE)))
-    r_ = s_.width / 2
-    lab_ = 'strk ' + whole_ctx.copper_name(ctx, s_)
-    for i_ in range(k_):
-        ax_ = s_.start_x + (s_.end_x - s_.start_x) * i_ / k_
-        ay_ = s_.start_y + (s_.end_y - s_.start_y) * i_ / k_
-        bx_ = s_.start_x + (s_.end_x - s_.start_x) * (i_ + 1) / k_
-        by_ = s_.start_y + (s_.end_y - s_.start_y) * (i_ + 1) / k_
-        pb_ = (min(ax_, bx_) - r_, min(ay_, by_) - r_, max(ax_, bx_) + r_, max(ay_, by_) + r_)
-        if pb_[2] < fx0_ or pb_[0] > fx1_ or pb_[3] < fy0_ or pb_[1] > fy1_:
-            continue
-        if any(pb_[0] >= b[0] and pb_[2] <= b[2] and pb_[1] >= b[1] and pb_[3] <= b[3] for b in BOX):
-            continue                        # (inside an array's box: no lane goes there)
-        STRK.append(pb_ + ({F(s_.layer)}, lab_, None))
+    for a_, b_ in _wp.in_pieces(s_, FIELD_PIECE):
+        pb_ = _wp.around(a_, b_, s_.width)
+        # (inside an array's box: no lane goes there)
+        if pb_[2] >= fx0_ and pb_[0] <= fx1_ and pb_[3] >= fy0_ and pb_[1] <= fy1_ and \
+                not any(pb_[0] >= b[0] and pb_[2] <= b[2] and pb_[1] >= b[1] and pb_[3] <= b[3] for b in BOX):
+            STRK.append(pb_ + ({F(s_.layer)}, 'strk ' + whole_ctx.copper_name(ctx, s_), None))
 # ... and the LANES keep off the stub copper within a clearance block of the line, and off the stub vias
 for st_ in LSTUB + [v for v in VSTUB if v[5].startswith('svia ')] + STRK:
     STATIC.append(st_)
@@ -1316,16 +1269,7 @@ def island_reach(f, sa, sb, oa, ob, under=frozenset()):
 
 def static_sides(sol):
     out = []
-    boxes = {}
-    for f in FR:
-        sp = FR[f]['sp']
-        bl = []
-        for st_ in STATIC:
-            (x0, y0, x1, y1, Ls, lab) = st_[:6]
-            own = st_[6] if len(st_) > 6 else None
-            so = [sp.project_pt(p) for p in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))]
-            bl.append((min(q[0] for q in so), max(q[0] for q in so), min(q[1] for q in so), max(q[1] for q in so), Ls, lab, own))
-        boxes[f] = bl
+    boxes = {f: [(*box_, st_[4], st_[5], st_[6] if len(st_) > 6 else None) for box_, st_ in zip(FR[f]['sp'].boxes(STATIC), STATIC)] for f in FR}
     # ONE SIDE ON THE BOARD: a part both a trunk and a ring see (one at the destination's corner, where the trunk hands
     # its lanes to the ring) is decided in its HOME frame -- the one that sees it whole, its box not cut at the frame's
     # ends, nearest its spine -- and carried into every other frame by a point on that side. Each frame's offset runs
@@ -1346,13 +1290,7 @@ def static_sides(sol):
         """the side of island ii that a lane's own fixed end (column kt_, offset ot_ in frame f) holds the lane to, or
         None (corridor.end_side: an end inside the island's box, between its pads, by the pads on its own column)"""
         return _cor.end_side(FR[f]['sp'], kt_ * G, ot_, boxes[f][ii][:4], RECTS[ii], g, WIN)
-    vboxes = {}
-    for f in FR:
-        sp = FR[f]['sp']
-        vboxes[f] = []
-        for (x0, y0, x1, y1, Ls, lab, own) in VSTUB:
-            so = [sp.project_pt(p) for p in ((x0, y0), (x0, y1), (x1, y0), (x1, y1))]
-            vboxes[f].append((min(q[0] for q in so), max(q[0] for q in so), min(q[1] for q in so), max(q[1] for q in so), Ls, lab, own))
+    vboxes = {f: [(*box_, *v_[4:]) for box_, v_ in zip(FR[f]['sp'].boxes(VSTUB), VSTUB)] for f in FR}
     ROOMLESS.clear()
     need = 2 * LANE_ST + TW                      # one lane's centre with its clearance each side
     # (each LAYER of an island its own: a lane on a layer a GROUP's part leaves open passes under that part, and the
@@ -1567,30 +1505,20 @@ def static_sides(sol):
             used += (LANE_ST + hw[n]) if prev_ is None else (P_MIN + hw[prev_] + hw[n])
             prev_ = n
         return used + (LANE_ST + hw[ls[-1]] if ls else 0.0)
+    meets = collections.defaultdict(list)           # (frame, island): the lanes that meet it
+    for (f_, n, ii) in mean_o:
+        meets[(f_, ii)].append(n)
+
+    def measured(box_, who_, across):
+        """[(a, b, the gap between them)] of corridor.gap_pairs, measured ON THE BOARD between their copper: the frame's boxes are the pads'
+        boxes taken along its own slanted axes, larger than the copper (K41's C4 / R4+R5: 0.292 in the frame, 0.400 on the board -- one
+        lane's room, refused; and two vias 0.67 mm apart, no lane's room, whose boxes overlapped by 0.004)"""
+        shapes_ = [(a, b, board_shape(a), board_shape(b)) for a, b in _cor.gap_pairs(box_, who_, WIN, across)]
+        return [(a, b, shape_gap(pa_b, pb_b)) for a, b, pa_b, pb_b in shapes_ if pa_b and pb_b]
     for f, bl in boxes.items():
         for Ly in range(NL):
-            idx = [ii for ii in range(len(bl)) if (f, ii, Ly) in SPLITS]
-            gaps = []
-            for a in idx:
-                for b in idx:
-                    lo_s, hi_s = max(bl[a][0], bl[b][0]), min(bl[a][1], bl[b][1])
-                    gap = bl[b][2] - bl[a][3]
-                    # (b above a by their middles: two discs side by side across the lanes, slanted to the frame, have
-                    # boxes that overlap along its offset where the copper leaves a gap -- the board measures it below.
-                    # Read by the boxes alone, two vias 0.67 mm apart, no lane's room, overlapped by 0.004 and were
-                    # never measured, and a lane on each of two layers was sent between them)
-                    if a == b or hi_s <= lo_s or (bl[b][2] + bl[b][3]) <= (bl[a][2] + bl[a][3]) or gap >= WIN:
-                        continue
-                    if any(c not in (a, b) and bl[c][0] < hi_s and bl[c][1] > lo_s and bl[c][2] >= bl[a][3] - 1e-9
-                           and bl[c][3] <= bl[b][2] + 1e-9 for c in idx):
-                        continue
-                    # two PARTS' gap, measured on the board between their pads: the frame's boxes are the pads' boxes
-                    # taken along its own slanted axes, larger than the copper (K41's C4 / R4+R5: 0.292 in the frame,
-                    # 0.400 on the board -- one lane's room, refused)
-                    pa_b, pb_b = board_shape(a), board_shape(b)
-                    if not pa_b or not pb_b:
-                        continue
-                    gaps.append((a, b, shape_gap(pa_b, pb_b)))
+            box_ = {ii: bl[ii][:4] for ii in range(len(bl)) if (f, ii, Ly) in SPLITS}
+            gaps = measured(box_, {ii: SPLITS[(f, ii, Ly)][0] for ii in box_}, across=True)
             pushed = set()
             for _it in range(50):                        # (each lane crosses each island once at most)
                 moved = False
@@ -1631,21 +1559,7 @@ def static_sides(sol):
             # a row of another bus's vias along a header's berths, two gaps of one lane's room each (0.40 and 0.375 mm
             # between their rings), took two lanes crossing in each every round, the audit found two short of a via,
             # the loop stopped, and the lane the snap could not lay shipped open
-            along = []
-            for a in idx:
-                for b in idx:
-                    if a == b or bl[b][0] <= bl[a][1] or bl[b][0] - bl[a][1] >= WIN:
-                        continue
-                    lo_o, hi_o = max(bl[a][2], bl[b][2]), min(bl[a][3], bl[b][3])
-                    if hi_o <= lo_o:
-                        continue
-                    if any(c not in (a, b) and bl[c][0] >= bl[a][1] - 1e-9 and bl[c][1] <= bl[b][0] + 1e-9
-                           and bl[c][2] < hi_o and bl[c][3] > lo_o for c in idx):
-                        continue
-                    pa_b, pb_b = board_shape(a), board_shape(b)
-                    if not pa_b or not pb_b:
-                        continue
-                    along.append((a, b, shape_gap(pa_b, pb_b)))
+            along = measured(box_, {ii: meets.get((f, ii), ()) for ii in box_}, across=False)
             if not along:
                 continue
 
@@ -1698,36 +1612,49 @@ def static_sides(sol):
     # lane's first pass is on across the row's middle
     for f, bl in boxes.items():
         sv_ = [ii for ii in range(len(bl)) if STATIC[ii][5].startswith(('svia ', 'strk ')) and bl[ii][1] >= 0]
-        par_ = {ii: ii for ii in sv_}
-
-        def root_(x):
-            while par_[x] != x:
-                par_[x] = par_[par_[x]]
-                x = par_[x]
-            return x
-        # (in order along the frame, each against those within WIN after it: every pair within WIN, as all pairs
-        # tested, at a field's thousands of track pieces)
-        sv_s = sorted(sv_, key=lambda ii: bl[ii][0])
+        isv_, met_, by_ = set(sv_), collections.defaultdict(dict), collections.defaultdict(set)
+        for (f_, n, ii) in mean_o:
+            on_ = set(layers_at(n, lay_u(f, n, FR[f]['u']((bl[ii][0] + bl[ii][1]) / 2)))) if f_ == f and ii in isv_ else set()
+            if on_ & set(bl[ii][4]):
+                met_[n][ii] = on_
+                by_[ii].add(n)
+        near_ = collections.defaultdict(list)
+        # (in order along the frame, each against those within WIN after it -- of those a lane meets, two that one lane meets both: a row is
+        # read of the vias and tracks each lane meets, and a field's track pieces are thousands)
+        sv_s = sorted((ii for ii in sv_ if ii in by_), key=lambda ii: bl[ii][0])
         for i_a, a in enumerate(sv_s):
             for b in sv_s[i_a + 1:]:
                 if bl[b][0] - bl[a][0] > WIN:
                     break
-                if not (set(bl[a][4]) & set(bl[b][4])):
+                both_ = set(bl[a][4]) & set(bl[b][4])
+                if both_ and not by_[a].isdisjoint(by_[b]) and shape_gap(board_shape(a), board_shape(b)) < 2 * LANE_ST:
+                    near_[a].append((b, both_))
+                    near_[b].append((a, both_))
+
+        def off_by(n, row):
+            """{side: how far lane n has to move, at the most, from where the first pass runs it to pass all of `row` on that side}"""
+            g_, v_, far = LANE_ST + hw[n], PIECE[(f, n)], {-1: 0.0, 1: 0.0}
+            for ii in row:
+                sa_, sb_, oa_, ob_, Ls_, _lab, _own = bl[ii]
+                for k_ in range(max(v_['k0'], int(math.ceil((sa_ - g_) / G))), min(v_['k1'], int(math.floor((sb_ + g_) / G))) + 1):
+                    o_ = sol['o'].get((f, n, k_))
+                    if o_ is None or not set(Ls_) & set(layers_at(n, lay_u(f, n, FR[f]['u'](k_ * G)))):
+                        continue
+                    ext_ = _cor.line_extent(FR[f]['sp'], k_ * G, RECTS[ii], g_)
+                    if ext_ is not None:
+                        lo_, hi_ = max(ext_[0], oa_ - g_), min(ext_[1], ob_ + g_)
+                        far[-1], far[1] = max(far[-1], o_ - lo_), max(far[1], hi_ - o_)
+            return far
+
+        for n in sorted(met_):
+            # (the row as THIS lane meets it: the members it passes on a layer of its own, joined through those alone. A row
+            # joins a track's pieces on two layers through its via -- an earlier bus's lane along the array's face on F.Cu,
+            # its via, its In2 run away south -- and a lane on In2, held to the side the F track left room on, was
+            # sent below the whole row, across the In2 run)
+            for row_ in _cor.rows_met(met_[n], near_):
+                mine_ = [ii for ii in row_ if (f, n, ii) in SIDE]
+                if not mine_ or any(bl[ii][6] == n for ii in row_):
                     continue
-                if shape_gap(board_shape(a), board_shape(b)) < 2 * LANE_ST:
-                    par_[root_(a)] = root_(b)
-        rows_ = collections.defaultdict(list)
-        for ii in sv_:
-            rows_[root_(ii)].append(ii)
-        for comp in (c_ for c_ in rows_.values() if len(c_) > 1):
-            owners_ = {bl[ii][6] for ii in comp}
-            for n in sorted({n_ for (f_, n_, ii) in SIDE if f_ == f and ii in comp and n_ not in owners_}):
-                # (the row as THIS lane meets it: the members it passes on a layer of its own. A row joins a track's
-                # pieces on two layers through its via -- an earlier bus's lane along the array's face on F.Cu, its
-                # via, its In2 run away south -- and a lane on In2, held to the side the F track left room on, was
-                # sent below the whole row, across the In2 run)
-                mine_ = [ii for ii in comp if (f, n, ii) in SIDE]
-                o_mid = float(np.mean([(bl[ii][2] + bl[ii][3]) / 2 for ii in mine_]))
                 sides_ = {SIDE[(f, n, ii)] for ii in mine_}
                 # (a member with no room on one side on a layer this lane passes it on -- a track along the array's
                 # face -- holds the lane to the row's other side)
@@ -1740,13 +1667,13 @@ def static_sides(sol):
                 else:
                     if len(sides_) < 2:
                         continue
-                    ms_ = [o_ for ii in mine_ for o_ in mean_o.get((f, n, ii), ())]
-                    sd = -1 if (float(np.mean(ms_)) if ms_ else o_mid) < o_mid else 1
-                for ii in comp:
-                    if (f, n, ii) in SIDE:
-                        SIDE[(f, n, ii)] = sd
-                nets_ = ", ".join(sorted({bl[ii][5][5:] for ii in comp}))
-                log(f'  a row of {len(comp)} vias/tracks ({nets_[:120]}) no lane passes through: {n} '
+                    # (the side that moves the lane less from where the first pass runs it)
+                    far_ = off_by(n, row_)
+                    sd = -1 if far_[-1] <= far_[1] else 1
+                for ii in mine_:
+                    SIDE[(f, n, ii)] = sd
+                nets_ = ", ".join(sorted({bl[ii][5][5:] for ii in row_}))
+                log(f'  a row of {len(row_)} vias/tracks ({nets_[:120]}) no lane passes through: {n} '
                     f'{"below" if sd < 0 else "above"} the whole row')
 
     def extent(f, s_, ii, g):
@@ -1781,7 +1708,8 @@ def static_sides(sol):
         s_ = k * G
         lay = layers_at(n, lay_u(f, n, FR[f]['u'](s_)))
         at_end = (k - v['k0'] < 2 and v['o0'] is not None) or (v['k1'] - k < 2 and v['o1'] is not None)
-        for ii, (sa, sb, oa, ob, Ls, lab, own) in enumerate(boxes[f]):
+        for ii in by_col[f].get(k, ()):
+            (sa, sb, oa, ob, Ls, lab, own) = boxes[f][ii]
             g = LANE_ST + hw[n]
             if (own == n or oa - WIN > o_ or o_ > ob + WIN or not (Ls & lay) or not (sa - g <= s_ <= sb + g)
                     or (at_end and not lab.startswith(('end ', 'stub ', 'svia ')))):

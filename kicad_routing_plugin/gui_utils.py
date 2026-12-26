@@ -4,6 +4,8 @@ KiCad Routing Tools - GUI Utilities
 Shared utilities for the plugin GUI.
 """
 
+import time
+
 # Re-entrancy latch for ui_thread_status (see below). Module-level, not
 # per-tab: a nested repaint can reach a DIFFERENT tab's helper.
 _IN_UI_STATUS = False
@@ -100,7 +102,6 @@ def tick_stage_clock(owner, status_text):
     has run. The engine's next report replaces it. State on OWNER (the tab).
     Guarded: it never breaks the poll."""
     try:
-        import time
         cur = status_text.GetLabel()
         now = time.monotonic()
         st = getattr(owner, '_stage_clock', None)
@@ -115,6 +116,156 @@ def tick_stage_clock(owner, status_text):
                 st[2] = text
     except Exception:                                       # noqa: BLE001
         pass
+
+
+#: A tab's status text from its Cancel to the end of its run.
+CANCELLING = "Cancelling..."
+#: The part of a step's bar its engine fills; the rest is the apply's.
+ENGINE_SHARE = 0.95
+
+
+class WorkerReports:
+    """What the engine on a tab's WORKER THREAD says to the window: kept here,
+    the newest report alone, until the tab's own poll shows it (`show`).
+
+    Keeping it is all the engine pays, however often it reports: no wx call and
+    no sleep. A wx.CallAfter a report (and one a printed line) filled the
+    window's queue, which wx empties before it paints or takes a click, each
+    entry waiting for the interpreter the engine holds: a chatty engine froze
+    the window it reported to. `progress` and `cancelled` are the engine's
+    progress_callback and cancel_check; a report of a run that was cancelled
+    ends it (RoutingCancelled).
+
+    A compiled search holds the interpreter for all its seconds, and every wx
+    call of the window's poll waits for one to end: where they follow one
+    another, the poll takes as many of them as it has calls. So an engine that
+    has not seen the window come by for a while (`cancelled`, which it asks
+    between them) stands aside a hundredth of a second for it."""
+
+    def __init__(self, tab):
+        self.tab = tab
+        self.said = self.shown = None
+        self.looked = time.monotonic()
+
+    def progress(self, current, total, label=''):
+        if self.cancelled():
+            from routing_exceptions import RoutingCancelled
+            raise RoutingCancelled
+        self.heard(current, total, label)
+
+    def heard(self, current, total, label=''):
+        """A report a child printed, read on the window's own thread: kept,
+        and never the end of a cancelled run (a child's end is its Stop)."""
+        self.said = current, total, label
+
+    def cancelled(self):
+        now = time.monotonic()
+        if now - self.looked > 0.3:
+            self.looked = now
+            time.sleep(0.01)
+        return self.tab._cancel_requested
+
+    def show(self):
+        """The newest report on the tab's status line and bar, or the seconds
+        the last one has stood (tick_stage_clock); once Cancel was pressed,
+        CANCELLING and nothing else until the run has ended."""
+        self.looked = time.monotonic()
+        tab, said = self.tab, self.said
+        if tab._cancel_requested:
+            if tab.status_text.GetLabel() != CANCELLING:
+                tab.status_text.SetLabel(CANCELLING)
+        elif said is self.shown:
+            tick_stage_clock(tab, tab.status_text)
+        else:
+            self.shown = said
+            pct, text = progress_view(*said)
+            if pct is not None:
+                if tab.progress_bar.GetRange() != 100:
+                    tab.progress_bar.SetRange(100)
+                tab.progress_bar.SetValue(int(ENGINE_SHARE * pct))
+            tab.status_text.SetLabel(text)
+
+
+def fill_list(lst, rows):
+    """ROWS [(its cells' texts, its colour or None)] shown by the wx.ListCtrl
+    LST: only what has changed is set, so a list a run refreshes several times
+    a second neither flickers nor jumps back to its top while someone reads."""
+    lst.Freeze()
+    try:
+        while lst.GetItemCount() > len(rows):
+            lst.DeleteItem(lst.GetItemCount() - 1)
+        for i, (cells, colour) in enumerate(rows):
+            if i == lst.GetItemCount():
+                lst.InsertItem(i, cells[0])
+            for c, text in enumerate(cells):
+                if lst.GetItemText(i, c) != text:
+                    lst.SetItem(i, c, text)
+            colour = colour or lst.GetForegroundColour()
+            if lst.GetItemTextColour(i) != colour:
+                lst.SetItemTextColour(i, colour)
+    finally:
+        lst.Thaw()
+
+
+def engine_beside_window(tab, engine, *args, **kw):
+    """ENGINE(*args, progress_callback=.., **kw) on a worker thread, for a step
+    a handler of the window runs itself (the cap pass): the window goes on
+    meanwhile, shows how far it is and takes a Cancel. Returns what it
+    returned, raises what it raised."""
+    import threading
+    import wx
+    reports, box = WorkerReports(tab), {}
+
+    def work():
+        try:
+            box['got'] = engine(*args, progress_callback=reports.progress, **kw)
+        except BaseException as e:                          # noqa: BLE001
+            box['raised'] = e
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        worker.join(0.05)
+        reports.show()
+        if _UI_STATUS_MIRROR is not None:
+            _UI_STATUS_MIRROR(tab.status_text.GetLabel())
+        wx.YieldIfNeeded()
+    if 'raised' in box:
+        raise box['raised']
+    return box['got']
+
+
+def apply_status(tab, message):
+    """A step's work on the WINDOW'S thread -- its result applied to the board
+    -- says what it is at (ui_thread_status), the tab's bar a part of what is
+    left further on."""
+    status_text, bar = getattr(tab, 'status_text', None), getattr(tab, 'progress_bar', None)
+    at = None
+    try:
+        at = 100.0 * bar.GetValue() / (bar.GetRange() or 1)
+        at += (100.0 - at) / 4
+    except Exception:                                       # noqa: BLE001
+        pass
+    ui_thread_status(status_text, bar, message, percent=at)
+
+
+def discard_run(sync_pcb_data=None):
+    """A run that was cancelled, or failed, thrown away: nothing of it reaches
+    the board, and nothing of it may stay behind. The engine worked on the
+    dialog's own model of the board, which SYNC_PCB_DATA reads back from the
+    board -- the Planes and Fanout tabs start from that model as it stands, and
+    met copper no board has. And the records it noted for this step's apply
+    (persist_live_tool_records) are dropped, or the next step's apply writes
+    them onto a board without the copper they speak of."""
+    import deferred_audits
+    import improvement_gate
+    import protected_nets as pn
+    for consume in (pn.consume_protection_candidates, pn.consume_impedance_specs,
+                    pn.consume_intra_pair_tolerances, pn.consume_power_widths,
+                    pn.consume_pour_served_pads, pn.consume_qfn_lattice_parts,
+                    improvement_gate.consume_lap_history, deferred_audits.consume):
+        consume()
+    if sync_pcb_data is not None:
+        sync_pcb_data()
 
 
 def ui_thread_status(status_text, progress_bar, message, percent=None):
@@ -227,8 +378,8 @@ def layer_costs_for_layers(costs, layers, selected_layers, copper_layers):
     """The Basic tab's Layer Costs values as one cost per entry of `layers`.
 
     The control is read the way it is written: one value per SELECTED routing
-    layer, else one per board copper layer (its default, its tooltip's order
-    and an AI plan's order). Either way the values are placed on `layers` BY
+    layer, else one per board copper layer (its tooltip's order and an AI
+    plan's order). Either way the values are placed on `layers` BY
     NAME -- the engines price them positionally, and a plane step routes on
     F.Cu + its pour layers + B.Cu, not on the selected layers. Returns [] when
     the control is empty. A count that matches neither list is returned as
@@ -259,6 +410,7 @@ def layer_costs_for_layers(costs, layers, selected_layers, copper_layers):
     return [by_name[l] for l in layers]
 
 
+import threading
 from contextlib import contextmanager
 
 
@@ -602,6 +754,13 @@ def held_hole_clearance_dicts(pcb_data, board, tracks, vias, clearance):
 class StdoutRedirector:
     """Redirects stdout to a callback function while preserving original output."""
 
+    #: Each thread's last redirector, so that it outlives the print() at work
+    #: on it. KiCad's Python holds only a borrowed reference to sys.stdout
+    #: during a print: a worker that puts the old stdout back while the UI
+    #: thread prints freed the redirector between two writes of one print, and
+    #: KiCad went down with it.
+    _printing = threading.local()
+
     def __init__(self, callback, original_stdout):
         self.callback = callback
         self.original = original_stdout
@@ -622,6 +781,8 @@ class StdoutRedirector:
                     self.original.write(text.encode(enc, errors='replace').decode(enc, errors='replace'))
             # Also send to callback (the wx log control handles Unicode fine)
             self.callback(text)
+        # (last: the redirector this one writes on to has noted itself)
+        self._printing.on = self
 
     def flush(self):
         if self.original:

@@ -4554,6 +4554,12 @@ def install_design_rules(config, input_file, pcb_data=None, *, fab_floor=None,
             rules.net_keepouts = list(rules.net_keepouts) + derive_mating_keepouts(pcb_data)
         except Exception as e:                                 # noqa: BLE001
             rules.notes.append(f"edge-connector keep-outs not derived ({e})")
+        try:
+            # and no other net between a converter and its coil
+            from net_keepouts import derive_converter_ways
+            rules.net_keepouts = list(rules.net_keepouts) + derive_converter_ways(pcb_data, config.clearance)
+        except Exception as e:                                 # noqa: BLE001
+            rules.notes.append(f"the ways from converters to their coils not held free ({e})")
     if net_keepouts and pcb_data is not None:
         # #1853: the hole_clearance rules the route steps read
         from hole_rule_routing import mark_honoured as _mark_holes

@@ -78,11 +78,9 @@ pyobjc-core<12; sys_platform == 'darwin' and python_version < '3.10'
 # would then have been false.)
 Pillow>=9.2.0
 
-# The bus step: awx/route_bus.py and the whole route behind it plan with
-# Google OR-Tools' CP-SAT -- its fanout's joint escape, the ends model and the
-# whole solve import `ortools.sat.python.cp_model` (#1355). Without it the step
-# used to run for minutes and lay nothing, the ModuleNotFoundError left in a
-# stage log. ROUTING does not need it -- route.py and the other routing CLIs
+# The bus step: awx/route_bus.py plans with Google OR-Tools' CP-SAT -- each
+# bus's solve, the buses' coupled one and the choice of the served pairs' teeth
+# import `ortools.sat.python.cp_model` (#1355). ROUTING does not need it -- route.py and the other routing CLIs
 # never import it -- and neither does the GUI plugin (which must never load
 # it: its Windows DLLs clash with KiCad's, #1938), so it has a gate of its own,
 # `startup_checks.check_bus_dependencies`, which route_bus.py and
@@ -93,11 +91,11 @@ Pillow>=9.2.0
 #
 # NOT LISTED ON ipc-migration: it cannot share an environment with
 # kicad-python. ortools 9.15 requires protobuf>=6.33.1 and every kicad-python
-# release (0.7.x, 0.8.0) protobuf<6, so pip refuses the whole file
+# release (0.7.x to 0.9.3) protobuf<6, so pip refuses the whole file
 # (ResolutionImpossible) -- and KiCad provisions the plugin's venv from this
 # file, so listing it broke the plugin's install, not just the bus step. The
-# bus step is a CLI step the plugin never runs; install it into a separate
-# environment (`pip install "ortools>=9.15"`), which its gate names when it is
-# missing. tests/test_887_small_items.py counts it as declared through
-# BUS_PACKAGES on this branch.
+# plugin runs the bus step under a Python of its own (Bus tab, Python); install
+# it into a separate environment (`pip install "ortools>=9.15"`), which its gate
+# names when it is missing. tests/test_887_small_items.py counts it as declared
+# through BUS_PACKAGES on this branch.
 

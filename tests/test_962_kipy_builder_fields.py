@@ -25,6 +25,11 @@ functions this test reaches with REAL kipy objects (`kipy.board_types.Pad`,
      (`kipy_via_protection_live`, `kipy_set_via_protection`), pinned to the
      blocks KiCad 10.0.0 itself saved for those padstack enums -- without the
      write, the IPC front shipped #962's Type VII stamp as an inheriting via
+  G. the solder mask: a pad's, a footprint's and a track's own margin off the
+     proto (set vs unset), and through the whole builder, on a board drawn by
+     hand, what each opening keeps other copper off (Pad.mask_reach): its own
+     margin, its footprint's, the board's, and the project's distance on top,
+     as the text parse has it
 
     python3 -X utf8 tests/test_962_kipy_builder_fields.py
 """
@@ -332,6 +337,81 @@ def test_disclosure_names_only_unwritable():
           == 1, "negative control: an unwritable token IS disclosed")
 
 
+# ---------------------------------------------------------------------------
+# G. the solder mask
+# ---------------------------------------------------------------------------
+MASK_BOARD = '''(kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (25 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0.05))
+  (net 0 "") (net 1 "A")
+  (footprint "t:own" (layer "F.Cu") (at 10 10) (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.2) (net 1 "A") (uuid "p1")))
+  (footprint "t:zero" (layer "F.Cu") (at 14 10) (property "Reference" "R2" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin 0) (net 1 "A") (uuid "p2")))
+  (footprint "t:its-footprint" (layer "F.Cu") (at 18 10) (solder_mask_margin 0.15) (property "Reference" "R3" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A") (uuid "p3")))
+  (footprint "t:the-board" (layer "F.Cu") (at 22 10) (property "Reference" "R4" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A") (uuid "p4")))
+  (footprint "t:covered" (layer "F.Cu") (at 26 10) (property "Reference" "R5" (at 0 0) (layer "F.SilkS"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "A") (uuid "p5")))
+  (segment (start 10 20) (end 20 20) (width 0.2) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.03) (net 1) (uuid "t1"))
+  (segment (start 10 22) (end 20 22) (width 0.2) (layer "F.Cu") (net 1) (uuid "t2"))
+)
+'''
+
+
+def test_mask_margins():
+    import contextlib
+    import io
+    import json
+    import tempfile
+    from kipy.board_types import Track
+    from kicad_parser import (kipy_footprint_mask_margin, kipy_pad_mask_margin,
+                              kipy_track_mask)
+    sys.path.insert(0, os.path.join(TESTS, 'gui_parity'))
+    import kipy_hand_board as hand
+    pad, fp, trk = Pad(), FootprintInstance(), Track()
+    check((kipy_pad_mask_margin(pad.padstack), kipy_footprint_mask_margin(fp), kipy_track_mask(trk))
+          == (None, None, (False, None)), "nothing set: no margin of the pad's, the footprint's or the track's own")
+    pad.padstack.proto.back_outer_layers.solder_mask_settings.solder_mask_margin.value_nm = 0
+    fp.proto.overrides.solder_mask.solder_mask_margin.value_nm = -20000
+    trk.proto.solder_mask.expose_copper = True
+    check((kipy_pad_mask_margin(pad.padstack), kipy_footprint_mask_margin(fp), kipy_track_mask(trk))
+          == (0.0, -0.02, (True, None)), "a margin set to 0 is set, a shrinking one reads, an exposed track reads so")
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'mask.kicad_pcb')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(MASK_BOARD)
+        with open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as f:
+            json.dump({'board': {'design_settings': {'rules': {'solder_mask_to_copper_clearance': 0.01}}}}, f)
+        b = hand.HandBoard(['A'])
+        own = {'R1': (200000, None), 'R2': (0, None), 'R3': (None, 150000), 'R4': (None, None), 'R5': (None, None)}
+        for i, (ref, (mine, its)) in enumerate(own.items()):
+            part = b.footprint(ref, (10 + 4 * i, 10))
+            p = hand.smd_pad('1', (10 + 4 * i, 10), b.nets['A'], bt.PSS_RECTANGLE, (1, 1), uuid=f'p{i + 1}')
+            if ref == 'R5':
+                p.padstack.layers = [bt.BL_F_Cu]
+            if mine is not None:
+                p.padstack.proto.front_outer_layers.solder_mask_settings.solder_mask_margin.value_nm = mine
+            if its is not None:
+                part.proto.overrides.solder_mask.solder_mask_margin.value_nm = its
+            hand.add_items(part, [p])
+        t1 = b.track((10, 20), (20, 20), 0.2, bt.BL_F_Cu, 'A', 't1')
+        t1.proto.solder_mask.expose_copper = True
+        t1.proto.solder_mask.solder_mask_margin.value_nm = 30000
+        b.track((10, 22), (20, 22), 0.2, bt.BL_F_Cu, 'A', 't2')
+        with contextlib.redirect_stdout(io.StringIO()):
+            text, ipc = parse_kicad_pcb(path), hand.build(b, path)
+
+    def of(pcb):
+        return ({r: (f.mask_margin, f.pads[0].mask_margin, round(f.pads[0].mask_reach, 6)) for r, f in pcb.footprints.items()},
+                (pcb.board_info.pad_to_mask_clearance, pcb.board_info.mask_to_copper_clearance),
+                [(s.uuid, s.mask_exposed, s.mask_margin) for s in pcb.segments])
+    check([v[2] for v in of(text)[0].values()] == [0.21, 0.01, 0.16, 0.06, 0.0],
+          "the fixture is the case: its own margin, none, the footprint's, the board's, no opening")
+    check(of(ipc) == of(text), f"the kipy builder has them as the text parse has: {of(ipc)}")
+
+
 def run():
     print("A. unconnected-layer mode")
     test_unconnected_layer_mode()
@@ -348,6 +428,8 @@ def run():
     print("F. via protection, read and written, as KiCad 10.0.0 saves it")
     test_via_protection_round_trip()
     test_disclosure_names_only_unwritable()
+    print("G. solder-mask margins, read and resolved")
+    test_mask_margins()
     if FAILS:
         print(f"\n{len(FAILS)} check(s) FAILED")
         return False

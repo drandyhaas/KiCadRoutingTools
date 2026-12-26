@@ -16,7 +16,9 @@ run's clearance:
 3. a candidate via whose copper clears a foreign via and whose drill is inside the hole-to-hole floor conflicts;
 4. a candidate via near a 0.5 mm class's track on another layer conflicts (a via stands on every layer);
 5. on 300 random boards -- tracks and vias of nets of five classes, candidates of one net --, `collect` True and False
-   and both tolerances answer exactly as every pair measured does.
+   and both tolerances answer exactly as every pair measured does;
+6. the copper a part draws on its own pad -- the bridge of a declared net tie, which carries no net -- is no foe of that
+   pad's net and is one of every other net's, tracks and vias alike.
 """
 import math
 import os
@@ -29,7 +31,8 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, TESTS_DIR)
 
 from routing_config import GridRouteConfig                  # noqa: E402
-from synth import make_seg, make_via, make_pcb              # noqa: E402
+from kicad_parser import Footprint                          # noqa: E402
+from synth import make_pad, make_seg, make_via, make_pcb    # noqa: E402
 from geometry_utils import point_to_segment_distance       # noqa: E402
 import rip_restore                                          # noqa: E402
 
@@ -134,6 +137,19 @@ for k in range(300):
             if differ <= 3:
                 print(f"    board {k} tol {tol}: got {got} first {first}, every pair {want}")
 check(f"{n} sweeps ({hits} with a conflict) answer as every pair measured", differ, 0)
+
+print("6. a net tie's bridge")
+pads = [make_pad(A, 10.0, 10.0, ref='NT1', num='1'), make_pad(B, 11.0, 10.0, ref='NT1', num='2')]
+tie = Footprint(reference='NT1', footprint_name='synth:NT', x=10.5, y=10.0, rotation=0.0, layer='F.Cu', pads=pads,
+                net_tie_groups=[['1', '2']])
+bridge = make_seg(10.0, 10.0, 11.0, 10.0, net_id=0, graphic=True, owner_ref='NT1')
+pcb = make_pcb(segments=[bridge], footprints={'NT1': tie})
+config = cfg()
+check("the tied net's track into its pad", owners(pcb, config, [make_seg(8.0, 10.0, 10.0, 10.0, net_id=A)]), set())
+check("...and its via in the pad", owners(pcb, config, vias=[make_via(10.0, 10.0, net_id=A)]), set())
+other = make_seg(8.0, 10.2, 10.0, 10.2, net_id=C)
+check("another net's track there", rip_restore._conflict_sweep(pcb, config, {C}, [other], [], collect=True), {0})
+check("...and its via", rip_restore._conflict_sweep(pcb, config, {C}, [], [make_via(10.0, 10.3, net_id=C)], collect=True), {0})
 
 print()
 if failures:

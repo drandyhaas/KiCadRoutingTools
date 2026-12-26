@@ -12,6 +12,9 @@ counts a net only when it carries a track or via or is unrouted, so a net a
 pour alone joins drops out, and two chains that pour differently grade
 different totals of one input. The boards whose totals differ are listed.
 
+Then the boards by name on which KiCad's DRC has violations our check has not
+(`kicad_only`; `!!` above a handful): drc_real says nothing about those.
+
 Then the COST of the comparable boards: wall seconds, CPU seconds (user + sys
 of each step's process tree) and peak RSS (the largest step's process tree,
 sampled every 0.5 s), totals and the --top N (10) boards each moved most, and
@@ -25,6 +28,8 @@ rank_arms.py needs a control arm inside ONE sweep and cannot score a single-arm
 wave; this reads the harvested rows directly. Reproduces the recorded
 v0.22.0 -> v0.22.1 numbers (149 boards, real DRC 74 -> 40, 15/10/124)."""
 import glob, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ab_replay_grade import kicad_objections  # noqa: E402
 def rows(d):
     out = {}
     for f in glob.glob(os.path.join(d, '_raw', '*', 'set*__*.json')):
@@ -66,6 +71,7 @@ for k, b, n in comp:
     else: tied += 1
     if d != (0, 0): deltas.append((s, k, b, n, d))
 print(f"\ndirection (drc_real + nets_incomplete): {better} better / {worse} worse / {tied} tied")
+print("\n" + "\n".join(kicad_objections([(f"{k[0]}/{k[1]}", b, n) for k, b, n in comp])))
 print("\nper-board deltas (new - base), worst first:")
 for s, k, b, n, d in sorted(deltas, key=lambda t: -t[0]):
     print(f"  {k[0]:>5s}/{k[1]:32s} drc {b.get('drc_real'):>3} -> {n.get('drc_real'):>3} ({d[0]:+d})   nets {b.get('nets_incomplete'):>3} -> {n.get('nets_incomplete'):>3} ({d[1]:+d})")

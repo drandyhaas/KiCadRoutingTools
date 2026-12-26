@@ -19,7 +19,8 @@ place of its hybrid copper (diff_pair_loop.couple_uncoupled_hybrids).
      sent and fails): outside the second search it is main's -- every attempt
      at one site; under it, main's attempts and then the second search's,
      which reach several sites, every entry keeping the router setback plus a
-     grid step of straight run before it.
+     grid step of straight run before it. A caller with no single-track map
+     gets the same attempts, checked against the pair's own map.
   B. route_diff on a synthetic pair whose ends need opposite hands, its hand
      detector made blind to the mismatch (as it is at two pads stacked in line
      with the route), so the pair ships through the hybrid escape:
@@ -109,6 +110,19 @@ def part_a(td):
           res is None and len(ladder) == M
           and len({(round(x, 3), round(y, 3)) for x, y in ladder}) == 1,
           f'{len(ladder)} at {sorted(set(ladder))}')
+    entries.clear()
+    # A caller of route_diff_pair_with_obstacles may have no single-track map:
+    # the crossover checks its copper against the pair's own instead.
+    # Mutation: the check against `base_obstacles` as given -- AttributeError,
+    # 'NoneType' object has no attribute 'is_blocked'.
+    with contextlib.redirect_stdout(io.StringIO()):
+        try:
+            res = dpc.try_crossover(pcb, pair, cfg, obs, None, [], natural, route_fn)
+            why = f'{len(entries)} attempts'
+        except AttributeError as ex:
+            res, why = 'raised', str(ex)
+    check('with no single-track map it makes the same attempts, against the map of the pair',
+          res is None and entries == ladder, why)
     entries.clear()
     with contextlib.redirect_stdout(io.StringIO()), dpc.second_search():
         res = dpc.try_crossover(pcb, pair, cfg, obs, obs, [], natural, route_fn)

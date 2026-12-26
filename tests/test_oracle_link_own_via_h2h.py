@@ -116,7 +116,7 @@ def _run(path_pts, new_vias):
     calls = {'exact': 0, 'route': 0}
 
     def fake_exact(board_file, net_names=None, pcb_data=None,
-                   verbose=False, project_from=None):
+                   verbose=False, project_from=None, **_kw):
         calls['exact'] += 1
         if calls['exact'] > 1:
             return []

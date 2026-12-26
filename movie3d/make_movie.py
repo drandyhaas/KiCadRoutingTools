@@ -83,10 +83,10 @@ def flow(a, rest):
     if got is None:
         return 2, None
     judged, scores, best, full = got
-    # film a seed the judge did not pick: the cheapest by the objective, or
-    # the next cheapest when that one is the best (judged runs cheapest first)
+    # film a seed the judge did not pick: the first in the judge's order (fewest
+    # defects, then the objective's cheapest), or the next when that is the best
     filmed = next((s for s in judged if s in scores and s != best), best)
-    print(f"make_movie: filming seed {filmed} (the objective's cheapest the judge did not pick); "
+    print(f"make_movie: filming seed {filmed} (the first of the judged ones that is not the best); "
           f"the best is seed {best}")
     rc, rec = record.place(a, [board, os.path.join(work, f'film3d_s{filmed}.kicad_pcb'), *opts,
                                '--seed', str(filmed)])
@@ -148,7 +148,8 @@ def main(argv=None):
                     help=f'the seeds started anchored, after the clustered ones (default {ANCHORED_SEEDS}: '
                          f'opt-in)')
     ap.add_argument('--judge', type=int, default=JUDGED_SEEDS,
-                    help=f'in the flow, the cheapest legal seeds fast-routed (default {JUDGED_SEEDS})')
+                    help=f'in the flow, the legal seeds fast-routed: fewest defects first, then the '
+                         f'objective\'s cheapest (default {JUDGED_SEEDS})')
     ap.add_argument('--jobs', type=int, default=4, help='in the flow, placements and routes at once (default 4)')
     ap.add_argument('--route-jobs', type=int, default=0, help='in the flow, fast routes at once (default --jobs)')
     ap.add_argument('--fresh', action='store_true', help='in the flow, empty --route-work first')
@@ -225,8 +226,6 @@ def main(argv=None):
         if kind == 'info':
             print(f"make_movie: rendering on {msg.get('renderer')} (Chromium {msg.get('browser')}, "
                   f"three r{msg.get('three')}); {msg.get('models', 0)} part models loaded"
-                  + (f"; models found on the web that do not sit on their footprint, kept as "
-                     f"boxes: {', '.join(msg['misfit'])}" if msg.get('misfit') else '')
                   + (f" -- MODELS FAILED: {msg['modelError']}" if msg.get('modelError') else ''))
         elif kind == 'progress':
             print(f"  {msg['done']}/{msg['of']} frames", flush=True)

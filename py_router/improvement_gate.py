@@ -239,6 +239,35 @@ def copper_item_key(item) -> tuple:
             tuple(item.layers or ()))
 
 
+def tracks_along(segments, signature, net_name, tol: float = 0.001) -> set:
+    """The ids of those `segments` that lie along a track of `signature` (a
+    copper_signature) of their net and layer, for some length: that track's
+    copper in whatever pieces it is now. copper_item_key knows a track by its
+    ends, and those go when a pass joins the pieces of a straight run into one
+    or splits it at a joint."""
+    import math
+    import numpy as np
+    rows: Dict[tuple, list] = {}
+    for net, keys in (signature or {}).items():
+        for k in keys:
+            if k[0] == 's':
+                rows.setdefault((net, k[1]), []).append(k[2] + k[3])
+    ends = {at: np.array(r) for at, r in rows.items()}
+    out = set()
+    for s in segments:
+        r = ends.get((net_name(s.net_id), s.layer))
+        dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
+        length = math.hypot(dx, dy)
+        if r is None or length <= tol:
+            continue
+        x, y = r[:, 0::2] - s.start_x, r[:, 1::2] - s.start_y
+        along, aside = (x * dx + y * dy) / length, np.abs(x * dy - y * dx) / length
+        common = np.minimum(along.max(1), length) - np.maximum(along.min(1), 0.0)
+        if np.any((aside.max(1) <= tol) & (common > tol)):
+            out.add(id(s))
+    return out
+
+
 def _copper_by_net(pcb_data, segs_by_net, vias_by_net, zones_by_net):
     """Fill in whichever per-net copper maps the caller did not pass."""
     def _by_net(items):

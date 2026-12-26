@@ -93,6 +93,13 @@ REGISTRY = {
                         'prepare_obstacles_inplace and put back by '
                         'restore_obstacles_inplace'),
 
+    ('py_router/plan_together.py', 'plan_base'): (
+        CONSUMER_LIFTS, "the route-step plan's base map: read once into the "
+                        "plan's own tables, the ground round a net tie with "
+                        'the lift (_tie_ground). Copper any other part draws '
+                        "stays closed to its own pad's net -- a way missed, "
+                        'never a short'),
+
     # --- no copper is laid from this map ----------------------------------
     ('py_router/obstacle_map.py', 'build_base_obstacle_map'): (
         NOT_ROUTED, 'the per-net via-rung sub-build: only its blocked-via '
@@ -115,13 +122,17 @@ REGISTRY = {
     ('py_router/blocking_analysis.py', 'mincut_probe_order'): (
         NOT_ROUTED, 'mincut feasibility probe; orders rip candidates, lays '
                     'nothing'),
-    ('py_router/bus_corridor.py', 'plan_bus_corridors'): (
-        NOT_ROUTED, 'corridor probe: it routes representatives to SCORE rungs '
-                    'and the copper is discarded (an unlifted probe can only '
-                    'mis-score a group, never ship copper)'),
-    ('py_router/global_plan.py', 'plan_global_routes'): (
-        NOT_ROUTED, 'rough global plan probe; produces a net order and '
-                    'reservation stamps, no copper'),
+    ('py_router/ways_on.py', 'bare'): (
+        NOT_ROUTED, 'the question whether the pieces of a net still to be '
+                    'routed can meet; lays nothing. Unlifted, a pad under its '
+                    "own part's drawn copper reads as shut in before a route "
+                    "is laid as well, so it is never that route's doing"),
+    ('py_router/ways_on.py', '_window'): (
+        NOT_ROUTED, "the same question on the rescue's finer grid; asked of "
+                    "one net alone (`lifted`) it takes the rescue's own map, "
+                    'which has the lift'),
+    ('py_router/ways_on.py', 'way_round'): (
+        NOT_ROUTED, "...and where such a way runs, on a clone"),
 
     # --- routes without the lift: recorded #908 gaps ----------------------
     ('py_router/routing_context.py', 'build_incremental_obstacles'): (
@@ -163,12 +174,6 @@ REGISTRY = {
         NO_LIFT, 'plane region join'),
     ('py_router/plane_region_connector.py', 'route_plane_connection_wide'): (
         NO_LIFT, 'wide plane region join'),
-    ('py_router/plan_together.py', 'plan_base'): (
-        NO_LIFT, "the opt-in route-step plan's base map (KICAD_PLAN_TOGETHER): "
-                 'its search reads the map unlifted and the loop lays its '
-                 "routes as planned, so a planned route keeps off its own "
-                 "footprint's graphic copper too -- a way missed, never a "
-                 'short'),
 }
 
 

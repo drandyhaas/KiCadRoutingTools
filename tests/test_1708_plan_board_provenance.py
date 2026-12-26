@@ -60,7 +60,9 @@ def plan(d, *steps):
     body = ''.join(s.format(d=d) + '\n' for s in steps)
     return (f'set -e\ncd {ROOT}\n'
             f'python3 -X utf8 py_router/copy_board.py {BOARD} {d}/s0.kicad_pcb\n'
-            + body + VERIFY.format(d=d))
+            + body
+            + f'python3 -X utf8 py_router/autoroute.py {d}/final.kicad_pcb {d}/finished.kicad_pcb --finish --given {BOARD}\n'
+            + VERIFY.format(d=d))
 
 
 def write(path, text):

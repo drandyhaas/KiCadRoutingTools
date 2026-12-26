@@ -21,6 +21,8 @@ again for nothing.
    with a class above the narrower clearance the narrower rung runs;
 3. with a layer kept off the signals (a negative cost) the rungs' passes run
    alike too: on a project that repeats, the narrower rung is not run.
+4. a first rung whose supplies' layer is open to the signals (`priced`) is not
+   repeated by a narrower one, which keeps off that layer.
 """
 import json
 import os
@@ -95,7 +97,7 @@ def test_route_passes(at, wide_cls):
     print("2. route_passes: a repeating rung is not run")
     ch = ladder(at)
     tags = [t for t, _ in ch.inputs]
-    expect(tags == ['route', 'route_p2', 'route_p3'],
+    expect(tags == ['route', 'route_p2'],
            f"only the wider rung's passes ran ({tags})")
     floor = [t for t in AP.route_tags({'size_rungs': [WIDE, NARROW]})[1]]
     expect(floor and all('routes as the standard sizes did' in ch.skipped.get(t, '')
@@ -103,7 +105,7 @@ def test_route_passes(at, wide_cls):
            f"each of the narrower rung's passes is skipped with the reason "
            f"({ {t: ch.skipped.get(t) for t in floor} })")
     outs = dict(zip(tags, [f'out{i + 1}' for i in range(len(ch.runs))]))
-    expect(ch.cur == outs['route_p3'],
+    expect(ch.cur == outs['route_p2'],
            f"the wider rung's best board is the chain's board ({ch.cur})")
     ch = ladder(wide_cls)
     tags = [t for t, _ in ch.inputs]
@@ -122,8 +124,21 @@ def test_forbidden_layer(at):
     ch.cur = at
     AP.route_passes(ch, a, a['layers'], ['1.0', '-1.0'], effort_factor=100.0)
     tags = [t for t, _ in ch.inputs]
-    expect(tags == ['route', 'route_p2', 'route_p3'],
+    expect(tags == ['route', 'route_p2'],
            f"only the wider rung's passes ran ({tags})")
+
+
+def test_priced_first(at):
+    print("4. a layer of supplies alone, open to the first rung: the narrower one routes otherwise")
+    a = dict(layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], clearance=0.1, track=0.1, via=0.45, drill=0.2,
+             fine_via=0.25, fine_drill=0.15, size_rungs=[WIDE, NARROW], planes=[],
+             plane_nets=[], power_nets=[], layer_costs=[1.0, -1.0, -1.0, 1.0], supply_layers=['In2.Cu'], grid=0.05,
+             congested=False, n_nets=10, pair_nets=[], globs={}, parts=[])
+    ch = OpenChain([5, 4, 3, 2])
+    ch.cur = at
+    AP.route_passes(ch, a, a['layers'], ['1.0', '-1.0', '-1.0', '1.0'], effort_factor=100.0)
+    tags = [t for t, _ in ch.inputs]
+    expect(tags == ['route', 'route_p2', 'route_floor', 'route_floor_p2'], f"both rungs run ({tags})")
 
 
 def main():
@@ -131,6 +146,7 @@ def main():
         at, wide_cls = test_predicate(tmp)
         test_route_passes(at, wide_cls)
         test_forbidden_layer(at)
+        test_priced_first(at)
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1

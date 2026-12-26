@@ -38,11 +38,14 @@
    its grade, and the summary names the step that shipped; a run whose
    every step fails (KRT_AUTOROUTE_FAIL_STEPS) exits 1 with a summary that
    says so.
+8. A router built of another version ends the run before it plans, with the
+   reason and the command; a dry run does not ask.
 """
 import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -602,6 +605,26 @@ def test_effort_factor():
         expect(True, f"--effort-factor {bad} refused for its reason")
 
 
+def test_a_router_of_another_version():
+    """a checkout whose router was built of another version: the run ends at once with the reason and the command, where
+    every step of a chain would have refused to start and the run said that no pass produced a board; a dry run, which
+    routes nothing, does not ask"""
+    print("a router of another version")
+    ask = ("import runpy, sys, types; m = types.ModuleType('grid_router'); m.__version__ = '0.0.1'; "
+           "sys.modules['grid_router'] = m; sys.argv = sys.argv[1:]; "
+           "sys.path.insert(0, %r); runpy.run_path(sys.argv[0], run_name='__main__')" % os.path.dirname(SCRIPT))
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, 'routed.kicad_pcb')
+        r = subprocess.run([sys.executable, '-X', 'utf8', '-c', ask, SCRIPT, BOARD, out], capture_output=True, text=True, timeout=600)
+        said = r.stdout + r.stderr
+        expect(r.returncode == 1 and 'version mismatch: installed=0.0.1' in said and 'python3 build_router.py' in said,
+               f"it ends with the reason and the command (rc={r.returncode}, {said[-300:]!r})")
+        expect('AUTOROUTE_' not in said and os.listdir(tmp) == [], f"nothing planned, nothing written ({os.listdir(tmp)})")
+        r = subprocess.run([sys.executable, '-X', 'utf8', '-c', ask, SCRIPT, BOARD, out, '--dry-run'], capture_output=True, text=True,
+                           timeout=600)
+        expect(r.returncode == 0 and 'AUTOROUTE_PLAN' in r.stdout, f"a dry run plans as ever (rc={r.returncode}, {r.stderr[-300:]!r})")
+
+
 def _connected(board):
     r = subprocess.run([sys.executable, '-X', 'utf8',
                         os.path.join(ROOT, 'py_router', 'check_connected.py'),
@@ -633,9 +656,8 @@ def test_run():
         plan = ev[0][1]
         # the board declares no class: the standard tier, then the floor (#2021)
         expect([s['tag'] for s in plan['steps']]
-               == ['planes', 'route', 'route_p2', 'route_p3',
-                   'route_floor', 'route_floor_p2', 'route_floor_p3'],
-               f"the plan lists planes, route, the optional passes and the floor "
+               == ['planes', 'route', 'route_p2', 'route_floor', 'route_floor_p2', 'straight', 'rails', 'ground'],
+               f"the plan lists planes, route, the optional passes, the straight tracks, the finishing step, the last ground and the floor "
                f"rung's ({plan['steps']})")
         expect(plan['rules']['clearance'] > 0 and plan['rules_why'],
                "the plan carries the design rules and where they came from")
@@ -652,10 +674,19 @@ def test_run():
         expect(skipped and all(p.get('reason') for p in skipped),
                f"a skipped row says why ({skipped})")
         summ = ev[-1][1]
-        expect(summ['final_tag'] == 'route' and summ['output'] == out,
-               f"the summary names the shipped step and the output ({summ})")
+        # (the ground of the other layers is the last step, after the finishing one: what names the shipped step is
+        # written after it)
+        def copper(path):
+            with open(path, encoding='utf-8') as f:
+                return sorted(re.findall(r'\((?:segment|via|arc)\s.*?\(uuid "[^"]*"\)', f.read(), re.S))
+        expect(summ['final_tag'] == 'ground' and summ['output'] == out
+               and copper(os.path.join(out + '.autoroute', summ['final_step'])) == copper(out) != [],
+               f"the summary names the step whose board shipped, and the output ({summ})")
         plan = json.load(open(out + '.autoroute/plan.json'))
         tags = [s['tag'] for s in plan['steps']]
+        expect(tags[-2:] == ['rails', 'ground'] and os.path.basename(plan['final']) == summ['final_step']
+               and summ['steps'] == len(tags),
+               f"plan.json has the last two steps and names the board ({tags}, {plan['final']}, {summ['steps']} steps)")
         expect(tags[0] == 'planes' and tags[1] == 'route',
                f"planes first, then route ({tags})")
         expect(plan['grade'] is not None and plan['grade']['open'] == 0,
@@ -665,6 +696,10 @@ def test_run():
         if rc:
             print(text[-2000:])
 
+        def laid(path):
+            with open(path, encoding='utf-8') as f:
+                return sorted(re.sub(r'\(uuid "[^"]*"\)', '', m[0]) for m in re.finditer(r'\((?:segment|via|arc)\s.*?\(uuid "[^"]*"\)', f.read(), re.S))
+
         fin = os.path.join(tmp, 'finished.kicad_pcb')
         r = _autoroute(out, fin, '--finish')
         expect(r.returncode == 0, f"--finish exits 0 (rc={r.returncode})")
@@ -673,8 +708,18 @@ def test_run():
             return
         evidence(fin, 'finished board')
         fplan = json.load(open(fin + '.autoroute/plan.json'))
-        expect([s['tag'] for s in fplan['steps']] == ['input'],
-               "--finish on a fully connected board grades it and runs no pass")
+        expect([s['tag'] for s in fplan['steps']] == ['input', 'straight', 'rails', 'ground'],
+               f"--finish on a fully connected board grades it and runs no route pass, and the last steps ({fplan['steps']})")
+        expect(laid(fin) == laid(out), "...and moves no track: every one of the input's is taken for the user's own")
+        # the board the route step left, finished as an agent's chain is: the last steps are the chain's own, so is the copper
+        again = os.path.join(tmp, 'again.kicad_pcb')
+        r = _autoroute(evidence(os.path.join(out + '.autoroute', [s for s in plan['steps'] if s['tag'] == 'route'][0]['log'][:-len('.log')]
+                                             + '.kicad_pcb'), 'the route step\'s board'), again, '--finish', '--given', BOARD)
+        expect(r.returncode == 0 and laid(again) == laid(out), "--finish --given the board the chain started from: the whole chain's copper")
+        r = _autoroute(BOARD, again, '--given', BOARD)
+        expect(r.returncode == 2 and '--given goes with --finish' in r.stderr, "--given without --finish is refused")
+        r = _autoroute(out, again, '--finish', '--given', BOARD + '.gone')
+        expect(r.returncode == 2 and '--given: no board at' in r.stderr, "--given with a board that is not there is refused")
         expect(('GND', 'B.Cu') in [tuple(p) for p in fplan['analysis']['planes']],
                "--finish reads the poured plane from the board's pours")
         expect(_connected(fin)[0] == 0, "check_connected: still fully routed")
@@ -695,17 +740,28 @@ def test_run():
         expect(_connected(out)[0] == 0, "check_connected: the re-shipped board is fully routed")
 
 
+def with_three_passes(test):
+    """The loop over a rung's passes holds for any number of them: with three its budget and its ranking have more to
+    decide than with the two the chain runs."""
+    ships, AP.ROUTE_PASSES = AP.ROUTE_PASSES, 3
+    try:
+        test()
+    finally:
+        AP.ROUTE_PASSES = ships
+
+
 def main():
     test_glob()
     test_fanout_parts()
     test_analyze()
     test_kept_pours()
     test_lattice_plan()
-    test_passes()
-    test_route_groups()
+    with_three_passes(test_passes)
+    with_three_passes(test_route_groups)
     test_plane_layers()
     test_effort_factor()
-    test_skip_reasons()
+    test_a_router_of_another_version()
+    with_three_passes(test_skip_reasons)
     test_step_events()
     test_failed_run()
     test_run()

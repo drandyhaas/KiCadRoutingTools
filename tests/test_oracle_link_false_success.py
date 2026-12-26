@@ -205,7 +205,7 @@ def test_a_path_that_lays_no_copper_is_not_a_weld():
     from routing_config import GridRouteConfig
 
     def fake_exact(board_file, net_names=None, pcb_data=None,
-                   verbose=False, project_from=None):
+                   verbose=False, project_from=None, **_kw):
         return [('A', (10.0, 10.0, 'F.Cu', 'track'),
                  (10.6, 10.0, 'B.Cu', 'track'))]
     saved = (kicad_exact_fill.exact_unconnected,
@@ -336,7 +336,7 @@ def test_the_strap_escalation_routes_the_exact_seeds():
               encoding='utf-8') as fh:
         tree = ast.parse(fh.read())
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-             and getattr(n.func, 'id', None) == '_attempt_edge']
+             and getattr(n.func, 'id', None) == 'attempt_edge_at_last']
     assert len(calls) == 2, len(calls)
     assert all(any(k.arg == 'endpoints' for k in c.keywords) for c in calls)
     print(f"  PASS: seeded escalation laid {len(segs)} seg(s) + {len(vias)} "

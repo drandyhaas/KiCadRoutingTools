@@ -25,7 +25,7 @@ be imported by diff_pair_loop / reroute_loop without cycles.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from terminal_colors import RED, GREEN, RESET
 
@@ -102,12 +102,17 @@ def deferred_reasons_text(pair_reports, pair_names) -> str:
                      for why, n in sorted(counts.items()))
 
 
+#: #1764: the `single_ended_followup_reasons` value of a pair that IS laid
+#: coupled, its far terminals peeled off the trunk: only those pads are left
+#: to the next all-nets route.py (laid_coupled_followups).
+PEELED_TERMINALS = 'peeled-terminals'
+
 #: #1764: the `single_ended_followup_reasons` values a pair is left
 #: single-ended for BY DESIGN -- its far terminals were peeled off a coupled
 #: trunk, or it is too short for coupling to buy anything -- so the next
 #: all-nets route.py connects it. Every other value is a coupled route that
 #: FAILED: the pair should be coupled, and route.py would de-pair it (#1399).
-FOLLOWUP_BY_DESIGN = ('peeled-terminals', 'electrically-short')
+FOLLOWUP_BY_DESIGN = (PEELED_TERMINALS, 'electrically-short')
 
 
 def single_ended_followup_reasons(state, diff_pair_ids_to_route) -> Dict[str, str]:
@@ -131,13 +136,24 @@ def single_ended_followup_reasons(state, diff_pair_ids_to_route) -> Dict[str, st
         coupled = (_p is not None and _n is not None
                    and not (_p.get('se_member_fallback')
                             or _n.get('se_member_fallback')))
-        why = ('peeled-terminals' if coupled else
+        why = (PEELED_TERMINALS if coupled else
                state.pair_diagnostics.get(pair_name, {}).get('reason') or 'unknown')
         for n in nids:
             out[sing[n]] = why
     for nm in sing.values():
         out.setdefault(nm, 'unknown')
     return out
+
+
+def laid_coupled_followups(summary: Optional[dict]) -> Set[str]:
+    """The nets among a pair step's `single_ended_followup_nets` whose pair is
+    laid COUPLED, read off its JSON_SUMMARY's `single_ended_followup_reasons`:
+    the copper on them is the pair's trunk, and what is still open is pads
+    beyond it. The single-ended member fallback laid them nothing: it leaves
+    out every pair with a routed result. Empty for a summary that gives no
+    reasons."""
+    reasons = (summary or {}).get('single_ended_followup_reasons') or {}
+    return {n for n, why in reasons.items() if why == PEELED_TERMINALS}
 
 
 def single_ended_followup_lines(reasons: Dict[str, str], open_nets,
@@ -1188,7 +1204,8 @@ def run_casualty_reconcile(state, progress_callback=None,
                          config=config)]
         pn = _pair_name(net_id)
         from pcb_modification import drop_orphan_restore_pieces
-        drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data)
+        drop_orphan_restore_pieces(keep_segs, keep_vias, net_id, pcb_data,
+                                   whole=src.get('new_segments') or [])
         if keep_segs or keep_vias:
             dropped = (len(src.get('new_segments') or []) - len(keep_segs)
                        + len(src.get('new_vias') or []) - len(keep_vias))

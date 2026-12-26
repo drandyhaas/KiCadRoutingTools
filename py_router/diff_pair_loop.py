@@ -40,6 +40,7 @@ from diff_pair_custody import (classify_diff_pair_failure, record_casualty,
 # would otherwise shadow the import for the whole function scope and make the
 # early diagnostics call an UnboundLocalError (butterstick set2 replay).
 from terminal_colors import RED, GREEN, RESET
+from ways_on import leave_ways_on
 
 
 def _count_pn_overlaps(p_segs, n_segs, config) -> int:
@@ -138,6 +139,43 @@ def _maybe_swap_to_hybrid(result, pair, pcb_data, config, obstacles, base_obstac
         print(f"  HYBRID REPLACES coupled route ({base_ov} -> {hyb_ov} intra-pair P/N overlap(s))")
         return hyb
     return result
+
+
+def route_afresh(state, pair, config, dp_base, extra_clearance):
+    """(the pair's route as things stand, its map): the coupled route as the main loop asks for it, on a map
+    built now, swapped for its hybrid where that is the cleaner. What leave_ways_on asks again."""
+    obstacles, stubs = build_diff_pair_obstacles(
+        dp_base, state.pcb_data, config, state.routed_net_ids, state.remaining_net_ids,
+        state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id, state.gnd_net_id,
+        state.track_proximity_cache, state.layer_map, extra_clearance,
+        add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
+        ripped_route_layer_costs=state.ripped_route_layer_costs,
+        ripped_route_via_positions=state.ripped_route_via_positions)
+    result = route_diff_pair_with_obstacles(state.pcb_data, pair, config, obstacles,
+                                            state.base_obstacles, stubs)
+    if result and not (result.get('failed') or result.get('probe_blocked') or result.get('connector_graze')):
+        result = _maybe_swap_to_hybrid(
+            result, pair, state.pcb_data, config, obstacles, state.base_obstacles,
+            state.routed_net_ids, state.remaining_net_ids, state.all_unrouted_net_ids,
+            state.gnd_net_id, state.track_proximity_cache, state.layer_map)
+    return result
+
+
+def hybrid_afresh(state, pair, config, dp_base, extra_clearance):
+    """The pair's last-resort hybrid, on maps built now: what leave_ways_on asks again of one."""
+    obstacles, _ = build_diff_pair_obstacles(
+        dp_base, state.pcb_data, config, state.routed_net_ids, state.remaining_net_ids,
+        state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id, state.gnd_net_id,
+        state.track_proximity_cache, state.layer_map, extra_clearance,
+        add_own_stubs_func=add_own_stubs_as_obstacles_for_diff_pair,
+        ripped_route_layer_costs=state.ripped_route_layer_costs,
+        ripped_route_via_positions=state.ripped_route_via_positions)
+    legs, fallback = hybrid_leg_maps(
+        state.base_obstacles, state.pcb_data, config, state.routed_net_ids, state.remaining_net_ids,
+        state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id, state.gnd_net_id,
+        state.track_proximity_cache, state.layer_map)
+    return _route_direct_coupled_middle(state.pcb_data, pair, config, obstacles, config.layers,
+                                        leg_obstacles=legs, leg_fallback=fallback)
 
 
 def _annotate_pair_lengths(result, pair, pcb_data, config):
@@ -404,6 +442,68 @@ def couple_fallback_pairs_narrowed(state, diff_pair_ids_to_route, se_summary) ->
                   f"Zdiff {z:.1f} ohm against the {state.pair_narrow_target[0]:g} ohm "
                   f"target")
     return coupled
+
+
+def give_way(state, diff_pair_ids_to_route) -> int:
+    """The pairs of the run that keep another net for good from the only way it
+    has are taken up again (`ways_on.shut_in_by`).
+
+    Each was asked for another way when it was laid (`leave_ways_on`) and had
+    none, or none it was let take. No later step moves a routed pair, so a net
+    shut in so ships open. The pair's own two nets are left to the
+    single-ended follow-up, whose copper a later step can move: a pair is not
+    worth a net. A pair whose copper gives no net its way back stays; of
+    several that would, the one for the most nets goes, and the rest are asked
+    again without it (of equals the last one laid, for those before it had
+    left the net a way). Returns the number of pairs taken up."""
+    from contextlib import contextmanager
+    from pcb_modification import bump_copper_epoch
+    from ways_on import shut_in_by
+    pcb_data, taken = state.pcb_data, 0
+
+    @contextmanager
+    def away(nets, gone):
+        # (put back exactly: the same lists, the same objects in the same order, and none marked as ripped)
+        board = [(lst, list(lst)) for lst in (pcb_data.segments, pcb_data.vias)]
+
+        def now(keep):
+            for lst, items in board:
+                lst[:] = [x for x in items if keep(x)]
+            bump_copper_epoch(pcb_data)
+            refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache, pcb_data, state.config, nets)
+        now(lambda x: id(x) not in gone)
+        try:
+            yield
+        finally:
+            now(lambda _x: True)
+
+    def freed(pair):
+        """the nets that pair keeps from their only way, by name"""
+        own = (pair.p_net_id, pair.n_net_id)
+        result = state.routed_results.get(own[0])
+        if result is None or result is not state.routed_results.get(own[1]):
+            return []
+        gone = {id(x) for key in ('new_segments', 'new_vias') for x in result.get(key) or ()}
+        return sorted(pcb_data.nets[n].name for n in shut_in_by(
+            state, pair, result, lambda: away(committed_net_ids(result, own), gone)))
+    laid = {n: k for k, n in enumerate(state.routed_net_ids)}
+    while True:
+        its = [(freed(pair), laid.get(pair.p_net_id, -1), pair_name, pair) for pair_name, pair in diff_pair_ids_to_route]
+        free, _k, pair_name, pair = max(its, key=lambda q: (len(q[0]), q[1]), default=([], 0, '', None))
+        if not free or rip_up_net(
+                pair.p_net_id, pcb_data, state.routed_net_ids, state.routed_net_paths, state.routed_results,
+                state.diff_pair_by_net_id, state.remaining_net_ids, state.results, state.config,
+                state.track_proximity_cache, state.working_obstacles, state.net_obstacles_cache,
+                state.ripped_route_layer_costs, state.ripped_route_via_positions, state.layer_map,
+                history_conflict=False)[0] is None:
+            return taken
+        for nid, nm in ((pair.p_net_id, pair.p_net_name), (pair.n_net_id, pair.n_net_name)):
+            state.diff_pair_single_ended_nets[nid] = nm
+        record_pair_diag(state, pair_name, outcome='deferred', reason='shuts-others-in', stage='give-way',
+                         blocking_nets=free)
+        print(f"  {pair_name} taken up again: it kept {', '.join(free)} from the only way there is; its two nets are "
+              f"left to the single-ended follow-up")
+        taken += 1
 
 
 def couple_uncoupled_hybrids(state, diff_pair_ids_to_route, input_keys=None,
@@ -996,6 +1096,10 @@ def route_diff_pairs(
                 ripped_route_via_positions=state.ripped_route_via_positions)
             result = route_diff_pair_with_obstacles(pcb_data, pair, config, obstacles,
                                                     base_obstacles, unrouted_stubs)
+            result = leave_ways_on(
+                state, pair, config, result, lambda: route_afresh(
+                    state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                ripped={i for _n, _saved, ids, _in, _pair in graze_ripped_items for i in ids or ()})
         if graze_ripped_items:
             clean = (result and not result.get('failed')
                      and not result.get('probe_blocked') and not result.get('connector_graze'))
@@ -1121,6 +1225,11 @@ def route_diff_pairs(
             # Retry the route
             result = route_diff_pair_with_obstacles(pcb_data, pair, config, retry_obstacles, base_obstacles,
                                                      unrouted_stubs)
+            if result and not result.get('failed') and not result.get('probe_blocked'):
+                result = leave_ways_on(
+                    state, pair, config, result, lambda: route_afresh(
+                        state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                    ripped={i for _b, _saved, ids, _in in probe_ripped_items for i in ids or ()})
 
             # If retry succeeded, queue ALL ripped nets for re-routing
             if result and not result.get('failed') and not result.get('probe_blocked'):
@@ -1188,6 +1297,8 @@ def route_diff_pairs(
                 result, pair, pcb_data, config, obstacles, base_obstacles,
                 routed_net_ids, remaining_net_ids, all_unrouted_net_ids,
                 gnd_net_id, track_proximity_cache, layer_map)
+            result = leave_ways_on(state, pair, config, result, lambda: route_afresh(
+                state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
             # Calculate actual routed length from segments (includes connectors and via barrels)
             new_segments = result.get('new_segments', [])
             new_vias = result.get('new_vias', [])
@@ -1508,6 +1619,11 @@ def route_diff_pairs(
                                 retry_result, pair, pcb_data, config, retry_obstacles, base_obstacles,
                                 routed_net_ids, remaining_net_ids, all_unrouted_net_ids,
                                 gnd_net_id, track_proximity_cache, layer_map)
+                            retry_result = leave_ways_on(
+                                state, pair, config, retry_result, lambda: route_afresh(
+                                    state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance),
+                                ripped={i for _n, _saved, ids, _in in ripped_items for i in ids or ()})
+                        if retry_result and not retry_result.get('failed') and not retry_result.get('probe_blocked'):
                             # Calculate actual routed length from segments (includes connectors and via barrels)
                             new_segments = retry_result.get('new_segments', [])
                             new_vias = retry_result.get('new_vias', [])
@@ -1746,6 +1862,8 @@ def route_diff_pairs(
                     if hyb and not hyb.get('failed'):
                         print(f"  HYBRID ESCAPE: direct coupled middle + point-to-point "
                               f"terminal legs")
+                        hyb = leave_ways_on(state, pair, config, hyb, lambda: hybrid_afresh(
+                            state, pair, config, diff_pair_base_obstacles, diff_pair_extra_clearance))
                         add_route_to_pcb_data(pcb_data, hyb, debug_lines=config.debug_lines)
                         refresh_net_obstacles(state.working_obstacles, state.net_obstacles_cache,  # #806
                                               pcb_data, config,

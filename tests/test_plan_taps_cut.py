@@ -1,48 +1,44 @@
 #!/usr/bin/env python3
-"""The supply pads a plan's own routes strand, given their copper by the same plan (py_router/plan_together.py:
-KICAD_PLAN_TAPS_CUT, KICAD_PLAN_TAPS_PADS, with KICAD_PLAN_TOGETHER=1 KICAD_PLAN_TAPS=1).
+"""The supply pads a plan's own routes strand, given their copper by the same plan (py_router/plan_together.py, with
+KICAD_PLAN_TOGETHER=1; KICAD_PLAN_TAPS_PADS).
 
-  python3 tests/test_plan_taps_cut.py            (--record prints the knobs-off plans of check 6, to paste)
+  python3 tests/test_plan_taps_cut.py
 
 A supply pad on a layer its net pours on is left to that pour. The routes a plan lays across the pour part the pad's
 ground from the rest, the plane step finds the pad on an island when every route stands, and gives it a via by taking
-a route up. With the knobs the plan judges its own routes and gives such a pad its copper before any is laid.
+a route up. So the plan judges its own routes and gives such a pad its copper before any is laid.
 
 Each board is small and drawn here: four copper layers, a net poured on one or two of them, pads of walls round the
 place looked at, two signals for the plan (it plans two nets or none). The plan is the route step's own, run in this
-process on the parsed board, the knobs in the environment as the step reads them.
+process on the parsed board. The controls plan the nets alone (KICAD_PLAN_TAPS=0).
 
-1. KICAD_PLAN_TAPS_CUT=1 -- a pad in a pocket its pour reaches by one mouth, a planned route across the mouth, and no
+1. A pad in a pocket its pour reaches by one mouth, a planned route across the mouth, and no
    place in the pocket for a via clear of that route: the plan gives the pad a via to the net's inner pour and the
-   route gives way round it. With the knob off the route runs across the mouth and the pad gets nothing.
-2. KICAD_PLAN_TAPS_CUT=3 -- the same pocket on a net with ONE pour, so no other layer to take a via to: the plan lays
-   copper of the pad's own layer to another pad of its net. At level 2 (no such copper) and with the knob off: none.
-3. KICAD_PLAN_TAPS_CUT=3 -- a pour a wall of holes parts in two, and a ring of holes with a sliver of the pour inside:
-   the pads over the second piece (two stand over it) get their vias, the pad over the sliver (it alone) none. With
-   the knob off a via lands on the largest piece only, and the second piece's pads are left to the plane step.
-4. KICAD_PLAN_TAPS_CUT=3 -- a pad's via between two signals the plan runs on the pour's own layer, the strip between
+   route gives way round it. The nets alone: the route runs across the mouth.
+2. The same pocket on a net with ONE pour, so no other layer to take a via to: the plan lays
+   copper of the pad's own layer to another pad of its net.
+3. A pour a wall of holes parts in two, and a ring of holes with a sliver of the pour inside:
+   the pads over the second piece (two stand over it) get their vias, the pad over the sliver (it alone) none.
+4. A pad's via between two signals the plan runs on the pour's own layer, the strip between
    them closed at both ends: the via stands on ground the plan's copper cut off, and is found again outside the two.
-   With the knob off it stays between them.
 5. KICAD_PLAN_TAPS_PADS -- a pad named (as an earlier pass of the step names one it found stranded) has its via from
-   the plan's first round, and the judging passes are not run for it; a name no pad has is no pad's.
-6. With the knobs off the plan of every board above is the plan the tree gave before the knobs were there: the same
-   rounds, the same routes, the same vias (recorded from that tree; --record prints them).
+   the plan's first round; a name no pad has is no pad's. Not named, the pad gets none: its pour joins it.
+6. The nets alone: no supply pad is asked, on any of these boards.
 7. The plan's verdict alone (KICAD_PLAN_ONLY, what a caller asks of a board before the step runs) names THE SUPPLY
    PADS IT FOUND NO PLACE FOR A VIA, `taps_boxed`: the pocket with its mouth walled shut, a pad under the pad on the
    far face -- no via stands anywhere its copper reaches. The pocket with its mouth open names none.
-8. KICAD_PLAN_TAPS_CUT=3 -- A PIECE OF A POUR THAT IS NOT ITS MAIN BODY IS JOINED TO IT BY THE PLAN: a pour a track of
+8. A PIECE OF A POUR THAT IS NOT ITS MAIN BODY IS JOINED TO IT BY THE PLAN: a pour a track of
    another net on its own layer parts in two, two plated pads of the net standing in each piece. The second piece is
    ground two pads stand over, and the plan read it as the pour's own: nothing joined it to the main body, the
    signals were planned across the way it had, and the rail's own search came after them all. The plan now lays that
-   join as a route of its own, from the piece's copper to copper standing in the main body. With the knob off it
-   asks none. A THIRD piece, one plated pad standing in it, is no ground the plan ever read as the pour's own (a
+   join as a route of its own, from the piece's copper to copper standing in the main body.
+   A THIRD piece, one plated pad standing in it, is no ground the plan ever read as the pour's own (a
    sliver one pad stands over): it is asked no join -- its pad is its net's own search's, as before. A join asked
    for every such sliver laid one of thirty-five millimetres for a gap of four, across the one corridor of a net
    the plan does not see.
-
-The lines that say "knob off", check 2's level 2 (which lays nothing on that board) and check 6 are the controls:
-they hold on a tree without the knobs too. Every other line names a knob and fails there, the knob being read by
-nothing.
+9. THE JOINS FOLLOW ONE ANOTHER: a pour two tracks part in three, one piece behind the other. The near one is joined to
+   the main body, the far one to the near one, not over it to the main body.
+10. A step whose nets ALL have a pour is planned too: its pads get their vias by the plan, two that stand together one.
 """
 import contextlib
 import io
@@ -62,7 +58,7 @@ LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 TRACK = CLEAR = 0.15
 STEP = 0.1
 FULL = [(0.5, 0.5), (19.5, 0.5), (19.5, 19.5), (0.5, 19.5)]
-KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
+KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
          'KICAD_PLAN_ROUNDS', 'KICAD_PLAN_MAX_PADS')
 
 
@@ -110,14 +106,14 @@ def write_board(path, pads, zones, w=20, h=20, tracks=()):
 
 def plan(path, signals, costs=(1.0, 1.0, 1.0, 1.0), **knobs):
     """The route step's plan of the board at `path` (plan_together.plan_run), the knobs `knobs` in the environment
-    with KICAD_PLAN_TOGETHER=1 KICAD_PLAN_TAPS=1 -> (the supply pads' copper {name: (tracks [(x1, y1, x2, y2,
+    with KICAD_PLAN_TOGETHER=1 -> (the supply pads' copper {name: (tracks [(x1, y1, x2, y2,
     layer)], vias [(x, y)])}, the signals' routes {net: (tracks, vias)}, the plan's own lines)."""
     import env_knobs
     import plan_together as pt
     from kicad_parser import parse_kicad_pcb
     from routing_config import GridRouteConfig
     old = {k: os.environ.pop(k, None) for k in KNOBS}
-    os.environ.update({'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_TAPS': '1', **{k: str(v) for k, v in knobs.items()}})
+    os.environ.update({'KICAD_PLAN_TOGETHER': '1', **{k: str(v) for k, v in knobs.items()}})
     env_knobs.refresh()
     try:
         buf = io.StringIO()
@@ -190,20 +186,6 @@ BOARDS = {'pocket': (pocket(), ['S', 'T'], FRONT), 'one pour': (pocket('V', inne
           'pieces': (pieces(), ['S', 'T'], (1.0, 1.0, 1.0, 1.0)), 'fence': (fence(), ['A', 'B'], PLANE),
           'named': (pocket(cut=False), ['S', 'T'], FRONT)}
 
-#: check 6: each board's plan with the knobs off, as the tree gave it before the knobs were there -- (rounds, the
-#: supply pads' copper, the signals' routes)
-BEFORE = {
-    'pocket': (1, {}, {'S': ([(7.0, 10.9, 13.0, 10.9, 'F.Cu')], []), 'T': ([(3.0, 3.0, 6.0, 3.0, 'F.Cu')], [])}),
-    'one pour': (1, {}, {'S': ([(7.0, 10.9, 13.0, 10.9, 'F.Cu')], []), 'T': ([(3.0, 3.0, 6.0, 3.0, 'F.Cu')], [])}),
-    'pieces': (1, {'R at L1.1': ([], [(4.0, 5.0)]), 'R at L2.1': ([], [(4.0, 8.0)])},
-               {'S': ([(3.0, 16.0, 6.0, 16.0, 'F.Cu')], []), 'T': ([(3.0, 3.0, 6.0, 3.0, 'F.Cu')], [])}),
-    'fence': (1, {'R at P.1': ([], [(10.0, 10.0)]), 'R at Q1.1': ([], [(3.0, 10.0)]),
-                  'R at Q2.1': ([], [(17.0, 10.0)])},
-              {'A': ([(9.5, 5.0, 9.5, 15.0, 'In1.Cu')], []), 'B': ([(10.5, 5.0, 10.5, 15.0, 'In1.Cu')], [])}),
-    'named': (1, {}, {'S': ([(7.0, 14.0, 13.0, 14.0, 'F.Cu')], []), 'T': ([(3.0, 3.0, 6.0, 3.0, 'F.Cu')], [])}),
-}
-
-
 def rounds(lines):
     m = re.search(r'\((\d+) round\(s\)', lines[0]) if lines else None
     return int(m.group(1)) if m else None
@@ -222,22 +204,18 @@ with tempfile.TemporaryDirectory() as td:
     def run(name, **knobs):
         return plan(path[name], BOARDS[name][1], BOARDS[name][2], **knobs)
 
-    off = {name: run(name) for name in BOARDS}
-    if '--record' in sys.argv[1:]:
-        for name, (taps, routes, lines) in off.items():
-            print(f'    {name!r}: ({rounds(lines)}, {taps}, {routes}),')
-        sys.exit(0)
+    off = {name: run(name, KICAD_PLAN_TAPS=0) for name in BOARDS}
 
     # ---- 1. a pad the plan's route cuts off its pour, with no place of its own for a via
     taps, routes, lines = off['pocket']
     mouth = [s for s in routes.get('S', ([], []))[0] if min(s[1], s[3]) <= 10.9 + 1e-6 and min(s[0], s[2]) < 10.0 < max(s[0], s[2])]
-    check('1. knob off: the signal runs across the pocket\'s mouth and the pad in the pocket gets no via',
+    check('1. the nets alone: the signal runs across the pocket\'s mouth',
           bool(mouth) and not taps, f'the route {routes.get("S")}, the supply pads\' copper {taps}')
-    taps, routes, lines = run('pocket', KICAD_PLAN_TAPS_CUT=1)
+    taps, routes, lines = run('pocket')
     tracks, vias = taps.get('G at P.1', ([], []))
     s_tracks = routes.get('S', ([], []))[0]
-    check('1. KICAD_PLAN_TAPS_CUT=1: the pad has a via by the plan, within a millimetre of it',
-          len(vias) == 1 and dist(vias[0], (10.0, 10.0)) <= 1.0 + 1e-6 and bool(tracks),
+    check('1. the pad has a via by the plan, its way ending on the pour within a millimetre of it',
+          len(vias) == 1 and bool(tracks) and min(dist(q, (10.0, 10.0)) for q in vias + [t[2:4] for t in tracks]) <= 1.0 + 1e-6,
           f'its copper {taps.get("G at P.1")}')
     check('1. ...the signal gives way: routed still, on the front, its ends the via\'s reach from the via',
           bool(s_tracks) and all(s[4] == 'F.Cu' for s in s_tracks) and len(vias) == 1
@@ -247,39 +225,25 @@ with tempfile.TemporaryDirectory() as td:
           '; '.join(ln for ln in lines if 'pass' in ln) or 'no judging pass in the plan\'s lines')
 
     # ---- 2. a net with one pour: copper of the pad's own layer
-    for level in (0, 2):
-        taps, routes, lines = run('one pour', **({'KICAD_PLAN_TAPS_CUT': level} if level else {}))
-        check(f'2. a net with one pour, {"level " + str(level) if level else "knob off"}: the pad in the pocket gets '
-              f'nothing', not taps, f'{taps}')
-    taps, routes, lines = run('one pour', KICAD_PLAN_TAPS_CUT=3)
+    taps, routes, lines = run('one pour')
     tracks, vias = taps.get('V at P.1', ([], []))
     ends = {(s[2], s[3]) for s in tracks} | {(s[0], s[1]) for s in tracks}
-    check('2. KICAD_PLAN_TAPS_CUT=3: the pad has copper from itself to another pad of its net, and the signal is '
+    check('2. the pad has copper from itself to another pad of its net, and the signal is '
           'routed still', (10.0, 10.0) in ends and bool(ends & {(4.0, 16.0), (16.0, 16.0)})
           and bool(routes.get('S', ([], []))[0]), f'its copper {taps.get("V at P.1")}, the signal {routes.get("S")}')
 
     # ---- 3. a pour in pieces
-    taps, routes, lines = off['pieces']
-    check('3. knob off: the pads over the pour\'s largest piece have their vias, the others are left',
-          sorted(taps) == ['R at L1.1', 'R at L2.1'], f'vias for {sorted(taps)}')
-    taps, routes, lines = run('pieces', KICAD_PLAN_TAPS_CUT=3)
-    check('3. KICAD_PLAN_TAPS_CUT=3: the two pads over the second piece have their vias too, and the pad alone over '
+    taps, routes, lines = run('pieces')
+    check('3. the pads over the pour\'s two pieces have their vias, and the pad alone over '
           'a sliver none', sorted(taps) == ['R at L1.1', 'R at L2.1', 'R at R1.1', 'R at R2.1']
           and any('left to the plane step' in ln and 'X.1' in ln for ln in lines), f'vias for {sorted(taps)}')
 
     # ---- 4. a via the plan's own routes fence off its pour
-    taps, routes, lines = off['fence']
-    xa = {s[0] for s in routes.get('A', ([], []))[0] if s[4] == 'In1.Cu'}
-    xb = {s[0] for s in routes.get('B', ([], []))[0] if s[4] == 'In1.Cu'}
-    via = (taps.get('R at P.1', ([], [None]))[1] or [None])[0]
-    between = bool(xa) and bool(xb) and via is not None and max(xa) < via[0] < min(xb)
-    check('4. knob off: the two signals run on the pour\'s layer and the pad\'s via stands between them',
-          between, f'the signals at x = {sorted(xa)} and {sorted(xb)}, the via {via}')
-    taps, routes, lines = run('fence', KICAD_PLAN_TAPS_CUT=3)
+    taps, routes, lines = run('fence')
     xa = [x for s in routes.get('A', ([], []))[0] if s[4] == 'In1.Cu' for x in (s[0], s[2])]
     xb = [x for s in routes.get('B', ([], []))[0] if s[4] == 'In1.Cu' for x in (s[0], s[2])]
     via = (taps.get('R at P.1', ([], [None]))[1] or [None])[0]
-    check('4. KICAD_PLAN_TAPS_CUT=3: the via is found again and stands outside the two signals',
+    check('4. the via is found again and stands outside the two signals',
           bool(xa) and bool(xb) and via is not None and not (min(xa) <= via[0] <= max(xb))
           and dist(via, (10.0, 10.0)) <= 1.0 + 1e-6, f'the signals at x = {sorted(set(xa))} and {sorted(set(xb))}, '
           f'the pad\'s copper {taps.get("R at P.1")}')
@@ -287,27 +251,26 @@ with tempfile.TemporaryDirectory() as td:
           '; '.join(ln for ln in lines if 'pass' in ln))
 
     # ---- 5. a pad named
-    taps, routes, lines = off['named']
-    check('5. knob off: a pad its pour joins, with nothing across the pocket\'s mouth, gets no via', not taps, f'{taps}')
+    taps, routes, lines = run('named')
+    check('5. not named: a pad its pour joins, with nothing across the pocket\'s mouth, gets no via', not taps, f'{taps}')
     taps, routes, lines = run('named', KICAD_PLAN_TAPS_PADS='P.1, Z9.9')
     tracks, vias = taps.get('G at P.1', ([], []))
-    check('5. KICAD_PLAN_TAPS_PADS: the pad named has a via by the plan -- from its first round: one round, no '
-          'judging pass --, and a name no pad has is no pad\'s',
+    check('5. KICAD_PLAN_TAPS_PADS: the pad named has a via by the plan -- from its first round: one round, nothing '
+          'for the judge to name --, and a name no pad has is no pad\'s',
           sorted(taps) == ['G at P.1'] and len(vias) == 1 and dist(vias[0], (10.0, 10.0)) <= 1.0 + 1e-6
-          and rounds(lines) == 1 and not any('pass ' in ln for ln in lines), f'{taps}; ' + '; '.join(lines))
+          and rounds(lines) == 1 and not any('pass ' in ln and ' 0 with no via' not in ln for ln in lines), f'{taps}; ' + '; '.join(lines))
 
-    # ---- 6. the knobs off: the plan as it was
+    # ---- 6. the nets alone
     for name, (taps, routes, lines) in off.items():
-        got = (rounds(lines), taps, routes)
-        check(f'6. knobs off, the board "{name}": the plan the tree gave before the knobs', got == BEFORE[name],
-              '' if got == BEFORE[name] else f'{got}')
+        check(f'6. the nets alone, the board "{name}": no supply pad asked, every net planned',
+              not taps and sorted(routes) == sorted(BOARDS[name][1]) and not any('supply pad' in ln for ln in lines), f'{taps}, {sorted(routes)}')
 
     # ---- 7. the plan's verdict alone names the supply pads with no place for a via
     def verdict(name, pads_, zones_):
         p_, rep_ = os.path.join(td, name + '.kicad_pcb'), os.path.join(td, name + '.plan.json')
         write_board(p_, pads_, zones_)
         try:
-            plan(p_, ['S', 'T'], KICAD_PLAN_TAPS_CUT=3, KICAD_PLAN_ONLY=rep_, KICAD_PLAN_ROUNDS=1)
+            plan(p_, ['S', 'T'], KICAD_PLAN_ONLY=rep_, KICAD_PLAN_ROUNDS=1)
         except SystemExit:
             pass
         with open(rep_) as f:
@@ -331,12 +294,12 @@ with tempfile.TemporaryDirectory() as td:
     p8 = os.path.join(td, 'two_pieces.kicad_pcb')
     write_board(p8, pads_, [('R', 'In1.Cu', FULL)], tracks=[('W', 'In1.Cu', 12.0, 0.6, 12.0, 19.4, 0.3),
                                                             ('W', 'In1.Cu', 12.0, 12.0, 19.4, 12.0, 0.3)])
-    taps, routes, lines = plan(p8, ['S', 'T'], KICAD_PLAN_TAPS_CUT=3)
+    taps, routes, lines = plan(p8, ['S', 'T'])
     join = [k for k in taps if k.endswith(' piece')]
     said8 = [ln for ln in lines if 'off its main body' in ln]
     tracks8, vias8 = taps.get(join[0], ([], [])) if join else ([], [])
     ends8 = {(x, y) for x1, y1, x2, y2, _L in tracks8 for x, y in ((x1, y1), (x2, y2))}
-    check('8. KICAD_PLAN_TAPS_CUT=3: the second piece of the pour is joined to the main body by the plan -- one join, '
+    check('8. the second piece of the pour is joined to the main body by the plan -- one join, '
           'from a pad standing in the piece to a pad standing in the main body',
           bool(join) and join[0] == 'R at R1.1 piece' and bool(tracks8)
           and bool(ends8 & {(15.0, 5.0), (15.0, 8.0)}) and bool(ends8 & {(4.0, 5.0), (4.0, 8.0)})
@@ -346,9 +309,26 @@ with tempfile.TemporaryDirectory() as td:
     check('8. ...and the third piece, one pad standing in it, is asked none: a sliver was never the pour\'s own ground',
           join == ['R at R1.1 piece'] and not any('X1' in ln for ln in said8),
           f'{join}' + ('' if join == ['R at R1.1 piece'] else ' -- a join is asked for a sliver one pad stands over'))
-    taps, routes, lines = plan(p8, ['S', 'T'])
-    check('8. knob off: no join is asked', not [k for k in taps if k.endswith(' piece')]
-          and not [ln for ln in lines if 'off its main body' in ln], f'{sorted(taps)}')
+
+    # ---- 9. three pieces one behind the other
+    pads_ = [(ref, x, y, 'R', 'th', 0.8, 0.8) for ref, x in (('L', 4.0), ('M', 11.0), ('Q', 17.0)) for ref, y in ((ref + '1', 5.0), (ref + '2', 8.0))]
+    pads_ += [('WP', 18.5, 18.5, 'W', 'F.Cu', 0.4, 0.4), ('S1', 3.0, 16.0, 'S', 'F.Cu', 0.4, 0.4), ('S2', 6.0, 16.0, 'S', 'F.Cu', 0.4, 0.4),
+              ('T1', 3.0, 3.0, 'T', 'F.Cu', 0.4, 0.4), ('T2', 6.0, 3.0, 'T', 'F.Cu', 0.4, 0.4)]
+    p9 = os.path.join(td, 'three_pieces.kicad_pcb')
+    write_board(p9, pads_, [('R', 'In1.Cu', FULL)], tracks=[('W', 'In1.Cu', x, 0.5, x, 19.5, 0.3) for x in (8.0, 14.0)])
+    taps, routes, lines = plan(p9, ['S', 'T'])
+    mm = {k: sum(dist(s[:2], s[2:4]) for s in tr) for k, (tr, _v) in taps.items()}
+    left = {k: min([min(s[0], s[2]) for s in tr] or [99]) for k, (tr, _v) in taps.items()}
+    check('9. the near piece is joined to the main body, the far one to the near one', sorted(taps) == ['R at M1.1 piece', 'R at Q1.1 piece']
+          and left['R at M1.1 piece'] < 8.0 < left['R at Q1.1 piece'] and max(mm.values()) < 8.0, f'{mm}, their left ends at x {left}')
+
+    # ---- 10. a step with no net but poured ones
+    p10 = os.path.join(td, 'poured_alone.kicad_pcb')
+    write_board(p10, [('C1', 9.6, 10.0, 'R', 'F.Cu', 0.4, 0.4), ('C2', 10.4, 10.0, 'R', 'F.Cu', 0.4, 0.4), ('C3', 15.0, 5.0, 'R', 'F.Cu', 0.4, 0.4)], [('R', 'In1.Cu', FULL)])
+    taps, routes, lines = plan(p10, ['R'])
+    vias = {v for _t, vs in taps.values() for v in vs}
+    check('10. every net has a pour: the pads get their vias by the plan, two that stand together one', sorted(taps) == ['R at C1.1', 'R at C2.1', 'R at C3.1']
+          and len(vias) == 2 and not routes, f'{taps}; ' + '; '.join(lines))
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

@@ -22,8 +22,8 @@
    name, is named in the decision (left_open), not refused; a bus's own grade
    line, written before the group's buses are merged, is not read; a ball it
    reads walled in is said; a net's length rules flagged on that board are not a violation of the step's (the chain
-   without it tunes no length either), a copper violation beside them is. The command is the plan skill's: the step's
-   default --rounds (routing_defaults.BUS_ROUNDS), --inproc, the chain's clearance ceiling and track, the bus's via;
+   without it tunes no length either), a copper violation beside them is. The command is the plan skill's:
+   --inproc, the chain's clearance ceiling and track, the bus's via;
    with --board-rules, bus_clearance's clearance and --escalation board, no ceiling.
 3b. `bus_clearance` on a board with a wider net class (flat_hierarchy: Default 0.2, Wide 0.4, four nets in
    it): the chain's clearance without --board-rules; with it, the widest class of a net with a pad on the
@@ -293,7 +293,7 @@ def test_bus_step():
         expect(h is None and ch.cur == 'in' and ch.decisions[-1]['kept'] is False,
                "a failed step: not kept, the chain stays on the board before it")
         args = ch.calls[0][2]
-        want = ['--rounds', str(AP.routing_defaults.BUS_ROUNDS), '--inproc', '--clearance-ceiling', '0.09', '--track-width', '0.1',
+        want = ['--inproc', '--clearance-ceiling', '0.09', '--track-width', '0.1',
                 '--fanout-track-width', '0.1', '--via-size', '0.25', '--via-drill', '0.15']
         expect(args[:2] == ['{IN}', '{OUT}'] and args[2:] == want,
                f"the command is the plan skill's bus step ({args})")
@@ -454,13 +454,13 @@ def test_run_plan():
         expect(AP._later_args(['--x'], {}) == ['--x'], "...and as given with none")
         real = saved[0].__new__(saved[0])          # (the real Chain: AP.Chain is the script here)
         real.env = dict(want)
-        os.environ['KICAD_RESCUE_TRIES_BY_PARTS'] = '0'
+        os.environ['KICAD_AUTOROUTE_LATER_ITERATIONS'] = '7'
         try:
             got = real.child_env()
         finally:
-            del os.environ['KICAD_RESCUE_TRIES_BY_PARTS']
-        expect(got.get('KICAD_PLAN_TOGETHER') == want['KICAD_PLAN_TOGETHER']
-               and got.get('KICAD_RESCUE_TRIES_BY_PARTS') == '0',
+            del os.environ['KICAD_AUTOROUTE_LATER_ITERATIONS']
+        expect(got.get('KICAD_AUTOROUTE_LATER_RIP') == want['KICAD_AUTOROUTE_LATER_RIP']
+               and got.get('KICAD_AUTOROUTE_LATER_ITERATIONS') == '7',
                "a step's environment carries the chain's settings, one the environment sets kept as it is")
 
         # the planes: forbidden in the plan, priced in every step after a kept bus step
@@ -560,14 +560,22 @@ def test_summary():
     print("route_bus's summary read")
     line = ('BUS U3->U4 K=45 round=1 lanes=45/45 vias=95 copper=984mm connected=0 drc=0 | on the '
             'board: vias=94 copper=974mm connected=1 drc=0 (bus 0, board 0 vs 0 in) planes=107 vs '
-            '105 in walled=2 secs=855')
+            '105 in secs=855')
     g = AP.bus_grade_fields(line)
-    expect(g == {'lanes': '45/45', 'vias': '94', 'copper': '974mm', 'connected': '1', 'drc': '0',
-                 'walled': '2'}, f"the BUS line's fields, as graded on the board ({g})")
+    expect(g == {'lanes': '45/45', 'vias': '94', 'copper': '974mm', 'connected': '1', 'drc': '0'},
+           f"the BUS line's fields, as graded on the board ({g})")
+    # (the balls walled in are the group's: graded on the board its buses make together, named in its own summary)
+    group = os.path.join(tempfile.mkdtemp(), 'group.summary.json')
+    with open(group, 'w', encoding='utf-8') as f:
+        json.dump({'grade': {'open': [], 'walled': {'balls': 300, 'walled': ['U4.K7', 'U3.B2']}}}, f)
     d, res = AP.step_summary('bus', '', {'exit': 0, 'buses': [
-        {'src': 'U3', 'dest': 'U4', 'exit': 0, 'grade': line}]}, None)
-    expect(re.match(r'1/1 bus\(es\) handed on routed, U3->U4 lanes 45/45, 2 ball', res),
-           f"its result line ({res})")
+        {'src': 'U3', 'dest': 'U4', 'exit': 0, 'grade': line, 'group': group},
+        {'src': 'U3', 'dest': 'U5', 'exit': 0, 'grade': line, 'group': group}]}, None)
+    expect(res == '2/2 bus(es) handed on routed, U3->U4 lanes 45/45, U3->U5 lanes 45/45, 2 ball(s) walled in: U3.B2, U4.K7'
+           and d['walled'] == ['U3.B2', 'U4.K7'], f"its result line, the walled balls of the group once ({res})")
+    d, res = AP.step_summary('bus', '', {'exit': 0, 'buses': [
+        {'src': 'U3', 'dest': 'U4', 'exit': 0, 'grade': line, 'group': group + '.gone'}]}, None)
+    expect('walled' not in res and d['walled'] == [], f"a group whose summary is gone names none ({res})")
     expect(AP.step_summary('bus', '', None, None)[1] == 'no bus summary written',
            "no summary: said so")
 

@@ -218,6 +218,13 @@ for base, pair in sorted(pairs.items())[:5]:
 The single-net helper is `extract_diff_pair_base(net_name)`, returning
 `(base_name, is_positive, style)` or `None`.
 
+A project can also declare its pairs by a net class. `board_class_pairs(pcb_path,
+net_names)` gives those: `[{'p', 'n', 'class', 'width', 'gap'}]` for each class
+all of whose nets are legs of pairs, the P or N standing anywhere in the name
+(`IO_L10_P_35` and `IO_L10_N_35`), and for the named pairs of a class that sets a
+pair width and gap of its own. The bus step reads it; `find_differential_pairs`
+does not.
+
 #### `find_single_ended_nets`
 
 ```python
@@ -493,7 +500,8 @@ pad_to_die_length(pads) -> float            # mm, sum of Pad.die_length
 pad_to_die_delay(pads) -> float             # ps, sum of Pad.die_delay
 net_pad_to_die_length(pcb_data, net_id) -> float   # every pad of the net
 net_pad_to_die_delay(pcb_data, net_id) -> float
-net_match_pad_to_die(pcb_data, net_id, mode='total', attr='die_length') -> float
+net_match_pad_to_die(pcb_data, net_id, mode='total', attr='die_length',
+                     pads=None) -> float
 ```
 
 `net_match_pad_to_die` is the term `net_match_length` adds in `mode`; with
@@ -592,7 +600,8 @@ print(DelayModel(board, pcb).net_delay(nid))
 
 ```python
 diff_pair_coupling(pcb_data, p_net_id, n_net_id, gap_min=None, gap_max=None,
-                   epsilon=KICAD_DRC_EPSILON_MM, index=None) -> dict
+                   epsilon=KICAD_DRC_EPSILON_MM, index=None,
+                   p_tracks=None, n_tracks=None, obstruction=True) -> dict
 diff_pair_skew(pcb_data, p_net_id, n_net_id, tolerance=0.02) -> dict
 diff_pair_copper(pcb_data, p_net_id, n_net_id, gap_min=None, gap_max=None,
                  index=None) -> dict        # both, rounded to 0.1 um
@@ -805,7 +814,7 @@ pad-attach radius (an end this close to a pad centre is on the pad);
 get_stub_direction(segments, stub_x, stub_y, stub_layer, tolerance=0.05)
     -> Tuple[float, float]            # unit vector pad -> free end
 get_stub_segments(pcb_data, net_id, stub_x, stub_y, stub_layer,
-                  tolerance=0.05) -> List[Segment]
+                  tolerance=0.05, net_segments_all=None) -> List[Segment]
 get_stub_vias(pcb_data, net_id, stub_segments, tolerance=0.05) -> List[Via]
 calculate_stub_length(pcb_data, net_id) -> float
 calculate_stub_via_barrel_length(stub_vias, stub_layer, pcb_data) -> float
@@ -855,13 +864,19 @@ connected is never re-tapped (issue #317). Terminals not tied to any copper
 get unique negative IDs.
 
 ```python
-compute_component_mst_edges(positions, components)
+compute_component_mst_edges(positions, components,
+                            deferred=frozenset(), passive=frozenset())
     -> List[Tuple[int, int, float]]     # (index_a, index_b, length)
 ```
 
 Minimum spanning tree over connected **components** of terminals: joining N
 components takes exactly N−1 edges, each realized by the closest terminal
-pair (Manhattan) between the two components it joins.
+pair (Manhattan) between the two components it joins. `deferred` names
+components that are joined last, each as a branch to the nearest one already
+joined, and `passive` terminals that carry no current, which an edge of the
+trunk avoids where the component has another: the router gives both for a
+power net, so that its trunk is laid between the pads that carry the current
+(`power_paths.pads_without_current`).
 
 ### Graph/geometry helpers
 

@@ -525,9 +525,8 @@ def escape_pads(pcb_data, config, net_ids, all_swap_vias, all_swap_segments,
     `plane_pad_tap.tap_pad_with_escalation` on the board read through
     `SpanView`, each escape seeing the ones laid before it.
 
-    The copper is committed the way `global_plan.apply_plan_escape_fanout`
-    commits its own: appended to ``pcb_data`` (every later map sees it) and
-    to ``all_swap_vias`` / ``all_swap_segments`` (the writer reads those).
+    The copper is appended to ``pcb_data`` (every later map sees it) and to
+    ``all_swap_vias`` / ``all_swap_segments`` (the writer reads those).
 
     Returns {'placed', 'declined': [(net, pad ref)], 'served', 'drilled'}."""
     span = list(getattr(config, 'via_span', None) or ())

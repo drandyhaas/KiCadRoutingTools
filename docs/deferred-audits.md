@@ -23,13 +23,14 @@ The copper each step lays is the same with or without the flag.
 
 | Pass | Kind | With `--defer-audits` |
 |---|---|---|
-| Soft-joint bridge, KiCad-dangling split, strict collapse, dead-end / dangling-via / stacked-copper / orphan sweeps, rule-area edge split | changes copper | runs |
+| Soft-joint bridge, KiCad-dangling split, strict collapse, dead-end / dangling-via / stacked-copper / orphan sweeps, clean angles, rule-area edge split | changes copper | runs |
 | Via-in-pad protection stamp (#962) | changes the board file | runs |
 | Castellated-landing retract, DRC-floor writeback, protected-net, impedance, power-width and trade records (`route.py`'s `main`) | changes the board or its project | runs |
 | Improvement gate (#600) | decision: can revert the step | runs |
 | Shipped power, wide-net, via and rule rows of `design_rules` | reporting, read by `--strict-sizes` (the exit code) | runs |
 | Skew and length-window rows (#1798, #1851) | reporting, against this step's own pre-cleanup snapshot | runs |
 | Keep-away on the shipped board (#1146) | reporting, against this step's own `--keep-away` rules | runs |
+| Room for the power widths (`rail_widths` in the summary: the mm the finishing step would draw wider) | reporting, against this step's own `--power-nets-widths` | runs |
 | Final re-grade of the written board (#1069) | reporting | **deferred** (kept when the step owns a pour net) |
 | Pour-cut audit (#1260) | reporting | **deferred** |
 | Pad contact and graze audit (#1680) | reporting | **deferred** |

@@ -1,9 +1,26 @@
 # Claude Code Skills
 
-The repository ships [Claude Code](https://claude.ai/claude-code) skills in `.claude/skills/`.
-They combine deterministic Python tools with AI judgment for datasheet research,
-component classification, placement, routing plans, and failure diagnosis.
-The table below lists each skill and its output.
+The repository ships [Claude Code](https://claude.ai/claude-code) skills in `.claude/skills/`:
+an agent places or routes your board, or answers one question about it, with the tools of
+this repository and the parts' datasheets. The table lists what each one is for. You run
+them from a terminal ([Using the Skills](#using-the-skills)) or by the buttons of the KiCad
+plugin ([Plugin GUI Integration](#plugin-gui-integration)). Routing a whole board does not
+need an agent: the [autorouter](utilities.md#deterministic-plan-router-autoroutepy)
+(**Auto › Autorouter** in the plugin) plans and runs the same chain by itself.
+
+| Skill | Purpose | Main output |
+|-------|---------|-------------|
+| [`/plan-pcb-placement`](#plan-pcb-placement) | Place a board by function over 12 seeds (6 started scattered, 6 with each group gathered) and keep the one of the 6 cheapest that fast-routes best; in `full` mode route it with `/plan-pcb-routing` (modes `place` / `full`) | The best board it reached, its groups file, intent and REPORT.md, checked by one independent verifier |
+| [`/plan-pcb-routing`](#plan-pcb-routing) | Placement gate, full board analysis and step-by-step routing plan | Ordered routing commands, saved as `<board>_plan.sh` / `<board>_plan.json` and checked before they run, executed on approval |
+| [`/analyze-power-nets`](#analyze-power-nets) | Identify power nets and track widths via datasheets | `--power-nets` / `--power-nets-widths` arguments |
+| [`/find-high-speed-nets`](#find-high-speed-nets) | Classify nets by speed tier and find impedance-controlled nets via datasheets | `--gnd-via-distance` and `--impedance` recommendations |
+| [`/identify-diff-pairs`](#identify-diff-pairs) | Find diff pairs by pin function, not just naming | Per-interface `route_diff.py` commands |
+| [`/recommend-stackup`](#recommend-stackup) | Review/recommend the board stackup | Stackup table + `--impedance`/plane-layer arguments |
+| [`/recommend-plane-mappings`](#recommend-plane-mappings) | Recommend net → plane-layer assignments with SI rationale | Assignment list for the Planes tab / `route_planes.py` arguments |
+| [`/diagnose-routing-failures`](#diagnose-routing-failures) | Root-cause failed routes from logs + board | Targeted retry command, or a hand-back to placement |
+| [`/review-routed-board`](#review-routed-board) | Post-route QA and sign-off | Pass/fail report with next actions |
+| [`/stress-test-router`](#stress-test-router) | Batch-test the router on real-world open-source boards | Completion/DRC summary table + GitHub issues for findings |
+| [`/make-3d-movie`](#make-3d-movie) | Film a placement, optionally followed by a recorded routing chain | A 3D movie made with `movie3d/make_movie.py` |
 
 ## Using the Skills
 
@@ -15,7 +32,7 @@ claude
 > /plan-pcb-routing /absolute/path/to/my_board.kicad_pcb
 ```
 
-Skills that look up datasheets (`/analyze-power-nets`, `/find-high-speed-nets`, `/identify-diff-pairs`, `/recommend-stackup`, `/recommend-plane-mappings`, and `/plan-pcb-placement` for parts the board does not explain) use WebSearch and can take a few minutes on boards with many unique ICs.
+Skills that look up datasheets (`/analyze-power-nets`, `/find-high-speed-nets`, `/identify-diff-pairs`, `/recommend-stackup`, `/recommend-plane-mappings`, and `/plan-pcb-placement` for parts the board does not explain) search the web and read datasheets, and can take a few minutes on boards with many unique ICs.
 
 ### Using them with opencode (#503)
 
@@ -27,11 +44,9 @@ opencode run --agent pcb-analysis -m anthropic/claude-sonnet-4-5 \
     "Load the 'plan-pcb-routing' skill with your skill tool and follow it for: /absolute/path/to/my_board.kicad_pcb"
 ```
 
-The `pcb-analysis` agent (defined in the repo's `opencode.json`) denies file edits - the opencode equivalent of the read-only tool allowlist the Claude Code runs use (`CLAUDE_ALLOWED_TOOLS` in `kicad_routing_plugin/ai_backend.py`; the list is deliberately not restated in either place, because it was, and it went stale). Neither list grants a dedicated write tool. **Neither is a sandbox, though**: both grant `Bash`, and `--allowedTools` auto-approves the tools it names rather than removing the others (measured on Claude Code 2.1.251: the run's `init` event reports `permissionMode: auto`, taken from the user's own settings, and lists `Write`/`Edit` regardless). Read the allowlist as a statement of intent.
+The `pcb-analysis` agent (defined in the repo's `opencode.json`) denies file edits - the opencode equivalent of the read-only tool allowlist the Claude Code runs use (`CLAUDE_ALLOWED_TOOLS` in `kicad_routing_plugin/ai_backend.py`). Neither list grants a dedicated write tool. **Neither is a sandbox, though**: both grant `Bash`, which writes files, and Claude Code's list approves the tools it names without removing the others. A run is told to analyse and plan only; nothing but that keeps it from more.
 
-Both can dispatch a subagent, so an analysis skill can hand its close-out to an independent verifier (#552): the Claude list grants the dispatch tool per run, and the `pcb-analysis` agent grants opencode's `task` tool in `opencode.json` (opencode has no per-run allowlist flag, so that grant holds for every run of the agent). Because the pinned agent *is* opencode's allowlist, `OpencodeBackend.build_cmd` **refuses** a caller naming `Write`/`Edit` rather than dropping the request - a run that believes it can write and cannot fails deep inside the skill instead of at launch. That check matches tool *names*, so it is a guard against handing over a write-capable allowlist wholesale, not a proof of read-only-ness.
-
-The behavioural half of the contract - *analysis and planning only, and any subagent you dispatch is given this sentence verbatim and answers with `VERDICT=`, never `RESULT=`* - is prompt text, not an enforced flag, and lives once in `ai_backend.ANALYSIS_CONSTRAINT`. Every GUI analysis prompt is built from it; `tests/test_552_analysis_constraint.py` is what keeps that true. The enforceable form exists and is owed rather than done: `claude --agents <json>` can define a subagent and its tools outright, which is what #552 item 2 ultimately wants.
+Both can start a second agent, so that a skill can have its result checked by one that did not make it (#552). (For developers: the sentence every analysis run and its subagents are given is `ai_backend.ANALYSIS_CONSTRAINT`; `tests/test_552_analysis_constraint.py` keeps every button's prompt on it; `OpencodeBackend.build_cmd` refuses a caller that asks for `Write` or `Edit`.)
 
 `/plan-pcb-placement` writes files (its groups, intent, placed boards and report), so it does not run under the read-only `pcb-analysis` agent; the GUI's placement runs use Claude Code.
 
@@ -45,18 +60,17 @@ The skills' RESULT/plan output contracts are tuned on Claude models; smaller mod
 
 The plugin exposes the placement, routing, and analysis skills listed in the
 button map below. `/stress-test-router` and `/make-3d-movie` run from the checkout.
-The GUI spawns
+A button starts
 the selected agent CLI - Claude Code or opencode, per the **Backend**
-dropdown on the **Auto** tab; the placement runs need Claude Code - headless
-with the working directory set to the plugin root, streams a
-live transcript, and parses a machine-readable `RESULT=` last line back into
-controls):
+dropdown on **Auto › AI Routing**; the placement runs need Claude Code - without a
+window, in the plugin's folder, shows a live transcript, and puts the answer (the
+`RESULT=` line the skill ends with) into the controls named here:
 
 | Where | Button | Skill | What it fills / shows |
 |-------|--------|-------|------------------------|
 | Auto › Autorouter | **Run Autorouter** | none: `autoroute.py`, no agent | The plan it reads off the board, a checklist of its steps with each one's result, then **Apply Result to Board** (see the README's Plugin Tabs) |
 | Bus tab | **Run Bus Step** | none: `awx/route_bus.py` as a child process, no agent | The buses `--find` lists, the step's progress per group, bus and stage from its events file, then **Apply Result to Board** (see the README's Plugin Tabs) |
-| Auto › AI Routing | **Plan Routing** | `/plan-pcb-routing` | Fills parameters across the tabs and loads a checkable step list; **Run Selected Steps** executes them in-process (a `bus` step runs on the Bus tab, as its child process, and is applied before the next step starts) |
+| Auto › AI Routing | **Plan Routing** | `/plan-pcb-routing` | Fills parameters across the tabs and loads a checkable step list; **Run Selected Steps** executes them in-process (a `bus` step runs on the Bus tab and the last one, `finish`, on the Autorouter tab, each as a child process whose result is applied without asking before the next step starts). **Run All Selected Steps** does the same without a message to confirm after each step |
 | Auto › AI Routing | **Review Routed Board** | `/review-routed-board` | QA report in the transcript with a PASS/FAIL verdict |
 | Auto › AI Routing | **Diagnose Routing Failures** | `/diagnose-routing-failures` | Root-cause report from the board + the Log tab content |
 | Auto › AI Placement | **Place (AI)** / **Place + Route (AI)** | `/plan-pcb-placement place` / `full` | A headless run into a `krt_placement/` folder beside the board: the seed candidates with a preview, progress from the milestone ledger, then the final board and REPORT.md; **Apply Result to Board** brings it onto the open board |
@@ -73,15 +87,32 @@ backend; opencode models are `provider/model` strings, its effort maps to
 `--variant`). Claude Code runs show a startup header (version, model, discovered
 skills) so you can confirm what actually ran.
 
-**Saving and replaying a plan.** Next to the step list the AI Routing sub-tab has **Save…**
-and **Load…** buttons. **Save…** writes the current plan steps (actions, nets/pairs/
-assignments, and per-step parameters) to a JSON file; **Load…** reads one back into the
+**Saving and replaying a plan.** Under the step list, beside *Parsed result*, the AI Routing
+sub-tab has **Save...** and **Load...** buttons. **Save...** writes the current plan steps (actions, nets/pairs/
+assignments, and per-step parameters) to a JSON file; **Load...** reads one back into the
 step list so **Run Selected Steps** replays the exact same routing chain **without another
 Claude run** — useful for re-running a vetted plan or sharing it.
 
 ## Plans from the command line
 
-A plan is just a JSON file, so it does not need the GUI at either end (issue #507).
+A plan is just a JSON file, so it does not need the GUI at either end (issue #507): a list
+of `steps`, run in their order, each an `action` with what it works on and its `params`
+(any option of that step's tab or of the shared options, by its name).
+
+| Action | What it does | What it names |
+|--------|--------------|---------------|
+| `route_planes` | pours nets on layers (Planes tab) | `assignments`: nets and a layer each |
+| `bus` | the bus step (Bus tab) | `buses`: `U1:U2`, ...; left out, the buses it finds |
+| `fanout` | escapes one part (Fanout tab) | `component`, `kind` (`bga` or `qfn`), `nets` |
+| `optimize_caps` | moves decoupling caps off the escapes; put after the last BGA fanout by itself | nothing |
+| `route_diff` | routes differential pairs (Differential tab) | `pairs` |
+| `route` | routes nets (Route tab) | `nets` |
+| `finish` | the autorouter's last steps: closing passes, supplies poured, tracks straightened, power tracks widened, ground on every layer | nothing |
+| `repair_planes` | nothing any more: every `route` step repairs its planes; older plans keep it | - |
+
+A pour alone joins nothing. So a plan that pours, and whose last step but `finish` is not a
+`route` over the poured nets, gets one more `route` step, over all nets, when it is loaded.
+It is added at the very end: a plan with a `finish` should have its `route` right before it.
 
 ### Making a plan
 
@@ -103,7 +134,11 @@ python3 py_router/make_plan.py .                              # -> plan JSON for
 The conversion prunes superseded retries and dead-end branches (the same file
 dependency chain a replay runs), drops check/grade commands, and carries every
 recognized `--flag` into the step's parameters — so the GUI routes the way the
-recorded commands did. Load the result with the AI Routing sub-tab's **Load…** button.
+recorded commands did. A command no plan step can hold -- one that moves a part, draws a
+rule area, shifts the board or lays a hand join -- is left out and named (`have NO
+faithful plan representation`): run those by hand and start the plan from their board.
+Nor is a whole `autoroute.py` run converted: repeat it by its command, or on the
+Autorouter sub-tab. Load the result with the AI Routing sub-tab's **Load...** button.
 
 ### Running a plan headless
 
@@ -119,7 +154,8 @@ python3 py_router/run_plan.py board.kicad_pcb plan.json --steps 1,3-5 # run a su
 
 The input board is never modified — it is copied *with its `.kicad_pro`* (which
 carries the DRC floor, #441) to the output path, and the plan runs on that.
-`--snapshot-dir` keeps the board after each step. The output and each snapshot
+`--snapshot-dir` keeps the board after each step; `--timeout` (default 7200 s) gives a
+run up. The output and each snapshot
 carry the board copy of the tool records (`(property "kicad_routing_tools" ...)`)
 the board held when it was saved, also on KiCad 10.0.7 and later, whose pcbnew
 save drops it (#1906).
@@ -129,19 +165,7 @@ what runs here is what the buttons run.
 
 ## The Skills
 
-| Skill | Purpose | Main output |
-|-------|---------|-------------|
-| [`/plan-pcb-placement`](#plan-pcb-placement) | Place a board by function over 12 seeds (6 started scattered, 6 with each group gathered) and keep the one of the 6 cheapest that fast-routes best; in `full` mode route it with `/plan-pcb-routing` (modes `place` / `full`) | The best board it reached, its groups file, intent and REPORT.md, checked by one independent verifier |
-| [`/plan-pcb-routing`](#plan-pcb-routing) | Placement gate, full board analysis and step-by-step routing plan | Ordered routing commands, saved as `<board>_plan.sh` / `<board>_plan.json` and checked before they run, executed on approval |
-| [`/analyze-power-nets`](#analyze-power-nets) | Identify power nets and track widths via datasheets | `--power-nets` / `--power-nets-widths` arguments |
-| [`/find-high-speed-nets`](#find-high-speed-nets) | Classify nets by speed tier and find impedance-controlled nets via datasheets | `--gnd-via-distance` and `--impedance` recommendations |
-| [`/identify-diff-pairs`](#identify-diff-pairs) | Find diff pairs by pin function, not just naming | Per-interface `route_diff.py` commands |
-| [`/recommend-stackup`](#recommend-stackup) | Review/recommend the board stackup | Stackup table + `--impedance`/plane-layer arguments |
-| [`/recommend-plane-mappings`](#recommend-plane-mappings) | Recommend net → plane-layer assignments with SI rationale | Assignment list for the Planes tab / `route_planes.py` arguments |
-| [`/diagnose-routing-failures`](#diagnose-routing-failures) | Root-cause failed routes from logs + board | Targeted retry command, or a hand-back to placement |
-| [`/review-routed-board`](#review-routed-board) | Post-route QA and sign-off | Pass/fail report with next actions |
-| [`/stress-test-router`](#stress-test-router) | Batch-test the router on real-world open-source boards | Completion/DRC summary table + GitHub issues for findings |
-| [`/make-3d-movie`](#make-3d-movie) | Film a placement, optionally followed by a recorded routing chain | A 3D movie made with `movie3d/make_movie.py` |
+What each one does, in more detail.
 
 ### /plan-pcb-placement
 
@@ -156,7 +180,7 @@ Placement by function, the way a designer lays a board out:
 
 ### /plan-pcb-routing
 
-The orchestrator. It starts with a placement gate: `check_assembly` must call the board buildable, or the skill stops and hands it to `/plan-pcb-placement`, because no router setting fixes parts in the wrong places. It then analyzes the board structure, identifies components needing fanout (BGA/QFN/QFP/PGA, with actual pad-depth analysis for hollow-center packages), detects differential pairs and DDR length-matching groups, categorizes power/ground nets, and assesses signal speeds. Produces a numbered plan — pours first, then fanout (+cap clearance), diff pairs, impedance nets, one route step over ALL nets whose in-run plane finalize does the repair, optional GND return vias/stitching, verification — with each command explained. The plan is saved next to the board as `<board>_plan.sh` (replayable with no model) and `<board>_plan.json` (the GUI's Load… form), and `scripts/route_plan_check.py` checks it before it runs; then it runs on approval. Defers to `/recommend-plane-mappings`, `/find-high-speed-nets`, `/identify-diff-pairs`, `/recommend-stackup` and `/analyze-power-nets` at the appropriate points rather than duplicating their logic.
+The orchestrator. It starts with a placement gate: `check_assembly` must call the board buildable, or the skill stops and hands it to `/plan-pcb-placement`, because no router setting fixes parts in the wrong places. It then analyzes the board structure, identifies components needing fanout (BGA/QFN/QFP/PGA, with actual pad-depth analysis for hollow-center packages), detects differential pairs and DDR length-matching groups, categorizes power/ground nets, and assesses signal speeds. Produces a numbered plan — pours first, then the buses between ball arrays (experimental), fanout (+cap clearance), diff pairs, impedance nets, one route step over ALL nets, which plans them together and repairs the planes itself, optional GND return vias/stitching, and last the finishing command (`autoroute.py --finish`: supplies poured, tracks straightened, power tracks widened, ground on every layer), then the checks — with each command explained. The plan is saved next to the board as `<board>_plan.sh` (replayable with no model) and `<board>_plan.json` (the GUI's Load... form), and `scripts/route_plan_check.py` checks it before it runs; then it runs on approval. Defers to `/recommend-plane-mappings`, `/find-high-speed-nets`, `/identify-diff-pairs`, `/recommend-stackup` and `/analyze-power-nets` at the appropriate points rather than duplicating their logic.
 
 Note: guide corridors (`User.1` polylines) and keepout zones (`User.2` polygons) are **user-drawn** — the skill suggests in words where they would help, but never draws the geometry itself.
 
@@ -219,7 +243,8 @@ Before routing:
         |                     (consumes all of the above; a board that is
         |                      not buildable goes back to /plan-pcb-placement)
         v
-  routing runs (route.py, route_diff.py, route_planes.py)
+  routing runs (route.py, route_diff.py, route_planes.py, ...
+        |        and autoroute.py --finish as the last)
         |
         +-- failures? --> /diagnose-routing-failures --> targeted retry
         |                   (placement-shaped? --> /plan-pcb-placement full)

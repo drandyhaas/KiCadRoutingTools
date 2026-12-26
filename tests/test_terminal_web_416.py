@@ -56,14 +56,19 @@ _HEAD = """(kicad_pcb
 	)
 """
 
+_VIA = """	(via (at {x} {y}) (size {d}) (drill 0.2) (layers "F.Cu" "B.Cu")
+		(net 1) (uuid "cccccccc-0000-0000-0000-0000000{i:05d}"))
+"""
+
 _SEG = """	(segment (start {x1} {y1}) (end {x2} {y2}) (width {w}) (layer "F.Cu")
 		(net {net}) (uuid "bbbbbbbb-0000-0000-0000-0000000{i:05d}"))
 """
 
 
-def _write(segments):
+def _write(segments, vias=()):
     body = "".join(_SEG.format(x1=a[0], y1=a[1], x2=b[0], y2=b[1], w=w, net=n, i=i)
                    for i, (a, b, w, n) in enumerate(segments))
+    body += "".join(_VIA.format(x=x, y=y, d=d, i=i) for i, (x, y, d) in enumerate(vias))
     d = tempfile.mkdtemp(prefix="web416_")
     p = os.path.join(d, "b.kicad_pcb")
     with open(p, "w") as f:
@@ -123,6 +128,24 @@ def test_perpendicular_edge_entry_untouched():
     print("PASS perpendicular edge entry -> untouched (no false positive)")
 
 
+def test_a_via_there_is_copper_too():
+    """The corner graze again, its track ending in a via of the net. Where the
+    via's ring covers the graze and overlaps the pad well, there is no narrow
+    web, as KiCad reads it, and check_weird names none; a small via, whose ring
+    lies within the track's cap, changes nothing."""
+    from check_weird import check_weird
+    E = (9.53, 10.52)
+    named = []
+    for size in (0.8, 0.28, None):
+        pcb = parse_kicad_pcb(_write([REF_SEG, ((9.53, 11.2), E, TERM_W, 1)], [(*E, size)] if size else []))
+        found, _skipped = check_weird(pcb)
+        named.append(sum(f['category'] == 'narrow-pad-joint' for f in found))
+        assert terminal_web_neck_exact(pcb, 1, "F.Cu", *E, FLOOR, vias=pcb.vias) is (size != 0.8)
+        assert terminal_web_neck_exact(pcb, 1, "F.Cu", *E, FLOOR) is True, "not asked, the vias do not count"
+    assert named == [0, 1, 1], f"narrow joints named beside a via of 0.8, 0.28 and none: {named}"
+    print("PASS a via's ring over the graze -> no narrow joint")
+
+
 def test_connector_refused_when_it_would_graze_foreign():
     """Same corner graze, but foreign net-2 copper sits on the connector's path:
     the clearance gate must refuse it (the neck is then left for the DRC report
@@ -142,5 +165,6 @@ if __name__ == "__main__":
     test_corner_graze_gets_connector()
     test_full_overlap_untouched()
     test_perpendicular_edge_entry_untouched()
+    test_a_via_there_is_copper_too()
     test_connector_refused_when_it_would_graze_foreign()
     print("\nALL PASS")

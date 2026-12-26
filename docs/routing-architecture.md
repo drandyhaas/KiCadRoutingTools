@@ -42,9 +42,7 @@ KiCadRoutingTools/
 │   ├── diff_pair_routing.py       # Diff pair A* (centerline + P/N offset)
 │   ├── diff_pair_multipoint.py    # Multi-point and hybrid diff pairs
 │   │
-│   ├── net_ordering.py            # MPS, inside-out, original, bus ordering
-│   ├── bus_detection.py           # Bus groups (--bus)
-│   ├── bus_corridor.py            # One planned centerline per bus
+│   ├── net_ordering.py            # MPS, inside-out, original ordering
 │   ├── layer_swap_optimization.py # Upfront layer swaps
 │   ├── layer_swap_fallback.py     # Layer swap when a route fails
 │   ├── rip_up_reroute.py          # Rip-up and restore
@@ -107,7 +105,8 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 
 | Module | Purpose |
 |--------|---------|
-| `net_ordering.py` | Net order: MPS (default, crossing-aware), inside-out, original, or bus groups first |
+| `plan_together.py` | Whole routes for all nets of a run found together, before one is laid ([how](planning-together.md)) |
+| `net_ordering.py` | Net order: MPS (default, crossing-aware), inside-out, or original |
 | `layer_swap_optimization.py` | Analyzes and performs layer swaps before routing starts |
 | `layer_swap_fallback.py` | Attempts layer swap when a route fails |
 | `rip_up_reroute.py` | Rips up blocking routes and adds them to the reroute queue; restores them when the retry fails |
@@ -117,6 +116,7 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 | `history_congestion.py` | PathFinder-style history cost: cells repeatedly contested get dearer (#590) |
 | `net_rescue.py` | Scoped retry of still-failed nets at a finer grid / narrower floor, then a whole-net retry with width and via stepping down to the fab floor |
 | `finer_grid_rung.py` | The final reconciliation's last lap: nets still boxed in at the run's grid re-routed at half of it, with rip authority over their blockers, under a whole-board cell budget (#1763) |
+| `reconcile_laps.py` | The board the final reconciliation hands on: the best of the one before its laps and those after each, with the run's records as they stood then |
 
 #### Planes, Post-Route and Output
 
@@ -143,38 +143,48 @@ happens on both fronts.
    exclusion zones and any guide corridor.
 2. **Order the nets.** Upfront layer swaps
    (`layer_swap_optimization.py`), then MPS ordering (or inside-out,
-   original, bus).
-3. **Build the obstacle maps.** The base map holds everything that does not
+   original).
+3. **Plan the nets together** (`plan_together.plan_run`), on an obstacle map of
+   its own: whole routes for all nets of the run, and a via for
+   each pad of a poured net that has none, found with one another in view: ways
+   that share ground are found again, at a rising price for it, until none does.
+   What the plan leaves -- a net under a rule it does not hold, one with no way
+   beside the others -- is step 5's. See
+   [All nets planned together](planning-together.md).
+4. **Build the obstacle maps.** The base map holds everything that does not
    move during the run (`build_base_obstacle_map`); the per-net cache holds
    each routed net's own copper (`precompute_all_net_obstacles`); the
    working map is the base plus every cached net. Soft cost fields are
    registered too: track proximity, plane fragility, history congestion.
-4. **Route the nets** (`route_single_ended_nets`). Each net gets the working
+5. **Route the nets** (`route_single_ended_nets`). A planned net is laid by its
+   plan, and no lap of the run rips it. Every other net gets the working
    map with its own copper lifted out, a probe-then-full A* search, and on
    failure the rip-up ladder: blocking analysis names the nets in the way,
    they are ripped, the net retries, and the ripped nets go to the reroute
    queue (`run_reroute_loop`). See [Rip-Up and Reroute](rip-up-reroute.md).
-5. **Length matching** for any `--length-match-group` (Phase 2 of
+6. **Length matching** for any `--length-match-group` (Phase 2 of
    multi-point routing, below).
-6. **Phase 3 taps** (`run_phase3_tap_routing`): every multi-point net's
+7. **Phase 3 taps** (`run_phase3_tap_routing`): every multi-point net's
    remaining pads join its main route, followed by another reroute loop.
-7. **Recovery.** Nets ripped to avoid a short are re-routed (#134); ripped
-   nets whose reroute never landed get their copper restored where it does
-   not collide (`run_casualty_reconcile`); `net_rescue` retries each
+8. **Recovery.** Where a planned route is all that stands in an open net's way
+   the plan gives way to it (`net_rescue.plan_gives_way`). Nets ripped to avoid
+   a short are re-routed (#134); ripped nets whose reroute never landed get
+   their copper restored where it does not collide
+   (`run_casualty_reconcile`); `net_rescue` retries each
    still-open net in a scoped window at finer parameters, then the terminal
    geometry escalation retries the whole net with width and via stepping down
    toward the fab floor.
-8. **Cleanup** (`run_post_route_cleanup`, below), then the stale-input strip,
+9. **Cleanup** (`run_post_route_cleanup`, below), then the stale-input strip,
    via de-duplication and the authoritative connectivity count.
-9. **Write** the output board and the routed floors into its `.kicad_pro`.
-10. **Plane finalize (#562).** On a pours-first chain the plane-net pads were
+10. **Write** the output board and the routed floors into its `.kicad_pro`.
+11. **Plane finalize (#562).** On a pours-first chain the plane-net pads were
     already welded into the fill during routing; the finalize runs the
     `repair_planes` engine in-run for whatever the fill cannot reach (pad
     taps, region joins, with rip authority over unprotected blockers) and a
     KiCad-oracle pass against the exact fill. It runs even when the step had
     nothing else to route (#1112). `KICAD_PLANE_FINALIZE=0` is the kill
     switch.
-11. **Final reconciliation.** Up to three laps that re-run `batch_route` on
+12. **Final reconciliation.** Up to three laps that re-run `batch_route` on
     the nets still incomplete, against the finished board. A net a lap rips
     and leaves open is a target of the next lap (#1554).
     After the laps, the nets still open on the static box-in verdict get
@@ -182,19 +192,19 @@ happens on both fronts.
     blockers the last lap named for them (guard-filtered as #103's are),
     unless that whole-board map would exceed
     `FINER_GRID_RUNG_MAX_CELLS` (`finer_grid_rung.py`, #1763).
-12. **Late passes on the board it ships:** the audit of every ball a fanout
+13. **Late passes on the board it ships:** the audit of every ball a fanout
     promised to serve by fill contact (#678), soft-joint bridges, the strict
     redundant-copper collapse (#1063), the dead-end sweep of the nets step
-    8's cleanup kept as unfinished and a later pass finished (#1525),
+    9's cleanup kept as unfinished and a later pass finished (#1525),
     dangling-via and orphan sweeps,
     via-in-pad protection (#962), the power-width report, a final re-grade,
     and the improvement gate (#600).
 
-`--quick` skips the rescue and escalation of step 7, the plane finalize and
+`--quick` skips the rescue and escalation of step 8, the plane finalize and
 the reconciliation; `--quick 2` also skips the passes that only polish copper
-for shipping (among them the late passes of step 12). Such a board judges a
+for shipping (among them the late passes of step 13). Such a board judges a
 placement; it is never shipped. `--defer-audits` leaves the reporting passes
-of step 12 to the chain's last route step
+of step 13 to the chain's last route step
 ([deferred-audits.md](deferred-audits.md)).
 
 `route_diff.py`'s `batch_route_diff_pairs()` follows the same shape for
@@ -206,6 +216,26 @@ does that.
 `route_planes.py` is a separate step that runs **first** in a chain: it pours
 the zones and places no per-pad taps (#562 bare pour). See
 [Plane Routing](route-plane.md).
+
+### Progress and Cancel
+
+An engine's entry (`batch_route`, `batch_route_diff_pairs`, `create_plane`, the
+fanouts, ...) is wrapped by `progress_stages.a_run`: whatever counted loops the
+engine reports to its `progress_callback(current, total, label)` arrive as ONE
+rising fraction, and each report is a place where a run whose `cancel_check`
+says so ends, by `RoutingCancelled` -- a `BaseException`, so that no pass's
+`except Exception` goes on without its step. The caller throws the run away.
+
+- `upto(progress_callback, 0.77, 1)`: what the run reports from here fills it to
+  77 %, by one loop.
+- `for net in ticking(nets)`, `tick()`: a pass deep inside, which is handed no
+  callback, counts beside what the engine said last, and can be cancelled.
+- `doing('KiCad fills the pours')`: what such a function is at.
+- `run_child(argv)`: a program the run waits for ends with a cancelled run.
+
+All of it is nothing at all in a run no front-end started. One call into the
+compiled router can neither report nor be interrupted: a long search holds the
+window for its seconds.
 
 ## Grid Coordinate System
 
@@ -534,14 +564,10 @@ A---+  (longest edge A-C)          A~~~+~~~C                   A~~~+~~~C
 #### Phase 1: Main Route
 - Compute MST between all pads using Manhattan distance
 - Sort MST edges by length (longest first)
-- Route the **longest** MST edge using standard A* routing — unless a
-  selection override picks a different main edge: bus members with a
-  planned corridor route the corridor-spanning terminal pair first
-  (re-realized from the corridor's endpoints), and
+- Route the **longest** MST edge using standard A* routing —
   `KICAD_MULTIPOINT_DENSE_FIRST=1` prefers edges landing on a fanned-out
-  dense package (see [Bus Routing](bus-routing.md), "Multi-Point Bus
-  Members"). Which edge goes first matters because the deferred edges wait
-  for Phase 3, after every other net's main route.
+  dense package. Which edge goes first matters because the deferred edges
+  wait for Phase 3, after every other net's main route.
 - If that edge cannot route, Phase 1 tries the next one (up to 8 edges,
   #101), so one boxed pad does not fail the net. An edge that routes but
   whose terminal copper the terminal gate refuses — it would overlap a
@@ -549,8 +575,6 @@ A---+  (longest edge A-C)          A~~~+~~~C                   A~~~+~~~C
   only a narrower terminal could clear — is deferred the same way: it goes
   to the back of the list and Phase 3 routes it as a tap, under the same
   gate. The net story records `mode: terminal-gate-deferred`.
-- Bus members' main edges route with corridor/neighbor attraction, like
-  point-to-point members
 - Track pending multi-point nets in `state.pending_multipoint_nets`
 - Result includes `mst_edges` (routed edge first) for Phase 3
 

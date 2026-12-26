@@ -139,8 +139,8 @@ with tempfile.TemporaryDirectory() as td:
     #    (i, a) -> (i, m) -> (i + 1, m) -> (i + 1, b) -> (i, b)
     real = grid_router.plan_search
 
-    def doubled(*a):
-        path = real(*a)
+    def doubled(*a, **k_):
+        path = real(*a, **k_)
         n, nid = len(a[6]), a[9]
         if not path or nid != ids['S']:
             return path

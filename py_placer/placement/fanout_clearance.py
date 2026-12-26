@@ -44,6 +44,7 @@ from kicad_parser import (PCBData, Segment, find_components_by_type,
                           is_immutable_copper)
 import routing_defaults as defaults
 from net_queries import pad_on_layer
+from progress_stages import a_run, ticking
 from bga_fanout.grid import analyze_bga_grid
 from placement.parser import (extract_courtyard_bboxes,
                               extract_courtyard_shapes, extract_locked_refs)
@@ -3992,7 +3993,7 @@ def _clear_by_moving_one(st, ref, cap, rots_of, max_disp, step, grid_step,
     applies the two poses. `clear_of` memoises each mover's graze-free poses,
     which no other mover's pose changes."""
     poses = []
-    for cx, cy in _candidate_positions(cap, max_disp, step, grid_step):
+    for cx, cy in ticking(_candidate_positions(cap, max_disp, step, grid_step)):
         for rot in rots_of(ref):
             if not cap.stays_beneath(cx, cy, rot) or \
                     st.graze_penalty(ref, cap, cx, cy, rot) > EPS:
@@ -4005,7 +4006,7 @@ def _clear_by_moving_one(st, ref, cap, rots_of, max_disp, step, grid_step,
     poses.sort(key=lambda p: p[:4])
     seat = (cap.x, cap.y, cap.rot)
     try:
-        for _soft, cx, cy, rot, oref in poses:
+        for _soft, cx, cy, rot, oref in ticking(poses):
             other = st.caps[oref]
             if oref not in clear_of:
                 clear_of[oref] = sorted(
@@ -4082,6 +4083,7 @@ def _cap_rotations(cap, claim, allow_rotations, rotate) -> List[float]:
     return out1122
 
 
+@a_run
 def repair_fanout_clearance(pcb_data: PCBData, pcb_file: str,
                             clearance: Optional[float] = None,
                             netclass_ceiling: Optional[float] = None,

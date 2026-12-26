@@ -185,7 +185,6 @@ REGISTRY = {
     'py_router/route_diff.py': ('reporting', 'phase timing prints'),
     'py_router/cli_banner.py': (
         'reporting', "the CLI's whole-run `Wall time:` line before EXIT="),
-    'py_router/global_plan.py': ('reporting', 'plan timing print'),
     'py_router/plan_together.py': (
         'reporting', "the plan's elapsed seconds in its round and summary lines and its "
         "record's `seconds`, which nothing compares"),
@@ -219,7 +218,8 @@ REGISTRY = {
     # ipc-migration: swig_gui.py is routing_dialog.py here, and deps_check.py
     # is gone (KiCad provisions the plugin's venv from requirements.txt).
     'kicad_routing_plugin/routing_dialog.py': (
-        'reporting', 'wall_time reported after a routing run'),
+        'throttle', 'wall_time reported after a routing run, and how often the '
+        "net list's connectivity check gives the window its turn"),
     'kicad_routing_plugin/ipc_entry.py': (
         'reporting',
         "datetime.now() stamps each line of the IPC entry's diagnostic log; "
@@ -302,16 +302,14 @@ REGISTRY = {
         'never by a clock.'),
     'kicad_routing_plugin/autoroute_gui.py': (
         'hang_detector',
-        "Stop sends SIGTERM to the autoroute child's process group and, if it "
-        'has not exited 3 s later (_kill_at, read on the UI tick), SIGKILL; '
-        'the run then reads Stopped with no result to apply, never a result. '
-        'The rest is elapsed time shown in the step rows and the status.'),
+        'elapsed time shown in the step rows and the status, and the pause '
+        "between two reads of a running step's progress. (Stop is child_run's.)"),
 
     'kicad_routing_plugin/child_run.py': (
         'hang_detector',
-        "ChildProcess.stop sends SIGTERM to a CLI child's process group and, "
-        'if it has not exited 3 s later (_kill_at, read on the tab\'s UI '
-        'tick), SIGKILL; the run then reads Stopped with no result to apply.'),
+        'stop_tree sends SIGTERM to a CLI child and all it started and, 3 s '
+        'later, SIGKILL to whatever is left; the run then reads Stopped with '
+        'no result to apply.'),
     'kicad_routing_plugin/bus_gui.py': (
         'hang_detector',
         "the Bus tab: a --find child killed for a plan step's run is waited "
@@ -327,10 +325,7 @@ REGISTRY = {
 
     # --- an event-loop yield ------------------------------------------------
     'kicad_routing_plugin/differential_gui.py': (
-        'reporting', "the run's wall_time shown after a routing run (#1780), "
-        'and time.sleep(0.01) yielding to the wx event loop'),
-    'kicad_routing_plugin/planes_gui.py': (
-        'throttle', '_time.sleep(0.01) yielding to the wx event loop'),
+        'reporting', "the run's wall_time shown after a routing run (#1780)"),
     'kicad_routing_plugin/labels_gui.py': (
         'throttle', "time.sleep(0.01) in Beautify Labels' progress callback, "
         'yielding to the wx event loop so the bar paints'),

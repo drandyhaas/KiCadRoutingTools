@@ -18,7 +18,8 @@ What must hold:
   * a track whose pour is pinched shut (a foreign track cutting the pour
     across) is kept;
   * the end-of-run pass strips the written file and leaves input copper
-    (told by value from the input signature) alone;
+    alone, in whatever pieces the run's passes left it, and the plane
+    finalize's the same; a track beside it, or across it, is the run's;
   * check_net_connectivity(stable_zone_hubs=True): excluding a track from the
     graph keeps the pour's joins between the pads, as a rebuild does.
 
@@ -174,6 +175,7 @@ def main():
 
         # the end-of-run pass on a written file
         import route
+        from collections import Counter
         from improvement_gate import copper_signature
         from kicad_parser import parse_kicad_pcb
         out = write(d, 'late', STRAIGHT)
@@ -189,6 +191,20 @@ def main():
         n = route._late_pour_redundant_prune(None, out, False, None, None, sig,
                                              {'GND'}, False)
         check(n == 0, 'input copper (in the input signature) is left alone', f'{n} removed')
+        one = '  (segment (start 110 110) (end 130 110) (width 0.2) (layer "F.Cu") (net 1))\n'
+        half = {'GND': Counter({k: 1 for k in sig['GND'] if k[2] == (110.0, 110.0)})}
+        for name, given, laid in (('joined into one piece', sig, None), ('joined to a piece of the run', half, None),
+                                  ("the finalize's, joined into one piece", {}, sig)):
+            out = write(d, 'late_one', one)
+            n = route._late_pour_redundant_prune(None, out, False, None, None, given, {'GND'}, False,
+                                                 finalize_laid=laid)
+            check(n == 0, f'input copper {name} is left alone' if laid is None else f'{name}: left alone too',
+                  f'{n} removed')
+        for name, tracks in (('beside', '  (segment (start 110 110.3) (end 130 110.3) (width 0.2) (layer "F.Cu") (net 1))\n'),
+                             ('across', '  (segment (start 120 108) (end 120 112) (width 0.2) (layer "F.Cu") (net 1))\n')):
+            out = write(d, 'late_' + name, one + tracks)
+            n = route._late_pour_redundant_prune(None, out, False, None, None, sig, {'GND'}, False)
+            check(n == 1, f"a track of the run {name} the input's goes", f'{n} removed')
     finally:
         shutil.rmtree(d, ignore_errors=True)
     if FAILURES:

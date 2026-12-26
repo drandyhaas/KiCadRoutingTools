@@ -44,7 +44,7 @@ def dives(sites, lines):
                             hole_to_hole_clearance=H2H, layers=['F.Cu', 'B.Cu']),
         pairs={}, base_segments=[], base_vias=[],
         pcb=SimpleNamespace(footprints={}, nets={i: SimpleNamespace(name=n) for i, n in enumerate(names)},
-                            board_info=SimpleNamespace(board_bounds=(-20.0, -20.0, 20.0, 20.0))),
+                            board_info=SimpleNamespace(board_bounds=(-20.0, -20.0, 20.0, 20.0), copper_layers=['F.Cu', 'B.Cu'])),
         byname={n: (i,) for i, n in enumerate(names)}, net_key=lambda s: s)
     c = SimpleNamespace(idx=0, members=names,
                         virtual_vias_of=lambda ns: [s for n in ns for s in sites[n]],

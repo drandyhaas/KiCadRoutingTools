@@ -61,6 +61,7 @@ def as_plan(steps):
     for i, s in enumerate(steps):
         out = 'final.kicad_pcb' if i == len(steps) - 1 else f's{i + 1}.kicad_pcb'
         lines.append(s.replace('{in}', f's{i}.kicad_pcb').replace('{out}', out))
+    lines.append('python3 -X utf8 py_router/autoroute.py final.kicad_pcb finished.kicad_pcb --finish --given s0.kicad_pcb')
     return '\n'.join(lines) + '\n' + VERIFY
 
 

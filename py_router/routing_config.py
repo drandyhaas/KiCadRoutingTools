@@ -7,6 +7,7 @@ import math
 from typing import List, Optional, Tuple, Dict, FrozenSet
 from dataclasses import dataclass, field
 
+from mask_openings import keep as mask_keep
 from routing_constants import FORBIDDEN_LAYER_COST
 
 # Cost knobs (proximity costs, via_cost, attraction bonuses) are calibrated at
@@ -91,6 +92,31 @@ def layer_costs_count_error(layers, layer_costs) -> Optional[str]:
             f"order: {len(layers or ())} layer(s) "
             f"({' '.join(layers or ()) or 'none'}), got {len(layer_costs)} "
             f"value(s) ({shown})")
+
+
+def default_layer_costs(pcb_data, layers) -> List[float]:
+    """What a step on each of `layers` costs a run that names no prices (`--layer-costs`). Up to three layers: 1 on the
+    front, 3 on the others. Four and more: 1, but on an inner layer that is a plane (its pours cover PLANE_SHARE of the
+    board), which tracks keep off where they can go elsewhere: GROUND_LAYER_COST with a ground's pour on it,
+    SUPPLY_LAYER_COST where the pours are supplies' alone."""
+    if len(layers) < 4:
+        return [1.0 if layer == 'F.Cu' else 3.0 for layer in layers]
+    import routing_defaults as RD
+    from kicad_parser import pour_zones
+    from list_nets import net_roles
+
+    def area(ring):
+        return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, [*ring[1:], *ring[:1]]))) / 2.0
+    info = pcb_data.board_info
+    box = info.board_bounds
+    board = area(info.board_outline) if len(info.board_outline or ()) >= 3 else \
+        (box[2] - box[0]) * (box[3] - box[1]) if box else 0.0
+    inner = set(info.copper_layers[1:-1])
+    pours = [z for z in pour_zones(pcb_data.zones) if z.layer in inner and z.net_name and not z.in_footprint]
+    planes = {l for l in inner if sum(area(z.polygon) for z in pours if z.layer == l) >= RD.PLANE_SHARE * board > 0}
+    roles = net_roles(pcb_data) if planes else {}
+    grounds = {z.layer for z in pours if roles.get(z.net_name, (None,))[0] == 'ground'}
+    return [(RD.GROUND_LAYER_COST if l in grounds else RD.SUPPLY_LAYER_COST) if l in planes else 1.0 for l in layers]
 
 
 class LayerExtraClearance(float):
@@ -312,6 +338,11 @@ class GridRouteConfig:
     # whose clearance override is below it still keeps a via's hole this far
     # off its copper. 0 = unset.
     via_hole_clearance: float = 0.0
+    # mm - the board's own `min_hole_clearance` (kicad_dru.install_layer_clearances),
+    # for a run that does write a project: the hole rule its board ships with is
+    # this, lowered to the run's clearance (obstacle_map._via_hole_copper_floor).
+    # 0 = the board declares none.
+    board_hole_rule: float = 0.0
     max_turn_angle: float = 180.0  # Max cumulative turn angle (degrees) before reset, to prevent U-turns
     # Power-tap neck-down (issue #72): when a wide power-net tap edge fails,
     # retry it at the layer's default track width. Within neckdown_length mm
@@ -458,16 +489,6 @@ class GridRouteConfig:
     # ever moved off routing_defaults' value again, re-measure rather than
     # assuming either that coherence is free or that it is harmless.
     direction_preference_cost: int = 250  # Cost penalty for non-preferred direction (0 = disabled)
-    # Bus routing - auto-detection and parallel routing of grouped nets
-    bus_enabled: bool = False  # Enable bus detection and routing
-    bus_detection_radius: float = 5.0  # mm - max endpoint distance to form bus
-    bus_min_nets: int = 2  # Minimum nets to form a bus
-    # A bus member's lane is free this far (mm) about the group's corridor, per net:
-    # half the bus's own width (lane_price.record_bus_lane_free). A FIELD, not an
-    # attribute set on the config, so every replace() clone carries it -- a net's
-    # own via geometry (#530) or layer costs route it on such a clone. Engine-
-    # computed under --bus; no CLI flag, no GUI control. Empty = the default width.
-    lane_free_mm: Dict[int, float] = field(default_factory=dict)
     # Guide corridor - route selected nets through a user-drawn polyline (issue #7)
     guide_corridor_enabled: bool = False  # Steer routed nets along a drawn guide path
     guide_corridor_layer: str = "User.1"  # User layer the guide polyline is drawn on
@@ -720,17 +741,23 @@ class GridRouteConfig:
         rf = self.rule_floors(net_id, layer).get('track_width')
         return max(fab_value, rf) if rf else fab_value
 
-    def pad_override_clearance(self, base: float, pad, other_pad=None) -> float:
+    def pad_override_clearance(self, base: float, pad, other_pad=None,
+                               layer: Optional[str] = None) -> float:
         """The pair clearance against ``pad`` (and ``other_pad``) once a pad /
         footprint clearance OVERRIDE is applied: KiCad's max(overrides) floored
         at rules.min_clearance, REPLACING ``base`` (design_rules.override_clearance).
         ``base`` is returned unchanged when neither pad carries one, so a board
-        without overrides is byte-identical to before."""
+        without overrides is byte-identical to before.
+
+        Against copper that is no pad, never less than the reach of ``pad``'s
+        mask opening on ``layer`` (mask_openings.keep; no layer: either side's,
+        as a via or a caller that does not say which must keep it)."""
         from design_rules import override_clearance
         rules = self.rules
         bm = (rules.board_min.get('min_clearance', 0.0) if rules is not None
               and getattr(rules, 'board_min', None) else 0.0)
-        return override_clearance(base, bm, pad, other_pad)
+        v = override_clearance(base, bm, pad, other_pad)
+        return v if other_pad is not None else max(v, mask_keep(pad, layer))
 
     def track_obstacle_clearance(self, net_id: int, resolved: float,
                                  graphic: bool = False) -> float:
@@ -1016,7 +1043,7 @@ class GridRouteConfig:
             self.pad_pair_clearance_before_override(
                 pad, other_net, layer, other_pad=other_pad, base=base,
                 other_type=other_type),
-            pad, other_pad)
+            pad, other_pad, layer)
 
     def max_pair_clearance(self, base: Optional[float] = None) -> float:
         """An upper bound of `pair_clearance` over every pair and kind: the
@@ -1066,7 +1093,12 @@ class GridRouteConfig:
         For a site that keeps its own override handling (#1136 converts the
         class and rule term only, so a board that declares neither is
         unchanged whatever its pads carry). `pad_pair_clearance` is
-        `pad_override_clearance(<this>, pad, other_pad)`."""
+        `pad_override_clearance(<this>, pad, other_pad)`.
+
+        Never less, against copper that is no pad, than the reach of the pad's
+        mask opening on `layer` (mask_openings.keep; none named: a via, which
+        reaches both sides)."""
+        opening = mask_keep(pad, layer) if other_pad is None else 0.0
         pad_net = getattr(pad, 'net_id', 0) or 0
         shared = None
         if layer is None and self.layer_clearances:
@@ -1083,17 +1115,17 @@ class GridRouteConfig:
                    if other_pad is not None
                    else (other_type,) if other_type is not None
                    else ('track', 'via'))
-            return self.scoped_clearance.pair(
+            return max(opening, self.scoped_clearance.pair(
                 pad_net, other_net, (_pt,), _ot,
                 self._class_pair_clearance(pad_net, other_net, base),
-                self.layer_clearances, layer=layer, pad_layers=shared)
+                self.layer_clearances, layer=layer, pad_layers=shared))
         eff = self.pair_clearance(pad_net, other_net, base=base)
         if layer is not None:
-            return self.layer_clearance(layer, eff)
+            return max(opening, self.layer_clearance(layer, eff))
         if shared is not None:
             from check_drc import pads_shared_layer_clearance
             eff = pads_shared_layer_clearance(eff, self.layer_clearances, *shared)
-        return eff
+        return max(opening, eff)
 
     def net_clearances_by_name(self, nets) -> Dict[str, float]:
         """The class map keyed by NET NAME, for a consumer that re-parses a

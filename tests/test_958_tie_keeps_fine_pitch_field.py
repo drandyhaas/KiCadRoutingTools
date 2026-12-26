@@ -273,10 +273,19 @@ def t_the_guard_is_scoped_to_ties_and_cheap():
         check('t_the_guard_is_scoped_to_ties_and_cheap', False,
               'smooth_octolinear_chains not found')
         return
+    # The search asks the guard of a tie alone: in a field that lets none in, the
+    # measured case stays as it is and a way that is shorter is taken.
+    from pcb_modification import octolinear_ways
+    tie = [(129.000, 103.500), (128.400, 102.900), (125.800, 102.900), (125.500, 102.600)]
+    detour = [(0.0, 0.0), (1.0, 1.0), (2.0, 1.0), (3.0, 0.0)]
+    lies = lambda *_a: True                                    # noqa: E731
+    in_field = [octolinear_ways(way, lies, may_tie=lambda _pts: False) for way in (tie, detour)]
     check('t_the_guard_only_touches_ties',
-          '_is_tie and _dense_boxes' in body,
-          'gated on _is_tie, so strictly-shorter collapses are untouched '
-          'inside the field as well')
+          in_field[0] == {} and in_field[1][0][:2] == (3, [detour[0], detour[3]])
+          and octolinear_ways(tie, lies) != {}
+          and 'outside_fields if _dense_boxes else None' in body,
+          'a tie is refused in the field, a strictly shorter way is taken '
+          'there as anywhere')
     # COST: the guard must be a bbox test, not a geometry query. That is what
     # makes its position in the ladder irrelevant -- unlike the reverted
     # waiting-pad cut, whose per-candidate distance query had to sit behind the

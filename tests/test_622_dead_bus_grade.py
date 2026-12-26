@@ -11,7 +11,7 @@ code, the least of the buses' exits, so the group's status read 0.
 
 1. group_status: the worst bus's status -- a bus with no board, no status, or a signal's (negative) one failed (1); a
    cross-bus conflict, or a merge with no verdict, fails the group;
-2. dead_bus_nets: a bus's nets as the group's model gave them (group.json, a bus to several parts by its model name),
+2. dead_bus_nets: a bus's nets as its group has them (group.json, a bus to several parts by its name there),
    None where the model holds no plan for it;
 3. route_on_field, one bus of two dead (its process ended by a signal): its nets, as the model gave them, graded on
    its own parts of the merged board -- open there, by the connectivity test the grade uses (open_on); the grade
@@ -130,7 +130,7 @@ def laid(path):
 
 
 def group_dir(path, buses):
-    """a group's model directory: group.json with each bus's plan, its nets in the model's names"""
+    """a group's directory: group.json with each bus's plan, its nets in the whole route's names"""
     os.makedirs(path, exist_ok=True)
     json.dump({'buses': {ge.bus_key(d): {'plan': {'nets': ns}} for d, ns in buses.items()}},
               open(os.path.join(path, 'group.json'), 'w'))
@@ -192,8 +192,8 @@ def on_field(tag, plans, settings=True):
     nb._grade_line = lambda p: None
     rb.board_grade = grade_
     try:
-        code, _g = nb.route_on_field(BOARD, field, out, [(SRC, LIVE), (SRC, DEAD)], None, 1, True,
-                                     lambda *a, **k: said.append(' '.join(map(str, a))), js, 0,
+        code, _g = nb.route_on_field(BOARD, field, out, [(SRC, LIVE), (SRC, DEAD)], None, True,
+                                     lambda *a, **k: said.append(' '.join(map(str, a))), js,
                                      settings={'GROUP_ENDS': group} if settings else None)
     finally:
         for k, v in saved.items():
@@ -239,8 +239,8 @@ class Rung:
     def __init__(self, group):
         self.group = group
 
-    def route_grouped(self, board, out, buses, k=None, rounds=4, inproc=False, log=print, json_out=None,
-                      feedback_rounds=0, t0=None, start=None, rungs_below=None, capture_board=None, **sizes):
+    def route_grouped(self, board, out, buses, k=None, inproc=False, log=print, json_out=None,
+                      t0=None, start=None, rungs_below=None, capture_board=None, **sizes):
         shutil.copyfile(board, out)
         json.dump({'out': out, 'field': os.path.join(self.group, 'shared_field.kicad_pcb'),
                    'buses': [{'src': s, 'dest': d, 'exit': -6, 'routed': 0, 'grade': None, 'summary': None}
@@ -266,8 +266,8 @@ def rung(tag, plans):
     rb.board_grade = grade_
     try:
         return rb._bus_rung(BOARD, (LIVE_BOARD, prev_sj), [(SRC, DEAD)], [(SRC, LIVE), (SRC, DEAD)],
-                            os.path.join(d, 'g.rung1.kicad_pcb'), os.path.join(d, 'g.rung1.summary.json'), None, 1,
-                            True, quiet, 0, Rung(group), None, [], {})
+                            os.path.join(d, 'g.rung1.kicad_pcb'), os.path.join(d, 'g.rung1.summary.json'), None,
+                            True, quiet, Rung(group), [], {})
     finally:
         rb._kept, rb._bare_arrays, rb.board_grade = saved
 

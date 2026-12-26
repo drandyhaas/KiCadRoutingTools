@@ -23,7 +23,8 @@ from obstacle_costs import (
     add_cross_layer_tracks, compute_track_proximity_for_net
 )
 from obstacle_cache import (
-    NetObstacleData, add_net_obstacles_from_cache, remove_net_obstacles_from_cache
+    NetObstacleData, add_net_obstacles_from_cache, open_overlaid_cells, overlaid_cells,
+    remove_net_obstacles_from_cache
 )
 from connectivity import get_stub_endpoints
 from net_queries import get_chip_pad_positions
@@ -125,12 +126,12 @@ _DERIVED_SOURCES: "OrderedDict[tuple, tuple]" = OrderedDict()
 _DERIVED_SOURCES_MAX = 64
 
 
-def _per_net_cost_sources(track_proximity_cache, net_ids, sibs=()):
+def _per_net_cost_sources(track_proximity_cache, net_ids):
     """The track_proximity_cache entries the net(s) being routed are priced
-    with: all of them but their river siblings' corridors (#658), their own
-    pours' plane-fragility rows (a same-net track joins its plane, it cannot
-    cut it) and their own track-proximity entry (a multipoint net's Phase 3
-    taps were pushed off its own main route).
+    with: all of them but their own pours' plane-fragility rows (a same-net
+    track joins its plane, it cannot cut it) and their own track-proximity
+    entry (a multipoint net's Phase 3 taps were pushed off its own main
+    route).
 
     The merge memo (SUM mode) is keyed on this dict's identity, so a view equal to the
     one handed out last time for the same drop (same keys, same arrays) is
@@ -142,7 +143,7 @@ def _per_net_cost_sources(track_proximity_cache, net_ids, sibs=()):
     # Only entries that price something: at the default track proximity cost
     # 0 every routed net holds an EMPTY array, and dropping it would build a
     # new dict (a memo miss and one more pinned stack) for nothing.
-    drop = {n for n in set(sibs) | set(net_ids) if _prices(cache.get(n))}
+    drop = {n for n in set(net_ids) if _prices(cache.get(n))}
     if drop:
         cache = {k: v for k, v in cache.items() if k not in drop}
     if cache is track_proximity_cache:
@@ -337,6 +338,12 @@ def build_diff_pair_obstacles(
     # Add own stubs as obstacles if function provided
     if add_own_stubs_func:
         add_own_stubs_func(obstacles, pcb_data, p_net_id, n_net_id, config, extra_clearance)
+
+    # The ways on of nets still to be routed that this pair would shut, held
+    # while it is routed again (ways_on.leave_ways_on)
+    if getattr(pcb_data, '_held_ways', None):
+        from ways_on import stamp_held_ways
+        stamp_held_ways(obstacles, pcb_data, config, extra_clearance)
 
     return obstacles, all_stubs
 
@@ -566,22 +573,15 @@ def build_single_ended_obstacles(
     if gnd_net_id is not None:
         add_net_vias_as_obstacles(obstacles, pcb_data, gnd_net_id, config, diagonal_margin=diagonal_margin)
 
+    # The pad of another part that one of this net's own lies on (this map is a
+    # clone for one net: nothing to put back)
+    _laid = {n: net_obstacles_cache[n] for n in {*other_unrouted, *routed_net_ids}
+             if n in (net_obstacles_cache or {})}
+    open_overlaid_cells(obstacles, overlaid_cells(obstacles, pcb_data, net_id, config, _laid))
+
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
         config, pcb_data, all_unrouted_net_ids, routed_net_ids, {net_id})
-    # #658 river: same-bus siblings exert NO soft proximity on a member --
-    # hard clearance stays (obstacle stamps), so members can pack to the
-    # legal minimum pitch instead of being repelled from the hug zone the
-    # follow-the-leader lane points into (measured: hug 0% with the
-    # repulsion active -- the proximity field outbids any attraction dose).
-    from global_plan import river_sibling_ids
-    _sibs = river_sibling_ids(config, net_id)
-    import os as _ros
-    if _ros.environ.get('KICAD_RIVER_PROX_DEBUG') and _sibs:
-        _in_cache = sum(1 for k in track_proximity_cache if k in _sibs)
-        print(f"    [river-prox] net {net_id}: {len(_sibs)} sibs, "
-              f"cache={len(track_proximity_cache)} entries "
-              f"({_in_cache} sib entries filtered)")
     unrouted_stubs = get_stub_endpoints(pcb_data, stub_proximity_net_ids)
     chip_pads = get_chip_pad_positions(pcb_data, stub_proximity_net_ids)
     all_stubs = unrouted_stubs + chip_pads
@@ -595,17 +595,16 @@ def build_single_ended_obstacles(
     # stub surplus, one composition pass)
     from congestion_field import congestion2_rows
     from history_congestion import add_history_source
-    from global_plan import add_plan_source
     from keep_away import add_keepaway_source
     _c2 = congestion2_rows(config, net_id, routed_net_ids)
     merge_track_proximity_costs(
         obstacles,
-        _per_net_cost_sources(track_proximity_cache, (net_id,), _sibs),
-        ghost_costs=add_keepaway_source(add_plan_source(add_history_source(
+        _per_net_cost_sources(track_proximity_cache, (net_id,)),
+        ghost_costs=add_keepaway_source(add_history_source(
             {**filter_ripped_ghosts(ripped_route_layer_costs, config, routed_net_ids, (net_id,)),
              **(_stub_surplus or {}),
              **({('congestion2',): _c2} if _c2 is not None else {})}, config),
-            config, net_id, routed_net_ids), config, pcb_data, net_id),
+            config, pcb_data, net_id),
         config=config)
     # Congestion v2 (#424): demand/capacity field, owner-exempt (no-op
     # unless KICAD_CONGESTION2_COST > 0 and the field was built).
@@ -671,21 +670,14 @@ def build_incremental_obstacles(
     if net_id in net_obstacles_cache:
         remove_net_obstacles_from_cache(obstacles, net_obstacles_cache[net_id])
 
+    # The pad of another part that one of this net's own lies on (this map is a
+    # clone for one net: nothing to put back)
+    open_overlaid_cells(obstacles, overlaid_cells(
+        obstacles, pcb_data, net_id, config, net_obstacles_cache))
+
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
         config, pcb_data, all_unrouted_net_ids, routed_net_ids, {net_id})
-    # #658 river: same-bus siblings exert NO soft proximity (hard clearance
-    # stays) -- this is the FAST main-loop builder, the path that actually
-    # prices the hug zone (measured: the exemption in the slow builder was
-    # unreachable; only reconcile sub-runs go through it).
-    from global_plan import river_sibling_ids
-    _sibs = river_sibling_ids(config, net_id)
-    if _sibs:
-        import os as _ros
-        if _ros.environ.get('KICAD_RIVER_PROX_DEBUG'):
-            _hit = sum(1 for k in track_proximity_cache if k in _sibs)
-            print(f"    [river-prox] net {net_id}: {len(_sibs)} sibs, "
-                  f"{_hit} sib cache entr(ies) exempted")
     unrouted_stubs = get_stub_endpoints(pcb_data, stub_proximity_net_ids)
     chip_pads = get_chip_pad_positions(pcb_data, stub_proximity_net_ids)
     all_stubs = unrouted_stubs + chip_pads
@@ -704,7 +696,6 @@ def build_incremental_obstacles(
     # stub surplus + congestion v2, #590 history, one composition pass)
     from congestion_field import congestion2_rows
     from history_congestion import add_history_source
-    from global_plan import add_plan_source
     from keep_away import add_keepaway_source
     # Phase 3 hands this builder routed_net_ids WITH net_id in it (its main
     # route is in); congestion2_rows already takes the owner out of its own
@@ -713,12 +704,12 @@ def build_incremental_obstacles(
                            [r for r in routed_net_ids if r != net_id])
     merge_track_proximity_costs(
         obstacles,
-        _per_net_cost_sources(track_proximity_cache, (net_id,), _sibs),
-        ghost_costs=add_keepaway_source(add_plan_source(add_history_source(
+        _per_net_cost_sources(track_proximity_cache, (net_id,)),
+        ghost_costs=add_keepaway_source(add_history_source(
             {**filter_ripped_ghosts(ripped_route_layer_costs, config, routed_net_ids, (net_id,)),
              **(_stub_surplus or {}),
              **({('congestion2',): _c2} if _c2 is not None else {})}, config),
-            config, net_id, routed_net_ids), config, pcb_data, net_id) or None,
+            config, pcb_data, net_id) or None,
         config=config)
 
     # Add cross-layer track data
@@ -820,29 +811,19 @@ def prepare_obstacles_inplace(
         working_obstacles.remove_blocked_via_spans_batch(_op_via)
         _lift_record(_OWNPAD_VIA_LIFTED, working_obstacles, net_id, _op_via)
 
-    _tie_lift = getattr(pcb_data, '_net_tie_lift', None)
-    if _tie_lift:
-        _lifted = [a for a in _tie_lift.get(net_id, []) if len(a)]
-        if _lifted:
-            for _arr in _lifted:
-                working_obstacles.remove_blocked_cells_batch(_arr)
-            _lift_record(_TIE_LIFTED, working_obstacles, net_id, _lifted)
+    # ... and the pad of another part that one of its own lies on.
+    _tie_lift = getattr(pcb_data, '_net_tie_lift', None) or {}
+    _lifted = [a for a in _tie_lift.get(net_id, []) if len(a)]
+    for _arr in _lifted:
+        working_obstacles.remove_blocked_cells_batch(_arr)
+    _over = overlaid_cells(working_obstacles, pcb_data, net_id, config, net_obstacles_cache)
+    open_overlaid_cells(working_obstacles, _over)
+    if _lifted or _over:
+        _lift_record(_TIE_LIFTED, working_obstacles, net_id, _lifted + _over)
 
     # Add stub proximity costs (includes chip pads as pseudo-stubs)
     stub_proximity_net_ids = _stub_proximity_source_ids(
         config, pcb_data, all_unrouted_net_ids, routed_net_ids, {net_id})
-    # #658 river: same-bus siblings exert NO soft proximity on a member
-    # (hard clearance stays). THIS is the hot in-place path the main loop
-    # actually uses -- the slow/incremental builders only serve fallbacks
-    # and reconcile sub-runs.
-    from global_plan import river_sibling_ids
-    _sibs = river_sibling_ids(config, net_id)
-    if _sibs:
-        import os as _ros
-        if _ros.environ.get('KICAD_RIVER_PROX_DEBUG'):
-            _hit = sum(1 for k in track_proximity_cache if k in _sibs)
-            print(f"    [river-prox] net {net_id}: {len(_sibs)} sibs, "
-                  f"{_hit} sib cache entr(ies) exempted")
     unrouted_stubs = get_stub_endpoints(pcb_data, stub_proximity_net_ids)
     chip_pads = get_chip_pad_positions(pcb_data, stub_proximity_net_ids)
     all_stubs = unrouted_stubs + chip_pads
@@ -856,17 +837,16 @@ def prepare_obstacles_inplace(
     # stub surplus, one composition pass)
     from congestion_field import congestion2_rows
     from history_congestion import add_history_source
-    from global_plan import add_plan_source
     from keep_away import add_keepaway_source
     _c2 = congestion2_rows(config, net_id, routed_net_ids)
     merge_track_proximity_costs(
         working_obstacles,
-        _per_net_cost_sources(track_proximity_cache, (net_id,), _sibs),
-        ghost_costs=add_keepaway_source(add_plan_source(add_history_source(
+        _per_net_cost_sources(track_proximity_cache, (net_id,)),
+        ghost_costs=add_keepaway_source(add_history_source(
             {**filter_ripped_ghosts(ripped_route_layer_costs, config, routed_net_ids, (net_id,)),
              **(_stub_surplus or {}),
              **({('congestion2',): _c2} if _c2 is not None else {})}, config),
-            config, net_id, routed_net_ids), config, pcb_data, net_id),
+            config, pcb_data, net_id),
         config=config)
 
 

@@ -15,6 +15,10 @@
    whose CPU seconds and peak RSS moved most, a board whose two rows ran on
    different CPU models marked `*`. A row from before these fields (no host, no
    CPU per tool) is left out of what it cannot answer, not counted as zero.
+4. Both reports, pair_arms.py and ab_wave_report.py, name the boards on which
+   KiCad has violations our check has not (`kicad_only`), worst first, and mark
+   those above a handful -- also where both arms agree and nothing else of the
+   board differs, which is how one stood at 877 in every arm unread.
 """
 import json
 import os
@@ -151,10 +155,37 @@ def test_pair_arms():
               rss_movers)
 
 
+def test_kicad_only():
+    print('4. the boards KiCad alone faults')
+    with tempfile.TemporaryDirectory() as d:
+        b, n = os.path.join(d, 'base'), os.path.join(d, 'new')
+
+        def rows(**only):
+            out = [row(name, 10.0, 10.0, 100.0) for name in ('clean', 'few', 'many')]
+            for r in out:
+                r.update(drc_real=0, nets_incomplete=0, kicad_only=only.get(r['board'], 0))
+            return out
+        for wave, r in ((b, rows(few=2, many=877)), (n, rows(few=3, many=877))):
+            arm(wave, r)
+            os.makedirs(os.path.join(wave, 'set1'))
+            json.dump(r, open(os.path.join(wave, 'set1', 'summary.json'), 'w'))
+        for tool, argv in (('pair_arms.py', [b, n]), ('ab_wave_report.py', ['--new', n, '--base', b, '--sets', '1'])):
+            r = subprocess.run([sys.executable, os.path.join(ROOT, 'tests', 'stress', tool), *argv],
+                               capture_output=True, text=True, timeout=120)
+            named = [ln for ln in r.stdout.splitlines() if 'set1/' in ln and '->' in ln and 'CPU' not in ln and 'MB' not in ln]
+            check(f'{tool}: the two boards by name, the worst first and marked',
+                  r.returncode == 0 and len(named) == 2 and named[0].startswith(' !! set1/many') and '877 -> 877' in named[0]
+                  and 'LOOK AT THIS BOARD' in named[0] and named[1].startswith('    set1/few') and '2 -> 3' in named[1],
+                  (r.stderr[-400:], named))
+    check('no board faulted, and no KiCad at all, are told apart',
+          A.kicad_objections([('x', {'kicad_only': 0}, {'kicad_only': 0})]) != A.kicad_objections([('x', {}, {})]))
+
+
 def main():
     test_timing_fields()
     test_host()
     test_pair_arms()
+    test_kicad_only()
     if FAILS:
         print(f'FAIL: {len(FAILS)} check(s)')
         return 1

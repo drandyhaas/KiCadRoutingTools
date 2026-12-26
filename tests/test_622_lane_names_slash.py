@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """A lane whose whole-route name holds a '/' is read as that one lane, by the whole route's name for it, where the
-crowded ends' repair reads a finding's lanes and where the lead-in vias look up a lane's net (awx/whole_route.py:
-lanes_of, repair_ends, leadin_vias; awx/ends_padvia.py reads its lane's net the same way).
+crowded ends' repair reads a finding's lanes and where the backup vias look up a lane's net (awx/whole_route.py:
+lanes_of, repair_ends, backup_vias; awx/ends_padvia.py reads its lane's net the same way).
 
   python3 tests/test_622_lane_names_slash.py
 
 coherent_nets.net_keys names a net by its last path part where no other net's name ends in that part, else whole:
-with SEL on the board, GRP/SEL is the lane 'GRP/SEL'. whole_feedback joins a finding's lanes with '/', and
+with SEL on the board, GRP/SEL is the lane 'GRP/SEL'. ends_findings joins a finding's lanes with '/', and
 the repair split that token at every '/': a finding on GRP/SEL named the lanes GRP and SEL, the repair found
-no row of either, moved nothing, and the lane shipped open. The lead-in vias keyed the board's nets by their last part
+no row of either, moved nothing, and the lane shipped open. The backup vias keyed the board's nets by their last part
 alone, so GRP/SEL and SEL were one key, and the lane was looked up as the other net.
 
 1. lanes_of: a whole name with a '/' is one lane; a pair's token two lanes, a whole name among them too (leading '/'
    included); a token of no names reads as its parts;
 2. repair_ends reads a finding on GRP/SEL as that lane alone (the old reading: GRP and SEL), and a pair's
    finding as its two lanes;
-3. leadin_vias looks up the lane GRP/SEL as its own net, not SEL's.
+3. backup_vias looks up the lane GRP/SEL as its own net, not SEL's.
 """
 import json
 import os
@@ -92,12 +92,12 @@ check('2. a finding on GRP/SEL names that lane alone',
 check('2. a pair\'s finding names its two lanes', named_by_repair('  STATIC A/B at the teeth, both rounds'),
       [('A', 'teeth'), ('B', 'teeth')])
 
-# 3. leadin_vias: the net it reads the lane GRP/SEL's tooth on (its via, its run back to one)
+# 3. backup_vias: the net it reads the lane GRP/SEL's tooth on (its via, its run back to one)
 d = tempfile.mkdtemp()
 bench = os.path.join(d, 'fo.kicad_pcb')
 open(bench, 'w').write('')
 json.dump({'ends': {'GRP/SEL': [[1.0, 1.0], [5.0, 1.0]]}, 'tooth_layer': {'GRP/SEL': 'F.Cu'},
-           'tooth_dir': {'GRP/SEL': 'right'}, 'dest_layer': {'GRP/SEL': 'F.Cu'}, 'berth_sig': {}},
+           'tooth_dir': {'GRP/SEL': 'right'}, 'dest_layer': {'GRP/SEL': 'F.Cu'}},
           open(os.path.join(d, 'fo.plan.json'), 'w'))
 pad = lambda: types.SimpleNamespace(component_ref='U1', pad_number='1')  # noqa: E731
 pcb = types.SimpleNamespace(nets={1: types.SimpleNamespace(name='GRP/SEL', pads=[pad()]),
@@ -112,11 +112,11 @@ whole_frame.grown = lambda box, pts: box
 wr.run = lambda *a, **k: (1,)
 wr.grep = lambda *a, **k: []
 try:
-    wr.leadin_vias(d, bench, {'DEST': 'J9'}, ['GRP/SEL'], lambda s_: None, backup=True)
+    wr.backup_vias(d, bench, {'DEST': 'J9'}, ['GRP/SEL'], lambda s_: None)
 finally:
     (kicad_parser.parse_kicad_pcb, relayer.run_to_via, whole_frame.box_of, whole_frame.grown, wr.run,
      wr.grep) = saved
-check('3. leadin_vias reads the lane GRP/SEL on its own net (1), not SEL\'s (2)', asked, [1])
+check('3. backup_vias reads the lane GRP/SEL on its own net (1), not SEL\'s (2)', asked, [1])
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

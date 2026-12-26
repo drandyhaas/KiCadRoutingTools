@@ -522,6 +522,41 @@ def _kipy_text_from_block(block, tag):
     return item, layer, knockout
 
 
+def _kipy_tracks(content, net_map, name_of):
+    """[(kipy Track or ArcTrack, its block's fields)] of the file's tracks, one
+    item a block as KiCad has them: an arc is ONE ArcTrack, though the parser
+    reads it as its chords. Each with its uuid, its lock and its exposed
+    copper, so a width set by uuid finds it."""
+    from kipy.board_types import ArcTrack
+    from kicad_ipc_adapter import (_mm_to_nm, layer_id_for, make_track,
+                                   set_item_locked, vec_mm)
+    from kicad_parser import _track_blocks, _track_from_tokens
+    ids = {n: i for i, n in name_of.items() if n}
+    out = []
+    for kind, _at, block in _track_blocks(content)[0]:
+        f, _why = _track_from_tokens(kind, block, ids)
+        if f is None:
+            continue
+        net = name_of.get(f['net_id'])
+        exposed, margin = f['mask']
+        if kind == 'segment':
+            t = make_track(net_map, *f['start'], *f['end'], f['width'], f['layer'],
+                           net_name=net, mask_exposed=exposed, mask_margin=margin)
+        else:
+            t = ArcTrack()
+            t.start, t.mid, t.end = vec_mm(*f['start']), vec_mm(*f['mid']), vec_mm(*f['end'])
+            t.width, t.layer = _mm_to_nm(f['width']), layer_id_for(f['layer'])
+            if net:
+                t.net = net_map.resolve(net_name=net)
+            if exposed:
+                t.solder_mask.expose_copper = True
+                t.solder_mask.solder_mask_margin = None if margin is None else _mm_to_nm(margin)
+        t.proto.id.value = f['uuid'] or ''
+        set_item_locked(t, bool(f['locked']))
+        out.append((t, dict(f, kind=kind, net=net or '')))
+    return out
+
+
 class FakeIpcBoard:
     """The kipy Board slice `kicad_ipc_adapter` uses, backed by `path`.
 
@@ -543,21 +578,23 @@ class FakeIpcBoard:
         the previous step wrote -- the property that made the SWIG harness able
         to run multi-step plans.
         """
-        from kicad_ipc_adapter import make_track, make_via
+        from kicad_ipc_adapter import make_via, set_item_locked
         self.pcb_data = parse_kicad_pcb(self.path)
         names = {n.name for n in self.pcb_data.nets.values() if n.name}
         self.net_map = _FakeNetMap(names)
         self._name_of = {nid: n.name for nid, n in self.pcb_data.nets.items()}
+        with open(self.path, 'r', encoding='utf-8') as f:
+            content = f.read()
 
-        # id(kipy item) -> the parsed dataclass it came from, so a removal
-        # (which the adapter expresses as "remove THIS item") can be turned
-        # back into something the text writer can strip.
+        # an item's id -> what the file holds of it, so a removal (KiCad's is
+        # by id) or an update can be turned back into something the text writer
+        # can strip or change: a via's parsed Via, a track's own fields
+        # (`_kipy_tracks`). An item the file gives no uuid has a made-up one.
         self._src = {}
         self._tracks, self._vias = [], []
-        for s in self.pcb_data.segments:
-            t = make_track(self.net_map, s.start_x, s.start_y, s.end_x, s.end_y,
-                           s.width, s.layer, net_name=self._name_of.get(s.net_id))
-            self._src[id(t)] = s
+        for t, fields in _kipy_tracks(content, self.net_map, self._name_of):
+            t.proto.id.value = t.proto.id.value or f'no uuid, track {len(self._tracks)}'
+            self._src[t.proto.id.value] = fields
             self._tracks.append(t)
         for v in self.pcb_data.vias:
             layers = v.layers or ['F.Cu', 'B.Cu']
@@ -566,8 +603,10 @@ class FakeIpcBoard:
             k = make_via(self.net_map, v.x, v.y, v.size, v.drill,
                          top_layer=layers[0], bottom_layer=layers[-1],
                          net_name=self._name_of.get(v.net_id),
-                         tenting_attrs=v.tenting_attrs)
-            self._src[id(k)] = v
+                         tenting_attrs=v.tenting_attrs, via_type=v.via_type)
+            k.proto.id.value = v.uuid or f'no uuid, via {len(self._vias)}'
+            set_item_locked(k, bool(v.locked))
+            self._src[k.proto.id.value] = v
             self._vias.append(k)
 
         self._footprints = [
@@ -600,8 +639,6 @@ class FakeIpcBoard:
         # id(item) -> (uuid, layer token, knockout) as read, so a flush writes
         # only what an update CHANGED.
         self._texts, self._text_src = [], {}
-        with open(self.path, 'r', encoding='utf-8') as f:
-            content = f.read()
         for s, e, tag in _text_blocks(content):
             got = _kipy_text_from_block(content[s:e], tag)
             if got is None:
@@ -616,11 +653,21 @@ class FakeIpcBoard:
 
     # -- reads -------------------------------------------------------------
 
+    # Every call hands out NEW objects, as kipy does: a change to one is
+    # nothing until it is sent, and two passes that each asked hold two.
+
     def get_tracks(self):
-        return list(self._tracks)
+        return [type(t)(proto=t.proto) for t in self._tracks]
 
     def get_vias(self):
-        return list(self._vias)
+        return [type(v)(proto=v.proto) for v in self._vias]
+
+    def _held(self, item):
+        """What the file holds of a kipy track, arc or via it was handed out
+        as (`_src`); None for any other item."""
+        proto = getattr(item, 'proto', None) if type(item).__name__ in (
+            'Track', 'ArcTrack', 'Via') else None
+        return self._src.get(proto.id.value) if proto is not None else None
 
     def get_nets(self):
         """The board's nets in a real server's order: KiCad 11 hands them
@@ -816,7 +863,7 @@ class FakeIpcBoard:
                     return nid
             return 0
 
-        segs, vias = [], []
+        segs, vias, bare = [], [], []
         for it in self._added:
             if type(it).__name__ in ('BoardText', 'BoardTextBox'):
                 # Not modelled (see the board-text note above): said, not
@@ -826,10 +873,17 @@ class FakeIpcBoard:
             if hasattr(it, 'start') and hasattr(it, 'end'):
                 sx, sy = _vec_xy_mm(it.start)
                 ex, ey = _vec_xy_mm(it.end)
-                segs.append({'start': (sx, sy), 'end': (ex, ey),
-                             'width': getattr(it, 'width', 0) / 1e6,
-                             'layer': layer_name_for(getattr(it, 'layer', None)),
-                             'net_id': _nid(_name(it))})
+                seg = {'start': (sx, sy), 'end': (ex, ey),
+                       'width': getattr(it, 'width', 0) / 1e6,
+                       'layer': layer_name_for(getattr(it, 'layer', None)),
+                       'net_id': _nid(_name(it))}
+                # (the plane writer has no word for a track's exposed copper)
+                mask = getattr(it, 'solder_mask', None)
+                if getattr(mask, 'expose_copper', False):
+                    m = mask.solder_mask_margin
+                    bare.append(dict(seg, mask_margin=None if m is None else m / 1e6))
+                else:
+                    segs.append(seg)
             elif hasattr(it, 'position'):
                 x, y = _vec_xy_mm(it.position)
                 # The type and span the plugin wrote (#1268): a blind or micro
@@ -848,10 +902,9 @@ class FakeIpcBoard:
         # Removals: map the kipy items back to the parsed objects the text
         # writer understands. Items the router ADDED in this same commit and
         # then removed never reached the file, so they just drop out.
-        rm_segs = [self._src[id(it)] for it in self._removed
-                   if id(it) in self._src and hasattr(self._src[id(it)], 'start_x')]
-        rm_vias = [self._src[id(it)] for it in self._removed
-                   if id(it) in self._src and hasattr(self._src[id(it)], 'x')]
+        rm_tracks = [f for f in map(self._held, self._removed) if isinstance(f, dict)]
+        rm_vias = [v for v in map(self._held, self._removed) if hasattr(v, 'x')]
+        self._flush_tracks(rm_tracks)
 
         # Zones. A kipy Zone carries none of the fields the text writer needs in
         # a shape we could read back reliably, so install() wraps make_zone and
@@ -892,7 +945,7 @@ class FakeIpcBoard:
                 min_thickness=zd['min_thickness_mm'],
                 direct_connect=not zd.get('thermal_relief', False),
                 priority=int(zd.get('priority', 0) or 0),
-                use_net_name=_k10,
+                use_net_name=_k10, holes=zd.get('holes') or (),
             ))
         # Zones the plugin REMOVED (a replaced pour, a78cc7d2), by uuid.
         rm_zone_uuids = {getattr(it, 'uuid', '') for it in self._removed
@@ -911,12 +964,23 @@ class FakeIpcBoard:
         try:
             ok = write_plane_output(
                 self.path, self.path, zone_sexpr, vias, segs,
-                net_id_to_name=self._name_of,
-                removed_segments=rm_segs or None)
+                net_id_to_name=self._name_of)
         finally:
             plane_io.move_copper_text_to_silkscreen = _real_text_mover
         if not ok:
             raise RuntimeError("FakeIpcBoard: write_plane_output failed")
+        if bare:
+            from kicad_writer import generate_segment_sexpr
+            with open(self.path, 'r', encoding='utf-8') as f:
+                content = f.read()
+            at = content.rfind(')')
+            content = content[:at] + '\n'.join(generate_segment_sexpr(
+                g['start'], g['end'], g['width'], g['layer'], g['net_id'],
+                net_name=self._name_of.get(g['net_id']) if _k10 else None,
+                mask_exposed=True, mask_margin=g['mask_margin'])
+                for g in bare) + '\n' + content[at:]
+            with open(self.path, 'w', encoding='utf-8') as f:
+                f.write(content)
 
         texts = [it for it in self._updated
                  if type(it).__name__ in ('BoardText', 'BoardTextBox')]
@@ -937,6 +1001,69 @@ class FakeIpcBoard:
 
         self._zone_sexprs = []
         self._reseed()
+
+    def _flush_tracks(self, removed):
+        """The removed tracks and arcs out of the file, and each updated one's
+        width, layer and net into its own block, which keeps everything else:
+        its uuid, and with it its group, its arc, its lock, its exposed copper.
+        Blocks are found by uuid, as KiCad finds its items; one without a uuid
+        by its own text. What is not there is REPORTED."""
+        from kicad_ipc_adapter import layer_name_for
+        from kicad_parser import _track_blocks, _track_from_tokens
+        from kicad_writer import _escape_net_name
+        import re
+        changed = []
+        for it in self._updated:
+            was = self._held(it)
+            if not isinstance(was, dict):
+                continue
+            net = (getattr(it.net, 'name', '') or '') if it.net is not None else ''
+            now = {'width': it.width / 1e6, 'layer': layer_name_for(it.layer), 'net': net}
+            changed.append((was, {k: v for k, v in now.items()
+                                  if (abs(v - was[k]) > 5e-7 if k == 'width' else v != was[k])}))
+        if not removed and not changed:
+            return
+        with open(self.path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        ids = {n: i for i, n in self._name_of.items() if n}
+
+        def key(f):
+            return f['uuid'] or (f['kind'], f['start'], f['end'], f['width'], f['layer'], f['net_id'])
+        gone, new = {}, {}
+        for f in removed:
+            gone[key(f)] = gone.get(key(f), 0) + 1
+        for f, what in changed:
+            if what:
+                new[key(f)] = what
+        out, pos = [], 0
+        for kind, at, block in _track_blocks(content)[0]:
+            f, _why = _track_from_tokens(kind, block, ids)
+            if f is None:
+                continue
+            k, end = key(dict(f, kind=kind)), at + len(block)
+            if gone.get(k):
+                gone[k] -= 1
+                out.append(content[pos:at].rstrip(' \t'))
+                pos = end + (content[end:end + 1] == '\n')
+            elif k in new:
+                for field, v in new.pop(k).items():
+                    if field == 'width':
+                        block = re.sub(r'\(width\s+[^()]*\)', f'(width {v:g})', block, count=1)
+                    elif field == 'layer':
+                        block = re.sub(r'\((layers?\s+)"[^"]*"', rf'(\1"{v}"', block, count=1)
+                    else:
+                        named = re.search(r'\(net\s+"', block)
+                        block = re.sub(r'\(net\s+(?:"(?:[^"\\]|\\.)*"|\d+)\)', lambda _m: (
+                            f'(net "{_escape_net_name(v)}")' if named else f'(net {ids.get(v, 0)})'), block, count=1)
+                out += [content[pos:at], block]
+                pos = end
+        left = sum(gone.values()) + len(new)
+        if left:
+            print(f"  FakeIpcBoard: {left} track(s) the adapter removed or "
+                  f"changed could not be matched in the file; the file keeps "
+                  f"them as they were")
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(''.join(out) + content[pos:])
 
     def _flush_text_updates(self, items):
         """Write the layer (and a BoardText's knockout) of each updated board
@@ -1124,6 +1251,7 @@ def install(board_path):
             'min_thickness_mm': min_thickness_mm,
             'priority': kw.get('priority', 0),
             'thermal_relief': kw.get('thermal_relief', False),
+            'holes': [list(h) for h in kw.get('holes') or ()],
         }
         return z
 

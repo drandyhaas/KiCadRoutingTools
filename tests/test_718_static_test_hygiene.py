@@ -117,6 +117,11 @@ _ROOT_JOIN_ARGV_OK = {
         'relative path rather than a bare basename. `run_utils.tool()` is the '
         'wrong resolver here: these are TEST files rather than shipped CLIs, '
         'and it looks only in the four tool directories #522 created.',
+    'release/check_docs.py':
+        'its `tool` values are paths of krt_registry and of `git ls-files` '
+        '("py_router/route.py"), read afresh in each run, so the join is over '
+        'a relative path of a file that is there and not a bare basename; a '
+        'child that ends before it reports its parser is a finding (`parser`).',
 }
 
 

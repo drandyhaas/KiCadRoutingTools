@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the search's count of a net's pads)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BOARD = os.path.join(ROOT, "kicad_files", "glasgow_revC.kicad_pcb")
 CLEARANCE = "0.1"

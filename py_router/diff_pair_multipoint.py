@@ -35,9 +35,10 @@ from diff_pair_routing import (
     _route_direct_coupled_middle
 )
 from layer_swap_fallback import add_own_stubs_as_obstacles_for_diff_pair, rank_fallback_layers
-from stub_layer_switching import apply_bare_pad_target_via
+from stub_layer_switching import apply_bare_pad_target_via, bare_pad_stubs_refusal
 from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
 from polarity_swap import apply_polarity_swap, undo_polarity_swap
+from ways_on import leave_ways_on
 from routing_context import (build_diff_pair_obstacles, build_diff_pair_leg_obstacles,
                              hybrid_leg_maps)
 
@@ -498,9 +499,13 @@ def _relocate_blocked_terminals(state, pair: DiffPairNet, terminals, obstacles, 
     # for via-via / via-pad violations. Validate the fan vias with the same
     # clearance check as check_drc; if they don't fit, abort the relocation (the
     # pair then falls through to single-ended, the right treatment for a dense
-    # connector fan-out). Issue #165.
-    if fans and not _fans_fit(pcb_data, fans, relocated_pads, config):
-        print(f"    Relocation to {target_layer} would collide (dense pads) - "
+    # connector fan-out). Issue #165. The stubs are asked for the same reason:
+    # laid by geometry, no search has asked what they run across. (A terminal's
+    # two fans stand together, P's and N's.)
+    if fans and (not _fans_fit(pcb_data, fans, relocated_pads, config)
+                 or any(bare_pad_stubs_refusal(stub_p, stub_n, via_p, via_n, pcb_data, config)
+                        for (via_p, stub_p), (via_n, stub_n) in zip(fans[::2], fans[1::2]))):
+        print(f"    Relocation to {target_layer} would collide - "
               f"skipping (pair falls through to single-ended)")
         _cleanup_fans(pcb_data, fans)
         return list(terminals), []
@@ -636,6 +641,13 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
     leg). Returns up to max_candidates orderings, best first - legs are routed
     sequentially with side constraints, so if one ordering fails the next may
     still succeed (a reversed chain constrains different ends).
+
+    A chain and its reverse are as long as each other, but not to the last bit
+    of a sum taken the other way round, and that bit is the interpreter's own:
+    sum() compensates since Python 3.12, and KiCad brings an older one. Which
+    end a chain was started from, and so its copper, differed between the
+    command line and the plugin. Lengths are compared to a nanometre, and
+    between equals the terminals' own order decides.
     """
     n = len(terminals)
     if n <= 2:
@@ -650,6 +662,7 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
         perps.append((-ay / length, ax / length) if length > 1e-6 else (0.0, 0.0))
 
     WRAP_PENALTY = 25.0  # mm-equivalent cost for a forced wrap-around leg
+    NM = 6               # decimals (mm)
 
     def chain_score(order):
         score = sum(math.hypot(centers[a][0] - centers[b][0],
@@ -661,11 +674,11 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
             cx, cy = centers[i]
             prev_c = centers[order[k - 1]]
             next_c = centers[order[k + 1]]
-            s_prev = px * (prev_c[0] - cx) + py * (prev_c[1] - cy)
-            s_next = px * (next_c[0] - cx) + py * (next_c[1] - cy)
+            s_prev = round(px * (prev_c[0] - cx) + py * (prev_c[1] - cy), NM)
+            s_next = round(px * (next_c[0] - cx) + py * (next_c[1] - cy), NM)
             if s_prev * s_next > 0:
                 score += WRAP_PENALTY
-        return score
+        return round(score, NM)
 
     if n <= 7:
         orders = sorted(permutations(range(n)), key=chain_score)
@@ -677,12 +690,12 @@ def candidate_terminal_chains(terminals: List[Tuple[Pad, Pad]],
             left = set(range(n)) - {start}
             while left:
                 last = order[-1]
-                nxt = min(left, key=lambda j: math.hypot(
-                    centers[last][0] - centers[j][0], centers[last][1] - centers[j][1]))
+                nxt = min(sorted(left), key=lambda j: round(math.hypot(
+                    centers[last][0] - centers[j][0], centers[last][1] - centers[j][1]), NM))
                 order.append(nxt)
                 left.remove(nxt)
             orders.append(tuple(order))
-        orders = sorted(set(orders), key=chain_score)
+        orders = sorted(sorted(set(orders)), key=chain_score)
 
     return [[terminals[i] for i in order] for order in orders[:max_candidates]]
 
@@ -1189,41 +1202,48 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                 exclude_cells=corridor_cells, exempt_capsules=capsules,
                 exempt_pads=leg_pad_ids)
 
-        obstacles, unrouted_stubs = build_diff_pair_obstacles(
-            state.diff_pair_base_obstacles, pcb_data, config,
-            state.routed_net_ids, state.remaining_net_ids,
-            state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
-            state.gnd_net_id, state.track_proximity_cache, state.layer_map,
-            state.diff_pair_extra_clearance,
-            add_own_stubs_func=leg_own_obstacles,
-            net_obstacles_cache=state.net_obstacles_cache,
-            ripped_route_layer_costs=state.ripped_route_layer_costs,
-            ripped_route_via_positions=state.ripped_route_via_positions)
+        def leg_map():
+            return build_diff_pair_obstacles(
+                state.diff_pair_base_obstacles, pcb_data, config,
+                state.routed_net_ids, state.remaining_net_ids,
+                state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
+                state.gnd_net_id, state.track_proximity_cache, state.layer_map,
+                state.diff_pair_extra_clearance,
+                add_own_stubs_func=leg_own_obstacles,
+                net_obstacles_cache=state.net_obstacles_cache,
+                ripped_route_layer_costs=state.ripped_route_layer_costs,
+                ripped_route_via_positions=state.ripped_route_via_positions)
 
-        result = route_diff_pair_with_obstacles(
-            pcb_data, pair, config, obstacles, state.base_obstacles,
-            unrouted_stubs, endpoints=endpoints,
-            forced_source_dir=forced_dir_next,
-            swap_allowed_ends=swap_ends)
+        def lay_leg():
+            """(the leg's coupled route on a map built now, why it is none, that map)"""
+            obstacles, unrouted_stubs = leg_map()
+            result = route_diff_pair_with_obstacles(
+                pcb_data, pair, config, obstacles, state.base_obstacles,
+                unrouted_stubs, endpoints=endpoints,
+                forced_source_dir=forced_dir_next,
+                swap_allowed_ends=swap_ends)
 
-        failed_reason = None
-        if not result or result.get('failed') or result.get('probe_blocked'):
-            failed_reason = "could not route"
-        elif _pn_tracks_cross(result.get('new_segments', []), pair.p_net_id, pair.n_net_id):
-            # Wrapping legs can fold back on themselves - never commit a crossing leg
-            failed_reason = "crosses itself"
-        elif _crosses_committed_legs(result.get('new_segments', []), committed_segments):
-            # A wrap-around leg can cross an earlier leg's tracks inside the
-            # shared terminal's corridor exemption (issue #56)
-            failed_reason = "crosses an earlier leg"
-        elif _pn_self_overlaps(result.get('new_segments', []), pair.p_net_id,
-                               pair.n_net_id, config, pcb_data):
-            # The leg's P/N pinch below clearance -- against its own connectors or
-            # the partner's carried-through fanout stub (#215); no hybrid fallback
-            # here, so reject and let it go single-ended
-            failed_reason = "P/N graze below clearance"
-        elif result.get('target_base_dir') is None:
-            failed_reason = "missing target direction"
+            failed_reason = None
+            if not result or result.get('failed') or result.get('probe_blocked'):
+                failed_reason = "could not route"
+            elif _pn_tracks_cross(result.get('new_segments', []), pair.p_net_id, pair.n_net_id):
+                # Wrapping legs can fold back on themselves - never commit a crossing leg
+                failed_reason = "crosses itself"
+            elif _crosses_committed_legs(result.get('new_segments', []), committed_segments):
+                # A wrap-around leg can cross an earlier leg's tracks inside the
+                # shared terminal's corridor exemption (issue #56)
+                failed_reason = "crosses an earlier leg"
+            elif _pn_self_overlaps(result.get('new_segments', []), pair.p_net_id,
+                                   pair.n_net_id, config, pcb_data):
+                # The leg's P/N pinch below clearance -- against its own connectors or
+                # the partner's carried-through fanout stub (#215); no hybrid fallback
+                # here, so reject and let it go single-ended
+                failed_reason = "P/N graze below clearance"
+            elif result.get('target_base_dir') is None:
+                failed_reason = "missing target direction"
+            return result, failed_reason, obstacles
+
+        result, failed_reason, obstacles = lay_leg()
 
         if failed_reason:
             # Before giving up, route THIS leg as a 2-terminal HYBRID: a clean
@@ -1232,11 +1252,6 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             # can't launch a *coupled* pair from the pads (CK1's DDR3-bank escape),
             # but each net escapes individually and couples once clear; the coupled
             # middle shortens until reachable and the legs single-end the rest.
-            leg_obstacles, leg_fallback = hybrid_leg_maps(
-                state.base_obstacles, pcb_data, config,
-                state.routed_net_ids, state.remaining_net_ids,
-                state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
-                state.gnd_net_id, state.track_proximity_cache, state.layer_map)
             hyb_eps = (_terminal_stub_endpoint(pcb_data, term_a, config) or endpoints[0],
                        _terminal_stub_endpoint(pcb_data, term_b, config) or endpoints[1])
             # Only THIS leg's two terminals (term_a/term_b are (P pad, N pad)) must
@@ -1244,13 +1259,26 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
             # the hybrid's connectivity gate must not demand the whole net (#250).
             _leg_pads = {pair.p_net_id: [term_a[0], term_b[0]],
                          pair.n_net_id: [term_a[1], term_b[1]]}
-            hyb = _route_direct_coupled_middle(
-                pcb_data, pair, config, obstacles, config.layers,
-                leg_obstacles=leg_obstacles, endpoints=hyb_eps, terminal_pads=_leg_pads,
-                leg_fallback=leg_fallback, defer_via_landing=True)
-            if (hyb is not None and not hyb.get('failed') and
-                    not _pn_tracks_cross(hyb.get('new_segments', []), pair.p_net_id, pair.n_net_id) and
-                    not _crosses_committed_legs(hyb.get('new_segments', []), committed_segments)):
+
+            def hybrid_leg(obstacles):
+                """the leg as a hybrid on leg maps built now, or None"""
+                leg_obstacles, leg_fallback = hybrid_leg_maps(
+                    state.base_obstacles, pcb_data, config,
+                    state.routed_net_ids, state.remaining_net_ids,
+                    state.all_unrouted_net_ids, pair.p_net_id, pair.n_net_id,
+                    state.gnd_net_id, state.track_proximity_cache, state.layer_map)
+                hyb = _route_direct_coupled_middle(
+                    pcb_data, pair, config, obstacles, config.layers,
+                    leg_obstacles=leg_obstacles, endpoints=hyb_eps, terminal_pads=_leg_pads,
+                    leg_fallback=leg_fallback, defer_via_landing=True)
+                if (hyb is not None and not hyb.get('failed') and
+                        not _pn_tracks_cross(hyb.get('new_segments', []), pair.p_net_id, pair.n_net_id) and
+                        not _crosses_committed_legs(hyb.get('new_segments', []), committed_segments)):
+                    return hyb
+                return None
+            hyb = hybrid_leg(obstacles)
+            if hyb is not None:
+                hyb = leave_ways_on(state, pair, config, hyb, lambda: hybrid_leg(leg_map()[0]))
                 print(f"  Leg {i + 1} via hybrid (coupled middle + single-ended escapes)")
                 hyb['_leg_terms'] = (term_a, term_b)  # #444 chain seam re-ask
                 add_route_to_pcb_data(pcb_data, hyb, debug_lines=config.debug_lines)
@@ -1262,6 +1290,10 @@ def _route_chain_attempt(state, pair: DiffPairNet, pair_name: str,
                   f"ripping {len(leg_results)} committed leg(s)")
             rip_attempt()
             return None, []
+
+        # (a leg that takes the last way on of a net still to be routed: ways_on)
+        result = leave_ways_on(state, pair, config, result,
+                               lambda: next(r if why is None else None for r, why, _map in (lay_leg(),)))
 
         # Apply a polarity pad swap decided by this leg BEFORE committing the
         # route: the appendix cleanup must see the swapped pad nets

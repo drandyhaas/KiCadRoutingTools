@@ -173,8 +173,10 @@ python3 tests/stress/ab_replay_grade.py --compare ab/old/summary.json ab/new/sum
 The two waves must be sequential (they share the live repo's git state), but the
 boards within a wave run in parallel (`--jobs`, default 4). To leave the working
 tree alone, check the other side out in a git worktree and point the wave at it
-with `--extra-remap /repo/:/repo/.claude/worktrees/<wt>/` (manifests bake tool
-paths absolutely).
+with `--extra-remap /repo/:/repo/.claude/worktrees/<wt>/`: then both sides are
+graded by the checkout you start the waves from. (Without it a replay runs, and
+is graded by, the tools of the checkout it is started from, whatever path the
+manifest recorded.)
 
 **Provenance — every output dir records its checkout.** Each wave dir gets a
 `git_version.txt` (+ `git_version.json`) naming the exact commit that produced it
@@ -234,6 +236,8 @@ identical.
 `drc_real` / `nets_incomplete` / `kicad_connection_width` / `diff_pairs_coupled`,
 ranks per-board regressions, and flags broken chains separately (a release blocker
 that can never appear as a DRC delta).
+A row's `drc_real` counts clearances, shorts and copper where the board allows none
+(`drc_keepout`), minus the input's; every kind it does not count is in `left_out`.
 
 **`diff_pairs_coupled` is a TRUNK measure, not a pad-connectivity one** (#602).
 A pair whose coupled trunk routed but whose terminals were peeled to the
@@ -249,7 +253,7 @@ finished coupled route the audit contradicted (`outcome: "incomplete"`).
 Both are documented in depth in `RUNBOOK.md` → "Multi-set waves & release
 sign-off", including the run-for-hours checklist: detach with `nohup`, wrap in
 `caffeinate -s`, attach a monitor that greps failures as well as progress, freeze
-the working tree for the whole wave (manifests bake tool paths absolutely), and
+the working tree for the whole wave (each replay runs the tools as they stand in it at that moment), and
 **re-grade baselines rather than diffing stored numbers** — graders here drift
 within days.
 

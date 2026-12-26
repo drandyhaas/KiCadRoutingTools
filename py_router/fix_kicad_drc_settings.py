@@ -462,6 +462,16 @@ def project_edge_clearance(proj: dict):
     return ec if ec else None
 
 
+def read_project_mask_clearance(pcb_path: str) -> float:
+    """The project's own solder_mask_to_copper_clearance (mm): what KiCad's solder_mask_bridge check keeps between a mask
+    opening and other nets' copper. 0 where the project declares none"""
+    try:
+        with open(find_project(pcb_path), 'r', encoding='utf-8') as f:
+            return float(json.load(f)['board']['design_settings']['rules']['solder_mask_to_copper_clearance'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
 def read_project_edge_clearance(pcb_path: str):
     """min_copper_edge_clearance from a board's sibling .kicad_pro, or 0.0
     (missing project / unset value). Convenience wrapper used by the routing
@@ -2914,7 +2924,9 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
     skipped: KiCad reports such a pair once, as a copper clearance violation
     (or a short), and not again as a hole one -- the census found exactly one
     such pair, a P via overlapping its own N track, which KiCad's
-    hole_clearance grade did not list.
+    hole_clearance grade did not list. A pad whose own clearance override is
+    smaller is held to that: copper beyond it is no copper violation, and
+    KiCad reports the hole.
 
     A pair one of whose items is a via typed micro (#1842) -- its hole or
     its copper -- is left out unless ``micro_pairs``: the board's micro vias
@@ -2942,6 +2954,11 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
 
     def is_micro(v):
         return v is not None and getattr(v, 'via_type', None) == 'micro'
+
+    def pad_clearance(p):
+        """the copper clearance KiCad holds a pad to, at the most `clearance`"""
+        own = getattr(p, 'local_clearance', 0.0) or 0.0
+        return min(clearance, own) if own > 0 else clearance
 
     def cells(x0, y0, x1, y1):
         for i in range(int(math.floor(x0 / CELL)), int(math.floor(x1 / CELL)) + 1):
@@ -3012,7 +3029,7 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
             if h[6] is not None and d - w - h[6].size / 2.0 < clearance - 1e-6:
                 continue      # a copper violation, not a hole one
             if h[7] is not None and segment_pad_gap(
-                    s.start_x, s.start_y, s.end_x, s.end_y, h[7]) - w < clearance - 1e-6:
+                    s.start_x, s.start_y, s.end_x, s.end_y, h[7]) - w < pad_clearance(h[7]) - 1e-6:
                 continue
             note(d - w - h[4], is_micro(h[6]))
 
@@ -3073,7 +3090,7 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
             if h[6] is not None and d - r_cu - h[6].size / 2.0 < clearance - 1e-6:
                 continue
             if h[7] is not None and point_to_pad_distance(v.x, v.y, h[7]) - r_cu \
-                    < clearance - 1e-6:
+                    < pad_clearance(h[7]) - 1e-6:
                 continue
             note(d - r_cu - h[4], vm or is_micro(h[6]))
         if r_hole <= 0:
@@ -3099,7 +3116,7 @@ def step_copper_to_hole(pcb, segments, vias, limit, clearance=0.0, micro_pairs=F
                     via_on_layer(v, l) for l in pad_copper_layers(p, copper)):
                 continue
             d = point_to_pad_distance(v.x, v.y, p)
-            if d - r_cu >= clearance - 1e-6:
+            if d - r_cu >= pad_clearance(p) - 1e-6:
                 note(d - r_hole, vm)
         # Its drill against a footprint's own copper, which has no net, so
         # KiCad grades the hole against it for every net. A net tie's bridge

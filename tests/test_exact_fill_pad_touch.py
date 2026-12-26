@@ -7,6 +7,14 @@ reached the fill islands round its neighbours: its own island, cut off by
 the tracks between the fingers, read as joined, check_connected called the
 net connected, and the oracle asked no link for a pad KiCad grades open.
 
+A pad on its own via is one cluster with it on a net that has no track either:
+the vias' labels were given after the pads had asked for them, so every such
+pad read as apart from its via and the fill round it.
+
+And a pad joins every component that touches it: a through pad with a track on
+each of two layers was joined to the first one in the list, so the net read as
+two clusters, and as other ones when the tracks came in another order.
+
 Pure: a SimpleNamespace board, no pcbnew.
 """
 import os
@@ -37,8 +45,8 @@ def box(x0, y0, x1, y1):
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
 
-def clusters_of(pads, islands):
-    pcb = SimpleNamespace(segments=[], vias=[], pads_by_net={1: pads}, nets={1: SimpleNamespace(name='GND')},
+def clusters_of(pads, islands, vias=(), segs=()):
+    pcb = SimpleNamespace(segments=list(segs), vias=list(vias), pads_by_net={1: pads}, nets={1: SimpleNamespace(name='GND')},
                           zones=[], footprints={}, board_info=SimpleNamespace(copper_layers=['F.Cu', 'B.Cu']))
     return exact_clusters(pcb, 1, islands)
 
@@ -63,6 +71,20 @@ def main():
     cl = clusters_of([sq], [('F.Cu', box(-1.0, -3.0, 1.0, -0.40))])
     joined = any(0 in c['islands'] and any(p is sq for p in c['pads']) for c in cl)
     check('an island 0.03 mm off a pad (within the 0.06 mm tolerance) is joined', joined)
+    via = SimpleNamespace(x=0.0, y=0.0, size=0.6, drill=0.3, layers=['F.Cu', 'B.Cu'], net_id=1, via_type='through')
+    cl = clusters_of([sq], [('B.Cu', box(-3.0, -3.0, 3.0, 3.0))], [via])
+    check('a pad, the via in it and the fill round the via are one cluster on a net without a track', len(cl) == 1,
+          f'{len(cl)} cluster(s)')
+    def track(x, y, layer):
+        return SimpleNamespace(start_x=0.0, start_y=0.0, end_x=x, end_y=y, width=0.2, layer=layer, net_id=1)
+    hole = pad(0.0, 0.0, 1.6, 1.6)
+    hole.drill, hole.pad_type, hole.layers = 0.8, 'thru_hole', ['*.Cu']
+    two = [track(3.0, 0.0, 'F.Cu'), track(0.0, 3.0, 'B.Cu')]
+    got = [clusters_of([hole], [], segs=t) for t in (two, two[::-1])]
+    check('a through pad joins the tracks on both its layers, in whatever order they come', [len(c) for c in got] == [1, 1],
+          f'{[len(c) for c in got]} cluster(s)')
+    hole.pad_type = 'np_thru_hole'
+    check('an unplated hole does not', len(clusters_of([hole], [], segs=two)) == 2)
     if FAILED:
         print(f'{len(FAILED)} FAILED: ' + '; '.join(FAILED))
         sys.exit(1)

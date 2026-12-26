@@ -152,14 +152,14 @@ ROWS = [
     # not for one commit, and a plan following the prompt deletes the only
     # finalized board.
     ('final-board-resplit', 'rt',
-     "> The final routed board is: board_step2.kicad_pcb (or board_step4b.kicad_pcb if GND vias ran)",
-     "> The final routed board is: board_step2.kicad_pcb (or board_step4.kicad_pcb if GND vias ran)",
+     "> The final routed board is: board_finished.kicad_pcb",
+     "> The final routed board is: board_step4b.kicad_pcb",
      (T_941,), KILLED),
 
     # ...and a board offered as final must be one a command actually writes.
     ('final-board-unwritten', 'rt',
-     "The final board is `board_step2.kicad_pcb` (or `board_step4b.kicad_pcb` when",
-     "The final board is `board_step9z.kicad_pcb` (or `board_step4b.kicad_pcb` when",
+     "The final board is `board_finished.kicad_pcb`, which the chain's last command",
+     "The final board is `board_step9z.kicad_pcb`, which the chain's last command",
      (T_941,), KILLED),
 
     # ---- #941: one definition per term ------------------------------------

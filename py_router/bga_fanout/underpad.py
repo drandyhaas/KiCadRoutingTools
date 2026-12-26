@@ -25,7 +25,7 @@ the board's real pads, vias and copper.
 
 The JOINT escape (`joint=True`, generate_bga_fanout(escape_method=
 'jointescape')) lays a plan made for the whole array at once
-(awx/joint_escape.py): one move for every ball -- a bus's balls and the array's
+(nothing in the repository makes one at present): one move for every ball -- a bus's balls and the array's
 other signal and power balls. A ball-by-ball fanout lays each escape the
 cheapest way for that ball and cannot know which other balls still need a way
 out. The joint escape runs on this same grid, exact checks and via rules, and
@@ -49,7 +49,9 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from typing import Dict, List, Optional, Set, Tuple
 
+import eight_ways
 from kicad_parser import Footprint, PCBData
+from mask_openings import pad_asks
 from bga_fanout.types import BGAGrid
 from bga_fanout.geometry import clamp_via_to_pad, endpoint_on_pad
 from bga_fanout.geometry import pad_reach as _pad_reach
@@ -251,6 +253,24 @@ class _Occ:
 
     def xy(self, ix, iy):
         return (self.x0 + ix * self.res, self.y0 + iy * self.res)
+
+    def cells_along(self, p, q):
+        """The cells to ask about for a straight run p->q. From node to node in
+        one of the eight directions, the nodes it runs through: sampled between
+        them, where `cell` takes the lower node of both axes, a diagonal that
+        falls on one axis and rises on the other read the diagonal beside it,
+        and stood 0.7 of a cell nearer a pad than its answer. Else a sample
+        every half cell."""
+        (x0, y0), (x1, y1) = p, q
+        a, b, c, d = ((x0 - self.x0) / self.res, (y0 - self.y0) / self.res,
+                      (x1 - self.x0) / self.res, (y1 - self.y0) / self.res)
+        n = int(max(abs(x1 - x0), abs(y1 - y0)) / (self.res * 0.5)) + 1
+        nodes = [round(v) for v in (a, b, c, d)]
+        i, j = nodes[2] - nodes[0], nodes[3] - nodes[1]
+        if all(abs(v - w) < 1e-6 for v, w in zip((a, b, c, d), nodes)) and (not i or not j or abs(i) == abs(j)):
+            k = max(abs(i), abs(j), 1)
+            return [(nodes[0] + i * t // k, nodes[1] + j * t // k) for t in range(k + 1)]
+        return [self.cell(x0 + (x1 - x0) * t / n, y0 + (y1 - y0) * t / n) for t in range(n + 1)]
 
     def inside(self, ix, iy):
         return 0 <= ix < self.nx and 0 <= iy < self.ny
@@ -772,13 +792,9 @@ class _Occ:
     def seg_soft_hits(self, li, p, q, net_id, exempt=None):
         """Number of sampled cells on the centerline p->q that lie in a
         foreign-net soft keep-out on layer li (0 = the run leaves every
-        movable passive's pad fully clear). Same sampling as seg_clear."""
-        (x0, y0), (x1, y1) = p, q
-        n = int(max(abs(x1 - x0), abs(y1 - y0)) / (self.res * 0.5)) + 1
+        movable passive's pad fully clear). The cells seg_clear asks."""
         hits = 0
-        for i in range(n + 1):
-            t = i / n
-            ix, iy = self.cell(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+        for ix, iy in self.cells_along(p, q):
             if not self.inside(ix, iy):
                 continue
             if exempt is not None and (ix, iy) in exempt:
@@ -795,14 +811,9 @@ class _Occ:
         the track edge clears the obstacle edge - same contract astar relies on).
         Cells in `exempt` (a set of (ix, iy), e.g. the ball's own home keepout)
         are ignored, but never an owned stamp (`owned_foreign`, read for
-        `net_id`). Samples finely so no blocked cell between endpoints is
-        missed.
+        `net_id`). Asks every cell along the run (`cells_along`).
         """
-        (x0, y0), (x1, y1) = p, q
-        n = int(max(abs(x1 - x0), abs(y1 - y0)) / (self.res * 0.5)) + 1
-        for i in range(n + 1):
-            t = i / n
-            ix, iy = self.cell(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+        for ix, iy in self.cells_along(p, q):
             if not self.inside(ix, iy):
                 continue
             if self.owned is not None and self.owned_foreign(li, ix, iy, net_id):
@@ -830,6 +841,38 @@ def _segments_from_cells(occ, cells):
         pdir = nd
     out.append(pts[-1])
     return out
+
+
+def _started_at(centre, pts):
+    """`pts`, a run as the search laid it on its lattice, started at `centre`
+    (its ball's or its via's), which stands up to a cell off that lattice. The
+    hair is taken first, under the ball or the via, and the run goes on the line
+    the search found clear instead of aslant beside it."""
+    if len(pts) < 2:
+        return pts
+    turn = min(eight_ways.turn_of(centre, pts[1]), key=lambda q: math.dist(centre, q))
+    return [centre] + [turn] * (turn != tuple(pts[1])) + pts[1:]
+
+
+def _fewer_turns(pts, clear):
+    """`pts`, a run as the search found it, with fewer turns and no longer. Round
+    a ball the search climbs in stairs, one cell on and one aside, as good to it
+    as one diagonal: two pieces that run alike with one between them become one
+    piece, the one between them before or after it, wherever `clear(a, b)` says
+    both do."""
+    k = 1
+    while k < len(pts) - 2:
+        a, b, c, d = pts[k - 1:k + 3]
+        (ux, uy), (vx, vy) = (b[0] - a[0], b[1] - a[1]), (d[0] - c[0], d[1] - c[1])
+        if abs(ux * vy - uy * vx) < 1e-9 and ux * vx + uy * vy > 0:
+            turn = next((q for q in ((b[0] + vx, b[1] + vy), (c[0] - ux, c[1] - uy))
+                         if clear(a, q) and clear(q, d)), None)
+            if turn is not None:
+                pts = eight_ways.corners(pts[:k] + [turn] + pts[k + 2:])
+                k = max(1, k - 3)       # (the pieces before it have a new one beside them)
+                continue
+        k += 1
+    return pts
 
 
 def segment_reaches_window(seg, bounds, reach):
@@ -1274,8 +1317,9 @@ def generate_underpad_escape(footprint: Footprint,
     # run 0.1) shipped escape stubs 5-7 um inside its balls' 0.12, which
     # KiCad flags. Raise-only, as qfn_fanout prices it: an override BELOW the
     # run clearance leaves the run clearance in force.
+    # (And the opening of its mask, where that reaches further.)
     def _ovr_extra(p):
-        lc = getattr(p, 'local_clearance', 0.0) or 0.0
+        lc = pad_asks(p)
         return lc - clearance if lc > clearance else 0.0
 
     own_extra = max((_ovr_extra(p) for p in footprint.pads), default=0.0)
@@ -2339,57 +2383,62 @@ def generate_underpad_escape(footprint: Footprint,
                 out.append(db_path.get(id(p)) or [(p.global_x, p.global_y), s])
         return out
 
-    def snap_exit_end(pts, li, exempt=None, net_id_for_snap=0):
-        """Move an escape's outer free end onto the routing grid (issue #302).
+    def _clear_on(li, exempt, net_id):
+        """clear(a, b): may a run go straight from a to b on layer li? The same
+        clearance contract as every A* move: the occupancy grid is inflated by
+        obstacle half-size + track/2 + clearance. Movable-cap soft keep-outs
+        (#278) are refused too: moving a run must not create a new graze for
+        cap-opt to clean up."""
+        return lambda a, b: (occ.seg_clear(li, a, b, exempt=exempt, net_id=net_id)
+                             and not (occ.has_soft
+                                      and occ.seg_soft_hits(li, a, b, net_id, exempt=exempt)))
+
+    def _run_points(cells, clear):
+        """A run's points, with as few turns as clear. A planned escape (`joint`)
+        keeps the plan's: the lanes still to be laid beside it count on them."""
+        pts = _segments_from_cells(occ, cells)
+        return pts if joint else _fewer_turns(pts, clear)
+
+    def snap_exit_end(pts, clear):
+        """End an escape on the routing grid (issue #302).
 
         The occupancy lattice has an arbitrary origin, so A* exit points land
         off the router's --grid-step grid; the channel engine snaps its stub
         ends (#149) but the under-pad engine never did -- and since 'auto'
         fallback (#288) its results appear on boards that never asked for
-        underpad. Round the final vertex to the grid: OUTWARD on the dominant
-        travel axis (the free end must stay past the boundary), nearest on the
-        other. The re-aimed final segment is clearance-checked; on a conflict
+        underpad. The end is a grid point OUTWARD on the dominant travel axis
+        (the free end must stay past the boundary), nearest on the other: the
+        last run goes on in its own line, and what is left between that line and
+        the point is one short piece turned 45 degrees. So the copper stays in
+        the corridor the search found, often exactly one lattice cell wide, up
+        to the last grid step. The next line out and the next one aside are
+        tried where the first point is shut; where none clears (`clear(a, b)`),
         the original off-grid end is kept (route.py still copes, just slower).
         """
         if grid_step <= 0 or len(pts) < 2:
             return
-        (ax, ay), (bx, by) = pts[-2], pts[-1]
-        dx, dy = bx - ax, by - ay
-
-        def snap_out(v, d):
-            k = v / grid_step
-            if d > 1e-9:
-                k = math.ceil(k - 1e-9)
-            elif d < -1e-9:
-                k = math.floor(k + 1e-9)
-            else:
-                k = round(k)
-            return k * grid_step
-
-        if abs(dx) >= abs(dy):
-            gx, gy = snap_out(bx, dx), snap_out(by, 0.0)
-        else:
-            gx, gy = snap_out(bx, 0.0), snap_out(by, dy)
-        if abs(gx - bx) < 1e-9 and abs(gy - by) < 1e-9:
+        a, b = pts[-2], pts[-1]
+        d = [0 if abs(v - u) < 1e-9 else math.copysign(1.0, v - u) for u, v in zip(a, b)]
+        axis = 0 if abs(b[0] - a[0]) >= abs(b[1] - a[1]) else 1
+        if not d[axis]:
             return
-        # Append a short jog from the found end to the grid point rather than
-        # re-aiming the whole final segment: the corridor behind the end is
-        # often exactly one lattice cell wide (neighbouring escapes block the
-        # rest), so a lateral re-aim rarely clears -- but the sub-grid-step
-        # jog lives just past the boundary where only the fanned-out exits
-        # run, comfortably spaced.
-        def _ok(p, q):
-            # same clearance contract as every A* move: the occupancy grid is
-            # inflated by obstacle half-size + track/2 + clearance. Also refuse
-            # movable-cap soft keep-outs (#278) -- a jog must not create a new
-            # graze for cap-opt to clean up.
-            return (occ.seg_clear(li, p, q, exempt=exempt, net_id=net_id_for_snap) and
-                    not (occ.has_soft and occ.seg_soft_hits(li, p, q, net_id_for_snap,
-                                                            exempt=exempt)))
-        if _ok((bx, by), (gx, gy)):
-            pts.append((gx, gy))
-        elif _ok((ax, ay), (gx, gy)):
-            pts[-1] = (gx, gy)
+
+        out = math.ceil(b[axis] * d[axis] / grid_step - 1e-9) * d[axis]
+        near = round(b[1 - axis] / grid_step)
+        aside = near + (1 if b[1 - axis] > near * grid_step else -1)
+        for on, by in ((out, near), (out, aside), (out + d[axis], near), (out + d[axis], aside)):
+            g = (on * grid_step, by * grid_step) if axis == 0 else (by * grid_step, on * grid_step)
+            if math.dist(b, g) < 1e-9:
+                return
+            # how far along the last run the turn to g stands
+            m = ((g[axis] - a[axis]) * d[axis] - abs(g[1 - axis] - a[1 - axis]) if 0 in d else
+                 min((g[0] - a[0]) * d[0], (g[1] - a[1]) * d[1]))
+            if m < 1e-9:
+                continue
+            turn = (a[0] + m * d[0], a[1] + m * d[1])
+            if (m <= abs(b[axis] - a[axis]) or clear(b, turn)) and clear(turn, g):
+                pts[-1:] = [g] if math.dist(turn, g) < 1e-9 else [turn, g]
+                return
 
     def commit(p, path, carve=None):
         """Emit tracks + the via-in-pad for a found path and mark occupancy."""
@@ -2414,12 +2463,12 @@ def generate_underpad_escape(footprint: Footprint,
         # cell, which would veto the snap jog against the route's own copper.
         runs_pts = []
         for ri, (li, cells) in enumerate(runs):
-            pts = _segments_from_cells(occ, cells)
-            if ri == 0 and pts:
-                pts[0] = (p.global_x, p.global_y)  # start exactly at the pad
+            clear = _clear_on(li, _eff_exempt(home, carve, li), net_id)
+            pts = _run_points(cells, clear)
             if ri == len(runs) - 1:
-                snap_exit_end(pts, li, exempt=_eff_exempt(home, carve, li),
-                              net_id_for_snap=net_id)
+                snap_exit_end(pts, clear)
+            if ri == 0:
+                pts = _started_at((p.global_x, p.global_y), pts)  # exactly at the pad
             runs_pts.append(pts)
         for ri, (li, _cells) in enumerate(runs):
             pts = runs_pts[ri]
@@ -2437,8 +2486,8 @@ def generate_underpad_escape(footprint: Footprint,
             #     own home never consults the carve, and the grid holds no stamp.
             #     Adjacent home disks overlap (home_r > half pitch), so a passing
             #     ball-to-boundary escape runs straight through that blind lens.
-            #   * cell centres are not the copper: commit() rewrites pts[0] to the
-            #     exact pad centre and snap_exit_end may move the tail, so stamping
+            #   * cell centres are not the copper: commit() starts at the exact
+            #     pad centre and snap_exit_end may move the tail, so stamping
             #     A* cells left the real first/last segments unstamped.
             # Same-net traversal is preserved: a later ball of the SAME net lifts
             # this via its own home exemption, and _carve_foreign does not re-add
@@ -2617,6 +2666,21 @@ def generate_underpad_escape(footprint: Footprint,
                             'net_id': pad.net_id})
         nvia += 1
 
+    def _pair_axis(pp, nn):
+        """(ax, ay, half the distance): the pair's axis, P from N, which runs
+        along a row or a column (coupled_targets), a ball a little off it too."""
+        ax, ay = pp.global_x - nn.global_x, pp.global_y - nn.global_y
+        if abs(ax) >= abs(ay):
+            return math.copysign(1.0, ax), 0.0, abs(ax) / 2.0
+        return 0.0, math.copysign(1.0, ay), abs(ay) / 2.0
+
+    def _legs_apart(one, other):
+        """A pair's two legs, each a list of (a, b), nowhere closer than its own
+        spacing: from their gap vias two legs can start across each other."""
+        need = min(spacing, track_width + clearance) - 1e-6
+        return all(segment_to_segment_distance(*a, *b, *c, *d) >= need
+                   for a, b in one for c, d in other)
+
     def _partner_via_clear(this_segs, other):
         """Dog-bone coupled escape (#128): a leg must clear its PARTNER's via
         spot at full clearance -- the template's home exemption covers both
@@ -2627,10 +2691,10 @@ def generate_underpad_escape(footprint: Footprint,
                    for a, b in this_segs)
 
     def try_coupled(pp, nn, candidates):
-        """Escape one differential pair coupled, converging (<=45 deg) to +-half_sp
-        about the pair centerline and running parallel in the escape direction
-        (perpendicular to the P-N axis, toward the nearer boundary) out past the
-        boundary.
+        """Escape one differential pair coupled, each leg converging at 45 degrees
+        to +-half_sp about the pair centerline and running parallel in the escape
+        direction (perpendicular to the P-N axis, toward the nearer boundary) out
+        past the boundary.
 
         `candidates` is a list of (layer_index, use_via): a top-layer escape
         (use_via=False) keeps both pads via-free - the key to letting deeper
@@ -2640,15 +2704,9 @@ def generate_underpad_escape(footprint: Footprint,
         Returns True and commits, else False (caller defers the pair)."""
         nonlocal nvia
         mx, my = (pp.global_x + nn.global_x) / 2.0, (pp.global_y + nn.global_y) / 2.0
-        ax, ay = pp.global_x - nn.global_x, pp.global_y - nn.global_y   # axis P<-N
-        al = math.hypot(ax, ay)
-        if al < 1e-6:
-            return False
-        ax, ay = ax / al, ay / al
-        half_axis = al / 2.0
+        ax, ay, half_axis = _pair_axis(pp, nn)   # axis P<-N
         if half_axis <= half_sp:        # closer than the diff spacing - no room to converge
             return False
-        Lc = half_axis - half_sp        # 45-degree converge length
         # Two escape directions perpendicular to the axis; nearer boundary first.
         # (distance to a nanometre: a pair centred in the array has two
         # equally near boundaries, and the list order -- not the last
@@ -2677,8 +2735,6 @@ def generate_underpad_escape(footprint: Footprint,
           for e in cand_e:
             ex, ey = e
             De = boundary_dist(mx, my, e)
-            if De <= Lc + 0.01:
-                continue
             for L, use_via in candidates:
                 # #618: locked copper, or a via site conflicting with the
                 # board, with this run's own committed copper, or with the
@@ -2687,12 +2743,21 @@ def generate_underpad_escape(footprint: Footprint,
                     continue
                 segs = []
                 ok = True
-                for pad, side in ((pp, 1.0), (nn, -1.0)):
-                    p0 = _via_spot(pad, use_via)
+                # each leg from where its ball or its via stands, at 45 degrees;
+                # side by side a little at least, past the boundary for it if
+                # it takes no more than half a pitch
+                spots = [(pad, side, _via_spot(pad, use_via)) for pad, side in ((pp, 1.0), (nn, -1.0))]
+                onto = [(x - mx) * ex + (y - my) * ey
+                        + abs((x - mx) * ax + (y - my) * ay - side * half_sp)
+                        for _pad, side, (x, y) in spots]
+                far = max(De, max(onto) + spacing)
+                if far > De + half_axis:
+                    continue
+                for (pad, side, p0), Lc in zip(spots, onto):
                     pc = (mx + Lc * ex + side * half_sp * ax,
                           my + Lc * ey + side * half_sp * ay)
-                    pe = (mx + De * ex + side * half_sp * ax,
-                          my + De * ey + side * half_sp * ay)
+                    pe = (mx + far * ex + side * half_sp * ax,
+                          my + far * ey + side * half_sp * ay)
                     if not (occ.seg_clear(L, p0, pc, exempt=eff(L))
                             and occ.seg_clear(L, pc, pe, exempt=eff(L))):
                         ok = False
@@ -2704,11 +2769,9 @@ def generate_underpad_escape(footprint: Footprint,
                         break
                     segs.append((pad, p0, pc, pe))
                 if ok and use_via and dogbone:
-                    for pad, p0, pc, pe in segs:
-                        if not _partner_via_clear([(p0, pc), (pc, pe)],
-                                                  nn if pad is pp else pp):
-                            ok = False
-                            break
+                    legs = [[(p0, pc), (pc, pe)] for _pad, p0, pc, pe in segs]
+                    ok = (_partner_via_clear(legs[0], nn) and _partner_via_clear(legs[1], pp)
+                          and _legs_apart(*legs))
                 if not ok:
                     continue
                 for pad, p0, pc, pe in segs:
@@ -2734,9 +2797,10 @@ def generate_underpad_escape(footprint: Footprint,
         coupled, converging to the diff spacing and running parallel past the
         boundary.
 
-        The lead ball (nearer the edge) runs straight out at -half_sp; the trail
-        ball bulges out through the ~1-pitch gap beside the lead (clearing the
-        lead pad/via), then converges to +half_sp. On the top layer
+        The lead ball (nearer the edge) steps aside to -half_sp and runs straight
+        out; the trail ball goes into the ~1-pitch gap beside the lead, runs along
+        it past the lead pad/via, and converges to +half_sp as soon as that
+        clears. Every step is at 45 degrees. On the top layer
         (use_via=False) this is via-free, so deeper balls run UNDER the pair; on
         an inner layer (use_via=True) each ball drops a via-in-pad and the pair
         runs under the via-free edge rows to reach the boundary. The clean
@@ -2745,13 +2809,9 @@ def generate_underpad_escape(footprint: Footprint,
         that fits wins. All-or-nothing."""
         nonlocal nvia
         mx, my = (pp.global_x + nn.global_x) / 2.0, (pp.global_y + nn.global_y) / 2.0
-        ax, ay = pp.global_x - nn.global_x, pp.global_y - nn.global_y
-        al = math.hypot(ax, ay)
-        if al < 1e-6:
-            return False
-        ax, ay = ax / al, ay / al
-        half_axis = al / 2.0
+        ax, ay, half_axis = _pair_axis(pp, nn)
         run = max(0.3, 2.0 * half_sp)            # length of the clean parallel tail
+        half_gap = (grid.pitch_y if ax else grid.pitch_x) / 2.0      # the gap beside a ball
         # Foreign copper in either ball's home lens keeps blocking (#393);
         # the partner's own pad/reservation stays exempt (template contract).
         _nets = {pp.net_id, nn.net_id}
@@ -2767,7 +2827,7 @@ def generate_underpad_escape(footprint: Footprint,
             De = boundary_dist(mx, my, (ex, ey))
             if De <= half_axis + run + 0.05:
                 continue                          # edge must be ahead of the lead ball
-            px, py = -ey, ex                      # perp unit (cross axis)
+            px, py = 0.0 - ey, ex                 # perp unit (cross axis)
             # lead = the ball in the +e (toward-edge) direction. Each ball's
             # segments are clearance-checked against the OTHER ball's pad/via
             # (only the ball's own home is exempt), so the trail must really clear
@@ -2780,36 +2840,52 @@ def generate_underpad_escape(footprint: Footprint,
             def pt(along, off):
                 return (mx + along * ex + off * px, my + along * ey + off * py)
 
+            def onto(p0, lane):
+                """Where a leg from p0 has stepped aside to `lane` at 45
+                degrees, as a distance along the escape."""
+                return ((p0[0] - mx) * ex + (p0[1] - my) * ey
+                        + abs((p0[0] - mx) * px + (p0[1] - my) * py - lane))
+
             for L, use_via in candidates:
                 # #618: locked copper, or a via site conflicting with the
                 # board, with this run's own committed copper, or with the
                 # pair's own sibling hole.
                 if use_via and not _coupled_via_sites_ok(pp, nn):
                     continue
-                for tside in (1.0, -1.0):         # which gap the trail bulges through
-                    lside = -tside
-                    lead_segs = [(_via_spot(lead, use_via), pt(De - run, lside * half_sp)),
-                                 (pt(De - run, lside * half_sp), pt(De, lside * half_sp))]
-                    W = pt(half_axis, tside * half_axis)     # gap beside the lead pad
-                    trail_segs = [(_via_spot(trail, use_via), W),
-                                  (W, pt(De - run, tside * half_sp)),
-                                  (pt(De - run, tside * half_sp), pt(De, tside * half_sp))]
-                    exl = _eff_exempt(lh, lcv, L)
-                    ext = _eff_exempt(th, tcv, L)
-                    if not (all(occ.seg_clear(L, a, b, exempt=exl) for a, b in lead_segs)
-                            and all(occ.seg_clear(L, a, b, exempt=ext) for a, b in trail_segs)):
+                exl = _eff_exempt(lh, lcv, L)
+                ext = _eff_exempt(th, tcv, L)
+                p_lead, p_trail = _via_spot(lead, use_via), _via_spot(trail, use_via)
+
+                def clears(segs, exempt, other, net_id):
+                    return (all(occ.seg_clear(L, a, b, exempt=exempt) for a, b in segs)
+                            and not (dogbone and use_via and not _partner_via_clear(segs, other))
+                            and not (strict and any(occ.seg_soft_hits(L, a, b, net_id, exempt=exempt)
+                                                    for a, b in segs)))
+
+                for tside in (1.0, -1.0):         # which gap the trail goes through
+                    lane, gap = tside * half_sp, tside * half_gap
+                    lead_on, out, step = onto(p_lead, -lane), onto(p_trail, gap), abs(gap - lane)
+                    into = [(p_trail, pt(out, gap))]
+                    legs = None
+                    # The trail leaves the gap as early as that clears the lead.
+                    # They run on side by side by `run` at least, for it up to
+                    # half a pitch further past the boundary.
+                    while legs is None and max(lead_on, out + step) + run <= De + half_gap \
+                            and clears(into, ext, lead, trail.net_id):
+                        far = max(De, max(lead_on, out + step) + run)
+                        turn = pt(lead_on, -lane)
+                        lead_segs = [(p_lead, turn), (turn, pt(far, -lane))]
+                        if not clears(lead_segs, exl, trail, lead.net_id):
+                            break
+                        turn = pt(out + step, lane)
+                        rest = [(into[-1][1], turn), (turn, pt(far, lane))]
+                        if clears(rest, ext, lead, trail.net_id) and _legs_apart(lead_segs, into + rest):
+                            legs = (lead_segs, lead), (into + rest, trail)
+                        out += 2 * occ.res
+                        into = into[:1] + [(into[0][1], pt(out, gap))]
+                    if legs is None:
                         continue
-                    if dogbone and use_via and not (
-                            _partner_via_clear(lead_segs, trail)
-                            and _partner_via_clear(trail_segs, lead)):
-                        continue
-                    if strict and (
-                            any(occ.seg_soft_hits(L, a, b, lead.net_id, exempt=exl)
-                                for a, b in lead_segs)
-                            or any(occ.seg_soft_hits(L, a, b, trail.net_id, exempt=ext)
-                                   for a, b in trail_segs)):
-                        continue
-                    for segs, pad in ((lead_segs, lead), (trail_segs, trail)):
+                    for segs, pad in legs:
                         for a, b in segs:
                             if math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6:
                                 continue
@@ -2904,8 +2980,17 @@ def generate_underpad_escape(footprint: Footprint,
                 return True
         return False
 
-    def _stub_conflict(p, vx, vy, ctx):
-        return _seg_conflict(p.net_id, p.global_x, p.global_y, vx, vy, ctx)
+    def _stub_way(p, vx, vy, ctx, exempt):
+        """The stub from ball p to its gap site, clear by the exact registries
+        and on the raster: one diagonal where the array's two pitches are one,
+        else a diagonal and a straight piece (eight_ways.ways). None where
+        neither way clears."""
+        for way in eight_ways.ways((p.global_x, p.global_y), (vx, vy)):
+            if not any(_seg_conflict(p.net_id, *a, *b, ctx)
+                       or not occ.seg_clear(top_idx, a, b, exempt=exempt, net_id=p.net_id)
+                       for a, b in zip(way, way[1:])):
+                return way
+        return None
 
     def _choose_dogbone_site(p):
         """A free diagonal inter-ball gap site for p's dog-bone via, or None.
@@ -2987,24 +3072,23 @@ def generate_underpad_escape(footprint: Footprint,
         for avoid_soft in ((True, False) if occ.has_soft else (False,)):
             for k in range(0, lane_max + 1):
                 for dx, dy in cands:
-                    ex_, ey_ = gx + dx, gy + dy   # the diagonal elbow (k=0 site)
                     if k == 0:
-                        vx, vy = ex_, ey_
+                        vx, vy = gx + dx, gy + dy
                         if not _site_ok(vx, vy, avoid_soft):
                             continue
-                        if _stub_conflict(p, vx, vy, ctx):
+                        way = _stub_way(p, vx, vy, ctx,
+                                        pad_ex | occ.disk_cells(vx, vy, via_keep))
+                        if way is None:
                             continue
-                        ex_cells = pad_ex | occ.disk_cells(vx, vy, via_keep)
-                        if not occ.seg_clear(top_idx, (gx, gy), (vx, vy),
-                                             exempt=ex_cells, net_id=p.net_id):
-                            continue
-                        return (vx, vy), [(gx, gy), (vx, vy)]
+                        return (vx, vy), way
                     # k >= 1: walk the horizontal lane, then the vertical one.
-                    walks = [(ex_ + math.copysign(k * grid.pitch_x, dx), ey_),
-                             (ex_, ey_ + math.copysign(k * grid.pitch_y, dy))]
+                    walks = [(gx + dx + math.copysign(k * grid.pitch_x, dx), gy + dy),
+                             (gx + dx, gy + dy + math.copysign(k * grid.pitch_y, dy))]
                     for vx, vy in walks:
                         if not _site_ok(vx, vy, avoid_soft):
                             continue
+                        # the elbow: onto the lane at 45 degrees
+                        ex_, ey_ = eight_ways.turn_of((gx, gy), (vx, vy))[0]
                         if _seg_conflict(p.net_id, gx, gy, ex_, ey_, ctx):
                             continue
                         if _seg_conflict(p.net_id, ex_, ey_, vx, vy, ctx):
@@ -3017,7 +3101,7 @@ def generate_underpad_escape(footprint: Footprint,
                         if not occ.seg_clear(top_idx, (ex_, ey_), (vx, vy),
                                              exempt=pad_ex | via_ex | lane_ex, net_id=p.net_id):
                             continue
-                        return (vx, vy), [(gx, gy), (ex_, ey_), (vx, vy)]
+                        return (vx, vy), eight_ways.corners([(gx, gy), (ex_, ey_), (vx, vy)])
         return None
 
     def _reserve_dogbone(p, site, path=None, via=None):
@@ -3070,13 +3154,9 @@ def generate_underpad_escape(footprint: Footprint,
             return None
         if _via_site_conflict(vx, vy, p.net_id, ctx, vr=vs / 2.0, vdr=(vd or 0.0) / 2.0) is not None:
             return None
-        if _stub_conflict(p, vx, vy, ctx):
-            return None
         pad_ex = occ.disk_cells(gx, gy, max(pad_keep, via_keep))
-        ex_cells = pad_ex | occ.disk_cells(vx, vy, keep)
-        if not occ.seg_clear(top_idx, (gx, gy), (vx, vy), exempt=ex_cells, net_id=p.net_id):
-            return None
-        return (vx, vy), [(gx, gy), (vx, vy)]
+        way = _stub_way(p, vx, vy, ctx, pad_ex | occ.disk_cells(vx, vy, keep))
+        return None if way is None else ((vx, vy), way)
 
     def _shared_stub_valid(p, site):
         """A planned drop's stub to a gap site where a via of p's OWN net
@@ -3090,12 +3170,8 @@ def generate_underpad_escape(footprint: Footprint,
         if math.hypot(vx - gx, vy - gy) > 1.2 * math.hypot(hx, hy):
             return None
         ctx = _via_ctx(p.net_id, gx, gy, extra=max(hx, hy))
-        if _stub_conflict(p, vx, vy, ctx):
-            return None
-        ex_cells = occ.disk_cells(gx, gy, max(pad_keep, via_keep)) | occ.disk_cells(vx, vy, via_keep)
-        if not occ.seg_clear(top_idx, (gx, gy), (vx, vy), exempt=ex_cells, net_id=p.net_id):
-            return None
-        return [(gx, gy), (vx, vy)]
+        return _stub_way(p, vx, vy, ctx, occ.disk_cells(gx, gy, max(pad_keep, via_keep))
+                         | occ.disk_cells(vx, vy, via_keep))
 
     def _dogbone_path_valid(p, site, path):
         """A CALLER-chosen dog-bone site reached by a WALKED stub (#622, the
@@ -3407,11 +3483,10 @@ def generate_underpad_escape(footprint: Footprint,
         home = home_of(p)
         li = path[0][2]
         cells = [(ix, iy) for (ix, iy, _L) in path]
-        pts = _segments_from_cells(occ, cells)
-        if pts:
-            pts[0] = (vx, vy)          # start exactly at the via
-        snap_exit_end(pts, li, exempt=_eff_exempt(home, carve, li),
-                      net_id_for_snap=p.net_id)
+        clear = _clear_on(li, _eff_exempt(home, carve, li), p.net_id)
+        pts = _run_points(cells, clear)
+        snap_exit_end(pts, clear)
+        pts = _started_at((vx, vy), pts)            # exactly at the via
         # Stamp the emitted polyline, home cells included (#505) -- see commit().
         for a, b in zip(pts, pts[1:]):
             occ.block_segment(li, a, b, trk_keep)
@@ -4288,6 +4363,40 @@ def generate_underpad_escape(footprint: Footprint,
                     return lay
             return None
 
+        def _free_way(li, a, b, net_id, own, past=0.0):
+            """The first way from a to b in the eight directions
+            (eight_ways.ways), its last piece run on by `past`, that is free on
+            layer li outside the copper it joins (`own`: [(x, y, radius)]), or
+            None."""
+            for way in eight_ways.ways(a, b):
+                (ux, uy), (vx, vy) = way[-2:]
+                d = math.hypot(vx - ux, vy - uy)
+                if past and d > 1e-6:
+                    way = way[:-1] + [(vx + (vx - ux) / d * past, vy + (vy - uy) / d * past)]
+                free = True
+                for (ux, uy), (vx, vy) in zip(way, way[1:]):
+                    n = max(2, int(math.hypot(vx - ux, vy - uy) / max(occ.res, 1e-3)))
+                    for i in range(n + 1):
+                        x, y = ux + (vx - ux) * i / n, uy + (vy - uy) * i / n
+                        if any(math.hypot(x - ox, y - oy) < r for ox, oy, r in own):
+                            continue
+                        ix, iy = occ.cell(x, y)
+                        if not occ.inside(ix, iy) or occ.blocked(li, ix, iy) \
+                                or occ.owned_foreign(li, ix, iy, net_id):
+                            free = False
+                            break
+                    if not free:
+                        break
+                if free:
+                    return way
+            return None
+
+        def _lay_way(way, li, net_id, keep):
+            for a, b in zip(way, way[1:]):
+                tracks.append({'start': a, 'end': b, 'width': track_width,
+                               'layer': layers[li], 'net_id': net_id})
+                occ.block_segment(li, a, b, keep)
+
         # #678: every ball served by fill contact is a PROMISE a later route
         # step must keep (its island can be carved off the sourced region
         # by routing). Recorded per ball, keyed "REF.PAD", published in the
@@ -4342,34 +4451,14 @@ def generate_underpad_escape(footprint: Footprint,
                                                 or _pt[2] < _hit[2]):
                             _hit = _pt
                 if _hit is not None:
-                    _tx, _ty, _d = _hit
                     # Overshoot one track-width INTO the fill so the contact
                     # is solid copper, not a cell-edge graze.
-                    if _d > 1e-6:
-                        _ux, _uy = (_tx - gx) / _d, (_ty - gy) / _d
-                        _tx += _ux * track_width
-                        _ty += _uy * track_width
-                    _n = max(2, int((_d + track_width) / max(occ.res, 1e-3)))
-                    _free = True
-                    for _t in range(_n + 1):
-                        _sx = gx + (_tx - gx) * _t / _n
-                        _sy = gy + (_ty - gy) * _t / _n
-                        if math.hypot(_sx - gx, _sy - gy) < pad_half:
-                            continue
-                        _ix, _iy = occ.cell(_sx, _sy)
-                        if not occ.inside(_ix, _iy) or \
-                                occ.blocked(_li, _ix, _iy) or \
-                                occ.owned_foreign(_li, _ix, _iy, p.net_id):
-                            _free = False
-                            break
-                    if _free:
-                        tracks.append({'start': (gx, gy), 'end': (_tx, _ty),
-                                       'width': track_width, 'layer': _lay,
-                                       'net_id': p.net_id})
-                        occ.block_segment(_li, (gx, gy), (_tx, _ty),
-                                          track_width / 2.0 + clearance)
+                    _way = _free_way(_li, (gx, gy), _hit[:2], p.net_id,
+                                     [(gx, gy, pad_half)], past=track_width)
+                    if _way is not None:
+                        _lay_way(_way, _li, p.net_id, track_width / 2.0 + clearance)
                         _net_seg_ends.setdefault(p.net_id, []).extend(
-                            [(gx, gy), (_tx, _ty)])
+                            [(gx, gy), _way[-1]])
                         n_ptrk[0] += 1
                         r['pour_track'] = r.get('pour_track', 0) + 1
                         _promised[f"{p.component_ref}.{p.pad_number}"] = {
@@ -4405,26 +4494,10 @@ def generate_underpad_escape(footprint: Footprint,
                             _best = (_vx, _vy, _d)
                     if _best is not None:
                         _vx, _vy, _d = _best
-                        _n = max(2, int(_d / max(occ.res, 1e-3)))
-                        _free = True
-                        for _t in range(_n + 1):
-                            _sx = _gx + (_vx - _gx) * _t / _n
-                            _sy = _gy + (_vy - _gy) * _t / _n
-                            if math.hypot(_sx - _gx, _sy - _gy) < max(p.size_x, p.size_y) / 2.0:
-                                continue
-                            if math.hypot(_sx - _vx, _sy - _vy) < _vr:
-                                continue
-                            _ix, _iy = occ.cell(_sx, _sy)
-                            if not occ.inside(_ix, _iy) or occ.blocked(_lay_i, _ix, _iy) \
-                                    or occ.owned_foreign(_lay_i, _ix, _iy, p.net_id):
-                                _free = False
-                                break
-                        if _free:
-                            tracks.append({'start': (_gx, _gy), 'end': (_vx, _vy),
-                                           'width': track_width,
-                                           'layer': layers[top_idx],
-                                           'net_id': p.net_id})
-                            occ.block_segment(_lay_i, (_gx, _gy), (_vx, _vy), _tw2)
+                        _way = _free_way(_lay_i, (_gx, _gy), (_vx, _vy), p.net_id,
+                                         [(_gx, _gy, pad_half), (_vx, _vy, _vr)])
+                        if _way is not None:
+                            _lay_way(_way, _lay_i, p.net_id, _tw2)
                             _net_seg_ends.setdefault(p.net_id, []).extend(
                                 [(_gx, _gy), (_vx, _vy)])
                             r['track'] = r.get('track', 0) + 1

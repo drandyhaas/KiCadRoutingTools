@@ -13,7 +13,7 @@ one layer neither can leave.
 
 1. sweep: a lane runs from its exit to where it is headed the way that does not pass its bus's cut -- the nearer way
    with the cut behind it, the longer where the cut stands in the nearer;
-2. the cases of the group's model's far_tooth (tests/test_622_short_lane_join.py), read as meetings: a lane out by the
+2. the cases of a tooth on the far face, read as meetings: a lane out by the
    face turned from its part meets every lane of the other buses headed out on the side it goes round -- that side
    of the far face with them -- and none on the other side; one out by a side face meets those between it and its
    part's face alone; one out toward its part meets none;
@@ -22,8 +22,8 @@ one layer neither can leave.
    heading; and across the place the edge is counted from as anywhere else;
 4. the count is the same read from either lane, and a whole row against a whole row at once is each two alone;
 5. near: two exits within the reach round the array, either way, the short way round the corner counted;
-6. the prices: a meeting costs what the group's model charges one clear of any via (whole_ends.X_TRUNK), the exits
-   are near within that model's own reach (group_ends.NEAR_EXITS), a meeting on one layer there costs a change with
+6. the prices: a meeting clear of any via costs less than a via, the exits are near within a reach
+   (group_ends.NEAR_EXITS), a meeting on one layer there costs a change with
    no room more, and one where neither lane has a via is dearer than any count of the others an array holds.
 """
 import os
@@ -39,7 +39,6 @@ import numpy as np  # noqa: E402
 import group_ends as ge  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import lattice_group as LG  # noqa: E402
-import whole_ends as we  # noqa: E402
 import whole_frame as wf  # noqa: E402
 
 BAD, NCHK = [], [0]
@@ -122,9 +121,8 @@ def main():
     check('5. within the reach one way, not at the far side, within it round the corner',
           nr.shape == (3, 3) and nr[0].tolist() == [True, False, True], nr[0].tolist())
     # 6. the prices
-    check('6. a meeting: the group\'s model\'s own price of one clear of any via', FL.MEET == we.X_TRUNK, (FL.MEET, we.X_TRUNK))
     check('6. ...under a via\'s', 0 < FL.MEET < FL.VIA, FL.MEET)
-    check('6. near: within the group\'s model\'s own reach, a length', ge.NEAR_EXITS > 0, ge.NEAR_EXITS)
+    check('6. near: within a reach, a length', ge.NEAR_EXITS > 0, ge.NEAR_EXITS)
     check('6. on one layer with the exits near: a change with no room for it more', FL.TIGHT > FL.MEET, (FL.TIGHT, FL.MEET))
     check('6. neither with a via: dearer than a hundred meetings and ten changes with no room',
           FL.FRONT2 > 100 * FL.MEET + 10 * FL.TIGHT, (FL.FRONT2, FL.MEET, FL.TIGHT))

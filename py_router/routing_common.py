@@ -252,6 +252,60 @@ def power_width_report(segments, requested: Dict[int, float],
     return out
 
 
+def power_branch_ids(board, segments, power_names, input_file=None,
+                     memo=None):
+    """id()s of the power nets' segments that run only to pads carrying no
+    current (branch_segment_ids over power_paths.
+    pads_without_current, read from ``board``'s parts and its records:
+    ``input_file``'s on the CLI, the live board's on the GUI). Measured on the
+    board the run ships, so it is the same on both fronts; set() when the
+    analysis cannot run.
+
+    ``memo`` (a dict): what a net's copper gave, kept by all of that copper as
+    it lies, for a second reading of the same board later in the run (a file
+    parsed again has new objects)."""
+    def _lies(x):
+        return (x.layer, x.start_x, x.start_y, x.end_x, x.end_y, x.width,
+                bool(getattr(x, 'graphic', False)))
+    try:
+        from power_paths import pads_without_current
+        judged = pads_without_current(board, power_names, power_names,
+                                      input_file=input_file)
+        if not judged:
+            return set()
+        by_name = {n.name: nid for nid, n in board.nets.items()}
+        segs_by, vias_by, zones_by = {}, {}, {}
+        for s in segments:
+            segs_by.setdefault(s.net_id, []).append(s)
+        for v in board.vias:
+            vias_by.setdefault(v.net_id, []).append(v)
+        for z in getattr(board, 'zones', None) or ():
+            zones_by.setdefault(z.net_id, []).append(z)
+        out = set()
+        for name, nc in judged.items():
+            nid = by_name.get(name)
+            if nid is None or not segs_by.get(nid):
+                continue
+            key = None if memo is None else (
+                name, frozenset(nc), tuple(sorted(map(_lies, segs_by[nid]))),
+                tuple(sorted((v.x, v.y, v.size, tuple(v.layers or ()))
+                             for v in vias_by.get(nid, ()))))
+            if key is not None and key in memo:
+                out |= {id(s) for s in segs_by[nid] if _lies(s) in memo[key]}
+                continue
+            got = branch_segment_ids(
+                nid, segs_by[nid], vias_by.get(nid, ()),
+                board.nets[nid].pads, zones_by.get(nid, ()), set(nc),
+                copper_layers=board.board_info.copper_layers)
+            if key is not None:
+                memo[key] = {_lies(s) for s in segs_by[nid] if id(s) in got}
+            out |= got
+        return out
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (power branch measurement skipped: {type(_e).__name__}: {_e})")
+        return set()
+
+
 def branch_segment_ids(net_id: int, segments, vias, pads, zones,
                        noncurrent, copper_layers=None) -> Set[int]:
     """id()s of the net's SEGMENTS that carry no current: copper whose every
@@ -1617,9 +1671,6 @@ def get_common_config_kwargs(
     heuristic_weight: float,
     turn_cost: int,
     direction_preference_cost: int,
-    bus_enabled: bool,
-    bus_detection_radius: float,
-    bus_min_nets: int,
     proximity_heuristic_factor: float,
     bga_exclusion_zones: List,
     stub_proximity_radius: float,
@@ -1676,9 +1727,6 @@ def get_common_config_kwargs(
         heuristic_weight=heuristic_weight,
         turn_cost=turn_cost,
         direction_preference_cost=direction_preference_cost,
-        bus_enabled=bus_enabled,
-        bus_detection_radius=bus_detection_radius,
-        bus_min_nets=bus_min_nets,
         guide_corridor_enabled=guide_corridor_enabled,
         guide_corridor_layer=guide_corridor_layer,
         guide_corridor_spacing=guide_corridor_spacing,

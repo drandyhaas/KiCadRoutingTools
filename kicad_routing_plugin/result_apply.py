@@ -164,12 +164,15 @@ def copper_plan(board, result_pcb):
     layer, width and net, and for a via the same size, drill, layer pair and
     type -- is KEPT rather than removed and recreated (#1279): recreating gave
     every item a new uuid, which took it out of any KiCad group (a `sense:`
-    group lost its members) and brought an unchanged arc back as chords.
+    group lost its members) and brought an unchanged arc back as chords. One
+    whose WIDTH alone the result changed (the finishing step's, route.py
+    --rails-only), told by its uuid, takes that width and is kept the same way.
     Changes nothing. Returns {'kept', 'removed', 'arcs_removed',
-    'tracks_added', 'vias_added'} counts plus the items behind them
-    ('_kept', '_removed', '_add_segs', '_add_vias')."""
+    'tracks_added', 'vias_added'} counts plus the items behind them ('_kept',
+    '_removed', '_add_segs', '_add_vias', and '_widths' = [(live item, the
+    width it takes in nm)])."""
     from kicad_ipc_adapter import layer_name_for, _vec_xy_mm
-    from kicad_parser import mm_to_iu, _arc_to_segments, kipy_via_type
+    from kicad_parser import mm_to_iu, _arc_to_segments, kipy_via_type, _kipy_uuid
 
     def name_for(net_id):
         net = result_pcb.nets.get(net_id)
@@ -189,7 +192,7 @@ def copper_plan(board, result_pcb):
 
     # The result's copper, by key. Copper GRAPHICS parse into segments too
     # (#337 board gr_*, #908 footprint fp_*): they are drawings, not tracks.
-    want_segs, want_vias = {}, {}
+    want_segs, want_vias, by_uuid = {}, {}, {}
     for seg in result_pcb.segments:
         if getattr(seg, "graphic", False):
             continue
@@ -197,6 +200,8 @@ def copper_plan(board, result_pcb):
                     (mm_to_iu(seg.end_x), mm_to_iu(seg.end_y)),
                     mm_to_iu(seg.width), seg.layer, name_for(seg.net_id))
         want_segs.setdefault(k, []).append(seg)
+        if seg.uuid:
+            by_uuid.setdefault(seg.uuid, []).append(k)
     for via in result_pcb.vias:
         k = via_key(via.x, via.y, via.size, via.drill, via.layers,
                     getattr(via, 'via_type', 'through'), name_for(via.net_id))
@@ -232,8 +237,16 @@ def copper_plan(board, result_pcb):
             (getattr(v, "drill_diameter", 0) or 0) / 1e6,
             [top, bot], kipy_via_type(v), live_net_name(v))], False))
 
-    kept, removed = [], []
+    def lies(keys):
+        return sorted((*k[:2], *k[3:]) for k in keys)       # (all but the width)
+
+    kept, removed, widths = [], [], []
     for it, kind, keys, is_arc in items:
+        if kind == 'seg':
+            theirs = by_uuid.get(_kipy_uuid(it))
+            if theirs and sorted(theirs) != sorted(keys) and lies(theirs) == lies(keys):
+                keys = theirs
+                widths.append((it, theirs[0][2]))
         pool = want_segs if kind == 'seg' else want_vias
         need = {}
         for k in keys:
@@ -248,21 +261,26 @@ def copper_plan(board, result_pcb):
             'arcs_removed': sum(1 for _it, is_arc in removed if is_arc),
             'tracks_added': len(add_segs), 'vias_added': len(add_vias),
             '_kept': kept, '_removed': [it for it, _a in removed],
-            '_add_segs': add_segs, '_add_vias': add_vias}
+            '_add_segs': add_segs, '_add_vias': add_vias, '_widths': widths}
 
 
 def apply_copper(commit, result_pcb, plan):
-    """Queue PLAN (`copper_plan`) on COMMIT: the removals, the result's
-    protection spec on each kept via, and the created tracks and vias. A
-    created item takes its KiCad lock from the result's `locked` (#521); a
-    sense hold is `held_by`, never a lock. Returns the public counts."""
-    from kicad_ipc_adapter import make_track, make_via, set_item_locked
+    """Queue PLAN (`copper_plan`) on COMMIT: the widths of the tracks that
+    take another one where they lie, the removals, the result's protection
+    spec on each kept via, and the created tracks and vias. A created item
+    takes its KiCad lock from the result's `locked` (#521); a sense hold is
+    `held_by`, never a lock. Returns the public counts."""
+    from kicad_ipc_adapter import (make_track, make_via, set_item_locked,
+                                   track_mask)
     from kicad_parser import kipy_set_via_protection
 
     def name_for(net_id):
         net = result_pcb.nets.get(net_id)
         return net.name if net is not None else None
 
+    for it, w in plan.get('_widths') or ():
+        it.width = w
+        commit.update(it)
     for it in plan['_removed']:
         commit.remove(it)
     for it, kind, taken in plan['_kept']:
@@ -275,7 +293,7 @@ def apply_copper(commit, result_pcb, plan):
     for seg in plan['_add_segs']:
         t = make_track(commit.net_map, seg.start_x, seg.start_y,
                        seg.end_x, seg.end_y, seg.width, seg.layer,
-                       net_name=name_for(seg.net_id))
+                       net_name=name_for(seg.net_id), **track_mask(seg))
         # #521: user-pinned copper must come back pinned.
         set_item_locked(t, bool(getattr(seg, "locked", False)))
         commit.add(t)

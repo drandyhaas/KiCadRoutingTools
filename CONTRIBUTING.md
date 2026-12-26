@@ -55,6 +55,19 @@ board (*Auto* → *AI Placement* → **Place + Route (AI)** in the plugin).
 Placement findings are welcome too: a part left off the outline, overlapping
 courtyards, or a placement that cannot be routed.
 
+### Route it without Claude
+
+One command routes the whole board, with no agent and no account: it plans the
+steps from the board itself, runs them, and ships the best board it graded.
+
+```bash
+python3 py_router/autoroute.py your_board.kicad_pcb your_board_routed.kicad_pcb
+```
+
+Its log, and the board after every step, are in
+`your_board_routed.kicad_pcb.autoroute/` — attach them to an issue. In the plugin
+it is *Auto* → *Autorouter* → **Run Autorouter**.
+
 Prefer driving it by hand? The full CLI workflow is in the
 [README](README.md) (`bga_fanout.py`, `route.py`, `route_diff.py`,
 `route_planes.py`, …).
@@ -159,7 +172,7 @@ approachable. Before you start:
 - Run the test scripts near your change (they're standalone:
   `python3 tests/test_<name>.py`), and `python3 tests/run_doc_examples.py`
   if you touched documented APIs. `python3 tests/run_all.py` runs the whole
-  suite (long: about 40 minutes on one laptop; `--fast` skips the board-level
+  suite (long: more than an hour on one laptop; `--fast` skips the board-level
   tests, and `python3 tests/run_all.py <term>` runs only the files whose name
   contains the term).
 

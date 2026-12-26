@@ -24,10 +24,8 @@ mod placement_kernels;
 mod pair_search;
 mod plan_search;
 mod cage;
-mod ends_kernel;
-mod prep_geom;
-mod ends_nbhd;
 mod lattice_route;
+mod ends_kernels;
 mod geometry_kernels;
 
 pub use obstacle_map::GridObstacleMap;
@@ -156,10 +154,6 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<GridObstacleMap>()?;
     m.add_class::<GridRouter>()?;
     m.add_class::<PoseRouter>()?;
-    m.add_class::<ends_kernel::EndsKernel>()?;
-    m.add_class::<prep_geom::PrepHits>()?;
-    m.add_class::<ends_nbhd::EndsNbhd>()?;
-    m.add_function(wrap_pyfunction!(prep_geom::prep_hypot, m)?)?;
     m.add_function(wrap_pyfunction!(identify_blocking_obstacles, m)?)?;
     m.add_function(wrap_pyfunction!(lane_search::lane_search, m)?)?;
     m.add_function(wrap_pyfunction!(placement_kernels::crossing_pairs, m)?)?;
@@ -184,6 +178,8 @@ fn grid_router(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cage::far_cage_test, m)?)?;
     m.add_function(wrap_pyfunction!(lattice_route::lattice_route, m)?)?;
     m.add_class::<lattice_route::LatticeState>()?;
+    m.add_function(wrap_pyfunction!(ends_kernels::settle_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(ends_kernels::walk_pairs, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::capsule_spans, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::capsule_cells, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_kernels::point_segment_distances, m)?)?;

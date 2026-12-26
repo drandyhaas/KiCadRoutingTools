@@ -19,7 +19,10 @@ Checks:
   * the via map blocks the shape's interior for SIG and leaves it to GND;
     the B.Cu trace map blocks it for SIG;
   * the #189 last-resort via for the SIG pad is not placed inside the shape;
-    the GND pad, whose own copper the shape is, still gets one.
+    the GND pad, whose own copper the shape is, still gets one;
+  * the map the straps of a cut pour are laid on (plane_region_connector.
+    build_base_obstacles) blocks the interior for a strap of SIG, on the
+    shape's layer, and for its vias; not for GND's.
 
     python3 tests/test_1545_via_map_filled_graphic.py
 """
@@ -102,6 +105,14 @@ check("no SIG last-resort via inside the GND shape", not inside,
 with contextlib.redirect_stdout(io.StringIO()):
     r_gnd = ser._place_shrunk_via_in_pad_impl(gnd, None, cfg, pcb, 1, coord, cfg.layers)
 check("the GND pad still gets its in-pad via", r_gnd is not None)
+
+from plane_region_connector import build_base_obstacles  # noqa: E402
+with contextlib.redirect_stdout(io.StringIO()):
+    maps = {n: build_base_obstacles({n}, cfg.layers, pcb, cfg, 0.2, 0.3)[0] for n in (1, 2)}
+for net, name, shut in ((2, 'SIG', True), (1, 'GND', False)):
+    got = [maps[net].is_blocked(*q, 1), maps[net].is_via_blocked(*q), maps[net].is_blocked(*q, 0)]
+    check(f"strap map: the interior is {'shut' if shut else 'open'} to {name}'s straps and vias, F.Cu open",
+          got == [shut, shut, False], str(got))
 
 print("FAIL" if fails else "PASS", f"({len(fails)} failure(s))" if fails else '')
 sys.exit(1 if fails else 0)

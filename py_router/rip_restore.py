@@ -46,16 +46,25 @@ def _seg_points(s, step_mm: float = 0.2):
 
 def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                     own_ids: set, segments, vias, collect: bool = False,
-                    tol: float = 0.0):
+                    tol: Optional[float] = None):
     """Owners (net_ids) of board copper violating clearance against the
     candidate segments/vias. collect=False returns at the FIRST hit (the
     boolean-speed path `_copper_conflicts` wraps); collect=True sweeps the
     whole board and returns every conflicting owner. Pads are not
     re-checked: the saved copper was DRC-clean against them before the rip
     and pads do not move; only copper routed SINCE the rip can conflict.
-    `tol`: a spacing short of what is needed by no more than this passes
-    (copper laid at the clearance itself measures a rounding error under it)."""
+    `tol`: a spacing short of what is needed by no more than this passes;
+    None takes KiCad's own DRC epsilon, under which KiCad reports nothing.
+    (Copper laid at the clearance itself measures a rounding error under it:
+    held to nothing, the free old route of one net in four was refused on
+    clean boards, and a net whose reroute failed got a stub back, or none.)
+    Copper a part draws on a pad of `own_ids` -- a solder jumper's bridge, a
+    tab -- carries no net and is no foe of that pad's, as the maps and
+    check_drc read it (graphic_own_pad_nets): a route of such a net was laid
+    into its pad by them, and refused here."""
     from geometry_utils import point_to_segment_distance
+    if tol is None:
+        from net_queries import KICAD_DRC_EPSILON_MM as tol
     clr_of = (config.obstacle_clearance
               if hasattr(config, 'obstacle_clearance') else lambda n: config.clearance)
 
@@ -100,10 +109,9 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
         board_segs.extend(_isegs)
         board_vias.extend(_ivias)
 
-    # #1609: a pair that is BOTH unmoved input copper stood that far apart on
-    # the input board, so it is never the reason to refuse.
-    from rip_up_reroute import input_pair_unmoved
-    held = input_pair_unmoved(pcb_data) or (lambda a, b: False)
+    # #1609: a pair that stood so before the rip is never the reason to refuse.
+    from rip_up_reroute import pair_stood_so
+    held = pair_stood_so(pcb_data)
 
     # THE PIECES MEASURED are those that can stand within a pair's clearance: a piece of the board whose box is
     # further from a candidate's box than the most the pair could need -- the two half widths and the largest
@@ -132,6 +140,13 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
     s_loy, s_hiy = np.minimum(sy1, sy2), np.maximum(sy1, sy2)
     s_hw = np.fromiter((s.width / 2 for s in board_segs), float, ns)
     s_own = np.fromiter((s.net_id in own_ids for s in board_segs), bool, ns)
+    art = [i for i, s in enumerate(board_segs) if getattr(s, 'graphic', False)] if own_ids else []
+    if art:
+        from single_ended_routing import _cached_own_pad_nets
+        lift = _cached_own_pad_nets(pcb_data, (id(pcb_data.segments), id(getattr(pcb_data, 'footprints', None)), len(art),
+                                               sum(id(board_segs[i]) for i in art)))
+        for i in art:
+            s_own[i] |= not own_ids.isdisjoint(lift.get(id(board_segs[i])) or ())
     lay_of: dict = {}
     s_lay = np.fromiter((lay_of.setdefault(s.layer, len(lay_of)) for s in board_segs), np.int64, ns)
     s_nets_on: dict = {}
@@ -164,8 +179,7 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                                        < reach * reach)).tolist()
         for k in near_s:
             s = board_segs[k]
-            if s.net_id in own_ids or s.layer != cand.layer \
-                    or s.net_id in owners:
+            if s.layer != cand.layer or s.net_id in owners:
                 continue
             need = c_clr_half + s.width / 2 + clr(_track_pair_clr, cand.net_id, s.net_id, cand.layer)
             if any(point_to_segment_distance(px, py, s.start_x, s.start_y,
@@ -227,7 +241,7 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
                                               < reach * reach)).tolist()
         for k in near_s:
             s = board_segs[k]
-            if s.net_id in own_ids or s.net_id in owners:
+            if s.net_id in owners:
                 continue
             need = cv.size / 2 + s.width / 2 + clr(_pair_clr, cv.net_id, s.net_id, s.layer)
             if point_to_segment_distance(cv.x, cv.y, s.start_x, s.start_y,
@@ -239,7 +253,8 @@ def _conflict_sweep(pcb_data: PCBData, config: GridRouteConfig,
 
 
 def _copper_conflicts(pcb_data: PCBData, config: GridRouteConfig,
-                      own_ids: set, segments, vias, tol: float = 0.0) -> bool:
+                      own_ids: set, segments, vias,
+                      tol: Optional[float] = None) -> bool:
     """True if any candidate segment/via violates clearance against any
     foreign segment/via currently on the board."""
     return bool(_conflict_sweep(pcb_data, config, own_ids, segments, vias,

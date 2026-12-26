@@ -4,7 +4,7 @@ tied before the lanes of a lay made again (route_bus.route_buses, field_ties.lay
 
 A bus's lanes leave the parts beside them standing in a pocket of their layer: a strip between two lanes, closed at
 one end, a gap one track wide at the other, the lanes of the other layers over it at their pitch so that no via fits
-inside. The step's walls tests ask each pad ALONE, at the fab ladder's finest rung (route_bus.walled_grade: the cage,
+inside. The step's walls tests ask each pad ALONE, at the finest a later step draws (route_bus.walled_grade: the cage,
 a via site, the pocket of a pad whose net's other bare pads stand beside it), and each pad of such a part has its way
 out -- the same one. A way out serves one net. Measured: a decoupling capacitor between two ball arrays, its two pads
 a rail's and the ground's, in a strip of its layer with one gap between two of the bus's escape vias, a track wide,

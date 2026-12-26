@@ -15,6 +15,8 @@ the groups it packs within.
 import math
 from collections import defaultdict
 
+from mask_openings import pad_asks
+
 from geometry_utils import (point_to_segment_distance as p2s,
                             segment_to_segment_distance as s2s)
 
@@ -92,8 +94,7 @@ def pack_result_segments(pcb_data, segments, vias, net_id, sibling_ids,
                     on = (p.drill and p.drill > 0) or (lay in (p.layers or ()))
                     if not on or p.pad_type == 'np_thru_hole':
                         continue
-                    c2 = max(own_clr, ncl.get(p.net_id, 0.0),
-                             getattr(p, 'local_clearance', 0.0) or 0.0)
+                    c2 = max(own_clr, ncl.get(p.net_id, 0.0), pad_asks(p, lay))
                     if p2s(p.global_x, p.global_y, x1, y1, x2, y2) \
                             < w / 2 + max(p.size_x, p.size_y) / 2 + c2 - 1e-4:
                         return True

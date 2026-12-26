@@ -266,7 +266,7 @@ impl Mirror {
     }
 
     fn id_of(&mut self, v: &Bound<'_, PyAny>) -> PyResult<i32> {
-        let cow = v.downcast::<PyString>()?.to_cow()?;
+        let cow = v.cast::<PyString>()?.to_cow()?;
         let s: &str = cow.as_ref();
         if let Some(&id) = self.ids.get(s) {
             return Ok(id);
@@ -307,7 +307,7 @@ impl Mirror {
         let (g, ncell) = (self.g, self.ncell);
         for k in 0..self.layers.len() {
             if let Some(d) = occ.get_item(&self.layers[k])? {
-                for (p, v) in d.downcast::<PyDict>()?.iter() {
+                for (p, v) in d.cast::<PyDict>()?.iter() {
                     let f = point(&p, &g)?;
                     let id = self.id_of(&v)?;
                     self.write(k * ncell + f, id);
@@ -1511,7 +1511,7 @@ struct Tree {
     /// the Python's fixed facts it read, the very objects: the layers' free points and cut steps, the pattern's
     /// sites, and the net's via sites -- the array of them the test fills, which stands for the test (held in the
     /// test's place: the test is the array's own, and a state that held it would never be let go of)
-    fixed: [PyObject; 4],
+    fixed: [Py<PyAny>; 4],
     found: Found,
 }
 
@@ -1580,7 +1580,7 @@ impl LatticeState {
                 continue;
             }
             let (l, p): (Bound<'_, PyAny>, Bound<'_, PyAny>) = it?.extract()?;
-            let cow = l.downcast::<PyString>()?.to_cow()?;
+            let cow = l.cast::<PyString>()?.to_cow()?;
             let row = self
                 .m
                 .layers

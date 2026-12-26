@@ -90,7 +90,7 @@ ok(f'1: runs equal the sorted cells for {len(shapes)} shapes at two grids, twice
    same and len(shapes) == 3 and n_rows > 100, f'{n_rows} rows')
 
 
-def cell_form(pcb_data, coord, exclude_net_id):
+def cell_form(pcb_data, coord, own_net_ids):
     """The interiors as the builders took them before: cells, sorted into
     runs at the call."""
     shapes_ = filled_graphic_shapes(pcb_data)
@@ -98,9 +98,9 @@ def cell_form(pcb_data, coord, exclude_net_id):
     own = graphic_own_pad_nets(pcb_data) if any(s.owner_ref for s in shapes_) else {}
     out = []
     for sh in shapes_:
-        if sh.net_id and sh.net_id == exclude_net_id:
+        if sh.net_id and sh.net_id in own_net_ids:
             continue
-        if own and exclude_net_id in filled_graphic_lift_nets(sh, own, fps):
+        if own and filled_graphic_lift_nets(sh, own, fps) & set(own_net_ids):
             continue
         gx, gy = filled_graphic_interior_cells(pcb_data, coord, sh, clip)
         if len(gx):

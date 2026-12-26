@@ -11,7 +11,7 @@ read on more layers than two and skipped on two: a strobe pair found against a p
 every round, the solve planned the same, and the loop stopped NOT CONVERGING on the same finding, its plan walling a
 ball in.
 
-On a generated two-layer bus with one pair, its ends laid by one round of the whole route (ENDS_ONLY), this pins:
+On a generated two-layer bus with one pair, its ends laid by the bus step (synth_bus.step), this pins:
 
 1. the bench's own plan: a plan, and the probe place on each lane -- a single's and the pair's -- a stretch of its trunk
    clear of its changes, on some layer L; and a single whose tooth and berth share a layer L (an even count of
@@ -142,23 +142,22 @@ def main():
     if keep:
         os.makedirs(keep, exist_ok=True)
     with (tempfile.TemporaryDirectory() if not keep else contextlib.nullcontext(keep)) as td:
-        raw, bench0 = os.path.join(td, 'raw.kicad_pcb'), os.path.join(td, 'bench.kicad_pcb')
+        raw = os.path.join(td, 'raw.kicad_pcb')
         e = {k: v for k, v in os.environ.items() if not k.startswith('_PAIRCUT')}
         e.update(ROUTE_LAYERS=LAYERS, STAGE_CACHE='0', TAUT_MEMO='0', OMP_NUM_THREADS='1')
-        for cmd in (['synth_bus.py', raw, '--k', '6', '--pairs', '1', '--gap', '5.0', '--copper', '2'],
-                    ['make_bench.py', raw, 'SU1', 'SD1', bench0]):
-            r = subprocess.run([sys.executable] + cmd, cwd=AWX, capture_output=True, text=True, timeout=600, env=e)
-            if r.returncode != 0:
-                raise SystemExit(f'BROKEN TEST: {cmd[0]} failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
-        run = os.path.join(td, 'run')
-        r = subprocess.run([sys.executable, 'whole_route.py', '6', run, '1'], cwd=AWX, capture_output=True,
-                           text=True, timeout=1800, env=dict(e, BASE=bench0, DEST='SD1', ENDS_ONLY='1'))
-        bench = os.path.join(run, 'r1', 'fo.kicad_pcb')
+        r = subprocess.run([sys.executable, 'synth_bus.py', raw, '--k', '6', '--pairs', '1', '--gap', '5.0', '--copper', '2'],
+                           cwd=AWX, capture_output=True, text=True, timeout=600, env=e)
+        if r.returncode != 0:
+            raise SystemExit(f'BROKEN TEST: synth_bus.py failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
+        sys.path.insert(0, AWX)
+        import synth_bus
+        _rc, _graded, run = synth_bus.step(raw, td, env=e, timeout=1800)
+        bench = os.path.join(run or td, 'r1', 'fo.kicad_pcb')
         if not (os.path.isfile(bench) and os.path.isfile(os.path.join(run, 'r1', 'solve.json'))):
-            raise SystemExit(f'BROKEN TEST: one round laid no ends or no plan:\n{r.stdout[-2000:]}{r.stderr[-2000:]}')
+            raise SystemExit(f'BROKEN TEST: the bus step laid no ends or no plan:\n'
+                             f'{open(os.path.join(td, "run.log")).read()[-3000:]}')
         nets = [ln.strip() for ln in open(os.path.join(run, 'r1', 'nets.lines')) if ln.strip()]
-        ce = dict(e, BENCH=bench, NETS=','.join(nets), DEST='SD1', BRAID_EXACT_PAGES='0', _PAIRCUT_CHILD='1',
-                  _PAIRCUT_DIR=td)
+        ce = dict(e, BENCH=bench, NETS=','.join(nets), DEST='SD1', _PAIRCUT_CHILD='1', _PAIRCUT_DIR=td)
         r = subprocess.run([sys.executable, os.path.abspath(__file__)], env=ce, capture_output=True, text=True,
                            timeout=1800)
         if r.returncode != 0 or not r.stdout.strip():

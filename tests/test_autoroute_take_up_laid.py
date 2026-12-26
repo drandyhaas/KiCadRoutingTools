@@ -14,7 +14,11 @@ continued by a track and a via, the third net untouched):
 4. a step that laid the named nets nothing hands back its own board, and writes none;
 5. the pair nets laid again single-ended first (autoroute.pair_step_followups) are graded on the board AFTER the
    take-up: a member whose violating copper was taken up is not laid alone after all, nor a coupled pair whose only
-   violation was against that copper, while a coupled pair with a violation of its own still is.
+   violation was against that copper, while a coupled pair with a violation of its own still is;
+6. a pair the step laid COUPLED, of which only pads beyond the trunk are still open (route_diff lists its nets among
+   those left single-ended too, their reason 'peeled-terminals'), keeps its copper and is not on the route step's
+   rip list, beside a pair the step could not couple, whose copper is taken up; a pair too short to couple has the
+   fallback's copper alone and is taken up; a summary that gives no reasons takes up every net it lists.
 
     python3 tests/test_autoroute_take_up_laid.py
 """
@@ -127,6 +131,30 @@ def main():
                    and os.path.basename(ch5.cur) == 'step04_diffpairs_uncoupled.kicad_pcb'
                    and ch5.said[-1][0] == 'diffpairs' and ch5.said[-1][3].get('reroute') == want,
                    f"{what} (rip {rip}, reroute {reroute})")
+        # 6. A is a net of a pair laid coupled, a pad of it beyond the trunk still open; B of one the step could not
+        # couple.
+        both = {'single_ended_followup_nets': ['A', 'B']}
+        for reasons, stays, what in (
+                ({'A': 'peeled-terminals', 'B': 'coupled-route-failed'}, {'A'},
+                 "a pair laid coupled with pads still to join keeps its copper, off the rip list"),
+                ({'A': 'peeled-terminals', 'B': 'peeled-terminals'}, {'A', 'B'},
+                 "nothing but such pairs: the step's own board goes on, and nothing may be ripped"),
+                ({'A': 'electrically-short', 'B': 'no-escape-path'}, set(),
+                 "a pair too short to couple has the fallback's copper alone: taken up"),
+                (None, set(), "a summary without the reasons: every net it lists is taken up")):
+            ch6 = Ch(td, cur=after)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rip, reroute = AP.pair_step_followups(
+                    ch6, a, before, after, dict(both, **({'single_ended_followup_reasons': reasons} if reasons else {})),
+                    set())
+                p = parse_kicad_pcb(ch6.cur)
+            uu = {x.uuid for x in list(p.segments) + list(p.vias)}
+            kept = {n for n, u in (('A', {'a1', 'a2'}), ('B', {'b1', 'b2'})) if u <= uu}
+            gone = {n for n, u in (('A', {'a1', 'a2'}), ('B', {'b1', 'b2'})) if not u & uu}
+            expect(kept == stays and gone == {'A', 'B'} - stays and {'a0', 'b0', 'c0', 'c1'} <= uu
+                   and rip == [a['globs'][n] for n in ('A', 'B') if n not in stays] and reroute == []
+                   and (ch6.cur == after) == (stays == {'A', 'B'}),
+                   f"{what} (kept {sorted(kept)}, rip {rip})")
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")
         return 1

@@ -16,7 +16,7 @@ A. the comparison on hand-built records, and which records a step keeps:
    the newest accepted one always, however many rejected retries follow it.
 B. the record's file round trip (replaced, not merged).
 C. a chain of F.Cu-only laps on an in-repo board, each retry naming the nets
-   still open, where the third step breaks two nets the second connected.
+   still open, where the third step breaks a net the second connected.
 """
 import json
 import os
@@ -24,6 +24,8 @@ import re
 import shutil
 import sys
 import tempfile
+
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the nets the laps of a run routed net by net trade)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -148,14 +150,15 @@ try:
     run_check(PY + [os.path.join(ROOT, 'py_router', 'copy_board.py'), SRC, b[0]],
               accept=True)
     route = PY + [os.path.join(ROOT, 'py_router', 'route.py')]
-    run_check(route + [b[0], b[1], '--nets', '*', '--layers', 'F.Cu'],
+    rules = ['--layers', 'F.Cu', '--track-width', '0.2']
+    run_check(route + [b[0], b[1], '--nets', '*'] + rules,
               accept=True, timeout=1200)
     logs, gates = {}, {}
     for i in (2, 3):
         nets = open_nets(b[i - 1])
         check(f"lap {i} has open nets to retry", bool(nets))
         r = run_check(route + [b[i - 1], b[i], '--nets'] + nets
-                      + ['--layers', 'F.Cu'], accept=True, timeout=1200)
+                      + rules, accept=True, timeout=1200)
         logs[i], gates[i] = r.stdout, gate(r.stdout)
         check(f"lap {i} printed its gate", gates[i] is not None)
     rec2 = lap_history(tool_records.effective_namespace(b[2]))
@@ -188,7 +191,7 @@ try:
                         [rec2[-1]] + others, verbose=False)
     b4 = os.path.join(tmp, 'lap4.kicad_pcb')
     r = run_check(route + [b[3], b4, '--nets'] + open_nets(b[3])
-                  + ['--layers', 'F.Cu'], accept=True, timeout=1200)
+                  + rules, accept=True, timeout=1200)
     g4 = gate(r.stdout) or {}
     check("lap 4, the fourth rejected step on record, is rejected and named a "
           "cycle", g4.get('verdict') == 'reject'
@@ -201,7 +204,9 @@ try:
     nxt = rip_cycle(rec4, cmp(gates[3]['lost'], ['/another']))
     check("...so a fifth, different, trade that breaks the same nets is still "
           "a cycle", (nxt or {}).get('undone') == undone, str(nxt))
-    # rip_attackers agrees with the text of preexisting_rips (its last entry)
+    # rip_attackers agrees with the text of preexisting_rips, which names the
+    # last net the victim was ripped for (the list names each net once, so it
+    # does not end with one that ripped the victim before another did)
     ok, seen = True, 0
     for out in logs.values():
         for s in re.findall(r'JSON_SUMMARY: (\{.*\})', out):
@@ -210,9 +215,9 @@ try:
                 m = re.search(r"\[was blocking '(.*)'\]$", text)
                 if m:
                     seen += 1
-                    ok &= (d.get('rip_attackers') or {}).get(victim, [None])[-1] \
-                        == m.group(1)
-    check("rip_attackers ends with the net preexisting_rips names", ok and seen > 0,
+                    ok &= m.group(1) in (d.get('rip_attackers')
+                                         or {}).get(victim, [])
+    check("rip_attackers holds the net preexisting_rips names", ok and seen > 0,
           f"{seen} victim(s) seen")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

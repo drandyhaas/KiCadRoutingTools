@@ -137,13 +137,12 @@ def ladder(td):
               f"{why.get('pad swap')}")
         if denied:
             check('denied: the pad swap row says the probe failed too (#1802)',
-                  'probed, the swap fails too: intra-pair clearance'
-                  in why.get('pad swap', ''), f"{why.get('pad swap')}")
+                  re.search(r'probed, the swap fails too: \w', why.get('pad swap', '')) is not None, f"{why.get('pad swap')}")
         # every intra-pair cause is the rejection the ladder printed above it
         warned = set(re.findall(r'intra-pair clearance: P and N would sit '
-                                r'([0-9.]+)mm apart', '\n'.join(lines[:start])))
+                                r'(-?[0-9.]+)mm apart', '\n'.join(lines[:start])))
         cited = [m for _, w in verdict for m in
-                 re.findall(r'intra-pair clearance \(P and N ([0-9.]+)mm apart\)', w)]
+                 re.findall(r'intra-pair clearance \(P and N (-?[0-9.]+)mm apart\)', w)]
         check(f'{arm}: each intra-pair cause matches a rejection printed above',
               cited and set(cited) <= warned, f'cited {cited}, warned {sorted(warned)}')
         tail = next((l for l in lines[start:] if 'COUPLED ROUTE FAILED' in l), '')

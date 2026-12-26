@@ -26,6 +26,7 @@ import sys
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_ROOT, 'py_router'))
 
+import numpy as np  # noqa: E402
 from shapely.geometry import Point, Polygon, box  # noqa: E402
 
 import plane_split_raster as psr  # noqa: E402
@@ -132,6 +133,24 @@ def test_unfed_offer_returns_to_background():
     print("  unfed offer: back to the background in the same pass")
 
 
+def test_wider_opened():
+    """grow and opened are ndimage's dilation and opening, whatever touches the border"""
+    from scipy import ndimage
+    rng = np.random.default_rng(7)
+    sq, plus = np.ones((3, 3), bool), ndimage.generate_binary_structure(2, 1)
+    same = True
+    for _ in range(60):
+        m = rng.random((int(rng.integers(2, 40)), int(rng.integers(2, 40)))) > rng.random()
+        for r in range(1, 4):
+            for octagonal in (True, False):
+                want = m
+                for k in range(r):
+                    want = ndimage.binary_dilation(want, structure=plus if octagonal and k % 2 else sq)
+                same &= np.array_equal(psr.grow(m, r, octagonal), want)
+            same &= np.array_equal(psr.opened(m, r), ndimage.binary_opening(m, structure=sq, iterations=r))
+    assert same, "grow and opened differ from ndimage's dilation and opening"
+
+
 def test_deterministic():
     labels = {R1: box(5, 5, 16, 15), R2: box(16, 5, 26, 15)}
     anchors = {DOM: [(35.0, 10.0)], R1: [(8.0, 10.0)], R2: [(21.0, 10.0)]}
@@ -148,6 +167,7 @@ def main():
     test_dead_piece_to_neighbour()
     test_dead_piece_to_background()
     test_unfed_offer_returns_to_background()
+    test_wider_opened()
     test_deterministic()
     print("PASS: plane_split_raster finishing")
     return 0

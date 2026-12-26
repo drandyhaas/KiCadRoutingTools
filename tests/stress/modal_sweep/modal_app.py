@@ -545,6 +545,13 @@ def _replay_one(task: dict) -> dict:
             if man.exists():
                 shutil.copy2(man, adir / "redo_commands.sh")
                 kept.append("redo_commands.sh")
+            # An autoroute arm's own record of its chain: every step with its
+            # seconds, the reason for each decision and which board shipped.
+            # The row has the chain as one step.
+            rec = final.parent / (final.name + ".autoroute") / "plan.json"
+            if rec.exists():
+                shutil.copy2(rec, adir / "autoroute_plan.json")
+                kept.append("autoroute_plan.json")
             row["artifacts"] = kept
             if ".kicad_pro" not in {Path(k).suffix for k in kept}:
                 # Loud, because the failure mode is silent and only shows up much

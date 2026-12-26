@@ -10,29 +10,29 @@ of them: the pair was refused ("no end connector with a body between them"), ope
 body between them, the best of each heading they lack are searched too.
 
 The bench: a generated bus of six pairs on four copper layers, every one berthing on the destination's SOUTH face
-(synth_bus --ring-s). One round of whole_route.py (about a minute). Pinned: some pair of the round was laid onto an end
-pose of a heading its dozen lacked (the snap says so in its log) -- and the dozen were refused somewhere in the round,
-or the bench does not exercise them (BROKEN TEST). The round's grade line is printed, not asserted: another machine may
-lay other copper.
+(synth_bus --k 12 --pairs 6 --ring-s 6 --dst-cols 10 --copper 4 --gap 2.5), its ends and its smooth plan recorded
+(tests/fixtures/pose_heads). whole_snap lays its pairs, in seconds: with the dozen, every pair is laid (at once, or in
+its sweep against the copper of the others); with the two best alone in its place, which stand straight ahead of the
+tips, every pair is laid all the same, some onto an end pose of a heading the two lacked (the snap says so in its log).
 """
-import glob
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
-try:
-    import ortools  # noqa: F401  (the whole route's solve is a CP-SAT solve)
-except ImportError as exc:
-    print('SKIP: needs ortools (%s)' % exc)
-    sys.exit(77)
-
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AWX = os.path.join(ROOT, 'awx')
+FIXTURE = os.path.join(ROOT, 'tests', 'fixtures', 'pose_heads')
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
+from run_utils import evidence  # noqa: E402
+
 LAYERS = 'F.Cu,B.Cu,In1.Cu,In2.Cu'
-ARGS = ['--k', '12', '--pairs', '6', '--ring-s', '6', '--dst-cols', '10', '--copper', '4', '--gap', '2.5']
 HEADED = 'an end pose of a heading its dozen lacked'
-REFUSED = 'no end connector with a body between them'
+# (whole_snap with so many poses kept an end)
+RUN = ("import sys; keep = sys.argv.pop(1); src = open('whole_snap.py').read(); assert src.count('POSE_KEEP = 12 ') == 1; sys.argv[0] = 'whole_snap.py'; "
+       "exec(compile(src.replace('POSE_KEEP = 12 ', f'POSE_KEEP = {keep} '), 'whole_snap.py', 'exec'), {'__name__': '__main__', '__file__': __import__('os').path.abspath('whole_snap.py')})")
 
 
 def main():
@@ -40,30 +40,29 @@ def main():
     print("a pair's end connector onto a pose of a heading its dozen lack")
     print('=' * 60)
     with tempfile.TemporaryDirectory() as td:
-        raw, bench, run = (os.path.join(td, f) for f in ('raw.kicad_pcb', 'bench.kicad_pcb', 'run'))
-        e = dict(os.environ, ROUTE_LAYERS=LAYERS)
-        for cmd in (['synth_bus.py', raw] + ARGS, ['make_bench.py', raw, 'SU1', 'SD1', bench]):
-            r = subprocess.run([sys.executable] + cmd, cwd=AWX, capture_output=True, text=True, timeout=600, env=e)
-            if r.returncode != 0:
-                raise SystemExit(f'BROKEN TEST: {cmd[0]} failed:\n{r.stdout[-1500:]}{r.stderr[-1500:]}')
-        r = subprocess.run([sys.executable, 'whole_route.py', '12', run, '1'], cwd=AWX, capture_output=True, text=True,
-                           timeout=1800, env=dict(e, BASE=bench, DEST='SD1'))
-        logs = [f for f in glob.glob(os.path.join(run, 'r1', 'loop', '*.log'))]
-        if not logs:
-            raise SystemExit(f'BROKEN TEST: one round left no snap logs:\n{r.stdout[-2000:]}{r.stderr[-2000:]}')
-        whole = [ln for ln in r.stdout.splitlines() if ln.startswith('WHOLE')]
-        print(f'  {whole[-1] if whole else "no grade line"}')
-        text = {f: open(f, errors='replace').read() for f in logs}
-        headed = sorted({ln.split()[0] for t in text.values() for ln in t.splitlines() if HEADED in ln})
-        refused = sorted({ln.split()[0] for t in text.values() for ln in t.splitlines() if REFUSED in ln})
-        print(f'  pairs laid onto a pose of another heading: {headed or "none"}')
-        print(f'  pairs whose dozen were refused somewhere in the round: {refused or "none"}')
-        if not headed and not refused:
-            raise SystemExit("BROKEN TEST: no pair's dozen was refused in the round -- the bench does not exercise the "
-                             "poses of other headings")
-        if not headed:
-            print(f'  FAIL no pair laid onto a pose of another heading, {len(refused)} refused at their end connectors')
-            print('1 FAILURE(S)')
+        # (a copy: a stage may write beside its bench)
+        for x in ('bench.kicad_pcb', 'bench.kicad_pro', 'bench.plan.json', 'plan.json'):
+            shutil.copy(evidence(os.path.join(FIXTURE, x)), td)
+        nets = [ln.strip() for ln in open(evidence(os.path.join(FIXTURE, 'bench.nets'))) if ln.strip()]
+        bad = 0
+        for keep in (12, 2):
+            out = os.path.join(td, f'out{keep}.json')
+            r = subprocess.run([sys.executable, '-c', RUN, str(keep), os.path.join(td, 'plan.json'), out, '--pairs'], cwd=AWX,
+                               capture_output=True, text=True, timeout=900,
+                               env=dict(os.environ, BENCH=os.path.join(td, 'bench.kicad_pcb'), NETS=','.join(nets), DEST='SD1',
+                                        ROUTE_LAYERS=LAYERS))
+            if r.returncode != 0 or not os.path.isfile(out):
+                raise SystemExit(f'BROKEN TEST: whole_snap laid nothing: exit {r.returncode}\n{r.stdout[-1500:]}{r.stderr[-2000:]}')
+            with open(out) as f:
+                got = json.load(f)
+            headed = sorted({ln.split()[0] for ln in r.stdout.splitlines() if HEADED in ln})
+            laid = 0 if got['failed'] else sum(n in got['lanes'] for n in got['pairs'])
+            print(f'  the {keep} best poses an end: {laid} of {len(got["pairs"])} pairs laid, onto a pose of another heading: {headed or "none"}')
+            if laid != len(got['pairs']) or len(got['pairs']) != 6 or keep == 2 and not headed:
+                print('  FAIL (want all six laid, and of the two best alone one at least onto a pose of another heading)')
+                bad += 1
+        if bad:
+            print(f'{bad} FAILURE(S)')
             sys.exit(1)
     print('PASS')
     sys.exit(0)

@@ -4,20 +4,21 @@ This document describes the net ordering strategies available in the KiCad Grid 
 
 ## Overview
 
-The order in which nets are routed significantly affects success rate. Nets routed early have more freedom, while later nets must work around existing routes.
+A run [plans its nets together](planning-together.md) and lays the planned ones first, whatever their order. The strategies below order the nets the plan leaves to the search, and all of them on `route_diff.py` or with `KICAD_PLAN_TOGETHER=0`.
 
-Four ordering strategies are available on `route.py` (`--ordering`, `-o`; the GUI's "Ordering Strategy" on the Advanced tab):
+The order in which those are routed significantly affects success rate. Nets routed early have more freedom, while later nets must work around existing routes.
+
+Three ordering strategies are available on `route.py` (`--ordering`, `-o`; the GUI's "Ordering Strategy" on the Advanced tab):
 
 | Strategy | Flag | Best For |
 |----------|------|----------|
 | MPS | `--ordering mps` (default) | General routing, crossing conflicts |
 | Inside-Out | `--ordering inside_out` | BGA escape routing |
 | Original | `--ordering original` | Manual control |
-| Bus | `--ordering bus` | Detected bus groups first (members middle-out), rest by MPS. Ordering only: `--bus` makes the same bus-first reorder over whichever strategy is chosen and adds the corridors and attraction ([Bus Routing](bus-routing.md)) |
 
-`route_diff.py` takes `mps`, `inside_out` and `original`, and orders each pair as one unit (P and N together).
+`route_diff.py` takes the same three, and orders each pair as one unit (P and N together).
 
-The strategy's order is then adjusted twice before routing; see [After the Strategy](#after-the-strategy).
+The strategy's order is then adjusted before routing; see [After the Strategy](#after-the-strategy).
 
 ## MPS (Maximum Planar Subset) Algorithm
 
@@ -331,7 +332,6 @@ python3 py_router/route.py input.kicad_pcb output.kicad_pcb "Net-A" "Net-B" "Net
 | BGA escape | Inside-Out |
 | Long parallel routes | MPS |
 | Manual control | Original |
-| Data/address buses routed as rivers | `--bus` (any strategy) |
 | Dense routing with many crossings | MPS |
 | Simple 2-point routes | Any |
 
@@ -350,15 +350,14 @@ Direction options (`--direction`, `-d`):
 - `forward` (default): start the search from the source end (stub group 1)
 - `backward`: start it from the target end (stub group 2)
 
-Either way the router tries the other direction when the first fails; the option only chooses which goes first. (A bus member whose group clustered at its targets routes from that end only.)
+Either way the router tries the other direction when the first fails; the option only chooses which goes first.
 
 ## After the Strategy
 
-On `route.py`, up to three reorders are applied on top of every strategy, in this order:
+On `route.py`, up to two reorders are applied on top of every strategy, in this order:
 
-1. **Direct-first (#472).** Nets with a bare BGA ball (a ball of the net with no stub or via on it, the fanout-deferred direct-route class) move to the front, keeping their relative order, so their short surface lanes are claimed before long nets and bus corridors contend for the space. Inert on a board whose balls all carry escape copper. `KICAD_DIRECT_FIRST=0` disables it.
-2. **Bus-first.** Under `--bus` or `--ordering bus`, detected bus groups move to the very front, each middle-out ([Bus Routing](bus-routing.md#routing-order-bus-groups-first-middle-out)).
-3. **Net priority.** `--net-priority GLOB:N ...` (GUI: *Net Priority* on the Advanced tab) gives the nets a glob names an integer priority (default 0; a net several globs match takes the highest). The order is stable-sorted highest first, so within one priority the order above is kept, and it is applied again after the `KICAD_GLOBAL_PLAN` reorder. The same priority biases rip-up: a failing net's blockers are ranked lower priority first ([Rip-Up and Reroute](rip-up-reroute.md#blocker-selection-algorithms)). It is a bias inside the one flow, not a stage: every net stays rippable and nothing is frozen.
+1. **Direct-first (#472).** Nets with a bare BGA ball (a ball of the net with no stub or via on it, the fanout-deferred direct-route class) move to the front, keeping their relative order, so their short surface lanes are claimed before long nets contend for the space. Inert on a board whose balls all carry escape copper. `KICAD_DIRECT_FIRST=0` disables it.
+2. **Net priority.** `--net-priority GLOB:N ...` (GUI: *Net Priority* on the Advanced tab) gives the nets a glob names an integer priority (default 0; a net several globs match takes the highest). The order is stable-sorted highest first, so within one priority the order above is kept. The same priority biases rip-up: a failing net's blockers are ranked lower priority first ([Rip-Up and Reroute](rip-up-reroute.md#blocker-selection-algorithms)). It is a bias inside the one flow, not a stage: every net stays rippable and nothing is frozen.
 
 ```bash
 python3 py_router/route.py in.kicad_pcb out.kicad_pcb --nets '*' --net-priority 'CLK*:10' 'USB_*:5'

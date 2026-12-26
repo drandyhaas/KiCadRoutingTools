@@ -12,6 +12,7 @@ from typing import List, Tuple, Optional, Dict
 
 from bga_fanout.types import BGAGrid, Channel
 from bga_fanout.constants import POSITION_TOLERANCE
+from mask_openings import keep as mask_keep
 
 # Reference prefixes place_fanout_clearance treats as movable passives (keep in
 # sync with its --cap-prefix default): an unlocked <=2-copper-pad part with one
@@ -170,7 +171,8 @@ def via_clears_pad_rects(x: float, y: float, v_half: float, clearance: float,
         # A pad's clearance override above `clearance` is the pair clearance
         # KiCad grades the via against (#1317); raise-only. So is its net's
         # class (#1529).
-        c = max(clearance, lc, cls)
+        # And the opening of its mask, on whichever side.
+        c = max(clearance, lc, cls, mask_keep(p))
         if point_to_pad_distance(x, y, p) < v_half + c - 1e-9:
             return False
     return True
@@ -380,15 +382,16 @@ def calculate_jog_end(exit_pos: Tuple[float, float],
                       pair_spacing: float = 0.0,
                       grid_step: float = 0.0) -> Tuple[Tuple[float, float], Optional[Tuple[float, float]]]:
     """
-    Calculate the end position of the 45° jog at the exit.
+    The end of the 45° jog at the exit, and the point the stub turns at.
 
-    For differential pairs, the outside track needs to extend further before
-    bending to maintain constant spacing through the 45° turn.
-
-    Jog direction depends on layer:
-    - Top layer (F.Cu): 45° to the left (from perspective walking towards BGA edge)
-    - Bottom layer (B.Cu): 45° to the right
+    The stub runs on straight past its exit and then turns 45° aside. How far
+    aside depends on the layer:
+    - Top layer (F.Cu): to the left (from perspective walking towards BGA edge)
+    - Bottom layer (B.Cu): as far to the right
     - Middle layers: linear interpolation
+
+    For differential pairs, the outside track turns later, by what keeps the
+    spacing constant through the 45° turn.
 
     Args:
         exit_pos: Starting point of jog
@@ -397,11 +400,13 @@ def calculate_jog_end(exit_pos: Tuple[float, float],
         layers: List of all available layers
         jog_length: Length of the jog (distance from BGA edge to first pad row/col)
         is_diff_pair: Whether this is part of a differential pair
-        is_outside_track: Whether this is the outside track of the pair (needs extension)
+        is_outside_track: Whether this is the outside track of the pair (turns later)
         pair_spacing: Spacing between P and N tracks
+        grid_step: the routing grid the jog ends on; 0 leaves its end where it falls
 
     Returns:
-        (jog_end, extension_point) - extension_point is the intermediate point for outside tracks
+        (jog_end, extension_point) - extension_point is where the stub turns,
+        None where it turns at its exit or not at all
     """
     # Calculate layer position: 0 = top (left jog), 1 = bottom (right jog)
     try:
@@ -415,59 +420,49 @@ def calculate_jog_end(exit_pos: Tuple[float, float],
     else:
         layer_factor = layer_idx / (num_layers - 1)  # 0 to 1
 
-    # Jog angle: -1 = left, +1 = right (from perspective of walking towards edge)
+    # Jog direction: -1 = left, +1 = right (from perspective of walking towards edge)
     # layer_factor 0 (top) -> -1 (left)
     # layer_factor 1 (bottom) -> +1 (right)
     jog_direction = 2 * layer_factor - 1  # Maps 0->-1, 1->+1
 
-    # Calculate jog components based on escape direction
     # At 45°, both components equal jog_length / sqrt(2)
     # Reduce by factor of 4 for a shorter angled segment at the end of each stub
     diag = jog_length / math.sqrt(2) / 4
-
-    ex, ey = exit_pos
-    extension_point = None
+    aside = jog_direction * diag
 
     # For differential pairs, outside track extends further before bending
     # To maintain constant perpendicular spacing through a 45° turn:
     # extension = pair_spacing * (sqrt(2) - 1) ≈ 0.414 * pair_spacing
-    if is_diff_pair and is_outside_track:
-        extension = pair_spacing * (math.sqrt(2) - 1)
-        if escape_dir == 'right':
-            extension_point = (ex + extension, ey)
-            ex = ex + extension
-        elif escape_dir == 'left':
-            extension_point = (ex - extension, ey)
-            ex = ex - extension
-        elif escape_dir == 'down':
-            extension_point = (ex, ey + extension)
-            ey = ey + extension
-        else:  # up
-            extension_point = (ex, ey - extension)
-            ey = ey - extension
+    late = pair_spacing * (math.sqrt(2) - 1) if is_diff_pair and is_outside_track else 0.0
+    depth = late + diag
 
-    if escape_dir == 'right':
-        # Walking right, left is up (-Y), right is down (+Y)
-        jog_end = (ex + diag, ey + jog_direction * diag)
-    elif escape_dir == 'left':
-        # Walking left, left is down (+Y), right is up (-Y)
-        jog_end = (ex - diag, ey - jog_direction * diag)
-    elif escape_dir == 'down':
-        # Walking down, left is right (+X), right is left (-X)
-        jog_end = (ex - jog_direction * diag, ey + diag)
-    else:  # up
-        # Walking up, left is left (-X), right is right (+X)
-        jog_end = (ex + jog_direction * diag, ey - diag)
+    # Walking out, and the right hand there (board Y grows downward)
+    ox, oy = {'right': (1, 0), 'left': (-1, 0), 'down': (0, 1)}.get(escape_dir, (0, -1))
+    rx, ry = -oy, ox
+    ex, ey = exit_pos
 
     # Land the stub end on the routing grid (issue #149) so the router has an
     # on-grid terminal and a foreign track on the nearest cell can't graze this
     # end by a sub-cell amount. The grid is anchored at the origin (the router's
-    # grid nodes are integer multiples of grid_step).
+    # grid nodes are integer multiples of grid_step). The line aside is the one
+    # nearest the jog's end; the line out is too, or the first one beyond it
+    # that leaves the turn past the exit (and the outside track's later).
+    if grid_step > 0:
+        at_right, at_out = ex * rx + ey * ry, ex * ox + ey * oy
+        aside = round((at_right + aside) / grid_step) * grid_step - at_right
+        line = round((at_out + diag) / grid_step) + math.ceil(late / grid_step - 1e-9)
+        while line * grid_step - at_out - abs(aside) < late - 1e-9:
+            line += 1
+        depth = line * grid_step - at_out
+
+    straight = depth - abs(aside)
+    jog_end = (ex + ox * depth + rx * aside, ey + oy * depth + ry * aside)
     if grid_step > 0:
         jog_end = (round(jog_end[0] / grid_step) * grid_step,
                    round(jog_end[1] / grid_step) * grid_step)
-
-    return jog_end, extension_point
+    if straight < 1e-9 or abs(aside) < 1e-9:
+        return jog_end, None
+    return jog_end, (ex + ox * straight, ey + oy * straight)
 
 
 # --- #620: the run's own output, testable against itself ---------------------

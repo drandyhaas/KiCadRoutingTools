@@ -29,6 +29,16 @@ and runs the whole chain from the board itself; read its `AUTOROUTE_*` lines and
 `<out>.autoroute/`, and grade the result), or the `/plan-pcb-routing` skill (an agent
 analyzes the board and plans the chain step by step).
 
+**The two ways must do the same.** A step, a switch or a setting that one of them
+gains goes into the other in the same change: what `autoroute.py` runs belongs in
+`.claude/skills/plan-pcb-routing/SKILL.md` as a command with its reason, and what the
+skill teaches belongs in the chain where it can be decided from the board alone. Best
+is to put it inside the shared step (`route.py`), so that the command line, the
+plugin's Route tab, the autorouter and the skill all have it. A setting that only
+`autoroute.py` makes in its steps' environment reaches neither the skill nor anyone
+who runs `route.py` by hand. Where one of the two cannot have a thing, both say so.
+(Andy, 2026-12-25, after the joint plan of all nets had been in `autoroute.py` alone.)
+
 ## Commit only what worked
 
 **Do not commit unsuccessful knobs or code, and do not document unsuccessful
@@ -451,7 +461,7 @@ Validate routed boards against the *real* spec, with the right checker — most
   boards at the netclasses that survived (`kicad_drc_compare._staged_copy`).
 
 - **The whole suite is `python3 tests/run_all.py`, and it fans out onto Modal.**
-  ~770 files, ~40 minutes of one laptop -- so on battery, or when you just want
+  ~2000 files, more than an hour of one laptop -- so on battery, or when you just want
   the answer, use `modal run tests/stress/modal_suite/run_all_modal.py`
   (default 50 shards, about the length of the slowest shard). `--shards N`,
   `--filters "908 910"` for one family, `--fast` for the unit lane.
@@ -488,8 +498,8 @@ Validate routed boards against the *real* spec, with the right checker — most
     That recipe (`from_registry` + `USER root`, since the official image runs
     as USER kicad; + `python-is-python3`, since Modal's builder shells out to
     `python -m pip`; + `--break-system-packages` for PEP 668) is the proven
-    way to give the suite image KiCad too, and would recover exactly the
-    genuinely KiCad-gated self-skips: `test_910_fill_for_delivery` and the two
+    way to give the suite image KiCad too, and would recover the
+    KiCad-gated self-skips, among them `test_910_fill_for_delivery` and the two
     `test_1279_*_pcbnew` tests (each wants KiCad's bundled python), and the three whose pcbnew/wx half re-runs under
     KiCad's python and exits 77 without one -- `test_505_min_connection_clamp`,
     `test_505_gui_half_runs` and `test_engine_kwarg_parity_launch` -- plus
@@ -502,7 +512,7 @@ Validate routed boards against the *real* spec, with the right checker — most
     `test_622_*` tests that plan with CP-SAT skip without `ortools`. It is the
     bus step's dependency, listed in `requirements.txt` (#1355), so the suite
     image has it and runs them; a local Python without it still skips them.
-    `tests/README.md` keeps the full list.
+    `tests/README.md` has more on both kinds.
   - The image is a clean checkout of HEAD, so it is reproducible and you can
     keep editing while it runs; `KICAD_SWEEP_DIRTY=1` ships the working tree
     instead and stamps the provenance `+dirty` (use it to run the suite over
@@ -1093,6 +1103,19 @@ pcb = parse_kicad_pcb('path/to/file.kicad_pcb')
   `legality.format_required_clause`, never a hand-copied string), and
   `placement/fanout_clearance.py` prices its pairs through the same model
   (#725).
+- `pad.mask_reach` - RESOLVED reach of the pad's solder-mask opening past its
+  copper in mm (its own mask margin, else its footprint's, else the board's,
+  plus the project's `solder_mask_to_copper_clearance`; 0 where nothing opens),
+  both parse paths. Another net's track or via nearer than that, on the outer
+  layer the opening is on, is KiCad's `solder_mask_bridge`. **Every step that
+  lays copper keeps the larger of it and the pad's clearance**: read it where
+  you read `local_clearance`, through `mask_openings.pad_asks(pad, layer)` (or
+  `config.pad_override_clearance(..., layer=)`, `pad_pair_clearance`), never by
+  raising `local_clearance` -- two pads do not keep it from each other, and
+  check_drc grades clearance by that field. No net stays open for it: the
+  rescue's last question is asked with the openings `lifted`, and the run names
+  the nets (`mask_openings` in `--json-out`); check_drc counts them apart
+  (`mask-opening`).
 - `pad.zone_connection` - RESOLVED zone-connection override ('none', 'thermal',
   'solid', 'thru_hole_only'; None = the zone decides): the pad's own
   `(zone_connect N)`, else its footprint's, both parse paths. Ask

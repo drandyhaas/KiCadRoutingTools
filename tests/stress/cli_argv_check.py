@@ -344,13 +344,6 @@ def _bus_usage(ns, cwd):
     return None
 
 
-def _bus_round_edits_missing(ns, cwd):
-    if getattr(ns, 'find', False) or not getattr(ns, 'round_edits', None) or not _can_see(cwd):
-        return None
-    if not os.path.isfile(_at(cwd, ns.round_edits)):
-        return f"no round edits file {ns.round_edits}"
-
-
 def _lattice_files(ns, cwd):
     """qfn_lattice.py's own check after parsing: both boards .kicad_pcb."""
     if not (str(ns.input).endswith('.kicad_pcb') and str(ns.output).endswith('.kicad_pcb')):
@@ -376,7 +369,7 @@ POST_PARSE = {
     'place_fanout_clearance.py': (_cap_clearance_not_finite,
                                   _cap_intent_unreadable,
                                   _fab_overrides_missing),
-    'route_bus.py': (_bus_usage, _bus_round_edits_missing),
+    'route_bus.py': (_bus_usage,),
     'qfn_lattice.py': (_lattice_files,),
 }
 
@@ -515,14 +508,13 @@ REFUSAL_SITES = {
             'board', "the recording machine's python (OR-Tools, the Rust "
                      "library) -- not in the command"),
         'except ValueError from parse_bus': ('argv', '_bus_usage'),
-        'if not os.path.isfile(a.round_edits)': ('file', '_bus_round_edits_missing'),
         'if bad': ('board', "the board's parts and arrays (bus_usage_errors)"),
     },
     'qfn_lattice.py': {
         'the input and the output are .kicad_pcb ': ('argv', '_lattice_files'),
-        ' is not a row part on four faces on this': (
-            'board', "the board's parts: each --component a row part on four "
-                     "faces (lattice_array.qfn_geometry)"),
+        ' is not a row part: pins in rows on two ': (
+            'board', "the board's parts: each --component a row part, its "
+                     "pins on two faces or more (lattice_array.qfn_geometry)"),
     },
 }
 

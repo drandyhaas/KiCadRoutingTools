@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A differential pair whose stubs do not serve it leaves a row part by escapes with a via, its two legs together
-(awx/lattice_group.py choose_berths: pairs_by_via).
+(awx/one_pairs.py).
 
   python3 tests/test_622_lattice_pair_row_ends.py
 
@@ -14,7 +14,7 @@ On a board made for it -- a ball array and, on the far face, a two-row connector
 two single nets of the array's, and a part that is no passive (never moved) in front of the pair's pins -- the bus's
 capture is taken as the bus step takes it and the group's ends are found on it:
 
-1. the fixture is the case: in the menu the pair's legs have no stub toward the source, and escapes with a via;
+1. the fixture is the case: a stub of either leg toward the source has no room for the pair past its end;
 2. the pair leaves by escapes with a via, its two legs together: on one layer, straight out toward the source, a
    via of each leg's net at the connector on the field as drawn;
 3. their exits stand side by side as their pads do -- no farther apart, in the pads' order -- and the two vias a via
@@ -30,6 +30,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import types
 
 try:
     import ortools  # noqa: F401  (the group's ends import CP-SAT)
@@ -42,6 +43,7 @@ AWX = os.path.join(ROOT, 'awx')
 sys.path.insert(0, AWX)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
+import fanout_from_plan as fp  # noqa: E402
 from kicad_parser import parse_kicad_pcb  # noqa: E402
 from run_utils import evidence  # noqa: E402
 
@@ -141,8 +143,8 @@ with tempfile.TemporaryDirectory() as td:
     env.update(ROUTE_LAYERS='F.Cu,B.Cu,In1.Cu,In2.Cu', KRT_NO_PCBNEW='1', PYTHONDONTWRITEBYTECODE='1')
     # (the bus's capture, as the step launches each bus's: negotiated_buses' job)
     step([os.path.join(AWX, 'route_bus.py'), inp, os.path.join(td, 'bus.kicad_pcb'), '--src', 'U1', '--dest', 'J1',
-          '--rounds', '1', '--json-out', os.path.join(td, 'bus.json'), '--inproc'] + RULE,
-         {**env, 'ENDS_ONLY': '1', 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'J1.ends.pkl'))
+          '--json-out', os.path.join(td, 'bus.json'), '--inproc'] + RULE,
+         {**env, 'ENDS_CAPTURE': caps}, 'the bus\'s capture', os.path.join(caps, 'J1.ends.pkl'))
     # (...and the group's ends on it)
     step([os.path.join(AWX, 'group_ends.py'), caps, grp, f'--board={inp}'], env, 'the group\'s ends',
          os.path.join(grp, 'group.json'))
@@ -156,14 +158,13 @@ with tempfile.TemporaryDirectory() as td:
            for p, q in zip(b0.footprints['U1'].pads, bc.footprints['U1'].pads)):
         raise SystemExit('BROKEN TEST: the bus\'s frame is not the board\'s -- this test reads the plan in the board\'s')
     pad = {nm: next(p for p in b0.footprints['J1'].pads if p.net_name == nm) for nm in BUS}
-    toward = lambda m: m.direction == 'left'                                # noqa: E731  (the array stands west)
-    menu = st['dmenu']
-    stub = {nm: [m for m in menu.get(nm, ()) if not m.vias and toward(m)] for nm in BUS}
-    by_via = {nm: [m for m in menu.get(nm, ()) if m.vias and toward(m)] for nm in BUS}
     a = PAIR
-    check('1. the fixture: in the menu the pair\'s legs have no stub toward the source, and escapes with a via',
-          not any(stub[n] for n in a) and all(by_via[n] for n in a),
-          {n: (len(stub[n]), len(by_via[n])) for n in a})
+    # (a stub toward the source: straight out of the pin, half a pin's pitch past its end; the array stands west)
+    stub = lambda p: types.SimpleNamespace(direction='left', exit_pt=(p.global_x - p.size_x / 2 - 0.2, p.global_y),    # noqa: E731
+                                           layer='B.Cu', kind='surface')
+    nid = {n: pad[n].net_id for n in a}
+    room = {n: fp.pair_exit_clear(b0, nid[n], nid[a[1 - k]], stub(pad[n]), free=set(nid.values())) for k, n in enumerate(a)}
+    check('1. the fixture: a stub of either leg toward the source has no room for the pair past its end', not any(room.values()), room)
 
     ends = {nm: (tuple(plan['ends'][nm][1]), plan['dest_layer'][nm], tuple(plan['stub_dir'][nm]))
             for nm in BUS if nm in plan['ends']}

@@ -36,6 +36,12 @@ is what the adapter would hand KiCad over the socket:
      deciders hand it (fanout_fix_kwargs' `class_ceiling` / `hole_clearance`,
      #1529/#1568, and plane_fix_kwargs'): a missing one is a TypeError the
      writeback's own except swallows, so the floors are silently never written
+  I. a track that takes another width where it lies (route.py _ship_widths'
+     {uuid: mm}): the live item itself, once, with whatever else the commit
+     changes on it -- a swap's net -- and a strip after it matches by the new
+     width; an item a commit removes is not updated too
+  J. a created track keeps its exposed copper and that opening's margin, a
+     pour its holes
 
 The SWIG gates for C/C2/E (test_skip_existing_zones_gui,
 test_1299_multilayer_zone_replace_gui, test_placement_apply_locks) drive
@@ -640,6 +646,70 @@ def test_live_strip_counted():
           "no adapter strip matches tracks by a set of endpoint keys any more")
 
 
+def test_width_in_place():
+    print("I. a width set where the track lies")
+    from kicad_parser import Segment
+    uid = lambda i: f"aaaaaaaa-0000-4000-8000-{i:012d}"                 # noqa: E731
+    nets = {1: SimpleNamespace(name='A'), 2: SimpleNamespace(name='B')}
+    pcb = SimpleNamespace(nets=nets)
+
+    def board():
+        b = Board(nets=('A', 'B'))
+        top = BoardLayer.BL_F_Cu
+        b.tracks = [_track(b, 0, 0, 5, 0, 0.2, top, 'A'), _track(b, 0, 9, 5, 9, 0.2, top, 'B'),
+                    _track(b, 0, 3, 5, 3, 0.2, top, 'A'), _track(b, 0, 3, 5, 3, 0.2, top, 'A')]
+        for i, t in enumerate(b.tracks):
+            t.proto.id.value = uid(i)
+        b.get_pads = lambda: []
+        # (a real board answers every call with new objects)
+        b.get_tracks = lambda: [Track(proto=t.proto) for t in b.tracks]
+        return b
+
+    def result(**k):
+        return dict({'results': []}, **k)
+    b = board()
+    c = A.apply_routing_results(b, result(track_widths={uid(0): 0.5}), pcb_data=pcb)
+    check(c['widened'] == 1 and [(t.proto.id.value, t.width) for t in b.updated] == [(uid(0), nm(0.5))]
+          and not b.created and not b.removed, "the live track itself takes the width", f"{c}")
+    # a target swap moves track 0 to net B in the same commit: one update, with both
+    b = board()
+    swap = {'n1_positions': [(0, 0)], 'n1_net_id': 1, 'n2_positions': [(0, 9)], 'n2_net_id': 2}
+    A.apply_routing_results(b, result(track_widths={uid(0): 0.5}, single_ended_target_swap_info=[swap]),
+                            pcb_data=pcb)
+    mine = [t for t in b.updated if t.proto.id.value == uid(0)]
+    check(len(mine) == 1 and mine[0].width == nm(0.5) and mine[0].net.name == 'B',
+          "a swap's net and the width go out in one update of one track",
+          str([(t.width, t.net.name) for t in mine]))
+    # two tracks on one span, one widened; the strip lists the wide one
+    b = board()
+    wide = Segment(start_x=0, start_y=3, end_x=5, end_y=3, width=0.5, layer='F.Cu', net_id=1)
+    c = A.apply_routing_results(b, result(track_widths={uid(3): 0.5}, segments_to_remove=[wide]), pcb_data=pcb)
+    check([t.proto.id.value for t in b.removed] == [uid(3)] and not b.updated,
+          "a strip matches by the new width, and what is removed is not updated too",
+          str([t.proto.id.value for t in b.removed]))
+
+
+def test_mask_holes():
+    print("J. exposed copper, holes in a pour")
+    from kicad_parser import Segment, kipy_track_mask
+    pcb = SimpleNamespace(nets={1: SimpleNamespace(name='A')}, board_info=None)
+    segs = [Segment(start_x=0, start_y=i, end_x=5, end_y=i, width=0.2, layer='F.Cu', net_id=1,
+                    mask_exposed=m[0], mask_margin=m[1]) for i, m in enumerate(((True, 0.05), (True, None), (False, None)))]
+    b = Board(nets=('A',))
+    A.apply_routing_results(b, {'results': [{'new_segments': segs}]}, pcb_data=pcb)
+    masks = [kipy_track_mask(t) for t in b.created if isinstance(t, Track)]
+    check(masks == [(True, 0.05), (True, None), (False, None)], "a created track keeps its opening and its margin", str(masks))
+    ring = [(2, 2), (4, 2), (4, 4), (2, 4)]
+    zd = {'polygon_points': [(0, 0), (9, 0), (9, 9), (0, 9)], 'layer': 'F.Cu', 'net_name': 'A', 'holes': [ring]}
+    b = Board(nets=('A',))
+    A.apply_planes_results(b, pcb_data=pcb, new_zones=[zd])
+    zone = next(z for z in b.created if isinstance(z, Zone))
+    pwh = zone.proto.outline.polygons[0]
+    got = [[(n.point.x_nm, n.point.y_nm) for n in h.nodes] for h in pwh.holes]
+    check(len(pwh.outline.nodes) == 4 and got == [[(nm(x), nm(y)) for x, y in ring]],
+          "a pour is created with its holes", str(got))
+
+
 def test_writeback_takes_shared_keywords():
     print("H. the project writeback takes the shared deciders' keywords")
     import inspect
@@ -662,6 +732,7 @@ def main():
     for t in (test_via_types, test_set_item_locked, test_planes_apply,
               test_planes_multilayer_replace, test_footprint_moves,
               test_placement_apply, test_pose_sync, test_live_strip_counted,
+              test_width_in_place, test_mask_holes,
               test_writeback_takes_shared_keywords):
         t()
     if FAILS:

@@ -21,8 +21,10 @@ it is tested on its own:
                            RunModel (the Autorouter tab's bus step row)
   plan_bus_line            autoroute's plan record of the bus step as a line
 
-Nothing here estimates: a gauge is a count of things that ended out of things
-that will run (a group's stages, a group's buses), and a solve shows its
+Nothing here estimates a time: a gauge is a count of things that ended out of
+things that will run (a group's stages, a group's buses), the stage at work
+bringing it on by what it says itself (its buses' stages ended; else the longer
+it goes on reporting the nearer to its end, never at it), and a solve shows its
 elapsed time, never a percentage.
 """
 
@@ -36,20 +38,23 @@ AWX_DIR = os.path.join(ROOT_DIR, 'awx')
 ROUTE_BUS_SCRIPT = os.path.join(AWX_DIR, 'route_bus.py')
 EVENTS_NAME = 'events.jsonl'
 
-# A group's stages, in order, for the stage gauge: the buses' ends models
-# captured, the group's ends model, the buses routed on its field, the merge of
-# their boards and its grade. A group round after the first runs the last four
-# again.
+# A group's stages, in order, for the stage gauge: its buses captured (each read
+# by itself), the group's ends found, the buses routed on its field, the merge
+# of their boards and its grade. A group laid again (a rung down the fab ladder)
+# runs them all again.
 GROUP_STAGES = ('capture', 'ends', 'route', 'merge', 'grade')
-ROUND_STAGES = GROUP_STAGES[1:]
+
+# ...and a bus's own on the field.
+BUS_STAGES = ('fanout', 'solve', 'loop', 'lay')
 
 _STAGE_NAMES = {
-    'capture': "ends model captured",
-    'ends': "the group's ends model",
+    'capture': "captured",
+    'ends': "the group's ends",
     'route': "buses routed on the field",
     'merge': "merged",
     'grade': "graded on the board",
-    'fanout': "fanout",
+    'router': "the nets the lanes left open",
+    'fanout': "its ends taken from the field",
     'solve': "solve",
     'coupled': "coupled solve",
     'loop': "loop",
@@ -114,31 +119,23 @@ def build_argv(python, board, out, buses=None, options=None, sizes=None,
     """The bus step's command line, as a terminal would type it.
 
     BUSES: the --bus specs in routing order, or None for the buses the step
-    finds itself (no --bus). OPTIONS: rounds, feedback_rounds, k, inproc, pack,
-    round_edits, escalation (the shared panel's, as every routing tab takes
-    it) -- each passed only where it differs from the CLI's default, so the
-    defaults give the bare command. SIZES: SIZE_ARGS name -> mm, or None for
-    one not given (fanout_track_width among them)."""
+    finds itself (no --bus). OPTIONS: k, inproc, pack, escalation (the
+    shared panel's, as every routing tab takes it) -- each passed only where
+    it differs from the CLI's default, so the defaults give the bare command.
+    SIZES: SIZE_ARGS name -> mm, or None for one not given (fanout_track_width
+    among them)."""
     import routing_defaults as defaults
     o = options or {}
     argv = [python, '-u', '-X', 'utf8', script, board, out]
     for spec in buses or ():
         parse_bus_spec(spec)
         argv += ['--bus', spec]
-    rounds = int(o.get('rounds', defaults.BUS_ROUNDS))
-    if rounds != defaults.BUS_ROUNDS:
-        argv += ['--rounds', str(rounds)]
-    fb = int(o.get('feedback_rounds', defaults.BUS_FEEDBACK_ROUNDS))
-    if fb != defaults.BUS_FEEDBACK_ROUNDS:
-        argv += ['--feedback-rounds', str(fb)]
     if int(o.get('k') or 0) > 0:
         argv += ['--k', str(int(o['k']))]
     if o.get('inproc'):
         argv.append('--inproc')
     if o.get('pack'):
         argv.append('--pack')
-    if o.get('round_edits'):
-        argv += ['--round-edits', str(o['round_edits'])]
     if o.get('escalation') and o['escalation'] != defaults.ESCALATION:
         argv += ['--escalation', str(o['escalation'])]
     return argv + size_flags(sizes)
@@ -337,7 +334,15 @@ def progress_text(ev):
     """A solve's progress event as text: its best plan's cost and the bound the
     search has proved (vias' worth), and how far apart they are -- 0 % is a
     plan proved best. The gap is the solver's own measure, not a share of the
-    time: a solve can stand at a gap a long while and then close it."""
+    time: a solve can stand at a gap a long while and then close it.
+    The search of the group's ends says instead what it is doing and how many
+    lanes and balls still wait, one order of them beside the others; a tool the
+    step runs says its own progress in its own words (`said`)."""
+    if ev.get('said'):
+        return str(ev['said'])
+    if ev.get('left') is not None:
+        t = f", {_fmt_secs(ev['secs'])}" if ev.get('secs') is not None else ''
+        return f"{ev.get('label') or 'the search'}: {ev.get('doing')}, {ev['left']} of {ev.get('of')} still to go{t}"
     best, bound, secs = ev.get('best'), ev.get('bound'), ev.get('secs')
     label = ev.get('label') or 'the solve'
     t = f", {_fmt_secs(secs)}" if secs is not None else ''
@@ -369,39 +374,21 @@ def describe(ev):
     if st == 'group':
         if kind == 'start':
             return f"group {ev.get('group')}: {', '.join(ev.get('buses') or [])}"
-        if kind == 'round':
-            return (f"group round {g('round')}: {g('open')} open, DRC {g('drc')}, "
-                    f"{g('walled')} walled ({g('secs')} s)")
         if kind == 'end':
             return (f"group {ev.get('group')} handed on: {g('open')} open, DRC {g('drc')}, "
                     f"{g('walled')} walled")
     if st == 'capture':
         if kind == 'start':
-            return f"capturing each bus's ends model: {', '.join(ev.get('buses') or [])}"
+            return f"capturing each bus: {', '.join(ev.get('buses') or [])}"
         if kind == 'end':
-            return (f"ends model captured after {g('secs')} s" if ev.get('ok')
-                    else f"ends model NOT captured (exit {g('exit')}) -- {ev.get('log')}")
+            return (f"captured after {g('secs')} s" if ev.get('ok')
+                    else f"NOT captured (exit {g('exit')}) -- {ev.get('log')}")
     if st == 'ends':
         if kind == 'start':
-            return f"the group's ends model, round {g('round')}"
-        if kind == 'solve':
-            return (f"model check {g('check')}: [{g('status')}] in {g('secs')} s, the rest {g('rest')}"
-                    + (f" (bound {ev['bound']})" if ev.get('bound') is not None else '')
-                    + f"; {g('changing_layer')} lanes changing layer, {g('walled')} walled")
-        if kind == 'check':
-            return f"model check {g('check')}: {', '.join(ev.get('refused') or [])} refused -- solved again"
-        if kind == 'field':
-            return (f"the field as laid: DRC {g('drc')} (the bare board {g('drc_bare')})"
-                    + (f", {ev['lessons']} lesson(s)" if ev.get('lessons') else '')
-                    + (' -- breaks the board\'s rules' if ev.get('bad') else ''))
-        if kind == 'no_plan':
-            return f"the model has no plan for {', '.join(ev.get('buses') or [])}"
-        if kind == 'done':
-            return (f"the ends model done in {g('secs')} s"
-                    + (f"; refused: {'; '.join(ev['refused'])}" if ev.get('refused') else ''))
+            return "looking for the group's ends"
         if kind == 'end':
-            return (f"the ends model ended in {g('secs')} s" if not ev.get('exit')
-                    else f"the ends model FAILED (exit {ev.get('exit')}) -- {ev.get('log')}")
+            return (f"the group's ends found in {g('secs')} s" if not ev.get('exit')
+                    else f"the group's ends NOT found (exit {ev.get('exit')}) -- {ev.get('log')}")
     if st == 'route' and kind == 'start':
         return (f"routing {', '.join(ev.get('buses') or [])} on the field"
                 + (', negotiated' if ev.get('negotiated') else ''))
@@ -409,6 +396,14 @@ def describe(ev):
         return f"merged: {g('conflicts')} conflict(s) between buses"
     if st == 'grade' and kind == 'end':
         return f"graded on the board: {g('open')} open, DRC {g('drc')}, {g('walled')} walled"
+    if st == 'router':
+        left = f"{ev['open']} still open" if ev.get('open') else 'all joined'
+        if kind == 'start':
+            return f"{g('nets')} net(s) the lanes left open, routed by the step's own router"
+        if kind == 'round':
+            return f"its router's round {g('round')}: {left}, DRC {g('drc')}, {g('walled')} walled"
+        if kind == 'end':
+            return f"{g('nets')} net(s) by the step's own router: {left} ({g('secs')} s)"
     if st == 'coupled':
         if kind == 'search':
             if ev.get('status') == 'NONE':
@@ -426,8 +421,7 @@ def describe(ev):
             return f"{g('nets')} nets, K={g('k')}"
         if kind == 'graded':
             return (f"on the board: vias {g('vias')}, copper {g('copper_mm')} mm, "
-                    f"{'connected' if ev.get('connected') else 'NOT connected'}, DRC {g('drc')}, "
-                    f"{g('walled')} walled")
+                    f"{'connected' if ev.get('connected') else 'NOT connected'}, DRC {g('drc')}")
         if kind == 'end':
             if ev.get('phase') == 'capture':
                 return 'capture run ended'
@@ -436,7 +430,7 @@ def describe(ev):
         if kind == 'exit':
             return f"its process ended, exit {g('exit')} after {g('secs')} s"
     if st == 'round' and kind == 'start':
-        return f"round {g('round')}" + (' (feedback)' if ev.get('feedback') else '')
+        return f"round {g('round')}"
     if st in ('fanout', 'loop'):
         if kind == 'start':
             return f"{_STAGE_NAMES[st]} r{g('round')}" + (f" again on {ev['again']}" if ev.get('again') else '')
@@ -477,6 +471,7 @@ class RunModel:
         self.out = None
         self.plan = None            # {'buses', 'left'} when the step found them
         self.planned = {}           # group -> stages it will run
+        self.after = None           # (when the step's own work after its groups began, how much of it is done)
         self.events = 0
 
     # ---- rows
@@ -505,12 +500,18 @@ class RunModel:
         return [self.rows[k] for k in self.children.get(owner['key'], ())
                 if self.rows[k]['level'] == 2]
 
+    @staticmethod
+    def _own(owner):
+        """OWNER's own result again, in place of what was said between two of its stages."""
+        owner['result'] = owner.pop('own', owner['result'])
+
     def _open(self, owner, stage, ev, label=None):
         n = len(self.children.get(owner['key'], ()))
         if label is None:
             label = (_STAGE_NAMES.get(stage, stage)
                      + (f" r{ev['round']}" if ev.get('round') else '')
                      + (f" (again, on {ev['again']})" if ev.get('again') else ''))
+        self._own(owner)
         r = self._row((owner['key'], stage, n), 2, label, owner['key'])
         r.update(stage=stage, state='running', t0=ev.get('t'), log=ev.get('log'))
         return r
@@ -542,6 +543,11 @@ class RunModel:
                 r['t1'] = t
                 r['result'] = r['result'] or why
 
+    @staticmethod
+    def _part(t0, t):
+        """How much of a stage at work since T0 that still reports at T counts as done: half after a minute, never all."""
+        return 1.0 - 60.0 / (60.0 + max(0.0, t - t0)) if t and t0 else 0.0
+
     # ---- events
     def feed_all(self, events):
         for ev in events:
@@ -553,9 +559,14 @@ class RunModel:
         if self.t_first is None:
             self.t_first = t
         self.t_last = t
-        self.latest = ev
         st, kind = ev.get('stage'), ev.get('kind')
         grp, bus = ev.get('group'), ev.get('bus')
+        if kind == 'progress' and not (bus or grp):
+            # (the step itself, or a tool it runs: for the group at work -- its router's stage comes after its end)
+            grp = next((k[1] for k in reversed(self.order)
+                        if any(r['state'] == 'running' for r in [self.rows[k], *self._stage_rows(self.rows[k])])), None)
+            ev = dict(ev, group=grp)
+        self.latest = ev
         if st == 'step':
             if kind == 'start':
                 self.step = 'running'
@@ -579,14 +590,21 @@ class RunModel:
         elif grp:
             owner = self._group(grp)
         else:
+            if kind == 'progress' and self.order:
+                t0 = self.after[0] if self.after else t
+                self.after = t0, self._part(t0, t)
             return
         if kind == 'progress':
             # (a long solve's best and bound: the running row of its stage -- a re-solve inside a bus's loop, the
             # loop's -- shows them until its next event; never its details, which would fill with them)
             rows = [r for r in self._stage_rows(owner) if r['state'] == 'running']
             r = next((r for r in reversed(rows) if r.get('stage') == st), rows[-1] if rows else None)
-            if r is not None and ev.get('phase') != 'capture':
-                r['result'] = progress_text(ev)
+            if r is not None:
+                r['result'], r['part'] = progress_text(ev), self._part(r['t0'], t)
+            elif ev.get('phase') != 'capture':
+                # (between two stages: on the owner's own row, until the next begins: _own)
+                owner.setdefault('own', owner['result'])
+                owner['result'] = progress_text(ev)
             return
         if st == 'group':
             g = self._group(grp)
@@ -594,15 +612,13 @@ class RunModel:
                 g.update(state='running', t0=t, log=ev.get('work'))
                 for spec in ev.get('buses') or ():
                     self._bus(spec)
-            elif kind == 'round':
-                g['details'].append(describe(ev))
             elif kind == 'end':
+                self._own(g)
                 g['result'] = describe(ev)
                 self._finish_group(g, t, 'the group ended', ok=ev.get('exit') in (0, 1))
             return
         if ev.get('phase') == 'capture':
-            # (a bus's capture run: its stages are its ends model's, shown
-            # under its capture row; the run is stopped once the model stands)
+            # (a bus's capture run: its stages are shown under its capture row)
             cap = next((r for r in reversed(self._stage_rows(owner))
                         if r.get('stage') == 'capture'), None)
             if cap is not None and st not in ('bus',):
@@ -616,6 +632,8 @@ class RunModel:
     def _group_event(self, g, st, kind, ev):
         t = ev.get('t')
         if st == 'capture' and kind == 'start':
+            if any(r.get('stage') == 'capture' for r in self._stage_rows(g)):
+                self.planned[g['key']] = self.planned.get(g['key'], len(GROUP_STAGES)) + len(GROUP_STAGES)
             self._open(g, 'capture', ev, label=_STAGE_NAMES['capture'])
             for spec in ev.get('buses') or ():
                 b = self._bus(spec)
@@ -623,18 +641,9 @@ class RunModel:
                 self._open(b, 'capture', ev, label=_STAGE_NAMES['capture'])
         elif st == 'ends':
             if kind == 'start':
-                if (ev.get('round') or 1) > 1:
-                    self.planned[g['key']] = self.planned.get(g['key'], len(GROUP_STAGES)) + len(ROUND_STAGES)
-                self._open(g, 'ends', ev, label=f"{_STAGE_NAMES['ends']}, round {ev.get('round', 1)}")
+                self._open(g, 'ends', ev, label=_STAGE_NAMES['ends'])
             elif kind == 'end':
                 self._close(g, 'ends', ev, state='done' if not ev.get('exit') else 'failed')
-            else:
-                r = next((r for r in reversed(self._stage_rows(g))
-                          if r.get('stage') == 'ends' and r['state'] == 'running'), None)
-                if r is not None:
-                    r['details'].append(describe(ev))
-                    if kind in ('solve', 'field', 'check', 'no_plan'):
-                        r['result'] = describe(ev)
         elif st == 'route' and kind == 'start':
             r = self._open(g, 'route', ev, label=_STAGE_NAMES['route']
                            + (', negotiated' if ev.get('negotiated') else ''))
@@ -648,6 +657,16 @@ class RunModel:
             r = next((r for r in reversed(self._stage_rows(g))
                       if r.get('stage') == 'route'), None)
             (r or g)['details'].append(describe(ev))
+        elif st == 'router':
+            # (a stage run only where the lanes left a net open: one more to count)
+            if kind == 'start':
+                self.planned[g['key']] = self.planned.get(g['key'], len(GROUP_STAGES)) + 1
+                self._open(g, 'router', ev, label=_STAGE_NAMES['router'])['result'] = describe(ev)
+            elif kind == 'end':
+                self._close(g, 'router', ev)
+            else:
+                r = next((r for r in reversed(self._stage_rows(g)) if r.get('stage') == 'router'), None)
+                (r or g)['details'].append(describe(ev))
         elif st in ('merge', 'grade') and kind == 'end':
             self._close(g, 'route', ev, result=None, create=False)
             self._close(g, st, ev)
@@ -670,13 +689,14 @@ class RunModel:
                 b.update(state='running', nets=ev.get('nets'), work=ev.get('work'))
                 b['details'].append(describe(ev))
             elif kind == 'graded':
-                b['grade'] = {k: ev.get(k) for k in ('vias', 'copper_mm', 'connected', 'drc', 'walled')}
+                b['grade'] = {k: ev.get(k) for k in ('vias', 'copper_mm', 'connected', 'drc')}
                 b['details'].append(describe(ev))
             elif kind == 'end':
                 b['exit'] = ev.get('exit')
                 b['why'] = ev.get('why')
                 b['details'].append(describe(ev))
             elif kind == 'exit':
+                self._own(b)
                 self._cut_off(b, t, 'its process ended')
                 b['t1'] = t
                 code = b.get('exit', ev.get('exit'))
@@ -748,7 +768,7 @@ class RunModel:
         gr = b.get('grade') or {}
         if gr:
             parts.append(f"vias {gr.get('vias')}, copper {gr.get('copper_mm')} mm, "
-                         f"open {lay.get('open', '?')}, DRC {gr.get('drc')}, walled {gr.get('walled')}")
+                         f"open {lay.get('open', '?')}, DRC {gr.get('drc')}")
         elif lay:
             parts.append(f"vias {lay.get('vias')}, copper {lay.get('copper_mm')} mm, "
                          f"open {lay.get('open')}, DRC {lay.get('drc')}")
@@ -793,6 +813,26 @@ class RunModel:
                     route = r
         buses = (len(route['exited']), len(route['buses'])) if route else (0, 0)
         return {'stages': (done, max(total, done)), 'buses': buses}
+
+    def fraction(self):
+        """How far the run is, 0..1: the groups' stages ended of those that will
+        run and one more for the step's own work after them, and the part of the
+        ones at work that is done -- of the routing stage, its buses' own stages
+        ended; of another, what its progress events brought it on (_part)."""
+        if self.step == 'done':
+            return 1.0
+        done, total = self.fractions()['stages']
+        done += self.after[1] if self.after else 0.0
+        for r in (r for k in self.order for r in self._stage_rows(self.rows[k])):
+            if r['state'] != 'running':
+                continue
+            if r.get('stage') == 'route' and r.get('buses'):
+                own = [x['state'] != 'running' for spec in r['buses'] for x in self._stage_rows(self._bus(spec))
+                       if x.get('stage') in BUS_STAGES]
+                done += min(1.0, sum(own) / (len(BUS_STAGES) * len(r['buses'])))
+            else:
+                done += r.get('part', 0.0)
+        return min(1.0, done / (total + 1)) if total else 0.0
 
     def status_line(self, now):
         if self.latest is None:

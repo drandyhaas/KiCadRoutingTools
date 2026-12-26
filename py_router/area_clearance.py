@@ -1267,24 +1267,6 @@ def composed_builder(layers_of=None, via_band: bool = False):
     return deco
 
 
-def compose_route_stamp(fn, obstacles, config, layers, clearance, **kwargs):
-    """`fn(obstacles, ..., clearance=..., config=...)` -- a stamp priced at an
-    explicit ``clearance`` (a plane connector's routed connection) -- composed
-    over the area rules: ``clearance`` outside the areas, each area's rule
-    value inside it. ``layers`` names the map's layer indices."""
-    area = getattr(config, 'area_clearance', None)
-    if area is None:
-        return fn(obstacles, clearance=clearance, config=config, **kwargs)
-    names = list(layers)
-    fcfg = config if names == list(config.layers) else replace(config, layers=names)
-    fn(area.outside(obstacles, fcfg), clearance=clearance,
-       config=area.outside_config(config), **kwargs)
-    for i, r in enumerate(area.regions):
-        fn(area.inside(obstacles, fcfg, i),
-           clearance=clearance if r.value is None else r.value,
-           config=area.region_config(config, i), **kwargs)
-
-
 def compose_via_placement(area, config, layers, outer, inner):
     """#1843: `obstacle_cache.ViaPlacementObstacleData` composed as
     `build_via_obstacle_map` / `build_routing_obstacle_map` compose their
@@ -2239,6 +2221,37 @@ def raise_pieces(area, seg, base_width: float):
     return pieces if changed else None
 
 
+def has_track_minimum(config) -> bool:
+    """Whether a rule area of ``config`` sets a track_width minimum."""
+    area = getattr(config, 'area_clearance', None)
+    return area is not None and any(r.min_width is not None for r in area.regions)
+
+
+def track_minimum_at(config, seg) -> float:
+    """The track_width minimum a rule area of ``config`` sets where ``seg``
+    is drawn, 0.0 where none does: that of the last region in the file (by
+    its width rule) whose split zone the track meets on its layer, the rule
+    KiCad grades the whole track by. What a neck may not go below: it has a
+    place, so `GridRouteConfig.track_floor` and `custom_track_min`, asked for
+    a net and a layer, do not know it."""
+    if not has_track_minimum(config):
+        return 0.0
+    found = geom = None
+    for r in config.area_clearance.regions:
+        if (r.min_width is None or r.zone is None or seg.layer not in r.layers
+                or (found is not None and r.width_order < found.width_order)):
+            continue
+        x0, y0, x1, y1 = r.zone.bounds
+        if (max(seg.start_x, seg.end_x) < x0 or min(seg.start_x, seg.end_x) > x1
+                or max(seg.start_y, seg.end_y) < y0 or min(seg.start_y, seg.end_y) > y1):
+            continue
+        if geom is None:
+            geom = _line(seg.start_x, seg.start_y, seg.end_x, seg.end_y)
+        if r.zone.intersects(geom):
+            found = r
+    return 0.0 if found is None else float(found.min_width)
+
+
 def run_base_width(config, net_id, layer) -> float:
     """The width the run draws ``net_id`` at on ``layer`` when nothing necks
     it: the net's own, or the layer's reserve width where that is narrower
@@ -2326,18 +2339,14 @@ def _probe(seg, width):
     return p
 
 
-def _hole_room(pcb_data, net_id, seg, hole: float) -> float:
-    """The edge gap of track ``seg`` to the nearest hole it must keep the
-    board's copper-to-hole floor ``hole`` from (a foreign via's or plated
-    pad's drill, any non-plated drill), minus that floor; 1e9 without one."""
-    if hole <= 0.0:
-        return 1e9
-    from geometry_utils import point_to_segment_distance
-    x0, x1 = sorted((seg.start_x, seg.end_x))
-    y0, y1 = sorted((seg.start_y, seg.end_y))
-    reach = hole + seg.width / 2.0 + 2.0
-    best = 1e9
-    holes = [(v.x, v.y, v.drill) for v in getattr(pcb_data, 'vias', None) or ()
+def foreign_holes(pcb_data, net_id, via_less: float = 0.0) -> list:
+    """[(x, y, drill)]: the holes a track of ``net_id`` keeps the board's
+    copper-to-hole floor from: a foreign via's or plated pad's drill, any
+    non-plated drill. ``via_less``: a via's is kept that much less than the
+    floor (its drill given so much smaller), for a caller that holds it at the
+    rule the board ships with (obstacle_map.shipped_hole_rule), as the router's
+    own tracks do."""
+    holes = [(v.x, v.y, v.drill - 2.0 * via_less) for v in getattr(pcb_data, 'vias', None) or ()
              if v.net_id != net_id and getattr(v, 'drill', 0)]
     for pads in (getattr(pcb_data, 'pads_by_net', None) or {}).values():
         for p in pads:
@@ -2346,13 +2355,27 @@ def _hole_room(pcb_data, net_id, seg, hole: float) -> float:
                 hx = p.hole_x if getattr(p, 'hole_x', None) is not None else p.global_x
                 hy = p.hole_y if getattr(p, 'hole_y', None) is not None else p.global_y
                 holes.append((hx, hy, d))
-    for hx, hy, d in holes:
-        if hx < x0 - reach - d or hx > x1 + reach + d or hy < y0 - reach - d or hy > y1 + reach + d:
-            continue
-        g = (point_to_segment_distance(hx, hy, seg.start_x, seg.start_y, seg.end_x, seg.end_y)
-             - d / 2.0 - seg.width / 2.0 - hole)
-        best = min(best, g)
-    return best
+    return holes
+
+
+def _hole_room(pcb_data, net_id, seg, hole: float, holes=None) -> float:
+    """The edge gap of track ``seg`` to the nearest hole it must keep the
+    board's copper-to-hole floor ``hole`` from (`foreign_holes`), minus that
+    floor; 1e9 without one. ``holes``: that list, from a caller that asks for
+    many tracks of the net while no hole moves."""
+    if hole <= 0.0:
+        return 1e9
+    import numpy as np
+    H = np.asarray(foreign_holes(pcb_data, net_id) if holes is None else holes,
+                   dtype=float).reshape(-1, 3)
+    if not len(H):
+        return 1e9
+    vx, vy = seg.end_x - seg.start_x, seg.end_y - seg.start_y
+    L2 = vx * vx + vy * vy
+    dx, dy = H[:, 0] - seg.start_x, H[:, 1] - seg.start_y
+    t = np.clip((dx * vx + dy * vy) / L2, 0.0, 1.0) if L2 > 0.0 else 0.0
+    g = np.hypot(dx - t * vx, dy - t * vy) - H[:, 2] / 2.0 - seg.width / 2.0 - hole
+    return float(g.min())
 
 
 def _widen_where_fits(segments, config, net_id, pcb_data, area) -> int:

@@ -1,6 +1,9 @@
 # QFN/QFP Fanout Generator
 
-Creates escape routing for QFN (Quad Flat No-leads) and QFP (Quad Flat Package) packages in KiCad PCB files.
+The pins of a fine-pitch QFN or QFP stand closer together than the router's grid. `qfn_fanout.py` leads a track from
+each pin away from the part, to a point where `route.py` can take it up. Run it for each such part before the routing
+steps; the [autorouter](../../docs/utilities.md#deterministic-plan-router-autoroutepy) and the `/plan-pcb-routing` skill
+do so by themselves.
 
 A part is fanned out by one of two methods: the **stub fanout** described below, or the part's **lattice** (every lane
 of the part planned together, the stub fanout its backup part by part). The default, `--method auto`, lays the lattice
@@ -15,24 +18,28 @@ on a board with a copper layer between its outer two and the stub fanout on a bo
   escape follows each pad's own long axis, so packages placed at any board angle (including
   non-orthogonal, e.g. an LQFP144 at -135°) fan out correctly. The previous global-bounding-
   box edge detection saw a rotated part as a diamond and escaped almost none of its pads.
-- **Two-segment stubs** - Straight segment + 45-degree fan-out for optimal endpoint separation
+- **Every piece at 0, 45 or 90 degrees** - a stub leaves its pad straight; toward the ends of a
+  row it turns 45 degrees outward, the nearer the end the earlier, and its row turns like a
+  bundle: no two diagonals closer than the pins (see [Stub pattern](#stub-pattern)). The same
+  holds of the lattice's lanes and the via-drop's stubs. Only a part turned by an angle that is
+  no multiple of 45 degrees has pieces at another one: out of each pad, along the pin, as far as
+  it takes to clear the pad
 - **Side detection** - Automatically determines which side each pad is on
-- **Neighbour escape room** - A fan stops at the midline of any gap it shares with
+- **Neighbour escape room** - A stub stops at the midline of any gap it shares with
   another chip's pins (a QFN, QFP or two-row IC with at least 8 perimeter pads):
-  each chip's would-be stubs, cut at that midline, are copper the other's fan must
-  clear. Only the 45-degree fan yields; the straight escape never does. Before
-  this, whichever chip the chain fanned FIRST took the whole gap -- on rein_r1
-  (two RP2040s, pin rows 1.7 mm apart) the second chip's USB pair could not escape
-  in one order and coupled in the other. The result is now the same in either
-  order (`tests/test_qfn_neighbour_escape_room.py`).
+  each chip's would-be stubs, cut at that midline, are copper the other's must
+  clear. Only what lies past the straight escape yields; the escape never does. So two
+  chips side by side get the same stubs whichever is fanned out first
+  (`tests/test_qfn_neighbour_escape_room.py`).
 - **A stub ends on a same-net pad it reaches** (#1332) - every clearance test skips
   same-net pads, so a fan could clip its pin's own decoupling cap and run on past it,
   leaving a dangling tail route.py keeps as input copper. Each stub is now walked
   against the exact pad copper and ends at its deepest contact with the first
   same-net pad it overlaps. If that contact joins through a web below the board's
-  connection-width floor (a corner graze), a short closing segment runs into the
-  pad -- the same connector close_soft_joints adds (#416), decided by the same
-  KiCad-exact erosion -- and only if it clears every foreign object. Such a stub has
+  connection-width floor (a corner graze), a short closing piece runs into the
+  pad (two, at 45 and 90 degrees, where it is longer than a grid step) -- the
+  same connector close_soft_joints adds (#416), decided by the same KiCad-exact
+  erosion -- and only if it clears every foreign object. Such a stub has
   no tip for the router to launch from, so it is left out of the endpoint check.
 - **Collision validation** - Checks endpoint spacing after generation
 - **Pad-geometry sanity check** - Runs `check_pads.py` on the component first; if its pads
@@ -102,7 +109,7 @@ via-drops an interior or exposed pad and lists nothing.
 lists each escape stub drawn at the track width on a net that reads as power or ground -- `pad` (`"U1.5"`),
 `net`, `width` (as drawn), `escape` (`surface` or `via-drop`) and `why` -- with a console `NOTE` saying what
 widens it. A net reads as power by the rules autoroute builds `--power-nets` from (`list_nets.
-power_net_evidence`): a ground or rail name, power pins on two or more parts, or a pour the board draws for it.
+power_net_evidence`): a ground, a supply by its name, its pins or its parts, or a pour the board draws for it.
 A surface stub of a net `--power-nets` names is not listed; a via-drop stub is, while its named width is wider
 than drawn. Disclosure only: the copper is unchanged.
 
@@ -131,11 +138,11 @@ the GUI's ticked via override) is drawn as asked. Nothing steps under `--escalat
 | `--output`, `-o` | Output PCB file | kicad_files/qfn_fanout_test.kicad_pcb |
 | `--layer`, `-l` | Routing layer for the stubs; any layer but the part's own warns, since the stubs then miss its SMD pads (#96). GUI: the QFN panel's **Escape layer** | the layer the part is mounted on |
 | `--width`, `--track-width`, `-w` | Track width (mm) | 0.1 |
-| `--extension` | Extension past pad edge before bend (mm) | 0.05 |
+| `--extension` | How far past the pad's edge the straight escape runs before a stub may turn (mm) | 0.05 |
 | `--clearance` | Clearance to other-net copper (mm). Omitted, it is the board's **Default net-class** clearance, as on `route.py` (0.1 only when the board declares no Default class); `--clearance-ceiling` caps it. GUI: the QFN panel's **Clearance** box, unchecked = the board's value (#1328) | the board's Default class |
 | `--nets`, `-n` | Net patterns to include | All nets |
-| `--grid-step` | Routing grid step (mm); stub ends are snapped to it (#149). Match the `--grid-step` you give `route.py` | 0.1 |
-| `--escape-method` | `stub` (surface 45° fan) or `underpad` (via-drop); with `--nets`, `underpad` also escapes **interior (under-body) pads** (issue #410) | stub |
+| `--grid-step` | Routing grid step (mm); stubs end on it (#149). Match the `--grid-step` you give `route.py` | 0.1 |
+| `--escape-method` | `stub` (surface stubs) or `underpad` (via-drop); with `--nets`, `underpad` also escapes **interior (under-body) pads** (issue #410) | stub |
 | `--via-size` | Underpad escape via outer diameter (mm) | the board's Default class, else 0.45 |
 | `--via-drill` | Underpad escape via drill diameter (mm) | the board's Default class, else 0.25 |
 | `--hole-to-hole-clearance` | Underpad escape: drill hole-to-hole floor of every via (mm); the step prints the floor and its source, and records it as the output project's `min_hole_to_hole` when it places a via (#2106) | the board's `min_hole_to_hole`, else 0.2 |
@@ -238,10 +245,11 @@ within the face's fan depth, every one nearer than a change of layer needs room)
 and that keeps its layer by order, takes no via: it gets its straight start
 alone, out of its pad, and its way straight out is kept clear of every other
 net's track on that layer and every other net's via -- the route joins it to the
-pads in front. A power net's rail way that the lattice leaves on the pads' layer
-with no via, ending short of its net's pads, is not drawn: those pins are left
-bare for the route and the planes (a way that ends at its cap is kept; on a
-board with no copper layer between its outer two every rail's way is kept).
+pads in front. A ground's way that the lattice leaves on the pads' layer with no
+via, ending short of its net's pads, is not drawn: those pins are left bare for
+the route and the ground's pour (a way that ends at its cap is kept; on a board
+with no copper layer between its outer two every ground's way is kept). Any
+other supply's way is drawn as far as it goes.
 
 The stub fanout is the backup, part by part:
 
@@ -320,7 +328,17 @@ out.
 
 A part the lattice laid is recorded (`kicad_routing_tools.qfn_lattice_parts`,
 carried down the chain with the project and the board), and a later
-`qfn_fanout` step on that part lays nothing. The stub fanout's own settings
+`qfn_fanout` step on that part lays nothing.
+
+**A pin whose way out the board carries already is left out**, whoever laid it:
+the question of the stub fanout (#1834, below) asked of the same copper
+(`pads_with_their_way`). The bus step lays a row part of its buses whole, every
+pin's way past the part's rim, and the fanout after it has nothing to do there:
+such a part is `already-laid`, with no search; one with some of its pins done
+gets lanes for the others (`fanout_paths`' `finished`: the pins left out, each
+with its net). Their copper is the board's, which every lane keeps off.
+
+The stub fanout's own settings
 (`--nets`, `--escape-method`, `--allow-via-in-pad`, `--power-nets`,
 `--layer`) are not read; the step says which it was given
 (`lattice_ignored`). `--extension` is read as a floor on how far past the pads
@@ -334,17 +352,27 @@ the lattice's boundary stands. Each part's path is printed
 lattice of its part's own pitch, so its lanes end off the route's grid, and the
 route reaches such an end only by a connector from the grid point beside it.
 So every tip of the lattice's copper -- an end of its tracks no other copper of
-its net meets (`qfn_fanout.copper_tips`) -- off the grid moves onto the grid
-point nearest it, within one grid step: the track runs on as laid to two grid
-steps short of the tip and a straight jog takes it to the point, kept where it
-clears the board, the rest of the copper and every other jog at the clearance
-each lane was laid at (and the board's `.kicad_dru` rules), in no pad of its
-net (`lattice_method._grid_tips`). The two stubs of a pair left to the route
-cut flush move as one, to points at one depth. A tip no grid point near clears
-keeps its end. The tips the step leaves off the grid, the stubs its lanes with
+its net meets (`qfn_fanout.copper_tips`) -- off the grid moves onto a grid
+point within one grid step: the track runs in its own line, steps over to the
+point's by one piece at 45 degrees and runs out on that, where it clears the
+board, the rest of the copper and every other such end at the clearance each lane
+was laid at (and the board's `.kicad_dru` rules), in no pad of its net
+(`lattice_method._grid_tips`). Lanes laid a clearance apart cannot step over side
+by side -- two diagonals stand nearer than the lines they join -- so the steps of
+a bundle are settled together, one behind the other over up to ten grid steps of
+the lanes (`settle_places`). A lane that finds no place so may step two grid steps
+aside or end shorter or a little longer, and then its whole bundle. The two stubs
+of a pair left to the route cut flush move as one, to points at one depth. A tip
+that finds no place at all keeps its end. The tips the step leaves off the grid, the stubs its lanes with
 no way took included, are read off the copper laid and published as the stub
 fanout publishes them: JSON_SUMMARY `off_grid_ends` ("U1.5"), and per part
 `fanout_paths`' `grid_ends` (`grid_step`, `moved`, `off`).
+
+**A lane starts on its own pad's line.** The lattice has one pitch, and the pads
+of a part drawn on another grid alternate about it by a few hundredths of a
+millimetre. A pin's start runs straight out on its pad's own line, and the
+difference to the lattice's line is one step aside at 45 degrees halfway along
+it, inside the pad (`awx/qfn_lattice.draw`), not a slant over the whole start.
 
 **A lane whose destination stands under its pins dives there.** A signal
 pin whose lane's destination (the nearest pad of its net on another part) is a
@@ -374,8 +402,8 @@ be dropped. When `--escalation` allows a descent (the default, `fab`), it is
 retried down a ladder (`qfn_clearance_ladder`: 0.005 mm steps plus the tier's
 own rungs, to the deepest rung `fab_tiers.escalation_rungs` allows -- the fab
 floor under `fab`, the board's declared minimum under `board`, nothing under
-`off`) and keeps the first clearance it clears at; its 45-degree fan is
-shortened at that same clearance. A `.kicad_dru` rule on the escape layer
+`off`) and keeps the first clearance it clears at; the rest of the stub is laid
+at that same clearance. A `.kicad_dru` rule on the escape layer
 states that layer's clearance, so a ruled layer does not escalate.
 
 Each escalated stub is disclosed the way `route.py` discloses a descent: a
@@ -419,14 +447,16 @@ rule(s) held by this escape (#1565)`; a board with no such rule is unchanged.
 
 ### Under-pad (via-drop) escape — `--escape-method underpad` (issue #164)
 
-The default `stub` fan spreads each pad laterally at 45°, so on a **crowded
+The default surface stub stays on the pads' layer, so on a **crowded
 fine-pitch edge** (a neighbour pair on one side, a foreign track on the other)
 it runs into them and the stub is dropped. `--escape-method underpad` instead
 drops a **through-via just past each pad** and lets signal routing pick the net
 up on an inner/back layer — going *straight out* past the lateral congestion
 rather than fanning into it. Adjacent vias are **staggered** along the escape
 axis so two neighbours one pitch apart still clear (e.g. 0.45 mm vias on 0.5 mm
-pitch escape with centres ~0.56 mm apart). Each via **and its stub** are
+pitch escape with centres ~0.56 mm apart). A via stands on the routing grid, a hair
+beside its pin's own line: the stub runs along that line and takes the hair in one
+diagonal at the via (`geometry.drop_ways`). Each via **and its stub** are
 obstacle-checked against foreign tracks/vias/pads — and "foreign" means *any net
 other than the one being escaped, even on the same chip* (a routed neighbour
 pair, a crossing track), so the via can't land on a neighbour's copper and short
@@ -506,7 +536,7 @@ python3 py_router/qfn_fanout.py board.kicad_pcb --component U1 --nets 'DP1*' \
 
 Some packages carry pads **under the body** that are not on the perimeter:
 AQFN inner rings, and connector-style parts whose signal pins sit surrounded by
-ground pads. The surface 45° fan can never escape these (there is no free edge
+ground pads. A surface stub can never escape these (there is no free edge
 to route from), so the fanout classifies them `center` and skips them. A
 via-drop needs no free surface edge, though — the via goes straight down — so
 on a run that is **both** `--escape-method underpad` **and** scoped with
@@ -533,7 +563,7 @@ qfn_fanout/
 ├── __init__.py    # Main fanout logic and public API
 ├── lattice_method.py  # --method lattice: the QFN lattice, the stub fanout its backup
 ├── layout.py      # Layout analysis functions
-├── geometry.py    # Stub position calculations
+├── geometry.py    # Where a pin's stub would end, and its way there
 └── types.py       # Data types: QFNLayout, PadInfo, FanoutStub
 ```
 
@@ -543,17 +573,20 @@ qfn_fanout/
 - **`stub_fanout()`** - The stub fanout (`--method stubs`)
 - **`analyze_qfn_layout()`** - Extracts package parameters from pad geometry
 - **`analyze_pad()`** - Determines pad side and escape direction
-- **`calculate_fanout_stub()`** - Calculates two-segment stub positions
+- **`fan_aim()`** - The tip a pin's row would have it end on: how far out, how far aside
+- **`escape()`** - The way there as far as it clears, on the pin's own lane
 - **`QFNLayout`** - Package layout parameters
 - **`PadInfo`** - Analyzed pad information
-- **`FanoutStub`** - Represents a fanout stub with two segments
+- **`FanoutStub`** - A stub, and the points it runs through
 
 ## Output
 
 The fanned board is written to `--output` (passed through unchanged, project
 and all, when nothing was drawn), and the run ends with a `JSON_SUMMARY:` line:
 `requested` / `escaped` / `failed` / `unescaped_nets` (a stub-less via-in-pad
-escape counts as escaped), `clearance`, `track_width`, `escape_method`,
+escape counts as escaped, and so does a net whose pins had their way on the
+board already: `had_their_way`, how many of the escaped the run laid nothing
+for), `clearance`, `track_width`, `escape_method`,
 `via_size`, `via_drill`, `layer`, `drc_grazes` (a `check_drc` pass over the
 output at `--clearance`: `pad_via`, `via_segment`, `pad_segment`,
 `segment_segment`, `total`; #179), `min_clearance_used`, `allow_via_in_pad`
@@ -574,11 +607,12 @@ when it drew a via.
 1. **Layout Analysis** - Extract package center, dimensions, and pitch from pad positions
 2. **Pad Classification** - Determine which side (top/bottom/left/right) each pad is on
 3. **Escape Direction** - Calculate perpendicular escape direction for each pad
-4. **Stub Generation** - Create two-segment stubs:
-   - Straight segment: perpendicular to chip edge (pad_width / 2 + extension, clears pad before bend)
-   - Fan segment: angles outward; both its length AND its angle grow with
-     position along the edge (0 at the edge midpoint, full length and a 45°
-     angle at the outermost/corner pad)
+4. **Stub Generation** - each side from its ends to its middle:
+   - Straight escape: perpendicular to the chip's edge, `pad_width / 2 + extension`,
+     just past the pad; a pin whose straight escape cannot clear is dropped
+   - On from there, straight or straight and then at 45 degrees, to the tip its row
+     would have it end on ([Stub pattern](#stub-pattern)), as far as that clears
+     everything on the board, always to a point of the routing grid
 5. **Collision Check** - Validate endpoint spacing meets minimum spacing requirements
 
 A pad that already has its surface escape gets no second stub (#1834): same-net
@@ -592,32 +626,38 @@ in `pads_already_served`; its stub stays on the board, where the new stubs of
 other nets clear it. So the step re-run on its own output, with the same or
 other parameters, adds nothing, and a pad whose copper stays inside the hull (a
 stub cut back to the pad, a track inward, a tie to the next pin), or is a
-closed outline of tracks drawn round the pad, is escaped again. The fan angles are ramped over every selected pad, served or not, so a
-pad still to escape gets the stub a first run would have given it.
+closed outline of tracks drawn round the pad, is escaped again. Where a pin turns is measured from the last
+selected pad of its row, served or not, so a pad still to escape gets the stub a first run would have given it.
 
 ## Stub Pattern
 
 ```
-Corner pad: long, full 45° fan-out
-    ╲
-     ╲
-      ●  (pad)
-
-Mid-edge pad: shorter, shallower angle
-     ╲
-      ●  (pad)
-
-Edge-midpoint pad: straight only (~0° fan)
-      |
-      ●  (pad)
+   \
+    \     \                           the end of the row turns at once,
+     \     \     \                    each pin nearer the middle further out,
+      \     \     |    |
+       \     |    |    |    |         and the middle goes straight
+        |    |    |    |    |    |
+        ●    ●    ●    ●    ●    ●
 ```
 
-The fan **length** varies linearly with edge position (0 at the midpoint,
-max_diagonal_length = chip_width / 3 at the corner). The fan **angle** ramps
-separately from ~0° at the midpoint to a full 45° at the *outermost pad* on each
-side (issue #200). A uniform 45° fan keeps every adjacent stub parallel, so
-neighbouring tips stay only pitch/√2 apart — too tight on a fine-pitch edge to
-fit an escape via between them. Ramping the angle makes adjacent stubs *diverge*
-instead, spreading the tips apart while the corner pad keeps its full 45° reach.
-Tips are then snapped to the routing grid in a direction-preserving way, so a
-near-midpoint stub's bend never reverses toward its neighbour.
+A row turns like a bundle. Each tip lies as **deep** as the pin is far from the middle of its row (0
+there, `chip_width / 3 / sqrt(2)` at the package's corner). The last pin of a side **turns** 45 degrees
+outward at the end of its straight escape and runs its whole depth so; each pin nearer the middle turns
+`(sqrt(2) - 1) x pitch` further out than the one before it (taken up to the grid step, so that every two run
+alike), at which two diagonals run a pitch apart, as the pins do. A pin whose tip lies nearer than its turn
+goes straight. So the pitch never narrows, whatever it is, and the tips stand no closer to the next stub than
+the pins: room for an escape via between two of them wherever one fits between two pins (issue #200: a fan
+that turned every pin at one depth ran `pitch / sqrt(2)` apart, too near for that).
+
+A tip is a point of the routing grid. A straight stub ends on the grid line beside its pin's own; the hair
+between the two is one diagonal inside the pad, so that the track leaves the pad straight, on the grid.
+
+Where something stands in its way a stub is **cut back on its own lane**, grid point by grid point, so that
+what stops one pin leaves its neighbours alone. Where its straight piece is shut before the turn it turns
+earlier, if that takes it past what stands there and clears the stubs beside it; else it ends straight. It
+keeps nothing but its straight escape where nothing past that clears (JSON_SUMMARY `off_grid_ends` names an
+end off the grid).
+
+A part turned by an angle that is no multiple of 45 degrees runs along the pin only as far as it takes to
+clear the pad; everything after that runs in the eight directions.

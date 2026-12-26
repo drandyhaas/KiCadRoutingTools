@@ -10,7 +10,7 @@ input board, and the refused restore cascaded into rips of more input nets.
 Both restore tests -- `rip_up_reroute._saved_route_colliders` (the #134
 restore) and `rip_restore._conflict_sweep` (the #468 stub restore) -- now skip
 a pair whose two items were both handed to the step (mark_input_copper) and
-both still sit where the input had them (`input_pair_unmoved`).
+both still sit where the input had them (`pair_stood_so`).
 
 Checks, for each test:
   1. Both input, unmoved, 0.15 apart at a 0.2 step: not a collision

@@ -36,7 +36,9 @@ image has no KiCad). Rows:
     rather than land in it, and still does with the via search's site filter
     off (the tap's own refusal of copper that enters);
   * the barrier keep-out geometry those checks read (pour_guard), and the
-    net rescue's #666 fanout-rescue escape asking it before it ships.
+    net rescue's #666 fanout-rescue escape asking it before it ships;
+  * the plane repair of a pour the run does own, cut in two right under a
+    barrier: its straps keep out of it.
 
     python3 tests/test_1260_pour_guard.py
 """
@@ -500,6 +502,44 @@ def test_own_pad_trace(tmp):
                    for s in stub]))
 
 
+def test_repair(tmp):
+    """GND's pour on the back is cut by a track at x = 20 from edge to edge; over the cut, on the front, lies a pour of
+    another net with that net's two pads, a barrier to this run. The repair's straps used to run 2 mm wide through
+    it."""
+    import contextlib
+    import io
+    from kicad_parser import parse_kicad_pcb
+    from pour_guard import barrier_entered, compute_pour_barriers
+    from repair_planes import repair_planes
+    from routing_config import GridRouteConfig
+    from test_plane_tap_transaction import write_board as draw
+    path = os.path.join(tmp, 'repair.kicad_pcb')
+    draw(path, [('C1', 5, 10, 'GND', 'B.Cu', 1, 1), ('C2', 35, 10, 'GND', 'B.Cu', 1, 1),
+                ('S1', 20, 0.8, 'SIG', 'B.Cu', .3, .3), ('V1', 20, 3, 'VBAT', 'F.Cu', 1, 1),
+                ('V2', 20, 17, 'VBAT', 'F.Cu', 1, 1)],
+         [('GND', 'B.Cu', [(.5, .5), (39.5, .5), (39.5, 19.5), (.5, 19.5)]),
+          ('VBAT', 'F.Cu', [(17, .5), (23, .5), (23, 19.5), (17, 19.5)])],
+         [(20, .6, 20, 19.4, 'SIG', 'B.Cu')], w=40)
+    layers = ['F.Cu', 'B.Cu']
+    got = {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(path)
+        gnd = _ids(pcb)['GND']
+        cfg = GridRouteConfig(layers=layers, clearance=0.15, track_width=0.2)
+        cfg.pour_barriers, _report = compute_pour_barriers(pcb, layers, {gnd}, ['GND'], 0.1)
+        for name, barriers in (('told', cfg.pour_barriers), ('not told', [])):
+            out = repair_planes(path, '', ['GND'], ['B.Cu'], track_width=.2, clearance=.15, via_size=.5, via_drill=.3,
+                                routing_layers=layers, pcb_data=parse_kicad_pcb(path), return_results=True,
+                                dry_run=True, route_knobs={'pour_barriers': barriers})
+            from kicad_parser import Segment, Via
+            segs = [Segment(*d['start'], *d['end'], d['width'], d['layer'], d['net_id']) for d in out[3]]
+            vias = [Via(d['x'], d['y'], d['size'], d['drill'], layers, d['net_id']) for d in out[2]]
+            got[name] = (len(segs), barrier_entered(cfg, pcb, segs, vias))
+    check("the pour over the cut is a barrier of the run", [b['net'] for b in cfg.pour_barriers] == ['VBAT'])
+    check("control: a repair not told of it straps the cut through it", got['not told'][1] == 'VBAT', str(got))
+    check("the repair's straps keep out of it", got['told'][1] is None, str(got))
+
+
 def replace_layer(cfg, layer):
     """`cfg` with its barrier moved to `layer`."""
     from dataclasses import replace
@@ -526,6 +566,8 @@ def main():
             test_barrier_geometry()
             print("in process: a tap trace's part on its own pad")
             test_own_pad_trace(tmp)
+            print("in process: the straps of a cut plane")
+            test_repair(tmp)
             print("source: the net rescue's fanout escape")
             test_rescue_escape_wiring()
     finally:

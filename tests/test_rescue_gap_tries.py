@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A power net in many parts, all of them joined by one rescue under KICAD_RESCUE_TRIES_BY_PARTS=1
-(net_rescue._gap_tries, rescue_failed_nets).
+"""A power net in many parts, all of them joined by one rescue in a run that plans its nets together (net_rescue._gap_tries,
+rescue_failed_nets).
 
   python3 tests/test_rescue_gap_tries.py
 
@@ -8,12 +8,12 @@ The board (four copper layers, the one routed F.Cu): a supply net P with four pa
 run joins, and ten more in a row to the east, each the centre pad of a 3 x 3 array at a 0.8 mm pitch whose eight other
 pads carry no net. Between two of those the board's narrowest track passes only with its centre on the line between
 them, which the run's 0.1 mm grid has no cell for: the run leaves P in eleven parts, and the rescue's finer grid joins
-them, one join a try.
+them, one join a try. (The net is the run's only one: the plan is made of two at least, and there is none.)
 
-Off (the control, the rescue as it is without the setting):
+Off (KICAD_PLAN_TOGETHER=0, the control: a run without the plan):
 1. the run leaves P in eleven parts and the rescue takes it up;
 2. every try joins a part, and the rescue stops after RESCUE_MAX_EDGES_PER_NET of them with P still in pieces.
-On (KICAD_RESCUE_TRIES_BY_PARTS=1):
+On:
 3. the run leaves P in eleven parts and the rescue takes it up;
 4. every try of the rescue joins a part: where it stops, it stops for want of tries, not of a way;
 5. the rescue joins all eleven parts: the tries a net is given come from its own count of parts (ten joins wanted
@@ -93,9 +93,8 @@ def rescue(td, arm, on):
     b_in, b_out = os.path.join(td, f'in_{arm}.kicad_pcb'), os.path.join(td, f'out_{arm}.kicad_pcb')
     board(b_in)
     evidence(b_in, 'the test board')
-    env = {k: v for k, v in os.environ.items() if not k.startswith('KICAD_PLAN') and k != 'KICAD_RESCUE_TRIES_BY_PARTS'}
-    if on:
-        env['KICAD_RESCUE_TRIES_BY_PARTS'] = '1'
+    env = {k: v for k, v in os.environ.items() if not k.startswith('KICAD_PLAN')}
+    env['KICAD_PLAN_TOGETHER'] = str(int(on))
     r = run_check([sys.executable, tool('route.py'), b_in, b_out, '--nets', 'P', '--layers', 'F.Cu',
                    '--clearance', '0.1', '--track-width', '0.15', '--grid-step', '0.1',
                    '--power-nets', 'P', '--power-nets-widths', '0.2'], accept=True, env=env, timeout=300)

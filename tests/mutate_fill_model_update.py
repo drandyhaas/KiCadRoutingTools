@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Mutation battery for the fill model's update in place of a rebuild: each
 row breaks ONE part of ZoneFillModel.updated and must turn
-tests/test_fill_model_update_exact.py red. A row that SURVIVES means that
-test does not gate that part.
+tests/test_fill_model_update_exact.py red, or, where it is of the pieces too
+small for KiCad to pour (OF_SMALL), tests/test_fill_model_small_pieces.py. A row
+that SURVIVES means that test does not gate that part.
 
 Run it after touching the updater:
 
@@ -24,14 +25,17 @@ if __name__ != '__main__':                                 # pragma: no cover
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PFM = os.path.join(ROOT, 'py_router/plane_fill_model.py')
 TEST = os.path.join(ROOT, 'tests/test_fill_model_update_exact.py')
+SMALL = os.path.join(ROOT, 'tests/test_fill_model_small_pieces.py')
+OF_SMALL = {'small-piece-not-seen-whole', 'change-forgets-a-small-piece',
+            'small-pieces-leave-their-numbers', 'window-keeps-small-pieces'}
 
 ROWS = [
   ('ripped-copper-stays-stamped', PFM,
    "            inc.index.remove(op)",
    "            pass"),
   ('copper-moved-in-place-not-seen', PFM,
-   "            if ko != k:",
-   "            if ko is None:"),
+   "                n = [k for i, k in b.items() if a.get(i) != k]",
+   "                n = [k for i, k in b.items() if i not in a]"),
   ('changed-tiles-forget-the-reach', PFM,
    "            a0 = max(0, int(math.floor((bx0 - m - x0) / fc)) - 1)",
    "            a0 = max(0, int(math.floor((bx0 - x0) / fc)) + 1)"),
@@ -42,8 +46,8 @@ ROWS = [
    "        _bridge_round_pinches(links, ops, inc.clips, inc.outer_rings,",
    "        _bridge_round_pinches(links, [], inc.clips, inc.outer_rings,"),
   ('free-mask-not-redone', PFM,
-   "                     self._free_window(inc, ops, i0, i1, j0, j1))",
-   "                     inc.free.get(i0, i1, j0, j1))"),
+   "        free = self._free_window(inc, ops, i0, i1, j0, j1)",
+   "        free = inc.free.get(i0, i1, j0, j1)"),
   ('dilation-reads-no-margin', PFM,
    "        ca0, ca1 = max(0, a0 - kd), min(fnx, a1 + kd)",
    "        ca0, ca1 = a0, a1"),
@@ -51,10 +55,11 @@ ROWS = [
    "        s0, s1 = max(0, i0 - ks), min(self.nx, i1 + ks)",
    "        s0, s1 = i0, i1"),
   ('inflate-run-window-by-window', PFM,
-   "                local = m._update_window(inc, *wins[-1], local)",
-   "                local = m._update_window(inc, *wins[-1], local)\n"
-   "                if local:\n"
-   "                    m._inflate_window(inc, *wins.pop())"),
+   "            local = m._update_window(inc, *w, local, ways, beside)",
+   "            local = m._update_window(inc, *w, local, ways, beside)\n"
+   "            if local:\n"
+   "                m._inflate_window(inc, *w)\n"
+   "                wins = [q for q in wins if q is not w]"),
   ('moved-pad-not-seen', PFM,
    "                    or _static_sig(pcb_data, zone) != inc.sig)",
    "                    or False)"),
@@ -73,6 +78,18 @@ ROWS = [
   ('cache-rebuilds-instead', PFM,
    "    m = _upd(pcb_data, zone) if _upd is not None else None",
    "    m = None"),
+  ('small-piece-not-seen-whole', PFM,
+   "        g = self._small or 0",
+   "        g = min(self._small or 0, 4)"),
+  ('change-forgets-a-small-piece', PFM,
+   "        whole = (self._small or 0) * fc",
+   "        whole = 0.0"),
+  ('small-pieces-leave-their-numbers', PFM,
+   "                self._n = int(kept.sum())",
+   "                pass"),
+  ('window-keeps-small-pieces', PFM,
+   "                links[small[lab]] = False",
+   "                pass"),
 ]
 
 # Every anchor must match its target exactly once BEFORE anything is
@@ -101,8 +118,8 @@ for name, path, old, new in ROWS:
         continue
     open(path, 'w', encoding='utf-8', newline='').write(orig.replace(old, new))
     try:
-        r = subprocess.run([sys.executable, TEST], capture_output=True,
-                           text=True, cwd=ROOT, timeout=900)
+        r = subprocess.run([sys.executable, SMALL if name in OF_SMALL else TEST],
+                           capture_output=True, text=True, cwd=ROOT, timeout=900)
         out = r.stdout + r.stderr
         # a red test names its checks; a crash or a refusal names none and
         # is not a kill

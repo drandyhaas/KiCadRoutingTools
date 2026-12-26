@@ -204,9 +204,9 @@ def driver():
            f"the T group's rungs hold the track and via minimums: {below_t}")
         ok(below_s and all(v >= MIN_V - 1e-9 for _t, v in below_s),
            f"the S group's rungs hold the via minimum: {below_s}")
-        argv = nb._bus_argv(board, os.path.join(td, 'b.kicad_pcb'), ('U3', 'U4'), None, 1, False, 0, at_t)
+        argv = nb._bus_argv(board, os.path.join(td, 'b.kicad_pcb'), ('U3', 'U4'), None, False, at_t)
         flags = {a_: argv[i + 1] for i, a_ in enumerate(argv) if a_.startswith('--')}
-        known = {'--' + n.replace('_', '-') for n in rb.SIZE_ARGS} | {'--src', '--dest', '--rounds', '--json-out'}
+        known = {'--' + n.replace('_', '-') for n in rb.SIZE_ARGS} | {'--src', '--dest', '--json-out'}
         ok(set(flags) <= known, f"a bus's process is given the flags it already takes, and no other: "
                                 f"{sorted(set(flags) - known)}")
         ok(float(flags.get('--track-width', 0)) == MIN_W and float(flags.get('--clearance', 0)) == MIN_C,

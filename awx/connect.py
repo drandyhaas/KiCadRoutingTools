@@ -205,8 +205,9 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
        f'{(window.board_info.board_bounds[2] - window.board_info.board_bounds[0]) / cfg.grid_step:.0f}x'
        f'{(window.board_info.board_bounds[3] - window.board_info.board_bounds[1]) / cfg.grid_step:.0f} cells')
     own = list(own_ids) if own_ids else [net_id]
+    import pairs as _pairs_s
     obstacles = build_base_obstacle_map(window, cfg, own,
-                                        static_base=True)
+                                        static_base=True, via_exact=_pairs_s.via_stamp(cfg))
     _m('base map')
     _fence_window(obstacles, window, cfg)
     # the net's own barrels are free layer changes, and its own
@@ -221,7 +222,7 @@ def connect(pcb: PCBData, net_id: int, a: Point, a_layer: str,
             obstacles.add_blocked_vias_batch(keep)
     if virtual:
         # a VIA kept off a reserved line by the ring the line's own lane will meet it at: a via laid now blocks that
-        # lane's track cells to its ring (pairs.via_ring: the clearance rounded up to whole cells and a quarter), where
+        # lane's track cells to its ring (pairs.via_ring: wider than the clearance by what a step may dip inside), where
         # the line, stamped as a track, keeps a via off by the bare clearance -- a lane laid first took a via site 0.3005
         # mm from the next lane's planned line, legal by 0.29, and that lane, its ring 0.306, was left open
         vc_ = _virtual_via_cells(virtual, cfg, v_track)
@@ -749,15 +750,16 @@ def _cross_slides(poly, a_layer, b_layer, keep):
                 [(a_layer, before), (b_layer, after)]
 
 
-def _virtual_via_cells(virtual, cfg, v_track):
-    """(N, 2) grid cells a via may not stand on beside the reserved lines `virtual`: within the via ring a track of
-    width `v_track` keeps from a via (pairs.via_ring), on every layer -- a via's barrel is"""
+# (a reserved line, the ring round it and the grid) -> _line_cells: every lane of a lay asks the lines of the lanes after it
+_LINE_CELLS = {}
+
+
+def _line_cells(p, q, R, g):
+    """the grid cells nearer the line p-q than R: (the first cell of its box, x and y, which of the box's cells they are)"""
     import numpy as np
-    import pairs as _pairs_v
-    g = cfg.grid_step
-    R = _pairs_v.via_ring(cfg) + (v_track - cfg.track_width) / 2
-    out = []
-    for (p, q, _L) in virtual:
+    key = (float(p[0]), float(p[1]), float(q[0]), float(q[1]), R, g)
+    got = _LINE_CELLS.get(key)
+    if got is None:
         x0, x1 = min(p[0], q[0]) - R, max(p[0], q[0]) + R
         y0, y1 = min(p[1], q[1]) - R, max(p[1], q[1]) + R
         gx = np.arange(int(math.floor(x0 / g)), int(math.ceil(x1 / g)) + 1)
@@ -767,23 +769,58 @@ def _virtual_via_cells(virtual, cfg, v_track):
         L2 = dx * dx + dy * dy
         t = np.clip(((X - p[0]) * dx + (Y - p[1]) * dy) / L2, 0.0, 1.0) if L2 > 1e-12 else np.zeros_like(X)
         d = np.hypot(p[0] + t * dx - X, p[1] + t * dy - Y)
-        ii, jj = np.nonzero(d < R - 1e-9)
-        if len(ii):
-            out.append(np.stack([gx[ii], gy[jj]], axis=1))
-    if not out:
+        if len(_LINE_CELLS) > 50000:        # (a few kB each)
+            _LINE_CELLS.clear()
+        got = _LINE_CELLS[key] = (int(gx[0]), int(gy[0]), d < R - 1e-9)
+    return got
+
+
+def _virtual_via_cells(virtual, cfg, v_track):
+    """(N, 2) grid cells a via may not stand on beside the reserved lines `virtual`: within the via ring a track of
+    width `v_track` keeps from a via (pairs.via_ring), on every layer -- a via's barrel is. Each cell once, in the order
+    of the rows, by x and then y. A line's cells are worked out once (_line_cells) and all the lines' laid on one map of
+    their box: worked out again for every lane and sorted together, they were a minute of the lay of 113 lanes"""
+    import numpy as np
+    import pairs as _pairs_v
+    g = cfg.grid_step
+    R = _pairs_v.via_ring(cfg) + (v_track - cfg.track_width) / 2
+    got = [_line_cells(p, q, R, g) for (p, q, _L) in virtual]
+    if not got:
         return np.empty((0, 2), dtype=np.int32)
-    # (each cell once, in np.unique's own order of the rows -- by one number a cell: sorted as rows they were a third
-    # of a lane's lay)
-    a = np.concatenate(out).astype(np.int64)
-    x0, y0 = int(a[:, 0].min()), int(a[:, 1].min())
-    span = int(a[:, 1].max()) - y0 + 1
-    key = np.unique((a[:, 0] - x0) * span + (a[:, 1] - y0))
-    return np.stack([key // span + x0, key % span + y0], axis=1).astype(np.int32)
+    x0, y0 = min(x for x, _y, _m in got), min(y for _x, y, _m in got)
+    taken = np.zeros((max(x + m.shape[0] for x, _y, m in got) - x0, max(y + m.shape[1] for _x, y, m in got) - y0), bool)
+    for x, y, m in got:
+        taken[x - x0:x - x0 + m.shape[0], y - y0:y - y0 + m.shape[1]] |= m
+    ii, jj = np.nonzero(taken)
+    return np.stack([ii + x0, jj + y0], axis=1).astype(np.int32)
 
 
 def _h2h(cfg):
     """the board's hole to hole the run routes at (run_config's cfg), drill edge to drill edge; 0 where none is set"""
     return getattr(cfg, 'hole_to_hole_clearance', 0.0) or 0.0
+
+
+def _too_near(window, legs, own, cfg, layer_map):
+    """whether a pair's legs, as laid, come nearer another net's copper than the rule itself (the lanes' clearance less what they keep over it)"""
+    import types
+    import board_rules
+    from rules import HUG_OVER
+    rule = copy.copy(cfg)
+    rule.clearance = cfg.clearance - HUG_OVER
+    at = np.array([(min(s.start_x, s.end_x), min(s.start_y, s.end_y), max(s.start_x, s.end_x), max(s.start_y, s.end_y)) for s in legs])
+    r = cfg.clearance + cfg.track_width
+
+    def by(x0, y0, x1, y1, w):
+        """one of the legs is near this box, grown by w"""
+        w += r
+        return bool(((at[:, 0] <= x1 + w) & (at[:, 2] >= x0 - w) & (at[:, 1] <= y1 + w) & (at[:, 3] >= y0 - w)).any())
+    near = types.SimpleNamespace(
+        segments=[o for o in window.segments if o.net_id != VIRTUAL_NET
+                  and by(min(o.start_x, o.end_x), min(o.start_y, o.end_y), max(o.start_x, o.end_x), max(o.start_y, o.end_y), o.width / 2)],
+        vias=[v for v in window.vias if v.net_id != VIRTUAL_NET and by(v.x, v.y, v.x, v.y, v.size / 2)],
+        footprints={k: types.SimpleNamespace(reference=f.reference, pads=[p for p in f.pads if by(p.global_x, p.global_y, p.global_x, p.global_y, math.hypot(p.size_x, p.size_y) / 2)])
+                    for k, f in window.footprints.items()}, board_info=window.board_info, _board_hole_clear=board_rules.board_hole_clear(window))
+    return _legs_clear(near, legs, own, rule, None, layer_map) is not None
 
 
 def _legs_clear(window, legs, own, cfg, virtual, layer_map, band=None, ends=None, virt_tol=0.0, vias=()):
@@ -950,16 +987,24 @@ def _connect_pair_crossover(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_laye
 def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
                        cfg, band, margin, band_slack, virtual, window_pts,
                        virtual_vias, report, gap, a_dir=None, b_dir=None, half=None,
-                       appr_scale=1.0, attempt=0, a_given=None, b_given=None):
+                       appr_scale=1.0, attempt=0, a_given=None, b_given=None, bent=False):
     """connect_pair on the production pair router (see connect_pair), given
     CLEAN ENDS: a coupled APPROACH is laid first at each end -- each leg
     from its tip straight out along the escape direction for a via pitch,
     converging onto the pair pitch -- and the pose router runs between the
     approaches' ends. Its setback search and terminal connectors, which
     failed among the neighbouring teeth, then start a via pitch clear of
-    them. The approach copper is returned with the route."""
+    them. The approach copper is returned with the route.
+    A LEG STANDS FARTHER OFF THE CENTRELINE WHERE THE PAIR TURNS, by half the
+    pitch over the cosine of 22.5 degrees: laid by its centreline at the bar
+    along another net's copper, the pair is that much too near where it bends
+    toward it (half a pitch of 0.13: 0.011 mm). A pair whose legs come nearer
+    than the rule is laid again with that in the map (`bent`), and stands so
+    where a way is found."""
     import copy as _copy
     import pairs as _pairs
+    given = dict(a_dir=a_dir, b_dir=b_dir, half=half, a_given=a_given, b_given=b_given)
+    asked = (pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer, cfg, band, margin, band_slack, virtual, window_pts, virtual_vias)
     from routing_config import DiffPairNet
     from diff_pair_routing import route_diff_pair_with_obstacles
     coord = GridCoord(cfg.grid_step)
@@ -1083,7 +1128,9 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
     # clearance (the pose router validates the centreline cell only, and
     # at a single's clearance the offset legs grazed a stub by 0.047 mm)
     extra = (half if half is not None else (cfg.track_width + gap) / 2.0)
-    obstacles = build_base_obstacle_map(window, cfg, own, extra, static_base=True)
+    import pairs as _pairs_s
+    more = extra * (1.0 / math.cos(math.pi / 8) - 1.0) if bent else 0.0
+    obstacles = build_base_obstacle_map(window, cfg, own, extra + more, static_base=True, via_exact=_pairs_s.via_stamp(cfg, 0.0 if bent else extra))
     _fence_window(obstacles, window, cfg)
     _add_free_via_positions(obstacles, window, own, cfg)
     for nid in own:
@@ -1228,5 +1275,9 @@ def _connect_pair_prod(pcb, p_id, n_id, a_p, a_n, a_layer, b_p, b_n, b_layer,
         if report is not None:
             report['empty'] = True
         return None
+    if not bent and not attempt and _too_near(window, result['new_segments'], own, cfg, layer_map):
+        again = _connect_pair_prod(*asked, None, gap, **given, bent=True)
+        if again is not None:
+            return again
     return connectors + approach + list(result.get('new_segments') or []), \
         conn_vias + list(result.get('new_vias') or [])

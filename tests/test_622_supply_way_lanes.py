@@ -1,33 +1,21 @@
 #!/usr/bin/env python3
-"""The lanes keep their vias off a supply pin's way into the strip, a lay remedy too (awx/route_bus.py: kept_ways,
-_ways_closed, walls_made; awx/joint_lanes.py: kept; awx/braid.py: setup; awx/route_lanes.py: lift_walls).
+"""A lay remedy keeps a supply pin's way (awx/route_bus.py: _ways_closed, walls_made; awx/route_lanes.py: lift_walls).
 
   python3 tests/test_622_supply_way_lanes.py
 
-A row part's supply pin -- its net poured on another layer -- is joined by a via: the ends keep the place in the pin,
-and the lanes were told nothing. A lane run over a connector's ground pin on the other face put its via just behind the
-pin's inner end, the pin had no via site left, and its net shipped open; and a lane lifted off another walled pin and
-routed again free did the same, its remedy kept because no question of the remedy's asked a supply pin for a via site.
-On a synthetic four-layer board: J1 a connector of two rows of three pins on the back, its pin 2 on GND (poured on In2
-only, its other pad far off), its pin 5 on the bus's net L0; a sheet of a fixed net W0 on the front leaves the lane L0
-one corridor over row 1 to the strip between the rows:
+A row part's supply pin -- its net poured on another layer -- is joined by a via. A lane lifted off another walled pin and routed again free put its via just
+behind the pin's inner end; the pin had no via site left and its net shipped open, the remedy kept because no question of the remedy's asked a supply pin
+for a via site. On a synthetic four-layer board: J1 a connector of two rows of three pins on the back, its pin 2 on GND (poured on In2 only, its other pad
+far off), its pin 5 on the bus's net L0; a sheet of a fixed net W0 on the front leaves the lane L0 one corridor over row 1 to the strip between the rows:
 
-1. WHAT THE PIN KEEPS (route_bus.kept_ways, on the field): the place in pin 2 and its way into the strip, a stroke a
-   via wide from the pin's centre straight into the part to its inner end and a via's room past it; nothing for a pin
-   of the bus's net; nothing where the field's copper of another net stands on the way.
-2. TOLD TO THE LANES (joint_lanes.kept, read where braid.setup reads the bench): the group's record turned into the
-   bus's flow frame (ROUND_EDITS_TURN, a quarter turn) and put on the turned bench as copper of GND, marked: the place
-   at the pin's centre, the way into the part.
-3. THE LANE (connect.connect, the lanes' own router) from the corridor's west end on the front to pin 5 on the back:
-   told nothing, its via stands on pin 2's way and pin 2 has no way left (route_bus._ways_closed); told, its via stands
-   clear of the place and the way, and pin 2 keeps a way.
-4. THE REMEDY (route_lanes.lift_walls): ball 1 of U1 walled in by L0 as laid (a cage test's wall); L0 lifted and
+1. THE REMEDY (route_lanes.lift_walls): ball 1 of U1 walled in by L0 as laid (a cage test's wall); L0 lifted and
    routed again free (a stand-in route_lane) with its via just behind pin 2's inner end -- refused, naming J1.2
    (walls_made asks a supply pin for a way: walls_elsewhere); the next site's route, clear of pin 2, kept.
+2. ...AND NEVER FOUR VIAS ON A TRACK: laid again in no band a lane is asked on its own layers first, then on any; one that comes back with more vias on its way
+   than a lane may have is not kept, and the next site is tried.
 """
 import contextlib
 import io
-import json
 import math
 import os
 import shutil
@@ -45,10 +33,6 @@ except ImportError:
     print('SKIP: scipy is not installed (the site test labels its raster with it)')
     sys.exit(77)
 
-import awx_settings  # noqa: E402
-import connect as cn  # noqa: E402
-import flow_frame as ff  # noqa: E402
-import joint_lanes  # noqa: E402
 import route_bus as rb  # noqa: E402
 import route_lanes as rl  # noqa: E402
 from kicad_parser import Segment, Via, parse_kicad_pcb  # noqa: E402
@@ -188,110 +172,17 @@ try:
     gnd = next(i for i, n in b_field.nets.items() if n.name == 'GND')
     l0 = next(i for i, n in b_field.nets.items() if n.name == 'L0')
 
-    # 1. what the pin keeps
-    kw = getattr(rb, 'kept_ways', None)
-    kept = kw(b_field, ['J1'], {'L0', 'W0'}, VIA, CLR) if kw else []
-    place = [k for k in kept if k.get('kind') == 'place']
-    way = [k for k in kept if k.get('kind') == 'way']
-    check('1. pin 2 keeps the place in it, at its centre, a via wide',
-          len(place) == 1 and place[0]['pad'] == 'J1.2' and place[0]['at'] == [P2[0], P2[1]]
-          and abs(place[0]['size'] - VIA) < 1e-9, kept)
-    inner = P2[0] + 0.35 + VIA / 2 + CLR
-    check('1. ...and its way into the strip: from its centre into the part to its inner end and a via\'s room past it',
-          len(way) == 1 and way[0]['start'] == [P2[0], P2[1]] and way[0]['layer'] == 'B.Cu'
-          and inner - 1e-6 <= way[0]['end'][0] <= inner + 0.05 + 1e-6 and abs(way[0]['end'][1] - P2[1]) < 1e-9
-          and abs(way[0]['width'] - VIA) < 1e-9, kept)
-    check('1. nothing for a pin of the bus\'s net (pin 5, L0)', all(k['pad'] != 'J1.5' for k in kept), kept)
-    b_stub = load(write(board(stub=True), os.path.join(tmp, 'stub.kicad_pcb')))
-    kept_s = kw(b_stub, ['J1'], {'L0', 'W0'}, VIA, CLR) if kw else []
-    check('1. another net\'s track on the way: no way kept (the place in the pin still)',
-          [k['kind'] for k in kept_s] == ['place'], kept_s)
-
-    # 2. told to the lanes: the record turned into a quarter-turned frame and put on the turned bench
-    gdir = os.path.join(tmp, 'group')
-    os.makedirs(gdir)
-    with open(os.path.join(gdir, 'group.json'), 'w') as f:
-        json.dump({'buses': {}, 'rows': ['J1'], 'kept': kept}, f)
-    q, cx, cy = 1, 25.0, 25.0
-    bench = os.path.join(tmp, 'bench.kicad_pcb')
-    with contextlib.redirect_stdout(io.StringIO()):
-        bad = ff.turn_file(field, bench, q, cx, cy)
-    check('2. (the fixture) the bench turned into the flow frame', not bad, bad)
-    turn = lambda p: (cx + ff._q(p[0] - cx, p[1] - cy, q)[0], cy + ff._q(p[0] - cx, p[1] - cy, q)[1])  # noqa: E731
-    told = load(bench)
-    n0s, n0v = len(told.segments), len(told.vias)
-    hook = getattr(joint_lanes, 'kept', None)
-    with awx_settings.given({**awx_settings.environ(), 'GROUP_ENDS': gdir, 'ROUND_EDITS_TURN': f'{q},{cx},{cy}'}):
-        n_told = hook(told) if hook else 0
-    tp = turn(P2)
-    kv = told.vias[n0v:]
-    ks = told.segments[n0s:]
-    check('2. the place in the pin: a via of GND at the turned pin\'s centre, marked',
-          len(kv) == 1 and kv[0].net_id == gnd and math.hypot(kv[0].x - tp[0], kv[0].y - tp[1]) < 1e-6
-          and str(kv[0].uuid).startswith('kept-'), [(v.x, v.y, v.net_id, v.uuid) for v in kv])
-    tin = turn((inner, P2[1]))
-    check('2. the way: a stroke of GND on the back from the turned centre into the part, marked',
-          len(ks) == 1 and ks[0].net_id == gnd and ks[0].layer == 'B.Cu'
-          and math.hypot(ks[0].start_x - tp[0], ks[0].start_y - tp[1]) < 1e-6
-          and math.hypot(ks[0].end_x - tin[0], ks[0].end_y - tin[1]) < 0.06 and str(ks[0].uuid).startswith('kept-'),
-          [(s.start_x, s.start_y, s.end_x, s.end_y, s.layer) for s in ks])
-    p2t = pin2(told)
-    check('2. the told copper is no copper of the pin\'s: it is still asked for a way (a supply pad)',
-          getattr(rb, '_supply_pad', None) is not None and rb._supply_pad(told, p2t, rb._poured_layers(told)))
-    with awx_settings.given({**awx_settings.environ(), 'GROUP_ENDS': '', 'ROUND_EDITS_TURN': f'{q},{cx},{cy}'}):
-        none_ = load(bench)
-        n_none = hook(none_) if hook else 0
-    check('2. no group\'s ends: nothing told', n_none == 0 and len(none_.segments) == n0s, n_none)
-
-    # 3. the lane: from the corridor's west end (T1's pad, the front) to pin 5's inner end (the back)
-    a, b = turn((JX - 3.5, JY)), turn((JX + 1.5 - 0.35 + 0.05, JY))
-    rung = rb._cage_rung(told)
-    fixed = {l0, gnd, next(i for i, n in told.nets.items() if n.name == 'W0')}
-
-    def lane(pcb):
-        cfg = cn.make_config(pcb, TRK, CLR, VIA, 0.15, grid_step=0.025)
-        with contextlib.redirect_stdout(io.StringIO()):
-            return cn.connect(pcb, l0, a, 'F.Cu', b, 'B.Cu', cfg, margin=1.5)
-    bare_ = load(bench)
-    r0 = lane(bare_)
-    way_t = (tp, tin)
-    on_way = lambda v: dseg((v.x, v.y), *way_t) < VIA / 2 + CLR + v.size / 2 - 1e-3        # noqa: E731
-    check('3. (the fixture) told nothing, the lane routes and its via stands on pin 2\'s way',
-          r0 is not None and any(on_way(v) for v in r0[1]), r0 and [(v.x, v.y) for v in r0[1]])
-    if r0 is not None:
-        bare_.segments += r0[0]
-        bare_.vias += r0[1]
-        check('3. (the fixture) ...and pin 2 reaches no via site left (route_bus.ball_way)',
-              rb.ball_way(bare_, pin2(bare_), fixed, rung) is None)
-    r1 = lane(told)
-    check('3. told, the lane routes', r1 is not None)
-    if r1 is not None:
-        vs = r1[1]
-        check('3. ...its vias clear of the place in the pin and of the way into the strip',
-              vs and all(not on_way(v) and math.hypot(v.x - tp[0], v.y - tp[1]) >= VIA + CLR - 1e-3 for v in vs),
-              [(round(v.x, 3), round(v.y, 3)) for v in vs])
-        check('3. ...its tracks on the pin\'s layer clear of the way',
-              all(s.layer != 'B.Cu' or min(dseg((s.start_x, s.start_y), *way_t), dseg((s.end_x, s.end_y), *way_t),
-                                               dseg(tp, (s.start_x, s.start_y), (s.end_x, s.end_y)),
-                                               dseg(tin, (s.start_x, s.start_y), (s.end_x, s.end_y)))
-                  >= VIA / 2 + CLR + s.width / 2 - 1e-3 for s in r1[0]))
-        real = load(bench)
-        real.segments += r1[0]
-        real.vias += r1[1]
-        closed = getattr(rb, '_ways_closed', None)
-        check('3. ...and pin 2 keeps a way', rb.ball_way(real, pin2(real), fixed, rung) is not None
-              and (closed is None or closed(real, {'J1': ['2']}, fixed, rung) == []))
-
-    # 4. the remedy: L0 laid across ball 1's corridor, lifted, routed again free -- first with its via just behind
+    rung = rb._cage_rung(b_field)
+    # 1. the remedy: L0 laid across ball 1's corridor, lifted, routed again free -- first with its via just behind
     # pin 2's inner end, then (the next site) far from it
     across = [seg(11, 8, 11, 12, 1, L, 0.2, f'up-{L}') for L in LAYERS]
     path = write(board(lane=across, west=True), os.path.join(tmp, 'laid.kicad_pcb'))
     pcb = load(path)
     site = (math.ceil((P2[0] + 0.35 + rung[1] / 2 + rung[2]) / 0.05 - 1e-6) * 0.05, P2[1])
     walls4 = {next(i for i, n in pcb.nets.items() if n.name == nm) for nm in ('L0', 'W0', 'GND')}
-    check('4. (the fixture) as laid, ball 1 is walled in',
+    check('1. (the fixture) as laid, ball 1 is walled in',
           bool(rb._caged_on(pcb, {'U1': ['1']}, walls4, rung, reach=rb._cage_reach(pcb, ['L0', 'W0']))))
-    check('4. (the fixture) pin 2\'s one via site the strip behind it',
+    check('1. (the fixture) pin 2\'s one via site the strip behind it',
           rb.ball_way(pcb, pin2(pcb), walls4, rung) is not None)
     calls = []
 
@@ -306,7 +197,7 @@ try:
         def virtual_vias_of(self, later):
             return []
 
-        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
             calls.append((nm, free))
             if not free:
                 return None
@@ -326,14 +217,38 @@ try:
     with contextlib.redirect_stdout(out):
         rl.lift_walls(ctx, laid, {'L0'}, path, ['L0', 'W0'], 'U1+J1', base_s, list(pcb.vias))
     said = out.getvalue()
-    check('4. the re-route with its via just behind pin 2 refused, naming the pin',
+    check('1. the re-route with its via just behind pin 2 refused, naming the pin',
           sum(1 for _n, f_ in calls if f_) >= 2 and 'walled J1.2 in -- not kept' in said, (calls[:6], said[-600:]))
-    check('4. the next site\'s re-route kept: ball 1 reached', 'U1.1 WALLED IN by L0' in said and 'reached' in said
+    check('1. the next site\'s re-route kept: ball 1 reached', 'U1.1 WALLED IN by L0' in said and 'reached' in said
           and not rb._caged_on(ctx.pcb, {'U1': ['1']}, walls4, rung, reach=rb._cage_reach(ctx.pcb, ['L0', 'W0'])),
           said[-600:])
     closed = getattr(rb, '_ways_closed', None)
-    check('4. pin 2 keeps its way at the end', rb.ball_way(ctx.pcb, pin2(ctx.pcb), walls4, rung) is not None
+    check('1. pin 2 keeps its way at the end', rb.ball_way(ctx.pcb, pin2(ctx.pcb), walls4, rung) is not None
           and (closed is None or closed(ctx.pcb, {'J1': ['2']}, walls4, rung) == []))
+
+    # 2. never four vias on a track: the same wall, a lane laid again on its own layers refused by the router, on any with more vias than it may have
+    pcb = load(path)
+    asked = []
+
+    class Weaver(Lanes):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
+            asked.append((free, layers))
+            if not free or layers is not None:
+                return None
+            many = sum(1 for f_, L_ in asked if f_ and L_ is None) == 1
+            vs = [Via(x=JX + 1.5 * k, y=JY + 6.0, size=VIA, drill=0.15, layers=['F.Cu', 'B.Cu'], net_id=l0) for k in range(4 if many else 3)]
+            segs = [Segment(start_x=JX, start_y=JY + 6.0, end_x=JX, end_y=JY + 9.0, width=0.09, layer='In1.Cu', net_id=l0)]
+            ctx.pcb.segments.extend(segs)
+            ctx.pcb.vias.extend(vs)
+            return segs, vs
+    ctx = types.SimpleNamespace(pcb=pcb, src_ref={'L0': 'U1'})
+    lane0 = [s for s in pcb.segments if s.net_id == l0 and s.start_x == 11]
+    laid, ends_ = {'L0': (Weaver(), list(lane0), [])}, sum(v.net_id == l0 for v in pcb.vias)
+    with contextlib.redirect_stdout(out):
+        rl.lift_walls(ctx, laid, {'L0'}, path, ['L0', 'W0'], 'U1+J1', [s for s in pcb.segments if s not in lane0], list(pcb.vias))
+    check('2. a lane is asked on the layers it was laid on before it is asked on any', asked[:3] == [(False, None), (True, {s.layer for s in lane0}), (True, None)], asked[:4])
+    check('2. four vias on its way are refused, none of that copper left on the board; the next site with three is kept',
+          ends_ == 0 and len(laid['L0'][2]) == 3 == sum(v.net_id == l0 for v in ctx.pcb.vias), (ends_, len(laid['L0'][2]), sum(v.net_id == l0 for v in ctx.pcb.vias), asked))
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

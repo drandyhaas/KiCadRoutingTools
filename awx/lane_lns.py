@@ -721,8 +721,10 @@ class Search:
         """the plan within a unit of the caller's proved bound (its whole units proved)"""
         return self.bound is not None and self.obj - self.bound <= self.unit - 1
 
-    def run(self):
+    def run(self, tell=None):
         while not self.done():
+            if tell:
+                tell(self.obj, self.bound)
             self.step()
         return self
 
@@ -736,17 +738,18 @@ def model_bytes(m):
         return open(f, 'rb').read()
 
 
-def search(m, start, maps, seed=0, bound=None, say=None, label='the lanes\' own search', unit=1.0, det_per=0):
+def search(m, start, maps, seed=0, bound=None, say=None, label='the lanes\' own search', unit=1.0, det_per=0, tell=None):
     """(an Answer, the Search): `m` (a pybind CpModel, its objective set) improved from `start` (every variable's
     value, a plan of m) by the own neighbourhood search; `maps` {bus: whole_solve's lane map}; `bound` the caller's
-    (reported, never proved here)"""
+    (reported, never proved here); `tell` (bus_events.plan_progress) is given the plan's cost and that bound before
+    every round"""
     t0 = time.time()
     M = Model(model_bytes(m), maps)
     if not M.is_plan(start):
         raise RuntimeError(f'lane_lns: {label}: its start is not a plan of the model')
     S = Search(M, start, seed=seed, unit=unit, bound=bound, det_per=det_per)
     o0 = S.obj
-    S.run()
+    S.run(tell)
     w = time.time() - t0
     if say:
         say(f'   {label}: {S.calls} neighbourhoods of lanes in {S.rounds} rounds ({S.solved - S.calls} solved again), '

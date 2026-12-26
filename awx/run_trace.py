@@ -1,12 +1,8 @@
-"""run_trace -- what a run SAVES for a person to read afterwards: which code ran, and the stages' own records.
+"""run_trace -- what a run SAVES for a person to read afterwards: which code ran.
 
 provenance(OUT): OUT/run.json -- the code's commit, a hash of its uncommitted change (the change itself in
 OUT/code.patch), the command, the awx settings in force, the host and the start -- so that two runs compared are
-known to be the code they are said to be (a run of a scratch copy of the tree, deleted since, could not be).
-
-Trace(PATH): a JSON-lines record of a stage's own steps, one dict a line, each with `v` (the record's schema) and `t`
-(seconds since the trace was opened) -- read by bus_trace.py. Writing never fails a run: a record that cannot be
-written is dropped with a line on stderr."""
+known to be the code they are said to be (a run of a scratch copy of the tree, deleted since, could not be)."""
 import hashlib
 import json
 import os
@@ -59,41 +55,3 @@ def provenance(out, extra=None):
         print(f'run_trace: no run.json in {out}: {e!r}', file=sys.stderr)
         return None
 
-
-def jsonable(x):
-    """`x` with sets, tuples and frozensets as sorted lists, dict keys as strings: what json writes"""
-    if isinstance(x, dict):
-        return {(k if isinstance(k, str) else '|'.join(map(str, k)) if isinstance(k, (tuple, frozenset)) else str(k)):
-                jsonable(v) for k, v in x.items()}
-    if isinstance(x, (set, frozenset)):
-        return sorted((jsonable(v) for v in x), key=repr)
-    if isinstance(x, (list, tuple)):
-        return [jsonable(v) for v in x]
-    if isinstance(x, float):
-        return round(x, 4)
-    if isinstance(x, (str, int, bool)) or x is None:
-        return x
-    try:
-        return float(x) if not float(x).is_integer() else int(x)
-    except (TypeError, ValueError):
-        return str(x)
-
-
-class Trace:
-    """a JSON-lines record at `path` (see the module's docstring)"""
-
-    def __init__(self, path, fresh=True):
-        self.path = path
-        self.t0 = time.time()
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        if fresh and os.path.exists(path):
-            os.remove(path)
-
-    def rec(self, rec, /, **fields):
-        """a record of type `rec` (its 'rec' key) with `fields`"""
-        try:
-            line = json.dumps({'v': V, 't': round(time.time() - self.t0, 2), 'rec': rec, **jsonable(fields)})
-            with open(self.path, 'a', encoding='utf-8') as f:
-                f.write(line + '\n')
-        except Exception as e:
-            print(f'run_trace: a {rec} record not written to {self.path}: {e!r}', file=sys.stderr)

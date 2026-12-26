@@ -52,6 +52,14 @@ board, so each is ported there and graded here:
             (footprint at 0/37/90/-120, front and flipped) are the shared inscribed n-gon
             (`circle_outline_points`), the text parser's vertex for vertex,
             from the 16-vertex floor up to a 7 mm radius
+  O.        a padstack with a custom shape on some layer (main's
+            set_padstack_copper): the four stacks main's own test holds to
+            KiCad's polygons, at footprint 0/90/37, with and without an
+            offset of its own on front and back -- the pad's model and each
+            layer's copper are the text parse's; without the live board's
+            outlines the model still holds the copper. Two custom SMD pads,
+            one a side, each keep their OWN outline: kicad-python 0.9 leaves
+            the pads with nothing on a layer out of its answer
 
 WHY A HAND-BUILT kipy BOARD. The builder reaches a RUNNING KiCad over a
 socket, and `fake_ipc_board` serves reads by re-parsing the file, which would
@@ -65,6 +73,8 @@ node) -- nothing here talks to KiCad.
     python3 -X utf8 tests/test_1279_kipy_builder_parity.py
 """
 import math
+import contextlib
+import io
 import os
 import shutil
 import sys
@@ -1291,6 +1301,163 @@ def test_circle_outlines(tmp):
           f"({len(fp_keys)})")
 
 
+#: main's four stacks (tests/test_custom_padstack_copper_pcbnew.PADS) as kipy says them: (the stack's type, the base's
+#: (shape, size, rounding), [(BoardLayer, shape, size, rounding)])
+_STACKS = {
+    'BACK': ('PST_CUSTOM', (bt.PSS_OVAL, (2.5, 1.3), 0), [(bt.BL_B_Cu, bt.PSS_CUSTOM, (2.6, 1.8), 0)]),
+    'INNER': ('PST_FRONT_INNER_BACK', (bt.PSS_CIRCLE, (1.6, 1.6), 0),
+              [(bt.BL_In1_Cu, bt.PSS_CUSTOM, (1.2, 1.2), 0), (bt.BL_B_Cu, bt.PSS_RECTANGLE, (1.8, 1.4), 0)]),
+    'FRONT': ('PST_CUSTOM', (bt.PSS_CUSTOM, (1.2, 1.2), 0),
+              [(bt.BL_In1_Cu, bt.PSS_CIRCLE, (1.4, 1.4), 0), (bt.BL_In2_Cu, bt.PSS_CIRCLE, (1.4, 1.4), 0),
+               (bt.BL_B_Cu, bt.PSS_ROUNDRECT, (2.2, 1.5), 0.2)]),
+    'PLAIN': ('PST_FRONT_INNER_BACK', (bt.PSS_OVAL, (2.5, 1.3), 0),
+              [(bt.BL_In1_Cu, bt.PSS_CIRCLE, (1.3, 1.3), 0), (bt.BL_B_Cu, bt.PSS_RECTANGLE, (2, 1.8), 0)]),
+}
+_LOBE = '(options (clearance outline) (anchor rect)) (primitives (gr_poly (pts (xy 0 -0.3) (xy 1.7 -0.3) (xy 1.4 0.5) (xy 0 0.6)) (width 0) (fill yes)))'
+
+
+def _bulge():
+    """main's BULGE: a rect whose two ends are arcs"""
+    return [poly_shape([(1.3, -0.9), ('arc', (-1.3, -0.9), (-1.6, 0), (-1.3, 0.9)), ('arc', (1.3, 0.9), (1.6, 0), (1.3, -0.9))],
+                       bt.BL_F_Cu, 0, True)]
+
+
+def _lobe():
+    """main's LOBE: a polygon with a 0.1 mm outline and a disc"""
+    return [poly_shape([(0, -0.3), (1.7, -0.3), (1.4, 0.5), (0, 0.6)], bt.BL_F_Cu, 0.1, True),
+            circle_shape((-0.9, 0.2), (-0.5, 0.2), bt.BL_F_Cu, 0, True)]
+
+
+class _StackBoard(FakeBoard):
+    """A board that draws its pads as KiCad does on request, each layer's outline taken off the text parse of the same
+    pads; as kicad-python 0.9 the answer to a list leaves out the pads with no copper on the layer."""
+    draws = True
+
+    def __init__(self, txt):
+        super().__init__()
+        self.txt = txt
+
+    def get_enabled_layers(self):
+        return [bt.BL_F_Cu, bt.BL_In1_Cu, bt.BL_In2_Cu, bt.BL_B_Cu, bt.BL_F_Mask, bt.BL_B_Mask]
+
+    def _one(self, kpad, layer):
+        pad = self.txt[kpad.proto.id.value]
+        ln = kp._kipy_layer_token(layer)
+        if not ('*.Cu' in pad.layers or ln in pad.layers):
+            return None
+        outs = kp.pad_on_layer(pad, ln).polygons
+        if not outs:
+            return None
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union         # (KiCad hands back one outline round it all)
+        return pwh(list(unary_union([Polygon(o).buffer(0) for o in outs]).exterior.coords)[:-1])
+
+    def get_pad_shapes_as_polygons(self, pads, layer=bt.BL_F_Cu):
+        if not self.draws:
+            raise RuntimeError('an old kicad-python')
+        if not isinstance(pads, (list, tuple)):
+            return self._one(pads, layer)
+        return [q for q in (self._one(p, layer) for p in pads) if q is not None]
+
+
+def test_custom_stacks(tmp):
+    from test_custom_padstack_copper_pcbnew import PADS
+    poses = [(ref, turn, off) for ref in PADS for turn in (0, 90, 37) for off in (False, True)]
+    parts, cells = [], {}
+    for i, (ref, turn, off) in enumerate(poses):
+        x, y = 10 + 8 * (i % 6), 10 + 8 * (i // 6)
+        text = PADS[ref].replace('(at 0 0)', f'(at 0 0 {turn})')
+        if off:                                 # (the front's own, and another on the back)
+            text = text.replace('(drill 0.8)', '(drill 0.8 (offset 0.3 -0.1))').replace(
+                '(layer "B.Cu" ', '(layer "B.Cu" (offset -0.2 0.15) ')
+        uid = f'00000000-0000-0000-0000-{i:012d}'
+        parts.append(f' (footprint "t:{ref}" (layer "F.Cu") (at {x} {y} {turn})\n  (property "Reference" "P{i}" (at 0 0) (layer "F.SilkS"))\n'
+                     f'  (pad "1" {text.replace("(padstack", f"""(uuid "{uid}") (padstack""", 1)}))\n')
+        cells[uid] = (f'P{i}', ref, x, y, turn, off)
+    for j, side in enumerate('FB'):
+        uid = f'00000000-0000-0000-0000-{900 + j:012d}'
+        parts.append(f' (footprint "t:S" (layer "{side}.Cu") (at {10 + 8 * j} 60)\n  (property "Reference" "S{side}" (at 0 0) (layer "{side}.SilkS"))\n'
+                     f'  (pad "1" smd custom (at 0 0) (size 1 {1 + j}) (layers "{side}.Cu" "{side}.Mask") (uuid "{uid}") {_LOBE}))\n')
+        cells[uid] = (f'S{side}', side, 10 + 8 * j, 60, 0, False)
+    path = os.path.join(tmp, 'stacks.kicad_pcb')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('(kicad_pcb (version 20241229) (generator "pcbnew") (general (thickness 1.6))\n (layers (0 "F.Cu" signal) '
+                '(4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) '
+                '(5 "F.SilkS" user) (7 "B.SilkS" user) (25 "Edge.Cuts" user))\n (setup (pad_to_mask_clearance 0))\n'
+                + ''.join(parts) + ')\n')
+    text = {p.uuid: p for fp in kp.parse_kicad_pcb(path).footprints.values() for p in fp.pads}
+    check(len(text) == len(cells) and sum(bool(p.layer_copper) for p in text.values()) == len(poses),
+          f"the fixture is the case: {len(poses)} pads with a stack and {len(text) - len(poses)} without")
+    b = _StackBoard(text)
+    # (the pad on the back first: asked for the front, the answer to the list then begins with another pad's outline)
+    for uid, (ref, kind, x, y, turn, off) in sorted(cells.items(), key=lambda c: c[1][1] != 'B'):
+        fp = FootprintInstance()
+        fp.position, fp.layer = vec(x, y), bt.BL_B_Cu if kind == 'B' else bt.BL_F_Cu
+        fp.proto.orientation.value_degrees = turn
+        fp.reference_field.text.value = ref
+        if kind in _STACKS:
+            mode, (shape, size, rr), layers = _STACKS[kind]
+            pad = make_pad('1', (x, y), bt.PT_PTH, None, [bt.BL_F_Cu, bt.BL_In1_Cu, bt.BL_In2_Cu, bt.BL_B_Cu, bt.BL_F_Mask, bt.BL_B_Mask],
+                           shape, size, drill=0.8, extra_layers=[(ly, sz) for ly, _s, sz, _r in layers])
+            pad.padstack.type = getattr(bt, mode)
+            for cl, (sh, r_) in zip(pad.padstack.proto.copper_layers, [(shape, rr)] + [(s_, r) for _l, s_, _z, r in layers]):
+                cl.shape, cl.corner_rounding_ratio = sh, r_
+                if sh == bt.PSS_CUSTOM:
+                    for it in _bulge() if kind == 'BACK' else _lobe():
+                        cl.custom_shapes.add().CopyFrom(it.proto)
+                if off and cl.layer in (bt.BL_F_Cu, bt.BL_B_Cu):
+                    cl.offset.x_nm, cl.offset.y_nm = (nm(0.3), nm(-0.1)) if cl.layer == bt.BL_F_Cu else (nm(-0.2), nm(0.15))
+        else:
+            pad = make_pad('1', (x, y), bt.PT_SMD, None, [getattr(bt, f'BL_{kind}_Cu'), getattr(bt, f'BL_{kind}_Mask')],
+                           bt.PSS_CUSTOM, (1, 1 if kind == 'F' else 2))
+            pad.padstack.proto.copper_layers[0].layer = getattr(bt, f'BL_{kind}_Cu')
+            pad.padstack.proto.copper_layers[0].custom_shapes.add().CopyFrom(rect_shape((0, -0.3), (1.7, 0.6), bt.BL_F_Cu, 0, True).proto)
+        pad.proto.id.value = uid
+        pad.padstack.proto.angle.value_degrees = turn
+        fp.definition.add_item(pad)
+        fp.definition._pack()
+        b.fps.append(fp)
+
+    def built():
+        orig = adapter.get_board_full_path
+        adapter.get_board_full_path = lambda *a, **k: path
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return {p.uuid: p for fp in kp.build_pcb_data_from_board(b).footprints.values() for p in fp.pads}
+        finally:
+            adapter.get_board_full_path = orig
+
+    def same(p, q, tol=2e-3):
+        """is the copper of P that of Q: the model and each layer's, outlines by the ground they cover"""
+        def alike(a, b):                        # (shape, size x, y, tilt, rounding, outlines)
+            pa, pb = a[5] or None, b[5] or None
+            return (a[0] == b[0] and all(abs(u - v) < tol for u, v in zip(a[1:5], b[1:5])) and bool(pa) == bool(pb)
+                    and (not pa or max(kp._polygon_union_excess(pa, pb)[0], kp._polygon_union_excess(pb, pa)[0]) < tol))
+        rows = [dict((ln, (v[2], v[0], v[1], v[3], v[4], v[5] if len(v) > 5 else None)) for ln, v in (x.layer_copper or {}).items())
+                for x in (p, q)]
+        return (alike(*((x.shape, x.size_x, x.size_y, x.rect_rotation, x.roundrect_rratio if x.shape == 'roundrect' else 0, x.polygons)
+                        for x in (p, q)))
+                and set(rows[0]) == set(rows[1]) and all(alike(rows[0][ln], rows[1][ln]) for ln in rows[0]))
+    ipc = built()
+    for kind in _STACKS:
+        off = [cells[u][0] for u in cells if cells[u][1] == kind and not same(ipc[u], text[u])]
+        check(not off, f"{kind}: model and each layer's copper are the text parse's in all "
+              f"{sum(c[1] == kind for c in cells.values())} poses" + (f'; not in {off}' if off else ''))
+    for kind in 'FB':
+        u = next(u for u in cells if cells[u][1] == kind)
+        other = next(u_ for u_ in cells if cells[u_][1] == ('B' if kind == 'F' else 'F'))
+        moved = [[(x + cells[u][2] - cells[other][2], y) for x, y in o] for o in text[other].polygons]
+        check(same(ipc[u], text[u]) and max(kp._polygon_union_excess(ipc[u].polygons, moved)[0],
+                                            kp._polygon_union_excess(moved, ipc[u].polygons)[0]) > 0.2,
+              f"the custom pad on {kind}.Cu has its own outline, not the other side's")
+    b.draws = False                             # the outlines cannot be asked for: the model must still hold the copper
+    from check_drc import point_to_pad_distance
+    ipc = built()
+    left = max(point_to_pad_distance(x, y, ipc[u]) for u in cells if cells[u][1] in _STACKS for ln in ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu')
+               for one in kp.pad_on_layer(text[u], ln).polygons or () for x, y in one)
+    check(left < 2e-3, f"without them the pad's model still holds every layer's copper: at most {left * 1000:.1f} um of it outside")
+
+
 def test_negative_controls(b):
     """The old readers' failures, reproduced, so a passing check above is the
     port and not the fixture."""
@@ -1336,6 +1503,8 @@ def main():
         test_trapezoid_pads(tmp)
         print("N. copper circle outlines (#2110)")
         test_circle_outlines(tmp)
+        print("O. stacks with a custom shape on some layer")
+        test_custom_stacks(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if FAILS:

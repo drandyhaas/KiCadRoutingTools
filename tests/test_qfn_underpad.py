@@ -289,7 +289,10 @@ def _q2_reuse_end_to_end():
             clearance=0.1, grid_step=0.05, escape_method="underpad",
             via_size=0.45, via_drill=0.25, allow_via_in_pad=True)
 
-    got = (len(vias), len(dropped), len(tracks))
+    # (a stub is one track, or two end to end: counted where it leaves its pad)
+    pads = {(round(p.global_x, 4), round(p.global_y, 4)) for p in pcb.footprints["U2"].pads}
+    got = (len(vias), len(dropped),
+           sum((round(t['start'][0], 4), round(t['start'][1], 4)) in pads for t in tracks))
     # Two fixes moved this pin, both of which bite HERE because this call is
     # cross-layer -- U2 mounts on F.Cu and is escaped to B.Cu:
     #   #619, the erased-copper gate: the escape now tests its pad->via stub
@@ -309,12 +312,15 @@ def _q2_reuse_end_to_end():
     #   #1328, the under-pad escalation: a part that drops pads is re-run down
     #     the clearance ladder, and at 0.095 Net-(U2A-DATA_6) (U2.46) escapes.
     #     -> 19/21/21.
+    #   A pad joined to a via beside it by TWO tracks counts as served
+    #     (pad_has_via_escape), as by one: the reuse branch led a second stub to
+    #     that via.  -> 19/21/20.
     # The reuse behaviour this section exists to pin is unchanged -- see the
     # named DATA_30 check below, which still passes.
-    check('U2 underpad reuse: 19 vias / 21 dropped / 21 tracks '
+    check('U2 underpad reuse: 19 vias / 21 dropped / 20 stubs '
           '(28 / 12 / 30 before #619; 18 / 23 / 19 before PadFreeMap; '
           '18 / 22 / 20 at 0.1 alone, before #1328 escalates)',
-          got == (19, 21, 21), f"got {got[0]} / {got[1]} / {got[2]}")
+          got == (19, 21, 20), f"got {got[0]} / {got[1]} / {got[2]}")
     # The specific net the regression cost, named -- a count can drift back
     # into place for an unrelated reason, this cannot.
     check('Net-(U2A-DATA_30) keeps its escape (it reuses an existing via)',
@@ -368,8 +374,8 @@ def _d10_wiring():
     """The pure function is not the fix -- the WIRING is.
 
     Testing only `run_output_conflict` leaves the three call-site edits that
-    actually connect it (passing the pad into `via_clears`, and recording the
-    pad origin in `placed` / `placed_global`) completely uncovered: they can
+    actually connect it (passing the stub into `via_clears`, and recording the
+    stub in `placed` / `placed_global`) completely uncovered: they can
     all be reverted with every test still green. So assert the wiring itself,
     by watching what the engine feeds the checker on a real board.
     """
@@ -393,8 +399,12 @@ def _d10_wiring():
     check("every candidate is offered with its OWN pad (its stub)",
           seen['calls'] > 0 and seen['with_pad'] == seen['calls'])
     # If `placed` reverted to 3-tuples, the emitted stubs become invisible.
-    check('recorded placements carry the pad origin, not just the via centre',
-          seen['entries'] and all(len(e) == 5 for e in seen['entries']))
+    # (x, y, net, pad x, pad y, the stub's points from the pad to the via)
+    def carried(entries):
+        return entries and all(len(e) == 6 and tuple(e[5][0]) == (e[3], e[4])
+                               and tuple(e[5][-1]) == (e[0], e[1]) for e in entries)
+    check('recorded placements carry the stub, not just the via centre',
+          carried(seen['entries']))
 
     # THE CROSS-SIDE HALF, which the fixture above cannot reach. D10's commit
     # message claims the fix covers stubs "within a side AND across sides via
@@ -419,8 +429,7 @@ def _d10_wiring():
           f"max placed {wide['max_placed']}, biggest side {biggest}")
     # ...and THAT is what kills mutation C: those carried entries are the only
     # ones that come from placed_global rather than from trial's own append.
-    check('...and the cross-side entries carry the pad origin too',
-          wide['entries'] and all(len(e) == 5 for e in wide['entries']),
+    check('...and the cross-side entries carry it too', carried(wide['entries']),
           f"{sorted(set(len(e) for e in wide['entries']))}-tuples seen")
     return bad
 

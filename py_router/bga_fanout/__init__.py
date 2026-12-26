@@ -24,9 +24,11 @@ import os
 import env_knobs
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import eight_ways
 import routing_defaults as defaults
 from kicad_parser import parse_kicad_pcb, Pad, Footprint, PCBData, find_components_by_type
 from net_queries import matches_net_filter, board_net_names
+from mask_openings import pad_asks
 from list_nets import fab_floors, fab_floor_ladder, fab_floor_min, warn_fab_escalation  # noqa: F401
 from list_nets import escalation_rungs
 from kicad_writer import add_tracks_and_vias_to_pcb
@@ -72,6 +74,7 @@ from bga_fanout.reroute import (
     segments_clear_of_pads,
 )
 from obstacle_map import build_base_obstacle_map, build_layer_map
+from progress_stages import a_run, loops, tick, upto
 from routing_config import GridRouteConfig
 from bga_fanout.collision import check_segment_collision
 from bga_fanout.diff_pair import find_differential_pairs
@@ -569,8 +572,9 @@ def connect_adjacent_same_net_pads(
 
                 # Mark route2 as connecting to route1
                 # Set route2's exit to route1's pad position
-                # This creates a short link between the two pads
-                route2.stub_end = route1.pad_pos
+                # This creates a short link between the two pads, by one turn
+                # where they stand at no multiple of 45°
+                route2.stub_end = eight_ways.turn_of(route2.pad_pos, route1.pad_pos)[0]
                 route2.exit_pos = route1.pad_pos
                 route2.channel = None  # No channel needed
                 route2.is_edge = True  # Treat as edge (direct connection)
@@ -2417,8 +2421,9 @@ def _strap_unescaped_extras(footprint: Footprint, pcb_data: PCBData,
             _block_outside_field(routing_obs)
 
             def _straight_strap(ball):
-                """#1217: the exact straight segment to a same-net anchor
-                ball, nearest first, when it clears every other net's
+                """#1217: the exact segment to a same-net anchor ball (two where
+                the balls stand at no multiple of 45 degrees), nearest first,
+                when it clears every other net's
                 copper as check_drc prices it. The 0.05-grid A* alone missed
                 rp2350's C4 -> D5 diagonal, which has 23 um of slack against
                 D4's via and grades clean."""
@@ -2427,17 +2432,18 @@ def _strap_unescaped_extras(footprint: Footprint, pcb_data: PCBData,
                 bx, by = ball.global_x, ball.global_y
                 for ax, ay in sorted(anchors, key=lambda a: (a[0] - bx) ** 2
                                      + (a[1] - by) ** 2):
-                    seg = Segment(start_x=ax, start_y=ay, end_x=bx, end_y=by,
-                                  width=track_width, layer=ball_layer,
-                                  net_id=net_id)
-                    if (stub_clear_of_foreign_tracks([seg], ball_layer, net_id,
-                                                     pcb_data, cfg, set())[0]
-                            and stub_clear_of_foreign_pads([seg], ball_layer,
-                                                           net_id, pcb_data,
-                                                           cfg, set())[0]):
-                        return [{'start': (ax, ay), 'end': (bx, by),
-                                 'width': track_width, 'layer': ball_layer,
-                                 'net_id': net_id}]
+                    for way in eight_ways.ways((ax, ay), (bx, by)):
+                        segs = [Segment(start_x=u[0], start_y=u[1], end_x=v[0], end_y=v[1],
+                                        width=track_width, layer=ball_layer, net_id=net_id)
+                                for u, v in zip(way, way[1:])]
+                        if (stub_clear_of_foreign_tracks(segs, ball_layer, net_id,
+                                                         pcb_data, cfg, set())[0]
+                                and stub_clear_of_foreign_pads(segs, ball_layer,
+                                                               net_id, pcb_data,
+                                                               cfg, set())[0]):
+                            return [{'start': u, 'end': v,
+                                     'width': track_width, 'layer': ball_layer,
+                                     'net_id': net_id} for u, v in zip(way, way[1:])]
                 return None
 
             pending = list(net_balls)
@@ -2685,7 +2691,7 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
                 need_half = (max(p.size_x, p.size_y) / 2.0
                              if p.pad_type != 'np_thru_hole'
                              else p.drill / 2.0)
-                cl = max(clearance, p.local_clearance or 0.0)
+                cl = max(clearance, pad_asks(p, lay))
                 hx = p.hole_x if p.hole_x is not None else p.global_x
                 hy = p.hole_y if p.hole_y is not None else p.global_y
                 cx = p.global_x if p.pad_type != 'np_thru_hole' else hx
@@ -2744,7 +2750,7 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
                     _add(cross, p.drill / 2.0 + tw2 + clearance)
                 else:
                     _add(cross, max(p.size_x, p.size_y) / 2.0 + tw2
-                         + max(clearance, p.local_clearance or 0.0))
+                         + max(clearance, pad_asks(p, lay)))
         for coll, get in ((pcb_data.vias,
                            lambda v: (v.x, v.y, v.size, v.net_id)),
                           (vias_to_add,
@@ -2823,11 +2829,13 @@ def _surface_gap_escape(footprint, pcb_data, tracks, vias_to_add,
                               f"c0={c0:.3f} run=[{lo:.2f},{hi:.2f}] band={c}")
                     if c is None:
                         continue
+                    # onto the band's own line at 45 degrees
+                    turn = (bx if horiz else by) + sgn * abs(c - (by if horiz else bx))
                     if horiz:
-                        j = (along0, c)
+                        j = (turn, c)
                         e = (end, c)
                     else:
-                        j = (c, along0)
+                        j = (c, turn)
                         e = (c, end)
                     _ok1 = _seg_clear(bx, by, j[0], j[1], nid, lay, p)
                     _ok2 = _ok1 and _seg_clear(j[0], j[1], e[0], e[1], nid, lay, p)
@@ -3216,8 +3224,8 @@ def _generate_bga_fanout_core(footprint: Footprint,
             deeper ones - so route_diff picks them up. Power/plane nets are
             skipped (they tap their plane). 'jointescape' is the under-pad
             engine laying a whole-array PLAN (escape_dir_hints full moves,
-            plane drops and straps, from awx/joint_escape.py) before its
-            generic phases, with `bus`'s per-net layers and priority.
+            plane drops and straps) before its generic phases, with `bus`'s
+            per-net layers and priority; no step of the tools asks for it.
 
     Returns:
         Tuple of (tracks, vias_to_add, vias_to_remove, failed_nets)
@@ -5314,6 +5322,7 @@ def _resolve_classes(pcb_data, net_clearances, ceiling):
     return nc
 
 
+@a_run
 def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
                         via_span: Optional[List[str]] = None,
                         via_span_type: Optional[str] = None, **kwargs):
@@ -5458,7 +5467,6 @@ def _generate_bga_fanout_all(footprint: Footprint,
     them as one rising fraction (progress_stages.loops), each report's label
     still `label (i/N)`.
     """
-    from progress_stages import loops
     progress_callback = loops(progress_callback)
     # #1676: the rungs below start at the board's own via rules
     from design_rules import install_board_via_rule_floors

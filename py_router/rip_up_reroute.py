@@ -14,7 +14,7 @@ from kicad_parser import PCBData
 # E3: the one guarded squared-distance kernel (length_sq < 1e-10 degenerate guard).
 from geometry_utils import point_to_segment_dist_sq as _pt_seg_dist_sq
 from routing_config import GridRouteConfig, DiffPairNet
-from pcb_modification import add_route_to_pcb_data, remove_route_from_pcb_data
+from pcb_modification import add_route_to_pcb_data, copper_geometry, remove_route_from_pcb_data
 from obstacle_costs import compute_track_proximity_for_net, compute_ripped_route_costs
 from obstacle_cache import (
     precompute_net_obstacles, add_net_obstacles_from_cache, remove_net_obstacles_from_cache,
@@ -66,42 +66,51 @@ def mark_input_copper(pcb_data) -> None:
     can be reused while the mark lives. The GUI rebuilds every copper object
     before a step and forgets the mark there (forget_input_copper).
 
-    Each object's geometry is recorded too (#1609), for input_pair_unmoved."""
+    Each object's geometry is recorded too (#1609), for pair_stood_so."""
     segs = tuple(pcb_data.segments or ())
     vias = tuple(pcb_data.vias or ())
     pcb_data._input_copper = (frozenset(map(id, segs)) | frozenset(map(id, vias)),
                               segs, vias,
-                              {id(o): _copper_geometry(o) for o in segs + vias})
+                              {id(o): copper_geometry(o) for o in segs + vias})
 
 
-def _copper_geometry(o) -> tuple:
-    """Where a segment or via sits, as the restore tests measure it."""
-    if hasattr(o, 'start_x'):
-        return (o.start_x, o.start_y, o.end_x, o.end_y, o.width, o.layer, o.net_id)
-    return (o.x, o.y, o.size, o.drill, tuple(o.layers or ()), o.net_id)
+def pair_stood_so(pcb_data):
+    """A test `(saved, other) -> bool`: did the two stand as far apart as now
+    on the board before `saved` was ripped? Putting it back beside the other
+    makes nothing worse then, so a restore test never refuses on the pair.
 
+    So it was where both were HANDED to the step (mark_input_copper) and still
+    sit where the input had them (#1609): copper an earlier step laid at a
+    smaller clearance than this step's otherwise "collides" with its own
+    untouched neighbours, and the refused restore cascades into rips of more
+    input nets.
 
-def input_pair_unmoved(pcb_data):
-    """A test `(a, b) -> bool` that is True when both items were HANDED to
-    the step (mark_input_copper) and both still sit where the input had them;
-    None when the run marked no input.
-
-    Such a pair stood that far apart on the input board, so putting one back
-    beside the other makes nothing worse than the input: a restore test never
-    refuses on it (#1609). Copper an earlier step laid at a smaller clearance
-    than this step's otherwise "collides" with its own untouched neighbours,
-    and the refused restore cascades into rips of more input nets. Copper this
-    run laid, or input copper it moved, is graded as before."""
+    And where `other`, handed or laid by this run, was on the board, where it
+    is now, at the moment `saved` was ripped off it (the marks of
+    add_route_to_pcb_data and remove_route_from_pcb_data). The router's grid
+    lays copper a few um inside a clearance, a slanted step between two free
+    cells passing nearer than either: held to the clearance, a net's old route
+    was refused for a stub it had stood beside all along, and came back without
+    the two corners there. Copper moved, or laid since the rip, or put back on
+    the board by a way that leaves no mark, is graded."""
     mark = getattr(pcb_data, '_input_copper', None)
-    if not mark:
-        return None
-    ids, geom = mark[0], mark[3]
+    ids, geom = (mark[0], mark[3]) if mark else (frozenset(), {})
 
-    def unmoved(a, b):
-        return (id(a) in ids and id(b) in ids
-                and geom[id(a)] == _copper_geometry(a)
-                and geom[id(b)] == _copper_geometry(b))
-    return unmoved
+    def handed(o):
+        return id(o) in ids and geom[id(o)] == copper_geometry(o)
+
+    def stood_so(saved, other):
+        if handed(saved) and handed(other):
+            return True
+        ripped, gone = getattr(saved, '_ripped', None), getattr(other, '_ripped', None)
+        if ripped is None or ripped[1] != copper_geometry(saved):
+            return False
+        laid = getattr(other, '_laid', None)
+        if laid is None:
+            return gone is None and handed(other)
+        return laid[0] < ripped[0] and laid[1] == copper_geometry(other) and (
+            gone is None or gone[0] < laid[0])
+    return stood_so
 
 
 def forget_input_copper(pcb_data) -> None:
@@ -518,8 +527,7 @@ def _saved_route_collides(saved_result: dict, pcb_data: PCBData,
 
 #: A spacing short of the clearance by no more than this (mm) is no collision: copper laid AT the clearance -- two
 #: tracks on the grid, a track the router laid beside a saved one -- measures a rounding error under it (0.2 mm
-#: between centres reads 0.19999999999998863), and KiCad grades in whole nanometres. The plan's own check of a route
-#: it lays (single_ended_loop, rip_restore._copper_conflicts) allows the same.
+#: between centres reads 0.19999999999998863), and KiCad grades in whole nanometres.
 RESTORE_TOL = 1e-6
 
 
@@ -643,9 +651,8 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
     smaller of that and `clearance`: it sat beside the saved copper before
     the rip, so only a graze the flat test already refused is refused there.
     No config, or a board that declares no class, layer rule or track rule,
-    prices every pair at `clearance`, as before. A pair that is BOTH unmoved
-    input copper is never a collision, at any clearance (#1609,
-    input_pair_unmoved).
+    prices every pair at `clearance`, as before. A pair that stood so before the
+    rip is never a collision, at any clearance (#1609, pair_stood_so).
     """
     own = set(own_net_ids)
     segs = saved_result.get('new_segments', []) or []
@@ -675,11 +682,11 @@ def _saved_route_colliders(saved_result: dict, pcb_data: PCBData,
 
     hits = []
     seen = set()
-    held = input_pair_unmoved(pcb_data)
+    held = pair_stood_so(pcb_data)
 
     def _hit(kind, obj, mine):
-        # True when the pair counts (#1609: an unmoved input pair never does).
-        if held is not None and held(mine, obj):
+        # True when the pair counts (#1609: one that stood so never does).
+        if held(mine, obj):
             return False
         if id(obj) not in seen:
             seen.add(id(obj))
@@ -763,14 +770,14 @@ def _hole_rule_colliders(segs, vias, pcb_data, config, held, o_segs, o_vias) -> 
 
     A piece the step was handed, still where the input had it, is asked
     against the copper laid or moved since: beside the rest it stood on the
-    input board (#1609, `input_pair_unmoved`)."""
+    input board (#1609, `pair_stood_so`)."""
     from check_drc import hole_rule_refusal
     dr = getattr(config, 'rules', None)
     if dr is None:
         return []
 
     def _handed(item):
-        return held is not None and held(item, item)
+        return held(item, item)
 
     new_s = [s for s in segs if not _handed(s)]
     new_v = [v for v in vias if not _handed(v)]

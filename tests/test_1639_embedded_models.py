@@ -106,6 +106,18 @@ def staged_refs(text):
     return re.findall(r'\(model\s+"([^"]+)"', text)
 
 
+def a_body_on_legs(text):
+    """The surface of a model that fits the one part of TEXT: a body as large
+    as the drawn one, and a leg through each hole."""
+    import numpy as np
+    import model_pose
+    shape = model_pose.part_shape(next(iter_footprint_blocks(text))[2])
+    x0, y0, x1, y1 = shape.box
+    legs = [(p[1], p[2], z) for p in shape.pads for z in np.linspace(-3, 0, 20)]
+    return np.array(legs + [(x, y, z) for x in np.linspace(x0, x1, 30)
+                            for y in np.linspace(y0, y1, 30) for z in (0, 5)])
+
+
 def main():
     with open(FIXTURE, encoding='utf-8') as f:
         full = f.read()
@@ -114,7 +126,7 @@ def main():
     nolib = {'KIPRJMOD': tmp}
     try:
         print("1. stage_models, no library")
-        staged, counts, missing, _f = model_export.stage_models(text, nolib, tmp)
+        staged, counts, missing = model_export.stage_models(text, nolib, tmp)[:3]
         check("three counted embedded, none missing",
               counts['embedded'] == 3 and missing == [], f"{counts} {missing}")
         check("each reference staged unchanged", staged_refs(staged) == REFS,
@@ -125,8 +137,8 @@ def main():
         with open(stand_in, 'w') as f:
             f.write('ISO-10303-21;\n')
         found = {'hc-49us': {'status': 'found', 'file': stand_in, 'match': 'equivalent'}}
-        staged, counts, missing, found_refs = model_export.stage_models(
-            text, nolib, tmp, found=found)
+        s = model_export.stage_models(text, nolib, tmp, found=found)
+        staged, counts, found_refs = s.text, s.counts, s.found
         check("hc-49us keeps its kicad-embed:// reference, nothing drawn from the answer",
               'kicad-embed://hc-49us.stp' in staged_refs(staged)
               and counts['found'] == 0 and found_refs == [], f"{counts} {found_refs}")
@@ -134,23 +146,24 @@ def main():
         print("3. the footprint's list or the board's, either is enough")
         for label, t in (("footprint's list only", footprint_level_only(text)),
                          ("board's list only", board_level_only(text))):
-            _s, counts, missing, _f = model_export.stage_models(t, nolib, tmp)
+            counts, missing = model_export.stage_models(t, nolib, tmp)[1:3]
             check(label, counts['embedded'] == 3 and missing == [], f"{counts} {missing}")
         neither = board_level_only(footprint_level_only(text))
-        _s, counts, missing, _f = model_export.stage_models(neither, nolib, tmp)
+        counts, missing = model_export.stage_models(neither, nolib, tmp)[1:3]
         check("with no list at all the three are missing (the control)",
               counts['embedded'] == 0 and sorted(missing) == sorted(REFS), repr(missing))
 
         print("4. a kicad-embed:// name the board does not carry")
         wpt = only(full, {'WPT1'})
-        _s, counts, missing, _f = model_export.stage_models(wpt, nolib, tmp)
+        counts, missing = model_export.stage_models(wpt, nolib, tmp)[1:3]
         check("missing with no library", missing == ['kicad-embed://LED_D5.0mm.step'],
               repr(missing))
         lib = os.path.join(tmp, 'lib')
         os.makedirs(lib)
         shutil.copyfile(stand_in, os.path.join(lib, 'LED_D5.0mm.step'))
-        staged, counts, missing, _f = model_export.stage_models(
-            wpt, {'KIPRJMOD': tmp, 'KICAD10_3DMODEL_DIR': lib}, tmp)
+        staged, counts, missing = model_export.stage_models(
+            wpt, {'KIPRJMOD': tmp, 'KICAD10_3DMODEL_DIR': lib}, tmp,
+            read=lambda path: (a_body_on_legs(wpt), ''))[:3]
         check("a library file of its name stands in",
               counts['named'] == 1 and missing == []
               and staged_refs(staged) == [os.path.join(lib, 'LED_D5.0mm.step').replace('\\', '/')],

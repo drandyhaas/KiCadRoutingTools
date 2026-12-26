@@ -544,6 +544,11 @@ def boards_read(ins, out):
     return others if others else list(ins)
 
 
+#: Options that name a board the step READS beside its input. Such a board is
+#: never the output, wherever it stands: `autoroute.py in out --finish --given b`.
+READ_BOARD_FLAGS = ("--given", "--baseline")
+
+
 def board_tokens(argv):
     """`board_io`'s reading with each board AS WRITTEN rather than by
     basename: (input tokens, output token or None). For a reader that keys
@@ -554,6 +559,11 @@ def board_tokens(argv):
 
     vals = [_named_board(a) for a in argv]
     idx = [i for i, v in enumerate(vals) if v.endswith(".kicad_pcb")]
+    read = [i for i in idx if i and argv[i - 1] in READ_BOARD_FLAGS
+            or argv[i] != vals[i] and argv[i].split("=", 1)[0] in READ_BOARD_FLAGS]
+    if read:
+        ins, out = board_tokens([a for i, a in enumerate(argv) if i not in read])
+        return ins + [vals[i] for i in read], out
     if not idx:
         return [], None
     if len(idx) == 1:

@@ -81,15 +81,18 @@ def regrade_one(task: dict) -> dict:
     art_man = adir / "redo_commands.sh"
     man_txt = art_man.read_text()
 
-    # Stage the corpus at its RECORDED path, as _replay_one does.
-    root = Path(sweep_lib.recorded_corpus_prefix(man_txt))
+    # Stage the corpus at its RECORDED path, as _replay_one does -- which reads it
+    # from the corpus's own manifest: an autoroute arm's names the board at that
+    # path too, but may have been recorded in another folder (its `# cwd=` line).
+    corpus_man = (Path(M.CORPUS) / f"runs_{s}" / b / "redo_commands.sh").read_text()
+    root = Path(sweep_lib.recorded_corpus_prefix(man_txt)
+                or sweep_lib.recorded_corpus_prefix(corpus_man))
     set_dir = root / f"runs_{s}"
     set_dir.mkdir(parents=True, exist_ok=True)
     for stale in list(set_dir.iterdir()):
         if stale.is_dir():
             shutil.rmtree(stale, ignore_errors=True)
     shutil.copytree(Path(M.CORPUS) / f"runs_{s}" / b, set_dir / b)
-    corpus_man = (set_dir / b / "redo_commands.sh").read_text()
     shutil.copy2(art_man, set_dir / b / "redo_commands.sh")
     base = re.match(r"(set\d+[a-z]*)", s)
     names = {f"boards_unrouted_{s}", f"boards_{s}"}

@@ -10,9 +10,11 @@ showed up in BOTH `routed_single` and `failed_multipoint` (a contradiction). It
 must appear only in `failed_multipoint` (and the headline `failed` count), never
 in `routed_single`.
 
-Repro: routing the congested `/IO_Banks/*` block of glasgow_revC leaves a
-multi-point net with an unroutable MST edge (a pad too boxed in even for the
-via-in-pad escape). Routing is deterministic, so the failing net is stable.
+Repro: a net of three pads, one of them really SHUT IN -- a closed frame of
+other copper round it on its own face, a plate of other copper beneath it on
+the other. No track and no via can reach it, so the net fails for a reason that
+is no fault of the router and stays an example however good the router gets. (A
+congested block of a real board stood here twice, until every net of it routed.)
 
     python3 tests/test_multipoint_failed_edge_reporting.py
 """
@@ -23,33 +25,52 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (an edge the search leaves open)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BOARD = os.path.join(ROOT, "kicad_files", "glasgow_revC.kicad_pcb")
+
+
+def _pad(num, x, y, w, h, net, layer="F.Cu"):
+    return (f'  (pad "{num}" smd rect (at {x} {y}) (size {w} {h}) '
+            f'(layers "{layer}") (net "{net}") (uuid "{net}{num}{x}{y}"))\n')
+
+
+def _part(ref, x, y, pads):
+    return (f' (footprint "t:{ref}" (layer "F.Cu") (uuid "{ref}") (at {x} {y})\n'
+            f'  (property "Reference" "{ref}" (at 0 0) (layer "F.SilkS"))\n'
+            + "".join(pads) + " )\n")
+
+
+#: SHUT joins P1, P2 and the pad in P3's middle. The frame's inner edges stand
+#: 0.3 mm off that pad, the plate reaches 0.9 mm past it all round.
+BOARD = ("""(kicad_pcb (version 20241229) (generator "pcbnew") (general (thickness 1.6))
+ (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (1 "F.Mask" user) (3 "B.Mask" user) (5 "F.SilkS" user) (25 "Edge.Cuts" user))
+ (setup (pad_to_mask_clearance 0))
+ (gr_rect (start 0 0) (end 30 16) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))
+"""
+         + _part("P1", 4, 8, [_pad(1, 0, 0, 0.6, 0.6, "SHUT"), _pad(2, 0, 2, 0.6, 0.6, "FREE_A"),
+                              _pad(3, 0, -2, 0.6, 0.6, "FREE_B")])
+         + _part("P2", 12, 8, [_pad(1, 0, 0, 0.6, 0.6, "SHUT"), _pad(2, 0, 2, 0.6, 0.6, "FREE_A"),
+                               _pad(3, 0, -2, 0.6, 0.6, "FREE_B")])
+         + _part("P3", 22, 8, [_pad(1, 0, 0, 0.6, 0.6, "SHUT"),
+                               _pad(2, 0, -0.9, 2.4, 0.6, "FRAME"), _pad(3, 0, 0.9, 2.4, 0.6, "FRAME"),
+                               _pad(4, -0.9, 0, 0.6, 2.4, "FRAME"), _pad(5, 0.9, 0, 0.6, 2.4, "FRAME"),
+                               _pad(6, 0, 0, 2.4, 2.4, "PLATE", "B.Cu")])
+         + ")\n")
 
 
 def run_route():
-    out = tempfile.mktemp(suffix=".kicad_pcb")
-    cmd = [sys.executable, "py_router/route.py", BOARD,
-           "--output", out,
-           "--nets", "/IO_Banks/*",
-           "--layers", "F.Cu", "In1.Cu", "In2.Cu", "B.Cu",
-           "--clearance", "0.1", "--via-size", "0.3",
-           "--via-drill", "0.2", "--track-width", "0.1",
-           # Ripup DISABLED so congested MST edges genuinely fail. The recipe
-           # originally relied on the router being unable to solve this block
-           # even with ripup; it since got good enough to route every net, so
-           # failed_multipoint went empty and the test silently stopped
-           # exercising #189 at all. Disabling ripup restores the condition
-           # and is far more stable against future routing improvements.
-           # Do NOT drop layers to force failures instead: at 2 layers
-           # nothing routes, routed_single is empty, and the disjointness
-           # check below passes trivially.
-           "--max-ripup", "0"]
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    for ext in (".kicad_pcb", ".kicad_pro"):
-        p = out[:-len(".kicad_pcb")] + ext
-        if os.path.exists(p):
-            os.remove(p)
+    with tempfile.TemporaryDirectory() as td:
+        board = os.path.join(td, "shut_in.kicad_pcb")
+        with open(board, "w", encoding="utf-8") as fh:
+            fh.write(BOARD)
+        cmd = [sys.executable, "py_router/route.py", board,
+               "--output", os.path.join(td, "out.kicad_pcb"),
+               "--nets", "SHUT", "FREE_*",
+               "--layers", "F.Cu", "B.Cu",
+               "--clearance", "0.1", "--via-size", "0.3",
+               "--via-drill", "0.2", "--track-width", "0.1"]
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     return r.stdout + r.stderr
 
 
@@ -69,8 +90,10 @@ def main():
 
         # The whole point: this run must actually exercise a failed MST edge,
         # otherwise the test proves nothing.
-        checks.append(("run produced at least one failed-edge multipoint net",
-                       len(failed_mp) > 0))
+        shut = [(x["net_name"], p["component_ref"], p["pad_number"])
+                for x in s.get("failed_multipoint", []) for p in x["failed_pads"]]
+        checks.append((f"the shut-in pad is what fails, and it alone: {shut}",
+                       shut == [("SHUT", "P3", "1")]))
         # ...and some nets must actually ROUTE, or the disjointness check
         # below is vacuous (an empty routed_single is trivially disjoint from
         # anything). Guards against "fixing" this test by making the recipe

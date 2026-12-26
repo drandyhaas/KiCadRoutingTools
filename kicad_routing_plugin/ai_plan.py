@@ -14,7 +14,7 @@ import json
 import wx
 
 KNOWN_ACTIONS = ("fanout", "optimize_caps", "bus", "route_diff", "route",
-                 "route_planes", "repair_planes")
+                 "route_planes", "repair_planes", "finish")
 
 # Appended to the /plan-pcb-routing prompt so the plan lands as parseable JSON.
 PLAN_RESULT_SCHEMA = (
@@ -22,7 +22,7 @@ PLAN_RESULT_SCHEMA = (
     '{"steps": [ '
     '{"action": "fanout", "component": "<ref e.g. U1>", "kind": "bga"|"qfn", '
     '"nets": ["<glob>", ...], '
-    '"params": {"escape_method": "auto"|"underpad"|"channel", "exit_margin": <mm>, '
+    '"params": {"escape_method": "auto"|"underpad"|"channel"|"dogbone", "exit_margin": <mm>, '
     '"extension": <mm>}} | '
     '{"action": "route_diff", "pairs": ["<pair base name, the net name with its '
     'P/N suffix stripped, e.g. /lvds_rx0>", ...], '
@@ -47,10 +47,11 @@ PLAN_RESULT_SCHEMA = (
     '"stitch_inset": <mm>}} | '
     '{"action": "bus", "buses": ["<SRC:DEST, the --bus spec; DEST may be several '
     'parts joined by + (U4+U3); omit buses for the ones the step finds itself>", ...], '
-    '"params": {"rounds": <int>, "feedback_rounds": <int>, "fanout_track_width": <mm>, '
+    '"params": {"fanout_track_width": <mm>, '
     '"track_width": <mm>, "clearance_ceiling": <mm>, "via_size": <mm>, "via_drill": <mm>, '
-    '"hole_to_hole_clearance": <mm>, "round_edits": "<EDITS.json path>", '
-    '"pack": true|false}} | '
+    '"hole_to_hole_clearance": <mm>, "pack": true|false}} | '
+    '{"action": "finish", "params": {"board_rules": <true where the plan keeps the '
+    'user\'s own rules, else omit>}} '
     ']} '
     'In any step, params MAY additionally include ANY option shown on that '
     'tab or the shared options panel, keyed by its snake_case field name '
@@ -198,7 +199,9 @@ def _append_final_plane_verify(steps):
     # returned early, and the trailing step did nothing -- leaving the plan
     # with NO plane verify at all, where pre-#562 that step WAS the verify.
     plane_actions = {"route_planes"}
-    inert_actions = {"repair_planes"}     # legacy, skipped at run time
+    # legacy, skipped at run time; and the last steps, which route no net of
+    # their own on a whole board and close what they pour themselves
+    inert_actions = {"repair_planes", "finish"}
     last_plane = None
     for i, s in enumerate(steps):
         if s["action"] in plane_actions:
@@ -244,7 +247,11 @@ def _append_final_plane_verify(steps):
         if s["action"] == "route":
             src_params = dict(s.get("params") or {})
             break
-    steps.append({"action": "route", "nets": ["*"], "params": src_params})
+    # (before the last steps, where the plan ends with them: they lay what
+    # leaves a later route step no room)
+    at = next((i for i, s in enumerate(steps)
+               if s["action"] == "finish" and i > last_plane), len(steps))
+    steps.insert(at, {"action": "route", "nets": ["*"], "params": src_params})
     return True
 
 
@@ -284,6 +291,9 @@ def step_label(index, step):
     if action == "repair_planes":
         return (f"{index}. Repair planes (obsolete step, skipped -- repair "
                 f"runs inside every route step since #562)")
+    if action == "finish":
+        return (f"{index}. Finish the board: supplies poured, tracks straightened, "
+                f"power tracks widened, ground on every layer")
     return f"{index}. {action}"
 
 
@@ -325,11 +335,6 @@ _PARAM_CONTROL_ALIASES = {
     'fab_overrides': 'fab_overrides_path',
     # #856: the opt-in severity relaxation checkbox (Options tab).
     'relax_drc_severities': 'relax_drc_severities_check',
-    # route.py --bus: plans converted BEFORE manifest_to_plan mapped it carry
-    # the fallthrough name `bus`; the control is the Advanced-options checkbox
-    # bus_enabled. New conversions emit bus_enabled directly (same shape as
-    # #237's fab_overrides above).
-    'bus': 'bus_enabled',
     # The same shape for more route.py flags, found by the parity gate's
     # route.py flag enumeration: the flag's name is not its control's name.
     'can_swap_to_top_layer': 'can_swap_to_top',
@@ -462,6 +467,7 @@ _ACTION_OWNERS = {
     # The bus step's own options live on the Bus tab's options panel; its
     # sizes are the shared panel's, on the dialog.
     'bus': ('bus_tab', ('options',)),
+    'finish': ('autoroute_tab', ('options',)),
     # `route` is deliberately absent: its controls are all on the dialog.
 }
 
@@ -1044,7 +1050,7 @@ def apply_step_params(step, dialog):
                 notes.append(
                     f"board_edge_clearance={params['board_edge_clearance']}"
                     f" -> cap_board_edge_clearance (#772: on a cap step"
-                    f" this is the PLACEMENT margin, not the Basic tab's"
+                    f" this is the PLACEMENT margin, not the Route tab's"
                     f" signal copper-to-edge keep-out)")
             except (TypeError, ValueError):
                 notes.append("ignored non-numeric board_edge_clearance="
@@ -1474,6 +1480,8 @@ class PlanExecutor:
         # The user's "Fix DRC settings after routing" value, read at start()
         # (see user_fix_drc_preference). None until the plan starts.
         self._fix_drc_pref = None
+        # the board as it stood when the plan started, for a `finish` step
+        self._given = None
 
     def start(self):
         # (no App Nap while the plan runs: app_nap; ended in _finish)
@@ -1493,6 +1501,13 @@ class PlanExecutor:
                      "-- no step and no end-of-plan writeback will write DRC "
                      "floors (your setting outranks the plan's steps)")
         self._queue = list(self.indices)
+        if any(self.steps[i]['action'] == 'finish' for i in self._queue):
+            try:
+                import tempfile
+                from .child_run import snapshot_board
+                self._given = snapshot_board(tempfile.mkdtemp(prefix='krt_plan_'), self.dialog.board_filename, 'given.kicad_pcb')
+            except Exception as e:                              # noqa: BLE001
+                self.log(f"AI plan: the board could not be kept as it is now ({e}); the finish step straightens no track")
         self._next_step()
 
     def stop(self):
@@ -1522,6 +1537,7 @@ class PlanExecutor:
             "route_planes": getattr(d, "planes_tab", None),
             "repair_planes": getattr(d, "planes_tab", None),
             "bus": getattr(d, "bus_tab", None),
+            "finish": getattr(d, "autoroute_tab", None),
         }.get(action)
 
     def _status_source(self, action):
@@ -1557,6 +1573,9 @@ class PlanExecutor:
             # the live board, which marks the step produced.
             "bus": (lambda: d.bus_tab.run_for_plan(),
                     lambda: d.bus_tab.is_busy()),
+            # The chain's last steps, a child process too (the Autorouter tab).
+            "finish": (lambda: d.autoroute_tab.run_for_plan(self._given),
+                       lambda: d.autoroute_tab.is_busy()),
             # Obsolete (#562): plane repair runs inside every route step's
             # finalize. Legacy plans' repair steps complete instantly as
             # no-ops (synchronous like optimize_caps; the start-grace period
@@ -2086,14 +2105,14 @@ class PlanExecutor:
             wx.CallLater(self.POLL_MS, self._poll_until_idle, index, busy, polls + 1, False)
             return
         if self._stop_requested:
+            from .gui_utils import PLAN_STEP_PRODUCED
             _owner = self._action_owner(self.steps[index]["action"])
-            if _owner is not None and hasattr(_owner, '_cancel_requested'):
-                # Stop was pressed while this step ran and its tab is
-                # cancellable: the engine aborted at its next safe boundary
-                # and the tab discarded the partial results, so the step did
-                # NOT complete -- mark it stopped (and leave it checked for a
-                # re-run), never "[ok]". A non-cancellable tab (fanout) ran
-                # its step to completion, so it falls through to "done".
+            if _owner is not None and getattr(_owner, PLAN_STEP_PRODUCED, False) is not True:
+                # Stop was pressed while this step ran: its engine ended and
+                # its tab threw the run away, so the step did NOT complete --
+                # mark it stopped (and leave it checked for a re-run), never
+                # "[ok]". One whose result was already on its way onto the
+                # board is done.
                 self.on_status(index, "stopped")
                 self.log(f"AI plan: step {index + 1} stopped (cancelled)")
                 self._next_step()

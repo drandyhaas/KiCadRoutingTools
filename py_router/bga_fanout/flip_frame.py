@@ -91,7 +91,7 @@ def to_front_frame(pcb_data: PCBData, ref: str, axis: float = None
     def m(x, y):
         return (x, 2.0 * CY - y)
 
-    from .rotate_frame import frame_copy
+    from .rotate_frame import frame_copy, transform_pad_copper
     rp = frame_copy(pcb_data)
     # the turned copy says so: a memo keyed on the board FILE (path,
     # mtime, size) would otherwise hand the turned board the real one's
@@ -104,6 +104,7 @@ def to_front_frame(pcb_data: PCBData, ref: str, axis: float = None
         if id(pad) in seen:
             return
         seen.add(id(pad))
+        transform_pad_copper(pad, (pad.global_x, pad.global_y), m, layer_fn=other_layer)
         pad.global_x, pad.global_y = m(pad.global_x, pad.global_y)
         if pad.hole_x is not None and pad.hole_y is not None:
             pad.hole_x, pad.hole_y = m(pad.hole_x, pad.hole_y)

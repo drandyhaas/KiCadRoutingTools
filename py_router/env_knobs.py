@@ -79,7 +79,6 @@ def refresh() -> None:
 
     # --- routing behavior switches (default ON, env turns OFF) -------------
     g['HYBRID_COUPLE'] = _on_default('KICAD_HYBRID_COUPLE', '')
-    g['BUS_MULTIPOINT_SPAN'] = _on_default('KICAD_BUS_MULTIPOINT_SPAN')
     g['DIRECT_FIRST'] = _on_default('KICAD_DIRECT_FIRST')
     # In-loop stub-debris trim (default ON, KICAD_STUB_DEBRIS_TRIM=0
     # reverts): when a route commits, immediately prune the unused
@@ -110,11 +109,6 @@ def refresh() -> None:
     # for A/B.
     g['INRUN_FLOOR_SYNC'] = _s('KICAD_INRUN_FLOOR_SYNC', '1') != '0'
     g['NET_RESCUE'] = _s('KICAD_NET_RESCUE', '1') != '0'
-    # KICAD_RESCUE_TRIES_BY_PARTS=1: the net rescue and the whole-net retries give a net in k parts 2(k-1) gap tries
-    # (net_rescue._gap_tries) -- each part but the main one joined once and asked once in vain -- in place of
-    # routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when every try
-    # joins one. Opt-in.
-    g['RESCUE_TRIES_BY_PARTS'] = _opt_in('KICAD_RESCUE_TRIES_BY_PARTS')
     # KICAD_FINGER_EXITS: each finger of a mating edge connector keeps its EXIT -- its column, a millimetre
     # inward from its inner end -- free of other nets' vias (net_keepouts.derive_finger_bands 'exit'): a via at one
     # face's finger tip walls the facing finger on the other face, whose only way off is straight in. With it its
@@ -479,8 +473,6 @@ def refresh() -> None:
     # change)", and that screen has not run on main's corpus. KICAD_POCKET_RIP=1
     # arms it for the A/B.
     g['POCKET_RIP'] = _opt_in('KICAD_POCKET_RIP')
-    g['BUS_CORRIDOR_PROBE_VIA_MULT'] = _f('KICAD_BUS_CORRIDOR_PROBE_VIA_MULT', 20.0)
-    g['BUS_MAX_CORRIDOR_LAYER_CHANGES'] = _i('KICAD_BUS_MAX_CORRIDOR_LAYER_CHANGES', 1)
     g['TAP_RELOCATION_MAX'] = _i('KICAD_TAP_RELOCATION_MAX', 2)
     g['SEAM_SE_RATIO'] = _f('KICAD_SEAM_SE_RATIO', 1.3)
     g['SEAM_SE_MAX'] = _i('KICAD_SEAM_SE_MAX', 16)
@@ -522,14 +514,10 @@ def refresh() -> None:
         'escalate': _f('KICAD_HISTORY_ESCALATE', 0.0),   # repeat-contest multiplier (0 = flat)
         'max_cells': _i('KICAD_HISTORY_MAX_CELLS', 500_000),
     }
-    # Global planning pass (#589): rough-route every net before detailed
-    # routing; predicted paths become soft corridor reservations and inform
-    # net ordering. See global_plan.py. Opt-in experiment; 'cost' and 'order'
-    # are independent so the A/B arms (reservations-only / order-only / both)
-    # are all expressible under the one master gate.
     # A RUN'S NETS PLANNED TOGETHER (plan_together): whole routes for the run's signal nets, found with one another
-    # in view before any is routed, each then routed by its plan in place of a search. Opt-in.
-    g['PLAN_TOGETHER'] = _opt_in('KICAD_PLAN_TOGETHER')
+    # in view before any is routed, each then routed by its plan in place of a search. KICAD_PLAN_TOGETHER=0 routes
+    # them one after another.
+    g['PLAN_TOGETHER'] = _on_default('KICAD_PLAN_TOGETHER')
     # ...and its hooks for a step that runs it for its own ends (the bus step: its pass for the parts its lanes' nets
     # end on, and its check of the board it hands on): the most pads a planned net may have and the plan's rounds
     # (0: the module's own), and a file for the plan's verdict alone -- its report written there as JSON, the run
@@ -542,20 +530,17 @@ def refresh() -> None:
     # which no other net's route decides. The report's `boxed` is the whole plan's; its other keys are empty (no
     # supply pad's via is asked).
     g['PLAN_BOXED_ONLY'] = _opt_in('KICAD_PLAN_BOXED_ONLY')
-    # ...and THE SUPPLY PADS' VIAS planned with them (plan_together.plan_run, `taps`): 1 the pads on no layer their
-    # net pours on, 2 those of a net poured on an inner layer too whose own layer's pour is an outer one. Opt-in.
-    g['PLAN_TAPS'] = _i('KICAD_PLAN_TAPS', 0)
-    # ...and of the pads left to a pour of their own layer, THOSE THE PLAN'S ROUTES CUT OFF IT (plan_together.
-    # cut_judge), where no way is left them to a via among the routes: each given a via by the same plan, the routes
-    # found again round it. 1 the pads the pour joined before the plan, 2 those it did not join either, 3 as 2 on the
-    # fill that is sure to be made (no marginal channel credited), and: a via of the plan the routes fenced off its
-    # pour found again; a pad of a net with one pour given copper of its own layer to the pour beyond the cut; a via
-    # may land on any piece of its net's pour that two or more of the net's pads stand over. Opt-in, with
-    # KICAD_PLAN_TAPS.
-    g['PLAN_TAPS_CUT'] = _i('KICAD_PLAN_TAPS_CUT', 0)
+    # ...and =0, THE NETS ALONE, without the supply pads' vias that are planned with them (plan_together.plan_run,
+    # `taps`).
+    g['PLAN_TAPS'] = _s('KICAD_PLAN_TAPS', '1') != '0'
+    # A run that plans its nets together, but for such a step's: the net rescue and the whole-net retries give a net in
+    # k parts 2(k-1) gap tries (net_rescue._gap_tries) -- each part but the main one joined once and asked once in vain
+    # -- in place of routing_defaults.RESCUE_MAX_EDGES_PER_NET, which stops a net in more than 9 parts short even when
+    # every try joins one.
+    g['RESCUE_BY_PARTS'] = g['PLAN_TOGETHER'] and not g['PLAN_MAX_PADS']
     # ...and THE PADS NAMED TO THE PLAN, as PART.PAD with commas or spaces between: those an earlier pass of the same
     # step found on an island of their layer's pour after all its routes -- each given a via by the plan from its
-    # first round. With KICAD_PLAN_TAPS.
+    # first round.
     g['PLAN_TAPS_PADS'] = _s('KICAD_PLAN_TAPS_PADS')
     # THE CHAIN'S OWN (autoroute.route_passes, _later_args), each off unless set:
     # - KICAD_AUTOROUTE_LATER_RIP=1: a route pass after a rung's first may rip any copper the passes before it laid
@@ -563,112 +548,9 @@ def refresh() -> None:
     # - KICAD_AUTOROUTE_LATER_ITERATIONS=N: ...and searches from a budget of N iterations (--max-iterations N).
     g['AUTOROUTE_LATER_RIP'] = _opt_in('KICAD_AUTOROUTE_LATER_RIP')
     g['AUTOROUTE_LATER_ITERATIONS'] = _i('KICAD_AUTOROUTE_LATER_ITERATIONS', 0)
-    g['GLOBAL_PLAN'] = {
-        'enable': _opt_in('KICAD_GLOBAL_PLAN'),
-        # a plan made OUTSIDE the router: JSON {net name: [[x mm, y mm, layer name], ...]}, read in place of the
-        # probes (global_plan._plan_from_file); the plan's other knobs apply to it as to a probed one
-        'file': _s('KICAD_GLOBAL_PLAN_FILE', ''),
-        # THE NET'S OWN WAY IN THE PLAN AS ITS LANE (global_plan.plan_lane_path, lane_price): what a step off it costs
-        # the net, in steps on the lane (0 = the plan's ways are no lanes). Free within lane_free mm of the way on the
-        # way's layer there, the price rising over lane_ramp mm to the full one. A bus's corridor is priced the same
-        # way, at routing_defaults.LANE_COST where this is 0.
-        'lane_cost': _f('KICAD_GLOBAL_PLAN_LANE_COST', 0.0),
-        'lane_free': _f('KICAD_GLOBAL_PLAN_LANE_FREE', 0.2),
-        'lane_ramp': _f('KICAD_GLOBAL_PLAN_LANE_RAMP', 1.0),
-        'cost': _f('KICAD_GLOBAL_PLAN_COST', 0.0),      # mm-equiv reservation cost; 0 = no reservations (glasgow: 0.15 HURT, 0.05 mildly helped)
-        'radius': _f('KICAD_GLOBAL_PLAN_RADIUS', 1.0),  # falloff radius (mm) beyond half-width
-        'hweight': _f('KICAD_GLOBAL_PLAN_HWEIGHT', 2.3),  # probe A* weight (glasgow: 2.3 == 4.0 verdict+cost; 1.0 worse AND 72x probes)
-        'iters': _i('KICAD_GLOBAL_PLAN_ITERS', 5000),   # static probe cap; <=10k disarms #529 extension
-        'order': _s('KICAD_GLOBAL_PLAN_ORDER', 'share'),  # ''=keep | planar (crossings) | share (share-peel, glasgow winner) | share_rev (reversed peel: cliques first) | contended
-        'c2': _opt_in('KICAD_GLOBAL_PLAN_C2'),          # seed congestion-v2 demand with rough paths
-        # Reservation cost multiplier INSIDE the BGA escape collars (zone +
-        # bga_proximity_radius): corridors converge there by NECESSITY, so
-        # stacked reservations price the mandatory approach (the #584 zoned
-        # lesson, predicted by the issue). 1.0 = off, 0 = no reservations
-        # inside collars.
-        'zone_scale': _f('KICAD_GLOBAL_PLAN_ZONE_SCALE', 1.0),
-        # Clique-aware layer levers (#589 options 1+2): 'layer'=pref arms the
-        # SOFT per-net step-cost discount on the plan-assigned layer;
-        # 'swaps'=1 MOVES stub copper onto the assigned layer up front via
-        # the validated stub-switch path. Either arms the assignment itself
-        # (share-graph cliques round-robined across their corridor's viable
-        # layers).
-        'layer': _s('KICAD_GLOBAL_PLAN_LAYER', ''),     # '' off | 'pref'
-        'layer_discount': _f('KICAD_GLOBAL_PLAN_LAYER_DISCOUNT', 0.7),
-        # #658: multiply NON-home cheap layers' step costs for assigned
-        # nets (defection tax; 1.0 = off). The discount alone is proven
-        # too weak to pack buses.
-        'layer_tax': _f('KICAD_GLOBAL_PLAN_LAYER_TAX', 1.0),
-        # #658 river mode: buses (endpoint-pair groups >= 4) route
-        # consecutively in lateral order; each member's attraction lane is
-        # its predecessor's REALIZED copper (follow-the-leader packing).
-        'river': _opt_in('KICAD_GLOBAL_PLAN_RIVER'),
-        'river_debug': _opt_in('KICAD_GLOBAL_PLAN_RIVER_DEBUG'),
-        # #658 power discipline: per-layer cost MULTIPLIERS for power nets
-        # (space list aligned with --layers; -1 forbids; '' = off).
-        'power_layer_costs': _s('KICAD_POWER_LAYER_COSTS', ''),
-        'swaps': _opt_in('KICAD_GLOBAL_PLAN_SWAPS'),
-        # Layer-assignment source: 'clique' = round-robin across each
-        # share-clique's viable layers (v1; built for BLIND probes that all
-        # pile onto one layer); 'probe' = each net's OWN rough-path
-        # majority layer -- only meaningful with SEQ probes, whose paths
-        # already spread like the human board's. 'probe' + SWAPS pays the
-        # net's first dive mechanically (stub moved before any map build),
-        # bypassing the via-economics veto that made the soft discount and
-        # attraction inert (adherence 37% attracted vs 38% not).
-        'layer_mode': _s('KICAD_GLOBAL_PLAN_LAYER_MODE', 'clique'),
-        'debug': _opt_in('KICAD_GLOBAL_PLAN_DEBUG'),    # ordering forensics dump
-        # Sequential-aware probing (#589 v2-lite, negotiated-congestion in
-        # ONE pass): each successful probe's corridor is stamped into the
-        # shared probe map as a soft ghost (compute_ripped_route_costs rows
-        # at _SEQ_COST/_SEQ_RADIUS), so later probes SEE earlier probes and
-        # spread laterally/across layers instead of all piling onto the
-        # cheapest layer (the human-anchor finding: probes 98.7% F.Cu vs
-        # human 50% on glasgow -- mutually-blind probes fake the demand map
-        # the ordering/layer levers consume).
-        'seq': _opt_in('KICAD_GLOBAL_PLAN_SEQ'),
-        'seq_cost': _f('KICAD_GLOBAL_PLAN_SEQ_COST', 0.15),
-        'seq_radius': _f('KICAD_GLOBAL_PLAN_SEQ_RADIUS', 1.0),
-        # Probe-only via cost override (grid steps; 0 = keep config's).
-        # config.via_cost 75 =~ 3.75mm-equiv means a blind/soft-ghosted
-        # probe will trade many mm of lateral squeeze before paying a via
-        # pair -- the human solution pays ~1 via/net to spread layers.
-        'probe_via_cost': _i('KICAD_GLOBAL_PLAN_VIA_COST', 0),
-        # Front-load list (#589 escape-risk ordering experiment): a file of
-        # net names (one per line); listed nets move to the FRONT of their
-        # #472 partition block in file order, others keep relative order.
-        # Solo forensics: walled nets route human-style (dive early) when
-        # the board is open -- they fail only when routed late, after
-        # in-run copper consumes their via sites. Oracle test: front-load
-        # the known failure set and see if completion follows.
-        'order_file': _s('KICAD_GLOBAL_PLAN_ORDER_FILE', ''),
-        # #658: probe power/plane nets FIRST so (with SEQ ghosts) every
-        # signal probe sees their approximate corridors -- the measured
-        # origin of the first plan divergences is the unmodeled power
-        # trees' early copper.
-        'power_first': _opt_in('KICAD_GLOBAL_PLAN_POWER_FIRST'),
-        # Plan-directed escape fanout (#589): for a plan-assigned end still
-        # on a non-assigned layer with no swappable stub and no fitting
-        # pad-center via, place a DOGBONE (offset via + pad->via trace,
-        # tap_pad_with_escalation) BEFORE any obstacle map exists -- the
-        # human's escape-first move (0.4-1.8mm surface stub + one via +
-        # inner-layer run on exactly the nets our chains fail; wave26: 53
-        # of 66 swap declines were 'no via fits at the pad CENTER').
-        'escape': _opt_in('KICAD_GLOBAL_PLAN_ESCAPE'),
-        'escape_radius': _f('KICAD_GLOBAL_PLAN_ESCAPE_RADIUS', 1.5),
-        # Offline-analysis dump (#589 plan-quality scoring): write the full
-        # plan state (rough paths, both conflict graphs, layer prefs, the
-        # order actually used + the front partition) as JSON to this path
-        # right after apply_plan_order; '_EXIT' stops the run there so a
-        # dump costs seconds, not a route step.
-        'dump': _s('KICAD_GLOBAL_PLAN_DUMP', ''),
-        'dump_exit': _opt_in('KICAD_GLOBAL_PLAN_DUMP_EXIT'),
-    }
-
     # --- strings -------------------------------------------------------------
     g['HYBRID_LEG_DEBUG'] = _s('KICAD_HYBRID_LEG_DEBUG')   # truthy; '2' = verbose
     g['LEDGER_TRACE'] = _s('KICAD_LEDGER_TRACE')
-    g['STOP_AFTER'] = _s('KICAD_STOP_AFTER')
     g['STOP_FILE'] = _s('KICAD_STOP_FILE')
     g['DUMP_BATCH_KWARGS'] = _s('KICAD_DUMP_BATCH_KWARGS')  # dump file path
     # raw override for underpad outer-ring count ('' = keep the caller's

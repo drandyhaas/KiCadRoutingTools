@@ -6,7 +6,6 @@
 1. route_layers.layers: F.Cu,B.Cu by default, the inner ones after them; refused out of that order or named twice.
    stacked: the board's stack order (F.Cu, the inner ones, B.Cu) -- the order the fanout engine lays a via in, from
    its first layer to its last: handed F.Cu,B.Cu,In2.Cu as given, it laid every via F.Cu-In2.Cu.
-2. escape_vias: off by default on any count of layers; 'dest' the destination's, 'both' both; anything else refused.
 3. relayer.run_to_via: a stub's run from its end back to its via, and that via; None short of a via or at a fork.
 4. relayer.clashes: another net's segment within the rule on a layer bans that layer, not one it is clear of; another
    net's pad on F.Cu bans F.Cu, a tilted one by its copper turned; two runs that cross part; a run's own net bans nothing; a pair's legs one run, each
@@ -55,16 +54,6 @@ with awx_settings.given({'ROUTE_LAYERS': 'F.Cu,B.Cu,In2.Cu'}):
 for bad in ('In2.Cu,F.Cu,B.Cu', 'F.Cu,B.Cu,In2.Cu,In2.Cu'):
     with awx_settings.given({'ROUTE_LAYERS': bad}):
         check(refused(route_layers.layers), f'ROUTE_LAYERS={bad} refused')
-
-# 2. the escapes through vias
-for env, src, dst in (({}, False, False), ({'ROUTE_LAYERS': 'F.Cu,B.Cu,In2.Cu'}, False, False),
-                      ({'ESCAPE_VIAS': 'dest'}, False, True), ({'ESCAPE_VIAS': 'both'}, True, True)):
-    with awx_settings.given(env):
-        check((route_layers.escape_vias('src'), route_layers.escape_vias('dest')) == (src, dst),
-              f'escape_vias under {env or "nothing set"}: source {src}, destination {dst}')
-with awx_settings.given({'ESCAPE_VIAS': 'yes'}):
-    check(refused(lambda: route_layers.escape_vias('dest')), 'ESCAPE_VIAS=yes refused')
-
 
 # 3. a stub's run back to its via
 def seg(x0, y0, x1, y1, layer, net, w=0.1):

@@ -5,7 +5,8 @@
 
 1. pulled_nets: a net with one pad on each of the bus's two parts and any other pads is pulled, each other pad a stub
    -- a pull to a plane, a series part's, a pad on a part carrying other signals, a test point's; one already among the
-   bus's nets, one with two pads on an end, and a rail -- a plane's own net (one that owns a zone), a net on more parts
+   bus's nets (but where that is so because its own copper reaches the other pad already, a strap laid with the lanes'
+   ends: a stub like any), one with two pads on an end, and a rail -- a plane's own net (one that owns a zone), a net on more parts
    than LEFT_PARTS -- are not;
 1b. a fly-by bus's terminations: the nets on a resistor ARRAY to a Vtt, a pair whose legs a part joins (a clock pair's
    termination) and two nets a part joins that are no pair are pulled, and still are once the Vtt is on few parts;
@@ -38,8 +39,14 @@ def check(cond, msg):
 
 
 # 1. pulled_nets, on a board stood in for: U1 and U5 the bus's parts, RA..RD two-pad parts, U9 a part of four pads
+ROW = {}
+
+
 def pad(ref, num, nid):
-    return types.SimpleNamespace(component_ref=ref, pad_number=num, net_id=nid)
+    # (every part's pads in a row of their own, a part to a row)
+    row = ROW.setdefault(ref, len(ROW))
+    return types.SimpleNamespace(component_ref=ref, pad_number=num, net_id=nid, drill=0.0, layers=['F.Cu'], size_x=0.4, size_y=0.4,
+                                 global_x=float(sum(map(ord, num))), global_y=5.0 * row)
 
 
 NETS = {1: 'GND', 2: 'PULLED', 3: 'BUS', 4: 'SERIES', 5: 'MID', 6: 'MULTI', 7: 'TWICE', 8: 'OTHER', 9: 'TP'}
@@ -55,12 +62,18 @@ nets = {i: types.SimpleNamespace(net_id=i, name=n, pads=[p for p in PADS if p.ne
 fps = {}
 for p in PADS:
     fps.setdefault(p.component_ref, types.SimpleNamespace(pads=[])).pads.append(p)
-pcb = types.SimpleNamespace(nets=nets, footprints=fps, zones=[types.SimpleNamespace(net_id=1)])
+pcb = types.SimpleNamespace(nets=nets, footprints=fps, zones=[types.SimpleNamespace(net_id=1)], segments=[], vias=[])
 got = rb.pulled_nets(pcb, 'U1', 'U5', ['BUS'])
 check(sorted(got) == ['MULTI', 'PULLED', 'SERIES', 'TP'], f'1: PULLED, SERIES, MULTI and TP: {sorted(got)}')
 check([(p.component_ref, p.pad_number) for p in got.get('PULLED', ())] == [('RA', '2')], f'1: its pull pad: {got}')
 check([(p.component_ref, p.pad_number) for p in got.get('TP', ())] == [('TP1', '1')], f'1: the test point: {got}')
 check([(p.component_ref, p.pad_number) for p in got.get('MULTI', ())] == [('U9', '1')], f'1: MULTI\'s stub: {got}')
+rb_ = next(p for p in PADS if p.component_ref == 'RB' and p.net_id == 3)
+for nid_, on in ((3, True), (4, False)):
+    pcb.segments = [types.SimpleNamespace(net_id=nid_, layer='F.Cu', width=0.1, start_x=rb_.global_x, start_y=rb_.global_y, end_x=rb_.global_x + 3, end_y=rb_.global_y)]
+    got = rb.pulled_nets(pcb, 'U1', 'U5', ['BUS'])
+    check(('BUS' in got) == on and (not on or [(p.component_ref, p.pad_number) for p in got['BUS']] == [('RB', '2')]), f'1: a strap its net\'s own copper reaches: {on}: {sorted(got)}')
+pcb.segments = []
 for k in range(rb.LEFT_PARTS):          # (TP's net on more parts than LEFT_PARTS: a rail)
     tp_ = pad(f'TQ{k}', '1', 9)
     nets[9].pads.append(tp_)
@@ -83,7 +96,7 @@ nets2 = {i: types.SimpleNamespace(net_id=i, name=n, pads=[p for p in PADS2 if p.
 fps2 = {}
 for p in PADS2:
     fps2.setdefault(p.component_ref, types.SimpleNamespace(pads=[])).pads.append(p)
-pcb2 = types.SimpleNamespace(nets=nets2, footprints=fps2, zones=[])
+pcb2 = types.SimpleNamespace(nets=nets2, footprints=fps2, zones=[], segments=[], vias=[])
 got = rb.pulled_nets(pcb2, 'U1', 'U5', [])
 check(sorted(got) == ['A0', 'A1', 'CK_N', 'CK_P', 'X0', 'X1'], f'1b: the array\'s, the pair\'s across RT, RX\'s: '
       f'{sorted(got)}')

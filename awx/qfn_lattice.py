@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""THE QFN LATTICE FANOUT: a row part's lanes laid on its lattice out to a boundary past its pads, each in the order
-and on the layer its destination asks there (lattice_qfn), and laid on the board as copper.
+"""The QFN lattice fan-out: a row part's pins led out on the lattice of its pads to a boundary past them.
+
+Each lane arrives there in the order and on the layer its destination asks (lattice_qfn), and is laid as copper.
 
     python3 awx/qfn_lattice.py BOARD.kicad_pcb OUT.kicad_pcb --component U1 [--component J1 ..]
         [--clearance C] [--track-width W] [--via-size V] [--via-drill D] [--grid G]
         [--escalation off|board|fab] [--rounds N] [--cap-room] [--json-out OUT.json]
 
-A --component is a row part on four faces (lattice_array.qfn_geometry: a QFN, a QFP, a two-row connector). The first
+A --component is a row part, its pins on two faces or more (lattice_array.qfn_geometry: a QFN, a QFP, a two-row connector). The first
 is the part the run is for: its lanes are headed for their PLACES in a plan of the whole ring round it
 (lattice_qfn.PLAN_TARGETS) -- a lane the plan keeps on the pads' layer, or one of a layer's family, goes to its place
 in that layer's order. Every other --component is that part's PARTNER: each lattice keeps to its half of the room
@@ -48,6 +49,7 @@ import argparse
 import collections
 import contextlib
 import io
+import itertools
 import json
 import math
 import os
@@ -59,6 +61,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+import eight_ways  # noqa: E402
 
 SIZE_KEYS = ('clearance', 'track_width', 'via_diameter', 'via_drill')
 
@@ -107,7 +111,9 @@ def grid_for(pcb, ref):
 
 def draw(Q, rules, cu):
     """lattice Q's copper: every lane's and rail way's tracks (straight runs merged) and vias, and the supply copper
-    (lattice_ends.supply_copper, drawn once: it marks the vias it draws) -- {'tracks': [...], 'vias': [...]}"""
+    (lattice_ends.supply_copper, drawn once: it marks the vias it draws) -- {'tracks': [...], 'vias': [...]}.
+    A pin's start runs on its own pad's line, and the hair between that and the lattice's (a part whose pads do not
+    stand at one even pitch) is one step aside at 45 degrees within it (eight_ways.tracks)"""
     import lattice_ends as FL
     R = Q.R
     tracks, vias = [], []
@@ -120,31 +126,25 @@ def draw(Q, rules, cu):
         if r is None:
             continue
         if Q.rail_stops(nm_):
-            continue            # (a power rail's way with no via, short of its net's pads, stops at its pad: RAIL_VIA)
+            continue            # (a ground's way with no via, short of its net's pads, stops at its pad: RAIL_VIA)
+        pts = [(L, R.xy(p)) for L, p in r['pts']]
         st = R.pad_stub(pad_)
         if st is not None:
-            tracks.append({'start': st[0], 'end': st[1], 'width': w_, 'layer': R.pad_layer, 'net_id': net})
-        pts = [(L, R.xy(p)) for L, p in r['pts']]
-        segs = []
-        for (L1, p1), (L2, p2) in zip(pts, pts[1:]):
-            if L1 != L2:
-                continue
-            if segs and segs[-1][0] == L1 and segs[-1][2] == p1:
-                q0 = segs[-1][1]
-                if abs((p1[0] - q0[0]) * (p2[1] - p1[1]) - (p1[1] - q0[1]) * (p2[0] - p1[0])) < 1e-9:
-                    segs[-1] = (L1, q0, p2)
-                    continue
-            segs.append((L1, p1, p2))
-        for L, p1, p2 in segs:
-            tracks.append({'start': p1, 'end': p2, 'width': w_, 'layer': L, 'net_id': net})
+            if pts and pts[0] == (R.pad_layer, st[1]):
+                pts.insert(0, (R.pad_layer, st[0]))
+            else:
+                tracks += eight_ways.tracks(st, w_, R.pad_layer, net)
+        for L, run in itertools.groupby(pts, key=lambda q: q[0]):
+            tracks += eight_ways.tracks(eight_ways.corners([xy for _L, xy in run]), w_, L, net)
         if r['via'] is not None:
             q = R.xy(r['via'])
             vias.append({'x': q[0], 'y': q[1], 'size': rules['via_size'], 'drill': rules['via_drill'], 'layers': [cu[0], cu[-1]], 'net_id': net})
     # (a pin served on the pads' layer -- lattice_qfn.FRONT_FLAT: its straight start alone, out of its pad, as far as
     # the pin's start runs (QfnArray's keep_seg) and the board leaves a track room on the pads' layer)
     for k in getattr(Q, 'flat', ()):
-        for seg in Q.flat_stub(k):
-            tracks.append({'start': seg[0], 'end': seg[1], 'width': rules['fan_track'], 'layer': R.pad_layer, 'net_id': Q.nid[k]})
+        segs = Q.flat_stub(k)
+        if segs:
+            tracks += eight_ways.tracks([segs[0][0]] + [seg[1] for seg in segs], rules['fan_track'], R.pad_layer, Q.nid[k])
     st_, sv_, _left = FL.supply_copper(R, rules)
     return {'tracks': tracks + st_, 'vias': vias + sv_}
 
@@ -409,7 +409,7 @@ def main(argv=None):
     import lattice_array as RE
     for ref in parts:
         if ref not in pcb0.footprints or RE.qfn_geometry(pcb0.footprints[ref]) is None:
-            ap.error(f'{ref} is not a row part on four faces on this board')
+            ap.error(f'{ref} is not a row part: pins in rows on two faces or more on this board')
     pro = _project(a.input)
     board_rules = ((pro.get('board') or {}).get('design_settings') or {}).get('rules') or {}
     sizes = default_sizes(pro)

@@ -92,6 +92,14 @@ def main():
           sum(1 for s in steps if s['action'] == 'route') == 1
           and steps[-1]['action'] != 'route')
 
+    print("6. a pour, then the last steps -> the verify route goes before them")
+    steps = parse({'action': 'route', 'nets': ['*', '!GND'], 'params': {'clearance': 0.1}},
+                  {'action': 'route_planes', 'assignments': ASSIGN},
+                  {'action': 'finish'})
+    check("the last steps stay last", [s['action'] for s in steps] == ['route', 'route_planes', 'route', 'finish'])
+    check("the route before them takes every net, at the chain's sizes",
+          steps[2].get('nets') == ['*'] and steps[2]['params'].get('clearance') == 0.1)
+
     print()
     if _fail:
         print(f"FAILED ({len(_fail)}): " + "; ".join(_fail))

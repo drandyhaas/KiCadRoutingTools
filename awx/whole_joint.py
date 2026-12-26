@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import awx_settings  # noqa: E402
 import bus_events  # noqa: E402
+import rules as _rules  # noqa: E402
 
 W_CROSS = 20                                                # a broken coupling, in vias
 # ...and one of a VIA-END RUN (whole_route.with_end_runs): a run inside the array moves onto its lane's end layer and
@@ -206,10 +207,14 @@ def main():
         with awx_settings.given(env), contextlib.redirect_stdout(said):
             import whole_ctx
             import whole_solve as ws
+            # (THIS bus's own rules: a module reads its constants when it is first imported, by the first bus's settings, and the space between a pair's two
+            # tracks is each bus's own. A group whose first bus has no pair built every other's pairs at the width of none, and the one with the most pairs had
+            # another model than its own solve's and was left out)
+            _rules.install_defaults()
             # (the bus's own reading of its bench, brought with its request: save_plan -- else planned here)
             ctx, _cs = brought(r.get('plan')) or whole_ctx.plan()
             p = ws.solve(ctx, env['DEST'], files(env, 'CUTS'), files(env, 'HIST'), None,
-                         soft_cuts=files(env, 'SOFT_CUTS'), joint=types.SimpleNamespace(m=m))
+                         soft_cuts=files(env, 'SOFT_CUTS'), joint=types.SimpleNamespace(m=m), fine=json.load(open(r['solve'])).get('fine') or 1)
         for ln in said.getvalue().splitlines():
             if ln.strip().startswith('held:'):
                 print(f'  {bus}: {ln.strip()[:200]}')         # (a loop's repair: the lanes it held, held here too)
@@ -442,7 +447,8 @@ def main():
         seed_ = int(awx_settings.get('BUS_SEED') or 0)
         s_, _S = lane_lns.search(m, vals_h, {b_: p_.lanemap() for b_, p_ in parts.items()}, seed=seed_,
                                  say=print, label='coupled: the lanes\' own search', unit=W_V,
-                                 det_per=lane_lns.COUPLED_PER)
+                                 det_per=lane_lns.COUPLED_PER,
+                                 tell=bus_events.plan_progress('coupled', 'the coupled search, a few lanes at a time', W_V, bus=None))
         st = cp_model.FEASIBLE
         bound_ = s_.BestObjectiveBound()
     else:

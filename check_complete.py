@@ -225,6 +225,8 @@ def _kicad_drc_report(board, timeout=3600, project_edit=None, rules_edit=None):
 #: kicad-cli lists at most this many violations of one type, so a type that
 #: reaches it may have dropped a row naming a rule that reports under it.
 _KICAD_TYPE_CAP = 199
+#: The reference is read this many times more where its report is cut there.
+_REFERENCE_READINGS = 4
 #: ... except `clearance`, which it lists up to 499 of (#1865; KiCad's
 #: `drc_engine.cpp`, `EXTENDED_ERROR_LIMIT`, the same from KiCad 7 to 10): 483
 #: `clearance` rows are a whole report, not one cut at 199. (Its other 499
@@ -870,6 +872,16 @@ def fab_floor_integrity(board, authored_from, hole_grader=None, timeout=3600):
         if not rg.get('error') and rg.get('count') \
                 and g.get('items') and rg.get('items') is not None:
             left = _unmatched_by_reference(g['items'], rg['items'])
+            # (KiCad lists 199 rows of a type, other ones in every run: what a
+            # report cut there does not show of the reference may stand in the
+            # next one. One reading each made a board worse than itself)
+            for _again in range(_REFERENCE_READINGS if rg['count'] >= _KICAD_TYPE_CAP else 0):
+                more = (grade_holes(authored_from, was) or {}) if left else {}
+                if not more.get('items'):
+                    break
+                rg['items'] = [*rg['items'], *more['items']]
+                row['reference'] = min((v for v in (row['reference'], more.get('min_actual')) if v is not None), default=None)
+                left = _unmatched_by_reference(g['items'], rg['items'])
             row['not_in_reference'] = len(left)
             if not left:
                 reference_too.append(row)
@@ -1020,6 +1032,12 @@ def _grade(a, doc):
                                   a.board, '--cross-footprint'])):
             c, o = _run(cmd, timeout=a.timeout)
             extra[name] = {'ran': True, 'exit': c, 'clean': c == 0}
+        if a.authored_from:
+            # (without the board the run was given, a track its author drew at
+            # an odd angle cannot be told from one the run laid)
+            c, o = _run([os.path.join('py_tools', 'check_orthonormal.py'), a.board,
+                         '--baseline', a.authored_from], timeout=a.timeout)
+            extra['odd_angles'] = {'ran': True, 'exit': c, 'clean': c == 0}
     doc['components'] = extra
 
     # ---- 2b. copper on another net's pad (#1680) ---------------------------

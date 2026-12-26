@@ -145,11 +145,6 @@ def get_dialog_settings(dialog):
         'can_swap_to_top': dialog.can_swap_to_top.GetValue(),
         'crossing_penalty': dialog.crossing_penalty.GetValue(),
 
-        # Bus routing options
-        'bus_enabled': dialog.bus_enabled.GetValue(),
-        'bus_detection_radius': dialog.bus_detection_radius.GetValue(),
-        'bus_min_nets': dialog.bus_min_nets.GetValue(),
-
         # Guide corridor (issue #7)
         'guide_corridor_check': dialog.guide_corridor_check.GetValue(),
         'guide_corridor_layer': dialog.guide_corridor_layer_ctrl.GetValue(),
@@ -441,7 +436,11 @@ def restore_dialog_settings(dialog, settings):
     if 'rip_existing_nets' in settings:
         dialog.rip_existing_nets_ctrl.SetValue(settings['rip_existing_nets'])
     if 'layer_costs' in settings:
-        dialog.layer_costs_ctrl.SetValue(settings['layer_costs'])
+        # (settings saved by an older version hold what that dialog wrote into the field itself, 1 for F.Cu and 3 for every
+        # other layer: nobody's choice, and a typed cost stands in place of the engine's own, which knows the planes)
+        costs = settings['layer_costs']
+        prefilled = ' '.join('1.0' if layer == 'F.Cu' else '3.0' for layer in dialog.pcb_data.board_info.copper_layers)
+        dialog.layer_costs_ctrl.SetValue('' if costs == prefilled else costs)
 
     # Restore advanced parameters
     if 'impedance_check' in settings:
@@ -465,7 +464,9 @@ def restore_dialog_settings(dialog, settings):
     if 'direction_preference_cost' in settings:
         dialog.direction_preference_cost.SetValue(settings['direction_preference_cost'])
     if 'ordering_strategy' in settings:
-        dialog.ordering_strategy.SetSelection(settings['ordering_strategy'])
+        # (saved as its place in the list; the fourth was the old bus mode's order, over mps)
+        at = settings['ordering_strategy']
+        dialog.ordering_strategy.SetSelection(at if 0 <= at < dialog.ordering_strategy.GetCount() else 0)
     if 'fab_overrides_recent' in settings:
         dialog.fab_overrides_path.Set(list(settings['fab_overrides_recent']))
     if 'fab_overrides_path' in settings:
@@ -565,14 +566,6 @@ def restore_dialog_settings(dialog, settings):
         dialog.can_swap_to_top.SetValue(settings['can_swap_to_top'])
     if 'crossing_penalty' in settings:
         dialog.crossing_penalty.SetValue(settings['crossing_penalty'])
-
-    # Restore bus routing options
-    if 'bus_enabled' in settings:
-        dialog.bus_enabled.SetValue(settings['bus_enabled'])
-    if 'bus_detection_radius' in settings:
-        dialog.bus_detection_radius.SetValue(settings['bus_detection_radius'])
-    if 'bus_min_nets' in settings:
-        dialog.bus_min_nets.SetValue(settings['bus_min_nets'])
 
     # Restore guide corridor (issue #7)
     if 'guide_corridor_check' in settings:

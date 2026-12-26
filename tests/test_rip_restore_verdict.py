@@ -70,6 +70,35 @@ def test_connected_payload_is_full():
     print("  PASS: conflict-free AND connected payload -> 'full'")
 
 
+def _beside(gap):
+    """The board, a saved route round by y 1.1, and a foreign track GAP
+    (centre to centre) beyond it; what the restore says."""
+    pcb = _board(extra_segments=[_seg(0, 1.1 + gap, 5, 1.1 + gap, 2)])
+    pcb._rip_saved = {1: ({'new_segments': [_seg(0, 0, 0, 1.1, 1),
+                                            _seg(0, 1.1, 5, 1.1, 1),
+                                            _seg(5, 1.1, 5, 0, 1)],
+                           'new_vias': []}, {1}, True)}
+    with contextlib.redirect_stdout(io.StringIO()):
+        return try_terminal_restore(pcb, CONFIG, 1)
+
+
+def test_copper_at_the_clearance_comes_back():
+    """A saved route that stands exactly at the clearance measures a rounding
+    error under it (1.5 - 1.1 is less than 0.4): KiCad reports nothing there,
+    and the net must get its whole route back, not a stub."""
+    need = 0.2 / 2 + 0.2 / 2 + CONFIG.clearance
+    gap = 1.5 - 1.1
+    assert gap < need and need - gap < 1e-12, "the case tests nothing"
+    assert _beside(gap) == 'full', "a free old route was refused for a rounding error"
+    print("  PASS: copper at the clearance itself -> 'full'")
+
+
+def test_copper_inside_the_clearance_is_still_refused():
+    """...and what KiCad would report stays refused: one micrometre inside."""
+    assert _beside(0.399) != 'full'
+    print("  PASS: one micrometre inside the clearance -> refused")
+
+
 def test_partial_payload_is_full_open_not_full():
     """The E2 lie: conflict-free copper that never reaches pad 2."""
     pcb = _board()

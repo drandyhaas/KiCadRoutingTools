@@ -123,7 +123,8 @@ headless-Chrome `board_layer_images` path):
 - `routing.mp4` — the run's routing movie (`py_router/route_movie.py`): each
   step's copper in the order it was laid. The harness sets
   `KICAD_ROUTE_TRACE=1`, so every `route.py` / `route_diff.py` step leaves a
-  `<board>_routetrace.json` and plays router event by router event (new copper
+  `<board>_routetrace.json` and plays its plan of all nets coming about, then
+  router event by router event (new copper
   white, restored cyan, ripped red and dashed); a step without one (planes,
   fanout) lands net by net. Seconds a board (zynq_ad9364's 12-step chain:
   43 s, 330 MB). Made only where `ffmpeg` is on PATH -- not in the cloud
@@ -139,7 +140,8 @@ python3 tests/stress/render_run.py runs_set1/myboard --no-movie   # snapshots on
 python3 py_router/route_movie.py runs_set1/myboard     # the movie only
 ```
 
-The final board is an explicit `final*` board when there is one, else the last
+The final board is an explicit `final*` board when there is one, and what the
+finishing command (`autoroute.py <board> <out> --finish`) made of it, else the last
 chain board, in the order the run's `redo_commands.sh` writes the boards. A
 name cannot say it: tigard's chain writes `step2a_diffpairs` before
 `step2_route`. A dir with no manifest falls back to `stepN` order in the
@@ -290,8 +292,8 @@ harmless.
      for that run, so a late step's wider `--clearance` routes wider than the
      floor an earlier step lowered the project to.
    - VIA: use the printed WORKING via (`--via-size`/`--via-drill` from the
-     manufacturing floor = the board's `min_via_diameter`/`min_through_hole`,
-     floored at the JLC min), NOT the net-class `via_diameter`. The net-class via
+     manufacturing floor = the board's `min_via_diameter` /
+     `min_through_hole_diameter`, floored at the JLC min), NOT the net-class `via_diameter`. The net-class via
      is only a drawing default (a max), far too big for fine-pitch escape — using
      it everywhere was #115 (butterstick 0.8 vs the original's 0.45; lily58/crkbd
      QFN escapes need ~0.45-0.6, unroutable at 0.8).
@@ -311,6 +313,9 @@ harmless.
      (repair_planes), Step 5c (reconnect the nets it ripped) and
      Step 5d (final plane verify) are all GONE from recorded chains: just
      make sure a route step runs LAST, and its finalize does all three.
+     After it comes only the skill's finishing command ("Finish the board"):
+     `autoroute.py <last board> <final board> --finish --given <input board>`,
+     once, as the last command that writes the board.
      `KICAD_PLANE_FINALIZE=0` is the kill switch. The standalone
      `repair_planes.py` (engine now `repair_planes`, alias kept)
      is only for repairing a board routed OUTSIDE this chain.
@@ -720,15 +725,15 @@ python3 tests/stress/placement_survey.py report rows.jsonl
 
 ## The bus boards check (`bus_boards.py`, not run by default)
 
-`python3 tests/stress/bus_boards.py [--cases A,B] [--out DIR] [-j N] [--rounds R] [--set K=V]`
-runs the bus step (`awx/route_bus.py`, `--inproc`, the step's default `--rounds`) on each
+`python3 tests/stress/bus_boards.py [--cases A,B] [--out DIR] [-j N] [--set K=V]`
+runs the bus step (`awx/route_bus.py`, `--inproc`) on each
 board in `tests/fixtures/bus_boards` (pre-bus inputs, planes poured, gzipped with their
 `.kicad_pro`/`.kicad_dru`). `manifest.json` holds each board's SIZES alone -- the
 routing CLIs' flags of its chain (`--clearance-ceiling`, `--track-width`,
 `--fanout-track-width`, `--via-size`, `--via-drill`, and a floor such as
 `--hole-to-hole-clearance` where the chain set one) -- and no `--bus`: the step finds the
 buses itself (`route_bus.bus_plan`, at those sizes) and routes them all in one call, each
-source's buses one group (one model chooses every bus's ends and the arrays' fanout, and
+source's buses one group (one search finds every bus's ends and the arrays' fanout, and
 every bus is routed on that shared field at the same time). `python3 awx/route_bus.py
 BOARD --find SIZES` prints the plan the step will take -- the buses, the parts it leaves
 to the router, each with why -- before an hour is spent on it. The board the step hands
@@ -754,8 +759,9 @@ LLM. A step run under env knobs carries them as a leading `NAME=value` prefix
 (#1302; interpreter, kicad-cli, directory and harness variables are left out,
 `env_knobs.replay_env_knobs`), which `redo_stress_test.py` applies as the
 replayed step's environment; a manifest recorded before #1302 has no prefix
-and replays at the defaults. Manifests reference tools by **absolute repo path**, so a replay always runs
-whatever is checked out — this is how you A/B an engine change. DRC is always
+and replays at the defaults. A replay runs the tools of the **checkout it is started from**, whatever
+absolute path the manifest recorded — this is how you A/B an engine change (`--recorded-engine` runs those
+at the recorded path, `--remap` / `--extra-remap` another checkout's). DRC is always
 graded at each board's own routed `--clearance` (parsed from the manifest); never
 grade stricter or you manufacture phantom grazes.
 
@@ -846,7 +852,7 @@ boards" and "which commit broke connectivity".
   run**. `--no-kicad` builds `debian_slim` instead, and there every oracle leg
   is **DEAD, not degraded** -- `oracle_reconnect` returns `available=False` the
   moment `find_kicad_cli()` is None -- so a change acting through the finalize
-  audit, the plane/oracle recheck or #589 measures as exactly zero on such a
+  audit or the plane/oracle recheck measures as exactly zero on such a
   wave. Prefer the default unless you are deliberately reproducing an old one.
 
   A KiCad wave suffixes its label `-kc`, because the results volume RESUMES by
@@ -896,7 +902,17 @@ boards" and "which commit broke connectivity".
   # BOTH arms (each container rewrites its own manifest copy; the corpus
   # volume is untouched, and the label gains a -strip<hash> suffix)
   ... --label qfnbase --strip-flag qfn_fanout.py:--clearance
+  # or the AUTOROUTER: one autoroute.py per board, on the input its recorded
+  # chain started from, in place of that chain
+  ... --label auto --autoroute --no-baseline
+  ... --label autorules --autoroute --autoroute-args "--board-rules" --no-baseline
   ```
+
+  A change to `autoroute.py`'s own steps shows only in autorouter arms: no
+  recorded chain of sets 1-28 runs them (most of the benchmark sets 31-33 are
+  recorded as one `autoroute.py` run). An autorouter arm's chains differ from
+  every replay arm's, so pair two of them, or one with a replay arm, by
+  `pair_arms.py BASE NEW --any-final`.
 
 - **`corpus_bisect.sh`** — score ONE engine commit across the corpus, for
   bisecting a regression: `bash tests/stress/corpus_bisect.sh <sha> <tag>`.
@@ -1033,7 +1049,8 @@ python3 tests/stress/build_corpus.py      # sets 1-28 into $STRESS_DIR
 
 `build_corpus.py` downloads every board from its upstream repo, strips it with
 KiCad's bundled python (`--kicad-python`, else `$KICAD_PYTHON`, else the
-installed KiCad), and installs the chains into `runs_<set>/<board>/`. Prep runs
+installed KiCad), and installs the chains into `runs_<set>/<board>/`
+(`--chains-only` does only that last part). Prep runs
 one board at a time, a few seconds each; the whole corpus takes about 3 GB of
 disk (sources included), and `--sets set10,set11` builds some sets. Each set takes `fetch_setN.py`'s download, so a repo that
 has since disappeared drops its boards; they are listed at the end and are
@@ -1053,6 +1070,11 @@ python3 tests/stress/cloud_replay_sets.py --sets set1-set28 --label mine \
     --no-baseline --limit 0 --exclude $SLOW    # from your branch
 python3 tests/stress/pair_arms.py $STRESS_DIR/cloud_base-kc_<sha> $STRESS_DIR/cloud_mine-kc_<sha>
 ```
+
+`pair_arms.py` and `ab_wave_report.py` name the boards on which KiCad has
+violations our check has not (`kicad_only`), marked `!!` above a handful: look
+at such a board before any other figure, because `drc_real` is what our check
+sees, and a board it read wrongly is 0 there in every arm.
 
 After the per-board net and DRC deltas, `pair_arms.py` prints the arms' cost:
 wall seconds, CPU seconds and peak RSS (totals, CPU per tool, and the `--top N`
@@ -1351,7 +1373,13 @@ they interoperate with `--compare` and `--regrade`.
   `diff_pairs_coupled` (negative is better except diff-pairs) — never raw `drc`
   (counts pre-existing input copper) and never `conn` alone (a net that loses its
   copper entirely moves from the conn bucket to the unrouted bucket, so `conn`
-  can drop while the board got worse). A baseline covering only some sets (e.g.
+  can drop while the board got worse). `drc_real` holds clearances, shorts and
+  copper where the board allows none (`drc_keepout` of it), each minus the
+  input's; what it does not hold is in the row's `left_out`, kind by kind
+  (`kicad_drc_compare.py`'s head says why each is set aside): a `drc_real` of 0
+  with something in `left_out` is not a clean board. A row graded before
+  `drc_keepout` existed hides such copper: grade that arm again
+  (`modal_sweep/regrade_arm.py`) before comparing. A baseline covering only some sets (e.g.
   `ab_dp250` = sets 6-11) reports on the sets it has. Boards whose **chain broke**
   are listed separately and are a release blocker — they can never show up as a
   DRC delta, because a broken chain has no final board to grade.
@@ -1374,8 +1402,8 @@ they interoperate with `--compare` and `--regrade`.
   one that matches only the happy path is silent through a crashloop:
   `tail -f wave.log | grep -E --line-buffered
   "chain=BROKEN|NORESULT|ALL DONE|Traceback|Killed|MemoryError|PROGRESS"`.
-- **Freeze the working tree for the whole wave.** Manifests bake tool paths
-  absolutely, so a replay runs whatever is checked out *right now*; editing a
+- **Freeze the working tree for the whole wave.** Each replay runs the tools of
+  the checkout it was started from as they stand *right now*; editing a
   routing module mid-wave means early boards ran different code than late ones,
   silently. Adding new files is safe. Two waves must therefore run sequentially.
 - **Regrade the baseline — never diff against stored numbers.** Every grader here

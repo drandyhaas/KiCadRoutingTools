@@ -104,6 +104,9 @@ class RoutingState:
     # mechanism at once per victim.
     restore_protected_net_ids: Set[int] = field(default_factory=set)
     victim_authority_used: Set[int] = field(default_factory=set)
+    # The nets the run's plan gave a way (net_rescue.plan_gives_way, KICAD_PLAN_TOGETHER), at either of its two asks:
+    # their ways stand as found, none is taken up again for a net asked later.
+    plan_gave_way_to: Set[int] = field(default_factory=set)
 
     # #572: exact-fill links the plane-finalize oracle left unroutable,
     # forced into this (reconcile sub-)run -- net_id ->

@@ -4,10 +4,10 @@
   1. A pin whose net's other pads all stand right in front of its face, on the pads' layer (the nearest in the room the
      face's fan of vias would take, every one nearer than a change of layer needs room) takes no via: it is drawn its
      straight start alone, on the pads' layer, and no other net's copper runs across its way straight out.
-  2. A power rail's way out (a power net with no pour, two pins or more) is drawn only where it takes a via or ends at
-     a pad of its net: a way laid on the pads' layer alone that ends short of its net's pads is not drawn -- no rail
-     copper runs out into the room in front and ends there. Only on a board with inner copper: on a two-layer board
-     every rail's way is drawn.
+  2. The way out of a GROUND not poured yet is drawn only where it takes a via or ends at a pad of its net: laid on the
+     pads' layer alone and ending short of its net's pads it is not drawn, and its pins are left to the pour. Any other
+     supply without a pour has only tracks to join its pins: its way is drawn as far as it goes. Only on a board with
+     inner copper: on a two-layer board every rail's way is drawn.
 
   python3 tests/test_qfn_lattice_supply_flat.py
 
@@ -16,10 +16,11 @@ with the two-pad part one east pin's net goes to moved right in front of that pi
 outer end -- inside the room the face's fan of vias takes.
 
 1. THE RULE (the lattice CLI): the pin's net has no via and no copper off the pads' layer, its copper ends within its
-   start, and no other net's track on the pads' layer runs across its way to the pad in front; the rail's pins carry
-   no track that ends free past the part. qfn_fanout's lattice method: the same.
-2. THE WITNESSES: FRONT_FLAT off gives that pin a via in front of its face; RAIL_VIA off lays the rail's ways out on
-   the pads' layer, each ending free past the part -- the bench is the case.
+   start, and no other net's track on the pads' layer runs across its way to the pad in front; the rail's ways are
+   drawn on the pads' layer, ending free past the part; the same rail under a ground's name has no track that ends
+   free. qfn_fanout's lattice method: the same.
+2. THE WITNESSES: FRONT_FLAT off gives that pin a via in front of its face; RAIL_VIA off lays the ground's ways out on
+   the pads' layer too, each ending free past the part -- the bench is the case.
 3. TWO LAYERS: the same family on two copper layers (q32p5) -- its rail's ways laid on the pads' layer with no via are
    drawn (each ending free past the part) and none is reported stopped: part 2 is off there.
 """
@@ -150,26 +151,46 @@ def main():
         board, spec, net, rail = fixture(td)
         ref = spec['ref']
 
-        print('1. the lattice CLI: the pin served on its own layer, the rail\'s pins left bare')
+        # (the same board, its rail a second ground by its name, not poured either)
+        ground, agnd = os.path.join(td, 'ground.kicad_pcb'), 'AGND'
+        with open(board) as fh:
+            t = fh.read()
+        assert f'"{rail}"' in t and f'"{agnd}"' not in t
+        with open(ground, 'w') as fh:
+            fh.write(t.replace(f'"{rail}"', f'"{agnd}"'))
+        from copy_board import copy_siblings
+        copy_siblings(board, ground)
+
+        def stopped(js):
+            return (((js.get('parts') or {}).get(ref) or {}).get('rails') or {}).get('stopped')
+
+        print('1. the lattice CLI: the pin served on its own layer, the rail\'s ways drawn, a ground\'s pins left bare')
         out = os.path.join(td, 'cli.kicad_pcb')
-        lattice_cli(board, out, spec)
+        js = lattice_cli(board, out, spec)
         check_flat(out, spec, net)
         fe = free_ends(parse(out), rail)
-        ok(f'no copper of {rail} ends free', not fe, fe)
+        ok(f'{rail}\'s ways drawn, ending free past the part, none stopped', bool(fe) and not stopped(js), (fe, stopped(js)))
+        out_g = os.path.join(td, 'cli_ground.kicad_pcb')
+        js = lattice_cli(ground, out_g, spec)
+        fe = free_ends(parse(out_g), agnd)
+        ok(f'the same net a ground: no copper of {agnd} ends free, its ways reported stopped', not fe and stopped(js),
+           (fe, stopped(js)))
 
         print('2. qfn_fanout\'s lattice method: the same')
-        out2 = os.path.join(td, 'method.kicad_pcb')
-        r = run_utils.check([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'qfn_fanout.py'), board,
-                             '--output', out2, '--component', ref, '--method', 'lattice', '--clearance', str(spec['clearance']),
-                             '--width', str(spec['track']), '--via-size', str(spec['via']), '--via-drill', str(spec['drill'])],
-                            accept=True)
-        run_utils.evidence(out2, 'the fanout\'s board')
-        line = next((ln for ln in r.stdout.splitlines() if ln.startswith('JSON_SUMMARY: ')), None)
-        rec = ((json.loads(line[len('JSON_SUMMARY: '):]).get('fanout_paths') or {}).get(ref) or {}) if line else {}
-        ok('the part laid by the lattice', rec.get('path') == 'lattice', rec.get('path'))
-        check_flat(out2, spec, net)
-        fe2 = free_ends(parse(out2), rail)
-        ok(f'no copper of {rail} ends free', not fe2, fe2)
+        for src, name, drawn in ((board, rail, True), (ground, agnd, False)):
+            out2 = os.path.join(td, f'method_{drawn}.kicad_pcb')
+            r = run_utils.check([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'qfn_fanout.py'), src,
+                                 '--output', out2, '--component', ref, '--method', 'lattice', '--clearance', str(spec['clearance']),
+                                 '--width', str(spec['track']), '--via-size', str(spec['via']), '--via-drill', str(spec['drill'])],
+                                accept=True)
+            run_utils.evidence(out2, 'the fanout\'s board')
+            line = next((ln for ln in r.stdout.splitlines() if ln.startswith('JSON_SUMMARY: ')), None)
+            rec = ((json.loads(line[len('JSON_SUMMARY: '):]).get('fanout_paths') or {}).get(ref) or {}) if line else {}
+            ok('the part laid by the lattice', rec.get('path') == 'lattice', rec.get('path'))
+            check_flat(out2, spec, net)
+            fe2 = free_ends(parse(out2), name)
+            ok(f'{name}: ' + ('its ways drawn, ending free past the part' if drawn else 'no copper of it ends free'),
+               bool(fe2) == drawn, fe2)
 
         print('3. the witnesses: each rule off')
         out3 = os.path.join(td, 'w_flat.kicad_pcb')
@@ -177,9 +198,9 @@ def main():
         _n, _s, v3 = net_copper(parse(out3), net)
         ok(f'FRONT_FLAT off: {net} takes a via in front of its face', bool(v3), v3)
         out4 = os.path.join(td, 'w_rail.kicad_pcb')
-        lattice_cli(board, out4, spec, rail_via=0)
-        fe4 = free_ends(parse(out4), rail)
-        ok(f'RAIL_VIA off: {rail}\'s ways laid on the pads\' layer, ending free past the part', bool(fe4), fe4)
+        lattice_cli(ground, out4, spec, rail_via=0)
+        fe4 = free_ends(parse(out4), agnd)
+        ok(f'RAIL_VIA off: {agnd}\'s ways laid on the pads\' layer, ending free past the part', bool(fe4), fe4)
         print('4. two copper layers: part 2 off')
         import qfn_bench as QB
         raw2, spec2 = QB.build(BENCH_2L, td)

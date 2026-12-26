@@ -12,8 +12,15 @@ When this skill is invoked with a board file and routing log file(s), root-cause
 ### JSON summary
 
 ```bash
-grep "JSON_SUMMARY" /tmp/route_output.txt | sed 's/.*JSON_SUMMARY: //' | python3 -m json.tool
+# the run's merged verdict, one line per run (route.py)
+grep '^JSON_SUMMARY_MIN: ' /tmp/route_output.txt | sed 's/^JSON_SUMMARY_MIN: //' | python3 -m json.tool
+# the last full summary: per-net detail (route_diff.py prints this one alone)
+grep '^JSON_SUMMARY: ' /tmp/route_output.txt | tail -1 | sed 's/^JSON_SUMMARY: //' | python3 -m json.tool
 ```
+
+A route.py log holds a full summary for each pass and the merged line, so never pipe
+them all into one `json.tool`. `route.py --json-out FILE` writes the merged summary
+with every field below.
 
 Key fields:
 - `failed_single`: failed single-ended net names — nets with NO result at all
@@ -40,7 +47,9 @@ Key fields:
 - `blockers`: per still-failed net, the run's LAST frontier blocking analysis
   (#409): `{net, stage, blocked_by: [{net, blocked_count, unique_cells,
   track_cells, via_cells, near_target_cells, near_source_cells}], more?}` —
-  "net X failed BECAUSE nets Y,Z wall it off" as data. A net boxed in by
+  "net X failed BECAUSE nets Y,Z wall it off" as data. A net named here may be one the
+  run's joint plan laid (see "What the joint plan left"): the search never rips such a
+  route, whatever `--max-ripup` says. A net boxed in by
   PRE-EXISTING copper gets an entry with `stage: "preexisting"` whose
   `blocked_by` items carry only `{net, preexisting: true}`. Key absent when no
   failed net has an attributable blocker.
@@ -116,6 +125,36 @@ pre-existing blocking copper, a static box-in, a fanout-dropped ball or a
 
 Note: the final `JSON_SUMMARY` carries the same attribution structured — `blockers` (#409), `boxed_in`, `fanout_dropped` and `sealed_by_snpc` hold each still-failed net's last verdict. Prefer them for final-state diagnosis; the greps above remain useful for transient mid-run analyses (blockers of nets that later routed).
 
+### What the joint plan left
+
+`route.py` plans the nets of a run together before it lays one
+(`docs/planning-together.md`), and says what came of it:
+
+```bash
+grep "Plan: \|Plan gives way\|Plan not taken\|no order of routing closes" /tmp/route_output.txt
+```
+
+- `Plan: N of M net(s) routed by a plan made of them together (...)`. After
+  `left to the search:` it names the other nets by cause:
+  - `with no way`: none at the run's sizes nor with the fab floor's via, past the
+    copper that was on the board before the run. Not congestion. Many of them: the
+    track, the clearance or the grid is too coarse for a part's pitch, or the part
+    wants a fanout. One or two: look at the net's pads and the copper of earlier steps.
+  - `on ground another route keeps`: more nets than ways there. That is capacity:
+    thinner tracks, a layer, or `--net-priority` for the net that matters.
+  - `too close as drawn`, `inside a keep-out that binds the net, as drawn`: a way was
+    found and failed the last check; the search tries it again.
+- `N laid as far as its route reaches, the search's to finish`: the net's other pads
+  are the search's.
+- `Plan: N of M supply pad(s) with no via given one by the same plan`; those after
+  `left to the plane step:` had no place for a via.
+- `Plan gives way to NET: ...`: the net was still open after the search and was joined
+  by taking up planned routes, which were laid again. `not joined -- <why>`: it was
+  asked and stayed open. `N open net(s) not asked -- <why>` names the rest.
+- `no order of routing closes NET: <why>` (the autorouter and `autoroute.py --finish`,
+  between their passes; `no_way` in `AUTOROUTE_SUMMARY`): the net stands in a pocket
+  of pads, keep-outs, locked or poured copper that no pass moves. Stop retrying it.
+
 ### route_diff runs: the pair keys
 
 A `route_diff.py` step's `JSON_SUMMARY` (parse it as above, or read its
@@ -151,6 +190,10 @@ And across the buckets:
   The same field also lists the members of a pair whose coupled route FAILED
   (any other reason, e.g. `coupled-route-failed`): open copper, retried with
   `route_diff` below, never `route.py`. Open copper for any other pair too.
+- `nets_cut_apart`: `{net: {by, why}}`, nets still to be routed that a pair of this
+  step (`by`) parted for good, the pair having no better way (`why`); the console says
+  `Cut apart: ...`. No later step joins them: the retry is this step's, with another way
+  for the pair (`--layers`, a fanout, the shrink).
 - `polarity_swap_denied_pairs`: a P/N mismatch the run was not allowed to
   resolve by a swap (#279) -- resolved by a connector flip, or left to the
   hybrid escape or single-ended where the swap, probed, would have coupled
@@ -200,8 +243,8 @@ And across the buckets:
 `pair_reports[]` has one record per pair: `pair`, `p_net`, `n_net`, `outcome`
 (`coupled`, `partial`, `deferred`, `failed`, `skipped`, `uncoupled`,
 `incomplete`), `failure_reason` and `failure_stage` (set only for `failed` and
-`deferred`; the stage is `pre-route`, `initial-route`, `multipoint`, `reroute`
-or `casualty-reconcile`), `incomplete_members`, and when they apply
+`deferred`; the stage is `pre-route`, `initial-route`, `multipoint`, `reroute`,
+`casualty-reconcile` or `give-way`), `incomplete_members`, and when they apply
 `blocking_nets`, `casualty`, `se_fallback`, `copper` and `retry_hint` (a
 pair deferred on a polarity mismatch after the hybrid escape was rejected
 too: one `--grid-step` A/B, coarser and finer, can change that outcome).
@@ -239,7 +282,7 @@ Work through the failure modes most-targeted-first. Do not jump straight to glob
 | Evidence | Failure mode | Fix |
 |----------|--------------|-----|
 | `pad_contacts` / `pad_grazes` name a pad (JSON_SUMMARY_MIN pads, `--json-out` rows; the console prints "SHORTED on the board this run ships" / "NOT CLEAR ...") | Copper still on, or inside the clearance of, another net's pad. A route step rips such copper of a net in its `--nets`, so a short here is on a net outside the step or a protected one; read the row's `net_protected` (the NET's reason, also on the console line as `[net X: reason]`) before choosing. No `net_protected`: name that net in `--nets`, or re-fan holding the part. A `.kicad_pro` protection (a matched group, a routed pair): name the net exactly in `--nets`. `locked` (any of the net's copper is KiCad-locked) or a `sense:` group: no flag lifts it, so a route step would only ship the short again: unlock or ungroup it in the board, or report the short as the user's copper. A graze is usually a part the clearance step could not clear (its `Unresolved` line) |
-| `unroutable_as_designed` names the net (JSON_SUMMARY rows, JSON_SUMMARY_MIN names; the console prints "Unroutable as designed") | A pad is already shorted to another net as drawn: another net's pad on it, or another part's copper (stacked or swapped net-tie footprints) | Stop retrying: no routing reaches that pad without the short, and KiCad grades it `shorting_items` before any routing. Report the pad and the foreign copper named in the row; the fix is the board's (re-pose the part), not a router flag |
+| `unroutable_as_designed` names the net (JSON_SUMMARY rows, JSON_SUMMARY_MIN names; the console prints "Unroutable as designed") | A pad is already shorted to another circuit as drawn: the pad of another circuit on it (two parts placed on each other), or another part's copper (stacked or swapped net-tie footprints). A pad without a net, or of a net a tie joins to it, is no such case: a track leaves across that one pad, named in `forced_contacts` | Stop retrying: no routing reaches that pad without the short, and KiCad grades it `shorting_items` before any routing. Report the pad and the foreign copper named in the row; the fix is the board's (re-pose the part), not a router flag |
 | "no rippable blockers found" near a BGA/PGA | Blocked by the BGA exclusion zone or pre-existing copper | `--no-bga-zone <ref>` for that component |
 | Stuck positions cluster in one corridor; blockers are routed nets that themselves had few alternatives | Corridor congestion | Suggest the user **draw a guide corridor**: a polyline on `User.1` through a less congested region, then re-route the failed nets with `--guide-corridor`. Describe in words where the corridor should go (e.g. "south of J3, between the mounting hole and C14"). **Do not draw the geometry yourself** — guide drawing is the user's decision |
 | Failed nets have source and target stubs on conflicting layers; rip-up histories show repeated mutual ripping | Same-layer crossing conflicts | `--mps-layer-swap`, or revisit `--layer-costs` |
@@ -273,6 +316,7 @@ and for none of the polarity or graze codes.
 | `no-route` | Failed with no iterations and no blocked cells. An **intra-pair clearance** rejection reports this code too (no code of its own): P and N would sit closer than the clearance between them, after necking; the step's log says `intra-pair clearance` | For intra-pair: the terminal's geometry (its pads or fanout stubs), not a smaller gap, which is floored at the clearance |
 | `endpoint-resolution-failure` | The router found no usable endpoints for the pair | Check that the pair's pads (or fanout stubs) exist on the routed `--layers` |
 | `ripped-not-restored` (stage `casualty-reconcile`) | Another pair's route ripped it, and neither its reroute nor its restore landed (`casualty`) | Re-run route_diff on this pair alone (`--nets P N`) |
+| `shuts-others-in` (stage `give-way`, `outcome` `deferred`) | The pair was laid coupled and taken up again at the end of the step: it kept the nets of `blocking_nets` from the only way they have past what no later step moves, and they would have shipped open | None needed: its two nets route single-ended. To keep it coupled as well, give those nets another way (a fanout, a layer, more room between the parts) and re-run the pair step |
 | `fanout-self-overlap` (`outcome` `skipped`) | The fanout's stubs overlap themselves (#242) | Fix the fanout, then re-run the pair step |
 
 ## Step 4: Output the Retry Command

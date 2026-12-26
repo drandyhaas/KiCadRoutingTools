@@ -26,6 +26,11 @@ mechanism, progress_callback(current, total, label) -- and gui_utils.progress_vi
 11. THE STAGE CLOCK (gui_utils.tick_stage_clock, a tab's poll while its worker runs): a status line unchanged for
    STAGE_CLOCK_AFTER seconds shows the seconds after it ('... - 4 s'), counting on; the engine's next line replaces it
    and the count starts again.
+12. AN ENGINE'S RUN (a_run): its loops one rising fraction, each stage ending where the engine says (upto); a run
+   inside it a share of it; a deep loop's tick() counts beside what was said last, one inside another says only that it
+   goes on. With neither callback nor cancel_check the engine is called as it is and tick() does nothing.
+13. A CANCELLED RUN ends at its next report, or tick: RoutingCancelled, which no `except Exception` on the way holds.
+14. A PROGRAM THE RUN WAITS FOR (run_child) is ended with a cancelled run, not waited for.
 """
 import os
 import sys
@@ -59,7 +64,7 @@ def recorder():
 
 
 def main():
-    clock = Clock()
+    clock, real_clock = Clock(), PS.time.monotonic
     PS.time.monotonic = clock                       # (the throttle's clock, stepped by hand)
 
     print("1. a fraction report")
@@ -246,6 +251,108 @@ def main():
     finally:
         _t.monotonic = _t_mono
     del real_mono
+
+    print("12. an engine's run")
+    from progress_stages import a_run, loops, tick, ticking, upto
+
+    @a_run
+    def lap(progress_callback=None, cancel_check=None):
+        for i in range(3):
+            clock.t += 1
+            progress_callback(i + 1, 3, 'lap net')
+
+    @a_run
+    def engine(progress_callback=None, cancel_check=None):
+        if progress_callback is None:
+            tick(1, 2)
+            return 'alone'
+        upto(progress_callback, 0.5, 1)
+        for i in range(4):
+            clock.t += 1
+            progress_callback(i + 1, 4, 'net')
+        upto(progress_callback, 0.6)
+        progress_callback(0, 0, 'Cleanup: graze prune...')
+        for turn in ticking(range(5)):
+            for _b in ticking(range(3)):
+                clock.t += 1 if turn == 4 else 0.15
+                for _c in ticking(range(2)):
+                    clock.t += 0.15
+        upto(progress_callback, 1.0)
+        lap(progress_callback=lambda c, t, m: progress_callback(c, t, f'Final reconcile: {m}'))
+        lap(progress_callback=lambda c, t, m: progress_callback(c, t, f'Final reconcile: {m}'))
+        return 'done'
+    check("with neither callback nor cancel_check: the engine alone", engine() == 'alone')
+    got, cb = recorder()
+    check("its result is its own", engine(progress_callback=cb) == 'done')
+    vals = [g[0] for g in got]
+    check("one rising fraction", all(is_fraction(g[1]) for g in got) and all(b >= a for a, b in zip(vals, vals[1:])), vals)
+    nets = [g[0] for g in got if g[2].startswith('net ')]
+    check("the one loop of a stage fills it, up to where the engine said", nets == [125, 250, 375, 500], nets)
+    prune = [(g[0], g[2]) for g in got if g[2].startswith('Cleanup')]
+    check("the outer deep loop's count beside the stage's name, the one inside it beside that where a turn takes long",
+          {m for _v, m in prune} == {'Cleanup: graze prune...', 'Cleanup: graze prune (5/5), 2/3', 'Cleanup: graze prune (5/5), 3/3'}
+          | {f'Cleanup: graze prune ({i}/5)' for i in range(1, 6)}, sorted({m for _v, m in prune}))
+    check("a stage is not left before the engine says so", max(v for v, _m in prune) <= 600, prune[-1])
+    laps = [(g[0], g[2]) for g in got if g[2].startswith('Final')]
+    check("a run inside the run: its label with its own count, its share rising, a second one after the first",
+          laps[0][1] == 'Final reconcile: lap net (1/3)' and laps[2][0] < laps[3][0] < laps[5][0] < 1000, laps)
+    check("a callback is wrapped once", loops(loops(cb)) is not None and isinstance(loops(cb), PS._Loops))
+
+    print("13. a cancelled run")
+    from routing_exceptions import RoutingCancelled
+    asked = {'n': 0, 'at': 3}
+
+    def cancelled():
+        asked['n'] += 1
+        return asked['n'] >= asked['at']
+
+    @a_run
+    def stubborn(ticks, progress_callback=None, cancel_check=None):
+        for i in range(10):
+            clock.t += 1
+            try:
+                tick(i, 10) if ticks else progress_callback(i, 10, 'net')
+            except Exception:                                          # noqa: BLE001
+                pass            # (a pass that goes on without a step that failed)
+        return 'to the end'
+    for ticks in (False, True):
+        asked['n'] = 0
+        try:
+            ended = stubborn(ticks, cancel_check=cancelled)
+        except RoutingCancelled:
+            ended = 'cancelled'
+        check(f"ends at its next {'tick' if ticks else 'report'}, through an `except Exception`",
+              ended == 'cancelled' and asked['n'] == 3, (ended, asked['n']))
+    check("...and the thread has no run left", getattr(PS._NOW, 'run', None) is None)
+
+    print("14. a program the run waits for")
+    PS.time.monotonic = real_clock
+    sleeper = [sys.executable, '-c', 'import os, time; print(os.getpid(), flush=True); time.sleep(60)']
+    quick_ = [sys.executable, '-c', 'import sys; print("out"); print("err", file=sys.stderr); sys.exit(5)']
+
+    @a_run
+    def waits(argv, progress_callback=None, cancel_check=None):
+        return PS.run_child(argv, timeout=50)
+    r = waits(quick_, cancel_check=lambda: False)
+    alone = PS.run_child(quick_, timeout=50)
+    check("its exit and output as subprocess.run gives them, in a run and out of one",
+          [(x.returncode, x.stdout.strip(), x.stderr.strip()) for x in (r, alone)] == [(5, 'out', 'err')] * 2, (r, alone))
+    t0 = real_clock()
+    started, was_popen = [], PS.subprocess.Popen
+
+    def popen(*a, **k):
+        started.append(was_popen(*a, **k))
+        return started[-1]
+    PS.subprocess.Popen = popen
+    try:
+        waits(sleeper, cancel_check=lambda: real_clock() - t0 > 0.5)
+        ended = 'waited'
+    except RoutingCancelled:
+        ended = 'cancelled'
+    finally:
+        PS.subprocess.Popen = was_popen
+    check("a cancelled run ends it instead of waiting", ended == 'cancelled' and real_clock() - t0 < 20
+          and len(started) == 1 and started[0].poll() is not None, (ended, round(real_clock() - t0, 1)))
 
     print()
     if FAILS:

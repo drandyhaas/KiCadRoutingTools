@@ -1,25 +1,29 @@
-# Power/Ground Plane Via Connections
+# Power and Ground Planes
 
-The `route_planes.py` script creates copper pour zones (plus via features: thermal via arrays under exposed pads, and optionally area stitching, a board-edge via fence and GND return vias).
+`route_planes.py` pours copper planes for ground and supply nets on the layers you name. It can also place vias: arrays under exposed pads, a grid of stitching vias, a fence of them along the board's edge, and ground vias beside signal vias.
 
-> **Since #562 the plane step does NO ROUTING — unconditionally.** This
-> tool places **no tap vias and draws no traces** for pads that need to
-> reach the plane; there is no flag or environment variable that re-enables
-> the old tap mode (the machinery is deleted, not gated). Every such pad is
-> left for the **route step**, which welds it into the pour with the full
-> routing machinery (pour-launch) and taps whatever the fill cannot reach
-> in its **in-run plane finalize**. Consequence for readers: a bare pour
-> "leaving pads unconnected" is expected — run `route.py` with the plane
-> nets inside its `--nets` scope (e.g. `--nets '*'`, the plane nets also in
-> `--power-nets` for their width) and grade after that, not after the pour.
-> A plane net outside a route step's `--nets` gets no weld and no finalize:
-> the step says so in red and records it as `finalize_excluded_nets` in its
-> summary, and the net's pads ship open unless a later route step covers it.
+The [autorouter](utilities.md#deterministic-plan-router-autoroutepy) and the [`/plan-pcb-routing`](claude-skills.md#plan-pcb-routing) skill choose the planes and run this step by themselves, before the fanouts and the routing. By hand, run it first as well.
+
+> **A pour is not yet a connection.** After this step many pads of the plane's
+> net still count as unconnected, and that is expected: this tool draws no
+> tracks and places no vias from pads to the plane (#562). The **route step**
+> joins them. Run `route.py` with the plane nets among its `--nets`
+> (`--nets '*'` has them; name them in `--power-nets` too, for their width), and
+> check the board after that, not after the pour. It gives each pad that needs
+> one a via into the plane, and at its end repairs what the fill could not reach
+> (its *plane finalize*). A plane net that is not among a route step's `--nets`
+> stays open: the step says so in red and lists it in its summary as
+> `finalize_excluded_nets`.
 >
-> Exposed/thermal pads are the one exemption: they still get their **via
-> array** here (#487), because that stamps vias without drawing traces and
-> nothing else in the chain places one. If the array cannot be fitted, the
-> pad is deferred to the route step rather than traced to.
+> Exposed pads are the one exception: they get their **via array** here (#487),
+> since nothing else in the chain places one. An array that does not fit is left
+> to the route step.
+
+What a pour stays away from without being told: other nets' copper and holes, milled
+slots, on an outer layer the openings of other nets' pads in the solder mask, and
+printed antennas. An antenna is recognised by its drawn copper; where the board has no
+rule area over it, the step draws one on the layers it pours, 2 mm round the antenna,
+and says so (`A printed antenna at (x, y): no pour within 2 mm of it ...`).
 
 ## Overview
 
@@ -87,7 +91,7 @@ When specifying multiple nets, each net is paired with its corresponding plane l
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--zone-clearance` | follows `--clearance` | Zone (pour) clearance from other copper in mm. When omitted it follows the routed clearance, stepping down toward the fab floor when the pour could not otherwise thread a BGA's via lattice (`plane_lattice.py`); the value used is recorded so the DRC floor drops with it |
+| `--zone-clearance` | follows `--clearance` | Zone (pour) clearance from other copper in mm. When omitted it follows the routed clearance, stepping down toward the fab floor when the pour could not otherwise thread a BGA's via lattice (`plane_lattice.py`); the value used is recorded so the DRC floor drops with it. On an outer layer a pad of another net may be open in the solder mask farther than that, and the pour would lie bare in its opening: the clearance is then raised by a tenth at most, else the pour is cut out round such pads (`pour_last.clear_of_openings`) |
 | `--min-thickness` | 0.1 | Minimum zone copper thickness in mm |
 | `--board-edge-clearance` | board `min_copper_edge_clearance`, else 0.5 | Zone inset from the board edge in mm |
 | `--thermal-vias` / `--no-thermal-vias` | on | Via array over exposed/thermal pads (#487): an SMD plane-net pad at least `--thermal-pad-min` on both axes that is the exposed pad or tab of an active part (U/Q/D/T/VR/IC/PS/LED), not a large passive or connector pad |
@@ -138,13 +142,13 @@ flags do act on `repair_planes.py` and `route.py`.
 
 The pour step does **no tapping and no ripping** (#562). Every pad that would need a tap via is deferred to the route step, which welds it into the pour with the full routing machinery (pour-launch) and taps whatever the fill cannot reach in its in-run plane finalize. The one exception is an exposed/thermal pad, whose via **array** (#487) stamps vias without drawing any trace. The blocker rip-up knobs (`--rip-blocker-nets`, `--max-rip-nets`, `--reroute-ripped-nets`) and the via-search radii (`--max-search-radius`, `--max-via-reuse-radius`, `--close-via-radius`) are **removed** from this script accordingly. Of those, only `--rip-blocker-nets` and `--max-search-radius` still exist on `repair_planes.py` (the standalone repair utility; `--reroute-ripped-nets` survives there as a documented no-op) — the other radii exist nowhere anymore. Recorded manifests were migrated in place by `tests/stress/migrate_manifests.py` (54 of 459 chains, 63 occurrences, all `--rip-blocker-nets`); passing a removed flag here now fails in argparse, which is the intended behavior.
 
-**A pour nothing of its net touches is tapped first (#2020).** Pour-launch offers a fill region as the copper of whatever covers it, and only copper on the pour's own layer covers it (#1777), so a split under SMD parts -- an inner-layer zone whose only pads of its net are SMD pads on an outer layer -- offers nothing, and its pads would be joined on the surface while KiCad keeps the untouched fill and reports it as isolated copper. Before routing such a net, the route step taps one pad of each of the net's copper groups over the region into it (the plane tap the in-run finalize uses, printed as `POUR-TAP (#2020)`), so the region becomes that copper's and the net's other pads launch into it as usual. It does so for the fill KiCad ships unjoined: a zone nothing of the net touches, and, under island removal modes 1 and 2, an untouched island. An untouched island of a zone something does join is removed by KiCad under mode 0 and is left alone. No flag and no GUI control.
+**A pour nothing of its net touches is tapped first (#2020).** Pour-launch offers a fill region as the copper of whatever covers it, and only copper on the pour's own layer covers it (#1777), so a split under SMD parts -- an inner-layer zone whose only pads of its net are SMD pads on an outer layer -- offers nothing, and its pads would be joined on the surface while KiCad keeps the untouched fill and reports it as isolated copper. Before routing such a net, the route step taps one pad of each of the net's copper groups over the region into it (the plane tap the in-run finalize uses, printed as `POUR-TAP (#2020)`), so the region becomes that copper's and the net's other pads launch into it as usual. The tap's via stands within 3 mm of the pad (`FINE_TAP_SEARCH_RADIUS`); a pad with no place for one there is joined by the route, to the fill or to the pad beside it, whichever is shorter, and only where no pad over the region has a place that near is one tapped from farther off. It does so for the fill KiCad ships unjoined: a zone nothing of the net touches, and, under island removal modes 1 and 2, an untouched island. An untouched island of a zone something does join is removed by KiCad under mode 0 and is left alone. No flag and no GUI control.
 
 **Pour-served balls are a commitment (#678).** The BGA fanout's pour-direct serves a plane-net ball by fill contact instead of a drop via when the (existing or `--plane-net-layers`-declared) pour's main fill reaches it. Each such ball is recorded in the sibling `.kicad_pro` under `kicad_routing_tools.pour_served_pads` (`"REF.PAD": {"net", "layer", "how": "pour"|"pour_track"}`), merged across a chain's fanout steps and carried down by the per-step project copy. The route step's in-run plane finalize reads it back and **audits** every promised ball **after** routing against KiCad's exact fill (the raster model when no file can be refilled; the source is always disclosed), then audits again on the shipped board. The audit is always on: the populations are printed as `Pour-served balls (#678, finalize|ship): N promised, N checked (source), N kept, N DETACHED` (plus any stale promises: pad missing, net renamed, no zone any more) and kept in `JSON_SUMMARY.pour_served` (`finalize` / `ship`, each with `weld: on|off`).
 
 **Welding a detached ball back is opt-in** (`KICAD_POUR_PROMISE_WELD=1`), because it changes copper: the detached ball becomes a custody link anchored **at the ball** — the tap site the fanout reserved for exactly this — which the final reconciliation welds with rip authority, and a ball still detached at ship gets a promise-scoped oracle weld pass. Without it each detached ball is named with `NOT welded`. There is no CLI flag or GUI control either way.
 
-**A pour the finalize verified does not ship cut by the reconciliation.** The finalize's oracle leg verifies every zone net against KiCad's exact fill, and the route step's final reconciliation then lays and rips copper with rip authority -- its rescues and rip-reroutes can cut a pour KiCad has just called complete (a rescued or rerouted signal fences a pad's fill island off, or splits a plane where only KiCad's refill sees the neck close). So the step keeps the verified board and, after the reconciliation, re-audits the verified zone nets with the same oracle leg (one refill at round 0 on a healthy board) and welds what was cut. A pour the weld cannot mend is graded by KiCad on both boards -- never by the raster fill model, which can join islands KiCad's refill splits -- and the reconciliation is **refused** (the verified board is put back) unless it connected more nets than it broke; on a draw the board whose pours are whole wins. A reconciliation that moved a part or swapped pads is kept, since a copper restore cannot undo that, and a pour it leaves cut is graded on the exact fill by the end-of-run re-grade. Both fronts: the CLI re-audits and restores the written file, the GUI a staged save of the live board and the change-set. The result is printed as `Pour re-audit: ...` and kept in `JSON_SUMMARY.pour_reaudit` (`verdict`: `whole`, `refused`, `kept` or `unchecked`). No flag and no GUI control.
+**A pour the finalize verified does not ship cut by the reconciliation.** The finalize's oracle leg verifies every zone net against KiCad's exact fill, and the route step's final reconciliation then lays and rips copper with rip authority -- its rescues and rip-reroutes can cut a pour KiCad has just called complete (a rescued or rerouted signal fences a pad's fill island off, or splits a plane where only KiCad's refill sees the neck close). So after the reconciliation the step re-audits the verified zone nets with the same oracle leg (one refill at round 0 on a healthy board) and welds what was cut. A pour the weld cannot mend is graded by KiCad on both boards -- never by the raster fill model, which can join islands KiCad's refill splits -- and the board is **refused** unless the laps connected more nets than they broke; on a draw the board whose pours are whole wins. The step kept the board before the first lap and the one after each (`reconcile_laps.py`), so a refused board gives way to the next best of them. A board from before a lap that swapped pads is not put back, and a pour the board that ships leaves cut is graded on the exact fill by the end-of-run re-grade. Both fronts: the CLI re-audits and restores the written file, the GUI a staged save of the live board and the change-set. The result is printed as `Pour re-audit: ...` and kept in `JSON_SUMMARY.pour_reaudit` (`verdict`: `whole`, `refused`, `kept` or `unchecked`). No flag and no GUI control.
 
 After writing output, `route_planes.py` runs a **geometric verification** pass: it re-parses the board and reports, per plane net, how many pads are actually joined to the plane (via `check_net_connectivity`). Under #562 most plane pads are not joined by the pour alone, so the count it prints is labelled EXPECTED and does not mark the run incomplete; it still surfaces TH pads on a shared layer that ended up outside their own net's region.
 
@@ -251,8 +255,8 @@ counts, as does one in this call.
 
 The algorithm:
 1. Finds all signal vias: nets that are neither a ground net nor a power net
-   (`list_nets.power_net_evidence`: a rail name, power pins on two or more
-   parts, or a pour the board draws for the net). A supply rail's via needs no
+   (`list_nets.power_net_evidence`: a supply by its name, its pins or its
+   parts, or a net the board draws a pour for). A supply rail's via needs no
    return via of its own (#1816)
 2. Skips signal vias that already have a **same-domain** GND via or drilled GND pad within the distance threshold
 
@@ -629,7 +633,7 @@ The plane generation code is organized into several modules:
 | `route_planes.py` | Main CLI and orchestration - loads PCB, pours each net's zone, places thermal arrays and stitching, splits shared layers, and writes output |
 | `plane_io.py` | I/O utilities - zone extraction, PCB file reading/writing, net ID resolution |
 | `plane_obstacle_builder.py` | Obstacle map construction - builds grid-based maps for via placement and routing; pad classification |
-| `plane_fill_model.py` | Zone fill model with KiCad's filler semantics (clearance; the hole clearance from every foreign drill -- the board's `min_hole_clearance`, else pcbnew's factory 0.25 -- with an NPTH's hole kept the hole clearance alone; the minimum-width opening, its deflated fill sampled exactly at half-cell points, so a channel under `min_thickness` never joins; island removal; clipped to the board outline and kept the edge clearance alone from every Edge.Cuts item -- the board's `min_copper_edge_clearance`, replaced by a `.kicad_dru` `edge_clearance` rule that binds the zone on that layer, never the zone's or its class's clearance, as KiCad 10's filler does (#1643)); gates stitching sites and fanout pour-direct, and is the zone credit of the connectivity grader, the oracle and the plane repairs |
+| `plane_fill_model.py` | Zone fill model with KiCad's filler semantics (clearance; the hole clearance from every foreign drill -- the board's `min_hole_clearance`, else pcbnew's factory 0.25 -- with an NPTH's hole kept the hole clearance alone; the minimum-width opening, its deflated fill sampled exactly at half-cell points, so a channel under `min_thickness` never joins; a piece of that deflated fill under one `min_thickness` across along both axes poured nothing, as in KiCad (#2272), but beside a pour the zone gives way to; island removal; clipped to the board outline and kept the edge clearance alone from every Edge.Cuts item -- the board's `min_copper_edge_clearance`, replaced by a `.kicad_dru` `edge_clearance` rule that binds the zone on that layer, never the zone's or its class's clearance, as KiCad 10's filler does (#1643)); gates stitching sites and fanout pour-direct, and is the zone credit of the connectivity grader, the oracle and the plane repairs. In the grade a pad is on the pour wherever its copper meets the fill, a via or a track's end wherever its round does |
 | `plane_lattice.py` | The plane's web through a BGA via lattice: the pour clearance that still threads it |
 | `plane_write_reconcile.py` | Keeps the write list and `pcb_data` in step when a pass removes copper (#508) |
 | `add_gnd_vias.py` | GND return via placement (`--add-gnd-vias`) |
@@ -1050,4 +1054,4 @@ Increasing `--max-iterations` can help with complex routes. Reducing `--analysis
 - `route_plane_connection_wide()` - Multi-point A* routing between regions
 - `find_open_space_point()` - Finds cell with maximum clearance from obstacles
 - `build_base_obstacles()` - Builds obstacle map for routing
-- `add_route_to_obstacles()` - Incrementally updates obstacles after each route
+- `keep_vias_apart()` - After each strap, keeps the next one's vias a drill distance off its own

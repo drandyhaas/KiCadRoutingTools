@@ -264,13 +264,11 @@ else:
             nets6, pads6 = ask(), ask.pads()
             plain = rb.plan_boxed_start(b6)
             nets0, pads0 = plain(), plain.pads()
-        want = {k_: cab.CHAIN_ENV[k_] for k_ in ('KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT')}
-        check(nets6 == {'S'} and pads6 == {'X at C2.2'} and all(seen[0].get(k_) == v_ for k_, v_ in want.items()),
-              f'6. asked with `pads`, the plan runs with the chain\'s own supply-pad settings {want} and the pads it '
+        check(nets6 == {'S'} and pads6 == {'X at C2.2'} and 'KICAD_PLAN_TAPS' not in seen[0],
+              f'6. asked with `pads`, the plan is made with the supply pads\' vias, as the chain\'s route step makes it, and the pads it '
               f'finds no place for a via come beside the nets -- nets {sorted(nets6)}, pads {sorted(pads6)}')
-        check(nets0 == {'S'} and not any(k_ in seen[1] for k_ in want),
-              f'6. ...and asked without, as the other readers ask, the plan runs as it did and the nets are the same '
-              f'-- nets {sorted(nets0)}; settings {sorted(k_ for k_ in want if k_ in seen[1])}')
+        check(nets0 == {'S'} and seen[1].get('KICAD_PLAN_TAPS') == '0',
+              f'6. ...and asked without, as the other readers ask, of the nets alone, and those are the same -- nets {sorted(nets0)}')
     finally:
         subprocess.run, rb.parse_kicad_pcb_quiet, rb._route_grid, rules6.active = saved
 

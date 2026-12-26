@@ -1,6 +1,10 @@
 # BGA Fanout Generator
 
-Creates escape routing for BGA (Ball Grid Array) packages in KiCad PCB files.
+The inner balls of a BGA (ball grid array) cannot be reached by a router working from outside. `bga_fanout.py` leads a
+track or a via from every ball that needs one out of the array, to a point where `route.py` can take it up. Run it for
+each such part before the routing steps; the
+[autorouter](../../docs/utilities.md#deterministic-plan-router-autoroutepy) and the `/plan-pcb-routing` skill do so by
+themselves.
 
 ## Features
 
@@ -18,9 +22,8 @@ Creates escape routing for BGA (Ball Grid Array) packages in KiCad PCB files.
   mirrored about the board's centre line, every layer swapped, pad locals re-derived
   under the parser's convention), the pipeline runs on the part now on F -- the
   rotation transform above still applies after it -- and the copper is mirrored back
-  (`bga_fanout/flip_frame.py`). Measured before this on a board and its mirror, 18 of
-  51 escapes differed (gaps along a face assigned in the other order, one net on the
-  other layer with an extra via); after it, none. A part on the front skips it entirely.
+  (`bga_fanout/flip_frame.py`), so a board and its mirror get the same escapes. A part on the
+  front skips it entirely.
 - **Differential pair routing** - P/N pairs routed together on same layer
 - **Collision-free routing** - Automatic layer assignment to avoid conflicts
 - **Multi-layer support** - Distributes routes evenly across available layers
@@ -107,7 +110,7 @@ board written, as `route.py` refuses one.
 | `--plane-drop` | `auto` = drop a via for every excluded plane-net ball after the signal escape (#424); `off` disables. `KICAD_FANOUT_PLANE_DROP=0/1` overrides either | auto |
 | `--plane-net-layers` | The future plane plan, `NET:LAYER[,LAYER...]` per plane net (e.g. `GND:In1.Cu,In4.Cu P3.3V:In2.Cu`): a ball the declared pour will reach on its own layer gets no drop via (see [Plane-ball drops](#plane-ball-drops-424)) | none |
 | `--same-net-pad-clearance` | `> 0` forbids via-in-pad: under-pad escapes and plane drops run dog-bone, a ball with no legal off-pad site fails visibly, and the value is recorded in the sibling `.kicad_pro` for later steps (#581). `-1` allows via-in-pad | the project's record, else allowed |
-| `--grid-step` | Routing grid step (mm); escape stub ends are snapped to it (#149). Match the `--grid-step` you give `route.py` | 0.1 |
+| `--grid-step` | Routing grid step (mm); escape stubs end on it (#149). Match the `--grid-step` you give `route.py` | 0.1 |
 | `--layer-costs` | One cost per `--layers` entry, route.py semantics (#288): negative = no escape copper on that layer (e.g. a future plane layer), otherwise a weight in [1, 1000]; the channel engine fills cheaper layers first | none |
 | `--add-teardrops` | Add teardrop settings to all pads and vias in the output | False |
 
@@ -291,6 +294,13 @@ in-run plane finalize audits every promise after routing; see
 
 ## Escape methods
 
+Every engine lays its tracks at 0, 45 or 90 degrees. An escape goes on in its
+own line towards the grid point it ends on, and the hair between that line and
+the point is its last piece, turned 45 degrees; the hair between a ball's centre
+and the under-pad engine's search lattice is taken the same way, under the ball.
+(In the frame of the array: one turned by an angle that is no multiple of 45
+degrees has its escapes along its own rows.)
+
 `--escape-method` selects the fanout engine:
 
 - **`auto`** (default) - runs `channel` first and, if it drops any ball,
@@ -309,9 +319,12 @@ in-run plane finalize audits every promise after routing; see
   layer), jogging into a between-ball channel only to dodge a via. Near-edge
   balls escape via-less on the BGA's own layer, keeping the rim clear so the
   deeper balls can run underneath. Balls are routed deepest-first (inside-out).
+  Round a ball the search climbs in stairs of one lattice cell; they are laid as
+  one straight piece and one diagonal, as long and as clear.
 
 - **`dogbone`** - the under-pad engine with the escape via in the **diagonal
-  inter-ball gap** instead of in the pad (issue #128): ball → short 45° stub →
+  inter-ball gap** instead of in the pad (issue #128): ball → short 45° stub
+  (and a straight piece where the array's two pitches differ) →
   staggered gap via → inner-layer run starting at the via. This is the standard
   hand-layout escape pattern (the human ulx3s board is 100% dog-bone): the
   ball-grid positions stay free of barrels on the inner layers, opening the
@@ -333,8 +346,9 @@ in-run plane finalize audits every promise after routing; see
     (issue #182): each pair's P and N exit on the **same layer**, converged to
     the diff spacing and extended past the boundary, so `route_diff` picks them
     up. Edge pairs escape **via-free on the top layer** (broadside pairs straight
-    off the boundary; stacked pairs *END-ON*, the trail ball bulging through the
-    pad gap), which keeps the rim via-free so the **deeper stacked pairs escape
+    off the boundary; stacked pairs *END-ON*, the trail ball running through the
+    gap beside the lead and converging behind it), which keeps the rim via-free so
+    the **deeper stacked pairs escape
     END-ON on an inner layer** (via-in-pad, same layer for P/N) running underneath
     them. A pair that can't fit a coupled corridor falls back to single-ended
     (still connected, just not coupled). On `glasgow_revC` (BGA U30, 0.8 mm

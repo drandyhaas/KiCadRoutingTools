@@ -29,6 +29,7 @@ for _sib in ('py_placer', 'py_tools'):
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
 from keep_away_specs import split_keep_away_specs
+from routing_exceptions import RoutingCancelled
 # board_minima_from_live is NOT imported here (IPC): it is main's SWIG twin
 # of fix_kicad_drc_settings.scan_board_minima, and exists only to avoid
 # re-parsing the board inside a wx TIMER dispatch, where the allocation
@@ -36,7 +37,8 @@ from keep_away_specs import split_keep_away_specs
 # writes floors through the CLI's own fix_project_for_output, which scans
 # the minima itself when the caller passes none -- so #530's pad-override
 # cap arrives here without the twin, and there is no SWIG board to hold.
-from .gui_utils import StdoutRedirector
+from .gui_utils import (CANCELLING, StdoutRedirector, WorkerReports, apply_status,
+                        discard_run)
 
 
 def parse_diff_pairs_result(value):
@@ -434,6 +436,7 @@ class DifferentialTab(wx.Panel):
         self.get_ai_params = get_ai_params
         self._routing_thread = None
         self._cancel_requested = False
+        self._reports = WorkerReports(self)
         # Called when "Hide short routes" or a param affecting it changes, so the
         # main dialog can refresh the Basic tab's single-ended net list too.
         self.on_hide_short_changed = None
@@ -691,7 +694,7 @@ class DifferentialTab(wx.Panel):
         self.hide_short_check.SetToolTip(
             "Hide electrically-short pairs that the router defers to single-ended "
             "routing (coupling a sub-few-mm run gains nothing). They drop out of "
-            "the differential pair list here, and stay visible on the Basic tab "
+            "the differential pair list here, and stay visible on the Route tab "
             "(so they get routed single-ended) even when 'Hide differential' is on.")
         self.hide_short_check.Bind(wx.EVT_CHECKBOX, self._on_hide_short_changed)
         options_sizer.Add(self.hide_short_check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
@@ -872,14 +875,14 @@ class DifferentialTab(wx.Panel):
         if self._routing_thread and self._routing_thread.is_alive():
             # Routing is running - cancel it
             self.request_cancel()
-        else:
+        elif self.route_btn.IsEnabled():
             # Not routing - close the parent modal dialog
             self.GetTopLevelParent().EndModal(wx.ID_CANCEL)
 
     def request_cancel(self):
         """Request cancellation of the current routing operation."""
         self._cancel_requested = True
-        self.status_text.SetLabel("Cancelling...")
+        self.status_text.SetLabel(CANCELLING)
 
     def _on_route(self, event):
         """Handle route button click."""
@@ -914,7 +917,7 @@ class DifferentialTab(wx.Panel):
         self._move_copper_text = routing_config.get('move_copper_text', True)
         if not routing_config.get('layers'):
             wx.MessageBox(
-                "Please select at least one layer on the Basic tab.",
+                "Please select at least one layer on the Route tab.",
                 "No Layers Selected",
                 wx.OK | wx.ICON_WARNING
             )
@@ -963,8 +966,9 @@ class DifferentialTab(wx.Panel):
         self.cancel_btn.SetLabel("Cancel")
         self._cancel_requested = False
 
+        self._reports = WorkerReports(self)
         self.status_text.SetLabel(f"Routing {len(selected_pair_info)} differential pair(s)...")
-        self.progress_bar.Pulse()
+        self.progress_bar.SetValue(0)
         wx.Yield()
 
         # Run routing in a thread
@@ -981,21 +985,6 @@ class DifferentialTab(wx.Panel):
 
         # Poll for completion
         self._poll_routing()
-
-    def _update_progress(self, current, total, step_name):
-        """Update progress bar and status."""
-        if total > 0:
-            # Range first, then a clamped value (#1751): wx asserts on a
-            # position past the range.
-            from .gui_utils import progress_view
-            pct, text = progress_view(current, total, step_name)
-            self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(pct)
-            self.status_text.SetLabel(text)
-        else:
-            # Setup phase - no count, just show the step name
-            self.progress_bar.Pulse()
-            self.status_text.SetLabel(step_name)
 
     def _run_diff_routing(self, config, net_names):
         """Run differential pair routing in a background thread."""
@@ -1018,15 +1007,6 @@ class DifferentialTab(wx.Panel):
 
         try:
             from route_diff import batch_route_diff_pairs
-
-            # Run differential pair routing with return_results=True
-            def check_cancel():
-                return self._cancel_requested
-
-            def on_progress(current, total, pair_name=""):
-                wx.CallAfter(self._update_progress, current, total, pair_name)
-                # Brief sleep releases GIL, allowing main thread to process CallAfter events
-                time.sleep(0.01)
 
             # #439: build net_clearances from the live board so obstacles from
             # nets in wider classes are priced at their own clearance (KiCad's
@@ -1157,10 +1137,6 @@ class DifferentialTab(wx.Panel):
                 direction_preference_cost=config.get(
                     'direction_preference_cost', defaults.DIRECTION_PREFERENCE_COST),
                 max_rip_up_count=config.get('max_ripup', defaults.MAX_RIPUP),
-                bus_enabled=config.get('bus_enabled', False),
-                bus_detection_radius=config.get('bus_detection_radius',
-                                                defaults.BUS_DETECTION_RADIUS),
-                bus_min_nets=config.get('bus_min_nets', defaults.BUS_MIN_NETS),
                 stub_proximity_radius=config.get('stub_proximity_radius', 2.0),
                 stub_proximity_cost=config.get('stub_proximity_cost', 0.2),
                 via_proximity_cost=config.get('via_proximity_cost', 10.0),
@@ -1214,8 +1190,8 @@ class DifferentialTab(wx.Panel):
                 return_results=True,
                 pcb_data=self.pcb_data,
                 net_clearances=net_clearances,
-                cancel_check=check_cancel,
-                progress_callback=on_progress,
+                cancel_check=self._reports.cancelled,
+                progress_callback=self._reports.progress,
             )
             # #857: the Design rules line route_diff.py's main prints (the
             # exit code is the CLI's alone).
@@ -1231,6 +1207,9 @@ class DifferentialTab(wx.Panel):
                 'config': config,
             }
 
+        except RoutingCancelled:
+            self._routing_result = None
+
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -1244,12 +1223,7 @@ class DifferentialTab(wx.Panel):
     def _poll_routing(self):
         """Poll for routing completion."""
         if self._routing_thread and self._routing_thread.is_alive():
-            # Check if cancel was requested
-            if self._cancel_requested:
-                self.status_text.SetLabel("Cancelling... (waiting for current operation)")
-            else:
-                from .gui_utils import tick_stage_clock
-                tick_stage_clock(self, self.status_text)
+            self._reports.show()
             # Still running, poll again
             wx.CallLater(100, self._poll_routing)
         else:
@@ -1262,7 +1236,9 @@ class DifferentialTab(wx.Panel):
         # the results are applied -- it is the plan executor's busy signal,
         # and the completion MessageBox pumps events, so enabling it up
         # front let the executor start the NEXT step mid-apply (Andy's
-        # 'tracks don't all appear, rerun fixes it').
+        # 'tracks don't all appear, rerun fixes it'). The run is over: it can no
+        # longer be cancelled, and the dialog not yet be closed.
+        self.cancel_btn.Disable()
         try:
             # Tee the apply phase's prints into the log tab: the worker's
             # redirect was restored before this main-thread handler runs.
@@ -1274,13 +1250,14 @@ class DifferentialTab(wx.Panel):
             app_nap.release(self)
             self.route_btn.Enable()
             self.cancel_btn.SetLabel("Close")
+            self.cancel_btn.Enable()
 
     def _on_routing_complete_body(self):
-        self.progress_bar.SetValue(0)
-
         # Check if cancelled
         if self._cancel_requested:
             self._cancel_requested = False
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
             self.status_text.SetLabel("Cancelled")
             return
 
@@ -1290,6 +1267,8 @@ class DifferentialTab(wx.Panel):
             return
 
         if 'error' in result:
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
             self.status_text.SetLabel(f"Routing failed: {result['error']}")
             wx.MessageBox(
                 f"Differential pair routing failed:\n\n{result['error']}",
@@ -1311,6 +1290,7 @@ class DifferentialTab(wx.Panel):
         mark_plan_step_produced(self)
 
         self.status_text.SetLabel(f"Complete: {successful} routed, {failed} failed in {wall_time:.1f}s")
+        self.progress_bar.SetValue(100)
 
         single_ended_pairs = results_data.get('single_ended_diff_pairs', [])
         skipped_bad_fanout = results_data.get('skipped_bad_fanout', [])
@@ -1405,18 +1385,8 @@ class DifferentialTab(wx.Panel):
         self.pair_panel.refresh()
 
     def _apply_status(self, message):
-        """Status update for the apply phase, which runs ON the UI thread.
-
-        _update_progress is marshalled from the engine thread via CallAfter, so
-        the main loop paints it; the apply BLOCKS that loop, so a bare SetLabel
-        would leave the last routing message frozen on screen for the whole
-        apply. Same pattern as the route/planes/fanout tabs; see
-        gui_utils.ui_thread_status for why the repaint is deliberately narrow
-        (no Gauge.Pulse) inside an action plugin.
-        """
-        from .gui_utils import ui_thread_status
-        ui_thread_status(getattr(self, 'status_text', None),
-                         getattr(self, 'progress_bar', None), message)
+        """The apply phase runs on the UI thread: gui_utils.apply_status."""
+        apply_status(self, message)
 
     def _apply_results_to_board(self, results_data):
         """Apply differential-pair routing results via the IPC adapter.

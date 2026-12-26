@@ -30,6 +30,9 @@ on that net's own track (or, in check 3, nothing); the reconnect of a ripped net
    counts, so without the kept path dropping the maps the next tap read a map with a via site open on the new track.
 6. An undone transaction's copper does not ship, so the smallest clearance it used (the output's DRC floor) and its
    narrowings (fab_tiers' disclosure) go back with it.
+7. A net that one tap ripped and that is still a pad short is ripped for the next pad's tap too: that tap is a
+   transaction with it as well. Before: the net was on the list of ripped nets already, so the second tap counted no
+   victim, was kept unasked, and the net was left with none of its tracks.
 """
 import contextlib
 import io
@@ -251,11 +254,81 @@ def main():
     check('6. an undone transaction lowers no clearance floor and names no narrowing',
           laid != before and marks() == before, f'before {before}, laid {laid}, undone {marks()}')
 
+    # 7. the same net ripped for a second pad
+    first, now, routes = ripped_twice(tmp)
+    if len(routes) < 2:
+        print(f"\nBROKEN TEST: the second pad's tap never ripped the net again ({routes})")
+        return 2
+    check('7. a net ripped again for the next pad, and not joined round that tap, keeps what it had', now == first,
+          f'{len(first)} track(s) after the first tap, {len(now)} after the second')
+
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks hold' + (': FAIL ' + '; '.join(BAD) if BAD else ''))
     return 1 if BAD else 0
 
 
 NEW_TRACK_CELL = (8.0, 13.5)     # on the route the reconnect lays for A round the tap
+
+
+def ripped_twice(tmp):
+    """A comes with its fourth pad open. X's tap rips it and the reconnect joins the other three round the tap; X2's
+    tap rips it again, and with that tap's via on the board no way is found for A. -> A's tracks after the first tap,
+    at the end, and the reconnects run."""
+    import repair_planes as rdp
+    import route
+    from kicad_parser import Segment, parse_kicad_pcb
+    path = os.path.join(tmp, 'twice.kicad_pcb')
+    write_board(path,
+                [('X', 10.0, 10.0, 'G', 'F.Cu', 0.5, 0.5), ('X2', 16.0, 6.0, 'G', 'F.Cu', 0.5, 0.5),
+                 ('Y', 4.0, 4.0, 'G', 'th', 1.0, 1.0), ('A4', 17.0, 16.0, 'A', 'F.Cu', 0.5, 0.5),
+                 ('A1', 6.0, 12.0, 'A', 'F.Cu', 0.5, 0.5), ('A2', 10.0, 12.0, 'A', 'F.Cu', 0.5, 0.5),
+                 ('A3', 14.0, 12.0, 'A', 'F.Cu', 0.5, 0.5)],
+                [('G', 'In1.Cu', FULL)],
+                [(6.0, 12.0, 10.0, 12.0, 'A', 'F.Cu'), (10.0, 12.0, 14.0, 12.0, 'A', 'F.Cu')])
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(path)
+    a = {n.name: i for i, n in pcb.nets.items()}['A']
+    routes, first = [], []
+
+    def no_tap(*_a, **_k):
+        return SimpleNamespace(success=False, segments=[], via=None, clearance_used=None, blocked_cells=[],
+                               params_label=None, reused_via_pos=None)
+
+    def rip_tap(pad, pad_layer, net_id, pcb_data, tap_config, config, max_search_radius, via_size, via_drill,
+                max_rip_nets, protected, first_failure, ripped_net_ids, verbose, write_lists=None, **_k):
+        if a in protected:
+            return None
+        rdp._rip_net_from_pcb(pcb_data, a)
+        for lst in write_lists or ():
+            lst[:] = [d for d in lst if d.get('net_id') != a]
+        if a not in ripped_net_ids:
+            ripped_net_ids.append(a)
+        x, y = TAP_VIA if pad.component_ref == 'X' else (16.0, 12.0)
+        return SimpleNamespace(
+            success=True, clearance_used=None, blocked_cells=[], params_label=None, reused_via_pos=None, segments=[],
+            via={'x': x, 'y': y, 'size': 0.5, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu'], 'net_id': net_id})
+
+    def sub_route(_input, _output, net_names, **k):
+        routes.append(list(net_names))
+        if list(net_names) != ['A'] or any((v.x, v.y) == (16.0, 12.0) for v in k['pcb_data'].vias):
+            return 0, 1, 0.0, {'results': []}
+        way = [(6.0, 12.0), (6.0, 13.5), (10.0, 13.5), (10.0, 12.0), (14.0, 12.0)]
+        laid = [Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1], width=0.15, layer='F.Cu', net_id=a)
+                for p, q in zip(way, way[1:])]
+        k['pcb_data'].segments.extend(laid)
+        first[:] = shape(laid)
+        return 0, 1, 0.0, {'results': [{'net_id': a, 'new_segments': laid, 'new_vias': []}]}
+
+    keep = (rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route)
+    rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route = no_tap, rip_tap, sub_route
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            rdp.repair_planes(path, '', ['G'], ['In1.Cu'], track_width=0.15, clearance=0.15,
+                              zone_clearance=0.15, grid_step=0.1, via_size=0.5, via_drill=0.3,
+                              routing_layers=list(LAYERS), pcb_data=pcb, return_results=True, dry_run=True,
+                              rip_blocker_nets=True)
+    finally:
+        rdp.tap_pad_with_escalation, rdp._tap_pad_with_ripup, route.batch_route = keep
+    return first, shape(s for s in pcb.segments if s.net_id == a), routes
 
 
 def next_pad_map(tmp):

@@ -6,12 +6,15 @@ the pads tying /Connectors/ETH_PORT4 and ETH_PORT5 to the bridge coincide, and
 overlaps NT3/NT4 rotated 180 degrees against each other, so ETH_PORT7 and
 ETH_PORT8 each sit on the other tie's bridge pad. KiCad 10 grades seven
 `shorting_items` on the UNROUTED board. No copper can reach those pads without
-joining the other net, so five nets came back open from every route step,
-one more line in the unrouted count. This pins:
+joining the other net, so nets came back open from every route step, one more
+line in the unrouted count. Another part's PAD of a net that ties join to ours
+is no such case: a track leaves across that one pad (PCBData.overlaid_pads), and
+the bridge net whose tie pads lie on the other ties' pads and on nothing else
+routes. This pins:
 
-  1. check_pads.pads_shorted_as_drawn names every pad shorted as drawn, by
-     another net's pad and by another part's copper, for exactly the nets
-     involved -- not the bridge net whose two tie pads coincide on ONE net;
+  1. check_pads.pads_shorted_as_drawn names every pad shorted as drawn by
+     another part's copper, or by a pad of its own part, for exactly the nets
+     involved -- not the bridge nets;
   2. the board with the ties posed as intended (NT2 turned about the shared
      bridge pad, NT3 moved one pitch along its axis) has none;
   3. route.py names the open nets under `unroutable_as_designed` in
@@ -49,7 +52,7 @@ def check(label, ok, detail=''):
 NETS = {1: '/Connectors/ETH_PORT4', 2: '/Connectors/ETH_PORT5',
         3: '/Connectors/ETH_PORT7', 4: '/Connectors/ETH_PORT8',
         5: 'Net-(D1-Pad3)', 6: 'Net-(D1-Pad4)'}
-SHORTED = sorted(NETS[n] for n in (1, 2, 3, 4, 5))
+SHORTED = sorted(NETS[n] for n in (1, 2, 3, 4))
 
 
 def tie(ref, x, y, rot, net1, net2):
@@ -123,20 +126,25 @@ with tempfile.TemporaryDirectory() as d:
     drawn = board(os.path.join(d, 'drawn.kicad_pcb'), corrected=False)
     fixed = board(os.path.join(d, 'fixed.kicad_pcb'), corrected=True)
 
-    print("1. as drawn: every shorted pad, by pad and by copper")
+    print("1. as drawn: every shorted pad, by another part's copper")
     rows = measure(drawn)
     got = {(r['net'], r['pad'], r['by'], r['foreign']) for r in rows}
-    want = {(NETS[1], 'NT1.1', 'pad', 'NT2.1'), (NETS[2], 'NT2.1', 'pad', 'NT1.1'),
-            (NETS[3], 'NT3.1', 'pad', 'NT4.2'), (NETS[4], 'NT4.1', 'pad', 'NT3.2'),
-            (NETS[5], 'NT3.2', 'pad', 'NT4.1'), (NETS[5], 'NT4.2', 'pad', 'NT3.1'),
-            (NETS[1], 'NT1.1', 'footprint copper', 'NT2'),
+    want = {(NETS[1], 'NT1.1', 'footprint copper', 'NT2'),
             (NETS[2], 'NT2.1', 'footprint copper', 'NT1'),
             (NETS[3], 'NT3.1', 'footprint copper', 'NT4'),
             (NETS[4], 'NT4.1', 'footprint copper', 'NT3')}
-    check("KiCad's seven shorting_items, one row per shorted pad, no others",
+    check("one row per pad another tie's copper covers, no others",
           got == want, sorted(got ^ want))
-    check("the bridge net whose two tie pads coincide on ONE net is not named",
-          NETS[6] not in {r['net'] for r in rows})
+    check("the bridge nets, whose pads lie on pads alone, are not named",
+          not {NETS[5], NETS[6]} & {r['net'] for r in rows})
+    one = os.path.join(d, 'one_part.kicad_pcb')
+    with open(drawn, encoding='utf-8') as f:
+        txt = f.read().replace(f'(pad "3" smd rect (at 0 -2) (size 0.8 0.8)', '(pad "3" smd rect (at 0 1.4) (size 0.8 0.8)')
+    with open(one, 'w', encoding='utf-8') as f:
+        f.write(txt)
+    check("two pads of ONE part on each other are",
+          {(r['net'], r['pad'], r['by'], r['foreign']) for r in measure(one)} - want
+          == {(NETS[5], 'D1.3', 'pad', 'D1.4'), (NETS[6], 'D1.4', 'pad', 'D1.3')})
 
     print("2. posed as intended: nothing shorted")
     check("no row on the corrected board", measure(fixed) == [], measure(fixed))
@@ -145,8 +153,11 @@ with tempfile.TemporaryDirectory() as d:
     doc, out = route(drawn, os.path.join(d, 'drawn_out.kicad_pcb'),
                      os.path.join(d, 'drawn.json'))
     named = sorted({r['net'] for r in doc.get('unroutable_as_designed') or []})
-    check("JSON_SUMMARY unroutable_as_designed names the five open nets",
+    check("JSON_SUMMARY unroutable_as_designed names the four open nets",
           named == SHORTED, named)
+    left = set(doc.get('failed_single') or []) | set(doc.get('open_single') or []) | {
+        m['net_name'] for m in doc.get('failed_multipoint') or []}
+    check("...and they are all that is open: the bridge nets route", left == set(SHORTED), left)
     check("...and the console says it",
           'Unroutable as designed' in out and NETS[1] in out.split(
               'Unroutable as designed', 1)[-1])

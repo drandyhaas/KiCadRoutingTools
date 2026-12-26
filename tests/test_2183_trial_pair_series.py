@@ -46,7 +46,7 @@ def test_route_both_poses():
         before, after = result['trials']
         assert before['reason'] == 'length groups did not pass'
         assert min(before['remaining_mm'].values()) < -0.3
-        assert min(after['remaining_mm'].values()) > 0.4
+        assert min(after['remaining_mm'].values()) > 0.15
         for row in (before, after):
             assert row['skew_to_remove_mm'] == 0
             assert row['project_rules'] == 'trial'

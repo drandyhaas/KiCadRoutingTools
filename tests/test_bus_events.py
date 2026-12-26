@@ -8,7 +8,7 @@
    emptied, and stays the file inside;
 3. a process routing one bus (for_bus) has its events carry that bus and its source as the group; an event naming
    no bus (bus=None) keeps the group; one that names a group and a bus carries those; phase "capture" under
-   ENDS_ONLY, for a bus's events only;
+   ENDS_CAPTURE, for a bus's events only;
 4. line-atomic: eight processes writing 200 events each at once leave 1600 whole lines, every one JSON;
 5. read(): whole lines only -- a line still being written is left for the next read, which resumes at the offset;
 6. a write that cannot be made (the file's folder gone) is dropped, never raised;
@@ -16,7 +16,11 @@
    not yet found said so, the first plan at once, a better one at once past a fifth of a second, the same numbers
    again held back, the
    solve's own reader given every line; for_group: a group process's events that name no bus carry its group;
-   watch_solve turns the solver's progress lines on only where events are written.
+   watch_solve turns the solver's progress lines on only where events are written;
+8. what a process is at (doing): said once however often it is asked, the loops of the engine functions it calls counted
+   beside it, a stage's own words at once; nothing without BUS_EVENTS, nor from a copy that was hushed; a py_router tool
+   run as a child under BUS_EVENTS writes its engine's progress there (progress_stages.line_callback); a search that is
+   still at what it said last repeats it with its seconds.
 """
 import json
 import os
@@ -45,7 +49,7 @@ def lines(path):
 
 def main():
     td = tempfile.mkdtemp(prefix='bus_events_')
-    env0 = {k: v for k, v in os.environ.items() if k not in (bus_events.ENV, bus_events.BUS, 'ENDS_ONLY')}
+    env0 = {k: v for k, v in os.environ.items() if k not in (bus_events.ENV, bus_events.BUS, 'ENDS_CAPTURE')}
 
     print('1. no BUS_EVENTS: nothing written')
     with awx_settings.given(env0):
@@ -82,7 +86,7 @@ def main():
         bus_events.emit('fanout', 'start', round=1)
         bus_events.emit('coupled', 'search', bus=None, round=1)
         bus_events.emit('capture', 'end', group='U9', bus='U9:J2')
-    with awx_settings.given({**env0, bus_events.ENV: path, **bus_events.for_bus('U1', 'U2'), 'ENDS_ONLY': '1'}):
+    with awx_settings.given({**env0, bus_events.ENV: path, **bus_events.for_bus('U1', 'U2'), 'ENDS_CAPTURE': td}):
         bus_events.emit('solve', 'end', status='OPTIMAL')
         bus_events.emit('ends', 'solve', group='U1', bus=None)
     a, b, c, d, e = lines(path)
@@ -170,6 +174,46 @@ def main():
         sv = bus_events.watch_solve(_Solver(), 'solve', 'x')
     ok('...with it: its progress lines on, to the reader, not to stdout',
        callable(sv.log_callback) and sv.parameters.log_search_progress and not sv.parameters.log_to_stdout)
+
+    print('8. what a process is at')
+    path, engine = os.path.join(td, 'doing.jsonl'), 'from progress_stages import line_callback, loops\n'
+    said = lambda: [e.get('said') for e in lines(path)] if os.path.exists(path) else []          # noqa: E731
+    with awx_settings.given(env0):
+        bus_events.doing('grading the board')
+        ok('without BUS_EVENTS nothing follows the process', bus_events.progress_stages.follow(None) is None)
+    with awx_settings.given({**env0, bus_events.ENV: path}):
+        for _ in range(3):
+            bus_events.doing('waiting for the others')
+        ok('said once', said() == ['waiting for the others'], said())
+        bus_events.doing('which balls are walled in')
+        for _ball in bus_events.ticking(range(4)):
+            _t.sleep(0.4)
+        bus_events.doing('the balls on a pour')
+        got = said()
+        ok('the loop counts beside it, and the next words come at once',
+           got[1] == 'which balls are walled in' and got[2].startswith('which balls are walled in (') and got[2].endswith('/4)')
+           and len(got) <= 5 and got[-1] == 'the balls on a pour', got)
+        bus_events.hush()
+        for _ball in bus_events.ticking(range(2)):
+            _t.sleep(0.2)
+        ok('hushed: nothing more', said() == got, said())
+        ok('every event is a progress one', {e['kind'] for e in lines(path)} == {'progress'})
+        tell = bus_events.search_progress('ends', 'order 1', every=0.05)
+        tell()
+        tell('looking for places', 7, 9)
+        _t.sleep(0.1)
+        tell()
+        _t.sleep(0.1)
+        tell(None, 5)
+        ok('a search still at it says so again, with what is left', [(e.get('doing'), e.get('left'), e.get('of')) for e in
+           lines(path)[len(got):]] == [('looking for places', n_, 9) for n_ in (7, 7, 5)], lines(path)[len(got):])
+    n = len(lines(path))
+    env = dict(env0, **bus_events.for_bus('U1', 'U2'), BUS_EVENTS=path, PYTHONPATH=os.path.join(ROOT, 'py_router'))
+    subprocess.run([sys.executable, '-c', engine + "cb = loops(line_callback())\ncb(0, 0, 'Reading...')\ncb(1, 8, 'a net')"],
+                   env=env, check=True)
+    ok('a tool the step runs: its engine\'s words, in the bus\'s name',
+       [(e['said'], e['bus'], e['group']) for e in lines(path)[n:]] == [('Reading...', 'U1:U2', 'U1'), ('a net (1/8)', 'U1:U2', 'U1')],
+       lines(path)[n:])
 
     print('\nFAILED: ' + ', '.join(failures) if failures else '\nALL OK')
     return 1 if failures else 0

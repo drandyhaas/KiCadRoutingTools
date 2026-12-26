@@ -50,7 +50,7 @@ def main():
         elif script == 'whole_solve.py':
             json.dump({'lanes': {}}, open(args[0], 'w'))
             solves.append(os.path.basename(args[0]))
-        elif script == 'whole_feedback.py':
+        elif script == 'ends_findings.py':
             rc = 1                                   # (the ends not crowded)
         if log_path is not None:
             with open(log_path, 'w') as f:
@@ -65,7 +65,7 @@ def main():
             first = os.path.join(td, 'solve.json')
             json.dump({'lanes': {}}, open(first, 'w'))
             loopd, logp = os.path.join(td, 'loop'), os.path.join(td, 'loop.log')
-            env = dict(os.environ, BENCH=os.path.join(td, 'bench.kicad_pcb'))    # (no sidecar: no ends feedback)
+            env = dict(os.environ, BENCH=os.path.join(td, 'bench.kicad_pcb'))    # (no sidecar: no ends read)
             with open(logp, 'w') as lf:
                 rc = wr.loop(first, loopd, ROUNDS, env, wr.Log(lf))
             log = open(logp).read()

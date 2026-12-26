@@ -8,7 +8,8 @@ Use this index to find instructions for the current checkout. Start with the
 | Task | Start here |
 |---|---|
 | Install or use the KiCad plugin | [Plugin installation](../README.md#installation) |
-| Route a board from the command line | [CLI workflow](../README.md#command-line-interface), then [Configuration](configuration.md) |
+| Route a whole board with one command | [The autorouter](utilities.md#deterministic-plan-router-autoroutepy) |
+| Route a board step by step from the command line | [CLI workflow](../README.md#command-line-interface), then [Configuration](configuration.md) |
 | Route with an AI plan or replay a saved plan | [Claude skills and plans](claude-skills.md) |
 | Place parts by function | [Placement guide](../py_placer/placement/README.md) |
 | Declare connector positions and mechanical facts | [Design brief](design-brief.md) |
@@ -26,6 +27,7 @@ Use this index to find instructions for the current checkout. Start with the
 |---|---|
 | CLI options and defaults | [Configuration](configuration.md) |
 | User-layer guide paths | [Guide corridors](configuration.md#guide-corridor-options-preferred-route) |
+| How all nets of a run are planned together, with an example | [All nets planned together](planning-together.md) |
 | Engine structure and data flow | [Routing architecture](routing-architecture.md) |
 | Differential pairs | [Differential pairs](differential-pairs.md) |
 | Bus routing | [Bus routing](bus-routing.md) |
@@ -34,7 +36,7 @@ Use this index to find instructions for the current checkout. Start with the
 | Length and delay | [Length matching](length-matching.md) |
 | Power traces and planes | [Power nets](power-nets.md), [Plane routing](route-plane.md) |
 | Package escape routing | [BGA fanout](../py_router/bga_fanout/README.md), [QFN fanout](../py_router/qfn_fanout/README.md) |
-| Standalone bus solver | [AWX](../awx/README.md) |
+| How the bus step works inside | [awx](../awx/README.md) |
 
 The [Python API overview](python-api.md) links to the parser, writer, geometry,
 routing configuration, net analysis, and impedance references.
@@ -74,14 +76,18 @@ Run these checks from the repository root with the CLI dependencies and native
 router installed:
 
 ```bash
-python3 -X utf8 tests/test_doc_constants.py
-python3 -X utf8 tests/test_doc_flag_liveness.py
+python3 -X utf8 tests/release/check_docs.py
 python3 -X utf8 tests/test_431_skill_commands.py
 python3 -X utf8 tests/run_doc_examples.py
 ```
 
-These checks cover selected skill instructions, quoted constants, CLI arguments,
-configuration fields, and complete API examples. The example runner skips
-signature listings and incomplete fragments. A passing run does not verify all
-prose, every Markdown link, or live KiCad GUI behavior. Compare changed claims
-with the relevant source and run the feature's own checks when behavior changes.
+`check_docs.py` (under a minute; a step before every
+[release](release-pipeline.md#3-the-documentation-says-what-the-programs-do)) reads every
+Markdown file but the historical ones. It looks up in the code each option, default, file, environment variable and
+function they name, follows each link, and names every option and tool that no page
+mentions. It runs `test_doc_flag_liveness.py` and `test_doc_constants.py` as well. The
+second test checks the commands of the skills, the third the examples and field tables of
+the API pages, except for signature listings and incomplete fragments.
+
+None of them can tell whether a sentence is true, nor what the plugin does. Compare changed
+claims with the source, and run the feature's own checks when behavior changes.

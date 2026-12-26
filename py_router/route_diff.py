@@ -50,6 +50,7 @@ from schematic_updater import apply_swaps_to_schematics
 
 # Import from refactored modules
 from routing_config import GridRouteConfig, GridCoord, DiffPairNet
+import retired_flags
 import routing_defaults as defaults
 from keep_away import keep_away_entries   # #1146
 from routing_utils import pos_key
@@ -100,6 +101,7 @@ from diff_pair_loop import route_diff_pairs
 from reroute_loop import run_reroute_loop
 from length_matching import run_intra_pair_matching
 from net_ordering import order_nets_mps, order_nets_inside_out, separate_nets_by_type
+from progress_stages import a_run, upto
 from routing_common import (
     setup_bga_exclusion_zones, resolve_net_ids, filter_already_routed,
     run_length_matching, sync_pcb_data_segments, get_common_config_kwargs,
@@ -649,6 +651,7 @@ def _retry_members(pcb_data, net_names):
     return set(net_names) | {name for p in pairs.values() for name in (p.p_net_name, p.n_net_name)}
 
 
+@a_run
 def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #1676: no explicit via was asked for (the CLI's omitted
@@ -684,9 +687,6 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 heuristic_weight: float = defaults.HEURISTIC_WEIGHT,
                 turn_cost: int = defaults.TURN_COST,
                 direction_preference_cost: int = defaults.DIRECTION_PREFERENCE_COST,
-                bus_enabled: bool = False,
-                bus_detection_radius: float = defaults.BUS_DETECTION_RADIUS,
-                bus_min_nets: int = defaults.BUS_MIN_NETS,
                 keepout_enabled: bool = False,
                 keepout_layer: str = defaults.KEEPOUT_LAYER,
                 proximity_heuristic_factor: float = defaults.PROXIMITY_HEURISTIC_FACTOR,
@@ -1551,8 +1551,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         layers=layers, max_iterations=max_iterations,
         max_probe_iterations=max_probe_iterations, heuristic_weight=heuristic_weight,
         turn_cost=turn_cost, direction_preference_cost=direction_preference_cost,
-        bus_enabled=bus_enabled, bus_detection_radius=bus_detection_radius,
-        bus_min_nets=bus_min_nets, proximity_heuristic_factor=proximity_heuristic_factor,
+        proximity_heuristic_factor=proximity_heuristic_factor,
         keepout_enabled=keepout_enabled, keepout_layer=keepout_layer,
         bga_exclusion_zones=bga_exclusion_zones,
         stub_proximity_radius=stub_proximity_radius, stub_proximity_cost=stub_proximity_cost,
@@ -2026,6 +2025,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # pad wall, while the inner layers right there were empty).
         from diff_pair_routing import centreline_extra_clearance as _cec1729p
         _swap_probe_clearance = _cec1729p(config)
+        upto(progress_callback, 0.12)
         if progress_callback:
             progress_callback(0, 0, "Building layer-swap probe obstacle map...")
         swap_probe_obstacles = build_base_obstacle_map(
@@ -2227,10 +2227,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if progress_callback:
         progress_callback(0, 0, "Building diff-pair obstacle map...")
     dp_base_start = time.time()
-    diff_pair_base_obstacles = build_base_obstacle_map(pcb_data, config, all_net_ids_to_route,
-                                                       diff_pair_extra_clearance,
-                                                       net_clearances=net_clearances,
-                                                       progress_callback=progress_callback)
+    # (The lift records on the board stay those of `base_obstacles`, here and
+    # for each centreline map below: a single net of this step -- a member that
+    # did not couple, a casualty -- is routed on that map, and the rows of one
+    # stamped wider would take other copper's cells off it.)
+    from routing_context import _run_lift_records_kept
+    with _run_lift_records_kept(pcb_data):
+        diff_pair_base_obstacles = build_base_obstacle_map(
+            pcb_data, config, all_net_ids_to_route, diff_pair_extra_clearance,
+            net_clearances=net_clearances, progress_callback=progress_callback)
     dp_base_elapsed = time.time() - dp_base_start
     print(f"Diff pair obstacle map built in {dp_base_elapsed:.2f}s")
     if debug_memory:
@@ -2293,10 +2298,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                         progress_callback(
                             0, 0, f"Building diff-pair obstacle map "
                                   f"(width {geom[0]} / gap {geom[1]})...")
-                    diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
-                        pcb_data, replace(config, track_width=geom[0], diff_pair_gap=geom[1]),
-                        all_net_ids_to_route, _ec, net_clearances=net_clearances,
-                        progress_callback=progress_callback)
+                    with _run_lift_records_kept(pcb_data):
+                        diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
+                            pcb_data, replace(config, track_width=geom[0], diff_pair_gap=geom[1]),
+                            all_net_ids_to_route, _ec, net_clearances=net_clearances,
+                            progress_callback=progress_callback)
             if len(set(pair_diff_geom.values())) > 1:
                 print(f"  #435: {len(diff_pair_base_obstacles_by_geom)} distinct diff-pair "
                       f"geometries across {len(pair_diff_geom)} pair(s).")
@@ -2362,9 +2368,10 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             """#1742: the base centreline map of a pair narrowed to fit, built
             as its geometry's map is -- stamped at the narrowed widths, with
             the same connector regions blocked."""
-            dp_map = build_base_obstacle_map(
-                pcb_data, narrow_config, all_net_ids_to_route,
-                _cec1729(narrow_config), net_clearances=net_clearances)
+            with _run_lift_records_kept(pcb_data):
+                dp_map = build_base_obstacle_map(
+                    pcb_data, narrow_config, all_net_ids_to_route,
+                    _cec1729(narrow_config), net_clearances=net_clearances)
             _block_connector_regions(only_geom=geom, dp_map=dp_map)
             return dp_map
 
@@ -2542,6 +2549,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     route_index = 0
 
     # Route differential pairs
+    upto(progress_callback, 0.82, 1)
     dp_successful, dp_failed, dp_time, dp_iterations, route_index = route_diff_pairs(
         state, diff_pair_ids_to_route
     )
@@ -2595,6 +2603,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         total_time += rb_t
         total_iterations += rb_i
 
+    upto(progress_callback, 0.87)
     # Run reroute loop for nets that were ripped during diff pair routing
     rq_successful, rq_failed, rq_time, rq_iterations, route_index = run_reroute_loop(
         state, route_index_start=route_index,
@@ -2636,6 +2645,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # move it back to the success column.
         successful += _recovered
         failed = max(0, failed - _recovered)
+
+    # ----- A pair that keeps another net from its only way ------------------
+    # ...is taken up again, and its two nets go to the fallback below: a net it
+    # shuts in ships open.
+    from diff_pair_loop import give_way
+    upto(progress_callback, 0.93)
+    if progress_callback:
+        progress_callback(0, 0, "Pairs without a coupled way, and the nets they shut in...")
+    successful -= give_way(state, diff_pair_ids_to_route)
 
     # ----- Single-ended member fallback (Class 2: BOTH members) -------------
     # Pairs with NO coupled result (deferred to "the single-ended follow-up",
@@ -2882,6 +2900,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     _ac_matched_ids = ({nid for _xn in ac_xnets
                         for nid in (_xn.p_net_ids + _xn.n_net_ids)}
                        if config.ac_couple_match else set())
+    upto(progress_callback, 0.98)
     _dp_cleanup = run_post_route_cleanup(
         results, pcb_data, dp_scope, config,
         label='Diff-pair ', snap=False, phantom=False, neck=False,
@@ -3217,6 +3236,16 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         print(f"  {YELLOW}Hybrid escape: {len(_hyb)} pair(s) routed as a coupled middle "
               f"+ point-to-point terminal legs (terminals NOT coupled): "
               f"{', '.join(_hyb)} — JSON_SUMMARY.pair_reports[].coupled_terminals{RESET}")
+    # Nets still to be routed that a pair of this run cut apart for good, no
+    # other way left to the pair (ways_on.leave_ways_on): no later step joins
+    # them, whatever it takes up.
+    from ways_on import nets_cut_apart
+    cut_apart = nets_cut_apart(state)
+    if cut_apart:
+        print(f"  {RED}Cut apart:     {len(cut_apart)} net(s) still to be routed that no later "
+              f"step can join, past a pair with no better way: "
+              + '; '.join(f"{n} by {c['by']} ({c['why']})" for n, c in sorted(cut_apart.items()))
+              + f" — JSON_SUMMARY.nets_cut_apart{RESET}")
     # Companion GND return vias the shipped routes could not place (no site
     # clears the pair's own copper, or a drill rule) -- each was named when
     # it was dropped; the total is here and in JSON_SUMMARY.
@@ -3277,6 +3306,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # coupled count (which by design still includes a partial pair whose
         # trunk is coupled and whose peeled terminals close later).
         'member_incomplete_pairs': _member_incomplete,
+        # {net: {'by', 'why'}}: nets no later step can join, cut apart by a
+        # pair of this run that had no better way (ways_on)
+        'nets_cut_apart': cut_apart,
         # #1303: routed, but the shipped copper is not coupled (pair_reports[]
         # outcome 'uncoupled', its `copper` record says what does ship).
         'uncoupled_diff_pairs': sorted(uncoupled_diff_pairs),
@@ -3360,8 +3392,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         summary['sense_branches'] = _sense
     # Net-filtered keep-outs: bound-net copper inside a region on the routed
     # board (absent when the run has none; route.py reports the same key).
-    from net_keepouts import audit as _nk_audit, format_audit as _nk_format
-    _nk_found = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias)
+    from net_keepouts import audit as _nk_audit, format_audit as _nk_format, graded as _nk_graded
+    _nk_found = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias, keepouts=_nk_graded(pcb_data))
     if _nk_found is not None:
         summary['net_keepouts'] = _nk_found
         print(f"{RED}{_nk_format(_nk_found, 'the routed board')}{RESET}"
@@ -3857,13 +3889,7 @@ Examples:
                         help="Penalty for direction changes, encourages straighter paths (default: 1000)")
     parser.add_argument("--direction-preference-cost", type=int, default=defaults.DIRECTION_PREFERENCE_COST,
                         help=f"Penalty for non-preferred layer direction, 0=disabled (default: {defaults.DIRECTION_PREFERENCE_COST})")
-    parser.add_argument("--bus", action="store_true",
-                        help="Accepted for parity with route.py; no effect here -- route_diff detects no bus "
-                             "groups, so pairs are not bus-routed (nor do the --bus-* tuning flags below act)")
-    parser.add_argument("--bus-detection-radius", type=float, default=defaults.BUS_DETECTION_RADIUS,
-                        help=f"Max endpoint distance to form bus in mm (default: {defaults.BUS_DETECTION_RADIUS})")
-    parser.add_argument("--bus-min-nets", type=int, default=defaults.BUS_MIN_NETS,
-                        help=f"Minimum nets to form a bus group (default: {defaults.BUS_MIN_NETS})")
+    retired_flags.add_bus_mode(parser)
     parser.add_argument("--keepout", action="store_true",
                         help="Keep routed tracks out of polygons drawn on a User layer (issue #27)")
     parser.add_argument("--keepout-layer", type=str, default=defaults.KEEPOUT_LAYER,
@@ -4086,6 +4112,7 @@ Examples:
                            enforce_fab_floors, count_copper_layers_in_file)
     add_fab_tier_args(parser)
     args = __import__("cli_nets").pin_dash_digit_values(parser).parse_args()
+    retired_flags.drop_bus_mode(args, 'route_diff.py')
     __import__("cli_nets").refuse_unusable_inputs(parser, args)  # #1410
     # #530: --clearance-ceiling is the clamp switch (see route.py). Given ->
     # non-Default classes capped at min(class, ceiling) + writeback clamps.
@@ -4392,9 +4419,6 @@ Examples:
                 proximity_heuristic_factor=args.proximity_heuristic_factor,
                 turn_cost=args.turn_cost,
                 direction_preference_cost=args.direction_preference_cost,
-                bus_enabled=args.bus,
-                bus_detection_radius=args.bus_detection_radius,
-                bus_min_nets=args.bus_min_nets,
                 keepout_enabled=args.keepout,
                 keepout_layer=args.keepout_layer,
                 stub_proximity_radius=args.stub_proximity_radius,

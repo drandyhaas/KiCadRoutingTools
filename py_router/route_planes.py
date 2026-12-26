@@ -40,6 +40,7 @@ exit_on_error_if_main(__name__)
 # These imports are guaranteed to work after startup_checks passes
 import numpy as np
 
+from geometry_utils import grow_shape as _grow_shape, pad_copper_shape as _pad_copper_shape, shape_geom as _shape_geom
 from kicad_parser import parse_kicad_pcb, PCBData, Pad, Via, Segment, pcb_uses_name_nets, pad_is_plated_through
 from kicad_writer import (generate_zone_sexpr, generate_gr_line_sexpr,
                           zone_overlap_priorities)
@@ -88,6 +89,7 @@ from plane_resistance import (
     stackup_copper_oz,
     note_resistance_result
 )
+from progress_stages import a_run, tick, ticking, upto
 import routing_defaults as defaults
 
 
@@ -400,6 +402,7 @@ def find_via_position(
         # One search, seeded from all candidates; generous budget since it
         # replaces K per-candidate searches.
         ms_iters = max(10000, min(60000, len(phase_cells) * 4))
+        tick()
         path, iterations, _ = router.route_with_frontier(
             routing_obstacles, phase_cells, [(pad_gx, pad_gy, layer_idx)], ms_iters,
             env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -678,6 +681,7 @@ def route_via_to_pad(
             proximity_heuristic_cost=config.get_proximity_heuristic_cost()
         )
 
+    tick()
     path, iterations, blocked_cells = router.route_with_frontier(
         routing_obstacles, sources, targets, max_iterations,
         env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -783,6 +787,7 @@ def route_multi_source_to_pad(
 
     # One search seeded from all candidates; generous budget since it replaces K.
     ms_iters = max(max_iterations, min(60000, len(source_cells) * 4))
+    tick()
     path, iterations, blocked_cells = router.route_with_frontier(
         routing_obstacles, source_cells, [(pad_gx, pad_gy, layer_idx)], ms_iters,
         env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -1050,6 +1055,7 @@ def route_plane_connection(
                 obstacles.add_source_target_cell(gx, gy, layer_idx)
                 ends.append((gx, gy, layer_idx))
 
+    tick()
     path, iterations, _ = router.route_with_frontier(
         obstacles, sources, targets, max_iterations,
         env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -1143,43 +1149,6 @@ def _background_net(seeds_by_net, pads_by_net, board_bounds):
         ys = [p[1] for p in pts]
         return (_m.hypot(max(xs) - min(xs), max(ys) - min(ys)) / bdiag * len(pts), len(pts))
     return max(seeds_by_net, key=score)
-
-
-def _pad_copper_shape(pad):
-    """A pad's copper as the split models it: ('disc', (x, y, r)) for a round pad, else ('box', (x0, y0, x1, y1)) --
-    a pad tilted off the axes by its bounding box. None for an NPTH, which has no copper"""
-    import math as _m
-    if getattr(pad, 'pad_type', '') == 'np_thru_hole':
-        return None
-    hx, hy = pad.size_x / 2.0, pad.size_y / 2.0
-    rot = _m.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
-    if rot:
-        c, s = abs(_m.cos(rot)), abs(_m.sin(rot))
-        hx, hy = hx * c + hy * s, hx * s + hy * c
-    if getattr(pad, 'shape', '') == 'circle':
-        return 'disc', (pad.global_x, pad.global_y, hx)
-    return 'box', (pad.global_x - hx, pad.global_y - hy, pad.global_x + hx, pad.global_y + hy)
-
-
-def _grow_shape(kind, shp, d):
-    """A 'box' (x0, y0, x1, y1), 'disc' (x, y, r) or 'capsule' (x1, y1, x2, y2, r) grown by d"""
-    if kind == 'box':
-        return kind, (shp[0] - d, shp[1] - d, shp[2] + d, shp[3] + d)
-    if kind == 'disc':
-        return kind, (shp[0], shp[1], shp[2] + d)
-    return kind, shp[:4] + (shp[4] + d,)
-
-
-def _shape_geom(kind, shp):
-    """The shape as a shapely geometry"""
-    from shapely.geometry import LineString, Point, box
-    if kind == 'box':
-        return box(*shp)
-    if kind == 'disc':
-        return Point(shp[0], shp[1]).buffer(shp[2], 8)
-    x1, y1, x2, y2, r = shp
-    line = Point(x1, y1) if (abs(x2 - x1) + abs(y2 - y1)) < 1e-9 else LineString([(x1, y1), (x2, y2)])
-    return line.buffer(r, 8)
 
 
 def _layer_geometry(pcb_data, layer, zone_clearance, edge_clearance):
@@ -2028,7 +1997,7 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
     """Neck plane tap segments so they clear foreign vias AND pads by the
     clearance KiCad will actually enforce for each pair: max(step clearance,
     tap net's class, foreign net's class, the foreign pad's resolved local
-    override #326). A flat `clearance` under-necked against a pad with a
+    override #326) and its mask opening. A flat `clearance` under-necked against a pad with a
     larger local_clearance or (no-ceiling mode) a looser foreign class, so
     the neck survived our grading but KiCad flagged the graze.
 
@@ -2044,6 +2013,7 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
     """
     import math
     from check_drc import segment_to_rect_distance, _into_pad_frame  # reuse exact DRC geometry
+    from mask_openings import pad_asks
     # Each via's copper by its TYPE (found reviewing #1268): every layer for a
     # through via whatever pair it carries, and the run between the ends of a
     # typed blind/micro via -- its middle layers included.
@@ -2052,11 +2022,9 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
     EPS = 1e-4  # stay just inside the rule
     _nc = net_clearances or {}
 
-    def _pair_clearance(tap_nid, foreign_nid, pad=None):
+    def _pair_clearance(tap_nid, foreign_nid, pad=None, layer=None):
         c = max(clearance, _nc.get(tap_nid, 0.0), _nc.get(foreign_nid, 0.0))
-        if pad is not None and getattr(pad, 'local_clearance', 0):
-            c = max(c, pad.local_clearance)
-        return c
+        return c if pad is None else max(c, pad_asks(pad, layer))
 
     def pad_on_layer(pad, layer):
         return '*.Cu' in pad.layers or layer in pad.layers
@@ -2099,7 +2067,7 @@ def _neck_plane_segments(all_new_segments, pcb_data, clearance, all_layers,
             for pad in pads:
                 if not pad_on_layer(pad, layer):
                     continue
-                _cl = _pair_clearance(nid, pnid, pad)
+                _cl = _pair_clearance(nid, pnid, pad, layer)
                 pext = max(pad.size_x, pad.size_y) / 2.0
                 margin = half + pext + _cl
                 if pad.global_x < minx - margin or pad.global_x > maxx + margin or \
@@ -3110,7 +3078,7 @@ def _stitch_plane_area_vias(
                   f"{inset:.2f}mm inset ({len(ring)} outline sites)")
             f_counts = {'placed': 0, 'covered': 0, 'no_fill': 0,
                         'off_exact': 0, 'blocked': 0, 'keep_away': 0}
-            for cx, cy in ring:
+            for cx, cy in ticking(ring):
                 outcome, _d0 = _try_site(cx, cy, fpitch, fpitch / 4)
                 f_counts[outcome] += 1
             print(f"  Fence vias placed: {f_counts['placed']}  "
@@ -3126,7 +3094,7 @@ def _stitch_plane_area_vias(
                   f"pitch ({len(lattice)} lattice sites)")
             placed = covered = no_fill = off_exact = blocked = n_band = 0
             max_dist_before = max_dist_after = 0.0
-            for cx, cy in lattice:
+            for cx, cy in ticking(lattice):
                 outcome, d0 = _try_site(cx, cy, stitch_pitch,
                                         stitch_pitch / 4)
                 if outcome == 'no_fill':
@@ -3292,6 +3260,7 @@ def _sense_branches_poured_over(pcb_data, zone_data) -> Dict[str, List[str]]:
     return out
 
 
+@a_run
 def create_plane(
     input_file: str,
     output_file: str,
@@ -3798,6 +3767,7 @@ def create_plane(
         if cancel_check and cancel_check():
             print("\nPlane creation cancelled")
             break
+        upto(progress_callback, 0.7 * (net_idx + 1) / len(net_names))
 
         print(f"\n{'='*60}")
         print(f"Processing net '{net_name}' on layer {plane_layer}")
@@ -4340,6 +4310,31 @@ def create_plane(
     _pvpr962(_via_in_pad962, "plane stitching vias")
     create_plane.last_via_in_pad = _via_in_pad962
 
+    # A pour inside the opening of another net's pad in the solder mask ships bare a bridge away from the pad (KiCad's
+    # solder_mask_bridge), and KiCad's fill keeps the pour's clearance from the pad alone. Here, before the dry_run/write
+    # split, for both fronts: the pours this run lays keep out of them as the one laid last does (pour_last).
+    if any(not zd.get('keepout') and zd['layer'] in ('F.Cu', 'B.Cu') for zd in all_zone_data):
+        from fix_kicad_drc_settings import read_project_mask_clearance
+        from pour_last import clear_of_openings
+        _to_mask, _sexprs, _data = read_project_mask_clearance(input_file), [], []
+        for _sexpr, _zd in zip(all_zone_sexprs, all_zone_data):
+            _parts, _keep = [(_zd['polygon_points'], [])], _zd.get('clearance')
+            if not _zd.get('keepout'):
+                _parts, _keep = clear_of_openings(pcb_data, _zd['layer'], _zd['net_id'], _zd['polygon_points'], _keep, _to_mask)
+            if _keep == _zd.get('clearance') and not any(_holes for _o, _holes in _parts) and len(_parts) == 1:
+                _sexprs.append(_sexpr)
+                _data.append(_zd)
+                continue
+            print(f"  {_zd['net_name']} on {_zd['layer']}: kept out of other nets' pads' openings in the solder mask: "
+                  f"clearance {_keep:g} mm, {sum(len(_holes) for _o, _holes in _parts)} cut-out(s), {len(_parts)} piece(s)")
+            for _outline, _holes in _parts:
+                _data.append(dict(_zd, polygon_points=_outline, holes=_holes, clearance=_keep))
+                _sexprs.append(generate_zone_sexpr(
+                    net_id=_zd['net_id'], net_name=_zd['net_name'], layer=_zd['layer'], polygon_points=_outline, holes=_holes,
+                    clearance=_keep, min_thickness=_zd['min_thickness'], direct_connect=not _zd.get('thermal_relief'),
+                    use_net_name=pcb_uses_name_nets(pcb_data), priority=_zd.get('priority') or 0))
+        all_zone_sexprs[:], all_zone_data[:] = _sexprs, _data
+
     # NPTH slot edge keepouts (#448): KiCad's DRC grades copper proximity to a
     # milled NPTH SLOT as copper_edge_clearance, but its zone filler pulls fill
     # back from the slot at only the hole clearance -- so any plane zone poured
@@ -4388,6 +4383,28 @@ def create_plane(
                           f"at {_slot_edge:.3f}mm edge clearance (#448)")
         except Exception as _e:  # noqa: BLE001 -- keepouts are additive; never fail the run
             print(f"  (NPTH-slot keepouts skipped: {_e})")
+
+    # A printed antenna is detuned by a pour beside or beneath it, on any layer, and no check sees that. Where the board
+    # draws no rule area over one, a copper_pour-only area round its hull goes onto the layers this run pours (a pour the
+    # board came with, on another layer, stays as it is). Here, before the dry_run/write split, for both fronts.
+    _poured_on = {zd['layer'] for zd in all_zone_data if not zd.get('keepout') and zd.get('layer')}
+    if _poured_on:
+        from kicad_writer import generate_keepout_zone_sexpr
+        from pour_last import ANTENNA_CLEAR, printed_antennas
+        from shapely.geometry import Polygon
+        _kept = [(k['layers'], Polygon(k['polygon']).buffer(0)) for k in pcb_data.board_info.keepouts
+                 if not k.get('copper_pour_allowed', True)]
+        for _k, _hull in enumerate(printed_antennas(pcb_data)):
+            _on = [l for l in pcb_data.board_info.copper_layers if l in _poured_on
+                   and not any(l in _ls and _g.intersection(_hull).area >= 0.9 * _hull.area for _ls, _g in _kept)]
+            if not _on:
+                continue
+            _pts = [(round(x, 4), round(y, 4)) for x, y in list(_hull.buffer(ANTENNA_CLEAR).exterior.coords)[:-1]]
+            _kname = f"antenna-keepout-{_k + 1}-{'-'.join(l.split('.')[0] for l in _on)}"
+            all_zone_sexprs.append(generate_keepout_zone_sexpr(_on, _pts, _kname, use_net_name=pcb_uses_name_nets(pcb_data)))
+            all_zone_data.append({'thermal_relief': thermal_relief, 'keepout': True, 'name': _kname, 'layers': _on, 'polygon_points': _pts})
+            print(f"  A printed antenna at ({_hull.centroid.x:.1f}, {_hull.centroid.y:.1f}): no pour within "
+                  f"{ANTENNA_CLEAR:g} mm of it on {', '.join(_on)} (a rule area of its own)")
 
     # #1279: a pour this run created over a protected sense branch taps it
     # (KiCad's fill floods same-net copper): name it here, before the
@@ -4443,8 +4460,7 @@ def create_plane(
                       f"repairs any residue. Grade the board AFTER the route "
                       f"step, not here (see per-net breakdown above).")
 
-    if progress_callback:
-        progress_callback(1, 1, "Plane creation complete")
+    upto(progress_callback, 0.98)
     reconnect_swap_data: dict = {}
     # Input-board copper withdrawn from pcb_data by the finalize passes
     # (#508 finding 2) or the in-memory reconnect's cleanup (#508 finding 1):

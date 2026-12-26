@@ -67,10 +67,7 @@ SCALAR_FLAGS = {
     # flag, add it to the converter's FLAG_PARAMS and to this table.
     # (--fab-overrides is a FILE flag: checked in PATH_FLAGS, resolved.)
     '--fab-tier': 'fab_tier',
-    # The bus family travels together in a recorded run (runs_set12's
-    # duodyne_backplane20 passes all three), so the fixture carries it whole.
     '--ordering': 'ordering_strategy',
-    '--bus-detection-radius': 'bus_detection_radius',
     # The guide-corridor / keepout layers and spacing land on their text
     # fields (the fallthrough spelled them after the flag, reaching nothing).
     '--guide-corridor-layer': 'guide_corridor_layer_ctrl',
@@ -89,6 +86,7 @@ BOOL_FLAGS = {
     '--no-gnd-vias': 'no_gnd_vias', '--rip-blocker-nets': 'rip_blocker_nets',
     '--keep-input-copper': 'keep_input_copper',
     '--defer-audits': 'defer_audits',
+    '--rails-only': 'rails_only',
     '--class-track-widths': 'class_track_widths',
     # #860 follow-up: qfn_fanout's under-pad via-in-pad opt-in, which #846 made
     # consequential and which reached the GUI through nothing -- unregistered in
@@ -96,10 +94,6 @@ BOOL_FLAGS = {
     # manifest_set11 carries the flag, so this row is exercised rather than
     # merely declared.
     '--allow-via-in-pad': 'allow_via_in_pad',
-    # route.py's bus mode. On no table here, so nothing asserted it, and the
-    # converter's fallthrough carried it as `bus`, which reaches no control:
-    # a replayed step routed with bus mode OFF. Its control is bus_enabled.
-    '--bus': 'bus_enabled',
     # Found by check_flag_coverage below: controls with another name.
     '--can-swap-to-top-layer': 'can_swap_to_top',
     '--skip-routing': 'skip_routing_check',
@@ -117,6 +111,11 @@ BOOL_FLAGS = {
     '--no-inner-top-layer': 'no_inner_top',
     '--force-escape-direction': 'force_escape',
 }
+# What the routing CLIs take and do nothing with (py_router/retired_flags.py):
+# a recorded command that has it converts, and its step carries nothing of it.
+RETIRED_FLAGS = {'--bus', '--bus-detection-radius', '--bus-min-nets'}
+RETIRED_VALUES = {('--ordering', 'bus'): 'ordering_strategy'}
+RETIRED_PARAMS = {'bus', 'bus_enabled', 'bus_detection_radius', 'bus_min_nets'}
 # route.py `--no-X` flags whose GUI home is a POSITIVE checkbox: the step must
 # carry that checkbox's name with the value False. Asserting only that the
 # name is present would pass a converter that TICKS it -- the exact inverse.
@@ -309,6 +308,16 @@ def check_pair(argv, step, base=None):
     groups = {}          # GROUP_FLAGS flag -> [patterns of each occurrence]
     while i < len(argv):
         a = argv[i]
+        if step.get('action') in ('route', 'route_diff'):
+            value = (a, argv[i + 1]) if i + 1 < len(argv) else None
+            if a in RETIRED_FLAGS or value in RETIRED_VALUES:
+                n += 1
+                left = sorted((RETIRED_PARAMS | {RETIRED_VALUES.get(value)})
+                              & set(params))
+                if left:
+                    bad.append((a, f"is retired, but the step carries {left}"))
+                i += 2 if value in RETIRED_VALUES else 1
+                continue
         if a in NEGATED_BOOL_FLAGS:
             n += 1
             key = NEGATED_BOOL_FLAGS[a]
@@ -524,11 +533,8 @@ _MUST_RESOLVE = {
     # converter ROW that produces it. Measured: deleting the CAP_FLAG_PARAMS
     # row leaves this half green, which is why both exist.
     'board_edge_clearance',
-    # route.py --bus: bus_enabled is what new conversions emit, `bus` is the
-    # name plans converted before the converter row carry (the alias). Same
-    # pair for the two other renamed controls and --length-match-group's
-    # legacy singular.
-    'bus', 'bus_enabled',
+    # Pairs: what new conversions emit, and the name plans converted before the
+    # converter row carry (the alias); --length-match-group's legacy singular.
     'can_swap_to_top_layer', 'can_swap_to_top',
     'skip_routing', 'skip_routing_check',
     'length_match_group',
@@ -636,7 +642,7 @@ _MUST_RESOLVE_ON = {
     # gate, which an adversarial review called out.
     'fanout': {'exit_margin', 'extension'},
     # the bus step's own options, on the Bus tab's options panel
-    'bus': {'rounds', 'feedback_rounds', 'k', 'inproc', 'pack', 'round_edits'},
+    'bus': {'k', 'inproc', 'pack'},
 }
 
 
@@ -787,10 +793,10 @@ def check_owner_scoping():
 # Every arm above is driven by EXAMPLES: a flag is asserted only when a
 # recorded manifest (or the fixture) uses it AND a hand-kept table here names
 # it. A flag on neither is invisible, whatever the converter does with it.
-# #237 said so of --fab-overrides, and `--bus` then shipped the same way: its
-# Advanced-options checkbox is `bus_enabled`, the converter's fallthrough
-# spelled the param `bus`, ai_plan logged "no control for bus, ignored", and a
-# replayed step routed with bus mode OFF.
+# #237 said so of --fab-overrides, and a switch then shipped the same way: its
+# checkbox has another name, the converter's fallthrough spelled the param
+# after the flag, ai_plan logged "no control, ignored", and a replayed step
+# routed without it.
 #
 # This arm asks the question of EVERY flag route.py's argparse accepts --
 # krt_capabilities.script_flags, which tests/test_798_registrar_flags.py
@@ -830,6 +836,9 @@ ROUTE_CLI_ONLY = {
                   "consumes results in memory",
     '--strict-sizes': "a harness EXIT-CODE flag (#857); changes no copper",
     '--keep-thermal': "deprecated no-op (#856)",
+    # Taken so that a recorded chain replays (py_router/retired_flags.py).
+    **{f_: 'taken and not used: the bus mode is gone, the bus step routes '
+           'buses' for f_ in sorted(RETIRED_FLAGS)},
     # (--net-clearances left this list: its file REPLACES the class-derived
     # map, so "the GUI derives the same map from the net classes" was false
     # for every file that differed. It is the Advanced tab's Net Clearances
@@ -887,7 +896,8 @@ _PROBE_VALUE = 'PROBE_VALUE'
 _SAME_AS_ROUTE = ('--debug-lines', '--debug-memory', '--enable-used-layers',
                   '--json-out', '--keep-thermal', '--output', '--overwrite',
                   '--quick',
-                  '--schematic-dir', '--strict-sizes', '--verbose')
+                  '--schematic-dir', '--strict-sizes', '--verbose',
+                  *sorted(RETIRED_FLAGS))
 
 DIFF_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in _SAME_AS_ROUTE}
 DIFF_CLI_ONLY['--preserve-passing'] = (
@@ -923,11 +933,17 @@ BGA_CLI_ONLY = {f: ROUTE_CLI_ONLY[f] for f in ('--enable-used-layers',
 BGA_KNOWN_GAPS = {}
 
 BUS_CLI_ONLY = {
+    '--keep-work': "keeps every stage's boards in the step's work directory for "
+                   "whoever looks into a run; changes no copper, and the Bus "
+                   "tab's run is in a folder of its own that a later run clears",
     '--json-out': ROUTE_CLI_ONLY['--json-out'],
+    # Taken so that a recorded chain replays; the step does nothing with them.
+    **{f_: 'taken and not used: a group runs one round, its ends the search\'s'
+       for f_ in ('--rounds', '--feedback-rounds', '--round-edits')},
     # The converter REFUSES the whole command for each of these.
     '--find': "prints the buses and stops, routing nothing; the converter "
               "refuses the command",
-    '--src': "one bus by itself, outside its group (a debugging aid); the "
+    '--src': "one bus by its two parts, --bus's other spelling; the "
              "converter refuses the command",
     '--dest': "goes with --src; the converter refuses the command",
     # --no-bus-step is the same flag's other spelling (BooleanOptionalAction).
@@ -2045,10 +2061,6 @@ _POST_PARSE_WITNESSES = (
      '--dest U2', 'no --src/--dest with it'),
     ('_bus_usage', 'route_bus.py a.kicad_pcb b.kicad_pcb --bus U1', 'SRC:DEST'),
     ('_bus_usage', 'route_bus.py a.kicad_pcb b.kicad_pcb --bus U1:U4+U3', None),
-    ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
-     '--round-edits {tmp}/missing.json', 'no round edits file'),
-    ('_bus_round_edits_missing', 'route_bus.py a.kicad_pcb b.kicad_pcb '
-     '--round-edits {tmp}/fab.txt', None),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.json --component U1',
      'the input and the output are .kicad_pcb files'),
     ('_lattice_files', 'qfn_lattice.py a.kicad_pcb b.kicad_pcb --component U1 '

@@ -133,6 +133,36 @@ def main():
            len(partial_restores) == 1 and partial_restores[0][0] == SIG,
            f"partial_restores={[(p[0], p[3]) for p in partial_restores]}")
 
+    # THE TAP FOUND ITS PLACE, and the lifted net goes back beside it: its via
+    # stands 0.70 mm from the tap's, so 0.25 mm of copper distance and 0.40 mm
+    # between the holes.
+    for h2h, back in ((0.35, 1), (0.5, 0)):
+        pcb, _safe, _doomed = _board()
+        pcb.vias.append(Via(x=20.0, y=20.0, size=0.45, drill=0.3,
+                            layers=["F.Cu", "B.Cu"], net_id=SIG))
+        cfg = GridRouteConfig(track_width=0.2, clearance=0.1, via_size=0.45,
+                              via_drill=0.3, grid_step=0.05,
+                              hole_to_hole_clearance=h2h)
+        rdp.tap_pad_with_escalation = lambda *a, **k: SimpleNamespace(
+            success=True, segments=[], clearance_used=None,
+            via={'x': 20.0, 'y': 20.7, 'size': 0.45, 'drill': 0.3})
+        rdp._via_site_consensus_blocker = lambda *a, **k: SIG
+        try:
+            rdp._tap_pad_with_ripup(
+                pad=pcb.pads_by_net[GND][0], pad_layer="F.Cu", net_id=GND,
+                pcb_data=pcb, tap_config=cfg, blocker_config=cfg,
+                max_search_radius=2.0, via_size=0.45, via_drill=0.3,
+                max_rip_nets=1, protected_net_ids={GND},
+                first_failure=SimpleNamespace(blocked_cells=[]),
+                ripped_net_ids=[], verbose=False, partial_restores=[])
+        finally:
+            rdp.tap_pad_with_escalation = orig_tap
+            rdp._via_site_consensus_blocker = orig_blk
+        got = sum(v.net_id == SIG for v in pcb.vias)
+        _check(f"holes 0.40 mm apart under a floor of {h2h}: the via "
+               f"{'goes back' if back else 'stays out'}", got == back,
+               f"{got} back")
+
     if FAILURES:
         print(f"\nFAIL: {len(FAILURES)} case(s): {', '.join(FAILURES)}")
         return 1

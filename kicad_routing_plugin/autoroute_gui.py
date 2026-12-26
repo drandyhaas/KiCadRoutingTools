@@ -31,7 +31,6 @@ import os
 import queue
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -41,6 +40,7 @@ import time
 import wx
 
 from . import bus_progress as bp
+from .gui_utils import fill_list
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(PLUGIN_DIR)
@@ -80,6 +80,11 @@ _STATE_COLOURS = {
     'skipped': wx.Colour(120, 120, 120),
     'pending': wx.Colour(80, 80, 80),
 }
+
+#: What a step of a kind takes beside the others, for the bar (measured on
+#: boards of 24 to 340 nets: a fan-out or a last step seconds, the route steps
+#: most of the run, the bus step as long as all of them); 1 for the rest.
+_STEP_WEIGHTS = {'route': 10, 'bus': 40, 'diff': 3}
 
 _COLUMNS = (("#", 34), ("Step", 150), ("State", 96), ("Time", 56), ("Result", 420))
 
@@ -148,9 +153,11 @@ class AutorouteOptionsPanel(wx.Panel):
         grid = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
         self.finish = wx.CheckBox(self, label="Finish only (--finish)")
         self.finish.SetToolTip(
-            "Only the final route passes, on a board another chain has already "
-            "prepared and routed: its pours are read as the planes, and the board "
-            "itself is a candidate, so a pass ships only if it beats it.")
+            "Only the final route passes and the last steps (supplies poured, "
+            "switch nodes patched, power tracks widened, ground on every layer), on "
+            "a board already prepared and routed: its pours are read as the planes, "
+            "and the board itself is a candidate, so a pass ships only if it beats "
+            "it. Its signal tracks stay as they are drawn.")
         grid.Add(self.finish, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         grid.Add(wx.StaticText(self, label="Effort factor:"), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -169,11 +176,13 @@ class AutorouteOptionsPanel(wx.Panel):
         self.plane_layer_cost.SetDigits(2)
         self.plane_layer_cost.SetToolTip(
             "--plane-layer-cost: the layer cost of every inner plane layer in the "
-            "fanout, diff-pair and first route steps. Negative keeps signals off "
-            "the planes (each stays a solid reference; later passes may cross at "
-            "3.0); positive lets every step cross them. After a kept bus step, "
+            "fanout and diff-pair steps, and of the ground planes in the first "
+            "route pass (a layer of supplies alone is open to it at a "
+            "price of its own). Negative keeps signals off "
+            "the planes (each stays a solid reference; the later route passes may "
+            "cross at 3.0); positive lets every step cross them. After a kept bus step, "
             "whose lanes cross the planes, a negative value is 3.0 in every step "
-            "that follows. Not 0.")
+            "that follows, and 6.0 on the ground planes in the route passes. Not 0.")
         grid.Add(self.plane_layer_cost, 0)
         self.board_rules = wx.CheckBox(self, label="Board's own rules (--board-rules)")
         self.board_rules.SetToolTip(
@@ -203,7 +212,9 @@ class AutorouteOptionsPanel(wx.Panel):
         self.bus_step.SetToolTip(
             "On a board with a ball array, route the buses the bus step finds whole "
             "(awx/route_bus.py), after the planes and before every fanout; its arrays' "
-            "fanouts then run only if it hands no bus on. Unticked, every array is "
+            "fanouts then run only if it hands no bus on. It takes a minute to an "
+            "hour and needs OR-Tools in KiCad's Python (Bus tab, Check Python); without it "
+            "the run goes on without the step. Unticked, every array is "
             "fanned out (--no-bus-step).")
         grid.Add(self.bus_step, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
@@ -303,8 +314,9 @@ class AutorouteTab(wx.Panel):
         self._proc = None
         self._queue = None
         self._reader = None
-        self._kill_at = None
         self._stopped = False
+        # (a plan's run, its result still to be applied, and the plan's Stop)
+        self._plan_run = self._apply_pending = self._cancel_requested = False
         self.workdir = None
         self.output = None
         self._reset_run_state()
@@ -315,7 +327,7 @@ class AutorouteTab(wx.Panel):
 
     def _reset_run_state(self):
         self.rows = []              # one dict per checklist row
-        self._tail_t = 0.0          # (the last poll of a step's events file)
+        self.between = None         # (what the run does between two steps, as it says it)
         self.plan = None
         self.summary = None
         self.decisions = []
@@ -455,6 +467,18 @@ class AutorouteTab(wx.Panel):
     def is_running(self):
         return self._proc is not None
 
+    def is_busy(self):
+        return self.is_running() or self._apply_pending
+
+    def run_for_plan(self, given=None):
+        """The plan executor's invoke: the chain's last steps (--finish) on
+        the board the plan has routed; when they end, their result is applied
+        with no question asked and the step marked produced. GIVEN: the board
+        as it was before the plan, whose tracks stay as they are drawn."""
+        from .gui_utils import PLAN_STEP_PRODUCED
+        setattr(self, PLAN_STEP_PRODUCED, False)
+        self._plan_run = self.run(['--finish', *(['--given', given] if given else [])])
+
     def _snapshot(self, workdir):
         """Write the board to WORKDIR/input.kicad_pcb with its project
         siblings; returns the path, or raises (child_run.snapshot_board)."""
@@ -462,16 +486,22 @@ class AutorouteTab(wx.Panel):
         return snapshot_board(workdir, self.board_filename)
 
     def _on_run(self, event):
+        self.run()
+
+    def run(self, extra=()):
+        """The autorouter as a child on a snapshot of the open board, with the
+        tab's options and EXTRA; whether it started."""
         if self.is_running():
-            return
+            return False
         try:
-            extra = self.options.cli_args()
+            args = self.options.cli_args()
         except ValueError as e:
             self.set_status(str(e))
-            return
+            return False
+        args = [a for a in args if a != '--finish' or a not in extra] + list(extra)
         if not os.path.isfile(AUTOROUTE_SCRIPT):
             self.set_status(f"Autorouter not found: {AUTOROUTE_SCRIPT}")
-            return
+            return False
         self._reset_run_state()
         self.step_list.DeleteAllItems()
         self._summary_value = ""
@@ -487,10 +517,10 @@ class AutorouteTab(wx.Panel):
             staged = self._snapshot(self.workdir)
         except Exception as e:                                  # noqa: BLE001
             self.set_status(f"Could not snapshot the board: {e}")
-            return
+            return False
         self.output = os.path.join(self.workdir, 'routed.kicad_pcb')
         self.argv = [python_for_subprocess(), '-u', '-X', 'utf8', AUTOROUTE_SCRIPT,
-                     staged, self.output] + extra
+                     staged, self.output] + args
         # (progress_env: each step prints its engine's progress as KRT_PROGRESS
         # lines into its log, which _poll_tails follows for the running row)
         from .child_run import progress_env
@@ -512,9 +542,8 @@ class AutorouteTab(wx.Panel):
             self._proc = None
             app_nap.release(self)
             self.set_status(f"Could not start the autorouter: {e}")
-            return
-        self._stopped = False
-        self._kill_at = None
+            return False
+        self._stopped = self._cancel_requested = False
         self.t_start = time.time()
         self._queue = queue.Queue()
         self._reader = threading.Thread(target=self._read, args=(self._proc, self._queue),
@@ -527,6 +556,7 @@ class AutorouteTab(wx.Panel):
         self.set_status(f"Autorouter started on a snapshot in {self.workdir}")
         self.append_log("Autorouter: " + " ".join(shlex.quote(a) for a in self.argv) + "\n")
         self._timer.Start(250)
+        return True
 
     def _read(self, proc, q):
         """Reader thread: the child's stdout line by line into Q, then None.
@@ -553,23 +583,16 @@ class AutorouteTab(wx.Panel):
             return
         self._stopped = True
         self.set_status("Stopping the autorouter...")
-        self._signal(signal.SIGTERM if os.name != 'nt' else None)
-        self._kill_at = time.time() + 3.0
+        from .child_run import stop_tree
+        stop_tree(self._proc)
         self.stop_btn.Disable()
-
-    def _signal(self, sig):
-        from .child_run import signal_group
-        signal_group(self._proc, sig)
 
     def _on_tick(self, event):
         if not self:
             return
-        if self._kill_at is not None and time.time() > self._kill_at:
-            self._kill_at = None
-            if os.name != 'nt':
-                self._signal(signal.SIGKILL)
+        if self._cancel_requested and not self._stopped:
+            self._on_stop(None)
         done = False
-        changed = False
         q = self._queue
         while q is not None:
             try:
@@ -579,12 +602,9 @@ class AutorouteTab(wx.Panel):
             if line is None:
                 done = True
                 break
-            changed |= self._handle_line(line)
-        changed |= self._poll_tails()
-        if changed:
-            self._refresh_list()
-        else:
-            self._refresh_times()
+            self._handle_line(line)
+        self._poll_tails()
+        self._refresh_list()
         if self._shown_row is not None and self._shown_row < len(self.rows) and \
                 self.rows[self._shown_row]['state'] == 'running':
             self._show_row(self._shown_row)
@@ -593,17 +613,14 @@ class AutorouteTab(wx.Panel):
             self._finished()
 
     def _poll_tails(self):
-        """Read what a running step's events file (the bus step's) gained,
-        at most once a second; True when a row's live line changed."""
+        """Read what a running step's events file (the bus step's), or its log,
+        gained; True when a row's live line changed."""
         now = time.time()
-        if now - self._tail_t < 1.0:
-            return False
-        self._tail_t = now
         changed = False
         for row in self.rows:
             tail = row.get('tail')
             if tail is not None and row.get('state') == 'running' and tail.poll():
-                row['live'] = tail.live(now)
+                row['live'], row['frac'] = tail.live(now), tail.model.fraction()
                 changed = True
             pt = row.get('ptail')
             if pt is not None and row.get('state') == 'running' and pt.poll():
@@ -618,6 +635,15 @@ class AutorouteTab(wx.Panel):
     def _handle_line(self, line):
         ev = parse_event(line)
         if ev is None:
+            from progress_stages import parse_line
+            said = parse_line(line)
+            if said is not None:
+                # (its grading, mostly: of the step it still counts as running, or between two)
+                self.between = said[2]
+                for row in self.rows:
+                    if row.get('state') == 'running':
+                        row['live'] = said[2]
+                return True
             if line.strip():
                 self.other_lines.append(line)
                 self.append_log(line + "\n")
@@ -677,6 +703,7 @@ class AutorouteTab(wx.Panel):
             row['ptail'] = None
             row['live'] = None
             row['frac'] = None
+        self.between = None
         for k in ('n', 'cmd', 'log', 'board', 'input', 'rc', 'seconds', 'summary',
                   'result', 'error_tail', 'grade', 'kept', 'reason', 'iterations'):
             if k in p:
@@ -761,32 +788,10 @@ class AutorouteTab(wx.Panel):
                            max(_COLUMNS[-1][1], lst.GetClientSize().width - rest - 4))
 
     def _refresh_list(self):
-        lst = self.step_list
-        lst.Freeze()
-        try:
-            lst.DeleteAllItems()
-            for i, row in enumerate(self.rows):
-                label = row.get('tag') or ''
-                if row.get('parent'):
-                    label = '   ' + label
-                lst.InsertItem(i, str(row.get('n') or ''))
-                lst.SetItem(i, 1, label)
-                lst.SetItem(i, 2, self._state_label(row))
-                lst.SetItem(i, 3, _fmt_secs(self._elapsed(row)))
-                lst.SetItem(i, 4, self._row_result(row))
-                colour = _STATE_COLOURS.get(row.get('state'))
-                if colour is not None:
-                    lst.SetItemTextColour(i, colour)
-            if self._shown_row is not None and self._shown_row < len(self.rows):
-                lst.SetItemState(self._shown_row, wx.LIST_STATE_SELECTED,
-                                 wx.LIST_STATE_SELECTED)
-        finally:
-            lst.Thaw()
-
-    def _refresh_times(self):
-        for i, row in enumerate(self.rows):
-            if row.get('state') == 'running' and i < self.step_list.GetItemCount():
-                self.step_list.SetItem(i, 3, _fmt_secs(self._elapsed(row)))
+        fill_list(self.step_list, [
+            ((str(row.get('n') or ''), ('   ' if row.get('parent') else '') + (row.get('tag') or ''),
+              self._state_label(row), _fmt_secs(self._elapsed(row)), self._row_result(row)),
+             _STATE_COLOURS.get(row.get('state'))) for row in self.rows])
 
     def _counts(self):
         c = {'done': 0, 'failed': 0, 'skipped': 0, 'running': 0, 'pending': 0}
@@ -794,16 +799,24 @@ class AutorouteTab(wx.Panel):
             c[r.get('state', 'pending')] = c.get(r.get('state', 'pending'), 0) + 1
         return c
 
+    def _done(self):
+        """How far the run is, 0..1: its steps ended and the running one's own
+        fraction, each weighed by what such a step takes beside the others."""
+        whole = done = 0.0
+        for r in self.rows:
+            w = _STEP_WEIGHTS.get(r.get('tool'), 1)
+            whole += w
+            st = r.get('state')
+            done += w * ((r.get('frac') or 0.0) if st == 'running' else st != 'pending')
+        return done / whole if whole else 0.0
+
     def _update_status(self):
-        if not self.is_running():
+        if not self.is_running() or self._stopped:
             return
         c = self._counts()
-        total = len(self.rows) or 1
         running = [r for r in self.rows if r.get('state') == 'running']
-        # (the running step's own fraction, where its progress lines give one)
-        part = sum(r.get('frac') or 0.0 for r in running)
-        self.progress_bar.SetValue(
-            min(100, int(100 * (c['done'] + c['failed'] + c['skipped'] + part) / total)))
+        # (never back: a step the plan did not list makes the whole longer)
+        self.progress_bar.SetValue(max(self.progress_bar.GetValue(), int(100 * self._done())))
         el = _fmt_secs(time.time() - (self.t_start or time.time()))
         if running:
             r = running[0]
@@ -813,7 +826,7 @@ class AutorouteTab(wx.Panel):
         elif self.plan is None:
             what = "analysing the board"
         else:
-            what = "grading / between steps"
+            what = self.between or "between two steps"
         self.set_status(f"{el} -- {what}; {c['done']} done, {c['failed']} failed, "
                         f"{c['skipped']} skipped, {c['pending']} to go")
 
@@ -943,6 +956,19 @@ class AutorouteTab(wx.Panel):
             self._render_info()
         self.apply_btn.Enable(bool(ok and not self._stopped))
         self.append_log(f"Autorouter finished (exit code {self.returncode}) in {el}\n")
+        if self._plan_run:
+            self._plan_run = False
+            if ok and not self._stopped:
+                self._apply_pending = True
+                wx.CallAfter(self._plan_apply)
+
+    def _plan_apply(self):
+        try:
+            if self.apply(confirm=False):
+                from .gui_utils import mark_plan_step_produced
+                mark_plan_step_produced(self)
+        finally:
+            self._apply_pending = False
 
     def _final_summary(self, s):
         """What ships and what Apply will bring back, before Apply."""
@@ -967,6 +993,8 @@ class AutorouteTab(wx.Panel):
                  + (f" ({', '.join(open_nets[:8])}{' ...' if len(open_nets) > 8 else ''})"
                     if open_nets else "")
                  + f", {_drc_text(s)}" + (f"; {s['note']}" if s.get('note') else "")]
+        for net, why in (s.get('no_way') or {}).items():
+            lines.append(f"No order of routing closes {net}: {why}.")
         if counts:
             lines.append(
                 f"Apply makes the open board match it: {counts['tracks'] + counts['arcs']} "
@@ -977,40 +1005,48 @@ class AutorouteTab(wx.Panel):
     # ------------------------------------------------------------- apply
 
     def _on_apply(self, event):
+        self.apply()
+
+    def apply(self, confirm=True):
+        """Make the open board match the run's result (result_apply). CONFIRM:
+        list the changes and ask first. Whether it applied (a result that
+        changes nothing counts)."""
+        def say(text, icon=wx.ICON_ERROR, title="Autorouter"):
+            if confirm:
+                wx.MessageBox(text, title, wx.OK | icon)
+            else:
+                self.set_status(text)
         s = self.summary or {}
         res = s.get('output')
         if not res or not os.path.isfile(res):
-            return
+            return False
         try:
             from kicad_ipc_adapter import get_board
             board = get_board()
         except Exception as e:                                  # noqa: BLE001
-            wx.MessageBox(f"Not connected to KiCad (IPC): {e}", "Autorouter",
-                          wx.OK | wx.ICON_ERROR)
-            return
+            say(f"Not connected to KiCad (IPC): {e}")
+            return False
         if board is None:
-            wx.MessageBox("Board is no longer open.", "Autorouter", wx.OK | wx.ICON_ERROR)
-            return
+            say("Board is no longer open.")
+            return False
         from .result_apply import plan_apply, run_apply
         try:
             plan = plan_apply(board, res, fix_drc=bool(self.get_fix_drc()))
         except Exception as e:                                  # noqa: BLE001
-            wx.MessageBox(f"Could not read the result board: {e}", "Autorouter",
-                          wx.OK | wx.ICON_ERROR)
-            return
+            say(f"Could not read the result board: {e}")
+            return False
         if not plan.has_changes:
             self.last_apply_message = "\n\n".join(plan.lines())
-            wx.MessageBox(self.last_apply_message, "Apply Autorouter Result",
-                          wx.OK | wx.ICON_INFORMATION)
-            return
+            say(self.last_apply_message, wx.ICON_INFORMATION, "Apply Autorouter Result")
+            return True
         lines = plan.lines()
         lines.append("The open board is made to match the result board; it may "
                      "have changed since the run started, and this list is against "
                      "its state right now. Continue?")
         self.last_apply_message = "\n\n".join(lines)
-        if wx.MessageBox(self.last_apply_message, "Apply Autorouter Result",
-                         wx.YES_NO | wx.ICON_WARNING) != wx.YES:
-            return
+        if confirm and wx.MessageBox(self.last_apply_message, "Apply Autorouter Result",
+                                     wx.YES_NO | wx.ICON_WARNING) != wx.YES:
+            return False
         stats = run_apply(board, plan)
         self.last_apply_stats = stats
         if self.sync_pcb_data_callback:
@@ -1028,6 +1064,7 @@ class AutorouteTab(wx.Panel):
             msg += " " + rejection_line(c or z) + "."
         self.set_status(msg)
         self.append_log("Autorouter apply: " + msg + "\n")
+        return True
 
     # -------------------------------------------------------- close/destroy
 
@@ -1054,5 +1091,5 @@ class AutorouteTab(wx.Panel):
             self._timer.Stop()
         except Exception:                                       # noqa: BLE001
             pass
-        if self._proc is not None:
-            self._signal(signal.SIGKILL if os.name != 'nt' else None)
+        from .child_run import stop_tree
+        stop_tree(self._proc, grace=0)

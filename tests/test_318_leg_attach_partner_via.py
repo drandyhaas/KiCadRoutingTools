@@ -16,8 +16,8 @@ Checks (watchy's geometry, 0.1 mm track and clearance, 0.15 gap):
   1. precondition: given the partner's tracks alone, the fold is left as
      it is (two segments, corner 0.083 mm from the via at the 0.1 width;
      0.088 once the gate necks it);
-  2. given the via, the leg ends on the exact near end and clears it by
-     the full 0.1;
+  2. given the via, the leg ends on the exact near end, at multiples of 45
+     degrees, and clears it by the full 0.1;
   3. a via that the stand-in already clears changes nothing;
   4. a buried via that does not reach the leg's layer changes nothing.
 
@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 from kicad_parser import Segment                                     # noqa: E402
 from routing_config import GridRouteConfig                           # noqa: E402
 import diff_pair_routing as dpr                                      # noqa: E402
+import eight_ways                                                    # noqa: E402
 
 LAYERS = ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']
 N, P = 58, 59
@@ -72,8 +73,9 @@ def main():
 
     leg = _leg()
     dpr._collapse_leg_attach_join(leg, ATTACH, cfg, None, N, p_track, partner_vias=[via])
-    assert len(leg) == 1, leg
-    assert (leg[0].end_x, leg[0].end_y) == ATTACH, (leg[0].end_x, leg[0].end_y)
+    assert not any((s.end_x, s.end_y) == (81.40, 88.10) for s in leg), leg
+    assert (leg[-1].end_x, leg[-1].end_y) == ATTACH, (leg[-1].end_x, leg[-1].end_y)
+    assert all(eight_ways.straight((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in leg), leg
     assert _gap(leg, via) >= 0.1 - 1e-6, _gap(leg, via)
     print(f"  PASS: with the via, the leg ends on the exact near end, {_gap(leg, via):.4f} mm clear")
 

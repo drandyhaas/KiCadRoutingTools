@@ -407,6 +407,11 @@ def test_plain_run(src, tmp):
     expect('frame' in tags and 'fanout_U1' in tags and tags.index('frame') < tags.index('fanout_U1')
            and tags[-1] == 'frame_back',
            f"the frame step runs before the fanout, the shift back last ({tags})")
+    with open(os.path.join(out + '.autoroute', 'plan.json'), encoding='utf-8') as fh:
+        rec = json.load(fh)
+    expect(rec['steps'][-1]['tag'] == 'frame_back' and os.path.basename(rec['final']).endswith('_frame_back.kicad_pcb')
+           and rec['steps'][-1]['argv'][2] == rec['final'],
+           f"the run's record ends with the shift back, on the board that ships ({rec['steps'][-1]['tag']}, {rec['final']})")
     pin, at_in = _scan(src)
     pout, at_out = _scan(out)
     expect(at_out == at_in, "every footprint ships where the input had it")

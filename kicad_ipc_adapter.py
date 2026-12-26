@@ -543,9 +543,11 @@ class _Commit:
     def __init__(self, board, net_map: NetMap):
         self._board = board
         self._net_map = net_map
+        self._live: dict = {}
         self._items: list = []
-        self._updated: list = []
+        self._updated: list = []        # (each item once: _queued)
         self._removed: list = []
+        self._queued: dict = {'updated': set(), 'removed': set()}
         self.created: list = []
         self.rejected: list = []
         self._handle = board.begin_commit()
@@ -566,6 +568,22 @@ class _Commit:
     def net_map(self) -> NetMap:
         return self._net_map
 
+    def tracks(self) -> list:
+        """The live board's tracks and arcs, read once a commit. An update
+        sends the WHOLE item, so two passes that change one track (a swap its
+        net, the finishing step its width) must change the same object, or
+        the later sends the earlier's back; and a strip after them matches
+        the tracks as they have left them, as on main's in-process board."""
+        if 'tracks' not in self._live:
+            self._live['tracks'] = list(self._board.get_tracks())
+        return self._live['tracks']
+
+    def vias(self) -> list:
+        """The live board's vias, read once a commit (see tracks)."""
+        if 'vias' not in self._live:
+            self._live['vias'] = list(self._board.get_vias())
+        return self._live['vias']
+
     def add(self, item) -> None:
         self._items.append(item)
 
@@ -574,18 +592,23 @@ class _Commit:
 
     def update(self, item) -> None:
         """Queue a modification of an EXISTING board item."""
-        if item not in self._updated:
+        if id(item) not in self._queued['updated']:
+            self._queued['updated'].add(id(item))
             self._updated.append(item)
 
     def remove(self, item) -> None:
         """Queue deletion of an EXISTING board item (part of this undo step)."""
-        self._removed.append(item)
+        if id(item) not in self._queued['removed']:
+            self._queued['removed'].add(id(item))
+            self._removed.append(item)
 
     def push(self, message: str) -> None:
         if self._removed:
             self._board.remove_items(self._removed)
-        if self._updated:
-            self._board.update_items(self._updated)
+        # (an item this commit removes takes no update: KiCad knows it no more)
+        updated = [it for it in self._updated if id(it) not in self._queued['removed']]
+        if updated:
+            self._board.update_items(updated)
         if self._items:
             self.created, self.rejected = create_items_checked(
                 self._board, self._items)
@@ -624,13 +647,26 @@ def begin_commit(board, message: str = "KiCadRoutingTools"):
 
 # --- Track / Via / Shape construction --------------------------------------
 
+def track_mask(seg) -> dict:
+    """make_track's mask keywords for a track made from SEG: its exposed
+    copper and that opening's own margin (Segment.mask_exposed). {} for a
+    track under the mask."""
+    if not getattr(seg, "mask_exposed", False):
+        return {}
+    return {"mask_exposed": True, "mask_margin": getattr(seg, "mask_margin", None)}
+
+
 def make_track(net_map: NetMap, start_x_mm: float, start_y_mm: float,
                end_x_mm: float, end_y_mm: float, width_mm: float,
-               layer_name: str, net_name: Optional[str] = None):
+               layer_name: str, net_name: Optional[str] = None,
+               mask_exposed: bool = False, mask_margin: Optional[float] = None):
     """Build a kipy Track ready to be added to a commit.
 
     Net is assigned by name (the only stable identifier between PCBData's
-    synthetic net_ids and kipy's Net objects).
+    synthetic net_ids and kipy's Net objects). MASK_EXPOSED, MASK_MARGIN: a
+    track with exposed copper and its opening's own margin in mm (`track_mask`),
+    the writer's (layers "F.Cu" "F.Mask") (solder_mask_margin ..); KiCad takes
+    them over the API from 10.0.7 on, kicad-python has them from 0.9.
     """
     t = _ensure_kipy().Track()
     t.start = vec_mm(start_x_mm, start_y_mm)
@@ -642,7 +678,36 @@ def make_track(net_map: NetMap, start_x_mm: float, start_y_mm: float,
         t.net = net
     elif net_name:
         print(f"Warning: net '{net_name}' not found on board; track will be netless")
+    if mask_exposed:
+        mask = getattr(t, "solder_mask", None)
+        if hasattr(mask, "expose_copper"):
+            mask.expose_copper = True
+            mask.solder_mask_margin = (None if mask_margin is None
+                                       else _mm_to_nm(mask_margin))
+        else:
+            print(f"Warning: a track with exposed copper on "
+                  f"{net_name or 'no net'} is laid under the mask: this "
+                  f"kicad-python has no such field (0.9 and later do)")
     return t
+
+
+def set_live_track_widths(commit, widths) -> int:
+    """Give the live tracks and arc tracks named by uuid ({uuid: mm}) that
+    width where they stand, as kicad_writer.set_track_widths does in a file:
+    the IPC twin of main's gui_utils helper of this name. Returns the number
+    of items changed, and says so when one is not there."""
+    from kicad_parser import _kipy_uuid
+    done = 0
+    for t in commit.tracks():
+        w = widths.get(_kipy_uuid(t))
+        if w is not None:
+            t.width = _mm_to_nm(w)
+            commit.update(t)
+            done += 1
+    if done < len(widths):
+        print(f"  WARNING: {len(widths) - done} of {len(widths)} track(s) to draw "
+              f"wider are no longer on the board")
+    return done
 
 
 def set_item_locked(item, locked: bool) -> None:
@@ -849,11 +914,15 @@ def make_zone(net_map: NetMap, polygon_mm, layer_name: str,
               clearance_mm: float = 0.2,
               min_thickness_mm: float = 0.1,
               priority: int = 0,
-              thermal_relief: bool = False):
+              thermal_relief: bool = False,
+              holes=()):
     """Build a kipy Zone (copper fill) ready to be added to a commit.
 
     polygon_mm: iterable of (x_mm, y_mm) outline points. Must form a
         closed loop (last point auto-connects to first).
+    holes: rings of (x_mm, y_mm) points the pour leaves out, the zone dict's
+        own `holes` (a pour on an outer layer keeps out of the pads' openings
+        in the solder mask).
 
     `priority` and `thermal_relief` are the zone dict's own (route_planes
     puts both in every pour it returns), written as the CLI writer writes
@@ -866,15 +935,19 @@ def make_zone(net_map: NetMap, polygon_mm, layer_name: str,
     """
     Zone, ZoneType, PolyLine, PolyLineNode, PolygonWithHoles = _zone_types()
 
-    polyline = PolyLine()
     # from_xy (nanometres) on EVERY kipy, not the 0.7+ from_xy_mm convenience:
     # that one truncates, exactly as Vector2.from_xy_mm does -- see vec_mm for
     # the measurement. from_xy is the older of the two, so it is always there.
-    for x_mm, y_mm in polygon_mm:
-        polyline.append(PolyLineNode.from_xy(_mm_to_nm(x_mm), _mm_to_nm(y_mm)))
+    def ring(points):
+        polyline = PolyLine()
+        for x_mm, y_mm in points:
+            polyline.append(PolyLineNode.from_xy(_mm_to_nm(x_mm), _mm_to_nm(y_mm)))
+        return polyline
 
     poly_with_holes = PolygonWithHoles()
-    poly_with_holes.outline = polyline
+    poly_with_holes.outline = ring(polygon_mm)
+    for hole in holes or ():
+        poly_with_holes.proto.holes.append(ring(hole).proto)
 
     zone = Zone()
     zone.type = ZoneType.ZT_COPPER
@@ -1056,8 +1129,8 @@ def _apply_board_swaps(commit: _Commit, board, results_data: dict, pcb_data) -> 
         net = pcb_data.nets.get(net_id) if pcb_data else None
         return net.name if net is not None else None
 
-    tracks = list(board.get_tracks())
-    vias = list(board.get_vias())
+    tracks = commit.tracks()
+    vias = commit.vias()
     pads = list(board.get_pads())
 
     def item_net_name(item):
@@ -1260,7 +1333,7 @@ def strip_listed_tracks(commit, board, segments, net_name_for):
                       layer_id_for(s.layer), net_name_for(s.net_id),
                       getattr(s, 'locked', False)), s.width)
                for s in segments]
-    tracks = [t for t in board.get_tracks() if type(t).__name__ != "ArcTrack"]
+    tracks = [t for t in commit.tracks() if type(t).__name__ != "ArcTrack"]
     items = []
     for t in tracks:
         sx, sy = _vec_xy_mm(t.start)
@@ -1306,6 +1379,13 @@ def apply_routing_results(board, results_data: dict, *,
         # modifications first - the new tracks were routed assuming them
         counts["swapped_items"] = _apply_board_swaps(commit, board, results_data, pcb_data)
 
+        # A track that takes another width where it lies (route.py
+        # _ship_widths), before anything is matched by width: the live item
+        # stays, with its uuid, group, arc and solder-mask opening.
+        if results_data.get("track_widths"):
+            counts["widened"] = set_live_track_widths(
+                commit, results_data["track_widths"])
+
         # Remove original-board dead-end copper the post-route sweep flagged
         # (issue #84), mirroring the CLI writer's strip so GUI output matches.
         # Match each flagged segment to a live track by unordered endpoint pair,
@@ -1334,7 +1414,7 @@ def apply_routing_results(board, results_data: dict, *,
                 k = (pos_key(v.x, v.y), net_name_for(v.net_id),
                      bool(getattr(v, "locked", False)))
                 want.setdefault(k, []).append(v)
-            for vv in board.get_vias():
+            for vv in commit.vias():
                 vx, vy = _vec_xy_mm(vv.position)
                 vname = ((getattr(vv.net, "name", "") or "")
                          if vv.net is not None else "")
@@ -1354,7 +1434,7 @@ def apply_routing_results(board, results_data: dict, *,
                     commit.net_map,
                     seg.start_x, seg.start_y, seg.end_x, seg.end_y,
                     seg.width, seg.layer,
-                    net_name=net_name_for(seg.net_id),
+                    net_name=net_name_for(seg.net_id), **track_mask(seg),
                 ))
                 counts["tracks"] += 1
             for via in result.get("new_vias", []):
@@ -1457,7 +1537,7 @@ def apply_planes_results(board, *, pcb_data,
                 name_for)
             _vkeys = {(pos_key(x.x, x.y), name_for(x.net_id))
                       for x in strips if not hasattr(x, 'start_x')}
-            for vv in (board.get_vias() if _vkeys else ()):
+            for vv in (commit.vias() if _vkeys else ()):
                 vname = ((getattr(vv.net, "name", "") or "")
                          if vv.net is not None else "")
                 vx, vy = _vec_xy_mm(vv.position)
@@ -1473,7 +1553,7 @@ def apply_planes_results(board, *, pcb_data,
         if ripped_net_ids:
             ripped_names = {name_for(r) for r in ripped_net_ids if name_for(r)}
             if ripped_names:
-                for item in list(board.get_tracks()) + list(board.get_vias()):
+                for item in commit.tracks() + commit.vias():
                     tn = (getattr(item.net, "name", "") or "") if item.net is not None else ""
                     if tn in ripped_names:
                         commit.remove(item)
@@ -1562,6 +1642,7 @@ def apply_planes_results(board, *, pcb_data,
                     min_thickness_mm=zd.get('min_thickness', 0.1),
                     priority=int(zd.get('priority', 0) or 0),
                     thermal_relief=bool(zd.get('thermal_relief')),
+                    holes=zd.get('holes') or (),
                 ))
                 counts["zones"] += 1
             except Exception as e:
@@ -1687,7 +1768,7 @@ def apply_oracle_reconnect(board, *, nets, config, pcb_data,
             if removed_vias:
                 _via_keys = {(pos_key(v.x, v.y), name_for(v.net_id) or '')
                              for v in removed_vias}
-                for vv in board.get_vias():
+                for vv in commit.vias():
                     vname = ((getattr(vv.net, "name", "") or "")
                              if vv.net is not None else "")
                     vx, vy = _vec_xy_mm(vv.position)
@@ -1753,7 +1834,7 @@ def apply_plane_copper_cleanup(board, *, net_names, clearance, grid_step,
         removed += strip_listed_tracks(commit, board, delta.segments_to_remove,
                                        name_for)[0]
         if via_keys:
-            for vi in board.get_vias():
+            for vi in commit.vias():
                 vname = (getattr(vi.net, "name", "") or "") if vi.net is not None else ""
                 vx, vy = _vec_xy_mm(vi.position)
                 if (pos_key(vx, vy), vname) in via_keys:
@@ -1803,7 +1884,7 @@ def apply_castellated_landing_retract(
 
         moved = 0
         with begin_commit(board, message) as commit:
-            for t in board.get_tracks():
+            for t in commit.tracks():
                 sx, sy = _vec_xy_mm(t.start)
                 ex, ey = _vec_xy_mm(t.end)
                 tname = (getattr(t.net, "name", "") or "") if t.net is not None else ""
@@ -2017,7 +2098,7 @@ def apply_footprint_moves(board, placements, via_moves=None, new_segments=None,
             # The moved via's type (#1268): the dict's, else the live via's
             # own, as main's SWIG nudge reads pcbnew_via_type off the track.
             vtype = vd.get('via_type')
-            for vv in board.get_vias():
+            for vv in commit.vias():
                 vname = ((getattr(vv.net, "name", "") or "")
                          if vv.net is not None else "")
                 if want_net is not None and vname != want_net:
@@ -2088,7 +2169,7 @@ def apply_via_protection_stamps(board, stamps, net_name_for, pcb_data=None,
               net_name_for(get(v, 'net_id')) or '')] = (v, dict(spec))
     done, unwritten = 0, []
     with begin_commit(board, message) as commit:
-        for vv in board.get_vias():
+        for vv in commit.vias():
             vname = ((getattr(vv.net, "name", "") or "")
                      if vv.net is not None else "")
             vx, vy = _vec_xy_mm(vv.position)

@@ -348,6 +348,43 @@ def segment_to_segment_closest_points(seg1: "Segment", seg2: "Segment") -> Tuple
     return min(candidates, key=lambda x: x[0])
 
 
+def off_eight_directions(dx: float, dy: float) -> float:
+    """How far (mm) the end of a track that runs DX, DY stands beside the
+    nearest of the eight directions a track runs in, 0, 45, 90 degrees and
+    on: 0.0 for a track on one of them."""
+    ax, ay = abs(dx), abs(dy)
+    return min(ax, ay, abs(ax - ay) / math.sqrt(2.0))
+
+
+def odd_angle_tracks(pcb_data, longer_than: float, aside: float = 0.005, before=None) -> list:
+    """The tracks of PCB_DATA at no multiple of 45 degrees, [(length, how far
+    beside its direction its end stands, segment)], the longest first.
+
+    LONGER_THAN (mm) is the step of the grid they are laid on: the router's
+    moves run in the eight directions, and the one piece that need not is the
+    last bit between the grid and the middle of a pad that stands off it, which
+    is shorter than a step. ASIDE is what rounding a coordinate leaves. Drawn
+    shapes (`segment.graphic`) are no tracks, and a track that lies as it does
+    in BEFORE, the board a run was given, is its author's."""
+    def lies(s):
+        return s.layer, *sorted(((round(s.start_x, 4), round(s.start_y, 4)),
+                                 (round(s.end_x, 4), round(s.end_y, 4))))
+    theirs = {lies(s) for s in before.segments} if before is not None else ()
+    out = []
+    for s in pcb_data.segments:
+        if getattr(s, 'graphic', False):
+            continue
+        dx, dy = s.end_x - s.start_x, s.end_y - s.start_y
+        length = math.hypot(dx, dy)
+        if length <= longer_than + 1e-6:
+            continue
+        off = off_eight_directions(dx, dy)
+        if off > aside and not (theirs and lies(s) in theirs):
+            out.append((length, off, s))
+    out.sort(key=lambda t: (-t[0], t[2].layer, t[2].start_x, t[2].start_y))
+    return out
+
+
 def simplify_path(path):
     """
     Simplify a path by removing intermediate points on straight lines.
@@ -554,3 +591,42 @@ def via_end_layers(via):
             and len(layers) >= 2):
         return layers[0], layers[-1]
     return "F.Cu", "B.Cu"
+
+
+# A pad's copper as the pours' steps and the readers of a converter's nets model it (here and not in route_planes, whose
+# imports a process that only reads a board would hold on to: autoroute's own, through the whole chain).
+
+def pad_copper_shape(pad):
+    """A pad's copper as the split models it: ('disc', (x, y, r)) for a round pad, else ('box', (x0, y0, x1, y1)) --
+    a pad tilted off the axes by its bounding box. None for an NPTH, which has no copper"""
+    if getattr(pad, 'pad_type', '') == 'np_thru_hole':
+        return None
+    hx, hy = pad.size_x / 2.0, pad.size_y / 2.0
+    rot = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
+    if rot:
+        c, s = abs(math.cos(rot)), abs(math.sin(rot))
+        hx, hy = hx * c + hy * s, hx * s + hy * c
+    if getattr(pad, 'shape', '') == 'circle':
+        return 'disc', (pad.global_x, pad.global_y, hx)
+    return 'box', (pad.global_x - hx, pad.global_y - hy, pad.global_x + hx, pad.global_y + hy)
+
+
+def grow_shape(kind, shp, d):
+    """A 'box' (x0, y0, x1, y1), 'disc' (x, y, r) or 'capsule' (x1, y1, x2, y2, r) grown by d"""
+    if kind == 'box':
+        return kind, (shp[0] - d, shp[1] - d, shp[2] + d, shp[3] + d)
+    if kind == 'disc':
+        return kind, (shp[0], shp[1], shp[2] + d)
+    return kind, shp[:4] + (shp[4] + d,)
+
+
+def shape_geom(kind, shp):
+    """The shape as a shapely geometry"""
+    from shapely.geometry import LineString, Point, box
+    if kind == 'box':
+        return box(*shp)
+    if kind == 'disc':
+        return Point(shp[0], shp[1]).buffer(shp[2], 8)
+    x1, y1, x2, y2, r = shp
+    line = Point(x1, y1) if (abs(x2 - x1) + abs(y2 - y1)) < 1e-9 else LineString([(x1, y1), (x2, y2)])
+    return line.buffer(r, 8)

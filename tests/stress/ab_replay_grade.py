@@ -431,7 +431,8 @@ def _kicad_grade(pcb, clearance, baseline=None):
     is reported as kicad_preexisting."""
     _none = {"kicad_drc": None, "kicad_only": None, "checkdrc_only": None,
              "kicad_connection_width": None, "checkdrc_reconciled": None,
-             "checkdrc_preexisting": None}
+             "checkdrc_preexisting": None, "drc_keepout": None,
+             "mask_openings": None, "left_out": None}
     try:
         sys.path.insert(0, str(REPO / "tests" / "stress"))
         from kicad_drc_compare import KICAD_CLI, compare_board_data
@@ -459,7 +460,26 @@ def _kicad_grade(pcb, clearance, baseline=None):
                 "checkdrc_intentional_edge": data.get("checkdrc_intentional_edge", 0),
                 # #406 min copper web (KiCad-only class; None = not graded).
                 "kicad_connection_width": data.get("kicad_connection_width"),
-                "connection_width_min": data.get("connection_width_min")}
+                "connection_width_min": data.get("connection_width_min"),
+                # The part of drc_real that is copper where the board allows
+                # none, and what the board has beside the counted rows: a kind
+                # the comparison sets aside is in the row, or an arm's 0 hides
+                # it (one arm after another shipped a track through a part's
+                # no-tracks area at drc_real 0).
+                "drc_keepout": (data.get("keepout") or {}).get("check_drc"),
+                # tracks and vias in the mask opening of another net's pad, on
+                # both sides (KiCad: part of its solder_mask_bridge): in no
+                # count above
+                "mask_openings": data.get("mask_openings"),
+                "left_out": {
+                    "kicad": data.get("kicad_unclassified_new") or {},
+                    "check_drc": data.get("checkdrc_left_out") or {},
+                    "fingers": (data.get("keepout") or {}).get("fingers", 0),
+                    "courtyards_overlap": data.get("courtyards_new", 0),
+                    "starved_thermal": data.get("kicad_starved_thermal", 0),
+                    "track_dangling": data.get("kicad_track_dangling", 0),
+                    "kicad_capped": data.get("kicad_capped") or [],
+                    "kicad_uncompared": data.get("kicad_uncompared") or {}}}
     except Exception:
         return _none
 
@@ -509,12 +529,17 @@ def grade(pcb, clearance, baseline=None):
     os.close(_fd)
     drc_args += ["--json", _drc_json]
     drc = subprocess.run(drc_args, capture_output=True, text=True)
-    _vip = 0
+    _vip = _aside = 0
     try:
         with open(_drc_json, encoding='utf-8') as _fh:
-            _vip = int((json.load(_fh).get('by_type') or {}).get('via-in-paste', 0))
+            _by = json.load(_fh).get('by_type') or {}
+        _vip = int(_by.get('via-in-paste', 0))
+        # ...and the size and length rows, as the kicad core does
+        sys.path.insert(0, str(REPO / "tests" / "stress"))
+        from kicad_drc_compare import CD_LENGTH_TYPES, CD_SIZE_TYPES
+        _aside = sum(int(_by.get(t, 0)) for t in CD_SIZE_TYPES | CD_LENGTH_TYPES)
     except Exception:
-        _vip = 0
+        _vip = _aside = 0
     finally:
         try:
             os.remove(_drc_json)
@@ -565,7 +590,7 @@ def grade(pcb, clearance, baseline=None):
     if recon is not None:
         out["drc_real"] = recon
     elif out["drc"] is not None:
-        out["drc_real"] = max(0, out["drc"] - cie - _vip)
+        out["drc_real"] = max(0, out["drc"] - cie - _vip - _aside)
     else:
         out["drc_real"] = None
     return out
@@ -767,6 +792,37 @@ def regrade(out_dir, set_dir):
 
 def _fmt(v):
     return "-" if v is None else str(v)
+
+
+#: More rows than this that KiCad alone has on a board are no rounding of a
+#: grader's: the board is marked in a report.
+KICAD_ONLY_HANDFUL = 4
+
+
+def kicad_objections(pairs):
+    """The lines of a report that name the boards KiCad faults where our own
+    check does not: a row's `kicad_only`, copper violations in KiCad's DRC with
+    no counterpart in check_drc's and not on the input board. `pairs` =
+    [(name, base row, new row)], worst first in the new arm.
+
+    `drc_real` counts what check_drc sees. A board of pads it read too short
+    was 0 there, and 877 here, in every arm for months: the column was in the
+    rows and no report printed it."""
+    if not any(r.get('kicad_only') is not None for _name, b, n in pairs for r in (b, n)):
+        return ["KiCad's own check ran in neither arm"]
+    named = sorted(((n.get('kicad_only') or 0, b.get('kicad_only') or 0, name)
+                    for name, b, n in pairs
+                    if n.get('kicad_only') or b.get('kicad_only')),
+                   key=lambda t: (-t[0], -t[1], t[2]))
+    if not named:
+        return ["KiCad faults no board where our check does not"]
+    out = [f"KiCad has violations our check has not on {len(named)} board(s) (base -> new):"]
+    for new, base, name in named:
+        mark = '!!' if max(new, base) > KICAD_ONLY_HANDFUL else '  '
+        out.append(f" {mark} {name:38s} {base:>4d} -> {new:<4d}"
+                   + ("  LOOK AT THIS BOARD: its drc_real is not to be believed"
+                      if new > KICAD_ONLY_HANDFUL else ''))
+    return out
 
 
 def web_delta(o, n):
