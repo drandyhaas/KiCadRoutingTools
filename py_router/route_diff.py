@@ -101,6 +101,7 @@ from diff_pair_loop import route_diff_pairs
 from reroute_loop import run_reroute_loop
 from length_matching import run_intra_pair_matching
 from net_ordering import order_nets_mps, order_nets_inside_out, separate_nets_by_type
+from progress_stages import a_run, upto
 from routing_common import (
     setup_bga_exclusion_zones, resolve_net_ids, filter_already_routed,
     run_length_matching, sync_pcb_data_segments, get_common_config_kwargs,
@@ -650,6 +651,7 @@ def _retry_members(pcb_data, net_names):
     return set(net_names) | {name for p in pairs.values() for name in (p.p_net_name, p.n_net_name)}
 
 
+@a_run
 def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #1676: no explicit via was asked for (the CLI's omitted
@@ -2023,6 +2025,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # pad wall, while the inner layers right there were empty).
         from diff_pair_routing import centreline_extra_clearance as _cec1729p
         _swap_probe_clearance = _cec1729p(config)
+        upto(progress_callback, 0.12)
         if progress_callback:
             progress_callback(0, 0, "Building layer-swap probe obstacle map...")
         swap_probe_obstacles = build_base_obstacle_map(
@@ -2546,6 +2549,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     route_index = 0
 
     # Route differential pairs
+    upto(progress_callback, 0.82, 1)
     dp_successful, dp_failed, dp_time, dp_iterations, route_index = route_diff_pairs(
         state, diff_pair_ids_to_route
     )
@@ -2599,6 +2603,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         total_time += rb_t
         total_iterations += rb_i
 
+    upto(progress_callback, 0.87)
     # Run reroute loop for nets that were ripped during diff pair routing
     rq_successful, rq_failed, rq_time, rq_iterations, route_index = run_reroute_loop(
         state, route_index_start=route_index,
@@ -2645,6 +2650,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # ...is taken up again, and its two nets go to the fallback below: a net it
     # shuts in ships open.
     from diff_pair_loop import give_way
+    upto(progress_callback, 0.93)
+    if progress_callback:
+        progress_callback(0, 0, "Pairs without a coupled way, and the nets they shut in...")
     successful -= give_way(state, diff_pair_ids_to_route)
 
     # ----- Single-ended member fallback (Class 2: BOTH members) -------------
@@ -2892,6 +2900,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     _ac_matched_ids = ({nid for _xn in ac_xnets
                         for nid in (_xn.p_net_ids + _xn.n_net_ids)}
                        if config.ac_couple_match else set())
+    upto(progress_callback, 0.98)
     _dp_cleanup = run_post_route_cleanup(
         results, pcb_data, dp_scope, config,
         label='Diff-pair ', snap=False, phantom=False, neck=False,

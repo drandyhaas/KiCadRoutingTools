@@ -74,6 +74,7 @@ from bga_fanout.reroute import (
     segments_clear_of_pads,
 )
 from obstacle_map import build_base_obstacle_map, build_layer_map
+from progress_stages import a_run, loops, tick, upto
 from routing_config import GridRouteConfig
 from bga_fanout.collision import check_segment_collision
 from bga_fanout.diff_pair import find_differential_pairs
@@ -5321,6 +5322,7 @@ def _resolve_classes(pcb_data, net_clearances, ceiling):
     return nc
 
 
+@a_run
 def generate_bga_fanout(footprint: Footprint, pcb_data: PCBData, *args,
                         via_span: Optional[List[str]] = None,
                         via_span_type: Optional[str] = None, **kwargs):
@@ -5465,7 +5467,6 @@ def _generate_bga_fanout_all(footprint: Footprint,
     them as one rising fraction (progress_stages.loops), each report's label
     still `label (i/N)`.
     """
-    from progress_stages import loops
     progress_callback = loops(progress_callback)
     # #1676: the rungs below start at the board's own via rules
     from design_rules import install_board_via_rule_floors

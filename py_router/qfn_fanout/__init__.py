@@ -30,6 +30,7 @@ from bga_fanout.constants import POSITION_TOLERANCE
 from bga_fanout import (single_pad_net_ids, net_filter_misses,
                         filter_miss_lines)
 from net_queries import matches_net_filter, literal_net_patterns, board_net_names
+from progress_stages import a_run, loops
 from qfn_fanout.layout import analyze_qfn_layout, analyze_pad, single_line_reason
 from qfn_fanout.geometry import along_edge, drop_ways, escape, escape_way, fan_aim
 
@@ -2407,6 +2408,7 @@ def _widen_power_stub_legs(stubs, power_w, track_width, clearance, seg_grazes,
     return cur
 
 
+@a_run
 def generate_qfn_fanout(footprint: Footprint, pcb_data: PCBData, *args,
                         via_span: Optional[List[str]] = None,
                         via_span_type: Optional[str] = None,
@@ -2662,7 +2664,6 @@ def _generate_qfn_fanout_all(footprint: Footprint,
     so the callback hears them as one rising fraction
     (progress_stages.loops), each report's label still `label (i/N)`.
     """
-    from progress_stages import loops
     progress_callback = loops(progress_callback)
     # #1676: the rungs below start at the board's own via rules
     from design_rules import install_board_via_rule_floors

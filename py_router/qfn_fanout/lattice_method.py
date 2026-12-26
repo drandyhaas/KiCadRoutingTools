@@ -150,7 +150,7 @@ import types
 
 import eight_ways
 from mask_openings import pad_asks
-from progress_stages import Stages
+from progress_stages import Stages, upto
 
 METHODS = ('stubs', 'lattice', 'auto')
 #: The method of a step that names none (no --method, no KICAD_QFN_METHOD knob) -- THE ONE SOURCE: the CLI's --method
@@ -2326,6 +2326,7 @@ def lattice_fanout(footprint, pcb_data, args, kwargs):
     global LAST_OFF_GRID
     LAST_OFF_GRID = None
     # (PROGRESS: the whole run as one rising fraction -- this module's docstring)
+    upto(a.get('progress_callback'), 1.0, 1)
     prog = Stages(a.get('progress_callback'), prefix=f'QFN {ref}: ')
     prog.report(0.0, 'the lattice fan-out: reading the part')
     LAST_IGNORED[:] = ignored_settings(footprint, a)

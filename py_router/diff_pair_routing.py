@@ -31,6 +31,7 @@ from via_span import via_layer_pair as _via_layer_pair, via_kind as _via_kind
 import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
+from progress_stages import tick
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 
 try:
@@ -3178,6 +3179,7 @@ def _try_route_direction(src, tgt, pcb_data, config, obstacles, base_obstacles,
         s_theta = direction_to_theta_idx(s_dx, s_dy)
         t_theta = direction_to_theta_idx(-t_dx, -t_dy)
 
+        tick()
         path, iters, blocked, gnd_via_dirs = pose_router.route_pose_with_frontier(
             obstacles, s_gx, s_gy, src_layer, s_theta,
             t_gx, t_gy, tgt_layer, t_theta,
@@ -4317,6 +4319,7 @@ def _route_direct_coupled_middle(pcb_data, diff_pair, config, obstacles, layer_n
             # so call the non-frontier variant and skip the tracker inserts +
             # the 10k-cell sort/marshal every failed probe used to pay. Same
             # search, same path/iterations (both wrap the same Rust core).
+            tick()
             return pr.route_pose(
                 obstacles, s_gx, s_gy, a_layer, st, t_gx, t_gy, b_layer, tt,
                 budget, diff_pair_via_spacing=via_spacing_grid)

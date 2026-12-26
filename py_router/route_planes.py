@@ -89,6 +89,7 @@ from plane_resistance import (
     stackup_copper_oz,
     note_resistance_result
 )
+from progress_stages import a_run, tick, ticking, upto
 import routing_defaults as defaults
 
 
@@ -401,6 +402,7 @@ def find_via_position(
         # One search, seeded from all candidates; generous budget since it
         # replaces K per-candidate searches.
         ms_iters = max(10000, min(60000, len(phase_cells) * 4))
+        tick()
         path, iterations, _ = router.route_with_frontier(
             routing_obstacles, phase_cells, [(pad_gx, pad_gy, layer_idx)], ms_iters,
             env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -679,6 +681,7 @@ def route_via_to_pad(
             proximity_heuristic_cost=config.get_proximity_heuristic_cost()
         )
 
+    tick()
     path, iterations, blocked_cells = router.route_with_frontier(
         routing_obstacles, sources, targets, max_iterations,
         env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -784,6 +787,7 @@ def route_multi_source_to_pad(
 
     # One search seeded from all candidates; generous budget since it replaces K.
     ms_iters = max(max_iterations, min(60000, len(source_cells) * 4))
+    tick()
     path, iterations, blocked_cells = router.route_with_frontier(
         routing_obstacles, source_cells, [(pad_gx, pad_gy, layer_idx)], ms_iters,
         env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -1051,6 +1055,7 @@ def route_plane_connection(
                 obstacles.add_source_target_cell(gx, gy, layer_idx)
                 ends.append((gx, gy, layer_idx))
 
+    tick()
     path, iterations, _ = router.route_with_frontier(
         obstacles, sources, targets, max_iterations,
         env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)
@@ -3073,7 +3078,7 @@ def _stitch_plane_area_vias(
                   f"{inset:.2f}mm inset ({len(ring)} outline sites)")
             f_counts = {'placed': 0, 'covered': 0, 'no_fill': 0,
                         'off_exact': 0, 'blocked': 0, 'keep_away': 0}
-            for cx, cy in ring:
+            for cx, cy in ticking(ring):
                 outcome, _d0 = _try_site(cx, cy, fpitch, fpitch / 4)
                 f_counts[outcome] += 1
             print(f"  Fence vias placed: {f_counts['placed']}  "
@@ -3089,7 +3094,7 @@ def _stitch_plane_area_vias(
                   f"pitch ({len(lattice)} lattice sites)")
             placed = covered = no_fill = off_exact = blocked = n_band = 0
             max_dist_before = max_dist_after = 0.0
-            for cx, cy in lattice:
+            for cx, cy in ticking(lattice):
                 outcome, d0 = _try_site(cx, cy, stitch_pitch,
                                         stitch_pitch / 4)
                 if outcome == 'no_fill':
@@ -3255,6 +3260,7 @@ def _sense_branches_poured_over(pcb_data, zone_data) -> Dict[str, List[str]]:
     return out
 
 
+@a_run
 def create_plane(
     input_file: str,
     output_file: str,
@@ -3761,6 +3767,7 @@ def create_plane(
         if cancel_check and cancel_check():
             print("\nPlane creation cancelled")
             break
+        upto(progress_callback, 0.7 * (net_idx + 1) / len(net_names))
 
         print(f"\n{'='*60}")
         print(f"Processing net '{net_name}' on layer {plane_layer}")
@@ -4453,8 +4460,7 @@ def create_plane(
                       f"repairs any residue. Grade the board AFTER the route "
                       f"step, not here (see per-net breakdown above).")
 
-    if progress_callback:
-        progress_callback(1, 1, "Plane creation complete")
+    upto(progress_callback, 0.98)
     reconnect_swap_data: dict = {}
     # Input-board copper withdrawn from pcb_data by the finalize passes
     # (#508 finding 2) or the in-memory reconnect's cleanup (#508 finding 1):
