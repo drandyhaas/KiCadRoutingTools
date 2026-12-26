@@ -6,6 +6,7 @@ The cap-placement engine (placement.fanout_clearance) is pcbnew-free and returns
 kicad_ipc_adapter.apply_footprint_moves -- the kipy analogue of the SWIG GUI's
 FindFootprintByReference / SetPosition / SetOrientationDegrees. This exercises
 that helper with a mock board (real kipy Vector2/Angle), no running KiCad.
+Needs kipy; relaunches into a python that has it, self-skips (77) without one.
 
     python3 tests/test_ipc_footprint_moves.py
 """
@@ -17,7 +18,15 @@ sys.path.insert(0, _REPO)
 # #522: the engine modules the adapter imports live under py_router/ now.
 sys.path.insert(0, os.path.join(_REPO, 'py_router'))
 
-import kicad_ipc_adapter as adapter
+try:
+    import kipy                                                   # noqa: F401
+except Exception as _e:                                          # noqa: BLE001
+    import headless_plan
+    headless_plan.reexec_into_kicad(os.path.abspath(__file__))
+    print(f"SKIP: needs kipy: {type(_e).__name__}: {_e}")
+    sys.exit(77)
+
+import kicad_ipc_adapter as adapter                              # noqa: E402
 
 
 class _FP:
