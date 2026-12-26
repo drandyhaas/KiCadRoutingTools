@@ -22,6 +22,7 @@ import route_layers
 import rules
 import whole_ctx
 import whole_passages
+from held import fixed
 
 
 def read_array(R, layers):
@@ -873,8 +874,7 @@ def priced(x, W):
     for L in x.layers:
         mm = W.length(L)
         flat, per = x.plane[L]
-        on[L] = FL.VIA * (whole_ctx.REGION_W * W.passes(L) + flat + per * np.where(mm < lane_ways.NONE, mm, 0.0))
-        run[L] = np.where(mm < lane_ways.NONE, FL.STEP_MM * mm, OS.SHUT)
+        on[L], run[L] = fixed(FL.VIA * (whole_ctx.REGION_W * W.passes(L) + flat + per * np.where(mm < lane_ways.NONE, mm, 0.0)), np.where(mm < lane_ways.NONE, FL.STEP_MM * mm, OS.SHUT))
     return run, on
 
 
@@ -910,6 +910,13 @@ class Passing:
             names = self.names(L)
             return dict(names[g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
         return self._at((L, p, q, round_), ask)
+
+    def read(self, crossed):
+        """all that is read once for good, read now: the ways on every layer, straight and round, the passages -- and, where ways are asked which of them something crosses (`crossed`), their trees"""
+        for L in self.W.W.like:
+            self.names(L)
+            for round_ in (False, True):
+                (self.W._tree if crossed else self.W._ways)(L, round_)
 
     def names(self, L):
         """[passage]: (its one name, how many lanes wide it is) of every passage of layer L. (Named again at every way that goes through it they were a hundred megabytes)"""
@@ -1331,7 +1338,7 @@ def search_group(xs, told=None, forks=None, brief=False):
         # (an end round a side, behind a part open there, too: counted round, the lanes' route would draw it straight under)
         below = {L: np.array([r is not None for r in v]) for L, v in front_of.items()}
         run, beside, W, _at = ways_on(x, B)
-        run = {L: np.where(below[L][None], OS.SHUT, run[L]) for L in sb.lay}
+        run = {L: fixed(np.where(below[L][None], OS.SHUT, run[L]))[0] for L in sb.lay}
         ob = {L: np.array([p[0] for p in ps]) for L, ps in part.items()}
         for L, ps in part.items():
             WR.ends(B, L, ps)
@@ -1466,7 +1473,17 @@ def search_group(xs, told=None, forks=None, brief=False):
         by = {L.key: L for L in lanes}
         lanes = [as_pair(own[L.key], L, by[two[L.key]], kin.get(L.key)) if L.key in two else L for L in lanes if L.key not in two.values()]
         of.update((m, l) for l, m in two.items())
+
+    def begun(order, known=None):
+        """the search on all that is read, the lanes taken in `order`; `known`: Search's"""
+        search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads, known=known)
+        for x_ in xs:
+            way_round(x_).begin(search[0])
+        return search[0]
+    known, boths = None, None
     if forks is not None:
+        first = begun(list(x.legs))
+        boths, known = leaving(x, S, first), asked_alike(first)
         print(f'  ONE SEARCH: the board read once for every start, in {time.time() - t0:.1f} s', flush=True)
         start = forks.go()
         if start is None:
@@ -1486,12 +1503,9 @@ def search_group(xs, told=None, forks=None, brief=False):
     order += list(x.src_of)
     print(f'  ONE SEARCH: {len(lanes)} lanes ({len(two)} of them pairs), other parties ' + ', '.join(f'{r} {len(s.agents)}' for r, s in S.items())
           + f', pads of other parts {sum(isinstance(a, OS.Pad) for a in pads)}, {sum(isinstance(a, OS.On) for a in pads)} with a way on to find; read in {time.time() - t0:.1f} s', flush=True)
-    search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads)
-    search[0].tell = bus_events.search_progress('ends', f'order {x.start + 1}')
+    begun(order, known).tell = bus_events.search_progress('ends', f'order {x.start + 1}')
     search[0].tell('looking for places', len(order), len(order))
-    search[0].set_leaving(leaving(x, S, search[0]))
-    for x_ in xs:
-        way_round(x_).search = search[0]
+    search[0].set_leaving(leaving(x, S, search[0]) if boths is None else boths)
     ok = x.A.settled = search[0].run(told, len(search[0].lanes) if brief else None)
     if brief and not ok:
         return
@@ -1543,6 +1557,25 @@ def search_group(xs, told=None, forks=None, brief=False):
     return ok
 
 
+def asked_alike(search):
+    """WHAT EVERY START ASKS, WHATEVER ORDER IT TAKES THE LANES IN, asked once, before this process is copied for them (lattice_group.Forks): the ways between the parts, straight on
+    and round what stands between, the trees they are made of, the passages they lead through; and what each lane would pay with nobody there (given back: Search's `known`). Every start
+    worked all of it out for itself: on a large board a minute of each, and its tables stood four times in the memory. Read here they stand once, and nobody writes to them"""
+    gaps = {id(g): g for g in search.gap_of.values()}.values()
+    bus_events.doing('what every order of the lanes asks alike')
+    for g in gaps:
+        for p in (t.passing for t in (g, *g.thru)):
+            if p is not None and isinstance(p.W, lane_ways.Between):
+                p.read(search.several)
+        g.shut = bool(g.ground)             # (as a search begins: Search.shut_ways)
+    for W in {id(t.passing.W.W): t.passing.W.W for g in gaps for t in (g, *g.thru) if t.passing is not None and isinstance(t.passing.W, lane_ways.Between)}.values():
+        W.settled()
+    no_way = {k for k in bus_events.ticking(list(search.lanes)) if search.alone(k) >= OS.NONE}
+    for g in gaps:
+        g.shut = False
+    return search._bare, no_way
+
+
 class Window:
     """WHERE A LANE BETWEEN THE SOURCE AND PART B OF A BUS MAY CHANGE LAYER, as the lanes' route will read it (change_places): off
     an end with a via a face zone, off a flat one from the first place a via of its net stands on the way out. Asked for every
@@ -1580,7 +1613,7 @@ class Window:
         """[a, b]: has a lane of `net` a place for a change at all, its ends flat or not"""
         if (net, flat) not in self._free:
             r = self.rooms(net)
-            self._free[(net, flat)] = self.matrices()[0].has(*(r_ if f else None for r_, f in zip(r, flat)))
+            self._free[(net, flat)], = fixed(self.matrices()[0].has(*(r_ if f else None for r_, f in zip(r, flat))))
         return self._free[(net, flat)]
 
     def change(self, net, e, via):
@@ -1710,6 +1743,10 @@ class WayRound:
         self.rank = {k: np.argsort(v) for k, v in self.way.items()}
         self.row = {L: i for i, L in enumerate(x.layers)}
         self.at, self.search, self._got = {}, None, (None, None)
+
+    def begin(self, search):
+        """asked by `search` from here on: nothing of another's is kept"""
+        self.search, self._got = search, (None, None)
 
     def ends(self, B, L, parts):
         """part B's edge points on layer L, by part_place: which side each lies round (0: the front), and how far on that way"""

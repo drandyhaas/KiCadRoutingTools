@@ -19,7 +19,8 @@ The array in the middle, one connector far to its east, the other close on its w
 10. every track of the field, whoever's, runs in one of the eight directions;
 11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
     one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step;
-12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both.
+12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both; and a copy that writes to a table all of them read ends by an
+    error that says so, with nobody's numbers changed.
 """
 import contextlib
 import io
@@ -30,6 +31,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import traceback
 
 os.environ['VECLIB_MAXIMUM_THREADS'] = '1'         # (before a library is loaded: 11 makes copies of this process, lattice_group.may_fork)
 try:
@@ -273,24 +275,44 @@ with tempfile.TemporaryDirectory() as td:
             for s_ in range(LG.STARTS_AT_ONCE):
                 Rs, w_, _own = lay(start=s_)
                 alone[s_] = list(w_), repr([sorted(R.routes.items()) for R in Rs])
-            forks = LG.Forks(td)
-            try:
-                Rs, w_, _own = lay(forks=forks)
-                if forks.mine is not None:
-                    print(repr([sorted(R.routes.items()) for R in Rs]))
-                    sys.stdout = sys.__stdout__
-                    print(f'start {forks.mine} by a copy', flush=True)
-                    forks.done(w_, tuple(FL.state(R) for R in Rs))
-            except BaseException:
-                if forks.mine is not None:
-                    os._exit(1)
-                raise
+            its = [None]            # (the copies at work, for what stands in for a piece of the search in one of them)
+
+            def by_copies():
+                forks = its[0] = LG.Forks(td)
+                try:
+                    Rs, w_, _own = lay(forks=forks)
+                    if forks.mine is not None:
+                        print(repr([sorted(R.routes.items()) for R in Rs]))
+                        sys.stdout = sys.__stdout__
+                        print(f'start {forks.mine} by a copy', flush=True)
+                        forks.done(w_, tuple(FL.state(R) for R in Rs))
+                except BaseException:
+                    if forks.mine is not None:
+                        traceback.print_exc()
+                        os._exit(1)
+                    raise
+                return forks, Rs, w_
+            forks, Rs, w_ = by_copies()
         best = min(alone, key=lambda s_: (tuple(alone[s_][0]), s_))
         check('11. each start searched by a copy of the process that read the board is worth what it is where it reads the board itself, and more than one was',
               forks.seen == {s_: v_[0] for s_, v_ in alone.items()} and len(alone) == 4, (forks.seen, alone))
         check('11. ...the best one\'s ways stand on the arrays, exactly', forks.chosen == best and list(w_) == alone[best][0] and repr([sorted(R.routes.items()) for R in Rs]) == alone[best][1], (forks.chosen, best))
         check('11. ...each one\'s console is its own', all(open(os.path.join(td, 'starts', f'{s_}.log')).read().startswith(f'start {s_} by a copy') for s_ in alone),
               {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read()[:80] for s_ in alone})
+        # (one of the four writes to a table of all)
+        run = SI.OS.Search.run
+
+        def spoilt(self, *a_):
+            if its[0].mine == 0:
+                next(g for g in self.gap_of.values() if g.passing is not None).passing.W.length('B.Cu')[0, 0] = 0.0
+            return run(self, *a_)
+        SI.OS.Search.run = spoilt
+        with contextlib.redirect_stdout(io.StringIO()) as told, awx_settings.given(e):
+            f_, _Rs, _w = by_copies()
+        SI.OS.Search.run = run
+        line = [ln for ln in told.getvalue().splitlines() if ln.startswith('group ends: START ')]
+        check('12. ...a copy that writes to a table they all read ends by an error that says so, the others as ever', len(line) == 1 and 'START 0 ' in line[0] and 'read-only' in line[0]
+              and f_.seen == {s_: v for s_, v in forks.seen.items() if s_}, (line, f_.seen, forks.seen))
         for every in (False, True):
             with contextlib.redirect_stdout(io.StringIO()) as told:
                 bad, said_ = LG.Forks(td), None

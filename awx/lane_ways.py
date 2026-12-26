@@ -20,7 +20,7 @@ import shutil
 import numpy as np
 
 import bus_events
-from held import trim
+from held import fixed, trim
 
 NONE = 1e8          # (longer: no way)
 FAR = 0.3           # (a thing farther off than this is not looked for at a point: Beside.spare)
@@ -99,7 +99,7 @@ class Ways:
         def rows(i):
             q = np.stack(np.meshgrid(gx[16 * i:16 * i + 16], gy, indexing='ij'), -1)
             return np.minimum(beside.spare(q.reshape(-1, 2))[0], FAR).reshape(*q.shape[:2], -1).astype(np.float32)
-        self.F = np.concatenate(pieces(b'field' + self.key, (len(gx) + 15) // 16, rows))
+        self.F, = fixed(np.concatenate(pieces(b'field' + self.key, (len(gx) + 15) // 16, rows)))
         # (the layers nothing tells apart are read once: the inner ones, as a rule)
         self.like = {}
         for i, L in enumerate(self.layers):
@@ -136,7 +136,7 @@ class Ways:
             _u, i = np.unique(np.round(p / 0.02).astype(int), axis=0, return_index=True)
             p = p[np.sort(i)]
             self._nodes[k] = p[self.at(p, k) >= -SLACK]
-            self._nodes[k] = self._nodes[k][self.beside.spare(self._nodes[k])[0][:, k] >= 0] if len(self._nodes[k]) else self._nodes[k]
+            self._nodes[k], = fixed(self._nodes[k][self.beside.spare(self._nodes[k])[0][:, k] >= 0] if len(self._nodes[k]) else self._nodes[k])
         return self._nodes[k]
 
     @staticmethod
@@ -281,7 +281,7 @@ class Ways:
                     seg.append((*u, *v))
                     fit.append(B.fit((B.pitch, w - B.pitch)))
                     wide.append((w - 2 * B.pitch) / B.pitch + 1.0)
-            self._passages[k] = np.array(seg, float).reshape(-1, 4), np.array(fit, int), [(things[m], mid[m], v) for m, v in at.items()], np.array(wide, float)
+            self._passages[k] = *fixed(np.array(seg, float).reshape(-1, 4), np.array(fit, int)), [(things[m], mid[m], v) for m, v in at.items()], *fixed(np.array(wide, float))
         return self._passages[k]
 
     def across_gaps(self):
@@ -323,6 +323,10 @@ class Ways:
         if key not in self._boxed:
             self._boxed[key] = through_box(U, V, b)
         return self._boxed[key]
+
+    def settled(self):
+        """every way that will be asked for is found: what they were looked for by goes (asked again it is worked out again)"""
+        self._seen, self._boxed, self._flat = {}, {}, {}
 
     def between(self, src, P, to, Q, marks=()):
         return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks)
@@ -453,7 +457,7 @@ class Between:
             v = x[np.arange(len(P)), i]
             less = v < best[:, q] - 1e-9
             best[less, q], last[less, q] = v[less], c[its][i[less]]
-        self._got[key] = np.where(np.isfinite(best), best, NONE * 10), last, pre, N
+        self._got[key] = *fixed(np.where(np.isfinite(best), best, NONE * 10), last, pre), N
         return self._got[key]
 
     def length(self, L, round_=False):
@@ -513,7 +517,7 @@ class Between:
             ends, end = once(np.where(c >= 0, P + c, p), P + n + q)
             stand, by = np.full((P, Q), -1, np.int32), np.full((P, Q), -1, np.int32)
             stand[p, q], by[p, q] = np.where(c >= 0, slot[np.where(c >= 0, p * n + c, P * n)], -1), end
-            self._made[self._last] = legs, leg, come, [np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1)], ends, stand, by
+            self._made[self._last] = *fixed(legs, leg, come), fixed(*(np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1))), *fixed(ends, stand, by)
         return self._made[self._last]
 
     def cross(self, L, lines, round_=False):

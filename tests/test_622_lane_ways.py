@@ -24,7 +24,7 @@
 15. where two things stand nearest each other is found without a table of all their points with all: the same two points to the digit, on tracks side by
    side the first of the many that are as near;
 16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it;
-17. the ways among many corners are found with no table of all of them by all.
+17. the ways among many corners are found with no table of all of them by all, and what is found is nobody's to write to.
 """
 import heapq
 import os
@@ -301,6 +301,20 @@ far = wn.length('F.Cu')
 held = tracemalloc.get_traced_memory()[1]
 tracemalloc.stop()
 check('17. among many corners: not one table of them all by all is held', N > 1000 and held < 8 * N * N and (far < LW.NONE).all() and (far >= whole).all(), (N, held, 8 * N * N))
+
+
+def shut(table):
+    try:
+        table[0] = 0
+    except ValueError:
+        return True
+    return False
+
+
+wn._tree('F.Cu', False)
+wn.crosses('F.Cu', wn.points('F.Cu', 0, 0))
+its = [Wn.F, Wn.nodes(0), *wn._ways('F.Cu', False), *(v for v in wn._tree('F.Cu', False) if isinstance(v, np.ndarray))]
+check('17. ...and to write to what was found is an error', len(its) == 12 and all(shut(v) for v in its), [shut(v) for v in its])
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
