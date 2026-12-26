@@ -5,6 +5,7 @@ anyone can run the corpus A/B (#1918).
     python3 tests/stress/build_corpus.py                      # sets 1-28
     python3 tests/stress/build_corpus.py --sets set10,set11   # some sets
     python3 tests/stress/build_corpus.py --chains-only        # boards already prepped
+    python3 tests/stress/build_corpus.py --rules              # their designers' custom rules
 
 For each set it runs the set's own tracked recipe -- `fetch_setN.py` to
 download the source boards listed in `manifest_setN.json` from their upstream
@@ -28,10 +29,17 @@ input is missing are listed at the end, each with the stage that left it out
 simply absent from the corpus.
 Prep needs KiCad's bundled python (`--kicad-python`, else $KICAD_PYTHON, else
 the platform's KiCad install, as `py_router/kicad_locate.py` finds it).
+
+--rules does one thing only: it puts beside the boards the custom rules
+(`.kicad_dru`) their designers wrote, where the corpus was built without them
+(`corpus_rules.json` lists them, each with its address and what it holds). Every
+routing step and every grade reads that file: with it a board is routed otherwise,
+and no figure from before compares with one from after.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -42,6 +50,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CHAINS = HERE / "corpus_chains"
+RULES = HERE / "corpus_rules.json"
 DEFAULT_SETS = [f"set{i}" for i in range(1, 29)]
 SIBLINGS = (".kicad_pcb", ".kicad_pro", ".kicad_dru", ".kicad_prl")
 
@@ -176,6 +185,24 @@ def install_chains(s, stress):
     return installed, missing
 
 
+def fetch_rules(sets, stress):
+    """The custom rules files of RULES beside the boards of `sets` in `stress` that have none: ([the
+    boards that got one], [(board, why it got none)])."""
+    got, missed = [], []
+    for r in json.loads(RULES.read_text(encoding="utf-8")):
+        board = stress / f"boards_unrouted_{r['set']}" / f"{r['board']}.kicad_pcb"
+        if r["set"] not in sets or not board.exists():
+            continue
+        dru, name = board.with_suffix(".kicad_dru"), f"{r['set']}/{r['board']}"
+        if dru.exists():
+            missed.append((name, "it has one"))
+        elif subprocess.run(["curl", "-sL", "--fail", r["url"], "-o", str(dru)]).returncode or not dru.exists():
+            missed.append((name, f"nothing at {r['url']}"))
+        else:
+            got.append(name)
+    return got, missed
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--sets", default=",".join(DEFAULT_SETS),
@@ -185,11 +212,21 @@ def main():
     ap.add_argument("--kicad-python", default=None)
     ap.add_argument("--chains-only", action="store_true",
                     help="skip fetch and prep; only install the chains")
+    ap.add_argument("--rules", action="store_true",
+                    help="only this: put the custom rules files (.kicad_dru) of the boards' "
+                         "designers beside the boards the corpus was built without them for; "
+                         "every comparison with a run from before ends there")
     args = ap.parse_args()
 
     sets = expand_sets(args.sets)
     stress = Path(args.stress_dir).expanduser()
     stress.mkdir(parents=True, exist_ok=True)
+    if args.rules:
+        got, missed = fetch_rules(sets, stress)
+        print(f"{len(got)} rules file(s) put beside their boards in {stress}: {', '.join(got) or '-'}")
+        for b, why in missed:
+            print(f"  not {b}: {why}")
+        return
     env = dict(os.environ, STRESS_DIR=str(stress))
     kpy = None
     if not args.chains_only:

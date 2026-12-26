@@ -1056,6 +1056,15 @@ disk (sources included), and `--sets set10,set11` builds some sets. Each set tak
 has since disappeared drops its boards; they are listed at the end and are
 simply absent.
 
+**The designers' own rules.** 39 of the boards have custom rules (`.kicad_dru`) at
+their source that the corpus was built without: widths, clearances, pair gaps, and on
+four of them lengths or skews. Every routing step and every grade reads that file, so
+with it a board is routed otherwise. `build_corpus.py --rules` puts the files beside the
+boards that have none (`corpus_rules.json` lists them, each with its address and what it
+holds), in the sets of `--sets`: 23 boards in sets 1 to 27, 16 in `set1monster`,
+`set2monster` and `set3monster`. Do it for both arms of a comparison or for neither: no
+figure from before compares with one from after.
+
 Then the A/B: one arm at the commit your branch starts from, one at your
 branch, with the same boards left out, then pair them. The image is a clean
 checkout of the commit you launch from, so commit first and run each arm from
