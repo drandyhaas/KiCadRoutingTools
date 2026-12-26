@@ -1312,7 +1312,7 @@ def circular_pad_web_shortfall(elx, ely, R, r, e, target_margin=0.0):
 
 
 def terminal_web_neck_exact(pcb_data, net_id, layer, ex, ey, floor,
-                            radius=TERMINAL_WEB_RADIUS):
+                            radius=TERMINAL_WEB_RADIUS, vias=()):
     """EXACT connection_width neck test at a terminal endpoint (ex, ey), by
     KiCad's own method: union the net's LOCAL copper on ``layer`` (same-net
     round-capped segments + pads within ``radius`` mm), erode by floor/2, and
@@ -1320,7 +1320,10 @@ def terminal_web_neck_exact(pcb_data, net_id, layer, ex, ey, floor,
     True for a real sub-floor neck, False when the web clears the floor, or None
     when the geometry cannot be built (shapely missing / no local copper) so the
     caller keeps the conservative pre-filter verdict. Same erosion as
-    tests/stress/classify_connection_width.py -- detection and repair agree."""
+    tests/stress/classify_connection_width.py -- detection and repair agree.
+    ``vias``: the net's vias, for a caller that grades: KiCad counts their
+    rings as copper too, and a track that ends in a via whose ring overlaps
+    the pad beside it has no neck there."""
     try:
         from shapely.geometry import LineString, Point
         from shapely.ops import unary_union
@@ -1347,6 +1350,9 @@ def terminal_web_neck_exact(pcb_data, net_id, layer, ex, ey, floor,
             shp = _pad_web_polygon(pad)
             if shp is not None:
                 shapes.append(shp)
+    for v in vias:
+        if via_on_layer(v, layer) and math.hypot(v.x - ex, v.y - ey) < radius + v.size / 2:
+            shapes.append(Point(v.x, v.y).buffer(v.size / 2, quad_segs=32))
     if not shapes:
         return None
     union = unary_union(shapes)
