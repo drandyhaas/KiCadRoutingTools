@@ -75,14 +75,18 @@ Run these checks from the repository root with the CLI dependencies and native
 router installed:
 
 ```bash
-python3 -X utf8 tests/test_doc_constants.py
-python3 -X utf8 tests/test_doc_flag_liveness.py
+python3 -X utf8 tests/release/check_docs.py
 python3 -X utf8 tests/test_431_skill_commands.py
 python3 -X utf8 tests/run_doc_examples.py
 ```
 
-These checks cover selected skill instructions, quoted constants, CLI arguments,
-configuration fields, and complete API examples. The example runner skips
-signature listings and incomplete fragments. A passing run does not verify all
-prose, every Markdown link, or live KiCad GUI behavior. Compare changed claims
-with the relevant source and run the feature's own checks when behavior changes.
+`check_docs.py` (under a minute; a step before every
+[release](release-pipeline.md#3-the-documentation-says-what-the-programs-do)) reads every
+Markdown file. It looks up in the code each option, default, file, environment variable and
+function they name, follows each link, and names every option and tool that no page
+mentions. It runs `test_doc_flag_liveness.py` and `test_doc_constants.py` as well. The
+second test checks the commands of the skills, the third the examples and field tables of
+the API pages, except for signature listings and incomplete fragments.
+
+None of them can tell whether a sentence is true, nor what the plugin does. Compare changed
+claims with the source, and run the feature's own checks when behavior changes.

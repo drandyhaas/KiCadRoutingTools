@@ -4,7 +4,7 @@ This document describes how a new version of KiCad Routing Tools is built, publi
 
 The release pipeline is mostly automated by `.github/workflows/release.yml`. A maintainer's job is:
 
-1. Run the two pre-release gates: the CLI/GUI parity audit and the obstacle ref-count check.
+1. Go through the four checks before a release: the plugin does what the command line does, the obstacle map keeps its counts, the documentation and the movies say and show what the programs do.
 2. Bump the version.
 3. Tag and push.
 4. Wait for CI to publish the GitHub Release.
@@ -24,6 +24,14 @@ The release pipeline is mostly automated by `.github/workflows/release.yml`. A m
 | `.github/workflows/release.yml` | CI: builds Rust binaries, runs `package_pcm.py`, publishes GitHub Release. |
 | `__init__.py` (root) | `_resolve_rust_binary()` picks the right platform binary at plugin startup. |
 | `kicad_routing_plugin/deps_check.py` | First-launch wx dialog that pip-installs missing or too-old Python deps (read from `requirements.txt`) into KiCad's Python. |
+
+CI runs the two packaging scripts. By hand, with the four binaries of a release in a folder:
+
+```bash
+python3 package_pcm.py --binary-dir artifacts [--version 0.15.5] [--out-dir dist]
+python3 update_metadata.py --sidecar dist/KiCadRoutingTools-0.15.5.zip.meta.json \
+    --repo drandyhaas/KiCadRoutingTools [--metadata metadata.json]
+```
 
 ---
 
@@ -77,7 +85,7 @@ confirm the matching `kicad_routing_plugin/` call site was updated (see the
 parity rules in `CLAUDE.md`). Fix any gap and commit it, then update
 `.gui-parity-checked` to the new HEAD (SHA + date + outcome) and commit that.
 
-`check_release_version.py --tag vX.Y.Z` (step 3) **fails** when any file under
+`check_release_version.py --tag vX.Y.Z` (step 5) **fails** when any file under
 `py_router/` or `kicad_routing_plugin/` changed after the SHA recorded in
 `.gui-parity-checked`, so this audit is mandatory. Commits touching only other
 paths (docs, tests, the marker itself) do not trip it; `--skip-parity-check`
@@ -163,7 +171,47 @@ a workdir and abort if any still point at the recorded run (replaying
 unrewritten overwrites the corpus board -- measured, it cost 7 intermediate
 boards of a graded run).
 
-### 3. Bump and edit metadata
+### 3. The documentation says what the programs do
+
+First what a program can find:
+
+```bash
+python3 -X utf8 tests/release/check_docs.py --self-test   # it finds each kind of fault, a second
+python3 -X utf8 tests/release/check_docs.py               # the documentation, under a minute
+```
+
+It reads every markdown file but the historical ones and prints one line for each
+name in it that the code does not know (an option, a default, a file, an environment
+variable, a function), for each option or tool of the code that no document names, for
+each dead link, and for each tool or page missing from the tables of `README.md` and
+`docs/README.md`. Mend each finding, or write the exception with its reason into the
+script. It exits 0 when nothing is left.
+
+Then what only a reader can find: whether the sentences are true. Go through what has
+changed since the last release,
+
+```bash
+git log --oneline $(git describe --tags --abbrev=0)..HEAD
+```
+
+and ask of each new tool, option, step, setting and changed default:
+
+- Does a user find it where they would look: `README.md` for what the project can do, the
+  guide of the feature for how to use it, `--help` and the tooltip for the option?
+- Is what is said there true? Run the command, read what it prints, compare the numbers.
+- Is it said once? Text that described the old behaviour may stand on another page.
+- Do the `/plan-pcb-routing` skill and `autoroute.py` still do the same
+  (`tests/test_skill_and_autoroute_same.py`, `CLAUDE.md`)?
+
+### 4. The movies show what the programs do
+
+```bash
+python3 -X utf8 tests/release/check_movies.py
+```
+
+Then look at each movie once, from start to end.
+
+### 5. Bump and edit metadata
 
 ```bash
 # Edit:
@@ -186,7 +234,7 @@ python3 check_release_version.py --tag v0.15.5
 It must print `OK:`. (A `VERSION`-only bump that forgets `metadata.json` is the
 exact mistake that failed the v0.17.0 release.)
 
-### 4. Commit and tag
+### 6. Commit and tag
 
 ```bash
 git add -u
@@ -198,7 +246,7 @@ git push origin v0.15.5
 
 The tag push triggers `.github/workflows/release.yml`.
 
-### 5. Watch the CI
+### 7. Watch the CI
 
 ```bash
 gh run watch $(gh run list --workflow=release.yml --limit 1 --json databaseId -q '.[0].databaseId')
@@ -319,7 +367,7 @@ A KiCad maintainer will then review. After it merges, expect up to one day for t
 
 After the initial MR is merged, the metadata file `packages/com.github.drandyhaas.kicadroutingtools/metadata.json` already exists upstream. To add a new version:
 
-1. Build and publish the new GitHub Release as above (steps 1–5 of *Cutting a release*).
+1. Build and publish the new GitHub Release as above (steps 1–7 of *Cutting a release*).
 2. In your `kicad-addons-fork` clone, pull upstream and create a new branch:
 
    ```bash
