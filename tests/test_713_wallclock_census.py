@@ -298,16 +298,14 @@ REGISTRY = {
         'never by a clock.'),
     'kicad_routing_plugin/autoroute_gui.py': (
         'hang_detector',
-        "Stop sends SIGTERM to the autoroute child's process group and, if it "
-        'has not exited 3 s later (_kill_at, read on the UI tick), SIGKILL; '
-        'the run then reads Stopped with no result to apply, never a result. '
-        'The rest is elapsed time shown in the step rows and the status.'),
+        'elapsed time shown in the step rows and the status, and the pause '
+        "between two reads of a running step's progress. (Stop is child_run's.)"),
 
     'kicad_routing_plugin/child_run.py': (
         'hang_detector',
-        "ChildProcess.stop sends SIGTERM to a CLI child's process group and, "
-        'if it has not exited 3 s later (_kill_at, read on the tab\'s UI '
-        'tick), SIGKILL; the run then reads Stopped with no result to apply.'),
+        'stop_tree sends SIGTERM to a CLI child and all it started and, 3 s '
+        'later, SIGKILL to whatever is left; the run then reads Stopped with '
+        'no result to apply.'),
     'kicad_routing_plugin/bus_gui.py': (
         'hang_detector',
         "the Bus tab: a --find child killed for a plan step's run is waited "

@@ -2574,7 +2574,6 @@ class FanoutTab(wx.Panel):
         if self._cancel_requested and not child.stopped:
             child.stop()
             self.status_text.SetLabel("Cancelling...")
-        child.tick()
         lines, done = child.drain()
         from progress_stages import parse_line
         for ln in lines:

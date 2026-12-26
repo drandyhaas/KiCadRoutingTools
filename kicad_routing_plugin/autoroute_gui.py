@@ -31,7 +31,6 @@ import os
 import queue
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -306,7 +305,6 @@ class AutorouteTab(wx.Panel):
         self._proc = None
         self._queue = None
         self._reader = None
-        self._kill_at = None
         self._stopped = False
         # (a plan's run, its result still to be applied, and the plan's Stop)
         self._plan_run = self._apply_pending = self._cancel_requested = False
@@ -537,7 +535,6 @@ class AutorouteTab(wx.Panel):
             self.set_status(f"Could not start the autorouter: {e}")
             return False
         self._stopped = self._cancel_requested = False
-        self._kill_at = None
         self.t_start = time.time()
         self._queue = queue.Queue()
         self._reader = threading.Thread(target=self._read, args=(self._proc, self._queue),
@@ -577,23 +574,15 @@ class AutorouteTab(wx.Panel):
             return
         self._stopped = True
         self.set_status("Stopping the autorouter...")
-        self._signal(signal.SIGTERM if os.name != 'nt' else None)
-        self._kill_at = time.time() + 3.0
+        from .child_run import stop_tree
+        stop_tree(self._proc)
         self.stop_btn.Disable()
-
-    def _signal(self, sig):
-        from .child_run import signal_group
-        signal_group(self._proc, sig)
 
     def _on_tick(self, event):
         if not self:
             return
         if self._cancel_requested and not self._stopped:
             self._on_stop(None)
-        if self._kill_at is not None and time.time() > self._kill_at:
-            self._kill_at = None
-            if os.name != 'nt':
-                self._signal(signal.SIGKILL)
         done = False
         changed = False
         q = self._queue
@@ -1101,5 +1090,5 @@ class AutorouteTab(wx.Panel):
             self._timer.Stop()
         except Exception:                                       # noqa: BLE001
             pass
-        if self._proc is not None:
-            self._signal(signal.SIGKILL if os.name != 'nt' else None)
+        from .child_run import stop_tree
+        stop_tree(self._proc, grace=0)

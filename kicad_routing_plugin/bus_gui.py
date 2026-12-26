@@ -774,7 +774,6 @@ class BusTab(wx.Panel):
             return
         if self._cancel_requested and not child.stopped:
             child.stop()
-        child.tick()
         lines, done = child.drain()
         if self._job == 'run':
             for ln in lines:

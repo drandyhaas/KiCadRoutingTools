@@ -7,11 +7,12 @@ prints while it runs. The pieces both use:
 
   snapshot_board   the live board saved to WORKDIR/input.kicad_pcb, with the
                    board file's project siblings (.kicad_pro, .kicad_dru, ...)
-  signal_group     a signal to the child's whole process group (every stage
-                   of the CLI runs under it); taskkill /T on Windows
+  stop_tree        the child ended with every process it started, whatever
+                   group each is in: SIGTERM, then SIGKILL; taskkill /T on
+                   Windows
   ChildProcess     Popen in its own process group, a reader thread queueing
                    its output (kept whole in a log file), drained by the
-                   tab's wx timer; Stop is SIGTERM, then SIGKILL
+                   tab's wx timer; Stop is stop_tree
   child_env        the environment a child python starts with: KiCad's,
                    unbuffered, less the variables that point an interpreter
                    at KiCad's own library when the python is another one
@@ -129,24 +130,69 @@ def snapshot_board(workdir, board_filename, name='input.kicad_pcb'):
     return staged
 
 
-def signal_group(proc, sig):
-    """SIG to PROC's whole process group (None on Windows: taskkill /T /F)."""
+def process_tree(pid):
+    """PID and every process it started, itself or through another, as they
+    stand now. By their parents, not by their group: a CLI may give a stage a
+    session of its own (the bus step its captures), which no signal to the
+    group reaches, and once its parent is gone nothing says whose it was."""
+    kids = {}
+    try:
+        for line in subprocess.run(['ps', '-Ao', 'pid=,ppid='], capture_output=True,
+                                   text=True).stdout.splitlines():
+            p, parent = line.split()
+            kids.setdefault(int(parent), []).append(int(p))
+    except (OSError, ValueError):
+        pass
+    tree = [pid]
+    for p in tree:
+        tree += kids.get(p, ())
+    return tree
+
+
+def stop_tree(proc, grace=3.0):
+    """PROC ended with every process it started (process_tree): SIGTERM now,
+    and SIGKILL GRACE seconds on to whatever is left -- sent by a thread of
+    its own, since a tab stops looking at its child when the child itself has
+    ended. GRACE 0: SIGKILL now. Windows: taskkill /T /F."""
     if proc is None or proc.poll() is not None:
         return
-    try:
-        if os.name == 'nt':
+    if os.name == 'nt':
+        try:
             subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)],
                            capture_output=True)
-        else:
-            os.killpg(os.getpgid(proc.pid), sig)
-    except (OSError, ProcessLookupError):
-        pass
+        except OSError:
+            pass
+        return
+    tree = process_tree(proc.pid)
+
+    def send(sig):
+        """SIG to the whole tree; whether any of it was there to get it"""
+        there = False
+        for kill, pid in [(os.kill, p) for p in tree] + [(os.killpg, proc.pid)]:
+            try:
+                kill(pid, sig)
+                there = True
+            except OSError:
+                pass
+        return there
+
+    def end_the_rest():
+        until = time.time() + grace
+        while time.time() < until:
+            if not send(0):
+                return
+            time.sleep(0.1)
+        send(signal.SIGKILL)
+    if not grace:
+        send(signal.SIGKILL)
+        return
+    send(signal.SIGTERM)
+    threading.Thread(target=end_the_rest, daemon=True).start()
 
 
 class ChildProcess:
     """One CLI run: ARGV in CWD with ENV, its stdout and stderr together,
-    line by line, kept whole in LOG_PATH. `drain()` from the UI thread;
-    `stop()` then `tick()` from its timer."""
+    line by line, kept whole in LOG_PATH. `drain()` from the UI thread."""
 
     def __init__(self, argv, cwd, env=None, log_path=None):
         self.argv = list(argv)
@@ -157,7 +203,6 @@ class ChildProcess:
         self.returncode = None
         self.stopped = False
         self._queue = queue.Queue()
-        self._kill_at = None
         self._done = False
 
     def start(self):
@@ -212,18 +257,11 @@ class ChildProcess:
         return self.proc is not None and not self._done
 
     def stop(self):
-        """SIGTERM to the group now, SIGKILL three seconds on (tick)."""
+        """End the child and all it started (stop_tree)."""
         if self.proc is None or self._done:
             return
         self.stopped = True
-        signal_group(self.proc, signal.SIGTERM if os.name != 'nt' else None)
-        self._kill_at = time.time() + 3.0
-
-    def tick(self):
-        if self._kill_at is not None and time.time() > self._kill_at:
-            self._kill_at = None
-            if os.name != 'nt':
-                signal_group(self.proc, signal.SIGKILL)
+        stop_tree(self.proc)
 
     def kill(self):
-        signal_group(self.proc, signal.SIGKILL if os.name != 'nt' else None)
+        stop_tree(self.proc, grace=0)
