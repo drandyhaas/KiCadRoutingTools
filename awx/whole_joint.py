@@ -447,7 +447,8 @@ def main():
         seed_ = int(awx_settings.get('BUS_SEED') or 0)
         s_, _S = lane_lns.search(m, vals_h, {b_: p_.lanemap() for b_, p_ in parts.items()}, seed=seed_,
                                  say=print, label='coupled: the lanes\' own search', unit=W_V,
-                                 det_per=lane_lns.COUPLED_PER)
+                                 det_per=lane_lns.COUPLED_PER,
+                                 tell=bus_events.plan_progress('coupled', 'the coupled search, a few lanes at a time', W_V, bus=None))
         st = cp_model.FEASIBLE
         bound_ = s_.BestObjectiveBound()
     else:

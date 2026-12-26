@@ -16,9 +16,9 @@ With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness
   phase        "capture" in a bus's capture (route_bus under ENDS_CAPTURE), whose process is stopped as soon as
                its capture stands; absent otherwise
 
-A CP-SAT search says how far it has come (solver_progress: kind "progress", the best plan's cost and the bound the
-search has proved, from the solver's own progress lines -- the gap between them closes as the search proves its plan);
-the search a few lanes at a time that follows it (lane_lns), most of a long solve, says nothing until it ends.
+A search says how far it has come (kind "progress": the best plan's cost and the bound proved for it, the gap between
+them closing as the plan is proved): a CP-SAT solve from the solver's own progress lines (solver_progress), the search a
+few lanes at a time that follows it (lane_lns), most of a long solve, after every round of its own (plan_progress).
 The search of the group's ends says what it is doing, and how many lanes and balls still wait for a place (search_progress).
 
 A process routing one bus says so once (for_bus: the BUS_EVENTS_BUS setting, beside its other settings), and its
@@ -159,27 +159,16 @@ def hush():
 _PROGRESS = re.compile(r'^#(?:Bound|\d+)\s.*?best:(\S+)\s+next:\[([^,\]]+)')
 
 
-def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SETTINGS):
-    """A CP-SAT log callback's reader (the solver's parameters log_search_progress on, log_to_stdout off): each of the
-    search's progress lines -- '#Bound' and '#n', 'best:B next:[L,U]' -- becomes a "progress" event of STAGE: LABEL,
-    the best plan's cost and the proven bound, both over SCALE (a via's worth), and the seconds since the reader was
-    made. A first plan, and a better one, at once (better ones a fifth of a second apart at most), else at most one
-    every EVERY seconds. THEN, a callable, is given
-    every line after (the solve's own reader); BUS as emit takes it. Nothing here touches the search: it reads the lines the solver writes.
-    Returns the callback."""
+def plan_progress(stage, label, scale=1.0, every=5.0, bus=_FROM_SETTINGS):
+    """What a search that betters a plan says of how far it has come: a callable (the best plan's cost, the bound proved;
+    None where there is none) -> a "progress" event of STAGE: LABEL, both over SCALE (a via's worth), and the seconds
+    since the callable was made. A first plan, and a better one, at once (better ones a fifth of a second apart at most),
+    else at most one every EVERY seconds. BUS as emit takes it. Nothing here touches the search"""
     st = {'t0': time.time(), 'last': -math.inf, 'best': None}
 
-    def feed(line):
-        if then is not None:
-            then(line)
-        m = _PROGRESS.match(line)
-        if not m or not awx_settings.get(ENV):
+    def feed(best, bound):
+        if not awx_settings.get(ENV):
             return
-        try:
-            best, lo = float(m.group(1)), float(m.group(2))
-        except ValueError:
-            return
-        best = best if math.isfinite(best) else None
         now = time.time()
         first = best is not None and st['best'] is None
         better = best is not None and st['best'] is not None and best < st['best']
@@ -187,7 +176,27 @@ def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SET
             return
         st['last'], st['best'] = now, best
         emit(stage, 'progress', bus=bus, label=label, best=None if best is None else round(best / scale, 1),
-             bound=round(lo / scale, 1) if math.isfinite(lo) else None, secs=round(now - st['t0']))
+             bound=None if bound is None else round(bound / scale, 1), secs=round(now - st['t0']))
+    return feed
+
+
+def solver_progress(stage, label, scale=1.0, every=5.0, then=None, bus=_FROM_SETTINGS):
+    """A CP-SAT log callback's reader (the solver's parameters log_search_progress on, log_to_stdout off): each of the
+    search's progress lines -- '#Bound' and '#n', 'best:B next:[L,U]' -- told to plan_progress. THEN, a callable, is given
+    every line after (the solve's own reader). It reads the lines the solver writes. Returns the callback."""
+    tell = plan_progress(stage, label, scale, every, bus)
+
+    def feed(line):
+        if then is not None:
+            then(line)
+        m = _PROGRESS.match(line)
+        if not m:
+            return
+        try:
+            best, lo = float(m.group(1)), float(m.group(2))
+        except ValueError:
+            return
+        tell(best if math.isfinite(best) else None, lo if math.isfinite(lo) else None)
     return feed
 
 

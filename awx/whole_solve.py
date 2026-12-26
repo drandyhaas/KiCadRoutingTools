@@ -3148,7 +3148,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
         # out whole, in place of the windows and the whole model's batches after them -- lane_lns)
         import lane_lns
         sv, _S = lane_lns.search(m, vals_h, {'': _lane_map()}, seed=int(awx_settings.get('BUS_SEED') or 0),
-                                 say=print, label='the re-solve: the lanes\' own search', unit=W_V)
+                                 say=print, label='the re-solve: the lanes\' own search', unit=W_V,
+                                 tell=bus_events.plan_progress('solve', 'the re-solve, a few lanes at a time', W_V))
         st, known, secs = cp_model.FEASIBLE, sv.BestObjectiveBound(), sv.WallTime()
         proved = math.floor(sv.ObjectiveValue() / W_V) <= math.floor(known / W_V)
         solve_secs = secs
@@ -3208,7 +3209,8 @@ def solve(ctx, dest, cuts=(), hist=(), hint=None, soft_cuts=(), crowd=False, che
                     sv, st = s1_, st1_
             if start_ is not None:
                 sv, _S = lane_lns.search(m, start_, {'': _lane_map()}, seed=int(awx_settings.get('BUS_SEED') or 0),
-                                         bound=known, say=print, label='the plan-finders: the lanes\' own search', unit=W_V)
+                                         bound=known, say=print, label='the plan-finders: the lanes\' own search', unit=W_V,
+                                         tell=bus_events.plan_progress('solve', 'the search a few lanes at a time', W_V))
                 st, known = cp_model.FEASIBLE, sv.BestObjectiveBound()
                 proved = math.floor(sv.ObjectiveValue() / W_V) <= math.floor(known / W_V)
             secs = time.time() - t_l
