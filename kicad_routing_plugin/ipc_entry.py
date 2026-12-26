@@ -198,6 +198,47 @@ def _tee_stdout_stderr_to_log() -> None:
     sys.stderr = _TeeStream(sys.stderr, prefix="[stderr] ")
 
 
+def hide_plugins_from_kicad_cli() -> None:
+    """The `kicad-cli` calls of this process and its children get a documents
+    folder with no plugin in it.
+
+    Each program of KiCad 11 looks after the installed plugins' environments
+    as it starts, `kicad-cli version` too. One made by a Python older than
+    3.11 it can take for another interpreter's (11.0.0-rc1 does with macOS'
+    own 3.9, which it picks by itself) and deletes it, and a kicad-cli has
+    ended before it is made anew: after the engine's first check against
+    KiCad no step could start any more, for the Python it runs under was
+    gone."""
+    import tempfile
+    # (a user's own: Linux has one temporary folder for all)
+    mine = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
+    docs = os.path.join(tempfile.gettempdir(), "krt_kicad_documents" + mine)
+    try:
+        os.makedirs(docs, exist_ok=True)
+        os.environ["KICAD_DOCUMENTS_HOME"] = docs
+    except OSError as e:
+        _log(f"no documents folder for kicad-cli ({e})")
+
+
+def use_this_kicads_cli(kicad) -> None:
+    """KICAD_CLI = the `kicad-cli` of the KiCad this plugin talks to, for the
+    engine's checks and every child it starts (kicad_oracle.find_kicad_cli).
+    They run on copies of the board that this KiCad writes, and the search
+    takes the first kicad-cli it finds: with KiCad 10 in its usual place and
+    11 beside it that was 10's, which cannot read them. One that is set
+    already stands."""
+    if os.environ.get("KICAD_CLI"):
+        return
+    try:
+        path = kicad.get_kicad_binary_path("kicad-cli")
+    except Exception as e:                                       # noqa: BLE001
+        _log(f"KiCad does not name its kicad-cli ({e}); the engine searches for one")
+        return
+    if path and os.path.isfile(path):
+        os.environ["KICAD_CLI"] = path
+        _log(f"KICAD_CLI={path}")
+
+
 def _activate_macos_app() -> None:
     """Force the spawned process to become the frontmost macOS app.
 
@@ -222,6 +263,7 @@ def main() -> int:
     # behaviour where state lived only as class attributes on the
     # ActionPlugin subclass and died with KiCad's process).
     _reset_session_state_if_new_kicad()
+    hide_plugins_from_kicad_cli()
 
     _tee_stdout_stderr_to_log()
     _log("=" * 60)
@@ -257,6 +299,7 @@ def main() -> int:
         from kicad_ipc_adapter import connect, get_board
         _log("connecting to KiCad over IPC...")
         kicad = connect()
+        use_this_kicads_cli(kicad)
         _log("connected; fetching board...")
         board = get_board(kicad)
         _log(f"board={board!r}")
