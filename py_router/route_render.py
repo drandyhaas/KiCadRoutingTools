@@ -390,9 +390,16 @@ class BoardRenderer:
         # usual habit, and painting it unclipped turned a notched board into
         # its bounding box (CM5_MINIMA_3: notch, ears and edge all covered).
         # The edge is stroked again on top, as the fill would leave it.
-        zones = [z for z in getattr(self.pcb, 'zones', []) or []
-                 if z.layer in self._layer_set and len(z.polygon) >= 3
-                 and (net_ids is None or z.net_id in net_ids)]
+        #
+        # In the order they lie, not the file's: the bottom layer first, and on
+        # one layer the pour that gives way (a lower priority) before the one
+        # that cuts it, which keeps its gap round itself. A ground poured last
+        # beneath the others hid every one of them.
+        depth = {n: -k for k, n in enumerate(self.copper_layers)}
+        rank = lambda z: getattr(z, 'priority', 0) or 0                          # noqa: E731
+        zones = sorted((z for z in getattr(self.pcb, 'zones', []) or []
+                        if z.layer in self._layer_set and len(z.polygon) >= 3
+                        and (net_ids is None or z.net_id in net_ids)), key=lambda z: (depth[z.layer], rank(z)))
         if not zones:
             return
         mask = getattr(self, '_board_mask', None)
@@ -403,7 +410,11 @@ class BoardRenderer:
             base = self.palette.get(z.layer, self.theme.rgb('zone_tint'))
             k = self.zone_tint
             dim = tuple(int(body[i] * (1 - k) + base[i] * k) for i in range(3))
-            d.polygon([self.tf.pt(x, y) for x, y in z.polygon], fill=dim)
+            pts = [self.tf.pt(x, y) for x, y in z.polygon]
+            if any(o.layer == z.layer and o.net_id != z.net_id and rank(o) < rank(z) for o in zones):
+                gap = 2 * (getattr(z, 'clearance', 0) or 0.2)
+                d.line(pts + pts[:1], fill=body, width=max(1, int(round(self.tf.length(gap)))), joint='curve')
+            d.polygon(pts, fill=dim)
         if mask is not None:
             img.paste(layer, (0, 0), mask)
         self._draw_edge(ImageDraw.Draw(img))
