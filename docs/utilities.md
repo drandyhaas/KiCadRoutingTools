@@ -1134,7 +1134,7 @@ Declare the ring before routing with `add_rule_area.py --mounting-holes`.
 Verifies that all nets are fully connected after routing. Detects two types of issues:
 
 1. **Unrouted nets** - Nets with pads but no tracks (routing was never attempted or failed)
-2. **Broken routes** - Nets with tracks that don't connect all pads (incomplete routing)
+2. **Broken routes** - Nets with tracks, vias or a pour that don't connect all pads (incomplete routing, a pour in separate islands)
 
 Unrouted detection is based on whether a net is actually covered by a copper
 zone, not a hard-coded name list — a power net (GND, +3V3, …) with no plane on
