@@ -182,36 +182,15 @@ def run():
           "the fanout and planes tabs' shared params must carry add_teardrops "
           "alongside the route tab's (found "
           f"{gui.count(chr(39) + 'add_teardrops' + chr(39) + ': self.add_teardrops_check.GetValue()')})")
-    # KNOWN IPC GAP, recorded rather than hidden (harness convention: a gate
-    # locks in a fixed divergence, it does not pretend the divergence is gone).
-    #
-    # On the SWIG branch the twin is gui_utils.apply_teardrops_to_board, which
-    # sets teardrop properties on PCB_VIA/PCB_TRACK through pcbnew. kipy exposes
-    # NO teardrop reader or writer at all (same wall as #489 §8 via protection:
-    # tenting/plugging/filling), so there is nothing for the IPC front to call --
-    # this is unimplementable here, not merely unimplemented.
-    #
-    # CONSEQUENCE: with "Add teardrops" checked, a board routed through the CLI
-    # comes back with teardrops and the same board routed through the IPC plugin
-    # does not. The checkbox still reaches the ENGINE params (asserted above), so
-    # nothing silently mis-routes; only the cosmetic/reliability pass is absent.
-    #
-    # TO CLOSE: a kipy teardrop API (or an IPC-side padstack property write),
-    # then an adapter apply_teardrops(board) called where
-    # move_copper_graphics_to_silkscreen already is, and turn this back into a
-    # hard check.
-    _gap = []
-    for rel, sym in (("kicad_routing_plugin/gui_utils.py", "def apply_teardrops_to_board"),
-                     ("kicad_routing_plugin/fanout_gui.py", "apply_teardrops_to_board"),
-                     ("kicad_routing_plugin/planes_gui.py", "apply_teardrops_to_board")):
+    # ipc-migration: the twin of main's gui_utils.apply_teardrops_to_board is the adapter's apply_teardrops (KiCad
+    # 10.0.7 and kicad-python 0.9 on; tests/test_ipc_changes_refused.py runs it), called where main calls its own.
+    for rel, sym in (("kicad_ipc_adapter.py", "def apply_teardrops"),
+                     ("kicad_routing_plugin/fanout_gui.py", "apply_teardrops(board)"),
+                     ("kicad_routing_plugin/planes_gui.py", "apply_teardrops(board)")):
         src = open(os.path.join(ROOT_DIR, rel), encoding="utf-8").read()
-        if sym not in src:
-            _gap.append(rel)
-    if _gap:
-        print("  KNOWN IPC GAP (#489 §9): no GUI teardrop pass in "
-              + ", ".join(_gap)
-              + " -- kipy has no teardrop writer; CLI boards get teardrops, "
-                "IPC-plugin boards do not.")
+        check(sym in src,
+              f"{rel} must apply teardrops on the live board ({sym}); the GUI "
+              f"applies copper in memory, so the file-side pass never runs there")
 
     if fails:
         for f in fails:

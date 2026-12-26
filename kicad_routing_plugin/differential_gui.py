@@ -1283,6 +1283,8 @@ class DifferentialTab(wx.Panel):
         results_data = result.get('results_data', {})
 
         # Apply results to the board
+        from kicad_ipc_adapter import undo_steps
+        undo_from = undo_steps()
         applied = self._apply_results_to_board(results_data)
         if applied is None:         # KiCad did not take them (it has been said)
             discard_run(self.sync_pcb_data_callback)
@@ -1380,7 +1382,8 @@ class DifferentialTab(wx.Panel):
                     msg += "\n" + block + "\n"
             except Exception as e:
                 print(f"Warning: failed to build diff pair suggestions: {e}")
-        msg += "\nUse Edit -> Undo to revert changes."
+        from kicad_ipc_adapter import undo_hint
+        msg += f"\nUse {undo_hint(undo_from)} to revert changes."
 
         if getattr(getattr(self, 'GetTopLevelParent', lambda: self)(), '_suppress_completion_popups', False):
             print(msg)  # unattended plan run: no per-step OK dialog
@@ -1473,6 +1476,11 @@ class DifferentialTab(wx.Panel):
         # did (#1415, as route_diff.py --no-fix-drc-settings).
         from .gui_utils import persist_live_tool_records
         persist_live_tool_records(None, (_dcfg or {}).get('same_net_pad_clearance'))
+
+        # The pours around the new copper: KiCad refills nothing on a commit.
+        from kicad_ipc_adapter import refill_pours
+        self._apply_status("Refilling zones around the new copper...")
+        refill_pours(board)
 
         if self.sync_pcb_data_callback:
             self.sync_pcb_data_callback()

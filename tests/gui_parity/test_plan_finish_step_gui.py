@@ -10,6 +10,8 @@ A real headless RoutingDialog and PlanExecutor on kicad_files/splitflap_driver.k
 2. the live board then has the tracks and vias, to the nanometre, and the zones that autoroute.py gives on the command line
    for the same routed board and the same given one;
 3. the finish step changed something (tracks straightened or ground poured), so that 2. compares its work.
+4. (ipc-migration) every step leaves the pours filled around its own copper: KiCad fills nothing by itself when copper
+   comes over IPC, so the step asks it to.
 
 ipc-migration: the live board is the stand-in of fake_ipc_board.py over a copy of the input (a REAL KiCad in the
 api-server lane), and the result is brought onto it in one IPC commit (result_apply).
@@ -19,6 +21,7 @@ Needs a python with wx + kipy; re-execs into one, exits 77 with a SKIP: reason w
     python3 tests/gui_parity/test_plan_finish_step_gui.py
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,6 +50,13 @@ def copper(path):
     return (Counter((ends(s), nm(s.width), s.layer, name.get(s.net_id)) for s in pcb.segments),
             Counter((nm(v.x), nm(v.y), nm(v.size), nm(v.drill), name.get(v.net_id)) for v in pcb.vias),
             sorted((z.net_name, z.layer) for z in pcb.zones))
+
+
+def fills(path):
+    """the pours of the board at PATH and their fills, as text"""
+    with open(path, encoding='utf-8') as f:
+        text = f.read()
+    return text.count('(filled_polygon'), sorted(re.sub(r'\s+', '', p) for p in text.split('(filled_polygon')[1:])
 
 
 def main():
@@ -81,6 +91,9 @@ def main():
     check('2. ...its vias', gui[1] == cli[1], f'{sum(gui[1].values())} and {sum(cli[1].values())}')
     check('2. ...and its pours', gui[2] == cli[2], f'{gui[2]} and {cli[2]}')
     check('3. the step changed the board', cli != before)
+    now = [fills(p) for p in got['snapshots']]
+    check('4. the pours are filled after each step', len(now) == 3 and all(n for n, _p in now), [n for n, _p in now])
+    check('4. ...anew, around what the step laid', len(now) == 3 and now[0][1] != now[1][1] != now[2][1])
     print('FAILED: ' + ', '.join(FAILS) if FAILS else 'PASS: the finish step')
     sys.stdout.flush()
     os._exit(1 if FAILS else 0)                                  # (wx may crash as the interpreter tears it down)

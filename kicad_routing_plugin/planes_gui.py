@@ -1378,6 +1378,8 @@ class PlanesTab(wx.Panel):
             return
 
         # Apply results to board
+        from kicad_ipc_adapter import undo_steps
+        undo_from = undo_steps()
         if self._apply_results_to_board() is False:
             # KiCad did not take them (it has been said)
             discard_run(self.sync_pcb_data_callback)
@@ -1452,7 +1454,8 @@ class PlanesTab(wx.Panel):
             except Exception as e:
                 print(f"Warning: failed to build plane suggestions: {e}")
 
-        msg += "\nUse Edit -> Undo to revert changes."
+        from kicad_ipc_adapter import undo_hint
+        msg += f"\nUse {undo_hint(undo_from)} to revert changes."
 
         if getattr(getattr(self, 'GetTopLevelParent', lambda: self)(), '_suppress_completion_popups', False):
             print(msg)  # unattended plan run: no per-step OK dialog
@@ -1606,10 +1609,6 @@ class PlanesTab(wx.Panel):
         # finding 19's shape).
         self._reconnect_swap_data = {}
 
-        # KiCad fills zones server-side on commit; no separate ZoneFiller
-        # needed under IPC. If a fill is missing, the user can press B in
-        # the PCB Editor to trigger a full board re-fill.
-
         # Make the open project's DRC floors consistent with the plane routing
         # values (issue #160), mirroring route_planes.py's auto-fix. Edits
         # .kicad_pro on disk (kipy can't write live design settings); the user
@@ -1690,14 +1689,25 @@ class PlanesTab(wx.Panel):
         # (No oracle recheck here, #562: after plane CREATION the remaining
         # gaps are deliberate -- the route step's in-run plane finalize and its
         # post-apply staged-save oracle own plane completion. Stitching gaps at
-        # pour time is premature copper. Teardrops (#489 ss9) are likewise not
-        # applied here: kipy has no teardrop writer, so that remains an IPC gap.)
+        # pour time is premature copper.)
+
+        # Teardrops, if the shared "Add teardrops" checkbox is on (#489 §9), as
+        # the CLI's writer puts them into the output file.
+        if (getattr(self, "_plane_drc_config", None) or {}).get('add_teardrops'):
+            from kicad_ipc_adapter import apply_teardrops
+            apply_teardrops(board)
+
+        # LAST: the new pours, and the old ones around every via and track
+        # above. KiCad fills nothing on a commit, so without this a pour is an
+        # empty outline until the user presses B.
+        from kicad_ipc_adapter import refill_pours
+        self._apply_status("Filling the zones...")
+        refill_pours(board)
 
         # Sync AFTER cleanup so the rebuilt pcb_data reflects every commit.
-        # update_live_drc_floors / refill_all_zones / BuildConnectivity /
-        # Refresh are NOT needed under IPC: apply_drc_settings_fix (above)
-        # wrote the .kicad_pro floors and KiCad fills and refreshes
-        # server-side on each commit.
+        # update_live_drc_floors / BuildConnectivity / Refresh are NOT needed
+        # under IPC: apply_drc_settings_fix (above) wrote the .kicad_pro
+        # floors, and KiCad does the other two on each commit.
         self._apply_status("Syncing board data...")
         if self.sync_pcb_data_callback:
             self.sync_pcb_data_callback()

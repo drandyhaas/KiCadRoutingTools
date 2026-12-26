@@ -4703,6 +4703,8 @@ class RoutingDialog(wx.Dialog):
             wx.MessageBox("Board is no longer open", "Error", wx.OK | wx.ICON_ERROR)
             return False
 
+        from kicad_ipc_adapter import undo_steps
+        undo_from = undo_steps()
         self._apply_status("Applying copper to the board...")
 
         # Move copper text to silkscreen if enabled (separate commit so it
@@ -4761,8 +4763,8 @@ class RoutingDialog(wx.Dialog):
         # here, because only this applier holds the live board. A move the
         # engine could not re-weld (no staged board: reweld == 'applier') is
         # re-welded below, before the plane-finalize fallback oracle -- the
-        # CLI's order (its re-weld precedes the finalize). No refill around
-        # either: KiCad fills zones server-side on each IPC commit.
+        # CLI's order (its re-weld precedes the finalize). No refill between:
+        # nothing here reads the live fill, and the step ends with one.
         _cmv = results_data.get('pending_cap_moves') or None
         _cmv_applied = []
         if _cmv and _cmv.get('moves'):
@@ -4875,8 +4877,7 @@ class RoutingDialog(wx.Dialog):
         # board (no callback, or the save failed); then the copper is already
         # on the live board and the staged-save oracle runs here instead (the
         # planes-tab pattern). Post-apply means the reconcile has already run,
-        # so this path earns completion but cannot feed custody. No refill
-        # afterwards: KiCad fills zones server-side on each IPC commit.
+        # so this path earns completion but cannot feed custody.
         _pfo = results_data.get('plane_finalize_oracle') or None
         if _pfo and _pfo.get('nets'):
             try:
@@ -5004,9 +5005,15 @@ class RoutingDialog(wx.Dialog):
         persist_live_tool_records(None, None if config.get('rails_only')
                                   else config.get('same_net_pad_clearance'))
 
+        # The pours around the new copper (#362), once, after the last commit:
+        # KiCad itself refills nothing on one.
+        from kicad_ipc_adapter import refill_pours
+        self._apply_status("Refilling zones around the new copper...")
+        refill_pours(board)
+
         # Sync pcb_data so subsequent routing and connectivity checks see
-        # the new tracks. BuildConnectivity / refill / Refresh are NOT needed
-        # under IPC: KiCad rebuilds and fills server-side on each commit.
+        # the new tracks. BuildConnectivity / Refresh are NOT needed under
+        # IPC: KiCad does both on each commit.
         self._apply_status("Syncing board data...")
         self._sync_pcb_data_from_board()
 
@@ -5047,7 +5054,8 @@ class RoutingDialog(wx.Dialog):
                     msg += "\n" + block + "\n"
             except Exception as e:
                 print(f"Warning: failed to build routing suggestions: {e}")
-        msg += "\nUse Edit -> Undo to revert changes."
+        from kicad_ipc_adapter import undo_hint
+        msg += f"\nUse {undo_hint(undo_from)} to revert changes."
 
         self.status_text.SetLabel(done)
         if getattr(getattr(self, 'GetTopLevelParent', lambda: self)(), '_suppress_completion_popups', False):

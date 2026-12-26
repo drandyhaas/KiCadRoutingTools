@@ -19,7 +19,10 @@ and kipy's own create_items beside it -- this checks:
   3. `result_apply.apply_poses_and_copper` (the Autorouter / Bus / QFN
      lattice Apply) counts the same way;
   4. a board that cannot report (no kipy client: a test stand-in) falls back
-     to create_items and reports no refusal.
+     to create_items and reports no refusal;
+  5. a large step: its items go in several messages of one commit, every one
+     answered for, over a connection that waits longer than kicad-python's
+     own two seconds (KiCad 11 takes a millisecond for each new track).
 
 Needs kipy; exits 77 with SKIP: without it.
 """
@@ -61,11 +64,12 @@ def main():
         """KiCad's side of CreateItems: every third item refused."""
 
         def __init__(self):
-            self.sent = 0
+            self.sent, self.messages = 0, []
 
         def send(self, cmd, rtype):
             assert rtype is CreateItemsResponse
             r = CreateItemsResponse()
+            self.messages.append(len(cmd.items))
             for i, any_item in enumerate(cmd.items):
                 self.sent += 1
                 bad = i % 3 == 2
@@ -168,7 +172,7 @@ def main():
           and REASON in said, said[-300:])
     line = A.rejection_line(counts)
     check('rejection_line: the text the tabs show',
-          line.startswith('KiCad REFUSED 3 new item(s)') and '1 Track' in line
+          line.startswith('KiCad REFUSED 3 item(s)') and '1 Track' in line
           and '2 Via' in line, line)
     check('A.LAST_REJECTIONS holds them', len(A.LAST_REJECTIONS) == 3)
 
@@ -189,6 +193,16 @@ def main():
     check('falls back to create_items, no refusal',
           counts.get('tracks') == 5 and counts.get('vias') == 4
           and counts.get('rejected') == 0, counts)
+
+    print('5. a large step')
+    b, n = Board(), 2 * A.ITEMS_A_MESSAGE + 500
+    created, rejected = A.create_items_checked(b, [items[0]] * n)
+    check('its items in several messages, each answered for',
+          b._kicad.messages == [A.ITEMS_A_MESSAGE, A.ITEMS_A_MESSAGE, 500] and len(created) + len(rejected) == n
+          and len(rejected) == 2 * (A.ITEMS_A_MESSAGE // 3) + 500 // 3, (b._kicad.messages, len(created), len(rejected)))
+    A._KICAD_SINGLETON = None
+    os.environ.setdefault('KICAD_API_SOCKET', 'ipc:///nowhere/api.sock')
+    check("the connection waits longer than kicad-python's 2 s", A.connect()._client._timeout_ms == A.ANSWER_MS > 60_000)
 
     print()
     print('ALL OK' if not FAILS else f'{len(FAILS)} FAILED: {FAILS}')

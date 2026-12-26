@@ -998,7 +998,16 @@ class BusTab(wx.Panel):
                 "right now. Continue?", "Apply Bus Step Result",
                 wx.YES_NO | wx.ICON_WARNING) != wx.YES:
             return False
-        stats = run_apply(board, plan)
+        from kicad_ipc_adapter import undo_hint, undo_steps
+        undo_from = undo_steps()
+        try:
+            stats = run_apply(board, plan)
+        except Exception as e:                                  # noqa: BLE001
+            self.set_status(f"KiCad did not take the step's output: {e}")
+            if confirm:
+                wx.MessageBox(f"KiCad did not take the step's output; the board is as it was.\n\n{e}",
+                              "Bus step", wx.OK | wx.ICON_ERROR)
+            return False
         self.last_apply_stats = stats
         if self.sync_pcb_data_callback:
             self.sync_pcb_data_callback()
@@ -1007,7 +1016,7 @@ class BusTab(wx.Panel):
         c = stats.get('copper') or {}
         msg = (f"Applied: {c.get('tracks_added', 0)} track(s) and {c.get('vias_added', 0)} via(s) "
                f"added, {c.get('removed', 0)} removed, {stats['moved']} footprint pose(s). "
-               f"Use Edit -> Undo in KiCad to revert.")
+               f"Use {undo_hint(undo_from)} in KiCad to revert.")
         from kicad_ipc_adapter import rejection_line
         if rejection_line(c):
             msg += " " + rejection_line(c) + "."

@@ -66,7 +66,7 @@ def _ensure_kipy():
             "runs as a KiCad IPC plugin (KiCad 10 and later) and requires "
             "the `kicad-python` package. If you're running the plugin from "
             "KiCad's PCM, KiCad should provision a venv automatically. If "
-            "you're running standalone, `pip install kicad-python>=0.7.0`."
+            "you're running standalone, `pip install kicad-python>=0.9.0`."
         ) from e
 
     class _Cache:
@@ -105,6 +105,13 @@ def _zone_types():
 # `KiCad()` clients per process.
 
 _KICAD_SINGLETON = None
+#: How long a call waits for KiCad's answer. kicad-python's own 2 s are too
+#: few: KiCad 11 takes 1 ms for each new track, so a step of 2000 tracks
+#: failed ("Error receiving reply from KiCad: Timed out") while KiCad was
+#: still laying them, and a busy KiCad answers no faster.
+ANSWER_MS = 120_000
+#: New and changed items go in messages of this many, a second's work each.
+ITEMS_A_MESSAGE = 1000
 # Serialises IPC calls across threads. kipy uses an NNG REQ/REP socket and
 # we have no published guarantee that two threads can hit the same client
 # concurrently without corrupting the socket. RoutingDialog launches a
@@ -131,7 +138,7 @@ def connect() -> "kipy.KiCad":
     """
     global _KICAD_SINGLETON
     if _KICAD_SINGLETON is None:
-        _KICAD_SINGLETON = _ensure_kipy().kipy.KiCad()
+        _KICAD_SINGLETON = _ensure_kipy().kipy.KiCad(timeout_ms=ANSWER_MS)
     return _KICAD_SINGLETON
 
 
@@ -457,8 +464,8 @@ class NetMap:
 
 # --- Commit context ---------------------------------------------------------
 
-#: The rejections of the last commit that created items (`_Commit.push`):
-#: [(kind, status code name, KiCad's message)], [] when it kept them all.
+#: What the last commit's new items and changes KiCad refused (`_Commit.push`):
+#: [(kind, status code name, KiCad's message)], [] when it took them all.
 LAST_REJECTIONS: list = []
 
 
@@ -482,24 +489,82 @@ def create_items_checked(board, items):
     from kipy.proto.common.commands.editor_commands_pb2 import (
         CreateItems, CreateItemsResponse, ItemStatusCode)
     from kipy.util import pack_any
-    cmd = CreateItems()
-    cmd.header.document.CopyFrom(doc)
-    cmd.items.extend([pack_any(i.proto) for i in items])
-    results = list(kicad.send(cmd, CreateItemsResponse).created_items)
-    created, rejected = [], []
+    created, refused = [], []
+    for some in _messages(items):
+        cmd = CreateItems()
+        cmd.header.document.CopyFrom(doc)
+        cmd.items.extend([pack_any(i.proto) for i in some])
+        results = list(kicad.send(cmd, CreateItemsResponse).created_items)
+        created += [unwrap(r.item) for r in results if r.status.code == ItemStatusCode.ISC_OK]
+        refused += _refused(some, results)
+    return created, refused
+
+
+def _messages(items) -> list:
+    """ITEMS in lists of ITEMS_A_MESSAGE."""
+    return [items[i:i + ITEMS_A_MESSAGE] for i in range(0, len(items), ITEMS_A_MESSAGE)]
+
+
+def _refused(items, results) -> list:
+    """[(item, status code name, KiCad's message)] of RESULTS, a reply's
+    per-item results in the order of ITEMS, for each one that is not OK."""
+    from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
+    out = []
     for i, r in enumerate(results):
-        if r.status.code == ItemStatusCode.ISC_OK:
-            created.append(unwrap(r.item))
-        else:
+        if r.status.code != ItemStatusCode.ISC_OK:
             try:
                 code = ItemStatusCode.Name(r.status.code)
             except ValueError:
                 code = str(r.status.code)
-            rejected.append((items[i] if i < len(items) else None, code,
-                             r.status.error_message or ''))
-    for it in items[len(results):]:
-        rejected.append((it, 'NO_RESULT', 'KiCad returned no result for it'))
-    return created, rejected
+            out.append((items[i] if i < len(items) else None, code,
+                        r.status.error_message or ''))
+    out += [(it, 'NO_RESULT', 'KiCad returned no result for it') for it in items[len(results):]]
+    return out
+
+
+def update_items_checked(board, items) -> list:
+    """Send ITEMS, changed, back to BOARD; [(item, status code name, KiCad's
+    message)] for each change KiCad did not carry out, which kipy's
+    Board.update_items does not say.
+
+    A PAD goes with its footprint named as the message's container. Sent like
+    a track, KiCad 11 answers "Tried to create a pad in UNDEFINED, which is
+    not a footprint" and leaves it as it was: the tracks of a net swap were
+    laid and the pads under them kept their old nets. (Not by sending the
+    footprint: 11.0.0-rc1 loses the angle of every text in one that is sent.)"""
+    items = list(items)
+    if not items:
+        return []
+    kicad, doc = getattr(board, '_kicad', None), getattr(board, '_doc', None)
+    if kicad is None or doc is None or not hasattr(kicad, 'send'):
+        board.update_items(items)
+        return []
+    from kipy.proto.common.commands.editor_commands_pb2 import (
+        UpdateItems, UpdateItemsResponse)
+    from kipy.util import pack_any
+    groups = {'': [it for it in items if item_kind(it) != 'Pad']}
+    pads = [it for it in items if item_kind(it) == 'Pad']
+    for pad, parent in zip(pads, _pads_footprints(board, pads)):
+        groups.setdefault(parent, []).append(pad)
+    refused = []
+    for parent, group in groups.items():
+        for some in _messages(group):
+            cmd = UpdateItems()
+            cmd.header.document.CopyFrom(doc)
+            cmd.header.container.value = parent
+            cmd.items.extend([pack_any(i.proto) for i in some])
+            refused += _refused(some, list(kicad.send(cmd, UpdateItemsResponse).updated_items))
+    return refused
+
+
+def _pads_footprints(board, pads) -> list:
+    """The id of each pad's footprint: the pad's own word (KiCad 10.0.7 and
+    kicad-python 0.9 on), else the footprint that lists it."""
+    ids = [getattr(getattr(p.proto, 'parent', None), 'value', '') or '' for p in pads]
+    if not all(ids):
+        owner = {q.id.value: fp.id.value for fp in board.get_footprints() for q in fp.definition.pads}
+        ids = [i or owner.get(p.id.value, '') for p, i in zip(pads, ids)]
+    return ids
 
 
 def item_kind(item) -> str:
@@ -508,9 +573,10 @@ def item_kind(item) -> str:
 
 
 def rejection_summary(rejected) -> dict:
-    """The apply-result keys for a commit's rejections: `rejected` (count),
-    `rejected_by_kind` ({kind: count}) and `rejected_reasons` ({"CODE:
-    message": count}); every count 0 / {} when KiCad kept everything."""
+    """The apply-result keys for a commit's rejections, new items and changes
+    alike: `rejected` (count), `rejected_by_kind` ({kind: count}) and
+    `rejected_reasons` ({"CODE: message": count}); every count 0 / {} when
+    KiCad took everything."""
     by_kind, reasons = {}, {}
     for it, code, msg in rejected or ():
         k = item_kind(it)
@@ -530,15 +596,34 @@ def rejection_line(summary) -> str:
     kinds = ', '.join(f"{c} {k}" for k, c in sorted(summary['rejected_by_kind'].items()))
     why = '; '.join(f"{r} (x{c})" for r, c in sorted(
         summary['rejected_reasons'].items(), key=lambda kv: -kv[1])[:3])
-    return f"KiCad REFUSED {n} new item(s) ({kinds}): {why}"
+    return f"KiCad REFUSED {n} item(s) ({kinds}): {why}"
+
+
+#: How many undo steps this plugin has put on the open board since it started.
+_UNDO_STEPS = [0]
+
+
+def undo_steps() -> int:
+    """The number to hand to `undo_hint` once a step is applied."""
+    return _UNDO_STEPS[0]
+
+
+def undo_hint(since: int) -> str:
+    """How the user takes back what went onto the board since `undo_steps()`
+    was SINCE: a step may be several commits, and its refill is one more."""
+    n = _UNDO_STEPS[0] - since
+    return "Edit -> Undo" + (f" {n} times" if n > 1 else "")
 
 
 class _Commit:
     """Builder that batches new items into a single push_commit call.
 
     After the push, `created` is what KiCad kept of the new items and
-    `rejected` [(item, code, message)] what it refused (create_items_checked);
-    `rejections` the summary an apply result carries (rejection_summary)."""
+    `rejected` [(item, code, message)] what it refused (create_items_checked),
+    `unchanged` the changes to its own items it did not carry out
+    (update_items_checked); `rejections` the summary an apply result carries
+    (rejection_summary). A refused change of a PAD's net fails the commit: the
+    copper that goes with it would lie on the pad's old net."""
 
     def __init__(self, board, net_map: NetMap):
         self._board = board
@@ -550,11 +635,13 @@ class _Commit:
         self._queued: dict = {'updated': set(), 'removed': set()}
         self.created: list = []
         self.rejected: list = []
+        self.unchanged: list = []
+        self.changed = False            # (something went to the board past push)
         self._handle = board.begin_commit()
 
     @property
     def rejections(self) -> dict:
-        return rejection_summary(self.rejected)
+        return rejection_summary(self.rejected + self.unchanged)
 
     def kept(self, kind: str, sent: int) -> int:
         """SENT new items of KIND less those KiCad refused."""
@@ -607,19 +694,22 @@ class _Commit:
             self._board.remove_items(self._removed)
         # (an item this commit removes takes no update: KiCad knows it no more)
         updated = [it for it in self._updated if id(it) not in self._queued['removed']]
-        if updated:
-            self._board.update_items(updated)
+        self.unchanged = update_items_checked(self._board, updated)
+        pads = [r for r in self.unchanged if item_kind(r[0]) == 'Pad']
+        if pads:
+            raise RuntimeError(rejection_line(rejection_summary(pads)))
         if self._items:
             self.created, self.rejected = create_items_checked(
                 self._board, self._items)
-            LAST_REJECTIONS[:] = [(item_kind(it), c, m)
-                                  for it, c, m in self.rejected]
-            if self.rejected:
-                print(f"WARNING ({message}): "
-                      + rejection_line(self.rejections)
-                      + f" -- {len(self.created)} of {len(self._items)} kept",
-                      flush=True)
+        LAST_REJECTIONS[:] = [(item_kind(it), c, m)
+                              for it, c, m in self.rejected + self.unchanged]
+        if LAST_REJECTIONS:
+            print(f"WARNING ({message}): " + rejection_line(self.rejections)
+                  + f" -- {len(self.created)} of {len(self._items)} new kept, "
+                  f"{len(updated) - len(self.unchanged)} of {len(updated)} changes made",
+                  flush=True)
         self._board.push_commit(self._handle, message)
+        _UNDO_STEPS[0] += bool(self.changed or self._removed or updated or self._items)
 
     def drop(self) -> None:
         self._board.drop_commit(self._handle)
@@ -699,6 +789,29 @@ def make_track(net_map: NetMap, start_x_mm: float, start_y_mm: float,
     return t
 
 
+def flip_footprints(board, footprints, message: str) -> list:
+    """Put each live footprint on the board's other side. Returns them as
+    KiCad made them, in order, for their pose to be set on: those handed in
+    keep their old pads and drawings (Board.flip_items: kicad-python 0.8 and
+    KiCad 10.0.6 on). Raises where KiCad does not do it.
+
+    Not by the footprint's own `layer`: KiCad 11 then calls the part a
+    back-side one and leaves its pads, paste and drawings on the front, not
+    mirrored. And in a commit of its own, an undo step before the poses':
+    in one with them KiCad 11's Undo took the poses back and left the parts on
+    the other side."""
+    footprints = list(footprints)
+    if not footprints:
+        return []
+    from kipy.board import BoardFlipDirection
+    with begin_commit(board, message) as commit:
+        done = board.flip_items(footprints, BoardFlipDirection.BFD_TOP_BOTTOM)
+        if len(done) != len(footprints):
+            raise RuntimeError(f"KiCad put {len(done)} of {len(footprints)} part(s) on the other side")
+        commit.changed = True
+    return done
+
+
 def set_live_track_widths(commit, widths) -> int:
     """Give the live tracks and arc tracks named by uuid ({uuid: mm}) that
     width where they stand, as kicad_writer.set_track_widths does in a file:
@@ -730,6 +843,35 @@ def set_via_free(via) -> bool:
         return False
     via.is_free = True
     return True
+
+
+def apply_teardrops(board) -> tuple:
+    """Teardrops enabled on every pad and via of the live board (#489 section
+    9), for the tabs' "Add teardrops" box: the IPC twin of main's
+    gui_utils.apply_teardrops_to_board, and what the file writers do with
+    --add-teardrops. Its own undo step. Returns (pads, vias) changed.
+
+    KiCad takes the setting over the API from 10.0.7 on, kicad-python has it
+    from 0.9; where one of them does not know it, that is said and the board
+    left as it is. Never raises: the step's copper is on the board already."""
+    try:
+        from kipy.board_types import PadTeardropMode
+        on = PadTeardropMode.PTM_ENABLED
+        with begin_commit(board, "KiCadRoutingTools: teardrops") as commit:
+            pads, vias = ([it for it in items if it.teardrop.mode != on]
+                          for items in (list(board.get_pads()), commit.vias()))
+            for it in pads + vias:
+                it.teardrop.mode = on
+                commit.update(it)
+        first = next((v for v in board.get_vias() if vias and v.id == vias[0].id), None)
+        if first is not None and first.teardrop.mode != on:
+            raise RuntimeError("this KiCad does not take the setting over its API (10.0.7 and later do)")
+    except Exception as e:                                       # noqa: BLE001
+        print(f"(teardrops not set: {e}; the command line's --add-teardrops writes them)")
+        return 0, 0
+    if pads or vias:
+        print(f"Teardrops enabled on {len(pads)} pad(s) and {len(vias)} via(s)")
+    return len(pads), len(vias)
 
 
 def set_item_locked(item, locked: bool) -> None:
@@ -1062,6 +1204,54 @@ def _is_pour(zone) -> bool:
     except Exception:                                            # noqa: BLE001
         pass
     return True
+
+
+def refill_pours(board, wait_s: float = 1800.0) -> int:
+    """KiCad's own "Fill All Zones" on the live board, waited for. Returns the
+    number of pours (0: none, or KiCad could not be asked, which is said).
+
+    The IPC twin of main's gui_utils.refill_all_zones, for the end of a step's
+    apply: KiCad fills nothing on a commit unless its user has ticked
+    "Automatically refill zones", which is off as KiCad ships (10 and 11). A
+    new pour stood there as an empty outline, and new copper on the old fill,
+    until somebody pressed B. The fill is an undo step of its own.
+
+    Its own wait, not kipy's `block=True`: that one catches the wrong
+    exception, so a fill longer than the client's timeout raised, and it never
+    counts its polls."""
+    try:
+        with ipc_lock():
+            pours = sum(1 for z in board.get_zones() if _is_pour(z))
+            if not pours:
+                return 0
+            board.refill_zones(block=False)
+            _wait_until_answered(wait_s)
+            _UNDO_STEPS[0] += 1
+        return pours
+    except Exception as e:                                       # noqa: BLE001
+        print(f"(zones not refilled: {e}; press B in KiCad to refill them)")
+        return 0
+
+
+def _wait_until_answered(wait_s: float) -> None:
+    """KiCad does the fill in its own event loop: until it is through it does
+    not answer, or answers that it is busy."""
+    import time
+    from kipy.errors import ApiError, ConnectionError as NoAnswer
+    from kipy.proto.common import ApiStatusCode
+    kicad, end = connect(), time.monotonic() + wait_s
+    while True:
+        time.sleep(0.1)
+        try:
+            kicad.get_version()
+            return
+        except ApiError as e:
+            if e.code != ApiStatusCode.AS_BUSY or time.monotonic() > end:
+                raise
+        except NoAnswer as e:
+            # (sent, and no answer in time: still filling; not sent: it is gone)
+            if 'receiving' not in str(e) or time.monotonic() > end:
+                raise
 
 
 def _live_pours(board, replaced_keys=()):
@@ -2292,12 +2482,15 @@ def move_copper_text_to_silkscreen(board) -> int:
         return 0
     handle = board.begin_commit()
     try:
-        board.update_items(moved)
+        refused = update_items_checked(board, moved)
         board.push_commit(handle, "Move copper text off copper layers")
+        _UNDO_STEPS[0] += 1
     except Exception:
         board.drop_commit(handle)
         raise
-    return len(moved)
+    if refused:
+        print("WARNING: " + rejection_line(rejection_summary(refused)), flush=True)
+    return len(moved) - len(refused)
 
 
 def move_copper_off_copper(board, move_text=True):
@@ -2369,12 +2562,15 @@ def move_copper_graphics_to_silkscreen(board) -> int:
         return 0
     handle = board.begin_commit()
     try:
-        board.update_items(moved)
+        refused = update_items_checked(board, moved)
         board.push_commit(handle, "Move copper graphics to silkscreen")
+        _UNDO_STEPS[0] += 1
     except Exception:
         board.drop_commit(handle)
         raise
-    return len(moved)
+    if refused:
+        print("WARNING: " + rejection_line(rejection_summary(refused)), flush=True)
+    return len(moved) - len(refused)
 
 
 def clear_user_layer_graphics(board, layer_name: str) -> int:
@@ -2400,6 +2596,7 @@ def clear_user_layer_graphics(board, layer_name: str) -> int:
     try:
         board.remove_items(to_remove)
         board.push_commit(handle, "KiCadRoutingTools: clear guide/keepout layer")
+        _UNDO_STEPS[0] += 1
     except Exception:
         board.drop_commit(handle)
         raise

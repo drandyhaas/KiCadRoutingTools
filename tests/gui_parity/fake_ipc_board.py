@@ -557,6 +557,19 @@ def _kipy_tracks(content, net_map, name_of):
     return out
 
 
+def _pad_blocks(content):
+    """{footprint key: [(start, end, uuid) of each (pad ...) block, in the file's order]}"""
+    import re
+    from kicad_parser import _sexpr_blocks, iter_footprint_blocks
+    out = {}
+    for start, _end, text, _raw, key in iter_footprint_blocks(content):
+        mine = out[key] = []
+        for a, e in _sexpr_blocks(text, '(pad '):
+            u = re.search(r'\((?:uuid|tstamp) "?([-0-9A-Fa-f]+)"?\)', text[a:e])
+            mine.append((start + a, start + e, u.group(1) if u else ''))
+    return out
+
+
 class FakeIpcBoard:
     """The kipy Board slice `kicad_ipc_adapter` uses, backed by `path`.
 
@@ -567,6 +580,7 @@ class FakeIpcBoard:
     def __init__(self, path):
         self.path = os.path.abspath(path)
         self._commit_seq = 0
+        self._before_flip = None        # the file before a flip not yet pushed
         self._reseed()
 
     # -- state -------------------------------------------------------------
@@ -694,7 +708,26 @@ class FakeIpcBoard:
     # contents; PCBData (from the file) is the real source for geometry.
 
     def get_pads(self):
-        return []
+        """Every pad as kipy hands it out: its uuid, its number, its place,
+        its net. What a net swap reads and changes; the geometry is the
+        file's (PCBData)."""
+        from kipy.board_types import Net, Pad
+        from kicad_ipc_adapter import vec_mm
+        with open(self.path, encoding='utf-8') as f:
+            blocks = _pad_blocks(f.read())
+        out, self._pad_src = [], {}
+        for key, fp in self.pcb_data.footprints.items():
+            mine = blocks.get(key, [])
+            if len(mine) != len(fp.pads):
+                raise RuntimeError(f"FakeIpcBoard: {key} has {len(mine)} pad block(s) and {len(fp.pads)} parsed pad(s)")
+            for (_a, _e, uuid), q in zip(mine, fp.pads):
+                pad = Pad()
+                pad.proto.id.value, pad.number = uuid, str(q.pad_number)
+                pad.position = vec_mm(q.global_x, q.global_y)
+                pad.net = self.net_map.resolve(q.net_name) or Net()
+                self._pad_src[uuid] = q.net_name or ''
+                out.append(pad)
+        return out
 
     def get_zones(self):
         """Zone stand-ins carrying net + layer.
@@ -743,6 +776,46 @@ class FakeIpcBoard:
 
     def update_items(self, items):
         self._updated.extend(items)
+
+    def _flush_nets(self):
+        """The net of each updated pad and via into its own block of the file
+        (a track's goes with its width, _flush_tracks)."""
+        import re
+        from kicad_parser import _block_end
+        from kicad_writer import _escape_net_name
+        name = lambda it: (getattr(it.net, 'name', '') or '') if it.net is not None else ''   # noqa: E731
+        pads = {it.id.value: name(it) for it in self._updated if type(it).__name__ == 'Pad'}
+        vias = {it.id.value: name(it) for it in self._updated if type(it).__name__ == 'Via'}
+        pads = {u: n for u, n in pads.items() if n != self._pad_src.get(u)}
+        vias = {u: n for u, n in vias.items() if n != self._name_of.get(self._src[u].net_id, '')}
+        if not pads and not vias:
+            return
+        with open(self.path, encoding='utf-8') as f:
+            content = f.read()
+        ids = {n: i for i, n in self._name_of.items() if n}
+        spans = []
+        if pads:
+            spans += [(a, e, pads[u]) for mine in _pad_blocks(content).values() for a, e, u in mine if u in pads]
+        for m in re.finditer(r'\(via\s', content) if vias else ():
+            e = _block_end(content, m.start())
+            u = re.search(r'\((?:uuid|tstamp) "?([-0-9A-Fa-f]+)"?\)', content[m.start():e])
+            if u and u.group(1) in vias:
+                spans.append((m.start(), e, vias[u.group(1)]))
+        if len(spans) != len(pads) + len(vias):
+            raise RuntimeError(f"FakeIpcBoard: {len(pads)} pad(s) and {len(vias)} via(s) changed their net, {len(spans)} are in the file")
+        for a, e, new in sorted(spans, reverse=True):
+            quoted = f'"{_escape_net_name(new)}"'
+
+            def net(m):
+                if '"' not in m.group(0):
+                    return f'(net {ids[new]})'
+                return f'(net {ids[new]} {quoted})' if m.group(1) else f'(net {quoted})'
+            block, n = re.subn(r'\(net\s+(\d+\s*)?(?:"(?:[^"\\]|\\.)*")?\)', net, content[a:e], count=1)
+            if n != 1:
+                raise RuntimeError("FakeIpcBoard: an updated pad or via has no net to change in the file")
+            content = content[:a] + block + content[e:]
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(content)
 
     def _flush_footprint_moves(self):
         """Write updated footprint positions back to the file.
@@ -831,25 +904,103 @@ class FakeIpcBoard:
 
     def refill_zones(self, *_a, **_k):
         """kipy's `Board.refill_zones`: KiCad's own zone filler over every
-        zone, as pressing B does. Here pcbnew's ZONE_FILLER on the file, saved
-        through `tool_records.save_board` (#1906), so a pour the plugin
-        created is filled as KiCad fills it after the commit. Raises without
-        pcbnew -- a fake that cannot fill must not pass for one that did."""
+        zone, as pressing B does. Here pcbnew's ZONE_FILLER on the file, and
+        only the fills it makes go into the file: pcbnew's save would write
+        the tracks and vias in another order, which no KiCad does to the board
+        it holds open, and the next step starts from that order. Raises
+        without pcbnew -- a fake that cannot fill must not pass for one that
+        did."""
         import pcbnew
+        import re
         import tool_records
+        from kicad_exact_fill import _balanced_block, repin_netcodes_from_file
+        from kicad_parser import _iter_zone_blocks
         self.refill_calls = getattr(self, 'refill_calls', 0) + 1
         b = pcbnew.LoadBoard(self.path)
         zones = list(b.Zones())
-        if zones:
-            pcbnew.ZONE_FILLER(b).Fill(zones)
-        tool_records.save_board(pcbnew.SaveBoard, self.path, b, aSkipSettings=True)
+        if not zones:
+            return
+        # (the load gives copper that stands in a stale fill the pour's net)
+        repin_netcodes_from_file(b, self.path)
+        pcbnew.ZONE_FILLER(b).Fill(zones)
+        tmp = self.path[:-len('.kicad_pcb')] + '.filled.kicad_pcb'
+        tool_records.save_board(pcbnew.SaveBoard, tmp, b, aSkipSettings=True)
+
+        def read(path):
+            """(its text, [(where a zone's block starts, the block, its uuid)])"""
+            with open(path, encoding='utf-8') as f:
+                text = f.read()
+            out, at = [], 0
+            for body, _in_fp in _iter_zone_blocks(text):
+                at = text.rindex('(zone', 0, text.index(body, at))     # (the body is what follows it)
+                body = _balanced_block(text, at)[0]
+                u = re.search(r'\((?:uuid|tstamp) "?([-0-9A-Fa-f]+)"?\)', body)
+                out.append((at, body, u.group(1).lower() if u else ''))
+                at += len(body)
+            return text, out
+
+        def fills(body):
+            """the block's (filled_polygon ...) parts: [(start, end)]"""
+            out, at = [], body.find('(filled_polygon')
+            while at >= 0:
+                _block, end = _balanced_block(body, at)
+                out.append((at, end))
+                at = body.find('(filled_polygon', end)
+            return out
+        made = {u: ''.join(f'\n    {body[a:e]}' for a, e in fills(body)) for _at, body, u in read(tmp)[1]}
+        os.remove(tmp)
+        text, blocks = read(self.path)
+        parts, pos, missed = [], 0, 0
+        for at, body, u in blocks:
+            if u not in made:
+                missed += 1
+                continue
+            kept, last = [], 0
+            for a, e in fills(body):
+                kept.append(body[last:a].rstrip())
+                last = e
+            kept = ''.join(kept) + body[last:]
+            k = kept.rindex(')')
+            parts += [text[pos:at], kept[:k].rstrip(), made[u], '\n  )', kept[k + 1:]]
+            pos = at + len(body)
+        if missed:
+            raise RuntimeError(f"FakeIpcBoard: {missed} zone(s) of the file are not in KiCad's fill of it")
+        with open(self.path, 'w', encoding='utf-8') as f:
+            f.write(''.join(parts) + text[pos:])
         self._reseed()
+
+    def flip_items(self, items, direction):
+        """kipy's `Board.flip_items` for footprints: each block is mirrored in
+        the file at once (the placement writer's flip, which test_714 holds
+        against pcbnew's) and handed back anew, as KiCad hands it back."""
+        from kipy.board import BoardFlipDirection
+        from kipy.board_types import BoardLayer
+        if direction != BoardFlipDirection.BFD_TOP_BOTTOM:
+            raise RuntimeError("FakeIpcBoard: a flip the other way round is not modelled")
+        with open(self.path, encoding='utf-8') as f:
+            self._before_flip = f.read()
+        # (the board's own parts, as KiCad finds them by their ids: what was set
+        # on the ones handed in and never sent is not on the board)
+        mine = {fp.reference: fp for fp in self._footprints}
+        self._updated = [mine[fp.reference] for fp in items]
+        for fp in self._updated:
+            fp.layer = BoardLayer.BL_F_Cu if fp.layer == BoardLayer.BL_B_Cu else BoardLayer.BL_B_Cu
+        self._flush_footprint_moves()
+        self._reseed()
+        now = {fp.reference: fp for fp in self._footprints}
+        return [now[fp.reference] for fp in items]
 
     def drop_commit(self, _handle):
         self._added, self._removed, self._updated = [], [], []
+        if self._before_flip is not None:
+            with open(self.path, 'w', encoding='utf-8') as f:
+                f.write(self._before_flip)
+            self._before_flip = None
+            self._reseed()
 
     def push_commit(self, _handle, _message=""):
         """Flush the batch to the .kicad_pcb, then re-read it."""
+        self._before_flip = None
         from plane_io import write_plane_output
         from kicad_writer import generate_zone_sexpr
         from kicad_ipc_adapter import _vec_xy_mm, layer_name_for
@@ -906,6 +1057,7 @@ class FakeIpcBoard:
         # then removed never reached the file, so they just drop out.
         rm_tracks = [f for f in map(self._held, self._removed) if isinstance(f, dict)]
         rm_vias = [v for v in map(self._held, self._removed) if hasattr(v, 'x')]
+        self._flush_nets()
         self._flush_tracks(rm_tracks)
 
         # Zones. A kipy Zone carries none of the fields the text writer needs in
@@ -1278,6 +1430,7 @@ def install(board_path):
     adapter.save_board_snapshot = lambda path, *a, **k: board.save_as(
         path, include_project=False)
     adapter.ping = lambda *a, **k: True
+    adapter._wait_until_answered = lambda *a, **k: None     # (its refill is through when it returns)
 
     # Every plugin call site does a function-local
     # `from kicad_parser import build_pcb_data_from_board`, so rebinding the

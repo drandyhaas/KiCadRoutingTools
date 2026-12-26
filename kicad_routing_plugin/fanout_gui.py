@@ -2538,8 +2538,7 @@ class FanoutTab(wx.Panel):
 
         IPC: through the adapter's board and result_apply's kipy twin, in one
         commit; the classes and rules go into the project file (kipy cannot
-        write live design settings), and KiCad refills the zones itself
-        after the commit, as every IPC fanout apply leaves it."""
+        write live design settings)."""
         from kicad_ipc_adapter import get_board, move_copper_off_copper
         from .qfn_lattice_run import read_summary, summary_lines
         from .result_apply import plan_apply, run_apply
@@ -2553,6 +2552,8 @@ class FanoutTab(wx.Panel):
             wx.MessageBox("Board is no longer open", "Error", wx.OK | wx.ICON_ERROR)
             return False
         shared = self.get_shared_params() if self.get_shared_params else {}
+        from kicad_ipc_adapter import undo_steps
+        undo_from = undo_steps()
         self._fanout_status("Applying the lattice's copper to the board...")
         try:
             plan = plan_apply(board, self.lattice_output, zones=False,
@@ -2569,7 +2570,13 @@ class FanoutTab(wx.Panel):
             move_copper_off_copper(board, move_text=shared.get('move_copper_text', True))
         except Exception as e:                                  # noqa: BLE001
             print(f"Warning: failed to move copper text/graphics: {e}")
-        stats = run_apply(board, plan)
+        try:
+            stats = run_apply(board, plan)
+        except Exception as e:                                  # noqa: BLE001
+            self.status_text.SetLabel("Not applied to the board")
+            self._completion_popup(f"KiCad did not take the lattice's output; the board is as it was.\n\n{e}",
+                                   "Fanout Error", wx.OK | wx.ICON_ERROR)
+            return False
         self.last_lattice_apply = stats
         self._fanout_status("Syncing board data...")
         if self.sync_pcb_data_callback:
@@ -2590,7 +2597,8 @@ class FanoutTab(wx.Panel):
             msg += "\n" + "\n".join(lines) + "\n"
         if stats.get('rules'):
             msg += "\nDesign rules: " + "; ".join(stats['rules']) + "\n"
-        msg += "\nUse Edit -> Undo to revert changes."
+        from kicad_ipc_adapter import undo_hint
+        msg += f"\nUse {undo_hint(undo_from)} to revert changes."
         self._completion_popup(msg, "Fanout Complete")
         if self.on_fanout_complete:
             self.on_fanout_complete()
@@ -2685,6 +2693,8 @@ class FanoutTab(wx.Panel):
                           wx.OK | wx.ICON_ERROR)
             return False
 
+        from kicad_ipc_adapter import undo_steps
+        undo_from = undo_steps()
         self._fanout_status("Applying fanout copper to the board...")
 
         # Board text and copper graphics off copper, as the fanout writers
@@ -2784,12 +2794,24 @@ class FanoutTab(wx.Panel):
             f"Complete: {tracks_added} tracks, {vias_added} vias added")
         self.progress_bar.SetValue(100)
 
+        # Teardrops, if the shared "Add teardrops" checkbox is on (#489 §9), as
+        # the CLI's writer puts them into the output file.
+        if (fanout_config or {}).get('add_teardrops'):
+            from kicad_ipc_adapter import apply_teardrops
+            apply_teardrops(board)
+
         # Optionally tidy decoupling caps around the fresh fanout vias (#130).
         # The fanout commit is already pushed, so the rebuilt PCBData sees the
         # new vias; the cap moves land as their own undo step.
         cap_summary = None
         if (fanout_config or {}).get('optimize_caps') and fanout_kind == 'bga':
             cap_summary = self._optimize_decoupling_caps(board, dict(fanout_config))
+
+        # The pours around the fanout and the moved caps: KiCad refills
+        # nothing on a commit.
+        from kicad_ipc_adapter import refill_pours
+        self._fanout_status("Refilling zones around the new copper...")
+        refill_pours(board)
 
         # Sync the dialog's in-memory pcb_data from the board.
         #
@@ -2998,7 +3020,8 @@ class FanoutTab(wx.Panel):
                     msg += "\n" + block + "\n"
             except Exception as e:
                 print(f"Warning: failed to build fanout suggestions: {e}")
-        msg += "\nUse Edit -> Undo to revert changes."
+        from kicad_ipc_adapter import undo_hint
+        msg += f"\nUse {undo_hint(undo_from)} to revert changes."
 
         if getattr(getattr(self, 'GetTopLevelParent', lambda: self)(), '_suppress_completion_popups', False):
             print(msg)  # unattended plan run: no per-step OK dialog
@@ -3157,10 +3180,8 @@ class FanoutTab(wx.Panel):
             # boxed-in cap's offending fanout via off the pad and adds connector
             # segment(s) back to the stub start. The CLI applies these via
             # write_placed_output; the adapter lands them in the SAME commit as
-            # the footprint moves, so the board is never half-repaired. (No
-            # refill_all_zones afterwards, unlike the SWIG front: KiCad refills
-            # server-side on the commit, so re-placed vias never sit under a
-            # stale pour long enough to have their netcodes flipped.)
+            # the footprint moves, so the board is never half-repaired. (The
+            # callers end the step with KiCad's own refill.)
             via_moves = result.get('via_moves', []) or []
             moved = apply_footprint_moves(
                 board, result.get('placements', []),
@@ -3279,8 +3300,7 @@ class FanoutTab(wx.Panel):
             # Closing this wants a non-Default-only project clamp in
             # fix_kicad_drc_settings that never touches the Default class.
             #
-            # No refill_all_zones / pcbnew.Refresh here either: KiCad refills
-            # and repaints server-side on each IPC commit.
+            # (No pcbnew.Refresh here: KiCad repaints on each IPC commit.)
             # The plan executor's "this step produced its result" (gui_utils):
             # a refusal (#1067's intent that does not load) or a raised pass is
             # the CLI's exit without a board.
@@ -3288,6 +3308,8 @@ class FanoutTab(wx.Panel):
                     and not summary.startswith(CAP_FAILED)):
                 from .gui_utils import mark_plan_step_produced
                 mark_plan_step_produced(self)
+                from kicad_ipc_adapter import refill_pours
+                refill_pours(board)         # (around the caps' new places)
         if summary:
             self.status_text.SetLabel(summary)
             if log:

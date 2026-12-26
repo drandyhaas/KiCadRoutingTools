@@ -33,7 +33,8 @@ pcbnew BOARD. The contract is the same (`plan_apply` lists, `run_apply`
 carries out, one function per kind of item); what kipy cannot do is said
 where it applies:
 
-  - every change rides ONE commit, so the whole Apply is one undo step;
+  - every change rides ONE commit, so the whole Apply is one undo step, but
+    that parts which change side do so in one before it;
   - created tracks and vias take new uuids and go on in the parse's order
     (tracks, then vias), not the result's own uuids and file order: kipy
     has no uuid setter on create and no insertion order;
@@ -138,15 +139,16 @@ def lock_changes(board, result_pcb, live=None):
     return changes
 
 
+def changes_side(fp, parsed) -> bool:
+    """Whether the parsed pose is on the board's other side."""
+    return fp_is_back(fp) != str(parsed.layer or "F.Cu").startswith("B")
+
+
 def apply_pose(fp, parsed):
-    """Give the kipy footprint FP the parsed pose (side, position, angle). The
-    caller queues `commit.update(fp)`. kipy has no Flip(): the side IS the
-    footprint's layer."""
-    from kicad_ipc_adapter import _ensure_kipy, vec_mm
-    parsed_back = str(parsed.layer or "F.Cu").startswith("B")
-    if fp_is_back(fp) != parsed_back:
-        BoardLayer = _ensure_kipy().BoardLayer
-        fp.layer = BoardLayer.BL_B_Cu if parsed_back else BoardLayer.BL_F_Cu
+    """Give the kipy footprint FP the parsed position and angle, on the side
+    it is on (flip_footprints comes first). The caller queues
+    `commit.update(fp)`."""
+    from kicad_ipc_adapter import vec_mm
     fp.position = vec_mm(parsed.x, parsed.y)
     try:
         from kipy.geometry import Angle
@@ -875,16 +877,37 @@ def apply_poses_and_copper(board, result_pcb, moves, locks=(), copper=None,
                            zones=None, message="KiCadRoutingTools: apply result"):
     """Poses, locks, COPPER (a `copper_plan`) and ZONES (a `zone_plan`) in ONE
     IPC commit, so the board is never left half-applied and the whole Apply is
-    one undo step. Returns (copper counts or None, zone counts or None)."""
+    one undo step -- after one for the parts that change side, where there are
+    any (flip_footprints), taken back when KiCad does not take the rest.
+    Returns (copper counts or None, zone counts or None)."""
+    from kicad_ipc_adapter import flip_footprints
+    over = [fp for _ref, fp, parsed in moves if changes_side(fp, parsed)]
+    flipped = flip_footprints(board, over, message + " (the other side)")
+    now = {id(fp): new for fp, new in zip(over, flipped)}
+    try:
+        return _poses_and_copper(board, result_pcb, moves, locks, copper, zones, message, now)
+    except Exception:
+        try:
+            flip_footprints(board, flipped, message + " (not applied)")
+        except Exception as e:                                  # noqa: BLE001
+            print(f"WARNING: {len(flipped)} part(s) stay on the other side: {e}")
+        raise
+
+
+def _poses_and_copper(board, result_pcb, moves, locks, copper, zones, message, now):
+    """apply_poses_and_copper's one commit; NOW: {id of a live footprint that
+    has changed side: the footprint as it is since}."""
     from kicad_ipc_adapter import begin_commit, set_item_locked
     cstats = zstats = None
     with begin_commit(board, message) as commit:
         updated = {}
         for _ref, fp, parsed in moves:
+            fp = now.get(id(fp), fp)
             apply_pose(fp, parsed)
             updated[id(fp)] = fp
         # #1054: the result board's KiCad locks, in both directions.
         for _ref, fp, want in locks:
+            fp = now.get(id(fp), fp)
             set_item_locked(fp, want)
             updated[id(fp)] = fp
         for fp in updated.values():
@@ -919,13 +942,11 @@ def run_apply(board, plan):
         stats['copper'] = c
     if z is not None:
         stats['zones'] = z
-        if z['added']:
-            # The pours are built, not copied with their fills: KiCad fills them.
-            try:
-                board.refill_zones()
-            except Exception as e:                              # noqa: BLE001
-                print(f"(zone refill not run: {e}; press B in KiCad to refill)")
     stats['rules'] = apply_rules(plan.result_path, fix_drc=plan.fix_drc)
     if plan.classes and plan.fix_drc:
         stats['rules'] += apply_classes(plan.classes)
+    # The new pours are built, not copied with their fills, and the kept ones
+    # stand around the old copper: KiCad fills them all, by the rules it has now.
+    from kicad_ipc_adapter import refill_pours
+    refill_pours(board)
     return stats

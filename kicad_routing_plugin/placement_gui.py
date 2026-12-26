@@ -983,11 +983,19 @@ class PlacementTab(wx.Panel):
                          wx.YES_NO | wx.ICON_WARNING) != wx.YES:
             return
 
-        self._apply_ipc(board, result_pcb, moves, False, locks)
+        from kicad_ipc_adapter import undo_hint, undo_steps
+        undo_from = undo_steps()
+        try:
+            self._apply_ipc(board, result_pcb, moves, False, locks)
+        except Exception as e:                                  # noqa: BLE001
+            wx.MessageBox(f"KiCad did not take the poses; the board is as it was.\n\n{e}",
+                          "Placement", wx.OK | wx.ICON_ERROR)
+            return
 
-        # BuildConnectivity / refill / Refresh are NOT needed under IPC:
-        # KiCad rebuilds connectivity server-side on each commit (same
-        # doctrine as routing_dialog's apply and planes_gui's).
+        # The pours around the parts' new places: KiCad refills nothing on a
+        # commit. (It does rebuild its connectivity and repaint.)
+        from kicad_ipc_adapter import refill_pours
+        refill_pours(board)
         if self.sync_pcb_data_callback:
             self.sync_pcb_data_callback()
         if self.on_complete:
@@ -996,7 +1004,7 @@ class PlacementTab(wx.Panel):
         if locks:
             msg += (f", {len(to_lock)} lock(s) set and {len(to_unlock)} "
                     f"cleared")
-        msg += ". Use Edit -> Undo in KiCad to revert."
+        msg += f". Use {undo_hint(undo_from)} in KiCad to revert."
         self.set_status(msg)
         self.append_log("Placement apply: " + msg + "\n")
 
@@ -1030,7 +1038,14 @@ class PlacementTab(wx.Panel):
         if wx.MessageBox(self.last_apply_message, "Apply Placement Result",
                          wx.YES_NO | wx.ICON_WARNING) != wx.YES:
             return
-        stats = run_apply(board, plan)
+        from kicad_ipc_adapter import undo_hint, undo_steps
+        undo_from = undo_steps()
+        try:
+            stats = run_apply(board, plan)
+        except Exception as e:                                  # noqa: BLE001
+            wx.MessageBox(f"KiCad did not take the result; the board is as it was.\n\n{e}",
+                          "Placement", wx.OK | wx.ICON_ERROR)
+            return
         self.last_apply_stats = stats
         if self.sync_pcb_data_callback:
             self.sync_pcb_data_callback()
@@ -1042,8 +1057,8 @@ class PlacementTab(wx.Panel):
                f"lock change(s), {c.get('tracks_added', 0)} track(s) and "
                f"{c.get('vias_added', 0)} via(s) added, {c.get('removed', 0)} "
                f"removed, {z.get('added', 0)} zone(s) added and "
-               f"{z.get('removed', 0)} removed. Use Edit -> Undo in KiCad to "
-               f"revert.")
+               f"{z.get('removed', 0)} removed. Use {undo_hint(undo_from)} in "
+               f"KiCad to revert.")
         self.set_status(msg)
         self.append_log("Placement apply: " + msg + "\n")
 

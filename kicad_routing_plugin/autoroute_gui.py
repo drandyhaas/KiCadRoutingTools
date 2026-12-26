@@ -1047,7 +1047,13 @@ class AutorouteTab(wx.Panel):
         if confirm and wx.MessageBox(self.last_apply_message, "Apply Autorouter Result",
                                      wx.YES_NO | wx.ICON_WARNING) != wx.YES:
             return False
-        stats = run_apply(board, plan)
+        from kicad_ipc_adapter import undo_hint, undo_steps
+        undo_from = undo_steps()
+        try:
+            stats = run_apply(board, plan)
+        except Exception as e:                                  # noqa: BLE001
+            say(f"KiCad did not take the result; the board is as it was.\n\n{e}")
+            return False
         self.last_apply_stats = stats
         if self.sync_pcb_data_callback:
             self.sync_pcb_data_callback()
@@ -1058,7 +1064,7 @@ class AutorouteTab(wx.Panel):
         msg = (f"Applied: {stats['moved']} footprint pose(s), {c.get('tracks_added', 0)} "
                f"track(s) and {c.get('vias_added', 0)} via(s) added, {c.get('removed', 0)} "
                f"removed, {z.get('added', 0)} zone(s) added and {z.get('removed', 0)} "
-               f"removed. Use Edit -> Undo in KiCad to revert.")
+               f"removed. Use {undo_hint(undo_from)} in KiCad to revert.")
         from kicad_ipc_adapter import rejection_line
         if rejection_line(c or z):
             msg += " " + rejection_line(c or z) + "."

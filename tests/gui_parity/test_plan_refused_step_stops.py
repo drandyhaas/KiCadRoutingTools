@@ -265,6 +265,27 @@ def main():
                     check(f"{name}: it says so, marks no result, and drops the commit",
                           not got and there == 0 and bool(dropped) and any('Failed to apply' in str(p) for p in popups),
                           f"marked {got}, {there} new track(s), dropped {len(dropped)}, said {popups}")
+        from kicad_writer import add_tracks_and_vias_to_pcb
+        for i, (name, tab) in enumerate((('the Autorouter tab', dlg.autoroute_tab), ('the Bus tab', dlg.bus_tab))):
+            out = os.path.join(tmp, f'result{i}.kicad_pcb')
+            y = 40.0 + 2 * i
+            for how, want in ((gone, False), (push, True)):
+                add_tracks_and_vias_to_pcb(adapter.get_board_full_path(), out, [
+                    {'start': (60.0, y), 'end': (61.0, y), 'width': 0.2, 'layer': 'F.Cu', 'net_id': net}],
+                    net_id_to_name={net: dlg.pcb_data.nets[net].name})
+                tab.output, tab.summary = out, {'output': out}
+                adapter._Commit.push = how
+                del popups[:], dropped[:]
+                before = len(adapter.get_board().get_tracks())
+                took = tab.apply(confirm=False)
+                said = getattr(tab.status_text, 'GetValue', tab.status_text.GetLabel)()
+                there = len(adapter.get_board().get_tracks()) - before
+                if want:
+                    check(f"{name}: the same result, taken, is on the board", took is True and there == 1, f"{took}, {there} new track(s)")
+                else:
+                    check(f"{name}: it says so, applies nothing, and drops the commit",
+                          took is False and there == 0 and bool(dropped) and 'did not take' in said,
+                          f"{took}, {there} new track(s), dropped {len(dropped)}, said {said!r}")
         adapter._Commit.push, adapter._Commit.drop = push, drop
 
         print("\n[6] each tab marks its SUCCESS ending, never its error or "
