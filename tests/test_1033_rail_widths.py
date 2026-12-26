@@ -35,9 +35,9 @@ before it was drawn at the run's track, with room for the whole width beside it,
 13. nor is a track made to graze copper of its own net beside it. CONTROLS: a hair clear of it, and well into it;
 14. a pad whose solder-mask opening reaches farther than the clearance: no track is widened into it. CONTROLS: a pad with
     no margin, a pad of the net's own, a pad without an opening on that side;
-15. the bit of a track that lies in its pad from end to end goes, once the wide track meets the pad as well without it: the
-    board that ships has nothing loose, on both fronts. CONTROLS: where the track has no room the bit stays, and so does a
-    way round of the net's own, which is no bit in a pad.
+15. the bit of a track that lies in its pad from end to end goes where the wide track ends well inside the pad without it,
+    and stays where that would end on the pad's rim: the board that ships has nothing loose either way, on both fronts.
+    CONTROL: a way round of the net's own, which is no bit in a pad, stays.
 """
 import contextlib
 import copy
@@ -433,18 +433,14 @@ ok(2 * 0.10 <= got[0] <= 2 * 0.13 and got[1:] == [WANT] * 3,
    f'14. beside a mask opening 0.13 mm off the centre line {got[0]:g}; without one {got[1:]}')
 
 # ---- 15
-def to_the_middle(name, wall=False, way_round=False):
-    """a rail that meets its pads, 1 mm across, at a corner, a bit of it going on to the middle of each: its tracks as the
-    command line and as the dialog ship them, and the board of the first. (At a corner a thin track joins a pad by less
-    than the board's least connection width, a wide one by more.)"""
+def to_the_middle(name, at, way_round=False):
+    """a rail that enters its pads, 1 mm across, `at` mm off their middle both ways, a bit of it going on to the middle of
+    each: its tracks as the command line and as the dialog ship them, and the board of the first"""
     b = RoutingBoard()
     for ref, x in (('J1', 5), ('U1', 15)):
         b.pad(ref, x, 10, 'RAIL', sx=1.0, sy=1.0)
-    for x0, y0, x1, y1 in ((5, 10, 5.5, 9.5), (5.5, 9.5, 14.5, 9.5), (14.5, 9.5, 15, 10)):
+    for x0, y0, x1, y1 in ((5, 10, 5 + at, 10 - at), (5 + at, 10 - at, 15 - at, 10 - at), (15 - at, 10 - at, 15, 10)):
         b.seg(x0, y0, x1, y1, 'RAIL', w=THIN)
-    if wall:
-        for y in (9.3, 9.7):
-            b.seg(5.72, y, 14.28, y, 'WALL', w=THIN)
     if way_round:
         for a, c in zip([(5, 10), (5, 13), (15, 13)], [(5, 13), (15, 13), (15, 10)]):
             b.seg(*a, *c, 'RAIL', w=THIN)
@@ -475,14 +471,16 @@ def to_the_middle(name, wall=False, way_round=False):
     return rail_of(q.segments, net), rail_of(gui, net), out
 
 
-cli, gui, out = to_the_middle('ends')
-ok(cli == gui == [((5.5, 9.5), (14.5, 9.5), WANT)], f'15. the bits in the pads go: {cli} {gui}')
-check(PY + [os.path.join(ROOT, 'py_router', 'check_weird.py'), out], accept=True)
-cli, gui, _out = to_the_middle('ends_walled', wall=True)
-ok(cli == gui and [r[:2] for r in cli] == [((5.0, 10.0), (5.5, 9.5)), ((5.5, 9.5), (14.5, 9.5)), ((14.5, 9.5), (15.0, 10.0))]
-   and cli[1][2] == THIN, f'15. ...they stay where the rail is thin at its pads: {cli} {gui}')
-cli, gui, _out = to_the_middle('ends_round', way_round=True)
-ok(cli == gui and ((5.0, 13.0), (15.0, 13.0), WANT) in cli and ((5.5, 9.5), (14.5, 9.5), WANT) in cli,
+WEIRD = os.path.join(ROOT, 'py_router', 'check_weird.py')
+cli, gui, out = to_the_middle('ends_in', 0.4)
+ok(cli == gui == [((5.4, 9.6), (14.6, 9.6), WANT)], f'15. it ends 0.1 mm inside its pads: the bits go: {cli} {gui}')
+check(PY + [WEIRD, out], accept=True)
+cli, gui, out = to_the_middle('ends_rim', 0.5)
+ok(cli == gui == [((5.0, 10.0), (5.5, 9.5), WANT), ((5.5, 9.5), (14.5, 9.5), WANT), ((14.5, 9.5), (15.0, 10.0), WANT)],
+   f'15. ...it would end at their corners: they stay: {cli} {gui}')
+check(PY + [WEIRD, out], accept=True)
+cli, gui, _out = to_the_middle('ends_round', 0.4, way_round=True)
+ok(cli == gui and ((5.0, 13.0), (15.0, 13.0), WANT) in cli and ((5.4, 9.6), (14.6, 9.6), WANT) in cli,
    f'15. ...and a way round of its own stays: {cli} {gui}')
 
 td_.cleanup()

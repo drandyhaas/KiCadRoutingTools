@@ -127,16 +127,21 @@ def main():
         check(f'the longest stretch without one: {gap:.1f} s', gap <= max(5.0, 0.3 * whole), (gap, said[i - 1][3] if i else ''))
         check(f'the copper is that of a run nobody listens to: {len(laid[0][0])} tracks, {len(laid[0][1])} vias, {laid[1]} pour(s)',
               laid == alone and (any(laid[0]) or laid[1]))
-        # (a run of a second or two is cancelled at its first report: its later ones may be over before)
+        # (a run of a second or two is cancelled at its first report: its later ones may be over before. And a run that is
+        # quicker than the first one may be over before its Cancel comes: that says nothing, it is asked again, sooner)
         for part in (0.1, 0.5, 0.75) if whole > 3 else (0.0,):
-            due = time.monotonic() + part * whole
-            ended = 'to the end'
-            with contextlib.redirect_stdout(io.StringIO()):
-                try:
-                    engine(progress_callback=lambda *_a: None, cancel_check=lambda: time.monotonic() >= due)       # noqa: B023
-                except RoutingCancelled:
-                    ended = 'cancelled'
-            late = time.monotonic() - due
+            for _again in range(4):
+                due = time.monotonic() + part * whole
+                ended = 'to the end'
+                with contextlib.redirect_stdout(io.StringIO()):
+                    try:
+                        engine(progress_callback=lambda *_a: None, cancel_check=lambda: time.monotonic() >= due)       # noqa: B023
+                    except RoutingCancelled:
+                        ended = 'cancelled'
+                late = time.monotonic() - due
+                if ended == 'cancelled' or late > 0:
+                    break
+                part *= 0.7
             check(f'cancelled at {part * whole:.1f} s: it ended {late:.1f} s later', late <= max(4.0, 0.25 * whole)
                   and (ended == 'cancelled' or name == 'the ball array' and part * whole + late < 0.95 * whole), ended)
         with contextlib.redirect_stdout(io.StringIO()):

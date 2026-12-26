@@ -34,9 +34,9 @@ and such a joint reads as one and is none (check_drc's segment-endpoint-gap). NO
 copper of its net, a pad's corner beside it, by less than the narrowest web the board is graded at (KiCad's
 connection_width). The tracks that would make one stay as they are.
 
-NOTHING IS LEFT IN A PAD THAT THE JOINT NO LONGER NEEDS (`without_needless_ends`): a thin track meets its pad well only
-where it runs on to the pad's middle, a wide one where it enters it. The bit from there on then joins nothing, and
-check_weird names such copper on the board that ships.
+NOTHING IS LEFT IN A PAD THAT THE JOINT NO LONGER NEEDS (`without_needless_ends`): a thin track may meet its pad well only
+where it runs on to the pad's middle, and a wide one where it enters it. The bit from there on then joins nothing, and
+check_weird names such copper on the board that ships. Where the track would end on the pad's rim without it, it stays.
 
 WHAT STAYS AS IT IS: locked and held copper; what the caller skips (a branch to pads that carry no current); a track in a
 rule region with a track_width rule of its own (area_clearance's pass drew it by that rule); and within `neckdown_length`

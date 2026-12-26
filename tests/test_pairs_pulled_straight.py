@@ -22,7 +22,7 @@ corners half the pair's distance off the line between them (pull_straight.legs_b
    stretches: found where one member is drawn the other way round, and across jogs of a few micrometres, not where the two are
    at two distances; pull_pairs: a straight piece that stays keeps its tracks;
 8. NOTHING LOOSE IS LEFT, as check_weird grades the board: the bits of a pair pulled straight that lie in its pads from end
-   to end (E), and a joint on the middle of a wide track that KiCad would call dangling (J): that track is cut there, its
+   to end, its corners well inside them (E), and a joint on the middle of a wide track that KiCad would call dangling (J): that track is cut there, its
    copper as it was.
 """
 import json
@@ -152,10 +152,10 @@ def loose(path):
 
 
 def nothing_loose(td):
-    e, turn = pair('E', line(5, 20, 4)), line(18.1, 40.1, 4)
-    # (each pad of the pair from a millimetre beyond the track's end to its first corner)
+    e, turn = pair('E', line(5, 20, 4), 0.3), line(18.1, 40.1, 4)
+    # (each pad of the pair from a millimetre beyond the track's end to a little past its first corner)
     pads = [(f'{n}{k}', (x0 + x1) / 2, pts[i][1], n, 'F.Cu', x1 - x0, 0.1) for n, pts in e.items()
-            for k, i, x0, x1 in (('a', 0, pts[0][0] - 1, pts[1][0]), ('b', -1, pts[-2][0], pts[-1][0] + 1))]
+            for k, i, x0, x1 in (('a', 0, pts[0][0] - 1, pts[1][0] + 0.04), ('b', -1, pts[-2][0] - 0.04, pts[-1][0] + 1))]
     tracks = [(n, 'F.Cu', *a, *b, W) for n, pts in e.items() for a, b in zip(pts, pts[1:])]
     pads += [(f'J{k}', *q, 'J', 'F.Cu', 0.6, 0.6) for k, q in (('a', (5, 40)), ('b', (25, 40)))] + [('Jc', *turn[-1], 'J', 'F.Cu', 0.3, 0.3)]
     tracks += [('J', 'F.Cu', 5, 40, 25, 40, 0.4), ('J', 'F.Cu', 18, 40, 18.1, 40.1, W)] + [('J', 'F.Cu', *a, *b, W) for a, b in zip(turn, turn[1:])]

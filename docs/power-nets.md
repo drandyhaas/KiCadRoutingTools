@@ -132,8 +132,8 @@ python3 py_router/route.py routed.kicad_pcb finished.kicad_pcb --rails-only
 It routes nothing: every track of a net asked for a width, whichever step laid it, is drawn as
 wide as it fits where it lies, up to the width asked for (`rail_widths.widen_rails`). No track
 moves, and the project is carried through as it is. One thing goes: the bit of a widened track
-that lies wholly on a pad or via of its net and joins nothing any more, since the wide track
-meets the pad well where it enters it. The widths are the ones the route steps
+that lies wholly on a pad or via of its net and joins nothing any more, because the wide track
+ends well inside the pad without it. The widths are the ones the route steps
 were given, as the board's records hold them (`power_widths`); `--power-nets` /
 `--power-nets-widths` add to them.
 
