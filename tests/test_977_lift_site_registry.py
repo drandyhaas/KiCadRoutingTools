@@ -93,6 +93,13 @@ REGISTRY = {
                         'prepare_obstacles_inplace and put back by '
                         'restore_obstacles_inplace'),
 
+    ('py_router/plan_together.py', 'plan_base'): (
+        CONSUMER_LIFTS, "the route-step plan's base map: read once into the "
+                        "plan's own tables, the ground round a net tie with "
+                        'the lift (_tie_ground). Copper any other part draws '
+                        "stays closed to its own pad's net -- a way missed, "
+                        'never a short'),
+
     # --- no copper is laid from this map ----------------------------------
     ('py_router/obstacle_map.py', 'build_base_obstacle_map'): (
         NOT_ROUTED, 'the per-net via-rung sub-build: only its blocked-via '
@@ -167,12 +174,6 @@ REGISTRY = {
         NO_LIFT, 'plane region join'),
     ('py_router/plane_region_connector.py', 'route_plane_connection_wide'): (
         NO_LIFT, 'wide plane region join'),
-    ('py_router/plan_together.py', 'plan_base'): (
-        NO_LIFT, "the opt-in route-step plan's base map (KICAD_PLAN_TOGETHER): "
-                 'its search reads the map unlifted and the loop lays its '
-                 "routes as planned, so a planned route keeps off its own "
-                 "footprint's graphic copper too -- a way missed, never a "
-                 'short'),
 }
 
 

@@ -13,6 +13,12 @@ Here every net's whole route is found with all the others' before any is laid:
   of the board closes to the nets it names, an edge connector's finger strip and its contact fingers, a net's own
   edge floor): the router stamps them into its map while a net they bind routes, and each search of the plan is
   given them through the same call, on the plan's own tables.
+  THE GROUND ROUND A NET TIE IS ITS NETS' (_tie_ground). A tie draws a bridge of copper between its pads that belongs to no net:
+  the map closes it to every net, its pads' own included, and the router takes it off for the time it routes a net the tie joins.
+  Read as built, the map sealed such a pad from its own net: of a board's 170 nets thirty-six had no way or were laid short of
+  one and left to the search among the others' routes, 171 vias where 117 do. So a cell the map closes for the bridge alone is the
+  net's whose pad on the tie is the nearest. What any other part draws -- a tab, an antenna -- stays closed to every net, that of
+  the pad it is drawn round too: KiCad lets a tied net touch the bridge, and no net other drawn copper.
   ONE READING OF A VIA'S AND A TRACK'S REACH, whichever table holds it: a cell is closed where its centre is nearer
   the copper than the reach (the copper's half width, the clearance, half a track), and A CELL AT EXACTLY THE REACH IS
   OPEN -- a track there stands exactly the clearance off, which the board's rules allow (routing_utils.GRID_TIE_EPS).
@@ -574,6 +580,27 @@ def _base_blocked(base, layers_on, nL, I0, J0, W, H):
     return blk, vblk
 
 
+def _tie_ground(base, pcb, own, blk, routable, h, I0, J0):
+    """THE GROUND ROUND THE NET TIES (the module's text): {a cell (layer, row, column) of the table `own`: the net it is open to} of the
+    cells the map `base` closes (`blk`) for a tie's bridge alone -- open once the router's own lift takes that off for a net the tie
+    joins --, in reach of no other net's copper, each to the net of the tie's nearest pad. Looked for within TAP_REACH of the pads"""
+    from check_drc import point_to_pad_distance
+    from routing_context import ensure_own_pad_lift, release_own_pad_lift
+    out, (_nL, H, W) = {}, own.shape
+    for fp in pcb.footprints.values():
+        pads = [q for q in fp.pads if any(q.pad_number in group for group in fp.net_tie_groups)]
+        for q in pads:
+            lifted = ensure_own_pad_lift(base, pcb, q.net_id)
+            r = max(q.size_x, q.size_y) / 2 + TAP_REACH
+            for gx, gy in itertools.product(*(range(int((c - r) / h), int((c + r) / h) + 2) for c in (q.global_x, q.global_y))):
+                for u in ((li, gy - J0, gx - I0) for li in routable if 0 <= gx - I0 < W and 0 <= gy - J0 < H):
+                    if blk[u] and own[u] in (0, q.net_id) and not base.is_blocked(gx, gy, u[0]) \
+                            and min(pads, key=lambda p: point_to_pad_distance(gx * h, gy * h, p)) is q:
+                        out[u] = q.net_id
+            release_own_pad_lift(base, q.net_id, lifted)
+    return out
+
+
 def net_pieces(pcb, nid, layers, tracks, vias):
     """THE PIECES OF THE NET `nid`, AS THE GRADE COUNTS THEM (check_connected, no pour read): [(its pads, the points of
     its copper {((x, y), index in `layers`)}), ...] in the order of the pads; copper with no pad on it is none. `tracks`
@@ -911,7 +938,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         & (vown > 0)
     pad_net = np.where(own_pad, vown, 0)            # (the net whose own pad it is: no other's reach on the place)
     vown[in_pad] = -1
+    tie_ground = _tie_ground(base, pcb, own, blk, routable, h, I0, J0)
     own[blk] = -1
+    for u, nid in tie_ground.items():
+        own[u] = nid
     for nid, li, where in sorted(((nid, lidx[L], where) for nid, v in taps.items() for L, where in v if lidx.get(L) in shut),
                                  key=lambda t: t[:2]):
         # (on the board alone: a row of cells at a time, a large board's cells being millions)
