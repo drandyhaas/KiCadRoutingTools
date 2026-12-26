@@ -2196,6 +2196,204 @@ def write_drc_settings_to_project(board, *, clearance=None, hole_to_hole=None,
         return None
 
 
+# --- The rules KiCad grades and fills by ------------------------------------
+
+#: A project file's minimums (board.design_settings.rules, in mm) and the field
+#: of KiCad 11's kiapi.board.MinimumConstraints that each one is.
+_MINIMUMS = {
+    'min_clearance': ('min_clearance', 1),
+    'min_connection': ('min_connection_width', 3),
+    'min_track_width': ('min_track_width', 4),
+    'min_via_annular_width': ('min_via_annular_width', 5),
+    'min_via_diameter': ('min_via_size', 6),
+    'min_through_hole_diameter': ('min_through_drill', 7),
+    'min_microvia_diameter': ('min_microvia_size', 8),
+    'min_microvia_drill': ('min_microvia_drill', 9),
+    'min_copper_edge_clearance': ('copper_edge_clearance', 10),
+    'min_hole_clearance': ('hole_clearance', 11),
+    'min_hole_to_hole': ('hole_to_hole_min', 12),
+}
+#: A class's sizes as the project file and as kicad-python spell them. (KiCad
+#: 11.0.0-rc1 takes no micro via over its API.)
+_CLASS_SIZES = (('clearance', 'clearance'), ('track_width', 'track_width'),
+                ('via_diameter', 'via_diameter'), ('via_drill', 'via_drill'),
+                ('diff_pair_width', 'diff_pair_track_width'),
+                ('diff_pair_gap', 'diff_pair_gap'),
+                ('diff_pair_via_gap', 'diff_pair_via_gap'))
+_RULE_MESSAGES = None
+
+
+def _rule_messages():
+    """{name: class} of the messages KiCad 11 has for a board's minimums and
+    for the net classes' patterns, and kicad-python 0.9.3 has not: made here
+    from KiCad's api/proto/board/board_rules.proto, board_commands.proto and
+    common/commands/project_commands.proto, the fields used and no more. (A
+    message within a message is its bytes on the wire, so one that is only
+    handed on is `bytes` here.) In a pool of their own, so a kicad-python that
+    has them is no conflict."""
+    global _RULE_MESSAGES
+    if _RULE_MESSAGES is None:
+        from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+        T = descriptor_pb2.FieldDescriptorProto
+        raw, text = T.TYPE_BYTES, T.TYPE_STRING             # a list: repeated
+        pool, made = descriptor_pool.DescriptorPool(), {}
+        for package, messages in (
+                ('kiapi.board.commands', (
+                    ('Distance', (('value_nm', 1, T.TYPE_INT64),)),
+                    ('MinimumConstraints', tuple((n, i, 'Distance') for n, i in _MINIMUMS.values())),
+                    ('BoardDesignRules', (('constraints', 1, 'MinimumConstraints'),
+                                          ('severities', 6, [raw]), ('exclusions', 7, [raw]))),
+                    ('GetBoardDesignRules', (('board', 1, raw),)),
+                    ('SetBoardDesignRules', (('board', 1, raw), ('rules', 2, 'BoardDesignRules'))),
+                    ('BoardDesignRulesResponse', (('rules', 1, 'BoardDesignRules'),)))),
+                ('kiapi.common.commands', (
+                    ('Pattern', (('pattern', 1, text), ('netclass', 2, text))),
+                    ('SetNetClassAssignments', (('project', 1, raw), ('merge_mode', 2, T.TYPE_INT32),
+                                                ('pattern_assignments', 4, ['Pattern'])))))):
+            f = descriptor_pb2.FileDescriptorProto(
+                name=f'krt/{package}.proto', package=package, syntax='proto3')
+            for name, fields in messages:
+                m = f.message_type.add(name=name)
+                for field, number, kind in fields:
+                    many = isinstance(kind, list)
+                    kind = kind[0] if many else kind
+                    own = isinstance(kind, str)
+                    m.field.add(name=field, number=number,
+                                label=T.LABEL_REPEATED if many else T.LABEL_OPTIONAL,
+                                type=T.TYPE_MESSAGE if own else kind,
+                                type_name=f'.{package}.{kind}' if own else None)
+            pool.Add(f)
+            made.update({name: message_factory.GetMessageClass(
+                pool.FindMessageTypeByName(f'{package}.{name}')) for name, _fields in messages})
+        _RULE_MESSAGES = made
+    return _RULE_MESSAGES
+
+
+def live_project_file() -> str:
+    """The open board's .kicad_pro ('' when the board has no path)."""
+    import os
+    path = get_board_full_path()
+    return os.path.splitext(path)[0] + '.kicad_pro' if path else ''
+
+
+def read_rules(project_file) -> dict:
+    """{what: value} of the rules PROJECT_FILE states: the board's minimums
+    and severities, what each net class says, the pattern of each net put in
+    one. {} where there is no project. Read before a step writes it, for
+    set_live_rules."""
+    import json
+    try:
+        with open(project_file, encoding='utf-8') as fh:
+            project = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return {}
+    settings = (project.get('board') or {}).get('design_settings') or {}
+    nets = project.get('net_settings') or {}
+    rules = {('minimum', k): v for k, v in (settings.get('rules') or {}).items()}
+    rules.update({('severity', k): v
+                  for k, v in (settings.get('rule_severities') or {}).items()})
+    for c in nets.get('classes') or []:
+        rules.update({('class', c.get('name'), k): v for k, v in c.items()})
+    for p in nets.get('netclass_patterns') or []:
+        rules['pattern', p.get('pattern'), p.get('netclass')] = True
+    return rules
+
+
+def set_live_rules(project_file, before, board=None) -> str:
+    """Give the open KiCad the rules a step has written into PROJECT_FILE,
+    which stated BEFORE (read_rules) till then. Returns '' where KiCad has
+    them, else what is left for the user to do.
+
+    KiCad keeps the rules it loaded. Its DRC graded a step's fine copper by
+    them (852 findings on a board that was clean), its filler filled by them,
+    and the user's next save wrote them over the file, so that a reload did not
+    help either. KiCad 11 takes them over its API; an older one does not. Only
+    what the step changed: anything else may be the user's own edit in Board
+    Setup, which the file does not have before KiCad saves it. What the plugin
+    records beside the rules (`kicad_routing_tools`) KiCad takes from nobody."""
+    import os
+    reload = "reload the project (close and open it, or File - Revert) so that KiCad uses them"
+    try:
+        board = board if board is not None else get_board()
+        kicad, doc, said = board._kicad, board._doc.SerializeToString(), _rule_messages()
+        now = read_rules(project_file)
+        new = {k for k, v in now.items() if before.get(k) != v}
+        with ipc_lock():
+            # (asked even when nothing is new: an older KiCad has no such command)
+            rules = kicad.send(said['GetBoardDesignRules'](board=doc),
+                               said['BoardDesignRulesResponse']).rules
+            minimums = [(field, now['minimum', key]) for key, (field, _n) in _MINIMUMS.items()
+                        if ('minimum', key) in new]
+            if minimums:
+                # A minimum the message does not state KiCad sets to 0, and it
+                # drops the severities and exclusions left out: they go back as
+                # they came, a minimum of a later KiCad's too. The rest of what
+                # it sent (sizes, teardrops, ...) it keeps where it is left out.
+                came = rules.constraints.SerializeToString()
+                rules.DiscardUnknownFields()
+                rules.constraints.ParseFromString(came)
+                for field, mm in minimums:
+                    getattr(rules.constraints, field).value_nm = _mm_to_nm(mm)
+                kicad.send(said['SetBoardDesignRules'](board=doc, rules=rules),
+                           said['BoardDesignRulesResponse'])
+            named = {k[1] for k in new if k[0] == 'class'}
+            if named:
+                live = board.get_project()
+                has = {c.name: c for c in live.get_net_classes()}
+                classes = []
+                for name in sorted(named):
+                    c = has.get(name) or _class_like(has['Default'], name, now.get(('class', name, 'priority')))
+                    for key, attr in _CLASS_SIZES:
+                        mm = now.get(('class', name, key))
+                        if isinstance(mm, (int, float)) and (name not in has or ('class', name, key) in new):
+                            _set_class_size(c, attr, _mm_to_nm(mm))
+                    classes.append(c)
+                live.set_net_classes(classes)
+            patterns = [{'pattern': k[1], 'netclass': k[2]} for k in sorted(new) if k[0] == 'pattern']
+            if patterns:
+                from google.protobuf.empty_pb2 import Empty
+                from kipy.proto.common.types import MapMergeMode
+                # (KiCad's own word for its project lacks the closing
+                # separator that this command compares it with)
+                project = type(board._doc.project)(name=board._doc.project.name,
+                                                   path=os.path.join(board._doc.project.path, ''))
+                kicad.send(said['SetNetClassAssignments'](
+                    project=project.SerializeToString(),
+                    merge_mode=MapMergeMode.MMM_MERGE, pattern_assignments=patterns), Empty)
+        # (a severity lowered at the user's wish: only the file has it)
+        return reload if any(k[0] == 'severity' for k in new) else ''
+    except Exception as e:                                       # noqa: BLE001
+        # (a stand-in, or a KiCad 10: it answers that it has no such command)
+        if board is not None and hasattr(board, '_kicad') and not _no_such_command(e):
+            print(f"(the running KiCad was not given the new rules: {e})")
+        return reload
+
+
+def _set_class_size(c, attr, nm):
+    """Net class C's size ATTR. (kicad-python's setter of the via diameter
+    needs the stack that KiCad leaves empty where a class states none.)"""
+    if attr == 'via_diameter' and not c.proto.board.via_stack.copper_layers:
+        c.proto.board.via_stack.copper_layers.add()
+    setattr(c, attr, nm)
+
+
+def _class_like(default, name, priority=None):
+    """A net class NAME for KiCad with all that DEFAULT says but its PRIORITY."""
+    from kipy.project_types import NetClass
+    p = type(default.proto)()
+    p.CopyFrom(default.proto)
+    p.name = name
+    p.priority = priority if isinstance(priority, int) else p.priority
+    p.constituents[:] = [name]
+    return NetClass(p)
+
+
+def _no_such_command(error) -> bool:
+    """Did KiCad answer that it does not know the command?"""
+    from kipy.proto.common.envelope_pb2 import ApiStatusCode
+    return getattr(error, 'code', None) == ApiStatusCode.AS_UNHANDLED
+
+
 # --- Footprint moves (decoupling-cap optimization, issue #130) --------------
 
 def apply_footprint_moves(board, placements, via_moves=None, new_segments=None,

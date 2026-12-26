@@ -466,9 +466,9 @@ def apply_drc_settings_fix(cfg, *, diff_pair=False, fix_kwargs=None,
     The IPC counterpart of the CLI route auto-fix. Shared by every routing tab
     so the config-key mapping and the user-facing reload note live in one place.
     Reads the floors from `cfg` (the tab's routing config dict) and delegates to
-    the IPC adapter, which edits the sibling `.kicad_pro` on disk. Because kipy
-    cannot push design settings into KiCad's in-memory project, the user must
-    RELOAD the project for the change to take effect -- we print that clearly.
+    the IPC adapter, which edits the sibling `.kicad_pro` on disk and gives the
+    open KiCad the same rules (set_live_rules). One older than 11 does not take
+    them: then the user must RELOAD the project, and that is printed.
 
     No-op (returns None) when cfg disables it (`fix_drc_settings` False) or the
     board has no project file on disk yet. Best-effort and fully guarded -- a
@@ -498,10 +498,12 @@ def apply_drc_settings_fix(cfg, *, diff_pair=False, fix_kwargs=None,
         persist_live_tool_records(None, _snpc_rec)
         return None
     try:
-        from kicad_ipc_adapter import write_drc_settings_to_project, get_board
+        from kicad_ipc_adapter import (get_board, live_project_file, read_rules,
+                                       set_live_rules, write_drc_settings_to_project)
         board = get_board()
         if board is None:
             return None
+        before = read_rules(live_project_file())
         import clearance_ledger
         _clr = cfg.get('clearance')
         kwargs = dict(fix_kwargs) if fix_kwargs is not None else dict(
@@ -540,10 +542,11 @@ def apply_drc_settings_fix(cfg, *, diff_pair=False, fix_kwargs=None,
             kwargs['diff_pair_width'] = cfg.get('track_width')
         proj = write_drc_settings_to_project(board, **kwargs)
         if proj:
-            print(f"DRC settings: loosened Board Setup floors in {proj}")
-            print("  NOTE: reload the project (close & reopen, or File - "
-                  "Revert) so KiCad picks up the new DRC rules -- the IPC API "
-                  "cannot change them in the live editor.")
+            left = set_live_rules(proj, before, board)
+            print(f"DRC settings: loosened Board Setup floors in {proj}"
+                  + ("" if left else " and in the open KiCad"))
+            if left:
+                print(f"  NOTE: {left}.")
         # The tool records, after the floors, as the CLI writes them (#521,
         # #581, #678, #1379, #1503), and whatever the write did (#1415).
         persist_live_tool_records(None, _snpc_rec)

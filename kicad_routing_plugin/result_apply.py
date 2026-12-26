@@ -42,9 +42,9 @@ where it applies:
     fill (kipy cannot load a second board), and KiCad refills the zones
     after the commit; rule areas and teardrops stay as the live board has
     them;
-  - the rules go into the project FILE, as every IPC writeback: kipy cannot
-    write the live design settings, so KiCad uses them after the project is
-    reloaded.
+  - the rules and the classes go into the project FILE, as every IPC
+    writeback, and from there to the open KiCad where it takes them (11 on,
+    set_live_rules); an older one has them from the project's next reload.
 
 Nothing here builds UI. The caller lists the plan (`plan_apply`) in its
 confirmation box, then calls `run_apply`.
@@ -540,9 +540,9 @@ def apply_rules(result_path, fix_drc=True, board_path=None):
 
     FIX_DRC is the dialog's "Fix DRC settings after routing" box: unticked,
     the floors, classes and severities are left as they are (#693), and only
-    the records travel. The IPC twin of main's live writer: kipy cannot write
-    the live design settings, so the file is written and KiCad uses it once
-    the project is reloaded (said on the console, as every IPC writeback)."""
+    the records travel. The IPC twin of main's live writer: the file is
+    written and the open KiCad given the same rules (set_live_rules); an older
+    KiCad uses them once the project is reloaded, which is then said."""
     if board_path is None:
         from kicad_ipc_adapter import get_board_full_path
         board_path = get_board_full_path()
@@ -564,7 +564,8 @@ def apply_rules(result_path, fix_drc=True, board_path=None):
                        "net_settings": {"classes": [], "meta": {"version": 0}}},
                       f, indent=2)
     import tool_records
-    changes = []
+    from kicad_ipc_adapter import read_rules, set_live_rules
+    changes, before = [], read_rules(pro)
     try:
         proj = tool_records.load_project(pro)
     except (OSError, ValueError) as e:
@@ -594,8 +595,7 @@ def apply_rules(result_path, fix_drc=True, board_path=None):
             f.write('\n')
         os.replace(tmp, pro)
         print(f"Apply: {len(changes)} design-rule change(s) written to {pro}; "
-              f"reload the project so KiCad uses them (the IPC API cannot "
-              f"change them in the live editor)")
+              + (set_live_rules(pro, before) or "KiCad has them"))
     return changes
 
 
@@ -686,12 +686,15 @@ def apply_classes(rows, board_path=None):
     class), its sizes set to the result's, each of its patterns assigned (an
     assignment of the same pattern replaced, not doubled), the net settings
     at version 3 so KiCad reads the patterns. Returns change strings. Into
-    the FILE, as every IPC writeback: KiCad uses it once the project is
-    reloaded (said on the console)."""
+    the FILE, as every IPC writeback, and from there into the open KiCad
+    (set_live_rules); an older one uses it once the project is reloaded
+    (said on the console)."""
     pro = _live_project_path(board_path)
     if not rows or not pro or not os.path.isfile(pro):
         return []
     import tool_records
+    from kicad_ipc_adapter import read_rules, set_live_rules
+    before = read_rules(pro)
     try:
         proj = tool_records.load_project(pro)
     except (OSError, ValueError) as e:
@@ -739,8 +742,7 @@ def apply_classes(rows, board_path=None):
             f.write('\n')
         os.replace(tmp, pro)
         print(f"Apply: {len(changes)} net class change(s) written to {pro}; "
-              f"reload the project so KiCad uses them (the IPC API cannot "
-              f"change them in the live editor)")
+              + (set_live_rules(pro, before) or "KiCad has them"))
     return changes
 
 
@@ -834,18 +836,14 @@ class ApplyPlan:
                               if z['add'] else "") + ".")
         if self.classes and self.fix_drc:
             out.append("Net classes: " + "; ".join(what for _r, what in self.classes)
-                       + " (written to the project file; reload the project so "
-                       "KiCad uses them).")
+                       + " (in the project file and, from KiCad 11 on, on the open "
+                       "board; an older KiCad uses them once the project is reloaded).")
         if self.rules and self.fix_drc:
-            # KiCad refills right after the change, at the rules it holds
-            # until the project is reloaded.
-            refill = (", then refill the zones (B): the refill after this "
-                      "change still uses the old ones"
-                      if self.zones is not None and self.zones['add'] else "")
             out.append("Design rules: the project's floors and net classes are "
-                       "lowered to the result project's, as a routing step does "
-                       "(written to the project file; reload the project so "
-                       f"KiCad uses them{refill}).")
+                       "lowered to the result project's, as a routing step does, "
+                       "in the project file and, from KiCad 11 on, on the open "
+                       "board; an older KiCad uses them once the project is "
+                       "reloaded and the zones refilled (B).")
         elif self.rules:
             out.append("Design rules: not changed -- 'Fix DRC settings after "
                        "routing' is unticked, so the live board keeps its floors "

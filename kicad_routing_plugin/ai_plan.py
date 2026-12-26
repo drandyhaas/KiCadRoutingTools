@@ -1765,13 +1765,11 @@ class PlanExecutor:
             if clearance is None:
                 return      # no step ran, so none wrote anything
             eff = clearance_ledger.effective(clearance)
-            # kipy exposes NO setter for live design settings (unlike the SWIG
-            # plugin's board.GetDesignSettings()), so the IPC plan records the
-            # routed floors in the sibling .kicad_pro on disk -- exactly what the
-            # CLI does (fix_project_for_output). KiCad holds the project in
-            # memory, so the user must RELOAD the project for a manual DRC to
-            # pick these up; the write only ever loosens floors and never
-            # touches the .kicad_pcb, so it is never harmful.
+            # The IPC plan records the routed floors in the sibling .kicad_pro
+            # on disk -- exactly what the CLI does (fix_project_for_output) --
+            # and gives the open KiCad the same (set_live_rules; one older than
+            # 11 needs the project reloaded). The write only ever loosens
+            # floors and never touches the .kicad_pcb, so it is never harmful.
             # #693: honor the shared "Fix DRC settings after routing" checkbox.
             # On the SWIG branch that gate sits on update_live_drc_floors, which
             # has no kipy equivalent -- so if the gate were not moved HERE, the
@@ -1802,8 +1800,10 @@ class PlanExecutor:
                 # fix_project_for_output scan the file itself, which is the same
                 # five values by the same code the CLI uses.
                 if _fixdrc693:
+                    from kicad_ipc_adapter import read_rules, set_live_rules
                     from fix_kicad_drc_settings import (fix_project_for_output,
                                                         project_rules)
+                    _rules_before = read_rules(os.path.splitext(board_file)[0] + '.kicad_pro')
                     # The copper-to-hole floor the steps held (#1493). Each
                     # step's writeback put it in the project (kipy has no live
                     # m_HoleClearance), so it is read back from there. Without
@@ -1873,9 +1873,10 @@ class PlanExecutor:
                 except Exception as _pe:
                     self.log(f"AI plan: protected-nets record skipped: {_pe}")
                 if _fixdrc693:
+                    left = set_live_rules(_pro, _rules_before)
                     self.log(f"AI plan: recorded DRC floors in the project "
-                             f"file (min clearance {eff:.4g}mm); reload the "
-                             f"project in KiCad for a manual DRC to use them")
+                             f"file (min clearance {eff:.4g}mm); "
+                             + (left or "KiCad has them"))
                 else:
                     self.log("AI plan: DRC floors NOT written ('Fix DRC "
                              "settings after routing' is unchecked)")
