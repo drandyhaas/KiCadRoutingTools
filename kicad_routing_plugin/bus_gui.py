@@ -103,8 +103,8 @@ class BusOptionsPanel(wx.Panel):
         self.pack = wx.CheckBox(self, label="Pack the laid lanes")
         self.pack.SetToolTip("--pack: after a round's lay each single lane is pulled taut "
                              "against its neighbour and laid again as packed copper; the "
-                             "packed board is kept only where it has no more nets open and "
-                             "no more violations than the lay. Unticked: the lay stands, as "
+                             "packed board is kept only where it has no more nets open, "
+                             "violations or pads shut in than the lay. Unticked: the lay stands, as "
                              "the CLI does without the flag.")
         grid.Add(self.pack, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)

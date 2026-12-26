@@ -89,7 +89,7 @@ skills) so you can confirm what actually ran.
 
 **Saving and replaying a plan.** Under the step list, beside *Parsed result*, the AI Routing
 sub-tab has **Save...** and **Load...** buttons. **Save...** writes the current plan steps (actions, nets/pairs/
-assignments, and per-step parameters) to a JSON file; **Load…** reads one back into the
+assignments, and per-step parameters) to a JSON file; **Load...** reads one back into the
 step list so **Run Selected Steps** replays the exact same routing chain **without another
 Claude run** — useful for re-running a vetted plan or sharing it.
 
@@ -135,7 +135,9 @@ dependency chain a replay runs), drops check/grade commands, and carries every
 recognized `--flag` into the step's parameters — so the GUI routes the way the
 recorded commands did. A command no plan step can hold -- one that moves a part, draws a
 rule area, shifts the board or lays a hand join -- is left out and named (`have NO
-faithful plan representation`): run those by hand and start the plan from their board. Load the result with the AI Routing sub-tab's **Load…** button.
+faithful plan representation`): run those by hand and start the plan from their board.
+Nor is a whole `autoroute.py` run converted: repeat it by its command, or on the
+Autorouter sub-tab. Load the result with the AI Routing sub-tab's **Load…** button.
 
 ### Running a plan headless
 

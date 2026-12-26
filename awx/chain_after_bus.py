@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""The rest of the chain after the bus step, as the bus development runs it: autoroute's chain from its bus step on,
-on a board the bus step has already routed, with the bus chain's settings.
+"""The rest of the chain on a board the bus step has already routed: what autoroute.py --bus-step runs after it.
 
     python3 awx/chain_after_bus.py PRE_BUS.kicad_pcb BUS.kicad_pcb OUT.kicad_pcb \\
         [--sizes CLR,TRK,VIA,DRILL] [--grade GRADE.json] [--dry-run] [autoroute options ...]

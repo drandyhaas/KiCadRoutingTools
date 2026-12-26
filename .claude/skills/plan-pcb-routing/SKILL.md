@@ -1447,7 +1447,7 @@ result whose in-band length grew.
 ### Step 4d: A clearance rule that keeps two groups apart — one route step per group
 
 **When it applies:** the board's `.kicad_dru` has a clearance rule between two
-groups of nets, for example `(constraint clearance (min 1mm))` for fast lines
+groups of nets (`autoroute.py` does the same by itself), for example `(constraint clearance (min 1mm))` for fast lines
 against comparator inputs. Unlike `--keep-away` (Step 4c), this is a hard
 clearance the board itself declares. The check is always one command:
 
@@ -1891,6 +1891,7 @@ hole, and gets no ring: 7 mm is ISO 273's coarse clearance hole for M6. A hole
 whose pad carries a net (a ground ring) gets no area, since its own copper has
 to reach it. The ring reaches 0.4 x the drill past the hole's edge (an ISO 7380
 head); pass `--ring MM` for a wider washer or standoff.
+(The autorouter has no such step: before `autoroute.py`, run this command yourself.)
 Read the list it prints, one line per ring with its drill and its width: a hole
 that takes no screw (a test-fixture or alignment hole) needs no ring. Leave it
 out by the name the run prints: `--skip CUT2 H5`. When it writes nothing ("no
@@ -1914,7 +1915,13 @@ planes mid-pour instead of severing them at necks.
 python3 -X utf8 py_router/route_planes.py board.kicad_pcb board_step1.kicad_pcb \
     --nets GND VCC \
     --plane-layers B.Cu F.Cu \
+    --clearance <floor> \
     2>&1 | tee /tmp/step1_pour.txt
+
+(`<floor>` is the clearance the chain routes at, Step 4. Without it the pour keeps the
+Default class's distance to everything, which is mostly wider than the tracks' and so
+against the rule on zone clearance below. Leave it out where the board routes on its
+user's own rules.)
 
 **A pour the board already has.** A same-net pour on a layer of this run is
 replaced with this run's settings, not its own. The run lists every setting
@@ -2009,14 +2016,13 @@ exactly what `--find` printed:
 ```bash
 python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
     --inproc \
-    --clearance-ceiling 0.1 --track-width 0.1 --fanout-track-width 0.0975 \
+    --clearance-ceiling 0.1 --track-width 0.1 \
     --via-size 0.35 --via-drill 0.15 --hole-to-hole-clearance 0.25 \
     2>&1 | tee /tmp/step1a_bus.txt
 ```
 
 - **Sizes:** the chain's own (Step 4's design rules), with `--clearance-ceiling`
-  as everywhere in a chain, `--fanout-track-width` the escapes' track under the
-  arrays, and the SAME `--hole-to-hole-clearance` the later steps pass: a bus
+  as everywhere in a chain, and the SAME `--hole-to-hole-clearance` the later steps pass: a bus
   routed at a looser drill floor than the chain grades at ships drill-to-drill
   violations the rest of the chain cannot fix.
 - `--bus SRC:DEST` (repeatable) names buses instead -- to route fewer than the
@@ -2256,6 +2262,8 @@ those, so do NOT exclude the pair nets there.
 python3 -X utf8 py_router/route_diff.py board_step1c.kicad_pcb board_diff.kicad_pcb \
     --nets <pair globs, e.g. '/usb/*'> \
     --track-width 0.1 --diff-pair-gap 0.1 --clearance-ceiling <floor> \
+    --via-size <via> --via-drill <drill> \
+    --layers <ALL copper layers> --layer-costs <1.0 signals / -1 every poured INNER layer> \
     [--impedance 90] \
     2>&1 | tee /tmp/step2a_diffpairs.txt
 
@@ -2292,8 +2300,8 @@ block the router, and the fragility field makes plane-severing paths
 expensive, which is what keeps them intact through this step.
 
 **One step for every net that is still to be routed.** `route.py` plans the
-nets of a run TOGETHER before it lays one (`docs/configuration.md`, "Planning
-the nets together"): each finds its way with the others' in view, and where two
+nets of a run TOGETHER before it lays one (`docs/planning-together.md`): each finds
+its way with the others' in view, and where two
 want the same ground they settle which of them goes under. It sees the nets of
 its own run and no other. So never split them by function, by bundle or by
 region into several route steps: each step would take the ground the next one
@@ -2355,7 +2363,7 @@ F/B. On a 2-layer board with its ground on B.Cu pass `1.0 1.5`, as `autoroute.py
 does (measured: "Dense 2-layer boards: rebalance layer costs"). On dense boards use the measured-optimal pricing from Step
 2c instead (GND plane 6.0, bus highway FREE; a rail pour is 2.5 there too).
 
-**Signals keep off poured inner planes on this first pass (#1522).** A
+**Signals keep off the ground planes on this first pass (#1522).** A
 negative cost forbids track copper on the layer (the pour stays an obstacle
 and through-vias still span it), so every ground plane stays a whole
 reference. (An inner layer whose pours are supplies' alone is not shut to this
@@ -2367,8 +2375,8 @@ nets this one leaves open (Step 2d) may cross the planes, at a positive
 price: 3.0, or Step 2c's 6.0 on a GND plane. A plane then carries only what
 could not route without it, which is the rule `autoroute.py` follows.
 
-**Two prices, deliberately, and this is the one to start from.** (On a solid
-INNER plane either is the price a later pass crosses it at; the first pass
+**Two prices, deliberately, and this is the one to start from.** (On an inner
+ground plane either is the price a later pass crosses it at; the first pass
 forbids it, above.) 3.0 is #185's
 screened value and what this general chain passes; Step 5a-tuned and Step 2c
 measure 6.0 and are the recipe to switch to when their gate selects them.
@@ -2382,17 +2390,12 @@ you on, and nothing in this file ranks 3.0 against 6.0 by measurement.
 **A split layer has one price, 2.5, on both tiers.** That note is about solid
 planes. 2.5 is what Step 5a-tuned's STANDARD map and Step 2c's bundle carry.
 
-An earlier pass through this file raised THIS line to 6.0 to make one value
-appear everywhere; that traded a
-harmless difference in scope for a change in the copper a standard board gets,
-which is not an editing decision, and it is reverted. If you want one price
-everywhere, that is a corpus A/B, not a wording fix.
-
 (When Step 2b ran, exclude its impedance nets, e.g. `--nets "*" "!RF"`, and
 route from `board_step2b.kicad_pcb`.)
 
-This produces the **canonical final board** — the finalize's `JSON_ORACLE`
-line reports the KiCad-verified plane-completion verdict for the run.
+This produces the routed board, which the laps of Step 2d and the finishing command
+go on from. The finalize's `JSON_ORACLE` line reports the KiCad-verified
+plane-completion verdict for the run.
 
 ### Step 2c: Tuned route parameters (a screened bundle)
 
@@ -2474,7 +2477,7 @@ from several conditional blocks, and a flag that differs between passes makes
 iteration N incomparable to N-1, which is the one thing this loop depends on.
 The one environment variable to carry is the DENSE map's, where you set it
 (Step 5a-tuned, item 1). **The one change is in `--layer-costs`**: each
-solid inner plane's `-1` becomes its positive price (Step 2), since these
+ground plane's `-1` becomes its positive price (Step 2), since these
 passes route what the first left open and may cross the planes.
 
 Two iterations are near-free (measured: the tuned corpus run with 2
@@ -2611,6 +2614,7 @@ python3 -X utf8 py_router/route_planes.py board_step2.kicad_pcb board_step4.kica
 python3 -X utf8 py_router/route.py board_step4.kicad_pcb board_step4b.kicad_pcb \
     --nets <the Step 1 nets> \
     --power-nets <the Step 2 power nets> --power-nets-widths <the Step 2 widths> \
+    <the Step 2 sizes> \
     --layers <ALL copper layers> --layer-costs <the Step 2 vector> \
     2>&1 | tee /tmp/step3_finalize.txt
 
@@ -3549,7 +3553,13 @@ grep '^JSON_SUMMARY_MIN: ' /tmp/route_output.txt | sed 's/^JSON_SUMMARY_MIN: //'
 
 # Find specific failure reasons
 grep -A5 "FAILED NET HISTORIES" /tmp/route_output.txt
+
+# What the run's joint plan laid, and why it left the others
+grep "Plan: \|Plan gives way" /tmp/route_output.txt
 ```
+
+`/diagnose-routing-failures` ("What the joint plan left") says what each of these
+lines means. A net `with no way` is not helped by a lap or a deeper rip-up.
 
 A log can hold several `JSON_SUMMARY:` lines (one per pass, plus the
 reconciliation's), so do not pipe them all into one `json.tool`. For the full
@@ -3625,7 +3635,9 @@ run, and the classification table below reads BOTH. The *ledger* and the
 - **`failed_single` is HALF the answer — read `failed_multipoint` too, and read
   EVERY `JSON_SUMMARY` in the log, not the last one.** (The `JSON_SUMMARY_MIN`
   line and `--json-out` are that merge already done; this is how to read the
-  big lines when you need their detail.) A net can fail as
+  big lines when you need their detail. Skip those a `JSON_LAPS_PUT_BACK:
+  {"summaries": K}` line takes back: the K before it tell of laps whose board the run
+  did not keep.) A net can fail as
   multipoint while the single-ended bucket is empty, and route.py's in-run
   reconciliation prints a SECOND summary whose buckets differ from the first.
   Measured: a call printed `routed_single: ["QSPI_SD1"], failed_single: []` and
@@ -3871,7 +3883,10 @@ step graded and kept only where no net more is open and no violation more stands
 **Run it once, as the last command that writes the board** -- after every route
 step, every retry and every hand join (`route_plan_check` R22, R23): a step after
 it finds less room than it would have had. To route on, go back to the board
-before it. Then run `check_connected` and `check_drc` on its output. It writes
+before it. Then run `check_connected` and `check_drc` on its output, and
+`python3 -X utf8 py_tools/check_orthonormal.py board_finished.kicad_pcb --baseline
+board.kicad_pcb`: every track the chain laid runs at 0, 45 or 90 degrees, and each it
+lists is a defect to report. It writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`): one tight spot, or a pour that wants a second layer; say
@@ -4340,6 +4355,9 @@ board), and every `route_diff.py` step runs before it. So run the chain
 (#1598):
 
 - `failed_diff_pairs`, `single_ended_diff_pairs` and `member_incomplete_pairs`;
+- `nets_cut_apart` (`{net: {by, why}}`, the console's `Cut apart:` line): nets still to be
+  routed that a pair of this step parted for good. No later step joins them, so give the
+  pair another way (a layer, a fanout, a smaller pair) and run the step again;
 - for each pair they name, `pair_reports[].failure_reason` (with
   `failure_stage` and `blocking_nets`);
 - on a step that matches P to N (`--diff-pair-intra-match`, or a `.kicad_dru`

@@ -86,7 +86,7 @@ def poured_nets(pcb):
 def inner_signal(kinds):
     """`kinds` (plane_kinds) has an INNER routing layer that carries no plane: a lane kept off a plane has an inner
     layer to run on. Where it has none -- every inner layer a plane's -- the planes are the board's only inner routing,
-    and a run on one is priced a via, flat (gnd_run_vias, run_price): priced as planes there, a DDR bus's ends left one
+    and a run on one is priced a via, flat (gnd_run_vias, pwr_run_vias): priced as planes there, a DDR bus's ends left one
     lane's crossings no room in every round's solve, relaxed or not, and a board's two ground planes left its solve no
     plan it could prove"""
     return any(k_ == '-' for L_, k_ in kinds.items() if L_ not in DEFAULT)
@@ -111,8 +111,7 @@ def pwr_run_vias(inner=True):
 def pwr_vias_per_mm():
     """PWR_X: a POWER plane's layer prices a run's length this many times a signal layer's (2) -- the
     excess, in vias per mm at the one exchange rate (rules.VIA_MM): a supply's pour is cut round the run, and its
-    pieces must be joined again. The solve prices each run by its length; the ends, which lay
-    no run between the parts, a run flat at VIA_MM's length (run_price)"""
+    pieces must be joined again. The solve and the search of the ends price a run by it"""
     import rules
     return max(0.0, PWR_X - 1.0) / rules.VIA_MM
 

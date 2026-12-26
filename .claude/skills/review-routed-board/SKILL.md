@@ -18,6 +18,11 @@ python3 -X utf8 py_tools/check_orphan_stubs.py board.kicad_pcb 2>&1 | tee /tmp/r
 python3 -X utf8 py_router/check_weird.py board.kicad_pcb 2>&1 | tee /tmp/review_weird.txt
 ```
 
+With the board the routing started from at hand, ask for tracks at an odd angle too:
+`python3 -X utf8 py_tools/check_orthonormal.py board.kicad_pcb --baseline <that board>`.
+The router lays every track at 0, 45 or 90 degrees; one it lists was joined, not routed,
+and no DRC names it.
+
 `check_weird.py` is here because the other three cannot see its classes.
 `check_orphan_stubs` iterates SEGMENT endpoints and treats a via as an anchor,
 so it structurally cannot report a bad via; `check_weird` owns `dangling-via`

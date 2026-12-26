@@ -8749,7 +8749,7 @@ def main():
                     help='THE PACK, off by default (the setting BUS_PACK=1): after a round\'s lay each single lane is '
                          'pulled taut against its neighbour and laid again as packed octilinear copper (pack_lanes.py, '
                          'pack.py); the packed board is graded as the lay is and kept only where it has no more nets '
-                         'open and no more violations, else the lay stands. A pair, and a lane the lay necked, stay '
+                         'open, violations or pads shut in, else the lay stands. A pair, and a lane the lay necked, stay '
                          'as laid')
     ap.add_argument('--keep-work', action='store_true',
                     help='keep the board and the models of every stage in <OUT>.bus/ (default: once every bus is routed '

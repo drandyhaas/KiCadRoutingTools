@@ -32,16 +32,15 @@ It prints a `bus` line for each bus it would route and a `not taken` line for ea
 | the command line | the two commands below, on a board whose planes `route_planes.py` has poured |
 
 ```bash
-# The buses, and with them every ball of the chips they join
+# The buses, and with them every ball of the arrays they join
 python3 -X utf8 awx/route_bus.py poured.kicad_pcb bus.kicad_pcb --inproc \
-    --clearance-ceiling 0.1 --track-width 0.1 --fanout-track-width 0.0975 \
-    --via-size 0.35 --via-drill 0.15
+    --clearance-ceiling 0.1 --track-width 0.1 --via-size 0.35 --via-drill 0.15
 
 # The rest of the board: the autorouter's chain from there on
 python3 -X utf8 awx/chain_after_bus.py poured.kicad_pcb bus.kicad_pcb routed.kicad_pcb
 ```
 
-Give the step the sizes the rest of the board is routed at. The flags are `route.py`'s, and a size left out is the board's own (its Default net class); `--fanout-track-width` is the track under the arrays. In a chain pass `--clearance-ceiling`, as everywhere else. `--bus U1:U2`, repeated, names the buses to route instead of all it finds (`U1:U4+U3` is one bus to two parts). `--help` lists every option.
+Give the step the sizes the rest of the board is routed at. The flags are `route.py`'s, and a size left out is the board's own (its Default net class); `--fanout-track-width` is the track under the arrays, where that has to be narrower. In a chain pass `--clearance-ceiling`, as everywhere else. `--bus U1:U2`, repeated, names the buses to route instead of all it finds (`U1:U4+U3` is one bus to two parts). `--help` lists every option.
 
 ### What it needs
 
@@ -57,14 +56,14 @@ Give the step the sizes the rest of the board is routed at. The flags are `route
 route_bus: the group's ends left 0 open, drc 0, 0 walled on the board
 ```
 
-These are the bus nets not joined, the violations the step made, and the balls and pads its lanes left no way out. A net it could not join, or one in a violation, goes back as it came, for `route.py`; the rest of the bus stays. `summary.json` names every net routed and refused, and why, and under `design_rules` all that was laid below the sizes asked for.
+These are the bus nets not joined, the violations the step made, and the balls and pads its lanes left no way out. A net it could not join, or one in a violation, goes back as it came, for `route.py`; the rest of the bus stays. `summary.json` lists the buses, each with its `exit` and the file (`summary`) that names its nets routed and refused, and why. Under `design_rules` stands all that was laid below the sizes asked for, under `pours_cut` each pour the lanes left in pieces, which the route step joins.
 
-**The lanes are locked** in KiCad and recorded as protected (#521), so that no later step moves them. `autoroute.py` and `chain_after_bus.py` take the locks off when all is routed. After steps of your own, `autoroute.py LAST.kicad_pcb OUT.kicad_pcb --finish --given BOARD.kicad_pcb` does (BOARD: the one you started from); or unlock them in KiCad. Do not fan the bus's chips out again: every ball of them is served, and the field is full.
+**The lanes are locked** in KiCad and recorded as protected (#521), so that no later step moves them. `autoroute.py` and `chain_after_bus.py` take the locks off when all is routed. After steps of your own, `autoroute.py LAST.kicad_pcb OUT.kicad_pcb --finish --given BOARD.kicad_pcb` does (BOARD: the one you started from); or unlock them in KiCad. Do not fan out a bus's ball arrays again: every ball of them is served, and the field is full. A QFN or connector a bus ends on is not done: the step lays the bus's pins alone, and the others are fanned out as usual.
 
 ### When something is left undone
 
 - **A few nets open**: go on. The step has tried finer sizes by itself (`--escalation fab`, its default), and `route.py` routes those nets round the lanes.
-- **A bus came through as it was**: go on, the other steps route it net by net. The summary's `buses[]` says which (`exit` 1 or 2; the bus's own record is the file `summary` names) and why. Its top `exit` is the worst bus's: 0 every bus routed; 1 one or more as they came; 2 the step's own check refused one.
+- **A bus came through as it was**: go on, the other steps route it net by net. The summary's `buses[]` says which (`exit` 1 or 2), and the file it names there why. Its top `exit` is the worst bus's: 0 every bus routed; 1 one or more as they came; 2 the step's own check refused one.
 - **No output**: the process exit is not 0, as it is whenever there is one (#1738). 2 is a usage error (a part the board does not have, one array in the buses of two sources) or a missing OR-Tools.
 - **To see why**, run again with `--keep-work`, which keeps every stage's board in `bus.bus/` (as a step that left a bus unrouted does), and read `bus.bus/SRC-DEST.bus/group.log`, then `solo/DEST/bus.log` beside it (`neg/DEST/` in a group of several buses).
 

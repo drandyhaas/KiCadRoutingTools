@@ -128,7 +128,7 @@ Note: the final `JSON_SUMMARY` carries the same attribution structured — `bloc
 ### What the joint plan left
 
 `route.py` plans the nets of a run together before it lays one
-(`docs/configuration.md`, "Planning the nets together"), and says what came of it:
+(`docs/planning-together.md`), and says what came of it:
 
 ```bash
 grep "Plan: \|Plan gives way\|Plan not taken\|no order of routing closes" /tmp/route_output.txt
@@ -137,8 +137,9 @@ grep "Plan: \|Plan gives way\|Plan not taken\|no order of routing closes" /tmp/r
 - `Plan: N of M net(s) routed by a plan made of them together (...)`. After
   `left to the search:` it names the other nets by cause:
   - `with no way`: none at the run's sizes nor with the fab floor's via, past the
-    copper that was on the board before the run. Not congestion: look at the net's
-    pads, its fanout and the copper of earlier steps.
+    copper that was on the board before the run. Not congestion. Many of them: the
+    track, the clearance or the grid is too coarse for a part's pitch, or the part
+    wants a fanout. One or two: look at the net's pads and the copper of earlier steps.
   - `on ground another route keeps`: more nets than ways there. That is capacity:
     thinner tracks, a layer, or `--net-priority` for the net that matters.
   - `too close as drawn`, `inside a keep-out that binds the net, as drawn`: a way was
@@ -189,6 +190,10 @@ And across the buckets:
   The same field also lists the members of a pair whose coupled route FAILED
   (any other reason, e.g. `coupled-route-failed`): open copper, retried with
   `route_diff` below, never `route.py`. Open copper for any other pair too.
+- `nets_cut_apart`: `{net: {by, why}}`, nets still to be routed that a pair of this
+  step (`by`) parted for good, the pair having no better way (`why`); the console says
+  `Cut apart: ...`. No later step joins them: the retry is this step's, with another way
+  for the pair (`--layers`, a fanout, the shrink).
 - `polarity_swap_denied_pairs`: a P/N mismatch the run was not allowed to
   resolve by a swap (#279) -- resolved by a connector flip, or left to the
   hybrid escape or single-ended where the swap, probed, would have coupled

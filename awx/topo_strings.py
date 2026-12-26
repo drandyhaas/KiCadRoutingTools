@@ -1,18 +1,8 @@
 #!/usr/bin/env python3
-"""Topological string extraction (v1) for the #622 bus experiment.
-
-For each requested net: string = polyline from the source tooth FREE END
-(endpoint census of its stub) to the target ball center. Initialized as
-the straight chord, then relaxed to the taut representative of that
-homotopy class (elastic band: Laplacian contraction + push-out-of-
-obstacles + shortcut passes). Obstacles: foreign pads (full routing
-margin outside the target field, bare-copper margin inside so the ball
-gaps stay threadable), foreign F.Cu segments (layer-conditional; B.Cu
-copper does not constrain a nominal-F string), and all foreign vias.
-
-Outputs: crossing matrix (straight vs taut), per-string lengths and
-hugged obstacles, a strings JSON, and an Eco2.User overlay board for
-render_eco.py.
+"""What a lane's taut string is pulled against (#622): `Obstacles`, the copper
+in its way as discs and capsules with a grid to look them up, and the string's
+own small steps (`densify`, `shortcut`, the distances). The strings are pulled
+in taut_fast.py; braid.py builds each lane's obstacles.
 """
 import math
 import os

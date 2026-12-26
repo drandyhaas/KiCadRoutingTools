@@ -45,9 +45,10 @@ congestion before the router starts:
                    vias and both ends' fanout planned together, every ball of
                    each bus's arrays served, the lanes handed on protected
                    and locked. Kept when it laid copper on an array it serves,
-                   nothing on the board it hands on refuses it (every bus's
-                   process ended, no violation added; its own nets left open
-                   are said: the route step joins them) and that board ranks
+                   nothing on the board it hands on refuses it (its summary
+                   names its buses, no violation added; a bus that failed and
+                   its own nets left open are said: the route step has
+                   them) and that board ranks
                    no lower than the board before it; else
                    the chain goes on from that board. With --board-rules it
                    routes at the widest net class with a net on the ball

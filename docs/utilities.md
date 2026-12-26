@@ -3038,6 +3038,14 @@ exits 0 when a board ships, open nets or not, so read the line; 1 when none did.
   (ground on the back of a 2-layer board), further supplies and ground on every other
   layer after.
 
+**What it does not do:** match the lengths of a bus, draw tracks at an impedance, place
+ground vias beside the vias of single signals, stitch pours together, or keep copper out
+from under screw heads. For the screw heads write the keep-outs first
+([`add_rule_area.py --mounting-holes`](#rule-area-writer-add_rule_areapy)) and give it
+that board; where a board needs one of the others, use the `/plan-pcb-routing` skill or
+the tools themselves. What the board declares it obeys: its `.kicad_dru` rules, its
+keep-out areas, the keep-away rules of its [design brief](design-brief.md), locked copper.
+
 ### Options
 
 ```bash
@@ -3559,8 +3567,8 @@ isolates is left out of the power, exclusion and pair lists, and named.
 
 ### Its last steps by themselves
 
-`autoroute.py ROUTED OUT --finish --given START` runs them all, each graded and kept only
-where it opens no net and adds no violation. To run one alone, on a finished board: each
+`autoroute.py ROUTED OUT --finish --given START` runs 7 to 11, each graded and kept only
+where it opens no net and adds no violation. To run one alone, on a routed board: each
 reads a board and writes another with its project beside it, and grades nothing, so run
 `check_connected.py` and `check_drc.py` on what it wrote. What each does is under its
 number above.

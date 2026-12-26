@@ -85,7 +85,8 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 **Signal integrity**
 - [Length matching](docs/length-matching.md) — trombone meanders, auto DQ/DQS grouping, via-barrel aware
 - [Time matching](docs/length-matching.md#time-matching) — propagation delay, microstrip vs stripline
-- [Bus routing](docs/bus-routing.md), plus [guide corridors and keep-out zones](docs/configuration.md) drawn on a User layer
+- [Bus routing](docs/bus-routing.md) (experimental): a DDR, or another bus from one large chip to the next, planned whole -- every net's way out of both chips, order and layers -- before any of it is laid
+- [Guide corridors and keep-out zones](docs/configuration.md) drawn on a User layer
 
 **Placement, fanout & optimization**
 - [Placement by function](py_placer/placement/README.md): parts sorted into functional groups, one objective annealed (`place_simple.py`) over 12 seeds (6 started scattered, 6 with each group gathered), and a fast route (`route.py --quick 2`) of the 6 the objective rates best to keep the best (`/plan-pcb-placement`)
@@ -243,9 +244,10 @@ plugin's **Auto › Autorouter** tab runs the same script on the open board.
 **Option D: A hand-built chain (the manual / expert path)**
 
 When a board needs steps `autoroute.py` does not take -- impedance control, length
-matching, keep-away rules, a particular plane map, or a net class that is a
-real requirement rather than aspirational -- run the tools yourself, the kind of chain
-`/plan-pcb-routing` plans:
+matching, ground vias beside the signals' vias, a particular plane map -- run the tools
+yourself, the kind of chain `/plan-pcb-routing` plans. (Net classes that are real
+requirements it keeps with `--board-rules`, and keep-away rules it reads from the
+board's design brief.)
 
 If the parts need placement, place them first by their functional groups (see the
 [placement guide](py_placer/placement/README.md)) and use the placed board as
@@ -1164,6 +1166,7 @@ The shared option groups — geometry, power-net widths, algorithm/strategy, pro
 - scipy (`pip3 install scipy`) - used for optimal target assignment and Voronoi partitioning
 - shapely **2.0 or newer** (`pip3 install "shapely>=2.0"`) - polygon operations: multi-net plane layers, the placement courtyard reader
 - Pillow (optional, `pip3 install Pillow`; 10.1+ for full-size caption fonts) - board renders and the placement preview; without it only rendering is off
+- OR-Tools **9.15 or newer** (`pip3 install "ortools>=9.15"`) - only for the experimental [bus step](docs/bus-routing.md#what-it-needs); without it everything else works
 - `python3 -m pip install -r requirements.txt` installs the Python dependencies
   into the selected CLI interpreter.
 - Rust toolchain, 1.85 or newer — only needed if you build the router from source (`python3 build_router.py --from-source`); not required when using the prebuilt binary

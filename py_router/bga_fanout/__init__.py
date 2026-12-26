@@ -3224,8 +3224,8 @@ def _generate_bga_fanout_core(footprint: Footprint,
             deeper ones - so route_diff picks them up. Power/plane nets are
             skipped (they tap their plane). 'jointescape' is the under-pad
             engine laying a whole-array PLAN (escape_dir_hints full moves,
-            plane drops and straps, from awx/joint_escape.py) before its
-            generic phases, with `bus`'s per-net layers and priority.
+            plane drops and straps) before its generic phases, with `bus`'s
+            per-net layers and priority; no step of the tools asks for it.
 
     Returns:
         Tuple of (tracks, vias_to_add, vias_to_remove, failed_nets)
