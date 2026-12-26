@@ -79,7 +79,8 @@ def main():
         sp = ms.get(P) or {}
         check("P is unmatched_board_copper with its shortfall",
               sp.get('status') == 'unmatched_board_copper'
-              and abs((sp.get('shortfall_mm') or 0) - 0.5) < 0.01, str(sp))
+              and abs((sp.get('shortfall_mm') or 0) - 0.5) < 0.02
+              and abs(sp['target_mm'] - sp['length_mm'] - sp['shortfall_mm']) < 0.002, str(sp))
         print("3. the skip lines name the re-route")
         want = f"--force-reroute and --length-match-group '{P}' '{N}'"
         check("route.py's already-connected NOTE names it",

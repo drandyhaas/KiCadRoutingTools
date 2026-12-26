@@ -2775,6 +2775,66 @@ def _rail_strap(output_file, input_file, names):
         return {'skipped': f'{type(_e).__name__}: {_e}'}
 
 
+def _late_pad_entry(pcb_data, output_file, return_results, results_data,
+                    write_model, input_signature, scope_names, config):
+    """Every end the run laid on one of its net's pads goes to the pad's
+    centre, at the width it arrives with where that fits, on the board this
+    run SHIPS (pad_entry.finish_ends). After the last pass that cuts copper or
+    moves an end: the collapse and the graze prune each could leave a track
+    stopping at the pad's outline, which KiCad grades joined. The input's own
+    copper (told by VALUE), length-graded nets and pairs stay as they are.
+    Same plumbing as _late_clean_angles. Returns the summary's `pad_entry`
+    {'finished', 'widened', 'left': [..]}, or None where there was none."""
+    import copy as _copy
+    from collections import Counter
+    from dataclasses import replace
+    from cleanup_pipeline import _smooth_skip_net_ids
+    from improvement_gate import copper_item_key
+    from pad_entry import finish_ends
+    from pcb_modification import length_graded_net_ids
+    try:
+        board0 = _late_board1798(pcb_data, output_file, return_results,
+                                 results_data, write_model)
+        if board0 is None:
+            return None
+        rd = (results_data if results_data is not None else {}) if return_results else None
+        name_of = {nid: n.name for nid, n in board0.nets.items()}
+        ids = {n.name: nid for nid, n in pcb_data.nets.items()}
+        own = {id(s): replace(s, net_id=ids.get(name_of.get(s.net_id), 0)) for s in board0.segments}
+        ship = {id(own[id(s)]): s for s in board0.segments}
+        board = _copy.copy(pcb_data)
+        board.segments = list(own.values())
+        board.vias = [replace(v, net_id=ids.get(name_of.get(v.net_id), 0)) for v in board0.vias]
+        board._foreign_seg_arr_cache = board._foreign_via_arr_cache = None
+        left = {n: Counter(c) for n, c in (input_signature or {}).items()}
+        readonly = set()
+        for s in board0.segments:
+            c, k = left.get(name_of.get(s.net_id)), copper_item_key(s)
+            if c and c[k] > 0:
+                c[k] -= 1
+                readonly.add(id(own[id(s)]))
+        still = length_graded_net_ids(pcb_data, config) | set(_smooth_skip_net_ids(pcb_data))
+        pairs, ends, necks, off = finish_ends(
+            board, config, {ids[n] for n in scope_names if n in ids} - still,
+            skip=lambda s: id(s) in readonly)
+        if not pairs and not off:
+            return None
+        _ship_pieces(pcb_data, output_file, rd,
+                     [(ship[id(h)], [replace(p, net_id=ship[id(h)].net_id) for p in ps])
+                      for h, ps in pairs], name_of, 'pad_entry', 'Pad entries')
+        rec = {'finished': ends, 'widened': necks,
+               'left': [{'net': pcb_data.nets[n].name,
+                         'pad': f'{p.component_ref}.{p.pad_number}', 'off_mm': round(d, 3)}
+                        for n, p, d in off]}
+        print(f"  Pad entries (end of run): {ends} track end(s) taken to their pad's "
+              f"centre, {necks} neck(s) widened"
+              + (f"; {len(off)} left off centre, no clear way" if off else ""))
+        return rec
+    except Exception as _e:                                     # noqa: BLE001
+        print(f"  (end-of-run pad entries skipped: {type(_e).__name__}: {_e})")
+        return None
+
+
 def _late_area_edge_split1843(pcb_data, output_file, return_results,
                               results_data, write_model, input_signature,
                               scope_names, config):
@@ -3905,6 +3965,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # ...and what the pads' own openings keep other nets off goes with it
     import mask_openings
     mask_openings.set_reach(pcb_data.footprints, pcb_data.board_info)
+    # (the pads' rows an earlier run on this board read were read with that run's choice)
+    pcb_data.__dict__.pop('_foreign_pad_arr_cache', None)
     _mask_had = mask_openings.entered(pcb_data) if final_reconcile else []
     # #1279: the board's `sense:<REF>.<PAD>` groups -- protected, or why not.
     from sense_branch import report as _sense_report
@@ -10751,7 +10813,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # before the sweep, the #962 via stamp and the #1069 re-grade, so all of
     # them read the collapsed board. Outermost run only, both fronts.
     _finished1525 = set()
-    _rail_widths = _clean_angles = None
+    _rail_widths = _clean_angles = _pad_entry = None
     _branch_memo = {}
     upto(progress_callback, 0.995)
 
@@ -10829,6 +10891,15 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             config)
         if _clean_angles and return_results and locals().get('results_data') is not None:
             results_data['clean_angles'] = _clean_angles
+        # After it, the last that moves an end: each end to its pad's centre.
+        _pad_entry = _late_pad_entry(
+            pcb_data, output_file, return_results, locals().get('results_data'),
+            _gui_write_model, _input_sig1069,
+            {pcb_data.nets[_n].name for _n in sweep_scope_ids
+             if _n in pcb_data.nets},
+            config)
+        if _pad_entry and return_results and locals().get('results_data') is not None:
+            results_data['pad_entry'] = _pad_entry
         # #1217 again: KiCad's count reads the ENDPOINTS of the tracks around
         # a joint, and each removal above can take one. (The orphan sweep
         # below removes only copper no joint touches: an island touching a
@@ -11637,7 +11708,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                         ('rule_area_keepouts', _ra_shipped),
                                         ('tap_vias', _tap_vias1896),
                                         ('rail_widths', _rail_widths or None),
-                                        ('clean_angles', _clean_angles or None))
+                                        ('clean_angles', _clean_angles or None),
+                                        ('pad_entry', _pad_entry or None))
                       if v is not None}
     if _shipped_audit:
         print('JSON_SHIPPED_AUDIT: ' + json.dumps(_shipped_audit))
@@ -11715,6 +11787,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _merged['rail_widths'] = _rail_widths
             if _merged is not None and _clean_angles:
                 _merged['clean_angles'] = _clean_angles
+            if _merged is not None and _pad_entry:
+                _merged['pad_entry'] = _pad_entry
             # #1842: the step's via span, whatever summary came last
             _vs1842 = via_span_summary(config, pcb_data)
             if _merged is not None and _vs1842:

@@ -132,7 +132,8 @@ def main():
                   '--power-nets-widths', '0.7', '0.7', env={'KICAD_NET_RESCUE': '0'})
         check('2. the wide attempt fails and the neck-down retry runs',
               'Wide route blocked - retrying at default track width (neck-down)' in log)
-        check('2. the cascade names and rips /PC-RST', 'Ripping /PC-RST' in log)
+        # (first, or as the second net: "Extending to N=2: ripping /PC-RST")
+        check('2. the cascade names and rips /PC-RST', 'ripping /pc-rst' in log.lower())
         m = re.findall(r'"pad_pairs_open": (\{[^}]*\})', log)
         check('3. VCC ends connected', bool(m) and '"count": 0' in m[-1],
               m[-1] if m else 'no pad_pairs_open')

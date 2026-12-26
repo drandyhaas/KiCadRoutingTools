@@ -150,8 +150,10 @@ with tempfile.TemporaryDirectory() as td:
     pocket = [s for s in narrow if any(math.hypot(x - CX, y - CY) < PITCH
                                        for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y)))]
     kept = mm([s for s in xs if s.width >= TRACK - 1e-6])
-    check('4. ...necked down only where it must: below its width out of the pocket, its width kept for most of its '
-          'length', pocket and kept > mm(narrow),
+    # (the neck out of the pocket is there while the route is found; where its full width has room on the board as it ships,
+    # pad_entry.finish_ends draws it so, and only the neck between the other nets' ways is left)
+    check('4. ...necked down only where it must: below its width somewhere on the way, its width kept for most of its '
+          'length', narrow and kept > mm(narrow),
           f'{len(pocket)} narrow track(s) at the pocket; {mm(narrow):.1f} mm below {TRACK}, {kept:.1f} mm at it')
     check('5. X\'s first route crossed Z\'s join: held clear, X asked again, and Z joined in the board written',
           'A join of Z at' in log and 'cut off by the routes found first: held clear, asked again' in log
