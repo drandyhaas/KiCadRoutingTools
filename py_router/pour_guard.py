@@ -682,9 +682,10 @@ def _union_find():
 
 
 def _valid_polygon(ring):
-    """A fill island's polygon as one valid shapely geometry, or None. KiCad
-    writes each island fractured, its holes joined to the outline by slits,
-    which shapely reads as a self-touching ring."""
+    """A ring (a fill island, a zone's outline or a cut-out of it) as one valid
+    shapely geometry, or None. KiCad writes each island fractured, its holes
+    joined to the outline by slits, which shapely reads as a self-touching
+    ring."""
     import shapely
     from shapely.geometry import Polygon
     if len(ring) < 3:
@@ -1233,7 +1234,7 @@ class PourSplitCheck:
     def _split(self, zn, layer, k, P, net_id, removed, added, bx, reach, half,
                zclr, web=None):
         import shapely
-        from shapely.geometry import box, Polygon
+        from shapely.geometry import box
         clr = reach - (max(s.width for s in removed + added) / 2.0)
         legs_b = shapely.union_all([_seg_shape(s, clr) for s in removed])
         legs_a = shapely.union_all([_seg_shape(s, clr) for s in added])
@@ -1252,8 +1253,9 @@ class PourSplitCheck:
                                                      for z in mine) if g is not None])
             for z in mine:
                 for h in getattr(z, 'holes', None) or ():
-                    if len(h) >= 3:
-                        outline = outline.difference(Polygon(h))
+                    hole = _valid_polygon(h)
+                    if hole is not None:
+                        outline = outline.difference(hole)
             self._outline[key] = outline
         regrow = shapely.intersection(legs_b, outline)
         skip = {id(s) for s in removed}

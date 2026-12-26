@@ -35,7 +35,13 @@ What must hold:
   7. what a window holds of a piece with an edge through the window's
      corner is that piece's (clip_by_rect gives back the notch, 0.01 mm2,
      where 0.99 is right);
-  8. a piece that only touches the window leaves nothing in it.
+  8. a piece that only touches the window leaves nothing in it;
+  9. a cut-out of the pour that crosses itself (a bow-tie, which KiCad keeps
+     as drawn) is taken out with both its lobes, as the fill model reads it
+     (KiCad 10 fills one of the two: this is the smaller pour, the safe side
+     here), and the bracket's answer is that of check 1, as with a plain
+     cut-out. Subtracted as it stands, the geometry library refuses it and
+     the route pass ends.
 Check 1 fails on a check without the wider read (it answers no split).
 
     python3 tests/test_pour_split_window.py
@@ -94,8 +100,8 @@ def board(wall=True, fill_as_it_stands=False):
     return pcb
 
 
-def cut(pcb, path):
-    chk = PourSplitCheck(pcb, lambda _n, _L: CLR)
+def cut(pcb, path, chk=None):
+    chk = chk or PourSplitCheck(pcb, lambda _n, _L: CLR)
     segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1], width=J_W,
                     layer='F.Cu', net_id=1) for a, b in zip(path, path[1:])]
     return chk.cut(1, 'F.Cu', J_W, [], segs)
@@ -135,7 +141,19 @@ def main():
     check("7. an edge through the window's corner: the piece, not its notch", abs(got - 0.99) < 1e-6, f"{got:.4f} mm2, 0.99 is right")
     got = _in_box(box(3.0, 0.0, 5.0, 5.0), 1.0, 1.0, 3.0, 3.0)
     check("8. a piece that only touches the window leaves nothing in it", got.is_empty, f"{got.geom_type}")
-    print(f"{8 - len(fails)}/8 checks passed")
+    for kind, ring, area in (('plain', [(30, 3), (34, 3), (34, 7), (30, 7)], 16.0),
+                             ('self-crossing', [(30, 3), (34, 7), (34, 3), (30, 7)], 8.0)):
+        pcb = board()
+        pcb.zones[0].holes = [ring]
+        chk = PourSplitCheck(pcb, lambda _n, _L: CLR)
+        try:
+            got = cut(pcb, BRACKET, chk)
+            out = 400.0 - chk._outline[(pcb.zones[0].net_id, 'F.Cu')].area
+        except Exception as e:
+            got, out = f"{type(e).__name__}: {e}", 0.0
+        check(f"9. a {kind} cut-out is taken out of the pour's outline, the split is still seen",
+              got == hit and abs(out - area) < 1e-6, f"{got}; {out:g} mm2 taken out")
+    print(f"{10 - len(fails)}/10 checks passed")
     return 1 if fails else 0
 
 
