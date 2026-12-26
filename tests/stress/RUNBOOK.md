@@ -123,7 +123,8 @@ headless-Chrome `board_layer_images` path):
 - `routing.mp4` — the run's routing movie (`py_router/route_movie.py`): each
   step's copper in the order it was laid. The harness sets
   `KICAD_ROUTE_TRACE=1`, so every `route.py` / `route_diff.py` step leaves a
-  `<board>_routetrace.json` and plays router event by router event (new copper
+  `<board>_routetrace.json` and plays its plan of all nets coming about, then
+  router event by router event (new copper
   white, restored cyan, ripped red and dashed); a step without one (planes,
   fanout) lands net by net. Seconds a board (zynq_ad9364's 12-step chain:
   43 s, 330 MB). Made only where `ffmpeg` is on PATH -- not in the cloud
@@ -139,7 +140,8 @@ python3 tests/stress/render_run.py runs_set1/myboard --no-movie   # snapshots on
 python3 py_router/route_movie.py runs_set1/myboard     # the movie only
 ```
 
-The final board is an explicit `final*` board when there is one, else the last
+The final board is an explicit `final*` board when there is one, and what the
+finishing command (`autoroute.py <board> <out> --finish`) made of it, else the last
 chain board, in the order the run's `redo_commands.sh` writes the boards. A
 name cannot say it: tigard's chain writes `step2a_diffpairs` before
 `step2_route`. A dir with no manifest falls back to `stepN` order in the

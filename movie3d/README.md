@@ -48,12 +48,14 @@ so a 2D flow run's work is reused):
 
 1. the round's seeds are placed (`--scattered` 6, `--clustered` 6, and the
    opt-in `--anchored`, 0);
-2. the `--judge` 6 cheapest legal seeds are fast-routed;
+2. the `--judge` 6 legal seeds with the fewest defects, then the objective's
+   cheapest, are fast-routed;
 3. the best of them is routed in full.
 
 `--route-chain` routes each seed the way `py_placer/judge_seeds.py --chain`
 does, with judge_seeds' own code: the chain file is in its format (one
-command per line, boards named by `{in}` `{out}` `{dir}` `{seed}` `{run}`),
+command per line, boards named by `{in}` `{out}` `{dir}` `{seed}` `{run}`;
+`{run}` is the folder the file is in, the placement run's, where its intent is),
 the fast routes run every route.py / route_diff.py step at `--quick 2`, the
 full route takes `--quick` off, each route is scored by quick_score with the
 `--intent` given and the input board as the baseline, and the best is picked
@@ -70,8 +72,9 @@ itself, give `py_router/route_movie.py` its run dir (and `--final` the board
 it kept).
 
 The movie films a seed the judge did NOT pick, so the pick is something the
-viewer sees happen: the judged seed the objective rates cheapest, or the next
-cheapest when that one is the judge's best. It records that seed's placement
+viewer sees happen: the first of the judged seeds in that order (the fewest
+defects, then the cheapest), or the next one when the first is the judge's best.
+It records that seed's placement
 and plays its fast route. Then the camera pulls back to every judged seed's
 fast-routed board side by side and frames the best one. It flies in to the
 best seed, clears its fast route, and plays its full route on the 3D board.
@@ -192,7 +195,11 @@ or to the board and the piles.
 With `--route` or `--route-chain`, the placed seed's routes follow, as
 place_movie's 2D flow plays them:
 
-1. The fast route plays: one router event per frame. New copper is lit white
+1. The fast route plays, each step opening with what it is for. Before the
+   route step lays its first net, its plan of all of them plays: every net's way
+   as a thin line on its layers, white the ones that stand on another's ground,
+   round by round, then what is kept of it; a way stays until its net is laid.
+   Then one router event per frame. New copper is lit white
    (cyan when the router put it back). A ripped track turns magenta, then
    goes; the 2D movie uses red, but F.Cu is red here. Whatever else a step
    changed (the fanout, a step with no trace, a step's closing passes) then
@@ -293,6 +300,8 @@ Blender path was not carried over, and the turn over is this page's own.
   `py_router/route_movie.py` films a run, or an Autorouter's, in 2D.
 - The seed grid shows each judged seed's fast route as it ended, not played.
   Only the filmed seed's and the best seed's routes play.
+- The last routes a plan places take at most 48 frames a step (120 in the 2D
+  movie), several to a frame where there are more.
 - A part whose model is missing from the installed library, and not found
   on the web, is a box with a guessed height. The occlusion measure uses the guessed heights even for parts
   drawn from models. A custom pad is drawn as its bounding box. No silkscreen

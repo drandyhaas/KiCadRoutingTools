@@ -1994,7 +1994,8 @@ python3 py_router/route_movie.py routed.kicad_pcb              # an Autorouter r
   compute_prune_keep`), in the order it writes them -- and ends on the final
   board. A try the run went back from, and a branch nothing went on from, are
   not played. The final board is `--final` when given (a name or path), else
-  the last board the chain writes whose name says `final`, else the last board
+  the last board the chain writes whose name says `final` and what the finishing
+  command (`autoroute.py .. --finish`) made of that one, else the last board
   it writes: the manifest records what was written, not what was kept, so a run
   whose last try was rejected names its kept board. Without a manifest: `stepN`
   in the name, else the order they were written, a `final*` board last. The first
@@ -2006,11 +2007,20 @@ python3 py_router/route_movie.py routed.kicad_pcb              # an Autorouter r
   board beside it. Its `plan.json` says which steps led to the board that
   shipped. The tries it did not keep (a narrower size that joined no more, a
   fanout done another way) are in the folder and not in the movie. `--final`
-  names one of them to see it.
+  names one of them to see it. Each step is told in the run's own words: what it
+  is for as it opens, how it ended at its end, and at the very end the open nets
+  and rule violations of the board that ships. The finishing command at the end
+  of another chain is played by its own steps in the same way.
+- **The plan at work.** The route step plans all its nets together before it
+  lays one, and where it left a trace the movie shows how: the supplies first,
+  with room for their width; then round after round, every net's way drawn thin
+  in its layers' colours, white the ones that stand on another's ground; the
+  last ones placed one at a time; and the plan as it is kept. What is not laid
+  yet stays faintly drawn until it is.
 - Where a step left a `<board>_routetrace.json`, its copper plays one router
-  event per frame, and the caption says what it is: **laid as planned** (the
-  route step planned its nets together, and this one, or the supply pads' vias,
-  is laid as that plan has it), **routed** (by itself), **ripped** (red and
+  event per frame, and the caption says what it is: **laid as planned** (this
+  net, or the vias of a supply's pads, as that plan has them),
+  **routed** (by itself), **ripped** (red and
   dashed before it goes) or **put back** (cyan). New copper flashes white.
   `route.py` and `route_diff.py` write that file beside their output when
   `KICAD_ROUTE_TRACE=1` (the stress harness sets it; it records, and changes no
@@ -2023,7 +2033,8 @@ python3 py_router/route_movie.py routed.kicad_pcb              # an Autorouter r
   into other pieces changes without a word. The last frame of a step is the
   board that step wrote. The closing repair's tries are not shown one by one:
   the copper it ended with is.
-- A step's first frame names the parts it moved and the nets it poured.
+- A step names the parts it moved, the nets it poured with their layers (the
+  outlines lit), and the way it moved the whole board, where it did.
 - `-o` — the movie (default `RUNDIR/routing.mp4`, or `<last board>_routing.mp4`).
   An `.mp4` needs `ffmpeg` on PATH; without it, or with `-o x.gif`, it is a GIF,
   which holds every frame in memory (the stress harness films only with
@@ -2033,8 +2044,9 @@ python3 py_router/route_movie.py routed.kicad_pcb              # an Autorouter r
   a frame.
 - `--sound` — the movie with a sound track (`awx/film_sound.py`, over
   `awx/whole_movie_sound.py`, the whole-route film's sound): each step announced
-  (its name and, from its trace, how many nets were laid as planned, routed,
-  ripped and put back), a tick for each track laid,
+  (its name, what it is for, from its trace what its plan came to and how many nets
+  were laid as planned, routed, ripped and put back, and how it ended), a tick for
+  each track laid,
   a blip for a restore, a snap for a rip, a pluck as each net of an untraced step
   lands, a bell at each new stage, and the whole-route film's music under it,
   ducked under the voice and brought to -16 LUFS. Each step holds its last frame
@@ -2051,8 +2063,8 @@ present frame, `film.add(img)` for frames, and `close()` for the mix.
 ## Placement Movie (`place_movie.py`)
 
 A movie of a placement, step by step, in the routing movie's style -- and,
-with `--route`, of the placement skill's whole flow: seeds placed, the
-cheapest fast-routed and judged, the best routed in full. It takes every
+with `--route`, of the placement skill's whole flow: seeds placed, some
+fast-routed and judged, the best routed in full. It takes every
 `place_simple.py` argument (BOARD and OUT first) and places the board exactly
 as `place_simple.py` does: the same placement for the same seed and start.
 `--seed S` is filmed from the start seed S has in a run of `--scattered`,
@@ -2164,7 +2176,8 @@ python3 awx/whole_movie.py RUNDIR OUT.mp4 --short                # a short of th
   the other buses, every bus together; what the step lays last, once its buses
   are merged (the nets its own router joined, pads beside its parts tied, the starts
   of pairs no bus routes, the pairs' legs as wide as their net class asks); and
-  a closing on the board the step hands on. Every line of the
+  a closing on the board the step hands on, with the pads the lanes walled in,
+  if any. A bus the step laid a second time is shown as laid last. Every line of the
   narration is also its scene's caption, every number read from the run's
   records, and a panel that would list a log shows at most three large
   numbers instead (a lane's share of the vias and copper among them). The
