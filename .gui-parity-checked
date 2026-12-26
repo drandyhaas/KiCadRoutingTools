@@ -1,4 +1,13 @@
-92d39f6140aaa7e63a99021b1c79fb06e9489042 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+a885ed7bc1c1312401d35b969b1d1290cd52ea92 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through a885ed7bc: 92d39f614..HEAD is pull request 2265: a track's end stays well inside its pad.
+(A) Flags: none.
+(B) Engine params: none. The rule is in StrictRemovalModel, which the route step's clean-up, the straightening, the last widening
+  and check_weird ask on either front.
+(C) Results: none.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 106: 106 pass, 0 failed, 0 skipped. Suite on Macs with KiCad: 2001
+  test files, all pass but test_1432_kicad_release_length.py, which wavers without this change too (KiCad lists other nets each
+  run). tests/release/check_obstacle_balance.py: PASS.
+92d39f6140aaa7e63a99021b1c79fb06e9489042 2026-12-26
 Follow-up through 92d39f614: 3f1ef3f05..HEAD is round 51: every run's nets planned together inside route.py, the chain's last steps as one
 command for an agent's chain, progress and Cancel in every step, the movies and the documents brought up to date.
 (A) Flags: autoroute.py --given BOARD, with --finish: the board the chain started from. The plan has a step `finish` for it
