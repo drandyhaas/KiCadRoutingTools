@@ -219,27 +219,30 @@ def test_importing_the_gui_entry_repairs_the_process():
 
 def test_real_pcbnew_round_trip():
     """Only under a KiCad python: strip the alias off the REAL pcbnew, then
-    confirm the real parser reads a real board through the shim."""
+    confirm that a real board is walked through the shim. (ipc-migration: the
+    builder takes no pcbnew board; what still walks one is the fill script's
+    net re-pin.)"""
     try:
         import pcbnew
     except ImportError:
         print("  (skipped real-board round trip: no pcbnew on this python)")
         return
-    import kicad_parser
+    from kicad_exact_fill import repin_netcodes_from_file
     board_path = os.path.join(ROOT, 'kicad_files', 'routed_output.kicad_pcb')
     if not os.path.exists(board_path):
         print("  (skipped real-board round trip: fixture missing)")
         return
     board = pcbnew.LoadBoard(board_path)
-    reference = kicad_parser.build_pcb_data_from_board(board)
-    assert len(reference.segments) > 0, "fixture has no tracks to iterate"
+    walked = lambda: (repin_netcodes_from_file(board, board_path), len(list(board.GetTracks())))   # noqa: E731
+    reference = walked()
+    assert reference[1] > 0, "fixture has no tracks to iterate"
 
     had_alias = getattr(pcbnew.SwigPyIterator, 'next', None)
     try:
         if had_alias is not None:
             del pcbnew.SwigPyIterator.next        # simulate a current SWIG
         try:
-            kicad_parser.build_pcb_data_from_board(board)
+            walked()
         except AttributeError as e:
             assert 'next' in str(e), e            # the #795 failure, as shipped
         else:
@@ -248,15 +251,12 @@ def test_real_pcbnew_round_trip():
                   "reproduce)")
             return
         assert patch_swig_iterators(pcbnew) is True
-        after = kicad_parser.build_pcb_data_from_board(board)
+        after = walked()
     finally:
         if had_alias is not None:
             pcbnew.SwigPyIterator.next = had_alias
-    assert (len(after.segments), len(after.vias), len(after.footprints)) == \
-           (len(reference.segments), len(reference.vias),
-            len(reference.footprints)), "shimmed parse differs from the native one"
-    print("  (real board: %d segments, %d vias -- identical through the shim)"
-          % (len(after.segments), len(after.vias)))
+    assert after == reference, "the shimmed walk differs from the native one"
+    print("  (real board: %d tracks and vias -- identical through the shim)" % after[1])
 
 
 def main():
