@@ -18,7 +18,13 @@ lands inside the stage's share.
 Cheap: with no callback a report is one test. With one, the callback is called at once when the stage changes and at
 most every ``interval`` seconds while it stays the same, so a loop may report every turn.
 """
+import functools
+import re
+import subprocess
+import threading
 import time
+
+from routing_exceptions import RoutingCancelled
 
 
 class _Whole(int):
@@ -117,35 +123,158 @@ class Stages:
         return cb
 
 
-def loops(callback):
+class _Loops:
+    """What loops() hands an engine (its text): a progress_callback that maps every loop it hears onto one fraction."""
+    __slots__ = ('whole', 'stage', 'part', 'left', 'cancel', 'loop', 'total', 'cur', 'said', 'named', 'text', 'inner', 't')
+
+    def __init__(self, callback, cancel):
+        self.whole = self.stage = self.part = Stages(callback)
+        self.left, self.cancel = None, cancel
+        self.loop = self.total = self.cur = None
+        self.said = self.text = ''             # (its last report, and as a tick showed it last: with a count)
+        self.named, self.inner, self.t = True, False, 0.0
+
+    def ask(self):
+        if self.cancel is not None and self.cancel():
+            raise RoutingCancelled('cancelled')
+
+    def upto(self, frac, n_loops, within):
+        of = self.stage if within else self.whole
+        at = of.at()
+        self.part, self.left, self.loop = of.span(at, max(at, frac)), n_loops, None
+        if not within:
+            self.stage = self.part
+
+    def _next(self):
+        if self.left:
+            self.left -= 1
+            return self.part.creep(share=1.0 / (self.left + 1))
+        return self.part.creep()
+
+    def _count(self, current, total, text):
+        if self.loop is None or total != self.total or current < self.cur:
+            self.loop = self._next()
+        self.total, self.cur, self.text = total, current, text
+        self.loop._emit(current / float(total), text, text)
+
+    def __call__(self, current, total, label=''):
+        self.ask()
+        self.said, self.t = str(label), time.monotonic()
+        self.text = self.said
+        if not total:
+            self.named, self.loop = True, None
+            self.part.report(None, self.said)
+            return
+        if self.named:
+            self.named, self.loop = False, None
+        if not is_fraction(total):          # (a nested run's label says its own counts)
+            self.said = f'{self.said} ({current}/{total})'
+        self._count(current, total, self.said)
+
+    def tick(self, current, total):
+        now = time.monotonic()
+        if now - self.t < 0.1:
+            return
+        self.t = now
+        self.ask()
+        if total and self.named:
+            self._count(current, total, f"{self.said.rstrip('.')} ({current}/{total})")
+            return
+        if total:
+            self.text = f'{self.said}, {current}/{total}'
+        at = self.part.at()
+        self.part._emit(at + 0.01 * (1.0 - at), self.text, self.text)
+
+
+def loops(callback, cancel=None):
     """``callback`` (a progress_callback) for an engine that reports several counted loops in turn -- a pass over the
     balls, then another, each ``(i, N, label)`` from 1 again: each loop a creeping share of one rising fraction
     (Stages.creep: the bar never falls back when the next loop starts at 1), reported as fraction reports, the label
     ``label (i/N)``; an uncounted report holds the bar and shows its label. A loop starts again where the total
-    changes or the count falls. None for None; a callback that is one already, as it is."""
-    if callback is None or getattr(callback, '_loops', False):
-        return callback
-    whole = Stages(callback)
-    st = {'loop': None, 'total': None, 'cur': None}
+    changes or the count falls. None for None; a callback that is one already, as it is.
 
-    def cb(current, total, label=''):
-        label = str(label)
-        if not total:
-            whole.report(None, label)
-            return
-        if is_fraction(total):
-            # (a fraction report of a nested step: its own share of what is left)
-            if st['total'] is not total:
-                st['loop'], st['total'], st['cur'] = whole.creep(), total, None
-            st['loop']._emit(current / float(total), label, label)
-            return
-        if st['loop'] is None or total != st['total'] or (st['cur'] is not None and current < st['cur']):
-            st['loop'] = whole.creep()
-        st['total'], st['cur'] = total, current
-        text = f'{label} ({current}/{total})'
-        st['loop']._emit(current / float(total), text, text)
-    cb._loops = True
-    return cb
+    CANCEL, the caller's ``cancel_check``: asked at every report, which raises RoutingCancelled where it says so."""
+    if isinstance(callback, _Loops):
+        return callback
+    return _Loops(callback, cancel) if callback is not None or cancel is not None else None
+
+
+# --------------------------------------------------------------------------- an engine's run
+_NOW = threading.local()                    # (`run`: the _Loops of the engine at work on this thread)
+
+
+def a_run(engine):
+    """AN ENGINE'S ENTRY (a decorator): its ``progress_callback`` hears the run as one rising fraction, whatever loops
+    it is made of (loops), and each report is a place where the run its caller cancelled (``cancel_check``) ends --
+    RoutingCancelled, out of the engine to the caller, who throws the run away. The engine says which part of the run
+    its loops fill (upto), and a loop deep inside, which is handed no callback, says it goes on (tick). With neither
+    callback nor cancel_check given -- a command line's run -- it is the engine alone."""
+    @functools.wraps(engine)
+    def run(*args, progress_callback=None, cancel_check=None, **kw):
+        if progress_callback is None and cancel_check is None:
+            return engine(*args, **kw)
+        outer = getattr(_NOW, 'run', None)
+        _NOW.run = _Loops(progress_callback, cancel_check)
+        try:
+            return engine(*args, progress_callback=_NOW.run, cancel_check=cancel_check, **kw)
+        finally:
+            _NOW.run = outer
+    return run
+
+
+def upto(progress_callback, frac, n_loops=None, within=False):
+    """What an engine's run (a_run) reports from here on ends at the fraction FRAC of it -- WITHIN: of the stage the
+    last such word began. N_LOOPS: how many counted loops that is, where it is known (1: the loop fills the stage);
+    None: each takes part of what is left."""
+    if isinstance(progress_callback, _Loops):
+        progress_callback.upto(frac, n_loops, within)
+
+
+def tick(current=None, total=None):
+    """A loop at work deep inside an engine's run: the run is asked whether it is cancelled, and the window shows it
+    going on -- CURRENT of TOTAL beside what the engine said last, or the bar a hair further. Ten times a second at
+    most, and nothing at all outside a run a front-end started, so a loop may say it every turn."""
+    run = getattr(_NOW, 'run', None)
+    if run is not None:
+        run.tick(current, total)
+
+
+def ticking(items):
+    """ITEMS, one tick() each: ``for net in ticking(nets)``. The outermost such loop of what the engine said last
+    counts; one inside it, or one an engine has said something else in since, says only that it goes on."""
+    run = getattr(_NOW, 'run', None)
+    if run is None:
+        yield from items
+        return
+    said, total, was = run.said, len(items), run.inner
+    run.inner = True
+    try:
+        for i, item in enumerate(items):
+            run.tick(*((None, None) if was or run.said != said else (i + 1, total)))
+            yield item
+    finally:
+        run.inner = was
+
+
+def run_child(argv, timeout=None, **kw):
+    """``subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kw)`` for a program an engine's run
+    waits for (KiCad's zone filler, its DRC): the wait ticks, and a cancelled run ends the program instead of waiting."""
+    if getattr(_NOW, 'run', None) is None:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kw)
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw) as child:
+        t0 = time.monotonic()
+        try:
+            while True:
+                try:
+                    out, err = child.communicate(timeout=0.2)
+                    return subprocess.CompletedProcess(argv, child.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if timeout is not None and time.monotonic() - t0 > timeout:
+                        raise subprocess.TimeoutExpired(argv, timeout) from None
+                    tick()
+        except BaseException:
+            child.kill()
+            raise
 
 
 # --------------------------------------------------------------------------- a CLI run as a front-end's child
@@ -177,9 +306,9 @@ def parse_line(line):
 def line_callback(stream=None, interval=0.25):
     """The progress_callback a CLI main hands its engine: with the KICAD_PROGRESS_LINES knob on -- a front-end running
     the CLI as a child sets it (the Autorouter tab, the Fanout tab's lattice child) -- each report a format_line line on
-    stdout, flushed -- a counted report at most every ``interval`` seconds unless its total changed (a new loop); an
-    uncounted one (a stage's name) and a fraction report (its Stages throttles it already) as they come; without the
-    knob None, and the run prints what it always printed."""
+    stdout, flushed -- at most every ``interval`` seconds while the same loop goes on: a counted report's total, a
+    fraction report's label but for its numbers; an uncounted one (a stage's name) as it comes; without the knob None,
+    and the run prints what it always printed."""
     import env_knobs
     if not getattr(env_knobs, 'PROGRESS_LINES', False):
         return None
@@ -187,13 +316,14 @@ def line_callback(stream=None, interval=0.25):
     # (the stream as the main has it now: a stage that hushes its own prints -- the lattice redirects stdout while it
     # lays -- must not hush its progress)
     out = stream or sys.stdout
-    last = {'t': 0.0, 'total': None}
+    last = {'t': 0.0, 'loop': None}
 
     def cb(current, total, label=''):
         now = time.monotonic()
-        if total and not is_fraction(total) and total == last['total'] and now - last['t'] < interval:
+        loop = re.sub(r'\d+', '', str(label)) if is_fraction(total) else total
+        if total and loop == last['loop'] and now - last['t'] < interval:
             return
-        last['t'], last['total'] = now, total
+        last['t'], last['loop'] = now, loop
         try:
             out.write(format_line(current, total, label) + '\n')
             out.flush()

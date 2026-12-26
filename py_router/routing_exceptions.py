@@ -12,9 +12,12 @@ class RoutingError(Exception):
     pass
 
 
-class RoutingCancelled(RoutingError):
-    """Raised when routing is cancelled by the user."""
-    pass
+class RoutingCancelled(BaseException):
+    """The user cancelled the run: raised where the engine reports its progress
+    (progress_stages.a_run) and caught by the front that asked for the run,
+    which throws it away. No RoutingError, nor any Exception: a run is full of
+    passes that go on without a step that failed, and a cancelled one is not to
+    go on."""
 
 
 class ConfigurationError(RoutingError):
