@@ -174,6 +174,20 @@ def main():
         check('worse than the reference (0.10 vs 0.145): relaxed',
               keys(r['relaxed']) == ['min_hole_clearance'] and not r['reference_too'],
               json.dumps(r)[:300])
+        # A reference with more violations than KiCad lists: each report has
+        # others of them, and the board's worst kind stands in the third.
+        asked = []
+
+        def cut(b, _v):
+            if b != a3:
+                return {'count': 199, 'min_actual': 0.15, 'items': pairs(120, 0.15, ('PTH pad', 'Track')) + pairs(79, 0.2)}
+            asked.append(b)
+            seen = ('PTH pad', 'Track') if len(asked) == 3 else ('Track', 'Via')
+            return {'count': 199, 'min_actual': 0.15, 'items': pairs(199, 0.15, seen)}
+        r = fab_floor_integrity(b3, a3, hole_grader=cut)
+        check('a reference report cut at 199 rows is read again until it shows the kind: reference_too',
+              keys(r['reference_too']) == ['min_hole_clearance'] and not r['relaxed'] and len(asked) == 3,
+              f"{len(asked)} reading(s); {json.dumps(r)[:300]}")
         r = fab_floor_integrity(b3, a3, hole_grader=grader(
             {'count': 5, 'min_actual': 0.154}, {'count': 0, 'min_actual': None}))
         check('a reference that holds the floor: relaxed',
