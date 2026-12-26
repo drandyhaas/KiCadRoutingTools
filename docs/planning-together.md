@@ -223,14 +223,13 @@ You can repeat this on the repository's own boards (`kicad_files/`), with
 | `interf_u_unrouted_placed` | 2 | 0 / 3 | 199 / 278 | 4632 / 5029 |
 | `tigard` | 4 | 0 / 1 | 134 / 189 | 1873 / 1846 |
 
-On a larger scale, the recorded routing chains of 393 open-hardware boards were
-replayed in December 2026 with every route step planned, and compared with the same
-chains routed net by net: 49 nets were left open instead of 114 (fewer on 32
-boards, more on 7), with 25 % fewer vias, 10 % less track and the same computing
-time. Signals had 44 % fewer vias; poured supplies had 51 % more, because each of
-their pads now has a via of its own where a track used to chain several. (The two
-replays were some hours of other work on the router apart, so take these figures as
-the size of the effect, not as its exact value.)
+On a larger scale, the recorded routing chains of 121 open-hardware boards, drawn
+by lot from 393, were replayed in December 2026 by the same program twice, with
+the plan and with `KICAD_PLAN_TOGETHER=0`. With it 9 nets were left open instead
+of 22 (fewer on 5 boards, more on none), with 18 % fewer vias, 10 % less track and
+17 % less computing time. Signals had 40 % fewer vias; poured supplies had 53 %
+more, because each of their pads now has a via of its own where a track used to
+chain several.
 
 ## In the code
 
