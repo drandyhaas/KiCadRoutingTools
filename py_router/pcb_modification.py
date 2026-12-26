@@ -1415,7 +1415,9 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
 
     Only gaps up to ``max_gap_factor`` x the stub's track width are closed. Adds
     the connector to ``results`` (and pcb_data) so both the CLI writer and the GUI
-    pick it up. Returns the number of connectors added.
+    pick it up. Like every track it runs at 0, 45 or 90 degrees: one wider than
+    the routing grid at another angle is an elbow of two pieces, whichever of the
+    two is clear. Returns the number of connectors added.
     """
     # #436/#438: connector clearance = the stub net's own floor (foreign class
     # excess folded per-object in _connector_clear); edge at the board rule.
@@ -1545,33 +1547,39 @@ def snap_stub_gaps(results, pcb_data: PCBData, scope_net_ids, config,
                     if _duplicate_connector(px, py, tx, ty, segs):
                         continue
 
-                    # Board-edge check (#281): the connector's copper must stay
-                    # on the board and keep clearance from the outline and
-                    # every cutout, exactly as check_drc grades segments.
-                    if edge_rings:
-                        if not (_point_on_board(px, py, edge_outer, edge_cutouts)
-                                and _point_on_board(tx, ty, edge_outer,
-                                                    edge_cutouts)):
-                            continue
-                        if _segment_to_rings_distance(px, py, tx, ty, edge_rings) \
-                                < w / 2 + max(coord_clear, _bec) - 1e-6:
-                            continue
-
-                    # Clearance check: the connector must keep `clearance` from
-                    # every OTHER net's copper. #498: a .kicad_dru layer rule
-                    # replaces the net/class value on the connector's layer.
+                    # #498: a .kicad_dru layer rule replaces the net/class
+                    # value on the connector's layer.
                     _lyr_clear = (config.layer_clearance(lyr, coord_clear)
                                   if hasattr(config, 'layer_clearance') else coord_clear)
-                    if not _connector_clear(px, py, tx, ty, w, lyr, net_id,
-                                            pcb_data, _lyr_clear, net_clearances=_nc,
-                                            area=getattr(config, 'area_clearance', None)):
+
+                    def _clear(x1, y1, x2, y2):
+                        # Board-edge check (#281): the connector's copper must
+                        # stay on the board and keep clearance from the outline
+                        # and every cutout, exactly as check_drc grades segments.
+                        if edge_rings and not (
+                                _point_on_board(x1, y1, edge_outer, edge_cutouts)
+                                and _point_on_board(x2, y2, edge_outer, edge_cutouts)
+                                and _segment_to_rings_distance(x1, y1, x2, y2, edge_rings)
+                                >= w / 2 + max(coord_clear, _bec) - 1e-6):
+                            return False
+                        # and it must keep `clearance` from every OTHER net's
+                        # copper.
+                        return _connector_clear(x1, y1, x2, y2, w, lyr, net_id,
+                                                pcb_data, _lyr_clear, net_clearances=_nc,
+                                                area=getattr(config, 'area_clearance', None))
+                    ways = ([[]] if best[0] <= (getattr(config, 'grid_step', None) or 0.1)
+                            else _octolinear_bends((px, py), (tx, ty)))
+                    way = next((pts for pts in ([(px, py), *bend, (tx, ty)] for bend in ways)
+                                if all(_clear(*p, *q) for p, q in zip(pts, pts[1:]))), None)
+                    if way is None:
                         continue
-                    conn = Segment(start_x=px, start_y=py, end_x=tx, end_y=ty,
-                                   width=w, layer=lyr, net_id=net_id)
-                    new_conns.append(conn)
-                    segs.append(conn)  # so a later endpoint sees it connected
-                    deg[(px, py)] = deg.get((px, py), 0) + 1
-                    deg[(tx, ty)] = deg.get((tx, ty), 0) + 1
+                    for p, q in zip(way, way[1:]):
+                        conn = Segment(start_x=p[0], start_y=p[1], end_x=q[0], end_y=q[1],
+                                       width=w, layer=lyr, net_id=net_id)
+                        new_conns.append(conn)
+                        segs.append(conn)  # so a later endpoint sees it connected
+                        deg[p] = deg.get(p, 0) + 1
+                        deg[q] = deg.get(q, 0) + 1
                     added += 1
 
     if new_conns:
