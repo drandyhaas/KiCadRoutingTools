@@ -1452,8 +1452,8 @@ class DifferentialTab(wx.Panel):
 
         # Make the open project's DRC floors consistent with the routed diff-pair
         # values, including the Default net class's diff-pair gap/width (issue
-        # #160), mirroring route_diff.py's auto-fix. Edits .kicad_pro on disk;
-        # the user must reload the project. Best-effort.
+        # #160), mirroring route_diff.py's auto-fix. Edits .kicad_pro on disk
+        # and gives the open KiCad the same. Best-effort.
         _dcfg = getattr(self, "_diff_drc_config", None)
         if counts["tracks"] > 0:
             from .gui_utils import apply_drc_settings_fix

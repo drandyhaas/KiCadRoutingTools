@@ -2782,7 +2782,7 @@ def oracle_reconnect(board_file: str, net_names, config,
             _links_from_exact = links is not None
             if links is not None and rnd == 0:
                 print("  KiCad-oracle recheck: deterministic exact-fill "
-                      "link source (pcbnew refill)")
+                      "link source (KiCad's refill)")
         except Exception as _xe:
             print(f"  (exact link source failed: {_xe}; falling back "
                   f"to kicad-cli)")
@@ -2925,7 +2925,7 @@ def oracle_reconnect(board_file: str, net_names, config,
                 try:
                     from kicad_exact_fill import refill_islands
                     print("  KiCad-oracle recheck: fetching exact fill "
-                          "islands (pcbnew refill)...")
+                          "islands (KiCad's refill)...")
                     # A whole-board pcbnew refill: seconds to minutes on a
                     # dense board, and it used to run with no status of its
                     # own (the caller's last per-link label stayed frozen

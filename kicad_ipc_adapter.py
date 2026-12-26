@@ -2135,14 +2135,11 @@ def apply_castellated_landing_retract(
 # the user's manual DRC only flags genuine problems. The old SWIG GUI did the
 # same to the LIVE board via pcbnew's board.GetDesignSettings().
 #
-# kipy exposes NO setter for design settings, net classes, or rule severities
-# (the Project API is read-only for these), so the IPC plugin cannot push the
-# change into KiCad's in-memory project. Instead we edit the sibling
-# `.kicad_pro` on disk via the shared file path -- exactly what the CLI does --
-# and the caller tells the user to RELOAD the project. KiCad holds the project
-# in memory and overwrites an externally-edited `.kicad_pro` on its next
-# save/close, so without a reload the edit is silently lost (never harmful: the
-# fixer only ever loosens, and never touches the `.kicad_pcb`).
+# Here the sibling `.kicad_pro` is edited on disk, exactly as the CLI does it.
+# KiCad keeps the rules it loaded and writes them over the file at its next
+# save, so what the step changed is then given to the open KiCad as well
+# (`set_live_rules`, below): KiCad 11 takes it over its API, an older one does
+# not, and there the user is told to reload the project.
 
 def write_drc_settings_to_project(board, *, clearance=None, hole_to_hole=None,
                                   edge_clearance=None, track_width=None,
@@ -2155,8 +2152,8 @@ def write_drc_settings_to_project(board, *, clearance=None, hole_to_hole=None,
                                   ) -> Optional[str]:
     """Loosen the open project's `.kicad_pro` DRC floors to the routed values.
 
-    Returns the `.kicad_pro` path written (the caller should prompt the user to
-    reload the project), or None if the live board's project file could not be
+    Returns the `.kicad_pro` path written (the caller hands the change to the
+    open KiCad: set_live_rules), or None if the live board's project file could not be
     located on disk -- e.g. an unsaved board, where there is no sibling
     `.kicad_pro` to edit yet.
 
@@ -2587,7 +2584,7 @@ def apply_footprint_moves(board, placements, via_moves=None, new_segments=None,
     where the CLI's write_placed_output raises. `applied_out`, when given, is
     extended with the placements actually applied.
     """
-    from kicad_parser import _fp_reference, disambiguate_references
+    from kicad_parser import disambiguate_references, kipy_raw_references
     from routing_utils import pos_key
     try:
         from kipy.geometry import Angle
@@ -2615,16 +2612,7 @@ def apply_footprint_moves(board, placements, via_moves=None, new_segments=None,
     moved = 0
     with begin_commit(board, message) as commit:
         _live = list(board.get_footprints())
-        _raw = []
-        for fp in _live:
-            ref = _fp_reference(fp)
-            if not ref:
-                try:
-                    ref = "#" + str(fp.id.value)
-                except Exception:                                # noqa: BLE001
-                    ref = "?"
-            _raw.append(ref)
-        fps = dict(zip(disambiguate_references(_raw), _live))
+        fps = dict(zip(disambiguate_references(kipy_raw_references(_live)), _live))
         not_moved = []
         for p in placements:
             ref = p.get("reference")

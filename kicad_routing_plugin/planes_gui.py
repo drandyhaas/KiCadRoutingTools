@@ -1620,8 +1620,7 @@ class PlanesTab(wx.Panel):
 
         # Make the open project's DRC floors consistent with the plane routing
         # values (issue #160), mirroring route_planes.py's auto-fix. Edits
-        # .kicad_pro on disk (kipy can't write live design settings); the user
-        # must reload the project. Best-effort.
+        # .kicad_pro on disk and gives the open KiCad the same. Best-effort.
         if counts['zones'] or counts['vias'] or counts['tracks']:
             from .gui_utils import apply_drc_settings_fix
             # #1319: only the floors of copper this step drew -- route_planes'
