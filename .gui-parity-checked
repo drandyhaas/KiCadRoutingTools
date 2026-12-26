@@ -1,4 +1,21 @@
-3f1ef3f05518f8463cfbc6f4f3df7f4f08d821bd 2026-12-25 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+92d39f6140aaa7e63a99021b1c79fb06e9489042 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 92d39f614: 3f1ef3f05..HEAD is round 51: every run's nets planned together inside route.py, the chain's last steps as one
+command for an agent's chain, progress and Cancel in every step, the movies and the documents brought up to date.
+(A) Flags: autoroute.py --given BOARD, with --finish: the board the chain started from. The plan has a step `finish` for it
+  (manifest_to_plan, ai_plan), run as a child as the Autorouter tab runs autoroute.py; the plan's own verifying route goes before
+  it. autoroute.py without --finish stays refused in a plan.
+(B) Engine params: none at a GUI call site. The joint plan is the standard inside batch_route (KICAD_PLAN_TOGETHER=0 turns it off
+  for either front). With no layer costs given the engine prices the plane layers itself, so the dialog no longer writes 1 and 3
+  into its Layer Costs field, and leaves out those of a settings file saved by an older version. Every engine takes
+  progress_callback and answers a Cancel (progress_stages.RoutingCancelled) from inside its long loops; each tab catches it and
+  leaves the board as it was.
+(C) Results: quick.skipped names plan_at_full_width. The last widening (rails_only) takes out the bits of widened tracks that
+  joined nothing any more: on the GUI by segments_to_remove, as every pass does.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 106: 106 pass, 0 failed, 0 skipped. Suite: on Modal 1953 passed, 0 failed (without
+  KiCad, before the last mends), and on Macs with KiCad on this tree: 2000 test files,
+  0 failed (12 of them in a real checkout, for they ask git). tests/release/check_movies.py: every movie shows what
+  its run did. tests/release/check_docs.py: 0 findings.
+3f1ef3f05518f8463cfbc6f4f3df7f4f08d821bd 2026-12-25
 Follow-up through 3f1ef3f05: e9df6aa7e..HEAD is the router's crate 0.25.0 (the search behind the joint plan and two loops of the bus step
 compiled, the same copper) and the joint plan's price of crossing another route.
 (A) Flags: none.
