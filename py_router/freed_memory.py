@@ -1,4 +1,4 @@
-"""freed_memory.py -- WHAT A PROCESS HAS FREED AND STILL HOLDS.
+"""freed_memory.py -- WHAT A PROCESS HAS FREED AND STILL HOLDS, and what the machine has left.
 
 macOS's allocator keeps the last 64 freed blocks of more than 2 MB as they lie, for a next one of about their size. That is quick where the same
 tables are made over and over, and it is a trap where each is of another size: none is ever taken again, and the process goes on holding the 64 it
@@ -9,6 +9,8 @@ system anew, 2 to 5 % more time.
 
 So: `trim()` before each piece of a long work gives back what was freed, where the process has come to hold a good deal more than the last time left
 it with; `give_back()` does it now. Neither changes a number. Elsewhere than on macOS both do nothing (no such store was looked for there).
+
+`left()` and `side_by_side()`: how much memory the machine can still give, and how many processes of a size it has room for at once.
 
 Python and numpy alone; nothing of the router."""
 import ctypes
@@ -51,3 +53,27 @@ def trim(_last=[None, 0]):
     if now > _last[1] + max(1 << 27, _last[1] // 4):
         give_back()
         _last[1] = holds()
+
+
+def left():
+    """the bytes of memory this machine can still give, as its system reckons it (macOS: all that is neither wired nor packed away already, what others hold idle with it; Linux: MemAvailable);
+    None where it does not say"""
+    try:
+        if sys.platform == 'darwin':
+            lib, got = ctypes.CDLL(None), []
+            for name in (b'hw.memsize', b'kern.memorystatus_level'):        # (the second in per cent of the first)
+                v, n = ctypes.c_uint64(), ctypes.c_size_t(8)
+                if lib.sysctlbyname(name, ctypes.byref(v), ctypes.byref(n), None, ctypes.c_size_t(0)):
+                    return None
+                got.append(v.value)
+            return got[0] * got[1] // 100
+        with open('/proc/meminfo') as f:
+            return next(int(ln.split()[1]) << 10 for ln in f if ln.startswith('MemAvailable:'))
+    except (OSError, AttributeError, StopIteration, ValueError):
+        return None
+
+
+def side_by_side(many, each):
+    """how many of `many` that come to hold `each` bytes the machine has memory for at once: all, where it has or does not say; one at the least"""
+    free = left()
+    return many if free is None else max(1, min(many, int(free // max(1, each))))

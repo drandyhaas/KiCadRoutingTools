@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a process has freed and still holds (py_router/freed_memory.py).
+"""What a process has freed and still holds, and what the machine has left (py_router/freed_memory.py).
 
   python3 tests/test_freed_memory.py
 
@@ -7,7 +7,8 @@
    them; what is still in use is untouched. On macOS, where the allocator keeps the last 64 such blocks: elsewhere trim does nothing, and says nothing;
 2. tables of one size, over and over: nothing is given back, so none is asked for anew;
 3. a copy of a process counts from what the copy holds, not from what the process did;
-4. what is asked of the system is a number that can be true.
+4. how many processes of a size at once: all where the machine has room or does not say, fewer where it has not, one at the least;
+5. what is asked of the system is a number that can be true.
 """
 import os
 import sys
@@ -39,12 +40,12 @@ def growing(trim):
     return most / MB
 
 
-# ---- 4
-now = FM.holds()
+# ---- 5
+now, free = FM.holds(), FM.left()
 if sys.platform in ('darwin', 'linux'):
-    check('4. what this process holds', 4 * MB < now < 4096 * MB, now)
+    check('5. what this process holds, and what the machine has left', 4 * MB < now < 4096 * MB and 16 * MB < free < 1 << 45, (now, free))
 else:
-    check('4. not known here: None', now is None, now)
+    check('5. not known here: None', now is None and free is None, (now, free))
 
 # ---- 1, 2, 3
 if sys.platform == 'darwin':
@@ -85,6 +86,15 @@ else:
     FM.trim()
     FM.give_back()
     check('1. not on macOS: nothing to do', True)
+
+# ---- 4
+real = FM.left
+FM.left = lambda: 10 << 30
+got = [FM.side_by_side(4, each << 30) for each in (1, 2, 3, 4, 6, 20)]
+FM.left = lambda: None
+got.append(FM.side_by_side(4, 100 << 30))
+FM.left = real
+check('4. as many at once as there is room for, one at the least; all where it is not known', got == [4, 4, 3, 2, 1, 1, 4], got)
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)

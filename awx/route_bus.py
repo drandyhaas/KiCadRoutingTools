@@ -2054,6 +2054,7 @@ TIE_LAPS = 3
 #: machine -- four
 SIDE_PROCS = 3
 _SIDE = threading.BoundedSemaphore(SIDE_PROCS)
+_ALONE = threading.Lock()       # (one plan of the route step after another, where the machine has no memory for two: plan_boxed_start)
 
 
 def beside(fn):
@@ -2122,6 +2123,7 @@ def plan_boxed_start(path, pads=False, verdict=False):
     import awx_settings
     import field_ties
     import rules as _rules
+    from freed_memory import side_by_side
     from kicad_parser import pour_zones
     said = io.StringIO()
     with contextlib.redirect_stdout(said):
@@ -2144,10 +2146,14 @@ def plan_boxed_start(path, pads=False, verdict=False):
         env['KICAD_PLAN_BOXED_ONLY'] = '1'
 
     found, no_via = {}, set()
+    g_, box = _route_grid(pcb), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4
+    # (what the plan's process comes to hold: half a gigabyte, and some sixty bytes a cell of its grid on every layer -- on a large board gigabytes)
+    holds = (1 << 29) + 64 * len(layers) * (box[2] - box[0]) * (box[3] - box[1]) / g_ ** 2
 
     def run():
         try:
-            subprocess.run(argv, env=env, capture_output=True, text=True)
+            with contextlib.nullcontext() if side_by_side(2, holds) > 1 else _ALONE:
+                subprocess.run(argv, env=env, capture_output=True, text=True)
             try:
                 with open(rep, encoding='utf-8') as f:
                     doc = json.load(f)
@@ -2159,7 +2165,7 @@ def plan_boxed_start(path, pads=False, verdict=False):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     wait = beside(run)
-    g_, sizes_ = _route_grid(pcb), dict(half=R.track / 2.0, via=R.via_size, clearance=R.clearance, slack=0.0)
+    sizes_ = dict(half=R.track / 2.0, via=R.via_size, clearance=R.clearance, slack=0.0)
 
     def answer():
         sys.stdout.write(said.getvalue())

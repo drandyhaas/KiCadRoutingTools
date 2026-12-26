@@ -19,8 +19,8 @@ The array in the middle, one connector far to its east, the other close on its w
 10. every track of the field, whoever's, runs in one of the eight directions;
 11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
     one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step;
-12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both; and a copy that writes to a table all of them read ends by an
-    error that says so, with nobody's numbers changed.
+12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both; the starts one at a time, two or four, end alike to the last place; and
+    a copy that writes to a table all of them read ends by an error that says so, with nobody's numbers changed.
 """
 import contextlib
 import io
@@ -299,8 +299,15 @@ with tempfile.TemporaryDirectory() as td:
         check('11. ...the best one\'s ways stand on the arrays, exactly', forks.chosen == best and list(w_) == alone[best][0] and repr([sorted(R.routes.items()) for R in Rs]) == alone[best][1], (forks.chosen, best))
         check('11. ...each one\'s console is its own', all(open(os.path.join(td, 'starts', f'{s_}.log')).read().startswith(f'start {s_} by a copy') for s_ in alone),
               {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read()[:80] for s_ in alone})
-        # (one of the four writes to a table of all)
-        run = SI.OS.Search.run
+        # (one at a time, two; then one of the four writes to a table of all)
+        their, at_once, run = [], LG.Forks.at_once, SI.OS.Search.run
+        for many in (1, 2):
+            LG.Forks.at_once = staticmethod(lambda n, many=many: min(n, many))
+            with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
+                f_, Rs_, wf = by_copies()
+            their.append((f_.seen == forks.seen, f_.chosen == best, list(wf) == list(w_), repr([sorted(R.routes.items()) for R in Rs_]) == alone[best][1]))
+        LG.Forks.at_once = staticmethod(at_once)
+        check('12. ...one at a time, or two, they end as four at once do', all(all(v) for v in their), their)
 
         def spoilt(self, *a_):
             if its[0].mine == 0:
