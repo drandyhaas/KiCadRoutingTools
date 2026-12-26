@@ -1978,6 +1978,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     and (LTN[i] - (i in l_tn) >= 1 or LVN[i] - (i in l_vst) >= 1)]
         return out
 
+    def moment(what, on=(), **said):
+        """what the movie of the run is told (route_trace.plan_watch), where the run is recorded: `what` was just done,
+        the ways as they stand and the routes `on` another's ground"""
+        if watch is not None:
+            watch(what, starts, lambda ways: _ways_found(dict(N=N, W=W, I0=I0, J0=J0, h=h, layers=layers, nets=[
+                dict(name=k, path=path) for k, path in ways.items()])), on, **said)
+    watch = getattr(pcb, '_plan_watch', None)
+
     # The present price grows a round at a time and a shared cell's history a step a round: two routes that each
     # need the other's ground give way through the history, not through a price too high to cross.
     # A LATER PASS GOES ON AT THE PRICE THE ROUTES SETTLED AT: that price is what holds them apart. Begun again at the
@@ -2070,6 +2078,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 best = (n_on, pf, [(s, s['path'], s['full'], s.get('tiny')) for s in pool])
             log(f"  plan round {rep['rounds']}: {len(todo)} route(s) found, {n_sh} shared cell(s), "
                 f'{n_on} route(s) on shared ground, {time.time() - t0:.1f} s')
+            moment('round', on=[s for s in pool if s['path'] and shared(s)] if watch is not None else (), n=rep['rounds'], found=len(todo))
             pf *= RISE
         if best is not None:
             price[0] = best[1]
@@ -2189,12 +2198,14 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 out.add(id(s))
                 for o in foes:                 # (its turns were spent on this one)
                     turns[id(o)] = 0
+                moment('left', name=s['name'], wait=len(qs[0]) + len(qs[1]))
                 continue
             for o in sorted(foes, key=lambda o: (-turns[id(o)], o['nid'], o['name'])):
                 take_up(o)
                 if id(o) not in out:
                     out.add(id(o))
                     qs[yields(o)].append(o)
+            moment('placed', name=s['name'], off=len(foes), wait=len(qs[0]) + len(qs[1]))
             if n % 50 == 0:
                 log(f'  plan placing {n}: {len(qs[0])} + {len(qs[1])} wait, {len(left)} left, {time.time() - t0:.1f} s')
         for s in left:
@@ -2258,6 +2269,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     s['path'], s['full'], s['tiny'] = was
                 stamp(s, +1)
         log(f'  plan: {len(moved)} route(s) moved for a supply\'s room, {time.time() - t0:.1f} s')
+        if moved:
+            moment('room', moved=len(moved))
 
     def legs_of(s, path):
         """a route's legs as ways on the router's grid, each with the points of the net's copper it begins at and
@@ -2511,6 +2524,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 if s['first']:
                     s['room'] = room_of(s, s['first'])
                     hold_room(s['room'], +1)
+        moment('supplies', found=sum(bool(s.get('first')) for s in trees))
         negotiate(sorted((s for s in starts if not yields(s)), key=lambda s: (-rank_of(s), s['nid'] not in wide)))
         upto(progress, 0.85, within=True)
         place(trees)
@@ -2605,6 +2619,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         rep['taps']['asked'] += len(laid)
         rep['taps']['cut'] += [s['name'] for s in laid]
         rep['taps']['passes'].append((n_isl, [s['name'] for s in new + laid], [s['name'] for s, _zl in again]))
+        if new or laid or again:
+            moment('cut', pads=len(new) + len(laid), again=len(again))
         if not new and not again:
             if laid:
                 continue                # (judged again with the ways just laid)
@@ -2647,6 +2663,9 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     routes = keep(rep, log)
     rep['small'].update(small_at)
     rep.update(planned=len(routes) - len(rep['part']), seconds=round(time.time() - t0, 1))
+    tapped = {name for _nid, name, _legs_ in rep['tap_routes']}
+    moment('kept', kept=[k for k, s in enumerate(starts) if (s['name'] in tapped if s.get('tap') else s['nid'] in routes)], nets=rep['nets'],
+           planned=rep['planned'], part=len(rep['part']), rounds=rep['rounds'], pads=rep['taps']['asked'], pads_kept=rep['taps']['kept'])
     return routes, rep
 
 
@@ -3215,6 +3234,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
                 json.dump(dict(nets=0, planned=0, boxed=[], shared=[], close=[], partial=[], rounds=0), f)
             raise SystemExit(0)
         return
+    import route_trace
+    route_trace.plan_watch(pcb_data)
     base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
     small, small_ = plan_small(pcb_data, config, ids + sorted(taps), ncl) if not env_knobs.PLAN_ONLY else (None, None)
     found = {} if env_knobs.PLAN_ONLY else None
@@ -3227,6 +3248,7 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
                               verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, config, small)
+    route_trace.plan_told(pcb_data)
     config._planned_taps = tap_results(config, rep.pop('tap_routes', []), small, joints)
     seen_ = set()
     for t in config._planned_taps:
