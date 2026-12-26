@@ -97,12 +97,12 @@ them out, and what does not any more:
   standing): the legs on shared ground are taken up and found again from the rest of the tree. A leg is asked for the
   MAX_PADS - 1 pieces nearest the tree, the next ones only where those have no way: asked for all sixty, its window was
   the whole net's box. And a tree whose first piece is walled in begins on the next.
-- A WIDTH OF ITS OWN (--power-nets-widths; the ties of a poured net too). It is found at the run's track, so that it has a
-  way wherever a track has
-  one; a step where its width has no room -- nearer the walls, a planned net's copper or another route than that width
-  keeps -- costs NECK more; and it is DRAWN at its width where it fits beside all the plan lays and narrower, down to the
-  run's track, where not (draw_wide: rail_widths.widen_rails, the finishing step's own rule). Drawn at its width
-  wherever it ran, one such net stood in 20 clearance violations.
+- A WIDTH OF ITS OWN (--power-nets-widths; the ties of a poured net; a net class wider than the run's track). It is found at
+  the run's track, so that it has a way wherever a track has one; a step where its width has no room -- nearer the walls, a
+  planned net's copper or another route than that width keeps -- costs NECK more; and it is DRAWN at its width where it fits
+  beside all the plan lays and narrower, down to the run's track, where not (draw_wide: rail_widths.widen_rails, the
+  finishing step's own rule). Drawn at its width wherever it ran, one such net stood in 20 clearance violations. A width
+  that is held from end to end is the router's (_held_wide).
 - ...AND ITS ROOM IS HELD (room_of): the cells nearer its line than its width keeps, and the places of vias there, are as
   much dearer to every other net. Nothing told the others: they were laid a pitch from a supply's line, and over a
   corpus the supplies lost their width on two thirds more of their length than net by net. A designer draws the supplies
@@ -1007,7 +1007,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     # the board's walls make so, each planned net's own copper's, how far a route's ground reaches past its own: a mask)}
     tight, wide = {}, {}
     for nid in sorted(want | tapn):
-        w_ = max((config.get_net_track_width(nid, L) for L in layers), default=track) if nid in config.power_net_widths else track
+        w_ = own_width(config, nid)
         if w_ > track + 1e-9 and nid in pcb.nets:
             wide[nid] = w_ = round(w_, 6)
             if w_ not in tight:
@@ -2784,8 +2784,8 @@ def route_results(config, routes, small=None, joints=lambda nid: None):
             runs += r_
             vs += v_
         segs = [Segment(start_x=a[0], start_y=a[1], end_x=b[0], end_y=b[1],
-                        width=config.track_width if nid in config.power_net_widths     # (draw_wide's to widen)
-                        else config.get_net_track_width(nid, config.layers[li]), layer=config.layers[li], net_id=nid)
+                        # (never wider than it was found: draw_wide widens where there is room)
+                        width=min(config.track_width, config.get_net_track_width(nid, config.layers[li])), layer=config.layers[li], net_id=nid)
                 for a, b, li in runs if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9]
         vias = [Via(x=x, y=y, size=v_, drill=d_, layers=via_layer_pair(config), via_type=via_kind(config), net_id=nid)
                 for x, y in vs for v_, d_ in (_via_at(config, small, nid, x, y),)]
@@ -2843,8 +2843,9 @@ def draw_wide(pcb_data, config, results, taps=()):
     """THE PLANNED ROUTES OF THE NETS OF A WIDTH OF THEIR OWN, `results` {net id: a route result}, drawn at that width where
     it fits beside the board's copper and all the plan lays, `taps` too, narrower down to the run's track where not
     (rail_widths.widen_rails: every rule, hole, edge and keep-out a wider track has to clear, and no pour parted). Found and
-    drawn at the run's track they stand clear already; they alone change, the board's own tracks of the net never"""
-    wide = [n for n in results if n in config.power_net_widths]
+    drawn at the run's track they stand clear already; they alone change, the board's own tracks of the net never. (What stays
+    narrower than a supply or a class asks the run measures on the board it writes, and says)"""
+    wide = [n for n in results if own_width(config, n) > config.track_width + 1e-9]
     if not wide:
         return
     from rail_widths import widen_rails
@@ -3160,6 +3161,27 @@ def _kept_apart(pcb_data, config, nids):
     return {nid for g in out for nid in g}
 
 
+def own_width(config, nid):
+    """the widest a net's track is drawn on any of the run's layers (config.get_net_track_width): its class's width, what is
+    asked for a supply, an impedance's; the run's track where none is more"""
+    return round(max((config.get_net_track_width(nid, L) for L in config.layers), default=config.track_width), 6)
+
+
+def _held_wide(config, nid):
+    """whether the net is wider than the run's track AND keeps its width along its whole route, so that no way found at the
+    run's track is one for it: an impedance's, the run's own or a stored one; one a custom rule holds above the run's track;
+    a supply's where the run may neck none (--no-power-tap-neckdown); any under --escalation off, which draws nothing
+    narrower than asked"""
+    from fab_tiers import may_narrow
+    if nid in (getattr(config, 'net_layer_widths', None) or ()):
+        return True
+    if own_width(config, nid) <= config.track_width + 1e-9:
+        return False
+    return (not may_narrow()
+            or (not getattr(config, 'power_tap_neckdown', True) if nid in config.power_net_widths else nid not in (config.net_track_widths or ()))
+            or hasattr(config, 'custom_track_min') and (config.custom_track_min(nid)[0] or 0.0) > config.track_width + 1e-9)
+
+
 def plannable_ids(pcb_data, config, nids, net_clearances):
     """THE NETS OF `nids` THE PLAN CAN ROUTE, in their order. A net with a plane is planned pad by pad (`taps`); a net with a
     clearance of its own above the run's, or a width held along its whole route -- an impedance's, a rule's of the board
@@ -3168,14 +3190,10 @@ def plannable_ids(pcb_data, config, nids, net_clearances):
     net's own layer costs), a keep-away rule that prices ground near another net's copper for it (on the router's own cost
     map), a distance from some of the others alone (_kept_apart), a via above the run's. A run that follows a line drawn
     for its nets (--guide-corridor) plans none. plan_run plans these and no other
-    net; a re-plan (net_rescue.plan_gives_way) takes up these and no other. A power net's width is no bar: its route is
-    found at the run's track and drawn as wide as it fits (draw_wide)."""
+    net; a re-plan (net_rescue.plan_gives_way) takes up these and no other. The width of a supply or of a wider net class is
+    no bar: its route is found at the run's track and drawn as wide as it fits (draw_wide)."""
     from kicad_parser import plane_net_ids
     poured = plane_net_ids(pcb_data)
-    # (a width an impedance asks is held along the whole route; one a rule holds above the run's track too)
-    own_w = set(getattr(config, 'net_layer_widths', None) or ()) | {
-        nid for nid in getattr(config, 'power_net_widths', None) or () if not getattr(config, 'power_tap_neckdown', True)
-        or hasattr(config, 'custom_track_min') and (config.custom_track_min(nid)[0] or 0.0) > config.track_width + 1e-9}
     if getattr(config, 'corridor_waypoints', None):
         return []
 
@@ -3183,7 +3201,7 @@ def plannable_ids(pcb_data, config, nids, net_clearances):
         got = config.rule_floors(nid) or {}
         return any(got.get('rule_' + k, 0.0) > v + 1e-9 for k, v in (('via_diameter', config.via_size), ('via_drill', config.via_drill)))
     ids = [nid for nid in nids
-           if nid in pcb_data.nets and nid not in poured and nid not in own_w
+           if nid in pcb_data.nets and nid not in poured and not _held_wide(config, nid)
            and net_clearances.get(nid, config.clearance) <= config.clearance + 1e-9
            and len(pcb_data.nets[nid].pads) >= 2 and not ruled_via(nid)]
     apart = _kept_apart(pcb_data, config, ids)
