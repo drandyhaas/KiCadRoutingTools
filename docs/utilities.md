@@ -3195,11 +3195,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the step needs and how long it takes: [Bus Routing](bus-routing.md).
 
    *Sizes:* the chain's clearance as a ceiling, every class clamped to it as on the
-   route steps; its track, for the lanes and the escapes; the fine via when one of
-   the buses' arrays is at 0.65 mm or finer, else the working via. With
-   `--board-rules` no class is clamped: the step lays every lane at one clearance,
-   so it takes the widest that a net class declares for a net with a pad on the
-   ball arrays.
+   route steps; its track, for the lanes and the escapes; its via. Where one of the
+   buses' arrays is at 0.65 mm or finer, the fine via instead, and with it the
+   clearance and track of the fab that drills it (the last size rung: 0.1 mm both on
+   two layers, 0.09 and 0.1 mm on more): beside those vias wider lanes find no
+   room. With `--board-rules` no class is clamped: the step lays every lane at one
+   clearance, so it takes the widest that a net class declares for a net with a pad
+   on the ball arrays, and the board's own track.
 
    *Kept* when it laid copper on an array it serves, and the board it hands on has
    no violation more than the board before it (a net's length or skew rule aside: no

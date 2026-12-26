@@ -128,6 +128,9 @@ def test_plan():
         f"the bus step after the planes, before every fanout ({tags})")
     expect((bus.get('via'), bus.get('drill')) == (p['rules']['fine_via'], p['rules']['fine_drill']),
            "the fine via: one of its arrays is at 0.65 mm or finer")
+    floor = p['rules']['size_rungs'][-1]
+    expect((bus.get('clearance'), bus.get('track')) == (floor['clearance'], floor['track']) != (p['rules']['clearance'], p['rules']['track']),
+           f"...and the clearance and track of the fab that drills it, the last rung's, not the chain's own ({bus.get('clearance')}, {bus.get('track')})")
     row = {r['tag']: r for r in p['steps']}
     expect('EXPERIMENTAL' in row['bus']['why'], "its row says it is experimental")
     expect(row['fanout_U3']['optional'] and row['fanout_U4']['optional']

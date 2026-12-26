@@ -2036,6 +2036,12 @@ python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
   as everywhere in a chain, and the SAME `--hole-to-hole-clearance` the later steps pass: a bus
   routed at a looser drill floor than the chain grades at ships drill-to-drill
   violations the rest of the chain cannot fix.
+  **Where one of the bus's arrays is at 0.65 mm pitch or finer** the step wants the
+  finest via (0.25 mm, drill 0.15), and with it the clearance and track of the fab
+  that drills it: `--clearance-ceiling 0.1 --track-width 0.1` on two layers,
+  `--clearance-ceiling 0.09 --track-width 0.1` on more. Beside those vias wider lanes
+  find no room, and the step routes the group again, up to twice. `autoroute.py`
+  sizes it so too.
 - `--bus SRC:DEST` (repeatable) names buses instead -- to route fewer than the
   step finds, never to add a mode or layers (there are none to add).
 - **Time and memory:** 1 to 4 minutes for 45 to 75 nets, 14 to 18 for 120 to 230

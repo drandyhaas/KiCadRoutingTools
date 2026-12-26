@@ -763,52 +763,59 @@ BUS_KEEP_PLACEMENT = ('--keep-placement: no step moves a part, and the bus step 
                       'moves the parts by its arrays')
 
 
-def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_drill,
+def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_drill, floor=None,
                keep_placement=False, board_rules=False):
     """The buses the bus step (awx/route_bus.py) finds on PCB at the chain's
     sizes, or None when the board has no ball array (route_bus.is_array):
     {buses: [{src, dest, nets, why}], not_taken: [{src, dest, nets, why}],
     arrays: the ball arrays the step serves (each bus's source and its
     ball-array destinations: every ball of them leaves the step escaped,
-    dropped to its plane or strapped), via/drill: the via it routes at (the
-    fine via when one of those arrays is at FINE_VIA_PITCH or finer, as the
-    fanout's first rung takes it), missing: why it cannot run here (ortools
-    absent, with how to install it; KEEP_PLACEMENT, since it moves the parts
-    by its arrays), error: why the buses could not be found, clearance (with
-    BOARD_RULES) and clearance_why: the clearance it routes at (bus_clearance).
+    dropped to its plane or strapped), via/drill, clearance, track: the sizes
+    it routes at, missing: why it cannot run here (ortools absent, with how to
+    install it; KEEP_PLACEMENT, since it moves the parts by its arrays),
+    error: why the buses could not be found, clearance_why (with BOARD_RULES:
+    bus_clearance)}.
+    ONE FAB'S SIZES: where one of those arrays is at FINE_VIA_PITCH or finer
+    the step takes the fine via, as the fanout's first rung does, and the
+    clearance and track that a fab which drills it holds as well (FLOOR, the
+    last rung's {'clearance', 'track'}). At the chain's wider ones its lanes
+    found no room beside those vias, and it routed the group again a rung
+    down, up to twice. With BOARD_RULES no size goes below the board's own.
     Read-only, in this process: route_bus.bus_plan, as `route_bus.py --find`
     prints it."""
-    try:
-        rb = _awx()
-        arrays = [ref for ref, fp in pcb.footprints.items() if rb.is_array(fp)]
-        if not arrays:
-            return None
-        bc, bc_why = bus_clearance(board, pcb, clearance, board_rules, arrays)
-        with contextlib.redirect_stdout(sys.stderr):
-            sizes = (dict(clearance=bc) if board_rules else dict(clearance_ceiling=clearance))
-            rules = rb.resolve_rules(board, log=lambda *a, **k: None, track_width=track,
-                                     fanout_track_width=track, via_size=via, via_drill=drill,
-                                     **sizes)
-            # (the policy the step gets: bus_step)
-            plan = rb.bus_plan(pcb, rules, escalation='board' if board_rules else None)
-    except Exception as e:                                  # noqa: BLE001
-        why = f'the buses could not be found: {type(e).__name__}: {e}'
-        print(f"AUTOROUTE: {why}; the chain runs without the bus step", flush=True)
-        return {'buses': [], 'not_taken': [], 'arrays': [], 'via': via, 'drill': drill,
-                'missing': None, 'error': why}
-    served = []
-    for b in plan['buses']:
-        for ref in [b['src']] + b['dest'].split('+'):
-            if ref in pcb.footprints and ref not in served and rb.is_array(pcb.footprints[ref]):
-                served.append(ref)
-
     def pitch(ref):
         p = census.get(ref, (None, None))[1]
         if p is None:
             shape = pad_shape(pcb.footprints[ref])
             p = shape[1] if shape and shape[0] == 'grid' else None
         return p
-    fine = any((pitch(r) or 1e9) <= FINE_VIA_PITCH for r in served)
+
+    def found(clearance, track):
+        """(the plan at these sizes, the ball arrays it serves, whether one of them is fine)"""
+        with contextlib.redirect_stdout(sys.stderr):
+            rules = rb.resolve_rules(board, log=lambda *a, **k: None, track_width=track,
+                                     fanout_track_width=track, via_size=via, via_drill=drill,
+                                     **{'clearance' if board_rules else 'clearance_ceiling': clearance})
+            # (the policy the step gets: bus_step)
+            plan = rb.bus_plan(pcb, rules, escalation='board' if board_rules else None)
+        served = [ref for ref in dict.fromkeys(r for b in plan['buses'] for r in [b['src']] + b['dest'].split('+'))
+                  if ref in pcb.footprints and rb.is_array(pcb.footprints[ref])]
+        return plan, served, any((pitch(r) or 1e9) <= FINE_VIA_PITCH for r in served)
+    try:
+        rb = _awx()
+        arrays = [ref for ref, fp in pcb.footprints.items() if rb.is_array(fp)]
+        if not arrays:
+            return None
+        bc, bc_why = bus_clearance(board, pcb, clearance, board_rules, arrays)
+        plan, served, fine = found(bc, track)
+        if fine and floor and not board_rules:
+            bc, track = floor['clearance'], floor['track']
+            plan, served, fine = found(bc, track)
+    except Exception as e:                                  # noqa: BLE001
+        why = f'the buses could not be found: {type(e).__name__}: {e}'
+        print(f"AUTOROUTE: {why}; the chain runs without the bus step", flush=True)
+        return {'buses': [], 'not_taken': [], 'arrays': [], 'via': via, 'drill': drill,
+                'missing': None, 'error': why}
     v, d = (fine_via, fine_drill) if fine else (via, drill)
     missing = bus_missing() if plan['buses'] else None
     if plan['buses'] and not missing and keep_placement:
@@ -819,7 +826,7 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
     return {'buses': [dict(b) for b in plan['buses']],
             'not_taken': [dict(b) for b in plan['left']],
             'arrays': served, 'via': v, 'drill': d, 'missing': missing, 'error': None,
-            'clearance': bc, 'clearance_why': bc_why}
+            'clearance': bc, 'clearance_why': bc_why, 'track': track}
 
 
 def field_frame(pcb, arrays, track, clearance, grid=GRID_COARSE):
@@ -1485,7 +1492,7 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     by_bus = False
     if not finish and bus_step:
         bus = bus_census(board, pcb, census, clearance, track, via, drill,
-                         fine_via, fine_drill, keep_placement=keep_placement,
+                         fine_via, fine_drill, rungs[-1], keep_placement=keep_placement,
                          board_rules=board_rules)
         if bus is not None:
             extra['bus'] = bus
@@ -2430,8 +2437,8 @@ def teeth_said(h):
 
 def bus_step(ch, a):
     """2a. The buses (analyze's `bus`), routed whole by route_bus on the poured
-    board at the chain's sizes, as the plan skill's bus step: one call, every
-    bus it finds, at the chain's clearance as a ceiling, or with --board-rules at bus_clearance's with the board's own
+    board at bus_census' sizes, as the plan skill's bus step: one call, every
+    bus it finds, its clearance as a ceiling, or with --board-rules the clearance itself with the board's own
     escalation (no class clamped). Kept when it laid copper on an array it
     serves, nothing on the board it hands on refuses it (bus_shortfalls: its
     summary names its buses, no violation added; a bus that failed and its own nets
@@ -2449,11 +2456,11 @@ def bus_step(ch, a):
                                 f"as usual")
         return None
     before = ch.cur
-    rules_ = (['--clearance', str(bus.get('clearance') or a['clearance']), '--escalation', 'board']
-              if a.get('board_rules') else ['--clearance-ceiling', str(a['clearance'])])
+    clearance, track = str(bus.get('clearance') or a['clearance']), str(bus.get('track') or a['track'])
+    rules_ = ['--clearance', clearance, '--escalation', 'board'] if a.get('board_rules') else ['--clearance-ceiling', clearance]
     out, summary, _ = ch.run('bus', [
         '{IN}', '{OUT}', '--inproc', *rules_,
-        '--track-width', str(a['track']), '--fanout-track-width', str(a['track']),
+        '--track-width', track, '--fanout-track-width', track,
         '--via-size', str(bus['via']), '--via-drill', str(bus['drill'])], 'bus', hold=True)
     after_it = '; the chain continues from the board before it and fans the arrays out as usual'
     if not out:
