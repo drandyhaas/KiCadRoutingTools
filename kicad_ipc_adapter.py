@@ -169,8 +169,21 @@ def save_board_snapshot(path: str, kicad: Optional["kipy.KiCad"] = None) -> None
         if board is None:
             raise RuntimeError("no board is open")
         held = _hold_project_file(kicad)
+        make_way_for_rules(path)
         board.save_as(path, overwrite=True, include_project=False)
         _restore_project_file(held)
+
+
+def make_way_for_rules(path: str) -> None:
+    """Remove the rules file an earlier copy left beside PATH. KiCad 11 writes
+    the open board's `.kicad_dru` beside each copy it saves, and 11.0.0-rc1
+    fails the whole save where one is there, `overwrite` or not: the second
+    copy to one name was never written."""
+    import os
+    try:
+        os.remove(os.path.splitext(path)[0] + '.kicad_dru')
+    except OSError:
+        pass
 
 
 def _hold_project_file(kicad):
@@ -198,9 +211,8 @@ def _hold_project_file(kicad):
 
 def _restore_project_file(held) -> bool:
     """Write HELD's bytes back over the project when a save changed it (see
-    _hold_project_file); True when it did. KiCad's own copy of the settings
-    stays as it loaded them until the project is reloaded -- the plugin's
-    every writeback already says so."""
+    _hold_project_file); True when it did. Said only where a step's rules
+    are not KiCad's as well (set_live_rules): then a reload is needed."""
     if not held:
         return False
     pro, before = held
@@ -213,9 +225,10 @@ def _restore_project_file(held) -> bool:
             fh.write(before)
         import os
         os.replace(tmp, pro)
-        print(f"(KiCad rewrote {pro} from the settings it loaded when the "
-              f"board was saved to a copy; the plugin's floors and records "
-              f"are restored -- reload the project so KiCad uses them)")
+        if _RULES_LEFT[0]:
+            print(f"(KiCad rewrote {pro} from the settings it loaded when the "
+                  f"board was saved to a copy; the plugin's floors "
+                  f"are restored -- reload the project so KiCad uses them)")
         return True
     except OSError as e:
         print(f"WARNING: KiCad rewrote {pro} on a board snapshot and it could "
@@ -2221,6 +2234,8 @@ _CLASS_SIZES = (('clearance', 'clearance'), ('track_width', 'track_width'),
                 ('diff_pair_gap', 'diff_pair_gap'),
                 ('diff_pair_via_gap', 'diff_pair_via_gap'))
 _RULE_MESSAGES = None
+#: Has a step written rules that the open KiCad was not given?
+_RULES_LEFT = [False]
 
 
 def _rule_messages():
@@ -2299,6 +2314,12 @@ def read_rules(project_file) -> dict:
     return rules
 
 
+def _same_rule(a, b) -> bool:
+    """One value of a rule, to a nanometre."""
+    numbers = all(isinstance(v, (int, float)) for v in (a, b))
+    return abs(a - b) < 1e-6 if numbers else a == b
+
+
 def set_live_rules(project_file, before, board=None) -> str:
     """Give the open KiCad the rules a step has written into PROJECT_FILE,
     which stated BEFORE (read_rules) till then. Returns '' where KiCad has
@@ -2317,7 +2338,7 @@ def set_live_rules(project_file, before, board=None) -> str:
         board = board if board is not None else get_board()
         kicad, doc, said = board._kicad, board._doc.SerializeToString(), _rule_messages()
         now = read_rules(project_file)
-        new = {k for k, v in now.items() if before.get(k) != v}
+        new = {k for k, v in now.items() if not _same_rule(before.get(k), v)}
         with ipc_lock():
             # (asked even when nothing is new: an older KiCad has no such command)
             rules = kicad.send(said['GetBoardDesignRules'](board=doc),
@@ -2361,12 +2382,14 @@ def set_live_rules(project_file, before, board=None) -> str:
                     project=project.SerializeToString(),
                     merge_mode=MapMergeMode.MMM_MERGE, pattern_assignments=patterns), Empty)
         # (a severity lowered at the user's wish: only the file has it)
-        return reload if any(k[0] == 'severity' for k in new) else ''
+        left = any(k[0] == 'severity' for k in new)
     except Exception as e:                                       # noqa: BLE001
         # (a stand-in, or a KiCad 10: it answers that it has no such command)
         if board is not None and hasattr(board, '_kicad') and not _no_such_command(e):
             print(f"(the running KiCad was not given the new rules: {e})")
-        return reload
+        left = True
+    _RULES_LEFT[0] = _RULES_LEFT[0] or left
+    return reload if left else ''
 
 
 def _set_class_size(c, attr, nm):

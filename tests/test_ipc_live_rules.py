@@ -172,8 +172,10 @@ def main():
     check("3. ...and the Default class is as it was", (k.classes['Default'].name, k.size('Default', 'clearance')) == ('Default', 0.2))
 
     k = KiCad(RULES, [DEFAULT, FAST], version=10)
+    A._RULES_LEFT[0] = False
     left, out = step(k, lower)
-    check("4. a KiCad 10: told to reload, and no more", 'reload the project' in left and not out and k.has('min_clearance') == 0.2, (left, out))
+    check("4. a KiCad 10: told to reload, and no more", 'reload the project' in left and not out and k.has('min_clearance') == 0.2
+          and A._RULES_LEFT[0], (left, out))
     left, out = step(k, project(RULES, [DEFAULT, FAST]))
     check("4. ...also where a later step changed nothing", 'reload the project' in left and not out, (left, out))
 

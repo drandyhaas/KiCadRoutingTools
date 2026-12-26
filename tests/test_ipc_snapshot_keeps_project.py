@@ -12,10 +12,15 @@ seconds after the step wrote them. (kicad-cli's headless api-server leaves
 the file alone, which is why no gate saw it.)
 
 `kicad_ipc_adapter.save_board_snapshot` now holds the project's bytes across
-the save and writes them back when KiCad changed them, saying so. On a
-stand-in KiCad whose save_as rewrites the project as the GUI does: the
-snapshot is written, the project keeps the plugin's value, and a note says
-it was restored; with a KiCad that leaves it alone nothing is written.
+the save and writes them back when KiCad changed them. On a stand-in KiCad
+whose save_as rewrites the project as the GUI does: the snapshot is written,
+the project keeps the plugin's value, and a note says it was restored where
+KiCad was not given a step's rules (set_live_rules); with one that has them,
+and drops the plugin's records alone, the project is whole again and nothing is
+said; nor with one that leaves it.
+
+And a second copy to one name is written: KiCad 11 puts the board's .kicad_dru
+beside each, and 11.0.0-rc1 fails a save where one lies there already.
 """
 import contextlib
 import io
@@ -37,15 +42,21 @@ def check(name, ok, detail=''):
 
 
 class _Board:
-    def __init__(self, pro, rewrites):
-        self.pro, self.rewrites = pro, rewrites
+    def __init__(self, pro, has=None):
+        self.pro, self.has, self.said = pro, has, 0
 
     def save_as(self, path, overwrite=False, include_project=True):
+        rules = os.path.splitext(path)[0] + '.kicad_dru'
+        if os.path.exists(rules):
+            raise RuntimeError(f"KiCad returned error: board could not be saved to '{path}'")
+        self.said += 1
         with open(path, 'w') as fh:
-            fh.write('(kicad_pcb)')
-        if self.rewrites:       # what the GUI does: the project as it loaded it
+            fh.write(f'(kicad_pcb {self.said})')
+        with open(rules, 'w') as fh:
+            fh.write('(version 1)')
+        if self.has is not None:       # what the GUI does: the project as it has it, without the records
             with open(self.pro, 'w') as fh:
-                json.dump({'board': {'design_settings': {'rules': {'min_track_width': 0.2}}}}, fh)
+                json.dump(project(self.has), fh)
 
 
 class _KiCad:
@@ -56,25 +67,35 @@ class _KiCad:
         return self.board
 
 
+def project(track, **more):
+    return {'board': {'design_settings': {'rules': {'min_track_width': track}}}, **more}
+
+
 def main():
     import kicad_ipc_adapter as A
     d = tempfile.mkdtemp(prefix='krt_snap_pro_')
     board_path = os.path.join(d, 'b.kicad_pcb')
     pro = os.path.join(d, 'b.kicad_pro')
     A.get_board_full_path = lambda *a, **k: board_path
-    for rewrites in (True, False):
+    ours = project(0.127, kicad_routing_tools={'protected_nets': ['A']})
+    for i, (what, has) in enumerate((('a KiCad that rewrites the project with its own rules', 0.2),
+                                     ('a KiCad that has the rules, not the records', 0.127),
+                                     ('a KiCad that leaves it', None))):
         with open(pro, 'w') as fh:
-            json.dump({'board': {'design_settings': {'rules': {'min_track_width': 0.127}}}}, fh)
-        snap = os.path.join(d, f'snap_{rewrites}.kicad_pcb')
-        out = io.StringIO()
+            json.dump(ours, fh)
+        snap = os.path.join(d, f'snap_{i}.kicad_pcb')
+        A._RULES_LEFT[0] = has == 0.2           # (as set_live_rules leaves it)
+        out, live = io.StringIO(), _KiCad(_Board(pro, has))
         with contextlib.redirect_stdout(out):
-            A.save_board_snapshot(snap, kicad=_KiCad(_Board(pro, rewrites)))
-        kept = json.load(open(pro))['board']['design_settings']['rules']['min_track_width']
-        what = 'a KiCad that rewrites the project' if rewrites else 'a KiCad that leaves it'
+            A.save_board_snapshot(snap, kicad=live)
+        kept = json.load(open(pro))
         check(f'{what}: the snapshot is written', os.path.isfile(snap))
-        check(f'{what}: the project keeps the plugin\'s 0.127', kept == 0.127, kept)
-        check(f'{what}: ' + ('a note says it was restored' if rewrites else 'nothing said'),
-              ('restored' in out.getvalue()) == rewrites, out.getvalue())
+        check(f'{what}: the project keeps the plugin\'s 0.127 and its records', kept == ours, kept)
+        check(f'{what}: ' + ('a note says it was restored' if has == 0.2 else 'nothing said'),
+              ('restored' in out.getvalue()) == (has == 0.2), out.getvalue())
+        with contextlib.redirect_stdout(out):
+            A.save_board_snapshot(snap, kicad=live)
+        check(f'{what}: a second one to the same name too', open(snap).read() == '(kicad_pcb 2)', open(snap).read())
     print('ALL OK' if not FAILS else f'{len(FAILS)} FAILED: {FAILS}')
     return 1 if FAILS else 0
 

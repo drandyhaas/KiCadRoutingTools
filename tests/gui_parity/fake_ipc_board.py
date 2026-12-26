@@ -1566,12 +1566,15 @@ class LiveBoard:
         setattr(self.__dict__['_board'], name, value)
 
     def save_as(self, path, overwrite=True, include_project=True):
+        from kicad_ipc_adapter import make_way_for_rules
         dst = os.path.abspath(path)
         if dst == self.path:
             tmp = os.path.join(self.server_dir, 'document_save.kicad_pcb')
+            make_way_for_rules(tmp)
             self._board.save_as(tmp, overwrite=True, include_project=False)
             os.replace(tmp, dst)
         else:
+            make_way_for_rules(dst)
             self._board.save_as(dst, overwrite=overwrite,
                                 include_project=include_project)
         return True
