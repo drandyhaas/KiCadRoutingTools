@@ -115,9 +115,9 @@ _DECLARED = {
         (1, 'runs inside KiCad pcbnew, where py_placer is imported only '
             'lazily inside try blocks and is not guaranteed importable. Its '
             'or-F.Cu default is behaviour-identical to side_of_layer.'),
-    ('kicad_routing_plugin/result_apply.py', 'apply_pose'):
-        (1, 'same as pose_moves above -- the GUI half, which sets a kipy '
-            "footprint's layer to the parsed side (kipy has no Flip())."),
+    ('kicad_routing_plugin/result_apply.py', 'changes_side'):
+        (1, 'same as pose_moves above -- the GUI half: which parts KiCad is '
+            'asked to put on the other side (flip_footprints).'),
 }
 
 _fail = []
