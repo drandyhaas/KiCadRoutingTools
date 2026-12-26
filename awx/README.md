@@ -65,18 +65,20 @@ python3 tests/stress/bus_boards.py --out DIR [--cases h3,h616] [-j 2]     # from
 
 | board | copper layers | buses | bus nets | vias | copper | bus nets open | violations | pads walled in | time |
 |---|---|---|---|---|---|---|---|---|---|
-| h3 | 2 | 1 | 53 | 80 | 1264 mm | 0 | 0 | 1 | 4 min |
-| h616 | 4 | 1 | 45 | 56 | 832 mm | 0 | 0 | 0 | 2 min |
-| orangecrab | 6 | 1 | 50 | 91 | 832 mm | 0 | 0 | 1 | 6 min |
-| kintex | 8 | 3 | 74 | 80 | 2177 mm | 0 | 0 | 0 | 8 min |
-| zynq | 4 | 3 | 135 | 253 | 3801 mm | 0 | 0 | 0 | 21 min |
-| sdi | 8 | 4 | 119 | 210 | 4514 mm | 0 | 0 | 0 | 23 min |
-| zynq7020 | 8 | 4 | 230 | 328 | 2797 mm | 0 | 0 | 0 | 15 min |
+| h3 | 2 | 1 | 53 | 73 | 1250 mm | 0 | 0 | 1 | 3 min |
+| h616 | 4 | 1 | 45 | 56 | 804 mm | 0 | 0 | 0 | 1 min |
+| orangecrab | 6 | 1 | 50 | 94 | 816 mm | 0 | 0 | 0 | 13 min |
+| kintex | 8 | 4 | 74 | 76 | 1795 mm | 0 | 0 | 0 | 4 min |
+| zynq | 4 | 5 | 135 | 238 | 3563 mm | 0 | 0 | 0 | 14 min |
+| sdi | 8 | 4 | 119 | 200 | 4294 mm | 0 | 0 | 0 | 18 min |
+| zynq7020 | 8 | 7 | 230 | 321 | 2751 mm | 0 | 0 | 0 | 17 min |
 
 Every bus net is connected on every board, with no violation the step made. On
-`h3` and on `orangecrab` the lanes leave one capacitor's supply pad no way to
-its net's copper (the last column but one). The times are a Mac mini's, with
-other jobs beside it. A via or a millimetre more or less is a search's choice
+`h3` the lanes leave one capacitor's supply pad no way to its net's copper (the
+last column but one). `orangecrab` took long because its first lay shut two balls
+in and the group was laid a second time. The times are a Mac mini's (`h3`'s a
+laptop's), with other jobs beside it. The step's processes together held 2 to 3 GB
+for one bus and 5 to 8 GB for four to seven. A via or a millimetre more or less is a search's choice
 among plans alike, and Linux can keep another of them than a Mac. Beside the
 table: the designer of `h3` laid the same 53 nets with 92 vias and 1391 mm
 (`fb_t2q_human.kicad_pcb`). The boards the step is judged on beside these are
@@ -1445,8 +1447,8 @@ after it (`awx/chain_after_bus.py`), 0 DRC violations of the step's in all:
 
 What it does not do yet:
 
-- **The time of a large group.** Most of it is the search: a board of several
-  arrays and 119 bus nets takes 13 minutes for its ends.
+- **The time of a large group.** The search takes a third to half of it: six
+  minutes for the ends of a board with several arrays and 119 bus nets.
 - **Lanes nested round a corner.** Each lane's way is drawn taut by itself; how
   far a bundle of them spreads outside the inner ones is not seen.
 

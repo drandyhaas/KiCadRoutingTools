@@ -2350,9 +2350,9 @@ def bus_step(ch, a):
     board at the chain's sizes, as the plan skill's bus step: one call, every
     bus it finds, at the chain's clearance as a ceiling, or with --board-rules at bus_clearance's with the board's own
     escalation (no class clamped). Kept when it laid copper on an array it
-    serves, nothing on the board it hands on refuses it (bus_shortfalls: every
-    bus's process ended and named its nets, no violation added; its own nets
-    left open are said, the route step joins them) and that board ranks no lower than the board
+    serves, nothing on the board it hands on refuses it (bus_shortfalls: its
+    summary names its buses, no violation added; a bus that failed and its own nets
+    left open are said, the route step has them) and that board ranks no lower than the board
     before it (fewer open nets, then fewer violations); else, like a failed
     step, the chain continues from the board before it and the arrays are
     fanned out as usual -- the chain the step's switch would run off. Returns

@@ -232,11 +232,10 @@ The tier is a **floor ladder**:
 - **`auto`** — the default: `standard` first, **escalating to `advanced`** (one
   warning line per context, and a count in the run summary) when a fine-pitch fan-out,
   a plane tap or a last-resort via genuinely cannot fit at the standard floor. On a
-  4+ layer board a 0.30 / 0.15 via is tried between the two. This
-  is what maximises completion; what #857 changed is the disclosure — the escalation
-  used to change what the board costs without saying so anywhere a harness could see
-  it (149 silent escalations on one board), and now every one is counted and named.
-  Pass `standard` or `advanced` for a hard floor that never escalates.
+  4+ layer board a 0.30 / 0.15 via is tried between the two. This completes the most
+  nets, but a smaller via can make the board dearer to build, so every escalation is
+  counted and named (#857). Pass `standard` or `advanced` for a hard floor that never
+  escalates.
 
 **Escalation policy** (`--escalation`, the same choice on the GUI's Route tab) is
 orthogonal to the tier and bounds every place the engine narrows a track, shrinks a

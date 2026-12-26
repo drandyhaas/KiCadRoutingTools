@@ -3147,6 +3147,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    complete there and reports it in `design_rules`. A fanout steps down to
    the floor (3.) and the route step to each narrower rung (6.).
    `--floor-first` starts every step at the fab floor instead (#1522).
+
 1b. **Align** (the `align` row): a four-sided part at 0.5 mm pitch or finer whose pin rows
    stand off the 0.1 mm grid is moved onto it, by at most 0.05 mm on each axis
    (`place_pose.py`). Its escapes then end on the grid, and the board routes on 0.1 mm
@@ -3154,6 +3155,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    that is locked, turned to another angle than 90 degrees, has copper on its pads, or
    has a pitch that is no whole number of 0.1 mm steps: with one such part, or a grid
    array at 0.5 mm or finer, the board routes on 0.05 mm (`autoroute.lattice_plan`).
+
 2. **Planes first**: on 4+ layer boards, the fewest inner layers that put a
    plane next to every signal layer, so each signal layer has a reference:
    In1+In2 on 4 layers, In1+In4 on 6, In1+In3+In6 on 8
@@ -3172,52 +3174,39 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    here is a supply the board file declares, by its name or by power pins of two
    parts ([what a net is](#what-a-net-is-a-ground-a-supply-a-reference)); one
    that only its parts tell gets its pour on the finished board (7.).
-2a. **Buses (experimental, with `--bus-step`)**: the default is
-   `routing_defaults.BUS_STEP`, which main ships off and the Autorouter tab's
-   *Bus step* box reads too. Off, every array is fanned out as in step 3. On,
-   on a board with a ball array
-   (`route_bus.is_array`), the buses the bus step finds at the chain's sizes
-   (`route_bus.bus_plan`, what `awx/route_bus.py --find` prints: a ball array
-   to another ball array sharing 8 nets or more, to a row part no track
-   passes between the pads of, or to a row of 8 small parts or more) are routed whole by `awx/route_bus.py` in one
-   call on the poured board, before any other fanout, as the
-   `/plan-pcb-routing` skill's bus step does: `--inproc`, the
-   chain's clearance ceiling and track for the lanes and the escapes, and the
-   fine via when one of the bus's arrays is at 0.65 mm or finer (the via the
-   fanout's first rung would take), else the working via. The step plans each
-   bus's lane order, layers, vias and both ends' fanout together, serves every
-   ball of its arrays, and hands the lanes on protected (#521) and locked. It
-   is kept when it laid copper on an array it serves, nothing on the board it
-   hands on refuses it -- graded by the chain after the group's buses are
-   merged and the step's repairs and ties are done: its summary names its
-   buses, and the board has no violation the board before it had not (a net's
-   length or skew rule aside: no step of the chain tunes a length). A bus whose
-   process failed or named no nets is said, and its nets are the chain's: the
-   other buses are kept, since only the buses that ended are merged. The step's own nets (each bus's, routed or put back) that board
-   still has open are named in the step's result and decision, not refused:
-   the route step joins them, as it joins every one the step leaves on the
-   test boards, which a fanout of the arrays would not; a ball its own far
-   grade reads walled in is said too. And that board must rank no lower than
-   the board before it (open nets, then violations); otherwise, as
-   for a failed step, the chain goes on from the board before it and the
-   arrays are fanned out as usual -- the chain the switch would run off. With
-   `--board-rules` it routes at the widest clearance a net class declares for
-   a net with a pad on the ball arrays, since it lays every lane at one
-   clearance, so every class keeps its own in the project it ships (a lane
-   that comes near a wider class elsewhere is a violation the keep test
-   refuses); otherwise at the chain's clearance as a ceiling, every class
-   clamped to it as on the route steps. It needs `ortools`: without it the plan's
-   bus row says so, with the `pip install` line, and the chain runs without
-   the step. How long it takes and what else it needs:
-   [Bus Routing](bus-routing.md#what-it-needs). A board where it finds no bus plans no bus step. Once the step is
-   kept, every step after it runs with the bus chain's settings
-   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): a rung's
-   second route pass may rip any copper the first laid, from a
-   3,000,000-iteration budget -- the
-   settings the bus step's chain is developed and judged
-   under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
-   already routed). The bus step itself runs without them, and a setting the
-   environment already gives is kept as it is.
+
+2a. **Buses** (experimental; with `--bus-step`, or the Autorouter tab's *Bus step*
+   box; off by default, `routing_defaults.BUS_STEP`). On a board with a ball array,
+   the buses that `awx/route_bus.py --find` prints at the chain's sizes are routed
+   whole, in one call on the poured board, before any fanout. What a bus is, what
+   the step needs and how long it takes: [Bus Routing](bus-routing.md).
+
+   *Sizes:* the chain's clearance as a ceiling, every class clamped to it as on the
+   route steps; its track, for the lanes and the escapes; the fine via when one of
+   the buses' arrays is at 0.65 mm or finer, else the working via. With
+   `--board-rules` no class is clamped: the step lays every lane at one clearance,
+   so it takes the widest that a net class declares for a net with a pad on the
+   ball arrays.
+
+   *Kept* when it laid copper on an array it serves, and the board it hands on has
+   no violation more than the board before it (a net's length or skew rule aside: no
+   step of the chain tunes a length) and ranks no lower (open nets, then
+   violations). Its lanes are then protected (#521) and locked, and its arrays are
+   not fanned out again. A bus whose process failed, and each net of the buses still
+   open, are named in the step's result; the steps after it route them.
+
+   *Not kept,* failed or not run, the chain goes on from the board before it and
+   fans the arrays out as in step 3. It is not run without `ortools`, nor with
+   `--keep-placement`: the plan's bus row says so. A board with no bus has no such
+   row.
+
+   Once the step is kept, every step after it runs with the bus chain's settings
+   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): a rung's second
+   route pass may rip any copper the first laid, from a 3,000,000-iteration budget.
+   A setting the environment already gives is kept as it is.
+   `awx/chain_after_bus.py` runs that same chain on a board a bus step has already
+   routed.
+
 2b. **The frame** (`autoroute.field_frame`, the `frame` row and decision): the
    fanouts and every step after them route on the board shifted -- rigidly, to
    the nanometre, by `py_router/board_frame.py` -- so the ball rows and columns
@@ -3243,6 +3232,7 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the align step moves are put on the grid of that frame, the grid decision
    after the fanouts reads their escapes in it, and the chain's DRC baseline
    is shifted with the board.
+
 3. **Fanout**: the part's shape is read from its copper pads, in its own
    frame, one land per pin, with each exposed pad set aside together with the
    pads under it, and each marker (a net-less pad unlike the part's commonest
@@ -3550,7 +3540,7 @@ follow it (the plugin's Autorouter sub-tab reads nothing else):
 |------|------|-----------------|
 | `AUTOROUTE_ANALYSIS` | first | everything `analyze()` read off the board, including where the rules came from (`rules_source`), why each part is fanned out (`fanout_why`) and why the larger ones are not (`not_fanned`), and the grounds and rails it found |
 | `AUTOROUTE_PLAN` | after the analysis | the design rules and `rules_why`, planes, parts, pairs, power nets, and `steps`: one `{tag, tool, what, why, optional}` row per step it means to run; an optional row runs only if what comes before calls for it (a later route pass, or the fanout of an array the bus step serves). With `--bus-step`, on a board with a ball array, `bus`: `buses` and `not_taken` (`{src, dest, nets, why}` each), the `arrays` the step serves, its `via`/`drill`, and `missing` (what it lacks, with the install line) or `error` when it cannot run |
-| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias, copper and walled balls, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
+| `AUTOROUTE_STEP` | each step start and end | `state` `running`, then `done` or `failed` (one of each per step run), or `skipped` with its `reason` for a planned step that never ran. An ending carries `seconds`, `rc`, a one-line `result`, the step's own `summary` (each bus's exit, lanes, vias and copper, escapes, caps moved, pairs routed, routed/failed/vias), the `cmd` and `log`, a route pass's `grade` (open nets, real DRC) and whether it was `kept`, and on failure `error_tail`, the last lines of its log. A step the plan did not list (a fanout's next rung, a re-fan, the pair re-route) names its planned row as `parent` |
 | `AUTOROUTE_DECISION` | when the chain chooses | `{tag, kept, why}`: the bus step kept or not (with the arrays it `served` and the nets it handed on `protected`), the fanout rung kept, a re-fan or a route pass kept or not, the pair nets ripped or re-routed |
 | `AUTOROUTE_SUMMARY` | last | the shipped step (`final_step`, `final_tag`), `output`, `open`, `open_nets`, `no_way` (of those, `{net: why}` where no order of routing closes the net), `drc`, `drc_items`, what the `drc` count is not (`relaxed_rules`, `ungraded_rules`, `ungraded_rule_names`, #2060), the tracks at an odd angle (`odd_angle_tracks`), the supplies in tracks narrower than asked of them (`thin_supplies`: `{net: {asked_mm, under_mm, length_mm, narrowest_mm}}`), `seconds`; `note` when no route pass finished and an earlier board ships, `filled` with `--write-fill`, `unlocked` (how many of the bus step's locks came off), `frame` (the shift of 2b.); with `error` when nothing shipped |
 

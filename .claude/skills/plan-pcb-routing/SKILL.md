@@ -2038,10 +2038,10 @@ python3 -X utf8 awx/route_bus.py board_step1.kicad_pcb board_step1a.kicad_pcb \
   violations the rest of the chain cannot fix.
 - `--bus SRC:DEST` (repeatable) names buses instead -- to route fewer than the
   step finds, never to add a mode or layers (there are none to add).
-- **Time and memory:** one to two minutes and under 2 GB for a memory bus of 45
-  nets, 15 to 25 minutes for several buses of 120 to 230 nets in all (Mac minis;
-  the tables in `awx/README.md`), 7 GB for the 230; up to an hour and 13 GB on the
-  largest boards tried so far. It uses four threads a bus at
+- **Time and memory:** 1 to 4 minutes for 45 to 75 nets, 14 to 18 for 120 to 230
+  in several buses (Mac minis; the tables in `awx/README.md`), twice as long where
+  a group is laid once more; 2 to 3 GB for one bus, 5 to 8 GB for four to seven; up
+  to an hour and 13 GB on the largest boards tried so far. It uses four threads a bus at
   most, and the buses of one group run at the same time. Its progress is in
   `<out stem>.bus/events.jsonl` as it runs, one JSON event a line (the
   captures, the search of the group's ends as it goes, each bus's solve, loop and

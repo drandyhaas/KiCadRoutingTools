@@ -42,11 +42,19 @@ python3 -X utf8 awx/chain_after_bus.py poured.kicad_pcb bus.kicad_pcb routed.kic
 
 Give the step the sizes the rest of the board is routed at. The flags are `route.py`'s, and a size left out is the board's own (its Default net class); `--fanout-track-width` is the track under the arrays, where that has to be narrower. In a chain pass `--clearance-ceiling`, as everywhere else. `--bus U1:U2`, repeated, names the buses to route instead of all it finds (`U1:U4+U3` is one bus to two parts). `--help` lists every option.
 
+To see it work, route an example board of this repository:
+
+```bash
+python3 -X utf8 py_router/autoroute.py kicad_files/ulx3s.kicad_pcb ulx3s_routed.kicad_pcb --bus-step
+```
+
+The 39 nets of its SDRAM and a row of 8 resistors are laid as buses, then the rest of the board: about five minutes on a Mac mini, no net open and no violation.
+
 ### What it needs
 
 - **OR-Tools**, which no other step uses: `python3 -m pip install -r requirements.txt` installs it. In the plugin, the Bus tab's **Check Python** says whether it is there and offers to install it.
-- **Time**: one to two minutes for a memory bus of 45 nets, a quarter of an hour to 25 minutes for three or four buses of 120 to 230 nets in all (Mac minis; [the table](../awx/README.md#results)), up to an hour on the largest boards tried so far. `tail -f bus.bus/events.jsonl` follows it.
-- **Memory**: under 2 GB for a bus of 45 nets, about 7 GB for seven buses of 230 nets off one chip (all the processes of the step together), up to 13 GB on the largest boards tried so far.
+- **Time**: 1 to 4 minutes for 45 to 75 nets, 14 to 18 minutes for 120 to 230 nets in several buses, twice as long where a group is laid once more (Mac minis; [the table](../awx/README.md#results)). Up to an hour on the largest boards tried so far. `tail -f bus.bus/events.jsonl` follows it.
+- **Memory**: 2 to 3 GB for one bus, 5 to 8 GB for four to seven buses off one chip (all the processes of the step together), up to 13 GB on the largest boards tried so far.
 
 ### What you get
 
@@ -64,7 +72,7 @@ These are the bus nets not joined, the violations the step made, and the balls a
 
 - **A few nets open**: go on. The step has tried finer sizes by itself (`--escalation fab`, its default), and `route.py` routes those nets round the lanes.
 - **A bus came through as it was**: go on, the other steps route it net by net. The summary's `buses[]` says which (`exit` 1 or 2), and the file it names there why. Its top `exit` is the worst bus's: 0 every bus routed; 1 one or more as they came; 2 the step's own check refused one.
-- **No output**: the process exit is not 0, as it is whenever there is one (#1738). 2 is a usage error (a part the board does not have, one array in the buses of two sources) or a missing OR-Tools.
+- **No output board**: only then is the exit code other than 0 (#1738). 2 is a usage error (a part the board does not have, one array in the buses of two sources) or a missing OR-Tools.
 - **To see why**, run again with `--keep-work`, which keeps every stage's board in `bus.bus/` (as a step that left a bus unrouted does), and read `bus.bus/SRC-DEST.bus/group.log`, then `solo/DEST/bus.log` beside it (`neg/DEST/` in a group of several buses).
 
 ### What it does not do
