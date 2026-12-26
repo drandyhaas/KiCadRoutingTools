@@ -17,6 +17,9 @@ on:
 permissions:
   contents: write  # needed to create/update the GitHub Release
 
+env:
+  RUST_VERSION: '1.100.1'
+
 jobs:
   validate:
     name: Validate version consistency
@@ -88,9 +91,13 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      # One named compiler for every target, not the newest stable: the day a new
+      # one came out, 1.101.0, it died on Windows compiling the numpy crate and
+      # the release had no binaries. Raise it once a manual run builds all four.
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           targets: ${{ matrix.cargo_target }}
 
       - name: Cache cargo registry and target
@@ -113,10 +120,10 @@ jobs:
           RUSTFLAGS: ${{ matrix.extra_rustflags }}
           IMAGE: ${{ matrix.manylinux_image }}
         run: |
-          docker run --rm -v "$PWD":/io -w /io -e RUSTFLAGS \
+          docker run --rm -v "$PWD":/io -w /io -e RUSTFLAGS -e RUST_VERSION \
             -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" "$IMAGE" \
             bash -euo pipefail -c '
-              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+              curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
               source "$HOME/.cargo/env"
               # pyo3 needs an interpreter at build time; abi3-py39 links no libpython.
               export PATH=/opt/python/cp39-cp39/bin:$PATH
