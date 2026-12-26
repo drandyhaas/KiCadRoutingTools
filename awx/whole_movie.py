@@ -20,7 +20,7 @@ read from the run's records; a panel that would list a log shows at most three l
 the cut leaves out (the check, the repair, the polish, the settled layout, the result, the coda) are built still.
 
 Of a group of several buses the film follows ONE, whichever of its buses RUNDIR is the run of: the group's featured bus
-(featured_bus), said on the console.
+(featured_bus), said on the console. Of a group laid more than once it follows the lay the step handed on (standing_lay).
 
 A bus step's run (route_bus under GROUP_ENDS: the group's directory, beside the bus's own run in SRC-DEST.bus/) opens
 with its GROUP'S ENDS (lattice_scenes), each part in a magnifier of its own: THE LATTICE -- a point on every ball and
@@ -165,6 +165,24 @@ def bus_step(rundir):
     if not (os.path.isfile(rj) and os.path.isfile(os.path.join(work, 'frame.kicad_pcb'))):
         return None
     return dict(json.load(open(rj)), work=work)
+
+
+def standing_lay(rundir):
+    """RUNDIR, or the same bus's run in the lay of its group the step HANDED ON, where that is another one: a group is
+    laid again with what its lay taught it (route_bus._lay_taught), or a rung down the fab ladder, and the step's
+    summary names each bus's record as it stands"""
+    up = lambda p, n: up(os.path.dirname(p), n - 1) if n else p                            # noqa: E731
+    run_ = os.path.abspath(rundir)                              # (.. STEP.bus/LAY.bus/neg|solo/BUS/bus.bus/run)
+    lay = lambda r_: os.path.basename(up(r_, 4)).split('.')[0]                              # noqa: E731
+    try:
+        rows = json.load(open(os.path.join(up(run_, 5), 'summary.json'))).get('buses') or ()
+    except (OSError, ValueError, AttributeError):
+        return rundir
+    for r_ in rows:
+        its = os.path.join(os.path.dirname(r_.get('summary') or ''), 'run')
+        if r_.get('dest') == os.path.basename(up(run_, 2)) and lay(its) == lay(run_) and its != run_ and os.path.isdir(its):
+            return its
+    return rundir
 
 
 def featured_bus(rows):
@@ -952,11 +970,20 @@ def _lattice_env(run):
     env.update(OMP_NUM_THREADS='1', VECLIB_MAXIMUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
     return env
 
+
+def _no_events():
+    """nothing this process does goes into a step's events file: the settings a capture kept, which the group's ends are
+    given again, name the run's own"""
+    import bus_events
+    bus_events.ENV = 'NO_' + bus_events.ENV
+
+
 def _trace_lattice_measure(tfile, lg, args):
     """a process of the search's starts (lattice_group.py --measure, as _measure_starts spawns it), run under the
     trace: the script itself, as __main__, its console on to the log its parent gave it"""
     sys.path.insert(0, HERE)
     import runpy
+    _no_events()
     tr = _SearchTrace(tfile)
     tr.install()
     sys.argv = [lg] + list(args)
@@ -994,6 +1021,7 @@ def _trace_lattice(gdir, out):
     import runpy
     import shutil
     import tempfile
+    _no_events()
     run = json.load(open(os.path.join(gdir, 'run.json')))
     GE = os.path.join(HERE, 'group_ends.py')
     work = tempfile.mkdtemp(prefix='whole_movie_lattice.')
@@ -4819,6 +4847,9 @@ def cut_film(film, sc):
         if ge_.get('open') is not None:
             C.text(x, y + 450, (f'the {len(N.buses)} buses' if N else 'the bus') + f' as handed on: {plw(ge_["open"], "open net")}, '
                    f'{plw(ge_.get("drc") or 0, "design rule violation")}', 26, mix(BG, TEXT, ease(span(t, 0.15, 0.3))), anchor='mm')
+        if ge_.get('walled'):
+            C.text(x, y + 488, f'{plw(ge_["walled"], "pad")} the lanes walled in, left to the steps after it', 22,
+                   mix(BG, DIM, ease(span(t, 0.15, 0.3))), anchor='mm')
         if nar_txt:
             a3 = ease(span(t, 0.45, 0.55))
             for k, ln in enumerate(C.wrap(nar_txt, 22, x1 - x0 - 80)):
@@ -6619,6 +6650,10 @@ def main():
         raise SystemExit(f'whole_movie: no run at {a.rundir} -- a bus step that routed every bus keeps its board and its logs alone: '
                          'run it with --keep-work to film it')
     t0 = time.time()
+    stands = standing_lay(a.rundir)
+    if stands != a.rundir:
+        print(f'whole_movie: the step laid this group more than once, and handed on another lay: filming that, {stands}')
+        a.rundir = stands
     # (a bus of a negotiated group: the film follows the group's featured bus, by rule -- featured_bus)
     rows_ = group_bus_rows(a.rundir)
     fb_ = featured_bus(rows_)

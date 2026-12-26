@@ -10,7 +10,8 @@ A generated board's bus is routed by the step (route_bus --keep-work), and its g
 1. what the re-run wrote is what the run wrote: group.json, the field's copper, every start's worth;
 2. every start's search is there, from its first way to its last, and at its end every lane stands with an end drawn on
    both parts, each from its own ball to the edge;
-3. the state the events replay to has the vias the search counted.
+3. the state the events replay to has the vias the search counted;
+4. the re-run leaves the step's record of its run as it was: nothing of its own goes into events.jsonl.
 """
 import json
 import os
@@ -58,8 +59,10 @@ with tempfile.TemporaryDirectory() as td:
     if not os.path.isfile(os.path.join(group, 'run.json')):
         raise SystemExit(f'BROKEN TEST: the step kept no {group}')
     out = os.path.join(td, 'trace_ends.json')
+    record = open(os.path.join(td, 'out.bus', 'events.jsonl')).read()
     step(['whole_movie.py', '--_trace', 'lattice', group, out], wm._lattice_env(json.load(open(os.path.join(group, 'run.json')))))
     rec = json.load(open(out))
+    check('"ends"' in record and record == open(os.path.join(td, 'out.bus', 'events.jsonl')).read(), '4. the step\'s events file as the step left it')
     check(rec['identical'], f'1. the watched re-run wrote what the run wrote: {rec["same"]}')
     check(sorted(rec['starts']) == sorted(rec['starts_run']) and len(rec['start_files']) == len(rec['starts']),
           f'2. every start\'s search is watched ({len(rec["start_files"])} of them)')

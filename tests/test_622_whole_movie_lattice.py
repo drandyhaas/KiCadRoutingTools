@@ -24,7 +24,7 @@ This pins:
 8. featured_bus picks the bus a group's film follows by rule -- the most crossings its ends fix, then the most lanes,
    then the most changes of layer; one whose plan passed before one whose did not -- and group_bus_rows reads each bus of
    a negotiated group from its own last round; loop_rounds knows a plan that passed by its audit and one that, a little
-   short there, passed by its lay;
+   short there, passed by its lay; standing_lay follows a group laid again to the lay the step handed on;
 9. load_last tells what the step laid after its buses were merged -- a net its own router joined, a pad tied, a pair's
    start, a pair's width -- on the board it hands on, turned into the bench's frame; and says so where a board is missing.
 """
@@ -245,6 +245,18 @@ with tempfile.TemporaryDirectory() as td:
           '...the rule\'s bus, with its run to film')
     json.dump({'out': os.path.join(neg, 'U1', 'bus.kicad_pcb'), 'settings': {}}, open(os.path.join(work, 'run.json'), 'w'))
     check(wm.group_bus_rows(me) == [], 'a bus not negotiated in a group: no rows, its own film')
+with tempfile.TemporaryDirectory() as td:
+    run = lambda lay_, bus: os.path.join(td, 'o.bus', lay_ + '.bus', 'solo', bus, 'bus.bus', 'run')      # noqa: E731
+    for lay_, bus in (('U1-U2', 'U2'), ('U1-U2.again', 'U2'), ('U3-U2', 'U2')):
+        os.makedirs(run(lay_, bus))
+    first, again, other = run('U1-U2', 'U2'), run('U1-U2.again', 'U2'), run('U3-U2', 'U2')
+    check(wm.standing_lay(first) == first, 'a step with no summary: the run as given')
+    says = lambda *runs: json.dump({'buses': [{'dest': 'U2', 'summary': os.path.join(os.path.dirname(r_), 'U2.summary.json')} for r_ in runs]},   # noqa: E731
+                                   open(os.path.join(td, 'o.bus', 'summary.json'), 'w'))
+    says(first, other)
+    check([wm.standing_lay(r_) for r_ in (first, again, other)] == [first, first, other], 'a second lay not kept: the first, and another group\'s its own')
+    says(again, other)
+    check([wm.standing_lay(r_) for r_ in (first, again, other)] == [again, again, other], 'a second lay handed on: that one, whichever is named')
 
 # ---- 9. what the step lays last
 HEAD = '(kicad_pcb (version 20221018) (generator test) (general (thickness 1.6))\n (layers (0 "F.Cu" signal) (31 "B.Cu" signal))\n'
