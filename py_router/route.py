@@ -1739,13 +1739,12 @@ def _shove_escape_stage(output_file, config, project_from=None,
                       f"{len(gone_s)} of the tracks and {n_v}/{len(gone_v)} "
                       f"of the vias to take out); board unchanged")
                 return []
-            cu = pcb.board_info.copper_layers
             add_tracks_and_vias_to_pcb(
                 tmp, tmp,
                 [dict(start=(s.x1, s.y1), end=(s.x2, s.y2), width=s.w,
                       layer=bd.layers[s.layer], net_id=s.net) for s in new_s],
                 [dict(x=v.x, y=v.y, size=v.size, drill=v.drill,
-                      layers=[cu[0], cu[-1]], net_id=v.net) for v in new_v],
+                      layers=['F.Cu', 'B.Cu'], net_id=v.net) for v in new_v],
                 net_id_to_name=names)
             if before is None:
                 before = _drc(output_file, pcb, rules)
