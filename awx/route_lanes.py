@@ -437,7 +437,8 @@ def lift_walls(ctx, laid, routed, board, names, dest, base_s, base_v):
             far_ = [o for o in pcb_.nets[pad_.net_id].pads if o.component_ref != pad_.component_ref]
             return rb.ball_channel(pcb_, pad_, fixed_, rung_, soft_, far=far_ or None, spare=spare)
         for k, who in more.items():
-            print(f'{k} WALLED IN {"past its view\'s edge" if k in none_moved else "on the route grid alone"} -- asked again as the grid asks it')
+            where_ = "past its view's edge" if k in none_moved else 'on the route grid alone'
+            print(f'{k} WALLED IN {where_} -- asked again as the grid asks it')
             answer(k, who, far_chan)
 
 
