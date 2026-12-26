@@ -9161,7 +9161,8 @@ def _neck_exact_pads(pcb_data, layer):
 
 def _neck_exact_standoffs(pcb_data):
     """What _neck_zone_exact_fits does NOT measure, as bounding boxes
-    ``(layer or None, x0, y0, x1, y1)`` (None = every layer): drill holes no
+    ``(layer or None, x0, y0, x1, y1[, 'bare'])`` (None = every layer; 'bare' =
+    no copper, so no net pair's clearance applies): drill holes no
     copper ring covers (NPTH, slots, plated_drill_exposed / flush_drill_peg pads --
     the hole keep-outs of add_drill_hole_obstacles), keep-out rule areas,
     drawn keep-outs, and filled copper graphics (#1181 interiors). Fixed for
@@ -9178,7 +9179,7 @@ def _neck_exact_standoffs(pcb_data):
         pts = list(pts or ())
         if pts:
             boxes.append((layer, min(p[0] for p in pts), min(p[1] for p in pts),
-                          max(p[0] for p in pts), max(p[1] for p in pts)))
+                          max(p[0] for p in pts), max(p[1] for p in pts), 'bare'))
     for plist in pcb_data.pads_by_net.values():
         for p in plist:
             if (p.drill or 0) <= 0:
@@ -9188,7 +9189,7 @@ def _neck_exact_standoffs(pcb_data):
                 continue
             (ax, ay), (bx, by), r = pad_drill_capsule(p)
             boxes.append((None, min(ax, bx) - r, min(ay, by) - r,
-                          max(ax, bx) + r, max(ay, by) + r))
+                          max(ax, bx) + r, max(ay, by) + r, 'bare'))
     for z in getattr(pcb_data, 'keepout_zones', None) or ():
         _poly_box(None, getattr(z, 'points', None))
     for k in getattr(pcb_data.board_info, 'keepouts', None) or ():
@@ -9253,8 +9254,19 @@ def _neck_zone_exact_fits(seg, pcb_data, net_id: int, config) -> bool:
     def _near(lyr, bx0, by0, bx1, by1):
         return ((lyr is None or lyr == layer) and bx1 >= lo_x and bx0 <= hi_x
                 and by1 >= lo_y and by0 <= hi_y)
+    # A bare hole or a keep-out has no net, so no net pair's clearance reaches
+    # it: within `reach` (the widest pair on the board, 3 mm of high voltage)
+    # a connector's peg 1.1 mm off had every USB pin beside it necked. Its own
+    # reach is what the map stamps it at. Copper graphics keep the pair reach,
+    # and so does a board whose rules say how far copper stands off a hole.
+    bare = reach if getattr(config, 'hole_rules', None) is not None else (
+        hw + 2.0 * config.grid_step + max(
+            config.obstacle_clearance(net_id), NPTH_TO_TRACK_CLEARANCE,
+            resolve_hole_clearance(pcb_data, config)))
     for b in _neck_exact_standoffs(pcb_data):
-        if _near(*b):
+        if _near(*b[:5]) and (len(b) < 6 or (
+                b[3] >= min(x1, x2) - bare and b[1] <= max(x1, x2) + bare
+                and b[4] >= min(y1, y2) - bare and b[2] <= max(y1, y2) + bare)):
             return False
     for z in getattr(config, 'bga_exclusion_zones', None) or ():
         if _near(None, z[0], z[1], z[2], z[3]):

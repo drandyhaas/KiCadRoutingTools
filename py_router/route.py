@@ -3926,6 +3926,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # ...and what the pads' own openings keep other nets off goes with it
     import mask_openings
     mask_openings.set_reach(pcb_data.footprints, pcb_data.board_info)
+    # (the pads' rows an earlier run on this board read were read with that run's choice)
+    pcb_data.__dict__.pop('_foreign_pad_arr_cache', None)
     _mask_had = mask_openings.entered(pcb_data) if final_reconcile else []
     # #1279: the board's `sense:<REF>.<PAD>` groups -- protected, or why not.
     from sense_branch import report as _sense_report
