@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 import ends_kernels
-from held import Held
+from held import Held, trim
 from one_buses import Buses
 from one_leaving import Leaving
 from one_pairs import Pairs
@@ -1307,6 +1307,7 @@ class Search(Parties, Pairs, Buses, Leaving):
 
     def ask(self, k):
         self.tell()
+        trim()
         if k in self.lanes:
             return self.lane(k)
         a = self.others[k]
@@ -1676,6 +1677,7 @@ class Search(Parties, Pairs, Buses, Leaving):
     def alone(self, k):
         """what lane k, or party k on its way to a pad, would pay with nobody there"""
         self.tell()
+        trim()
         if k in self.others:
             a = self.others[k]
             if self.tie_of(k) is not None:

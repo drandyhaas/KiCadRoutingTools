@@ -30,6 +30,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
         sys.path.insert(0, _p)
 import bus_events  # noqa: E402
 import eight_ways  # noqa: E402
+import held  # noqa: E402
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import part_rows as PT  # noqa: E402
@@ -581,11 +582,13 @@ def start_lost(i, rc, log):
 
 
 def _still():
-    """before a copy is made: nothing half written, and what stands left out of the collector's rounds, which would write to all of it in every copy"""
+    """before a copy is made: nothing half written, what stands left out of the collector's rounds, which would write to all of it in every copy, and what was freed given back, which each
+    copy would have as its own the moment it used it again"""
     for f in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
         if f is not None:
             f.flush()
     gc.collect()
+    held.give_back()
     gc.freeze()
 
 
