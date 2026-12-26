@@ -3207,6 +3207,14 @@ class RowArray(QfnArray):
         self.searched, self.together = searched, frozenset(together)
         rails = set() if bus is None else {n for fp in pcb.footprints.values() for n, c_ in
                                            collections.Counter(p.net_id for p in fp.pads if p.net_id).items() if c_ > 1} - set(bus)
+        if bus is not None:
+            # (A PIN WHOSE WAY OUT THE BOARD CARRIES ALREADY -- a lane an earlier bus of the step brought to it, a stub and its via -- asks for nothing, as in a
+            # fan-out of this part alone: rules 'finished_pins'. Read as bare, each such pin of a connector two buses share was given a second way out)
+            from qfn_fanout import pads_with_their_way
+            fp, cu = pcb.footprints[ref], set(pcb.board_info.copper_layers or ())
+            rest = [p for p in fp.pads if p.net_id and p.net_id not in bus and p.pad_type != 'np_thru_hole']
+            on = next((l_ for p in rest for l_ in p.layers if l_ in cu), layers[0])
+            rules = dict(rules, finished_pins={ref: {p.pad_number for p in pads_with_their_way(pcb, fp, rest, on)}})
         geo = getattr(pcb.footprints[ref], 'row_geometry', None)
         if geo is None:
             kw.setdefault('geo', pin_rows(pcb.footprints[ref], other_c))

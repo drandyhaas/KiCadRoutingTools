@@ -1904,7 +1904,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
         rim = (min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb))
         for q in R.pads:
             n = q.net_id
-            if not n or n in lane_nets or n in R.plane_nets or n in rails_(R) or R.ball[q.pad_number] in out[R.ref]:
+            if not n or n in lane_nets or n in R.plane_nets or n in rails_(R) or q.pad_number in R.served or R.ball[q.pad_number] in out[R.ref]:
                 continue
             far = [(math.hypot(p.global_x - q.global_x, p.global_y - q.global_y), r, p) for r, p in by[n] if r != R.ref]
             if not far:
@@ -1936,7 +1936,7 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
             # (one that stands on the lattice of another part is a party there: its via is its own to find)
             theirs = any(inside(t, FL.box_of(R2)) for R2 in every(x) if R2 is not R)
             if t not in taken:              # (one via at a pad, whoever comes)
-                taken[t] = None if theirs else pad_via(x, p, t, [v[1] for v in taken.values() if v is not None])
+                taken[t] = None if theirs else pad_via(x, p, t, [v[1] for v in taken.values() if v is not None], copper, pl)
             end = taken[t]
             # (...or by a via, on along another layer to that one)
             low = {}
@@ -1972,14 +1972,16 @@ def targets(x, S, gaps, boxes, sides, lane_nets=None, refs=None, taken=None):
     return out
 
 
-def pad_via(x, p, t, taken):
-    """([(x, y)] the track from pad p's middle t to the nearest place a via of its net stands clear of the board's pads and vias and of the vias
-    `taken`, that place, where the track turns) or None: none within three vias of it"""
-    via, clr, w = x.rules['via_size'], x.rules['clearance'], max(x.rules['fan_track'], x.rules['track'])
+def pad_via(x, p, t, taken, copper, layer):
+    """([(x, y)] the track on `layer` from pad p's middle t to the nearest place a via of its net stands clear of the copper of the board's other nets on every
+    layer (`copper`: board_copper), of every via and of the vias `taken`, that place, where the track turns) or None: none within three vias of it"""
+    via, clr = x.rules['via_size'], x.rules['clearance']
     vv, grid, reach = RE.via_pitch(via, clr, x.rules), x.rules.get('grid', 0.025), 3 * via
-    pads = [(o, RE.pad_reach(o)) for f in x.pcb.footprints.values() for o in f.pads if o.net_id != p.net_id
+    pads = [o for f in x.pcb.footprints.values() for o in f.pads if o.net_id != p.net_id
             and math.hypot(o.global_x - t[0], o.global_y - t[1]) < reach + via + clr + RE.pad_reach(o)]
     vias = [(v.x, v.y) for v in x.pcb.vias] + list(taken)
+    # (a track of another net on whatever layer, a lane an earlier bus laid among them: the via stood on one)
+    wires = [((s.start_x, s.start_y), (s.end_x, s.end_y), via / 2 + clr + h - 1e-6) for s, h in copper.segs if s.net_id != p.net_id]
     boxes = [FL.box_of(R) for R in every(x)]
     k = int(reach / (2 * grid))
     for d, i, j in sorted((math.hypot(i, j), i, j) for i in range(-k, k + 1) for j in range(-k, k + 1)):
@@ -1987,12 +1989,12 @@ def pad_via(x, p, t, taken):
         if d * 2 * grid > reach or any(math.hypot(q[0] - v[0], q[1] - v[1]) < vv for v in vias) \
                 or any(b[0] <= q[0] <= b[2] and b[1] <= q[1] <= b[3] for b in boxes):
             continue
-        if any(RE.pad_gap(o, q) < via / 2 + clr - 1e-6 for o, _r in pads):
+        if any(RE.pad_gap(o, q) < via / 2 + clr - 1e-6 for o in pads) or any(FL.seg_dist(q, a, b) < bar for a, b, bar in wires) \
+                or any(math.hypot(q[0] - hx, q[1] - hy) < via / 2 - copper.half + need + r for hx, hy, r, need in copper.holes):
             continue
         for v in eight_ways.turn_of(t, q):
-            line = stepped([t, v, q])
-            if all(p.layers[0] not in o.layers and not o.drill or all(RE.pad_gap(o, u) >= w / 2 + clr - 1e-6 for u in line) for o, _r in pads):
-                return line, q, v
+            if copper.clear(t, v, p.net_id, layer) and copper.clear(v, q, p.net_id, layer):
+                return stepped([t, v, q]), q, v
     return None
 
 

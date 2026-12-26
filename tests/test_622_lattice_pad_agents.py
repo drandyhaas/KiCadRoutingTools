@@ -38,6 +38,8 @@ AS PARTIES OF THE SEARCH, no lane about (awx/one_sides.py: pads_of, told, held; 
 16. (pad_agents._Copper) a straight track keeps off a hole with no copper, on every layer, as far as the board's own rule asks, or the fab's floor where it has none: a
     connector's locating peg, and a slot by its true shape.
 19. (one_sides.agents_of) the balls a lay before this one found shut in by its lanes, and no others, go out on their own layer no more: each has a via of its own.
+20. (lattice_array.RowArray, one_sides.targets, pad_via) a connector's pin whose net the board joins already -- the lane of a bus laid before on the same connector --
+    asks for nothing; and the via a net brings to its pad close by keeps off every other net's track, on every layer.
 """
 import contextlib
 import copy
@@ -518,6 +520,33 @@ if not near_:
     raise SystemExit('BROKEN TEST: no place of the array\'s stands near the via at the pad')
 check('12. a ball that goes down by a via of its own on the way to its pad keeps it a via\'s pitch from the one at that pad: two holes of one net',
       kept_ and all(any_ and v >= far_ - 1e-6 for any_, v in kept_), (kept_, near_, far_))
+
+# ---- 20: the pin's net joined already, by a track from its pad to the one close by, as the bus before this one leaves it
+from kicad_parser import Segment  # noqa: E402
+pin_, hop_ = next(p for p in pcb.footprints['J1'].pads if p.net_name == 'HOPJ'), pcb.footprints['H3'].pads[0]
+at_, got_ = (hop_.global_x, hop_.global_y), []
+for laid_ in ([], [Segment(pin_.global_x, pin_.global_y, *at_, 0.1, 'F.Cu', pin_.net_id)]):
+    pcb.segments += laid_
+    y = copy.copy(x)
+    y.Bs = [array('J1', searched=True)]
+    y.Rs = [y.A, *y.Bs]
+    S_ = {q.ref: SI.read_array(q, LAYERS) for q in y.Rs}
+    goals_ = SI.targets(y, S_, {'J1': gap}, rim, [(S_[r.ref], bars, *map(np.asarray, lines[r.ref])) for r in y.Rs])['J1']
+    b_ = y.Bs[0].ball[pin_.pad_number]
+    got_.append((pin_.pad_number in y.Bs[0].served, b_ in y.Bs[0].sup, b_ in goals_))
+    del pcb.segments[len(pcb.segments) - len(laid_):]
+check('20. a pin whose net a track of the board joins already asks for no via and no way out; without that track it has both to find',
+      got_ == [(False, True, True), (True, False, False)], got_)
+# (...and the via at a pad close by stands clear of another net's track, on whatever layer that runs)
+wall_ = Segment(at_[0] - 2, at_[1] + 0.1, at_[0] + 2, at_[1] + 0.1, 0.1, 'B.Cu', nid['WALL'])
+vias_ = []
+for laid_ in ([], [wall_]):
+    pcb.segments += laid_
+    vias_.append(SI.pad_via(x, hop_, at_, [], SI.board_copper(x, S, [at_], 0.1), 'F.Cu'))
+    del pcb.segments[len(pcb.segments) - len(laid_):]
+need_ = RULES['via_size'] / 2 + RULES['clearance'] + 0.05
+check('20. ...the via a net brings to its pad stands in that pad, and beside it where another net\'s track runs beneath, clear of that',
+      math.dist(vias_[0][1], at_) < 1e-6 and vias_[1] and need_ - 1e-6 <= at_[1] + 0.1 - vias_[1][1][1] < need_ + 0.1, [v and v[1] for v in vias_])
 
 # ---- 13: the pulls' rail pads: two parts given a second pad on a lane's net, one beneath the array, one far off
 far_gnd = next(r for r, fp in pcb.footprints.items() if r.startswith('TP') and fp.pads[0].net_name == 'GND')
