@@ -192,6 +192,7 @@ import types
 import numpy as np
 
 import env_knobs
+from progress_stages import loops, tick, ticking, upto
 
 SQ2 = math.sqrt(2.0)
 INF = float('inf')
@@ -638,10 +639,6 @@ def net_pieces(pcb, nid, layers, tracks, vias):
     return list(out.values())
 
 
-class Cancelled(Exception):
-    """the run was cancelled while its nets were planned"""
-
-
 def _ground_of(config, size, drill):
     """the size a via of `size` takes ground as: its own, or wider where a hole_clearance rule of the board holds its hole
     farther from another net's copper than its ring and the clearance do"""
@@ -653,13 +650,12 @@ def _ground_of(config, size, drill):
 
 def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None, dbg=None, soft=None,
                 start_reach=None, whole=None, exits=0.0, taps=None, cut=None, tap_pads=(),
-                joins=(), verdict=False, small=None, progress=None, cancel_check=None):
+                joins=(), verdict=False, small=None, progress=None):
     """Whole routes for the nets `net_ids` of `pcb`, found together (the module's text), on the base obstacle map
     `base` (built without those nets), at the run's sizes, layers, layer costs and via cost (`config`).
 
     `small`: (a via's size, the base map made with it) for what has no way with the run's own, or None. `progress`: the
-    run's progress_callback, told which route is found. `cancel_check`: asked before each search, Cancelled raised where
-    it says so.
+    run's progress_callback, told which route is found; a cancelled run ends there.
 
     -> (routes {net id: [(way [(gx, gy, layer index), ...], the points of the net's copper the way begins at and
     arrives at), ...]} -- a net's legs, on the router's grid, a change of layer two points at one place --, report: nets,
@@ -671,7 +667,6 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     plan_search is the same search, and is used where the crate has it)."""
     from routing_config import REFERENCE_GRID_STEP
     from check_drc import copper_keepout_gate, point_to_pad_distance
-    from progress_stages import loops
     t0 = time.time()
     paint = functools.partial(_paint, holes=getattr(config, 'hole_rules', None))
     log = log or (lambda *_a: None)
@@ -1747,6 +1742,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         cheaper of the two, the run's where it fits, the floor's at SMALL vias more, each at the price of the routes in ITS
         reach"""
         wi0, wj0, wi1, wj1 = win
+        tick()
         if fast is not None:
             near_, theirs, _disc, r_ = tight[wide[nid]] if nid in wide else (None,) * 4
             return fast(OWN_A, VOWN_A, USE_A, VUSE_A, HIST_A, VHIST_A, INZ_A, LC_TAP if nid in tapn else LC, W, nid, h, cmin, via_mm * cmin,
@@ -2011,12 +2007,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         return [leg for leg in _legs(s['path']) if not cells & set(leg) and not at & own_vias(leg)]
 
     # (the rounds and the placings are so many counted loops, one after the other: the bar rises through them all)
-    report = loops(progress) or (lambda *_a: None)
-
-    def tell(*a):
-        if cancel_check is not None and cancel_check():
-            raise Cancelled
-        report(*a)
+    progress = loops(progress)
+    tell = progress or (lambda i, n, _what: tick(i, n))
 
     def negotiate(first, floor=None):
         """the rounds: the routes `first` found, then each route on shared ground found again, a round at a time.
@@ -2248,7 +2240,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         found again on ground no other route holds, and taken where the whole costs less"""
         moved = []
         for of_width in (False, True):
-            for s in starts:
+            for s in ticking(starts):
                 if not s['path'] or not s['full'] or (s['nid'] in wide) != of_width or shared(s):
                     continue
                 stamp(s, -1)
@@ -2406,8 +2398,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         def near_(b1, b2):
             return b1 is not None and b2 is not None and b2[0] - b1[2] < reach_ and b1[0] - b2[2] < reach_ \
                 and b2[1] - b1[3] < reach_ and b1[1] - b2[3] < reach_
-        for s, path in sorted(held, key=lambda t: (-rank_of(t[0]), yields(t[0]), id(t[0]) in rank, rank.get(id(t[0]), 0), len(t[1]),
-                                                   t[0]['nid'])):
+        for s, path in ticking(sorted(held, key=lambda t: (-rank_of(t[0]), yields(t[0]), id(t[0]) in rank, rank.get(id(t[0]), 0),
+                                                           len(t[1]), t[0]['nid']))):
             s['path'] = path
             stamp(s, +1)
             if len(s['tparts']) > 1 and shared(s, False):
@@ -2507,6 +2499,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         rep['rounds'] = 1
         rep['seconds'] = round(time.time() - t0, 1)
         return {}, rep
+    upto(progress, 0.7, within=True)
     if fast is not None and not soft and rounds > 1:
         # (a tree gives way to every other route: it is not in the rounds, and waits for its turn from the start)
         trees = [s for s in starts if yields(s)]
@@ -2519,13 +2512,17 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     s['room'] = room_of(s, s['first'])
                     hold_room(s['room'], +1)
         negotiate(sorted((s for s in starts if not yields(s)), key=lambda s: (-rank_of(s), s['nid'] not in wide)))
+        upto(progress, 0.85, within=True)
         place(trees)
         if ROOM_A is not None:
+            tell(0, 0, 'Planning the nets together: room for the supplies...')
             make_room()
     else:
         negotiate(sorted(starts, key=lambda s: -rank_of(s)))
     # THE PADS THE ROUTES CUT OFF THEIR POUR (`cut`, the text at the taps): the routes as they stand judged, a pass
     # at a time.
+    upto(progress, 0.92, within=True)
+    tell(0, 0, 'Planning the nets together: which pads the routes cut off...')
     own_way = []
     rep['taps'].update(passes=[], late=[])
     for lap in range(CUT_PASSES + 1 if cut is not None and tap_pieces else 0):
@@ -2646,6 +2643,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                    nets=[dict(nid=s['nid'], name=s['name'], path=list(s['path'] or ()), full=s['full'],
                               shared=shared(s) if s['path'] else [], src=list(s['src']),
                               tparts=[sorted(t) for t, _x in s['tparts']]) for s in starts])
+    tell(0, 0, 'Planning the nets together: which routes are kept...')
     routes = keep(rep, log)
     rep['small'].update(small_at)
     rep.update(planned=len(routes) - len(rep['part']), seconds=round(time.time() - t0, 1))
@@ -3184,10 +3182,13 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     """A ROUTE RUN'S PLAN: whole routes for its nets `net_ids` [(name, id)], left on
     `config._planned_routes` for the run's loop to take (the module's text). Made on a base obstacle map of its own,
     built as the run's is and holding every net but those planned: call it once the run's rules stand (its
-    clearances, its guarded pours). A run cancelled meanwhile (`cancel_check`) has no plan."""
+    clearances, its guarded pours). A run cancelled meanwhile (`cancel_check`) ends there."""
     if not env_knobs.PLAN_TOGETHER or not net_ids:
         return
     t0 = time.time()
+    progress = loops(progress, cancel_check)
+    if progress:
+        progress(0, 0, 'Planning the nets together: the free room...')
     ncl = net_clearances if net_clearances is not None else (config.net_clearances or {})
     ids = plannable_ids(pcb_data, config, [nid for _name, nid in net_ids], ncl)
     from kicad_parser import plane_net_ids
@@ -3217,16 +3218,13 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
     base = plan_base(pcb_data, config, ids + sorted(taps), ncl)
     small, small_ = plan_small(pcb_data, config, ids + sorted(taps), ncl) if not env_knobs.PLAN_ONLY else (None, None)
     found = {} if env_knobs.PLAN_ONLY else None
-    try:
-        routes, rep = plan_routes(pcb_data, config, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS, dbg=found,
-                                  log=print if config.verbose else None, taps=taps,
-                                  cut=cut_judge(pcb_data, config, taps) if taps else None,
-                                  tap_pads=_named_pads() if taps else (),
-                                  joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured),
-                                  small=small, progress=progress, cancel_check=cancel_check,
-                                  verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
-    except Cancelled:
-        return
+    routes, rep = plan_routes(pcb_data, config, ids, base, rounds=env_knobs.PLAN_ROUNDS or ROUNDS, dbg=found,
+                              log=print if config.verbose else None, taps=taps,
+                              cut=cut_judge(pcb_data, config, taps) if taps else None,
+                              tap_pads=_named_pads() if taps else (),
+                              joins=short_joins(pcb_data, config, {nid for _n, nid in net_ids} - set(ids) - poured),
+                              small=small, progress=progress,
+                              verdict=bool(env_knobs.PLAN_ONLY and env_knobs.PLAN_BOXED_ONLY))
     small = (*small_, rep['small']) if small_ else None
     joints = _idle_joints(pcb_data, config, small)
     config._planned_taps = tap_results(config, rep.pop('tap_routes', []), small, joints)
@@ -3253,6 +3251,8 @@ def plan_run(pcb_data, config, net_ids, net_clearances=None, tap_ids=(), progres
         with open(env_knobs.PLAN_ONLY, 'w', encoding='utf-8') as f:
             json.dump(out, f)
         raise SystemExit(0)
+    if progress:
+        progress(0, 0, 'Planning the nets together: drawing the routes...')
     config._planned_routes = route_results(config, routes, small, joints)
     if small and any(small[2].values()):
         from dataclasses import replace

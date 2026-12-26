@@ -54,6 +54,8 @@ import heapq
 import math
 from dataclasses import replace
 
+from progress_stages import ticking
+
 RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
 NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
                     # clearance to the bit; asked for a hair more, every such track was drawn a whole rung narrower)
@@ -416,7 +418,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
     pours = (PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)), web=web)
              if pours else None)
     pairs, held, before = [], 0, list(board.segments)
-    for nid in sorted(net_ids, key=lambda n: board.nets[n].name):
+    for nid in ticking(sorted(net_ids, key=lambda n: board.nets[n].name)):
         own = sorted((s for s in board.segments if s.net_id == nid and not getattr(s, 'graphic', False)),
                      key=lambda s: (s.layer, *sorted((_node(s.start_x, s.start_y), _node(s.end_x, s.end_y))), s.width))
         one = _items(own)
@@ -470,7 +472,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
 
         drawn = {}                      # id(track) -> [[piece, its width before]]
         with fixed_copper(board):
-            for s in thin:
+            for s in ticking(thin):
                 ln, want = _length(s), config.get_net_track_width(nid, s.layer)
                 ends = [caps.get((s.layer, _node(*e)), ()) for e in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
 
@@ -502,7 +504,7 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
             if not _one_width(drawn, items, at_width):
                 break
         swap, seen = {}, set()
-        for s in thin:
+        for s in ticking(thin):
             got = [p for p, _w0 in drawn.get(id(s), ())]
             if id(s) in seen or not any(p.width > s.width + 1e-9 for p in got):
                 continue

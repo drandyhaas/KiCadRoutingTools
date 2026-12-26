@@ -16,6 +16,7 @@ from routing_utils import pos_key, POSITION_DECIMALS
 import eight_ways
 from geometry_utils import off_eight_directions, point_to_segment_distance, segments_intersect, via_on_layer
 from mask_openings import pad_asks, pad_rows
+from progress_stages import ticking
 from via_span import HELD_OUTSIDE_SPAN
 
 # Read once at import: both are checked inside per-segment cleanup loops (hot).
@@ -3767,7 +3768,7 @@ def collapse_strict_redundant(results, pcb_data: PCBData, scope_net_ids=None,
     dropped_via_ids = set()
     originals: List[Segment] = []
     nets_touched = 0
-    for net_id in sorted(segs_by_net):
+    for net_id in ticking(sorted(segs_by_net)):
         if net_id == 0 or net_id in zoned:
             continue
         pads = pcb_data.pads_by_net.get(net_id, [])
@@ -3909,7 +3910,7 @@ def split_kicad_dangling_hosts(pcb_data: PCBData, scope_net_ids=None,
     repl = {}                      # id(host) -> the pieces replacing it
     nets_split = 0
     left = 0
-    for net_id in sorted(segs_by_net):
+    for net_id in ticking(sorted(segs_by_net)):
         net = segs_by_net[net_id]
         if len(net) < 2:
             continue
@@ -4444,7 +4445,7 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
     originals_to_strip: List[Segment] = []
     replacements: List[Segment] = []
     _CELL = 1.0
-    for net_id, all_net_segs in segs_by_net.items():
+    for net_id, all_net_segs in ticking(segs_by_net.items()):
         # Graphics copper (#337) is immutable but CONDUCTS: it participates in
         # the degree map, the tee-anchor scan and the connectivity gate; only
         # non-graphic segments are trim candidates. Under keep_input_copper,
@@ -4563,7 +4564,7 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
         return max(config.clearance, nc.get(nid, config.clearance))
     _area = getattr(config, 'area_clearance', None)
     necked = 0
-    for r in results:
+    for r in ticking(results):
         for seg in r.get('new_segments', []):
             default_w = config.get_track_width(seg.layer)
             if seg.width <= default_w + 1e-9:
@@ -4793,8 +4794,8 @@ def _prune_net_cycles(net_id: int, net_segs: List[Segment], net_vias, net_pads,
     cur = list(net_segs)
     cur_supported = supported_vias(cur)
     safe_removed = []
-    for s in sorted(removed, key=lambda s: (not grazes(s),
-                    -math.hypot(s.end_x - s.start_x, s.end_y - s.start_y))):
+    for s in ticking(sorted(removed, key=lambda s: (not grazes(s),
+                            -math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)))):
         if protected_ids and id(s) in protected_ids:
             continue  # read-only input copper: a loop through it stays closed
         trial = [x for x in cur if x is not s]
@@ -4881,7 +4882,7 @@ def prune_redundant_cycles(results, pcb_data: PCBData, scope_net_ids=None,
     vias_by_net = defaultdict(list)
     for v in pcb_data.vias:
         vias_by_net[v.net_id].append(v)
-    for net_id, net_segs in segs_by_net.items():
+    for net_id, net_segs in ticking(segs_by_net.items()):
         if net_id in zoned_nets:  # planes / pours are meshes, not trees
             continue
         net_pads = pcb_data.pads_by_net.get(net_id, [])
@@ -5370,7 +5371,7 @@ def weld_redundant_grazing_detours(results, pcb_data: PCBData, scope_net_ids=Non
     original_to_remove = []
     removed_routed_ids = set()
 
-    for net_id, net_segs in segs_by_net.items():
+    for net_id, net_segs in ticking(segs_by_net.items()):
         net_vias = vias_by_net.get(net_id, [])
         net_pads = pcb_data.pads_by_net.get(net_id, [])
         via_pts = {kk(v.x, v.y) for v in net_vias}
@@ -5799,7 +5800,7 @@ def prune_grazing_segments(results, pcb_data: PCBData, scope_net_ids=None,
     removed_routed_ids = set()
     original_to_remove = []
     nets_pruned = 0
-    for net_id, net_segs in segs_by_net.items():
+    for net_id, net_segs in ticking(segs_by_net.items()):
         grazing = [s for s in net_segs
                    if (not keep_input_copper or id(s) in routed_seg_ids)
                    and not _locked(s)   # #1261
@@ -6135,7 +6136,7 @@ def prune_pour_redundant_tracks(pcb_data: PCBData, scope_net_ids=None,
 
     removed: List[Segment] = []
     nets_pruned = 0
-    for net_id, net_segs in sorted(segs_by_net.items()):
+    for net_id, net_segs in ticking(sorted(segs_by_net.items())):
         zones = zones_by_net[net_id]
         net_pads = pcb_data.pads_by_net.get(net_id, [])
         net_vias = vias_by_net.get(net_id, [])
@@ -6567,7 +6568,7 @@ def nudge_grazing_octolinear(results, pcb_data: PCBData, scope_net_ids=None,
     # prune, it removes no structural edge. So zoned (plane) nets are NOT skipped;
     # their grazing taps (e.g. a GND tap pinched against a connector pad) get
     # re-bent too. The connectivity check is run WITH the net's pour.
-    for net_id, net_segs in segs_by_net.items():
+    for net_id, net_segs in ticking(segs_by_net.items()):
         grazing = [s for s in net_segs
                    if (not keep_input_copper or id(s) in routed_seg_result)
                    and not _locked(s)   # #1261
@@ -7232,7 +7233,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
         pcb_data._foreign_seg_arr_cache = None
     pcb_data._foreign_seg_arr_trust = True
     try:
-        for net_id in sorted(segs_by_net.keys()):
+        for net_id in ticking(sorted(segs_by_net.keys())):
             # a cache pinned to the last net serves no other (see the splice)
             pcb_data._foreign_seg_arr_pin = None
             if net_id in skip_net_ids:
@@ -7303,7 +7304,7 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
 
                 anchors = [v for v in gadj if not interior(v)]
                 used = set()
-                for start_key in anchors:
+                for start_key in ticking(anchors):
                     for seg0 in list(gadj[start_key]):
                         if id(seg0) in used:
                             continue
@@ -7844,7 +7845,7 @@ def merge_collinear_segments(results, pcb_data: PCBData, scope_net_ids=None,
     stats = {'nets': 0, 'nets_skipped_large': 0, 'chains': 0, 'joints': 0,
              'segs_removed': 0, 'segs_added': 0}
 
-    for net_id in sorted(segs_by_net.keys()):
+    for net_id in ticking(sorted(segs_by_net.keys())):
         net_segs = segs_by_net[net_id]
         if len(net_segs) < 2:
             continue
@@ -8500,7 +8501,7 @@ def nudge_grazing_microshift(results, pcb_data: PCBData, scope_net_ids=None,
 
     MAX_ROUNDS = 3   # a fixed worst offender can expose the second-worst
 
-    for net_id, net_segs in segs_by_net.items():
+    for net_id, net_segs in ticking(segs_by_net.items()):
         net_pads = pcb_data.pads_by_net.get(net_id, [])
         net_vias = vias_by_net.get(net_id, [])
         net_zones = zones_by_net.get(net_id, [])

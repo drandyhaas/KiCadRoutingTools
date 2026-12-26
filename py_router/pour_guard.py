@@ -65,6 +65,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 import numpy as np
 
 from kicad_parser import pour_zones
+from progress_stages import tick
 
 
 def _zone_net_name(pcb_data, zone) -> Optional[str]:
@@ -1119,6 +1120,7 @@ class PourSplitCheck:
         pour narrower than that."""
         import time
         import plane_fill_model
+        tick()
         t0 = time.time()
         try:
             pts = ([(s.start_x, s.start_y) for s in removed + added]

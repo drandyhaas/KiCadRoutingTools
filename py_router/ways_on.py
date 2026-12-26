@@ -41,6 +41,7 @@ from grid_router import GridObstacleMap, GridRouter
 from kicad_parser import Segment, Via, is_immutable_copper, pad_is_plated_through
 from mask_openings import lifted
 from obstacle_cache import _cache_cells_and_vias, add_net_obstacles_from_cache, precompute_net_obstacles, remove_net_obstacles_from_cache
+from progress_stages import tick
 from routing_config import GridCoord
 
 REACH = 2.0         # (mm: a net is asked about the copper this near one of its pads or ends; a way that comes this far out of a pocket is one)
@@ -154,6 +155,7 @@ class _Ground:
         """a path between the two lists of cells on that map; None where the room of either ends without one; () where neither does within FAR cells"""
         for most in (LOOK, FAR):
             for a, b in ((sources, targets), (targets, sources)):
+                tick()
                 path, seen, _blocked = router.route_with_frontier(on, a, b, most)
                 if path is not None or seen < most:
                     return path and [tuple(c) for c in path]
@@ -222,6 +224,7 @@ class _Ground:
             # (the smallest room ends soonest: each group is asked with a small budget before one is with the whole)
             for most, me in ((most, g) for most in (LOOK, FAR, ROOM) for g in groups):
                 rest = [p for g in groups if g is not me for p in g]
+                tick()
                 path, seen, closed = router.route_with_frontier(on, ends(me), ends(rest), most)
                 if path is not None:
                     met = next(g for g in groups if g is not me and any(tuple(c) in p.cells for c in (path[0], path[-1]) for p in g))

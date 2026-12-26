@@ -92,6 +92,7 @@ from memory_debug import (
 from single_ended_loop import route_single_ended_nets
 from reroute_loop import run_reroute_loop
 from phase3_routing import run_phase3_tap_routing
+from progress_stages import a_run, upto
 from net_ordering import order_nets_mps, order_nets_inside_out, order_pin_joins_last
 from routing_common import (
     setup_bga_exclusion_zones, resolve_net_ids, filter_already_routed,
@@ -3347,6 +3348,7 @@ def _drop_widening_rip_candidates(config, pcb_data, routed_ids, candidates,
     return [n for n in candidates if n not in wide]
 
 
+@a_run
 def batch_route(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #530: cap every auto-read net class at this clearance (the
@@ -5311,6 +5313,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 print(f"  Preserving routed width {_w_in}mm of force-rerouted "
                       f"net {_rn} (this run would re-route it at {_w_now}mm; "
                       f"pass --power-nets/--power-nets-widths to override)")
+    upto(progress_callback, 0.55)
     if progress_callback:
         progress_callback(0, 0, "Building base obstacle map...")
     print("Building base obstacle map...")
@@ -5549,6 +5552,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         _boxed_pt = getattr(config, '_plan_boxed', None) or ()
         if _boxed_pt:
             from net_rescue import route_boxed_first
+            upto(progress_callback, 0.60)
+            if progress_callback:
+                progress_callback(0, 0, "Asking a finer grid for the nets the plan has no way for...")
             config._planned_routes = {**(getattr(config, '_planned_routes', None) or {}), **route_boxed_first(
                 pcb_data, config, list(_boxed_pt), net_clearances=net_clearances,
                 keep=getattr(config, '_planned_routes', None) or {}, scope=all_net_ids_to_route)}
@@ -5591,6 +5597,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # outside the span
     from via_span import obstacle_board as _obstacle_board1842
     _obs_pcb = _obstacle_board1842(pcb_data, config)
+    upto(progress_callback, 0.62)
     base_obstacles = build_base_obstacle_map(
         _obs_pcb, config, base_map_exclusions,
         net_clearances=net_clearances,
@@ -5918,6 +5925,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     _clk.mark("congestion fields, rippable-net registration")
     _clk.total()
     # Route single-ended nets
+    upto(progress_callback, 0.77, 1)
     se_successful, se_failed, se_time, se_iterations, route_index, user_quit = route_single_ended_nets(
         state, single_ended_nets,
         route_index_start=route_index,
@@ -5936,6 +5944,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         print("Checkpoint stop: skipping reroute/length-match/Phase 3/rescue/"
               "cleanup/reconciliation; writing the board as-is")
 
+    upto(progress_callback, 0.80)
     # Run reroute loop for nets that were ripped during diff pair or single-ended routing
     rq_successful, rq_failed, rq_time, rq_iterations, route_index = (0, 0, 0.0, 0, route_index) if _ckpt_stop else run_reroute_loop(
         state, route_index_start=route_index,
@@ -5980,6 +5989,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # Phase 3: Complete multi-point routing (tap connections)
     # This happens AFTER length matching so tap routes connect to meandered main routes
     num_multipoint_nets = len(state.pending_multipoint_nets) if state.pending_multipoint_nets else 0
+    upto(progress_callback, 0.82, 1)
 
     # Create phase 3 progress callback
     def phase3_progress_callback(current, total, net_name):
@@ -6146,6 +6156,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # restored copper colliding with newly routed copper); honest 'unrecovered'
     # when nothing safe can be re-instated. Engine-side, so the GUI inherits.
     from diff_pair_custody import run_casualty_reconcile
+    upto(progress_callback, 0.86)
     casualty_summary = None if _ckpt_stop else run_casualty_reconcile(
         state, progress_callback=progress_callback, cancel_check=cancel_check,
         input_ids=original_segment_ids | original_via_ids,
@@ -6396,9 +6407,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             if _r_pe is None or not _pe_connected(_rid):
                 _victim_retry_names.append(_rname)
 
-    # Final progress update
+    upto(progress_callback, 0.92)
     if progress_callback:
-        progress_callback(total_routes, total_routes, "Routing complete")
+        progress_callback(0, 0, "Checking what the routes connect...")
 
     # Build summary data
     import json
@@ -8839,6 +8850,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     _pending_links1339 = None
     _landed_nets1339: list = []
     _zone_complete9 = set()
+    upto(progress_callback, 0.955)
     # PLANE FINALIZE (#562): the pours-first chain's repair step, absorbed.
     # Measured (3-board arch chains): the standalone repair step's entire
     # remaining value is plane-net completion its TAP machinery + the
@@ -8932,6 +8944,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             and (output_file or return_results)
             and not _plane_finalize_active()
             and os.environ.get('KICAD_PLANE_FINALIZE', '1') == '1'):
+        if progress_callback:
+            progress_callback(0, 0, "Plane finalize: what each pour reaches...")
         try:
             _finalize_depth(+1)
             # #1063: the finalize's in-process plane cleanups skip the strict
@@ -9842,6 +9856,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 print(f"  [scope-dbg] fm entry: {_m['net_name']} "
                       f"oracle={_m.get('oracle_only', False)} "
                       f"pads={len(_m.get('failed_pads', []))}")
+        upto(progress_callback, 0.975)
         print(f"\nFinal reconciliation: retrying {len(_rec_names)} "
               f"incomplete/custody net(s) against the finished board: "
               f"{', '.join(_rec_names)}")
@@ -10457,6 +10472,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _grades, str, zone_net_ids=_laps[-1].pours)) == 'accept'
 
         _lap, _vp_rec, _lap_keys = _laps[-1], None, []
+        if progress_callback:
+            progress_callback(0, 0, "Final reconcile: which of the boards to keep...")
         try:
             from reconcile_laps import hand_on_best
             _lap, _vp_rec, _lap_keys = hand_on_best(
@@ -10652,7 +10669,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     _finished1525 = set()
     _rail_widths = _clean_angles = None
     _branch_memo = {}
+    upto(progress_callback, 0.995)
+
+    def _finishing(what):
+        if progress_callback:
+            progress_callback(0, 0, f"Finishing: {what}...")
     if final_reconcile and not skip_routing and not _ckpt_stop and quick < 2:
+        _finishing("tracks another way of the net has made superfluous")
         # #1217: split the tracks KiCad-dangling joints land on FIRST, so the
         # collapse grades each piece: a host's stretch past its joint can be
         # superseded copper that no whole-segment removal could take.
@@ -10671,6 +10694,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         # The tracks a poured net's own pour has made redundant on the
         # finished board (the collapse skips zoned nets). Before the sweeps:
         # a removal can free a via.
+        _finishing("tracks a pour has made superfluous")
         _late_pour_redundant_prune(
             pcb_data, output_file, return_results, locals().get('results_data'),
             _gui_write_model, _input_sig1069,
@@ -10685,6 +10709,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 _fin_sigs.get('before_reaudit'), _fin_sigs.get('at_end'),
                 _custody_nets9),
             channel_margin=config.clearance + config.track_width / 2.0)
+        _finishing("dead ends, stray vias, odd angles")
         # #1525: the dead ends of the nets the in-run cleanup kept as
         # unfinished (#473) and a later pass finished. After the collapse
         # (as the in-run sweep runs after it), before the via sweep, which
@@ -10738,6 +10763,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             {pcb_data.nets[_n].name for _n in sweep_scope_ids
              if _n in pcb_data.nets},
             config)
+        _finishing("the room the power tracks have")
         # The power tracks with room to be wider: said here, drawn by the
         # finishing step (--rails-only) once nothing is left to route.
         _rails = {pcb_data.nets[_n].name: max(float(_w), config.track_width)
@@ -10753,6 +10779,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                                 'room_mm': round(_rail_widths['under_mm_before']
                                                  - _rail_widths['under_mm'], 2)}
 
+    _finishing("a last look at the board")
     if quick < 2:
         _late_orphan_sweep659(
             pcb_data, output_file, return_results,

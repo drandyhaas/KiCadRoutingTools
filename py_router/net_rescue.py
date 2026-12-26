@@ -67,6 +67,7 @@ from geometry_utils import UnionFind
 from routing_state import record_net_event
 from terminal_colors import RED, GREEN, YELLOW, RESET
 from keep_away import stamp_keep_away   # #1146
+from progress_stages import tick, ticking
 
 
 # ---------------------------------------------------------------------------
@@ -1249,7 +1250,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     else:
         rungs = _rescue_rungs(config, fine_grid, pcb_data, net_id, keep_width=fit_gap)
     searched = None     # the last rung whose search ran and kept nothing
-    for cfg in rungs:
+    for cfg in ticking(rungs):
         if searched is not None and _repeats_search(searched, cfg, window, net_id):
             continue    # (it would search the same graph to the same answer)
         # Rung 0 keeps the run's exact clearance semantics (incl. per-netclass
@@ -1371,6 +1372,7 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
         except Exception:                                      # noqa: BLE001
             blocked_rows = None
         # (island_first: only the path is read from a rung's search)
+        tick()
         result = route_net_with_obstacles(window, net_id, replace(cfg, island_first=True),
                                           obstacles, bounds=bounds,
                                           sources_override=src_over,
@@ -2089,7 +2091,7 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
     def _turn(ask):
         """one turn over `ask` on the board as it stands -> (got {net: edges}, open [nets left open]); the board as it was after"""
         got = {}
-        for net_id in ask:
+        for net_id in ticking(ask):
             e = _join(net_id, run_grid=True) or _join(net_id) if net_id in pcb_data.nets else None
             if e:
                 got[net_id] = e
@@ -2122,7 +2124,7 @@ def route_boxed_first(pcb_data, config, net_ids, net_clearances=None, keep=None,
             nets = sorted(nid for nid, ps in pcb_data.pads_by_net.items()
                           if nid and nid not in mine and (scope is None or nid in scope)
                           and len(ps) > 1 and any(_near(p) for p in ps))
-            for nid in nets:
+            for nid in ticking(nets):
                 num, cp, cpads = _net_component_info(pcb_data, nid)
                 if num <= 1:
                     continue

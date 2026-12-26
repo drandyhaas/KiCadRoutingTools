@@ -43,6 +43,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import kicad_locate
 from kicad_quiet import QUIET_WX_SOURCE
+from progress_stages import doing, run_child
 from swig_compat import patch_swig_iterators as _patch_swig_iterators, pcbnew_env
 
 # #795: repin_netcodes_from_file() walks board.GetTracks() in the pcbnew
@@ -637,9 +638,10 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
         filled = os.path.join(tmpdir, stem + '_filled.kicad_pcb')
         # 3rd arg: py_router dir, so the script can import kicad_exact_fill
         # for the net re-pin (LoadBoard flips netcodes over stale fills).
-        r = subprocess.run([kpy, script, staged, filled,
-                            os.path.dirname(os.path.abspath(__file__))],
-                           capture_output=True, text=True, timeout=timeout, env=pcbnew_env())
+        doing('KiCad fills the pours')
+        r = run_child([kpy, script, staged, filled,
+                       os.path.dirname(os.path.abspath(__file__))],
+                      timeout=timeout, env=pcbnew_env())
         if 'REFILL_OK' not in (r.stdout or '') or not os.path.isfile(filled):
             _why = (r.stderr or '').strip()[-200:]
             if verbose:
@@ -651,6 +653,7 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
             return None, RefillStatus('refill_failed',
                                       f'rc={r.returncode} {_why}'.strip(),
                                       time.monotonic() - _t0)
+        doing("reading KiCad's fill")
         with open(filled, 'r', encoding='utf-8') as f:
             text = f.read()
     except subprocess.TimeoutExpired:
@@ -737,9 +740,9 @@ def write_filled_board(board_file: str, dst_file: str,
         with open(script, 'w') as f:
             f.write(_REFILL_SCRIPT)
         filled = os.path.join(tmpdir, stem + '_filled.kicad_pcb')
-        r = subprocess.run([kpy, script, staged, filled,
-                            os.path.dirname(os.path.abspath(__file__))],
-                           capture_output=True, text=True, timeout=timeout, env=pcbnew_env())
+        r = run_child([kpy, script, staged, filled,
+                       os.path.dirname(os.path.abspath(__file__))],
+                      timeout=timeout, env=pcbnew_env())
         if 'REFILL_OK' not in (r.stdout or '') or not os.path.isfile(filled):
             _why = (r.stderr or '').strip()[-200:]
             if verbose:

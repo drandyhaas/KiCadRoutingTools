@@ -41,6 +41,7 @@ from area_clearance import (has_track_minimum as _area_has_track_minimum,
 import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'rust_router')))
+from progress_stages import tick
 import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY before grid_router loads
 
 try:
@@ -3036,6 +3037,7 @@ def _probe_route_with_frontier_once(
     second_total_iters = 0
 
     # Probe forward direction
+    tick()
     path, iterations, blocked_cells = router.route_with_frontier(
         obstacles, forward_sources, forward_targets, probe_iterations, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
         collinear_vias=env_knobs.COLLINEAR_VIAS)
@@ -3063,6 +3065,7 @@ def _probe_route_with_frontier_once(
         return path, total_iterations, forward_blocked, backward_blocked, reversed_path, fwd_iters, bwd_iters
 
     # Probe backward direction
+    tick()
     path, iterations, blocked_cells = router.route_with_frontier(
         obstacles, forward_targets, forward_sources, probe_iterations, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
         collinear_vias=env_knobs.COLLINEAR_VIAS)
@@ -3112,6 +3115,7 @@ def _probe_route_with_frontier_once(
     _dyn_base, _dyn_kw = _dynamic_iterations(config)
 
     def _full(src, tgt):
+        tick()
         return router.route_with_frontier(
             obstacles, src, tgt, _dyn_base, track_margin=track_margin, via_exclusion_radius=_ver, via_rung=_vrung,
             collinear_vias=env_knobs.COLLINEAR_VIAS, **_dyn_kw)

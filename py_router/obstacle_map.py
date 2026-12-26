@@ -22,6 +22,7 @@ from routing_utils import build_layer_map, iter_pad_blocked_cells, pad_blocked_c
     circle_offsets, segment_blocked_cells_array, segment_blocked_spans, GRID_TIE_EPS, \
     capsule_axis_gap_cells
 from net_queries import expand_pad_layers
+from progress_stages import tick
 
 # Import Rust router
 import sys
@@ -303,7 +304,9 @@ def _obstacle_progress_reporter(progress_callback, label: str = ""):
         if phase != cur[0]:
             _close(now)
             cur[0], cur[1] = phase, now
-        if progress_callback and (force or now - last_cb[0] >= 0.25):
+        if not progress_callback:
+            tick()          # (a map a pass deep in a run builds: a rescue's window)
+        elif force or now - last_cb[0] >= 0.25:
             last_cb[0] = now
             progress_callback(i, n, f"Obstacles: {phase}")
         if now - last_print[0] >= 5.0:

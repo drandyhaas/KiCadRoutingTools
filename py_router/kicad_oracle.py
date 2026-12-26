@@ -31,6 +31,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from kicad_parser import Segment as _Seg, Via as _Via, is_immutable_copper
+from progress_stages import doing, run_child
 
 KICAD_CLI_CANDIDATES = [
     shutil.which('kicad-cli'),
@@ -375,12 +376,13 @@ def kicad_unconnected(board_file: str, kicad_cli: str,
     with tempfile.NamedTemporaryFile(suffix='.json', delete=False) as f:
         out = f.name
     staged, tmpdir = _fast_connectivity_project(board_file, project_from)
+    doing('KiCad checks what is joined')
     t0 = time.monotonic()
     try:
-        r = subprocess.run(
+        r = run_child(
             [kicad_cli, 'pcb', 'drc', staged, '--format', 'json',
              '-o', out, '--severity-all', '--refill-zones'],
-            capture_output=True, text=True, timeout=timeout)
+            timeout=timeout)
         if r.returncode not in (0, 5):  # 5 = violations exist, still wrote json
             return None
         with open(out) as f:

@@ -40,6 +40,7 @@ import rust_alloc  # noqa: E402,F401  # issue #419: set MIMALLOC_PURGE_DELAY bef
 from grid_router import GridObstacleMap, GridRouter
 from single_ended_routing import _track_margin_for_width
 from area_clearance import composed_builder as _area_composed_builder
+from progress_stages import tick
 import routing_defaults as defaults
 
 
@@ -4297,6 +4298,7 @@ def route_plane_connection_wide(
             proximity_heuristic_cost=config.get_proximity_heuristic_cost()
         )
 
+    tick()
     path, iterations, _ = router.route_with_frontier(
         obstacles, sources, targets, max_iterations,
         env_knobs.COLLINEAR_VIAS,  # collinear_vias (#487: KICAD_COLLINEAR_VIAS=1)

@@ -213,10 +213,14 @@ with tempfile.TemporaryDirectory() as td:
           if made else log[-600:])
     _out, log = route('plain', {'KICAD_PLAN_TOGETHER': '0'})
     check('6. switched off there is no plan', 'Plan:' not in log and 'Routed by the plan' not in log)
-    asked = []
-    quiet(pt.plan_run, pcb, cfg, [(n, ids[n]) for n in 'ABC'], cancel_check=lambda: asked.append(1) or len(asked) > 2)
-    check('6. ...and a run cancelled at its third search has none, and searched no further',
-          len(asked) == 3 and not getattr(cfg, '_planned_routes', None), f'asked {len(asked)} time(s)')
+    from routing_exceptions import RoutingCancelled
+    asked, ended = [], False
+    try:
+        quiet(pt.plan_run, pcb, cfg, [(n, ids[n]) for n in 'ABC'], cancel_check=lambda: asked.append(1) or len(asked) > 2)
+    except RoutingCancelled:
+        ended = True
+    check('6. ...and a run cancelled while its nets are planned ends there, at the next search, with none',
+          ended and len(asked) == 3 and not getattr(cfg, '_planned_routes', None), f'asked {len(asked)} time(s)')
     rep = os.path.join(td, 'plan.json')
     out, log = route('only', {'KICAD_PLAN_ONLY': rep, 'KICAD_PLAN_ROUNDS': '1', 'KICAD_PLAN_MAX_PADS': '2'})
     try:
