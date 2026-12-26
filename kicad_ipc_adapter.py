@@ -2272,7 +2272,7 @@ _RULES_LEFT = [False]
 
 def _rule_messages():
     """{name: class} of the messages KiCad 11 has for a board's minimums and
-    for the net classes' patterns, and kicad-python 0.9.3 has not: made here
+    for which net is in which class, and kicad-python 0.9.3 has not: made here
     from KiCad's api/proto/board/board_rules.proto, board_commands.proto and
     common/commands/project_commands.proto, the fields used and no more. (A
     message within a message is its bytes on the wire, so one that is only
@@ -2295,6 +2295,10 @@ def _rule_messages():
                     ('BoardDesignRulesResponse', (('rules', 1, 'BoardDesignRules'),)))),
                 ('kiapi.common.commands', (
                     ('Pattern', (('pattern', 1, text), ('netclass', 2, text))),
+                    ('Assignment', (('net', 1, text), ('netclasses', 2, [text]))),
+                    ('GetNetClassAssignments', (('project', 1, raw),)),
+                    ('NetClassAssignmentsResponse', (('assignments', 1, ['Assignment']),
+                                                     ('pattern_assignments', 2, ['Pattern']))),
                     ('SetNetClassAssignments', (('project', 1, raw), ('merge_mode', 2, T.TYPE_INT32),
                                                 ('pattern_assignments', 4, ['Pattern'])))))):
             f = descriptor_pb2.FileDescriptorProto(
@@ -2416,6 +2420,78 @@ def set_live_rules(project_file, before, board=None) -> str:
         left = True
     _RULES_LEFT[0] = _RULES_LEFT[0] or left
     return reload if left else ''
+
+
+def take_live_rules(board) -> list:
+    """The reverse of set_live_rules: what the user has changed in Board Setup
+    since the project was last saved goes into its file, where the plugin, the
+    engines and the steps' children read the rules. Returns [what changed].
+
+    Called wherever the open board is read (build_pcb_data_from_board): until
+    the user saved, a step went by the rules of before his change. KiCad
+    writes the same into that file whenever it saves a copy of the board. Not
+    where a step's own rules did not reach KiCad (the file is ahead of it
+    then), and an older KiCad does not tell. A rule the file does not state
+    stays unstated, but for a class or an assignment that is new."""
+    import json
+    import os
+    path = live_project_file() if hasattr(board, '_kicad') and not _RULES_LEFT[0] else ''
+    if not os.path.isfile(path):
+        return []
+    try:
+        kicad, said = board._kicad, _rule_messages()
+        with ipc_lock():
+            rules = kicad.send(said['GetBoardDesignRules'](board=board._doc.SerializeToString()),
+                               said['BoardDesignRulesResponse']).rules
+            classes = board.get_project().get_net_classes()
+            puts = kicad.send(said['GetNetClassAssignments'](
+                project=_live_project(board).document.project.SerializeToString()),
+                said['NetClassAssignmentsResponse'])
+        with open(path, encoding='utf-8') as fh:
+            project = json.load(fh)
+        changed = []
+
+        def say(where, key, mm, new=False):
+            if (key in where or new) and not _same_rule(where.get(key), mm):
+                changed.append(f"{where.get('name', '')} {key} {where.get(key)} -> {mm}".strip())
+                where[key] = mm
+        minimums = ((project.get('board') or {}).get('design_settings') or {}).get('rules') or {}
+        for key, (field, _n) in _MINIMUMS.items():
+            say(minimums, key, getattr(rules.constraints, field).value_nm / 1e6)
+        nets = project.setdefault('net_settings', {})
+        rows = {c.get('name'): c for c in nets.setdefault('classes', [])}
+        for c in classes:
+            row = rows.get(c.name)
+            if row is None and len(c.constituents or ()) < 2:       # (more: a net's own mix of classes)
+                row = {'name': c.name, 'priority': c.priority}
+                nets['classes'].append(row)
+                changed.append(f"the class {c.name}")
+            for key, attr in _CLASS_SIZES:
+                v = getattr(c, attr)
+                if row is not None and v is not None:
+                    say(row, key, v / 1e6, new=c.name != 'Default')
+        patterns = [{'netclass': p.netclass, 'pattern': p.pattern} for p in puts.pattern_assignments]
+        pairs = lambda rows: {(p.get('pattern'), p.get('netclass')) for p in rows}                 # noqa: E731
+        if pairs(patterns) != pairs(nets.get('netclass_patterns') or []):
+            nets['netclass_patterns'] = patterns
+            changed.append("which nets are in which class")
+        named = {a.net: list(a.netclasses) for a in puts.assignments}
+        if named != {n: [c] if isinstance(c, str) else list(c)
+                     for n, c in (nets.get('netclass_assignments') or {}).items()}:
+            nets['netclass_assignments'] = named
+            changed.append("which nets are in which class")
+    except Exception as e:                                       # noqa: BLE001
+        if not _no_such_command(e):
+            print(f"(the open KiCad's rules not read: {e}; the saved project's hold)")
+        return []
+    if changed:
+        tmp = path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump(project, fh, indent=2)
+            fh.write('\n')
+        os.replace(tmp, path)
+        print(f"Board Setup, changed in KiCad since the project was saved: {'; '.join(changed)}")
+    return changed
 
 
 #: (project file, records) the open KiCad was last given.

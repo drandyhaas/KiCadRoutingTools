@@ -10091,8 +10091,9 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
     # synthetic ones, which never match what KiCad expects).
     net_id_to_name = {nid: n.name for nid, n in nets.items()}
 
-    # Net-class settings live in the sibling .kicad_pro file (kipy doesn't
-    # expose per-class values). Best-effort; an empty result is fine.
+    # Net-class settings live in the sibling .kicad_pro file, with what the
+    # user has changed since its last save (take_live_rules, KiCad 11 on).
+    # Best-effort; an empty result is fine.
     netclass_params: Dict[str, Dict[str, float]] = {}
     net_to_class: Dict[str, str] = {}
     # #962 file reads (below); KiCad's defaults when there is no file.
@@ -10106,6 +10107,8 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
         board_path = None
     if board_path:
         try:
+            from kicad_ipc_adapter import take_live_rules
+            take_live_rules(board)
             classes_by_name, patterns, explicit = read_netclasses_from_kicad_pro(board_path)
             netclass_params = classes_by_name
             for n in nets.values():

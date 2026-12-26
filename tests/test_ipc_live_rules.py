@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The rules a step writes into the project file reach the open KiCad as well, those and no others.
+"""The rules a step writes into the project file reach the open KiCad as well, those and no others; and what the user has
+changed in Board Setup reaches the plugin before he saves.
 
 KiCad keeps the rules it loaded: its DRC grades and its filler fills by them, and the user's next save writes them over the
 project file. `kicad_ipc_adapter.set_live_rules` hands KiCad 11 what a step changed in that file. On a stand-in KiCad with the
@@ -12,6 +13,13 @@ commands of KiCad 11.0.0-rc1 this checks:
   5. a KiCad that refuses the values: told to reload, and why;
   6. a severity the user had the step lower is in the file alone: told to reload;
   7. a board that is no KiCad (a stand-in): told to reload, quietly.
+
+And the other way round, `take_live_rules`, which reads the open KiCad's rules wherever the plugin reads the open board:
+
+  8. a minimum, a class's size, a new class and the nets put into it, changed in Board Setup and not saved, are in the project
+     file, and so in what the plugin reads; a rule the file never stated stays unstated, the rest of the file as it was;
+  9. nothing changed: the file is not written;
+ 10. a KiCad that was not given a step's rules is behind the file: nothing is taken from it; nor from a KiCad 10.
 
 Needs kipy; exits 77 with SKIP: without it.
 """
@@ -64,6 +72,7 @@ def main():
             for key, mm in rules.items():
                 getattr(self.rules.constraints, A._MINIMUMS[key][0]).value_nm = nm(mm)
             self.classes, self.patterns, self.version, self.refuses = {}, {}, version, refuses
+            self.nets = {}
             for c in classes:
                 n = NetClass(None)
                 n.proto.name = c['name']
@@ -94,8 +103,12 @@ def main():
             if name == 'kiapi.common.commands.SetNetClasses':
                 self.classes.update({c.name: c for c in cmd.net_classes})
                 return answer()
-            assert name == 'kiapi.common.commands.SetNetClassAssignments', name
             spec = DocumentSpecifier().project.FromString(cmd.project)
+            if name == 'kiapi.common.commands.GetNetClassAssignments':
+                assert spec.path == os.path.join('/there', '')
+                return answer(assignments=[{'net': n, 'netclasses': c} for n, c in self.nets.items()],
+                              pattern_assignments=[{'pattern': p, 'netclass': c} for p, c in self.patterns.items()])
+            assert name == 'kiapi.common.commands.SetNetClassAssignments', name
             if spec.path != os.path.join('/there', ''):
                 raise ApiError(f'KiCad returned error: the requested project b is not open at path {spec.path}')
             assert (spec.name, cmd.merge_mode) == ('b', 1), (spec, cmd.merge_mode)
@@ -188,6 +201,43 @@ def main():
 
     left, out = step(None, lower, stand_in=True)
     check("7. a stand-in: told to reload, quietly", 'reload the project' in left and not out, (left, out))
+
+    A.get_board_full_path = lambda *a, **k: os.path.join(d, 'b.kicad_pcb')
+
+    def read(kicad, saved, ahead=False):
+        """the project as last saved, then what the adapter takes from the open KiCad: (it says, the file, was it written)"""
+        with open(pro, 'w') as f:
+            json.dump(saved, f)
+        os.utime(pro, (1, 1))
+        A._RULES_LEFT[0] = ahead
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = A.take_live_rules(Board(kicad))
+        with open(pro) as f:
+            return got, json.load(f), os.stat(pro).st_mtime != 1, out.getvalue()
+
+    saved = {**project({'min_clearance': 0.2, 'min_track_width': 0.2}, [{'name': 'Default', 'clearance': 0.2, 'track_width': 0.25}, FAST],
+                       [('/USB*', 'Fast')], {'courtyards_overlap': 'error'}), 'kicad_routing_tools': {'records_rev': 4}}
+    k = KiCad({'min_clearance': 0.15, 'min_track_width': 0.2, 'min_hole_to_hole': 0.25},
+              [{**DEFAULT, 'clearance': 0.17}, {**FAST, 'via_diameter': 0.5}, {'name': 'Fine', 'priority': 2, 'clearance': 0.1}])
+    k.patterns, k.nets = {'/USB*': 'Fast', '/DDR*': 'Fine'}, {'/CLK': ['Fast', 'Fine']}
+    got, now, wrote, out = read(k, saved)
+    want = json.loads(json.dumps(saved))
+    want['board']['design_settings']['rules']['min_clearance'] = 0.15
+    want['net_settings']['classes'][0]['clearance'] = 0.17
+    want['net_settings']['classes'][1]['via_diameter'] = 0.5
+    want['net_settings']['classes'].append({'name': 'Fine', 'priority': 2, 'clearance': 0.1})
+    want['net_settings']['netclass_patterns'].append({'netclass': 'Fine', 'pattern': '/DDR*'})
+    want['net_settings']['netclass_assignments'] = {'/CLK': ['Fast', 'Fine']}
+    check('8. what the user changed in Board Setup is in the project file, and nothing else', wrote and now == want, (got, now))
+    check('8. ...and said', 'min_clearance 0.2 -> 0.15' in out and 'the class Fine' in out, out)
+    got, now, wrote, out = read(k, now)
+    check('9. nothing changed: the file is not written', (got, wrote, out) == ([], False, ''), (got, wrote, out))
+    got, now, wrote, out = read(k, saved, ahead=True)
+    check("10. a KiCad without a step's rules: nothing is taken", (got, wrote, out) == ([], False, ''), (got, wrote, out))
+    k.version = 10
+    got, now, wrote, out = read(k, saved)
+    check('10. ...nor from a KiCad 10, quietly', (got, wrote, out) == ([], False, ''), (got, wrote, out))
 
     print('FAILED: ' + '; '.join(FAILS) if FAILS else 'PASS')
     return 1 if FAILS else 0

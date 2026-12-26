@@ -122,7 +122,8 @@ most behind an `except` that swallowed the error. Check every sync:
 - **Rules written into the project file.** KiCad keeps the ones it loaded and
   writes them over the file at the next save: whatever writes the open board's
   `.kicad_pro` reads it before (`read_rules`) and hands over what it changed
-  after (`set_live_rules`). A record main puts on its live board
+  after (`set_live_rules`). (The other way, what the user changed and has not
+  saved comes with every read of the open board: `take_live_rules`.) A record main puts on its live board
   (`tool_records.set_live_board_namespace`, `update_live_namespace`) goes there
   by `keep_live_records` once it is in the file.
 
