@@ -851,6 +851,7 @@ KiCadRoutingTools/
 │   ├── output_writer.py          # Route output and swap application
 │   ├── pcb_modification.py       # Add/remove routes from PCB data
 │   ├── impedance.py              # Impedance calculation (microstrip/stripline formulas)
+│   ├── signal_time.py            # How long a signal takes along a net's copper
 │   ├── check_drc.py              # DRC violation checker
 │   ├── check_connected.py        # Connectivity checker (with T-junction detection)
 │   ├── check_pads.py             # Pad-geometry sanity checker

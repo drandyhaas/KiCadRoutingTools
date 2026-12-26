@@ -360,6 +360,41 @@ vias = [v for v in pcb.vias if v.net_id == net.net_id]
 print(f"{net.name}: {calculate_route_propagation_time_ps(segs, vias, pcb):.1f} ps")
 ```
 
+### What runs beside a track (`signal_time`)
+
+A meander delays a signal by less than its copper: in the next arm the signal
+runs the other way, so neighbouring arms weaken each other's field. Tracks of
+0.1 mm, 0.1 mm over their plane, arms 2 mm long; as this module has it, and as an
+edge sent through the meander's coupled lines says:
+
+| Arms apart, edge to edge | 0.1 mm (one width) | 0.2 mm | 0.3 mm |
+|---|---|---|---|
+| Delay lost, outer layer | 25 %, 29 % | 13 %, 13 % | 7 %, 7 % |
+| Delay lost, inner layer | 24 %, 30 % | 12 %, 16 % | 6 %, 8 % |
+
+(H. Johnson, "Serpentine Delays", EDN, 5 February 2001: "the net reduction in
+delay can be as great as four times the NEXT coefficient".) The two tracks of a
+pair, whose field lies between them, are 2 to 5 % faster on an outer layer than
+a single track. `calculate_route_propagation_time_ps` counts the arms;
+`signal_time` has both, from one pad of a net to another:
+
+```python
+from kicad_parser import parse_kicad_pcb
+from signal_time import SignalTime
+
+pcb = parse_kicad_pcb('kicad_files/routed_output.kicad_pcb')
+times = SignalTime(pcb)
+net, pads = next((n, p) for n, p in sorted(pcb.pads_by_net.items())
+                 if n and len(p) == 2 and times.way(n, *p))
+way = times.way(net, *pads)              # tracks, vias, the ways inside the parts
+print(f"{pcb.nets[net].name}: {way.mm:.2f} mm of track, {times.of(way):.1f} ps")
+```
+
+`times.of(way, mate)` with the way of its partner times one track of a pair.
+`impedance.shared_field(params, width, apart)` is what two tracks beside each
+other share of their fields, from which both follow. KiCad counts neither: a net
+timed by a tuning profile is timed as KiCad times it.
+
 ## Reports
 
 ```python

@@ -1695,6 +1695,45 @@ def microstrip_delay_epsilon_eff(w: float, h: float, t: float, er: float,
     return ee
 
 
+def shared_field(p: LayerImpedanceParams, width: float, apart):
+    """(magnetic, electric): how much of its own field a track `width` mm wide
+    shares with a like one `apart` mm beside it, from middle to middle (a
+    number or a numpy array): mutual inductance over self inductance, mutual
+    potential over self potential.
+
+    What a neighbour does to a signal's speed follows from the two
+    (signal_time): beside a track that carries the opposite current at the same
+    voltage -- the next arm of a meander -- the inductance falls and the
+    capacitance falls, and the signal runs faster.
+
+    An outer layer: the images of a line current above a plane and of a line
+    charge on a grounded slab, over Hammerstad-Jensen's own values of the strip;
+    an inner one: a line between two planes.
+    """
+    import numpy as np
+    d = np.maximum(np.asarray(apart, float), width)
+    t = p.copper_thickness
+    if p.is_outer_layer:
+        h, er = p.dielectric_height, p.dielectric_constant
+        self_l = _hj_single((width + _thickness_widening(width, h, t, er)[0]) / h, 1.0)[0] / _ETA0
+        self_p = self_l / microstrip_delay_epsilon_eff(width, h, t, er, p.mask_thickness, p.mask_er)
+        magnetic = np.log1p((2 * (h + t / 2) / d) ** 2) / (4 * math.pi) / self_l
+        k, h = (1 - er) / (1 + er), h + t
+        n = np.arange(1, 40)[:, None]
+        images = (k ** (n - 1) * np.log((d.ravel() ** 2 + (2 * n * h) ** 2)
+                                        / (d.ravel() ** 2 + (2 * (n - 1) * h) ** 2))).sum(0)
+        return magnetic, images.reshape(d.shape) / (2 * math.pi * (1 + er)) / self_p
+    h1, h2 = p.height_above, p.height_below
+    b, y = h1 + t + h2, h2 + t / 2
+    x = np.cosh(np.minimum(math.pi * d / b, 50.0))
+    # (its impedance has no value for a strip much wider than it stands off its
+    # planes: two plates' and their edges' capacitance)
+    self_l = (stripline_z0_asymmetric(width, h1, h2, t, 1.0) / _ETA0 if width < 1.5 * min(h1, h2)
+              else 1 / (width / h1 + width / h2 + 4 * math.log(2) * 2 / math.pi))
+    both = np.log((x - math.cos(2 * math.pi * y / b)) / (x - 1)) / (4 * math.pi) / self_l
+    return both, both
+
+
 def delay_stackup(pcb: PCBData):
     """The stackup a delay is read off: the board's own. Where the board has
     none, or one that nobody set -- the even split of its thickness that KiCad
@@ -2019,7 +2058,8 @@ def calculate_route_propagation_time_ps(
     Calculate total propagation time for a route in picoseconds.
 
     Sums the propagation time for each segment based on its layer's
-    effective dielectric constant and its width, plus via barrel delays.
+    effective dielectric constant and its width, less what neighbouring arms
+    of a meander take away (signal_time), plus via barrel delays.
 
     Args:
         segments: List of Segment objects
@@ -2047,13 +2087,13 @@ def calculate_route_propagation_time_ps(
 
     total_time_ps = 0.0
 
-    # Time for each segment
+    # Time for the tracks of each net, a meander's less what its arms take away
+    from signal_time import SignalTime
+    times, by_net = SignalTime(pcb_data), {}
     for seg in segments:
-        dx = seg.end_x - seg.start_x
-        dy = seg.end_y - seg.start_y
-        length_mm = math.sqrt(dx * dx + dy * dy)
-        ps_per_mm = get_layer_ps_per_mm(pcb_data, seg.layer, width=getattr(seg, 'width', 0.0))
-        total_time_ps += length_mm * ps_per_mm
+        by_net.setdefault(getattr(seg, 'net_id', None), []).append(seg)
+    for its in by_net.values():
+        total_time_ps += times.of(times.in_turn(its, vias))
 
     # Time for via barrels
     if vias:

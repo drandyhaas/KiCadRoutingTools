@@ -1452,6 +1452,52 @@ def _pin_pair_walk(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
     return None
 
 
+def _walk_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad, tolerance: float):
+    """(the graph's adjacency, its detail, the edges and the nodes of the walk `pin_pair_path_length` measures between two pads of the
+    net, from `pad_b` back to `pad_a`); None where no copper joins them"""
+    others = [p for p in _copper_pads(pcb_data, net_id)
+              if p is not pad_a and p is not pad_b]
+    for passed in ([], others) if others else ([],):
+        detail: dict = {}
+        graph = _net_track_graph(pcb_data, net_id, [pad_a, pad_b] + passed, tolerance,
+                                 detail=detail, through=frozenset(id(p) for p in passed),
+                                 charge_end_joints=True)
+        nodes: list = []
+        walk = _pad_pair_walk(graph[0], detail['edges'], graph[1], pad_a, pad_b, nodes) if graph else None
+        if walk is not None:
+            return graph[0], detail, walk, nodes
+    return None
+
+
+def way_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
+                tolerance: float = 0.02) -> Optional[list]:
+    """The way a signal takes from `pad_a` to `pad_b` of the net, piece by piece and in turn: [(the track, or None for a hop inside a
+    via's or a pad's copper, x, y where the piece begins, x, y where it ends, its layer, mm)], for a step down or up a via's barrel
+    (None, x, y, x, y, (layer it comes from, layer it goes to), mm). The mm sum to `pin_pair_path_length`. None where no copper joins
+    the two."""
+    got = _walk_between(pcb_data, net_id, pad_a, pad_b, tolerance)
+    if got is None:
+        return None
+    adjacency, detail, walk, nodes = got
+    xy, out = detail['node_xy'], []
+    for info, u, v in zip(reversed(walk), reversed(nodes), reversed(nodes[:-1])):
+        (x0, y0, la), (x1, y1, lb) = xy[u], xy[v]
+        if info and info[0] == 'track':
+            _k, s, t0, t1 = info
+            whole = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+            at = lambda t: (s.start_x + (s.end_x - s.start_x) * t / whole,                                     # noqa: E731
+                            s.start_y + (s.end_y - s.start_y) * t / whole)
+            p, q = at(t0), at(t1)
+            if math.dist(p, (x0, y0)) + math.dist(q, (x1, y1)) > math.dist(q, (x0, y0)) + math.dist(p, (x1, y1)):
+                p, q = q, p
+            out.append((s, *p, *q, la, t1 - t0))
+        else:
+            mm = min(w for n, w in adjacency[u] if n == v)
+            if mm:
+                out.append((None, x0, y0, x1, y1, la if la == lb else (la, lb), mm))
+    return out
+
+
 def _copper_pads(pcb_data: PCBData, net_id: int) -> List[Pad]:
     """The net's pads that carry copper (`pad_has_copper`): an NPTH pad has
     none even when its layers list `*.Cu` (CLAUDE.md), and a paste-only pad is
