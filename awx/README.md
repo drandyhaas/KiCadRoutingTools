@@ -1982,6 +1982,7 @@ once, proved optimal in its vias.
    whatever its length (`route_layers.GND_RUN`, `PWR_RUN`), and on a **power**
    plane's layer its length twice a signal layer's besides
    (`route_layers.PWR_X`, the excess at `VIA_MM`'s rate) -- where an inner
+   routing layer carries no plane (`route_layers.inner_signal`). Where every
    inner layer is a plane's, the planes are the bus's only inner routing, and
    a run on any of them is a via: priced as planes there, a DDR bus's ends
    left one lane's crossings no room in every round's solve, and a
@@ -3435,6 +3436,7 @@ With nothing supplied, as on the benches:
   - the **joint escape** (`joint=True`; no step asks for it any more):
     a whole array's planned moves --
     escapes, straps, plane drops -- laid together, stepped down the fab
+    ladder only while a ball is left. A plane drop planned at a gap where
     its net's via already stands lays its stub alone, one planned off the
     array's edge is laid there, one planned with a finer rung's via is laid
     at that size, and a plane ball's planned strap is laid to a neighbour
@@ -3509,6 +3511,7 @@ The step is in the production chains: `autoroute.py --bus-step`, the
 
 **Later:**
 
+- **Length and time matching inside the step:** group spreads and pair skews
   in the judge, room for meanders in the geometry, the production matching
   on the step's own copper. The room as the geometry's own: each lane's
   meander area a variable of the LP, with the groups' length targets among

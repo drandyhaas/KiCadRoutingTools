@@ -8,7 +8,8 @@ Use this index to find instructions for the current checkout. Start with the
 | Task | Start here |
 |---|---|
 | Install or use the KiCad plugin | [Plugin installation](../README.md#installation) |
-| Route a board from the command line | [CLI workflow](../README.md#command-line-interface), then [Configuration](configuration.md) |
+| Route a whole board with one command | [The autorouter](utilities.md#deterministic-plan-router-autoroutepy) |
+| Route a board step by step from the command line | [CLI workflow](../README.md#command-line-interface), then [Configuration](configuration.md) |
 | Route with an AI plan or replay a saved plan | [Claude skills and plans](claude-skills.md) |
 | Place parts by function | [Placement guide](../py_placer/placement/README.md) |
 | Declare connector positions and mechanical facts | [Design brief](design-brief.md) |
@@ -35,7 +36,7 @@ Use this index to find instructions for the current checkout. Start with the
 | Length and delay | [Length matching](length-matching.md) |
 | Power traces and planes | [Power nets](power-nets.md), [Plane routing](route-plane.md) |
 | Package escape routing | [BGA fanout](../py_router/bga_fanout/README.md), [QFN fanout](../py_router/qfn_fanout/README.md) |
-| Standalone bus solver | [AWX](../awx/README.md) |
+| How the bus step works inside | [awx](../awx/README.md) |
 
 The [Python API overview](python-api.md) links to the parser, writer, geometry,
 routing configuration, net analysis, and impedance references.
@@ -82,7 +83,7 @@ python3 -X utf8 tests/run_doc_examples.py
 
 `check_docs.py` (under a minute; a step before every
 [release](release-pipeline.md#3-the-documentation-says-what-the-programs-do)) reads every
-Markdown file. It looks up in the code each option, default, file, environment variable and
+Markdown file but the historical ones. It looks up in the code each option, default, file, environment variable and
 function they name, follows each link, and names every option and tool that no page
 mentions. It runs `test_doc_flag_liveness.py` and `test_doc_constants.py` as well. The
 second test checks the commands of the skills, the third the examples and field tables of

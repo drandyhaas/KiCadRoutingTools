@@ -3307,14 +3307,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
 6. **Route**: `route.py` over every net, **all of them planned together before one
-   is laid**
-   ([Planning the nets together](configuration.md#planning-the-nets-together)). Laid one after the
-   other, each net takes the way that is best for itself, and the last quarter of
-   them has to change layer at every net that lies across its way; one left open
-   mostly lacks the way another took, and could have it only if several moved at
-   once. Planned, every net has a way beside all the others' before the first is
-   laid: the supplies' first, at their width, then the signals' round them, each
-   found again while it stands on another's ground.
+   is laid** ([All nets planned together](planning-together.md)): every net has a way
+   beside all the others' before the first is laid, the supplies' first, at their
+   width, then the signals' round them.
 
    The grounds and every supply are power nets, each asked the widest width the
    board asks of it (a recorded
@@ -3530,11 +3525,15 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
 At the end a supply that lies in tracks alone and narrower than the chain asked
 of it is named, with its millimetres, for more than a pad neck's length in all
 (the neck at a pad itself is not counted): the finishing step found no room
-there.
+there. After `--finish` it may also be a supply whose width the chain before never
+asked for: name it in that chain's route step (`--power-nets`), since the finishing
+step widens what a route step was asked for.
 
 ```
 AUTOROUTE: supplies with no pour in tracks narrower than asked of them: VCC_AUX 12.5 of 88.7 mm under 0.3 mm
 ```
+
+### What it writes and prints
 
 The chain, each step's arguments, return code, iterations and grade are
 written to `<output>.autoroute/plan.json`; the last line is `AUTOROUTE_SUMMARY`

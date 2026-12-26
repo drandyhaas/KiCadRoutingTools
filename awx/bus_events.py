@@ -16,8 +16,9 @@ With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness
   phase        "capture" in a bus's capture (route_bus under ENDS_CAPTURE), whose process is stopped as soon as
                its capture stands; absent otherwise
 
-A long CP-SAT solve says how far it has come (solver_progress: kind "progress", the best plan's cost and the bound the
-search has proved, from the solver's own progress lines -- the gap between them closes as the search proves its plan).
+A CP-SAT search says how far it has come (solver_progress: kind "progress", the best plan's cost and the bound the
+search has proved, from the solver's own progress lines -- the gap between them closes as the search proves its plan);
+the search a few lanes at a time that follows it (lane_lns), most of a long solve, says nothing until it ends.
 The search of the group's ends says what it is doing, and how many lanes and balls still wait for a place (search_progress).
 
 A process routing one bus says so once (for_bus: the BUS_EVENTS_BUS setting, beside its other settings), and its

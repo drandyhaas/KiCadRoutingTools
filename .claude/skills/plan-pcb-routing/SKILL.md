@@ -298,7 +298,9 @@ step, confirm the geometry actually has that problem:
    corpus boards (same sizes on both arms) `--quick 2` moved blocking both
    ways (4 to 1, 8 to 4, 2 to 6) and the full route tied all three (blocking
    0/0, 1/1, 0/0; vias +6, +9 and -2 with the fanout), so a level-2 gap alone
-   does not decide it. Make the comparison when you first route the board,
+   does not decide it. (All of it with the stub fanout; on a board with inner copper
+   layers the default is the part's lattice now, which these figures do not cover.)
+   Make the comparison when you first route the board,
    not after the retries: it costs one more route. Keep the fanout only when
    the FULL route is better (blocking, then joins_needed, then vias). These
    boards finish at the full level either way, so they do not show what a
@@ -321,6 +323,15 @@ step, confirm the geometry actually has that problem:
    (staggered arrays, non-arrays). Trust a refusal: if the tool says the part
    is not an array and the geometry checks above say the pins are reachable,
    plan ordinary routing instead of forcing a workaround.
+5. **Start from the autorouter's list.** `python3 -X utf8 py_router/autoroute.py
+   <board> /tmp/dry.kicad_pcb --dry-run` names in its `AUTOROUTE_PLAN` line the parts it
+   fans out (`parts`) and the larger ones it does not, each with why (`not_fanned`). It
+   takes a ball array deeper than two rows, or at 0.5 mm and finer, but none at 2 mm and
+   wider; a four-sided part at 0.5 mm and finer, or with more than 40 pads at 0.8 mm and
+   finer; a mezzanine of 200 pads and more at 0.4 mm; and no other connector, socket or
+   two-row part. The predicate above also flags USB sockets, DFN/SON parts and modules:
+   what you add to that list, or leave out of it, is your decision, and wants the
+   comparison of rule 3.
 
 ### Fanout Tool Selection
 
@@ -2059,7 +2070,8 @@ BACK OFF THE DRAWN COPPER: .. of .. joined`); check the BOARD it hands on all th
 group of buses -- `route_bus: the group's ends left N open, drc N, N walled on the
 board` -- and each bus where its process ends: `U2: exit 0 after 43 s -- BUS U1->U2
 K=.. lanes=../.. vias=.. ... | on the board: ... connected=1 drc=..`. A step that
-went down the fab ladder has such lines for each rung: the last ones count.
+laid a group again, at finer sizes or because its lanes had shut a pad in, has
+such lines for each time: the last ones count.
 `<out stem>.bus/summary.json` names every bus, and each `buses[].summary` every net
 routed and every one refused, with why. It exits 0 whenever
 it writes OUT (#1738): the bus handed on routed, connected and clean, or OUT
@@ -2687,8 +2699,8 @@ nothing. Otherwise read `kicad_routing_tools.protected_nets` out of the
 
 ### Step 6 of the example chain: Verify Results
 The final board is `board_finished.kicad_pcb`, which the chain's last command
-writes ("Finish the board" below) from the last routed board: `board_step2`, or
-`board_step4b` when the optional Step 3 GND-via pass ran — the `route.py` that
+writes ("Finish the board" below) from the last routed board: `board_step2.kicad_pcb`,
+or `board_step4b.kicad_pcb` when the optional Step 3 GND-via pass ran — the `route.py` that
 CLOSES Step 3, never the `route_planes.py` output `board_step4` that precedes it.
 Call that last routed board `board_final`: run the checks below on it before the
 last command, since to route on you go back to it, and on `board_finished` after it.
@@ -2926,8 +2938,8 @@ connected):
 `route.py` plans its nets together before it lays one, and that plan reads
 `--layer-costs` and `--via-cost`; it knows no lane axis and no price of a turn. The
 table above was measured net by net. On the repository's `interf_u_unrouted` (2
-layers, 108 nets, all of them planned) the copper is the same to the last track with
-and without `--direction-preference-cost 4000 --turn-cost 2000`; planned at
+layers; every net but GND and VCC, 108 of them and all planned, at 0.2 mm track and
+clearance) the copper is the same to the last track with and without `--direction-preference-cost 4000 --turn-cost 2000`; planned at
 `--layer-costs 1.0 1.0 --via-cost 150` it has 21 vias, net by net with all four flags
 85. Where the lanes matter more than the vias, route a second arm with
 `KICAD_PLAN_TOGETHER=0` before the command: there all four act.
@@ -3886,7 +3898,7 @@ it finds less room than it would have had. To route on, go back to the board
 before it. Then run `check_connected` and `check_drc` on its output, and
 `python3 -X utf8 py_tools/check_orthonormal.py board_finished.kicad_pcb --baseline
 board.kicad_pcb`: every track the chain laid runs at 0, 45 or 90 degrees, and each it
-lists is a defect to report. It writes
+lists is a defect to report. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
 them (`thin_supplies`): one tight spot, or a pour that wants a second layer; say

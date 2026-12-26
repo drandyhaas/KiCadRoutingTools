@@ -110,8 +110,9 @@ of `steps`, run in their order, each an `action` with what it works on and its `
 | `finish` | the autorouter's last steps: closing passes, supplies poured, tracks straightened, power tracks widened, ground on every layer | nothing |
 | `repair_planes` | nothing any more: every `route` step repairs its planes; older plans keep it | - |
 
-A plan that pours after its last `route` step gets one more `route` step over all nets when
-it is loaded, since a pour alone joins nothing.
+A pour alone joins nothing. So a plan that pours, and whose last step but `finish` is not a
+`route` over the poured nets, gets one more `route` step, over all nets, when it is loaded.
+It is added at the very end: a plan with a `finish` should have its `route` right before it.
 
 ### Making a plan
 
@@ -137,7 +138,7 @@ recorded commands did. A command no plan step can hold -- one that moves a part,
 rule area, shifts the board or lays a hand join -- is left out and named (`have NO
 faithful plan representation`): run those by hand and start the plan from their board.
 Nor is a whole `autoroute.py` run converted: repeat it by its command, or on the
-Autorouter sub-tab. Load the result with the AI Routing sub-tab's **Load…** button.
+Autorouter sub-tab. Load the result with the AI Routing sub-tab's **Load...** button.
 
 ### Running a plan headless
 
@@ -179,7 +180,7 @@ Placement by function, the way a designer lays a board out:
 
 ### /plan-pcb-routing
 
-The orchestrator. It starts with a placement gate: `check_assembly` must call the board buildable, or the skill stops and hands it to `/plan-pcb-placement`, because no router setting fixes parts in the wrong places. It then analyzes the board structure, identifies components needing fanout (BGA/QFN/QFP/PGA, with actual pad-depth analysis for hollow-center packages), detects differential pairs and DDR length-matching groups, categorizes power/ground nets, and assesses signal speeds. Produces a numbered plan — pours first, then the buses between ball arrays (experimental), fanout (+cap clearance), diff pairs, impedance nets, one route step over ALL nets, which plans them together and repairs the planes itself, optional GND return vias/stitching, and last the finishing command (`autoroute.py --finish`: supplies poured, tracks straightened, power tracks widened, ground on every layer), then the checks — with each command explained. The plan is saved next to the board as `<board>_plan.sh` (replayable with no model) and `<board>_plan.json` (the GUI's Load… form), and `scripts/route_plan_check.py` checks it before it runs; then it runs on approval. Defers to `/recommend-plane-mappings`, `/find-high-speed-nets`, `/identify-diff-pairs`, `/recommend-stackup` and `/analyze-power-nets` at the appropriate points rather than duplicating their logic.
+The orchestrator. It starts with a placement gate: `check_assembly` must call the board buildable, or the skill stops and hands it to `/plan-pcb-placement`, because no router setting fixes parts in the wrong places. It then analyzes the board structure, identifies components needing fanout (BGA/QFN/QFP/PGA, with actual pad-depth analysis for hollow-center packages), detects differential pairs and DDR length-matching groups, categorizes power/ground nets, and assesses signal speeds. Produces a numbered plan — pours first, then the buses between ball arrays (experimental), fanout (+cap clearance), diff pairs, impedance nets, one route step over ALL nets, which plans them together and repairs the planes itself, optional GND return vias/stitching, and last the finishing command (`autoroute.py --finish`: supplies poured, tracks straightened, power tracks widened, ground on every layer), then the checks — with each command explained. The plan is saved next to the board as `<board>_plan.sh` (replayable with no model) and `<board>_plan.json` (the GUI's Load... form), and `scripts/route_plan_check.py` checks it before it runs; then it runs on approval. Defers to `/recommend-plane-mappings`, `/find-high-speed-nets`, `/identify-diff-pairs`, `/recommend-stackup` and `/analyze-power-nets` at the appropriate points rather than duplicating their logic.
 
 Note: guide corridors (`User.1` polylines) and keepout zones (`User.2` polygons) are **user-drawn** — the skill suggests in words where they would help, but never draws the geometry itself.
 
