@@ -13,11 +13,16 @@ character at a time a 39 MB board took 2.7 s a turn, nearly all of it a part's d
 3. ...on scrambled lists from a fixed seed: brackets and quotes within strings, a backslash before a quote, two before
    one, names with a quote in them, points with one number or none, text that ends within a string or a list, more
    ends of lists than beginnings;
-4. a turn and the turn back give the board back, where its numbers are written as KiCad writes them.
+4. a turn and the turn back give the board back, where its numbers are written as KiCad writes them;
+5. a part's place spelled as KiCad 11 spells it, `(transform (translate x y) (rotate r) (scale 1 1))`: the same turned
+   board, on the repository's own in all four turns, and turn_file, which reads what it wrote, finds nothing amiss.
 """
+import contextlib
+import io
 import os
 import random
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'awx'), os.path.join(ROOT, 'py_router')]
@@ -211,6 +216,43 @@ there = ff.turn_text(SMALL, 1, 40.0, 30.0)
 back = ff.turn_text(there, -1, 40.0, 30.0)
 check('4. a turn and the turn back: the board, each angle written out',
       back.replace(' 0)', ')') == ff.turn_text(SMALL, 0, 40.0, 30.0).replace(' 0)', ')') and there != SMALL)
+
+# 5. KiCad 11's word for a part's place
+from kicad_parser import footprint_at_match, iter_footprint_blocks  # noqa: E402
+
+
+def places(txt, spell):
+    """TXT with each part's own place spelled by SPELL(x, y, r)"""
+    out, pos = [], 0
+    for start, _end, block, _raw, _key in iter_footprint_blocks(txt):
+        m = footprint_at_match(block)
+        out += (txt[pos:start + m.start()], spell(m[1], m[2], m[3] or '0'))
+        pos = start + m.end()
+    return ''.join(out) + txt[pos:]
+
+
+def as_11(x, y, r):
+    return f'(transform\n\t\t\t(translate {x} {y})\n\t\t\t(rotate {r})\n\t\t\t(scale 1 1)\n\t\t)'
+
+
+def plain(x, y, r):
+    return f'<{float(x):.6f} {float(y):.6f} {float(r) % 360:.6f}>'
+
+
+with tempfile.TemporaryDirectory() as d:
+    for name in ('esp_prog', 'splitflap_driver', 'watchy'):
+        path = os.path.join(ROOT, 'kicad_files', name + '.kicad_pcb')
+        with open(path, encoding='utf-8') as f:
+            txt = f.read()
+        new = places(txt, as_11)
+        got = [places(ff.turn_text(new, *t), plain) == places(ff.turn_text(txt, *t), plain) for t in TURNS]
+        check(f'5. {name} as KiCad 11 writes it: the same board in all four turns', got, [True] * 4)
+        src = os.path.join(d, name + '.kicad_pcb')
+        with open(src, 'w', encoding='utf-8') as f:
+            f.write(new)
+        with contextlib.redirect_stdout(io.StringIO()):
+            bad = ff.turn_file(src, os.path.join(d, name + '_turned.kicad_pcb'), 1, 100.0, 100.0)
+        check(f'5. ...{name}: turned as a file, read again, nothing amiss', bad, [])
 
 print(f'{N[0] - len(BAD)}/{N[0]} checks passed')
 sys.exit(1 if BAD else 0)

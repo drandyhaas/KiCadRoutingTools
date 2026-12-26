@@ -18,7 +18,9 @@ The array in the middle, one connector far to its east, the other close on its w
    placings as there are lanes) alike where that is enough, and where it is not nothing is handed back;
 10. every track of the field, whoever's, runs in one of the eight directions;
 11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
-    one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step.
+    one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step;
+12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both; the starts one at a time, two or four, end alike to the last place; and
+    a copy that writes to a table all of them read ends by an error that says so, with nobody's numbers changed.
 """
 import contextlib
 import io
@@ -29,6 +31,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import traceback
 
 os.environ['VECLIB_MAXIMUM_THREADS'] = '1'         # (before a library is loaded: 11 makes copies of this process, lattice_group.may_fork)
 try:
@@ -45,6 +48,8 @@ from run_utils import evidence  # noqa: E402
 from check_connected import check_net_connectivity  # noqa: E402
 from check_drc import run_drc  # noqa: E402
 import eight_ways  # noqa: E402
+import lane_ways  # noqa: E402
+import numpy as np  # noqa: E402
 
 BAD, NCHK = [], [0]
 N, PITCH = 6, 0.8                       # the array: N x N balls
@@ -193,6 +198,10 @@ with tempfile.TemporaryDirectory() as td:
     Q = SI.LAST
     third = {j: ([t[0].name for t in g.passing.sides], sorted(g.passing.W.W.boxes)) for j in X_OF for g in [next(Q.gap_of[nm] for nm in BUS if BUS[nm][1] == j)]}
     check('4. each bus\'s lanes have the other\'s part as a third part', third == {'J1': (['J2'], ['J1', 'J2', 'U1']), 'J2': (['J1'], ['J1', 'J2', 'U1'])}, third)
+    own_ = [lane_ways.Ways(x.lane_ways.beside, x.lane_ways.boxes, x.lane_ways.body, x.lane_ways.own, x.lane_ways.shut, x.lane_ways.lanes) for x in kept[-1][0]]
+    check('12. what stands between the parts is read once for both buses, and says what each would read for itself', len({id(x.lane_ways) for x in kept[-1][0]}) == 1 and len(kept[-1][0]) == 2
+          and all(np.array_equal(o.between(w.src, w.P, w.to, w.Q, w.marks).length(L, r), w.length(L, r)) for o, x in zip(own_, kept[-1][0]) for _r, _o, w, _a in x.way_to.values()
+                  for L in x.layers for r in (False, True)), [id(x.lane_ways) for x in kept[-1][0]])
     hang = {k[1]: a.lane for k, a in Q.others.items() if isinstance(a, SI.OS.Hang) and Q.way.get(k) is not None}
     out = {k[1]: (a.lane, Q.own(k)) for k, a in Q.others.items() if isinstance(a, SI.OS.Out) and Q.way.get(k) is not None}
     hang = {k: v for k, v in hang.items() if k not in out}
@@ -266,24 +275,51 @@ with tempfile.TemporaryDirectory() as td:
             for s_ in range(LG.STARTS_AT_ONCE):
                 Rs, w_, _own = lay(start=s_)
                 alone[s_] = list(w_), repr([sorted(R.routes.items()) for R in Rs])
-            forks = LG.Forks(td)
-            try:
-                Rs, w_, _own = lay(forks=forks)
-                if forks.mine is not None:
-                    print(repr([sorted(R.routes.items()) for R in Rs]))
-                    sys.stdout = sys.__stdout__
-                    print(f'start {forks.mine} by a copy', flush=True)
-                    forks.done(w_, tuple(FL.state(R) for R in Rs))
-            except BaseException:
-                if forks.mine is not None:
-                    os._exit(1)
-                raise
+            its = [None]            # (the copies at work, for what stands in for a piece of the search in one of them)
+
+            def by_copies():
+                forks = its[0] = LG.Forks(td)
+                try:
+                    Rs, w_, _own = lay(forks=forks)
+                    if forks.mine is not None:
+                        print(repr([sorted(R.routes.items()) for R in Rs]))
+                        sys.stdout = sys.__stdout__
+                        print(f'start {forks.mine} by a copy', flush=True)
+                        forks.done(w_, tuple(FL.state(R) for R in Rs))
+                except BaseException:
+                    if forks.mine is not None:
+                        traceback.print_exc()
+                        os._exit(1)
+                    raise
+                return forks, Rs, w_
+            forks, Rs, w_ = by_copies()
         best = min(alone, key=lambda s_: (tuple(alone[s_][0]), s_))
         check('11. each start searched by a copy of the process that read the board is worth what it is where it reads the board itself, and more than one was',
               forks.seen == {s_: v_[0] for s_, v_ in alone.items()} and len(alone) == 4, (forks.seen, alone))
         check('11. ...the best one\'s ways stand on the arrays, exactly', forks.chosen == best and list(w_) == alone[best][0] and repr([sorted(R.routes.items()) for R in Rs]) == alone[best][1], (forks.chosen, best))
         check('11. ...each one\'s console is its own', all(open(os.path.join(td, 'starts', f'{s_}.log')).read().startswith(f'start {s_} by a copy') for s_ in alone),
               {s_: open(os.path.join(td, 'starts', f'{s_}.log')).read()[:80] for s_ in alone})
+        # (one at a time, two; then one of the four writes to a table of all)
+        their, at_once, run = [], LG.Forks.at_once, SI.OS.Search.run
+        for many in (1, 2):
+            LG.Forks.at_once = staticmethod(lambda n, many=many: min(n, many))
+            with contextlib.redirect_stdout(io.StringIO()), awx_settings.given(e):
+                f_, Rs_, wf = by_copies()
+            their.append((f_.seen == forks.seen, f_.chosen == best, list(wf) == list(w_), repr([sorted(R.routes.items()) for R in Rs_]) == alone[best][1]))
+        LG.Forks.at_once = staticmethod(at_once)
+        check('12. ...one at a time, or two, they end as four at once do', all(all(v) for v in their), their)
+
+        def spoilt(self, *a_):
+            if its[0].mine == 0:
+                next(g for g in self.gap_of.values() if g.passing is not None).passing.W.length('B.Cu')[0, 0] = 0.0
+            return run(self, *a_)
+        SI.OS.Search.run = spoilt
+        with contextlib.redirect_stdout(io.StringIO()) as told, awx_settings.given(e):
+            f_, _Rs, _w = by_copies()
+        SI.OS.Search.run = run
+        line = [ln for ln in told.getvalue().splitlines() if ln.startswith('group ends: START ')]
+        check('12. ...a copy that writes to a table they all read ends by an error that says so, the others as ever', len(line) == 1 and 'START 0 ' in line[0] and 'read-only' in line[0]
+              and f_.seen == {s_: v for s_, v in forks.seen.items() if s_}, (line, f_.seen, forks.seen))
         for every in (False, True):
             with contextlib.redirect_stdout(io.StringIO()) as told:
                 bad, said_ = LG.Forks(td), None

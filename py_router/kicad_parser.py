@@ -1492,9 +1492,11 @@ class PCBData:
             layer2: Second copper layer name
 
         Returns:
-            Distance in mm through the board between the two layers
+            Distance in mm through the board between the two layers, on a
+            board that declares no stackup through KiCad's default one
+            (`length_stackup`)
         """
-        stackup = self.board_info.stackup
+        stackup = length_stackup(self.board_info)
         if not stackup:
             return 0.0
 
@@ -3157,6 +3159,40 @@ def board_thickness_mm(stackup: List[StackupLayer],
     if total > 0:
         return round(total, 6)
     return general if general and general > 0 else None
+
+
+def length_stackup(board_info) -> Sequence[StackupLayer]:
+    """The stackup a via's height is read from where a net's length is
+    measured: the board's own, else the default one KiCad measures a board
+    with that declares none (LENGTH_DELAY_CALCULATION::StackupHeight,
+    BOARD_STACKUP::BuildDefaultStackupList) -- 0.035 mm a copper layer,
+    0.01 mm a solder mask, and what is left of the board's thickness (1.6 mm
+    where that is not declared either) shared evenly between the copper
+    layers.
+
+    For lengths alone: nobody chose that default's materials, so an
+    impedance is not worked out on it and `board_info.stackup` stays empty."""
+    declared = getattr(board_info, 'stackup', None)
+    copper = tuple(getattr(board_info, 'copper_layers', None) or ())
+    if declared or len(copper) < 2:
+        return declared or []
+    masks = sum(name in ('F.Mask', 'B.Mask') for name in
+                (getattr(board_info, 'layers', None) or {}).values())
+    return _default_stackup(
+        copper, masks, getattr(board_info, 'board_thickness', None) or 1.6)
+
+
+@functools.lru_cache(maxsize=64)
+def _default_stackup(copper: Tuple[str, ...], masks: int,
+                     thickness: float) -> Tuple[StackupLayer, ...]:
+    """`length_stackup`'s default, in KiCad's whole nanometres."""
+    left = round(thickness * 1e6) - 35_000 * len(copper) - 10_000 * masks
+    between = int(left / (len(copper) - 1)) / 1e6
+    out = [StackupLayer(copper[0], 'copper', 0.035)]
+    for i, name in enumerate(copper[1:], 1):
+        out += [StackupLayer(f'dielectric {i}', 'core', between),
+                StackupLayer(name, 'copper', 0.035)]
+    return tuple(out)
 
 
 def extract_stackup(content: str) -> List[StackupLayer]:

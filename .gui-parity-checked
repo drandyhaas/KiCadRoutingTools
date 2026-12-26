@@ -1,4 +1,31 @@
-8a3c8d201f7756e58645e194d47acd8a05482bdb 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+954ab9724d5b6b9d9d24dbdb6f4c516d82c5f1fd 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 954ab9724: 3cc5fd1af..HEAD is three pull requests (2278, 2279, 2281), the measure of matched lengths, and the bus step.
+(A) Flags: none new for a routing step. build_corpus.py --rules is a tool of the test corpus.
+(B) Engine params: none new. A fill is clipped to a window by an exact cut (pour_guard, 2278); the bus step's clearance and track follow
+  its via (autoroute.bus_census), decided in autoroute.py, which the Autorouter tab runs as it is.
+(C) Results: check_connected grades a net that lies on its pour alone (2281); the plugin's own status line asks each net by itself, as
+  before. The bus step's summary has length_groups; no window reads it.
+(D) A via's height on a board without a stackup (kicad_parser.length_stackup) is read from the board's thickness and its layers' names,
+  which both fronts fill: nine such boards of kicad_files read by both, the same stackup and the same barrel on each.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 106 pass on the Macs of the queue, the two that ask git in a
+  checkout, and test_gui_engine_parity once more by itself (copper sets identical: the queue had cleared its folder under it); 0 failed,
+  0 skipped. Suite on Macs with KiCad: 2001 pass, those that ask git in a checkout, test_engine_progress_and_cancel once more by itself
+  (it times a Cancel, on a busy Mac); 0 failed. tests/release/check_docs.py: 0 findings. tests/run_doc_examples.py: 38 run, 0 failed.
+  tests/release/check_obstacle_balance.py: PASS.
+3cc5fd1af765407c566d8d71772d43dfadfcecc3 2026-12-26
+Follow-up through 3cc5fd1af: 8a3c8d201..HEAD is issue 2274 (the route step's plan and nets wider than the run's track), the bus step's
+memory, two pieces for KiCad 11 and five faults mended.
+(A) Flags: none new. KICAD_PLAN_WHOLE=FILE (env_knobs.PLAN_WHOLE) is for a tool that runs route.py for its own ends: the bus step sets
+  it for its child, on both fronts.
+(B) Engine params: none new. What the plan does with a net of a wider class, and that it leaves the nets of an --impedance run and,
+  under --escalation off, every wider net to the router, is decided in plan_together from the run's config, which both fronts build.
+(C) Results: none new.
+KiCad's own fill of the pours comes from kicad-cli where no Python has pcbnew (KiCad 11 alone): kicad_exact_fill, for both fronts.
+In the plugin alone: a run that clears old work folders away leaves one that is being written to (autoroute_gui._prune_workdirs).
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a
+  checkout; 0 failed, 0 skipped. Suite on Macs with KiCad: 1999 pass, the 18 that ask git in a checkout; 0 failed.
+  tests/release/check_docs.py: 0 findings. tests/release/check_obstacle_balance.py: PASS.
+8a3c8d201f7756e58645e194d47acd8a05482bdb 2026-12-26
 Follow-up through 8a3c8d201: e6215f336..HEAD is nine outside pull requests (2215, 2233, 2250, 2255, 2256, 2257, 2267, 2269, 2271) and
 ten faults mended, most of them the plugin's.
 (A) Flags: check_impedance.py --min-run-mm, a grader's, has no control. route_bus.py --find follows --escalation; the Bus tab hands its

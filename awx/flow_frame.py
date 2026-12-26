@@ -42,7 +42,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
-from kicad_parser import parse_kicad_pcb  # noqa: E402
+from kicad_parser import TRANSFORM_NODE_RE, parse_kicad_pcb  # noqa: E402
 
 LATTICE = 0.1          # the turn's centre: a multiple of every routing grid
 POINT_TOKENS = ('start', 'end', 'center', 'mid', 'xy', 'at')
@@ -129,7 +129,7 @@ def _next_list(names, deep=3):
 
 
 # (inside a part only its own place turns, and what stands in a zone of its own)
-ON_BOARD, IN_PART = _next_list(POINT_TOKENS), _next_list(('at', 'zone'))
+ON_BOARD, IN_PART = _next_list(POINT_TOKENS), _next_list(('at', 'transform', 'zone'))
 
 
 def turn_text(txt, k, cx, cy):
@@ -147,7 +147,8 @@ def turn_text(txt, k, cx, cy):
       verifier caught the polygon (its segments) and the chain refused
       the pair (README TODO 6).
     * INSIDE a footprint the `fp_*` shapes are LOCAL (they travel with
-      the placement), so only the footprint's own `at` turns; a stored
+      the placement), so only the footprint's own `at` turns (KiCad 11's
+      `(transform (translate x y) (rotate r) (scale 1 1))`); a stored
       angle that is ABSOLUTE -- the pad's, and the text's (`fp_text` /
       `property`), both of which KiCad stores in the board frame -- goes
       DOWN by the turn so the part keeps its geometry. A ZONE nested in
@@ -184,7 +185,14 @@ def turn_text(txt, k, cx, cy):
         name, at, j = m[1], m.start(1) - 1, m.end(1)
         parent = stack[-1] if stack else None
         turned = None
-        if name in POINT_TOKENS:
+        if name == 'transform' and parent == 'footprint' and len(stack) == 2:
+            pose = TRANSFORM_NODE_RE.match(txt, at)
+            if pose:
+                x, y = rot(float(pose[1]), float(pose[2]))
+                turned = (f'(transform (translate {_fmt(x)} {_fmt(y)}) '
+                          f'(rotate {(float(pose[3] or 0) - deg) % 360:g}) (scale 1 1))')
+                kk = pose.end() - 1
+        elif name in POINT_TOKENS:
             if in_fp and name == 'at' and parent in ABS_ANGLE_PARENTS \
                     and stack[-2] == 'footprint':
                 # position LOCAL, stored angle ABSOLUTE: the angle alone

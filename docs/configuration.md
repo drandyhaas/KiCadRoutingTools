@@ -1221,12 +1221,13 @@ group of them a step.
 | `KICAD_PLAN_TOGETHER=0` | Route net by net, without a plan |
 | `KICAD_PLAN_TAPS_PADS="U3.12, C7.1"` | Pads of poured nets, as `PART.PAD`, that get a way to their net from the first round though they stand on their own pour. For a second run of the same step, naming the pads the first one left cut off |
 
-Five more variables are for a tool that runs the plan for its own ends, as the bus step does:
+Six more variables are for a tool that runs the plan for its own ends, as the bus step does:
 
 | Variable | Effect |
 |---|---|
 | `KICAD_PLAN_ONLY=FILE` | Write the plan's report to FILE as JSON and end the run before it routes. It names the nets planned, those with no way (`boxed`), those left on another's ground (`shared`), under `ways` the way found for each net as the corners `[x, y, layer]` of its legs, and under `taps_boxed` the supply pads with no place for a via (`NET at REF.PAD`). It answers for the nets of at most six pads that have no power width, at the run's own via |
 | `KICAD_PLAN_BOXED_ONLY=1` | With `KICAD_PLAN_ONLY`: only which nets have no way at all, each net's first leg searched once |
+| `KICAD_PLAN_WHOLE=FILE` | The run is of use only if it joins every net. Where the plan finds a net with no way, even with the smallest via the fab tier allows, FILE names it (`boxed`, as JSON) and the run ends before it routes, with no board written |
 | `KICAD_PLAN_MAX_PADS=N` | Leave the nets of more than N pads out of the plan |
 | `KICAD_PLAN_TAPS=0` | The nets alone, no via for a supply pad |
 | `KICAD_PLAN_ROUNDS=N` | At most N rounds |

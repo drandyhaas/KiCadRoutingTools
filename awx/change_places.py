@@ -117,7 +117,7 @@ class Firsts:
         return np.where(shut[:, 0] | shut[np.arange(len(k)), k + 1], np.inf, self.s[k])
 
 
-HELD = 1 << 25        # bytes of a Table's steps read at once
+HELD = 1 << 23        # bytes of a Table's steps read at once (four times as many were no quicker, and what is freed of such the process goes on holding: held.give_back)
 
 
 class Table:

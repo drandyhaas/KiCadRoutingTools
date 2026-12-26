@@ -32,7 +32,7 @@ class Outline:
         self.d = np.concatenate([np.roll(r, -1, 0) for r in rings]) - self.a
         self.lo, self.hi = self.a.min(0), self.a.max(0)
 
-    HELD = 1 << 19          # (points by edges read at once)
+    HELD = 1 << 16          # (points by edges read at once: tables of half a megabyte, as quick as larger ones, and none that the process goes on holding: held.give_back)
 
     def off(self, q):
         some = max(1, self.HELD // len(self.a))
@@ -164,8 +164,8 @@ class Beside:
         lo, hi, x, y = q.min(0), q.max(0), q[:, :1], q[:, 1:]
         best, who, names = np.full((len(q), len(self.layers)), 9.0), np.full((len(q), len(self.layers)), -1), ['']
 
-        def take(off, on, name):            # off(x, y) (n, m) of those points off m things, `on` (m, layers): as many points at a time as a few megabytes hold
-            many = max(1, (1 << 19) // max(1, len(on)))
+        def take(off, on, name):            # off(x, y) (n, m) of those points off m things, `on` (m, layers): as many points at a time as Outline.HELD says
+            many = max(1, Outline.HELD // max(1, len(on)))
             for i in range(0, len(q), many):
                 at = slice(i, i + many)
                 d = off(x[at], y[at])

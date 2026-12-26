@@ -8,9 +8,10 @@ with the same final board; totals, direction, and every non-zero delta.
 --any-final pairs boards whose two arms ran DIFFERENT chains (the autorouter
 arm against a replay arm): the board and its grader are the same, the final
 board's name is not. nets_total is NOT a pairing key there: check_connected
-counts a net only when it carries a track or via or is unrouted, so a net a
-pour alone joins drops out, and two chains that pour differently grade
-different totals of one input. The boards whose totals differ are listed.
+counts a net only when it carries a track, a via or a pour or is unrouted, so
+a one-pad net counts in the arm that pours it and not in the other, and two
+chains that pour differently grade different totals of one input. The boards
+whose totals differ are listed.
 
 Then the boards by name on which KiCad's DRC has violations our check has not
 (`kicad_only`; `!!` above a handful): drc_real says nothing about those.

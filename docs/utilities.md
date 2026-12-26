@@ -1134,7 +1134,7 @@ Declare the ring before routing with `add_rule_area.py --mounting-holes`.
 Verifies that all nets are fully connected after routing. Detects two types of issues:
 
 1. **Unrouted nets** - Nets with pads but no tracks (routing was never attempted or failed)
-2. **Broken routes** - Nets with tracks that don't connect all pads (incomplete routing)
+2. **Broken routes** - Nets with tracks, vias or a pour that don't connect all pads (incomplete routing, a pour in separate islands)
 
 Unrouted detection is based on whether a net is actually covered by a copper
 zone, not a hard-coded name list — a power net (GND, +3V3, …) with no plane on
@@ -3195,11 +3195,13 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the step needs and how long it takes: [Bus Routing](bus-routing.md).
 
    *Sizes:* the chain's clearance as a ceiling, every class clamped to it as on the
-   route steps; its track, for the lanes and the escapes; the fine via when one of
-   the buses' arrays is at 0.65 mm or finer, else the working via. With
-   `--board-rules` no class is clamped: the step lays every lane at one clearance,
-   so it takes the widest that a net class declares for a net with a pad on the
-   ball arrays.
+   route steps; its track, for the lanes and the escapes; its via. Where one of the
+   buses' arrays is at 0.65 mm or finer, the fine via instead, and with it the
+   clearance and track of the fab that drills it (the last size rung: 0.1 mm both on
+   two layers, 0.09 and 0.1 mm on more): beside those vias wider lanes find no
+   room. With `--board-rules` no class is clamped: the step lays every lane at one
+   clearance, so it takes the widest that a net class declares for a net with a pad
+   on the ball arrays, and the board's own track.
 
    *Kept* when it laid copper on an array it serves, and the board it hands on has
    no violation more than the board before it (a net's length or skew rule aside: no
@@ -4740,8 +4742,10 @@ rather than changing it.
 
 ### Requirements and exit codes
 
-Needs KiCad's bundled python (`KICAD_PYTHON` overrides the search). Without
-it the step reports `no_kicad_python` and writes no fill — the copied board
+Needs KiCad's bundled python (`KICAD_PYTHON` overrides the search) or, where
+that has no pcbnew (KiCad 11), the `kicad-cli` of KiCad 10 or later
+(`KICAD_CLI`); the copy is then in that KiCad's file format. Without either
+the step reports `no_kicad_python` and writes no fill — the copied board
 is simply unfilled, and `kicad-cli pcb drc --refill-zones` (or **B** in
 KiCad) still grades it correctly. When a net class went missing it removes
 the output and its siblings instead. Exit 0 when filled with classes intact,

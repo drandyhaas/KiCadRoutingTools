@@ -54,7 +54,7 @@ The 39 nets of its SDRAM and a row of 8 resistors are laid as buses, then the re
 
 - **OR-Tools**, which no other step uses: `python3 -m pip install -r requirements.txt` installs it. In the plugin, the Bus tab's **Check Python** says whether it is there and offers to install it.
 - **Time**: 1 to 4 minutes for 45 to 75 nets, 14 to 18 minutes for 120 to 230 nets in several buses, twice as long where a group is laid once more (Mac minis; [the table](../awx/README.md#results)). Up to an hour on the largest boards tried so far. `tail -f bus.bus/events.jsonl` follows it.
-- **Memory**: 2 to 3 GB for one bus, 5 to 8 GB for four to seven buses off one chip (all the processes of the step together), up to 13 GB on the largest boards tried so far.
+- **Memory**: 1.5 to 3.5 GB for one or two buses, 4 to 8 GB for four to seven buses off one chip (all the processes of the step together), 9 GB on the largest board tried so far. Where the machine is short of memory the step runs fewer searches at a time: the result is the same, it only takes longer.
 
 ### What you get
 
@@ -77,7 +77,7 @@ These are the bus nets not joined, the violations the step made, and the balls a
 
 ### What it does not do
 
-- It matches no lengths: the rows of a board's length and skew rules are named, not met (#1363).
+- It matches no lengths: what each net lacks, or has too much, of a length or skew rule of the board is named, group by group, on the console and in the summary (`length_groups`), not met (#1363).
 - It lays a group of buses at one clearance. A custom rule (`.kicad_dru`) that this and its sizes cannot hold is named, on the console and in the summary (`rules_not_obeyed`).
 - It leaves coarse-pitch connectors to the router, and an edge connector the bus reaches on both faces.
 - It leaves an array whose rows of balls stand too close for a track beside a via, at the finest sizes it may use: one of 0.5 mm pitch turned by 45 degrees, whose rows stand 0.35 mm apart on the board.

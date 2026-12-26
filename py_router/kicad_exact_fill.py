@@ -20,9 +20,12 @@ so one pcbnew run yields both the diagnosis and the strap targets.
 The pcbnew script is STRAIGHT-LINE module scope on purpose: pcbnew
 scripting segfaults when board work happens inside functions/loops.
 
-Availability: needs KiCad's bundled python (macOS/Windows, KiCad 9 and 10;
+Availability: KiCad's bundled python (macOS/Windows, KiCad 9 and 10;
 KiCad 11 bundles none) or a system python with pcbnew (Linux distro
-installs). All entry points degrade to
+installs); without one, or for a board saved by a later KiCad than that
+pcbnew's, kicad-cli of KiCad 10 or later, whose own check refills the pours
+and saves the board (`_refill_by_cli`).
+All entry points degrade to
 None when unavailable; callers fall back to the raster model. That
 degradation is SILENT by design, so a discovery bug reads as a modelling
 quirk rather than a missing capability -- #647 shipped with the Windows
@@ -585,6 +588,90 @@ def memoized_refill_islands(board_file: str, project_from: str = None
     return _own_islands(_REFILL_MEMO[_mk])
 
 
+def _without_fills(text: str) -> str:
+    """Board text without the pours' stored fills."""
+    kept, pos = [], 0
+    while True:
+        i = text.find('(filled_polygon', pos)
+        if i < 0:
+            return ''.join(kept) + text[pos:]
+        kept.append(text[pos:i])
+        pos = _balanced_block(text, i)[1]
+
+
+def _no_kicad() -> bool:
+    """Neither a python with pcbnew nor a kicad-cli to fill pours with."""
+    from kicad_oracle import find_kicad_cli
+    return find_kicad_python() is None and find_kicad_cli(warn=False) is None
+
+
+#: File formats that the pcbnew at hand could not load and kicad-cli could, in
+#: this process: with KiCad 10 and 11 side by side, KiCad 11's.
+_LATER_FORMATS: set = set()
+
+
+def _filled_copy(board_file: str, tmpdir: str, timeout: int,
+                 project_from: Optional[str] = None):
+    """(a copy of `board_file` in `tmpdir` whose pours KiCad has filled, or
+    None where it did not; the finished process). By pcbnew where a python has
+    it and it loads the board, else by kicad-cli.
+
+    The copy is staged with the board's siblings. Mid-chain boards have no
+    sibling project yet (the writeback runs after the oracle, #338) -- the
+    INPUT's project and rules (`project_from`) are staged so the refill runs
+    at the real netclasses and custom rules (#1494)."""
+    stem = os.path.splitext(os.path.basename(board_file))[0]
+    staged = os.path.join(tmpdir, stem + '.kicad_pcb')
+    shutil.copyfile(board_file, staged)
+    _stage_siblings(board_file, tmpdir, stem, project_from)
+    kpy, r = find_kicad_python(), None
+    with open(staged, encoding='utf-8', errors='replace') as f:
+        m = re.search(r'\(version\s+(\d+)\)', f.read(4096))
+    file_format = m.group(1) if m else ''
+    if kpy is not None and file_format not in _LATER_FORMATS:
+        script = os.path.join(tmpdir, 'refill.py')
+        with open(script, 'w') as f:
+            f.write(_REFILL_SCRIPT)
+        filled = os.path.join(tmpdir, stem + '_filled.kicad_pcb')
+        # 3rd arg: py_router dir, so the script can import kicad_exact_fill
+        # for the net re-pin (LoadBoard flips netcodes over stale fills).
+        r = run_child([kpy, script, staged, filled,
+                       os.path.dirname(os.path.abspath(__file__))],
+                      timeout=timeout, env=pcbnew_env())
+        if 'REFILL_OK' in (r.stdout or '') and os.path.isfile(filled):
+            return filled, r
+        if 'REFILL_FAIL' not in (r.stdout or ''):
+            return None, r              # (it loaded the board and failed later)
+    from kicad_oracle import find_kicad_cli
+    cli = find_kicad_cli(warn=False)
+    if cli is None:
+        return None, r
+    r = _refill_by_cli(cli, staged, timeout)
+    if r.returncode != 0:
+        return None, r
+    if kpy is not None:
+        _LATER_FORMATS.add(file_format)
+    return staged, r
+
+
+def _refill_by_cli(cli: str, staged: str, timeout: int):
+    """The STAGED board's pours filled, in place, by `kicad-cli pcb drc
+    --refill-zones --save-board` (KiCad 10 and later): the finished process.
+    On every board tried it gives the polygons pcbnew gives. All its checks
+    but the one for open links are off.
+    The stored fills go first: as KiCad loads a board it gives copper that
+    touches one the pour's own net (`repin_netcodes_from_file`)."""
+    from kicad_oracle import quiet_checks
+    with open(staged, encoding='utf-8') as f:
+        text = f.read()
+    with open(staged, 'w', encoding='utf-8') as f:
+        f.write(_without_fills(text))
+    quiet_checks(os.path.splitext(staged)[0] + '.kicad_pro')
+    return run_child([cli, 'pcb', 'drc', '--refill-zones', '--save-board',
+                      '--format', 'json', '-o', staged + '.json', staged],
+                     timeout=timeout)
+
+
 def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
                       verbose: bool = False, project_from: str = None
                       ) -> Tuple[Optional[Dict[Tuple[str, str],
@@ -608,9 +695,8 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     apiece. A file rewrite changes mtime_ns -> miss. Deep-copied on hit so
     a caller mutating its polygons cannot poison later consumers.
     """
-    kpy = find_kicad_python()
-    if kpy is None:
-        return None, RefillStatus('no_kicad_python')
+    if _no_kicad():
+        return None, RefillStatus('no_kicad_python', 'and no kicad-cli')
     _mk = _refill_memo_key(board_file, project_from)
     # FAILURES are memoized too (audit finding): the memo used to store only
     # successes, so a board whose refill fails re-spawned a pcbnew subprocess
@@ -625,24 +711,9 @@ def refill_islands_ex(board_file: str, timeout: int = EXACT_FILL_TIMEOUT,
     tmpdir = tempfile.mkdtemp(prefix='exact_fill_')
     _t0 = time.monotonic()
     try:
-        stem = os.path.splitext(os.path.basename(board_file))[0]
-        staged = os.path.join(tmpdir, stem + '.kicad_pcb')
-        shutil.copyfile(board_file, staged)
-        # Mid-chain boards have no sibling project yet (the writeback runs
-        # after the oracle, #338) -- the INPUT's project and rules are staged
-        # so the refill runs at the real netclasses and custom rules (#1494).
-        _stage_siblings(board_file, tmpdir, stem, project_from)
-        script = os.path.join(tmpdir, 'refill.py')
-        with open(script, 'w') as f:
-            f.write(_REFILL_SCRIPT)
-        filled = os.path.join(tmpdir, stem + '_filled.kicad_pcb')
-        # 3rd arg: py_router dir, so the script can import kicad_exact_fill
-        # for the net re-pin (LoadBoard flips netcodes over stale fills).
         doing('KiCad fills the pours')
-        r = run_child([kpy, script, staged, filled,
-                       os.path.dirname(os.path.abspath(__file__))],
-                      timeout=timeout, env=pcbnew_env())
-        if 'REFILL_OK' not in (r.stdout or '') or not os.path.isfile(filled):
+        filled, r = _filled_copy(board_file, tmpdir, timeout, project_from)
+        if filled is None:
             _why = (r.stderr or '').strip()[-200:]
             if verbose:
                 print(f"  (exact-fill refill failed: rc={r.returncode} {_why})")
@@ -709,8 +780,10 @@ def write_filled_board(board_file: str, dst_file: str,
     5 unconnected (all GND) without the flag and 0 with it.
 
     Same machinery as `refill_islands_ex` -- KiCad's own ZONE_FILLER through
-    its bundled python -- except that the filled board is the PRODUCT rather
-    than a temp file the reader is parsed out of and deleted.
+    its bundled python, or kicad-cli where that has no pcbnew (KiCad 11, and
+    the copy is then in that KiCad's file format) -- except that the filled
+    board is the PRODUCT rather than a temp file the reader is parsed out of
+    and deleted.
 
     The save is `aSkipSettings=True`, for the reason `headless_plan` documents:
     a plain `pcbnew.SaveBoard` rewrites the project from KiCad's in-memory
@@ -726,30 +799,25 @@ def write_filled_board(board_file: str, dst_file: str,
 
     Returns a `RefillStatus`; `dst_file` is untouched unless `.ok`.
     """
-    kpy = find_kicad_python()
-    if kpy is None:
-        return RefillStatus('no_kicad_python')
+    if _no_kicad():
+        return RefillStatus('no_kicad_python', 'and no kicad-cli')
     tmpdir = tempfile.mkdtemp(prefix='fill_delivery_')
     _t0 = time.monotonic()
     try:
-        stem = os.path.splitext(os.path.basename(board_file))[0]
-        staged = os.path.join(tmpdir, stem + '.kicad_pcb')
-        shutil.copyfile(board_file, staged)
-        _stage_siblings(board_file, tmpdir, stem, project_from)     # #1494
-        script = os.path.join(tmpdir, 'refill.py')
-        with open(script, 'w') as f:
-            f.write(_REFILL_SCRIPT)
-        filled = os.path.join(tmpdir, stem + '_filled.kicad_pcb')
-        r = run_child([kpy, script, staged, filled,
-                       os.path.dirname(os.path.abspath(__file__))],
-                      timeout=timeout, env=pcbnew_env())
-        if 'REFILL_OK' not in (r.stdout or '') or not os.path.isfile(filled):
+        filled, r = _filled_copy(board_file, tmpdir, timeout, project_from)
+        if filled is None:
             _why = (r.stderr or '').strip()[-200:]
             if verbose:
                 print(f"  (fill-for-delivery failed: rc={r.returncode} {_why})")
             return RefillStatus('refill_failed',
                                 f'rc={r.returncode} {_why}'.strip(),
                                 time.monotonic() - _t0)
+        # The record a step left on the board: KiCad 10.0.7 and later drop it
+        # as they save (#1906), and only the pcbnew script puts it back itself.
+        from tool_records import board_namespace, write_board_namespace
+        _record = board_namespace(board_file)
+        if _record and board_namespace(filled) != _record:
+            write_board_namespace(filled, _record)
         # The re-save is KiCad 10's: undo the migration's explicit via tokens
         # and declare Type VII where it is owed (#1367). Done on the temp
         # copy, so a failure here never touches the destination.
@@ -757,7 +825,7 @@ def write_filled_board(board_file: str, dst_file: str,
         try:
             from fab_notes import reconcile_resaved_via_protection
             via_rec = reconcile_resaved_via_protection(
-                staged, filled, baseline_file, quiet=not verbose)
+                board_file, filled, baseline_file, quiet=not verbose)
         except Exception as e:  # noqa: BLE001 -- the fill itself succeeded
             if verbose:
                 print(f"  (via protection after the re-save not reconciled: "

@@ -28,7 +28,14 @@ What must hold:
   5. a fill of two pieces apart, one with a hole, keeps both with a rim
      taken off (two pieces of a real fill, brought down to a few corners:
      the geometry library loses the second when it is asked of both at
-     once, and what it left of the whole fill ended a route pass).
+     once, and what it left of the whole fill ended a route pass);
+  6. a sliver beside a neck -- three points all but on one line, as cuts
+     taken from a fill leave -- does not end the run (shapely.clip_by_rect
+     raises at it), and the neck is found as without it;
+  7. what a window holds of a piece with an edge through the window's
+     corner is that piece's (clip_by_rect gives back the notch, 0.01 mm2,
+     where 0.99 is right);
+  8. a piece that only touches the window leaves nothing in it.
 Check 1 fails on a check without the wider read (it answers no split).
 
     python3 tests/test_pour_split_window.py
@@ -41,7 +48,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))
 
 from kicad_parser import Pad, Net, PCBData, BoardInfo, Segment, Zone
-from pour_guard import PourSplitCheck, _eroded
+from pour_guard import PourSplitCheck, _eroded, _in_box
 
 CLR = 0.1
 POUR = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 10.0)]
@@ -105,14 +112,30 @@ def main():
     check("3. control, no W track: nothing splits", hit3 is None, f"{hit3}")
     hit4 = cut(board(), BRACKET[:2])
     check("4. control, the lower leg alone: nothing splits", hit4 is None, f"{hit4}")
-    from shapely.geometry import MultiPolygon, Polygon
+    from shapely.geometry import MultiPolygon, Polygon, box
     whole, holed = (Polygon([(3.59, -2.12), (3.875, -1.835), (3.904, -1.908), (3.916, -1.936), (3.916, -3.731)]),
                     Polygon([(0.0, 0.0), (1.901, -1.901), (1.916, -1.936), (1.807, -3.326), (-2.858, -3.818)],
                             [[(-0.135, -0.743), (-0.27, -0.769), (-1.135, -3.072)]]))
     got, want = _eroded(MultiPolygon([whole, holed]), 0.065), [p.buffer(-0.065).area for p in (whole, holed)]
     check("5. a fill of two pieces apart keeps both with a rim taken off", [round(p.area, 6) for p in got] == [round(a, 6) for a in want]
           and want[1] > 8, f"{[round(p.area, 2) for p in got]}, each by itself {[round(a, 2) for a in want]}, both at once {MultiPolygon([whole, holed]).buffer(-0.065).area:.2f}")
-    print(f"{5 - len(fails)}/5 checks passed")
+    # the change leaves a 0.27 mm neck of a bar; the sliver beside it stays as it is
+    bar, sliver = box(0.0, 0.0, 10.0, 2.0), Polygon([(4.9, 2.8), (6.1, 2.4), (4.3, 3.0)])
+    notched = bar.difference(box(4.0, 0.27, 6.0, 2.0))
+    chk = PourSplitCheck(board(), lambda _n, _L: CLR)
+    try:
+        got = chk._narrowed(MultiPolygon([bar, sliver]), MultiPolygon([notched, sliver]), 0.25)
+    except Exception as e:
+        got = f"{type(e).__name__}: {e}"
+    want = chk._narrowed(bar, notched, 0.25)
+    check("6. a sliver on the window's edge ends nothing, and the neck is found as without it", want != [] and got == want,
+          f"{got}, without it {want}")
+    notch = Polygon([(2.6, -1.4), (0.6, 0.6), (-1.4, -1.4), (-1.4, 3.6), (2.6, 3.6)])
+    got = _in_box(notch, 0.5, 0.5, 1.5, 1.5).area
+    check("7. an edge through the window's corner: the piece, not its notch", abs(got - 0.99) < 1e-6, f"{got:.4f} mm2, 0.99 is right")
+    got = _in_box(box(3.0, 0.0, 5.0, 5.0), 1.0, 1.0, 3.0, 3.0)
+    check("8. a piece that only touches the window leaves nothing in it", got.is_empty, f"{got.geom_type}")
+    print(f"{8 - len(fails)}/8 checks passed")
     return 1 if fails else 0
 
 

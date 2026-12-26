@@ -1603,11 +1603,13 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
             + (f'not counted ({no_cuts})' if cuts is None else '; '.join(pours.said(c_) for c_ in cuts) or 'none')
             + (' -- a cost, no part of the verdict' if cuts else ''))
     slants = slanted(out, board, log) if runs else []
+    lengths = lengths_said(out, nets_, log) if runs else []
     with open(json_out or os.path.join(work, 'summary.json'), 'w', encoding='utf-8') as f:
         json.dump(dict(board=board, out=out, buses=runs, plan=plan, exit=code, design_rules=design, router=routers, odd_angle_tracks=len(slants),
                        pours_cut=cuts if cuts is not None else dict(skipped=no_cuts),
                        pair_teeth=(teeth or {}).get('teeth') or [], pair_teeth_left=(teeth or {}).get('left') or [],
                        **({'rules_not_obeyed': unheld} if unheld else {}),
+                       **({'length_groups': lengths} if lengths else {}),
                        **({'escape_group': escaped} if escaped else {})),
                   f, indent=1)
     if not runs:
@@ -1626,6 +1628,39 @@ def slanted(out, board, log):
            for mm, _off, s in odd_angle_tracks(pcb, _route_grid(pcb), before=parse_kicad_pcb_quiet(board))]
     log(f'route_bus: tracks at no multiple of 45 degrees: {len(got) or "none"}'
         + (' -- ' + ', '.join(f'{n} {L} {mm:g} mm' for n, L, mm in got[:12]) + (', ...' if len(got) > 12 else '') if got else ''))
+    return got
+
+
+def lengths_said(out, names, log):
+    """THE LENGTHS THE BOARD'S OWN RULES ASK OF THE BUSES' NETS, group by group, on the board OUT the step hands on (check_drc.length_groups, the grade's
+    own reading): every group of a length or a skew rule with one of NAMES in it (full, or as the whole route says them) -- how long its nets are, where the
+    rule wants them, and what each lacks or has too much. The lanes are laid with no length target (net_rules names the rules, `rules_not_obeyed`), and a grade
+    has one row a net: neither says how much meander a group needs, nor which one net keeps all others waiting. No part of any verdict"""
+    if not os.path.isfile(os.path.splitext(out)[0] + '.kicad_dru'):
+        return []
+    from check_drc import length_groups
+    from coherent_nets import namer
+    pcb = parse_kicad_pcb_quiet(out)
+    sn = namer(pcb)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            got = length_groups(pcb, out, {i for i, n in pcb.nets.items() if n.name and (n.name in names or sn(n.name) in names)})
+    except Exception as e:      # noqa: BLE001 -- (said, and no reason to hold the board back)
+        log(f'route_bus: the lengths the board\'s rules ask: not read ({type(e).__name__}: {e})')
+        return []
+    for g in got:
+        u, v = g['unit'], sorted(g['lengths'].values())
+        ask = (f'{g["min"] or 0:g} to {g["max"]:g} {u}' if g['max'] is not None else f'{g["min"]:g} {u} or more') if g['kind'] == 'length' else \
+            f'no shorter than the longest by {"more than " + format(g["max"], "g") if g["max"] is not None else "less than " + format(g["min"], "g")} {u}'
+        n_ = len(v) + len(g['unmeasured'])
+        if g['kind'] == 'skew' and g['unmeasured']:
+            log(f"route_bus: lengths, rule '{g['rule']}' ({ask}): {len(g['unmeasured'])} of its {n_} nets not joined by tracks yet, so none is graded")
+            continue
+        most = 16
+        said = '; '.join(f'{len(g[k])} {w}: ' + ', '.join(f'{sn(n)} {d:.2f}' for n, d in sorted(g[k].items(), key=lambda t: (-t[1], t[0]))[:most])
+                         + (f' and {len(g[k]) - most} more' if len(g[k]) > most else '') for k, w in (('lacks', 'too short by'), ('over', 'too long by')) if g[k])
+        log(f"route_bus: lengths, rule '{g['rule']}' ({ask}): " + (f'{n_} nets of {v[0]:.2f} to {v[-1]:.2f} {u}' if v else f'{n_} nets')
+            + (f', {len(g["unmeasured"])} not joined yet' if g['unmeasured'] else '') + (f' -- {said}' if said else ' -- all as asked' if v else ''))
     return got
 
 
@@ -1975,6 +2010,7 @@ EPS_JOIN = 1e-3
 ROUTER_PROTECT = 'router bus'
 # (route.py's setting of its improvement gate: '0' keeps a run whatever its copper cut)
 ROUTE_GATE = 'KICAD_IMPROVEMENT_GATE'
+PLAN_WHOLE = 'KICAD_PLAN_WHOLE'       # (route.py: the run counts only whole, the file that names the nets with no way: env_knobs)
 # the step's sizes route.py is given for the router buses' nets: the ones the chain's route passes give it
 ROUTER_SIZES = ('clearance', 'clearance_ceiling', 'track_width', 'via_size', 'via_drill')
 # the hold a ball's kept way carries while route.py routes round it (_router_step): no rip takes it; lifted after
@@ -2053,6 +2089,7 @@ TIE_LAPS = 3
 #: machine -- four
 SIDE_PROCS = 3
 _SIDE = threading.BoundedSemaphore(SIDE_PROCS)
+_ALONE = threading.Lock()       # (one plan of the route step after another, where the machine has no memory for two: plan_boxed_start)
 
 
 def beside(fn):
@@ -2121,6 +2158,7 @@ def plan_boxed_start(path, pads=False, verdict=False):
     import awx_settings
     import field_ties
     import rules as _rules
+    from freed_memory import side_by_side
     from kicad_parser import pour_zones
     said = io.StringIO()
     with contextlib.redirect_stdout(said):
@@ -2143,10 +2181,14 @@ def plan_boxed_start(path, pads=False, verdict=False):
         env['KICAD_PLAN_BOXED_ONLY'] = '1'
 
     found, no_via = {}, set()
+    g_, box = _route_grid(pcb), getattr(pcb.board_info, 'board_bounds', None) or (0.0,) * 4
+    # (what the plan's process comes to hold: half a gigabyte, and some sixty bytes a cell of its grid on every layer -- on a large board gigabytes)
+    holds = (1 << 29) + 64 * len(layers) * (box[2] - box[0]) * (box[3] - box[1]) / g_ ** 2
 
     def run():
         try:
-            subprocess.run(argv, env=env, capture_output=True, text=True)
+            with contextlib.nullcontext() if side_by_side(2, holds) > 1 else _ALONE:
+                subprocess.run(argv, env=env, capture_output=True, text=True)
             try:
                 with open(rep, encoding='utf-8') as f:
                     doc = json.load(f)
@@ -2158,7 +2200,7 @@ def plan_boxed_start(path, pads=False, verdict=False):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     wait = beside(run)
-    g_, sizes_ = _route_grid(pcb), dict(half=R.track / 2.0, via=R.via_size, clearance=R.clearance, slack=0.0)
+    sizes_ = dict(half=R.track / 2.0, via=R.via_size, clearance=R.clearance, slack=0.0)
 
     def answer():
         sys.stdout.write(said.getvalue())
@@ -3463,6 +3505,10 @@ def way_record(base, routed, name):
                             3)}
 
 
+class NoWay(Exception):
+    """the nets a first round before the fab escalation has no way for (its `args`): _router_step"""
+
+
 def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, log, sizes,
                  lay_again=True):
     """THE ROUTER BUSES OF A GROUP after its lay (route_buses): `router` (router_buses' entries of the group GRP, its
@@ -3494,7 +3540,10 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
     pieces not found are named in the round's log and record (take_up_found), and the rounds go on.
     `lay_again` False (the cheap repair tried before the fab escalation, _lay_group): the group is not laid again -- the
     rounds go on while a lesson asks route.py alone, and end where a net does not connect even by itself (the lanes
-    took its way), or after as many rounds in a row no better than the best as the lanes' own loop allows. WHERE A PAIR
+    took its way), or after as many rounds in a row no better than the best as the lanes' own loop allows. It counts only
+    with every net joined, so where route.py's plan finds a net with no way, at the smallest via too, it ends in that
+    first second and the lay is given back as it was (KICAD_PLAN_WHOLE): on one board 13 of 15 had none, and each was
+    still asked with the others, by themselves and one by one, 956 s. WHERE A PAIR
     IS AMONG THE NETS, both legs, they go on only from a round that joined every net and broke no rule (rounds_go_on).
     The round that stands is the least by router_round_key: the fewest nets open -- the
     buses' and the router buses' together, and the nets its routes left no way --, then the fewest violations, then
@@ -3620,6 +3669,10 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
                      '--json-out', os.path.join(work, f'{tag}.json')], {**awx_settings.environ(), **(env or {})},
                     log_path=os.path.join(work, f'{tag}.log'), own_process=True)[0]
         secs['route'] += time.time() - t
+        no_way = (env or {}).get(PLAN_WHOLE)
+        if no_way and os.path.isfile(no_way):
+            with open(no_way, encoding='utf-8') as f:
+                raise NoWay(*sorted(keys.get(n, n) for n in json.load(f)['boxed']))
         if hold and os.path.isfile(out):
             lift(out, PAIR_HOLD, was=inp)
         if not os.path.isfile(out):
@@ -3679,7 +3732,7 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         left = opens(cur, set(nets))
         out = os.path.join(work, f'r{r}.kicad_pcb')
         if left:
-            route(cur, out, left, f'r{r}')
+            route(cur, out, left, f'r{r}', env=None if lay_again or r > 1 else {PLAN_WHOLE: os.path.join(work, 'r1_no_way.json')})
         else:
             copy_(cur, out)
         if ways_json:
@@ -4086,7 +4139,13 @@ def _router_step(board, step_out, step_json, code, sj, grp, router, k, inproc, l
         bus_events.emit('router', 'round', group=src, bus=None, round=r, open=len(rec['open']), bus_open=rec['bus_open'],
                         drc=rec['drc'], walled=rec['walled'], relaid=rec['relaid'])
 
-    out1 = attempt(1, step_out, [])
+    try:
+        out1 = attempt(1, step_out, [])
+    except NoWay as none:
+        log(f'route_bus: the router buses: no way for {", ".join(none.args)} as the board stands, at the smallest via too (route.py\'s plan, '
+            f'{int(time.time() - t0)} s) -- no round of the router joins them all')
+        bus_events.emit('router', 'end', group=src, bus=None, open=len(nets), nets=len(nets), kept=0, rounds=0, secs=int(time.time() - t0))
+        return step_out, step_json, code, sj, None
     g1, key1 = graded(1, out1, lay)
     out1, g1, key1, joins = answered(1, out1, g1, key1)
     said(1, g1, out1, joins)

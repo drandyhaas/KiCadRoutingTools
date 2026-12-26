@@ -115,10 +115,10 @@ def _completion(text):
 
     The total is `Checking N ... nets` PLUS the unrouted ones, and the two must be
     added or the denominator moves with the result. check_connected's "Checking N
-    routed nets" counts only nets that ended up with copper -- its net selection is
-    literally `(net_id in segments_by_net or net_id in vias_by_net) and net_id in
-    pads_by_net`. A net an arm fails to route at all therefore has no copper, drops
-    OUT of that count, and is then reported separately under "Unrouted nets (M)".
+    routed nets" counts only nets that ended up with copper: the nets with pads and
+    a track, a via or a pour. A net an arm fails to route at all therefore has no
+    copper, drops OUT of that count, and is then reported separately under
+    "Unrouted nets (M)".
 
     Two consequences, both of which have already cost real analysis time:
 

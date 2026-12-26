@@ -321,7 +321,7 @@ def literal_net_patterns(patterns: Optional[List[str]],
             out.append(lit(p))
     return out
 
-from kicad_parser import PCBData, Segment, Via, Pad
+from kicad_parser import PCBData, Segment, Via, Pad, length_stackup
 from routing_config import GridRouteConfig, GridCoord, DiffPairNet
 from chip_boundary import (
     build_chip_list, identify_chip_for_point, compute_far_side,
@@ -587,17 +587,16 @@ def length_measure_note() -> str:
 #     inscribed sides) and measured to the anchor (OptimiseTraceInPad).
 #  5. The via is charged BOARD_STACKUP::GetLayerDistance(first, last): the
 #     stackup between them, from 10.0.2 with half of each INNER copper layer
-#     that ends the span.
+#     that ends the span. A board with no (stackup) block has KiCad's default
+#     one, made from its thickness (`kicad_parser.length_stackup`).
 #     Every release: a board whose Board Setup does not "use stackup height
 #     for length calculations" (`rules.use_height_for_length_calcs` off)
 #     charges no via anything (#1731, `via_height_in_length`).
 #
 # Items are taken in board-file order; KiCad takes them in memory order, which
 # matters only where a joint could merge either way. Not modelled: true arc
-# length (an arc is measured on the parser's chords, within a few um), oval,
-# custom and tilted pad outlines (the exact outline is used), and a board
-# with no (stackup) block --
-# KiCad builds a default stack from the board thickness; here the barrel is 0.
+# length (an arc is measured on the parser's chords, within a few um), and
+# oval, custom and tilted pad outlines (the exact outline is used).
 _NM_PER_MM = 1_000_000
 
 
@@ -1019,9 +1018,10 @@ def _merge_runs(items: List[_Line], key) -> List[_Line]:
 def _stackup_height_nm(pcb_data, first: str, second: str, half_inner: bool) -> int:
     """BOARD_STACKUP::GetLayerDistance: the stackup from `first` to `second`
     inclusive -- with half of each INNER copper layer that ends the span when
-    `half_inner` (KiCad 10.0.2, 848f6dcd). 0 when the board has no stackup or
-    the layers are equal."""
-    stackup = getattr(pcb_data.board_info, 'stackup', None) or []
+    `half_inner` (KiCad 10.0.2, 848f6dcd). A board that declares no stackup
+    is measured through KiCad's default one (`length_stackup`). 0 when the
+    layers are equal or not in it."""
+    stackup = length_stackup(pcb_data.board_info)
     if not stackup or first == second:
         return 0
     idx = {}

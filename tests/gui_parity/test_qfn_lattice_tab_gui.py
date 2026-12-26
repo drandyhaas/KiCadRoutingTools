@@ -170,7 +170,8 @@ def main():
         return 77
     print(f"the lattice's python: {py}", flush=True)
     keep = _arg('--keep')
-    tmp = keep or tempfile.mkdtemp(prefix='krt_qfn_lattice_gate_')
+    # (no name of the tab's own work folders, which it clears away)
+    tmp = keep or tempfile.mkdtemp(prefix='krt_gate_qfn_lattice_')
     for d in ('in', 'cli', 'gui', 'plan'):
         os.makedirs(os.path.join(tmp, d), exist_ok=True)
 
@@ -332,8 +333,8 @@ def main():
         lat = [w for k, w in shown if k == 'label' and w.startswith('QFN lattice: ')]
         check("the child's progress lines move the status line", len(set(lat)) >= 5, len(set(lat)))
         check("...naming the round, the part and the lattice's start",
-              # (whichever start the line stood at when it was read: a quick machine is past the first by then)
-              any(re.search(rf'round 1/\d+, {PART}: lattice start [1-5]/5', w) for w in lat), sorted(set(lat)))
+              # (whichever part and start the line stood at when it was read: a quick run is past the first by then)
+              any(re.search(rf'round 1/\d+, ({PART}|{PARTNER}): lattice start [1-5]/5', w) for w in lat), sorted(set(lat)))
         vals = [w for k, w in shown if k == 'value' and 0 < w < 100]
         check("...and the bar, rising", len(set(vals)) >= 3 and all(b >= a for a, b in zip(vals, vals[1:])), vals[:30])
         check("no progress line lands in the Log", not any(ln.lstrip().startswith('KRT_PROGRESS')

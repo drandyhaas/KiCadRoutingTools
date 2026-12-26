@@ -57,6 +57,7 @@ sys.path.insert(0, HERE)
 import awx_settings  # noqa: E402
 import bus_events  # noqa: E402
 import cp_seed  # noqa: E402
+from held import trim  # noqa: E402
 PYR = os.path.normpath(os.path.join(HERE, '..', 'py_router'))
 PY = sys.executable
 PATIENCE = 2                               # the loop's rounds in a row without a new best
@@ -114,6 +115,7 @@ def _inproc(argv, env, out_f, err_f):
     (awx_settings.given: the whole of them, as an environment is the whole of a child's -- os.environ is neither read
     by them nor written), the arguments, awx/ its directory, fds 1 and 2 on OUT_F / ERR_F (None: where the driver's
     go); the exit code"""
+    trim()                              # (what the stage before this one freed)
     # (sys.path is not restored: a module imported by an earlier stage put its paths there once, and a later stage's
     # lazy imports -- py_router's design_rules, say -- find their modules through them)
     saved = list(sys.argv), os.getcwd()
@@ -245,6 +247,15 @@ def grep(path, pattern):
 
 def tail(path, n):
     return lines_of(path)[-n:]
+
+
+#: how a run's log says that a stage left no board of the lanes, before the last thing that stage said (negotiated_buses._grade_line)
+NO_LANE = 'NO LANE LAID: '
+
+
+def last_words(path):
+    """the last line of a stage's log with anything on it: where it died, the error it died of"""
+    return next((ln.strip() for ln in reversed(lines_of(path)) if ln.strip()), 'it said nothing')
 
 
 def prefixed(text, prefix):
@@ -3428,6 +3439,7 @@ def _chain(K, o, base, dest, settings=None):
         sm = '\n'.join(grep(os.path.join(d, f'route_seq{tag}.log'), r'^SUMMARY'))
         say(f"  all lanes laid: {sm}")
         if not os.path.isfile(seq):
+            say(f"  {NO_LANE}{last_words(os.path.join(d, f'route_seq{tag}.log'))}")
             return None
         if not quiet:
             joint_publish(env, None, f'round {r} laid{tag}', board=seq, nets=nets_all)

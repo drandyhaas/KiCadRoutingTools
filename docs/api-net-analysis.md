@@ -327,6 +327,11 @@ else on -- and so does every via charge: the length DRC measure, the pad-to-pad
 walk's barrel steps, and the router's own `calculate_route_length` /
 `calculate_via_barrel_length` (group and intra-pair matching).
 
+A board that declares no stackup has its vias charged through the default one
+KiCad makes from the board's thickness (`kicad_parser.length_stackup`, #1313):
+kicad-cli 10.0.6 reads the same lengths, to its four decimals, on six boards of
+two and four layers (`tests/test_1313_via_height_without_stackup.py`).
+
 Each release's measure equals that kicad-cli's `length_out_of_range` actuals,
 at its four decimals, on every net it reported of three routed boards and of
 `tests/fixtures/1432/length_cases.kicad_pcb` (one net per change above), for

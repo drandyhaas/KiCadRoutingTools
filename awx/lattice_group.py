@@ -30,6 +30,7 @@ for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
         sys.path.insert(0, _p)
 import bus_events  # noqa: E402
 import eight_ways  # noqa: E402
+import held  # noqa: E402
 import lattice_array as RE  # noqa: E402
 import lattice_ends as FL  # noqa: E402
 import part_rows as PT  # noqa: E402
@@ -505,13 +506,13 @@ class Forks:
         os.makedirs(self.wd, exist_ok=True)
 
     def share(self, work):
-        """`work` done here and by three copies of this process at once, each beginning at another part of what lane_ways.pieces keeps"""
+        """`work` done here and by three copies of this process at once (at_once), each beginning at another part of what lane_ways.pieces keeps"""
         import lane_ways
-        folder, others = os.path.join(self.wd, 'ways'), []
+        folder, others, many = os.path.join(self.wd, 'ways'), [], self.at_once(STARTS_AT_ONCE)
         os.makedirs(folder, exist_ok=True)
-        lane_ways.KEPT[:] = folder, 0, STARTS_AT_ONCE
+        lane_ways.KEPT[:] = folder, 0, many
         _still()
-        for i in range(1, STARTS_AT_ONCE):
+        for i in range(1, many):
             pid = os.fork()
             if not pid:
                 bus_events.hush()
@@ -528,26 +529,41 @@ class Forks:
             os.waitpid(pid, 0)
         lane_ways.KEPT[1:] = 0, 1
 
+    @staticmethod
+    def at_once(many):
+        """how many of `many` copies to let work at a time: all of them -- fewer where the machine has no memory left for each to come to hold as much of its own as this process holds now
+        (measured: 0.3 to 0.8 of that). They know nothing of one another: each ends as it would beside the others, only later"""
+        held.give_back()
+        each = held.holds()
+        got = many if each is None else held.side_by_side(many, each)
+        if got < many:
+            print(f'  {got} at a time, not {many}: the machine has {held.left() / 2**30:.1f} GB of memory left, and each may come to hold {each / 2**30:.1f}', flush=True)
+        return got
+
     def go(self):
         """the start this copy is to search; None in the process itself, once every copy has ended"""
         kept, t0 = {}, time.time()
         for at in range(0, STARTS, STARTS_AT_ONCE):
             if any(w_[0] == 0 for w_ in self.seen.values()):
                 break                   # (_measure_starts: the starts beyond the first)
-            _still()
-            its = {}
-            for i in range(at, min(STARTS, at + STARTS_AT_ONCE)):
-                pid = os.fork()
-                if not pid:
-                    bus_events.hush()           # (its search has words of its own: search_progress)
-                    log = os.open(os.path.join(self.wd, f'{i}.log'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-                    os.dup2(log, 1)
-                    os.dup2(log, 2)
-                    self.mine = i
-                    return i
-                its[pid] = i
-            for pid, i in its.items():
-                rc = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+            todo, its = list(range(at, min(STARTS, at + STARTS_AT_ONCE))), {}
+            many = self.at_once(len(todo))
+            while todo or its:
+                if todo and len(its) < many:
+                    _still()
+                    i = todo.pop(0)
+                    pid = os.fork()
+                    if not pid:
+                        bus_events.hush()           # (its search has words of its own: search_progress)
+                        log = os.open(os.path.join(self.wd, f'{i}.log'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+                        os.dup2(log, 1)
+                        os.dup2(log, 2)
+                        self.mine = i
+                        return i
+                    its[pid] = i
+                    continue
+                pid = next(iter(its))               # (the one begun first)
+                i, rc = its.pop(pid), os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
                 if rc:
                     start_lost(i, rc, os.path.join(self.wd, f'{i}.log'))
                     continue
@@ -581,11 +597,13 @@ def start_lost(i, rc, log):
 
 
 def _still():
-    """before a copy is made: nothing half written, and what stands left out of the collector's rounds, which would write to all of it in every copy"""
+    """before a copy is made: nothing half written, what stands left out of the collector's rounds, which would write to all of it in every copy, and what was freed given back, which each
+    copy would have as its own the moment it used it again"""
     for f in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
         if f is not None:
             f.flush()
     gc.collect()
+    held.give_back()
     gc.freeze()
 
 

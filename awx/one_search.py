@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 import ends_kernels
-from held import Held
+from held import Held, trim
 from one_buses import Buses
 from one_leaving import Leaving
 from one_pairs import Pairs
@@ -966,7 +966,7 @@ class Choice:
 class Search(Parties, Pairs, Buses, Leaving):
     """the queue. `lanes` [Lane], `gap_of` {lane's key: Gap}, `sides`; prices as lattice_ends' (VIA a lane's via)"""
 
-    def __init__(self, sides, lanes, gap_of, order, via=1.0, log=print, pads=()):
+    def __init__(self, sides, lanes, gap_of, order, via=1.0, log=print, pads=(), known=None):
         self.sides, self.log, self.VIA = sides, log, via
         self.tell = lambda doing=None, left=None, of=None: None     # (how far it is, to whoever follows the step: bus_events.search_progress)
         self.hard = self.eps = via                      # (each time a party is put off, and each fight over a place, is worth ONE VIA more)
@@ -981,7 +981,9 @@ class Search(Parties, Pairs, Buses, Leaving):
         self.order = [k for k in order if k in self.lanes] + [a.key for a in ring]
         self.way, self.t0, self.asked, self.pen = {}, time.time(), 0, False
         self.after = {}             # {a pad: the pad of its net it waits for} (Parties.pad)
-        self._bare = {}             # (what the bare lattices say of a lane, asked again and again: alone, pair)
+        # (what the bare lattices say of a lane, asked again and again: alone, pair; and, None: not known, the lanes that have no way as a search begins, shut_ways. `known`: both, as
+        # another search of the same parties found them)
+        self._bare, self._no_way = ({}, None) if known is None else known
         self.pads_at = collections.defaultdict(list)    # {(lane, its end): the pads of its net that are to hang on it}: it is asked for with them (a pair is not)
         for a in pads:
             if isinstance(a, Hang) and self.lanes[a.lane].legs == 1:
@@ -1307,6 +1309,7 @@ class Search(Parties, Pairs, Buses, Leaving):
 
     def ask(self, k):
         self.tell()
+        trim()
         if k in self.lanes:
             return self.lane(k)
         a = self.others[k]
@@ -1676,6 +1679,7 @@ class Search(Parties, Pairs, Buses, Leaving):
     def alone(self, k):
         """what lane k, or party k on its way to a pad, would pay with nobody there"""
         self.tell()
+        trim()
         if k in self.others:
             a = self.others[k]
             if self.tie_of(k) is not None:
@@ -1836,7 +1840,7 @@ class Search(Parties, Pairs, Buses, Leaving):
         for g in {id(g): g for g in self.gap_of.values()}.values():
             g.shut, g.may = on and bool(g.ground), set()
         # (what is opened to those with no way changes nothing for the others: each is asked once)
-        none = [k for k in self.lanes if self.alone(k) >= NONE] if on else []
+        none = [k for k in self.lanes if (self.alone(k) >= NONE if self._no_way is None or self.way else k in self._no_way)] if on else []
         for what, open_ in (('on a layer of solid ground', 'may'), ('by a place with a blocked way ahead', 'must_be')) if none else ():
             for k in none:
                 getattr(self.gap_of[k], open_).update({k} | ({self.lanes[k].leg.key} if self.lanes[k].legs == 2 else set()))

@@ -4,7 +4,10 @@
 KiCad 10 on macOS bundles Python 3.9.13. The plugin (kicad_routing_plugin/) and the engine (py_router/, py_placer/)
 run in that interpreter, and the Fanout tab's QFN lattice runs awx/qfn_lattice.py in a child under it when no other
 Python is picked -- so every module the lattice can import (its static import closure in awx/ and py_router/,
-imports inside functions included) is held to the same floor. One nested same-quote f-string (Python 3.12's PEP 701)
+imports inside functions included) is held to the same floor. So is the rest of awx/: the bus
+step runs its stages under the Python that started it (the router's own; in the plugin's Bus tab KiCad's, unless
+another is picked), and README's floor is 3.9: a backslash in an f-string of awx/route_lanes.py, which the lattice
+does not import, kept the bus step from laying any lane there. One nested same-quote f-string (Python 3.12's PEP 701)
 in awx/lattice_ends.py made the whole lattice unloadable there, with nothing in the suite to say so.
 
 Two checks:
@@ -66,7 +69,7 @@ def lattice_closure():
 
 def files_held():
     files = set(lattice_closure())
-    for pat in ('kicad_routing_plugin/*.py', 'py_router/**/*.py', 'py_placer/**/*.py'):
+    for pat in ('kicad_routing_plugin/*.py', 'py_router/**/*.py', 'py_placer/**/*.py', 'awx/**/*.py'):
         files.update(glob.glob(os.path.join(REPO, pat), recursive=True))
     return sorted(files)
 
