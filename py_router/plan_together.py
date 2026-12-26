@@ -907,6 +907,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     if soft:
         own_p = paint(pcb, soft, layers, track, clearance, h, I0, J0, W, H, pads_only=True, axis_steps=True, rg=RG, art=True)
         own = np.where(own == 0, own_p, np.where(own_p == 0, own, np.where(own == own_p, own, -1)))
+        del own_p
     # where a via may stand: its barrel clear of the planned nets' copper on every layer (drawn as the walls are: a
     # place is closed where a via's centre there is nearer the copper than the spacing)
     vown = np.zeros((H, W), dtype=np.int32)
@@ -914,10 +915,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     if soft:
         p_s = paint(pcb, soft, layers, via, clearance, h, I0, J0, W, H, pads_only=True, rg=RG, via_mover=True, art=True)
         p_v = np.where(p_v == 0, p_s, np.where(p_s == 0, p_v, np.where(p_v == p_s, p_v, -1)))
+        del p_s
     for li in range(nL):
         a_ = p_v[li]
         vown = np.where(a_ == 0, vown, np.where(vown == 0, a_, np.where(vown == a_, vown, -1)))
-    del p_v
+    del p_v, a_                 # (a_ too: a part of it, by which the whole stood to the plan's end)
     vown[vblk] = -1
     # (no via on a pad of the planned nets, the net's own included: a pad's reach for a via's rim, and a cell more --
     # but A NET'S OWN SMD PAD IS OPEN TO ITS VIA ONCE THE NET HAS NO OTHER WAY (search), as the router's search
@@ -1060,6 +1062,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         own_s = np.zeros((H, W), dtype=np.int32)
         for a_ in paint(pcb, (want | tapn) - soft, layers, via_s, clearance, h, I0, J0, W, H, rg=RG, via_mover=True):
             own_s = np.where(a_ == 0, own_s, np.where(own_s == 0, a_, np.where(own_s == a_, own_s, -1)))
+        del a_
         own_s[vs_] = -1
         holed = types.SimpleNamespace(nets={n_: types.SimpleNamespace(pads=[q for q in pcb.nets[n_].pads if (q.drill or 0) > 0])
                                             for n_ in want | tapn if n_ in pcb.nets})
