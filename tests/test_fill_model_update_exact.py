@@ -69,10 +69,14 @@ import plane_fill_model as pfm                          # noqa: E402
 from pcb_modification import bump_copper_epoch          # noqa: E402
 
 FAILS = []
-# (board, zone layer): a four-layer board with inner planes among through-
-# hole parts, and a two-layer board with one pour
-BOARDS = [('kit-dev-coldfire-xilinx_5213.kicad_pcb', 'In2.Cu'),
-          ('flat_hierarchy.kicad_pcb', 'B.Cu')]
+# (board, zone layer, minimum width; None = the zone's own, 0.3 mm on both): a
+# four-layer board with inner planes among through-hole parts, and a two-layer
+# board with one pour; that one at the 0.1 mm of our own pours too, whose pieces
+# too small to pour are not looked for, so each window is made with no more of a
+# rim than the dilation and the inflate ask for
+BOARDS = [('kit-dev-coldfire-xilinx_5213.kicad_pcb', 'In2.Cu', None),
+          ('flat_hierarchy.kicad_pcb', 'B.Cu', None),
+          ('flat_hierarchy.kicad_pcb', 'B.Cu', 0.1)]
 ARRAYS = ('links', 'free', 'c', 'first', 'clip')
 
 
@@ -131,12 +135,14 @@ class Counter:
         pfm.ZoneFillModel._label = self._orig
 
 
-def run_board(name, layer):
-    print(f'{name} {layer}')
+def run_board(name, layer, width=None):
+    print(f'{name} {layer}' + (f', {width} mm' if width else ''))
     path = evidence(os.path.join(ROOT, 'kicad_files', name))
     pcb = parse_kicad_pcb(path)
     zone = next(z for z in pcb.zones
                 if z.layer == layer and z.net_id and z.polygon)
+    if width:
+        zone.min_thickness = width
     foreign = next(n for n in pcb.nets if n and n != zone.net_id)
     xs = [p[0] for p in zone.polygon]
     ys = [p[1] for p in zone.polygon]
@@ -521,14 +527,14 @@ def rim_guards():
 
 
 def main():
-    for name, layer in BOARDS:
-        run_board(name, layer)
+    for row in BOARDS:
+        run_board(*row)
     rim_guards()
     if pfm._HAS_SCIPY:
         print('G. without scipy')
         pfm._HAS_SCIPY = False
         try:
-            run_board(*BOARDS[1])
+            run_board(*BOARDS[2])
         finally:
             pfm._HAS_SCIPY = True
     print()

@@ -1505,7 +1505,13 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 if zone_credit_validator is not None and \
                         not zone_credit_validator(x, y, zone.layer):
                     continue
-                _c = _zm.query_component(x, y, size=size) if _zm is not None else None
+                if _zm is None:
+                    _c = None
+                elif point_info[pid][0] == 'pad':
+                    # (as KiCad joins it: wherever the pour meets its copper)
+                    _c = _zm.query_pad(pads[point_info[pid][1]])
+                else:
+                    _c = _zm.query_component(x, y, size=size)
                 if _c is None:
                     if strict_fragments and _zm is not None:
                         # strict view: a model EXISTS but cannot vouch for

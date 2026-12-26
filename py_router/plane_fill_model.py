@@ -15,9 +15,10 @@ This model answers the flow question: rasterize the zone at cell =
 min_thickness/2, block cells within the clearance of foreign copper (and
 within the hole clearance of a foreign drill, #1608) and cells inside
 copperpour-banned keep-out rule areas (#477), take KiCad's min-thickness
-opening -- the deflated fill sampled exactly at points half a cell apart,
-re-inflated -- and label its connected components (scipy when available; a
-vectorized run union-find otherwise). Two items are fill-connected iff they
+opening -- the deflated fill sampled exactly at points half a cell apart, less
+its pieces too small for KiCad to pour (_small_pieces, #2272), re-inflated --
+and label its connected components (scipy when available; a vectorized run
+union-find otherwise). Two items are fill-connected iff they
 touch the same component. A zone also gives way to the fill every
 higher-priority pour of another net on its layer KEEPS (kept_fill), read at
 its widest, as KiCad's filler does; a same-priority neighbour does not carve it (#483).
@@ -202,6 +203,52 @@ def _ends_at(g, x, y):
     """Whether a recorded capsule (a disc is one of length 0) ends at (x, y)."""
     return ((abs(g[1] - x) < _ONE_PLACE and abs(g[2] - y) < _ONE_PLACE)
             or (abs(g[3] - x) < _ONE_PLACE and abs(g[4] - y) < _ONE_PLACE))
+
+
+#: How far past the grown core a piece's label is carried, fill cells: the
+#: sampling's slack, whatever the zone's minimum width.
+_FILL_SLACK = 1.5
+#: No pad and no via is smaller than this (mm): a piece of a pour no wider has
+#: nothing standing on it, and none is looked for (_small_pieces).
+_SMALLEST_ITEM = 0.2
+
+
+def _small_pieces(labels, n, most, whole=None, beside=()):
+    """Which of the pieces 1..n of `labels` span fewer than `most` cells along
+    both axes: a mask by label. KiCad pours nothing of a piece of its DEFLATED
+    fill that is under one minimum width across along x and along y both
+    (zone_filler.cpp: "at least 2X min-thickness on one axis"), before it
+    inflates what is left. `whole` (i0, i1, j0, j1): `labels` is a window, and
+    only a piece that ends inside these cells of it is all there to be judged.
+    `beside`: windows no piece is judged in (ZoneFillModel._beside)."""
+    small = np.zeros(n + 1, dtype=bool)
+    if n == 0:
+        return small
+    if _HAS_SCIPY:
+        boxes = [(q, s[0].start, s[0].stop, s[1].start, s[1].stop)
+                 for q, s in enumerate(_ndi.find_objects(labels), 1)
+                 if s is not None]
+    else:
+        # (a piece that small holds at most so many cells: only those are asked)
+        few = np.bincount(labels.ravel(), minlength=n + 1) <= most * most
+        few[0] = False
+        ii, jj = np.nonzero(few[labels])
+        q = labels[ii, jj]
+        lo = np.full((2, n + 1), np.iinfo(np.int64).max)
+        hi = np.full((2, n + 1), -1, dtype=np.int64)
+        for k, at in enumerate((ii, jj)):
+            np.minimum.at(lo[k], q, at)
+            np.maximum.at(hi[k], q, at + 1)
+        boxes = [(k, lo[0, k], hi[0, k], lo[1, k], hi[1, k])
+                 for k in np.flatnonzero(few & (hi[0] > 0)).tolist()]
+    for q, i0, i1, j0, j1 in boxes:
+        small[q] = (i1 - i0 < most and j1 - j0 < most
+                    and (whole is None
+                         or (i0 >= whole[0] and i1 <= whole[1]
+                             and j0 >= whole[2] and j1 <= whole[3]))
+                    and not any(i0 < w[1] and i1 > w[0]
+                                and j0 < w[3] and j1 > w[2] for w in beside))
+    return small
 
 
 def _dilate_disc(mask, radius_cells):
@@ -1035,6 +1082,10 @@ def box_meets_window(box, i0, i1, j0, j1) -> bool:
 class ZoneFillModel:
     """Reached-fill bitmap for one zone (net + layer + outline)."""
 
+    #: How far from an item's copper a fill cell's centre may lie and the fill
+    #: still touch it, in cells: a fill cell holds fill to its edge.
+    _touch = 0.5
+
     def __init__(self, pcb_data, zone, net_clearances=None,
                  conservative=False, hole_clearance=None):
         self.ok = False
@@ -1090,6 +1141,8 @@ class ZoneFillModel:
         # min_thickness and drops one 2 um under. A conservative model has
         # no separate core: its `free` already is one.
         _er = 0.0 if self.conservative else max(0.0, mth / 2.0 - 0.0005)
+        # Whether a piece too small for KiCad to pour could hold anything.
+        _judge = 2.0 * mth > _SMALLEST_ITEM + 1e-9
         free = np.ones((nx, ny), dtype=bool)
         core = None if self.conservative else True   # allocated below
         # `guard` is the clearance the CURRENT object is stamped at. Base =
@@ -1621,6 +1674,11 @@ class ZoneFillModel:
                 self.labels, self._n = _ndi.label(free)
             else:
                 self.labels, self._n = _label_components(free)
+            if _judge:
+                small = _small_pieces(self.labels, self._n,
+                                      int(math.ceil(mth / cell - 1e-9)))
+                if small.any():
+                    self.labels[small[self.labels]] = 0
             self.ok = True
             return
         # Min-thickness OPENING (KiCad parity, #1608): KiCad's fill is the
@@ -1651,15 +1709,27 @@ class ZoneFillModel:
         for i0, i1, j0, j1, gm in _gave_way:
             links[i0:i1, j0:j1] &= ~gm
         self._eight, self._sub = eight, sub
-        # The inflate half: each fill cell within min_thickness/2 (plus half
-        # a cell of sampling slack) of a core cell carries that core's label,
-        # so a query at an item's edge still finds the fill lapping it. A
-        # free cell no core cell reaches is a sliver KiCad's opening removes.
-        self._spread = (mth / 2.0) / cell + 0.5
+        self._min_cells = mth / cell
+        # The inflate half: `links` is the core grown by the deflate, short of
+        # half a sample's diagonal, so it is KiCad's fill already; each fill
+        # cell within _FILL_SLACK of it carries its label too, so a query at an
+        # item's edge still finds the fill lapping it. (It was half the minimum
+        # width once more: at a minimum of 2 mm the fill reached 1 mm past
+        # KiCad's, and a via standing out there read as on the plane.) A free
+        # cell no core cell reaches is a sliver KiCad's opening removes.
+        self._spread = min((mth / 2.0) / cell + 0.5, _FILL_SLACK)
+        # The pieces KiCad pours nothing of (_small_pieces): the grown core's
+        # that many samples across or more are kept, each as much wider than
+        # its core as the core was grown. A core is as wide as its outermost
+        # samples lie apart, or up to two steps wider: one that may be too small
+        # goes. None = none is looked for.
+        self._small = (int(math.ceil(mth / fc - 1e-9)) + 1
+                       + 2 * (int(math.floor(rho / fc)) if rho > 0 else 0)
+                       ) if _judge else None
         # A model the board's own rules were read for can be brought up to
         # later copper in place of a rebuild (updated).
         keep = (eight and net_clearances is None and hole_clearance is None)
-        c, first = self._label(links, free, keep)
+        c, first = self._label(links, free, keep, self._beside(_above, fc, _er))
         self.ok = True
         self._free = None if keep and first is not None else _Bits(free)
         if keep and first is not None:
@@ -1674,11 +1744,30 @@ class ZoneFillModel:
                     pcb_data, zone, guard_base, _nc),
                 sig=_static_sig(pcb_data, zone))
 
-    def _label(self, links, free, keep=False):
+    def _beside(self, above, fc, er):
+        """The windows of the core's samples where a pour this one gives way to
+        may bound its pieces: the boxes of those pours' outlines, a gap wider.
+        A small piece is not judged there. How far such a pour's fill reaches is
+        known to a cell only, and KiCad cuts it out of a fill already opened
+        once and joins what is near before it looks at the size again."""
+        out = []
+        for a in above if self._small else ():
+            R = a.gap + er + 2.0 * fc
+            xs = [q[0] for q in a.rings[0]]
+            ys = [q[1] for q in a.rings[0]]
+            out.append((int(math.floor((min(xs) - R - self.x0) / fc)),
+                        int(math.ceil((max(xs) + R - self.x0) / fc)),
+                        int(math.floor((min(ys) - R - self.y0) / fc)),
+                        int(math.ceil((max(ys) + R - self.y0) / fc))))
+        return out
+
+    def _label(self, links, free, keep=False, beside=None):
         """Set `labels` (and the component count) from the dilated core
         `links` and the `free` mask. Returns (the fill cells' core labels
         before the inflate, the first core sample of each label or None):
-        what the updater keeps, the second only with `keep`."""
+        what the updater keeps, the second only with `keep`. `beside`: the
+        small pieces KiCad pours nothing of go first, out of `links` itself,
+        but in these windows (_beside); None = they are gone already."""
         sub = self._sub
         if _HAS_SCIPY:
             labels, self._n = _ndi.label(
@@ -1686,6 +1775,15 @@ class ZoneFillModel:
                                   if self._eight else None))
         else:
             labels, self._n = _label_components(links, eight=self._eight)
+        if self._small and beside is not None:
+            small = _small_pieces(labels, self._n, self._small, beside=beside)
+            if small.any():
+                links[small[labels]] = False
+                kept = ~small
+                kept[0] = False
+                labels = np.where(kept, np.cumsum(kept), 0).astype(
+                    labels.dtype)[labels]
+                self._n = int(kept.sum())
         first = _first_cells(labels, self._n) if keep else None
         if sub > 1:
             # a fill cell carries the largest core label among its samples
@@ -1766,12 +1864,9 @@ class ZoneFillModel:
              max(j0, whole[2]), min(j1, whole[3]))
         return p if p[0] < p[1] and p[2] < p[3] else None
 
-    def _update_window(self, inc, a0, a1, b0, b1, local, ways=()):
-        """Make the core samples [a0:a1) x [b0:b1) (whole fill cells) and
-        their fill cells' free mask again from the knock-outs as they now
-        stand, and, while `local`, the pre-inflate labels with them.
-        Returns whether those labels are up to date; False leaves them to
-        a labelling of the whole raster."""
+    def _links_window(self, inc, a0, a1, b0, b1, ways):
+        """(the grown core on the samples [a0:a1) x [b0:b1), as the build has
+        it before its small pieces go; the knock-outs that reach them)."""
         sub, fc, er = self._sub, inc.fc, inc.er
         x0, y0 = self.x0, self.y0
         fnx, fny = self.nx * sub, self.ny * sub
@@ -1803,13 +1898,46 @@ class ZoneFillModel:
             links = core
         _bridge_round_pinches(links, ops, inc.clips, inc.outer_rings,
                               x0, y0, fc, er, win=(a0, a1, b0, b1))
-        i0, i1, j0, j1 = a0 // sub, a1 // sub, b0 // sub, b1 // sub
-        free = self._free_window(inc, ops, i0, i1, j0, j1)
-        for a, wf, wc in ways:
+        for a, _wf, wc in ways:
             p = self._part(wc, a0, a1, b0, b1)
             if p is not None:
                 links[p[0] - a0:p[1] - a0, p[2] - b0:p[3] - b0] &= \
                     ~a.near(x0, y0, fc, wc, p, a.gap)
+        return links, ops
+
+    def _update_window(self, inc, a0, a1, b0, b1, local, ways=(), beside=()):
+        """Make the core samples [a0:a1) x [b0:b1) (whole fill cells) and
+        their fill cells' free mask again from the knock-outs as they now
+        stand, and, while `local`, the pre-inflate labels with them.
+        Returns whether those labels are up to date; False leaves them to
+        a labelling of the whole raster."""
+        sub = self._sub
+        x0, y0 = self.x0, self.y0
+        fnx, fny = self.nx * sub, self.ny * sub
+        # (a small piece is seen whole from any window it reaches into, when
+        # that is made as much wider as such a piece can be)
+        g = self._small or 0
+        e0, e1 = max(0, a0 - g), min(fnx, a1 + g)
+        f0, f1 = max(0, b0 - g), min(fny, b1 + g)
+        links, ops = self._links_window(inc, e0, e1, f0, f1, ways)
+        if g:
+            if _HAS_SCIPY:
+                lab, n = _ndi.label(links, structure=(
+                    np.ones((3, 3), dtype=bool) if self._eight else None))
+            else:
+                lab, n = _label_components(links, eight=self._eight)
+            small = _small_pieces(
+                lab, n, self._small,
+                whole=(int(e0 > 0), e1 - e0 - int(e1 < fnx),
+                       int(f0 > 0), f1 - f0 - int(f1 < fny)),
+                beside=[(w[0] - e0, w[1] - e0, w[2] - f0, w[3] - f0)
+                        for w in beside])
+            if small.any():
+                links[small[lab]] = False
+            links = links[a0 - e0:a1 - e0, b0 - f0:b1 - f0]
+        i0, i1, j0, j1 = a0 // sub, a1 // sub, b0 // sub, b1 // sub
+        free = self._free_window(inc, ops, i0, i1, j0, j1)
+        for a, wf, _wc in ways:
             p = self._part(wf, i0, i1, j0, j1)
             if p is not None:
                 free[p[0] - i0:p[1] - i0, p[2] - j0:p[3] - j0] &= \
@@ -1963,6 +2091,12 @@ class ZoneFillModel:
             boxes = a.changed(was)
             if boxes is None:
                 return None
+            if was is None and self._small:
+                # (one that is new or gone: where a piece is judged by its size)
+                boxes = list(boxes) + [(min(q[0] for q in a.rings[0]),
+                                        min(q[1] for q in a.rings[0]),
+                                        max(q[0] for q in a.rings[0]),
+                                        max(q[1] for q in a.rings[0]))]
             grid = a.grid or (was.grid if was is not None else None)
             refilled.extend((b, a.gap + (grid[2] if grid else self.cell))
                             for b in boxes)
@@ -2009,6 +2143,8 @@ class ZoneFillModel:
         # label.
         dirty = set()
         T = max(1, _UPDATE_TILE // sub) * sub     # (whole fill cells)
+        # (a change at one end of a small piece decides on all of it)
+        whole = (self._small or 0) * fc
 
         def reached(bx0, by0, bx1, by1, m):
             a0 = max(0, int(math.floor((bx0 - m - x0) / fc)) - 1)
@@ -2024,7 +2160,7 @@ class ZoneFillModel:
         # deflate, the dilation and the inflate, as for a knock-out below)
         for box, gap in refilled:
             reached(*box, gap + er + max(inc.rho, 0.0)
-                    + self._spread * self.cell + 4.0 * fc)
+                    + self._spread * self.cell + 4.0 * fc + whole)
         for g, bx0, by0, bx1, by1, R in gone_ops + new_ops:
             rk = R
             for ex, ey in {(g[1], g[2]), (g[3], g[4])}:
@@ -2038,7 +2174,7 @@ class ZoneFillModel:
             m = (max(max(rk + _KICAD_ARC_SURPLUS + _PINCH_BAND,
                          R + _PINCH_REACH) + _PINCH_REACH,
                      R + max(inc.rho, 0.0))
-                 + er + self._spread * self.cell + 2.0 * fc)
+                 + er + self._spread * self.cell + 2.0 * fc + whole)
             reached(bx0, by0, bx1, by1, m)
         for op in gone_ops:
             inc.index.remove(op)
@@ -2057,7 +2193,6 @@ class ZoneFillModel:
             wc = a.window(a.gap + er, x0, y0, fc, fnx, fny)
             if wf is not None or wc is not None:
                 ways.append((a, wf, wc))
-        local = True
         wins = []
         rows = {}
         for ti, tj in dirty:
@@ -2072,8 +2207,20 @@ class ZoneFillModel:
                     e += 1
                 wins.append((ti * T, min(fnx, (ti + 1) * T),
                              tjs[k] * T, min(fny, (tjs[e] + 1) * T)))
-                local = m._update_window(inc, *wins[-1], local, ways)
                 k = e + 1
+        if self._small and len(wins) > 1:
+            # (each is made with a rim as wide as a small piece can be: one
+            # window for all of them where their rims outweigh them)
+            def size(w, g=2 * self._small):
+                return (w[1] - w[0] + g) * (w[3] - w[2] + g)
+            box = (min(w[0] for w in wins), max(w[1] for w in wins),
+                   min(w[2] for w in wins), max(w[3] for w in wins))
+            if size(box) <= sum(map(size, wins)):
+                wins = [box]
+        beside = self._beside(above, fc, er)
+        local = True
+        for w in wins:
+            local = m._update_window(inc, *w, local, ways, beside)
         if local:
             for w in wins:
                 m._inflate_window(inc, *w)
@@ -2129,10 +2276,10 @@ class ZoneFillModel:
     def query_component(self, x, y, size: float = 0.0) -> Optional[int]:
         """Fill component id at (x, y): >0 = a component, 0 = no fill there,
         None = outside this model's coverage (caller falls back). `size`
-        widens the probe: an item of that diameter touches a component if
-        any cell within size/2 (+1 cell slack) carries its label -- a via
-        barrel whose CENTER cell is eroded still touches the fill that laps
-        its edge; the nearest such cell answers. A CONSERVATIVE model ignores
+        widens the probe: a round item of that diameter touches a component if
+        any cell within size/2 (and `_touch`) carries its label -- a via barrel
+        whose CENTER cell is eroded still touches the fill that laps its edge;
+        the nearest such cell answers. A CONSERVATIVE model ignores
         `size` and answers for the point's own cell: the nearest labelled
         cell in a widened window may be a component across a wall from the
         point."""
@@ -2144,7 +2291,8 @@ class ZoneFillModel:
             return None
         if getattr(self, 'conservative', False):
             size = 0.0
-        r = int(math.ceil((size / 2.0) / self.cell)) + 1 if size > 0 else 0
+        far = size / 2.0 + self._touch * self.cell
+        r = int(math.ceil(far / self.cell + 0.5)) if size > 0 else 0
         own = int(self.labels[i, j])
         if r == 0 or own:
             return own          # a labelled cell is its own nearest
@@ -2154,6 +2302,13 @@ class ZoneFillModel:
         ii, jj = np.nonzero(win)
         if ii.size == 0:
             return 0
+        # (the window's corners lie half as far again as its sides: 0.28 mm
+        # past the rim of a 0.8 mm via, with a gap of bare board between)
+        on = ((self.x0 + (ii + i0 + 0.5) * self.cell - x) ** 2
+              + (self.y0 + (jj + j0 + 0.5) * self.cell - y) ** 2 <= far * far)
+        if not on.any():
+            return 0
+        ii, jj = ii[on], jj[on]
         # the nearest labelled cell wins, ties to the smallest label
         # (deterministic). It used to be the smallest label in the window
         # (#1608): a pad in a pocket walled off from the flood took the
@@ -2161,6 +2316,59 @@ class ZoneFillModel:
         d2 = (ii + i0 - i) ** 2 + (jj + j0 - j) ** 2
         near = d2 == d2.min()
         return int(win[ii[near], jj[near]].min())
+
+    def query_pad(self, pad) -> Optional[int]:
+        """`query_component` of a pad: the component its centre stands on, else
+        the one nearest to its COPPER, whatever its shape. KiCad joins a pad to
+        the pour wherever the two touch, and the pour may reach no more of a
+        long pad than its end."""
+        own = self.query_component(pad.global_x, pad.global_y)
+        if own is None or own or getattr(self, 'conservative', False):
+            return own
+        far = self._touch * self.cell
+        polys = [r for r in getattr(pad, 'polygons', None) or ()
+                 if len(r) >= 3]
+        if polys:
+            xs = [q[0] for r in polys for q in r]
+            ys = [q[1] for r in polys for q in r]
+            box = min(xs), min(ys), max(xs), max(ys)
+        else:
+            h = math.hypot(pad.size_x, pad.size_y) / 2.0
+            box = (pad.global_x - h, pad.global_y - h,
+                   pad.global_x + h, pad.global_y + h)
+        i0 = max(0, int((box[0] - far - self.x0) / self.cell))
+        i1 = min(self.nx, int((box[2] + far - self.x0) / self.cell) + 1)
+        j0 = max(0, int((box[1] - far - self.y0) / self.cell))
+        j1 = min(self.ny, int((box[3] + far - self.y0) / self.cell) + 1)
+        if i0 >= i1 or j0 >= j1:
+            return 0
+        ii, jj = np.nonzero(self.labels[i0:i1, j0:j1])
+        if ii.size == 0:
+            return 0
+        X = self.x0 + (ii + i0 + 0.5) * self.cell
+        Y = self.y0 + (jj + j0 + 0.5) * self.cell
+        if polys:
+            d = np.full(X.shape, np.inf)
+            for r in polys:
+                for k in range(len(r)):
+                    np.minimum(d, _geom_d2(('s', *r[k - 1], *r[k], False),
+                                           X, Y), out=d)
+                from check_connected import points_in_polygon_mask
+                d[np.asarray(points_in_polygon_mask(X, Y, r))] = 0.0
+            d = np.sqrt(d)
+        else:
+            from check_drc import pad_corner_radius
+            cr = pad_corner_radius(pad)
+            a = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
+            d = np.maximum(np.sqrt(_geom_d2(
+                ('r', pad.global_x, pad.global_y, pad.size_x / 2.0 - cr,
+                 pad.size_y / 2.0 - cr, math.cos(a), math.sin(a)), X, Y))
+                - cr, 0.0)
+        low = d.min()
+        if low > far:
+            return 0
+        at = d <= low + 1e-9
+        return int(self.labels[ii[at] + i0, jj[at] + j0].min())
 
     def nearest_component_point(self, x, y, comp, max_r_mm):
         """Board coords of the nearest cell carrying label `comp` within
@@ -2225,6 +2433,10 @@ class IslandFillModel(ZoneFillModel):
     instead of 0.1524, or with min_thickness 0.08 or 0.12 instead of 0.1.
     The raster model fills the plane and grades every pad on it connected.
     """
+
+    #: (a cell is fill here when its centre lies in KiCad's polygon, whose edge
+    #: may run on to the far corner of the next one)
+    _touch = math.sqrt(2.0)
 
     def __init__(self, pcb_data, zone, islands):
         self.ok = False
@@ -2358,8 +2570,7 @@ def _widest_fill(m):
     if free is None:        # (a conservative model, or KiCad's own fill)
         return fill
     sq = free.all()
-    # `_spread` is min_thickness / 2 in cells, and half a cell
-    k = max(1, int(2.0 * m._spread - 1.0 + 1e-6))
+    k = max(1, int(m._min_cells + 1e-6))
     for _ in range(k - 1):
         sq = sq[:-1] & sq[1:]
         sq = sq[:, :-1] & sq[:, 1:]
