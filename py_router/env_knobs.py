@@ -583,7 +583,7 @@ refresh()
 _INSTALL_PREFIX = __import__('re').compile(r'^KICAD\d+_')
 _INSTALL_NAMES = frozenset({
     'KICAD_USER_TEMPLATE_DIR', 'KICAD_TEMPLATE_DIR', 'KICAD_STOCK_DATA_HOME',
-    'KICAD_DOCUMENTS_HOME', 'KICAD_CONFIG_HOME', 'KICAD_DATA', 'KICAD_PATH',
+    'KICAD_DOCUMENTS_HOME', 'KICAD_CONFIG_HOME', 'KICAD_CACHE_HOME', 'KICAD_DATA', 'KICAD_PATH',
     'KICAD_RUN_FROM_BUILD_DIR', 'KICAD_ALIAS_SUPPORT',
 })
 
@@ -622,8 +622,9 @@ _NOT_REPLAYED = __import__('re').compile(
 #: KiCad's IPC session (KICAD_API_SOCKET, KICAD_API_TOKEN): set by KiCad in
 #: an IPC plugin's environment and inherited by the child steps the plugin
 #: runs. Not a knob: a socket that dies with the session, and a token that is
-#: a credential. Neither replayed nor printed on the ENV KNOBS line.
-_IPC_SESSION = __import__('re').compile(r'^KICAD_API_\w+$')
+#: a credential. Neither replayed nor printed on the ENV KNOBS line. Nor are
+#: KRT_IPC_*, the gates' own KiCad (tests/gui_parity/fake_ipc_board.py).
+_IPC_SESSION = __import__('re').compile(r'^(KICAD_API|KRT_IPC)_\w+$')
 _NOT_REPLAYED_NAMES = frozenset({'KICAD_SAVELOG', 'KICAD_IMAGE',
                                  'KRT_CMD_TIMING_LEDGER', 'KICAD_FORCE_COLOR',
                                  'KRT_NO_PCBNEW', 'KICAD_PROGRESS_LINES'})

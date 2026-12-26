@@ -283,6 +283,13 @@ def main():
             print(f"    CLI: {cli}\n    GUI: {gui}")
             if cli is not None:
                 check(f"[{name}] CLI: {arm['what']}", arm['want'](cli), f"{cli}")
+                if not arm['skip'] and TEAR_ROW in cli and os.environ.get('KRT_IPC_API_SERVER'):
+                    # A real KiCad keeps the teardrops itself: at its refill it
+                    # makes those the pads and vias ask for and drops the rest,
+                    # as this one, which none of them asks for.
+                    print("    (KiCad has dropped the teardrop, as no pad asks for one)")
+                    check(f"[{name}] GUI: ...and nothing else is gone", TEAR_ROW not in gui, f"{gui}")
+                    gui = sorted(gui + [TEAR_ROW])
                 check(f"[{name}] the Planes tab leaves the same GND pours on "
                       f"B.Cu as the CLI", gui == cli)
             check(f"[{name}] GUI: {arm['what']}", arm['want'](gui), f"{gui}")

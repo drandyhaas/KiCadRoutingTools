@@ -29,7 +29,8 @@ Part 1 needs no KiCad:
 Part 2 runs under KiCad's python (re-exec; exit 77 without one) with the
 10.0.7+ save simulated:
   4. `run_plan` with one routing step: the saved board and its per-step
-     snapshot carry exactly the record the live board held at each save;
+     snapshot carry the record (ipc-migration: the live board is a stand-in
+     that writes its own file, so there is no pcbnew save to compare with);
   5. `ui_thread.save_board_on_ui_thread`, the GUI's marshalled save: the same;
   6. the pcbnew refill script (`kicad_exact_fill._REFILL_SCRIPT`, which writes
      the filled deliverable): its saved board carries the source's record.
@@ -245,18 +246,15 @@ def part2(td):
     res = headless_plan.run_plan(board, steps, snapshot_dir=snaps, timeout=900)
     check(res.get('completed') == 1 and not res.get('timed_out'),
           f'the one-step plan ran (route {net})', json.dumps(res.get('steps')))
-    saved = sorted(SAVED)
-    snap = [s for s in saved if s.startswith(os.path.abspath(snaps))]
-    check(os.path.abspath(board) in SAVED and len(snap) == 1,
-          'run_plan saved the board and one snapshot through pcbnew.SaveBoard', str(saved))
+    # ipc-migration: run_plan's live board is the stand-in of fake_ipc_board.py, which writes its own file (a real
+    # KiCad saves itself, and the records then live in the project): no pcbnew save to look at, so what is held here is
+    # that the board and its snapshot end with a record no older than the input's
+    snap = sorted(os.path.join(snaps, n) for n in os.listdir(snaps) if n.endswith('.kicad_pcb'))
+    check(len(snap) == 1, 'run_plan wrote one snapshot', str(snap))
     for path in [os.path.abspath(board)] + snap:
-        held = SAVED.get(path)
-        check(bool(held) and revision_at_least(held, SEED),
-              f'{os.path.basename(path)}: the live board held a record at the save',
-              str(held))
-        check(T.board_namespace(path) == held,
-              f'{os.path.basename(path)}: the saved file carries exactly that record',
-              str(T.board_namespace(path)))
+        held = T.board_namespace(path)
+        check(bool(held) and revision_at_least(held, SEED) and held.get('protected_nets') == SEED['protected_nets'],
+              f'{os.path.basename(path)}: the file carries the record', str(held))
 
     print('5. ui_thread.save_board_on_ui_thread')
     import ui_thread

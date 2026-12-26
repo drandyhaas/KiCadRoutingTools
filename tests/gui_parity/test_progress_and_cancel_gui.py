@@ -118,7 +118,7 @@ def main():
         return board, dlg
 
     def route(dlg, press_at=None):
-        """one run from the button, Cancel clicked PRESS_AT seconds in: (its start, its end, the click or None, what was seen)"""
+        """one run from the button, Cancel clicked once the bar stands at PRESS_AT: (its start, its end, the click or None, what was seen)"""
         dlg.reset_params_to_defaults()
         apply_step_params(step, dlg)
         apply_step_selection(step, dlg, all_steps=[step])
@@ -130,7 +130,7 @@ def main():
             state['on'] = True
 
         def over():
-            if press_at is not None and state['on'] and state['pressed'] is None and time.monotonic() - t0 >= press_at:
+            if press_at is not None and state['on'] and state['pressed'] is None and seen.log[-1][2] >= press_at:
                 state['pressed'] = time.monotonic()
                 dlg._on_cancel_or_close(None)
                 seen.look()
@@ -191,7 +191,8 @@ def main():
         held = beside(holds, int(0.5e7 / (time.monotonic() - t)), 16, took)
         dlg.Destroy()
         board, dlg = dialog()
-        cuts = [route(dlg, at * whole) + (live(board), copper(dlg.pcb_data)) for at in (0.1, 0.5, 0.75)]
+        # (by the bar, not by the first run's time: the runs after it are faster, and a late Cancel found one over)
+        cuts = [route(dlg, at) + (live(board), copper(dlg.pcb_data)) for at in (0.1, 0.5, 0.75)]
         route(dlg)
         again = live(board)
 

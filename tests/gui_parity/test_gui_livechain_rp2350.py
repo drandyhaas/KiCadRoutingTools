@@ -150,16 +150,18 @@ def _drc_items(pcb, clr, baseline=True):
 
 
 def _item_key(item):
-    """A violation record's identity: every field, floats to 0.1 um. The same
+    """A violation record's identity: every value, floats to 0.1 um. The same
     copper graded under the same rules gives the same key; a violation that
-    MOVED -- a rerouted track, a shifted via -- gives a new one."""
+    MOVED -- a rerouted track, a shifted via -- gives a new one. The values
+    without the names of their fields: which of a pair is named first is the
+    order of the file, and KiCad writes its items in an order of its own."""
     def norm(v):
         if isinstance(v, float):
             return round(v, 4)
         if isinstance(v, (list, tuple)):
             return [norm(x) for x in v]
         return v
-    return json.dumps({k: norm(v) for k, v in item.items()}, sort_keys=True)
+    return json.dumps(sorted(json.dumps(norm(v)) for v in item.values()))
 
 
 def _inherited_keys(stage_pcb, clr):

@@ -20,7 +20,8 @@ CODE = '''
 import gc, sys, threading, weakref
 src = open(sys.argv[1], encoding='utf-8').read()
 ns = {'threading': threading}
-exec(src[src.index('_log_notes = []'):src.index('def apply_via_free(')], ns)    # (the package itself needs pcbnew)
+exec(src[src.index('_log_notes = []'):src.index('def apply_drc_settings_fix(')]    # (the package itself needs wx;
+     + src[src.index('class StdoutRedirector:'):], ns)                             # ipc-migration: the module's last class)
 Redirector, plain, got = ns['StdoutRedirector'], sys.stdout, []
 def callback(text):
     got.append(text)

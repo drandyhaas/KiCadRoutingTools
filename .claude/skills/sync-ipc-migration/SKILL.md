@@ -112,6 +112,41 @@ most behind an `except` that swallowed the error. Check every sync:
 - **A changed return shape.** A merged caller unpacking more values than the
   IPC function returns raises after the work is done (the diff tab's apply
   once returned two values to a three-value unpack).
+- **A refill main does.** KiCad fills nothing on a commit (its preference is
+  off as it ships): where main calls `refill_all_zones(board)` the step's apply
+  here ends with `kicad_ipc_adapter.refill_pours(board)`, once, after the last
+  commit.
+- **An answer nobody reads.** kicad-python's `update_items` / `create_items`
+  hide each item KiCad refused: go through the commit (`_Commit`), or
+  `update_items_checked` / `create_items_checked`.
+- **Rules written into the project file.** KiCad keeps the ones it loaded and
+  writes them over the file at the next save: whatever writes the open board's
+  `.kicad_pro` reads it before (`read_rules`) and hands over what it changed
+  after (`set_live_rules`).
+
+### What KiCad 11 does with an item (measured on 11.0.0-rc1)
+
+- A **pad** is updated only with its footprint named as the message's
+  container (`update_items_checked` does it); sent like a track it is refused.
+- A part changes **side** by `Board.flip_items`, and the object it returns is
+  the one to place; the footprint's `layer` alone leaves the pads on the front.
+  In a commit of its own (`flip_footprints`): one Undo of a commit that flips
+  and places a part leaves it on the other side.
+- A **footprint** sent back keeps everything but its texts' angles, which the
+  saved file then has at the part's own rotation: KiCad's fault, so send a
+  footprint only where it moves, never to change a pad.
+- Each new item takes about a **millisecond**; kicad-python waits two seconds
+  for an answer unless told otherwise (`connect()` tells it).
+- A **saved copy** gets the board's `.kicad_dru` beside it, and where one lies
+  there already the whole save fails (`make_way_for_rules`). The items of a
+  saved file stand in an order of KiCad's own.
+- A **teardrop** no pad or via asks for is gone after a refill.
+- Every KiCad 11 program that starts, `kicad-cli version` too, deletes a
+  plugin's Python environment made by a Python older than 3.11, which is what
+  KiCad makes with macOS' own: the plugin's children look for the
+  environments elsewhere (`ipc_entry.hide_plugins_from_kicad_cli`).
+- `kicad-cli api-server` answers as the window does for all of this, so
+  `probe` a new kind of change there first.
 
 ## Step 3: Verify it really works under IPC
 
@@ -139,6 +174,20 @@ git log --oneline ipc-migration..main         # must be empty
 
 If anything regressed, look at the IPC adapter usage in `routing_dialog.py`
 for the correct pattern to mirror.
+
+### Against KiCad 11 itself
+
+```bash
+# the gates on a real headless KiCad 11, under a Python that also has KiCad 10's pcbnew (KiCad 10's Python with wx and
+# kicad-python in a venv): the gates that build their board with pcbnew are SKIPPED under any other
+python3 tests/gui_parity/run_api_server_lane.py --kicad-cli <KiCad 11>/kicad-cli --python <that python> --log-dir DIR
+```
+
+The lane has no window. What only the window shows (the package's environment,
+the refill, Undo) needs KiCad 11's PCB editor with the plugin installed from
+its zip, a home of its own (`KICAD_CONFIG_HOME`, `KICAD_DOCUMENTS_HOME`,
+`KICAD_CACHE_HOME`) and its first questions answered: KiCad serves no API
+while its start wizard is up.
 
 ### Run the full suite ON MODAL, not on the laptop
 

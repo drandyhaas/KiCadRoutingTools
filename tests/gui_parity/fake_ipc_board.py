@@ -1516,6 +1516,67 @@ def _patch_push_commit():
         return out
     push_commit._krt_autosave = True
     Board.push_commit = push_commit
+    fill = Board.refill_zones
+
+    def refill_zones(self, *a, **k):
+        fill(self, *a, **k)
+        lb = _LIVE.get('board')
+        if lb is not None:              # (the stand-in's own count, and its flush)
+            lb.__dict__['refill_calls'] = lb.__dict__.get('refill_calls', 0) + 1
+            _live_autosave(self)
+    Board.refill_zones = refill_zones
+
+
+def _own_uuids(path):
+    """KiCad finds an item by its uuid, and some hand-made fixtures give two
+    parts one: each later part of the file at PATH gets its own."""
+    import uuid
+    from kicad_parser import iter_footprint_blocks
+    with open(path, encoding='utf-8') as f:
+        text = f.read()
+    seen, out, pos = set(), [], 0
+    for start, _end, block, _raw, _key in iter_footprint_blocks(text):
+        at = block.find('(uuid "')
+        if at < 0:
+            continue
+        old = block[at + 7:at + 43].lower()
+        if old in seen:
+            old = str(uuid.uuid5(uuid.NAMESPACE_OID, f'{old}{start}'))
+            out += [text[pos:start + at + 7], old]
+            pos = start + at + 7 + 36
+        seen.add(old)
+    if out:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(''.join(out) + text[pos:])
+
+
+def _patch_load_board(kicad_cli):
+    """The gates read boards with KiCad 10's pcbnew, which cannot read what
+    KiCad 11 saves (LoadBoard gives None): of such a file it is given KiCad
+    11's own copy for the older version (`kicad-cli pcb downgrade`). The file
+    itself stays as KiCad 11 wrote it, for the plugin and the engine."""
+    import subprocess
+    import tempfile
+    try:
+        import pcbnew
+    except ImportError:
+        return
+    if getattr(pcbnew.LoadBoard, '_krt_downgrade', False):
+        return
+    real = pcbnew.LoadBoard
+
+    def load_board(path, *a, **k):
+        board = real(path, *a, **k)
+        if board is not None or not os.path.isfile(path):
+            return board
+        with tempfile.TemporaryDirectory(prefix='krt_v10_') as d:
+            old = os.path.join(d, os.path.basename(path))
+            subprocess.run([kicad_cli, 'pcb', 'downgrade', '--force', '--output', old, path],
+                           capture_output=True)
+            return real(old, *a, **k) if os.path.isfile(old) else None
+    load_board._krt_downgrade = True
+    pcbnew.LoadBoard = load_board
+
 
 #: The watchdog `_install_live` starts beside each server: argv OWNER SERVER;
 #: once OWNER (the process that started the server) is gone, or the server
@@ -1610,6 +1671,7 @@ def _install_live(board_path, kicad_cli, timeout_s=120):
     import time
     import kicad_ipc_adapter as adapter
     _stop_live()
+    _own_uuids(board_path)
     d = tempfile.mkdtemp(prefix='krt_api_')
     sock = os.path.join(d, 'api.sock')
     log_path = os.path.join(d, 'server.log')
@@ -1629,6 +1691,7 @@ def _install_live(board_path, kicad_cli, timeout_s=120):
         atexit.register(_stop_live)
         _LIVE['atexit'] = True
     os.environ['KICAD_API_SOCKET'] = 'ipc://' + sock
+    os.environ['KICAD_API_TOKEN'] = ''          # (a gate's made-up one is no word this server knows)
     adapter._KICAD_SINGLETON = None
     from kipy import KiCad
     deadline = time.time() + timeout_s
@@ -1638,10 +1701,10 @@ def _install_live(board_path, kicad_cli, timeout_s=120):
             break
         if os.path.exists(sock):
             try:
-                k = KiCad(socket_path='ipc://' + sock, timeout_ms=20000)
-                board = k.get_board()
+                board = KiCad(socket_path='ipc://' + sock, timeout_ms=20000).get_board()
                 if board is not None:
-                    adapter._KICAD_SINGLETON = k
+                    # from here on the plugin's OWN connection, with its patience
+                    board = adapter.connect().get_board()
                     break
             except Exception as e:                              # noqa: BLE001
                 last = e
@@ -1673,6 +1736,7 @@ def _install_live(board_path, kicad_cli, timeout_s=120):
               f"(LIVE: the commits stay in KiCad until the document is saved)",
               flush=True)
     _patch_push_commit()
+    _patch_load_board(kicad_cli)
     return lb
 
 
