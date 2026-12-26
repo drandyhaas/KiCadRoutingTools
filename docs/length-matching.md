@@ -122,7 +122,7 @@ Route lengths include the vertical distance through vias so that results match K
 - **Stub via barrels**: when a BGA fanout stub switches layers, the barrel length from the *stub layer to the pad layer* is included (`calculate_stub_via_barrel_length()` in `connectivity.py`), not the via's full span.
 - **The graders** (`net_copper_length` / `net_match_length` in `board_score --length-groups` and check_drc's `.kicad_dru` length windows) charge each via over the layers it actually joins and cut runs at pad (and, from 10.0.4, via) outlines, as KiCad's length DRC does -- measured as the installed kicad-cli's release measures them, since the measure changed within KiCad 10.0 (`net_queries.kicad_net_length_nm`, `length_measure_release`, #1313, #1432). The router's own route lengths still charge a through via's full span, so on a board with partial-span vias the router's matched length and the graded one can differ by those barrels. A board whose Board Setup counts no via height (`use_height_for_length_calcs` off) has every via charged nothing by KiCad, and by both measures here (#1731, `net_queries.via_height_in_length`).
 
-Without stackup information in the board file, via barrels count as zero length.
+A board that declares no stackup is measured as KiCad measures it: through a default stackup made from the board's thickness, 0.035 mm a copper layer, 0.01 mm a solder mask and the rest shared evenly between the copper layers (of 1.6 mm where no thickness is declared either). `kicad_parser.length_stackup` answers the one or the other; no impedance is worked out on the default (#1313).
 
 ## Pad-to-Die Length
 

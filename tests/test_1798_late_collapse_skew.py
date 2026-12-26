@@ -16,7 +16,10 @@ steps, as ROUTED_BY below gives them, run at grid_router 0.24.4 (e6376e08b).
 The stub depends on the exact path of CSI_CLK's hybrid terminal legs, and
 since a leg's lane is priced rather than rewarded (grid_router 0.24.5) the
 chain no longer routes them that way, so the steps after it start from the
-board those two steps wrote.
+board those two steps wrote. Its project counts no via height: the board
+declares no stackup, and it was matched when such a board's vias were charged
+nothing. (Through KiCad's default stackup, #1313, CSI_CLK's legs, one with
+more height in its vias than the other, are 0.62 mm apart.)
 
 Rows:
   1. the route_diff board grades both pairs within their recorded tolerance,

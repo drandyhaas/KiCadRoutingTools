@@ -155,9 +155,11 @@ pcb.get_via_barrel_length(layer1: str, layer2: str) -> float
 ```
 
 Distance in mm through the stackup between two copper layers (including both
-copper layers' own thickness). Returns `0.0` if the board has no stackup
-section or either layer is missing from it. Used for accurate length/time
-matching.
+copper layers' own thickness). On a board with no stackup section it is read
+through the default one KiCad makes from the board's thickness
+(`length_stackup(pcb.board_info)`; `board_info.stackup` stays empty). Returns
+`0.0` if either layer is missing from the stackup. Used for accurate
+length/time matching.
 
 `pcb.net_tie_exempt_pad_ids(net_id)` is the second method: the `id()`s of the
 pads that `net_id`'s copper may ignore because a footprint's

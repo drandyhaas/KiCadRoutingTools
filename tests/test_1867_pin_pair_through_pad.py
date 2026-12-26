@@ -64,6 +64,7 @@ failures = []
 # x = 19.5 and x = 20.5, each 0.2 * 9.5 / 9.7 mm off the centre line
 OFF = 0.2 * 9.5 / 9.7
 EDGE = math.hypot(0.5, OFF)          # either crossing's distance to C's centre
+VIA = 1.58      # a through via's height here: 1.6 mm thick, no stackup declared (KiCad's default one)
 
 
 def check(label, ok, detail=''):
@@ -241,12 +242,13 @@ def main():
                 ('OVER', 20.0, 'one track running over a third pad is charged '
                                'its own length'),
                 ('ENDPAD', math.hypot(19.7, 0.2), 'an end pad\'s own copper is free'),
-                ('VIP', 20.0, 'a via in each end pad'),
-                ('VIAIN', 20.0, 'a via inside the passed pad carries the lane; '
-                                'the pad adds nothing'),
-                ('CHORD', 20.5, 'a track bending inside a passed pad, to a via at '
-                                'its centre: 9.4 + 0.5 + 0.6 + 10 mm of track, not '
-                                'the 0.78 mm chord to the pad\'s centre')):
+                ('VIP', 20.0 + 2 * VIA, 'a via in each end pad'),
+                ('VIAIN', 20.0 + VIA, 'a via inside the passed pad carries the '
+                                      'lane; the pad adds nothing'),
+                ('CHORD', 20.5 + VIA, 'a track bending inside a passed pad, to a '
+                                      'via at its centre: 9.4 + 0.5 + 0.6 + 10 mm '
+                                      'of track and the via, not the 0.78 mm '
+                                      'chord to the pad\'s centre')):
             got = walk(net)
             check(f'{net}: {why} ({want:.4f} mm)', near(got, want), str(got))
         check('OPEN: two stubs that meet nowhere still read None',
