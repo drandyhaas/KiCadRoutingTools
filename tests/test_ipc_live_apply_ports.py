@@ -41,7 +41,7 @@ is what the adapter would hand KiCad over the socket:
      changes on it -- a swap's net -- and a strip after it matches by the new
      width; an item a commit removes is not updated too
   J. a created track keeps its exposed copper and that opening's margin, a
-     pour its holes
+     via its free flag (#2067), a pour its holes
 
 The SWIG gates for C/C2/E (test_skip_existing_zones_gui,
 test_1299_multilayer_zone_replace_gui, test_placement_apply_locks) drive
@@ -689,25 +689,30 @@ def test_width_in_place():
           str([t.proto.id.value for t in b.removed]))
 
 
-def test_mask_holes():
-    print("J. exposed copper, holes in a pour")
-    from kicad_parser import Segment, kipy_track_mask
+def test_mask_free_holes():
+    print("J. exposed copper, the free flag, holes in a pour")
+    from kicad_parser import Segment, Via as PVia, kipy_track_mask
     pcb = SimpleNamespace(nets={1: SimpleNamespace(name='A')}, board_info=None)
     segs = [Segment(start_x=0, start_y=i, end_x=5, end_y=i, width=0.2, layer='F.Cu', net_id=1,
                     mask_exposed=m[0], mask_margin=m[1]) for i, m in enumerate(((True, 0.05), (True, None), (False, None)))]
+    vias = [PVia(x=i, y=20, size=0.6, drill=0.3, layers=['F.Cu', 'B.Cu'], net_id=1, free=f) for i, f in enumerate((True, False))]
     b = Board(nets=('A',))
-    A.apply_routing_results(b, {'results': [{'new_segments': segs}]}, pcb_data=pcb)
+    A.apply_routing_results(b, {'results': [{'new_segments': segs, 'new_vias': vias}]}, pcb_data=pcb)
     masks = [kipy_track_mask(t) for t in b.created if isinstance(t, Track)]
     check(masks == [(True, 0.05), (True, None), (False, None)], "a created track keeps its opening and its margin", str(masks))
+    free = [v.is_free for v in b.created if isinstance(v, Via)]
+    check(free == [True, False], "a free via is created free, another is not", str(free))
     ring = [(2, 2), (4, 2), (4, 4), (2, 4)]
     zd = {'polygon_points': [(0, 0), (9, 0), (9, 9), (0, 9)], 'layer': 'F.Cu', 'net_name': 'A', 'holes': [ring]}
+    vd = {'x': 1, 'y': 1, 'size': 0.6, 'drill': 0.3, 'net_id': 1, 'free': True}
     b = Board(nets=('A',))
-    A.apply_planes_results(b, pcb_data=pcb, new_zones=[zd])
+    A.apply_planes_results(b, pcb_data=pcb, new_zones=[zd], new_vias=[vd])
     zone = next(z for z in b.created if isinstance(z, Zone))
     pwh = zone.proto.outline.polygons[0]
     got = [[(n.point.x_nm, n.point.y_nm) for n in h.nodes] for h in pwh.holes]
     check(len(pwh.outline.nodes) == 4 and got == [[(nm(x), nm(y)) for x, y in ring]],
           "a pour is created with its holes", str(got))
+    check(next(v for v in b.created if isinstance(v, Via)).is_free, "a stitching via is created free")
 
 
 def test_writeback_takes_shared_keywords():
@@ -732,7 +737,7 @@ def main():
     for t in (test_via_types, test_set_item_locked, test_planes_apply,
               test_planes_multilayer_replace, test_footprint_moves,
               test_placement_apply, test_pose_sync, test_live_strip_counted,
-              test_width_in_place, test_mask_holes,
+              test_width_in_place, test_mask_free_holes,
               test_writeback_takes_shared_keywords):
         t()
     if FAILS:

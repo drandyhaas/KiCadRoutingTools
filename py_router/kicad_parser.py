@@ -10061,6 +10061,8 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
                 # user-pinned via's net was rip-eligible in defiance of #521.
                 tenting_attrs=kipy_via_protection_attrs(v, _via_specs),
                 locked=kipy_locked(v),
+                # #2067: KiCad says so over the API from 10.0.7 on
+                free=bool(getattr(v, "is_free", False)),
             ))
         except Exception:
             continue

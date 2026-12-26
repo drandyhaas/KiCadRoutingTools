@@ -718,6 +718,20 @@ def set_live_track_widths(commit, widths) -> int:
     return done
 
 
+def set_via_free(via) -> bool:
+    """Mark a kipy via free (#2067): KiCad's connectivity pass never re-nets it
+    from the copper it touches. The engine sets it on a via whose only
+    connection is its pour (stitching and fence vias, the GND return vias).
+    KiCad takes the flag over the API from 10.0.7 on, kicad-python has it from
+    0.9; False where this one has not, and the via is then created with its
+    net and keeps it once the zones are refilled."""
+    prop = getattr(type(via), "is_free", None)
+    if not (isinstance(prop, property) and prop.fset is not None):
+        return False
+    via.is_free = True
+    return True
+
+
 def set_item_locked(item, locked: bool) -> None:
     """Set a kipy item's KiCad lock (#521 / #1054): a footprint, track, arc
     or via -- the write half of kicad_parser.kipy_locked.
@@ -760,7 +774,8 @@ def kipy_via_type_value(via_type):
 def make_via(net_map: NetMap, x_mm: float, y_mm: float, size_mm: float,
              drill_mm: float, top_layer: str = "F.Cu",
              bottom_layer: str = "B.Cu", net_name: Optional[str] = None,
-             tenting_attrs: Optional[dict] = None, via_type=None):
+             tenting_attrs: Optional[dict] = None, via_type=None,
+             free: bool = False):
     """Build a kipy Via ready to be added to a commit.
 
     `via_type` is the Via's own Via.via_type ('through' / 'blind' / 'buried'
@@ -781,11 +796,9 @@ def make_via(net_map: NetMap, x_mm: float, y_mm: float, size_mm: float,
     writes nothing, so the via inherits the board's `(setup ...)` -- what
     pcbnew does for a via the GUI adds.
 
-    A via's `free` flag (#2067: stitch, fence and GND return vias, which the
-    file writer and main's pcbnew front mark free so KiCad never re-nets them
-    from a stale fill) is NOT set here: kipy 0.7.1's Via has no free field.
-    Such a via is created with its net, and it keeps it once the zones are
-    refilled; a saved board reloaded with a stale fill is the gap.
+    `free` is the via's own flag (#2067: stitch, fence and GND return vias,
+    which the file writer and main's pcbnew front mark free so KiCad never
+    re-nets them from a stale fill): `set_via_free`.
     """
     v = _ensure_kipy().Via()
     v.position = vec_mm(x_mm, y_mm)
@@ -822,6 +835,8 @@ def make_via(net_map: NetMap, x_mm: float, y_mm: float, size_mm: float,
         # What cannot be written is reported by disclose_unwritten_via_protection,
         # which the apply paths call once per commit rather than once per via.
         kipy_set_via_protection(v, tenting_attrs)
+    if free:
+        set_via_free(v)
     return v
 
 
@@ -1586,6 +1601,7 @@ def apply_planes_results(board, *, pcb_data,
                 net_name=name_for(vd.get('net_id')),
                 tenting_attrs=vd.get('tenting_attrs'),
                 via_type=vd.get('via_type'),
+                free=bool(vd.get('free')),
             ))
             counts["vias"] += 1
 
@@ -2210,6 +2226,7 @@ def _via_from_obj(net_map: NetMap, via, net_name_for) -> object:
         net_name=net_name_for(via.net_id),
         tenting_attrs=getattr(via, "tenting_attrs", None),
         via_type=getattr(via, "via_type", None),
+        free=getattr(via, "free", False),
     )
 
 

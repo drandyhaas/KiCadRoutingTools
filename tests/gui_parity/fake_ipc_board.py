@@ -603,7 +603,8 @@ class FakeIpcBoard:
             k = make_via(self.net_map, v.x, v.y, v.size, v.drill,
                          top_layer=layers[0], bottom_layer=layers[-1],
                          net_name=self._name_of.get(v.net_id),
-                         tenting_attrs=v.tenting_attrs, via_type=v.via_type)
+                         tenting_attrs=v.tenting_attrs, via_type=v.via_type,
+                         free=v.free)
             k.proto.id.value = v.uuid or f'no uuid, via {len(self._vias)}'
             set_item_locked(k, bool(v.locked))
             self._src[k.proto.id.value] = v
@@ -895,6 +896,7 @@ class FakeIpcBoard:
                              'layers': list(kipy_via_layers(it, vtype)),
                              'via_type': vtype,
                              'net_id': _nid(_name(it)),
+                             'free': bool(getattr(it, 'is_free', False)),
                              # What the plugin wrote onto the padstack, in
                              # the form KiCad saves it (probed on 10.0.0).
                              'tenting_attrs': kipy_via_protection_live(it) or {}})

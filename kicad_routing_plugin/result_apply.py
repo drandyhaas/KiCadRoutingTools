@@ -271,7 +271,7 @@ def apply_copper(commit, result_pcb, plan):
     takes its KiCad lock from the result's `locked` (#521); a sense hold is
     `held_by`, never a lock. Returns the public counts."""
     from kicad_ipc_adapter import (make_track, make_via, set_item_locked,
-                                   track_mask)
+                                   set_via_free, track_mask)
     from kicad_parser import kipy_set_via_protection
 
     def name_for(net_id):
@@ -284,11 +284,15 @@ def apply_copper(commit, result_pcb, plan):
     for it in plan['_removed']:
         commit.remove(it)
     for it, kind, taken in plan['_kept']:
+        if kind != 'via':
+            continue
         spec = getattr(taken[0], "tenting_attrs", None)
-        if kind == 'via' and spec:
+        if spec:
             # Keep the result's tenting/plugging spec (#489 s8); an empty
             # spec leaves the via inheriting the board's, as it was.
             kipy_set_via_protection(it, spec)
+            commit.update(it)
+        if getattr(taken[0], "free", False) and set_via_free(it):   # #2067
             commit.update(it)
     for seg in plan['_add_segs']:
         t = make_track(commit.net_map, seg.start_x, seg.start_y,
@@ -304,7 +308,8 @@ def apply_copper(commit, result_pcb, plan):
                      net_name=name_for(via.net_id),
                      # #489 s8 / #962: the via's own protection spec.
                      tenting_attrs=getattr(via, "tenting_attrs", None),
-                     via_type=getattr(via, "via_type", None))
+                     via_type=getattr(via, "via_type", None),
+                     free=getattr(via, "free", False))           # #2067
         set_item_locked(v, bool(getattr(via, "locked", False)))  # #521
         commit.add(v)
     print(f"Apply: {plan['kept']} unchanged track(s)/via(s) kept, "
