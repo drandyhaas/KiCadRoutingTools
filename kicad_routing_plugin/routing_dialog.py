@@ -2464,9 +2464,13 @@ class RoutingDialog(wx.Dialog):
             get_lattice_sizes=self._lattice_sizes,
             # The QFN lattice (an awx tool, like the bus step) runs under the
             # Bus tab's Python when it is set, else KiCad's own.
-            get_awx_python=lambda: (self.bus_tab.options.bus_python.GetValue()
-                                    if getattr(self, 'bus_tab', None) is not None else ''),
+            get_awx_python=self._bus_python,
         )
+
+    def _bus_python(self):
+        """The Bus tab's Python field, '' when it is empty."""
+        tab = getattr(self, 'bus_tab', None)
+        return tab.options.bus_python.GetValue() if tab is not None else ''
 
     def _lattice_sizes(self):
         """The QFN lattice option's sizes (awx/qfn_lattice.py's flags), from
@@ -2652,6 +2656,7 @@ class RoutingDialog(wx.Dialog):
             append_log=self._append_log,
             sync_pcb_data_callback=self._sync_pcb_data_from_board,
             get_fix_drc=lambda: self.fix_drc_check.GetValue(),
+            get_bus_python=self._bus_python,
         )
         self.ai_notebook.AddPage(self.autoroute_tab, AUTO_SUBTABS[0])
         self.ai_tab = AITab(

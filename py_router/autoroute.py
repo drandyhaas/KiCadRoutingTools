@@ -734,11 +734,12 @@ def bus_missing():
         need = 'the bus step needs ' + '; '.join(p.describe().strip() for p in problems)
         if os.environ.get('KICAD_API_SOCKET'):
             # Run by the IPC plugin, so this python is the venv KiCad made for
-            # it: OR-Tools needs protobuf>=6 and kicad-python <6, and the pip
-            # line below would break the plugin. Point at the Bus tab instead.
+            # it (or one named in the Bus tab without OR-Tools): OR-Tools needs
+            # protobuf>=6 and kicad-python <6, and the pip line below would
+            # break the plugin. Point at the Bus tab instead.
             return (need + '; the KiCad plugin\'s own python cannot have it (OR-Tools and '
-                    'kicad-python need different protobufs): run the bus step from the '
-                    'Bus tab, which takes a separate python')
+                    'kicad-python need different protobufs): name a separate python with '
+                    'it in the Bus tab')
         return (need + f'; install with: "{sys.executable or "python3"}" -m pip install --upgrade '
                 + quoted_requirements(problems))
     tri = bus_triangulation_problem()

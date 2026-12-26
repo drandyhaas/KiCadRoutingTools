@@ -213,9 +213,10 @@ class AutorouteOptionsPanel(wx.Panel):
             "On a board with a ball array, route the buses the bus step finds whole "
             "(awx/route_bus.py), after the planes and before every fanout; its arrays' "
             "fanouts then run only if it hands no bus on. It takes a minute to an "
-            "hour and needs OR-Tools in KiCad's Python (Bus tab, Check Python); without it "
-            "the run goes on without the step. Unticked, every array is "
-            "fanned out (--no-bus-step).")
+            "hour and needs OR-Tools, which the plugin's own Python cannot hold: with "
+            "this box ticked the run is started with the Bus tab's Python (Check "
+            "Python there); without one that has it the run goes on without the step. "
+            "Unticked, every array is fanned out (--no-bus-step).")
         grid.Add(self.bus_step, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")
@@ -302,9 +303,11 @@ class AutorouteTab(wx.Panel):
     """The Autorouter sub-tab (see module docstring)."""
 
     def __init__(self, parent, board_filename, on_complete=None, append_log=None,
-                 sync_pcb_data_callback=None, get_fix_drc=None):
+                 sync_pcb_data_callback=None, get_fix_drc=None, get_bus_python=None):
         super().__init__(parent)
         self.board_filename = board_filename
+        # The Bus tab's Python field, '' when it is empty
+        self.get_bus_python = get_bus_python or (lambda: '')
         # The dialog's "Fix DRC settings after routing" box: Apply lowers the
         # live board's floors to the result's only when it is ticked (#693).
         self.get_fix_drc = get_fix_drc or (lambda: True)
@@ -519,12 +522,17 @@ class AutorouteTab(wx.Panel):
             self.set_status(f"Could not snapshot the board: {e}")
             return False
         self.output = os.path.join(self.workdir, 'routed.kicad_pcb')
-        self.argv = [python_for_subprocess(), '-u', '-X', 'utf8', AUTOROUTE_SCRIPT,
+        # The bus step runs under the Python that runs the chain, and the
+        # plugin's own venv can never hold its OR-Tools: the Bus tab's Python
+        python = python_for_subprocess()
+        if self.options.bus_step.GetValue():
+            python = (self.get_bus_python() or '').strip() or python
+        self.argv = [python, '-u', '-X', 'utf8', AUTOROUTE_SCRIPT,
                      staged, self.output] + args
         # (progress_env: each step prints its engine's progress as KRT_PROGRESS
         # lines into its log, which _poll_tails follows for the running row)
-        from .child_run import progress_env
-        env = progress_env(dict(os.environ, PYTHONUNBUFFERED='1'))
+        from .child_run import child_env, progress_env
+        env = progress_env(child_env(python, python_for_subprocess()))
         kw = {}
         if os.name == 'nt':
             kw['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP

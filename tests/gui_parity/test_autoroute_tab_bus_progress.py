@@ -12,7 +12,8 @@ step's row runs, the way route_bus writes it. Nothing routes, so it needs no OR-
 3. lines written later reach the next poll (and not before the tab's once-a-second wait);
 4. the step's `done` event ends it: the last lines read, nothing of the step left running, the Result column back to
    the step's result;
-5. the plan of a board whose bus step cannot run (no OR-Tools) says NOT RUN with the install line.
+5. the plan of a board whose bus step cannot run (no OR-Tools) says NOT RUN with the install line;
+6. (ipc-migration) with the bus step ticked the chain runs under the Bus tab's Python, else under the plugin's own.
 
 Needs KiCad python (wx); re-execs into it like its siblings, and exits 77 with a SKIP: reason when there is none.
 """
@@ -166,6 +167,34 @@ def main():
     check("the plan says NOT RUN with the install line",
           'NOT RUN: the bus step needs ortools' in tab.plan_text.GetValue() and 'pip install' in
           tab.plan_text.GetValue())
+
+    print("6. the Python the chain runs under (ipc-migration)")
+    from kicad_routing_plugin import autoroute_gui
+    started = []
+
+    def popen(argv, **kw):
+        started.append((argv[0], kw['env']))
+        raise OSError('not started by this gate')
+    real, autoroute_gui.subprocess.Popen = autoroute_gui.subprocess.Popen, popen
+    other = os.path.join(tmp, 'a venv', 'bin', 'python3')
+    os.environ['PYTHONHOME'] = '/kicad/python'
+    try:
+        tab._snapshot = lambda workdir: os.path.join(workdir, 'input.kicad_pcb')
+        tab.get_bus_python = lambda: f' {other} '
+        for ticked in (False, True):
+            tab.options.bus_step.SetValue(ticked)
+            tab.run()
+        tab.get_bus_python = lambda: ''
+        tab.run()
+    finally:
+        autoroute_gui.subprocess.Popen = real
+        del os.environ['PYTHONHOME']
+    ran = [a for a, _e in started]
+    check("without the bus step the plugin's own", ran[:1] == [sys.executable], ran)
+    check("with it the Bus tab's, which has the solver, and not KiCad's library", ran[1:2] == [other]
+          and 'PYTHONHOME' not in started[1][1] and 'PYTHONHOME' in started[0][1], ran)
+    check("...and with none named there the plugin's own, whose plan says why the step is not run",
+          ran[2:] == [sys.executable], ran)
     frame.Destroy()
     print(f"VERDICT: {'FAIL (' + str(len(FAILS)) + '): ' + '; '.join(FAILS) if FAILS else 'PASS'}")
     return 1 if FAILS else 0
