@@ -221,6 +221,14 @@ class Plan:
         return [a for a in self.argvs if not is_check(a) and boards_in(a)
                 and tool_of(a)]
 
+    @property
+    def laying(self):
+        """`mutating`, but for the shift of the whole board onto the routing
+        grid and back (board_frame.py): it moves what is there and lays
+        nothing, so the board shifted back after the last step is that
+        step's board."""
+        return [a for a in self.mutating if tool_of(a) != 'board_frame.py']
+
 
 def _plan_sizes(p):
     """{route_bus size keyword: value} from the plan's last route.py step -- the chain's sizes, at which the bus step
@@ -380,7 +388,7 @@ def r_ends_on_route(p):
     final route.py, since a route step after a join may rip its net (#1360,
     #1646). They and the finishing command (is_finishing,
     r_finishing_step_is_last) are the only ones that may come after it."""
-    muts = list(p.mutating)
+    muts = list(p.laying)
     if muts and is_finishing(muts[-1]):
         muts.pop()
     if not muts:
@@ -393,7 +401,7 @@ def r_ends_on_route(p):
     last = tool_of(muts[-1])
     if last != 'route.py':
         after = (' (the hand joins after it do not change that)'
-                 if len(muts) < len(p.mutating) else '')
+                 if len(muts) < len(p.laying) else '')
         return [f'the last board-mutating command is {last}, not route.py{after}. '
                 f'Only route.py finalizes planes, so this ships a board whose '
                 f'welds and taps nothing verified. Only a hand join '
@@ -407,7 +415,7 @@ def r_finishing_step_is_last(p):
     that lays copper finds less room than it would have had, and may leave a
     net open for it, so it is the last command that writes a board, hand joins
     included."""
-    muts = list(p.mutating)
+    muts = list(p.laying)
     early = [k for k, a in enumerate(muts, 1) if is_finishing(a) and k < len(muts)]
     if not early:
         return []
@@ -427,7 +435,7 @@ def r_ends_finished(p):
     the user's, and none is straightened."""
     if not p.mutating:
         return []
-    last = p.mutating[-1]
+    last = (p.laying or p.mutating)[-1]
     if not is_finish(last):
         return ['the last board-mutating command is not the finishing one: end the plan with '
                 '`python3 -X utf8 py_router/autoroute.py <the last board> <the finished one> '
@@ -1015,7 +1023,12 @@ def r_fanout_layers_exclude_planes(p):
         the skill's own remedy.
 
     Hence: inner layers only, and only when unpriced.
+
+    After a bus step a price is enough: its lanes cross the planes, so the
+    steps after it may too, at a price (autoroute.py's GROUND_AFTER_BUS_COST).
     """
+    tools = [tool_of(a) for a in p.argvs]
+    bus_at = tools.index('route_bus.py') if 'route_bus.py' in tools else len(tools)
     plane_layers = set()
     for argv in p.by_tool('route_planes.py', 'repair_planes.py'):
         plane_layers |= set(values(argv, '--plane-layers'))
@@ -1031,7 +1044,7 @@ def r_fanout_layers_exclude_planes(p):
         if len(costs) == len(layers):
             for name, cost in zip(layers, costs):
                 try:
-                    if float(cost) < 0:
+                    if float(cost) < 0 or float(cost) > 1 and p.argvs.index(argv) > bus_at:
                         forbidden.add(name)
                 except ValueError:
                     pass

@@ -400,7 +400,7 @@ def main():
         print("Likely a pad-rotation modelling error - fix before running fanout.")
     else:
         print(f"FAILED ({len(hits)} overlapping pad pairs)")
-    return len(hits)
+    return 1            # (not their number: an exit code holds 8 bits of it, and 256 pairs passed)
 
 
 if __name__ == "__main__":

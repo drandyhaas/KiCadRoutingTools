@@ -1657,17 +1657,29 @@ def bus_events_path(out):
 
 
 def bus_grade_fields(line):
-    """{lanes, vias, copper, connected, open, drc, walled} from a bus's BUS grade
+    """{lanes, vias, copper, connected, open, drc} from a bus's BUS grade
     line (`BUS U1->U2 ... lanes=34/34 ... open=0 | on the board: vias=..
-    copper=..mm connected=1 drc=0 ... walled=0 ...`): the lanes laid, the bus's
+    copper=..mm connected=1 drc=0 ...`): the lanes laid, the bus's
     own nets left open, and the rest as graded on the board the step handed on."""
     if not line:
         return {}
     head, _, board = line.partition('| on the board:')
     got = dict(re.findall(r'(\w+)=(\S+)', head))
     got.update(re.findall(r'(\w+)=(\S+)', board))
-    return {k: got[k] for k in ('lanes', 'vias', 'copper', 'connected', 'open', 'drc',
-                                'walled') if k in got}
+    return {k: got[k] for k in ('lanes', 'vias', 'copper', 'connected', 'open', 'drc') if k in got}
+
+
+def bus_walled(summary):
+    """['PART.PAD'] the bus step leaves walled in, from its SUMMARY: each group of buses is graded for them on the board
+    its buses make together (route_bus.walled_grade), so the group's own summary names them and no bus's line does"""
+    out = set()
+    for f in {b.get('group') for b in (summary or {}).get('buses') or ()} - {None}:
+        try:
+            with open(f, encoding='utf-8') as fh:
+                out.update((((json.load(fh).get('grade') or {}).get('walled')) or {}).get('walled') or ())
+        except (OSError, ValueError):
+            pass                        # (its folder is gone: nothing to say)
+    return sorted(map(str, out))
 
 
 def _had_their_way(d):
@@ -1700,11 +1712,13 @@ def step_summary(kind, text, summary, summary_min):
             return d, 'no bus summary written'
         if not buses:
             return d, 'no bus routed: the board handed on as it came'
-        walled = sum(int(b.get('walled') or 0) for b in buses)
+        walled = bus_walled(s)
+        d['walled'] = walled
         return d, (f"{sum(b['exit'] == 0 for b in buses)}/{len(buses)} bus(es) handed on "
                    f"routed, " + ', '.join(f"{b['bus']} lanes {b.get('lanes', '?')}"
                                            for b in buses)
-                   + (f", {walled} ball(s) walled in" if walled else ''))
+                   + (f", {len(walled)} ball(s) walled in: {', '.join(walled[:6])}{', ..' if len(walled) > 6 else ''}"
+                      if walled else ''))
     if kind == 'planes':
         zones = [f"{z.get('net')} on {z.get('layer')}" for z in s.get('plane_zones') or ()]
         d = {'zones': zones, 'status': s.get('status')}

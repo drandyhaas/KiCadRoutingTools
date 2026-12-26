@@ -6,7 +6,9 @@ files, so it exercises the overlap/rotation/layer logic directly.
 """
 import os
 import sys
+import tempfile
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_router'))  # #522
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py_tools'))  # #522
@@ -91,6 +93,24 @@ def main():
         [_pad("1", 0.0, 0.0, 1.5, 0.3, 11, rot=0.0),
          _pad("2", 1.2, 0.0, 1.5, 0.3, 22, rot=0.0)],
         1))
+
+    # The exit code says that there are some, not how many: 256 of them would be 0 to a shell.
+    import subprocess
+    board = os.path.join(tempfile.mkdtemp(), 'pads.kicad_pcb')
+    pads = ''.join(f'''
+    (pad "{k}{s}" smd rect (at {k * 2 + dx} 0) (size 1.5 0.3) (layers "F.Cu") (net {n} "N{n}"))'''
+                   for k in range(256) for s, dx, n in (('a', 0, 1), ('b', 0.5, 2)))
+    with open(board, 'w', encoding='utf-8') as f:
+        f.write(f'''(kicad_pcb (version 20240108) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "N1") (net 2 "N2")
+  (footprint "x" (layer "F.Cu") (at 10 10) (property "Reference" "U1" (at 0 0) (layer "F.SilkS")){pads}))''')
+    r = subprocess.run([sys.executable, '-X', 'utf8', os.path.join(ROOT, 'py_router', 'check_pads.py'), board, '--quiet'],
+                       capture_output=True, text=True)
+    ok = r.returncode == 1 and 'FAILED (' in r.stdout and int(r.stdout.split('(')[1].split()[0]) >= 256
+    print(f"  {'PASS' if ok else 'FAIL'}: many pairs exit 1 ({r.returncode}: {(r.stdout + r.stderr).strip()[-80:]})")
+    results.append(ok)
 
     passed = sum(results)
     print(f"\n{passed}/{len(results)} check_pads tests passed")

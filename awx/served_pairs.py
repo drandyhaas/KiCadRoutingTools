@@ -731,7 +731,7 @@ def choose(options, units, clashes, banned=()):
     m.Maximize(sum(x[o.idx] * (_TOOTH - o.cost) for o in options if o.idx in x))
     s = cp_model.CpSolver()
     s.parameters.num_workers = 1
-    s.parameters.max_time_in_seconds = 60.0
+    s.parameters.max_deterministic_time = 60.0          # (work, not seconds: a busy machine gets the same teeth)
     r = s.Solve(m)
     if r not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         return {}

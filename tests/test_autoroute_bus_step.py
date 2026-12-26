@@ -537,14 +537,22 @@ def test_summary():
     print("route_bus's summary read")
     line = ('BUS U3->U4 K=45 round=1 lanes=45/45 vias=95 copper=984mm connected=0 drc=0 | on the '
             'board: vias=94 copper=974mm connected=1 drc=0 (bus 0, board 0 vs 0 in) planes=107 vs '
-            '105 in walled=2 secs=855')
+            '105 in secs=855')
     g = AP.bus_grade_fields(line)
-    expect(g == {'lanes': '45/45', 'vias': '94', 'copper': '974mm', 'connected': '1', 'drc': '0',
-                 'walled': '2'}, f"the BUS line's fields, as graded on the board ({g})")
+    expect(g == {'lanes': '45/45', 'vias': '94', 'copper': '974mm', 'connected': '1', 'drc': '0'},
+           f"the BUS line's fields, as graded on the board ({g})")
+    # (the balls walled in are the group's: graded on the board its buses make together, named in its own summary)
+    group = os.path.join(tempfile.mkdtemp(), 'group.summary.json')
+    with open(group, 'w', encoding='utf-8') as f:
+        json.dump({'grade': {'open': [], 'walled': {'balls': 300, 'walled': ['U4.K7', 'U3.B2']}}}, f)
     d, res = AP.step_summary('bus', '', {'exit': 0, 'buses': [
-        {'src': 'U3', 'dest': 'U4', 'exit': 0, 'grade': line}]}, None)
-    expect(re.match(r'1/1 bus\(es\) handed on routed, U3->U4 lanes 45/45, 2 ball', res),
-           f"its result line ({res})")
+        {'src': 'U3', 'dest': 'U4', 'exit': 0, 'grade': line, 'group': group},
+        {'src': 'U3', 'dest': 'U5', 'exit': 0, 'grade': line, 'group': group}]}, None)
+    expect(res == '2/2 bus(es) handed on routed, U3->U4 lanes 45/45, U3->U5 lanes 45/45, 2 ball(s) walled in: U3.B2, U4.K7'
+           and d['walled'] == ['U3.B2', 'U4.K7'], f"its result line, the walled balls of the group once ({res})")
+    d, res = AP.step_summary('bus', '', {'exit': 0, 'buses': [
+        {'src': 'U3', 'dest': 'U4', 'exit': 0, 'grade': line, 'group': group + '.gone'}]}, None)
+    expect('walled' not in res and d['walled'] == [], f"a group whose summary is gone names none ({res})")
     expect(AP.step_summary('bus', '', None, None)[1] == 'no bus summary written',
            "no summary: said so")
 

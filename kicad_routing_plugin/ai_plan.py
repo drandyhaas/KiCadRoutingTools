@@ -22,7 +22,7 @@ PLAN_RESULT_SCHEMA = (
     '{"steps": [ '
     '{"action": "fanout", "component": "<ref e.g. U1>", "kind": "bga"|"qfn", '
     '"nets": ["<glob>", ...], '
-    '"params": {"escape_method": "auto"|"underpad"|"channel", "exit_margin": <mm>, '
+    '"params": {"escape_method": "auto"|"underpad"|"channel"|"dogbone", "exit_margin": <mm>, '
     '"extension": <mm>}} | '
     '{"action": "route_diff", "pairs": ["<pair base name, the net name with its '
     'P/N suffix stripped, e.g. /lvds_rx0>", ...], '
@@ -247,7 +247,11 @@ def _append_final_plane_verify(steps):
         if s["action"] == "route":
             src_params = dict(s.get("params") or {})
             break
-    steps.append({"action": "route", "nets": ["*"], "params": src_params})
+    # (before the last steps, where the plan ends with them: they lay what
+    # leaves a later route step no room)
+    at = next((i for i, s in enumerate(steps)
+               if s["action"] == "finish" and i > last_plane), len(steps))
+    steps.insert(at, {"action": "route", "nets": ["*"], "params": src_params})
     return True
 
 
