@@ -2426,6 +2426,22 @@ _THERMAL_FP_TOKENS = re.compile(
     r'PowerPAK|HTSSOP|HSOP|PowerSO|SOT-223|HSOF|Powermite|VREG)')
 
 
+def _exposed_pad_numbers(fp) -> set:
+    """Pad number(s) of the exposed pad(s) a footprint's name declares: those
+    of its largest SMD pads, as many as the name counts (-2EP: two, else one).
+
+    By number, not by pad: an exposed pad drawn as several panes, or copied
+    onto the other side, is one number on several pads."""
+    m = re.search(r'(?i)-(\d)EP', getattr(fp, 'footprint_name', '') or '')
+    count = max(1, int(m.group(1))) if m else 1
+    numbers = []
+    for p in sorted((p for p in fp.pads if p.pad_number and p.drill == 0),
+                    key=lambda p: -(p.size_x * p.size_y)):
+        if p.pad_number not in numbers:
+            numbers.append(p.pad_number)
+    return set(numbers[:count])
+
+
 def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     """True when a plane-net pad deserves a thermal-via ARRAY (#487).
 
@@ -2436,7 +2452,9 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
       * the EP/tab SIGNATURE: this is the footprint's largest pad AND at
         least 3x the median pad area (QFN/DFN center EPs, D-Pak drain
         tabs), OR the footprint name itself declares an exposed pad
-        (-1EP / TO-252 / HTSSOP / ...).
+        (-1EP / TO-252 / HTSSOP / ...). Under THERMAL_PAD_MIN_MM the name
+        alone is not enough, since an ordinary pin passes a small min_mm
+        too: the pad must carry the exposed pad's number.
     """
     if min_mm is None:
         min_mm = defaults.THERMAL_PAD_MIN_MM
@@ -2450,7 +2468,8 @@ def is_thermal_pad(pad, pcb_data, min_mm: float = None) -> bool:
     if fp is None:
         return False
     if _THERMAL_FP_TOKENS.search(getattr(fp, 'footprint_name', '') or ''):
-        return True
+        return (min(pad.size_x, pad.size_y) >= defaults.THERMAL_PAD_MIN_MM
+                or pad.pad_number in _exposed_pad_numbers(fp))
     areas = sorted(p.size_x * p.size_y for p in fp.pads
                    if p.pad_type != 'np_thru_hole' and p.size_x and p.size_y)
     if len(areas) < 2:
@@ -3799,16 +3818,10 @@ def create_plane(
                  if pd['type'] == 'via_needed' and pd not in _therm]
         if thermal_vias:
             # #1975: name each exposed pad refused for its size alone, so a
-            # small QFN/DFN pad does not vanish into the deferred count. The
-            # footprint's largest pad only: at size 0 a footprint NAMED for
-            # its exposed pad (-1EP, ...) passes is_thermal_pad on every pin.
+            # small QFN/DFN pad does not vanish into the deferred count.
             for pd in _skip:
                 _p = pd['pad']
-                _fp = pcb_data.footprints.get(_p.component_ref or '')
-                _big = max((q.size_x * q.size_y for q in getattr(_fp, 'pads', ())
-                            if q.pad_type != 'np_thru_hole'), default=0.0)
-                if (_p.size_x * _p.size_y >= _big - 1e-9
-                        and is_thermal_pad(_p, pcb_data, 0.0)):
+                if is_thermal_pad(_p, pcb_data, 0.0):
                     print(f"  {_p.component_ref}.{_p.pad_number} "
                           f"({_p.size_x:.2f}x{_p.size_y:.2f}mm) is an exposed "
                           f"pad under --thermal-pad-min {thermal_pad_min:g}mm: "
