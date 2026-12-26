@@ -17,8 +17,8 @@ them one such stair, with room all round it, for each net named under 2 and 3.
 4. without --given a locked track is the user's: B stays;
 5. nothing else of the file changes, and a board asked again is left as it is;
 6. autoroute.pull_straight: the board with the straight tracks ships where neither open nets nor violations grow; else, or
-   where the step fails, the board as it was. It stands in the plan before the power tracks are drawn wide, and not in one
-   that only finishes another chain's board;
+   where the step fails, the board as it was. It stands in the plan before the power tracks are drawn wide, as well where
+   another chain's board is finished;
 7. autoroute.unlock_lanes: the bus step's locks come off the finished board (B), one that the given board has stays, a lane's
    (K) as well, and so does one on a net that is no lane (G, locked by hand here);
 8. autoroute's grade of the straight board: a net that only our model of a pour sees open, KiCad's fill does not, and the board
@@ -164,7 +164,7 @@ def main():
         check('6. in the plan, before the power tracks', 'straight' in tags and (
             'rails' not in tags or tags.index('straight') < tags.index('rails')) and max(i for i, t in enumerate(tags) if t.startswith('route'))
             < tags.index('straight'), f'{tags}')
-        check('6. not where another chain is finished', 'straight' not in [r['tag'] for r in AP.plan_steps(a, finish=True)['steps']])
+        check('6. and where another chain is finished', 'straight' in [r['tag'] for r in AP.plan_steps(a, finish=True)['steps']])
         text = open(out, encoding='utf-8').read()
         g = next(i for i, n in pcb.nets.items() if n.name == 'G')
         hand = os.path.join(td, 'hand.kicad_pcb')

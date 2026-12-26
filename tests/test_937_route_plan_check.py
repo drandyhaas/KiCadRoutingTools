@@ -47,12 +47,17 @@ python3 -u -X utf8 py_router/route_planes.py s2.kicad_pcb s3.kicad_pcb \
 # cwd=/repo
 python3 -u -X utf8 py_router/route.py s3.kicad_pcb final.kicad_pcb \
 --nets '*' --power-nets GND +3V3 --clearance 0.09
+# cwd=/repo
+python3 -u -X utf8 py_router/autoroute.py final.kicad_pcb finished.kicad_pcb --finish --given b.kicad_pcb
 # Verification -- COMMENTS, never executable lines: this file's exit code is
 # read as the chain verdict.
 #   python3 -X utf8 py_router/check_drc.py final.kicad_pcb
 #   python3 -X utf8 py_router/check_connected.py final.kicad_pcb
 #   python3 -X utf8 py_tools/check_orphan_stubs.py final.kicad_pcb
 """
+
+#: The plan's last command, which a step added to the chain stands before.
+FIN = '# cwd=/repo\npython3 -u -X utf8 py_router/autoroute.py'
 
 #: (rule, what the break is, the edit as (old, new)). `old` must appear in
 #: COMPLIANT exactly once -- asserted, because a break that edited nothing
@@ -62,40 +67,40 @@ BREAKS = [
     # #1735: without `set -e` the file exits with its last line's code.
     ('R01', 'no set -e line', ('set -e\n', '')),
     ('R02', 'a pipe on the route step',
-     ('--clearance 0.09\n# Verification',
-      "--clearance 0.09 2>&1 | tee route.log\n# Verification")),
+     ('--clearance 0.09\n' + FIN,
+      "--clearance 0.09 2>&1 | tee route.log\n" + FIN)),
     ('R03', 'a checker as an executable line',
      ('#   python3 -X utf8 py_router/check_drc.py final.kicad_pcb',
       'python3 -X utf8 py_router/check_drc.py final.kicad_pcb')),
     ('R04', 'the chain ends on a re-pour',
-     ('# Verification',
+     (FIN,
       '# cwd=/repo\npython3 -u -X utf8 py_router/route_planes.py '
       'final.kicad_pcb after.kicad_pcb --nets GND --plane-layers In1.Cu\n'
-      '# Verification')),
+      + FIN)),
     # #1646: a check_join WITHOUT --keep-staged writes nothing, so it is a
     # read-only check like any other, and an executable one is refused.
     ('R03', 'a hand join checked but not kept, as an executable line',
-     ('# Verification',
+     (FIN,
       'python3 -X utf8 py_tools/check_join.py final.kicad_pcb SIG '
-      '1,1,F.Cu 2,1,F.Cu\n# Verification')),
+      '1,1,F.Cu 2,1,F.Cu\n' + FIN)),
     # ...and a kept join is a board-mutating step: a route step after the
     # joins is not the final route.py the joins follow.
     ('R04', 'a diff step after the hand joins',
-     ('# Verification',
+     (FIN,
       'python3 -X utf8 py_tools/check_join.py final.kicad_pcb SIG '
       '1,1,F.Cu 2,1,F.Cu --keep-staged joined.kicad_pcb\n'
       'python3 -u -X utf8 py_router/route_diff.py joined.kicad_pcb '
-      'd.kicad_pcb --nets /D+ /D-\n# Verification')),
+      'd.kicad_pcb --nets /D+ /D-\n' + FIN)),
     ('R05', 'connectivity never named',
      ('#   python3 -X utf8 py_router/check_connected.py final.kicad_pcb\n',
       '')),
     ('R06', 'diff gap below clearance',
-     ('# Verification',
+     (FIN,
       '# cwd=/repo\npython3 -u -X utf8 py_router/route_diff.py '
       'final.kicad_pcb d.kicad_pcb --nets /D+ /D- --clearance 0.1 '
       '--diff-pair-gap 0.08\n# cwd=/repo\npython3 -u -X utf8 '
       'py_router/route.py d.kicad_pcb final2.kicad_pcb --nets "*" '
-      '--power-nets GND +3V3\n# Verification')),
+      '--power-nets GND +3V3\n' + FIN)),
     ('R07', 'teardrops requested',
      ('--power-nets GND +3V3 --clearance 0.09',
       '--power-nets GND +3V3 --clearance 0.09 --add-teardrops')),
@@ -138,10 +143,10 @@ BREAKS = [
     # route step to see the board -- the one whose finalize answers for the
     # pours its own routing may cut -- never sees GND.
     ('R14', 'a net excluded by the last route step, claimed only before it',
-     ('# Verification',
+     (FIN,
       "# cwd=/repo\npython3 -u -X utf8 py_router/route.py final.kicad_pcb "
       "final2.kicad_pcb --nets '*' '!GND' --power-nets GND +3V3 "
-      "--clearance 0.09\n# Verification")),
+      "--clearance 0.09\n" + FIN)),
     # The other direction of Step 5b's reconciliation: Step 2b routes a net
     # that no route step excludes.
     ('R14', 'a Step 2b impedance net no route step excludes',
@@ -238,17 +243,17 @@ COMPLIANT_VARIANTS = [
     # a chain end that is not route.py (R04) -- including its --keep-staged
     # on a continuation line.
     ('R03', 'hand joins kept after the final route.py',
-     ('# Verification',
+     (FIN,
       'python3 -X utf8 py_tools/check_join.py final.kicad_pcb SIG '
       '1,1,F.Cu 2,1,F.Cu --keep-staged j1.kicad_pcb\n'
       'python3 -X utf8 py_tools/check_join.py j1.kicad_pcb SIG2 \\\n'
-      '    3,1,F.Cu 4,1,F.Cu --keep-staged j2.kicad_pcb\n# Verification')),
+      '    3,1,F.Cu 4,1,F.Cu --keep-staged j2.kicad_pcb\n' + FIN)),
     ('R04', 'hand joins kept after the final route.py',
-     ('# Verification',
+     (FIN,
       'python3 -X utf8 py_tools/check_join.py final.kicad_pcb SIG '
       '1,1,F.Cu 2,1,F.Cu --keep-staged j1.kicad_pcb\n'
       'python3 -X utf8 py_tools/check_join.py j1.kicad_pcb SIG2 \\\n'
-      '    3,1,F.Cu 4,1,F.Cu --keep-staged j2.kicad_pcb\n# Verification')),
+      '    3,1,F.Cu 4,1,F.Cu --keep-staged j2.kicad_pcb\n' + FIN)),
     ('R17', 'a poured inner layer priced negative in --layer-costs is the '
             'documented way to keep escapes off it (#288)',
      ('--component U1 --nets \'*\' --clearance 0.09 --layers F.Cu B.Cu',

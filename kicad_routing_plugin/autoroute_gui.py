@@ -147,9 +147,11 @@ class AutorouteOptionsPanel(wx.Panel):
         grid = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
         self.finish = wx.CheckBox(self, label="Finish only (--finish)")
         self.finish.SetToolTip(
-            "Only the final route passes, on a board another chain has already "
-            "prepared and routed: its pours are read as the planes, and the board "
-            "itself is a candidate, so a pass ships only if it beats it.")
+            "Only the final route passes and the last steps (supplies poured, "
+            "switch nodes patched, power tracks widened, ground on every layer), on "
+            "a board already prepared and routed: its pours are read as the planes, "
+            "and the board itself is a candidate, so a pass ships only if it beats "
+            "it. Its signal tracks stay as they are drawn.")
         grid.Add(self.finish, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         grid.Add(wx.StaticText(self, label="Effort factor:"), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -306,6 +308,8 @@ class AutorouteTab(wx.Panel):
         self._reader = None
         self._kill_at = None
         self._stopped = False
+        # (a plan's run, its result still to be applied, and the plan's Stop)
+        self._plan_run = self._apply_pending = self._cancel_requested = False
         self.workdir = None
         self.output = None
         self._reset_run_state()
@@ -456,6 +460,18 @@ class AutorouteTab(wx.Panel):
     def is_running(self):
         return self._proc is not None
 
+    def is_busy(self):
+        return self.is_running() or self._apply_pending
+
+    def run_for_plan(self, given=None):
+        """The plan executor's invoke: the chain's last steps (--finish) on
+        the board the plan has routed; when they end, their result is applied
+        with no question asked and the step marked produced. GIVEN: the board
+        as it was before the plan, whose tracks stay as they are drawn."""
+        from .gui_utils import PLAN_STEP_PRODUCED
+        setattr(self, PLAN_STEP_PRODUCED, False)
+        self._plan_run = self.run(['--finish', *(['--given', given] if given else [])])
+
     def _snapshot(self, workdir):
         """Write the board to WORKDIR/input.kicad_pcb with its project
         siblings; returns the path, or raises (child_run.snapshot_board)."""
@@ -463,16 +479,22 @@ class AutorouteTab(wx.Panel):
         return snapshot_board(workdir, self.board_filename)
 
     def _on_run(self, event):
+        self.run()
+
+    def run(self, extra=()):
+        """The autorouter as a child on a snapshot of the open board, with the
+        tab's options and EXTRA; whether it started."""
         if self.is_running():
-            return
+            return False
         try:
-            extra = self.options.cli_args()
+            args = self.options.cli_args()
         except ValueError as e:
             self.set_status(str(e))
-            return
+            return False
+        args = [a for a in args if a != '--finish' or a not in extra] + list(extra)
         if not os.path.isfile(AUTOROUTE_SCRIPT):
             self.set_status(f"Autorouter not found: {AUTOROUTE_SCRIPT}")
-            return
+            return False
         self._reset_run_state()
         self.step_list.DeleteAllItems()
         self._summary_value = ""
@@ -488,10 +510,10 @@ class AutorouteTab(wx.Panel):
             staged = self._snapshot(self.workdir)
         except Exception as e:                                  # noqa: BLE001
             self.set_status(f"Could not snapshot the board: {e}")
-            return
+            return False
         self.output = os.path.join(self.workdir, 'routed.kicad_pcb')
         self.argv = [python_for_subprocess(), '-u', '-X', 'utf8', AUTOROUTE_SCRIPT,
-                     staged, self.output] + extra
+                     staged, self.output] + args
         # (progress_env: each step prints its engine's progress as KRT_PROGRESS
         # lines into its log, which _poll_tails follows for the running row)
         from .child_run import progress_env
@@ -513,8 +535,8 @@ class AutorouteTab(wx.Panel):
             self._proc = None
             app_nap.release(self)
             self.set_status(f"Could not start the autorouter: {e}")
-            return
-        self._stopped = False
+            return False
+        self._stopped = self._cancel_requested = False
         self._kill_at = None
         self.t_start = time.time()
         self._queue = queue.Queue()
@@ -528,6 +550,7 @@ class AutorouteTab(wx.Panel):
         self.set_status(f"Autorouter started on a snapshot in {self.workdir}")
         self.append_log("Autorouter: " + " ".join(shlex.quote(a) for a in self.argv) + "\n")
         self._timer.Start(250)
+        return True
 
     def _read(self, proc, q):
         """Reader thread: the child's stdout line by line into Q, then None.
@@ -565,6 +588,8 @@ class AutorouteTab(wx.Panel):
     def _on_tick(self, event):
         if not self:
             return
+        if self._cancel_requested and not self._stopped:
+            self._on_stop(None)
         if self._kill_at is not None and time.time() > self._kill_at:
             self._kill_at = None
             if os.name != 'nt':
@@ -944,6 +969,19 @@ class AutorouteTab(wx.Panel):
             self._render_info()
         self.apply_btn.Enable(bool(ok and not self._stopped))
         self.append_log(f"Autorouter finished (exit code {self.returncode}) in {el}\n")
+        if self._plan_run:
+            self._plan_run = False
+            if ok and not self._stopped:
+                self._apply_pending = True
+                wx.CallAfter(self._plan_apply)
+
+    def _plan_apply(self):
+        try:
+            if self.apply(confirm=False):
+                from .gui_utils import mark_plan_step_produced
+                mark_plan_step_produced(self)
+        finally:
+            self._apply_pending = False
 
     def _final_summary(self, s):
         """What ships and what Apply will bring back, before Apply."""
@@ -980,39 +1018,48 @@ class AutorouteTab(wx.Panel):
     # ------------------------------------------------------------- apply
 
     def _on_apply(self, event):
+        self.apply()
+
+    def apply(self, confirm=True):
+        """Make the open board match the run's result (result_apply). CONFIRM:
+        list the changes and ask first. Whether it applied (a result that
+        changes nothing counts)."""
+        def say(text, icon=wx.ICON_ERROR, title="Autorouter"):
+            if confirm:
+                wx.MessageBox(text, title, wx.OK | icon)
+            else:
+                self.set_status(text)
         s = self.summary or {}
         res = s.get('output')
         if not res or not os.path.isfile(res):
-            return
+            return False
         try:
             import pcbnew
         except ImportError:
-            wx.MessageBox("Not running inside pcbnew.", "Autorouter", wx.OK | wx.ICON_ERROR)
-            return
+            say("Not running inside pcbnew.")
+            return False
         board = pcbnew.GetBoard()
         if board is None:
-            wx.MessageBox("Board is no longer open.", "Autorouter", wx.OK | wx.ICON_ERROR)
-            return
+            say("Board is no longer open.")
+            return False
         from .result_apply import plan_apply, run_apply
         try:
             plan = plan_apply(board, res, pcbnew, fix_drc=bool(self.get_fix_drc()))
         except Exception as e:                                  # noqa: BLE001
-            wx.MessageBox(f"Could not read the result board: {e}", "Autorouter",
-                          wx.OK | wx.ICON_ERROR)
-            return
+            say(f"Could not read the result board: {e}")
+            return False
         if not plan.has_changes:
             self.last_apply_message = "\n\n".join(plan.lines())
-            wx.MessageBox(self.last_apply_message, "Apply Autorouter Result",
-                          wx.OK | wx.ICON_INFORMATION)
-            return
+            say(self.last_apply_message, wx.ICON_INFORMATION, "Apply Autorouter Result")
+            return True
         lines = plan.lines()
         lines.append("The open board is made to match the result board; it may "
                      "have changed since the run started, and this list is against "
                      "its state right now. Continue?")
         self.last_apply_message = "\n\n".join(lines)
-        if wx.MessageBox(self.last_apply_message, "Apply Autorouter Result",
-                         wx.YES_NO | wx.ICON_WARNING) != wx.YES:
-            return
+        if confirm and wx.MessageBox(self.last_apply_message, "Apply Autorouter Result",
+                                     wx.YES_NO | wx.ICON_WARNING) != wx.YES:
+            return False
         stats = run_apply(board, plan, pcbnew)
         self.last_apply_stats = stats
         if self.sync_pcb_data_callback:
@@ -1027,6 +1074,7 @@ class AutorouteTab(wx.Panel):
                f"removed. Use Edit -> Undo in pcbnew to revert.")
         self.set_status(msg)
         self.append_log("Autorouter apply: " + msg + "\n")
+        return True
 
     # -------------------------------------------------------- close/destroy
 

@@ -61,6 +61,7 @@ def plan(d, gnd_step_flags):
             f'python3 -X utf8 py_router/route_planes.py {d}/s2.kicad_pcb {d}/s3.kicad_pcb {GV} '
             f'--add-gnd-vias {gnd_step_flags} {OWN}\n'
             f'python3 -X utf8 py_router/route.py {d}/s3.kicad_pcb {d}/final.kicad_pcb --nets GND {RT} {OWN}\n'
+            f'python3 -X utf8 py_router/autoroute.py {d}/final.kicad_pcb {d}/finished.kicad_pcb --finish --given {BOARD}\n'
             f'# python3 -X utf8 py_router/check_drc.py {d}/final.kicad_pcb\n'
             f'# python3 -X utf8 py_router/check_connected.py {d}/final.kicad_pcb\n'
             f'# python3 -X utf8 py_tools/check_orphan_stubs.py {d}/final.kicad_pcb\n')

@@ -107,7 +107,8 @@ were given, as the board's records hold them (`power_widths`); `--power-nets` /
 **Run it once, last.** What it draws wide is room a later step no longer has, and no step can
 know that it is the last. So an ordinary route step widens nothing: it says how many mm have
 room. To route on, start from the board before the finishing step. `autoroute.py` runs it on
-the board it ships, after every route pass, and grades that board again. In the GUI it is the
+the board it ships, after every route pass, and grades that board again; so does
+`autoroute.py --finish`, the last command of an agent's chain. In the GUI it is the
 Route tab's *Only widen the power tracks (last step)* (plan parameter `rails_only`).
 
 - **What fits** is everything that binds the net's tracks while it routes, asked by the one

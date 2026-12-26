@@ -3219,8 +3219,11 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    and more from its pads and fills half of its hull at most (the pour's
    clearance, or a cut-out of the zone). It cannot tell the antenna end of a
    radio module without a rule area from any other part's free end: draw one
-   there. A board poured already
-   (`--finish`) keeps its pours as they are.
+   there.
+
+Steps 7 to 11 are the last steps of an agent's chain too: `--finish` runs them, after
+the passes of 6. that a net still open calls for, on a board another chain has
+routed (the plan-pcb-routing skill ends every plan so).
 
 The bus step locks its lanes, so that no step after it moves them. The board that
 ships has those locks taken off again (`autoroute.unlock_lanes`); a track, via or
@@ -3310,12 +3313,18 @@ python3 py_router/autoroute.py input.kicad_pcb output.kicad_pcb [OPTIONS]
 
 Options:
   --dry-run          Print the analysis (AUTOROUTE_ANALYSIS) and exit
-  --finish           Run step 6 alone on a board another chain has already
-                     prepared and routed: the planes are read from the board's
-                     pours (not its teardrops), and the input board is graded
-                     first and ships unless a pass beats it. route.py works on
-                     the nets still open, but like any route step it may rip
+  --finish           Run step 6 and the last steps (7 to 11) on a board another
+                     chain has already prepared and routed: the planes are read
+                     from the board's pours (not its teardrops), and the input
+                     board is graded first; a route pass runs only while it has
+                     a net open and ships only where it beats it. route.py works
+                     on the nets still open, but like any route step it may rip
                      and reroute existing copper and runs its plane finalize
+  --given BOARD      With --finish: the board that chain started from. Its own
+                     tracks stay as they are drawn and what is locked on it stays
+                     locked; every other track may be straightened, and the bus
+                     step's locks come off. Without it every track of the input
+                     is taken for the user's own, and none is straightened
   --effort-factor F  A route pass after the first starts only while the router
                      iterations spent, plus the last pass's again, stay within
                      F times the first pass's (default 2; a finite number >= 0).
@@ -3405,8 +3414,8 @@ isolates is left out of the power, exclusion and pair lists, and named.
 # Route an unrouted board end to end, no agent
 python3 py_router/autoroute.py board.kicad_pcb board_routed.kicad_pcb
 
-# Close what an agent's chain left open, as its last step
-python3 py_router/autoroute.py step9_route.kicad_pcb board_finished.kicad_pcb --finish
+# The last command of an agent's chain: close what it left open, and the last steps
+python3 py_router/autoroute.py step9_route.kicad_pcb board_finished.kicad_pcb --finish --given board.kicad_pcb
 ```
 
 ## Build Script (`build_router.py`)

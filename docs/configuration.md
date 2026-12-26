@@ -1104,7 +1104,7 @@ See [Rip-Up and Reroute](rip-up-reroute.md) for how failed routes trigger rip-up
 | `--net-priority` | - | `route.py`: per-net priority, `NET_GLOB:N` specs (N an integer, default 0; the highest matching glob wins). A higher N routes earlier (stable over the ordering strategy) and is ripped later (blockers ranked lowest priority first); rip-up stays on for every net. GUI: *Net Priority* on the Advanced tab. See [Net Ordering](net-ordering.md#after-the-strategy) |
 | `--direction` / `-d` | forward | Direction: `forward` or `backward` |
 | `--layers` / `-l` | all copper layers | Routing layers. For `route.py` the default is all of the board's copper layers; `route_diff.py` and `bga_fanout.py` default to `F.Cu B.Cu` |
-| `--layer-costs` | (see below) | Per-layer cost multipliers (1.0-1000; a negative value forbids track on that layer, which stays an obstacle vias may span), one per `--layers` entry (any other count is refused, see [Layer Costs](#layer-costs)). `route.py` default: all 1.0 when routing 4+ layers, else F.Cu=1.0 and the others 3.0; `route_diff.py` default: all 1.0 |
+| `--layer-costs` | (see below) | Per-layer cost multipliers (1.0-1000; a negative value forbids track on that layer, which stays an obstacle vias may span), one per `--layers` entry (any other count is refused, see [Layer Costs](#layer-costs)). `route.py` default: 1.0 when routing 4+ layers but on an inner layer that is a plane, else F.Cu=1.0 and the others 3.0; `route_diff.py` default: all 1.0 |
 | `--no-bga-zones [REFS...]` | (auto-detect) | Disable BGA exclusion zones. No args = all. With refs (U1 U3) = only those |
 | `--no-crossing-layer-check` | off | Count crossings between routes whatever their layers (by default only same-layer crossings count) |
 | `--mps-reverse-rounds` | off | Route the most-conflicting MPS groups first (instead of least) |
@@ -1168,10 +1168,13 @@ What is planned:
 
 - Every net of the run, a supply or a reference without a pour and a net of many pads among them, but for: a net with
   a pour (its pads are planned, below), a net with a clearance of its own above the run's, a
-  net held to a width along its whole route (an impedance's, or a `.kicad_dru` minimum above the run's track), a net a
-  `.kicad_dru` rule keeps off a layer, and a net a keep-away rule prices. Those are the search's. (So a keep-away rule
+  net held to a width along its whole route (an impedance's, a `.kicad_dru` minimum above the run's track, a power
+  net's under `--no-power-tap-neckdown`), a net a `.kicad_dru` rule gives a larger via than the run's or keeps off a
+  layer, and a net a keep-away rule prices. Those are the search's. (So a keep-away rule
   with every net on one side, `/CLK:*:0.5`, leaves the plan none: on two boards it cost 77 and 126 vias of some 500.
-  Name the nets that matter.)
+  Name the nets that matter.) Of groups of nets a `.kicad_dru` rule keeps farther apart than the run's clearance the
+  smallest go to the search, until no two groups left are so. A run that follows a line drawn for its nets
+  (`--guide-corridor`) is not planned.
 - A power net, and the ties of a net with a pour, at the run's track, ground too narrow for its width costing it three
   steps more a step, and drawn at its width where that fits, narrower down to the run's track where not. The room its width
   needs is held for it: a step of another net in it, or a via, costs that net as much more. The supplies' trees are found
@@ -1191,6 +1194,8 @@ What is planned:
 How routes give way:
 
 - Of a net's tree the legs on shared ground are found again, the rest stands.
+- A net with a higher `--net-priority` keeps its ground: it is dearer to the others by as many times as its priority stands
+  above the lowest.
 - A net of seven pieces or more to join, and a power net of three or more, is placed when no other route waits, and gives
   way to every other: it can be kept in part, and gives up only the legs another stands on.
 - A route that has been placed twenty times (a supply pad's ten) and still needs another's ground is left, and the others
@@ -1201,7 +1206,8 @@ How routes give way:
 - A route that was left, or too close to another as drawn, is asked once more before the run routes, at a finer grid among
   the plan's routes, none of which moves for it; then it is the search's. The line says so.
 
-What it holds: the clearances and widths of rule regions, a via's keep-out at its exact reach, the drill hole-to-hole
+What it holds: the clearances and widths of rule regions, a `.kicad_dru`'s clearance on each layer and its hole
+clearances, a via's keep-out at its exact reach, `--same-net-pad-clearance`, the drill hole-to-hole
 floor, the areas the board closes to tracks or vias, and the keep-outs that bind some nets and not others (net-filtered
 keep-outs, an edge connector's finger strip, a net's own edge floor). The ground round a net tie is open to the nets it
 joins, to each at its own pad. What it keeps is judged once more as drawn, by the
@@ -1793,7 +1799,13 @@ The `--layer-costs` parameter controls per-layer routing preferences. Higher cos
 
 **Defaults** (`route.py`, by the number of routing layers; `route_diff.py`
 uses 1.0 on every layer):
-- 4+ layers: all 1.0 (inner layers available for balanced routing)
+- 4+ layers: 1.0, but on an inner layer that is a plane, one whose pours cover half
+  the board and more: 3.0 where a ground is among them, 2.5 where they are
+  supplies' alone (`routing_config.default_layer_costs`). A track across a plane
+  cuts it, and the nets of a run are planned together: at 1.0 the plan took the
+  planes for free signal layers, on one four-layer board for half of its signal
+  track, and a supply poured there ended in pieces; at these prices 3 % of the
+  track crossed them, the supply was whole and the step took a third less time
 - 2 layers: F.Cu=1.0, B.Cu=3.0 (prefer top layer for cleaner assembly)
 
 A negative value (e.g. `-1`) forbids the layer: it stays an obstacle and

@@ -148,11 +148,16 @@ def is_kept_join(argv):
     return tool_of(argv) == 'check_join.py' and '--keep-staged' in argv
 
 
+def is_finish(argv):
+    """`autoroute.py --finish`: the chain's last steps, the autorouter's own."""
+    return tool_of(argv) == 'autoroute.py' and '--finish' in argv
+
+
 def is_finishing(argv):
-    """`route.py --rails-only`: the finishing step. It routes no net and
-    finalizes no plane, it draws the power tracks wide on the finished
-    board, so no rule about route.py steps reads it as one."""
-    return tool_of(argv) == 'route.py' and '--rails-only' in argv
+    """The finishing command: `autoroute.py --finish`, or the one of its
+    steps that draws the power tracks wide by itself (`route.py
+    --rails-only`). No rule about route.py steps reads either as one."""
+    return is_finish(argv) or tool_of(argv) == 'route.py' and '--rails-only' in argv
 
 
 def is_check(argv):
@@ -373,8 +378,8 @@ def r_ends_on_route(p):
 
     The one exception: hand joins (`check_join.py --keep-staged`) FOLLOW the
     final route.py, since a route step after a join may rip its net (#1360,
-    #1646). They and the finishing step (`route.py --rails-only`,
-    r_finishing_step_is_last) are the only commands that may come after it."""
+    #1646). They and the finishing command (is_finishing,
+    r_finishing_step_is_last) are the only ones that may come after it."""
     muts = list(p.mutating)
     if muts and is_finishing(muts[-1]):
         muts.pop()
@@ -397,17 +402,48 @@ def r_ends_on_route(p):
 
 
 def r_finishing_step_is_last(p):
-    """`route.py --rails-only` draws the power tracks as wide as they fit on
-    the finished board. A step after it that lays copper finds less room than
-    it would have had, and may leave a net open for it, so the finishing step
-    is the last command that writes a board, hand joins included."""
+    """The finishing command pours the supplies, draws the power tracks as
+    wide as they fit and pours ground on the finished board. A step after it
+    that lays copper finds less room than it would have had, and may leave a
+    net open for it, so it is the last command that writes a board, hand joins
+    included."""
     muts = list(p.mutating)
     early = [k for k, a in enumerate(muts, 1) if is_finishing(a) and k < len(muts)]
     if not early:
         return []
-    return [f'route.py --rails-only is board-mutating command {early[0]} of {len(muts)}: '
-            f'every command after it lays copper beside power tracks already drawn '
-            f'wide. Run it once, as the last one.']
+    return [f'{tool_of(muts[early[0] - 1])} finishes the board as board-mutating command '
+            f'{early[0]} of {len(muts)}: every command after it lays copper beside power '
+            f'tracks already drawn wide. Run it once, as the last one.']
+
+
+def r_ends_finished(p):
+    """SKILL.md "Finish the board" -- the last command is `autoroute.py
+    --finish --given <the plan's input>`: the steps the autorouter ends every
+    board with (supplies poured, tracks straightened, switch nodes patched,
+    power tracks widened, ground on every layer). A chain without it ships a
+    board the autorouter would not: its supplies in thin tracks, no ground on
+    the outer layers. `--given` is the board the chain started from; another
+    one, an intermediate board above all, has the chain's own tracks taken for
+    the user's, and none is straightened."""
+    if not p.mutating:
+        return []
+    last = p.mutating[-1]
+    if not is_finish(last):
+        return ['the last board-mutating command is not the finishing one: end the plan with '
+                '`python3 -X utf8 py_router/autoroute.py <the last board> <the finished one> '
+                '--finish --given <the board the plan starts from>`']
+    given, first = (values(last, '--given') or [None])[0], next(iter(boards_in(p.mutating[0])), None)
+    # (the board itself, a copy of it, or it in the frame the plan routes in)
+    same = {os.path.basename(first or '')}
+    for argv in p.mutating:
+        its = [os.path.basename(b) for b in boards_in(argv)]
+        if tool_of(argv) in ('copy_board.py', 'board_frame.py') and len(its) > 1 and its[0] in same:
+            same.add(its[1])
+    if given is None or os.path.basename(given) not in same:
+        return [f'the finishing command takes --given {first or "<the board the plan starts from>"}'
+                + (f', not {given}' if given else '') + ": without it every track of the board is "
+                "taken for the user's own, and none is straightened"]
+    return []
 
 
 def r_checkers_are_present(p):
@@ -1121,8 +1157,10 @@ RULES = (
      r_last_route_step_runs_its_audits),
     ('R21', 'a board with a bus runs the bus step [needs --board, --bus-step]', 'Step 1a',
      r_buses_routed_by_the_bus_step),
-    ('R22', 'the finishing step is the last command that writes a board', 'Finish the power tracks',
+    ('R22', 'the finishing command is the last that writes a board', 'Finish the board',
      r_finishing_step_is_last),
+    ('R23', 'the plan ends with the finishing command', 'Finish the board',
+     r_ends_finished),
 )
 
 
@@ -1130,6 +1168,8 @@ RULES = (
 NOT_ASKED_OF_A_CHAIN = {
     'R01': 'not asked of a judging chain: judge_seeds runs every step from '
            'the repo root',
+    'R23': 'not asked of a judging chain: its board is a verdict on a '
+           'placement and never ships',
 }
 
 

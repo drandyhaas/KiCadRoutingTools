@@ -38,6 +38,7 @@ def plan(td, name, pour, power):
             f"python3 -u -X utf8 py_router/route_planes.py kicad_files/tigard.kicad_pcb "
             f"{td}/s1.kicad_pcb {pour}\n"
             f"python3 -u -X utf8 py_router/route.py {td}/s1.kicad_pcb {out} --nets '*' {power}\n"
+            f"python3 -u -X utf8 py_router/autoroute.py {out} {td}/finished.kicad_pcb --finish --given kicad_files/tigard.kicad_pcb\n"
             f"# Verification -- comments:\n"
             f"#   python3 -X utf8 py_router/check_drc.py {out}\n"
             f"#   python3 -X utf8 py_router/check_connected.py {out}\n"

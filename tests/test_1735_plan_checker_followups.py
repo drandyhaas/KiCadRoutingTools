@@ -82,6 +82,7 @@ def chain(*steps, head='set -e\ncd /repo\n'):
     for i, s in enumerate(steps):
         b = 'final.kicad_pcb' if i == len(steps) - 1 else f's{i + 1}.kicad_pcb'
         lines.append(s.format(a=f's{i}.kicad_pcb', b=b))
+    lines.append('python3 -X utf8 py_router/autoroute.py final.kicad_pcb finished.kicad_pcb --finish --given s0.kicad_pcb')
     return head + '\n'.join(lines) + '\n' + VERIFY
 
 

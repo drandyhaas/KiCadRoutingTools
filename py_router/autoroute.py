@@ -116,11 +116,13 @@ poured (lay_supplies), the stairs taken out of the signal tracks
 (finish_rails), ground on the other layers (pour_ground); and the locks the bus
 step set on its lanes come off (unlock_lanes).
 
---finish runs step 6 alone on a board another chain has already prepared and
-routed (an agent's chain, say): the poured planes are read from the board's
-pours, and the input board is itself a candidate, so a pass ships only if it
-beats it. route.py works on the nets still open, but like any route step it
-may rip and reroute existing copper and runs its plane finalize.
+--finish runs step 6 and these last steps on a board another chain has already
+prepared and routed (an agent's chain, say): the poured planes are read from the
+board's pours, and the input board is itself a candidate, so a pass runs only
+while it has a net open and ships only if it beats it. route.py works on the nets
+still open, but like any route step it may rip and reroute existing copper and
+runs its plane finalize. Every track of the input stays as it is drawn, unless
+--given BOARD names the board that chain started from: then only that one's do.
 
 Every step runs as its own process in <output>.autoroute/, so a step that
 fails is skipped and the chain continues from the last good board. Each route
@@ -2200,18 +2202,17 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
                 f'effort stays within --effort-factor {effort_factor:g} x the first '
                 f"pass's at these sizes; may cross the planes at "
                 f"{PLANE_FALLBACK_COST:g}", optional=True)
-    if len(a['layers']) > 2 and not finish:
+    if len(a['layers']) > 2:
         row('supplies', 'supply_blocks', 'pour the supplies that lie in tracks, each on an inner layer where the finished '
             'copper leaves it room', 'as designers do (poured_supplies); poured before the routing every step would fill '
             'them again and the arrays would lose the room')
         row('route_supplies', 'route', 'route those supplies alone again, into their pours',
             'nothing else is touched, and the board ships only where it grades no worse; with a net still open the best board '
             'of another start goes through both steps too, where fewer of its open nets are none of theirs', optional=True)
-    if not finish:
-        row('straight', 'pull_straight', 'take the stairs out of the signal tracks',
-            'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '
-            'straight run and a diagonal take the place of the steps wherever they are clear')
-    if a.get('switch_nodes') and not finish:
+    row('straight', 'pull_straight', 'take the stairs out of the signal tracks',
+        'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '
+        'straight run and a diagonal take the place of the steps wherever they are clear')
+    if a.get('switch_nodes'):
         row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, on the coil's "
             "other side and at the converter's input", 'the whole current of a converter runs there; as short and as wide as '
             'the pads, and only where that is as wide as the next step makes a track at best')
@@ -2219,7 +2220,7 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         row('rails', 'route', 'draw the power tracks as wide as they fit on the board to ship',
             'the finishing step (route.py --rails-only): after every step that lays copper, '
             'so that no pass finds less room for it')
-    if a.get('grounds') and not finish:
+    if a.get('grounds'):
         row('ground', 'pour_last', f"pour {a['grounds'][0]} on every copper layer it is not poured on",
             'beneath the pours there, on the board to ship: a pour that stands while the board is routed is filled '
             'again by every step, and what the tracks leave is known now')
@@ -3818,8 +3819,15 @@ def main():
     ap.add_argument('--dry-run', action='store_true',
                     help='print the analysis and exit')
     ap.add_argument('--finish', action='store_true',
-                    help='only the final route passes, on a board already '
+                    help='only the final route passes and the last steps (supplies '
+                         'poured, tracks straightened, switch nodes patched, power '
+                         'tracks widened, ground on every layer), on a board already '
                          'prepared and routed by another chain')
+    ap.add_argument('--given', metavar='BOARD',
+                    help='with --finish: the board that chain started from. Its own '
+                         'tracks stay as they are drawn, every other may be '
+                         'straightened, and a lock the bus step set comes off; without '
+                         'it every track of the input is taken for one of its own')
     ap.add_argument('--effort-factor', type=_effort_factor, default=EFFORT_FACTOR,
                     help='a route pass after the first starts only while the '
                          'router iterations spent, plus the last pass\'s '
@@ -3885,6 +3893,8 @@ def main():
             return 1
 
     t_start = time.time()
+    if args.given and not args.finish:
+        ap.error('--given goes with --finish: a full chain knows the board it starts from')
     if args.board_rules and args.floor_first:
         ap.error('--board-rules and --floor-first pick different starting sizes; '
                  'pass one')
@@ -3924,6 +3934,8 @@ def main():
     ch, final, grade = run_plan(src, out, a, work, finish=args.finish,
                                 effort_factor=args.effort_factor,
                                 keep_placement=args.keep_placement)
+    if args.given:
+        ch.given = os.path.abspath(args.given)
     ch.end_step()
     note = None
     if not final and (args.finish or ch.cur != src):
@@ -3941,14 +3953,14 @@ def main():
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
                                     'reason': ch.skipped.get(r['tag'], 'not reached')})
-    if final and len(a['layers']) > 2 and not args.finish:
+    if final and len(a['layers']) > 2:
         final, grade = ship_by_supplies(ch, a, final, grade)
-    if final and not args.finish:
+    if final:
         final, grade = pull_straight(ch, final, grade)
     if final and (a['power_nets'] or a['switch_nodes']):
         # (before the plan and the summary are written: they name the board that ships)
-        final, grade = finish_rails(ch, a, final, grade) if args.finish else finish_with_patches(ch, a, final, grade)
-    if final and a.get('grounds') and not args.finish:
+        final, grade = finish_with_patches(ch, a, final, grade)
+    if final and a.get('grounds'):
         final, grade = pour_ground(ch, a, final, grade)
     with open(os.path.join(work, 'plan.json'), 'w') as fh:
         json.dump({'analysis': a, 'plan': plan, 'steps': ch.steps,
@@ -3997,7 +4009,7 @@ def main():
     if summary['unlocked']:
         print(f"AUTOROUTE: {summary['unlocked']} track(s) and via(s) of the bus step's lanes unlocked: no step after it is left to keep off them",
               flush=True)
-    summary.update(of_the_shipped(out, a, src))
+    summary.update(of_the_shipped(out, a, ch.given))
     if args.write_fill:
         summary['filled'] = _write_fill(out, os.path.abspath(args.input_file))
     if grade:

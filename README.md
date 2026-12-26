@@ -387,7 +387,8 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   result shows the latest event and how many of its group's stages and buses have
   finished, and selecting it lists the step's groups, buses and stages.
   Selecting a row shows its command line, decisions, summary and log tail (a failed
-  one its exit code and error). Options: *Finish only* (`--finish`), *Effort factor*
+  one its exit code and error). Options: *Finish only* (`--finish`: the closing
+  passes and the last steps, on a board routed already), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
   (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step, experimental*
   (`--bus-step`), *Write filled zones* (`--write-fill`). **Stop** kills the

@@ -36,7 +36,17 @@ TOOL_ACTIONS = {
     'qfn_lattice.py': 'fanout',
     # the bus step (awx/route_bus.py): the GUI's Bus tab runs it as a child
     'route_bus.py': 'bus',
+    # the chain's last steps (--finish): the GUI's Autorouter tab runs them as
+    # a child. Without --finish the tool is refused (AUTOROUTE_REFUSED).
+    'autoroute.py': 'finish',
 }
+
+AUTOROUTE_REFUSED = (
+    'builds its OWN chain of grid-alignment, plane, fanout, decap, '
+    'diff-pair and route '
+    'steps from the board and runs it; the plan format has no step that '
+    're-derives a chain. Run it on the CLI and start the plan from its '
+    'output (the steps it ran are in <output>.autoroute/plan.json)')
 
 # Board-mutating tools with NO plan representation (#431). They are RECORDED in
 # the manifest (#132) so the file-dependency chain stays intact -- a
@@ -140,12 +150,6 @@ REFUSED_TOOLS = {
         'that it verified, and the chain continues from that board; the plan '
         'format has no hand-join step. Run it on the CLI and start the plan '
         'from its output'),
-    'autoroute.py': (
-        'builds its OWN chain of grid-alignment, plane, fanout, decap, '
-        'diff-pair and route '
-        'steps from the board and runs it; the plan format has no step that '
-        're-derives a chain. Run it on the CLI and start the plan from its '
-        'output (the steps it ran are in <output>.autoroute/plan.json)'),
     # Every board-writing KRT_TOOL (krt_registry `kind` actor or conditional)
     # is mapped, refused here, or in NOOP_TOOLS below: the parity gate reads
     # the registry and fails on one that is none of the three (#937).
@@ -664,6 +668,8 @@ TOOL_IGNORE_FLAGS = {
     'route_bus.py': {'--rounds', '--feedback-rounds', '--round-edits'},
     'route.py': {'--bus', '--bus-detection-radius', '--bus-min-nets'},
     'route_diff.py': {'--bus', '--bus-detection-radius', '--bus-min-nets'},
+    # what the step is, and the board the chain started from (the plan's own)
+    'autoroute.py': {'--finish', '--given'},
 }
 # ...and a value a flag of theirs had: the tool runs its default for it, the
 # step names none.
@@ -766,6 +772,8 @@ def parse_command(argv, cwd=None):
     if tool is None:
         return None
     argv = _long_form(argv)
+    if tool == 'autoroute.py' and '--finish' not in argv:
+        return {'_refused': f"{tool}: {AUTOROUTE_REFUSED}"}
     # A `--help` invocation (the agent inspecting a tool during the run) is not a
     # routing step -- skip it so the plan doesn't carry no-op `help: true` steps.
     if '--help' in argv or '-h' in argv:

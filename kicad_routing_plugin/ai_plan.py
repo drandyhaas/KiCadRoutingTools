@@ -14,7 +14,7 @@ import json
 import wx
 
 KNOWN_ACTIONS = ("fanout", "optimize_caps", "bus", "route_diff", "route",
-                 "route_planes", "repair_planes")
+                 "route_planes", "repair_planes", "finish")
 
 # Appended to the /plan-pcb-routing prompt so the plan lands as parseable JSON.
 PLAN_RESULT_SCHEMA = (
@@ -50,6 +50,8 @@ PLAN_RESULT_SCHEMA = (
     '"params": {"fanout_track_width": <mm>, '
     '"track_width": <mm>, "clearance_ceiling": <mm>, "via_size": <mm>, "via_drill": <mm>, '
     '"hole_to_hole_clearance": <mm>, "pack": true|false}} | '
+    '{"action": "finish", "params": {"board_rules": <true where the plan keeps the '
+    'user\'s own rules, else omit>}} '
     ']} '
     'In any step, params MAY additionally include ANY option shown on that '
     'tab or the shared options panel, keyed by its snake_case field name '
@@ -197,7 +199,9 @@ def _append_final_plane_verify(steps):
     # returned early, and the trailing step did nothing -- leaving the plan
     # with NO plane verify at all, where pre-#562 that step WAS the verify.
     plane_actions = {"route_planes"}
-    inert_actions = {"repair_planes"}     # legacy, skipped at run time
+    # legacy, skipped at run time; and the last steps, which route no net of
+    # their own on a whole board and close what they pour themselves
+    inert_actions = {"repair_planes", "finish"}
     last_plane = None
     for i, s in enumerate(steps):
         if s["action"] in plane_actions:
@@ -283,6 +287,9 @@ def step_label(index, step):
     if action == "repair_planes":
         return (f"{index}. Repair planes (obsolete step, skipped -- repair "
                 f"runs inside every route step since #562)")
+    if action == "finish":
+        return (f"{index}. Finish the board: supplies poured, tracks straightened, "
+                f"power tracks widened, ground on every layer")
     return f"{index}. {action}"
 
 
@@ -456,6 +463,7 @@ _ACTION_OWNERS = {
     # The bus step's own options live on the Bus tab's options panel; its
     # sizes are the shared panel's, on the dialog.
     'bus': ('bus_tab', ('options',)),
+    'finish': ('autoroute_tab', ('options',)),
     # `route` is deliberately absent: its controls are all on the dialog.
 }
 
@@ -1468,6 +1476,8 @@ class PlanExecutor:
         # The user's "Fix DRC settings after routing" value, read at start()
         # (see user_fix_drc_preference). None until the plan starts.
         self._fix_drc_pref = None
+        # the board as it stood when the plan started, for a `finish` step
+        self._given = None
 
     def start(self):
         # (no App Nap while the plan runs: app_nap; ended in _finish)
@@ -1487,6 +1497,13 @@ class PlanExecutor:
                      "-- no step and no end-of-plan writeback will write DRC "
                      "floors (your setting outranks the plan's steps)")
         self._queue = list(self.indices)
+        if any(self.steps[i]['action'] == 'finish' for i in self._queue):
+            try:
+                import tempfile
+                from .child_run import snapshot_board
+                self._given = snapshot_board(tempfile.mkdtemp(prefix='krt_plan_'), self.dialog.board_filename, 'given.kicad_pcb')
+            except Exception as e:                              # noqa: BLE001
+                self.log(f"AI plan: the board could not be kept as it is now ({e}); the finish step straightens no track")
         self._next_step()
 
     def stop(self):
@@ -1516,6 +1533,7 @@ class PlanExecutor:
             "route_planes": getattr(d, "planes_tab", None),
             "repair_planes": getattr(d, "planes_tab", None),
             "bus": getattr(d, "bus_tab", None),
+            "finish": getattr(d, "autoroute_tab", None),
         }.get(action)
 
     def _status_source(self, action):
@@ -1551,6 +1569,9 @@ class PlanExecutor:
             # the live board, which marks the step produced.
             "bus": (lambda: d.bus_tab.run_for_plan(),
                     lambda: d.bus_tab.is_busy()),
+            # The chain's last steps, a child process too (the Autorouter tab).
+            "finish": (lambda: d.autoroute_tab.run_for_plan(self._given),
+                       lambda: d.autoroute_tab.is_busy()),
             # Obsolete (#562): plane repair runs inside every route step's
             # finalize. Legacy plans' repair steps complete instantly as
             # no-ops (synchronous like optimize_caps; the start-grace period

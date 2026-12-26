@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""route_plan_check reads `route.py --rails-only` as the finishing step it is: no route step, and the last command.
+"""route_plan_check reads `autoroute.py --finish` as the finishing command it is: no route step, and the last command.
+So it reads `route.py --rails-only`, the one of its steps that widens the power tracks.
 
-  1. a chain that ends route.py, then --rails-only: accepted;
-  2. --rails-only before a route step: refused by R22 alone, naming its place;
+  1. a chain that ends route.py, then --finish --given the board it starts from, or a copy of it: accepted. Without the
+     command, with --rails-only in its place, without --given, or with a board of the chain's own given: refused by R23 alone;
+  2. either before a route step: refused by R22, naming its place;
   3. it does not stand for the closing route step: after a diff step and no route.py, R04 still refuses the chain; after
      a route step that defers its audits, R20 does;
   4. lineage_scope: it asks for no net, so a chain's scope is what its route steps ask for.
@@ -22,6 +24,7 @@ from run_utils import evidence  # noqa: E402
 fails = []
 ROUTE = "python3 -X utf8 py_router/route.py {a} {b} --nets '*' --power-nets GND"
 RAILS = 'python3 -X utf8 py_router/route.py {a} {b} --rails-only'
+FINISH = 'python3 -X utf8 py_router/autoroute.py {a} {b} --finish --given ' + BOARD
 DIFF = "python3 -X utf8 py_router/route_diff.py {a} {b} --nets '*'"
 
 
@@ -46,13 +49,20 @@ def verdict(d, name, *steps):
 
 
 with tempfile.TemporaryDirectory() as d:
-    rc, failed, _t = verdict(d, 'last.sh', ROUTE, RAILS)
-    ok(rc == 0 and not failed, f'1. the finishing step after the closing route step: {sorted(failed)}')
-    rc, failed, t = verdict(d, 'early.sh', RAILS, ROUTE)
-    ok(failed == {'R22'} and 'command 2 of 3' in t, f'2. a route step after it: {sorted(failed)}')
-    _rc, failed, _t = verdict(d, 'diff.sh', ROUTE, DIFF, RAILS)
+    rc, failed, _t = verdict(d, 'last.sh', ROUTE, FINISH)
+    ok(rc == 0 and not failed, f'1. the finishing command after the closing route step: {sorted(failed)}')
+    rc, failed, _t = verdict(d, 'copy.sh', ROUTE, FINISH.replace(BOARD, d + '/s0.kicad_pcb'))
+    ok(rc == 0 and not failed, f'1. ...given the copy the chain starts on: {sorted(failed)}')
+    for name, steps in (('none', (ROUTE,)), ('rails', (ROUTE, RAILS)), ('bare', (ROUTE, FINISH.split(' --given')[0])),
+                        ('own', (ROUTE, FINISH.replace(BOARD, d + '/s1.kicad_pcb')))):
+        _rc, failed, _t = verdict(d, name + '.sh', *steps)
+        ok(failed == {'R23'}, f'1. {name}: refused by R23 alone: {sorted(failed)}')
+    for step in (RAILS, FINISH):
+        rc, failed, t = verdict(d, 'early.sh', step, ROUTE, FINISH)
+        ok(failed == {'R22'} and 'command 2 of 4' in t, f'2. a route step after it: {sorted(failed)}')
+    _rc, failed, _t = verdict(d, 'diff.sh', ROUTE, DIFF, FINISH)
     ok('R04' in failed, f'3. it closes no chain that ends on a diff step: {sorted(failed)}')
-    _rc, failed, _t = verdict(d, 'defer.sh', ROUTE + ' --defer-audits', RAILS)
+    _rc, failed, _t = verdict(d, 'defer.sh', ROUTE + ' --defer-audits', FINISH)
     ok('R20' in failed, f'3. ...and runs no audit a route step deferred: {sorted(failed)}')
 
 import lineage_scope as ls  # noqa: E402

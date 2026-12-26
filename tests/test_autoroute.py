@@ -696,6 +696,10 @@ def test_run():
         if rc:
             print(text[-2000:])
 
+        def laid(path):
+            with open(path, encoding='utf-8') as f:
+                return sorted(re.sub(r'\(uuid "[^"]*"\)', '', m[0]) for m in re.finditer(r'\((?:segment|via|arc)\s.*?\(uuid "[^"]*"\)', f.read(), re.S))
+
         fin = os.path.join(tmp, 'finished.kicad_pcb')
         r = _autoroute(out, fin, '--finish')
         expect(r.returncode == 0, f"--finish exits 0 (rc={r.returncode})")
@@ -704,8 +708,16 @@ def test_run():
             return
         evidence(fin, 'finished board')
         fplan = json.load(open(fin + '.autoroute/plan.json'))
-        expect([s['tag'] for s in fplan['steps']] == ['input', 'rails'],
-               f"--finish on a fully connected board grades it and runs no route pass ({fplan['steps']})")
+        expect([s['tag'] for s in fplan['steps']] == ['input', 'straight', 'rails', 'ground'],
+               f"--finish on a fully connected board grades it and runs no route pass, and the last steps ({fplan['steps']})")
+        expect(laid(fin) == laid(out), "...and moves no track: every one of the input's is taken for the user's own")
+        # the board the route step left, finished as an agent's chain is: the last steps are the chain's own, so is the copper
+        again = os.path.join(tmp, 'again.kicad_pcb')
+        r = _autoroute(evidence(os.path.join(out + '.autoroute', [s for s in plan['steps'] if s['tag'] == 'route'][0]['log'][:-len('.log')]
+                                             + '.kicad_pcb'), 'the route step\'s board'), again, '--finish', '--given', BOARD)
+        expect(r.returncode == 0 and laid(again) == laid(out), "--finish --given the board the chain started from: the whole chain's copper")
+        r = _autoroute(BOARD, again, '--given', BOARD)
+        expect(r.returncode == 2 and '--given goes with --finish' in r.stderr, "--given without --finish is refused")
         expect(('GND', 'B.Cu') in [tuple(p) for p in fplan['analysis']['planes']],
                "--finish reads the poured plane from the board's pours")
         expect(_connected(fin)[0] == 0, "check_connected: still fully routed")
