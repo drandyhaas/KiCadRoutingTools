@@ -52,6 +52,8 @@ import math
 import os
 import sys
 
+from progress_stages import a_run, line_callback, ticking
+
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: Pads of one part this near one another (mm) are one side of a patch
@@ -435,7 +437,8 @@ def _leave_out_what_parts(pcb, done, pours, above, rows, vias):
     return left
 
 
-def patches(pcb, board, at_least, via=None):
+@a_run
+def patches(pcb, board, at_least, via=None, progress_callback=None):
     """([Zone], [Via], what is said of them as the module's JSON_SUMMARY has it); BOARD: the file, for what its project
     declares; VIA: (size, drill) of the vias from an output's patch into the net's other pours, None: none is laid"""
     from shapely.geometry import Point
@@ -447,6 +450,8 @@ def patches(pcb, board, at_least, via=None):
     from placement.emc_roles import power_switch_nodes
     from geometry_utils import pad_copper_shape, shape_geom
     said = {'patches': [], 'inputs': [], 'outputs': [], 'left': {}}
+    if progress_callback:
+        progress_callback(0, 0, 'Patches at the switching supplies...')
     nodes = power_switch_nodes(pcb)
     if not nodes or not pcb.board_info.board_bounds:
         return [], [], said
@@ -462,7 +467,7 @@ def patches(pcb, board, at_least, via=None):
     plain = lambda pads: not any(p.zone_connection in ('none', 'thermal') for p in pads)     # noqa: E731
     done, todo, rows = _Patches(pcb, board), [], []
     vias = _Vias(pcb, board, *via, done) if via else None
-    for node in nodes:
+    for node in ticking(nodes):
         name, net_id = node['net'], ids[node['net']]
         if any(z.net_id == net_id for z in pours) or any(n == net_id for n, _l in drawn) or net_id in held:
             left[name] = 'some of its copper is locked or held' if net_id in held else 'it has a pour or drawn copper of its own'
@@ -495,7 +500,7 @@ def patches(pcb, board, at_least, via=None):
     for net_id, layer, chip, pins, cap in input_pads(pcb, nodes, shape):
         if bare(net_id, layer) and plain([*pins, cap]):
             todo[0, net_id, layer, chip, str(pins[0].pad_number)] = pins, [p for p in _linked(pcb, [*pins, cap], net_id, layer, shape) if plain([p])]
-    for node in nodes:
+    for node in ticking(nodes):
         for far in pcb.footprints[node['inductor']].pads:
             net_id = far.net_id
             layer = next((l for l in faces if pad_on_copper_side(far, l)), None)
@@ -506,7 +511,7 @@ def patches(pcb, board, at_least, via=None):
             if any(p.component_ref == node['inductor'] for p in pads):
                 todo[1, net_id, layer, node['inductor'], ''] = [p for p in pads if p.component_ref == node['inductor']], pads
     behind = []
-    for (far, net_id, layer, part, _pin), (ends, pads) in sorted(todo.items(), key=lambda t: (t[0][0], sum(p.size_x * p.size_y for p in t[1][1]), t[0])):
+    for (far, net_id, layer, part, _pin), (ends, pads) in ticking(sorted(todo.items(), key=lambda t: (t[0][0], sum(p.size_x * p.size_y for p in t[1][1]), t[0]))):
         of, own = len(pads), shapes(ends)
         while True:
             by = {}
@@ -570,7 +575,7 @@ def main():
     if (args.via_size is None) != (args.via_drill is None):
         p.error('--via-size and --via-drill go together')
     pcb = parse_kicad_pcb(args.input)
-    zones, vias, said = patches(pcb, args.input, args.at_least, args.via_size and (args.via_size, args.via_drill))
+    zones, vias, said = patches(pcb, args.input, args.at_least, args.via_size and (args.via_size, args.via_drill), progress_callback=line_callback())
     with open(args.input, encoding='utf-8') as f:
         text = f.read()
     if zones:

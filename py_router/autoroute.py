@@ -1829,11 +1829,16 @@ class Chain(ChainEvents):
         self.env = {}
         # the frame the fanouts and every step after them route in (field_frame, enter_frame), None in the board's own
         self.frame = None
+        # what the run does between its steps, for the front that runs it as a child (the steps' own come from their logs)
+        from progress_stages import line_callback
+        say = line_callback()
+        self.say = lambda what: say and say(0, 0, what)
 
     def open_nets(self, board, kicad=False):
         """(the nets check_connected reports open on BOARD, the joins they still lack: a net in three pieces lacks two), or
         None when it could not say. Its KiCad cross-check, which takes KiCad's own fill for a pour where our model of one is
         too coarse to see a pad in it, is asked with KICAD only"""
+        self.say('Grading: which nets are open' + (', by KiCad\'s own fill...' if kicad else '...'))
         env = _child_env()
         if not kicad:
             env['KICAD_NO_GRADE_RECONCILE'] = '1'
@@ -1894,6 +1899,7 @@ class Chain(ChainEvents):
         and the passes go on as without it."""
         new = [n for n in nets if n not in self.asked_ways]
         if new:
+            self.say('Which of the open nets have a way at all...')
             r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _WAY_PROBE, HERE, board, json.dumps(new), json.dumps(sizes)],
                                capture_output=True, text=True, env=_child_env())
             m = re.search(r'^AUTOROUTE_NO_WAY: (\{.*\})$', r.stdout, re.M)
@@ -1907,6 +1913,7 @@ class Chain(ChainEvents):
         """check_drc's JSON report for BOARD at the board's recorded floors
         (else the chain's clearance), the chain's input as baseline; None when
         it could not grade."""
+        self.say('Grading: clearances...')
         fd, jpath = tempfile.mkstemp(suffix='.json', dir=self.work)
         os.close(fd)
         argv = [sys.executable, '-X', 'utf8', os.path.join(HERE, 'check_drc.py'),

@@ -27,6 +27,8 @@ import math
 import os
 import sys
 
+from progress_stages import a_run, line_callback, ticking
+
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 #: Times every track is asked at most. (Until none moves took 4 to 9 on boards of up to 460 nets.)
@@ -389,7 +391,7 @@ def pull_pairs(pcb, config, pairs, free):
     from kicad_parser import Segment
     asks, board = [_BesidePartner(pcb, config) for _ in range(2)], _Exchange(pcb, config, free)
     together = alone = 0
-    for ids in pairs:
+    for ids in ticking(pairs):
         runs, beside = [own_runs(pcb, i, free) for i in ids], set()
         for stretch in stretches(*runs):
             layer, width, p, i, n, j, m, side = stretch
@@ -437,7 +439,8 @@ def _alone(run, beside, net_id, clears):
     return out
 
 
-def pull(pcb, board, given=None):
+@a_run
+def pull(pcb, board, given=None, progress_callback=None):
     """(the tracks of PCB, read from the file BOARD, that go; those that come for them; what was done), the tracks that the
     board GIVEN has as well left as they are"""
     from collections import Counter
@@ -467,12 +470,15 @@ def pull(pcb, board, given=None):
     was, nets = list(pcb.segments), {s.net_id for s in free}
     before, laid = corners(was), [{'new_segments': free}]
     spans, moved, legs, rounds = 0, 0, 0, 0
+    say = progress_callback or (lambda *_a: None)
     while rounds < ROUNDS:
+        say(0, 0, f'Tracks pulled straight, round {rounds + 1}...')
         _n, _nets, _gone, _new, said = smooth_octolinear_chains(
             laid, pcb, nets, clearance=config.clearance, keep_input_copper=True, net_clearances=config.net_clearances,
             board_edge_clearance=config.board_edge_clearance, config=config, to_the_nm=True)
         rounds += 1
         spans += said['spans']
+        say(0, 0, f'Pairs pulled straight, round {rounds}...')
         together, single = pull_pairs(pcb, config, pairs, beside)
         moved, legs = moved + together, legs + single
         if not (said['spans'] or together or single):
@@ -507,7 +513,7 @@ def main():
     p.add_argument('--given', metavar='BOARD', help='the board the run was given: a track it has as well stays as it is')
     args = p.parse_args()
     pcb = parse_kicad_pcb(args.input)
-    gone, new, said = pull(pcb, args.input, parse_kicad_pcb(args.given) if args.given else None)
+    gone, new, said = pull(pcb, args.input, parse_kicad_pcb(args.given) if args.given else None, progress_callback=line_callback())
     if os.path.abspath(args.output) != os.path.abspath(args.input):
         shutil.copyfile(args.input, args.output)
         copy_siblings(args.input, args.output)

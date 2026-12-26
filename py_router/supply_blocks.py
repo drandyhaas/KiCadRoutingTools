@@ -53,6 +53,8 @@ import sys
 
 import numpy as np
 
+from progress_stages import a_run, line_callback, ticking
+
 KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
 
 CELL_MM = 0.05
@@ -421,7 +423,8 @@ def _block(raster, layer, points, width, shy=(), older=None):
     return on, _part_of(raster, outline, w, piece), w, piece
 
 
-def plan(pcb, rails, clearance, width, edge):
+@a_run
+def plan(pcb, rails, clearance, width, edge, progress_callback=None):
     """([(net id, layer, [outline, its holes ..], the copper of the net that stays)], the first above the rest, [what is said
     of each rail]) for the RAILS (net ids) of the finished board PCB"""
     from kicad_parser import detect_package_type, pour_zones
@@ -430,6 +433,8 @@ def plan(pcb, rails, clearance, width, edge):
     from scipy import ndimage
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
+    if progress_callback:
+        progress_callback(0, 0, 'Areas for the supplies...')
     copper = pcb.board_info.copper_layers
     zones = [z for z in pour_zones(pcb.zones) if z.net_id and not z.in_footprint and len(z.polygon) > 2]
     grounds = board_grounds(pcb)
@@ -463,7 +468,7 @@ def plan(pcb, rails, clearance, width, edge):
         raster.centre = {l: a.copy() for l, a in room.items()}
         for l, a in whole.items():
             sheets[l].cut(a.copy())
-        for n in order:
+        for n in ticking(order):
             name, of, best, own = pcb.nets[n].name, len(points[n]), None, mm[n]
             for l in layers:
                 b = _block(raster, l, points[n], width, sheets[l].at if l in sheets else (), older.get(l))
@@ -566,7 +571,7 @@ def main():
     held.update(args.leave)
     ids = {n.name: i for i, n in pcb.nets.items()}
     edge = max(read_project_edge_clearance(args.input) or 0.0, fab_edge_floor(args.input))
-    blocks, more = plan(pcb, [ids[n] for n in names if n not in held], clearance, width, edge)
+    blocks, more = plan(pcb, [ids[n] for n in names if n not in held], clearance, width, edge, progress_callback=line_callback())
     said += more
     rails = [pcb.nets[n].name for n, _l, _o, _s in blocks]
     text = open(args.input, encoding='utf-8').read()
