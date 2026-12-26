@@ -3956,6 +3956,7 @@ class RoutingDialog(wx.Dialog):
         # (Andy's 'tracks don't all appear, rerun fixes it').
         self._apply_pending = True
         self._reports = WorkerReports(self)
+        self.status_text.SetLabel(f"Routing {len(selected_nets)} net(s)...")
         self.progress_bar.SetValue(0)
         # (no App Nap while it runs: app_nap; ended in _poll_routing)
         from . import app_nap

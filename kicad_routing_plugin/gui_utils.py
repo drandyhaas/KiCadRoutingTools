@@ -238,6 +238,11 @@ class WorkerReports:
         if self.cancelled():
             from routing_exceptions import RoutingCancelled
             raise RoutingCancelled
+        self.heard(current, total, label)
+
+    def heard(self, current, total, label=''):
+        """A report a child printed, read on the window's own thread: kept,
+        and never the end of a cancelled run (a child's end is its Stop)."""
         self.said = current, total, label
 
     def cancelled(self):
@@ -261,6 +266,27 @@ class WorkerReports:
                     tab.progress_bar.SetRange(100)
                 tab.progress_bar.SetValue(int(ENGINE_SHARE * pct))
             tab.status_text.SetLabel(text)
+
+
+def fill_list(lst, rows):
+    """ROWS [(its cells' texts, its colour or None)] shown by the wx.ListCtrl
+    LST: only what has changed is set, so a list a run refreshes several times
+    a second neither flickers nor jumps back to its top while someone reads."""
+    lst.Freeze()
+    try:
+        while lst.GetItemCount() > len(rows):
+            lst.DeleteItem(lst.GetItemCount() - 1)
+        for i, (cells, colour) in enumerate(rows):
+            if i == lst.GetItemCount():
+                lst.InsertItem(i, cells[0])
+            for c, text in enumerate(cells):
+                if lst.GetItemText(i, c) != text:
+                    lst.SetItem(i, c, text)
+            colour = colour or lst.GetForegroundColour()
+            if lst.GetItemTextColour(i) != colour:
+                lst.SetItemTextColour(i, colour)
+    finally:
+        lst.Thaw()
 
 
 def engine_beside_window(tab, engine, *args, **kw):

@@ -47,6 +47,7 @@ import wx
 from . import bus_progress as bp
 from .autoroute_gui import _fmt_secs, _prune_workdirs, _tail_file, python_for_subprocess
 from .child_run import ChildProcess, child_env, snapshot_board
+from .gui_utils import fill_list
 
 #: Each run's work folder is a temp folder with this prefix; a new run keeps
 #: the newest KEEP_RUNS - 1 earlier ones.
@@ -802,32 +803,17 @@ class BusTab(wx.Panel):
         evs, self._offset = bp.bus_events().read(self.events_path, self._offset)
         if evs:
             self.model.feed_all(evs)
-        self._refresh_progress(bool(evs))
+        self._refresh_progress()
 
-    def _refresh_progress(self, changed):
+    def _refresh_progress(self):
         now = time.time()
-        rows = self.model.flat()
+        rows = self._rows = self.model.flat()
         lst = self.progress_list
-        if changed or len(rows) != lst.GetItemCount():
-            lst.Freeze()
-            try:
-                lst.DeleteAllItems()
-                for i, r in enumerate(rows):
-                    lst.InsertItem(i, '   ' * r['level'] + r['label'])
-                    self._set_row(i, r, now)
-                    colour = _STATE_COLOURS.get(r['state'])
-                    if colour is not None:
-                        lst.SetItemTextColour(i, colour)
-                sel = next((i for i, r in enumerate(rows) if r['key'] == self._shown_key), None)
-                if sel is not None:
-                    lst.SetItemState(sel, wx.LIST_STATE_SELECTED, wx.LIST_STATE_SELECTED)
-            finally:
-                lst.Thaw()
-        else:
-            for i, r in enumerate(rows):
-                if r['state'] == 'running':
-                    lst.SetItem(i, 2, _fmt_secs(self.model.elapsed(r, now)))
-        self._rows = rows
+        fill_list(lst, [(('   ' * r['level'] + r['label'], r['state'], _fmt_secs(self.model.elapsed(r, now)),
+                          r.get('result') or ''), _STATE_COLOURS.get(r['state'])) for r in rows])
+        sel = next((i for i, r in enumerate(rows) if r['key'] == self._shown_key), -1)
+        if sel != lst.GetFirstSelected() and sel >= 0:      # (a row has come in above it)
+            lst.SetItemState(sel, wx.LIST_STATE_SELECTED, wx.LIST_STATE_SELECTED)
         fr = self.model.fractions()
         done, total = fr['stages']
         self.progress_bar.SetValue(max(self.progress_bar.GetValue(), int(100 * self.model.fraction())))
@@ -841,12 +827,6 @@ class BusTab(wx.Panel):
             self.set_status(f"{el} running -- {line}" if line else f"{el} running -- starting")
         if self._shown_key is not None:
             self._show_row(self._shown_key)
-
-    def _set_row(self, i, r, now):
-        lst = self.progress_list
-        lst.SetItem(i, 1, r['state'])
-        lst.SetItem(i, 2, _fmt_secs(self.model.elapsed(r, now)))
-        lst.SetItem(i, 3, r.get('result') or '')
 
     def _on_row_selected(self, event):
         i = event.GetIndex()
@@ -901,7 +881,7 @@ class BusTab(wx.Panel):
         self._read_events()
         self.model.close(time.time(), 'stopped' if child.stopped else
                          f'the step ended (exit {child.returncode}) while it ran')
-        self._refresh_progress(True)
+        self._refresh_progress()
         el = _fmt_secs(time.time() - (self.t_start or time.time()))
         ok = child.returncode == 0 and self.output and os.path.isfile(self.output)
         if child.stopped:

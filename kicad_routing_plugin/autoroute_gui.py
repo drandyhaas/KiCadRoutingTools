@@ -40,6 +40,7 @@ import time
 import wx
 
 from . import bus_progress as bp
+from .gui_utils import fill_list
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(PLUGIN_DIR)
@@ -589,7 +590,6 @@ class AutorouteTab(wx.Panel):
         if self._cancel_requested and not self._stopped:
             self._on_stop(None)
         done = False
-        changed = False
         q = self._queue
         while q is not None:
             try:
@@ -599,12 +599,9 @@ class AutorouteTab(wx.Panel):
             if line is None:
                 done = True
                 break
-            changed |= self._handle_line(line)
-        changed |= self._poll_tails()
-        if changed:
-            self._refresh_list()
-        else:
-            self._refresh_times()
+            self._handle_line(line)
+        self._poll_tails()
+        self._refresh_list()
         if self._shown_row is not None and self._shown_row < len(self.rows) and \
                 self.rows[self._shown_row]['state'] == 'running':
             self._show_row(self._shown_row)
@@ -638,8 +635,13 @@ class AutorouteTab(wx.Panel):
             from progress_stages import parse_line
             said = parse_line(line)
             if said is not None:
+                # (its grading, mostly: of the step it still counts as running, or between two)
                 self.between = said[2]
-            elif line.strip():
+                for row in self.rows:
+                    if row.get('state') == 'running':
+                        row['live'] = said[2]
+                return True
+            if line.strip():
                 self.other_lines.append(line)
                 self.append_log(line + "\n")
             return False
@@ -783,32 +785,10 @@ class AutorouteTab(wx.Panel):
                            max(_COLUMNS[-1][1], lst.GetClientSize().width - rest - 4))
 
     def _refresh_list(self):
-        lst = self.step_list
-        lst.Freeze()
-        try:
-            lst.DeleteAllItems()
-            for i, row in enumerate(self.rows):
-                label = row.get('tag') or ''
-                if row.get('parent'):
-                    label = '   ' + label
-                lst.InsertItem(i, str(row.get('n') or ''))
-                lst.SetItem(i, 1, label)
-                lst.SetItem(i, 2, self._state_label(row))
-                lst.SetItem(i, 3, _fmt_secs(self._elapsed(row)))
-                lst.SetItem(i, 4, self._row_result(row))
-                colour = _STATE_COLOURS.get(row.get('state'))
-                if colour is not None:
-                    lst.SetItemTextColour(i, colour)
-            if self._shown_row is not None and self._shown_row < len(self.rows):
-                lst.SetItemState(self._shown_row, wx.LIST_STATE_SELECTED,
-                                 wx.LIST_STATE_SELECTED)
-        finally:
-            lst.Thaw()
-
-    def _refresh_times(self):
-        for i, row in enumerate(self.rows):
-            if row.get('state') == 'running' and i < self.step_list.GetItemCount():
-                self.step_list.SetItem(i, 3, _fmt_secs(self._elapsed(row)))
+        fill_list(self.step_list, [
+            ((str(row.get('n') or ''), ('   ' if row.get('parent') else '') + (row.get('tag') or ''),
+              self._state_label(row), _fmt_secs(self._elapsed(row)), self._row_result(row)),
+             _STATE_COLOURS.get(row.get('state'))) for row in self.rows])
 
     def _counts(self):
         c = {'done': 0, 'failed': 0, 'skipped': 0, 'running': 0, 'pending': 0}

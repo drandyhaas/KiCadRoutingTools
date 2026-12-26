@@ -2513,11 +2513,11 @@ class FanoutTab(wx.Panel):
             pr = parse_line(ln)
             if pr is not None:
                 # (a progress report: the status line and the bar, not the Log)
-                self._reports.progress(*pr)
+                self._reports.heard(*pr)
                 continue
             self._lattice_log(ln)
             if ln.lstrip().startswith(('round ', 'QFN_LATTICE ')):
-                self._reports.progress(0, 0, ln.strip())
+                self._reports.heard(0, 0, ln.strip())
         self._lattice_lines.extend(ln for ln in lines if parse_line(ln) is None)
         if not done:
             self._reports.show()
