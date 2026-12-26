@@ -4,6 +4,8 @@ KiCad Routing Tools - GUI Utilities
 Shared utilities for the plugin GUI.
 """
 
+import time
+
 # Re-entrancy latch for ui_thread_status (see below). Module-level, not
 # per-tab: a nested repaint can reach a DIFFERENT tab's helper.
 _IN_UI_STATUS = False
@@ -195,7 +197,6 @@ def tick_stage_clock(owner, status_text):
     has run. The engine's next report replaces it. State on OWNER (the tab).
     Guarded: it never breaks the poll."""
     try:
-        import time
         cur = status_text.GetLabel()
         now = time.monotonic()
         st = getattr(owner, '_stage_clock', None)
@@ -228,11 +229,18 @@ class WorkerReports:
     entry waiting for the interpreter the engine holds: a chatty engine froze
     the window it reported to. `progress` and `cancelled` are the engine's
     progress_callback and cancel_check; a report of a run that was cancelled
-    ends it (RoutingCancelled)."""
+    ends it (RoutingCancelled).
+
+    A compiled search holds the interpreter for all its seconds, and every wx
+    call of the window's poll waits for one to end: where they follow one
+    another, the poll takes as many of them as it has calls. So an engine that
+    has not seen the window come by for a while (`cancelled`, which it asks
+    between them) stands aside a hundredth of a second for it."""
 
     def __init__(self, tab):
         self.tab = tab
         self.said = self.shown = None
+        self.looked = time.monotonic()
 
     def progress(self, current, total, label=''):
         if self.cancelled():
@@ -246,12 +254,17 @@ class WorkerReports:
         self.said = current, total, label
 
     def cancelled(self):
+        now = time.monotonic()
+        if now - self.looked > 0.3:
+            self.looked = now
+            time.sleep(0.01)
         return self.tab._cancel_requested
 
     def show(self):
         """The newest report on the tab's status line and bar, or the seconds
         the last one has stood (tick_stage_clock); once Cancel was pressed,
         CANCELLING and nothing else until the run has ended."""
+        self.looked = time.monotonic()
         tab, said = self.tab, self.said
         if tab._cancel_requested:
             if tab.status_text.GetLabel() != CANCELLING:
