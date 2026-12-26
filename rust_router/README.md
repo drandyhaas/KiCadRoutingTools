@@ -106,14 +106,14 @@ shadow this one, and checks the import. Use it rather than running cargo by hand
 ### Prerequisites
 
 **Windows:**
-1. Install Rust from https://rustup.rs/
+1. Install Rust from https://rustup.rs/ (1.85 or newer)
 2. Install Visual Studio Build Tools:
    - Download from: https://visualstudio.microsoft.com/visual-cpp-build-tools/
    - Run the installer and select **"Desktop development with C++"** workload
    - This installs the MSVC compiler and linker required by Rust
 
 **Linux/macOS:**
-1. Install Rust from https://rustup.rs/
+1. Install Rust from https://rustup.rs/ (1.85 or newer)
 2. Ensure you have a C compiler (gcc/clang) installed
 
 ## Releases (maintainers)
@@ -477,6 +477,11 @@ src/
 ## Version History
 
 ### 0.25.0 (2026-12-25)
+
+Built on the pyo3 and numpy crates 0.30 (from 0.23). numpy 0.23 declares one C
+function as returning a structure of no size by value, and Rust 1.101 stops with
+an internal error on that for Windows; from 0.29 on that structure has a size.
+Python 3.9 and newer load the module as before; building it needs Rust 1.85.
 
 - **`plan_search`: the ground read a tile at a time, the queue in bands** (`plan_search.rs`,
   `py_router/plan_together.py`). The same cells taken out in the same order and the same way found, some three times as

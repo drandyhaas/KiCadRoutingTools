@@ -1136,7 +1136,7 @@ The shared option groups — geometry, power-net widths, algorithm/strategy, pro
 - Pillow (optional, `pip3 install Pillow`; 10.1+ for full-size caption fonts) - board renders and the placement preview; without it only rendering is off
 - `python3 -m pip install -r requirements.txt` installs the Python dependencies
   into the selected CLI interpreter.
-- Rust toolchain — only needed if you build the router from source (`python3 build_router.py --from-source`); not required when using the prebuilt binary
+- Rust toolchain, 1.85 or newer — only needed if you build the router from source (`python3 build_router.py --from-source`); not required when using the prebuilt binary
 
 ## Limitations
 
