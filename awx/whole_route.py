@@ -249,6 +249,15 @@ def tail(path, n):
     return lines_of(path)[-n:]
 
 
+#: how a run's log says that a stage left no board of the lanes, before the last thing that stage said (negotiated_buses._grade_line)
+NO_LANE = 'NO LANE LAID: '
+
+
+def last_words(path):
+    """the last line of a stage's log with anything on it: where it died, the error it died of"""
+    return next((ln.strip() for ln in reversed(lines_of(path)) if ln.strip()), 'it said nothing')
+
+
 def prefixed(text, prefix):
     """`echo "$text" | sed 's/^/PREFIX/'`: every line prefixed, an empty text one prefixed empty line"""
     return '\n'.join(prefix + ln for ln in (text.split('\n') if text else ['']))
@@ -3430,6 +3439,7 @@ def _chain(K, o, base, dest, settings=None):
         sm = '\n'.join(grep(os.path.join(d, f'route_seq{tag}.log'), r'^SUMMARY'))
         say(f"  all lanes laid: {sm}")
         if not os.path.isfile(seq):
+            say(f"  {NO_LANE}{last_words(os.path.join(d, f'route_seq{tag}.log'))}")
             return None
         if not quiet:
             joint_publish(env, None, f'round {r} laid{tag}', board=seq, nets=nets_all)

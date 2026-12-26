@@ -79,16 +79,20 @@ def _bus_argv(board, out, bus, k, inproc, sizes):
 
 
 def _grade_line(log_path):
-    """the last BUS line a bus's log has, or None"""
-    got = None
+    """the last BUS line a bus's log has; without one why no lane of it was laid, where the log says so (whole_route.NO_LANE: the stage that lays them
+    died, and the step went on with every net open and exit 0); or None"""
+    from whole_route import NO_LANE
+    got = why = None
     try:
         with open(log_path, encoding='utf-8', errors='replace') as f:
             for ln in f:
                 if ln.startswith('BUS '):
                     got = ln.rstrip('\n')
+                elif ln.strip().startswith(NO_LANE):
+                    why = ln.strip()
     except OSError:
         pass
-    return got
+    return got or why
 
 
 def _run_all(jobs, log, ended=None, src=None):
