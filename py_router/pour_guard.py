@@ -1247,8 +1247,12 @@ class PourSplitCheck:
             if full or self._settled(cu, layer, cb, ca, W, half):
                 break
             m *= self.WINDOW_GROWTH
-        fb = self._groups(cu, layer, k, cb, W, full, half)
-        fa = self._groups(cu, layer, k, ca, W, full, half)
+        tb, ta = (self._touched(cu, layer, c, W, full, half) for c in (cb, ca))
+        # (every part of the fill joins, in one part after the change, all it joined: nothing falls apart)
+        if all(any(t <= u for u in ta) for t in tb if len(t) > 1):
+            return None
+        fb = self._groups(cu, layer, k, tb, W, full)
+        fa = self._groups(cu, layer, k, ta, W, full)
         roots_b = {fb(c) for c in cu.pad_comps}
         roots_a = {fa(c) for c in cu.pad_comps}
         if len(roots_a) <= len(roots_b):
@@ -1308,11 +1312,28 @@ class PourSplitCheck:
         return True
 
     @staticmethod
-    def _groups(cu, layer, k, local, W, full, half):
+    def _touched(cu, layer, local, W, full, half):
+        """What each of a window's `local` pieces of the fill joins: the net's
+        copper components it touches, and 'out' where it reaches the edge of
+        a window that does not hold the whole piece."""
+        import shapely
+        tree, edge = cu.tree.get(layer), W.exterior
+        out = []
+        for g in local:
+            out.append({cu.comps[layer][i] for i in tree.query(
+                g, predicate='dwithin', distance=half).tolist()}
+                if tree is not None else set())
+            if not full and shapely.dwithin(g, edge, 1e-4):
+                out[-1].add('out')
+        return out
+
+    @staticmethod
+    def _groups(cu, layer, k, joins, W, full):
         """`find` over the net's copper components, joined by its fill: every
         piece but piece `k` on `layer` as filled, that piece as the window's
-        `local` pieces, and (unless the window holds it all) one node for the
-        rest of it outside the window."""
+        pieces, `joins` what each of them joins (`_touched`), and (unless the
+        window holds it all) one node, 'out', for the rest of it outside the
+        window."""
         import shapely
         find, union = _union_find()
         for key, cs in cu.links.items():
@@ -1320,17 +1341,13 @@ class PourSplitCheck:
                 continue
             for c in cs:
                 union(c, ('piece',) + key)
-        tree = cu.tree.get(layer)
-        edge = W.exterior
-        for j, g in enumerate(local):
-            if tree is not None:
-                for i in tree.query(g, predicate='dwithin',
-                                    distance=half).tolist():
-                    union(cu.comps[layer][i], ('q', j))
-            if not full and shapely.dwithin(g, edge, 1e-4):
-                union(('q', j), 'out')
-        if not full:
-            for i in cu.touch.get((layer, k), ()):
-                if not W.contains(cu.geoms[layer][i]):
+        for j, cs in enumerate(joins):
+            for c in cs:
+                union(c, ('q', j))
+        on = cu.touch.get((layer, k), ())
+        if not full and len(on):
+            shapes = np.asarray([cu.geoms[layer][i] for i in on], dtype=object)
+            for i, held in zip(on, shapely.contains(W, shapes).tolist()):
+                if not held:
                     union(cu.comps[layer][i], 'out')
         return find

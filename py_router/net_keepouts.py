@@ -1241,7 +1241,7 @@ def _stamper(pcb_data, idx: Tuple[int, ...]):
 
 def _unique_rows(parts, width):
     """np.unique(np.concatenate(parts), axis=0), the same rows in the same
-    (lexicographic) order, by one 1-D unique on the rows packed into int64
+    (lexicographic) order, by one 1-D sort of the rows packed into int64
     when their span fits (the axis=0 unique sorts structured rows, several
     times slower on the hundred-thousand-cell sets a finger strip stamps)."""
     if not parts:
@@ -1260,7 +1260,8 @@ def _unique_rows(parts, width):
     packed = rel[:, 0]
     for c in range(1, width):
         packed = packed * int(span[c]) + rel[:, c]
-    packed = np.unique(packed)
+    packed = np.sort(packed)            # (numpy's own unique hashes them first: seven times as long where few are twice)
+    packed = packed[np.concatenate(([True], packed[1:] != packed[:-1]))]
     out = np.empty((len(packed), width), dtype=np.int64)
     for c in range(width - 1, 0, -1):
         packed, out[:, c] = np.divmod(packed, int(span[c]))

@@ -1092,7 +1092,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 if not via:
                     ok &= (a[:, 2] >= 0) & (a[:, 2] < nL)
                 u = j[ok] * W + i[ok] + (0 if via else a[ok, 2] * N)
-                hit = self.memo[id(arr), via] = (arr, np.unique(u))
+                hit = self.memo[id(arr), via] = (arr, np.sort(u))
             return hit[1]
 
         def _close(self, arr, via):
@@ -1139,7 +1139,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             c = np.fromiter(cells, dtype=np.int64, count=len(cells))
             m = np.zeros(len(c), dtype=bool)
             for u in us:
-                m |= np.isin(c, u)
+                m |= among(c, u)
             return set(c[m].tolist())
 
     tables = _Tables()
@@ -1830,6 +1830,24 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
     vs_all, vs_all_s = ((np.arange(nL, dtype=np.int64)[:, None] * N + a_[None, :]).reshape(-1)      # (a via: on every layer)
                         for a_ in (vs_a, vs_sa))
 
+    # (...and of a straight run's the first cell's whole reach and what each step adds to it: a disc drawn along is its
+    # first place and a rim a step. The cells are the same, each asked a few times in place of a hundred)
+    STEPS = (1, -1, W, -W, W + 1, W - 1, 1 - W, -W - 1)
+
+    def rims(off):
+        have = set(off.tolist())
+        return off, [np.asarray([o for o in off.tolist() if o + d not in have], dtype=np.int64) for d in STEPS]
+    tr_r, vs_r = rims(tr_a), rims(vs_a)
+    vs_sr = vs_r if vs_sa is vs_a else rims(vs_sa)
+
+    def along(cells, rim):
+        """the cells within a reach (`rims`) of the cells of a leg, one after the other: some of them more than once"""
+        step = np.diff(cells)
+        on = [step == d for d in STEPS]
+        first = np.concatenate(([True], ~np.logical_or.reduce(on))) if len(cells) else np.zeros(0, dtype=bool)
+        return [(cells[first][:, None] + rim[0][None, :]).reshape(-1)] + [
+            (cells[1:][at][:, None] + r[None, :]).reshape(-1) for at, r in zip(on, rim[1]) if at.any()]
+
     def _within(parts, extra, hi):
         a_ = np.concatenate(parts + [np.asarray(extra, dtype=np.int64)]) if parts else \
             np.asarray(extra, dtype=np.int64)
@@ -1889,9 +1907,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                                 st_x += past(X_VT[a_], q * N + idx, CF, q * N, q * N + N)
                             vst_x += past(X_VV[a_], idx, VF, 0, N)
                 T, TI = P[~isv], I[~isv]
-                st.append((T[:, None] + tr_a[None, :]).reshape(-1))
-                tn.append((TI[:, None] + vs_a[None, :]).reshape(-1))
-                tn_s.append((TI[:, None] + vs_sa[None, :]).reshape(-1))
+                st += along(T, tr_r)
+                tn += along(TI, vs_r)
+                if vs_sr is not vs_r:
+                    tn_s += along(TI, vs_sr)
                 if RG is not None:
                     for u, idx in zip(T.tolist(), TI.tolist()):
                         if NEAR_RG[idx]:
@@ -1908,7 +1927,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             s['vstamp'] = _within(vst, vst_x, N)
             s['tn'] = _within(tn, tn_x, N)
             s['vstamp_s'] = _within(vst_s, vst_x, N)
-            s['tn_s'] = _within(tn_s, tn_x, N)
+            s['tn_s'] = _within(tn_s, tn_x, N) if vs_sr is not vs_r else s['tn']
             s['vat'] = vat
             s['room'] = room_of(s, s['path']) if ROOM_A is not None and s['nid'] in wide else None
             c_ = np.asarray([u for u in s['path'] if u is not None], dtype=np.int64) % N
@@ -2307,11 +2326,25 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
         v_v = [[max((a_ + b_) / 2.0 + clearance, (c_ + d_) / 2.0 + h2h) for b_, d_ in ((via, drill), (via_s, drill_s))]
                for a_, c_ in ((via, drill), (via_s, drill_s))]
         v_v[0][0] = r_vv
-        kept = []                                     # (runs, vias, their box, their classes) of the routes kept, as drawn
+        kept = []                                     # (runs, vias, their box, their classes ..) of the routes kept, as drawn
         # (A ROUTE KEPT IS ASKED ONLY WHERE ITS BOX COMES WITHIN THE WIDEST REACH OF THE NEW ROUTE'S: copper further
         # apart than that on either axis is further apart than every reach the judge reads, so the routes it skips are
         # the ones it would find clear. Every pair of runs of every pair of routes was asked)
-        reach_ = (max(pitch, v_t[0], r_vv) if RG is None else max(RG.widest(), pitch, v_t[0], r_vv)) + 1e-3
+        reach_ = max(pitch, r_vv, *v_t, *v_v[0], *v_v[1], *(() if RG is None else (RG.widest(),))) + 1e-3
+
+        def boxes(runs, vs):
+            """the boxes (least x, y, greatest x, y) of a route's runs, and those of its vias, a row each"""
+            return (np.asarray([(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])) for a, b, _l in runs],
+                               dtype=float).reshape(-1, 4),
+                    np.asarray([(x, y, x, y) for x, y in vs], dtype=float).reshape(-1, 4))
+
+        def beside(p, q, ps, qs):
+            """the pairs of `ps` and `qs` whose boxes, the rows `p` and `q`, come within `reach_` of one another"""
+            if not len(p) or not len(q):
+                return ()
+            i, j = np.nonzero((q[None, :, 0] - p[:, None, 2] < reach_) & (p[:, None, 0] - q[None, :, 2] < reach_)
+                              & (q[None, :, 1] - p[:, None, 3] < reach_) & (p[:, None, 1] - q[None, :, 3] < reach_))
+            return [(ps[a_], qs[b_]) for a_, b_ in zip(i.tolist(), j.tolist())]
 
         def classes(runs, vs):
             """(the runs, each cut where its class changes; each piece's class; each via's): the rule region a
@@ -2340,32 +2373,35 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 vc.append(int(RG.vcls[j_, i_]) if 0 <= i_ < W and 0 <= j_ < H else 0)
             return (cut, (rc, vc)) if any(rc) or any(vc) else (runs, None)
 
-        def close_(runs, vs, cl, zs, oruns, ovs, ocl, ozs):
-            """True where the route (its runs, its vias, their classes) stands nearer a route kept than the two
+        def close_(runs, vs, cl, zs, bx, oruns, ovs, ocl, ozs, obx):
+            """True where the route (its runs, its vias, their classes, their boxes) stands nearer a route kept than the two
             keep as drawn: the pitch, a via's reach from a run, two vias' spacing -- a rule region's where either
             piece stands in one"""
-            # (a pair whose boxes stand the distance apart along either axis stands it apart: measured no further --
-            # every pair measured was most of the plan's time on a board of 88 nets)
+            # (a pair whose boxes stand the distance apart along either axis stands it apart: measured no further. Every
+            # pair measured was most of the plan's time on a board of 88 nets, every pair's boxes asked one by one a
+            # sixth of it on one of 121 with a hundred runs a net)
             if cl is None and ocl is None:
+                z_, oz_ = list(zip(vs, zs)), list(zip(ovs, ozs))
                 return (any(l1 == l2 and not _box_apart(a, b, c, d, pitch - 1e-6)
-                            and _seg_dist(a, b, c, d) < pitch - 1e-6 for a, b, l1 in runs for c, d, l2 in oruns)
+                            and _seg_dist(a, b, c, d) < pitch - 1e-6 for (a, b, l1), (c, d, l2) in beside(bx[0], obx[0], runs, oruns))
                         or any(not _box_apart(v, v, c, d, v_t[z] - 1e-6) and _seg_dist(v, v, c, d) < v_t[z] - 1e-6
-                               for v, z in zip(vs, zs) for c, d, _l in oruns)
+                               for (v, z), (c, d, _l) in beside(bx[1], obx[0], z_, oruns))
                         or any(not _box_apart(v, v, a, b, v_t[z] - 1e-6) and _seg_dist(v, v, a, b) < v_t[z] - 1e-6
-                               for v, z in zip(ovs, ozs) for a, b, _l in runs)
-                        or any(math.dist(v, w) < v_v[z][y] - 1e-6 for v, z in zip(vs, zs) for w, y in zip(ovs, ozs)))
+                               for (v, z), (a, b, _l) in beside(obx[1], bx[0], oz_, runs))
+                        or any(math.dist(v, w) < v_v[z][y] - 1e-6 for (v, z), (w, y) in beside(bx[1], obx[1], z_, oz_)))
             rc, vc = cl if cl is not None else ([0] * len(runs), [0] * len(vs))
             orc, ovc = ocl if ocl is not None else ([0] * len(oruns), [0] * len(ovs))
+            r_, v_, or_, ov_ = (list(zip(p_, k_)) for p_, k_ in ((runs, rc), (vs, vc), (oruns, orc), (ovs, ovc)))
             return (any(l1 == l2 and not _box_apart(a, b, c, d, RG.tt(k1, k2) - 1e-6)
                         and _seg_dist(a, b, c, d) < RG.tt(k1, k2) - 1e-6
-                        for (a, b, l1), k1 in zip(runs, rc) for (c, d, l2), k2 in zip(oruns, orc))
+                        for ((a, b, l1), k1), ((c, d, l2), k2) in beside(bx[0], obx[0], r_, or_))
                     or any(not _box_apart(v, v, c, d, RG.vt(kv_, k2) - 1e-6)
                            and _seg_dist(v, v, c, d) < RG.vt(kv_, k2) - 1e-6
-                           for v, kv_ in zip(vs, vc) for (c, d, _l), k2 in zip(oruns, orc))
+                           for (v, kv_), ((c, d, _l), k2) in beside(bx[1], obx[0], v_, or_))
                     or any(not _box_apart(v, v, a, b, RG.vt(kv_, k1) - 1e-6)
                            and _seg_dist(v, v, a, b) < RG.vt(kv_, k1) - 1e-6
-                           for v, kv_ in zip(ovs, ovc) for (a, b, _l), k1 in zip(runs, rc))
-                    or any(math.dist(v, w) < RG.vv(k1, k2) - 1e-6 for v, k1 in zip(vs, vc) for w, k2 in zip(ovs, ovc)))
+                           for (v, kv_), ((a, b, _l), k1) in beside(obx[1], bx[0], ov_, r_))
+                    or any(math.dist(v, w) < RG.vv(k1, k2) - 1e-6 for (v, k1), (w, k2) in beside(bx[1], obx[1], v_, ov_)))
 
         def near_(b1, b2):
             return b1 is not None and b2 is not None and b2[0] - b1[2] < reach_ and b1[0] - b2[2] < reach_ \
@@ -2417,11 +2453,11 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             box = (min(p[0] for p in pts_), min(p[1] for p in pts_), max(p[0] for p in pts_),
                    max(p[1] for p in pts_)) if pts_ else None
             runs, cl_ = classes(runs, vs)
-            zs = [size_(v) for v in vs]
-            if any(close_(runs, vs, cl_, zs, oruns, ovs, ocl, ozs) if n_ != s['nid'] else
+            zs, bx_ = [size_(v) for v in vs], boxes(runs, vs)
+            if any(close_(runs, vs, cl_, zs, bx_, oruns, ovs, ocl, ozs, obx) if n_ != s['nid'] else
                    any(1e-6 < math.dist(v, w) < ((drill, drill_s)[z] + (drill, drill_s)[y]) / 2.0 + h2h - 1e-6
                        for v, z in zip(vs, zs) for w, y in zip(ovs, ozs))
-                   for oruns, ovs, obox, ocl, n_, ozs in kept if near_(box, obox)):
+                   for oruns, ovs, obox, ocl, n_, ozs, obx in kept if near_(box, obox)):
                 stamp(s, -1)
                 (rep['taps']['left'] if s.get('tap') else rep['close']).append(s['name'])
                 continue
@@ -2434,7 +2470,7 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                     stamp(s, -1)
                     (rep['taps']['left'] if s.get('tap') else rep['keepout']).append(s['name'])
                     continue
-            kept.append((runs, vs, box, cl_, s['nid'], zs))
+            kept.append((runs, vs, box, cl_, s['nid'], zs, bx_))
             if tiny:
                 small_at.setdefault(s['nid'], set()).update((i % W + I0, i // W + J0) for i in own_vias(path) if i in tiny)
             if s.get('tap'):

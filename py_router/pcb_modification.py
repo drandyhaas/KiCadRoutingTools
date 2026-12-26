@@ -4547,11 +4547,13 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
     from collections import defaultdict
     from dataclasses import replace
     from check_drc import check_pad_segment_overlap
-    pads_by_layer = defaultdict(list)
+    from single_ended_routing import _OutlinePads, _apart_at_least
+    pads_by_layer = defaultdict(list)       # (a pad, and the box round its copper where it has an outline of its own)
     for fp in pcb_data.footprints.values():
         for pad in fp.pads:
+            box = _OutlinePads([(pad.net_id, pad)]).boxes[0] if getattr(pad, 'polygons', None) else None
             for layer in expand_pad_layers(pad.layers, config.layers):
-                pads_by_layer[layer].append(pad)
+                pads_by_layer[layer].append((pad, box))
     # #436: pairwise clearance = max(seg-net floor, foreign-pad class,
     # pad local_clearance override), not the flat global clearance.
     nc = getattr(config, 'net_clearances', None) or None
@@ -4570,7 +4572,7 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
             _own_i = (-1 if _area is None else
                       _area.own_index(seg.start_x, seg.start_y, seg.end_x, seg.end_y,
                                       seg.layer))
-            for pad in pads_by_layer.get(seg.layer, []):
+            for pad, box in pads_by_layer.get(seg.layer, []):
                 if pad.net_id == seg.net_id or pad.net_id == 0:
                     continue
                 _pair = max(own, _own(pad.net_id))
@@ -4584,11 +4586,11 @@ def neck_wide_segments_grazing_pads(results, pcb_data, config) -> int:
                 # Cheap REJECT on the CIRCUMSCRIBED circle, which contains every
                 # rect/roundrect/oval pad at any rotation -- max(size)/2 does not
                 # reach a rect's corners, so it rejected real corner grazes.
-                # Custom-polygon copper can extend past size_x/size_y, so it
-                # always goes exact.
-                if (not getattr(pad, 'polygons', None)
-                        and d - math.hypot(pad.size_x, pad.size_y) / 2.0
-                        - seg.width / 2.0 >= clr):
+                # Custom-polygon copper can extend past size_x/size_y: its own
+                # box says.
+                if (d - math.hypot(pad.size_x, pad.size_y) / 2.0 if box is None
+                        else _apart_at_least(box, seg.start_x, seg.start_y, seg.end_x, seg.end_y)) \
+                        - seg.width / 2.0 >= clr:
                     continue
                 # Decide on the exact copper check_drc grades (rect/roundrect/
                 # oval/custom polygon, rect_rotation). The circle alone necked

@@ -2753,12 +2753,31 @@ def _pad_copper_core(pad: Pad):
     return [[(cx + lx, cy + ly) for lx, ly in local]], r
 
 
+_PAD_GAP_CACHE: Dict[tuple, tuple] = {}
+
+
 def pad_copper_gap(pad_a: Pad, pad_b: Pad) -> float:
     """EXACT edge-to-edge gap between two pads' copper, 0 where they touch or
     overlap (#1157). Not sampled: the perimeter cross-sampling the DRC
     passes use can miss an overlap shallower than an arc's chord sag, or two
     thin pads crossing between samples, which a join test asked at float
-    epsilon cannot afford. Layers are the caller's business."""
+    epsilon cannot afford. Layers are the caller's business. Kept by the pair,
+    as `_pad_perimeter_array` keeps an outline: every pass that grades a net
+    asks its pads again, and between pads with outlines of their own the
+    answer is thousands of edges."""
+    key = (id(pad_a), id(pad_b))
+    fp = (_pad_perimeter_fingerprint(pad_a), _pad_perimeter_fingerprint(pad_b))
+    hit = _PAD_GAP_CACHE.get(key)
+    if hit is not None and hit[2] is pad_a and hit[3] is pad_b and hit[0] == fp:
+        return hit[1]
+    if len(_PAD_GAP_CACHE) > 65536:
+        _PAD_GAP_CACHE.clear()
+    gap = _measured_pad_gap(pad_a, pad_b)
+    _PAD_GAP_CACHE[key] = (fp, gap, pad_a, pad_b)
+    return gap
+
+
+def _measured_pad_gap(pad_a: Pad, pad_b: Pad) -> float:
     core_a, ra = _pad_copper_core(pad_a)
     core_b, rb = _pad_copper_core(pad_b)
     best = float('inf')
