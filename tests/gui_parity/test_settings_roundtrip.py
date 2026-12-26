@@ -122,6 +122,20 @@ def main():
             failures.append(f"restore with legacy keys raised "
                             f"{type(e).__name__}: {e}")
 
+        # 3a. the layer costs an older dialog wrote into its own field (1 for
+        #     F.Cu, 3 for every other layer) are nobody's choice: they come
+        #     back as an empty field, which leaves the prices to the engine.
+        #     Any other text is the user's and comes back as typed.
+        own = ' '.join('1.0' if layer == 'F.Cu' else '3.0'
+                       for layer in dlg.pcb_data.board_info.copper_layers)
+        for saved, want in ((own, ''), ('1.0 2.5', '1.0 2.5'), ('', '')):
+            restore_dialog_settings(dlg, dict(settings, layer_costs=saved))
+            got = dlg.layer_costs_ctrl.GetValue()
+            if got != want:
+                failures.append(f"layer costs saved as {saved!r} came back as "
+                                f"{got!r}, want {want!r}")
+        restore_dialog_settings(dlg, settings)
+
         # 3b. RESTORE from a dict MISSING a key: a settings file saved before
         #     that control existed. Each key is dropped alone (an empty dict
         #     proves nothing -- restore returns before reading any key), so a

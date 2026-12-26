@@ -432,7 +432,11 @@ def restore_dialog_settings(dialog, settings):
     if 'rip_existing_nets' in settings:
         dialog.rip_existing_nets_ctrl.SetValue(settings['rip_existing_nets'])
     if 'layer_costs' in settings:
-        dialog.layer_costs_ctrl.SetValue(settings['layer_costs'])
+        # (settings saved by an older version hold what that dialog wrote into the field itself, 1 for F.Cu and 3 for every
+        # other layer: nobody's choice, and a typed cost stands in place of the engine's own, which knows the planes)
+        costs = settings['layer_costs']
+        prefilled = ' '.join('1.0' if layer == 'F.Cu' else '3.0' for layer in dialog.pcb_data.board_info.copper_layers)
+        dialog.layer_costs_ctrl.SetValue('' if costs == prefilled else costs)
 
     # Restore advanced parameters
     if 'impedance_check' in settings:
