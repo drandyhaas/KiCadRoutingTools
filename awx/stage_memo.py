@@ -29,8 +29,9 @@ import time
 
 import awx_settings
 
-# settings that name the session, not anything a stage reads (stage_cache's)
-_VOLATILE = {'_', 'OLDPWD', 'PWD', 'SHLVL', 'TERM_SESSION_ID', 'SECURITYSESSIONID', 'COLUMNS', 'LINES',
+# settings that name the session, not anything a stage reads (stage_cache's; BUS_EVENTS: the file a stage tells its
+# progress to)
+_VOLATILE = {'BUS_EVENTS', '_', 'OLDPWD', 'PWD', 'SHLVL', 'TERM_SESSION_ID', 'SECURITYSESSIONID', 'COLUMNS', 'LINES',
              'SSH_AUTH_SOCK', 'LaunchInstanceID', 'AI_AGENT', 'COLORTERM', 'OSLogRateLimit', 'GIT_EDITOR'}
 _VOLATILE_PREFIX = ('CLAUDE', '__CF', 'XPC_', 'TERM_PROGRAM')
 _SOLVE_META = ('firm_broken', 'soft_broken')       # (see the docstring)
@@ -134,7 +135,7 @@ class Memo:
             pc = self._pieces(val)
             key.append(('arg', pre, tuple((t, h) for t, h, _p in pc)))
             files.update({('a', i, j): p for j, (t, h, p) in enumerate(pc) if t == 'file'})
-        ks = sorted(k_ for k_ in env if not _volatile(k_)) if '*' in names else sorted(set(names) - {'*'})
+        ks = sorted(k_ for k_ in (env if '*' in names else names) if k_ != '*' and not _volatile(k_))
         for k_ in ks:
             if k_ not in env:
                 key.append(('env', k_, None))

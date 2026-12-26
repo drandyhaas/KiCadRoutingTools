@@ -624,6 +624,7 @@ def main():
         raise SystemExit(f'group_ends: the buses share one source, not {sorted(srefs)}')
     sref = srefs.pop()
     bus_events.for_group(sref)
+    bus_events.doing('the board made ready for the ends')
     # (the group's own settings: the first bus's run's, without what names that bus's own fanout)
     genv = {k: v for k, v in first['env'].items() if k not in OWN_KEYS}
     with awx_settings.given(genv):

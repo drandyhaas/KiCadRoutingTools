@@ -873,8 +873,9 @@ class _SearchTrace:
         def search_progress(*a_, **k_):
             feed = progress0(*a_, **k_)
 
-            def tell(doing, left, of):
-                tr.count(left if doing == 'looking for places' else None)
+            def tell(doing=None, left=None, of=None):
+                if doing is not None:
+                    tr.count(left if doing == 'looking for places' else None)
                 return feed(doing, left, of)
             return tell
 

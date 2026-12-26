@@ -145,11 +145,26 @@ def _inproc(argv, env, out_f, err_f):
     return rc
 
 
+#: What a stage's scripts do, in words, for whoever follows the step (bus_events.doing)
+AT_WORK = {'whole_solve.py': 'solving the order and the layers of the lanes', 'whole_geo.py': 'the lanes as smooth lines',
+           'whole_polish.py': 'the lines kept apart as the audit measures them', 'whole_audit.py': 'the plan audited',
+           'whole_gate.py': 'the plan audited', 'whole_snap.py': "the lanes put on the router's grid",
+           'whole_embed.py': 'the lanes drawn on the board', 'whole_joint.py': "the group's coupled solve",
+           'ends_nudge.py': 'crowded ends nudged clear', 'ends_reescape.py': 'a crowded end escaped again',
+           'ends_passive.py': 'a passive moved clear of an end', 'ends_padvia.py': 'a pin given a via of its own',
+           'kept_ways.py': 'ways kept for balls the plan walls in', 'route_lanes.py': 'laying the lanes one by one',
+           'pack_lanes.py': 'the laid lanes packed', 'check_drc.py': 'checking clearances',
+           'check_connected.py': 'checking what is joined'}
+
+
 def run(argv, env, log_path=None, err=None, to=None, own_process=False):
     """`python3 ARGV...` in awx/ as the shell runs it: stdout and stderr to LOG_PATH (`> log 2>&1`), or both to the
     open file TO (a command inside the loop left unredirected: its lines land in the loop's log), or stdout captured
     and stderr to ERR (the loop's own log, as `$(...)` inside it leaves it); (exit code, stdout). In a process of its
     own, or with INPROC in this one (OWN_PROCESS: in its own whatever INPROC says)."""
+    said = AT_WORK.get(os.path.basename(argv[0]))
+    if said:
+        bus_events.doing(said)
     if INPROC and not own_process:
         if log_path is not None:
             with open(log_path, 'w') as f:
@@ -2627,6 +2642,12 @@ def as_read(env):
     return env if _PINS[0] is None or not env.get('JOINT_DIR') else {**env, 'JOINT_PINS': _PINS[0]}
 
 
+def wait_for(what):
+    """a waiting bus's rest between two looks, `what` it waits for said"""
+    bus_events.doing(f'waiting for {what}')
+    time.sleep(JOINT_POLL)
+
+
 def joint_pins(env, i, after_step, say):
     """the pins of the other buses' lanes this loop round's stages read (joint_lanes.pins), set in `env`
     (JOINT_PINS) and for the driver's reads (_PINS): the buses BEFORE this one in the standing order (whose planned
@@ -2754,7 +2775,7 @@ def joint_round_start(env, r, say):
                 say(f'  negotiation: {p_} has not begun round {r} after {JOINT_WAIT} s -- read as routing')
                 e_ = False
                 break
-            time.sleep(JOINT_POLL)
+            wait_for(f"{p_} to begin the round")
         if e_:
             ended.add(p_)
     env['JOINT_ENDED'] = ','.join(sorted(ended))
@@ -2782,7 +2803,7 @@ def joint_own_plans(env, rd, peers, say):
                    or joint_gone(jd, p_, (r, 0, 0))):
             if time.time() - t0 > JOINT_WAIT:
                 break
-            time.sleep(JOINT_POLL)
+            wait_for(f"{p_}'s lanes")
         if os.path.isfile(own):
             pins_[p_] = json.load(open(own))['path']
     env['JOINT_FOREIGN'] = 'all'
@@ -2868,7 +2889,7 @@ def joint_sync_(env, r, solve, say):
         if time.time() - t0 > JOINT_WAIT:
             say(f'  coupled solve: the other buses not there after {JOINT_WAIT} s -- this bus\'s own plan')
             return None
-        time.sleep(JOINT_POLL)
+        wait_for("the other buses' plans")
     with_ = [p_ for p_ in peers if os.path.isfile(os.path.join(rd, f'{p_}.req.json'))]
     if not with_:
         say(f'  coupled solve: no other bus in round {r} -- this bus\'s own plan')
@@ -2891,7 +2912,7 @@ def joint_sync_(env, r, solve, say):
         if time.time() - t0 > JOINT_WAIT:
             say('  coupled solve: no coupled plan in time -- this bus\'s own plan')
             return None
-        time.sleep(JOINT_POLL)
+        wait_for("the group's coupled solve")
     for ln in grep(os.path.join(rd, 'joint.log'), r'couplings|side by side|coupled search|NOT the same'):
         say('  coupled solve: ' + ln.strip()[:200])
     jj_ = json.load(open(os.path.join(rd, f'{bus}.joint.json')))
@@ -2937,7 +2958,7 @@ def joint_sync_(env, r, solve, say):
     while not all(there(p_) for p_ in with_):
         if time.time() - t0 > JOINT_WAIT:
             break
-        time.sleep(JOINT_POLL)
+        wait_for("the other buses' lanes")
     return cuts_ if ok_ else None
 
 
@@ -2974,7 +2995,7 @@ def joint_step_sync(env, pos, tag, say):
             say(f'  negotiation {key}: the {tag} of the buses before this one not there after {JOINT_WAIT} s -- on '
                 f'without them')
             return
-        time.sleep(JOINT_POLL)
+        wait_for("the other buses' lanes")
 
 
 def joint_lay_turn(env, r, passed, say):
@@ -3021,7 +3042,7 @@ def joint_lay_turn(env, r, passed, say):
             say(f'  negotiation: the lays of the buses before this one not there after {JOINT_WAIT} s -- laid '
                 f'without them')
             break
-        time.sleep(JOINT_POLL)
+        wait_for("the buses that are laid before it")
     since = [p_ for p_ in ahead if p_ not in _ended(env)]
     if since:
         say(f'  negotiation: {", ".join(since)} laid the round ({time.time() - t0:.0f} s waited)')
@@ -3037,7 +3058,7 @@ def joint_lay_turn(env, r, passed, say):
             if time.time() - t0 > JOINT_WAIT:
                 say(f'  negotiation: another bus\'s lay not over after {JOINT_WAIT} s -- laid beside it')
                 break
-            time.sleep(JOINT_POLL)
+            wait_for("its turn to lay")
     joint_lanes.mark(jd, bus, (int(r), LOOP_END, LOOP_END, 2))
     with awx_settings.given(env):
         _set_pins(env, joint_lanes.pins(jd, bus, peers, joint_lanes.last_barrier(jd, bus) or (0, 0, 0, 0),
@@ -3257,7 +3278,7 @@ def joint_loop_sync(env, pos, solve, say):
         if time.time() - t0 > JOINT_WAIT:
             say(f'  coupled re-solve {key}: the other buses not there after {JOINT_WAIT} s -- this bus\'s own re-solve')
             return False, None
-        time.sleep(JOINT_POLL)
+        wait_for("the other buses' plans")
     with_ = [p_ for p_ in peers if os.path.isfile(os.path.join(rd, f'{p_}.req.json'))]
     if not with_:
         return False, None
@@ -3278,7 +3299,7 @@ def joint_loop_sync(env, pos, solve, say):
         if time.time() - t0 > JOINT_WAIT:
             say(f'  coupled re-solve {key}: no coupled plan in time -- this bus\'s own re-solve')
             return False, None
-        time.sleep(JOINT_POLL)
+        wait_for("the group's coupled solve")
     for ln in grep(os.path.join(rd, 'joint.log'), r'couplings|side by side|coupled search|NOT the same'):
         say(f'  coupled re-solve {key}: ' + ln.strip()[:200])
     jj_ = json.load(open(os.path.join(rd, f'{bus}.joint.json')))

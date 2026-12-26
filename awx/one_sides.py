@@ -409,7 +409,7 @@ def pads_of(x, S, bars, lines):
         if not more:
             break
         live |= more
-    on = {k: walks(x, S, a, copper) for copper in (board_copper(x, S, [a.at for a in got.values()]),) for k, a in got.items()} if got else {}
+    on = {k: walks(x, S, a, copper) for copper in (board_copper(x, S, [a.at for a in got.values()]),) for k, a in bus_events.ticking(got.items())} if got else {}
     live |= {k for k, w in on.items() if w}
     out, dead = [], sorted(set(ways) - live)
     for k in sorted(live):
@@ -1437,6 +1437,7 @@ def search_group(xs, told=None, forks=None, brief=False):
             print(f'  ONE SEARCH {R.ref}: no way for them on the bare part, before any lane -- left to the steps after: '
                   + ', '.join(f'{nm[a.key[1]].pad_number} ({x.pcb.nets[a.net].name})' for a in shut), flush=True)
             s.agents = [a for a in s.agents if a not in shut]
+    bus_events.doing('the pads beside the parts, and their ways on')
     pads = pads_of(x, S, bars, lines) + hangs
     for R in x.Rs:
         # (the place of a pad beneath an array that a field walled in is its party's to find: none kept for it beside)
@@ -1478,6 +1479,7 @@ def search_group(xs, told=None, forks=None, brief=False):
           + f', pads of other parts {sum(isinstance(a, OS.Pad) for a in pads)}, {sum(isinstance(a, OS.On) for a in pads)} with a way on to find; read in {time.time() - t0:.1f} s', flush=True)
     search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads)
     search[0].tell = bus_events.search_progress('ends', f'order {x.start + 1}')
+    search[0].tell('looking for places', len(order), len(order))
     search[0].set_leaving(leaving(x, S, search[0]))
     for x_ in xs:
         way_round(x_).search = search[0]

@@ -19,6 +19,8 @@ import shutil
 
 import numpy as np
 
+import bus_events
+
 NONE = 1e8          # (longer: no way)
 FAR = 0.3           # (a thing farther off than this is not looked for at a point: Beside.spare)
 SLACK = 0.01        # (mm the field, a value every STEP, may read wrong beside a thing: nearer than that Beside itself is asked)
@@ -34,7 +36,7 @@ def pieces(key, n, work):
         return [work(i) for i in range(n)]
     name = os.path.join(folder, hashlib.md5(key).hexdigest())
     got = {}
-    for i in ((q + n * turn // many) % n for q in range(n)):
+    for i in bus_events.ticking([(q + n * turn // many) % n for q in range(n)]):
         f = f'{name}.{i}.npy'
         if not os.path.exists(f):
             got[i] = work(i)

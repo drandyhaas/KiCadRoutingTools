@@ -17,6 +17,7 @@ import math
 import os
 
 import awx_settings
+import bus_events
 
 
 def _turn(p, q, cx, cy):
@@ -198,6 +199,7 @@ def pins(jd, bus, peers, cut, early=None, ended=(), wait=3600.0 * 4, poll=0.5, s
                 if say:
                     say(f'  pinned reads: {p_} not past {c_} after {wait:.0f} s -- its last version')
                 break
+            bus_events.doing(f"waiting for {p_}'s lanes")
             time.sleep(poll)
         out.append(f'{p_}={path if path is not None else version_path(jd, p_, n)}')
     return ';'.join(out)
@@ -218,6 +220,7 @@ def real_pin(jd, path, wait=3600.0 * 4, poll=0.5):
         n = at_cut(jd, peer, (r, 0, 0, 2))
         if n is not None or time.time() - t0 > wait:
             return version_path(jd, peer, n or _nver(_vdir(jd, peer)))
+        bus_events.doing(f"waiting for {peer}'s lanes")
         time.sleep(poll)
 
 

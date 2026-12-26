@@ -371,6 +371,7 @@ def solve(cap_dir, board, out, below=False, own=(), copies=False):
             rc, Bp, refs, bus_names, s_got, w_got, fin, lost = _solve(cap_dir, board, out, ban, starts=[chosen], far=far)
         chosen = s_got
         t0 = time.time()
+        bus_events.doing('which pads the ends wall in')
         got, more, apart, loads = walls(Bp, refs, bus_names)
         # (A BALL THE FIELD RINGS IN, AN ISLAND IT CUTS, each with a lesson: answered once no pad's
         # lesson is left -- none of the pads a round is judged by, and no pad's lesson)
@@ -513,6 +514,7 @@ class Forks:
         for i in range(1, STARTS_AT_ONCE):
             pid = os.fork()
             if not pid:
+                bus_events.hush()
                 try:
                     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
                     lane_ways.KEPT[1] = i
@@ -537,6 +539,7 @@ class Forks:
             for i in range(at, min(STARTS, at + STARTS_AT_ONCE)):
                 pid = os.fork()
                 if not pid:
+                    bus_events.hush()           # (its search has words of its own: search_progress)
                     log = os.open(os.path.join(self.wd, f'{i}.log'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
                     os.dup2(log, 1)
                     os.dup2(log, 2)
@@ -683,6 +686,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
                 mate[(bus, pn)], mate[(bus, nn)] = (bus, nn), (bus, pn)
     sref = next(iter(caps.values()))['st']['sref']
     bus_events.for_group(sref)          # (a start's own process says how far it is)
+    bus_events.doing('reading what stands round the parts')
     drefs = sorted({pads[k][1].component_ref for k in lanes})
     dests_of = {bus: dests_of_bus(cap) for bus, cap in caps.items()}
     row_lat = {r_ for ds_ in dests_of.values() for r_ in ds_ if is_row(Bp.footprints[r_])}
@@ -790,6 +794,7 @@ def _solve(cap_dir, board, out, ban, starts=None, measure_only=False, laid=None,
             keep.update(start=best_[1], state=tuple(FL.state(R_) for R_ in best_[2]))
         return seen_
     w_, s_best, Rs_, own_ = best_
+    bus_events.doing('the ends laid as the search found them')
     bus_at = {l_: bus for bus, l_ in lanes}
     fin_ = tuple(FL.state(R_) for R_ in Rs_)        # (as solve_pair's `laid` takes it: before the lanes are renamed)
     for R_ in Rs_:

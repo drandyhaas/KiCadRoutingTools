@@ -25,7 +25,10 @@ model of the step's events.
    the step will not run, the buses not taken (at most four, then how many more), and nothing for no record;
 8. a long solve's progress events: the running row of the group's ends shows the best, the bound and the gap (a solve with no
    plan yet says so), its details are not filled with them, the status line reads them, and its end
-   event replaces the text.
+   event replaces the text;
+9. what the step and its tools say they are at (`said`): one that names no group is the group's at work, shown on its
+   running row; after the last group, the step's own; the bar's fraction never falls over a whole run and stands at its
+   end only once the step has ended.
 """
 import os
 import sys
@@ -296,6 +299,34 @@ def main():
        row['result'] == 'order 2: looking for places, 12 of 230 still to go, 0:45', row['result'])
     m.feed_all(evs[upto + 1:])
     ok('the ends\' end replaces it', 'best 3073.5' not in (row['result'] or ''), row['result'])
+
+    print('9. what the step says it is at, and how far')
+    m, fr = bp.RunModel(), []
+    evs = group_events()
+    for e in evs:
+        for more in (0, 20):
+            m.feed(dict(e, t=e['t'] + more) if not more else
+                   dict(ev(0, 'work', 'progress', said='tied (3/9)'), t=e['t'] + 0.001, group=None, bus=None))
+            fr.append(m.fraction())
+            at = [r for r in m.flat() if r['result'] == 'tied (3/9)']
+            if more and e['stage'] == 'ends' and e['kind'] == 'start':
+                ok('a word of no group: on the running row of the group at work', [r.get('stage') for r in at] == ['ends'], at)
+                ok('...and in its name on the status line', 'U1: tied (3/9)' in m.status_line(e['t']), m.status_line(e['t']))
+    ok('no row keeps such a word once its next stage or its end has come', not [r['label'] for r in m.flat() if r['result'] == 'tied (3/9)'],
+       [(r['label'], r['result']) for r in m.flat()])
+    ended = next(i for i, e in enumerate(evs) if e['stage'] == 'step' and e['kind'] == 'end')
+    ok('the fraction never falls', all(b >= a for a, b in zip(fr, fr[1:])), [round(f, 3) for f in fr])
+    ok('...and is whole only once the step has ended', max(fr[:2 * ended]) < 1.0 and fr[2 * ended] == 1.0,
+       (max(fr[:2 * ended]), fr[2 * ended:]))
+
+    m = bp.RunModel()
+    m.feed_all(evs[:-1])
+    g = m.rows[('g', 'U1')]
+    was = g['result']
+    m.feed(ev(200, 'router', 'start', group='U1', parts=['J1'], nets=3))
+    m.feed(dict(ev(0, 'work', 'progress', said='a net (1/3)'), t=1201.0, group=None, bus=None))
+    ok('the router\'s stage after the group\'s end shows its words, and the group what it was handed on with',
+       [r['result'] for r in m.flat() if r.get('stage') == 'router'] == ['a net (1/3)'] and g['result'] == was != '', (was, g['result']))
 
     print('\nFAILED: ' + ', '.join(failures) if failures else '\nALL OK')
     return 1 if failures else 0

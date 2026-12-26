@@ -968,7 +968,7 @@ class Search(Parties, Pairs, Buses, Leaving):
 
     def __init__(self, sides, lanes, gap_of, order, via=1.0, log=print, pads=()):
         self.sides, self.log, self.VIA = sides, log, via
-        self.tell = lambda doing, left, of: None        # (how far it is, to whoever follows the step: bus_events.search_progress)
+        self.tell = lambda doing=None, left=None, of=None: None     # (how far it is, to whoever follows the step: bus_events.search_progress)
         self.hard = self.eps = via                      # (each time a party is put off, and each fight over a place, is worth ONE VIA more)
         self.lanes = {k.key: k for k in lanes}
         self.others = {a.key: a for s in sides for a in s.agents}
@@ -1306,6 +1306,7 @@ class Search(Parties, Pairs, Buses, Leaving):
             self.lines[L].pop(k, None)
 
     def ask(self, k):
+        self.tell()
         if k in self.lanes:
             return self.lane(k)
         a = self.others[k]
@@ -1337,9 +1338,11 @@ class Search(Parties, Pairs, Buses, Leaving):
         for r in range(n):
             self.pres = 0.0 if r == 0 else min(0.5 * grow ** (r - 1), cap)
             none = []
-            for k in order:
+            for i, k in enumerate(order):
                 if k not in todo:
                     continue
+                if r == 0:
+                    self.tell(None, len(self.order) - i)
                 for h in self.hang(k) if k in self.lanes else ():
                     self.off(h)             # (a pad that hangs on a lane is asked after it, and is no obstacle to it)
                     todo.add(h)
@@ -1510,6 +1513,7 @@ class Search(Parties, Pairs, Buses, Leaving):
                     if self.on_whom(h, w_):
                         self.set_(h, w_)
                 qs, since, back, self.stuck = [collections.deque(d) for d in best[1]], n, back + 1, True
+            self.tell(None, sum(m))
             if n % 100 == 0:
                 self.hist.append((n, sum(m)))
                 self.tell('looking for places', sum(m), len(self.order))
@@ -1671,6 +1675,7 @@ class Search(Parties, Pairs, Buses, Leaving):
 
     def alone(self, k):
         """what lane k, or party k on its way to a pad, would pay with nobody there"""
+        self.tell()
         if k in self.others:
             a = self.others[k]
             if self.tie_of(k) is not None:
@@ -1774,7 +1779,10 @@ class Search(Parties, Pairs, Buses, Leaving):
         self.forget(wall)
         for r in range(passes):
             moved, x = 0, 0.0
-            for k in [k_ for k_ in self.order if self.way.get(k_) is not None and (k_ in self.lanes or isinstance(self.others.get(k_), Hang))]:
+            its = [k_ for k_ in self.order if self.way.get(k_) is not None and (k_ in self.lanes or isinstance(self.others.get(k_), Hang))]
+            self.tell('making it cheaper', len(its), len(its))
+            for i, k in enumerate(its):
+                self.tell(None, len(its) - i)
                 w0, cu0 = self.way[k], self.cu[k][0]
                 if k in self.others:
                     x0 = self.own(k)

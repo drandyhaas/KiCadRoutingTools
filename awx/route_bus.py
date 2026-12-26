@@ -1509,6 +1509,7 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
     teeth = None
     if runs:
         import served_pairs
+        bus_events.doing('the pairs no bus routes led out of their arrays')
         t_out = os.path.join(work, 'teeth.kicad_pcb')
         _fresh(t_out)
         teeth = served_pairs.lay_teeth(
@@ -1520,10 +1521,12 @@ def _route_buses(board, out, work, buses, k, inproc, log, json_out, pack=False, 
         # (THE PAIRS' LEGS as wide as their net class draws them, once all stands: pair_legs.widened)
         import board_rules
         import pair_legs
+        bus_events.doing("the pairs' legs as wide as their class draws them")
         w_out, sizes_ = os.path.join(work, 'legs.kicad_pcb'), resolve_rules(board, log=lambda *a_, **k_: None, **sizes)
         _fresh(w_out)
         if pair_legs.widened(cur, w_out, sizes_.clearance, board_rules.edge_clear(pcb) or sizes_.clearance, board, log):
             cur = w_out
+        bus_events.doing('the board handed on: its rules, and the pours the lanes cut')
     with contextlib.redirect_stdout(sys.stderr):
         copy_board(cur, out)
     HANDED_ON.add(out)
@@ -2536,6 +2539,7 @@ def _supply_ties(board, step_out, step_json, sj, grp, log, chain=None):
         early['plan'] = plan_boxed_start(step_out, pads=True)
         if chain:
             early['fan'] = beside(lambda: fanout_ask(chain['pre'], step_out, chain['buses'], facts))
+    bus_events.doing('supply pads beneath the parts tied to their pours')
     got = field_ties.lay_after(tied_b, parts, log, packs=packs_, lanes=lanes_, on_pads=on_pads)
     if got is None or not (got['segments'] or got['vias']):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -2822,6 +2826,7 @@ def _cut_ties(board, step_out, step_json, sj, grp, log, sizes, open_ok=(), walle
     to = g0['walled'].get('supply_cut_to') or {}
     if not cut or set(cut) - set(at):
         return None
+    bus_events.doing('supply loads the lanes cut off, tied where they stand')
     stem = step_out[:-len('.kicad_pcb')]
     out_b, js_new = stem + '.cuts.kicad_pcb', stem + '.cuts.summary.json'
     bus = [(r_['src'], r_['dest'].split('+'), sorted(_bus_nets(r_) or ())) for r_ in sj.get('buses') or ()]
@@ -4557,6 +4562,7 @@ def _route(board, out, src, dest, k, inproc, log, run_rules, json_out=None, sett
     # under it
     zone_nets = {short(pcb.nets[z.net_id].name) for z in (pcb.zones or []) if z.net_id in pcb.nets}
     put_others = set()
+    bus_events.doing('grading its lanes on the board')
     for _ in range(6):
         pats = net_patterns(nets, keys)
         conn_pcb = lane_view(routed_pcb, pulled_of, os.path.join(work, 'routed_lanes.kicad_pcb'))
@@ -5558,6 +5564,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
         return beside(run)
     # (the checks AT ONCE, each a process of its own that reads its board and writes its own files: one after
     # another they were 3.7 s of a four-bus board's 12.5 s grade)
+    bus_events.doing('grading the board')
     if routed != board:
         escape_stamp(routed)
     asked = [drc(routed, 'bus', '--nets', *pats), drc(routed, 'board'), drc(board, 'input')]
@@ -5565,7 +5572,9 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     # (...and THE GRADE'S OWN WORK BESIDE THEM: the walls, the plane balls and the supply cuts read nothing of the
     # checks' counts, which are taken where the verdict needs them, below -- waited for first, each grade stood three
     # seconds idle before it began, and longer where a group's ties ran the route step's plan beside it)
+    bus_events.doing('grading the board: which balls are walled in')
     walled = walled_grade(board, routed, refs, names, log, field=field, stands=True)
+    bus_events.doing('grading the board: the balls on a pour')
     plane_balls = plane_balls_grade(routed, refs, log, board=board, ask=walled.get('walled') or ())
     # (a ball JOINED BY A POUR TO THE REST OF ITS NET is served: it needs no way out, and is not walled in -- the walls'
     # grade asks for a track from the ball out of its window, and named a plane ball whose drop stood among a bus's
@@ -5587,6 +5596,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
     # track of the finest rung on any layer (pour_cut_walled); one the route step can join, on another layer if need
     # be, is not. Told and not counted, twelve ground balls a ring of lanes cut off the pour of a two-layer board
     # shipped, and the route step found no way to join them)
+    bus_events.doing('grading the board: the balls cut off their pour')
     pcut_ = sorted(set(pour_cut_walled(routed, [k_.split(' ', 1)[0] for k_ in plane_balls.get('cut') or ()], names,
                                        refs))
                    - set(walled['walled']))
@@ -5594,6 +5604,7 @@ def board_grade(board, routed, buses, work, log=print, tag='board', field=None, 
         walled = dict(walled, walled=list(walled['walled']) + pcut_, pour_cut=pcut_)
     # (...and THE LOADS OF A SUPPLY ISLAND the step cut off it, supply_cuts: walled from their net as a ball walled in
     # is -- counted with them, so the bus is not clean)
+    bus_events.doing('grading the board: the supplies its lanes may have cut')
     sup = supply_cuts(routed, board, log, work=work)
     if sup.get('cut'):
         walled = dict(walled, walled=list(walled['walled']) + [k_.split(' ', 1)[0] for k_ in sup['cut']],
@@ -5798,7 +5809,7 @@ def _caged_on(pcb, keys, fixed, rung, near=None, reach=None, sites=None, drop=No
                 asked[(q.net_id, r)].append((q, far_))
     if asked:
         whole = _CageCrop(pcb, keep)
-        for balls in asked.values():
+        for balls in bus_events.ticking(list(asked.values())):
             qs = [q for q, _to in balls]
             caged = [bool(c_) for c_ in _far_caged(whole, qs, rung, balls[0][1], grid=grid)]
             if reach is not None and any(caged):
@@ -7476,7 +7487,7 @@ def pour_cut_walled(routed, keys, bus, refs=()):
         if pad is not None and pad.net_id:
             by_net[pad.net_id].append((k, pad))
     out = []
-    for nid, kp in by_net.items():
+    for nid, kp in bus_events.ticking(by_net.items()):
         pc = _pour_pieces(pcb, nid, view, step, rung)
         if pc is None:
             continue
