@@ -1187,7 +1187,7 @@ lack, refuses with the reason (exit 2). In the GUI it is the differential tab's
 
 Use `--time-matching` as an alternative to length matching when routes traverse layers with different dielectric properties. Time matching accounts for the different signal propagation speeds:
 
-- **Outer layers (microstrip)**: ~5.4 ps/mm for typical FR4
+- **Outer layers (microstrip)**: ~5.9 ps/mm for typical FR4 under a solder mask
 - **Inner layers (stripline)**: ~6.9 ps/mm for typical FR4
 
 This is useful when differential pairs in a group are routed on different layers. Time matching ensures equal propagation delay rather than equal physical length.

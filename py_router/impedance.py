@@ -10,6 +10,7 @@ Based on IPC-2141 and industry-standard approximations.
 """
 from __future__ import annotations
 
+import functools
 import math
 from typing import Optional, Tuple, List, Dict
 from dataclasses import dataclass
@@ -86,6 +87,17 @@ def solder_mask_epsilon_eff(ee: float, er: float, mask_t: float, mask_er: float,
     return ee + k * (mask_er - 1) * (mask_er / 3.5) ** _MASK_EP * (er - ee) / (er - 1)
 
 
+def _thickness_widening(w: float, h: float, t: float, er: float) -> Tuple[float, float]:
+    """(mm in air, mm in the dielectric) that a trace `t` thick reads wider
+    than `w` (Hammerstad-Jensen, see microstrip_z0)."""
+    # Hammerstad-Jensen air-medium width correction. coth^2 is written as
+    # 1/tanh^2 to keep the small-u branch well conditioned.
+    th = math.tanh(math.sqrt(6.517 * (w / h)))
+    du1 = (t / math.pi) * math.log(1.0 + (4.0 * math.e * h / t) * th * th)
+    # ...reduced for the inhomogeneous (dielectric) medium.
+    return du1, 0.5 * (1.0 + 1.0 / math.cosh(math.sqrt(max(er - 1.0, 0.0)))) * du1
+
+
 def microstrip_z0(w: float, h: float, t: float, er: float,
                   mask_t: float = 0.0, mask_er: float = 0.0) -> float:
     """
@@ -127,16 +139,7 @@ def microstrip_z0(w: float, h: float, t: float, er: float,
 
     u = w / h
 
-    if t > 0:
-        # Hammerstad-Jensen air-medium width correction. coth^2 is written as
-        # 1/tanh^2 to keep the small-u branch well conditioned.
-        th = math.tanh(math.sqrt(6.517 * u))
-        du1 = (t / math.pi) * math.log(1.0 + (4.0 * math.e * h / t) * th * th)
-        # ...reduced for the inhomogeneous (dielectric) medium.
-        du_r = 0.5 * (1.0 + 1.0 / math.cosh(math.sqrt(max(er - 1.0, 0.0)))) * du1
-        ur = (w + du_r) / h
-    else:
-        ur = u
+    ur = (w + _thickness_widening(w, h, t, er)[1]) / h if t > 0 else u
 
     # Effective dielectric constant (frequency-independent approximation)
     er_eff = (er + 1) / 2 + (er - 1) / 2 * (1 / math.sqrt(1 + 12 / ur))
@@ -984,7 +987,8 @@ def _outer_layer_mask(pcb: PCBData, stackup, layer_idx: int, top: bool) -> Tuple
     return found[0], found[1] if found[1] > 0 else DEFAULT_SOLDER_MASK_EPSILON_R
 
 
-def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerImpedanceParams]:
+def get_layer_impedance_params(pcb: PCBData, layer_name: str,
+                               stackup=None) -> Optional[LayerImpedanceParams]:
     """
     Get impedance calculation parameters for a specific copper layer.
 
@@ -993,11 +997,12 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
     Args:
         pcb: Parsed PCB data
         layer_name: Name of copper layer (e.g., "F.Cu", "In1.Cu")
+        stackup: another stackup than the board's own (`delay_stackup`)
 
     Returns:
         LayerImpedanceParams or None if layer not found
     """
-    stackup = pcb.board_info.stackup
+    stackup = pcb.board_info.stackup if stackup is None else stackup
     if not stackup:
         return None
 
@@ -1655,60 +1660,114 @@ def print_impedance_routing_plan(pcb: PCBData, layers: List[str], target_z0: flo
 SPEED_OF_LIGHT_MM_PER_NS = 299.792458  # mm/ns (speed of light in vacuum)
 
 
+#: (mm) The track a speed is given for where the caller names no width
+NOMINAL_TRACE_WIDTH_MM = 0.15
+
+
+def microstrip_delay_epsilon_eff(w: float, h: float, t: float, er: float,
+                                 mask_t: float = 0.0, mask_er: float = 0.0) -> float:
+    """
+    The effective permittivity that the SPEED on an outer layer follows from:
+    its square root over c is the delay per length.
+
+    Hammerstad and Jensen (1980): the strip's er_eff at the width it reads in
+    the dielectric, times (Z01(air width) / Z01(dielectric width))^2 for the
+    copper's thickness, which lowers it (that factor has no place in Z0, see
+    microstrip_z0). A solder mask multiplies the line's capacitance, and with
+    it this, by what solder_mask_epsilon_eff gives.
+
+    Against a 2-D field solve of eleven cross-sections (tracks of 0.1 to 0.2 mm,
+    0.08 to 1.51 mm over the plane, 18 and 35 um of copper, masks of 10 to 25
+    um): 0.1 to 0.7 % low bare, 0.4 to 2.1 % low under the mask, half of that
+    in the delay (tests/test_signal_speed.py has the values). Under a mask an
+    outer layer then is 11 to 19 % faster than an inner one of the same er:
+    Micron's TN-41-13 (Rev. B, page 11) gives "usually 10 %".
+    """
+    if w <= 0 or h <= 0 or er <= 0:
+        return max(er, 1.0)
+    wide_air, wide = _thickness_widening(w, h, t, er) if t > 0 else (0.0, 0.0)
+    u, u_air = (w + wide) / h, (w + wide_air) / h
+    z, ee = _hj_single(u, er)
+    ee *= (_hj_single(u_air, 1.0)[0] / (z * math.sqrt(ee))) ** 2
+    if mask_t > 0:
+        as_z0 = (er + 1) / 2 + (er - 1) / 2 * (1 / math.sqrt(1 + 12 / u))
+        ee *= solder_mask_epsilon_eff(as_z0, er, mask_t, mask_er, w, h, t) / as_z0
+    return ee
+
+
+def delay_stackup(pcb: PCBData):
+    """The stackup a delay is read off: the board's own. Where the board has
+    none, or one that nobody set -- the even split of its thickness that KiCad
+    fills in, or a dielectric thinner than the thinnest film -- a nominal one
+    (`nominal_stackup`), of its thickness, its outer layers no more than
+    NOMINAL_PREPREG_MM over the next as fabs press a board of four layers and
+    more. An assumption, but a speed hangs on er and little else, and so is far
+    less of a guess than an impedance, for which none is assumed."""
+    info = pcb.board_info
+    its = [s for s in info.stackup or () if s.layer_type in ('core', 'prepreg')]
+    between = [s.thickness for s in its]
+    if between and min(between) >= 0.012 and not (
+            len(between) > 1 and max(between) - min(between) < 1e-3 and min(between) > NOMINAL_PREPREG_MM
+            and all(s.epsilon_r == NOMINAL_EPSILON_R for s in its)):
+        return info.stackup
+    names = tuple(getattr(info, 'copper_layers', None) or ('F.Cu', 'B.Cu'))
+    thickness = getattr(info, 'board_thickness', None) or NOMINAL_BOARD_THICKNESS_MM
+    return _nominal(names, NOMINAL_BOARD_THICKNESS_MM if between and min(between) < 0.012 else thickness)
+
+
+@functools.lru_cache(maxsize=64)
+def _nominal(names: Tuple[str, ...], thickness: float):
+    import dataclasses
+    out, copper = nominal_stackup(len(names), thickness), iter(names)
+    out = [dataclasses.replace(s, name=next(copper, s.name)) if s.layer_type == 'copper' else s for s in out]
+    between = [i for i, s in enumerate(out) if s.layer_type in ('core', 'prepreg')]
+    if len(between) > 2 and out[between[0]].thickness > NOMINAL_PREPREG_MM:
+        inner = (sum(out[i].thickness for i in between) - 2 * NOMINAL_PREPREG_MM) / (len(between) - 2)
+        for i in between:
+            out[i] = dataclasses.replace(out[i], thickness=NOMINAL_PREPREG_MM if i in (between[0], between[-1]) else inner)
+    return tuple(out)
+
+
 def get_layer_epsilon_eff(pcb: PCBData, layer_name: str,
                           width: float = 0.0, side_gap: float = 0.0) -> float:
     """
     Get effective dielectric constant for propagation delay calculation.
 
-    For microstrip (outer layers): epsilon_eff = (Er + 1) / 2
     For stripline (inner layers): epsilon_eff = Er
+    For microstrip (outer layers): microstrip_delay_epsilon_eff at the trace's
+    width, the copper's thickness and the solder mask over it
 
     Args:
         pcb: Parsed PCB data with stackup
         layer_name: Copper layer name (e.g., "F.Cu", "In1.Cu")
-        width: Optional trace width in mm. When given, outer layers use the
-            width-dependent Hammerstad er_eff instead of the flat (Er + 1) / 2
-            (#486: the flat form is a lower bound -- a real trace always has
-            more field in the dielectric than it implies, so delays came out
-            short). Inner layers are unaffected: stripline really is er.
+        width: Trace width in mm; NOMINAL_TRACE_WIDTH_MM where none is given.
+            Inner layers have no use for it: stripline really is er.
         side_gap: Optional measured side gap to coplanar ground in mm. When
             given together with `width` on an outer layer, and the gap is
             close enough to matter (see cpwg_applies), the CPWG er_eff is
-            used. It lands BETWEEN the two other forms: above the flat
-            (Er + 1) / 2, but below the equivalent microstrip's, because the
-            coplanar gaps are air-filled and hold part of the field. So a
-            coplanar trace is slightly FASTER than a microstrip of the same
-            width, and tightening the gap speeds it up further.
+            used, which knows no mask. Bare, a coplanar trace is slightly
+            FASTER than a microstrip of the same width, because the coplanar
+            gaps are air-filled and hold part of the field, and tightening
+            the gap speeds it up further.
 
     Returns:
-        Effective dielectric constant (defaults to 4.0 for FR4 if layer not found)
-
-    Passing no width reproduces the pre-#486 result exactly, which is what
-    every existing length/time-matching call site does.
+        Effective dielectric constant. A board with no stackup is read by a
+        nominal one (`delay_stackup`); 4.0 for a layer that is in neither.
     """
-    params = get_layer_impedance_params(pcb, layer_name)
+    params = get_layer_impedance_params(pcb, layer_name, delay_stackup(pcb))
     if params is None:
         return 4.0  # Default FR4
 
-    er = params.dielectric_constant
-    if not params.is_outer_layer:
+    er, h, t = params.dielectric_constant, params.dielectric_height, params.copper_thickness
+    if not params.is_outer_layer or h <= 0:
         # Stripline: field entirely in dielectric
         return er
-
-    if width and width > 0 and params.dielectric_height > 0:
-        h = params.dielectric_height
-        t = params.copper_thickness
-        if side_gap and side_gap > 0 and cpwg_applies(side_gap, h):
-            ee = cpwg_epsilon_eff(width, side_gap, h, t, er)
-            if ee > 0:
-                return ee
-        # Width-dependent microstrip er_eff (Hammerstad), the same expression
-        # microstrip_z0 uses internally.
-        u = width / h
-        return (er + 1) / 2 + (er - 1) / 2 * (1 / math.sqrt(1 + 12 / u))
-
-    # Microstrip, width unknown: field partially in air, partially in dielectric
-    return (er + 1) / 2
+    if width and width > 0 and side_gap and side_gap > 0 and cpwg_applies(side_gap, h):
+        ee = cpwg_epsilon_eff(width, side_gap, h, t, er)
+        if ee > 0:
+            return ee
+    return microstrip_delay_epsilon_eff(width if width and width > 0 else NOMINAL_TRACE_WIDTH_MM,
+                                        h, t, er, params.mask_thickness, params.mask_er)
 
 
 #: A nominal FR4 stackup, for the ONE question that can be answered without a
@@ -1722,6 +1781,9 @@ NOMINAL_BOARD_THICKNESS_MM = 1.6
 NOMINAL_COPPER_THICKNESS_MM = 0.035
 NOMINAL_MASK_THICKNESS_MM = 0.01
 NOMINAL_EPSILON_R = 4.5
+#: (mm) An outer layer over the next one, of four and more, as boards are pressed: what a
+#: delay is read by where nobody set the stackup (`delay_stackup`)
+NOMINAL_PREPREG_MM = 0.2
 
 
 def nominal_stackup(n_copper_layers: int = 2,
@@ -1866,7 +1928,8 @@ def achievability_note(pcb: PCBData, layer_name: str, target_z0: float, *,
     return text, detail
 
 
-def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None) -> float:
+def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None,
+                        width: float = 0.0) -> float:
     """
     Get propagation delay in picoseconds per millimeter for a layer.
 
@@ -1882,6 +1945,8 @@ def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None) -> float:
     Args:
         pcb: Parsed PCB data with stackup
         layer_name: Copper layer name
+        width: Trace width in mm, which an outer layer's speed depends on
+            (NOMINAL_TRACE_WIDTH_MM where none is given)
 
     Returns:
         Propagation delay in ps/mm
@@ -1891,7 +1956,7 @@ def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None) -> float:
         prof = net_time_profile(pcb, net_id)
         if prof is not None:
             return prof.layer_ps_per_mm.get(layer_name, 0.0)
-    eps_eff = get_layer_epsilon_eff(pcb, layer_name)
+    eps_eff = get_layer_epsilon_eff(pcb, layer_name, width)
     speed_mm_per_ns = SPEED_OF_LIGHT_MM_PER_NS / math.sqrt(eps_eff)
     # Convert ns/mm to ps/mm (1 ns = 1000 ps)
     return 1000.0 / speed_mm_per_ns
@@ -1912,9 +1977,7 @@ def get_via_barrel_epsilon_eff(pcb: PCBData, layer1: str, layer2: str) -> float:
     Returns:
         Weighted average epsilon_eff for the via barrel
     """
-    stackup = pcb.board_info.stackup
-    if not stackup:
-        return 4.0  # Default FR4
+    stackup = delay_stackup(pcb)
 
     # Find layer indices
     idx1 = idx2 = -1
@@ -1956,7 +2019,7 @@ def calculate_route_propagation_time_ps(
     Calculate total propagation time for a route in picoseconds.
 
     Sums the propagation time for each segment based on its layer's
-    effective dielectric constant, plus via barrel delays.
+    effective dielectric constant and its width, plus via barrel delays.
 
     Args:
         segments: List of Segment objects
@@ -1967,12 +2030,11 @@ def calculate_route_propagation_time_ps(
         Total propagation time in picoseconds
     """
     if pcb_data is None:
-        # Fallback: assume FR4 microstrip everywhere
+        # Fallback: an outer layer of a nominal two-layer board everywhere
+        from types import SimpleNamespace
         from net_queries import calculate_route_length
-        length = calculate_route_length(segments, vias, None)
-        # Default FR4 microstrip: eps_eff = (4.3 + 1) / 2 = 2.65
-        default_ps_per_mm = 1000.0 / (SPEED_OF_LIGHT_MM_PER_NS / math.sqrt(2.65))
-        return length * default_ps_per_mm
+        nominal = SimpleNamespace(board_info=SimpleNamespace(stackup=None))
+        return calculate_route_length(segments, vias, None) * get_layer_ps_per_mm(nominal, 'F.Cu')
 
     # #1846: copper of ONE net whose class has a time-domain tuning profile is
     # timed with the profile, as KiCad's DRC times it
@@ -1990,7 +2052,7 @@ def calculate_route_propagation_time_ps(
         dx = seg.end_x - seg.start_x
         dy = seg.end_y - seg.start_y
         length_mm = math.sqrt(dx * dx + dy * dy)
-        ps_per_mm = get_layer_ps_per_mm(pcb_data, seg.layer)
+        ps_per_mm = get_layer_ps_per_mm(pcb_data, seg.layer, width=getattr(seg, 'width', 0.0))
         total_time_ps += length_mm * ps_per_mm
 
     # Time for via barrels

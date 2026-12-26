@@ -366,8 +366,8 @@ def test_calculate_width_selects_model():
           "layer dict leaves the inner layer untouched")
 
 
-def test_epsilon_eff_backcompat():
-    print("get_layer_epsilon_eff back-compat")
+def test_epsilon_eff_of_a_layer():
+    print("get_layer_epsilon_eff")
 
     class SL:
         def __init__(self, name, ltype, thick, eps=0.0):
@@ -383,17 +383,17 @@ def test_epsilon_eff_backcompat():
         board_info = BI()
 
     pcb = PCB()
-    # No width -> the historical flat (er+1)/2, so length matching is unchanged.
-    check(close(I.get_layer_epsilon_eff(pcb, 'F.Cu'), (4.3 + 1) / 2, 1e-12),
-          "width omitted reproduces the pre-#486 flat value")
-    # With a width -> the real width-dependent value, always higher.
+    # No width -> a nominal track's (tests/test_signal_speed.py has the values).
+    check(I.get_layer_epsilon_eff(pcb, 'F.Cu')
+          == I.get_layer_epsilon_eff(pcb, 'F.Cu', width=I.NOMINAL_TRACE_WIDTH_MM) > (4.3 + 1) / 2,
+          "width omitted: a nominal track's, above the flat (er+1)/2")
+    # With a width -> the real width-dependent value, always higher than the flat.
     ee_w = I.get_layer_epsilon_eff(pcb, 'F.Cu', width=0.36)
     check(ee_w > (4.3 + 1) / 2, "width-aware er_eff is higher than the flat form",
           f"{ee_w:.4f}")
     check(ee_w < 4.3, "width-aware er_eff stays below er")
-    # Coplanar ground sits BETWEEN the two: higher than the flat (er+1)/2 the
-    # delay model used to assume, but LOWER than the equivalent microstrip,
-    # because the coplanar gaps are air-filled and hold part of the field.
+    # Coplanar ground: LOWER than the equivalent microstrip, because the
+    # coplanar gaps are air-filled and hold part of the field.
     ee_c = I.get_layer_epsilon_eff(pcb, 'F.Cu', width=0.36, side_gap=0.15)
     check(ee_c > (4.3 + 1) / 2, "coplanar er_eff exceeds the flat (er+1)/2",
           f"{ee_c:.4f}")
@@ -498,7 +498,7 @@ def main():
                test_microstrip_thickness, test_width_scale_is_neutral,
                test_asymmetric_stripline, test_asymmetric_differential_stripline,
                test_checker_helpers,
-               test_calculate_width_selects_model, test_epsilon_eff_backcompat):
+               test_calculate_width_selects_model, test_epsilon_eff_of_a_layer):
         fn()
     print()
     if FAILURES:

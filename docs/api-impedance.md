@@ -299,23 +299,36 @@ layers (microstrip, part of the field in air) than inner ones (stripline).
 
 ```python
 get_layer_epsilon_eff(pcb, layer_name, width=0.0, side_gap=0.0) -> float
-get_layer_ps_per_mm(pcb, layer_name, net_id=None) -> float
+get_layer_ps_per_mm(pcb, layer_name, net_id=None, width=0.0) -> float
+microstrip_delay_epsilon_eff(w, h, t, er, mask_t=0.0, mask_er=0.0) -> float
 get_via_barrel_epsilon_eff(pcb, layer1, layer2) -> float
+delay_stackup(pcb) -> List[StackupLayer]
 calculate_route_propagation_time_ps(segments, vias=None,
                                     pcb_data=None) -> float
 ```
 
-`get_layer_epsilon_eff` is `(er+1)/2` on an outer layer and `er` on an inner
-one; 4.0 when the layer is not in a stackup. Given a `width`, an outer layer
-uses the width-dependent Hammerstad value instead (the flat `(er+1)/2` is a
-lower bound, so it under-reads delay, #486), and with a `side_gap` close
-enough to matter (`cpwg_applies`) the CPWG value. Called without them, as
-every length/time-matching call site does, it gives the flat answer.
+`get_layer_epsilon_eff` is `er` on an inner layer. On an outer one it is
+`microstrip_delay_epsilon_eff` at the trace's `width`
+(`NOMINAL_TRACE_WIDTH_MM`, 0.15, where none is given): Hammerstad-Jensen's with
+the copper's thickness, times what the solder mask adds. Against a 2-D field
+solve of eleven cross-sections it is 0.1 to 0.7 % low on a bare board and 0.4
+to 2.1 % low under a mask, half of that in the delay. Under the mask an outer
+layer is 11 to 19 % faster than an inner one of the same er; Micron's technical
+note TN-41-13 (DDR3 Point-to-Point Design Support, Rev. B 08/13, page 11) says
+"usually amounts to a 10% decrease". (It used to be the flat `(er+1)/2`, a track
+of no width with no mask on it: 21 % faster.) With a `side_gap` close enough to
+matter (`cpwg_applies`) it is the CPWG value, which knows no mask.
 
-`calculate_route_propagation_time_ps` sums per-segment delay by layer plus
-via barrel delays (a through via's barrel is the whole stack, whatever layer
-pair it carries). Without `pcb_data` it assumes FR4 microstrip
-(eps_eff ≈ 2.65) everywhere.
+A board whose stackup nobody set (none, KiCad's even split of the thickness, or
+a dielectric thinner than any film) is read by a nominal one of its thickness
+(`delay_stackup`: er 4.5, the outer layers of a board of four and more 0.2 mm
+over the next): an assumption, but a speed hangs on er and little else. A layer
+that is in no stackup reads 4.0.
+
+`calculate_route_propagation_time_ps` sums per-segment delay by layer and
+width plus via barrel delays (a through via's barrel is the whole stack,
+whatever layer pair it carries). Without `pcb_data` it assumes an outer layer
+of a nominal two-layer board (5.7 ps/mm) everywhere.
 
 **Tuning profiles (#1846).** When the net's class names a KiCad 10 tuning
 profile with time-domain tuning on and no via overrides
@@ -338,7 +351,7 @@ from impedance import get_layer_ps_per_mm, calculate_route_propagation_time_ps
 
 pcb = parse_kicad_pcb('kicad_files/routed_output.kicad_pcb')
 for layer in pcb.board_info.copper_layers:
-    print(f"{layer:8s} {get_layer_ps_per_mm(pcb, layer):.2f} ps/mm")
+    print(f"{layer:8s} {get_layer_ps_per_mm(pcb, layer, width=0.1):.2f} ps/mm")
 
 net = max(pcb.nets.values(), key=lambda n: sum(
     1 for s in pcb.segments if s.net_id == n.net_id))
@@ -375,7 +388,7 @@ as `calculate_layer_widths_for_impedance` does.
   target would need on a `nominal_stackup` (1.6 mm FR4, Er 4.5), set against
   the gap between the pins the nets leave from (`tightest_pin_gap`, #909) — an
   assumption, printed as one; nothing writes that stackup. The delay
-  functions assume Er 4.0. Run `/recommend-stackup` to set up a real stackup
+  functions read such a board by a nominal stackup (`delay_stackup`). Run `/recommend-stackup` to set up a real stackup
   first.
 - **`IMPEDANCE_WIDTH_SCALE` is 1.0** (#486) and applies only in
   `calculate_layer_widths_for_impedance` and `print_impedance_routing_plan`,
@@ -406,11 +419,10 @@ because two of them were silently wrong on real boards.
   gap is a declaration you then verify.
 - **Er comes from the stackup, at one frequency.** No dispersion, no
   copper-roughness loss, no resin-content variation across the panel.
-- **The solder mask counts for impedance, not for delay.** Microstrip and
-  coupled microstrip read the stackup's mask; CPWG and the propagation-delay
-  Er (`get_layer_epsilon_eff`) do not yet, and the mask is taken as one
-  conformal coat of the stackup's thickness everywhere (a real mask is
-  thinner over the trace's corners and thicker in a tight gap).
+- **The solder mask is one even coat.** Microstrip and coupled microstrip, and
+  the delay of an outer layer, read the stackup's mask as one conformal coat of
+  its thickness everywhere (a real mask is thinner over the trace's corners and
+  thicker in a tight gap). CPWG does not read it yet.
 - **Asymmetric stripline uses the harmonic mean** of the two plane distances,
   and the solver and the verifier now agree on that choice
   (`is_asymmetric_stripline` is the single source of truth) on the

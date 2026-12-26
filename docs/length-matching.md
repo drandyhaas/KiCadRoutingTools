@@ -190,13 +190,13 @@ Two forms of matching exist for differential pairs (`route_diff.py`):
 
 For each segment, the delay is `length × ps_per_mm(layer)` where:
 
-- Microstrip (outer layers): `ε_eff = (ε_r + 1) / 2`
+- Microstrip (outer layers): `ε_eff` at the track's own width, over its plane, with the copper's thickness and the solder mask (`microstrip_delay_epsilon_eff()`, [the impedance API](api-impedance.md#propagation-delay))
 - Stripline (inner layers): `ε_eff = ε_r`
 - `ps_per_mm = √ε_eff / c` with `c = 0.299792458 mm/ps`
 
-The dielectric constant `ε_r` per layer comes from the board stackup. Via barrels use a thickness-weighted average `ε_eff` across the spanned dielectric layers (`get_via_barrel_epsilon_eff()`). At FR4's `ε_r = 4.3` an outer layer runs ≈5.4 ps/mm (`ε_eff = 2.65`) and an inner layer ≈6.9 ps/mm. A layer the stackup does not describe (or a board with no stackup) takes `ε_eff = 4.0`, ≈6.7 ps/mm, on every layer alike, so on such a board time matching orders routes exactly as length matching does.
+The dielectric constant `ε_r` per layer comes from the board stackup. Via barrels use a thickness-weighted average `ε_eff` across the spanned dielectric layers (`get_via_barrel_epsilon_eff()`). At FR4's `ε_r = 4.3` a 0.1 mm track on an outer layer runs ≈5.9 ps/mm (`ε_eff ≈ 3.1`, 0.1 mm over its plane, under 10 µm of mask) and one on an inner layer ≈6.9 ps/mm. (Outer layers used to be timed at a flat `(ε_r + 1) / 2`, ≈5.4 ps/mm: 21 % faster than inner ones, where Micron's technical note TN-41-13 says 10 %. So a net on an outer layer was made about 8 % too long for the time one on an inner layer takes.) A board that declares no stackup is timed by a nominal one of its thickness (`ε_r` 4.5); a layer its stackup does not describe takes `ε_eff = 4.0`, ≈6.7 ps/mm.
 
-To size the meanders, the required extra delay is converted to extra length using the `ps_per_mm` of the route's *primary layer* (the layer carrying the most length).
+To size the meanders, the required extra delay is converted to extra length using the `ps_per_mm` of the route's *primary layer* (the layer carrying the most length) at the width it has there.
 
 ## Limitations
 

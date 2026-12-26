@@ -3233,9 +3233,10 @@ def apply_time_matching_to_group(
         primary_layer = net_primary_layers[net_name]
         # #1846: at the tuning profile's delay where the net has one, so the
         # length added is the delay KiCad's DRC will read
-        _tune_net = next((getattr(_s, 'net_id', None)
-                          for _s in (result.get('new_segments') or [])), None)
-        ps_per_mm = get_layer_ps_per_mm(pcb_data, primary_layer, _tune_net)
+        _on = next((_s for _s in (result.get('new_segments') or [])
+                    if _s.layer == primary_layer), None)
+        ps_per_mm = get_layer_ps_per_mm(pcb_data, primary_layer, getattr(_on, 'net_id', None),
+                                        getattr(_on, 'width', 0.0))
         suffix = " (diff pair)" if result.get('is_diff_pair') else ""
         if ps_per_mm <= 0:
             print(f"    WARNING: {net_name}{suffix} is {delta_time:.2f}ps short of the group "

@@ -1546,7 +1546,7 @@ See [Length Matching](length-matching.md) for the full algorithm: meander geomet
 ### Time Matching Options
 
 Time matching is an alternative to length matching that matches propagation delay instead of physical length. This accounts for different signal speeds on different layers:
-- **Outer layers (microstrip)**: Faster propagation, effective dielectric = (Er + 1) / 2
+- **Outer layers (microstrip)**: Faster propagation, part of the field in the air: the effective dielectric follows from the track's width, its height over the plane and the solder mask
 - **Inner layers (stripline)**: Slower propagation, effective dielectric = Er
 
 | Option | Default | Description |
@@ -1557,7 +1557,7 @@ Time matching is an alternative to length matching that matches propagation dela
 **When to use time matching:**
 - When routes in a group use different layers with different dielectric properties
 - For high-speed signals where propagation delay matters more than physical length
-- Typical FR4: outer layers ~5.4 ps/mm, inner layers ~6.9 ps/mm (~28% difference)
+- Typical FR4: outer layers ~5.9 ps/mm, inner layers ~6.9 ps/mm (outer ones 11 to 19 % faster)
 
 **Example:**
 ```bash
