@@ -17,6 +17,7 @@ historical ones (HISTORY) and looks up in the code what they name:
   link       a link between the documents, or to a heading in one, that leads nowhere
   table      a tool missing from README.md's tables, or a page missing from its table of documents or from docs/README.md
   exception  a word in one of the tables of exceptions below that no document needs any more
+  parser     a tool that ends before it reads its command line (a package is missing): nothing said of its options is checked
 
 WHAT IT DOES NOT SEE is whether a sentence is true. That is the second half of the step: go through the commits since the last
 release and read what the documents say of each.
@@ -112,6 +113,10 @@ SILENT_FLAGS = {
     'said by one tool to another': '--plan-checked',
     'the old bus mode of route.py, taken and not used (retired_flags.py says so)': '--bus --bus-detection-radius --bus-min-nets',
 }
+#: Tools whose command line cannot be read from outside: their options are those their text gives argparse (by_hand).
+NOT_READ = {
+    'tests/gui_parity/replay_plan_vs_run.py': 'starts itself again under KiCad\'s Python',
+}
 #: Tools README.md's tables need not name.
 NOT_IN_TABLES = {
     'tests/': 'tests/README.md lists them',
@@ -152,11 +157,12 @@ class Exceptions(set):
 
 class Repo:
     """`docs` {path: its text}, `code` {path: its text}, `files` (every path), `tools` {path: {option: {default, help, hidden,
-    others: the option's other spellings}}}, `scope` {tool: the doors it is declared for}. Made of the working tree (of_tree), or of
-    a few lines for the self-test"""
+    others: the option's other spellings}}}, `scope` {tool: the doors it is declared for}, `unread` {tool: why its command line
+    could not be read}. Made of the working tree (of_tree), or of a few lines for the self-test"""
 
-    def __init__(self, docs, code, files, tools, scope):
+    def __init__(self, docs, code, files, tools, scope, unread=()):
         self.docs, self.code, self.files, self.tools, self.scope = docs, code, set(files), tools, scope
+        self.unread = dict(unread)
         self.foreign, self.not_code, self.not_repo = (Exceptions(t) for t in (FOREIGN_FLAGS, NOT_OF_THE_CODE, NOT_OF_THE_REPO))
         self.base = collections.defaultdict(list)
         for f in sorted(self.files):
@@ -225,24 +231,35 @@ def of_tree():
                           and not os.path.basename(f).startswith(('test_', '__init__'))}
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         got = dict(zip(sorted(named), pool.map(parser_of, sorted(named))))
-    tools = {f: opts for f, opts in got.items() if opts is not None}
+    tools, unread = {}, {}
+    for f, (opts, why) in got.items():
+        has_one = 'ArgumentParser(' in code[f] and f not in NOT_READ
+        if opts is None and has_one:
+            opts, why = parser_of(f, 300)              # (once more by itself: the machine may have been busy)
+        if opts is not None:
+            tools[f] = opts
+        elif has_one:
+            unread[f] = why
     if len(tools) < 100 or len(docs) < 30:
         sys.exit(f'BROKEN GATE: {len(tools)} parsers and {len(docs)} documents found: too few to be the repository')
-    return Repo(docs, code, files, tools, scope)
+    return Repo(docs, code, files, tools, scope, unread)
 
 
-def parser_of(tool):
-    """{option: {default, help, hidden, others}} of the tool's parser, sub-commands included; None where it has none. The tool runs in
-    a process of its own up to the moment it reads its command line (`--parser-of`)"""
+def parser_of(tool, seconds=60):
+    """({option: {default, help, hidden, others}}, '') of the tool's parser, sub-commands included, or (None, why) where it came to
+    none. The tool runs in a process of its own up to the moment it reads its command line (`--parser-of`)"""
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, 'parser.json')
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            subprocess.run([sys.executable, '-X', 'utf8', os.path.abspath(__file__), '--parser-of', os.path.join(ROOT, tool), out],
-                           cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=dict(os.environ, KRT_NO_BANNER='1'))
+        try:
+            r = subprocess.run([sys.executable, '-X', 'utf8', os.path.abspath(__file__), '--parser-of', os.path.join(ROOT, tool), out],
+                               cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               timeout=seconds, env=dict(os.environ, KRT_NO_BANNER='1'))
+        except subprocess.TimeoutExpired:
+            return None, f'not at its command line after {seconds} s'
         if not os.path.exists(out):
-            return None
+            return None, f'exit {r.returncode} before it: ' + (r.stderr.strip().split('\n') or [''])[-1][:200]
         with open(out, encoding='utf-8') as fh:
-            return json.load(fh)
+            return json.load(fh), ''
 
 
 def write_parser(tool, out):
@@ -428,6 +445,11 @@ def check_silent(repo):
     return out
 
 
+def check_parsers(repo):
+    """a tool whose command line could not be read: nothing the documents say of its options is known to be true"""
+    return [('parser', t, f'its command line cannot be read: {why}') for t, why in sorted(repo.unread.items())]
+
+
 def anchors(lines):
     """the anchors GitHub gives the headings of a document"""
     out, seen = set(), collections.Counter()
@@ -498,9 +520,14 @@ def older_tests(repo):
             name = os.path.relpath(test.__file__, ROOT)
             fails = re.findall(r'^\s*FAIL\s\s(.*(?:\n {8}.*)?)', said.getvalue(), re.M) or ['exit 1']
             out += [('flag' if test is flags else 'constant', name, re.sub(r'\s+', ' ', x)) for x in fails]
-    for f in repo.docs:
-        if f.replace('/', os.sep) in constants.DOCS:
-            continue
+    return out + check_constants([f for f in repo.docs if f.replace('/', os.sep) not in constants.DOCS])
+
+
+def check_constants(docs):
+    """a constant a table quotes as `NAME` (`module.py`) | 300 s, against its module: test_doc_constants' question of these documents"""
+    import test_doc_constants as constants
+    out = []
+    for f in docs:
         for const, module, quoted in constants.rows_in(f):
             real, why = constants._defined_value(module, const)
             if real != float(quoted):
@@ -511,7 +538,8 @@ def older_tests(repo):
 def findings(repo):
     """every finding [(kind, place, what)], and how many defaults were compared"""
     defaults, rows = check_defaults(repo)
-    return (check_flags(repo) + defaults + check_names(repo) + check_silent(repo) + check_links(repo) + check_tables(repo), rows)
+    return (check_parsers(repo) + check_flags(repo) + defaults + check_names(repo) + check_silent(repo) + check_links(repo)
+            + check_tables(repo), rows)
 
 
 def unused(repo):
@@ -603,9 +631,13 @@ FAULTS = [
 
 def self_test():
     """each kind of fault found where it is put, and nothing found where there is none"""
-    def ask(docs):
-        files = [*docs, *CODE_OF_IT]
-        return findings(Repo(docs, CODE_OF_IT, files, {'tools/paint.py': OPTIONS_OF_IT}, {'tools/paint.py': ['routing']}))[0]
+    import test_doc_constants as constants
+
+    def project(docs, unread=()):
+        return Repo(docs, CODE_OF_IT, [*docs, *CODE_OF_IT], {'tools/paint.py': OPTIONS_OF_IT}, {'tools/paint.py': ['routing']}, unread)
+
+    def ask(docs, unread=()):
+        return findings(project(docs, unread))[0]
     fails = [f'a clean project must have no finding, got {x}' for x in ask(GOOD)]
     for kind, f, old, new, said in FAULTS:
         if GOOD[f].count(old) < 1:
@@ -621,20 +653,38 @@ def self_test():
             fh.write('import argparse\np = argparse.ArgumentParser()\nfor n in ("ink",):\n    p.add_argument(f"--{n}", default=7)\n'
                      's = p.add_subparsers().add_parser("set")\ns.add_argument("--rot", type=float)\n'
                      's.add_argument("--old", help=argparse.SUPPRESS)\np.parse_args()\nraise SystemExit("ran on")\n')
-        got = parser_of(tool)
+        got, _why = parser_of(tool)
+        # ...and one that ends before it reads its command line is said, with its last words
+        with open(tool, 'w', encoding='utf-8') as fh:
+            fh.write('import argparse\nimport no_such_module\nargparse.ArgumentParser().parse_args()\n')
+        none, why = parser_of(tool)
+        # a constant quoted right and quoted wrong, in the form test_doc_constants reads
+        page, name, module = os.path.join(tmp, 'page.md'), 'EXACT_FILL_TIMEOUT', 'py_router/kicad_exact_fill.py'
+        real = constants._defined_value(module, name)[0]
+        quoted = []
+        for number in (real, 1 + (real or 0)):
+            with open(page, 'w', encoding='utf-8') as fh:
+                fh.write(f'| Constant | Value |\n|---|---|\n| `{name}` (`{module}`) | {number or 0:g} s |\n')
+            quoted.append(check_constants([page]))
     if not got or got.get('--ink', {}).get('default') != 7 or '--rot' not in got or not got.get('--old', {}).get('hidden'):
         fails.append(f'the parser of a tool with a sub-command was read as {got}')
-    # the two older tests are asked: a constant quoted wrong is their question
-    import test_doc_constants as constants
-    if constants._defined_value(os.path.join('tests', 'test_937_tool_registry.py'), 'RUN_ALL_TIMEOUT')[0] is None:
-        fails.append('test_doc_constants no longer reads a constant out of a module')
-    kinds = {k for k, *_ in FAULTS}
+    if none is not None or 'no_such_module' not in why or [k for k, *_ in ask(GOOD, {'tools/can.py': why})] != ['parser']:
+        fails.append(f'a tool that ends before its command line was read as {none} ({why})')
+    if real is None or [len(x) for x in quoted] != [0, 1]:
+        fails.append(f'constant: {name} quoted as it is and one more gave {quoted}')
+    # an exception a document needs, and one that none does
+    page = GOOD['docs/paint.md'].replace('## Options', '`git log --oneline` lists the coats.\n\n## Options')
+    drawn = project({**GOOD, 'docs/paint.md': page})
+    wrong, needless = findings(drawn)[0], {what.split()[2] for _k, _p, what in unused(drawn)}
+    if wrong or '--oneline' in needless or '--name-status' not in needless:
+        fails.append(f'exception: with --oneline in use, {wrong} and {sorted(needless)} not needed')
+    kinds = {k for k, *_ in FAULTS} | {'parser', 'constant', 'exception'}
     if fails:
         print('SELF-TEST FAILED:')
         for x in fails:
             print('  -', x)
         return 1
-    print(f'self-test OK: a clean project has no finding; {len(FAULTS)} faults of {len(kinds)} kinds ({", ".join(sorted(kinds))}) are '
+    print(f'self-test OK: a clean project has no finding; {len(FAULTS) + 3} faults of {len(kinds)} kinds ({", ".join(sorted(kinds))}) are '
           'each found; a tool\'s own parser is read, sub-commands and hidden options too')
     return 0
 
