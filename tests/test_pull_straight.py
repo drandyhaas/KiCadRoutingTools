@@ -25,7 +25,9 @@ them one such stair, with room all round it, for each net named under 2 and 3.
    before did not have open, is joined; one that KiCad sees open too is open, and so is any without a KiCad to ask. Each step
    on the finished board asks so (the supplies poured, the tracks pulled straight, the power tracks drawn wide, the ground
    poured), and its board ships; the passes of the router do not ask;
-9. on a board that the chain moved into a frame of its own no corner stands on a round coordinate: its tracks are pulled the same.
+9. on a board that the chain moved into a frame of its own no corner stands on a round coordinate: its tracks are pulled the same;
+10. a way pulled straight into a pad (P) ends where it is in: no piece goes on in the pad to the middle, for it joins nothing
+   (check_weird's removable-segment), and the net is as joined as it was.
 """
 import json
 import math
@@ -62,7 +64,10 @@ def boards(td):
     from protected_nets import persist_impedance_specs, persist_protected_nets
     ways = {'W': stair('W', 2, 5, 13), **{n: stair(n, 2, 5.35 + 0.35 * k, 13) for k, n in enumerate(LANES)},
             **{n: stair(n, x, y, 4, 2.0) for n, (x, y) in ALONE.items()}}
-    pads = [(f'{n}{e}', *p, n, 'F.Cu', 0.2, 0.2) for n, (pts, _t) in ways.items() for e, p in (('a', pts[0]), ('b', pts[-1]))]
+    into = [(30, 60), (32, 62), (32, 62.5), (32.7, 63.2)]
+    ways['P'] = into, [('P', 'F.Cu', *a, *b, 0.1) for a, b in zip(into, into[1:])]
+    pads = [(f'{n}{e}', *p, n, 'F.Cu', *((0.6, 1.95) if n + e == 'Pb' else (0.2, 0.2)))
+            for n, (pts, _t) in ways.items() for e, p in (('a', pts[0]), ('b', pts[-1]))]
     zone = [('Z', 'B.Cu', [(44, 29), (59, 29), (59, 37), (44, 37)])]
     out = []
     for name, nets in (('done', ways), ('given', WAS_GIVEN)):
@@ -114,7 +119,10 @@ def main():
         pcb, _said = step(done, out, '--given', given)
         now = ways_of(pcb)
         check('1. two bends a lane, for twenty-six', all(was[n][0] == 26 and now[n][0] <= 2 for n in LANES), f'{[now[n][0] for n in LANES]}')
-        check('1. no lane longer, every end where it was', all(now[n][1] <= was[n][1] + 1e-6 and now[n][2] == was[n][2] for n in was))
+        check('1. no lane longer, every end where it was', all(now[n][1] <= was[n][1] + 1e-6 and now[n][2] == was[n][2] for n in was if n != 'P'))
+        check('10. P goes straight into its pad and ends there', now['P'][4] == [((30, 60), (32.7, 62.7))], f"{now['P'][4]}")
+        weird = [subprocess.run([sys.executable, tool('check_weird.py'), f], capture_output=True, text=True).stdout for f in (done, out)]
+        check('10. no piece of the board joins nothing', all('NO WEIRD THINGS FOUND' in w for w in weird), weird[1][-600:])
         for f in (done, out):
             subprocess.run([sys.executable, tool('check_drc.py'), f, '--quiet', '--json', f + '.json'], capture_output=True)
         kinds = [json.load(open(evidence(f + '.json'), encoding='utf-8'))['by_type'] for f in (done, out)]

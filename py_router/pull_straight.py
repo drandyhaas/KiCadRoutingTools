@@ -16,6 +16,8 @@ bus step's lanes above all, is never asked. Here every net is laid and none need
   between them is pulled as a single track is, and both are drawn from it, or neither. The gap between them stays, and so does
   the difference of their lengths. Where they do not -- one turns into its pad, the two were laid as singles --, either goes by
   itself like a single track, where no more of the pair's way comes out apart and the two no more different in length;
+- of a net that was pulled, what joins nothing any more goes, as the route step takes it out of its own copper: the bit from a
+  corner that now lies in a pad to the pad's middle;
 - vias, pads and joints stay where they are, and so does the copper whose shape was asked for: the tracks of the board the run
   was GIVEN, locked or held ones among them, matched groups and nets of a declared impedance
   (protected_nets), a net with a pour, and one that a length or skew rule of the board holds and that keeps to it now. A lock
@@ -447,7 +449,7 @@ def pull(pcb, board, given=None, progress_callback=None):
     from improvement_gate import copper_item_key
     from list_nets import class_diff_pair_geometry, read_design_rules, resolve_net_class
     from net_queries import find_differential_pairs
-    from pcb_modification import smooth_octolinear_chains
+    from pcb_modification import collapse_strict_redundant, smooth_octolinear_chains
     config, alone = rules_of(pcb, board), left_alone(pcb, board)
     rules = read_design_rules(board) or {}
     classes = rules.get('classes') or {}
@@ -483,7 +485,14 @@ def pull(pcb, board, given=None, progress_callback=None):
         moved, legs = moved + together, legs + single
         if not (said['spans'] or together or single):
             break
-    old, now = {id(s) for s in was}, {id(s) for s in pcb.segments}
+    old = {id(s) for s in was}
+    # (a way pulled straight into a pad has its last corner in it, and goes on there to the point it ended at: a piece that
+    # joins nothing, such as the route step takes out of its own copper, and check_weird names on the board that ships)
+    say(0, 0, 'Tracks pulled straight: what they no longer need...')
+    pulled_ = {s.net_id for s in pcb.segments if id(s) not in old} - paired
+    if pulled_:
+        collapse_strict_redundant(laid, pcb, pulled_, keep_input_copper=True)
+    now = {id(s) for s in pcb.segments}
     gone, new = [s for s in was if id(s) not in now], [s for s in pcb.segments if id(s) not in old]
     fast = {(s.net_id, s.layer) for s in gone if s.locked}
     for s in new:
