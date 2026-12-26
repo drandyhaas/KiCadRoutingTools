@@ -292,16 +292,18 @@ def revision_at_least(ns, seed):
 
 
 def _kicad_python():
+    # (kipy: the stand-in board of run_plan is made of its types)
     try:
         import pcbnew  # noqa: F401
         import wx  # noqa: F401
+        import kipy  # noqa: F401
         return sys.executable
     except Exception:
         pass
     from kicad_exact_fill import kicad_python_candidates
     for cand in kicad_python_candidates():
         if cand and cand != sys.executable and os.path.exists(cand) and subprocess.run(
-                [cand, '-c', 'import pcbnew, wx'], capture_output=True).returncode == 0:
+                [cand, '-c', 'import pcbnew, wx, kipy'], capture_output=True).returncode == 0:
             return cand
     return None
 
@@ -319,7 +321,7 @@ def main():
             kpy = _kicad_python()
             if kpy is None:
                 print('PART 1 PASS')
-                print('SKIP: part 2 needs KiCad\'s python (pcbnew + wx) -- the real '
+                print('SKIP: part 2 needs KiCad\'s python (pcbnew + wx) with kipy -- the real '
                       'saves under a simulated KiCad 10.0.7+ were not checked')
                 return 77
             if kpy == sys.executable:
