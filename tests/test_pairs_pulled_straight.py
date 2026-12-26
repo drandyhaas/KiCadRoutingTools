@@ -20,7 +20,10 @@ corners half the pair's distance off the line between them (pull_straight.legs_b
 6. NO SHARP CORNER comes in, and one that is there may go;
 7. own_runs: a via, a pad, a third track, another width end a run, and a track that other copper of its net stands on is in none;
    stretches: found where one member is drawn the other way round, and across jogs of a few micrometres, not where the two are
-   at two distances; pull_pairs: a straight piece that stays keeps its tracks.
+   at two distances; pull_pairs: a straight piece that stays keeps its tracks;
+8. NOTHING LOOSE IS LEFT, as check_weird grades the board: the bits of a pair pulled straight that lie in its pads from end
+   to end (E), and a joint on the middle of a wide track that KiCad would call dangling (J): that track is cut there, its
+   copper as it was.
 """
 import json
 import math
@@ -141,8 +144,37 @@ def drc(path):
     return json.load(open(evidence(path + '.json'), encoding='utf-8'))['by_type']
 
 
+def loose(path):
+    r = subprocess.run([sys.executable, tool('check_weird.py'), path], capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if 'WEIRD THINGS' not in r.stdout:
+        raise AssertionError('BROKEN TEST: check_weird did not run\n' + (r.stdout + r.stderr)[-800:])
+    return {} if 'NO WEIRD THINGS FOUND' in r.stdout else {k: int(n) for k, n in re.findall(r'^  (\S+): ([1-9]\d*)$', r.stdout, re.M)}
+
+
+def nothing_loose(td):
+    e, turn = pair('E', line(5, 20, 4)), line(18.1, 40.1, 4)
+    # (each pad of the pair from a millimetre beyond the track's end to its first corner)
+    pads = [(f'{n}{k}', (x0 + x1) / 2, pts[i][1], n, 'F.Cu', x1 - x0, 0.1) for n, pts in e.items()
+            for k, i, x0, x1 in (('a', 0, pts[0][0] - 1, pts[1][0]), ('b', -1, pts[-2][0], pts[-1][0] + 1))]
+    tracks = [(n, 'F.Cu', *a, *b, W) for n, pts in e.items() for a, b in zip(pts, pts[1:])]
+    pads += [(f'J{k}', *q, 'J', 'F.Cu', 0.6, 0.6) for k, q in (('a', (5, 40)), ('b', (25, 40)))] + [('Jc', *turn[-1], 'J', 'F.Cu', 0.3, 0.3)]
+    tracks += [('J', 'F.Cu', 5, 40, 25, 40, 0.4), ('J', 'F.Cu', 18, 40, 18.1, 40.1, W)] + [('J', 'F.Cu', *a, *b, W) for a, b in zip(turn, turn[1:])]
+    path, out = (os.path.join(td, n + '.kicad_pcb') for n in ('loose', 'neat'))
+    writer()(path, pads, [], w=60, h=80, tracks=tracks)
+    with open(path[:-len('kicad_pcb')] + 'kicad_pro', 'w', encoding='utf-8') as f:
+        json.dump({'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': W, 'via_diameter': 0.25, 'via_drill': 0.15}]},
+                   'board': {'design_settings': {'rules': {'min_clearance': 0.1}}}}, f)
+    pcb, _said = step(path, out)
+    trunk = sorted((min(s.start_x, s.end_x), max(s.start_x, s.end_x)) for s in pcb.segments if s.width == 0.4)
+    check('8. a board with loose bits comes out with none', loose(path) == {'removable-segment': 4, 'kicad-dangling': 1} and loose(out) == {},
+          f'{loose(path)} -> {loose(out)}')
+    check('8. the pair ends in its pads, the wide track is cut at the joint', look(pcb)['E'].corners == [2, 2]
+          and trunk == [(5.0, 18.0), (18.0, 25.0)] and drc(out) == {}, f"{look(pcb)['E'].corners} {trunk} {drc(out)}")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='pairs_straight_') as td:
+        nothing_loose(td)
         every = ('B1', 'B2', 'B3', 'V', 'G', 'L', 'M', 'I', 'H', 'T', 'O', 'K')
         done = board(os.path.join(td, 'done.kicad_pcb'), every, locked=('L',))
         given = board(os.path.join(td, 'given.kicad_pcb'), ('G',))

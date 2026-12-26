@@ -449,7 +449,7 @@ def pull(pcb, board, given=None, progress_callback=None):
     from improvement_gate import copper_item_key
     from list_nets import class_diff_pair_geometry, read_design_rules, resolve_net_class
     from net_queries import find_differential_pairs
-    from pcb_modification import collapse_strict_redundant, smooth_octolinear_chains
+    from pcb_modification import collapse_strict_redundant, smooth_octolinear_chains, split_kicad_dangling_hosts
     config, alone = rules_of(pcb, board), left_alone(pcb, board)
     rules = read_design_rules(board) or {}
     classes = rules.get('classes') or {}
@@ -470,7 +470,7 @@ def pull(pcb, board, given=None, progress_callback=None):
             elif s.net_id not in alone:
                 free.append(s)
     was, nets = list(pcb.segments), {s.net_id for s in free}
-    before, laid = corners(was), [{'new_segments': free}]
+    before, laid, ours = corners(was), [{'new_segments': free}], {*map(id, free), *beside}
     spans, moved, legs, rounds = 0, 0, 0, 0
     say = progress_callback or (lambda *_a: None)
     while rounds < ROUNDS:
@@ -487,11 +487,14 @@ def pull(pcb, board, given=None, progress_callback=None):
             break
     old = {id(s) for s in was}
     # (a way pulled straight into a pad has its last corner in it, and goes on there to the point it ended at: a piece that
-    # joins nothing, such as the route step takes out of its own copper, and check_weird names on the board that ships)
+    # joins nothing. And one that ends on another track's middle may read as loose to KiCad, which counts tracks' ends: that
+    # track is cut there. The route step does both to its own copper, and check_weird names both on the board that ships)
     say(0, 0, 'Tracks pulled straight: what they no longer need...')
-    pulled_ = {s.net_id for s in pcb.segments if id(s) not in old} - paired
+    pulled_ = {s.net_id for s in pcb.segments if id(s) not in old}
     if pulled_:
-        collapse_strict_redundant(laid, pcb, pulled_, keep_input_copper=True)
+        its = lambda s: id(s) not in old or id(s) in ours                                                   # noqa: E731
+        collapse_strict_redundant([{'new_segments': [s for s in pcb.segments if s.net_id in pulled_ and its(s)]}], pcb, pulled_, keep_input_copper=True)
+        split_kicad_dangling_hosts(pcb, pulled_, {id(s) for s in pcb.segments if not its(s)})
     now = {id(s) for s in pcb.segments}
     gone, new = [s for s in was if id(s) not in now], [s for s in pcb.segments if id(s) not in old]
     fast = {(s.net_id, s.layer) for s in gone if s.locked}

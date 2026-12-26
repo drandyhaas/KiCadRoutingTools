@@ -2441,7 +2441,12 @@ def _ship_widths(pcb_data, output_file, rd, pairs, name_of, cleanup, what):
     An arc or a track with exposed copper that cannot be named by its uuid is
     left as it is. Returns the pairs shipped."""
     from collections import Counter
-    whole = [(h, ps) for h, ps in pairs if len(ps) == 1 and h.uuid]
+
+    def _ends(s):
+        return s.start_x, s.start_y, s.end_x, s.end_y
+    # (one piece that is not the whole track: the others went)
+    whole = [(h, ps) for h, ps in pairs
+             if len(ps) == 1 and h.uuid and _ends(ps[0]) == _ends(h)]
     # (the chords of an arc share its uuid: one item, one width)
     items = Counter(u for u, _a in {(h.uuid, getattr(h, 'arc', 0) or id(h))
                                     for h, _ps in whole})
@@ -2884,7 +2889,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     import copy as _copy
     import math as _math
     from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
-    from rail_widths import widen_rails
+    from rail_widths import widen_rails, without_needless_ends
     _held = (set(getattr(config, 'net_layer_widths', None) or ())
              | set(getattr(config, 'coplanar_net_ids', None) or ()))
     try:
@@ -2957,6 +2962,8 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
         from list_nets import board_constraint
         pairs = widen_rails(board, config, _ids, skip=lambda s: id(s) in skip,
                             stats=rec, pours=not dry_run, via_hole=board_constraint(input_file, 'min_hole_clearance'))
+        if pairs and not dry_run:
+            pairs = without_needless_ends(board, pairs)
         # (what each is worth, before its width may change where it stands)
         less = {id(h): _under(h) - sum(_under(p) for p in ps) for h, ps in pairs}
         wider = {id(h): sum(_len(p) for p in ps if p.width > h.width + 1e-9)

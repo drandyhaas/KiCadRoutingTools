@@ -34,7 +34,10 @@ before it was drawn at the run's track, with room for the whole width beside it,
 12. two free ends of the net a hair apart are not made to touch by width. CONTROL: farther apart, both are wide;
 13. nor is a track made to graze copper of its own net beside it. CONTROLS: a hair clear of it, and well into it;
 14. a pad whose solder-mask opening reaches farther than the clearance: no track is widened into it. CONTROLS: a pad with
-    no margin, a pad of the net's own, a pad without an opening on that side.
+    no margin, a pad of the net's own, a pad without an opening on that side;
+15. the bit of a track that lies in its pad from end to end goes, once the wide track meets the pad as well without it: the
+    board that ships has nothing loose, on both fronts. CONTROLS: where the track has no room the bit stays, and so does a
+    way round of the net's own, which is no bit in a pad.
 """
 import contextlib
 import copy
@@ -428,6 +431,59 @@ for net, margin, side in (('OTHER', 0.15, True), ('OTHER', 0.0, True), ('RAIL', 
     got.append(min(w for *_x, w in widened(None, td, pcb=p)[1]['RAIL']))
 ok(2 * 0.10 <= got[0] <= 2 * 0.13 and got[1:] == [WANT] * 3,
    f'14. beside a mask opening 0.13 mm off the centre line {got[0]:g}; without one {got[1:]}')
+
+# ---- 15
+def to_the_middle(name, wall=False, way_round=False):
+    """a rail that meets its pads, 1 mm across, at a corner, a bit of it going on to the middle of each: its tracks as the
+    command line and as the dialog ship them, and the board of the first. (At a corner a thin track joins a pad by less
+    than the board's least connection width, a wide one by more.)"""
+    b = RoutingBoard()
+    for ref, x in (('J1', 5), ('U1', 15)):
+        b.pad(ref, x, 10, 'RAIL', sx=1.0, sy=1.0)
+    for x0, y0, x1, y1 in ((5, 10, 5.5, 9.5), (5.5, 9.5, 14.5, 9.5), (14.5, 9.5, 15, 10)):
+        b.seg(x0, y0, x1, y1, 'RAIL', w=THIN)
+    if wall:
+        for y in (9.3, 9.7):
+            b.seg(5.72, y, 14.28, y, 'WALL', w=THIN)
+    if way_round:
+        for a, c in zip([(5, 10), (5, 13), (15, 13)], [(5, 13), (15, 13), (15, 10)]):
+            b.seg(*a, *c, 'RAIL', w=THIN)
+    path, out = (os.path.join(td, name + e) for e in ('.kicad_pcb', '_out.kicad_pcb'))
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(b.text())
+    with open(path[:-10] + '.kicad_pro', 'w', encoding='utf-8') as f:
+        json.dump({'board': {'design_settings': {'rules': {'min_clearance': 0.1, 'min_connection': 0.1}}},
+                   'kicad_routing_tools': {'power_widths': {'RAIL': WANT}}}, f)
+    check(PY + [ROUTE, path, out, '--rails-only', '--clearance', str(GAP), '--track-width', str(THIN)], accept=True)
+    with contextlib.redirect_stdout(io.StringIO()):
+        q, live = parse_kicad_pcb(evidence(out)), parse_kicad_pcb(path)
+        _a, _b, _t, rd = rt.batch_route(path, '', ['RAIL'], pcb_data=live, return_results=True, clearance=GAP, track_width=THIN,
+                                        rails_only=True)
+
+    def rail_of(segs, net):
+        return sorted((*sorted(((round(s.start_x, 3), round(s.start_y, 3)), (round(s.end_x, 3), round(s.end_y, 3)))), s.width)
+                      for s in segs if s.net_id == net)
+    net = next(i for i, n in q.nets.items() if n.name == 'RAIL')
+    # (what a dialog makes of the results: the listed tracks off the board as it was, the new ones on it, the widths by uuid)
+    with contextlib.redirect_stdout(io.StringIO()):
+        was = parse_kicad_pcb(path).segments
+    off = {s.uuid for s in rd['segments_to_remove']}
+    left = [s for s in was if s.uuid not in off]
+    for s in left:
+        s.width = rd.get('track_widths', {}).get(s.uuid, s.width)
+    gui = left + [s for r in rd['results'] for s in r['new_segments']]
+    return rail_of(q.segments, net), rail_of(gui, net), out
+
+
+cli, gui, out = to_the_middle('ends')
+ok(cli == gui == [((5.5, 9.5), (14.5, 9.5), WANT)], f'15. the bits in the pads go: {cli} {gui}')
+check(PY + [os.path.join(ROOT, 'py_router', 'check_weird.py'), out], accept=True)
+cli, gui, _out = to_the_middle('ends_walled', wall=True)
+ok(cli == gui and [r[:2] for r in cli] == [((5.0, 10.0), (5.5, 9.5)), ((5.5, 9.5), (14.5, 9.5)), ((14.5, 9.5), (15.0, 10.0))]
+   and cli[1][2] == THIN, f'15. ...they stay where the rail is thin at its pads: {cli} {gui}')
+cli, gui, _out = to_the_middle('ends_round', way_round=True)
+ok(cli == gui and ((5.0, 13.0), (15.0, 13.0), WANT) in cli and ((5.5, 9.5), (14.5, 9.5), WANT) in cli,
+   f'15. ...and a way round of its own stays: {cli} {gui}')
 
 td_.cleanup()
 print(f'FAILED: {len(fails)}' if fails else 'PASSED')

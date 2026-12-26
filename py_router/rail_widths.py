@@ -34,6 +34,10 @@ and such a joint reads as one and is none (check_drc's segment-endpoint-gap). NO
 copper of its net, a pad's corner beside it, by less than the narrowest web the board is graded at (KiCad's
 connection_width). The tracks that would make one stay as they are.
 
+NOTHING IS LEFT IN A PAD THAT THE JOINT NO LONGER NEEDS (`without_needless_ends`): a thin track meets its pad well only
+where it runs on to the pad's middle, a wide one where it enters it. The bit from there on then joins nothing, and
+check_weird names such copper on the board that ships.
+
 WHAT STAYS AS IT IS: locked and held copper; what the caller skips (a branch to pads that carry no current); a track in a
 rule region with a track_width rule of its own (area_clearance's pass drew it by that rule); and within `neckdown_length`
 of a pad no track is wider than that pad's short side (#1318), as the search enters one.
@@ -574,6 +578,39 @@ def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_h
     if stats is not None:
         stats['pour_held'] = held
     return pairs
+
+
+def without_needless_ends(board, pairs):
+    """PAIRS (widen_rails'), and `board.segments` with them, without the pieces that lie on one pad or via of their net from
+    end to end and join nothing now that the tracks are wide: a track left without a piece has none in its pair. Asked of
+    StrictRemovalModel, which check_weird names such copper by: no pad, joint or web is lost for it. No other piece is
+    asked, so a way round of the net's own stays; nor a chord of an arc or a track with exposed copper, one item each."""
+    from check_drc import pad_copper_layers, point_to_pad_distance
+    from connectivity import COINCIDENCE_TOL
+    from geometry_utils import via_on_layer
+    from kicad_parser import pad_on_layer
+    from pcb_modification import collapse_strict_redundant
+    vias = collections.defaultdict(list)
+    for v in board.vias:
+        vias[v.net_id].append(v)
+
+    def on_one(p):
+        """one end of P is in the copper of a pad or via, the other no farther off it than half the track's width"""
+        off = [lambda x, y, q=pad_on_layer(q, p.layer, joins=True): point_to_pad_distance(x, y, q)
+               for q in board.pads_by_net.get(p.net_id) or () if p.layer in pad_copper_layers(q, board.board_info.copper_layers)]
+        off += [lambda x, y, v=v: math.hypot(x - v.x, y - v.y) - v.size / 2 for v in vias[p.net_id] if via_on_layer(v, p.layer)]
+        return any(min(d) <= COINCIDENCE_TOL and max(d) <= p.width / 2
+                   for d in ((f(p.start_x, p.start_y), f(p.end_x, p.end_y)) for f in off))
+    ends = [p for h, ps in pairs if not getattr(h, 'arc', 0) and not getattr(h, 'mask_exposed', False)
+            for p in ps if on_one(p)]
+    if not ends:
+        return pairs
+    collapse_strict_redundant([{'new_segments': ends}], board, {p.net_id for p in ends}, keep_input_copper=True)
+    gone = {id(p) for p in ends} - {id(s) for s in board.segments}
+    if not gone:
+        return pairs
+    board._foreign_seg_arr_cache = None
+    return [(h, [p for p in ps if id(p) not in gone]) for h, ps in pairs]
 
 
 def thin_supplies(pcb, asked, input_file=None):
