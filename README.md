@@ -83,7 +83,8 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 - [The last steps on the finished board](docs/power-nets.md#power-and-ground-on-a-whole-board), which `autoroute.py` takes by itself: an area for each larger supply that ended in tracks, patches of copper at a voltage converter, power tracks as wide as they fit, ground on every layer
 
 **Signal integrity**
-- [Length matching](docs/length-matching.md) — trombone meanders, auto DQ/DQS grouping, via-barrel aware
+- [Matched lengths](docs/matched-lengths.md): on the finished board, the nets of a DDR memory made to arrive with their strobe or clock, and those of a length or skew rule drawn equally long, by meanders in the ground left beside them (`match_lengths.py`)
+- [Length matching](docs/length-matching.md) in a route step — trombone meanders, auto DQ/DQS grouping, via-barrel aware
 - [Time matching](docs/length-matching.md#time-matching) — propagation delay, microstrip vs stripline
 - [Bus routing](docs/bus-routing.md) (experimental): a DDR, or another bus from one large chip to the next, planned whole -- every net's way out of both chips, order and layers -- before any of it is laid
 - [Guide corridors and keep-out zones](docs/configuration.md) drawn on a User layer
@@ -243,9 +244,9 @@ plugin's **Auto › Autorouter** tab runs the same script on the open board.
 
 **Option D: A hand-built chain (the manual / expert path)**
 
-When a board needs steps `autoroute.py` does not take -- impedance control, length
-matching, ground vias beside the signals' vias, a particular plane map -- run the tools
-yourself, the kind of chain `/plan-pcb-routing` plans. (Net classes that are real
+When a board needs steps `autoroute.py` does not take -- impedance control, matching by
+the time a signal takes, ground vias beside the signals' vias, a particular plane map -- run
+the tools yourself, the kind of chain `/plan-pcb-routing` plans. (Net classes that are real
 requirements it keeps with `--board-rules`, and keep-away rules it reads from the
 board's design brief.)
 
@@ -401,8 +402,8 @@ python3 package_pcm.py --binary-dir ./path/to/release/artifacts
   passes and the last steps, on a board routed already), *Effort factor*
   (`--effort-factor`), *Plane layer cost* (`--plane-layer-cost`), *Board's own rules*
   (`--board-rules`), *Start at the fab floor* (`--floor-first`), *Keep placement* (`--keep-placement`), *Bus step, experimental*
-  (`--bus-step`), *Write filled zones* (`--write-fill`). **Stop** kills the
-  run and its steps. **Apply Result to Board** makes the open board match the shipped
+  (`--bus-step`), *Match lengths* (on; off is `--no-match-lengths`), *Write filled zones*
+  (`--write-fill`). **Stop** kills the run and its steps. **Apply Result to Board** makes the open board match the shipped
   result -- footprint poses (the decap step moves caps), tracks and vias (live copper
   the result does not have is removed), the zones with their fills (not refilled), and
   the design rules the result was graded against -- after listing every change.
@@ -788,7 +789,8 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [Net Ordering](docs/net-ordering.md) | MPS algorithm, inside-out ordering, strategy comparison |
 | [Rip-Up and Reroute](docs/rip-up-reroute.md) | Blocking analysis, progressive N+1 escalation, reroute loop |
 | [Deferred Audits](docs/deferred-audits.md) | `--defer-audits`: several route steps in a row without the closing audits of each |
-| [Length Matching](docs/length-matching.md) | Trombone meanders, via barrel lengths, DDR auto-grouping, time matching |
+| [Matched Lengths](docs/matched-lengths.md) | The nets of a DDR memory made to arrive with their strobe or clock, those of a length rule drawn equally long |
+| [Length Matching](docs/length-matching.md) | Length and time matching in a route step: trombone meanders, via barrel lengths, DDR auto-grouping |
 | [Bus Routing](docs/bus-routing.md) | The topo bus step: which nets are a bus, how it is planned and laid, what it hands on, the Bus tab |
 | [Guide Corridor](docs/configuration.md#guide-corridor-options-preferred-route) | User-layer guide paths, waypoints, best-effort following |
 | [Power/Ground Planes](docs/route-plane.md) | Copper zones with automatic via placement |
@@ -820,6 +822,7 @@ KiCadRoutingTools/
 │   ├── autoroute.py              # Build a routing chain from the board itself and run it, no agent
 │   ├── supply_blocks.py          # Last steps: an area of an inner layer for each supply that lies in tracks
 │   ├── pull_straight.py          # Last steps: the stairs pulled out of the tracks
+│   ├── match_lengths.py          # Last steps: the nets of a DDR memory, or of a length rule, matched
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
@@ -1138,7 +1141,7 @@ for `GridRouteConfig` fields. The tool-specific guides go deeper on their area:
 | `render_power.py` | A board's power components over its rails | [Utilities](docs/utilities.md#power-view-render_powerpy) |
 | `make_plan.py` / `run_plan.py` | Build a GUI routing plan from a recorded chain / run one headless | [Plans from the CLI](docs/claude-skills.md#plans-from-the-command-line) |
 | `autoroute.py` | Route a board end to end with no agent: a plane, fanout, decap, diff-pair and route chain built from the board itself; `--finish`: its last steps on a board routed another way | [Utilities](docs/utilities.md#deterministic-plan-router-autoroutepy) |
-| `supply_blocks.py`, `pull_straight.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py` | Those last steps one by one | [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board) |
+| `supply_blocks.py`, `pull_straight.py`, `match_lengths.py`, `switch_patches.py`, `route.py --rails-only`, `pour_last.py` | Those last steps one by one | [Utilities](docs/utilities.md#its-last-steps-by-themselves), [Power and Ground](docs/power-nets.md#power-and-ground-on-a-whole-board), [Matched Lengths](docs/matched-lengths.md) |
 
 ```bash
 # Full option list for any tool

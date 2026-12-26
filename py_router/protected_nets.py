@@ -45,7 +45,10 @@ import tool_records
 #: The reasons that record a net's GEOMETRY -- a coupled pair, a matched group:
 #: its copper is not redrawn, not even in place. Every other reason (a bus
 #: step's nets, its supplies among them) guards the net against a rip alone.
-MATCHED_REASONS = ('length-matched', 'time-matched')
+#: MATCHED_LANE: a lane of the bus step that was matched on the finished board
+#: (match_lengths); the lock that step set on it is still the step's own.
+MATCHED_LANE = 'length-matched bus lane'
+MATCHED_REASONS = ('length-matched', 'time-matched', MATCHED_LANE)
 GEOMETRY_REASONS = ('diff-pair', *MATCHED_REASONS)
 
 PRO_NAMESPACE = "kicad_routing_tools"

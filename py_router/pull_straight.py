@@ -41,6 +41,8 @@ LANES = ('bus', 'router bus')
 
 #: (mm between the middles) Two members of a pair farther apart than this do not go together
 BESIDE = 1.0
+#: (mm) By how much a pour's neck has to stay wider than its least width where NARROW asks (_Exchange)
+NECK = 0.02
 #: (mm) What two distances may differ by and be one, and how far two members have to run beside each other where a stretch begins and ends
 SAME, BEGIN = 1e-3, 0.02
 
@@ -331,14 +333,18 @@ def pulled(stretch, asks):
 class _Exchange:
     """Tracks of a pair's members on the board PCB given for others, where nothing is the worse for it: no net falls apart, no other net's pour is cut from a pad, no more
     track lies in a band the board keeps apart (keep_away), and no more of the pair's way is apart, as the pair step's own grade counts it (a part of one may have run
-    beside another part of the other). FREE {id: the track}, those that may go, is kept in step."""
+    beside another part of the other). FREE {id: the track}, those that may go, is kept in step. NARROW: the tracks that come make necks as
+    narrow as the rules let them, meander by meander: a pour is asked as KiCad fills it, not as leniently as a way pulled straight is"""
 
-    def __init__(self, pcb, config, free):
+    def __init__(self, pcb, config, free, narrow=False):
         from pcb_modification import track_clears_fn
+        from plane_fill_model import _PINCH_BAND
         from pour_guard import PourSplitCheck
         self.pcb, self.config, self.free = pcb, config, free
         self.clears, base = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance)
-        self.pours = PourSplitCheck(pcb, base)
+        self.pours = PourSplitCheck(pcb, base, follow=narrow)
+        # (a round knock-out is read as a polygon inside it, KiCad's is one outside: where it says a neck of 0.099 mm is none, 0.095 passed here)
+        self.spares = (0.0, NECK / _PINCH_BAND) if narrow else (0.0,)
 
     def lay(self, ids, gaps, its, level=False):
         """whether the tracks came for the ones that go: ITS [(net, layer, width, those that go, those that come)] of the pair IDS, GAPS the ones it is graded at. LEVEL: only
@@ -375,7 +381,7 @@ class _Exchange:
             return False
         if self.pours.zones:
             for k, (net, layer, width, was, new) in enumerate(its):
-                if self.pours.cut(net, layer, width, was, new):
+                if any(self.pours.cut(net, layer, width, was, new, spare=s) for s in self.spares):
                     for other, _layer, _width, was_, new_ in its[:k]:
                         self.pours.commit(other, new_, was_)
                     return False
@@ -441,12 +447,28 @@ def _alone(run, beside, net_id, clears):
     return out
 
 
+def runs_own(pcb, given=None):
+    """[the tracks of PCB that a last step may draw anew]: those the board GIVEN to the run has not; without it those that nobody has
+    locked. No arc, and none that a group holds"""
+    from collections import Counter
+    from improvement_gate import copper_item_key
+    name = lambda b, s: b.nets[s.net_id].name if s.net_id in b.nets else ''                                 # noqa: E731
+    drawn = Counter((name(given, s), copper_item_key(s)) for s in given.segments) if given else Counter()
+    out = []
+    for s in pcb.segments:
+        key = name(pcb, s), copper_item_key(s)
+        if drawn[key] > 0:
+            drawn[key] -= 1
+        elif s.net_id and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by and (given or not s.locked):
+            out.append(s)
+    return out
+
+
 @a_run
 def pull(pcb, board, given=None, progress_callback=None):
     """(the tracks of PCB, read from the file BOARD, that go; those that come for them; what was done), the tracks that the
     board GIVEN has as well left as they are"""
     from collections import Counter
-    from improvement_gate import copper_item_key
     from list_nets import class_diff_pair_geometry, read_design_rules, resolve_net_class
     from net_queries import find_differential_pairs
     from pcb_modification import collapse_strict_redundant, smooth_octolinear_chains, split_kicad_dangling_hosts
@@ -457,18 +479,12 @@ def pull(pcb, board, given=None, progress_callback=None):
     pairs = {(q.p_net_id, q.n_net_id): gap(q.p_net_name) for q in sorted(find_differential_pairs(pcb, ['*']).values(), key=lambda q: q.p_net_id)
              if alone.get(q.p_net_id) == alone.get(q.n_net_id) == 'a pair'}
     paired = {i for ids in pairs for i in ids}
-    name = lambda b, s: b.nets[s.net_id].name if s.net_id in b.nets else ''                                 # noqa: E731
-    drawn = Counter((name(given, s), copper_item_key(s)) for s in given.segments) if given else Counter()
     free, beside = [], {}
-    for s in pcb.segments:
-        key = name(pcb, s), copper_item_key(s)
-        if drawn[key] > 0:
-            drawn[key] -= 1
-        elif s.net_id and not s.graphic and not getattr(s, 'arc', 0) and not s.held_by and (given or not s.locked):
-            if s.net_id in paired:
-                beside[id(s)] = s
-            elif s.net_id not in alone:
-                free.append(s)
+    for s in runs_own(pcb, given):
+        if s.net_id in paired:
+            beside[id(s)] = s
+        elif s.net_id not in alone:
+            free.append(s)
     was, nets = list(pcb.segments), {s.net_id for s in free}
     before, laid, ours = corners(was), [{'new_segments': free}], {*map(id, free), *beside}
     spans, moved, legs, rounds = 0, 0, 0, 0
@@ -507,6 +523,36 @@ def pull(pcb, board, given=None, progress_callback=None):
                        'left': dict(sorted(Counter(why for i, why in alone.items() if i not in paired).items()))}
 
 
+def write_tracks(board, out, pcb, gone, new):
+    """The file OUT: the file BOARD, whose PCB this is, with the tracks GONE taken out and the tracks NEW put in, and its siblings by it.
+    Whether every track that goes was in the file"""
+    import shutil
+    from copy_board import copy_siblings
+    from kicad_parser import board_uses_name_nets
+    from kicad_writer import generate_segment_sexpr
+    from route import _strip_written_copper
+    if os.path.abspath(out) != os.path.abspath(board):
+        shutil.copyfile(board, out)
+        copy_siblings(board, out)
+    names, missed = {i: n.name for i, n in pcb.nets.items()}, []
+    if gone:
+        _strip_written_copper(out, gone, [], names, match_width=True, unmatched_out=missed)
+        if missed:
+            print(f'ERROR: {len(missed)} track(s) to take out are not in the file', file=sys.stderr)
+            return False
+    if new:
+        with open(out, encoding='utf-8', newline='') as f:
+            text = f.read()
+        named = board_uses_name_nets(text)
+        add = '\n'.join(generate_segment_sexpr((s.start_x, s.start_y), (s.end_x, s.end_y), s.width, s.layer, s.net_id,
+                                               names[s.net_id] if named else None).replace(
+                                                   '(layer ', '(locked yes)\n\t\t(layer ' if s.locked else '(layer ', 1) for s in new)
+        end = text.rstrip().rindex(')')
+        with open(out, 'w', encoding='utf-8', newline='') as f:
+            f.write(text[:end].rstrip() + '\n' + add + '\n' + text[end:])
+    return True
+
+
 def main():
     try:
         from redo_record import record_invocation
@@ -514,11 +560,7 @@ def main():
     except Exception:                   # noqa: BLE001 -- outside a recorded run
         pass
     import argparse
-    import shutil
-    from copy_board import copy_siblings
-    from kicad_parser import board_uses_name_nets, parse_kicad_pcb
-    from kicad_writer import generate_segment_sexpr
-    from route import _strip_written_copper
+    from kicad_parser import parse_kicad_pcb
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('input')
     p.add_argument('output')
@@ -526,24 +568,8 @@ def main():
     args = p.parse_args()
     pcb = parse_kicad_pcb(args.input)
     gone, new, said = pull(pcb, args.input, parse_kicad_pcb(args.given) if args.given else None, progress_callback=line_callback())
-    if os.path.abspath(args.output) != os.path.abspath(args.input):
-        shutil.copyfile(args.input, args.output)
-        copy_siblings(args.input, args.output)
-    if gone:
-        names, missed = {i: n.name for i, n in pcb.nets.items()}, []
-        _strip_written_copper(args.output, gone, [], names, match_width=True, unmatched_out=missed)
-        if missed:
-            print(f'ERROR: {len(missed)} track(s) to take out are not in the file', file=sys.stderr)
-            return 1
-        with open(args.output, encoding='utf-8', newline='') as f:
-            text = f.read()
-        named = board_uses_name_nets(text)
-        add = '\n'.join(generate_segment_sexpr((s.start_x, s.start_y), (s.end_x, s.end_y), s.width, s.layer, s.net_id,
-                                               names[s.net_id] if named else None).replace(
-                                                   '(layer ', '(locked yes)\n\t\t(layer ' if s.locked else '(layer ', 1) for s in new)
-        end = text.rstrip().rindex(')')
-        with open(args.output, 'w', encoding='utf-8', newline='') as f:
-            f.write(text[:end].rstrip() + '\n' + add + '\n' + text[end:])
+    if not write_tracks(args.input, args.output, pcb, gone, new):
+        return 1
     a, b = said['corners']
     print(f"  Pulled straight: {said['nets']} of {said['of']} net(s), " + (f"{said['pairs']} of {said['pairs_of']} pair(s), " if said['pairs_of'] else '')
           + f"corners {a} -> {b}, {said['saved_mm']:g} mm less track, in "

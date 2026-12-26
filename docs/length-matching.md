@@ -2,6 +2,8 @@
 
 This document describes how the router matches route lengths (or propagation times) within groups of nets, e.g. DDR4 byte lanes. Length matching adds trombone-style meanders to shorter routes until every net in a group is within tolerance of the longest one.
 
+It works within a route step, on the groups you name. The nets of a board's own length and skew rules, and of its DDR memories, are matched at the end of a whole-board route, with no word from you: see [Matched Lengths](matched-lengths.md).
+
 Implementation: `length_matching.py`, with propagation-delay calculations in `impedance.py`.
 
 ## Overview

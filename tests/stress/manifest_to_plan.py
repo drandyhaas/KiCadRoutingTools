@@ -200,6 +200,11 @@ REFUSED_TOOLS = {
         '(autoroute\'s step before the power tracks are drawn wide); the plan\'s '
         '`finish` step (autoroute.py --finish) runs it. By itself: run it on the '
         'CLI over the board the plan leaves, with --given the board the plan started from'),
+    'match_lengths.py': (
+        'draws the nets of a length group equally long on the finished board '
+        '(autoroute\'s step after the tracks are straightened); the plan\'s '
+        '`finish` step (autoroute.py --finish) runs it. By itself: run it on the '
+        'CLI over the board the plan leaves, with --given the board the plan started from'),
     'pour_last.py': (
         'pours ground on the layers of the finished board that have none '
         '(autoroute\'s last step); the plan\'s `finish` step (autoroute.py '
@@ -558,6 +563,8 @@ INVERTED_BOOL_FLAGS = {
     '--no-fix-drc-settings': 'fix_drc_check',
     # route.py's mask-artwork keep-outs, on by default (a checkbox).
     '--no-mask-keepouts': 'mask_keepouts',
+    # autoroute.py --finish without its lengths step (a checkbox of its tab).
+    '--no-match-lengths': 'match_lengths',
 }
 # Repeatable nargs='+' flags (argparse action='append'): each OCCURRENCE is one
 # group, so the plan param is a list of lists. route.py's --length-match-group

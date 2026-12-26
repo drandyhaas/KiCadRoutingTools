@@ -693,7 +693,9 @@ pass. Run any directly:
   the user's settings -- this gate is what catches that. Key parity cannot see
   a VALUE that silently fails to come back, so it also round-trips one: a
   non-current Escalation choice must reappear in a fresh dialog (it never did
-  from #857 until the fix: a swallowed NameError on `wx.NOT_FOUND`).
+  from #857 until the fix: a swallowed NameError on `wx.NOT_FOUND`). And the
+  Autorouter tab's box *Match lengths*, the one that is ticked by default, has to
+  reach the command: `--no-match-lengths` where it is not ticked, nothing where it is.
 - `test_900_live_class_clearance.py` -- `apply_targets_to_board` must write the
   net classes at the ROUTED clearance, never at the `rules.min_clearance` value
   capped at a pad's `(clearance ...)` override (#530/#900). The signal, planes

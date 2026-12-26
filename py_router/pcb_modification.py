@@ -1217,10 +1217,10 @@ def terminal_pad_web_shortfall(nlx, nly, elx, ely, hx, hy, r, e,
 TERMINAL_WEB_RADIUS = 3.0
 
 
-def _pad_web_polygon(pad):
-    """Shapely polygon of a pad's copper for the connection_width erosion test
-    (tests/stress/classify_connection_width.py calls this). None for no-copper
-    NPTH pads or degenerate sizes.
+def pad_core(pad):
+    """(a shape, a radius): a pad's copper is that shape grown by it, before
+    the pad's own tilt (rect_rotation); None for no-copper NPTH pads or
+    degenerate sizes. A custom pad's is the box it is given by.
 
     Rounded shapes are built OUTWARD from their core, never by eroding the
     box (#1161): an oval is the segment between its foci (a point when the
@@ -1230,7 +1230,6 @@ def _pad_web_polygon(pad):
     test never saw a pin-header pad. The roundrect radius is KiCad's:
     rratio x the FULL short side, not the half side."""
     from shapely.geometry import LineString, Point, box
-    import shapely.affinity as aff
     if getattr(pad, 'pad_type', None) == 'np_thru_hole':
         return None
     w = (pad.size_x or 0) / 2.0
@@ -1239,7 +1238,7 @@ def _pad_web_polygon(pad):
         return None
     cx, cy = pad.global_x, pad.global_y
     if pad.shape == 'circle':
-        return Point(cx, cy).buffer(w, quad_segs=32)
+        return Point(cx, cy), w
     if pad.shape == 'oval':
         rr = min(w, h)
     elif pad.shape == 'roundrect':
@@ -1248,18 +1247,29 @@ def _pad_web_polygon(pad):
         rr = 0.0
     rr = min(rr, w, h)
     if rr <= 1e-6:
-        shp = box(cx - w, cy - h, cx + w, cy + h)
+        return box(cx - w, cy - h, cx + w, cy + h), 0.0
+    ix, iy = w - rr, h - rr
+    if ix <= 1e-9 and iy <= 1e-9:
+        core = Point(cx, cy)
+    elif ix <= 1e-9 or iy <= 1e-9:
+        core = LineString([(cx - ix, cy - iy), (cx + ix, cy + iy)])
     else:
-        ix, iy = w - rr, h - rr
-        if ix <= 1e-9 and iy <= 1e-9:
-            core = Point(cx, cy)
-        elif ix <= 1e-9 or iy <= 1e-9:
-            core = LineString([(cx - ix, cy - iy), (cx + ix, cy + iy)])
-        else:
-            core = box(cx - ix, cy - iy, cx + ix, cy + iy)
-        shp = core.buffer(rr, quad_segs=32)
+        core = box(cx - ix, cy - iy, cx + ix, cy + iy)
+    return core, rr
+
+
+def _pad_web_polygon(pad):
+    """Shapely polygon of a pad's copper (`pad_core`, grown) for the
+    connection_width erosion test
+    (tests/stress/classify_connection_width.py calls this). None for no-copper
+    NPTH pads or degenerate sizes."""
+    import shapely.affinity as aff
+    core = pad_core(pad)
+    if core is None:
+        return None
+    shp = core[0].buffer(core[1], quad_segs=32) if core[1] else core[0]
     rot = getattr(pad, 'rect_rotation', 0) or 0
-    if rot:
+    if rot and pad.shape != 'circle':
         shp = aff.rotate(shp, rot, origin=(pad.global_x, pad.global_y))
     return shp
 
@@ -6797,6 +6807,64 @@ def _seg_cross_point(ax, ay, bx, by, cx, cy, dx, dy):
     return (ax + t * rx, ay + t * ry)
 
 
+def track_keepouts(pcb_data, config=None):
+    """[(rings, box, layers or None for every one, the net-bound keep-out it
+    is or None, a clearance of its own or None)]: the areas a pass that
+    redraws copper (track_clears_fn) lays no track in.
+
+    The route detoured around them BY DESIGN, and
+    a shortcut through one is a hard DRC violation no later stage repairs
+    (the run_all rule-area gate caught exactly this on default-on). Both
+    kinds: native rule areas ((keepout (tracks not_allowed)), honored
+    unconditionally) and user-drawn keepouts (config.keepout_enabled, all
+    layers). Margin mirrors add_rule_area_keepout_obstacles: copper AND
+    clearance stay out (centreline >= clearance + w/2 from the boundary)."""
+    areas = []
+    from mask_artwork import routing_keepouts
+    for _ko in routing_keepouts(pcb_data):
+        if _ko.get('tracks_allowed', True):
+            continue
+        _poly = _ko.get('polygon') or []
+        if len(_poly) < 3:
+            continue
+        _rings = [_poly] + [h for h in (_ko.get('holes') or []) if len(h) >= 3]
+        _kxs = [p[0] for r in _rings for p in r]
+        _kys = [p[1] for r in _rings for p in r]
+        _kls = _ko.get('layers') or set()
+        # a keep-out may carry its own clearance (mask artwork: MASK_REGISTRATION, only the
+        # copper stays out from under it); None = the run's clearance
+        areas.append((_rings, (min(_kxs), min(_kys), max(_kxs), max(_kys)),
+                      set(_kls) if _kls else None, None, _ko.get('clearance')))
+    # Net-filtered keep-outs (net_keepouts.py) bind only some nets; the route
+    # detoured around them for those nets, so a shortcut must not undo it.
+    for _ko in (getattr(pcb_data, '_net_keepouts', None) or []):
+        # a track ban (#1527) has no region: a shortcut keeps its layer
+        if _ko.get('tracks_allowed', True) or _ko.get('layer_ban'):
+            continue
+        _poly = _ko['polygon']
+        areas.append(([_poly] + [h for h in (_ko.get('holes') or []) if len(h) >= 3],
+                      (min(p[0] for p in _poly), min(p[1] for p in _poly),
+                       max(p[0] for p in _poly), max(p[1] for p in _poly)),
+                      set(_ko.get('layers') or ()) or None, _ko, None))
+    if getattr(config, 'keepout_enabled', False):
+        for _kz in (getattr(pcb_data, 'keepout_zones', None) or []):
+            if len(_kz.points) >= 3:
+                _kxs = [p[0] for p in _kz.points]
+                _kys = [p[1] for p in _kz.points]
+                areas.append(([list(_kz.points)],
+                              (min(_kxs), min(_kys), max(_kxs), max(_kys)),
+                              None, None, None))
+    return areas
+
+
+def keepout_on_layer(layers, layer) -> bool:
+    """Does a keep-out (`track_keepouts`' LAYERS, None for all) lie on LAYER?"""
+    if layers is None:
+        return True                     # empty layer list = all layers
+    return (layer in layers or '*.Cu' in layers
+            or (layer in ('F.Cu', 'B.Cu') and bool({'F&B.Cu', 'F&B'} & layers)))
+
+
 def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
                     net_clearances=None, board_edge_clearance: float = 0.0):
     """(clears, pair_base): may a track lie here? -- the ONE answer for the
@@ -6886,54 +6954,7 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
                        for x, y in ((x1, y1), (x2, y2)))
         return True
 
-    # KEEP-OUTS are different: the route detoured around them BY DESIGN, and
-    # a shortcut through one is a hard DRC violation no later stage repairs
-    # (the run_all rule-area gate caught exactly this on default-on). Both
-    # kinds: native rule areas ((keepout (tracks not_allowed)), honored
-    # unconditionally) and user-drawn keepouts (config.keepout_enabled, all
-    # layers). Margin mirrors add_rule_area_keepout_obstacles: copper AND
-    # clearance stay out (centreline >= clearance + w/2 from the boundary).
-    _keepout_areas = []          # (rings, bbox, layer_tokens_or_None)
-    from mask_artwork import routing_keepouts
-    for _ko in routing_keepouts(pcb_data):
-        if _ko.get('tracks_allowed', True):
-            continue
-        _poly = _ko.get('polygon') or []
-        if len(_poly) < 3:
-            continue
-        _rings = [_poly] + [h for h in (_ko.get('holes') or []) if len(h) >= 3]
-        _kxs = [p[0] for r in _rings for p in r]
-        _kys = [p[1] for r in _rings for p in r]
-        _kls = _ko.get('layers') or set()
-        # a keep-out may carry its own clearance (mask artwork: MASK_REGISTRATION, only the
-        # copper stays out from under it); None = the run's clearance
-        _keepout_areas.append((_rings, (min(_kxs), min(_kys), max(_kxs), max(_kys)),
-                               set(_kls) if _kls else None, None, _ko.get('clearance')))
-    # Net-filtered keep-outs (net_keepouts.py) bind only some nets; the route
-    # detoured around them for those nets, so a shortcut must not undo it.
-    for _ko in (getattr(pcb_data, '_net_keepouts', None) or []):
-        # a track ban (#1527) has no region: a shortcut keeps its layer
-        if _ko.get('tracks_allowed', True) or _ko.get('layer_ban'):
-            continue
-        _poly = _ko['polygon']
-        _keepout_areas.append(([_poly] + [h for h in (_ko.get('holes') or []) if len(h) >= 3],
-                               (min(p[0] for p in _poly), min(p[1] for p in _poly),
-                                max(p[0] for p in _poly), max(p[1] for p in _poly)),
-                               set(_ko.get('layers') or ()) or None, _ko, None))
-    if getattr(config, 'keepout_enabled', False):
-        for _kz in (getattr(pcb_data, 'keepout_zones', None) or []):
-            if len(_kz.points) >= 3:
-                _kxs = [p[0] for p in _kz.points]
-                _kys = [p[1] for p in _kz.points]
-                _keepout_areas.append(([list(_kz.points)],
-                                       (min(_kxs), min(_kys), max(_kxs), max(_kys)),
-                                       None, None, None))
-
-    def _ko_on_layer(kls, layer):
-        if kls is None:
-            return True                     # empty layer list = all layers
-        return (layer in kls or '*.Cu' in kls
-                or (layer in ('F.Cu', 'B.Cu') and bool({'F&B.Cu', 'F&B'} & kls)))
+    _keepout_areas = track_keepouts(pcb_data, config)
 
     def keepout_clears(x1, y1, x2, y2, layer, w, net_id=None):
         if not _keepout_areas:
@@ -6942,7 +6963,7 @@ def track_clears_fn(pcb_data: PCBData, config=None, clearance: float = 0.1,
         from net_keepouts import binds as _nk_binds
         _nname = getattr(pcb_data.nets.get(net_id), 'name', '') if net_id is not None else ''
         for rings, (kx0, ky0, kx1, ky1), kls, nko, kclr in _keepout_areas:
-            if not _ko_on_layer(kls, layer):
+            if not keepout_on_layer(kls, layer):
                 continue
             margin = (clearance if kclr is None else kclr) + w / 2.0
             if nko is not None and not (_nname and _nk_binds(nko, _nname)):

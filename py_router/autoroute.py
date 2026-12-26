@@ -113,7 +113,9 @@ congestion before the router starts:
 
 On the board to ship come the steps that need every net laid: the supplies
 poured (lay_supplies), the stairs taken out of the signal tracks
-(pull_straight), the switch nodes patched, the power tracks drawn wide
+(pull_straight), the nets of a length rule of the board drawn equally long, and
+those of a DDR memory to arrive with their strobe or clock (match_lengths, not
+with --no-match-lengths), the switch nodes patched, the power tracks drawn wide
 (finish_rails), ground on the other layers (pour_ground); the nets KiCad's own
 check then finds unconnected and ours does not, routed once more
 (join_by_kicad); and the locks the bus step set on its lanes come off
@@ -169,7 +171,10 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              route pass, the grid the board routes on
   AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last; its
                              supplies with no pour in tracks narrower than
-                             asked of them (`thin_supplies`)
+                             asked of them (`thin_supplies`), the nets out of
+                             their group's length limits (`lengths_left`), how
+                             far from its strobe or clock the farthest net of
+                             each DDR group arrives (`memory_timing`)
 """
 from __future__ import annotations
 
@@ -211,6 +216,7 @@ TOOLS = {
     'switch_patches': os.path.join(HERE, 'switch_patches.py'),
     'pour_last': os.path.join(HERE, 'pour_last.py'),
     'pull_straight': os.path.join(HERE, 'pull_straight.py'),
+    'match_lengths': os.path.join(HERE, 'match_lengths.py'),
 }
 
 GRID_FINE_PITCH = 0.5        # a part at or under this pitch routes on 0.05
@@ -1071,16 +1077,23 @@ def finish_with_patches(ch, a, board, grade):
     return out, got
 
 
+def _given_args(ch):
+    """--given BOARD, the board as the run was given it, in the frame the chain routes in; [] where there is none"""
+    if not ch.given:
+        return []
+    if not ch.frame:
+        return ['--given', ch.given]
+    import board_frame
+    with contextlib.redirect_stdout(sys.stderr):
+        return ['--given', board_frame.shift_board(ch.given, os.path.join(ch.work, 'given_frame.kicad_pcb'), *frame_text(ch.frame))]
+
+
 def pull_straight(ch, board, grade):
     """THE STAIRS TAKEN OUT (pull_straight.py) of the signal tracks of BOARD, the board to ship: every net is laid and none
     needs the room any more. Before the power tracks are drawn wide, which find more room beside straight ones. (the board to
     ship, its grade): with the straight tracks, or BOARD as it was where the step failed or its board grades worse"""
-    ch.cur, given = board, ch.given
-    if given and ch.frame:
-        import board_frame
-        with contextlib.redirect_stdout(sys.stderr):
-            given = board_frame.shift_board(given, os.path.join(ch.work, 'given_frame.kicad_pcb'), *frame_text(ch.frame))
-    out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *(['--given', given] if given else [])], 'straight', hold=True)
+    ch.cur = board
+    out, said, _ = ch.run('pull_straight', ['{IN}', '{OUT}', *_given_args(ch)], 'straight', hold=True)
     got = ch.grade(out, before=grade) if out else None
     if not out:
         ch.end_step()
@@ -1089,6 +1102,37 @@ def pull_straight(ch, board, grade):
     graded = f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it'
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
     ch.end_step(result=pulled + graded + (': kept' if kept else ': not kept'), grade=got, kept=kept)
+    return (out, got) if kept else (board, grade)
+
+
+def match_lengths(ch, board, grade):
+    """THE LENGTHS MATCHED (match_lengths.py) on BOARD, the board to ship: the nets of the board's length rules drawn equally long, and those of
+    its DDR memories to arrive with their strobe or clock, by meanders in the ground left beside them. Once their stairs are out, which make a net longer
+    than it need be, and before the power tracks are drawn wide and the ground is poured, which take what is left. (the board to
+    ship, its grade): with the meanders where no net more is open and no KIND of violation has one more, else BOARD as it was"""
+    ch.cur, ch.lengths, ch.timing = board, None, None
+    out, said, _ = ch.run('match_lengths', ['{IN}', '{OUT}', *_given_args(ch)], 'lengths', hold=True)
+    if not out or not said:
+        ch.end_step()
+        return board, grade
+    was, now = (sum(g['apart'][k] for g in said['groups']) for k in (0, 1))
+    timing = memory_timing(said)
+    if not said['tuned']:
+        ch.lengths, ch.timing = lengths_left(said), timing
+        ch.end_step(result=f"{was} net(s) out of their group's limits, and " + ('every track of theirs is the given board\'s: they stay as they are'
+                                                                                if said.get('held') else 'no room beside them')
+                    if was else "every net within its group's limits")
+        return board, grade
+    got = ch.grade(out, before=grade)
+    more = [t for t, k in ((got or {}).get('drc_by_type') or {}).items() if k > ((grade or {}).get('drc_by_type') or {}).get(t, 0)]
+    kept = bool(got) and (not grade or got['open'] <= grade['open'] and not more)
+    far = [max(t['farthest_ps'][k] for t in timing) for k in (0, 1)] if timing else None
+    ch.end_step(result=f"{was} -> {now} net(s) out of their group's limits, "
+                       + (f"the farthest of a memory's {far[0]:.0f} -> {far[1]:.0f} ps from its strobe or clock, " if far else '') + f"{said['added_mm']:g} mm more track; "
+                       + (f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it') + (': kept' if kept else ': not kept'),
+                grade=got, kept=kept)
+    if kept:
+        ch.lengths, ch.timing = lengths_left(said), timing
     return (out, got) if kept else (board, grade)
 
 
@@ -1336,10 +1380,12 @@ def pair_step_sizes(board, board_rules=False):
 
 
 def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
-            floor_first=False, keep_placement=False, bus_step=None):
+            floor_first=False, keep_placement=False, bus_step=None, lengths=True):
     """The board read for the chain. BUS_STEP (None: routing_defaults.BUS_STEP,
     the --bus-step default) asks the bus step for the board's buses (step 2a);
-    off, the analysis carries no bus record and the plan no bus step."""
+    off, the analysis carries no bus record and the plan no bus step. LENGTHS
+    asks for the groups of nets the last step 'lengths' is to match, and where
+    there are none the analysis and the plan have no word of it either."""
     if bus_step is None:
         bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
@@ -1489,6 +1535,11 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # on the poured board, before the fanouts (not on a board --finish takes,
     # and only with --bus-step).
     extra = {}
+    if lengths:
+        from match_lengths import groups_on
+        groups = [g for wave in groups_on(pcb, board) for g in wave]
+        if groups:
+            extra['lengths'] = [{'name': g.name, 'nets': len(g.nets), 'declared': g.declared} for g in groups]
     by_bus = False
     if not finish and bus_step:
         bus = bus_census(board, pcb, census, clearance, track, via, drill,
@@ -1836,7 +1887,28 @@ def step_summary(kind, text, summary, summary_min):
             return d, 'no route summary printed'
         return d, (f"routed {d.get('routed', 0)}, {d.get('failed', 0)} failed, "
                    f"{d.get('vias', 0)} via(s)")
+    if kind == 'match_lengths':
+        return {**{k: s[k] for k in ('tuned', 'bumps', 'added_mm') if k in s}, 'left': lengths_left(s)}, ''
     return {}, ''
+
+
+def lengths_left(said):
+    """{net: {'mm': how much it is too long, or (below 0) too short; of a net of a memory also 'ps': too late, or too early}} of what match_lengths.py SAID
+    in its summary; of a net in several groups, on its way to several memories, the one that is most"""
+    out = {}
+    for g in (said or {}).get('groups') or ():
+        for n, d in g['left'].items():
+            if abs(d['mm']) > abs(out.get(n, {}).get('mm', 0.0)):
+                out[n] = {k: d[k] for k in ('mm', 'ps') if k in d}
+    return out
+
+
+def memory_timing(said):
+    """[{'group', 'from': 'strobe' or 'clock', 'farthest_ps': [before, now], 'good_for': in words, by published limits}] of the DDR groups in what
+    match_lengths.py SAID"""
+    from match_lengths import good_for_words
+    return [{'group': g['name'], 'from': g['lead']['is'], 'farthest_ps': g['worst'], 'good_for': good_for_words(g)}
+            for g in (said or {}).get('groups') or () if g.get('lead', {}).get('nets') and g['nets'] - g['open'] > len(g['lead']['nets'])]
 
 
 class ChainEvents:
@@ -1905,6 +1977,8 @@ class Chain(ChainEvents):
         # (unlock_lanes). The chain's input, but where a step of the run's own laid copper on that (chain_after_bus)
         self.given = baseline
         self.finish = False         # (--finish: the last steps on a board that another chain has routed)
+        self.lengths = None         # ({net: what it is out of its length group's limits} on the board to ship, once match_lengths has run on it)
+        self.timing = None          # (how far from its strobe or clock the farthest net of each DDR group arrives there, memory_timing)
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
@@ -2311,6 +2385,12 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
     row('straight', 'pull_straight', 'take the stairs out of the signal tracks',
         'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '
         'straight run and a diagonal take the place of the steps wherever they are clear')
+    if a.get('lengths'):
+        its = a['lengths']
+        why = ["the board's own length and skew rules ask for it"] if any(g['declared'] for g in its) else []
+        why += ["the bits of a DDR memory's byte have to arrive with their strobe, and its addresses with the clock"] if not all(g['declared'] for g in its) else []
+        row('lengths', 'match_lengths', f"draw the nets of {len(its)} group(s) equally long: {'; '.join(g['name'] for g in its[:6])}"
+            + ('; ...' if len(its) > 6 else ''), ', and '.join(why) + '; by meanders in the ground left beside their tracks, now that every net is laid')
     if a.get('switch_nodes'):
         row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, on the coil's "
             "other side and at the converter's input", 'the whole current of a converter runs there; as short and as wide as '
@@ -2510,8 +2590,8 @@ def bus_shortfalls(summary, g0, g1, out):
     it hands on -- judged there, after the group's buses are merged and the step's repairs and ties are done, never on a
     bus's own grade line, which is written before them. Refused, one line per reason ([] when nothing is): a summary
     that names no bus, or a violation OUT has that the board before it (G0) had not (G1, the chain's grade of OUT) -- a
-    net's length rules left out (_routing_violations: the path the chain takes without the step tunes no length
-    either). FAILED, one line a bus: a bus whose process failed or wrote no summary of its nets (route_bus's summary).
+    net's length rules left out (_routing_violations: the lengths are matched on the finished board, whichever path the
+    chain takes to it). FAILED, one line a bus: a bus whose process failed or wrote no summary of its nets (route_bus's summary).
     It is said, not refused: route_bus merges only the buses that ended, so OUT carries none of a failed bus's copper
     and its nets are the chain's as on a board with no bus step -- the other buses are kept, as the bus step's own
     chain keeps them (one bus with no end for two of its nets threw away the three the step had laid clean). LEFT OPEN: every net a bus of the step routed or put back (its own summary)
@@ -2542,9 +2622,9 @@ def bus_shortfalls(summary, g0, g1, out):
     return refused, left, failed
 
 
-#: check_drc's violations of a net's LENGTH rules (.kicad_dru length / skew constraints): no step of the chain tunes a
-#: length, the bus step's lanes no more than the fanouts and route passes that run in its place, so the bus step's keep
-#: test does not count them as a violation the step made (#2155)
+#: check_drc's violations of a net's LENGTH rules (.kicad_dru length / skew constraints): no step tunes a length before
+#: the last ones (match_lengths, on the finished board), the bus step no more than the fanouts and route passes that run
+#: in its place, so the bus step's keep test does not count them as a violation the step made (#2155)
 LENGTH_RULE_TYPES = frozenset({'length-out-of-range', 'skew-out-of-range'})
 
 
@@ -3889,9 +3969,9 @@ def unlock_lanes(board, given):
     moves them, and that is over. A lock is its own on a net the project's records hold as one of its lanes, but where the
     board as the user has it (GIVEN) has the same track or via locked"""
     from kicad_parser import find_matching_paren, parse_kicad_pcb
-    from protected_nets import pro_path_for_board, read_protected_nets
+    from protected_nets import MATCHED_LANE, pro_path_for_board, read_protected_nets
     from pull_straight import LANES
-    lanes = {n for n, why in read_protected_nets(pro_path_for_board(board)).items() if why in LANES}
+    lanes = {n for n, why in read_protected_nets(pro_path_for_board(board)).items() if why in (*LANES, MATCHED_LANE)}
     with open(board, encoding='utf-8', newline='') as fh:
         text = fh.read()
     if not lanes or '(locked yes)' not in text:
@@ -3934,9 +4014,9 @@ def main():
                          '(AUTOROUTE_ANALYSIS, AUTOROUTE_PLAN), and exit')
     ap.add_argument('--finish', action='store_true',
                     help='only the final route passes and the last steps (supplies '
-                         'poured, tracks straightened, switch nodes patched, power '
-                         'tracks widened, ground on every layer), on a board already '
-                         'prepared and routed by another chain')
+                         'poured, tracks straightened, lengths matched, switch nodes '
+                         'patched, power tracks widened, ground on every layer), on a '
+                         'board already prepared and routed by another chain')
     ap.add_argument('--given', metavar='BOARD',
                     help='with --finish: the board that chain started from. Its own '
                          'tracks stay as they are drawn, every other may be '
@@ -3993,6 +4073,12 @@ def main():
                          '--no-bus-step leaves every array to the fanouts (default: '
                          + ('on' if routing_defaults.BUS_STEP else 'off')
                          + ', routing_defaults.BUS_STEP)')
+    ap.add_argument('--no-match-lengths', action='store_false', dest='match_lengths',
+                    help='leave out the step that draws the nets of a length group '
+                         'equally long on the finished board (docs/matched-lengths.md): '
+                         'those of the board\'s own length and skew rules, and the byte '
+                         'lanes and addresses of its DDR memories, which are matched by '
+                         'the time a signal takes. A board with neither has no such step')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '
                          'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
@@ -4025,7 +4111,8 @@ def main():
             ap.error(f"--net-priority: {e}")
     a = analyze(args.input_file, finish=args.finish, plane_cost=args.plane_layer_cost,
                 board_rules=args.board_rules, floor_first=args.floor_first,
-                keep_placement=args.keep_placement, bus_step=args.bus_step)
+                keep_placement=args.keep_placement, bus_step=args.bus_step,
+                lengths=args.match_lengths)
     if args.net_priority:
         a['net_priority'] = list(args.net_priority)
     print("AUTOROUTE_ANALYSIS: " + json.dumps(a, sort_keys=True), flush=True)
@@ -4067,8 +4154,8 @@ def main():
     # Every planned step that never started, with why.
     for r in plan['steps']:
         # (the last steps come below, on the board to ship)
-        if r['tag'] not in ch.started and not (r['tag'] in ('supplies', 'route_supplies', 'straight', 'switch_nodes', 'rails', 'ground',
-                                                            'kicad_links')
+        if r['tag'] not in ch.started and not (r['tag'] in ('supplies', 'route_supplies', 'straight', 'lengths', 'switch_nodes', 'rails',
+                                                            'ground', 'kicad_links')
                                                and final):
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
@@ -4077,6 +4164,8 @@ def main():
         final, grade = ship_by_supplies(ch, a, final, grade)
     if final:
         final, grade = pull_straight(ch, final, grade)
+    if final and a.get('lengths'):
+        final, grade = match_lengths(ch, final, grade)
     if final and (a['power_nets'] or a['switch_nodes']):
         # (before the plan and the summary are written: they name the board that ships)
         final, grade = finish_with_patches(ch, a, final, grade)
@@ -4158,6 +4247,18 @@ def main():
         print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"
             for n, r in summary['thin_supplies'].items()), flush=True)
+    if a.get('lengths'):
+        # (None: the step did not end, or its board graded worse and is not the one that ships)
+        summary['lengths_left'], summary['memory_timing'] = ch.lengths, ch.timing
+        if ch.lengths is None:
+            print("AUTOROUTE: the nets of the length groups are not matched (see the step 'lengths')", flush=True)
+        for t in ch.timing or ():
+            print(f"AUTOROUTE: {t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f}): "
+                  + t['good_for'], flush=True)
+        if ch.lengths:
+            print("AUTOROUTE: out of their group's length limits: " + ', '.join(
+                f"{n} " + (f"{abs(d['ps']):.0f} ps ({abs(d['mm']):.1f} mm) too {'late' if d['ps'] > 0 else 'early'}" if 'ps' in d else
+                           f"{abs(d['mm']):.2f} mm too {'long' if d['mm'] > 0 else 'short'}") for n, d in sorted(ch.lengths.items())), flush=True)
     if note or died:
         # (said last of all, and by the exit code: what ships looks like any other board)
         summary['error'] = 'no route pass finished' + (f' ({died})' if died else '')

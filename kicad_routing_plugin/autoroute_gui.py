@@ -169,7 +169,7 @@ class AutorouteOptionsPanel(wx.Panel):
         self.finish = wx.CheckBox(self, label="Finish only (--finish)")
         self.finish.SetToolTip(
             "Only the final route passes and the last steps (supplies poured, "
-            "switch nodes patched, power tracks widened, ground on every layer), on "
+            "lengths matched, switch nodes patched, power tracks widened, ground on every layer), on "
             "a board already prepared and routed: its pours are read as the planes, "
             "and the board itself is a candidate, so a pass ships only if it beats "
             "it. Its signal tracks stay as they are drawn.")
@@ -233,6 +233,15 @@ class AutorouteOptionsPanel(wx.Panel):
             "fanned out (--no-bus-step).")
         grid.Add(self.bus_step, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
+        self.match_lengths = wx.CheckBox(self, label="Match lengths (off: --no-match-lengths)")
+        self.match_lengths.SetValue(True)
+        self.match_lengths.SetToolTip(
+            "On the routed board, match the nets of a length group by meanders in the ground "
+            "left beside their tracks: those of the board's own length and skew rules "
+            "(.kicad_dru), and the byte lanes and the addresses of its DDR memories, to arrive "
+            "within 10 ps of their strobe or clock. A board with neither has no such step.")
+        grid.Add(self.match_lengths, 0, wx.ALIGN_CENTER_VERTICAL)
+        grid.AddSpacer(0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")
         self.write_fill.SetToolTip(
             "Write the shipped board with its zones filled by KiCad's own filler, so "
@@ -257,6 +266,7 @@ class AutorouteOptionsPanel(wx.Panel):
                 'floor_first': self.floor_first.GetValue(),
                 'keep_placement': self.keep_placement.GetValue(),
                 'bus_step': self.bus_step.GetValue(),
+                'match_lengths': self.match_lengths.GetValue(),
                 'write_fill': self.write_fill.GetValue(),
                 'net_priority': self.net_priority.GetValue().strip()}
 
@@ -269,7 +279,7 @@ class AutorouteOptionsPanel(wx.Panel):
             if 'plane_layer_cost' in cfg:
                 self.plane_layer_cost.SetValue(float(cfg['plane_layer_cost']))
             for key in ('board_rules', 'floor_first', 'keep_placement', 'bus_step',
-                        'write_fill'):
+                        'match_lengths', 'write_fill'):
                 if key in cfg:
                     getattr(self, key).SetValue(bool(cfg[key]))
             if 'net_priority' in cfg:
@@ -282,7 +292,7 @@ class AutorouteOptionsPanel(wx.Panel):
                          'plane_layer_cost': DEFAULT_PLANE_LAYER_COST,
                          'board_rules': False, 'floor_first': False,
                          'keep_placement': False,
-                         'bus_step': DEFAULT_BUS_STEP,
+                         'bus_step': DEFAULT_BUS_STEP, 'match_lengths': True,
                          'write_fill': False, 'net_priority': ''})
 
     def cli_args(self):
@@ -305,6 +315,8 @@ class AutorouteOptionsPanel(wx.Panel):
         # routing_defaults.BUS_STEP)
         if bool(cfg.get('bus_step', DEFAULT_BUS_STEP)) != DEFAULT_BUS_STEP:
             args.append('--bus-step' if cfg.get('bus_step') else '--no-bus-step')
+        if not cfg.get('match_lengths', True):
+            args.append('--no-match-lengths')
         if cfg.get('net_priority'):
             from net_ordering import parse_net_priorities
             specs = cfg['net_priority'].split()

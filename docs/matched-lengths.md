@@ -1,0 +1,124 @@
+# Matched Lengths
+
+The bits of a byte have to arrive together with the strobe that says when to read them, so a designer draws the short ones in meanders. `match_lengths.py` does that at the end, when every net is laid. How late the last of them is, and what ground is left beside the others, is known only then.
+
+![Two layers of a DDR3 before and after](matched_lengths.png)
+
+*A DDR3 between its two chips, two of the board's layers, before and after: one byte with its strobe red, the other green, the addresses and commands with the clock blue. [Try it](#try-it) on the same board.*
+
+## Does this board get it?
+
+| The board has | What is matched | In |
+|---|---|---|
+| a DDR memory | each byte with its strobe, the addresses and commands with the clock, between the controller and each memory | the time a signal takes: within 10 ps, and within 5 where there is ground |
+| a length or a skew rule in its custom rules (`.kicad_dru`) | the nets of that rule | millimetres, as the rule says and as KiCad grades it |
+| both | both: a net that a rule holds stays inside it, and comes as near to its strobe as that lets it | |
+| neither | nothing: the step does not run | |
+
+A DDR is told by the names of its nets, read as the [DDR auto-grouping](length-matching.md#ddr-auto-grouping) reads them: a strobe (`DQS`), and a command that only a DRAM has (`BA`, `RAS`, `CKE`, ...). An SDRAM without strobes and a HyperRAM are slow enough to do without. `autoroute.py --dry-run` tells you: its plan has a row `lengths`, with the groups, where there is something to match.
+
+## Ways to run it
+
+| You use | Do this |
+|---|---|
+| [`autoroute.py`](utilities.md#deterministic-plan-router-autoroutepy) | nothing: it is one of the last steps. `--no-match-lengths` leaves it out |
+| its `--finish` after steps of your own | give it the board you started from, `--given BOARD`. Without that it takes every track for yours and changes none |
+| the plugin's **Auto > Autorouter** tab | nothing: *Match lengths* is ticked. Untick it to leave the step out |
+| the [plan-pcb-routing](claude-skills.md#plan-pcb-routing) skill | nothing: its last command runs it |
+| the command line | the command below, on a board with every net laid |
+
+```bash
+python3 -X utf8 py_router/match_lengths.py routed.kicad_pcb matched.kicad_pcb --given board.kicad_pcb
+```
+
+- `--given BOARD`: the board you started from. A track that it has too stays as you drew it. Without it every track may be drawn anew, but a locked one.
+- `--tolerance PS` (default 10): how far from its strobe a bit may arrive, and an address from its clock. Half of it is what they are brought to where there is ground.
+
+By itself it grades nothing, so run [`check_connected.py`](utilities.md#connectivity-checker-check_connectedpy) and [`check_drc.py`](utilities.md#drc-checker-check_drcpy) on what it wrote. The autorouter does, and keeps the board as it was where a net more is open or there is one violation more of any kind.
+
+### Try it
+
+On an example board of this repository, a minute in all: the memory is routed, then its nets are matched.
+
+```bash
+python3 -X utf8 py_router/route.py kicad_files/orangecrab_ext_pll.kicad_pcb ram.kicad_pcb --nets "RAM_*" \
+    --clearance 0.1 --track-width 0.1 --via-size 0.35 --via-drill 0.2 --grid-step 0.05
+python3 -X utf8 py_router/match_lengths.py ram.kicad_pcb matched.kicad_pcb --given kicad_files/orangecrab_ext_pll.kicad_pcb
+```
+
+## What it does
+
+- **It makes short nets longer, and touches no other.** A net is drawn in bumps where it runs straight and the ground beside it is free. No net is made shorter, no via comes or goes, no other net's track moves.
+- **The strobe and the clock lead.** Where bits take longer than their strobe, the strobe is made longer first, before any other net takes the ground beside it, as far as its bits can follow. Then they are drawn out to it. A net three times as late as is usual in its group is named, and nobody is drawn out to it.
+- **The farthest net counts most,** for it decides how fast the memory can run. Where not all can come to the strobe, all are first brought to where the last of them can come, and then on.
+- **Where:** on the outer layers first. A bump reaches 1 mm from the track, 2 mm where that is not enough. Its arms stand three tracks' widths apart, closer only where another net needs the ground. Tracks run at 0, 45 and 90 degrees only.
+- **A pair stays a pair:** both tracks take the same meander, at the gap they have.
+- **It asks before it draws:** each new track is asked of the same rules that the route step obeys, and none may part a pour from a pad of its net. Where KiCad is installed its own fill has the last word: a net it finds open now and did not before gives back the meanders that lie on the layers of its pours.
+- **What is drawn stays:** the nets matched, and those that got a part of what they lack, are recorded in the project as protected, and no later step rips them.
+
+## How long a signal takes
+
+| Counted | How |
+|---|---|
+| a track | its length at the speed of its layer: slower on an inner layer than on an outer one (6.9 against some 5.9 ps/mm in FR4), by the board's stackup, the track's width and the solder mask |
+| a via | the way through its barrel. What its pads add is not known without a 3-D solver and is not counted: 20 ps at most, says Micron's TN-41-13 (page 11), and alike for nets with as many vias |
+| the way inside the two chips | where the board gives it (`die_delay`, or `die_length`) |
+| a meander's own arms | they take from each other's delay. In a short meander 0.1 mm over its plane, arms one track's width apart lose a quarter of it, three widths apart a sixteenth; in a long meander more, at one width up to 36 %, and 0.2 mm over the plane up to 52 % |
+| the partner in a pair | on an outer layer a pair is 2 to 5 % faster than a track alone |
+
+[The impedance page](api-impedance.md#propagation-delay) has the formulas and what they were held against. **KiCad counts the last two not at all,** so its net inspector shows a net in close meanders as longer than the time it takes.
+
+## What that is good for
+
+Each line of the step says at which speeds the farthest net of a group is within published limits. They are those of AMD's *Zynq-7000 PCB Design Guide* (UG933 v1.12, 27 September 2016) for its memory controller; other makers' guides ask for the like, and yours is the one that counts.
+
+| | bits to strobe | addresses to clock |
+|---|---|---|
+| DDR3, DDR3L and LPDDR2 at their top speed (table 5-9) | 10 ps | 10 ps |
+| DDR2 | 20 ps | 25 ps |
+| DDR3 at 1333 Mb/s, memory rated 1600 / 1866 / 2133 (tables A-1 to A-4) | 15 / 56 / 69 ps | 30 / 50 / 60 ps |
+| DDR3 at 1066 Mb/s, memory rated 1333 / 1600 / 1866 / 2133 | 45 / 50 / 91 / 104 ps | 83 / 103 / 123 / 133 ps |
+| DDR3 at 800 Mb/s, memory rated 1066 / 1333 / 1600 / 1866 | 72 / 107 / 113 / 150 ps | 85 / 150 / 150 / 150 ps |
+
+(For a controller at its own top speed; the lower of DDR3 and DDR3L.) The same guide wants the clock's way no shorter than a strobe's, for write leveling; the step says where it is shorter, and changes nothing for it.
+
+## What you get
+
+A line for each group and one for all (of the board in the picture):
+
+```
+  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 111 ps: good for a DDR3 at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 68 ps (11.7 mm) too early (RAM_A12 and RAM_A8 beside it), RAM_WE# 9 ps (1.2 mm) too late, RAM_A5 15 ps (2.2 mm) too late, ... and 1 more
+    The clock arrives 114 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
+  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: good for a DDR3 at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 29 ps (4.1 mm) too early (RAM_D8 and RAM_CKE beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
+  DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: good for a DDR3 at its top speed (AMD UG933)
+  Lengths matched: 42 net(s) out of their group's limits, 16 now; 454 bump(s) on 35 net(s), 576.81 mm more track
+```
+
+Twelve addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.
+
+Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory_timing`, `lengths_left`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group has
+
+| Field | Meaning |
+|---|---|
+| `nets`, `open` | how many it has, and how many of them no track joins yet |
+| `unit`, `window` | `ps` for a memory, `mm` for a rule; from when to when, or from how long to how long |
+| `apart`, `worst` | how many nets are outside their limits, and how far from its strobe or clock the farthest arrives (of a rule: how far out of it), before and now |
+| `lead` | the strobe or clock: its `nets`, when it arrives before and now (`ps`), and of a clock how much after the latest strobe (`after_strobes_ps`). Where a net is too late for it, the last four fields of a net (below) as well: of a pair, those of the track that has less left |
+| `good_for` | the speeds of a DDR3 that allow for `worst`, each with the slowest memory that does, Mb/s |
+| `fault` | where the lead has gone astray: how much after the middle one of its nets it arrives, in `ps` and in `mm` of track, and how many of them are `together` |
+| `left` | each net outside its limits, with the fields below |
+
+| Field of a net | Meaning |
+|---|---|
+| `mm`, `ps` | how much too short or early (below 0), too long or late it is now |
+| `given_mm` | how much longer the step has made it |
+| `straight_mm` | how much of it ran straight before, where a meander could stand. In a memory's group only its way between the two chips counts, not a stub to a resistor, and on the way to a second memory what comes after the nearer one |
+| `gives_mm` | what meanders there could give it in all, their arms as close as they go, those it has now among them: `as_it_stands`, `without_lanes` (were the other nets to be matched away) and `without_tracks` (were all other nets' tracks away) |
+| `in_the_way` | what takes the ground beside it, the most first: `net`, `what` (`lane`, `track`, `via`, `pad` or `area`) and `mm2` |
+
+## What it does not do
+
+- **It cannot make room.** Where a net's neighbours lie close on both sides it stays short, and is named. Mostly they are nets of the same memory (`without_lanes` below `gives_mm` tells what it could get without them). Give the memory more room, or another layer, and route again.
+- **It does not shorten a net that is too long.** One that took a long way round is a matter of the routing, not of meanders.
+- **It leaves a rule in picoseconds alone.** KiCad times such a net by its class's tuning profile; [`--time-matching`](length-matching.md#time-matching) of the route step matches by that.
+- **It is not the route step's `--length-match-group`,** which draws meanders [while it routes](length-matching.md), for the groups you name, with the nets that come later not yet laid.

@@ -843,11 +843,19 @@ class PourSplitCheck:
     WINDOW_MM = 1.0
     WINDOW_GROWTH = 4.0
 
-    def __init__(self, pcb_data, clearance_of, web: float = 0.0):
+    def __init__(self, pcb_data, clearance_of, web: float = 0.0, follow: bool = False):
         """`clearance_of(net_id, layer)` -> mm: the clearance the caller holds
         between that net's copper and another's on the layer. `web`: the
         narrowest copper web the board is graded at
-        (fix_kicad_drc_settings.connection_width_floor), for `squeezed`."""
+        (fix_kicad_drc_settings.connection_width_floor), for `squeezed`.
+        `follow`: a fill piece that a committed change has parted is read as
+        its parts from then on. The other pieces of a net are its ways round
+        a change, and read as filled at the start, one parted since is still
+        a way round: of a ground on four layers whose piece round one chip
+        three harmless changes had cut off on three of them, a fourth change
+        cut it off on the last, and nobody said so."""
+        self.follow = follow
+        self._parted = set()         # {(zone net, layer, index of the piece)}: parted by the change asked about last
         self.pcb = pcb_data
         self.web = float(web or 0.0)
         self.clearance_of = clearance_of
@@ -934,6 +942,8 @@ class PourSplitCheck:
         """The chain was straightened: `removed` left the board, `added` is on
         it."""
         self._around = None
+        if self.follow and self._index is None:
+            self._build_index()
         if self._index is not None:
             for s in removed:
                 row = self._index.get(s.layer)
@@ -945,6 +955,31 @@ class PourSplitCheck:
                 if s.layer in self._index:
                     self._index[s.layer]['extra'].append(s)
         self._copper.pop(net_id, None)
+        parted, self._parted = self._parted, set()
+        for zn, layer, k in sorted(parted):
+            self._part(zn, layer, k)
+
+    def _part(self, zn, layer, k):
+        """Piece `k` of the net's fill on `layer`, parted by the copper that
+        stands there now, read as its parts: the first in its place, the
+        others new ones, each with the copper of the net it joins."""
+        import shapely
+        from routing_defaults import PLANE_MIN_THICKNESS
+        pieces, zs = self._fill()[(zn, layer)], [z for z, _bb in self.zones if z.net_id == zn and z.layer == layer]
+        half = max(z.min_thickness if z.min_thickness is not None else PLANE_MIN_THICKNESS for z in zs) / 2.0 - 0.005
+        ko = self._knockouts(zn, layer, pieces[k].bounds, max(float(z.clearance or 0.0) for z in zs), ())
+        left = pieces[k] if ko is None else pieces[k].difference(ko)
+        parts = [shapely.intersection(shapely.buffer(p, half, quad_segs=4), left) for p in _eroded(left, half)]
+        parts = [p for p in parts if not p.is_empty]
+        if not parts:
+            return
+        at = [k, *range(len(pieces), len(pieces) + len(parts) - 1)]
+        pieces[k:k + 1], pieces[len(pieces):] = parts[:1], parts[1:]
+        cu = self._copper.get(zn)
+        for i, p in zip(at, parts) if cu is not None else ():
+            tree = cu.tree.get(layer)
+            cu.touch[(layer, i)] = tree.query(p, predicate='intersects').tolist() if tree is not None else []
+            cu.links[(layer, i)] = {cu.comps[layer][j] for j in cu.touch[(layer, i)]}
 
     #: shapes kept at most, then the cache starts over
     SHAPE_CACHE = 200000
@@ -1151,6 +1186,7 @@ class PourSplitCheck:
             if not near:
                 return None
             self.checked += 1
+            self._parted = set()
             from routing_defaults import PLANE_MIN_THICKNESS
             pieces = self._fill()
             for zn in sorted(near):
@@ -1270,6 +1306,8 @@ class PourSplitCheck:
         roots_b = {fb(c) for c in cu.pad_comps}
         roots_a = {fa(c) for c in cu.pad_comps}
         if len(roots_a) <= len(roots_b):
+            if self.follow:
+                self._parted.add((zn, layer, k))
             return None
         # a pad the change leaves apart from the rest of its group
         by = {}

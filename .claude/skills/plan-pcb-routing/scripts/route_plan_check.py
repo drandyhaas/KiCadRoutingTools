@@ -427,10 +427,10 @@ def r_finishing_step_is_last(p):
 def r_ends_finished(p):
     """SKILL.md "Finish the board" -- the last command is `autoroute.py
     --finish --given <the plan's input>`: the steps the autorouter ends every
-    board with (supplies poured, tracks straightened, switch nodes patched,
-    power tracks widened, ground on every layer). A chain without it ships a
-    board the autorouter would not: its supplies in thin tracks, no ground on
-    the outer layers. `--given` is the board the chain started from; another
+    board with (supplies poured, tracks straightened, lengths matched, switch
+    nodes patched, power tracks widened, ground on every layer). A chain
+    without it ships a board the autorouter would not: its supplies in thin
+    tracks, a DDR's bits not equally long, no ground on the outer layers. `--given` is the board the chain started from; another
     one, an intermediate board above all, has the chain's own tracks taken for
     the user's, and none is straightened."""
     if not p.mutating:

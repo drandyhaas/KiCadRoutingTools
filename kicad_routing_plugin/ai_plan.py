@@ -293,7 +293,7 @@ def step_label(index, step):
                 f"runs inside every route step since #562)")
     if action == "finish":
         return (f"{index}. Finish the board: supplies poured, tracks straightened, "
-                f"power tracks widened, ground on every layer")
+                f"lengths matched, power tracks widened, ground on every layer")
     return f"{index}. {action}"
 
 

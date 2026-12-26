@@ -21,8 +21,8 @@
    put back, its bus's own summary) left open on that board, under its board
    name, is named in the decision (left_open), not refused; a bus's own grade
    line, written before the group's buses are merged, is not read; a ball it
-   reads walled in is said; a net's length rules flagged on that board are not a violation of the step's (the chain
-   without it tunes no length either), a copper violation beside them is. The command is the plan skill's:
+   reads walled in is said; a net's length rules flagged on that board are not a violation of the step's (the lengths
+   are matched on the finished board), a copper violation beside them is. The command is the plan skill's:
    --inproc, the chain's clearance ceiling and track, the bus's via;
    with --board-rules, bus_clearance's clearance and --escalation board, no ceiling.
 3b. `bus_clearance` on a board with a wider net class (flat_hierarchy: Default 0.2, Wide 0.4, four nets in
@@ -315,8 +315,8 @@ def test_bus_step():
                    and what in d['why'] and "the other buses kept" in d['why'],
                    f"one bus of two failed ({what}): the step kept, the failed bus named and its nets the chain's "
                    f"({d.get('failed')})")
-        # a net's LENGTH rules flagged on the board it hands on are no violation of the step's: the chain without it
-        # tunes no length either (#2155) -- a copper violation beside them still refuses it
+        # a net's LENGTH rules flagged on the board it hands on are no violation of the step's: the lengths are matched
+        # on the finished board (#2155) -- a copper violation beside them still refuses it
         ch = Scripted(grades={'in': before, 'bus.kicad_pcb': {'open': 20, 'drc': 7, 'open_nets': [],
                                                               'drc_by_type': {'length-out-of-range': 5,
                                                                               'skew-out-of-range': 2}}})

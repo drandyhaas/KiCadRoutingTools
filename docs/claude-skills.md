@@ -107,7 +107,7 @@ of `steps`, run in their order, each an `action` with what it works on and its `
 | `optimize_caps` | moves decoupling caps off the escapes; put after the last BGA fanout by itself | nothing |
 | `route_diff` | routes differential pairs (Differential tab) | `pairs` |
 | `route` | routes nets (Route tab) | `nets` |
-| `finish` | the autorouter's last steps: closing passes, supplies poured, tracks straightened, power tracks widened, ground on every layer | nothing |
+| `finish` | the autorouter's last steps: closing passes, supplies poured, tracks straightened, lengths matched, power tracks widened, ground on every layer | nothing |
 | `repair_planes` | nothing any more: every `route` step repairs its planes; older plans keep it | - |
 
 A pour alone joins nothing. So a plan that pours, and whose last step but `finish` is not a

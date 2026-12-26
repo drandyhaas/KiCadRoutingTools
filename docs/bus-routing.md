@@ -77,7 +77,7 @@ These are the bus nets not joined, the violations the step made, and the balls a
 
 ### What it does not do
 
-- It matches no lengths: what each net lacks, or has too much, of a length or skew rule of the board is named, group by group, on the console and in the summary (`length_groups`), not met (#1363).
+- It matches no lengths itself: one of the last steps does, on the finished board ([Matched Lengths](matched-lengths.md)). What each net lacks, or has too much, of a length or skew rule of the board is named, group by group, on the console and in the summary (`length_groups`, #1363).
 - It lays a group of buses at one clearance. A custom rule (`.kicad_dru`) that this and its sizes cannot hold is named, on the console and in the summary (`rules_not_obeyed`).
 - It leaves coarse-pitch connectors to the router, and an edge connector the bus reaches on both faces.
 - It leaves an array whose rows of balls stand too close for a track beside a via, at the finest sizes it may use: one of 0.5 mm pitch turned by 45 degrees, whose rows stand 0.35 mm apart on the board.

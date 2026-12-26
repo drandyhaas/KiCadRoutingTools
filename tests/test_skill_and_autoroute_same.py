@@ -36,10 +36,11 @@ expect('py_router/autoroute.py board_final.kicad_pcb board_finished.kicad_pcb --
        "2. the skill's last command")
 a = dict(planes=[('GND', 'In1.Cu')], layers=['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu'], parts=[], pair_nets=[], grid=0.1, power_nets=['VCC'],
          power_widths={'VCC': 0.3}, switch_nodes=['LX'], grounds=['GND'], layer_costs=[1.0, -1.0, 1.0, 1.0], congested=False, n_nets=9,
-         clearance=0.1, track=0.127, via=0.45, drill=0.2, fine_via=0.25, fine_drill=0.15, pair_gap=0.1, pair_width=0.1)
+         clearance=0.1, track=0.127, via=0.45, drill=0.2, fine_via=0.25, fine_drill=0.15, pair_gap=0.1, pair_width=0.1,
+         lengths=[{'name': 'a byte', 'nets': 11, 'declared': True}])
 rows = [[r['tag'] for r in AP.plan_steps(a, finish=how)['steps']] for how in (False, True)]
 last = [r[max(i for i, t in enumerate(r) if t.startswith('route') and t != 'route_supplies') + 1:] for r in rows]
-expect(last[0] == last[1] and len(last[0]) >= 6, f'2. ...runs the steps the autorouter ends a board with: {last}')
+expect(last[0] == last[1] and len(last[0]) >= 7, f'2. ...runs the steps the autorouter ends a board with: {last}')
 
 expect(AP.Chain('/nowhere', 'in.kicad_pcb').child_env().items() <= os.environ.items(), '3. a step of the chain runs in the environment as it is')
 print(f'FAILED: {len(FAILS)}' if FAILS else 'PASS: the two ways do the same')

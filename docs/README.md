@@ -33,7 +33,8 @@ Use this index to find instructions for the current checkout. Start with the
 | Bus routing | [Bus routing](bus-routing.md) |
 | Ordering and rip-up | [Net ordering](net-ordering.md), [Rip-up and reroute](rip-up-reroute.md) |
 | Chains of route steps | [Deferred audits](deferred-audits.md) |
-| Length and delay | [Length matching](length-matching.md) |
+| The nets of a memory arriving together, or nets equally long, on the finished board | [Matched lengths](matched-lengths.md) |
+| Length and delay in a route step | [Length matching](length-matching.md) |
 | Power traces and planes | [Power nets](power-nets.md), [Plane routing](route-plane.md) |
 | Package escape routing | [BGA fanout](../py_router/bga_fanout/README.md), [QFN fanout](../py_router/qfn_fanout/README.md) |
 | How the bus step works inside | [awx](../awx/README.md) |
