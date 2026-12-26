@@ -1906,7 +1906,7 @@ class FanoutTab(wx.Panel):
             # stdout, so its output reached the terminal but never the log tab.
             from .gui_utils import redirect_prints_to_log
             with redirect_prints_to_log(self.append_log):
-                self._apply_fanout_results(
+                applied = self._apply_fanout_results(
                     res.get('tracks') or [], res.get('vias') or [],
                     failed_nets=res.get('failed'),
                     vias_to_remove=res.get('vias_to_remove'),
@@ -1920,6 +1920,11 @@ class FanoutTab(wx.Panel):
                     stub_pads=res.get('stub_pads'),
                     lattice_rungs=res.get('lattice_rungs'),
                     **apply_kw)
+            if applied is False:    # KiCad did not take it (it has been said)
+                discard_run()
+                self.progress_bar.SetValue(0)
+                self.status_text.SetLabel("Not applied to the board")
+                return
             # The plan executor's "this step produced its result" (gui_utils);
             # the error and cancel returns above produce none.
             from .gui_utils import mark_plan_step_produced
@@ -2678,7 +2683,7 @@ class FanoutTab(wx.Panel):
         if board is None:
             wx.MessageBox("Board is no longer open", "Error",
                           wx.OK | wx.ICON_ERROR)
-            return
+            return False
 
         self._fanout_status("Applying fanout copper to the board...")
 
@@ -2762,7 +2767,7 @@ class FanoutTab(wx.Panel):
                 f"Failed to apply fanout to the board:\n\n{e}",
                 "Apply error", wx.OK | wx.ICON_ERROR,
             )
-            return
+            return False
         # What KiCad KEPT of the new copper, and what it refused (kipy's
         # create_items hides refusals; the commit reads them).
         from kicad_ipc_adapter import rejection_line

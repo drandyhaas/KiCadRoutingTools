@@ -1378,7 +1378,12 @@ class PlanesTab(wx.Panel):
             return
 
         # Apply results to board
-        self._apply_results_to_board()
+        if self._apply_results_to_board() is False:
+            # KiCad did not take them (it has been said)
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
+            self.status_text.SetLabel("Not applied to the board")
+            return
         # The plan executor's "this step produced its result" (gui_utils);
         # every return above this line is a cancel, no result or an error.
         from .gui_utils import mark_plan_step_produced
@@ -1515,7 +1520,7 @@ class PlanesTab(wx.Panel):
         if board is None:
             wx.MessageBox("Board is no longer open", "Error",
                           wx.OK | wx.ICON_ERROR)
-            return
+            return False
 
         # Before the empty-result return below: the CLI plane writer moves
         # text and graphics off copper whatever the step drew, so a run that
@@ -1568,7 +1573,7 @@ class PlanesTab(wx.Panel):
                 f"Failed to apply plane operations:\n\n{e}",
                 "Apply error", wx.OK | wx.ICON_ERROR,
             )
-            return
+            return False
 
         if counts.get("stripped"):
             print(f"Removed {counts['stripped']} cleanup-stripped segment(s)/via(s)")

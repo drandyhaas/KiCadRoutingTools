@@ -629,9 +629,10 @@ class _Commit:
 def begin_commit(board, message: str = "KiCadRoutingTools"):
     """Context manager: yields a `_Commit` that aggregates new items.
 
-    On clean exit, pushes everything as a single undo step. On exception,
-    drops the commit so the board state is unchanged. The whole commit is
-    serialised against other IPC calls (see `ipc_lock`).
+    On clean exit, pushes everything as a single undo step. On exception --
+    of the body, or of a push KiCad did not take -- drops the commit so the
+    board state is unchanged. The whole commit is serialised against other
+    IPC calls (see `ipc_lock`).
     """
     with ipc_lock():
         net_map = NetMap(board)
@@ -642,7 +643,14 @@ def begin_commit(board, message: str = "KiCadRoutingTools"):
             commit.drop()
             raise
         else:
-            commit.push(message)
+            try:
+                commit.push(message)
+            except Exception:
+                try:
+                    commit.drop()
+                except Exception:                                # noqa: BLE001
+                    pass        # (KiCad is gone: nothing left to drop it in)
+                raise
 
 
 # --- Track / Via / Shape construction --------------------------------------

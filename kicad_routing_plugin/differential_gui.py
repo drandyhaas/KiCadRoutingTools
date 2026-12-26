@@ -1283,7 +1283,13 @@ class DifferentialTab(wx.Panel):
         results_data = result.get('results_data', {})
 
         # Apply results to the board
-        tracks_added, vias_added, tracks_removed = self._apply_results_to_board(results_data)
+        applied = self._apply_results_to_board(results_data)
+        if applied is None:         # KiCad did not take them (it has been said)
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
+            self.status_text.SetLabel("Not applied to the board")
+            return
+        tracks_added, vias_added, tracks_removed = applied
         # The plan executor's "this step produced its result" (gui_utils);
         # every return above this line is a refusal, a failure or a cancel.
         from .gui_utils import mark_plan_step_produced
@@ -1397,7 +1403,8 @@ class DifferentialTab(wx.Panel):
         pad/stub net swaps (polarity fixes, target swaps) and stub layer
         modifications BEFORE adding the new tracks: the routes were
         created assuming these swaps, so skipping them leaves shorts at
-        swapped pads.
+        swapped pads. Returns (tracks added, vias added, stale copper
+        removed), or None where KiCad did not take them.
         """
         from kicad_ipc_adapter import apply_routing_results, get_board
 
@@ -1405,7 +1412,7 @@ class DifferentialTab(wx.Panel):
         if board is None:
             wx.MessageBox("Board is no longer open", "Error",
                           wx.OK | wx.ICON_ERROR)
-            return 0, 0, 0
+            return None
 
         self._apply_status("Applying diff-pair copper to the board...")
 
@@ -1434,7 +1441,7 @@ class DifferentialTab(wx.Panel):
                 f"Failed to apply differential routing:\n\n{e}",
                 "Apply error", wx.OK | wx.ICON_ERROR,
             )
-            return 0, 0, 0
+            return None
         # What KiCad refused of the new copper (the counts are what it kept),
         # for the completion message.
         from kicad_ipc_adapter import rejection_line

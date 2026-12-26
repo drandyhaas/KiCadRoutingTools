@@ -26,7 +26,11 @@ routing), and only where the case does not need it real:
      goes on, as it did before (the CLI would have routed those nets);
   6. each tab's REAL completion handler (route, route_diff, route_planes,
      fanout; only the apply call stubbed) marks a result on its success
-     ending and on neither its error nor its cancel ending.
+     ending and on neither its error nor its cancel ending;
+  7. (ipc-migration) copper KiCad does not take over IPC -- it is gone, or
+     answers the commit with an error -- is no result either: each tab says
+     so, marks nothing, and the commit is dropped. The same copper, taken,
+     marks one.
 
 Run: python3 tests/gui_parity/test_plan_refused_step_stops.py
 (re-execs into KiCad's bundled python automatically; exits 2 without it --
@@ -215,6 +219,53 @@ def main():
         check("the plan went on to the next step",
               ran == ['optimize_caps'] and fin == [(2, None)],
               f"ran {ran}, finished {fin}")
+
+        print("\n[7] KiCad does not take a step's copper")
+        import kicad_ipc_adapter as adapter
+        from kicad_parser import Segment
+        mark = gui_utils.PLAN_STEP_PRODUCED
+        net = next(i for i, n in sorted(dlg.pcb_data.nets.items()) if n.name)
+
+        def laid(tab, y):
+            """TAB's own ending of a run that drew one track, the apply real"""
+            seg = Segment(start_x=60.0, start_y=y, end_x=61.0, end_y=y, width=0.2, layer='F.Cu', net_id=net)
+            one = {'start': (60.0, y), 'end': (61.0, y), 'width': 0.2, 'layer': 'F.Cu', 'net_id': net}
+            found = {'results': [{'new_segments': [seg], 'new_vias': []}]}
+            tab._cancel_requested = False
+            if tab is dlg:
+                dlg._routing_finished(dlg._apply_results_to_board, found, 1, 0, 0.0, {'fix_drc_settings': False})
+            elif tab is dlg.differential_tab:
+                tab._routing_result = {'successful': 1, 'failed': 0, 'wall_time': 0.0, 'results_data': found}
+                tab._on_routing_complete()
+            elif tab is dlg.planes_tab:
+                tab._new_vias, tab._new_zones, tab._strip_segments, tab._new_segments = [], [], [], [one]
+                tab._operation_result = {'affected_nets': []}
+                tab._on_operation_complete()
+            else:
+                tab._operation_error, tab._operation_result = None, {'tracks': [one], 'vias': [], 'failed': []}
+                tab._on_operation_complete({}, 'bga')
+        push, drop, dropped = adapter._Commit.push, adapter._Commit.drop, []
+
+        def gone(self, message):
+            raise ConnectionError('KiCad has closed the connection')
+        adapter._Commit.drop = lambda self: dropped.append(1) or drop(self)
+        for i, (name, tab) in enumerate((('route', dlg), ('route_diff', dlg.differential_tab),
+                                         ('route_planes', dlg.planes_tab), ('fanout', fanout_tab))):
+            for how, want in ((gone, False), (push, True)):
+                adapter._Commit.push = how
+                setattr(tab, mark, False)
+                del popups[:], dropped[:]
+                before = len(adapter.get_board().get_tracks())
+                laid(tab, 20.0 + 2 * i)
+                there = len(adapter.get_board().get_tracks()) - before
+                got = getattr(tab, mark, False) is True
+                if want:
+                    check(f"{name}: the same copper, taken, is a result", got and there == 1, f"marked {got}, {there} new track(s)")
+                else:
+                    check(f"{name}: it says so, marks no result, and drops the commit",
+                          not got and there == 0 and bool(dropped) and any('Failed to apply' in str(p) for p in popups),
+                          f"marked {got}, {there} new track(s), dropped {len(dropped)}, said {popups}")
+        adapter._Commit.push, adapter._Commit.drop = push, drop
 
         print("\n[6] each tab marks its SUCCESS ending, never its error or "
               "cancel ending")

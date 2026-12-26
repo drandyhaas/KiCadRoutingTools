@@ -4641,10 +4641,11 @@ class RoutingDialog(wx.Dialog):
         no longer be cancelled, and the dialog not yet be closed."""
         self.cancel_btn.Disable()
         try:
-            handler(*args)
-            # The apply handler returned: this step's result is on the board.
-            # The cancel and error handlers produce none (ai_plan stops there).
-            if handler == self._apply_results_to_board:
+            done = handler(*args)
+            # The apply handler returned: this step's result is on the board,
+            # unless it says KiCad did not take it (False). The cancel and
+            # error handlers produce none (ai_plan stops there).
+            if handler == self._apply_results_to_board and done is not False:
                 from .gui_utils import mark_plan_step_produced
                 mark_plan_step_produced(self)
         finally:
@@ -4700,7 +4701,7 @@ class RoutingDialog(wx.Dialog):
         board = get_board()
         if board is None:
             wx.MessageBox("Board is no longer open", "Error", wx.OK | wx.ICON_ERROR)
-            return
+            return False
 
         self._apply_status("Applying copper to the board...")
 
@@ -4741,7 +4742,7 @@ class RoutingDialog(wx.Dialog):
                 f"Failed to apply routing results to KiCad:\n\n{e}",
                 "Apply error", wx.OK | wx.ICON_ERROR,
             )
-            return
+            return False
         tracks_added = counts["tracks"]
         vias_added = counts["vias"]
         debug_lines_added = counts["debug_lines"]
