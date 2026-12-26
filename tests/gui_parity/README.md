@@ -183,6 +183,15 @@ cell while it runs and the step's own rows in its details, later lines read
 on the next poll, nothing left running once the step ends, and NOT RUN with
 the install line where OR-Tools is missing. Seconds; needs no OR-Tools.
 
+Progress and Cancel: `test_progress_and_cancel_gui.py` -- splitflap_driver
+with its ground poured through the REAL Route tab, whole and cancelled at three
+places, read as a user sees it by a 50 ms timer: no long stretch without news
+or with a window that does not answer, a bar that only rises and ends with the
+run, "Cancelling..." from the click to the end, the run ended soon after it, the
+board and the dialog's model of it as they were, the next run's copper that of
+a run alone; and a computing worker's 3000 log lines with the window alive. The
+limits are shares of the whole run's own time. About 90 s.
+
 Bus tab: `test_bus_tab_gui.py` -- the REAL tab on a 12-net synthetic pair of
 ball arrays (`awx/synth_bus.py`): the page after Fanout; the step's python
 probed in a child (KiCad's own reported with why it is not ready, where it is
