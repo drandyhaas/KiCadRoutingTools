@@ -17,7 +17,12 @@ Checks, each through route_planes.py --nets GND --plane-layers B.Cu:
   B. --thermal-pad-min 1.5: U1.33 gets its array (on main: the flag is refused)
   C. --no-thermal-vias: no pad is named (the arrays are off, so no size is
      being applied)
-  D. the plan converter carries the flag as the planes control's param
+  D. --thermal-pad-min 0.5: U1.33 gets its array and the pins U1.36/U1.37 do
+     not (on main: each gets one, the footprint's name being enough)
+  E. is_thermal_pad under the default size, on footprints named for their
+     exposed pad: every pane or other-side copy of the exposed pad's number,
+     both pads of a -2EP, no pin; at the default size the name is enough
+  F. the plan converter carries the flag as the planes control's param
 
     python3 tests/test_1975_thermal_pad_min.py
 """
@@ -31,6 +36,7 @@ TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, TESTS_DIR)
 sys.path.insert(0, os.path.join(TESTS_DIR, 'stress'))
+sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
 from run_utils import check as run_check, evidence, tool    # noqa: E402
 
@@ -45,6 +51,21 @@ def check(name, cond, detail=''):
     print(('  PASS ' if cond else '  FAIL ') + name + (f'  {detail}' if detail else ''))
 
 
+def arrays(text):
+    return {ref: int(n) for ref, n in re.findall(
+        r'Pad (\S+)\.\.\. thermal via array: (\d+) via', text)}
+
+
+def selected(name, pads, min_mm):
+    """The pads (number, size_x, size_y) is_thermal_pad picks, as indices."""
+    from types import SimpleNamespace as NS
+    from route_planes import is_thermal_pad
+    objs = [NS(pad_number=n, size_x=w, size_y=h, drill=0, pad_type='smd',
+               component_ref='U1') for n, w, h in pads]
+    pcb = NS(footprints={'U1': NS(footprint_name=name, pads=objs)})
+    return [i for i, p in enumerate(objs) if is_thermal_pad(p, pcb, min_mm)]
+
+
 def planes(work, tag, *extra):
     src = os.path.join(work, 'in.kicad_pcb')
     out = os.path.join(work, f'{tag}.kicad_pcb')
@@ -55,6 +76,7 @@ def planes(work, tag, *extra):
     text = r.stdout + r.stderr
     named = NAMED.findall(text)
     m = re.search(r'Pad U1\.33\.\.\. thermal via array: (\d+) via', text)
+    planes.arrays = arrays(text)
     return named, int(m.group(1)) if m else 0
 
 
@@ -79,7 +101,24 @@ def main():
         check('no pad is named and no array laid', named == [] and arr == 0,
               f'named {named}, {arr} vias')
 
-        print('D. plan converter')
+        print('D. --thermal-pad-min 0.5')
+        named, arr = planes(work, 'min05', '--thermal-pad-min', '0.5')
+        check('U1.33 gets a thermal via array', arr > 0, f'{arr} vias')
+        check('...and no other pad does', set(planes.arrays) == {'U1.33'},
+              f'arrays {planes.arrays}')
+
+        print('E. which pads the footprint name covers')
+        pin = ('1', 0.5, 0.8)
+        got = selected('QFN-28-1EP_5x5mm', [pin] + [('29', 1.6, 1.6)] * 4, 0.5)
+        check('every pane of the exposed pad, no pin', got == [1, 2, 3, 4], f'{got}')
+        got = selected('DFN-6-1EP_2x2mm', [pin, ('7', 1.0, 1.6), ('7', 0.9, 1.4)], 0.5)
+        check('a smaller other-side copy too', got == [1, 2], f'{got}')
+        got = selected('QFN-32-2EP_5x5mm', [pin, ('33', 1.8, 1.8), ('34', 1.0, 1.5)], 0.5)
+        check('both exposed pads of a -2EP', got == [1, 2], f'{got}')
+        got = selected('TO-263-5_TabPin3', [('1', 2.2, 4.0), ('3', 10.8, 9.4)], None)
+        check('the default size is unchanged', got == [0, 1], f'{got}')
+
+        print('F. plan converter')
         import manifest_to_plan as m2p
         step = m2p.parse_command(['python3', 'py_router/route_planes.py', 'a.kicad_pcb',
                                   '--output', 'b.kicad_pcb', '--nets', 'GND',

@@ -130,8 +130,8 @@ def _run(gap, policy, two_polygons=False, dru=None):
         gnd = next(n for n, net in pcb.nets.items() if net.name == '/GND')
         return (sorted({round(s.width, 3) for s in pcb.segments
                         if s.net_id == gnd and s.layer == 'F.Cu'
-                        and min(s.start_x, s.end_x) < FENCE_X
-                        < max(s.start_x, s.end_x)}),
+                        and min(s.start_x, s.end_x) <= FENCE_X
+                        <= max(s.start_x, s.end_x)}),
                 json.loads(line[-1][len('ORACLE_WIDTH_MAP: '):]))
 
 

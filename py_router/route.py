@@ -2840,7 +2840,8 @@ def _late_area_edge_split1843(pcb_data, output_file, return_results,
         return 0
 
 
-def _unfinished_net_ids(routed_results, single_ended_nets, terminal_restores=None):
+def _unfinished_net_ids(routed_results, single_ended_nets, terminal_restores=None,
+                        pcb_data=None):
     """Nets that still carry unfinished pads when the cleanup pipeline runs
     (#473): they keep ALL their copper through its subtractive passes, because
     their spurs are the landing sites the next chain step or rescue welds to.
@@ -2853,13 +2854,46 @@ def _unfinished_net_ids(routed_results, single_ended_nets, terminal_restores=Non
         is only 'full_open' or an escape 'stub'. Their restored escape is the
         landing site; the dead-end sweep read it as a spur and took it, and
         the ball shipped bare.
+
+    A 'stub' entry is written when the victim's re-route FAILED and only its
+    escape came back; nothing removes it when a later pass re-routes the net
+    (measured: two nets stub-restored, then routed, then kept out of every
+    cleanup pass, so their grid staircases shipped unsmoothed).
+    With `pcb_data`, a 'stub' net no longer counts once it has a result with
+    no failed pads AND its own track/via/pad copper joins every pad (no pour
+    credit: a pour-only join stays protected). A routed-but-open result
+    (open_single) fails the copper test and stays protected.
     """
     out = {nid for nid, _r in routed_results.items()
            if _r.get('failed_pads_info') or _r.get('partial_restore_134')}
     out |= {nid for _nm, nid in single_ended_nets if nid not in routed_results}
-    out |= {nid for nid, how in (terminal_restores or {}).items()
-            if how in ('full_open', 'stub')}
+    for nid, how in (terminal_restores or {}).items():
+        if how == 'full_open':
+            out.add(nid)
+        elif how == 'stub' and not _stub_net_finished(nid, routed_results, pcb_data):
+            out.add(nid)
     return out
+
+
+def _stub_net_finished(net_id, routed_results, pcb_data):
+    """A 'stub' terminal-restore net that a later pass routed to completion."""
+    if pcb_data is None:
+        return False
+    _r = routed_results.get(net_id)
+    if not _r or _r.get('failed_pads_info') or _r.get('partial_restore_134'):
+        return False
+    pads = pcb_data.pads_by_net.get(net_id, [])
+    if len(pads) < 2:
+        return False
+    try:
+        from check_connected import check_net_connectivity
+        res = check_net_connectivity(
+            net_id, [s for s in pcb_data.segments if s.net_id == net_id],
+            [v for v in pcb_data.vias if v.net_id == net_id], pads, [],
+            pcb_data=pcb_data)
+    except Exception:                                           # noqa: BLE001
+        return False
+    return bool(res.get('connected'))
 
 
 def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
@@ -6645,7 +6679,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # failed nets across chains.
     _protect_unfinished = _unfinished_net_ids(
         routed_results, single_ended_nets,
-        getattr(state, 'terminal_restores', None))
+        getattr(state, 'terminal_restores', None), pcb_data=pcb_data)
     # #1759: the cleanup's graze passes change copper LENGTH, and a group a
     # skew rule grades (a pair an earlier route_diff step matched and
     # recorded, a .kicad_dru skew rule) gets no re-match here -- so measure
