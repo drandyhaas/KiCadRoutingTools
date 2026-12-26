@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 
+from freed_memory import trim
 from routing_exceptions import RoutingCancelled
 
 
@@ -252,7 +253,9 @@ def upto(progress_callback, frac, n_loops=None, within=False):
 def tick(current=None, total=None):
     """A loop at work deep inside an engine's run: the run is asked whether it is cancelled, and the window shows it
     going on -- CURRENT of TOTAL beside what the engine said last, or the bar a hair further. Ten times a second at
-    most, and nothing at all outside a run a front-end started, so a loop may say it every turn."""
+    most, and nothing at all outside a run a front-end started, so a loop may say it every turn. (In or out of one, what
+    the loop has freed goes back to the system where the process has come to hold a good deal of it: freed_memory)"""
+    trim()
     run = getattr(_NOW, 'run', None)
     if run is not None:
         run.tick(current, total)
@@ -283,12 +286,15 @@ def ticking(items):
     something else in since, says only that it goes on."""
     run = getattr(_NOW, 'run', None)
     if run is None:
-        yield from items
+        for item in items:
+            trim()
+            yield item
         return
     said, total, depth = run.said, len(items), run.depth
     run.depth = depth + 1
     try:
         for i, item in enumerate(items):
+            trim()
             if depth > 1 or run.said != said:
                 run.tick(None, None)
             else:

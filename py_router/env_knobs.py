@@ -530,6 +530,10 @@ def refresh() -> None:
     # which no other net's route decides. The report's `boxed` is the whole plan's; its other keys are empty (no
     # supply pad's via is asked).
     g['PLAN_BOXED_ONLY'] = _opt_in('KICAD_PLAN_BOXED_ONLY')
+    # A RUN THAT COUNTS ONLY WHOLE (the bus step's first try of the nets its lanes walled in, thrown away if one stays
+    # open): where the plan finds a net with no way, at the smallest via too, the run ends before it routes anything, no
+    # board written, and this file names such nets.
+    g['PLAN_WHOLE'] = _s('KICAD_PLAN_WHOLE')
     # ...and =0, THE NETS ALONE, without the supply pads' vias that are planned with them (plan_together.plan_run,
     # `taps`).
     g['PLAN_TAPS'] = _s('KICAD_PLAN_TAPS', '1') != '0'

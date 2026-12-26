@@ -22,7 +22,9 @@ route_planes --stitch-vias pours /VCC on F.Cu and B.Cu and stitches it.
    is testing the rule, not a board where no site came near the pairs.
 3. Every site the control has and the brief run does not was within GAP of
    the other side's copper (tracks, vias or pads, measured here
-   independently), so the rule dropped only sites inside a band.
+   independently), or stands a nudge aside there: a site moved out of a band
+   moves the one next to it where the two would stand too near. So the rule
+   took away only sites inside a band.
 4. A malformed brief rule is refused (exit 2) before the board is parsed.
 
     python3 tests/test_2066_stitch_keep_away.py [--workdir DIR]
@@ -47,6 +49,7 @@ AGG = '/VCC'
 VICTIMS = ('/CLK+', '/CLK-', '/DATA+', '/DATA-')
 GAP = 0.7
 FREE = 1.5      # (keep_away_free: the band is open that near the net's own pads)
+NUDGE = 0.25    # (a site is tried up to a quarter of the pitch, 1 mm here, aside)
 RULE = f"{AGG}:{','.join(VICTIMS)}:{GAP:g}"
 TOL = 1e-6
 
@@ -207,12 +210,14 @@ def main():
     kept = {(round(v.x, 3), round(v.y, 3)) for v in new}
     dropped = [v for v in nb_new if (round(v.x, 3), round(v.y, 3)) not in kept]
     assert dropped, "the brief changed no site"
-    outside = [(round(v.x, 2), round(v.y, 2), round(s, 3)) for v in dropped
+    moved = [v for v in dropped if any(math.hypot(v.x - n.x, v.y - n.y) <= NUDGE + TOL for n in new)]
+    assert len(moved) < len(dropped), "the brief gave no site up: check 3 has nothing to judge"
+    outside = [(round(v.x, 2), round(v.y, 2), round(s, 3)) for v in dropped if v not in moved
                for s in [_copper_spacing(nb_pcb, nb_vic, v)] if s >= GAP - TOL]
     assert not outside, (f"the brief run dropped control sites that were "
                          f"outside every band: {outside}")
-    print(f"PASS 3: the {len(dropped)} control site(s) the brief run does not "
-          f"have were all inside a band")
+    print(f"PASS 3: of the {len(dropped)} control site(s) the brief run does not have {len(moved)} "
+          f"stand a nudge aside, the others were all inside a band")
 
     # 4. A malformed rule in the brief is a usage error, as route.py makes it.
     bad = os.path.join(d, 'bad')

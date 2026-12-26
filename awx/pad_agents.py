@@ -30,6 +30,9 @@ import route_layers
 from board_rules import pad_ask
 
 
+NOBODY = frozenset()
+
+
 def _off(c, a, Q):
     """[c, q]: how far the points c stand from the segments a-q (`a` one point, or one a segment)"""
     d = Q - a
@@ -282,6 +285,9 @@ def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
         for b, ss in bs:
             for s in ss:
                 of[net][s].add(b)
+    # (whose place one is stands once for all the pads and places it is said of: a tuple each they were a hundred megabytes of a large board, nearly all of them alike)
+    alike = {}
+    of = {net: {s: alike.setdefault(bs, bs) for s, its in at.items() for bs in (frozenset(its),)} for net, at in of.items()}
     for v in pcb.vias:
         barrels[v.net_id].append((v.x, v.y))
     copper, out, stands = _Copper(pcb, rules, (x0, y0, x1, y1)), [], {}
@@ -289,12 +295,12 @@ def pad_agents(pcb, R, rules, lanes, valid, balls, step_mm, via):
     for key, p, layer in mine:
         at, net = (p.global_x, p.global_y), p.net_id
         if net not in stands:
-            stands[net] = [(i, j) for i in range(R.ni) for j in range(R.nj) if valid((i, j), net)]
-        xy = [R.xy(s) for s in stands[net]]
-        places = []
+            its = [(i, j) for i in range(R.ni) for j in range(R.nj) if valid((i, j), net)]
+            stands[net] = its, [R.xy(s) for s in its]
+        (its, xy), places = stands[net], []
         for k, turn, more in each_way(copper, at, xy, net, layer):
-            s = stands[net][k]
-            bs = frozenset(of[net][s]) if net in of and s in of[net] else frozenset()
+            s = its[k]
+            bs = of[net].get(s, NOBODY) if net in of else NOBODY
             places.append((round(step_mm * (gap(p, xy[k]) + more) + (0.0 if bs else via), 6), s, xy[k], bs, turn))
         places.sort(key=lambda c: (c[0], c[1]))
         near = [(k2, o) for k2, o, l2 in mine if k2 != key and o.net_id == net and l2 == layer]

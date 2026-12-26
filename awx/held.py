@@ -1,9 +1,15 @@
 """held.py -- ANSWERS KEPT AS LONG AS THERE IS ROOM FOR THEM: a table of what a search asks again and again, bounded in bytes. Without a bound
 such a table grows as long as the search runs, and its size is the search's length, not the board's. The one asked longest ago goes first; asked
-again it is found again and says the same."""
+again it is found again and says the same. Beside them, tables that stand once for several processes (fixed), and what a process holds and frees (freed_memory)."""
 import collections
+import os
+import sys
 
 import numpy as np
+
+# (last on the path: nothing that was found before is found elsewhere now)
+sys.path.append(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router')))
+from freed_memory import give_back, holds, left, side_by_side, trim  # noqa: E402, F401
 
 
 def bytes_of(got):
@@ -45,3 +51,10 @@ class Held:
             if self.gone is not None:
                 self.gone(old, it)
         return got
+
+
+def fixed(*tables):
+    """the arrays `tables` as they stand from here on, for whoever asks, in this process and in its copies: nobody writes to them -- one who does has an error, and nobody other numbers"""
+    for t in tables:
+        t.flags.writeable = False
+    return tables

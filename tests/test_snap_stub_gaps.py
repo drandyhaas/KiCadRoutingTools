@@ -123,6 +123,23 @@ def run():
     check("7 custom pad bbox not trusted when anchor exists",
           snap_stub_gaps(r7, pcb7, {5}, Cfg()) == 0)
 
+    # 8. The gap lies at 8 degrees and is wider than the routing grid: closed by
+    #    an elbow of two pieces at 0/45/90, whichever of the two is clear; within
+    #    the grid one piece does.
+    def odd(way, others=()):
+        end = _seg(5, 2, 5, 0, w=0.5)
+        o = _seg(5 + way[0], way[1], 5 + way[0] + 3, way[1] - 3, w=0.5)
+        r = []
+        n = snap_stub_gaps(r, _pcb([end, o, *others]), {5}, Cfg())
+        return n, [(round(s.start_x, 3), round(s.start_y, 3), round(s.end_x, 3), round(s.end_y, 3)) for q in r for s in q['new_segments']]
+    n8, got = odd((0.1, -0.7))
+    check("8 an elbow, on 45 degree lines", n8 == 1 and got == [(5, 0, 5.1, -0.1), (5.1, -0.1, 5.1, -0.7)])
+    side = _seg(5.42, -0.2, 5.42, -0.3, net=9)  # another net beside the first elbow, clear of the second
+    n8, got = odd((0.1, -0.7), [side])
+    check("8 the other elbow where the first is not clear", n8 == 1 and got == [(5, 0, 5, -0.6), (5, -0.6, 5.1, -0.7)])
+    check("8 none where neither is", odd((0.1, -0.7), [side, _seg(4.65, -0.3, 4.65, -0.4, net=9)])[0] == 0)
+    check("8 one piece within the routing grid", odd((0.02, -0.09))[1] == [(5, 0, 5.02, -0.09)])
+
     print("=" * 60)
     if fails:
         for f in fails:

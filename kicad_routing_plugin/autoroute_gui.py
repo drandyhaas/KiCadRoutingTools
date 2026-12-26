@@ -96,8 +96,23 @@ WORKDIR_PREFIX = 'krt_autoroute_'
 KEEP_RUNS = 5
 
 
+def _written_lately(folder, within=3600):
+    """whether a file in FOLDER, at any depth, was written in the last hour: a
+    run of another KiCad may be at work in it"""
+    since = time.time() - within
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            try:
+                if os.lstat(os.path.join(root, name)).st_mtime > since:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def _prune_workdirs(keep, prefix=WORKDIR_PREFIX):
-    """The newest KEEP temp work folders named PREFIX* kept, the rest removed."""
+    """The newest KEEP temp work folders named PREFIX* kept, and any that is
+    still being written to; the rest removed."""
     try:
         root = tempfile.gettempdir()
         dirs = [os.path.join(root, d) for d in os.listdir(root)
@@ -105,7 +120,8 @@ def _prune_workdirs(keep, prefix=WORKDIR_PREFIX):
         dirs = [d for d in dirs if os.path.isdir(d)]
         dirs.sort(key=lambda d: os.path.getmtime(d), reverse=True)
         for d in dirs[keep:]:
-            shutil.rmtree(d, ignore_errors=True)
+            if not _written_lately(d):
+                shutil.rmtree(d, ignore_errors=True)
     except OSError:
         pass
 

@@ -132,7 +132,7 @@ poured net that needs a via. These are left to the ordinary search:
 | Left to the search | Why |
 |---|---|
 | A net with a clearance of its own above the run's, from its net class or a rule | The plan keeps one distance between all its routes. `--clearance-ceiling` caps the classes and so brings their nets back in |
-| A net held to a width along its whole length: an impedance, a `.kicad_dru` minimum above the run's track, a power net under `--no-power-tap-neckdown` | The plan finds its ways at the run's track width |
+| A net held to a width above the run's track along its whole length: an impedance, a `.kicad_dru` minimum, a power net under `--no-power-tap-neckdown`, any wider net under `--escalation off` | The plan finds its ways at the run's track width |
 | A net a `.kicad_dru` rule gives a larger via, or keeps off a layer | The plan has the run's via and the run's layers for all |
 | A net under a [keep-away](configuration.md#proximity-penalty-options) rule | Its price depends on whose copper is near. `--keep-away "/CLK:*:0.5"` has every net on one side and leaves the plan none: name the nets that matter |
 | The smaller of two groups of nets that a rule keeps farther apart than the run's clearance | The larger group stays in the plan |

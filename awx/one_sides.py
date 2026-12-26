@@ -22,6 +22,7 @@ import route_layers
 import rules
 import whole_ctx
 import whole_passages
+from held import fixed
 
 
 def read_array(R, layers):
@@ -230,8 +231,10 @@ def to_pour(S, net):
         if len(on) < ok.sum():
             xy = np.array([S.xy(c) for c in range(S.n)])
             # (off the lattice altogether: as far as its nearest outline is)
-            far = np.array(S.outline(net) if not len(on) else xy[on])
-            left = FL.STEP_MM * np.min([np.hypot(xy[:, 0] - a, xy[:, 1] - b) for a, b in far], axis=0) if len(far) else left
+            far, near = np.array(S.outline(net) if not len(on) else xy[on]), np.full(S.n, np.inf)
+            for a, b in far:            # (one after another: from each of thousands of places to every point at once was a gigabyte)
+                np.minimum(near, np.hypot(xy[:, 0] - a, xy[:, 1] - b), out=near)
+            left = FL.STEP_MM * near if len(far) else left
             left[on] = 0.0
         S.pour[net] = left
     return S.pour[net]
@@ -379,9 +382,9 @@ def pads_of(x, S, bars, lines):
     """THE PADS OF OTHER PARTS in the sides' areas (`S` {ref: Side}) whose net is no lane's, as parties (OS.Pad), each with its ways at every
     side it stands in (pad_agents) -- and, where their net has no pour, or one that a via here may stand beside, of each of its pieces the way on (OS.On). [party], those the board as it stands
     leaves no way at all told: they are the later steps'"""
-    lanes, got, ways = set(x.nid.values()), {}, collections.defaultdict(list)
+    lanes, got, ways, parties = set(x.nid.values()), {}, collections.defaultdict(list), {}         # (`parties` {whose place one is: them in order}: said once)
     for R in x.Rs:
-        s, nj, by, may = S[R.ref], S[R.ref].nj, collections.defaultdict(list), {}
+        s, nj, by, may, point = S[R.ref], S[R.ref].nj, collections.defaultdict(list), {}, list(range(S[R.ref].n))         # (`point`: each one's number there once, not once a way)
         for a in s.agents:
             if isinstance(a, OS.Agent) and a.net and a.goal is None:
                 n = np.flatnonzero(a.walk if a.walk is not None else 0) if s.joins else [v for _x, _t, v, _n in a.choices if v is not None]
@@ -399,7 +402,9 @@ def pads_of(x, S, bars, lines):
             got.setdefault(a.key, a)
             # (the price of the track alone: whether a via more is one is the search's to say)
             w = ways[a.key]
-            w += [(p - (0.0 if bs else FL.VIA) + left(q, a.net), s, q[0] * nj + q[1], None, xy, tuple(sorted(bs, key=str)), v) for p, q, xy, bs, v in a.places]
+            for bs in {t[3] for t in a.places} - parties.keys():
+                parties[bs] = tuple(sorted(bs, key=str))
+            w += [(p - (0.0 if bs else FL.VIA) + left(q, a.net), s, point[q[0] * nj + q[1]], None, xy, parties[bs], v) for p, q, xy, bs, v in a.places]
             w += [t for t in [(p, None, None, ('pad', k2), None, (), v) for p, k2, v in a.ties] + [(p, None, None, None, xy, (), v) for p, xy, v in a.barrels] if t not in w]
     cast = [(S[R.ref], bars) + tuple(np.asarray(v) for v in lines[R.ref]) for R in x.Rs]
     # (a pad with no way, or tied to such alone, is no party)
@@ -848,8 +853,12 @@ def ways_on(x, B):
                 for (lab, ls), (x0, y0, x1, y1) in sorted(whole_passages.island_boxes(ctx, refs, x.layers, clr).items(), key=lambda t: (t[0][0], sorted(t[0][1])))
                 if not (a[0] < x0 and x1 < a[2] and a[1] < y0 and y1 < a[3])]          # (one beneath the source is in no lane's way)
         stands = round_room.Beside(x.pcb, x.layers, trk, clr, grid, pitch, edge=board_rules.edge_clear(x.pcb), skip=set(refs), nets=set(x.nid.values()), closed=shut)
-        x.lane_ways = lane_ways.Ways(stands, {R.ref: FL.box_of(R) for R in Rs}, body, {R.ref: (R.pad_layer,) for R in Rs}, shut=(x.A.ref,),
-                                     lanes=getattr(x, 'wide', None) or wide(x))
+        # (THE BUSES OF ONE GROUP READ ONE BOARD, the same parts on it and the same things between them: what they read alike is there once for them all)
+        boxes, own, lanes, alike = {R.ref: FL.box_of(R) for R in Rs}, {R.ref: (R.pad_layer,) for R in Rs}, getattr(x, 'wide', None) or wide(x), getattr(x, 'alike', {})
+        key = stands.key(), stands.kind.tobytes(), repr((x.layers, boxes, body, own, x.A.ref, lanes))
+        if key not in alike:
+            alike[key] = lane_ways.Ways(stands, boxes, body, own, shut=(x.A.ref,), lanes=lanes)
+        x.lane_ways = alike[key]
     if B.ref not in x.way_to:
         qa, qb = rim(x.A), rim(B)
         W = x.lane_ways.between(x.A.ref, [x.A.xy(q) for q in qa], B.ref, [B.xy(q) for q in qb], x.near_by)
@@ -869,8 +878,7 @@ def priced(x, W):
     for L in x.layers:
         mm = W.length(L)
         flat, per = x.plane[L]
-        on[L] = FL.VIA * (whole_ctx.REGION_W * W.passes(L) + flat + per * np.where(mm < lane_ways.NONE, mm, 0.0))
-        run[L] = np.where(mm < lane_ways.NONE, FL.STEP_MM * mm, OS.SHUT)
+        on[L], run[L] = fixed(FL.VIA * (whole_ctx.REGION_W * W.passes(L) + flat + per * np.where(mm < lane_ways.NONE, mm, 0.0)), np.where(mm < lane_ways.NONE, FL.STEP_MM * mm, OS.SHUT))
     return run, on
 
 
@@ -890,7 +898,7 @@ class Passing:
     def __init__(self, W, sides, cols=None):
         # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's)
         self.cols = cols
-        self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], {}
+        self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], getattr(W.W, 'named', {})
         self._cast, self._at, self._hits = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST), {}
 
     def casts(self, L, p, q):
@@ -903,12 +911,23 @@ class Passing:
     def crosses(self, L, p, q, round_):
         """{(layer, passage): how many lanes wide it is} on that way"""
         def ask():
-            if L not in self._named:
-                # (every passage of the layer under its one name: named again at every way that goes through it they were a hundred megabytes)
-                seg, _f, _t, wide = self.W.W.passages(self.W.W.like[L])
-                self._named[L] = [((L, tuple(s_) if self.many else g), w_) for g, (s_, w_) in enumerate(zip(np.round(seg, 2).tolist(), wide.tolist()))]
-            return dict(self._named[L][g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
+            names = self.names(L)
+            return dict(names[g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
         return self._at((L, p, q, round_), ask)
+
+    def read(self, crossed):
+        """all that is read once for good, read now: the ways on every layer, straight and round, the passages -- and, where ways are asked which of them something crosses (`crossed`), their trees"""
+        for L in self.W.W.like:
+            self.names(L)
+            for round_ in (False, True):
+                (self.W._tree if crossed else self.W._ways)(L, round_)
+
+    def names(self, L):
+        """[passage]: (its one name, how many lanes wide it is) of every passage of layer L. (Named again at every way that goes through it they were a hundred megabytes)"""
+        if (L, self.many) not in self._named:
+            seg, _f, _t, wide = self.W.W.passages(self.W.W.like[L])
+            self._named[L, self.many] = [((L, tuple(s_) if self.many else g), w_) for g, (s_, w_) in enumerate(zip(np.round(seg, 2).tolist(), wide.tolist()))]
+        return self._named[L, self.many]
 
     def way(self, L, p, q, round_=False):
         """[n, 2] its turns, both ends with them"""
@@ -1096,8 +1115,9 @@ def as_one(xs):
     x.nid, x.mate, x.dst_of, x.pads = ({k: v for x_ in xs for k, v in getattr(x_, a).items()} for a in ('nid', 'mate', 'dst_of', 'pads'))
     # (what stands ahead of an end of the source: the worst any of the buses reads there, each blind to its own parts alone)
     at = {B.ref: [x_] for x_ in xs for B in x_.Bs}
+    alike = getattr(xs[0], 'alike', {})
     for x_ in xs:
-        x_.every, x_.wide = x.Rs, sum(map(wide, xs))
+        x_.every, x_.wide, x_.alike = x.Rs, sum(map(wide, xs)), alike
     x.front_at = (lambda R, L, p: max(x_.front_at(R, L, p) for x_ in at.get(R.ref, xs))) if xs[0].front_at else None
     return x
 
@@ -1322,7 +1342,7 @@ def search_group(xs, told=None, forks=None, brief=False):
         # (an end round a side, behind a part open there, too: counted round, the lanes' route would draw it straight under)
         below = {L: np.array([r is not None for r in v]) for L, v in front_of.items()}
         run, beside, W, _at = ways_on(x, B)
-        run = {L: np.where(below[L][None], OS.SHUT, run[L]) for L in sb.lay}
+        run = {L: fixed(np.where(below[L][None], OS.SHUT, run[L]))[0] for L in sb.lay}
         ob = {L: np.array([p[0] for p in ps]) for L, ps in part.items()}
         for L, ps in part.items():
             WR.ends(B, L, ps)
@@ -1457,7 +1477,17 @@ def search_group(xs, told=None, forks=None, brief=False):
         by = {L.key: L for L in lanes}
         lanes = [as_pair(own[L.key], L, by[two[L.key]], kin.get(L.key)) if L.key in two else L for L in lanes if L.key not in two.values()]
         of.update((m, l) for l, m in two.items())
+
+    def begun(order, known=None):
+        """the search on all that is read, the lanes taken in `order`; `known`: Search's"""
+        search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads, known=known)
+        for x_ in xs:
+            way_round(x_).begin(search[0])
+        return search[0]
+    known, boths = None, None
     if forks is not None:
+        first = begun(list(x.legs))
+        boths, known = leaving(x, S, first), asked_alike(first)
         print(f'  ONE SEARCH: the board read once for every start, in {time.time() - t0:.1f} s', flush=True)
         start = forks.go()
         if start is None:
@@ -1477,12 +1507,9 @@ def search_group(xs, told=None, forks=None, brief=False):
     order += list(x.src_of)
     print(f'  ONE SEARCH: {len(lanes)} lanes ({len(two)} of them pairs), other parties ' + ', '.join(f'{r} {len(s.agents)}' for r, s in S.items())
           + f', pads of other parts {sum(isinstance(a, OS.Pad) for a in pads)}, {sum(isinstance(a, OS.On) for a in pads)} with a way on to find; read in {time.time() - t0:.1f} s', flush=True)
-    search[0] = OS.Search(list(S.values()), lanes, {l: kin.get(l) or gaps[x.dst_of[l].ref] for l in x.legs}, order, via=FL.VIA, pads=pads)
-    search[0].tell = bus_events.search_progress('ends', f'order {x.start + 1}')
+    begun(order, known).tell = bus_events.search_progress('ends', f'order {x.start + 1}')
     search[0].tell('looking for places', len(order), len(order))
-    search[0].set_leaving(leaving(x, S, search[0]))
-    for x_ in xs:
-        way_round(x_).search = search[0]
+    search[0].set_leaving(leaving(x, S, search[0]) if boths is None else boths)
     ok = x.A.settled = search[0].run(told, len(search[0].lanes) if brief else None)
     if brief and not ok:
         return
@@ -1534,6 +1561,25 @@ def search_group(xs, told=None, forks=None, brief=False):
     return ok
 
 
+def asked_alike(search):
+    """WHAT EVERY START ASKS, WHATEVER ORDER IT TAKES THE LANES IN, asked once, before this process is copied for them (lattice_group.Forks): the ways between the parts, straight on
+    and round what stands between, the trees they are made of, the passages they lead through; and what each lane would pay with nobody there (given back: Search's `known`). Every start
+    worked all of it out for itself: on a large board a minute of each, and its tables stood four times in the memory. Read here they stand once, and nobody writes to them"""
+    gaps = {id(g): g for g in search.gap_of.values()}.values()
+    bus_events.doing('what every order of the lanes asks alike')
+    for g in gaps:
+        for p in (t.passing for t in (g, *g.thru)):
+            if p is not None and isinstance(p.W, lane_ways.Between):
+                p.read(search.several)
+        g.shut = bool(g.ground)             # (as a search begins: Search.shut_ways)
+    for W in {id(t.passing.W.W): t.passing.W.W for g in gaps for t in (g, *g.thru) if t.passing is not None and isinstance(t.passing.W, lane_ways.Between)}.values():
+        W.settled()
+    no_way = {k for k in bus_events.ticking(list(search.lanes)) if search.alone(k) >= OS.NONE}
+    for g in gaps:
+        g.shut = False
+    return search._bare, no_way
+
+
 class Window:
     """WHERE A LANE BETWEEN THE SOURCE AND PART B OF A BUS MAY CHANGE LAYER, as the lanes' route will read it (change_places): off
     an end with a via a face zone, off a flat one from the first place a via of its net stands on the way out. Asked for every
@@ -1571,7 +1617,7 @@ class Window:
         """[a, b]: has a lane of `net` a place for a change at all, its ends flat or not"""
         if (net, flat) not in self._free:
             r = self.rooms(net)
-            self._free[(net, flat)] = self.matrices()[0].has(*(r_ if f else None for r_, f in zip(r, flat)))
+            self._free[(net, flat)], = fixed(self.matrices()[0].has(*(r_ if f else None for r_, f in zip(r, flat))))
         return self._free[(net, flat)]
 
     def change(self, net, e, via):
@@ -1701,6 +1747,10 @@ class WayRound:
         self.rank = {k: np.argsort(v) for k, v in self.way.items()}
         self.row = {L: i for i, L in enumerate(x.layers)}
         self.at, self.search, self._got = {}, None, (None, None)
+
+    def begin(self, search):
+        """asked by `search` from here on: nothing of another's is kept"""
+        self.search, self._got = search, (None, None)
 
     def ends(self, B, L, parts):
         """part B's edge points on layer L, by part_place: which side each lies round (0: the front), and how far on that way"""

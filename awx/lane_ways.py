@@ -20,6 +20,7 @@ import shutil
 import numpy as np
 
 import bus_events
+from held import fixed, trim
 
 NONE = 1e8          # (longer: no way)
 FAR = 0.3           # (a thing farther off than this is not looked for at a point: Beside.spare)
@@ -98,12 +99,13 @@ class Ways:
         def rows(i):
             q = np.stack(np.meshgrid(gx[16 * i:16 * i + 16], gy, indexing='ij'), -1)
             return np.minimum(beside.spare(q.reshape(-1, 2))[0], FAR).reshape(*q.shape[:2], -1).astype(np.float32)
-        self.F = np.concatenate(pieces(b'field' + self.key, (len(gx) + 15) // 16, rows))
+        self.F, = fixed(np.concatenate(pieces(b'field' + self.key, (len(gx) + 15) // 16, rows)))
         # (the layers nothing tells apart are read once: the inner ones, as a rule)
         self.like = {}
         for i, L in enumerate(self.layers):
             self.like[L] = next((k for k in self.like.values() if np.array_equal(self.F[..., k], self.F[..., i])), i)
         self._nodes, self._seen, self._passages, self._boxed, self._flat = {}, {}, {}, {}, {}
+        self.named = {}             # (one_sides.Passing's names for the passages, the same for every bus)
 
     # ---- what a way may turn at
     def nodes(self, k):
@@ -134,7 +136,7 @@ class Ways:
             _u, i = np.unique(np.round(p / 0.02).astype(int), axis=0, return_index=True)
             p = p[np.sort(i)]
             self._nodes[k] = p[self.at(p, k) >= -SLACK]
-            self._nodes[k] = self._nodes[k][self.beside.spare(self._nodes[k])[0][:, k] >= 0] if len(self._nodes[k]) else self._nodes[k]
+            self._nodes[k], = fixed(self._nodes[k][self.beside.spare(self._nodes[k])[0][:, k] >= 0] if len(self._nodes[k]) else self._nodes[k])
         return self._nodes[k]
 
     @staticmethod
@@ -156,16 +158,15 @@ class Ways:
 
     def clear(self, U, V, k, ask):
         """[u, v]: the straight between them keeps a lane's bar off everything on layer k -- of those that `ask` [u, v] says, no other"""
-        ok = np.zeros((len(U), len(V)), bool)
-        i, j = np.nonzero(ask)
-        if not len(i):
-            return ok
-        key = b' %d' % k + self.key + U.tobytes() + b'to' + V.tobytes() + np.packbits(ask).tobytes()
-        good = np.ones(len(i), bool)
-        for first in range(0, len(i), self.LINES * self.ONCE):
-            # (so many lines at a time: every point of every line that has to be looked at more closely is a gigabyte on a large board)
-            here, at = key + b' %d' % first, range(first, min(len(i), first + self.LINES * self.ONCE), self.LINES)
-            got = np.concatenate([p + (c, 0, 0) for c, p in zip(at, pieces(b'lines' + here, len(at), lambda n, at=at: self.march(
+        ok, before = np.zeros((len(U), len(V)), bool), np.append(0, np.cumsum(np.count_nonzero(ask, 1)))
+        key, some = b' %d' % k + hashlib.md5(self.key + U.tobytes() + b'to' + V.tobytes() + np.packbits(ask).tobytes()).digest(), self.LINES * self.ONCE
+        for first in range(0, int(before[-1]), some):
+            # (so many lines at a time, and of no more of them who they are: every point of every line that has to be looked at more closely is a gigabyte on a large board)
+            a, b = int(np.searchsorted(before, first, 'right')) - 1, int(np.searchsorted(before, first + some))
+            i, j = (v[first - before[a]:first - before[a] + some] for v in np.nonzero(ask[a:b]))
+            i, good = i + a, np.ones(len(i), bool)
+            here, at = key + b' %d' % first, range(0, len(i), self.LINES)
+            got = np.concatenate([p + (c, 0, 0) for c, p in zip(at, pieces(b'lines' + here, len(at), lambda n, at=at, i=i, j=j: self.march(
                 U[i[at[n]:at[n] + self.LINES]], V[j[at[n]:at[n] + self.LINES]] - U[i[at[n]:at[n] + self.LINES]], k)))])
             off = np.isnan(got[:, 1])
             good[got[off, 0].astype(int)] = False
@@ -177,7 +178,7 @@ class Ways:
             spare = pieces(b'near' + here, len(at), lambda n, at=at, near=near: self.exact(near[at[n]:at[n] + self.NEAR, 1:], k))
             if spare:
                 good[near[np.concatenate(spare) < -HAIR, 0].astype(int)] = False
-        ok[i[good], j[good]] = True
+            ok[i[good], j[good]] = True
         return ok
 
     def exact(self, q, k):
@@ -280,7 +281,7 @@ class Ways:
                     seg.append((*u, *v))
                     fit.append(B.fit((B.pitch, w - B.pitch)))
                     wide.append((w - 2 * B.pitch) / B.pitch + 1.0)
-            self._passages[k] = np.array(seg, float).reshape(-1, 4), np.array(fit, int), [(things[m], mid[m], v) for m, v in at.items()], np.array(wide, float)
+            self._passages[k] = *fixed(np.array(seg, float).reshape(-1, 4), np.array(fit, int)), [(things[m], mid[m], v) for m, v in at.items()], *fixed(np.array(wide, float))
         return self._passages[k]
 
     def across_gaps(self):
@@ -296,44 +297,56 @@ class Ways:
                             out.append(tuple(np.array((c, t) if x == 0 else (t, c)) for c in (u, v)))
         return out
 
-    def seen(self, U, V, k, ask, keep=True):
-        """clear, kept: the source's edge and the corners are asked of every part, each time the lines not asked yet alone"""
+    PART = 1 << 20      # (sight lines whose answers stand open at once: the rest a bit each)
+
+    def seen(self, U, V, k, ask, keep=True, rows=slice(None)):
+        """clear, kept: the source's edge and the corners are asked of every part, each time the lines not asked yet alone. `rows`: of these of U alone, `ask` theirs"""
         if not keep:
-            return self.clear(U, V, k, ask)
+            return self.clear(U[rows], V, k, ask)
         key = k, U.tobytes(), V.tobytes()
-        ok, known = map(bits, self._seen[key]) if key in self._seen else (np.zeros(ask.shape, bool), np.zeros(ask.shape, bool))
+        if key not in self._seen:
+            self._seen[key] = [np.zeros((len(U), (len(V) + 7) // 8), np.uint8) for _ in range(2)]
+        ok, known = (bits((v[rows], len(V))) for v in self._seen[key])
         new = ask & ~known
         if new.any():
-            ok |= self.clear(U, V, k, new)
+            ok |= self.clear(U[rows], V, k, new)
             known |= new
-            self._seen[key] = packed(ok), packed(known)
+            for v, now in zip(self._seen[key], (ok, known)):
+                v[rows] = packed(now)[0]
         return ok
 
     def boxed(self, U, V, b, k):
-        """through_box, kept for the corners among themselves and from the source's edge: every part asks them"""
+        """through_box, packed; kept for the corners among themselves and from the source's edge: every part asks them"""
         if V is not self._nodes.get(k):
             return through_box(U, V, b)
         key = (k, U.tobytes() if U is not V else None, b)
         if key not in self._boxed:
-            self._boxed[key] = packed(through_box(U, V, b))
-        return bits(self._boxed[key])
+            self._boxed[key] = through_box(U, V, b)
+        return self._boxed[key]
+
+    def settled(self):
+        """every way that will be asked for is found: what they were looked for by goes (asked again it is worked out again)"""
+        self._seen, self._boxed, self._flat = {}, {}, {}
 
     def between(self, src, P, to, Q, marks=()):
         return Between(self, src, np.asarray(P, float).reshape(-1, 2), to, np.asarray(Q, float).reshape(-1, 2), marks)
 
 
 def packed(yes):
-    """an array of yes and no kept a bit each: bits() gives it back"""
-    return np.packbits(yes), yes.shape
+    """a table of yes and no kept a bit each, row by row: bits() gives it back"""
+    return np.packbits(yes, 1), yes.shape[1]
 
 
 def bits(kept):
-    return np.unpackbits(kept[0], count=int(np.prod(kept[1]))).reshape(kept[1]).astype(bool)
+    return np.unpackbits(kept[0], axis=1, count=kept[1]).view(bool)
 
 
 def across(A, B, S):
     """[i, s]: does the straight from A[i] to B[i] cross segment S[s] (x0, y0, x1, y1): a point on the other's line is on its left, so that a
     way that turns right on it crosses it once"""
+    some = max(1, (1 << 15) // max(1, len(S)))          # (a few of A at a time: tables near the processor, and none each call another size that the process goes on holding: held.give_back)
+    if len(A) > some:
+        return np.concatenate([across(A[i:i + some], B[i:i + some], S) for i in range(0, len(A), some)])
     c, d = S[None, :, :2], S[None, :, 2:]
     a, b = A[:, None], B[:, None]
     left = lambda p, q, r: (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0]) >= -1e-9       # noqa: E731
@@ -341,9 +354,9 @@ def across(A, B, S):
 
 
 def through_box(U, V, b, e=1e-6):
-    """[u, v]: the straight between them passes an inner point of box b"""
-    some = max(1, (1 << 18) // max(1, len(V)))          # (a few of U at a time: what it takes to say it is twenty times what is said)
-    return np.concatenate([_through_box(U[i:i + some], V, b, e) for i in range(0, max(1, len(U)), some)])
+    """[u, v] packed: the straight between them passes an inner point of box b"""
+    some = max(1, (1 << 16) // max(1, len(V)))          # (a few of U at a time: what it takes to say it is 160 times what is said, and stays near the processor so)
+    return np.concatenate([packed(_through_box(U[i:i + some], V, b, e))[0] for i in range(0, max(1, len(U)), some)]), len(V)
 
 
 def _through_box(U, V, b, e):
@@ -405,30 +418,46 @@ class Between:
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import dijkstra
         P, Q, N = self.P, self.Q, W.nodes(k)
+        trim()
 
-        def leg(U, V, keep):
-            ok = np.ones((len(U), len(V)), bool)
-            for _r, b in shut:
-                ok &= ~W.boxed(U, V, b, k)
-            ok &= W.seen(U, V, k, ok, keep)
-            return np.where(ok, np.hypot(U[:, None, 0] - V[None, :, 0], U[:, None, 1] - V[None, :, 1]), np.inf)
-        many = len(P) > 1 or len(Q) > 1
-        pn, nn, nq, best = leg(P, N, many), leg(N, N, True), leg(N, Q, many), leg(P, Q, many)
-        np.fill_diagonal(nn, np.inf)
-        n = len(N)
-        G = np.full((n + len(P), n + len(P)), np.inf)
-        G[:n, :n], G[n:, :n] = nn, pn
-        i, j = np.nonzero(np.isfinite(G))
-        D, pre = dijkstra(csr_matrix((G[i, j], (i, j)), shape=G.shape), indices=np.arange(n, n + len(P)), return_predecessors=True)
-        D, pre = D[:, :n], pre[:, :n]
-        last = np.full(best.shape, -1, np.int32)
-        for p in range(len(P)):
-            x = D[p][:, None] + nq
-            c = x.argmin(0)
-            v = x[c, np.arange(len(Q))]
-            less = v < best[p] - 1e-9
-            best[p, less], last[p, less] = v[less], c[less]
-        self._got[key] = np.where(np.isfinite(best), best, NONE * 10), last, pre, N
+        def legs(U, V, keep):
+            """(where the straights of each of U begin, [the one of V they go to], [mm]) of all from U to V that nothing shuts, none from a point to itself. NO TABLE U BY V IS HELD:
+            of the corners of a large board one is a quarter of a gigabyte, on each layer another size, and what is freed of such the process may go on holding (held.give_back)"""
+            no, some, many, to, mm = [W.boxed(U, V, b, k) for _r, b in shut], max(1, W.PART // max(1, len(V))), [np.zeros(1, np.int64)], [np.zeros(0, np.int32)], [np.zeros(0)]
+            for a in range(0, len(U), some):
+                rows = slice(a, a + some)
+                ok = np.ones((len(U[rows]), len(V)), bool)
+                for v, n in no:
+                    ok &= ~bits((v[rows], n))
+                ok &= W.seen(U, V, k, ok, keep, rows)
+                if U is V:
+                    np.fill_diagonal(ok[:, a:], False)
+                i, j = np.nonzero(ok)
+                many.append(np.count_nonzero(ok, 1))
+                to.append(j.astype(np.int32))
+                mm.append(np.hypot(U[i + a, 0] - V[j, 0], U[i + a, 1] - V[j, 1]))
+            return np.cumsum(np.concatenate(many)), np.concatenate(to), np.concatenate(mm)
+        keep, n = len(P) > 1 or len(Q) > 1, len(N)
+        (at, to, mm), (at_p, to_p, mm_p) = legs(N, N, True), legs(P, N, keep)
+        G = csr_matrix((np.concatenate([mm, mm_p]), np.concatenate([to, to_p]), np.concatenate([at, at[-1] + at_p[1:]])), shape=(n + len(P),) * 2)
+        del at, to, mm, at_p, to_p, mm_p
+        D, pre = dijkstra(G, indices=np.arange(n, n + len(P)), return_predecessors=True)
+        D, pre = D[:, :n], pre[:, :n].copy()
+        best, last = np.full((len(P), len(Q)), np.inf), np.full((len(P), len(Q)), -1, np.int32)
+        at, to, mm = legs(P, Q, keep)
+        best[np.repeat(np.arange(len(P)), np.diff(at)), to] = mm
+        # (the corners each of Q is seen from, in their order: of two ways as short the one by the first of them)
+        at, to, mm = legs(N, Q, keep)
+        by = np.argsort(to, kind='stable')
+        c, mm, at = np.repeat(np.arange(n), np.diff(at))[by], mm[by], np.searchsorted(to[by], np.arange(len(Q) + 1))
+        for q in np.flatnonzero(np.diff(at)):
+            its = slice(at[q], at[q + 1])
+            x = D[:, c[its]] + mm[its]
+            i = x.argmin(1)
+            v = x[np.arange(len(P)), i]
+            less = v < best[:, q] - 1e-9
+            best[less, q], last[less, q] = v[less], c[its][i[less]]
+        self._got[key] = *fixed(np.where(np.isfinite(best), best, NONE * 10), last, pre), N
         return self._got[key]
 
     def length(self, L, round_=False):
@@ -488,7 +517,7 @@ class Between:
             ends, end = once(np.where(c >= 0, P + c, p), P + n + q)
             stand, by = np.full((P, Q), -1, np.int32), np.full((P, Q), -1, np.int32)
             stand[p, q], by[p, q] = np.where(c >= 0, slot[np.where(c >= 0, p * n + c, P * n)], -1), end
-            self._made[self._last] = legs, leg, come, [np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1)], ends, stand, by
+            self._made[self._last] = *fixed(legs, leg, come), fixed(*(np.flatnonzero(deep == k) for k in range(1, int(deep.max(initial=0)) + 1))), *fixed(ends, stand, by)
         return self._made[self._last]
 
     def cross(self, L, lines, round_=False):
