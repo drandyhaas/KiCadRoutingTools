@@ -1822,7 +1822,15 @@ corridor, branch or path:
   berths round the destination -- two lanes at one place round a box (within
   `TIE_MM`: a stack, one exit on two layers) in the order the other end gives
   them, so a stack makes no crossing, as the ends count them;
-- each lane's taut **reference path**.
+- each lane's taut **reference path**: its chord, pushed off what it runs
+  along. A track it crosses does not push it, so where it lies across a
+  track of another bus on the lane's own layer it is drawn anew, the shortest
+  way that crosses none (`past_tracks.py`): that bus's tracks go from the
+  array the two share to a part in front of it, and the chord to a part
+  behind that one lies across them all, though the layer is open round their
+  outer side. Lanes that go round together share the passages out, as many
+  through each as it holds; a way longer than the chord and the two vias of a
+  dive is none.
 
 Its lanes are the run's nets that start at its source: each net's source the
 part of its pad nearest its tooth, the destination's own pads never one (a
@@ -2190,6 +2198,10 @@ starts from its layout where that stage is run.
   middle (`whole_geo.static_sides`). Each via given a side of its own, a lane
   was sent above one via of a part's dog-bone row and below the next, through
   a ring gap of 0.06 mm.
+- **A lane drawn past another bus's tracks** has its sides read off that line,
+  not off the first pass, which knows of nothing that stands there: told by
+  the one to pass south of those tracks and by the other north of the part
+  just behind them, it went through both.
 - **Each column measured on its own line:** a part's rows hold a lane off
   where that column's offset line meets the part's pads (`corridor.line_extent`),
   within the frame's box of the part and the lane's reach; the box of its four
@@ -3434,6 +3446,7 @@ With nothing supplied, as on the benches:
 | `ship_vias.py`, `rules.py` | Type VII on a via in a pad; the routing numbers |
 | `board_rules.py`, `copper_gates.py`, `pair_rules.py`, `pours.py` | the board's own rules as the router applies them (a hole with no copper, a pad's own clearance, cut-outs, the edge); what a track or a via a stage lays itself keeps off (the outline, keep-out areas, filled copper); a clearance rule between two kinds of nets, held pair by pair; every pour of the board named once, and those the step cut (the summary's `pours_cut`: a cost, no part of the verdict) |
 | `detect_buses.py`, `taut_clean.py` | a bus's nets grouped by the way they go, read off taut strings; a relaxed string checked clear of copper |
+| `past_tracks.py` | the lines of the lanes that lie across another bus's tracks, drawn past them (`tests/test_622_past_tracks.py`) |
 
 **The braid's pieces:** `braid.py`.
 

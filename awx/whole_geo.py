@@ -1820,7 +1820,20 @@ def reanchor(sol_):
 
 
 reanchor(sol)
-SIDES2 = static_sides(sol)
+
+
+def on_lines(o):
+    """the first pass's offsets `o`, but of a lane drawn past the tracks of other buses (past_tracks) its line's own: which side of each thing it goes is read off that way, not off a
+    pass that knows of nothing there"""
+    out = dict(o)
+    for (f, n), v in PIECE.items():
+        if n in ctx.past:
+            ms, mo = zip(*whole_frame.in_frame(FR[f]['sp'], ctx.past[n]))
+            out.update({(f, n, k): float(np.interp(k * G, ms, mo)) for k in range(v['k0'], v['k1'] + 1) if (f, n, k) in o})
+    return out
+
+
+SIDES2 = static_sides(dict(sol, o=on_lines(sol['o'])))
 sol = build_and_solve(SIDES2, prev=sol['o'])
 if sol is None:          # every rule is elastic: a failure is the solver's, and pass 1 has no static sides or flips
     sys.exit('whole_geo: the second pass LP failed (its status above) -- no geometry without its static sides')

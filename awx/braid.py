@@ -1725,6 +1725,10 @@ def setup(board, names, dest, log, plan=None, pairs=False):
     ctx.cfg = run_config(pcb, board)
     ctx.base_segments = list(pcb.segments)
     ctx.base_vias = list(pcb.vias)
+    # (...and past the tracks of the other buses, where a taut path lies across one: past_tracks)
+    import past_tracks
+    ctx.past = past_tracks.lines(ctx)
+    ctx.paths.update(ctx.past)
     return ctx, []
 
 
