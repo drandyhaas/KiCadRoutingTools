@@ -231,8 +231,10 @@ def to_pour(S, net):
         if len(on) < ok.sum():
             xy = np.array([S.xy(c) for c in range(S.n)])
             # (off the lattice altogether: as far as its nearest outline is)
-            far = np.array(S.outline(net) if not len(on) else xy[on])
-            left = FL.STEP_MM * np.min([np.hypot(xy[:, 0] - a, xy[:, 1] - b) for a, b in far], axis=0) if len(far) else left
+            far, near = np.array(S.outline(net) if not len(on) else xy[on]), np.full(S.n, np.inf)
+            for a, b in far:            # (one after another: from each of thousands of places to every point at once was a gigabyte)
+                np.minimum(near, np.hypot(xy[:, 0] - a, xy[:, 1] - b), out=near)
+            left = FL.STEP_MM * near if len(far) else left
             left[on] = 0.0
         S.pour[net] = left
     return S.pour[net]
@@ -380,9 +382,9 @@ def pads_of(x, S, bars, lines):
     """THE PADS OF OTHER PARTS in the sides' areas (`S` {ref: Side}) whose net is no lane's, as parties (OS.Pad), each with its ways at every
     side it stands in (pad_agents) -- and, where their net has no pour, or one that a via here may stand beside, of each of its pieces the way on (OS.On). [party], those the board as it stands
     leaves no way at all told: they are the later steps'"""
-    lanes, got, ways = set(x.nid.values()), {}, collections.defaultdict(list)
+    lanes, got, ways, parties = set(x.nid.values()), {}, collections.defaultdict(list), {}         # (`parties` {whose place one is: them in order}: said once)
     for R in x.Rs:
-        s, nj, by, may = S[R.ref], S[R.ref].nj, collections.defaultdict(list), {}
+        s, nj, by, may, point = S[R.ref], S[R.ref].nj, collections.defaultdict(list), {}, list(range(S[R.ref].n))         # (`point`: each one's number there once, not once a way)
         for a in s.agents:
             if isinstance(a, OS.Agent) and a.net and a.goal is None:
                 n = np.flatnonzero(a.walk if a.walk is not None else 0) if s.joins else [v for _x, _t, v, _n in a.choices if v is not None]
@@ -400,7 +402,9 @@ def pads_of(x, S, bars, lines):
             got.setdefault(a.key, a)
             # (the price of the track alone: whether a via more is one is the search's to say)
             w = ways[a.key]
-            w += [(p - (0.0 if bs else FL.VIA) + left(q, a.net), s, q[0] * nj + q[1], None, xy, tuple(sorted(bs, key=str)), v) for p, q, xy, bs, v in a.places]
+            for bs in {t[3] for t in a.places} - parties.keys():
+                parties[bs] = tuple(sorted(bs, key=str))
+            w += [(p - (0.0 if bs else FL.VIA) + left(q, a.net), s, point[q[0] * nj + q[1]], None, xy, parties[bs], v) for p, q, xy, bs, v in a.places]
             w += [t for t in [(p, None, None, ('pad', k2), None, (), v) for p, k2, v in a.ties] + [(p, None, None, None, xy, (), v) for p, xy, v in a.barrels] if t not in w]
     cast = [(S[R.ref], bars) + tuple(np.asarray(v) for v in lines[R.ref]) for R in x.Rs]
     # (a pad with no way, or tied to such alone, is no party)
