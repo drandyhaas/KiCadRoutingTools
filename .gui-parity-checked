@@ -1,4 +1,14 @@
-a885ed7bc1c1312401d35b969b1d1290cd52ea92 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+e6215f336974ed7bc78ef4a42e6dda01382839bd 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through e6215f336: a885ed7bc..HEAD is the fill model of issue 2272: a pour ends where KiCad ends it, at any minimum width.
+(A) Flags: none.
+(B) Engine params: none. The model is plane_fill_model.ZoneFillModel, which both fronts build from their own board data; the grade's
+  new question, query_pad, is asked inside check_net_connectivity.
+(C) Results: none.
+GATES RUN: tests/gui_parity/run_gui_parity.py, all 106, on the change before its last speed-up: 106 pass, 0 failed, 0 skipped; the 16 that
+  touch pours and progress again on this code: 16 pass. The labeller without scipy, which KiCad's Python uses, is part of the change's
+  own tests. Suite on Macs with KiCad: all pass, the tests that ask git run apart, but for test_1432_kicad_release_length.py, which
+  wavers without this change too.
+a885ed7bc1c1312401d35b969b1d1290cd52ea92 2026-12-26
 Follow-up through a885ed7bc: 92d39f614..HEAD is pull request 2265: a track's end stays well inside its pad.
 (A) Flags: none.
 (B) Engine params: none. The rule is in StrictRemovalModel, which the route step's clean-up, the straightening, the last widening
