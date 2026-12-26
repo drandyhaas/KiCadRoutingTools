@@ -61,7 +61,7 @@ skip.
 ## Gate index
 
 What KiCad itself does with an item (written for the api-server lane; all but
-the last run beside the stand-in as well):
+the last two run beside the stand-in as well):
 - `test_polarity_swap_gui.py` — a pair's polarity swap: the two pads have each
   other's nets on the open board, as in the CLI's file.
 - `test_swap_every_pad_of_a_number.py` — a swap of two pins moves every pad of
@@ -73,6 +73,10 @@ the last run beside the stand-in as well):
   where KiCad does not take it.
 - `test_user_save_keeps_the_plugins_words_gui.py` — a step's rules, net classes
   and records are in what KiCad's own Save writes (a real KiCad alone).
+- `test_live_board_is_its_file.py` — each board of `kicad_files/` read from the
+  open KiCad is, field by field, what the file it saves of it says: the two
+  readers held together, as `test_pad_loader_parity.py` and its kin do on main
+  (a real KiCad alone).
 
 Whole plans through the real dialog:
 - `replay_plan_vs_run.py` — a stress run's plan against its CLI chain replayed

@@ -1560,6 +1560,28 @@ def test_thermal_values(tmp):
           f"the thermal values: {[said(p) for p in ipc]} == text {[said(p) for p in txt]}")
 
 
+def test_pins(tmp):
+    """The symbol pin a pad stands for and the half-hole mark, as KiCad 11
+    tells them; and from the file for a KiCad that does not, where two parts
+    share a reference and the open board's list has the other one first."""
+    kpad = make_pad('1', (10, 10), bt.PT_SMD, 'GND', [bt.BL_F_Cu], bt.PSS_RECTANGLE, (1, 1))
+    pin = kpad.proto.symbol_pin
+    pin.name, pin.type, pin.no_connect = 'VDD_IO', pin.DESCRIPTOR.fields_by_name['type'].enum_type.values_by_name['EPT_POWER_INPUT'].number, True
+    kpad.proto.fab_property = kpad.proto.DESCRIPTOR.fields_by_name['fab_property'].enum_type.values_by_name['PFP_CASTELLATED'].number
+    plain = make_pad('2', (12, 10), bt.PT_SMD, 'GND', [bt.BL_F_Cu], bt.PSS_RECTANGLE, (1, 1))
+    got = [(p.pinfunction, p.pintype, p.castellated) for p in (
+        kp._build_pad_from_kipy(k, 'J1', 10, 10, 0, kp._kipy_layer_token, lambda n: (1, 'D'), ['F.Cu', 'B.Cu']) for k in (kpad, plain))]
+    check(got == [('VDD_IO', 'power_in+no_connect', True), ('', '', False)], f"told by KiCad: {got}")
+    pads = {'aaaa': '', 'bbbb': ' (pinfunction "K") (pintype "passive")'}
+    path = os.path.join(tmp, 'pins.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('(kicad_pcb (version 20260206) (generator "pcbnew")\n' + ''.join(
+            f'  (footprint "lib:TP" (layer "F.Cu") (uuid "{u}") (at 10 10)\n    (property "Reference" "TP4" (at 0 0) (layer "F.SilkS"))\n'
+            f'    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"){more}))\n' for u, more in pads.items()) + ')\n')
+    got = kp.read_pin_metadata_from_kicad_pcb(path)
+    check(got == {'TP4': {}, 'TP4~2': {'1': ('K', 'passive')}, 'aaaa': {}, 'bbbb': {'1': ('K', 'passive')}}, f"from the file, by each part's own id: {got}")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='t1279kipy_')
     try:
@@ -1595,6 +1617,8 @@ def main():
         test_slots_and_half_holes(tmp)
         print("Q. a pad's own thermal relief")
         test_thermal_values(tmp)
+        print("R. the pin a pad stands for, and the half-hole mark")
+        test_pins(tmp)
         print("O. stacks with a custom shape on some layer")
         test_custom_stacks(tmp)
     finally:

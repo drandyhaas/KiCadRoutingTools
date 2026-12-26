@@ -9269,92 +9269,31 @@ def stage_live_project_rules(board_path: str, board):
         return None
 
 
-def read_pin_metadata_from_kicad_pcb(board_filename: str) -> Dict[Tuple[str, str], Tuple[str, str]]:
-    """Extract (component_ref, pad_number) → (pinfunction, pintype) from .kicad_pcb.
+def read_pin_metadata_from_kicad_pcb(board_filename: str) -> Dict[str, Dict[str, Tuple[str, str]]]:
+    """{part: {pad number: (pinfunction, pintype)}} of a .kicad_pcb, for a
+    KiCad whose API does not tell them (`kipy_symbol_pin`). A part stands under
+    its key and, where no other block has the same one, under its uuid: which
+    of two parts with one reference is `~2` goes by the order of the list, and
+    the open board's is not the file's.
 
-    kipy.Pad doesn't expose pin_function or pin_type, but the .kicad_pcb
-    file stores them as `(pinfunction "...")` / `(pintype "...")` on each
-    pad. This reader walks footprint blocks with a regex pass so the
-    power-net / high-speed-net / plan-routing skills get real data
-    without parsing the whole board file.
-
-    Returns {} on any failure — callers should treat absence as "all pads
-    have empty pinfunction/pintype".
-    """
-    if not board_filename or not os.path.isfile(board_filename):
-        return {}
+    {} on any failure: all pads then have an empty pinfunction and pintype."""
     try:
         with open(board_filename, "r", encoding="utf-8") as f:
-            content = f.read()
+            blocks = list(iter_footprint_blocks(f.read()))
     except Exception:
         return {}
-
-    result: Dict[Tuple[str, str], Tuple[str, str]] = {}
-    # Walk each (footprint ...) block by paren-matching from the opening
-    # token, so we don't get confused by nested s-expressions.
-    fp_marker = "(footprint "
-    pos = 0
-    while True:
-        start = content.find(fp_marker, pos)
-        if start < 0:
-            break
-        # Find the matching close-paren for this footprint block.
-        depth = 0
-        end = start
-        for i in range(start, len(content)):
-            c = content[i]
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-                if depth == 0:
-                    end = i + 1
-                    break
-        block = content[start:end]
-        pos = end
-
-        # Reference: (property "Reference" "U1" ...) — newer KiCad, or
-        # (fp_text reference "U1" ...) — older.
-        ref_match = (re.search(r'\(property\s+"Reference"\s+"([^"]*)"', block)
-                     or re.search(r'\(fp_text\s+reference\s+"([^"]*)"', block))
-        if not ref_match:
-            continue
-        ref = ref_match.group(1)
-
-        # Iterate pad blocks inside this footprint. (pad "N" SHAPE ...).
-        # Use the same paren walker scoped to the footprint block.
-        ppos = 0
-        pad_marker = "(pad "
-        while True:
-            pstart = block.find(pad_marker, ppos)
-            if pstart < 0:
-                break
-            pdepth = 0
-            pend = pstart
-            for i in range(pstart, len(block)):
-                c = block[i]
-                if c == "(":
-                    pdepth += 1
-                elif c == ")":
-                    pdepth -= 1
-                    if pdepth == 0:
-                        pend = i + 1
-                        break
-            pad_block = block[pstart:pend]
-            ppos = pend
-
-            num_m = re.match(r'\(pad\s+"([^"]*)"', pad_block)
-            if not num_m:
-                continue
-            pad_number = num_m.group(1)
-            pinfunc_m = re.search(r'\(pinfunction\s+"([^"]*)"\)', pad_block)
-            pintype_m = re.search(r'\(pintype\s+"([^"]*)"\)', pad_block)
-            pinfunc = pinfunc_m.group(1) if pinfunc_m else ""
-            pintype = pintype_m.group(1) if pintype_m else ""
-            if pinfunc or pintype:
-                result[(ref, pad_number)] = (pinfunc, pintype)
-
-    return result
+    parts, ids = {}, {}
+    for _start, _end, block, _raw, key in blocks:
+        pins = parts[key] = {}
+        ids.setdefault(footprint_uuid(block), []).append(key)
+        for p_start, p_end in _sexpr_blocks(block, "(pad "):
+            pad = block[p_start:p_end]
+            number, function, kind = (re.search(pat, pad) for pat in (
+                r'^\(pad\s+"([^"]*)"', r'\(pinfunction\s+"([^"]*)"\)', r'\(pintype\s+"([^"]*)"\)'))
+            if number and (function or kind):
+                pins[number.group(1)] = tuple(m.group(1) if m else "" for m in (function, kind))
+    parts.update({uid: parts[keys[0]] for uid, keys in ids.items() if uid and len(keys) == 1})
+    return parts
 
 
 def read_castellated_pads_from_kicad_pcb(board_filename: str) -> set:
@@ -9362,10 +9301,8 @@ def read_castellated_pads_from_kicad_pcb(board_filename: str) -> set:
     marked castellated: a module may have a drilled pad and a half-hole pad
     under one number, and only the second lies on the outline.
 
-    kipy's Pad proto carries no pad property field at all (id, locked, number,
-    net, type, pad_stack, position, copper_clearance_override, pad_to_die_*,
-    symbol_pin) -- so `(property pad_prop_castellated)` is invisible over IPC,
-    the same wall as via tenting. Read it from the .kicad_pcb instead, exactly
+    For a KiCad whose API does not tell a pad's fabrication property
+    (`kipy_pad_is_castellated`), read from the .kicad_pcb instead, exactly
     as read_pin_metadata_from_kicad_pcb does for pinfunction/pintype and as the
     keepout rule-areas are read: a footprint property is not something the user
     edits mid-route, so file-vs-live staleness is not a practical risk here.
@@ -9404,7 +9341,7 @@ def _sexpr_blocks(text: str, marker: str):
     """Yield (start, end) spans of each top-level `marker` block in *text*.
 
     Paren-matched from the opening token, so nested s-expressions do not
-    confuse it -- the same walk read_pin_metadata_from_kicad_pcb does inline.
+    confuse it.
     """
     pos = 0
     while True:
@@ -10172,26 +10109,23 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
         except Exception as e:
             print(f"build_pcb_data_from_board: netclass read failed: {e}")
 
-        # kipy.Pad doesn't expose pin_function / pin_type, so pull them
-        # from the .kicad_pcb file. Power-net detection and the
-        # high-speed-net / plan-routing skills rely on these.
-        try:
+        # A KiCad that does not tell a pad's pin (kipy_symbol_pin): from the
+        # file. Power-net detection and the high-speed-net / plan-routing
+        # skills rely on these.
+        if not any(p.pinfunction or p.pintype for fp in footprints.values() for p in fp.pads):
             pin_meta = read_pin_metadata_from_kicad_pcb(board_path)
-        except Exception as e:
-            print(f"build_pcb_data_from_board: pin metadata read failed: {e}")
-            pin_meta = {}
-        if pin_meta:
             for ref, fp in footprints.items():
+                pins = pin_meta.get(fp.uuid)
                 for pad_obj in fp.pads:
-                    meta = pin_meta.get((ref, pad_obj.pad_number))
+                    meta = (pin_meta.get(ref, {}) if pins is None else pins).get(pad_obj.pad_number)
                     if meta:
                         pad_obj.pinfunction, pad_obj.pintype = meta
 
-        # Same story for (property pad_prop_castellated): kipy's Pad proto has
-        # no pad-property field, so read it from the file or the castellated-
+        # The same for (property pad_prop_castellated), or the castellated-
         # landing retract can never fire on the live board (run-6 fix 1.7).
         try:
-            castellated = read_castellated_pads_from_kicad_pcb(board_path)
+            castellated = (set() if any(p.castellated for fp in footprints.values() for p in fp.pads)
+                           else read_castellated_pads_from_kicad_pcb(board_path))
         except Exception as e:
             print(f"build_pcb_data_from_board: castellated read failed: {e}")
             castellated = set()
@@ -11041,6 +10975,36 @@ def kipy_pad_zone_connection(padstack) -> Optional[str]:
     return None
 
 
+#: A symbol pin's type over the API (kiapi ElectricalPinType), as the file spells it.
+_KIPY_PIN_TYPES = {
+    'EPT_INPUT': 'input', 'EPT_OUTPUT': 'output', 'EPT_BIDIRECTIONAL': 'bidirectional',
+    'EPT_TRISTATE': 'tri_state', 'EPT_PASSIVE': 'passive', 'EPT_FREE': 'free',
+    'EPT_UNSPECIFIED': 'unspecified', 'EPT_POWER_INPUT': 'power_in',
+    'EPT_POWER_OUTPUT': 'power_out', 'EPT_OPEN_COLLECTOR': 'open_collector',
+    'EPT_OPEN_EMITTER': 'open_emitter', 'EPT_NO_CONNECT': 'no_connect'}
+
+
+def kipy_symbol_pin(pad) -> Tuple[str, str]:
+    """(pinfunction, pintype) of the symbol pin a kipy pad stands for, spelled
+    as the file spells them; ('', '') for a pad without one, and where KiCad
+    does not tell (the builder then asks the board's file)."""
+    try:
+        pin = pad.proto.symbol_pin
+        kind = _KIPY_PIN_TYPES.get(pin.DESCRIPTOR.fields_by_name['type'].enum_type.values_by_number[pin.type].name, '')
+        return pin.name, kind + ('+no_connect' if kind and pin.no_connect else '')
+    except Exception:                                            # noqa: BLE001
+        return "", ""
+
+
+def kipy_pad_is_castellated(pad) -> bool:
+    """`(property pad_prop_castellated)`, as KiCad 11 tells it (kicad-python 0.9)."""
+    try:
+        p = pad.proto
+        return p.DESCRIPTOR.fields_by_name['fab_property'].enum_type.values_by_number[p.fab_property].name == 'PFP_CASTELLATED'
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 def kipy_thermal_relief(padstack, shape) -> dict:
     """The kipy twin of thermal_relief_from_text: the ring's gap, the spokes'
     width and their angle where the pad says them itself, and KiCad's own angle
@@ -11118,7 +11082,8 @@ def kipy_paste_graphics(content: str, footprints) -> Tuple[List[dict], List[str]
 
 
 def _fp_library_name(fp) -> str:
-    """Best-effort 'library:item' name for a kipy footprint."""
+    """Best-effort 'library:item' name for a kipy footprint, 'item' alone for
+    one of no library, as its file spells it (kicad-python: ':item')."""
     defn = getattr(fp, "definition", None)
     for src in (defn, fp):
         if src is None:
@@ -11129,7 +11094,7 @@ def _fp_library_name(fp) -> str:
                 return v
             if v is not None:
                 try:
-                    return str(v)
+                    return str(v).lstrip(':')
                 except Exception:
                     continue
     return ""
@@ -11503,8 +11468,7 @@ def _build_pad_from_kipy(pad, reference: str, fp_x: float, fp_y: float,
         # mirroring the text-parser path so GUI/IPC geometry matches the CLI.
         size_x, size_y, rect_rotation = _resolve_pad_rect(size_x, size_y, pad_rotation)
 
-        pinfunction = getattr(pad, "pin_function", "") or ""
-        pintype = getattr(pad, "pin_type", "") or ""
+        pinfunction, pintype = kipy_symbol_pin(pad)
 
         # kipy Padstack: drill = DrillProperties { diameter: Vector2 }.
         # Oval/slot drills have distinct x/y; take max(x, y) to match the text
@@ -11569,6 +11533,7 @@ def _build_pad_from_kipy(pad, reference: str, fp_x: float, fp_y: float,
             drill=drill,
             drill_w=drill_w,
             drill_h=drill_h,
+            castellated=kipy_pad_is_castellated(pad),
             roundrect_rratio=roundrect_rratio,
             rect_rotation=rect_rotation,
             local_clearance=local_clearance,

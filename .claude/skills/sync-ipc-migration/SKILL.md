@@ -132,8 +132,9 @@ most behind an `except` that swallowed the error. Check every sync:
   UI thread; `kicad_parser.refresh_from_board` (the board read again whole
   before each step) runs over the kipy build. Take a new caller of main's as it
   is, and a change of main's body into the twin. A field main's pcbnew build
-  gains is `None` here until the kipy one reads it: `probe` it against the
-  file on a real KiCad (`tests/test_1279_kipy_builder_parity.py`).
+  gains is `None` here until the kipy one reads it, and
+  `tests/gui_parity/test_live_board_is_its_file.py` names it: it holds the open
+  board against its file, field by field, in the api-server lane.
 
 ### What KiCad 11 does with an item (measured on 11.0.0-rc1)
 
