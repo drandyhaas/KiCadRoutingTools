@@ -679,6 +679,8 @@ pass. Run any directly:
   copper and a pour drawn in the session, every field of the dialog's PCBData
   equals a fresh build, on a board where two blocks share a reference; with
   nothing changed, nothing changes.
+- `test_work_folder_in_use.py` -- a run that clears old work folders away leaves the
+  one another KiCad window's step is still writing to.
 - `test_apply_widths_alone.py` -- a result that only gives tracks another width
   (the finishing step's) is a change: the apply step names it and makes it.
 - `test_settings_roundtrip.py` -- save/restore of the dialog's settings dict
