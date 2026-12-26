@@ -9304,7 +9304,9 @@ def read_pin_metadata_from_kicad_pcb(board_filename: str) -> Dict[Tuple[str, str
 
 
 def read_castellated_pads_from_kicad_pcb(board_filename: str) -> set:
-    """Return {(component_ref, pad_number)} for pads marked castellated.
+    """Return {(footprint key, pad number, which of that number)} for pads
+    marked castellated: a module may have a drilled pad and a half-hole pad
+    under one number, and only the second lies on the outline.
 
     kipy's Pad proto carries no pad property field at all (id, locked, number,
     net, type, pad_stack, position, copper_clearance_override, pad_to_die_*,
@@ -9329,20 +9331,18 @@ def read_castellated_pads_from_kicad_pcb(board_filename: str) -> set:
         return set()
 
     out = set()
-    for fp_start, fp_end in _sexpr_blocks(content, "(footprint "):
-        block = content[fp_start:fp_end]
-        ref_match = (re.search(r'\(property\s+"Reference"\s+"([^"]*)"', block)
-                     or re.search(r'\(fp_text\s+reference\s+"([^"]*)"', block))
-        if not ref_match:
+    for _start, _end, block, _raw, key in iter_footprint_blocks(content):
+        if 'pad_prop_castellated' not in block:
             continue
-        ref = ref_match.group(1)
+        nth = {}
         for p_start, p_end in _sexpr_blocks(block, "(pad "):
-            pad_block = block[p_start:p_end]
-            if 'pad_prop_castellated' not in pad_block:
+            num_m = re.match(r'\(pad\s+"([^"]*)"', block[p_start:p_end])
+            if not num_m:
                 continue
-            num_m = re.match(r'\(pad\s+"([^"]*)"', pad_block)
-            if num_m:
-                out.add((ref, num_m.group(1)))
+            num = num_m.group(1)
+            nth[num] = nth.get(num, -1) + 1
+            if 'pad_prop_castellated' in block[p_start:p_end]:
+                out.add((key, num, nth[num]))
     return out
 
 
@@ -10143,8 +10143,11 @@ def _build_pcb_data_from_board_impl(board, guide_layer: str = "User.1",
             castellated = set()
         if castellated:
             for ref, fp in footprints.items():
+                nth = {}
                 for pad_obj in fp.pads:
-                    if (ref, pad_obj.pad_number) in castellated:
+                    num = pad_obj.pad_number
+                    nth[num] = nth.get(num, -1) + 1
+                    if (ref, num, nth[num]) in castellated:
                         pad_obj.castellated = True
 
         # #962: the board's paste margin and via-protection policy, the paste
@@ -11474,6 +11477,11 @@ def _build_pad_from_kipy(pad, reference: str, fp_x: float, fp_y: float,
                     drill = _nm_to_mm(diameter)
                 except Exception:
                     drill = 0.0
+        # (a slot's two sizes in the pad's own frame, for pad_drill_capsule:
+        # without them it is a round hole as wide as the slot is long)
+        drill_w = drill_h = 0.0
+        if drill and getattr(diameter, "x", 0) != getattr(diameter, "y", 0):
+            drill_w, drill_h = _nm_to_mm(diameter.x), _nm_to_mm(diameter.y)
 
         # Per-pad local clearance override (fiducial keep-clear rings etc.):
         # kipy exposes it as Pad.copper_clearance_override (a Distance) on the
@@ -11513,6 +11521,8 @@ def _build_pad_from_kipy(pad, reference: str, fp_x: float, fp_y: float,
             pinfunction=pinfunction,
             pintype=pintype,
             drill=drill,
+            drill_w=drill_w,
+            drill_h=drill_h,
             roundrect_rratio=roundrect_rratio,
             rect_rotation=rect_rotation,
             local_clearance=local_clearance,

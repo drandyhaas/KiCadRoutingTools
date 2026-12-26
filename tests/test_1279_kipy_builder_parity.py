@@ -1472,6 +1472,47 @@ def test_negative_controls(b):
           "an arc node read as a point is (0, 0) (why outlines carried the origin)")
 
 
+HOLES_BOARD = '''(kicad_pcb (version 20260206) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (net 0 "") (net 1 "GND")
+  (footprint "lib:M" (layer "F.Cu") (at 10 10 90)
+    (property "Reference" "J1" (at 0 0) (layer "F.Cu"))
+    (pad "S" thru_hole oval (at 0 0 90) (size 1 2.1) (drill oval 0.6 1.7) (layers "*.Cu") (net 1 "GND"))
+    (pad "1" thru_hole circle (at 5 0 90) (size 1.6 1.6) (drill 1.1) (layers "*.Cu") (net 1 "GND"))
+    (pad "1" smd rect (at 7 0 90) (size 2 1) (property pad_prop_castellated) (layers "F.Cu") (net 1 "GND")))
+)
+'''
+
+
+def test_slots_and_half_holes(tmp):
+    """A slot is read with both its sizes (as one round hole it was as wide as
+    it is long, and kept tracks off its flat sides), and of two pads under one
+    number the half-hole pad alone is castellated."""
+    path = os.path.join(tmp, 'holes.kicad_pcb')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(HOLES_BOARD)
+    txt = kp.parse_kicad_pcb(path).footprints['J1'].pads
+    fx, fy, fr = 10, 10, 90
+    pads = [make_pad('S', g(fx, fy, fr, 0, 0), bt.PT_PTH, 'GND', [bt.BL_F_Cu, bt.BL_B_Cu], bt.PSS_OVAL, (1, 2.1), drill=1.7),
+            make_pad('1', g(fx, fy, fr, 5, 0), bt.PT_PTH, 'GND', [bt.BL_F_Cu, bt.BL_B_Cu], bt.PSS_CIRCLE, (1.6, 1.6), drill=1.1),
+            make_pad('1', g(fx, fy, fr, 7, 0), bt.PT_SMD, 'GND', [bt.BL_F_Cu], bt.PSS_RECTANGLE, (2, 1))]
+    pads[0].padstack.drill.diameter = vec(0.6, 1.7)
+    ipc = []
+    for kpad in pads:
+        kpad.padstack.proto.angle.value_degrees = fr
+        ipc.append(kp._build_pad_from_kipy(kpad, 'J1', fx, fy, fr, kp._kipy_layer_token,
+                                           lambda n: (1, 'D'), ['F.Cu', 'B.Cu']))
+    hole = lambda p: tuple(r6(v) for v in (p.drill, p.drill_w, p.drill_h))                       # noqa: E731
+    check([hole(p) for p in ipc] == [hole(p) for p in txt] and hole(txt[0]) == (1.7, 0.6, 1.7),
+          f"the holes: {[hole(p) for p in ipc]} == text {[hole(p) for p in txt]}")
+    slot = lambda p: [r6(v) for end in kp.pad_drill_capsule(p)[:2] for v in end] + [r6(kp.pad_drill_capsule(p)[2])]   # noqa: E731
+    check(slot(ipc[0]) == slot(txt[0]), f"the slot lies as the text parser has it: {slot(ipc[0])}")
+    check(kp.read_castellated_pads_from_kicad_pcb(path) == {('J1', '1', 1)}
+          and [p.castellated for p in txt] == [False, False, True],
+          f"the half-hole pad alone: {kp.read_castellated_pads_from_kicad_pcb(path)}")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='t1279kipy_')
     try:
@@ -1503,6 +1544,8 @@ def main():
         test_trapezoid_pads(tmp)
         print("N. copper circle outlines (#2110)")
         test_circle_outlines(tmp)
+        print("P. slots, and two pads of one number of which one is a half-hole")
+        test_slots_and_half_holes(tmp)
         print("O. stacks with a custom shape on some layer")
         test_custom_stacks(tmp)
     finally:
