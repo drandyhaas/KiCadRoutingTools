@@ -1362,13 +1362,16 @@ cuts), which the lay after it reads. A group has one round.
   The board is read once: the process that read it goes on as four copies of
   itself, each with an order of its own, and puts the state worth the most on
   the arrays it read (`lattice_group.Forks`,
-  `tests/test_622_group_one_queue.py`). Where a process cannot be copied --
-  on Windows -- each order's reads the board itself
-  (`lattice_group._measure_starts`); the ends are the same. Nothing is
-  searched twice. Each says how far it
-  is while it looks (`Search.tell`, the `ends` stage's `progress` events). One
-  that ends by an error is named on the step's console, and the best of the others
-  is taken; only where every one fails does the group end.
+  `tests/test_622_group_one_queue.py`). What all four ask alike -- the ways
+  between the parts, the passages, what each lane pays with nobody there -- is
+  asked before the copies are made and stands once; nobody may write to it. On
+  a machine short of memory fewer copies run at a time, to the same end. Where
+  a process cannot be copied -- on Windows -- each order's reads the board
+  itself (`lattice_group._measure_starts`); the ends are the same. Nothing is
+  searched twice. Each says how far it is while it looks (`Search.tell`, the
+  `ends` stage's `progress` events). One that ends by an error is named on the
+  step's console, and the best of the others is taken; only where every one
+  fails does the group end.
 
 **The field, and what it teaches**
 
