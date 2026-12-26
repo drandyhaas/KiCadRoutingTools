@@ -2138,7 +2138,7 @@ def _tail_past_a_tee(pair, segs, fixed):
     other end's track leaves on its centre line: (the first track, whether the
     tail is its start, the point where the two meet), else None, or where the
     first track's id is one of `fixed`, which may not be cut."""
-    (layer, a), (_layer, b) = pair
+    (layer, a), (_layer, b) = sorted(pair)      # (a set's own order is another one in every process)
 
     def of(end):
         for s in segs:
@@ -2192,7 +2192,7 @@ def _restore_soft_joint_bridges(kept, removed, vias, pads, cuts=None, fixed=()):
     for _ in range(len(removed)):
         new_pairs = _soft_joint_pairs(kept, vias, pads) - baseline
         if cuts is not None:
-            tails = {p: _tail_past_a_tee(p, kept, fixed) for p in new_pairs}
+            tails = {p: _tail_past_a_tee(p, kept, fixed) for p in sorted(new_pairs, key=sorted)}
             cuts[:] = [t for t in tails.values() if t]
             new_pairs = {p for p in new_pairs if not tails[p]}
         if not new_pairs:
