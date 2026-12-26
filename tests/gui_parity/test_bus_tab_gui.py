@@ -38,6 +38,8 @@ It proves everything above the socket, not KiCad's own handling of the commit. W
   - the plan arm's fresh board is a fresh fake over a fresh copy of the input, not a second pcbnew.LoadBoard;
   - the snapshot and install arms are this branch's: main's snapshot is pcbnew.GetBoard() saved in-process, and
     main installs OR-Tools into KiCad's own python, which the IPC tab refuses.
+Against a REAL KiCad (the api-server lane) the locks are read off the file it saves, and the records off the open
+board's own project, where the plugin writes them: KiCad's copy of the project has none of them.
 No arm of the SWIG gate is dropped.
 
 Needs KiCad python (wx + kipy) for the dialog, and a python with OR-Tools for the step (--python, else
@@ -203,6 +205,10 @@ def copper(board, nets=None):
     return segs, vias, locked
 
 
+#: a REAL KiCad behind the board (the api-server lane), not the fake
+REAL = bool(os.environ.get('KRT_IPC_API_SERVER'))
+
+
 def protected(board):
     """the nets BOARD's records protect (#521): the bus step's routed nets"""
     import tool_records
@@ -229,6 +235,8 @@ def fresh_live(src, live, unsaved=False):
         board = fib.install(live)
     finally:
         os.environ.pop(fib.UNSAVED_ENV, None)
+    if REAL:
+        return board                                # (it writes the locks into the file it saves)
     board.added_locks = [0, 0]                      # [locked, tracks and vias] over every commit
     real_push = board.push_commit
 
@@ -489,14 +497,13 @@ def main():
             ss, sv, sl = copper(saved, bus_nets)
             check("...its bus copper the tab's output's", (ss, sv) == (gs, gv),
                   f"tracks {sum(ss.values())}/{sum(gs.values())} vias {sum(sv.values())}/{sum(gv.values())}")
-            print(f"  locks: the Apply committed {board.added_locks[0]} of {board.added_locks[1]} new tracks/vias "
-                  f"locked; the output's new copper has {out_locked} (the saved file {sl}: the fake writes none)",
-                  flush=True)
+            asked, new = (sl, 'the saved file') if REAL else board.added_locks
+            print(f"  locks: the Apply committed {asked} of {new} new tracks/vias locked; the output's new copper "
+                  f"has {out_locked} (the saved file {sl}: the fake writes none)", flush=True)
             check("...the lanes locked: every lock the output carries is asked of KiCad",
-                  out_locked > 0 and board.added_locks[0] == out_locked,
-                  f"committed {board.added_locks[0]} locked, output {out_locked}")
-            check("...the bus nets protected in its records", protected(saved) == bus_nets,
-                  f"{sorted(protected(saved))}")
+                  out_locked > 0 and asked == out_locked, f"{asked} locked, output {out_locked}")
+            got = protected(board.path if REAL else saved)
+            check("...the bus nets protected in its records", got == bus_nets, f"{sorted(got)}")
 
         if 'plan' in run_arms:
             print("plan", flush=True)
@@ -523,7 +530,8 @@ def main():
             pg = grade(plan_saved)
             check("...and the live board after it grades as the CLI's output", pg == cli_g,
                   f"plan {pg} cli {cli_g}")
-            check("...its bus nets protected", protected(plan_saved) == bus_nets, f"{sorted(protected(plan_saved))}")
+            got = protected(board2.path if REAL else plan_saved)
+            check("...its bus nets protected", got == bus_nets, f"{sorted(got)}")
 
         if 'stop' in run_arms:
             print("stop", flush=True)
@@ -549,9 +557,14 @@ def main():
             def marks(path):
                 return sum(1 for v in parse_kicad_pcb(path).vias
                            if abs(v.size - MARK_SIZE) < 1e-6 and abs(v.drill - MARK_DRILL) < 1e-6)
-            if marks(board3.path) != 1 or marks(live) != 0:
+            now = board3.path
+            if REAL:                                # (nothing but KiCad holds it: a copy to read)
+                now = os.path.join(tmp, 'unsaved', 'board.kicad_pcb')
+                os.makedirs(os.path.dirname(now), exist_ok=True)
+                board3.save_as(now, overwrite=True, include_project=False)
+            if marks(now) != 1 or marks(live) != 0:
                 raise AssertionError(f"BROKEN TEST: the unsaved edit is not live-only (live board "
-                                     f"{marks(board3.path)}, the document's file {marks(live)})")
+                                     f"{marks(now)}, the document's file {marks(live)})")
             dlg._sync_pcb_data_from_board()
             check("--find starts on the unsaved board", tab.find(), tab.status_text.GetLabel())
             run_until(lambda: not tab.is_busy(), 300)
