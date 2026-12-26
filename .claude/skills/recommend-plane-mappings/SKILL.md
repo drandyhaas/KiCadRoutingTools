@@ -117,8 +117,9 @@ LAYERS like this:
   split power on a middle layer, and the layers at the BGA escape depth stay
   signal-routable (a human 8-layer DDR3 corpus board planes In3/In4 and routes
   the DDR bus on In2/In5; a failed run planed the DDR layer instead).
-- **2-layer boards: pour AFTER routing, never plane-first.** A B.Cu plane +
-  3x layer cost turns the board into single-layer routing (a dense 2-layer
+- **Dense 2-layer boards: pour AFTER routing** (a light one may pour GND on B.Cu
+  first, as the autorouter does on every 2-layer board, at `--layer-costs 1.0 1.5`). A
+  B.Cu plane + 3x layer cost turns the board into single-layer routing (a dense 2-layer
   corpus board's human original puts 47% of routed length on B.Cu and pours
   GND around the routes afterward). Recommend: route signals on both layers,
   then GND + many-pad rail pours on both sides (`route_planes.py` after

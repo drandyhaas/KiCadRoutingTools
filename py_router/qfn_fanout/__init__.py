@@ -3695,8 +3695,9 @@ def main():
                              "--allow-via-in-pad). A part the lattice laid in an "
                              "earlier step is not laid again. Default: the KICAD_QFN_METHOD "
                              "knob, else auto. In lattice mode --extension is a floor on "
-                             "how far past the pads the lattice's boundary stands, and "
-                             "--nets, --grid-step, --power-nets and --layer are not read "
+                             "how far past the pads the lattice's boundary stands, its "
+                             "lanes end on --grid-step, and "
+                             "--nets, --power-nets and --layer are not read "
                              "(the run says which it was given).")
     __import__('via_span').add_cli_flags(parser, "Drop the escape vias")
     parser.add_argument('--via-size', type=float, default=None,

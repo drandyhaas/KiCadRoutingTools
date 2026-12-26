@@ -12611,8 +12611,10 @@ For differential pair routing, use route_diff.py:
 
     # Layer preference options
     parser.add_argument("--layer-costs", nargs="+", type=float, default=[],
-                        help="Per-layer cost multipliers (1.0-1000; default: 1.0 on every layer when "
-                             "routing 4+ layers, else F.Cu=1.0 and the others 3.0), "
+                        help="Per-layer cost multipliers (1.0-1000; default when routing 4+ layers: "
+                             "1.0, but 3.0 on an inner layer whose pours cover half the board with a "
+                             "ground among them and 2.5 where they are supplies' alone; else F.Cu=1.0 "
+                             "and the others 3.0), "
                              "or any negative value (e.g. -1) = FORBIDDEN: the layer stays an obstacle "
                              "(its copper blocks vias) and through-vias may span it, but NO track copper "
                              "is placed on it. One value per --layers entry, in that order (another count is "

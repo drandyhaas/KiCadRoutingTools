@@ -187,22 +187,24 @@ REFUSED_TOOLS = {
         'the board and moves it back. Run it on the CLI'),
     'supply_blocks.py': (
         'takes the tracks of supplies off the finished board and pours them on '
-        'inner layers (autoroute\'s step before its last two); the plan format '
-        'has no step for it. Run it on the CLI over the board the plan leaves, '
+        'inner layers, one of autoroute\'s last steps; the plan\'s `finish` step '
+        '(autoroute.py --finish) runs it and the route step it needs. By itself: '
+        'run it on the CLI over the board the plan leaves, '
         'then route.py on the nets it names'),
     'switch_patches.py': (
-        'lays a patch on each switch node of the finished board (autoroute\'s '
-        'step before the finishing one); the plan format has no step for it. '
-        'Run it on the CLI over the board the plan leaves'),
+        'lays a patch on each switch node of the finished board, one of '
+        'autoroute\'s last steps; the plan\'s `finish` step (autoroute.py --finish) '
+        'runs it. By itself: run it on the CLI over the board the plan leaves'),
     'pull_straight.py': (
         'takes the stairs out of the signal tracks of the finished board '
-        '(autoroute\'s step before the power tracks are drawn wide); the plan '
-        'format has no step for it. Run it on the CLI over the board the plan '
-        'leaves, with --given the board the plan started from'),
+        '(autoroute\'s step before the power tracks are drawn wide); the plan\'s '
+        '`finish` step (autoroute.py --finish) runs it. By itself: run it on the '
+        'CLI over the board the plan leaves, with --given the board the plan started from'),
     'pour_last.py': (
         'pours ground on the layers of the finished board that have none '
-        '(autoroute\'s last step); the plan format has no step for it. Run it '
-        'on the CLI over the board the plan leaves'),
+        '(autoroute\'s last step); the plan\'s `finish` step (autoroute.py '
+        '--finish) runs it. By itself: run it on the CLI over the board the plan '
+        'leaves'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.

@@ -409,14 +409,14 @@ Then present a compact report — one pass/fail line per category, details only 
 ```
 ## Board Review: board.kicad_pcb
 
-BLOCKING=0  (unrouted=0 broken=0 drc=0 undersized=0 floorplan=0 assembly=0 impedance=0 length=0 net_widths=0 diff_pairs=0)  vias=214 copper_mm=1893.4
+BLOCKING=2  (unrouted=0 broken=2 drc=0 undersized=0 floorplan=0 assembly=0 net_widths=0 diff_pairs=0)  vias=214 copper_mm=1893.4  joins_needed=2
 UNGRADED (not scored, not passed): impedance, length
 
 | Check | Result |
 |-------|--------|
 | DRC (check_drc.py)        | PASS (0 violations) |
 | Zone DRC (kicad-cli)      | NOT RUN - board has 2 zones, recommend running |
-| check_complete (aspirational rules) | DONE; --authored-from UNSOUND, reported: track 0.2 -> 0.127 on 389 tracks |
+| check_complete (aspirational rules) | INCOMPLETE - 2 nets open; --authored-from, reported: track 0.2 -> 0.127 on 389 tracks |
 | KiCad cross-check (reported) | connwidth=1@<0.18mm thermal=0 dangling=0, 0 KICAD-ONLY |
 | Copper loops (reported)   | 0 nets |
 | Connectivity              | FAIL - 2 nets with disconnected pads |

@@ -1878,7 +1878,7 @@ class RoutingDialog(wx.Dialog):
             options_scroll, label="Relax non-routing DRC severities in the project")
         self.relax_drc_severities_check.SetValue(False)
         self.relax_drc_severities_check.SetToolTip(
-            "When 'Fix DRC settings after routing' runs (Basic tab), ALSO lower the "
+            "When 'Fix DRC settings after routing' runs (Route tab), ALSO lower the "
             "project's DRC severities for categories routing cannot fix: courtyard "
             "shapes, solder-mask bridges and footprint/library issues (incl. "
             "annular_width) -> ignore; starved_thermal and courtyards_overlap -> "

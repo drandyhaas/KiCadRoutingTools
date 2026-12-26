@@ -684,7 +684,7 @@ class DifferentialTab(wx.Panel):
         self.hide_short_check.SetToolTip(
             "Hide electrically-short pairs that the router defers to single-ended "
             "routing (coupling a sub-few-mm run gains nothing). They drop out of "
-            "the differential pair list here, and stay visible on the Basic tab "
+            "the differential pair list here, and stay visible on the Route tab "
             "(so they get routed single-ended) even when 'Hide differential' is on.")
         self.hide_short_check.Bind(wx.EVT_CHECKBOX, self._on_hide_short_changed)
         options_sizer.Add(self.hide_short_check, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
@@ -907,7 +907,7 @@ class DifferentialTab(wx.Panel):
         self._move_copper_text = routing_config.get('move_copper_text', True)
         if not routing_config.get('layers'):
             wx.MessageBox(
-                "Please select at least one layer on the Basic tab.",
+                "Please select at least one layer on the Route tab.",
                 "No Layers Selected",
                 wx.OK | wx.ICON_WARNING
             )

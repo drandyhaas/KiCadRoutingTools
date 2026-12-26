@@ -1,5 +1,6 @@
-"""Patches of copper at a converter's input and on both sides of its coil, on a finished board, as short and as wide as the
-pads they join.
+"""Patches of copper at a converter's input and on both sides of its coil, on a finished board.
+
+As short and as wide as the pads they join.
 
     python3 py_router/switch_patches.py IN.kicad_pcb OUT.kicad_pcb [--at-least MM] [--via-size MM --via-drill MM]
 

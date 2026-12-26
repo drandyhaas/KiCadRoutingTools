@@ -1046,7 +1046,7 @@ def apply_step_params(step, dialog):
                 notes.append(
                     f"board_edge_clearance={params['board_edge_clearance']}"
                     f" -> cap_board_edge_clearance (#772: on a cap step"
-                    f" this is the PLACEMENT margin, not the Basic tab's"
+                    f" this is the PLACEMENT margin, not the Route tab's"
                     f" signal copper-to-edge keep-out)")
             except (TypeError, ValueError):
                 notes.append("ignored non-numeric board_edge_clearance="

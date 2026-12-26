@@ -178,8 +178,8 @@ class AutorouteOptionsPanel(wx.Panel):
             "fanout and diff-pair steps, and of the ground planes in the first "
             "route pass (a layer of supplies alone is open to it at a "
             "price of its own). Negative keeps signals off "
-            "the planes (each stays a solid reference; its second pass may cross at "
-            "3.0); positive lets every step cross them. After a kept bus step, "
+            "the planes (each stays a solid reference; the later route passes may "
+            "cross at 3.0); positive lets every step cross them. After a kept bus step, "
             "whose lanes cross the planes, a negative value is 3.0 in every step "
             "that follows, and 6.0 on the ground planes in the route passes. Not 0.")
         grid.Add(self.plane_layer_cost, 0)
@@ -211,7 +211,9 @@ class AutorouteOptionsPanel(wx.Panel):
         self.bus_step.SetToolTip(
             "On a board with a ball array, route the buses the bus step finds whole "
             "(awx/route_bus.py), after the planes and before every fanout; its arrays' "
-            "fanouts then run only if it hands no bus on. Unticked, every array is "
+            "fanouts then run only if it hands no bus on. It takes a minute to an "
+            "hour and needs OR-Tools in KiCad's Python (Bus tab, Check Python); without it "
+            "the run goes on without the step. Unticked, every array is "
             "fanned out (--no-bus-step).")
         grid.Add(self.bus_step, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)

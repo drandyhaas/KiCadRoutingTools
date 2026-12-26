@@ -12,8 +12,15 @@ When this skill is invoked with a board file and routing log file(s), root-cause
 ### JSON summary
 
 ```bash
-grep "JSON_SUMMARY" /tmp/route_output.txt | sed 's/.*JSON_SUMMARY: //' | python3 -m json.tool
+# the run's merged verdict, one line per run (route.py)
+grep '^JSON_SUMMARY_MIN: ' /tmp/route_output.txt | sed 's/^JSON_SUMMARY_MIN: //' | python3 -m json.tool
+# the last full summary: per-net detail (route_diff.py prints this one alone)
+grep '^JSON_SUMMARY: ' /tmp/route_output.txt | tail -1 | sed 's/^JSON_SUMMARY: //' | python3 -m json.tool
 ```
+
+A route.py log holds a full summary for each pass and the merged line, so never pipe
+them all into one `json.tool`. `route.py --json-out FILE` writes the merged summary
+with every field below.
 
 Key fields:
 - `failed_single`: failed single-ended net names — nets with NO result at all
@@ -40,7 +47,9 @@ Key fields:
 - `blockers`: per still-failed net, the run's LAST frontier blocking analysis
   (#409): `{net, stage, blocked_by: [{net, blocked_count, unique_cells,
   track_cells, via_cells, near_target_cells, near_source_cells}], more?}` —
-  "net X failed BECAUSE nets Y,Z wall it off" as data. A net boxed in by
+  "net X failed BECAUSE nets Y,Z wall it off" as data. A net named here may be one the
+  run's joint plan laid (see "What the joint plan left"): the search never rips such a
+  route, whatever `--max-ripup` says. A net boxed in by
   PRE-EXISTING copper gets an entry with `stage: "preexisting"` whose
   `blocked_by` items carry only `{net, preexisting: true}`. Key absent when no
   failed net has an attributable blocker.
@@ -115,6 +124,35 @@ pre-existing blocking copper, a static box-in, a fanout-dropped ball or a
 `--same-net-pad-clearance` seal.
 
 Note: the final `JSON_SUMMARY` carries the same attribution structured — `blockers` (#409), `boxed_in`, `fanout_dropped` and `sealed_by_snpc` hold each still-failed net's last verdict. Prefer them for final-state diagnosis; the greps above remain useful for transient mid-run analyses (blockers of nets that later routed).
+
+### What the joint plan left
+
+`route.py` plans the nets of a run together before it lays one
+(`docs/configuration.md`, "Planning the nets together"), and says what came of it:
+
+```bash
+grep "Plan: \|Plan gives way\|Plan not taken\|no order of routing closes" /tmp/route_output.txt
+```
+
+- `Plan: N of M net(s) routed by a plan made of them together (...)`. After
+  `left to the search:` it names the other nets by cause:
+  - `with no way`: none at the run's sizes nor with the fab floor's via, past the
+    copper that was on the board before the run. Not congestion: look at the net's
+    pads, its fanout and the copper of earlier steps.
+  - `on ground another route keeps`: more nets than ways there. That is capacity:
+    thinner tracks, a layer, or `--net-priority` for the net that matters.
+  - `too close as drawn`, `inside a keep-out that binds the net, as drawn`: a way was
+    found and failed the last check; the search tries it again.
+- `N laid as far as its route reaches, the search's to finish`: the net's other pads
+  are the search's.
+- `Plan: N of M supply pad(s) with no via given one by the same plan`; those after
+  `left to the plane step:` had no place for a via.
+- `Plan gives way to NET: ...`: the net was still open after the search and was joined
+  by taking up planned routes, which were laid again. `not joined -- <why>`: it was
+  asked and stayed open. `N open net(s) not asked -- <why>` names the rest.
+- `no order of routing closes NET: <why>` (the autorouter and `autoroute.py --finish`,
+  between their passes; `no_way` in `AUTOROUTE_SUMMARY`): the net stands in a pocket
+  of pads, keep-outs, locked or poured copper that no pass moves. Stop retrying it.
 
 ### route_diff runs: the pair keys
 
@@ -200,8 +238,8 @@ And across the buckets:
 `pair_reports[]` has one record per pair: `pair`, `p_net`, `n_net`, `outcome`
 (`coupled`, `partial`, `deferred`, `failed`, `skipped`, `uncoupled`,
 `incomplete`), `failure_reason` and `failure_stage` (set only for `failed` and
-`deferred`; the stage is `pre-route`, `initial-route`, `multipoint`, `reroute`
-or `casualty-reconcile`), `incomplete_members`, and when they apply
+`deferred`; the stage is `pre-route`, `initial-route`, `multipoint`, `reroute`,
+`casualty-reconcile` or `give-way`), `incomplete_members`, and when they apply
 `blocking_nets`, `casualty`, `se_fallback`, `copper` and `retry_hint` (a
 pair deferred on a polarity mismatch after the hybrid escape was rejected
 too: one `--grid-step` A/B, coarser and finer, can change that outcome).

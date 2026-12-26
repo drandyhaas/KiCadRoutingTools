@@ -264,6 +264,10 @@ python3 tests/stress/ab_replay_grade.py --compare <old>/summary.json <new>/summa
 python3 tests/stress/cloud_replay_sets.py --sets set10-set19
 ```
 
+A change to `autoroute.py`'s own steps shows in no recorded chain:
+`cloud_replay_sets.py --autoroute` runs it once on each board's recorded input instead
+(`--autoroute-args` for its options), graded the same way.
+
 `redo_diff_stage.py` replays only the fanout + diff-pair stages,
 `pernet_via_ab.py` replays route steps without `--via-size` (per-net vias), and
 `corpus_bisect.sh <sha> <tag>` scores one commit across the corpus for

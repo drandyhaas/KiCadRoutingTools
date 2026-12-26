@@ -70,7 +70,7 @@ congestion before the router starts:
                    balls of its differential pairs the step does not route,
                    fanned out again as pairs first (refan_served_pairs), and
                    every fanout leaves out the nets it handed on protected
-  4. decaps        place_fanout_clearance once, after the fanouts (after a
+  4. decaps        place_fanout_clearance once, after the fanouts, not under --keep-placement (after a
                    kept bus step only by the ball arrays the chain fanned out:
                    the parts by an array the bus step served stand where its
                    escapes were judged); a part it
@@ -161,6 +161,9 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              log. Steps the run adds (a fanout's next rung, a
                              re-fan, the pair re-route) appear as they start,
                              with the planned row they belong to as `parent`
+  AUTOROUTE_DECISION: {...}  a choice the chain made about a step (`tag`), kept
+                             or not, and why: a fanout's rung, the bus step, a
+                             route pass, the grid the board routes on
   AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last; its
                              supplies with no pour in tracks narrower than
                              asked of them (`thin_supplies`)
@@ -3824,7 +3827,8 @@ def main():
     ap.add_argument('input_file')
     ap.add_argument('output_file')
     ap.add_argument('--dry-run', action='store_true',
-                    help='print the analysis and exit')
+                    help='print what it read off the board and the steps it would run '
+                         '(AUTOROUTE_ANALYSIS, AUTOROUTE_PLAN), and exit')
     ap.add_argument('--finish', action='store_true',
                     help='only the final route passes and the last steps (supplies '
                          'poured, tracks straightened, switch nodes patched, power '
@@ -3848,8 +3852,8 @@ def main():
                          f'{SUPPLY_LAYER_COST:g}). Negative (default -1) '
                          'keeps signals off the planes, so each stays a solid '
                          'reference, and only the later route passes may cross them '
-                         'at 3.0; a positive price lets every step cross them '
-                         '(the skill\'s route step uses 3.0), trading reference '
+                         'at 3.0; a positive price lets every step cross them, '
+                         'trading reference '
                          'integrity for routability. After a kept bus step, whose '
                          'lanes cross the planes, a negative price is 3.0 in every '
                          f'step that follows, and {GROUND_AFTER_BUS_COST:g} on the ground planes in the '
@@ -3873,13 +3877,16 @@ def main():
     ap.add_argument('--keep-placement', action='store_true',
                     help='no step moves a part: the decap step, which moves '
                          'decoupling caps off the fanout copper, is not run, nor '
+                         'the align step, which nudges a fine-pitch part onto the 0.1 mm '
+                         'grid (the board then routes on 0.05 mm), nor '
                          'the bus step (--bus-step), which moves the parts by its arrays')
     ap.add_argument('--bus-step', action=argparse.BooleanOptionalAction,
                     default=routing_defaults.BUS_STEP,
                     help='EXPERIMENTAL: on a board with a ball array, route the buses '
                          'the bus step (awx/route_bus.py) finds whole, after the planes '
-                         'and before every fanout (step 2a), the steps after a kept bus step '
-                         'running with the bus chain\'s settings (awx_settings.CHAIN_ENV); '
+                         'and before every fanout (step 2a): a minute to an hour more; needs '
+                         'ortools (requirements.txt); docs/bus-routing.md. The steps after a kept bus step '
+                         'run with the bus chain\'s settings (awx_settings.CHAIN_ENV); '
                          '--no-bus-step leaves every array to the fanouts (default: '
                          + ('on' if routing_defaults.BUS_STEP else 'off')
                          + ', routing_defaults.BUS_STEP)')

@@ -1309,7 +1309,8 @@ python3 -X utf8 py_placer/place_simple.py wk/<run>/fixed.kicad_pcb 'wk/<run>/s{s
    it before any seed is routed:
    `python3 -X utf8 .claude/skills/plan-pcb-routing/scripts/route_plan_check.py
    wk/<run>/judge_chain.txt --board <board>` (it reads the file as a chain,
-   and does not ask it for the plan's `cd`, #1592). When the board's
+   and asks it neither for the plan's `cd`, #1592, nor for the finishing command:
+   leave `autoroute.py --finish` out, since a judged board never ships). When the board's
    `.kicad_dru` keeps groups of nets apart, the route step is one step per
    group (plan-pcb-routing Step 4d, `list_nets.py <board> --route-groups`),
    and the checker refuses a chain that mixes them (R19). The same file routes one
@@ -1491,7 +1492,8 @@ does not come, classify the failure (§4).
 ### 3.9 Finish the board (both modes)
 
 Once, on the board you will hand back (`wk/<run>/final.kicad_pcb` in `place`
-mode, the routed board in `full` mode), before the verifier (§5, rule 5).
+mode, the one `/plan-pcb-routing`'s last command wrote in `full` mode), before the
+verifier (§5, rule 5).
 In `full` mode `/plan-pcb-routing` ends with the same two steps (After
 Routing Completes): run them once, here, not again inside the routing.
 

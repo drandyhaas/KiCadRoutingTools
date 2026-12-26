@@ -1159,7 +1159,7 @@ class BGAOptionsPanel(wx.ScrolledWindow):
             "cap's side), and pull each pad toward the nearest same-net ball so "
             "a power/GND via dropped there later also lands on the cap (#130). "
             "Caps move as little as possible, never overlap each other, and a "
-            "cap that can't clear is reported. Uses the Basic-tab clearance/via "
+            "cap that can't clear is reported. Uses the Route tab's clearance/via "
             "settings. Off by default.")
         options_sizer.Add(self.optimize_caps, 0, wx.LEFT | wx.BOTTOM, 5)
 
@@ -1228,7 +1228,7 @@ class BGAOptionsPanel(wx.ScrolledWindow):
             "(--board-edge-clearance of place_fanout_clearance.py). "
             "0 = let the engine resolve it: the board's own "
             "min_copper_edge_clearance when it asks for MORE than 0.55mm, "
-            "else 0.55mm. This is NOT the Basic tab's Min Edge Clearance, "
+            "else 0.55mm. This is NOT the Route tab's Min Edge Clearance, "
             "which is the signal copper-to-edge keep-out.")
 
         cap_grid.Add(wx.StaticText(self, label="Max passes:"), 0, wx.ALIGN_CENTER_VERTICAL)
@@ -1464,7 +1464,7 @@ class QFNOptionsPanel(wx.ScrolledWindow):
             "QFN fanout clearance (CLI qfn_fanout --clearance). Used only when "
             "the box is checked; otherwise the board's Default net-class "
             "clearance. A pad that cannot escape at it escalates lower when "
-            "the Basic tab's Escalation allows (#1328).")
+            "the Route tab's Escalation allows (#1328).")
         self.qfn_clearance.Enable(False)
         clr_sizer.Add(self.qfn_clearance_check, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
         clr_sizer.Add(self.qfn_clearance, 1, wx.EXPAND)
@@ -1488,7 +1488,7 @@ class QFNOptionsPanel(wx.ScrolledWindow):
             "layer instead of the surface stubs (#164). For crowded "
             "fine-pitch edges where the surface fan has no room (e.g. a diff pair "
             "boxed in by a neighbour pair and a foreign track). Via size/drill use "
-            "the Basic-tab via settings.")
+            "the Route tab's via settings.")
         main_sizer.Add(self.underpad_escape, 0, wx.ALL, 8)
 
         self.allow_via_in_pad = wx.CheckBox(self, label="Allow via-in-pad (stagger inward)")
@@ -2093,15 +2093,15 @@ class FanoutTab(wx.Panel):
         # tab used the board's Default net class (KiCad's stock 0.2 mm).
         self.append_log(
             f"Track width {track_width:.4f} mm "
-            + ("from the board's Default net class (Basic tab: tick the Track "
+            + ("from the board's Default net class (Route tab: tick the Track "
                "Width box to use the typed value)"
                if shared.get('track_width_from_class') else
-               "from the Basic tab's Track Width override (fab-floored)")
+               "from the Route tab's Track Width override (fab-floored)")
             + f"; clearance {clearance:.4f} mm, via {via_size:.4f}/{via_drill:.4f} mm")
 
         if not layers:
             wx.MessageBox(
-                "Please select at least one layer on the Basic tab.",
+                "Please select at least one layer on the Route tab.",
                 "No Layers Selected",
                 wx.OK | wx.ICON_WARNING
             )
