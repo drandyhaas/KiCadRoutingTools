@@ -28,6 +28,14 @@ land on the pads are delivered as asked and are not a row.
     the launch bend, #1441, and then DPA_P's terminal leg overshooting J1's
     pad centre and folding back, #2228, which crowded DPA_N into a 0.28 mm
     neck. Neither ships now; t_rule holds the row itself.)
+  * refused: a 0.5 mm-pitch connector, its pads 0.3 mm wide at the board's
+    0.2 mm clearance, the pair's pads between two GND pads. The pair arrives
+    coupled at the impedance width, wider than its pads' pitch, so each
+    member's last leg runs at the coupled half-pitch beside a GND pad and
+    necks to clear it. That neck ships: --strict-sizes exits 3 on the
+    member rows, each the length and width of the necked leg on the WRITTEN
+    board, and no attempt row is left. The control, the GND pads 1 mm away,
+    exits 0 with no row.
 
     python3 tests/test_1725_coupled_pair_width_disclosed.py
 """
@@ -197,7 +205,104 @@ def t_routed(td):
           f"ship at the layer width {layer_w:.4f} (connectors at {TW})")
 
 
-CASES = [t_rule, t_routed]
+def _fpc_board(td, gnd_gap):
+    """J1 (DPA_P, DPA_N, 2.54 mm header) to U1, a row of 1.2 x 0.3 mm pads
+    at 0.5 mm pitch: GND, DPA_P, DPA_N, GND, the GND pads `gnd_gap` mm from
+    the pair's. Every pad gap is at least the 0.2 mm clearance, so the
+    board is legal before routing."""
+    def fp(ref, name, x, y, pads):
+        return (f'\t(footprint "T:{name}"\n\t\t(layer "F.Cu")\n'
+                f'\t\t(uuid "{uuid.uuid4()}")\n\t\t(at {x} {y})\n'
+                f'\t\t(property "Reference" "{ref}" (at 0 -2 0) (layer "F.SilkS") '
+                f'(uuid "{uuid.uuid4()}")\n\t\t\t(effects (font (size 1 1) '
+                '(thickness 0.15))))\n' + ''.join(pads) + '\t)\n')
+
+    def smd(n, y, net):
+        return (f'\t\t(pad "{n}" smd rect (at 0 {y:g}) (size 1.2 0.3) '
+                f'(layers "F.Cu" "F.Mask") (net "{net}") (uuid "{uuid.uuid4()}"))\n')
+
+    def tht(n, y, net):
+        return (f'\t\t(pad "{n}" thru_hole circle (at 0 {y:g}) (size 1.7 1.7) '
+                f'(drill 1) (layers "*.Cu" "*.Mask") (net "{net}") '
+                f'(uuid "{uuid.uuid4()}"))\n')
+    ys = (-0.25 - gnd_gap, -0.25, 0.25, 0.25 + gnd_gap)
+    u1 = [smd(i + 1, y, n) for i, (y, n)
+          in enumerate(zip(ys, ('GND', 'DPA_P', 'DPA_N', 'GND')))]
+    edge = ''.join(
+        f'\t(gr_line (start {a}) (end {b}) (stroke (width 0.1) (type default)) '
+        f'(layer "Edge.Cuts") (uuid "{uuid.uuid4()}"))\n'
+        for a, b in (('5 5', '31 5'), ('31 5', '31 25'),
+                     ('31 25', '5 25'), ('5 25', '5 5')))
+    txt = ('(kicad_pcb\n\t(version 20260206)\n\t(generator "pcbnew")\n'
+           '\t(generator_version "10.0")\n\t(general (thickness 1.6))\n'
+           '\t(paper "A4")\n\t(layers\n\t\t(0 "F.Cu" signal)\n'
+           '\t\t(2 "B.Cu" signal)\n\t\t(1 "F.Mask" user)\n\t\t(3 "B.Mask" user)\n'
+           '\t\t(5 "F.SilkS" user "F.Silkscreen")\n\t\t(25 "Edge.Cuts" user)\n\t)\n'
+           '\t(setup\n' + STACKUP + '\t\t(pad_to_mask_clearance 0)\n\t)\n'
+           '\t(net 0 "")\n\t(net 1 "GND")\n\t(net 2 "DPA_P")\n\t(net 3 "DPA_N")\n'
+           + fp('J1', 'PinHeader_1x02', 10, 13.73, [tht(1, 0, 'DPA_P'), tht(2, 2.54, 'DPA_N')])
+           + fp('U1', 'FPC_P0.5', 25, 15, u1) + edge + ')\n')
+    dst = os.path.join(td, f'fpc{gnd_gap:g}.kicad_pcb')
+    with open(dst, 'w', encoding='utf-8', newline='') as fh:
+        fh.write(txt)
+    with open(dst[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as fh:
+        json.dump({"net_settings": {"classes": [{
+            "name": "Default", "clearance": FPC_CLR, "track_width": FPC_TW,
+            "diff_pair_gap": FPC_CLR, "diff_pair_width": FPC_TW,
+            "via_diameter": 0.6, "via_drill": 0.3}]}}, fh)
+    return evidence(dst, 'the staged board')
+
+
+FPC_TW, FPC_CLR = 0.35, 0.2
+
+
+def _route_fpc(src, out, **kw):
+    return check(PY + [tool('route_diff.py'), src, out, '--nets', 'DPA_*',
+                       '--impedance', '80', '--track-width', str(FPC_TW),
+                       '--diff-pair-gap', str(FPC_CLR), '--clearance', str(FPC_CLR),
+                       '--via-size', '0.6', '--via-drill', '0.3',
+                       '--layers', 'F.Cu', 'B.Cu', '--strict-sizes'], **kw)
+
+
+def t_strict(td):
+    from kicad_parser import parse_kicad_pcb
+    src = _fpc_board(td, 0.5)
+    out = os.path.join(td, 'o.kicad_pcb')
+    r = _route_fpc(src, out, refuse='--strict-sizes: Design rules', code=3)
+    js = [l for l in r.stdout.splitlines() if l.startswith('JSON_SUMMARY: ')]
+    assert js, r.stdout[-1500:]
+    s = json.loads(js[-1].split(': ', 1)[1])
+    assert s['routed_diff_pairs'] == ['DPA'], s['routed_diff_pairs']
+    nar = s['design_rules']['narrowed']
+    assert not [x for x in nar if x['site'] in ATTEMPT_SITES], nar
+    rows = {x['net_name']: x for x in nar
+            if x['kind'] == 'track_width' and x['site'] == SITE}
+    assert sorted(rows) == ['DPA_N', 'DPA_P'], nar
+    # the written board, measured independently: each member's copper under
+    # the track width is one necked leg, as long and as wide as its row
+    b = parse_kicad_pcb(evidence(out, 'the routed board'))
+    nm = {n: v.name for n, v in b.nets.items()}
+    for net, row in sorted(rows.items()):
+        thin = [g for g in b.segments if nm.get(g.net_id) == net
+                and g.width < FPC_TW - 1e-3]
+        assert thin, (net, row)
+        w = min(g.width for g in thin)
+        ln = sum(math.hypot(g.end_x - g.start_x, g.end_y - g.start_y) for g in thin)
+        assert abs(w - row['delivered']) <= 1e-3 and abs(ln - row['length_mm']) <= 0.02, \
+            (net, row, w, ln)
+        assert row['requested'] > FPC_TW and w < FPC_TW, row
+    print(f"  ok  refused: exit 3 under --strict-sizes; DPA_P/DPA_N each ship "
+          f"one {rows['DPA_P']['length_mm']} mm leg at {rows['DPA_P']['delivered']} "
+          f"mm against {rows['DPA_P']['requested']}, as the board shows")
+    ctl = _route_fpc(_fpc_board(td, 1.0), os.path.join(td, 'c.kicad_pcb'), accept=True)
+    js = [l for l in ctl.stdout.splitlines() if l.startswith('JSON_SUMMARY: ')]
+    s = json.loads(js[-1].split(': ', 1)[1])
+    assert s['routed_diff_pairs'] == ['DPA'], s['routed_diff_pairs']
+    assert not (s.get('design_rules') or {}).get('narrowed'), s['design_rules']
+    print("  ok  control: the GND pads 1 mm away, exit 0, no row")
+
+
+CASES = [t_rule, t_routed, t_strict]
 
 
 def main():
