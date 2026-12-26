@@ -37,9 +37,9 @@ from routing_exceptions import RoutingCancelled
 # of fix_kicad_drc_settings.scan_board_minima, and exists only to avoid
 # re-parsing the board inside a wx TIMER dispatch, where the allocation
 # burst tripped a gen0 collection over a stale pcbnew pointer. This front
-# writes floors through the CLI's own fix_project_for_output, which scans
-# the minima itself when the caller passes none -- so #530's pad-override
-# cap arrives here without the twin, and there is no SWIG board to hold.
+# writes floors through the CLI's own fix_project_for_output, handed
+# kicad_ipc_adapter.live_board_minima: the CLI's scan (#530's pad-override
+# cap in it) of a copy of the open board, for its file lacks the new copper.
 from .gui_utils import (CANCELLING, StdoutRedirector, WorkerReports, apply_status,
                         discard_run)
 

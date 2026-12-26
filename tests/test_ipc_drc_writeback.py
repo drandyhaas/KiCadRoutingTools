@@ -64,6 +64,35 @@ def test_writeback_loosens_project():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_writeback_covers_copper_not_yet_saved():
+    """The open board has a via and a track finer than the step asked for (a
+    net rescued with them); its file, saved before the step, has not. The
+    minimums must cover the board KiCad holds, or it reports both."""
+    from kicad_writer import add_tracks_and_vias_to_pcb
+    tmp = tempfile.mkdtemp()
+    real = adapter.save_board_snapshot
+    try:
+        pcb = os.path.join(tmp, "b.kicad_pcb")
+        shutil.copyfile(BOARD, pcb)
+        adapter.get_board_full_path = lambda *a, **k: pcb
+        adapter.save_board_snapshot = lambda path, *a, **k: add_tracks_and_vias_to_pcb(
+            pcb, path, [{'start': (1, 1), 'end': (2, 1), 'width': 0.07, 'layer': 'F.Cu', 'net_id': 1}],
+            [{'x': 1, 'y': 1, 'size': 0.25, 'drill': 0.15, 'layers': ['F.Cu', 'B.Cu'], 'net_id': 1}])
+        tempfile.tempdir = tmp
+        out = adapter.write_drc_settings_to_project(
+            board=None, clearance=0.1, track_width=0.1, via_diameter=0.45, via_drill=0.2)
+        rules = json.load(open(out))["board"]["design_settings"]["rules"]
+        got = [rules.get(k) for k in ("min_track_width", "min_via_diameter", "min_through_hole_diameter")]
+        assert got == [0.07, 0.25, 0.15], f"the floors do not cover the open board's copper: {got}"
+        left = [n for n in os.listdir(tmp) if n.startswith('krt_minima_')]
+        assert not left, f"the copy it read is still there: {left}"
+        print("PASS writeback_covers_copper_not_yet_saved")
+    finally:
+        adapter.save_board_snapshot = real
+        tempfile.tempdir = None
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_writeback_no_project_path():
     adapter.get_board_full_path = lambda *a, **k: None
     out = adapter.write_drc_settings_to_project(board=None, clearance=0.1)
@@ -73,5 +102,6 @@ def test_writeback_no_project_path():
 
 if __name__ == "__main__":
     test_writeback_loosens_project()
+    test_writeback_covers_copper_not_yet_saved()
     test_writeback_no_project_path()
     print("\nAll IPC DRC write-back tests passed.")

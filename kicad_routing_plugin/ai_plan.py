@@ -1789,18 +1789,13 @@ class PlanExecutor:
                 # function default). #1698: decided by what each step that ran
                 # was given, never by the Min Clearance box's last state.
                 _clamp = bool(ceilings)
-                # No `minima=` here (the SWIG GUI passes
-                # gui_utils.board_minima_from_live): that argument exists only to
-                # keep fix_project_for_output from re-parsing the board file
-                # inside a wx TIMER dispatch, where the allocation burst
-                # segfaults pcbnew mid-collection. The IPC plugin holds no live
-                # pcbnew board at all, so there is nothing to read the minima
-                # from -- and no segfault to dodge, since the parse happens in
-                # our own process. minima=None (the default) makes
-                # fix_project_for_output scan the file itself, which is the same
-                # five values by the same code the CLI uses.
+                # `minima`: the open board's own smallest copper, as the SWIG
+                # GUI passes gui_utils.board_minima_from_live. The function's
+                # own scan reads the board's file, without the plan's copper
+                # until the user saves.
                 if _fixdrc693:
-                    from kicad_ipc_adapter import read_rules, set_live_rules
+                    from kicad_ipc_adapter import (live_board_minima, read_rules,
+                                                   set_live_rules)
                     from fix_kicad_drc_settings import (fix_project_for_output,
                                                         project_rules)
                     _rules_before = read_rules(os.path.splitext(board_file)[0] + '.kicad_pro')
@@ -1829,7 +1824,8 @@ class PlanExecutor:
                         # the physical fab floor, as `_class_ceiling` holds it
                         class_ceiling=(min(self.dialog._fab_floored('clearance', float(c))
                                            for c in ceilings)
-                                       if _clamp else None))
+                                       if _clamp else None),
+                        minima=live_board_minima())
                 # #521: persist the plan's protection-worthy nets (matched
                 # groups, routed diff pairs -- noted engine-side during the
                 # steps) so later steps/chains refuse to rip them.

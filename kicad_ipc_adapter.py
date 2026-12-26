@@ -2202,11 +2202,43 @@ def write_drc_settings_to_project(board, *, clearance=None, hole_to_hole=None,
             keep_thermal=keep_thermal,
             clamp_nondefault_netclasses=clamp_nondefault_netclasses,
             copper_holes=copper_holes, hole_clearance=hole_clearance,
-            class_ceiling=class_ceiling,
+            class_ceiling=class_ceiling, minima=live_board_minima(),
             verbose=True)
     except Exception as e:
         print(f"(skipped DRC-settings write-back: {e})")
         return None
+
+
+def live_board_minima():
+    """The smallest track, via, drill, ring and hole on the board as KiCad
+    holds it (fix_kicad_drc_settings.scan_board_minima), for a writeback of
+    the open board's floors; None when it cannot be read.
+
+    The writeback's own scan reads the board's FILE, and that lacks what was
+    laid since the user last saved: a step that rescued a net with a 0.25 mm
+    via left a 0.45 mm minimum beside it, a DRC error in KiCad that the command
+    line's board does not have."""
+    import os
+    import shutil
+    import tempfile
+    from copy_board import SIBLING_EXTS
+    from fix_kicad_drc_settings import scan_board_minima
+    d = tempfile.mkdtemp(prefix='krt_minima_')
+    try:
+        copy = os.path.join(d, 'board.kicad_pcb')
+        save_board_snapshot(copy)
+        # (a via or a pad that a rule of the board's sizes says nothing of
+        # the board-wide minimum: the scan reads the rules beside the copy)
+        there = os.path.splitext(get_board_full_path() or '')[0]
+        for ext in SIBLING_EXTS:
+            if os.path.isfile(there + ext):
+                shutil.copy2(there + ext, os.path.splitext(copy)[0] + ext)
+        return scan_board_minima(copy)
+    except Exception as e:                                       # noqa: BLE001
+        print(f"(the open board's smallest copper not read: {e}; the saved file's stands in)")
+        return None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # --- The rules KiCad grades and fills by ------------------------------------

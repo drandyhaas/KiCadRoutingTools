@@ -2906,15 +2906,19 @@ class FanoutTab(wx.Panel):
             # a rung the QFN lattice method kept: its net class on the part's
             # lanes' nets, as qfn_fanout.py declares it -- into the project
             # file (lattice_method.declare_rung_classes, the CLI's own
-            # writer), since kipy cannot write live net classes
+            # writer), and from there into the open KiCad
             if lattice_rungs and _fcfg.get('fix_drc_settings', True):
                 try:
-                    from kicad_ipc_adapter import get_board_full_path
-                    from protected_nets import pro_path_for_board
+                    from kicad_ipc_adapter import (live_project_file, read_rules,
+                                                   set_live_rules)
                     from qfn_fanout.lattice_method import declare_rung_classes
-                    _bp = get_board_full_path()
-                    if _bp:
-                        declare_rung_classes(pro_path_for_board(_bp), lattice_rungs)
+                    _pro = live_project_file()
+                    if _pro:
+                        _before = read_rules(_pro)
+                        declare_rung_classes(_pro, lattice_rungs)
+                        _left = set_live_rules(_pro, _before)
+                        if _left:
+                            print(f"(the lattice rung's net class: {_left})")
                 except Exception as _e:                         # noqa: BLE001
                     print(f"(the lattice rung's net class was not declared: {_e} "
                           f"-- declare it in Board Setup)")
@@ -2937,11 +2941,12 @@ class FanoutTab(wx.Panel):
             from protected_nets import (consume_pour_served_pads,
                                         persist_pour_served_pads,
                                         pro_path_for_board)
-            from kicad_ipc_adapter import get_board_full_path
+            from kicad_ipc_adapter import get_board_full_path, keep_live_records
             _bf678 = get_board_full_path()
             if _bf678:
                 persist_pour_served_pads(pro_path_for_board(_bf678),
                                          consume_pour_served_pads())
+                keep_live_records(pro_path_for_board(_bf678))
         except Exception as _e678:
             print(f"  (skipped pour-served ball record: {_e678})")
 
