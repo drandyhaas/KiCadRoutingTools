@@ -122,7 +122,9 @@ most behind an `except` that swallowed the error. Check every sync:
 - **Rules written into the project file.** KiCad keeps the ones it loaded and
   writes them over the file at the next save: whatever writes the open board's
   `.kicad_pro` reads it before (`read_rules`) and hands over what it changed
-  after (`set_live_rules`).
+  after (`set_live_rules`). A record main puts on its live board
+  (`tool_records.set_live_board_namespace`, `update_live_namespace`) goes there
+  by `keep_live_records` once it is in the file.
 
 ### What KiCad 11 does with an item (measured on 11.0.0-rc1)
 
@@ -184,7 +186,7 @@ python3 tests/gui_parity/run_api_server_lane.py --kicad-cli <KiCad 11>/kicad-cli
 ```
 
 The lane has no window. What only the window shows (the package's environment,
-the refill, Undo) needs KiCad 11's PCB editor with the plugin installed from
+Undo, the project file KiCad rewrites at every saved copy) needs KiCad 11's PCB editor with the plugin installed from
 its zip, a home of its own (`KICAD_CONFIG_HOME`, `KICAD_DOCUMENTS_HOME`,
 `KICAD_CACHE_HOME`) and its first questions answered: KiCad serves no API
 while its start wizard is up.
