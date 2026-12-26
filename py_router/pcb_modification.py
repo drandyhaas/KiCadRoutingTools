@@ -7384,7 +7384,11 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
                             cur_key = vk(*nxt_pt)
                             if cur_key == start_key:
                                 break                     # ring
-                            if not interior(cur_key) or len(chain) >= max_chain_segs:
+                            if not interior(cur_key):
+                                break
+                            if len(chain) >= max_chain_segs:
+                                # #2270: walk the rest of the chain from here.
+                                anchors.append(cur_key)
                                 break
                             nxt = [t for t in gadj[cur_key] if id(t) not in used]
                             if not nxt:
@@ -7994,7 +7998,11 @@ def merge_collinear_segments(results, pcb_data: PCBData, scope_net_ids=None,
                         cur_key = vk(*nxt_pt)
                         if cur_key == start_key:
                             break                     # ring
-                        if not interior(cur_key) or len(chain) >= max_chain_segs:
+                        if not interior(cur_key):
+                            break
+                        if len(chain) >= max_chain_segs:
+                            # #2270: walk the rest of the chain from here.
+                            anchors.append(cur_key)
                             break
                         nxt = [t for t in gadj[cur_key] if id(t) not in used]
                         if not nxt:
