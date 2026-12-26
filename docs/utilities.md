@@ -3515,9 +3515,8 @@ supply ended narrow. `AUTOROUTE_ANALYSIS` lists each supply with what told it
 At the end a supply that lies in tracks alone and narrower than the chain asked
 of it is named, with its millimetres, for more than a pad neck's length in all
 (the neck at a pad itself is not counted): the finishing step found no room
-there. After `--finish` it may also be a supply whose width the chain before never
-asked for: name it in that chain's route step (`--power-nets`), since the finishing
-step widens what a route step was asked for.
+there. After `--finish` a supply that no route step of the chain before was given a
+width for is widened as well, to the width this chain asks of it.
 
 ```
 AUTOROUTE: supplies with no pour in tracks narrower than asked of them: VCC_AUX 12.5 of 88.7 mm under 0.3 mm

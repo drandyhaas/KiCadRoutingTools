@@ -915,6 +915,11 @@ def finish_rails(ch, a, board, grade):
     failed or its board grades worse"""
     ch.cur = board
     nodes = [*(a.get('switch_nodes') or ()), *(a.get('coil_outputs') or ())]
+    if ch.finish:
+        # (the supplies no route step of the chain was told a width for: this chain tells its own every one)
+        from protected_nets import pro_path_for_board, read_power_widths
+        told = {*read_power_widths(pro_path_for_board(board)), *nodes}
+        nodes += [n for n in a.get('power_nets') or () if n not in told and n in a['globs']]
     out, _, _ = ch.run('route', ['{IN}', '{OUT}', '--rails-only', *(
         ['--power-nets', *[a['globs'][n] for n in nodes], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in nodes]] if nodes else [])],
         'rails', hold=True)
@@ -1839,6 +1844,7 @@ class Chain(ChainEvents):
         # the board as the user has it: a track on it stays as it is drawn (pull_straight), a lock on it locked
         # (unlock_lanes). The chain's input, but where a step of the run's own laid copper on that (chain_after_bus)
         self.given = baseline
+        self.finish = False         # (--finish: the last steps on a board that another chain has routed)
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
@@ -2825,6 +2831,7 @@ def pair_step_followups(ch, a, pair_in, out, s, before, pairs=None):
 
 def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_placement=False):
     ch = Chain(board, work, clearance=a['clearance'], baseline=os.path.abspath(board))
+    ch.finish = finish
     L = a['layers']
     costs = [str(c) for c in a['layer_costs']]
     if finish:

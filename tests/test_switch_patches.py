@@ -377,7 +377,7 @@ def main():
             asked.append(kind)
             told.append(args)
             return ('patched', {'patches': laid or [], 'outputs': [] if laid is not None else behind, 'left': {}}, None) if kind == 'switch_patches' else (f'done on {ch.cur}', None, None)
-        ch = SimpleNamespace(cur=None, run=step, grade=lambda b, before=None: grades[b], end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
+        ch = SimpleNamespace(cur=None, finish=False, run=step, grade=lambda b, before=None: grades[b], end_step=lambda **kw: None, decide=lambda *x, **kw: None, started=set())
         with contextlib.redirect_stdout(io.StringIO()):
             got = AP.finish_with_patches(ch, {'switch_nodes': plan, 'coil_outputs': ['N7'] if plan else [], 'globs': {'LX': 'LX', 'N7': 'N7'}, 'power_widths': {'LX': 0.4}, 'via': 0.45, 'drill': 0.2}, 'old', was)
         check(f'22. {why}: {ship} ships', got == (ship, was) and asked == tools and all(t[-4:] == ['--via-size', '0.45', '--via-drill', '0.2'] for k, t in zip(asked, told) if k == 'switch_patches') and all(

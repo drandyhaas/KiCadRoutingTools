@@ -15,7 +15,11 @@ said: a 1.5 mm rail a route step had been asked for, a power class drawing
 2. rail_width reads the plan's widths, and RAIL_WIDTH for a plan that carries
    none (one read back from an older JSON);
 3. route_passes asks each power net its own width (--power-nets-widths, in the
-   order of --power-nets).
+   order of --power-nets);
+4. the last widening, finish_rails, on a board another chain has routed
+   (--finish), is told the supplies that no route step of that chain had a width
+   for, and no other; on the run's own board, whose steps were told every one,
+   it is told none.
 """
 import json
 import os
@@ -92,12 +96,29 @@ def test_route_passes(widths):
            f"--power-nets-widths {ws}, each net's own")
 
 
+def test_finish_rails(tmp, widths):
+    print("4. finish_rails tells the last step the supplies nobody named")
+    board = os.path.join(tmp, 'b.kicad_pcb')            # (its project records VBAT, V3 and VSMALL)
+    a = dict(power_nets=NETS, power_widths=widths, globs={n: n for n in NETS if n != 'VQ'}, switch_nodes=['SW'], coil_outputs=[])
+    a['globs']['SW'] = 'SW'
+    for finish, want in ((True, ['SW', 'VMOT']), (False, ['SW'])):
+        asked = []
+        ch = SimpleNamespace(cur=None, finish=finish, end_step=lambda **_kw: None,
+                             run=lambda kind, args, tag, hold=False: (asked.append(args), (None, None, None))[1])
+        AP.finish_rails(ch, a, board, None)
+        args = asked[0]
+        i, j = args.index('--power-nets'), args.index('--power-nets-widths')
+        expect(args[i + 1:j] == want and [float(w) for w in args[j + 1:]] == [AP.RAIL_WIDTH, 0.8][:len(want)],
+               f"{'--finish' if finish else 'the own board'}: {args[i:]}")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='rail_widths_')
     try:
         widths = test_rail_widths(tmp)
         test_rail_width(widths)
         test_route_passes(widths)
+        test_finish_rails(tmp, widths)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if FAILS:
