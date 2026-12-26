@@ -122,6 +122,9 @@ def run_cmd(args, audit=True, ledger=False, tap_verify=False,
         # test environment-dependent. Pin the field off for that stage; the
         # audit under churn is what this test exists to exercise.
         env["KICAD_PLANE_FRAGILITY_COST"] = "0"
+        # ...and the nets routed one after another: planned together they
+        # leave each other room, and none is ripped.
+        env["KICAD_PLAN_TOGETHER"] = "0"
     # Kept equal to RUN_ALL_TIMEOUT above: an inner kill lower than the outer
     # budget just relocates the same "a real result presented as slowness"
     # failure one level down, where it reads as a router hang instead.

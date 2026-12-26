@@ -122,6 +122,7 @@ REGISTRY = {
     'obstacle_map.py:add_same_net_via_clearance': ('exempt', 'same net: no clearance rule binds it'),
     'obstacle_map.py:add_same_net_pad_drill_via_clearance': ('exempt', 'same net'),
     'net_rescue.py:_attempt_edge': ('exempt', 'same-net pad via keep-out (#581)'),
+    'plan_together.py:plan_routes.keep_off': ('exempt', "same-net pad via keep-out, and the keep-outs that bind the net (net_keepouts.stamp)"),
     'net_rescue.py:_pristine_rescue_map': ('exempt', 'lifts own-pad rows; the map is build_base_obstacle_map'),
     'ways_on.py:_Ground._window': ('exempt', "the sides of the window it looks in; the map is build_base_obstacle_map"),
     'routing_context.py:_add_free_via_positions': ('exempt', 'same-net free vias'),

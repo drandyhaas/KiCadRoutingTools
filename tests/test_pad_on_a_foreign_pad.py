@@ -34,6 +34,8 @@ import os
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the search's way across that pad)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [ROOT, os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'py_tools')]
 

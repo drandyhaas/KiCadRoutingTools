@@ -4,6 +4,8 @@ This document describes what happens when a route fails: how the router figures 
 
 Implementation: `rip_up_reroute.py` (rip/restore), `blocking_analysis.py` (who is blocking, and the ranking), `single_ended_loop.py` (the main pass's N+1 ladder), `reroute_loop.py` (the reroute queue and its own ladder), `phase3_routing.py` (multipoint tap rip-ups), `obstacle_costs.py` (corridor avoidance).
 
+A net routed by the run's [plan of all nets](configuration.md#planning-the-nets-together) is not ripped: the plan is one consistent set. Where such a route is all that stands in an open net's way, the plan gives way to it as a whole (`net_rescue.plan_gives_way`, described there).
+
 ## Command-Line Options
 
 | Option | Default | Description |

@@ -35,6 +35,8 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the search's rip cascade)
+
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))

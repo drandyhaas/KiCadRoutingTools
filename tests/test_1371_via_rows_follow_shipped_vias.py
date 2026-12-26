@@ -24,6 +24,8 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the search's last-resort via)
+
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, TESTS_DIR)

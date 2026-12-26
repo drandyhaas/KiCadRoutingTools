@@ -29,6 +29,8 @@ import shutil
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the rips of a run whose nets are routed one after another)
+
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, TESTS_DIR)

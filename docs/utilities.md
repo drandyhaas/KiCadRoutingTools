@@ -2993,9 +2993,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    bus row says so, with the `pip install` line, and the chain runs without
    the step. A board where it finds no bus plans no bus step. Once the step is
    kept, every step after it runs with the bus chain's settings
-   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): beside the plan
-   every chain has (6.), a rung's second route pass may rip any
-   copper the first laid, from a 3,000,000-iteration budget -- the
+   (`awx_settings.CHAIN_ENV`, said as the `bus_chain` decision): a rung's
+   second route pass may rip any copper the first laid, from a
+   3,000,000-iteration budget -- the
    settings the bus step's chain is developed and judged
    under (`awx/chain_after_bus.py` runs that same chain on a board a bus step
    already routed). The bus step itself runs without them, and a setting the
@@ -3089,8 +3089,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    connector's finger row just past the fingers' inner ends and sealed their
    only exits.
 6. **Route**: `route.py` over every net, **all of them planned together before one
-   is laid** (`awx_settings.CHAIN_PLAN`;
-   [Planning the nets together](configuration.md#planning-the-nets-together)). Laid one after the
+   is laid**
+   ([Planning the nets together](configuration.md#planning-the-nets-together)). Laid one after the
    other, each net takes the way that is best for itself, and the last quarter of
    them has to change layer at every net that lies across its way; one left open
    mostly lacks the way another took, and could have it only if several moved at

@@ -42,6 +42,8 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (what the plane repair may rip on a board routed net by net)
+
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, TESTS_DIR)

@@ -436,7 +436,7 @@ def test_run_plan():
             got = real.child_env()
         finally:
             del os.environ['KICAD_AUTOROUTE_LATER_ITERATIONS']
-        expect(got.get('KICAD_PLAN_TOGETHER') == want['KICAD_PLAN_TOGETHER']
+        expect(got.get('KICAD_AUTOROUTE_LATER_RIP') == want['KICAD_AUTOROUTE_LATER_RIP']
                and got.get('KICAD_AUTOROUTE_LATER_ITERATIONS') == '7',
                "a step's environment carries the chain's settings, one the environment sets kept as it is")
 

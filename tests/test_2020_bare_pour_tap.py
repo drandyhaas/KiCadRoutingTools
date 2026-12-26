@@ -34,6 +34,8 @@ import os
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the taps the search lays; the plan gives such pads their vias itself)
+
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))

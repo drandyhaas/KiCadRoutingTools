@@ -25,6 +25,8 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (an edge the search leaves open)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

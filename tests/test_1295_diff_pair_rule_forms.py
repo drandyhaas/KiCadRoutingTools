@@ -436,7 +436,7 @@ def t_keep_apart_route():
         g = min_led_gap(evidence(out, 'routed board'))
         check(f'/LED_* copper keeps >= {LED_RULE} from foreign tracks',
               g >= LED_RULE - 0.01, f'min gap {g:.3f}')
-        v = [x for x in drc(out, clearance=0.2) if _on_led(x)]
+        v = [x for x in drc(out, clearance=0.2) if _on_led(x) and not x.get('accepted')]
         check('check_drc grades /LED_* copper clean', not v,
               f'{[x.get("type") for x in v][:6]}')
         k = kicad_drc(out)

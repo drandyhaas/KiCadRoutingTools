@@ -29,6 +29,8 @@ import os
 import sys
 from types import SimpleNamespace
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (what is moved for a net the search walled in)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))

@@ -571,10 +571,8 @@ The rest of the chain on the board the step hands on is
 `awx/chain_after_bus.py PRE_BUS BUS OUT [--sizes CLR,TRK,VIA,DRILL] [--grade
 GRADE.json]`: autoroute's chain from its bus step on (the step itself and the
 planes read off the two boards, not run again), with the settings the bus
-development routes under -- the route step's plan and its supply-pad vias, the
-later route passes' leave to rip and their search budget, and the rescue's
-tries from a net's own count of parts, each an opt-in of the shared router
-(`awx_settings.CHAIN_ENV`; `autoroute.py --bus-step` gives the steps after a
+development routes under -- the later route passes' leave to rip and their
+search budget (`awx_settings.CHAIN_ENV`; `autoroute.py --bus-step` gives the steps after a
 kept bus step the same settings, so its own run is this chain). Its sizes are
 read off PRE_BUS, as `autoroute.py --bus-step` reads them off its input: BUS's
 project has its minimums lowered to the smallest via the step drew, for its

@@ -86,7 +86,7 @@ congestion before the router starts:
                    pair it could not couple is taken up, and the route step
                    routes those members with every other net
   6. route         route.py over every net, all of them PLANNED TOGETHER
-                   before one is laid (Chain.env, plan_together: net by net
+                   before one is laid (plan_together: net by net
                    each takes the way best for itself, and the last quarter
                    of them has to change layer at every one that lies across
                    theirs), with the poured nets, the grounds
@@ -211,12 +211,10 @@ GRID_FINE = 0.05             # ... with a fine-pitch part whose escapes cannot e
 CONGESTED_NETS = 150         # skill: CONGESTED = fine BGA or > 150 nets
 RAIL_WIDTH = 0.3
 PLANE_LAYER_COST = -1.0      # inner planes stay solid; a positive price lets signals cross
-PLANE_FALLBACK_COST = 3.0    # a later pass's price on a solid plane, the route step's in the plan skill
-# The route step's price on an inner layer whose pours are supplies' alone (route_rungs), the plan skill's. Shut, it left
-# the signals of a four-layer board the two faces. Over 30 such boards their vias fell 10 % at a price of 1, 8 % at 2 and
-# at 2.5 and 7 % at 3, and the typical board had 6, 2.8, 1.6 and 1.5 % of their track on inner layers; the designers'
-# typical board has 2 %.
-SUPPLY_LAYER_COST = 2.5
+# a later pass's price on a solid plane, and the route step's on an inner layer whose pours are supplies' alone
+# (route_rungs): shut, it left the signals of a four-layer board the two faces
+PLANE_FALLBACK_COST = routing_defaults.GROUND_LAYER_COST
+SUPPLY_LAYER_COST = routing_defaults.SUPPLY_LAYER_COST
 # ...and on a ground plane after a kept bus step, the plan skill's too (#2043). The bus step's lanes cross the planes, so
 # the steps after it may (costs_after_bus). At PLANE_FALLBACK_COST they laid 3.1 m of signals of their own on the ground
 # planes of 24 bus boards, 2.2 m once the supplies' layer had its price, and 0.9 m at this one, with as many vias as
@@ -741,14 +739,6 @@ def _awx():
         sys.path.append(path)
     import route_bus
     return route_bus
-
-
-def plan_env():
-    """What every step of the chain runs with: the route step plans its nets
-    together before it lays one (awx_settings.CHAIN_PLAN)."""
-    _awx()
-    import awx_settings
-    return dict(awx_settings.CHAIN_PLAN)
 
 
 def bus_chain_env():
@@ -1832,9 +1822,9 @@ class Chain(ChainEvents):
         # the chain input's declared minimum clearance, which a relaxed
         # class is measured against (#2060)
         self.board_min = declared_min_clearance(baseline) if baseline else None
-        # settings of the shared router the steps from here on run with (plan_env; the bus chain's, once a bus step is
-        # kept: run_plan); one the environment already sets is kept as it is (child_env)
-        self.env = plan_env()
+        # settings of the shared router the steps from here on run with (the bus chain's, once a bus step is kept:
+        # run_plan); one the environment already sets is kept as it is (child_env)
+        self.env = {}
         # the frame the fanouts and every step after them route in (field_frame, enter_frame), None in the board's own
         self.frame = None
 
@@ -2867,10 +2857,9 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
         ch.accept(out)
 
     # 2a. the buses, whole, before any other fanout
-    chain_env, ch.env = getattr(ch, 'env', {}), {}       # (the bus step runs without the chain's settings: its own routes plan for themselves)
     h = bus_step(ch, a)
-    ch.env = bus_chain_env() if h else chain_env
     if h:
+        ch.env = bus_chain_env()
         # (...and the steps after a kept bus step run with the bus chain's settings, the ones the bus step's own
         # chain is developed and judged under: awx_settings.CHAIN_ENV)
         said = {k: v for k, v in ch.env.items() if k not in os.environ}

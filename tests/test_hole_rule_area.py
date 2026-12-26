@@ -312,7 +312,9 @@ def routed(td):
                     '--nets', '*', '!GND', '--clearance', '0.15', '--track-width', '0.127',
                     '--via-size', '0.45', '--via-drill', '0.2', '--power-nets', '+3V3',
                     '+12V', '--power-nets-widths', '0.4', '0.4', '--max-ripup', '10',
-                    '--max-iterations', '1000000'], accept=True, cwd=td)
+                    # (unsmoothed: a shortcut makes one track of pieces either side of the area's edge, which the
+                    # rule then binds from end to end -- the one case hole_rule_routing names)
+                    '--no-smoothing', '--max-iterations', '1000000'], accept=True, cwd=td)
     m = re.search(r'^JSON_SUMMARY_MIN: (\{.*\})$', r.stdout, re.M)
     doc = json.loads(m.group(1)) if m else {}
     ok(doc.get('routed') == 82 and doc.get('failed') == 0 and not doc.get('open_single'),

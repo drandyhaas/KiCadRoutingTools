@@ -10,13 +10,9 @@ or tests/stress/bus_boards.py's bus.kicad_pcb with its bus.bus/summary.json). OU
 (with OUT.autoroute/ holding every step).
 
 THE SETTINGS (CHAIN_ENV), set before autoroute is read so its route steps run with them too:
-  - KICAD_PLAN_TOGETHER=1, as in every autoroute run: the route step plans a run's nets
-    together, with the vias of the supply pads its routes would strand (docs/configuration.md) -- what reaches a
-    supply ball the bus step's locked lanes box in;
-  - KICAD_AUTOROUTE_LATER_RIP=1, KICAD_AUTOROUTE_LATER_ITERATIONS=3000000, off in a plain autoroute run: the route
-    passes after a rung's first may rip any copper the earlier passes laid, from a search budget of 3,000,000
-    iterations (docs/utilities.md).
-One already set in the environment is kept as it is.
+KICAD_AUTOROUTE_LATER_RIP=1, KICAD_AUTOROUTE_LATER_ITERATIONS=3000000, off in a plain autoroute run: the route
+passes after a rung's first may rip any copper the earlier passes laid, from a search budget of 3,000,000
+iterations (docs/utilities.md). One already set in the environment is kept as it is.
 
 What runs is autoroute's own run_plan -- in the frame of the arrays the bus step served (autoroute.field_frame), as
 autoroute --bus-step runs it -- with two of its steps read off the boards instead of run:

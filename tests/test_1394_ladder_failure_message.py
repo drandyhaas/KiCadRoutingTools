@@ -25,6 +25,8 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (what the search says when its rip ladder fails)
+
 TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))

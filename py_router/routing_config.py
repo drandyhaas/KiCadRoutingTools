@@ -94,6 +94,31 @@ def layer_costs_count_error(layers, layer_costs) -> Optional[str]:
             f"value(s) ({shown})")
 
 
+def default_layer_costs(pcb_data, layers) -> List[float]:
+    """What a step on each of `layers` costs a run that names no prices (`--layer-costs`). Up to three layers: 1 on the
+    front, 3 on the others. Four and more: 1, but on an inner layer that is a plane (its pours cover PLANE_SHARE of the
+    board), which tracks keep off where they can go elsewhere: GROUND_LAYER_COST with a ground's pour on it,
+    SUPPLY_LAYER_COST where the pours are supplies' alone."""
+    if len(layers) < 4:
+        return [1.0 if layer == 'F.Cu' else 3.0 for layer in layers]
+    import routing_defaults as RD
+    from kicad_parser import pour_zones
+    from list_nets import net_roles
+
+    def area(ring):
+        return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, [*ring[1:], *ring[:1]]))) / 2.0
+    info = pcb_data.board_info
+    box = info.board_bounds
+    board = area(info.board_outline) if len(info.board_outline or ()) >= 3 else \
+        (box[2] - box[0]) * (box[3] - box[1]) if box else 0.0
+    inner = set(info.copper_layers[1:-1])
+    pours = [z for z in pour_zones(pcb_data.zones) if z.layer in inner and z.net_name and not z.in_footprint]
+    planes = {l for l in inner if sum(area(z.polygon) for z in pours if z.layer == l) >= RD.PLANE_SHARE * board > 0}
+    roles = net_roles(pcb_data) if planes else {}
+    grounds = {z.layer for z in pours if roles.get(z.net_name, (None,))[0] == 'ground'}
+    return [(RD.GROUND_LAYER_COST if l in grounds else RD.SUPPLY_LAYER_COST) if l in planes else 1.0 for l in layers]
+
+
 class LayerExtraClearance(float):
     """An obstacle map's extra clearance that differs by copper layer: a diff
     pair's CENTRELINE map, whose members ride (layer width + gap) / 2 off the

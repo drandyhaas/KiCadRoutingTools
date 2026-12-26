@@ -736,28 +736,12 @@ def with_three_passes(test):
         AP.ROUTE_PASSES = ships
 
 
-def test_plan_settings():
-    """Every step of the chain runs with the plan; what the environment sets already is kept"""
-    ch = AP.Chain('/nowhere', 'in.kicad_pcb')
-    knob = 'KICAD_PLAN_TOGETHER'
-    was = os.environ.pop(knob, None)
-    try:
-        expect(ch.child_env().get(knob) == '1', "a step's nets are planned together before one is laid")
-        os.environ[knob] = '0'
-        expect(ch.child_env().get(knob) == '0', "...but where the caller's environment says otherwise")
-    finally:
-        os.environ.pop(knob, None)
-        if was is not None:
-            os.environ[knob] = was
-
-
 def main():
     test_glob()
     test_fanout_parts()
     test_analyze()
     test_kept_pours()
     test_lattice_plan()
-    test_plan_settings()
     with_three_passes(test_passes)
     with_three_passes(test_route_groups)
     test_plane_layers()

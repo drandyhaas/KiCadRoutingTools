@@ -48,6 +48,8 @@ import subprocess
 import sys
 import tempfile
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (the search's way without the rule, which the priced one is held against)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _d in ('py_router', 'tests'):
     sys.path.insert(0, os.path.join(ROOT, _d))

@@ -214,6 +214,15 @@ DIRECTION_PREFERENCE_COST = 250  # Cost penalty per off-axis move (0 = disabled)
 # functionally inert. 250 (~25% of a move) keeps a real lane nudge without the
 # cost-5000 wall that made short diagonal diode/matrix hops unroutable.
 
+# What a step on an inner layer that is a plane costs a track, where a run that may cross it names no price
+# (routing_config.default_layer_costs; autoroute's own passes): a ground's, which carries only what cannot go elsewhere,
+# and a layer of supplies alone. Over 30 four-layer boards the signals' vias fell 10 % with the supplies' layer at 1, 8 % at 2 and
+# at 2.5 and 7 % at 3, and the typical board had 6, 2.8, 1.6 and 1.5 % of its track on inner layers; the designers' typical
+# board has 2 %
+GROUND_LAYER_COST = 3.0
+SUPPLY_LAYER_COST = 2.5
+PLANE_SHARE = 0.5             # an inner layer whose pours cover this much of the board is a plane
+
 # A pair leg's LANE, its partner's way beside it, and the price of leaving it (lane_price)
 PARTNER_LANE_COST = 15.0  # a step off the lane costs 1 + this many steps on it
 

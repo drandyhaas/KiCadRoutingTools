@@ -4127,14 +4127,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         from routing_exceptions import LayerCostsCountError
         raise LayerCostsCountError(_lc_err)
 
-    # Set default layer costs if not specified
-    # 4+ layers: all 1.0 (inner layers available for routing)
-    # 2 layers: F.Cu=1.0, B.Cu=3.0 (prefer top layer)
     if not layer_costs:
-        if len(layers) >= 4:
-            layer_costs = [1.0] * len(layers)
-        else:
-            layer_costs = [1.0 if layer == 'F.Cu' else 3.0 for layer in layers]
+        from routing_config import default_layer_costs
+        layer_costs = default_layer_costs(pcb_data, layers)
 
     # Full-stack normalization: the config must ALWAYS carry every board
     # copper layer -- copper on a layer absent from config.layers is invisible
@@ -5509,13 +5504,13 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         given=pour_barriers)
     _clk.mark("pour guard (KiCad zone refill + island scan)")
     _reconcile_kwargs['pour_barriers'] = list(config.pour_barriers)
-    # The run's nets planned together (plan_together, KICAD_PLAN_TOGETHER): here, once the run's rules stand -- its
+    # The run's nets planned together (plan_together): here, once the run's rules stand -- its
     # clearances above, its guarded pours just now -- since the plan is made on a base obstacle map built as the
     # run's own. Top-level runs only: a lap routes what the run left, on the board the plan's routes already stand on.
     if final_reconcile and env_knobs.PLAN_TOGETHER:
         from plan_together import plan_run
         plan_run(pcb_data, config, single_ended_nets, net_clearances=net_clearances,
-                 tap_ids=list(all_net_ids_to_route), progress=progress_callback)
+                 tap_ids=list(all_net_ids_to_route), progress=progress_callback, cancel_check=cancel_check)
         # The supply pads' vias the plan found with the routes are this run's copper outside any
         # net's result, as a stub's layer-swap via is: laid on the board now -- before the run's maps and its record
         # of the input's copper, so every map holds them and no sync takes them off -- and shipped through the same
@@ -7869,7 +7864,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _skipped += ['seam_reask', 'plane_fragility', 'cleanup_polish',
                          'smoothing', 'late_collapse', 'late_sweeps',
                          'final_regrade', 'improvement_gate',
-                         'via_protection_stamp']
+                         'via_protection_stamp', 'plan_at_full_width']
         summary['quick'] = {
             'level': int(quick), 'skipped': _skipped,
             'why': ('a placement review first round: what is open and what '

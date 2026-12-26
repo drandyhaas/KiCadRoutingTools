@@ -62,9 +62,10 @@ an issue for whatever breaks — see [Contributing](#contributing).
 Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Python): octilinear (H/V/45°) multi-layer routing with automatic vias, and batch routing with incremental obstacle caching. Highlights below link to the full deep-dive docs.
 
 **Core routing**
+- [All nets of a run planned together](docs/configuration.md#planning-the-nets-together) before one is laid: each finds its way with the others' in view, and where two want the same ground they settle which goes under
 - Rust-accelerated A\* pathfinding, multi-layer with automatic via insertion
-- [Rip-up and reroute](docs/rip-up-reroute.md) — progressive N+1 blocker analysis, ripped-corridor avoidance
-- [Net ordering strategies](docs/net-ordering.md) — MPS (crossing-aware), inside-out, original, or bus-first, with MPS layer swaps
+- [Rip-up and reroute](docs/rip-up-reroute.md) for the nets the plan leaves — progressive N+1 blocker analysis, ripped-corridor avoidance
+- [Net ordering strategies](docs/net-ordering.md) — MPS (crossing-aware), inside-out or original, with MPS layer swaps
 - Stub layer switching, vertical track alignment, turn-cost straightening
 - Board-edge (Edge.Cuts arcs/cutouts), keep-out rule areas, and auto BGA exclusion zones — see [Configuration](docs/configuration.md)
 - Direction-aware stub / BGA / track [proximity penalties](docs/configuration.md)

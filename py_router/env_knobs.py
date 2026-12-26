@@ -515,8 +515,9 @@ def refresh() -> None:
         'max_cells': _i('KICAD_HISTORY_MAX_CELLS', 500_000),
     }
     # A RUN'S NETS PLANNED TOGETHER (plan_together): whole routes for the run's signal nets, found with one another
-    # in view before any is routed, each then routed by its plan in place of a search. Opt-in.
-    g['PLAN_TOGETHER'] = _opt_in('KICAD_PLAN_TOGETHER')
+    # in view before any is routed, each then routed by its plan in place of a search. KICAD_PLAN_TOGETHER=0 routes
+    # them one after another.
+    g['PLAN_TOGETHER'] = _on_default('KICAD_PLAN_TOGETHER')
     # ...and its hooks for a step that runs it for its own ends (the bus step: its pass for the parts its lanes' nets
     # end on, and its check of the board it hands on): the most pads a planned net may have and the plan's rounds
     # (0: the module's own), and a file for the plan's verdict alone -- its report written there as JSON, the run

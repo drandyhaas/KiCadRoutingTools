@@ -1774,13 +1774,10 @@ class RoutingDialog(wx.Dialog):
         layer_sizer = wx.BoxSizer(wx.HORIZONTAL)
         layer_sizer.Add(wx.StaticText(options_scroll, label="Layer Costs:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
         self.layer_costs_ctrl = wx.TextCtrl(options_scroll)
-        # Generate default layer costs: 1.0 for F.Cu, 3.0 for others
-        default_costs = []
-        for layer in self.pcb_data.board_info.copper_layers:
-            default_costs.append("1.0" if layer == "F.Cu" else "3.0")
-        self.layer_costs_ctrl.SetValue(" ".join(default_costs))
         self.layer_costs_ctrl.SetToolTip("Per-layer cost multipliers 1.0-1000, or any negative value "
                                          "(e.g. -1) = forbidden (obstacle/via-span only, no routed copper). "
+                                         "Empty: 1.0 everywhere on 4 and more layers but on an inner layer that is a "
+                                         "plane (a ground's 3.0, supplies' alone 2.5); below, 1.0 on F.Cu and 3.0 on the others. "
                                          "Order: " + " ".join(self.pcb_data.board_info.copper_layers))
         layer_sizer.Add(self.layer_costs_ctrl, 1, wx.EXPAND)
         options_inner.Add(layer_sizer, 0, wx.EXPAND | wx.ALL, 3)

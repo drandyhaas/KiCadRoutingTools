@@ -14,16 +14,11 @@ gives every stage the same policy, so what an early stage's import read is what 
 import contextlib
 import os
 
-#: THE CHAIN'S PLAN: what every step autoroute runs has. The route step plans a run's nets together, with the vias of the
-#: supply pads its routes would strand (plan_together). One already set in the environment is kept as it is
-CHAIN_PLAN = {'KICAD_PLAN_TOGETHER': '1'}
-
 #: THE BUS CHAIN'S SETTINGS: what the steps after a kept bus step run with beside it -- the route passes after a rung's
 #: first may rip any copper the earlier passes laid, from a budget of 3,000,000 iterations (KICAD_AUTOROUTE_LATER_RIP /
 #: _ITERATIONS). autoroute sets them for the steps after its bus step when it keeps it (Chain.env); chain_after_bus,
 #: which runs that chain on a board a bus step already routed, sets them for its run
 CHAIN_ENV = {
-    **CHAIN_PLAN,
     'KICAD_AUTOROUTE_LATER_RIP': '1',
     'KICAD_AUTOROUTE_LATER_ITERATIONS': '3000000',
 }

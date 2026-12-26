@@ -57,8 +57,7 @@ def quiet(fn, *a, **k):
 
 def route(b_in, out, *argv, plan=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith('KICAD_PLAN')}
-    if plan:
-        env.update(KICAD_PLAN_TOGETHER='1')
+    env['KICAD_PLAN_TOGETHER'] = str(int(plan))
     r = subprocess.run([sys.executable, tool('route.py'), b_in, out, '--clearance', '0.15', '--track-width', '0.15',
                         '--via-size', '0.5', '--via-drill', '0.3', '--grid-step', '0.1', '--layers', 'F.Cu', 'In1.Cu',
                         'In2.Cu', 'B.Cu', *argv], env=env, capture_output=True, text=True, encoding='utf-8', errors='replace')
