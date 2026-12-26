@@ -13,7 +13,9 @@ reads them. On a stand-in KiCad that saves as KiCad does this checks:
      text variables stand;
   4. the same records are not sent twice, new ones are;
   5. where there are none nothing is sent; a KiCad that refuses is said so; a board that is no KiCad's is left quietly;
-  6. a project that carries the variable gets a later step's records there too, so that the next save writes those.
+  6. a project that carries the variable gets a later step's records there too, so that the next save writes those;
+  7. KiCad writes the project alone (it does so for a copy of the board, and for a setting changed), the board not: the
+     records are read from the project's variable, and the next writer goes on from them.
 
 Needs kipy; exits 77 with SKIP: without it.
 """
@@ -150,6 +152,14 @@ def main():
     k.loaded.pop(T.NAMESPACE)
     k.save()
     check('6. a later step without KiCad: its records are there after the next save too', kept(k) == {**NETS, **more}, kept(k))
+
+    k = KiCad(tempfile.mkdtemp())
+    plugin_writes(k, NETS)
+    A.keep_live_records(k.pro, Board(k))
+    k.save_project()
+    check('7. KiCad has written the project alone: the records are there', kept(k) == NETS, kept(k))
+    plugin_writes(k, more)
+    check('7. ...and the next step adds to them', kept(k) == {**NETS, **more}, kept(k))
 
     print('FAILED: ' + '; '.join(FAILS) if FAILS else 'PASS')
     return 1 if FAILS else 0

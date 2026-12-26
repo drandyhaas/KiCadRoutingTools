@@ -41,8 +41,9 @@ project's in-session records.
 
 THE IPC PLUGIN has no board of pcbnew's. It writes the project file and gives
 KiCad the namespace as that text variable (``kicad_ipc_adapter.
-keep_live_records``), which each save of KiCad's then writes onto the board;
-a project that has one gets every later revision there too
+keep_live_records``). KiCad writes it into the project whenever it writes the
+project, where it counts as the project's copy, and onto the board at each
+save. A project that has one gets every later revision there too
 (:func:`stamp_revision`), or the next save would put the older one on the board.
 
 WHICH COPY WINS. Each copy carries ``records_rev``. A writer starts from the
@@ -163,6 +164,17 @@ def revision(ns) -> int:
         return 0
 
 
+def _projects_own(proj) -> dict:
+    """The namespace of a project's JSON: under its own key, or the newer one
+    KiCad has written as a text variable (the IPC plugin's)."""
+    mine = proj.get(NAMESPACE)
+    try:
+        variable = json.loads(proj['text_variables'][BOARD_PROPERTY])
+    except (KeyError, TypeError, ValueError):
+        variable = None
+    return _pick(mine, variable)
+
+
 def _pick(ns_pro, ns_board):
     """The winning copy (see the module docstring)."""
     ns_pro = ns_pro if isinstance(ns_pro, dict) else {}
@@ -218,8 +230,7 @@ def project_namespace(pro_path: str) -> dict:
     if stamp is not None:
         try:
             with open(pro_path, 'r', encoding='utf-8') as f:
-                v = (json.load(f) or {}).get(NAMESPACE)
-            ns = v if isinstance(v, dict) else {}
+                ns = _projects_own(json.load(f) or {})
         except (OSError, ValueError, AttributeError):
             ns = {}
     _PRO_CACHE[pro_path] = (stamp, ns, dig)
@@ -249,9 +260,8 @@ def load_project(pro_path: str) -> dict:
     with open(pro_path, 'r', encoding='utf-8') as f:
         proj = json.load(f)
     pcb, _pro = _paths(pro_path)
-    mine = proj.get(NAMESPACE) if isinstance(proj.get(NAMESPACE), dict) else {}
-    win = _pick(mine, board_namespace(pcb))
-    if win is not mine:
+    win = _pick(_projects_own(proj), board_namespace(pcb))
+    if win and win is not proj.get(NAMESPACE):
         proj[NAMESPACE] = json.loads(json.dumps(win))
     return proj
 
