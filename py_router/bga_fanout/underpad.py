@@ -25,7 +25,7 @@ the board's real pads, vias and copper.
 
 The JOINT escape (`joint=True`, generate_bga_fanout(escape_method=
 'jointescape')) lays a plan made for the whole array at once
-(awx/joint_escape.py): one move for every ball -- a bus's balls and the array's
+(nothing in the repository makes one at present): one move for every ball -- a bus's balls and the array's
 other signal and power balls. A ball-by-ball fanout lays each escape the
 cheapest way for that ball and cannot know which other balls still need a way
 out. The joint escape runs on this same grid, exact checks and via rules, and

@@ -2,8 +2,9 @@
 
 The compiled half of KiCad Routing Tools: the Python extension module
 `grid_router`, built from this crate with PyO3. It holds the router's A*
-searches and obstacle map, the placer's per-move kernels, and the grid searches
-of the `awx/` whole-route bus router. The rest is Python that calls in here.
+searches and obstacle map, the search of the nets planned together, the placer's
+per-move kernels, and the inner loops of the `awx/` bus step. The rest is Python
+that calls in here.
 
 **Current Version: 0.25.0** (the crate version in `Cargo.toml`)
 
@@ -55,8 +56,14 @@ Placement (`placement_kernels.rs`): the airwire trees, crossings, foreign-pad
 hits, group gaps, courtyard overlaps and congestion that the placer prices for
 every candidate move.
 
-Whole-route bus router (`awx/`): the snap step's grid search for a single lane
-and for a pair (`lane_search`, `pair_search`).
+All nets planned together (`plan_search.rs`): the search behind the route step's
+[joint plan](../docs/configuration.md#planning-the-nets-together), which gives every
+net a way before one is laid.
+
+The bus step (`awx/`): the inner loops of its search for a group's ends
+(`settle_rows`, `walk_pairs`), the snap's grid search for a single lane and for a
+pair (`lane_search`, `pair_search`), and the test whether a ball still has a way
+out (`cage_test`, `far_cage_test`).
 
 ## Installing
 
@@ -282,7 +289,16 @@ as rung 0.
 - `get_stats()`: (blocked cells, blocked vias, stub-proximity cells, layer-proximity cells, cross-layer cells, source/target cells, free vias, via-rung cells)
 - `get_static_stats()`: (static cells, static vias); `dynamic_refcount_stats()`: (distinct cells, cells counted >= 2, highest count, distinct vias, vias counted >= 2)
 
-The Python side does not call `merge_blocked_from`, `is_blocked_with_margin`,
+**Region costs** (what the price of a pour or of another net's ground is made of)
+- `set_layer_region_cost_batch(costs)` (N x 4: layer, gx, gy, cost), `get_layer_region_cost(gx, gy, layer)`, `clear_layer_region_cost()`: a step into such a cell, or a via landing on it, costs that much more. Kept by every clone
+
+**One net's map from a shared base**
+- `subtract_counts(other)`: the inverse of `merge_blocked_from` -- takes another map's counts out of this one
+- `has_saturated_counts()`: a count has reached the top of its range and is no longer exact, so the map must not be the base of such arithmetic
+- `content_digest()`: a 64-bit digest of what a route reads of the map; two maps with equal digests are equal cell for cell
+- `rect_surely_free(lo_x, hi_x, lo_y, hi_y, layer)`: True when no cell of the rectangle can be blocked; False means only that one may be
+
+The Python side does not call `is_blocked_with_margin`,
 `is_in_any_proximity_zone`, `build_attraction_field` or
 `dynamic_refcount_stats` at present.
 
@@ -410,9 +426,9 @@ fallback, so placement needs a binary that has all of them.
 ### lane_search, pair_search
 
 ```python
-path, expanded = lane_search(band, bad, vbad, arc, dist, dv, s, e, d0, dn, lays, gate, room0,
-                             arc_hi, rvia, w_via, w_dev, w_bend, g, tw, step,
-                             start_ok, end_ok, out_ok, in_ok, strict)
+path, expanded, farthest = lane_search(band, bad, vbad, arc, dist, dv, s, e, d0, dn, lays, gate, room0,
+                                       arc_hi, rvia, w_via, w_dev, w_bend, g, tw, step,
+                                       start_ok, end_ok, out_ok, in_ok, strict, far=False)
 path, expanded, farthest, state = pair_search(band, bad, vbad, arc, dist, tol, soft, dv, starts, ends,
                                               multi, lays, gate, room0, room1, total, rvia, w_via,
                                               w_dev, w_bend, w_keep, w_share, g, step, cap, rt, st,
@@ -420,9 +436,10 @@ path, expanded, farthest, state = pair_search(band, bad, vbad, arc, dist, tol, s
 ```
 
 The whole-route snap's grid searches (`awx/whole_snap.py`) for a single lane and
-for a pair, ported so exactly that the snapped plan is byte-identical to the
-Python search's. `whole_snap` searches in Python when the loaded binary lacks
-them. The parameters are described at the top of `src/lane_search.rs` and
+for a pair. `whole_snap` has no search of its own: it stops when the loaded
+binary lacks them. With `far`, a lane with no path is searched once more for the
+farthest place along it a track gets to, which names where it is stuck. The
+parameters are described at the top of `src/lane_search.rs` and
 `src/pair_search.rs`.
 
 ### settle_rows, walk_pairs
@@ -440,6 +457,18 @@ in the same order as the numpy there, which answers where the loaded module
 lacks them. The arguments are described in `src/ends_kernels.rs`; arrays that do
 not fit one another are refused.
 
+### The other functions
+
+| Function | Computes | Called by |
+|---|---|---|
+| `plan_search` | One net's way through the tables of the [joint plan](../docs/configuration.md#planning-the-nets-together): the layers' costs, the places' history and the other nets' ways standing on them | `py_router/plan_together.py` (searches in Python where the binary lacks it) |
+| `cage_test`, `far_cage_test` | The bus step's test of a ball or a pad: is there any way left from it to the rest of its net, at the finest track and via a later step draws | `awx/route_bus.py` |
+| `LatticeState`, `lattice_route` | A ball array's live state on its lattice, and one lane's way out of it | `awx/lattice_ends.py` (`LatticeState`; nothing calls `lattice_route` at present) |
+| `capsule_spans`, `capsule_cells` | The grid cells within a margin of a segment | `py_router/routing_utils.py` |
+| `poly_keepout_cells` | The lattice cells inside a polygon or too near one of its edges | `py_router/bga_fanout/underpad.py` |
+| `component_labels` | The connected pieces of a graph, as a label a point | `py_router/check_connected.py` |
+| `point_segment_distances` | Each point's distance to a segment | the tests |
+
 ## Architecture
 
 ### Source Files
@@ -450,7 +479,10 @@ src/
 ├── types.rs              # state keys, open-set entries, DIRECTIONS, costs, search sinks, RouteStats
 ├── obstacle_map.rs       # GridObstacleMap
 ├── count_grid.rs         # CountGrid: 64 x 64 tiles of u16 refcounts behind the obstacle map
+├── prox_grid.rs          # the obstacle map's layer proximity costs, in 16 x 16 tiles
 ├── router.rs             # GridRouter: the grid A* (one GridSearch core, tiled NodeStore)
+├── open_set.rs           # the A* open set: a 4-ary heap on a packed (f, counter) key
+├── geometry_kernels.rs   # the cells near a segment or a polygon, a graph's connected pieces
 ├── dubins.rs             # Dubins path length, the PoseRouter heuristic
 ├── pose_router.rs        # PoseRouter: orientation-aware A* for diff-pair centerlines
 ├── placement_kernels.rs  # the placer's per-move kernels
@@ -458,20 +490,20 @@ src/
 ├── pair_search.rs        # awx whole-route snap: a pair's grid search
 ├── plan_search.rs        # the routes planned together: one net's way through the plan's tables
 ├── cage.rs               # awx bus step: the cage tests of its walled grade, near and far
-├── lattice_route.rs      # awx lattice ends: an array's live state, a lane's way out, the other balls' plan
+├── lattice_route.rs      # awx: an array's live state on its lattice, a lane's way out, the balls still unserved
 └── ends_kernels.rs       # awx ends: a lane's prices settled on a lattice, a pair's two legs walked side by side
 ```
 
 ### Key Components
 
 - **GridObstacleMap**: reference-counted CountGrids (cells per layer, vias, one per via rung: 64 x 64 tiles of u16 counts, allocated on first stamp) are the truth; a per-layer bitmap caches "count above zero" for the hot `is_blocked` test, and permanent geometry is held only in static bitmaps
-- **GridRouter**: one `GridSearch` core behind both entry points (`route_multi` collects stats, `route_with_frontier` collects the frontier); a binary heap, and nodes in a tiled store (64 x 64-cell tiles, 12 bytes a node, the closed flag in the parent index's top bit)
+- **GridRouter**: one `GridSearch` core behind both entry points (`route_multi` collects stats, `route_with_frontier` collects the frontier); a 4-ary heap, and nodes in a tiled store (64 x 64-cell tiles, 12 bytes a node, the closed flag in the parent index's top bit)
 - **PoseRouter**: one `pose_search` core behind `route_pose` / `route_pose_with_frontier`, each pose's state in one FxHashMap entry
 - **DubinsCalculator**: Computes shortest Dubins path length (LSL, RSR, LSR, RSL, RLR, LRL)
 - **State keys**: packed into u64 for fast hashing (grid: 20 bits x, 20 bits y, 8 bits layer; pose: 19 bits x, 19 bits y, 3 bits heading, 8 bits layer)
 - **Hash function**: Uses rustc-hash (FxHash) for faster integer hashing than default SipHash
 - **Costs**: ORTHO_COST=1000, DIAG_COST=1414 (sqrt(2) * 1000), DEFAULT_TURN_COST=1000
-- **lane_search / pair_search**: each orders its heap as Python's tuples order, so the same states are expanded in the same order as the Python search
+- **lane_search / pair_search / plan_search**: each orders its queue as Python's tuples order, so the states are expanded in the order the Python they were ported from had
 - **Placement kernels**: the trees and gap trees keep the Python's float expressions in order; the crossing and pad-hit kernels skip pairs whose boxes cannot meet; the congestion kernels sum a move's change over the cells it reaches, so their totals can differ from a whole-window Python sum in the last bits
 
 ## Version History

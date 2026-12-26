@@ -961,8 +961,7 @@ class Group:
         each of the pocket's mouths its leg reaches without going through a part, its place there by its berth's place
         along the pocket's walls (_mouth_place), and 'straight' under the part in front of it. A pocket way's STRETCH
         in the pocket: (the pocket's ring's length, its berth's wall's place on that ring, where it leaves the pocket
-        on it, the mouth's end it lands from or None, where along the mouth it lands) -- two ways of one pocket whose
-        stretches' ends alternate round the ring cross in it (pocket_cross). A way under parts needs a layer open on every part it passes ALONG ITS OWN LINE (open_line) -- the
+        on it, the mouth's end it lands from or None, where along the mouth it lands). A way under parts needs a layer open on every part it passes ALONG ITS OWN LINE (open_line) -- the
         berth's layer, or any with a via at the berth, and the lane runs to its berth on such a layer: a way under
         parts carries the layers open along it under all of them (sorted names), the others None. Its length: from the berth to its place (a mouth's: the berth's depth from it);
         a mouth's leg runs along the part's row, past the pins between its berth and the mouth (GROUP_LEG_PASS each, where

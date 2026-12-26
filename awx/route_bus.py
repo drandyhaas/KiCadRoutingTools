@@ -8,11 +8,12 @@
     python3 route_bus.py BOARD.kicad_pcb --find [--json-out FOUND.json] [sizes]
     python3 route_bus.py BOARD.kicad_pcb OUT.kicad_pcb --src SRC --dest DEST [...]     (that one bus, as --bus SRC:DEST)
 
+Needs OR-Tools (python3 -m pip install -r requirements.txt). What it is for and how to use it: docs/bus-routing.md.
+
 THE BUSES (route_buses): those bus_plan finds at the chain's sizes, or those --bus names. A bus is the nets between a
 ball array (is_array) and another part that the whole route admits -- another ball array sharing MIN_BUS_NETS nets or
-more, or a ROW PART no track passes between the pads of (row_gap), the row parts off one face of the source one GROUP
-BUS (SRC:U4+U3: one source and several ends, planned and laid whole in one frame -- the whole route's trunk runs to the
-first, and each other's lanes leave it on a branch, whole_frame). --find prints the buses, in order, and the parts left
+more, a ROW PART no track passes between the pads of (row_gap), or a ROW OF SMALL PARTS on one line (small_rows), each
+a bus of its own. (--bus SRC:U4+U3 makes one bus to several parts, taken as one destination: whole_frame.Group.) --find prints the buses, in order, and the parts left
 to the router, each with why, then whether the full-route ways run the step (routing_defaults.BUS_STEP: which buses the
 plan skill plans it for), then the --bus line that names them, and stops. EACH SOURCE'S BUSES ARE ONE GROUP
 (negotiated_buses.route_grouped): each bus read by itself (its capture), every bus's ends found by one search with
@@ -31,8 +32,8 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
    A net SEVERAL BUSES OF THE GROUP would lay -- a pad on each one's part -- is one bus's lane (lane_owners: the
    bus whose end of it is nearest its source ball) and no net of the others; its pad on their parts is a stub of
    that lane, the rest of the chain's to connect as every stub is.
-   Refused: a pair through a termination part between the arrays (the whole route lays no waypoint); and a pair leg
-   whose partner is refused or is no lane between the arrays (half_pairs: a pair is laid whole or not at all). The
+   Refused: a pair leg whose partner is refused or is no lane between the arrays (half_pairs: a pair is laid whole or
+   not at all). A pair through a termination part between the arrays is laid as every termination is (waypoint_pairs). The
    bus's copper, if any, is stripped: the step lays both ends of every lane. The whole route names a net by its name's
    last path part, or in full where another net's name ends in that part too (coherent_nets.net_keys).
 2. Its ends are the group's: on the group's field (GROUP_ENDS) the bus's copper is its teeth and its berths, nothing is
@@ -43,8 +44,8 @@ at the chain's sizes (resolve_rules: the routing CLIs' flags, an omitted one res
 5. The routed board -- the whole route's, which never ends with nothing while it had a plan to lay -- is
    turned back into the board's own frame. A bus net the run did not route, or left open, leaves as it came: none
    of the step's copper, its own put back.
-6. It is graded there: the nets handed on connected (check_connected), no violation on a bus net and the whole
-   board no worse than it came (check_drc, each board at its own project's floor; the rows of the board's .kicad_dru
+6. It is graded there: the nets handed on connected (check_connected) and in no violation; a net that fails goes back
+   as it came, and a violation more on the board on no bus net is named (check_drc, each board at its own project's floor; the rows of the board's .kicad_dru
    length and skew rules are named, not counted -- the bus is laid untuned, #1363). The arrays' other balls the step
    WALLED IN -- reachable on the board as it came, and from nowhere past the locked lanes at the finest
    a later step draws -- are named on the board the group's buses make together (board_grade: walled_grade), not on each
@@ -6817,8 +6818,7 @@ def _sites_closed(pcb, keys, fixed, rung):
 
 
 def _kept_copper(o):
-    """copper the lanes are TOLD a supply pin keeps (kept_ways, joint_lanes.kept: its uuid marked), none of the
-    board's"""
+    """copper marked by its uuid as told to the lanes and none of the board's (nothing marks any at present)"""
     return str(getattr(o, 'uuid', '') or '').startswith('kept-')
 
 
@@ -8736,9 +8736,9 @@ def main():
                          'off; a route of the buses reads nothing from it')
     ap.add_argument('--bus', action='append', metavar='SRC:DEST',
                     help='a bus to route, in the order given (repeat for each), instead of the buses bus_plan finds; '
-                         'DEST may be a row part (a QFN), and may name several parts, U4+U3 (a group bus, one source '
-                         'and several ends: one bus in one frame, its trunk to the first, a branch off it to each '
-                         'other). The buses off one source are one group (route_buses)')
+                         'DEST may be a row part (a QFN), and may name several parts, U4+U3 (one bus to all of '
+                         'them, taken as one destination). The buses off one source are one group: planned '
+                         'together and routed at the same time')
     import routing_defaults as defaults
     ap.add_argument('--k', type=int, help="the ladder's first K nets (default: the whole ladder)")
     ap.add_argument('--rounds', type=int, metavar='R', help='taken and not used (a recorded chain may have it): a group '
@@ -8754,7 +8754,9 @@ def main():
     ap.add_argument('--keep-work', action='store_true',
                     help='keep the board and the models of every stage in <OUT>.bus/ (default: once every bus is routed '
                          'only its logs, events and summaries stay; a step that left one unrouted keeps all)')
-    ap.add_argument('--inproc', action='store_true', help='every stage in this process rather than each in its own')
+    ap.add_argument('--inproc', action='store_true',
+                    help="a bus's stages in one process rather than each in its own: faster, as a stage or an LP asked "
+                         'again on the same inputs is answered from memory (every chain runs the step so)')
     ap.add_argument('--json-out', help='the summary: the nets routed and refused (and why), the rules, the grade '
                                      '(default: <OUT>.bus/summary.json). With --find: the buses found and not, as '
                                      'JSON -- {buses, left, step, arrays}: each bus {src, dest, nets, why}, the --bus '
@@ -8774,9 +8776,9 @@ def main():
                    help='how far below the sizes a group of buses that leaves nets open (or violations, or a ball '
                         'walled in) is routed again, as route.py\'s --escalation (default '
                         f'{_ft.DEFAULT_ESCALATION}): \'fab\' down the fab ladder to its floor, \'board\' to the '
-                        'board\'s own declared floors, \'off\' never. The group is routed again whole -- its ends, '
-                        'the arrays\' fanout and every bus\'s lanes -- the lanes\' and the escapes\' tracks and the '
-                        'vias a rung down together, the clearance never')
+                        'board\'s own declared floors, \'off\' never. The buses that left nets open are routed again '
+                        'by themselves where the others are clean, else the whole group -- the lanes\' and the escapes\' '
+                        'tracks and the vias a rung down together, the clearance never')
     a = ap.parse_args()
     # (a setting every bus's process reads -- the negotiated buses' too, each its own process: one with no flag of its
     # own runs under its parent's)

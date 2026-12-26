@@ -506,15 +506,15 @@ def check_python_dependencies():
 def check_bus_dependencies():
     """Check the libraries the BUS STEP needs beyond routing's: ortools (#1355).
 
-    The bus step's fanout, ends model and whole solve import
-    `ortools.sat.python.cp_model`, each in a stage of its own, so without it
+    The bus step's solves import `ortools.sat.python.cp_model`, each in a
+    stage of its own, so without it
     `route_bus.py` ran for minutes, printed `fanout exit 1` and `the whole route
     laid nothing (exit 2)`, and named the missing module only in a stage log
     under its work directory. route_bus.py and whole_route.py call this before
     they start. Loads the probe (`load=True`): the step imports it anyway.
     ...and the Rust library at Cargo.toml's version (check_rust_library): the
-    step's ends estimate and its snap's searches run in it, and an older binary
-    sent them down slower paths without a word.
+    step's search for the ends and its snap run in it, and an older binary sent
+    the first down a slower path without a word.
     Raises StartupCheckError naming what is missing or too old.
     """
     problems = bus_dependency_problems(load=True)

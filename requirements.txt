@@ -51,11 +51,9 @@ shapely>=2.0
 # would then have been false.)
 Pillow>=9.2.0
 
-# The bus step: awx/route_bus.py and the whole route behind it plan with
-# Google OR-Tools' CP-SAT -- its fanout's joint escape, the ends model and the
-# whole solve import `ortools.sat.python.cp_model` (#1355). Without it the step
-# used to run for minutes and lay nothing, the ModuleNotFoundError left in a
-# stage log. ROUTING does not need it -- route.py and the other routing CLIs
+# The bus step: awx/route_bus.py plans with Google OR-Tools' CP-SAT -- each
+# bus's solve, the buses' coupled one and the choice of the served pairs' teeth
+# import `ortools.sat.python.cp_model` (#1355). ROUTING does not need it -- route.py and the other routing CLIs
 # never import it -- and neither does the GUI plugin, so it is excluded from
 # the GUI's dependency probes and has a gate of its own,
 # `startup_checks.check_bus_dependencies`, which route_bus.py and

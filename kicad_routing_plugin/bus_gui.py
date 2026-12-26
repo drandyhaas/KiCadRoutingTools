@@ -30,7 +30,7 @@ passes none and the step finds the same buses itself.
 
 Apply Result to Board makes the open board match the step's output
 (result_apply, as the Autorouter tab): its tracks and vias (the lanes are
-KiCad-locked), its poses (a passive the step moved off an escape), its zones,
+KiCad-locked), its poses (a small part the step moved out of a lane's way), its zones,
 the design rules it was graded against and its records -- the bus nets'
 protection (#521) among them.
 """
@@ -91,12 +91,13 @@ class BusOptionsPanel(wx.Panel):
                 self.fanout_track_width_check.GetValue()))
         grid.Add(wx.StaticText(self, label="Ladder nets (K):"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.k = wx.SpinCtrl(self, min=0, max=100000, initial=0, size=(80, -1))
-        self.k.SetToolTip("--k: route only each bus's first K nets of its ladder "
-                          "(0: the whole ladder, the CLI's default). A debugging aid.")
+        self.k.SetToolTip("--k: route only the first K nets of each bus "
+                          "(0: all of them, the CLI's default). A debugging aid.")
         grid.Add(self.k, 0)
         self.inproc = wx.CheckBox(self, label="Stages in one process")
-        self.inproc.SetToolTip("--inproc: each bus's stages run in its own process rather "
-                               "than each stage in a process of its own.")
+        self.inproc.SetToolTip("--inproc: a bus's stages run in one process rather than "
+                               "each in its own. Faster: nothing is computed twice. The "
+                               "Autorouter and the routing skill run the step so.")
         grid.Add(self.inproc, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.pack = wx.CheckBox(self, label="Pack the laid lanes")
@@ -170,8 +171,8 @@ class BusOptionsPanel(wx.Panel):
 
 class BusDialog(wx.Dialog):
     """Add or edit a bus: a source (the board's ball arrays) and a SET of
-    destination parts, in the order checked -- the first is the trunk's, a
-    branch leaves it for each other (U4+U3)."""
+    destination parts, in the order checked: several are one bus to all of
+    them (U4+U3)."""
 
     def __init__(self, parent, sources, partners, spec=None):
         super().__init__(parent, title="Bus", style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
@@ -181,8 +182,8 @@ class BusDialog(wx.Dialog):
         s.Add(wx.StaticText(self, label="Source (a ball array):"), 0, wx.ALL, 5)
         self.src = wx.Choice(self, choices=list(sources))
         s.Add(self.src, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 5)
-        s.Add(wx.StaticText(self, label="Destinations, in the order checked (the first is the "
-                                        "trunk's):"), 0, wx.ALL, 5)
+        s.Add(wx.StaticText(self, label="Destination (several checked: one bus to all of "
+                                        "them):"), 0, wx.ALL, 5)
         self.dest = wx.CheckListBox(self, size=(260, 200))
         s.Add(self.dest, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 5)
         self.preview = wx.StaticText(self, label="")

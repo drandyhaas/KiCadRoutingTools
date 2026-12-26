@@ -61,8 +61,8 @@ def _fmt(v):
 
 
 def dest_refs(dest):
-    """the destination parts a run's DEST names, the trunk's first: 'U2', or 'U4+U3' -- one source, two ends (the
-    whole route's trunk runs to the first, a BRANCH off it to each other, whole_frame)"""
+    """the destination parts a run's DEST names, the frame's first: 'U2', or 'U4+U3' -- one source, two ends, taken as
+    one destination (whole_frame.Group)"""
     return [r for r in str(dest).split('+') if r]
 
 
