@@ -47,7 +47,7 @@ from startup_checks import exit_on_error_if_main
 # (#457 item 3).
 exit_on_error_if_main(__name__)
 
-from kicad_parser import parse_kicad_pcb, PCBData, Segment, Via, pcb_uses_name_nets, pad_is_plated_through
+from kicad_parser import parse_kicad_pcb, PCBData, Segment, Via, board_uses_name_nets, pad_is_plated_through
 from kicad_writer import (generate_segment_sexpr, generate_gr_line_sexpr,
                           generate_via_sexpr, via_net_name)
 from geometry_utils import PARTIAL_VIA_TYPES
@@ -1127,6 +1127,11 @@ def _repair_planes_all(
     # never ripped as a tap blocker here nor by the sub-runs below. The #562
     # finalize passes its step's set; None (the standalone CLI) = none.
     hands_off_nets: Optional[List[str]] = None,
+    # A callable returning the path of a file that holds the board as
+    # `pcb_data` was handed over. The plugin's finalize passes one: its
+    # `input_file` is the board as last SAVED, without what the session has
+    # laid since. None = `input_file` holds it.
+    stage_board_fn=None,
 ) -> Tuple[int, int]:
     """
     Route between disconnected regions in power plane zones.
@@ -3064,13 +3069,14 @@ def _repair_planes_all(
                 print("  guaranteed-join gate: SKIPPED (cancelled; the gate "
                       "oracle shells out and would overrun the budget)")
                 return None
+            _base = stage_board_fn() if stage_board_fn is not None else input_file
+            if not _base:
+                print("  (gate oracle unavailable: no file of the board as it stands)")
+                return False
             try:
                 _tmp = tempfile.NamedTemporaryFile(
                     suffix='.kicad_pcb', delete=False)
                 _tmp.close()
-                _nm10 = (pcb_data.net_id_to_name
-                         if pcb_uses_name_nets(pcb_data)
-                         else None)
                 _reconcile_write_list_vs_board('pre-oracle')
                 # #1842: under a via span the vias this step laid are graded
                 # as the span's, as they will be written -- a through via in
@@ -3082,9 +3088,9 @@ def _repair_planes_all(
                     _gate_vias = [dict(d) for d in all_new_vias]
                     apply_span([d for d in _gate_vias if not d.get('from_restore')],
                                _span_cfg)
-                _write_output(input_file, _tmp.name, all_new_segments,
+                _write_output(_base, _tmp.name, all_new_segments,
                               _gate_vias, None,
-                              net_id_to_name=_nm10,
+                              net_id_to_name=pcb_data.net_id_to_name,
                               exclude_net_ids=(ripped_net_ids + partial_ids
                                                + inplace_reconnected_ids))
                 _links = None
@@ -3100,7 +3106,7 @@ def _repair_planes_all(
                                for g in unique_nets
                                if g in pcb_data.nets]
                     _links = exact_unconnected(
-                        _tmp.name, _gnames, project_from=input_file)
+                        _tmp.name, _gnames, project_from=_base)
                 except Exception as _xe:
                     print(f"  (exact gate source failed: {_xe}; "
                           f"falling back to kicad-cli)")
@@ -3112,18 +3118,10 @@ def _repair_planes_all(
                     if not _cli:
                         return False
                     _links = kicad_unconnected(_tmp.name, _cli,
-                                               project_from=input_file)
-                try:
-                    os.unlink(_tmp.name)
-                except OSError:
-                    pass
-                # The siblings the writer seeded (#513 item 12, #1286).
-                from copy_board import SIBLING_EXTS
-                for _ext in SIBLING_EXTS:
-                    try:
-                        os.unlink(os.path.splitext(_tmp.name)[0] + _ext)
-                    except OSError:
-                        pass
+                                               project_from=_base)
+                # (with the siblings the writer seeded, #513 item 12, #1286)
+                from ui_thread import drop_board_copy
+                drop_board_copy(_tmp.name)
                 return False if _links is None else _links
             except Exception as _oe:
                 print(f"  (gate oracle unavailable: {_oe})")
@@ -3788,8 +3786,6 @@ def _repair_planes_all(
     except Exception as _e:
         print(f"  (soft-joint close skipped: {_e})")
 
-    kv10_names = pcb_data.net_id_to_name if pcb_uses_name_nets(pcb_data) else None
-
     # GUI (return_results): hand the plane/repair copper + the ripped net ids
     # back; the partial-restore kept pieces were emitted (and the in-memory
     # rip-casualty reconnect ran) before the final fill-aware verification
@@ -3931,7 +3927,7 @@ def _repair_planes_all(
         # Partially-restored nets are stripped too; their kept pieces are in
         # all_new_segments/all_new_vias (replacement).
         _write_output(input_file, output_file, all_new_segments, all_new_vias, all_debug_lines,
-                      net_id_to_name=kv10_names,
+                      net_id_to_name=pcb_data.net_id_to_name,
                       exclude_net_ids=(ripped_net_ids + partial_ids
                                        + inplace_reconnected_ids),
                       removed_segments=file_strip_segments,
@@ -3977,6 +3973,10 @@ def _write_output(input_file: str, output_file: str, segments: List[Dict], vias:
                   add_teardrops: bool = False):
     """Write the output PCB file with new segments, vias, and optional debug lines.
 
+    net_id_to_name: the board's net names by id. Used where the FILE refers to
+    its nets by name, as KiCad 10 writes them: there a number is another
+    net's. The plugin's file is a copy of the live board, whatever form the
+    board was opened from.
     exclude_net_ids: nets whose existing copper is stripped from the output (used
     for nets ripped to clear a blocked pad repair, which are re-routed separately).
     removed_segments/removed_vias: SPECIFIC input-board copper to delete (#484
@@ -3992,6 +3992,8 @@ def _write_output(input_file: str, output_file: str, segments: List[Dict], vias:
     seed_project_for_output(output_file, input_file)
     with open(input_file, 'r', encoding='utf-8') as f:
         content = f.read()
+    if not board_uses_name_nets(content):
+        net_id_to_name = None
 
     if exclude_net_ids:
         from plane_io import filter_nets_from_content

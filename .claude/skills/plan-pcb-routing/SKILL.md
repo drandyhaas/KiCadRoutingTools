@@ -3891,6 +3891,7 @@ step graded and kept only where no net more is open and no violation more stands
 | `switch_patches.py` | a patch of copper at a converter's input, its switch node and behind its coil | the whole current runs there, and its net's name says nothing of it |
 | `route.py --rails-only` | the power tracks as wide as they fit | a step after it would find less room |
 | `pour_last.py` | ground on every copper layer that has none, clear of impedance tracks, antennas and connector fingers | what the tracks leave is known now |
+| `route.py`, only where KiCad's own check finds a net unconnected that ours calls whole | those nets once more, alone, nothing ripped; it lays the links KiCad names | our check reads a pour off a model of its fill; KiCad has the last word |
 
 **Run it once, as the last command that writes the board** -- after every route
 step, every retry and every hand join (`route_plan_check` R22, R23): a step after

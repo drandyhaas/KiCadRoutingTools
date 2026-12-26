@@ -2652,13 +2652,20 @@ def _build_exact_stitch_validator(pcb_data, stitch_net_ids, net_display,
     One pcbnew refill of a temp board carrying the input copper (minus nets
     ripped this run), this run's zone s-exprs and tap copper -- everything
     except the stitch vias themselves, so anchoring cannot mask a sliver.
+    In the plugin the board is a copy of the LIVE one: the file on disk is the
+    board as last saved, without the pours and tracks of the session.
     Returns None (caller falls back to the model-only gate, with a printed
     warning) when there is no source file or no KiCad python.
     """
     import shutil as _sh
     import tempfile as _tf
-    src = input_file if input_file and os.path.isfile(input_file) else \
-        getattr(pcb_data, 'source_path', None)
+    from ui_thread import drop_board_copy
+    live = getattr(pcb_data, 'live_copy_provider', None)
+    if live is not None:
+        src, _why = live()
+    else:
+        src = input_file if input_file and os.path.isfile(input_file) else \
+            getattr(pcb_data, 'source_path', None)
     if not src or not os.path.isfile(src):
         return None
     from kicad_exact_fill import exact_clusters, refill_islands
@@ -2681,6 +2688,8 @@ def _build_exact_stitch_validator(pcb_data, stitch_net_ids, net_display,
         return None
     finally:
         _sh.rmtree(tmpdir, ignore_errors=True)
+        if live is not None:
+            drop_board_copy(src)
     # `not`, not `is None` (#713 item 4): an EMPTY map is a refill that ran and
     # poured nothing, and it validates exactly as little as an unavailable one.
     # Letting it through built {net: {}} for every net, and the caller then

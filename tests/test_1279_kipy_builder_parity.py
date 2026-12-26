@@ -735,38 +735,38 @@ def test_sense_groups_reader(b):
 
 
 def test_dialog_resync(b, dialog):
-    """The IPC dialog keeps ONE PCBData and re-syncs it from a fresh build
-    before each step. `kipy_resolve_sense_branches` re-resolves the groups on
-    the dialog's own PCBData; adopting the fresh build's branches instead
-    leaves the dialog's pads tagged by the LAST resolution."""
+    """The dialog keeps ONE PCBData and reads the board again before each step
+    (kicad_parser.refresh_from_board), whole: the object stays, all in it is
+    the board's as it stands, and what was remembered of the old state goes."""
     def r1_pad(pcb):
         return pcb.footprints['R1'].pads[0]
     check(r1_pad(dialog).sense == 'sense:U1.1',
           "the branch's far-end pad is tagged a sense pad at the first build")
-    saved = list(b.groups)
+    who, provider, epoch = id(dialog), dialog.exact_fill_provider, getattr(dialog, '_copper_epoch', 0)
+    dialog._protection_map_memo = dialog._foreign_via_arr_cache = 'of the old copper'
+    saved, orig = list(b.groups), adapter.get_board_full_path
+    r1 = next(f for f in b.get_footprints() if f.reference_field.text.value == 'R1')
+    at, was = r1.position, dialog.footprints['R1'].x
     b.groups[:] = []                      # the group is deleted in the session
+    r1.position = vec(at.x / 1e6 + 1.0, at.y / 1e6)      # ...and a part moved
+    adapter.get_board_full_path = lambda *a, **k: None
     try:
-        orig = adapter.get_board_full_path
-        adapter.get_board_full_path = lambda *a, **k: None
-        try:
-            fresh = kp.build_pcb_data_from_board(b)
-        finally:
-            adapter.get_board_full_path = orig
-        check(fresh.sense_branches == [] and not r1_pad(fresh).sense,
-              "a fresh build sees no group")
-        dialog.segments, dialog.vias = fresh.segments, fresh.vias
-        adopted = fresh.sense_branches
-        check(adopted == [] and r1_pad(dialog).sense == 'sense:U1.1',
-              "negative control: adopting the fresh build's branches leaves the "
-              "dialog's pad tagged by the deleted group")
-        kp.kipy_resolve_sense_branches(dialog, b)
-        check(dialog.sense_branches == [] and not r1_pad(dialog).sense,
-              "kipy_resolve_sense_branches clears the dialog's stale tag")
+        kp.refresh_from_board(dialog, b)
+        check(id(dialog) == who and dialog.sense_branches == [] and not r1_pad(dialog).sense,
+              "read again: the same object, the deleted group and its pad's tag gone")
+        check(r6(dialog.footprints['R1'].x) == r6(was + 1.0)
+              and any(p is r1_pad(dialog) for p in dialog.pads_by_net[r1_pad(dialog).net_id]),
+              "...the part where it is now, its pads the ones listed by net")
+        check(not hasattr(dialog, '_protection_map_memo') and not hasattr(dialog, '_foreign_via_arr_cache')
+              and dialog._copper_epoch > epoch and dialog.exact_fill_provider is provider,
+              "...what was remembered of the old copper gone, the fill provider kept")
     finally:
         b.groups[:] = saved
-    kp.kipy_resolve_sense_branches(dialog, b)
+        r1.position = at
+        kp.refresh_from_board(dialog, b)
+        adapter.get_board_full_path = orig
     check(len(dialog.sense_branches) == 1 and r1_pad(dialog).sense == 'sense:U1.1',
-          "and a group drawn again counts at the next re-sync")
+          "and a group drawn again counts at the next step")
 
 
 CUSTOM_BOARD = '''(kicad_pcb (version 20260206) (generator "pcbnew")
@@ -1513,6 +1513,53 @@ def test_slots_and_half_holes(tmp):
           f"the half-hole pad alone: {kp.read_castellated_pads_from_kicad_pcb(path)}")
 
 
+THERMAL_BOARD = '''(kicad_pcb (version 20260206) (generator "pcbnew")
+  (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+  (net 0 "") (net 1 "GND")
+  (footprint "lib:M" (layer "F.Cu") (at 10 10)
+    (property "Reference" "J1" (at 0 0) (layer "F.Cu"))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND")
+      (thermal_bridge_width 0.4) (thermal_gap 0.3) (thermal_bridge_angle 30))
+    (pad "2" smd circle (at 2 0) (size 1 1) (layers "F.Cu") (net 1 "GND") (thermal_gap 0.7))
+    (pad "3" smd rect (at 4 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))
+    (pad "4" smd custom (at 6 0) (size 1 1) (layers "F.Cu") (net 1 "GND")
+      (options (clearance outline) (anchor circle))
+      (primitives (gr_poly (pts (xy 0 -0.5) (xy 1 -0.5) (xy 1 0.5) (xy 0 0.5)) (width 0) (fill yes))))))
+'''
+
+
+def test_thermal_values(tmp):
+    """How a pour joins a pad where the pad says it itself (the ring's gap, the
+    spokes' width and angle), and KiCad's own angle by the pad's shape where it
+    says none, as the text parser reads them."""
+    path = os.path.join(tmp, 'thermal.kicad_pcb')
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(THERMAL_BOARD)
+    txt = kp.parse_kicad_pcb(path).footprints['J1'].pads
+    ipc = []
+    for i, (shape, own) in enumerate(((bt.PSS_RECTANGLE, (0.3, 0.4, 30)), (bt.PSS_CIRCLE, (0.7, None, None)),
+                                      (bt.PSS_RECTANGLE, None), (bt.PSS_CUSTOM, None))):
+        kpad = make_pad(str(i + 1), (10 + 2 * i, 10), bt.PT_SMD, 'GND', [bt.BL_F_Cu], shape, (1, 1))
+        if own:
+            spokes = kpad.padstack.proto.zone_settings.thermal_spokes
+            for field, v in zip((spokes.gap, spokes.width), own):
+                if v is not None:
+                    field.value_nm = nm(v)
+            if own[2] is not None:
+                spokes.angle.value_degrees = own[2]
+        if shape == bt.PSS_CUSTOM:
+            cl = kpad.padstack.proto.copper_layers[0]
+            cl.custom_anchor_shape = bt.PSS_CIRCLE
+            cl.custom_shapes.add().CopyFrom(poly_shape([(0, -.5), (1, -.5), (1, .5), (0, .5)], bt.BL_F_Cu, 0, True).proto)
+        ipc.append(kp._build_pad_from_kipy(kpad, 'J1', 10, 10, 0, kp._kipy_layer_token,
+                                           lambda n: (1, 'D'), ['F.Cu', 'B.Cu']))
+    said = lambda p: (p.thermal_gap, p.thermal_bridge_width, p.thermal_bridge_angle)              # noqa: E731
+    check([said(p) for p in ipc] == [said(p) for p in txt]
+          and [said(p) for p in txt] == [(0.3, 0.4, 30.0), (0.7, None, 45.0), (None, None, 90.0), (None, None, 45.0)],
+          f"the thermal values: {[said(p) for p in ipc]} == text {[said(p) for p in txt]}")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='t1279kipy_')
     try:
@@ -1532,7 +1579,7 @@ def main():
         test_via_type_round_trip()
         test_sense_groups_reader(b)
         test_negative_controls(b)
-        print("I. the dialog re-sync's sense groups (kipy_resolve_sense_branches)")
+        print("I. the board read again whole between two steps (refresh_from_board)")
         test_dialog_resync(b, ipc)
         print("J. a custom pad's copper box (Pad.copper_box)")
         test_custom_pad_copper_box(tmp)
@@ -1546,6 +1593,8 @@ def main():
         test_circle_outlines(tmp)
         print("P. slots, and two pads of one number of which one is a half-hole")
         test_slots_and_half_holes(tmp)
+        print("Q. a pad's own thermal relief")
+        test_thermal_values(tmp)
         print("O. stacks with a custom shape on some layer")
         test_custom_stacks(tmp)
     finally:

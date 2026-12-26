@@ -114,8 +114,10 @@ congestion before the router starts:
 On the board to ship come the steps that need every net laid: the supplies
 poured (lay_supplies), the stairs taken out of the signal tracks
 (pull_straight), the switch nodes patched, the power tracks drawn wide
-(finish_rails), ground on the other layers (pour_ground); and the locks the bus
-step set on its lanes come off (unlock_lanes).
+(finish_rails), ground on the other layers (pour_ground); the nets KiCad's own
+check then finds unconnected and ours does not, routed once more
+(join_by_kicad); and the locks the bus step set on its lanes come off
+(unlock_lanes).
 
 --finish runs step 6 and these last steps on a board another chain has already
 prepared and routed (an agent's chain, say): the poured planes are read from the
@@ -795,7 +797,8 @@ def bus_census(board, pcb, census, clearance, track, via, drill, fine_via, fine_
             rules = rb.resolve_rules(board, log=lambda *a, **k: None, track_width=track,
                                      fanout_track_width=track, via_size=via, via_drill=drill,
                                      **sizes)
-            plan = rb.bus_plan(pcb, rules)
+            # (the policy the step gets: bus_step)
+            plan = rb.bus_plan(pcb, rules, escalation='board' if board_rules else None)
     except Exception as e:                                  # noqa: BLE001
         why = f'the buses could not be found: {type(e).__name__}: {e}'
         print(f"AUTOROUTE: {why}; the chain runs without the bus step", flush=True)
@@ -1104,6 +1107,44 @@ def pour_ground(ch, a, board, grade):
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
     ch.end_step(result=said + (': kept' if kept else ': not kept'), grade=got, kept=kept)
     return (out, got) if kept else (board, grade)
+
+
+def join_by_kicad(ch, a, board, grade):
+    """KICAD HAS THE LAST WORD on what is joined on BOARD, the board to ship. Our grade reads a pour off a model of its fill,
+    and a net can be whole there and open in KiCad: a thermal pad's ring cuts the pour in two, two pours of one rank lie over
+    one another, a neck is a hair too thin. The nets KiCad's own check finds unconnected that the grade calls whole go through
+    route.py once more, alone and with nothing ripped; it asks KiCad for their links and lays them. (the board to ship, its
+    grade, what KiCad finds unconnected on it {net: links}, None where there is no KiCad): with them joined, or BOARD as it
+    was where the step failed, KiCad finds no fewer or the board grades worse"""
+    ch.end_step()
+    links = ch.kicad_links(board)
+    nets = sorted(set(links or ()) - set(grade['open_nets'] if grade else ()))
+    if not nets:
+        ch.started.add('kicad_links')
+        emit('AUTOROUTE_STEP', {'tag': 'kicad_links', 'tool': 'route', 'parent': None, 'state': 'skipped', 't': round(time.time(), 3),
+                                'reason': 'KiCad gave no answer: none here, or its check failed' if links is None else
+                                          'KiCad finds unconnected what the grade names and nothing else' if links else
+                                          'KiCad finds nothing unconnected'})
+        return board, grade, links
+    ch.cur = board
+    names, wide = [_glob(n) for n in nets], [n for n in nets if n in (a.get('power_nets') or ())]
+    out, _, _ = ch.run('route', [
+        '{IN}', '{OUT}', '--nets', *names, '--no-bga-zones', *_rules_args(a), '--track-width', str(a['track']),
+        '--via-size', str(a['via']), '--via-drill', str(a['drill']), '--grid-step', str(a['grid']),
+        *(['--class-track-widths'] if a.get('board_rules') else []),
+        *(['--power-nets', *[_glob(n) for n in wide], '--power-nets-widths', *[f'{rail_width(a, n):g}' for n in wide]] if wide else []),
+        '--max-ripup', '0', '--layers', *a['layers'],
+        '--layer-costs', *[str(PLANE_FALLBACK_COST if float(c) < 0 else c) for c in a['layer_costs']]], 'kicad_links', hold=True)
+    got = ch.grade(out, before=grade) if out else None
+    after = ch.kicad_links(out) if got else None
+    if not out:
+        ch.end_step()
+        return board, grade, links
+    was, now = sum(links.values()), sum(after.values()) if after is not None else None
+    kept = bool(got) and now is not None and now < was and (not grade or got['open'] <= grade['open'] and got['drc'] <= grade['drc'])
+    ch.end_step(result=(f"KiCad finds {was} link(s) open on {', '.join(nets)}, then {now}; {got['open']} open, {got['drc']} DRC"
+                        if got else 'a checker could not grade it') + (': kept' if kept else ': not kept'), grade=got, kept=kept)
+    return (out, got, after) if kept else (board, grade, links)
 
 
 def bus_clearance(board, pcb, clearance, board_rules, parts):
@@ -1583,6 +1624,17 @@ _CONN_PROBE = (
     " if i.get('net_name')))\n")
 
 
+#: Prints what KiCad's own check finds unconnected on a board (kicad_oracle.links_on_the_board), {net: links} as one JSON
+#: object on its own line, null where no KiCad could say; run in a child for the same reason.
+_KICAD_PROBE = (
+    "import contextlib, io, json, sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "from kicad_oracle import links_on_the_board\n"
+    "with contextlib.redirect_stdout(io.StringIO()):\n"
+    "    out = links_on_the_board(sys.argv[2])\n"
+    "print('AUTOROUTE_KICAD_LINKS: ' + json.dumps(out))\n")
+
+
 #: Prints ways_on.no_way's answer, {net: why no order of routing closes it}, one JSON object on its own line; run in a
 #: child for the same reason.
 _WAY_PROBE = (
@@ -1882,6 +1934,14 @@ class Chain(ChainEvents):
             return None
         nets, j = json.loads(m.group(1)), re.search(r'^AUTOROUTE_JOINS: (\d+)$', r.stdout, re.M)
         return nets, int(j.group(1)) if j else len(nets)
+
+    def kicad_links(self, board):
+        """{net: how many links KiCad's own check finds unconnected on BOARD}, or None where there is no KiCad to ask"""
+        self.say('What KiCad itself finds unconnected...')
+        r = subprocess.run([sys.executable, '-X', 'utf8', '-c', _KICAD_PROBE, HERE, board],
+                           capture_output=True, text=True, env=_child_env())
+        m = re.search(r'^AUTOROUTE_KICAD_LINKS: (.*)$', r.stdout, re.M)
+        return json.loads(m.group(1)) if m else None
 
     def grade(self, board, before=None):
         """{'open': n, 'open_nets': [...], 'joins': n, 'drc': n} for BOARD, or
@@ -2264,6 +2324,8 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
         row('ground', 'pour_last', f"pour {a['grounds'][0]} on every copper layer it is not poured on",
             'beneath the pours there, on the board to ship: a pour that stands while the board is routed is filled '
             'again by every step, and what the tracks leave is known now')
+    row('kicad_links', 'route', 'route the nets KiCad itself finds unconnected on the finished board, alone, nothing ripped',
+        'only where it finds one that our own check calls whole: that check reads a pour off a model of its fill', optional=True)
     rules = {k: a[k] for k in ('clearance', 'track', 'via', 'drill', 'fine_via',
                                'fine_drill', 'grid', 'pair_gap', 'pair_width')}
     rules['size_rungs'] = rungs
@@ -3995,7 +4057,8 @@ def main():
     # Every planned step that never started, with why.
     for r in plan['steps']:
         # (the last steps come below, on the board to ship)
-        if r['tag'] not in ch.started and not (r['tag'] in ('supplies', 'route_supplies', 'straight', 'switch_nodes', 'rails', 'ground')
+        if r['tag'] not in ch.started and not (r['tag'] in ('supplies', 'route_supplies', 'straight', 'switch_nodes', 'rails', 'ground',
+                                                            'kicad_links')
                                                and final):
             emit('AUTOROUTE_STEP', {'tag': r['tag'], 'tool': r['tool'], 'parent': None,
                                     'state': 'skipped', 't': round(time.time(), 3),
@@ -4009,6 +4072,9 @@ def main():
         final, grade = finish_with_patches(ch, a, final, grade)
     if final and a.get('grounds'):
         final, grade = pour_ground(ch, a, final, grade)
+    links = None
+    if final:
+        final, grade, links = join_by_kicad(ch, a, final, grade)
 
     def record():
         with open(os.path.join(work, 'plan.json'), 'w') as fh:
@@ -4027,6 +4093,8 @@ def main():
                'work': work, 'note': note,
                'open': grade['open'] if grade else None,
                'open_nets': grade['open_nets'] if grade else None,
+               # what KiCad's own check finds unconnected, {net: links}; None: no KiCad was there to ask
+               'kicad_links': links,
                'drc': grade['drc'] if grade else None,
                'drc_items': grade['drc_items'] if grade else None,
                # #2060: `drc` is check_drc's count at the classes the board
@@ -4070,6 +4138,10 @@ def main():
               + (f", {summary['odd_angle_tracks']} track(s) at no multiple of 45 degrees "
                  f"(py_tools/check_orthonormal.py lists them)" if summary['odd_angle_tracks'] else ''),
               flush=True)
+        unseen = {n: k for n, k in (links or {}).items() if n not in grade['open_nets']}
+        if unseen:
+            print("AUTOROUTE: KiCad finds unconnected what our check calls whole: "
+                  + ', '.join(f"{n} ({k} link(s))" for n, k in sorted(unseen.items())), flush=True)
         for n, why in summary['no_way'].items():
             print(f"AUTOROUTE: no order of routing closes {n}: {why}", flush=True)
     if summary['thin_supplies']:

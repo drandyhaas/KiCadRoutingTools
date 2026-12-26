@@ -2441,9 +2441,8 @@ _PART_FLOORS = {}
 def _part_floors_stamp(pcb_data, footprint):
     """What `part_region_floors`' answer reads besides its arguments: the
     part's pose (its pads follow it) and the rules file as it stands now. The
-    GUI keeps one PCBData across its steps and moves a part in it in place
-    (gui_utils.sync_footprint_positions_from_board), and the rules file can be
-    edited between them, so neither may be read from a cached answer."""
+    GUI keeps one PCBData across its steps, in which a part is moved and the
+    rules file can be edited, so neither may be read from a cached answer."""
     import os
     try:
         pose = tuple(round(float(getattr(footprint, k, 0.0) or 0.0), 6)

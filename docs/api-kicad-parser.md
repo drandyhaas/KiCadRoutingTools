@@ -94,10 +94,8 @@ reached over KiCad 10's IPC socket, and the `pcbnew_*` / `resync_live_*` /
 reader fills the same fields through `kipy_*` helpers -- `kipy_via_type` /
 `kipy_via_layers` (#1268), `kipy_locked`, `kipy_via_protection_attrs`,
 `kipy_sense_groups` (#1279), `kipy_pad_paste_overrides` and its siblings
-(#962) -- and the dialog, which keeps one `PCBData` across steps, re-syncs
-from a FRESH build: copper, zones and paste openings taken from it, footprint
-and pad poses patched in place (`routing_dialog._sync_footprint_poses`, #362),
-then `kipy_resolve_sense_branches(pcb, board)` against the dialog's own pads.
+(#962), `kipy_thermal_relief` -- and `refresh_from_board` (below) reads the
+board again through the same build.
 kipy exposes no design-settings read and no board-level property, so
 `live_rules_provider` and `live_records_provider` stay `None` there and those
 readers fall back to the sibling `.kicad_pro`.
@@ -121,16 +119,15 @@ The live board's tracks, arc pieces and vias are read by ONE extractor,
 type and protection spec included), and its copper GRAPHICS (#337 board
 drawings, #908 footprint copper) by ONE emitter,
 `pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm)`,
-with the footprints and their keys from `pcbnew_live_footprints(board)`. A
-caller that keeps one `PCBData` across edits of the live board (the GUI dialog
-does, step to step) refreshes it with `resync_live_copper(pcb, board)` -- the
-board's tracks, vias and copper graphics through those two, so a footprint
-moved in the session carries its copper art, every memo derived from the old
-copper dropped -- and then, once pads and zones are current,
-`resolve_live_sense_branches(pcb, board)`, which re-reads the board's
-`sense:<REF>.<PAD>` groups (#1279). Building copper objects by hand loses
-what the extractor carries: the GUI's re-sync once did, and every step after
-the first ran with no KiCad lock, no uuid and no arc copper.
+with the footprints and their keys from `pcbnew_live_footprints(board)`.
+
+A caller that keeps one `PCBData` across edits of the live board (the GUI
+dialog does, step to step) reads the board again with
+`refresh_from_board(pcb, board)`: the object stays the same, every field
+becomes what a fresh build gives (parts moved, turned or flipped, tracks laid,
+pours drawn, `sense:` groups), and everything cached on the old state goes.
+Do not refresh one field by hand: each field that once was, was stale or
+incomplete in some way.
 
 ## PCBData
 
@@ -154,9 +151,10 @@ The top-level container returned by both entry points.
 | `groups` | `Dict[str, List[str]]` | KiCad `(group ...)` blocks (#459) as `{group name: [footprint reference, ...]}`, members resolved by `Footprint.uuid`; non-footprint members are dropped. The designer's own grouping, which placement ranks above inferred ones |
 | `source_path` | `str` | Absolute path this data came from (`""` = in-memory). Lets engines with no `input_file` discover sibling project files, e.g. the `.kicad_dru` per-layer clearance rules (#498) |
 | `exact_fill_provider` | `Optional[Callable]` | Zero-arg callable returning `{(net_name, layer): [island_polygon, ...]}` — KiCad-truth fill for exact-fill consumers (#424). `None` (file-parsed boards) = refill `source_path`; `build_pcb_data_from_board` sets it to a staged-save refill of the live board (live copper AND live clearances) |
+| `live_copy_provider` | `Optional[Callable]` | Zero-arg callable returning `(path, status)` of a temporary copy of the LIVE board with the rules it is held to beside it, its custom rules too (`ui_thread.copy_live_board`; the caller drops it with `ui_thread.drop_board_copy`): what a check hands to KiCad's own tools in the plugin, where the file on disk is the board as last saved. `None` (file-parsed boards) = the file |
 | `live_rules_provider` | `Optional[Callable]` | Zero-arg callable returning the LIVE board's design-settings rules `{'min_track_width': mm, 'min_connection': mm, 'min_hole_clearance': mm}` (#1187, #1038), read when called. `None` (file-parsed boards) = the sibling `.kicad_pro`; `build_pcb_data_from_board` sets it, because mid-plan the file beside the live board is the original project while the floors the plan lowered live in pcbnew's memory -- and a Board Setup edit lives there before it is saved, or on a board with no file at all (#1238). Read by `fix_kicad_drc_settings.connection_width_floor` and `obstacle_map.declared_hole_clearance`. It answers only the rules the live board DECLARES (`fix_kicad_drc_settings.live_declared_rules`): pcbnew holds every project-less board at its factory values (`pcbnew.DEFAULT_*`: hole clearance 0.25, track 0.2, ...), which the file does not declare, so a live value counts when the project declares the key, a GUI writer of this session targeted it, or it differs from the factory value. `None` when it declares none of them, which sends both readers to the file |
 | `live_records_provider` | `Optional[Callable]` | Zero-arg callable returning the LIVE board's `kicad_routing_tools` records (fab-floor origin, protected nets, impedance specs, pour promises, ...): the newer of its project's copy and the copy on the board itself (`tool_records.live_namespace`), read when called. The GUI keeps the records on the board because KiCad's own project save drops what was written into the `.kicad_pro` after load. `None` (file-parsed boards) = the files: the newer of the project's copy and the `.kicad_pcb`'s (`tool_records.effective_namespace`). Read by the `protected_nets` readers and the hole floor's origin |
-| `paste_apertures` | `List[PasteAperture]` | Every solder-paste OPENING (#962), from `paste_apertures.build_paste_apertures`. Sources: `pad` (a pad on a paste layer, grown by its resolved paste margin -- pad, then footprint, then board setup, per axis, ratio and margin independently, clamped at -size/2 except for a custom pad, which KiCad does not clamp), `paste_only_pad` (a pad on a paste layer with no copper, e.g. windowpanes) and `graphic` (a paste-layer shape, e.g. esp_prog U2's F.Paste tab). Which nets an opening concerns is `paste_apertures.aperture_nets` (the per-net lists `apertures_by_net` / `apertures_for_net` are memoised): a pad opening its pad's net, a graphic or paste-only one the nets of the owner's copper it overlaps. Both parse paths feed the one builder, and the GUI's pre-step re-sync rebuilds it from the live board (`resync_live_paste_apertures`) once the parts are current, so a part moved in the session moves its openings |
+| `paste_apertures` | `List[PasteAperture]` | Every solder-paste OPENING (#962), from `paste_apertures.build_paste_apertures`. Sources: `pad` (a pad on a paste layer, grown by its resolved paste margin -- pad, then footprint, then board setup, per axis, ratio and margin independently, clamped at -size/2 except for a custom pad, which KiCad does not clamp), `paste_only_pad` (a pad on a paste layer with no copper, e.g. windowpanes) and `graphic` (a paste-layer shape, e.g. esp_prog U2's F.Paste tab). Which nets an opening concerns is `paste_apertures.aperture_nets` (the per-net lists `apertures_by_net` / `apertures_for_net` are memoised): a pad opening its pad's net, a graphic or paste-only one the nets of the owner's copper it overlaps. Both parse paths feed the one builder |
 | `graphic_copper_unmeasured` | `List[dict]` | Footprint copper the parser does NOT model, per owner (`{owner_ref, kind, reason}`, kind `logo` / `curve` / `text`), so the off-outline grade can say what it did not measure (#962) |
 | `sense_branches` | `List[SenseBranch]` | One entry per KiCad group named `sense:<REF>.<PAD>` (#1279, `sense_branch.py`): a protected Kelvin sense branch whose join pad is `REF.PAD`, its member copper resolved by uuid, its sense pads, and the `reason` it is refused when it cannot be protected. Both parse paths resolve it the same way (`board.Groups()` on the live board) and `compare_pcb_data` diffs it. Separate from `groups` |
 | `use_height_for_length_calcs` | `Optional[bool]` | Whether KiCad counts via heights in a net's length (Board Setup, "Use stackup height for length calculations"), as the live board has it; `None` on a file-parsed board, where the sibling project is asked. Read it through `net_queries.via_height_in_length(pcb)` |
@@ -224,6 +222,8 @@ other), the pad stays shut and `check_pads.pads_shorted_as_drawn` names it.
 | `die_delay` | float | The time twin in **ps**, `(die_delay …)` / `PAD.GetPadToDieDelay()` (KiCad 10; `0.0` on KiCad 9). Time matching adds it; a `die_length` is never converted into a delay, as in KiCad 10. Set by both parse paths (#1248). |
 | `sense` | str | The `sense:<REF>.<PAD>` group this pad is a SENSE pad of (#1279): a pad of the branch's net that its member copper touches, the join pad excepted. Set only on a protected branch; the router never attaches new copper to it. `''` otherwise |
 | `zone_connection` | str or None | The pad's zone-connection **override**, spelled like `Zone.pad_connection` (`'none'`, `'thermal'`, `'solid'`, `'thru_hole_only'`): its own `(zone_connect N)`, else its footprint's, **resolved** at parse time like `local_clearance` (pcbnew: `PAD.GetZoneConnectionOverrides()`). `None` = no override, so each zone's `connect_pads` decides. Never read it raw to ask whether a pour reaches the pad: `pad_zone_connection(pad, zone)` applies the zone and the thermal-for-PTH rule, and `pad_joins_zone(pad, zone)` is `False` exactly when KiCad keeps that zone's fill off the pad (`'none'`). Then the fill model knocks the pad out at the zone's clearance and `check_net_connectivity` gives it no pour credit, so the pad needs a track, a via or another pad (a GND solder-jumper half with `(zone_connect 0)` shipped open while every grade credited the B.Cu pour). A `.kicad_dru` `zone_connection` rule, which KiCad ranks between the pad's and the footprint's override, is not read. Set by both parse paths; `compare_pcb_data` diffs it |
+| `thermal_gap`, `thermal_bridge_width` | float or None | The pad's own thermal relief (mm): the gap of the ring a pour keeps round it and the width of the spokes across it. `None` = the zone's. Set by both parse paths |
+| `thermal_bridge_angle` | float or None | The angle (degrees) of the first spoke from the pad's own axis: what the pad says, else KiCad's 45 for a round pad and 90 for any other. `plane_fill_model.thermal_relief(pad, zone)` gives gap, width and angle as KiCad joins the two by |
 | `uuid` | str | The pad's own KiCad uuid (`''` when the file gives none). `check_drc.kicad_tests_tie_waiver` reads it: KiCad 10 waives a net-tie contact at a partner pad that is not a plain rect only when the track's uuid sorts before the pad's (#1737). Set by both parse paths; `compare_pcb_data` diffs it |
 
 Pad dimensions are resolved into board space using the pad's **absolute** angle

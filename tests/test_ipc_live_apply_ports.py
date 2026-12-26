@@ -25,8 +25,6 @@ is what the adapter would hand KiCad over the socket:
   E. the Placement tab's Apply mirrors the result board's KiCad locks in both
      directions (#1054) and KEEPS live copper the result carries unchanged
      instead of recreating it, so a `sense:` group keeps its members (#1279)
-  F. the dialog's re-sync patches footprint and pad poses IN PLACE (#362),
-     keeping the Pad objects pads_by_net shares
   G. #1556: every strip in the adapter is counted, layer- and lock-keyed and
      width-preferring (`strip_listed_tracks`, kicad_writer.match_stack_members),
      and the routing apply's via strip is counted and lock-keyed
@@ -474,69 +472,6 @@ def test_placement_apply():
 
 
 # ---------------------------------------------------------------------------
-def test_pose_sync():
-    print("F. the dialog's re-sync patches poses in place (#362)")
-    from kicad_routing_plugin.routing_dialog import _sync_footprint_poses
-
-    def fp(x, rot, pads):
-        return SimpleNamespace(x=x, y=0.0, rotation=rot, layer='F.Cu',
-                               locked=False, pads=pads)
-
-    def pad(gx, sx):
-        return SimpleNamespace(global_x=gx, global_y=0.0, hole_x=None,
-                               hole_y=None, size_x=sx, size_y=1.0, rotation=0,
-                               rect_rotation=0, polygons=None, layers=['F.Cu'])
-    p1, p2 = pad(1.0, 0.5), pad(2.0, 0.5)
-    old = SimpleNamespace(footprints={'C1': fp(1.0, 0, [p1, p2]),
-                                      'R1': fp(5.0, 0, [pad(5.0, 0.5)])})
-    new = SimpleNamespace(footprints={
-        'C1': fp(11.0, 90, [pad(11.0, 1.0), pad(11.0, 1.0)]),
-        'R1': fp(6.0, 0, [pad(6.0, 0.5), pad(7.0, 0.5)])})
-    n = _sync_footprint_poses(old, new)
-    c1 = old.footprints['C1']
-    check(n == 2 and c1.x == 11.0 and c1.rotation == 90,
-          "the footprint pose is the fresh build's")
-    check(c1.pads[0] is p1 and p1.global_x == 11.0 and p1.size_x == 1.0,
-          "pads patched IN PLACE (the objects pads_by_net shares), size swap "
-          "included")
-    check(old.footprints['R1'].pads[0].global_x == 5.0,
-          "a footprint whose pad count changed keeps its pads (no mis-aligned "
-          "patch)")
-
-    # #726 on a board with a duplicated reference -- the three properties
-    # tests/gui_parity/test_726_gui_sync.py pins for main's SWIG sync, on
-    # esp_prog's two `Ref*` blocks (`Ref*` and `Ref*~2`).
-    board = os.path.join(ROOT, 'kicad_files', 'esp_prog.kicad_pcb')
-    cached, fresh = parse_kicad_pcb(board), parse_kicad_pcb(board)
-    twin = [k for k in cached.footprints if k.endswith('~2')]
-    if not check(len(twin) == 1, "precondition: esp_prog carries one "
-                 "duplicated reference", f"{twin}"):
-        return
-    twin = twin[0]
-    first = twin.split('~')[0]
-
-    def pose(pcb, k):
-        f = pcb.footprints[k]
-        return (f.x, f.y, f.rotation,
-                tuple((p.global_x, p.global_y) for p in f.pads))
-    before = {k: pose(cached, k) for k in cached.footprints}
-    _sync_footprint_poses(cached, fresh)
-    check(all(pose(cached, k) == before[k] for k in cached.footprints),
-          "1. a no-op sync is a true no-op on a duplicate-carrying board")
-    fp2 = fresh.footprints[twin]
-    fp2.x += 1.0
-    for p in fp2.pads:
-        p.global_x += 1.0
-    _sync_footprint_poses(cached, fresh)
-    check(pose(cached, twin)[0] == before[twin][0] + 1.0
-          and pose(cached, first) == before[first],
-          f"2. a move of {twin} reaches {twin}, and {first} stays put")
-    check(all(abs(a[0] - b[0] - 1.0) < 1e-9 for a, b in
-              zip(pose(cached, twin)[3], before[twin][3]))
-          and pose(cached, first)[3] == before[first][3],
-          "3. the pads follow the footprint they belong to")
-
-
 def _track(board, x0, y0, x1, y1, w, layer, net):
     t = Track()
     t.start, t.end = vec(x0, y0), vec(x1, y1)
@@ -736,7 +671,7 @@ def test_writeback_takes_shared_keywords():
 def main():
     for t in (test_via_types, test_set_item_locked, test_planes_apply,
               test_planes_multilayer_replace, test_footprint_moves,
-              test_placement_apply, test_pose_sync, test_live_strip_counted,
+              test_placement_apply, test_live_strip_counted,
               test_width_in_place, test_mask_free_holes,
               test_writeback_takes_shared_keywords):
         t()

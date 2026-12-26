@@ -126,6 +126,14 @@ most behind an `except` that swallowed the error. Check every sync:
   saved comes with every read of the open board: `take_live_rules`.) A record main puts on its live board
   (`tool_records.set_live_board_namespace`, `update_live_namespace`) goes there
   by `keep_live_records` once it is in the file.
+- **Two functions with main's name and this branch's body.**
+  `ui_thread.copy_live_board` (the open board with its rules beside it, for
+  KiCad's own tools) asks KiCad for the copy over its API and never needs the
+  UI thread; `kicad_parser.refresh_from_board` (the board read again whole
+  before each step) runs over the kipy build. Take a new caller of main's as it
+  is, and a change of main's body into the twin. A field main's pcbnew build
+  gains is `None` here until the kipy one reads it: `probe` it against the
+  file on a real KiCad (`tests/test_1279_kipy_builder_parity.py`).
 
 ### What KiCad 11 does with an item (measured on 11.0.0-rc1)
 

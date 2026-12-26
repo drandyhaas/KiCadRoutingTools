@@ -112,14 +112,14 @@ SIZE_ARGS = ('clearance', 'clearance_ceiling', 'track_width', 'fanout_track_widt
 ESCALATION_SETTING = 'BUS_ESCALATION'
 
 
-def install_escalation(board, run_rules):
-    """THE STEP'S ESCALATION POLICY -- --escalation (ESCALATION_SETTING), else routing_defaults.ESCALATION -- installed
-    in this process as route.py installs its own (fab_tiers.set_policy_from_args): the board's own declared floors
-    read off its project, capped at the run's sizes as the request. Returns the policy's name"""
+def install_escalation(board, run_rules, policy=None):
+    """THE STEP'S ESCALATION POLICY -- POLICY, else --escalation (ESCALATION_SETTING), else routing_defaults.ESCALATION
+    -- installed in this process as route.py installs its own (fab_tiers.set_policy_from_args): the board's own
+    declared floors read off its project, capped at the run's sizes as the request. Returns the policy's name"""
     import types
     import awx_settings
     import fab_tiers as ft
-    policy = awx_settings.get(ESCALATION_SETTING) or ft.DEFAULT_ESCALATION
+    policy = policy or awx_settings.get(ESCALATION_SETTING) or ft.DEFAULT_ESCALATION
     with contextlib.redirect_stdout(io.StringIO()):
         ft.set_policy_from_args(types.SimpleNamespace(
             escalation=policy, clearance=run_rules.clearance, track_width=run_rules.track,
@@ -974,7 +974,19 @@ def memory_bus(pcb, names):
     return 2 * sum(len(v) for v in got.values()) >= len(names)
 
 
-def bus_plan(pcb, rules):
+def finest_rules(rules, board, escalation=None):
+    """`rules` at the narrowest sizes the step may come down to on BOARD, under the policy it will run with
+    (install_escalation). The process's own policy is left as it was: the one who only asks may be another program"""
+    import fab_tiers as ft
+    was, writeback = ft.get_escalation_policy(), ft.project_writeback()
+    try:
+        install_escalation(board, rules, escalation)
+        return ([rules] + escalation_ladder(rules, board))[-1]
+    finally:
+        ft.set_escalation_policy(*was, writeback=writeback)
+
+
+def bus_plan(pcb, rules, escalation=None):
     """THE BUSES THE STEP ROUTES on `pcb` at the chain's sizes `rules` (resolve_rules), and in what order:
     {'buses': [{src, dest, nets, why}], 'router': [router_buses' entries, each with its why], 'left': [{src, dest,
     nets, why}]} -- a part left that is a ROUTER BUS of a group (router_buses) is named there, not in `left`.
@@ -996,15 +1008,29 @@ def bus_plan(pcb, rules):
     found = find_buses(pcb, min_nets=MIN_GROUP_NETS)
     with step_policy():
         import make_bench as mb
+        from lattice_array import too_tight
     arr = {}
 
     def isa(r):
         if r not in arr:
             arr[r] = is_array(pcb.footprints[r])
         return arr[r]
+
+    # (asked at the narrowest sizes the step may come down to: a finer via leaves a track room where this one does not)
+    finest = _rules_dict(finest_rules(rules, pcb.source_path, escalation) if pcb.source_path else rules)
+    tight = {}
+
+    def why_tight(r):
+        if r not in tight:
+            tight[r] = too_tight(pcb.footprints[r], finest, len(pcb.board_info.copper_layers or ()) > 1) if isa(r) else None
+        return tight[r] and (f'{r}\'s rows of balls stand {tight[r]:.3f} mm apart, where no track passes a via at these sizes or '
+                             f'any finer (an array turned by 45 degrees stands so)')
     left, arrays, faces = [], [], _c.defaultdict(list)
     for d in found:
         s, t, n = d['src'], d['dest'], len(d['nets'])
+        if why_tight(s) or why_tight(t):
+            left.append(dict(src=s, dest=t, nets=n, why=why_tight(s) or why_tight(t)))
+            continue
         if isa(s) and isa(t):
             if n < MIN_BUS_NETS:
                 left.append(dict(src=s, dest=t, nets=n, why=f'fewer than {MIN_BUS_NETS} nets'))
@@ -1037,7 +1063,7 @@ def bus_plan(pcb, rules):
     # chosen with the face's other buses' -- a card's transmit pairs to their coupling caps leave the array among its
     # receive pairs to the card's fingers)
     for s in sorted({d['src'] for d in found} | {r for r, f in pcb.footprints.items() if isa(r)}):
-        if not isa(s):
+        if not isa(s) or why_tight(s):
             continue
         for row in small_rows(pcb, s):
             fps = [pcb.footprints[r] for r in row['refs']]
@@ -7989,6 +8015,8 @@ def is_array(fp):
     no copper is no ball, and one with no net tells of none: the openings for solder paste over an exposed pad, drawn
     as pads of their own on the paste layer alone, were a second net beside its ground, and such a chip, its pins on
     four sides, was the centre of a bus as a ball array, for which the search of the ends has no lattice.
+    A PAD AS WIDE AS THE GRID'S PITCH, BOTH WAYS, IS NO BALL: the next would touch it. A module's few large lands inside
+    its rim, on nets of their own, made it an array. (One way alone is a jack's pins in staggered rows.)
     A PAD HALF AS LONG AGAIN AS WIDE IS A PIN (escape_moves._row_pads' measure), and a part most of whose pads past
     those rings are pins is none: a chip turned by 45 degrees has its pins on a slanted grid, nearly all of them past
     the outer two rings of it. Most of them decide and no single one, and the rim is not asked: a module with a rim of
@@ -8001,7 +8029,7 @@ def is_array(fp):
              and any(L.endswith('.Cu') for L in (getattr(p, 'layers', None) or ['.Cu']))
              and min(p.global_x - g.min_x, g.max_x - p.global_x) > 2 * g.pitch_x
              and min(p.global_y - g.min_y, g.max_y - p.global_y) > 2 * g.pitch_y]
-    balls = [p for p in inner if max(p.size_x, p.size_y) < 1.5 * min(p.size_x, p.size_y)]
+    balls = [p for p in inner if max(p.size_x, p.size_y) < min(1.5 * min(p.size_x, p.size_y), max(g.pitch_x, g.pitch_y))]
     return 2 * len(balls) > len(inner) and len({p.net_id for p in balls}) >= 2
 
 

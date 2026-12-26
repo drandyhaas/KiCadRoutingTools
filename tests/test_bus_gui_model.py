@@ -117,6 +117,8 @@ def main():
     ok('find_argv: --find, its listing, the sizes but the escapes\' track', fa == [
         'py', '-u', '-X', 'utf8', bp.ROUTE_BUS_SCRIPT, 'in.kicad_pcb', '--find', '--json-out', '/f.json',
         '--track-width', '0.1'], fa)
+    ok('find_argv: the Escalation choice where it is not the default, as the step gets it',
+       ['--escalation' in bp.find_argv('py', 'a', 'b', {}, escalation=e) for e in ('off', 'fab', None)] == [True, False, False])
     for bad in ('U1', 'U1:', ':U2', 'U1:U2:U3', 'U1:U2+'):
         try:
             bp.build_argv('py', 'a', 'b', [bad])

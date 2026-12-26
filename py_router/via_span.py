@@ -312,24 +312,31 @@ class SpanError(ValueError):
     """A via span a step cannot work on (the part is on neither end of it)."""
 
 
-def _set_aside_memos():
-    """Every memo on a PCBData derived from its copper that a set-aside must
-    drop on the way in and on the way out: the ones a live re-sync drops
-    (`kicad_parser.LIVE_COPPER_MEMOS`), and the pad- and pour-derived ones
-    keyed on less than their content (a pad count, the dict's identity, or
-    nothing at all)."""
-    from kicad_parser import LIVE_COPPER_MEMOS
-    return tuple(LIVE_COPPER_MEMOS) + (
-        '_foreign_pad_arr_cache', '_foreign_pad_type_cache', '_foreign_hole_cap_cache',
-        '_neck_exact_pad_cache', '_neck_exact_standoff_cache', '_npth_holes_cache_390',
-        '_pour_launch_memo', '_net_cost_cache', '_ground_domains', '_rescue_map_cache')
+#: Every memo on a PCBData that a set-aside must drop on the way in and on the
+#: way out: the ones derived from its copper, and the pad- and pour-derived ones
+#: keyed on less than their content (a pad count, the dict's identity, or nothing
+#: at all). Most of the first kind see for themselves that the copper lists were
+#: replaced, but not all: the protection map is not keyed (KiCad locks and
+#: `sense:` holds decide it), the array of foreign vias is keyed on the count and
+#: the last via, and the forced pad windows hold the very pieces they lift.
+_SET_ASIDE_MEMOS = (
+    '_protection_map_memo', '_locked_net_ids_memo',
+    '_foreign_seg_arr_cache', '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed',
+    '_foreign_seg_arr_pin',
+    '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
+    '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
+    '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
+    '_foreign_art_cols_cache', '_forced_pad_windows',
+    '_foreign_pad_arr_cache', '_foreign_pad_type_cache', '_foreign_hole_cap_cache',
+    '_neck_exact_pad_cache', '_neck_exact_standoff_cache', '_npth_holes_cache_390',
+    '_pour_launch_memo', '_net_cost_cache', '_ground_domains', '_rescue_map_cache')
 
 
 def _forget_copper(pcb_data):
     """The copper just changed under every memo: drop them and bump the
     copper epoch the epoch-keyed ones read."""
     from pcb_modification import bump_copper_epoch
-    for attr in _set_aside_memos():
+    for attr in _SET_ASIDE_MEMOS:
         vars(pcb_data).pop(attr, None)
     bump_copper_epoch(pcb_data)
 

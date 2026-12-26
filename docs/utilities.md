@@ -3067,7 +3067,7 @@ python3 py_router/autoroute.py input.kicad_pcb output.kicad_pcb [OPTIONS]
 Options:
   --dry-run          Print what it read off the board (AUTOROUTE_ANALYSIS) and the
                      steps it would run (AUTOROUTE_PLAN), and exit
-  --finish           Run step 6 and the last steps (7 to 11) on a board another
+  --finish           Run step 6 and the last steps (7 to 12) on a board another
                      chain has already prepared and routed: the planes are read
                      from the board's pours (not its teardrops), and the input
                      board is graded first; a route pass runs only while it has
@@ -3446,8 +3446,18 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    radio module without a rule area from any other part's free end: it names the
    module (`NOTE: U1 is a radio by its description; ...`), and you draw a rule area
    there.
+12. **KiCad has the last word** (`autoroute.join_by_kicad`), where a KiCad is
+   installed. The grades above read a pour off a model of its fill. On a pour of
+   your own a net can be whole there and open in KiCad: the ring round a pad with
+   thermal spokes cuts the pour in two, or two pours of one priority lie over one
+   another. So KiCad's own check is asked about the finished board, and the nets it
+   finds unconnected that ours calls whole go through `route.py` once more, alone,
+   with nothing ripped; it lays the links KiCad names. The board with them ships
+   where KiCad then finds fewer and nothing else grades worse. What is left is said:
+   `kicad_links` in the summary, `{net: links}`, or null where no KiCad was there to
+   ask or its check gave no answer.
 
-Steps 7 to 11 are the last steps of an agent's chain too: `--finish` runs them, after
+Steps 7 to 12 are the last steps of an agent's chain too: `--finish` runs them, after
 the passes of 6. that a net still open calls for, on a board another chain has
 routed (the plan-pcb-routing skill ends every plan so).
 
@@ -3465,7 +3475,7 @@ first: fewer open nets, then fewer violations at the same open count, then fewer
 joins lacking at the same of both (a net in three pieces lacks two), so a
 pass that closes nets at the cost of new violations is kept and its grade says
 so. The first pass that is not kept ends the passes at its sizes, and a tie keeps
-the earlier board. After one of the last steps (7 to 11) a net that reads open and
+the earlier board. After one of the last steps (7 to 12) a net that reads open and
 did not before is asked of KiCad's own fill as well, where there is a KiCad.
 
 Two variables of the environment change the passes after a rung's first;
@@ -3568,7 +3578,7 @@ isolates is left out of the power, exclusion and pair lists, and named.
 
 ### Its last steps by themselves
 
-`autoroute.py ROUTED OUT --finish --given START` runs 7 to 11, each graded and kept only
+`autoroute.py ROUTED OUT --finish --given START` runs 7 to 12, each graded and kept only
 where it opens no net and adds no violation. To run one alone, on a routed board: each
 reads a board and writes another with its project beside it, and grades nothing, so run
 `check_connected.py` and `check_drc.py` on what it wrote. What each does is under its

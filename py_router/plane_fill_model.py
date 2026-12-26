@@ -39,7 +39,7 @@ import json
 import math
 import os
 
-from typing import Optional
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -1087,7 +1087,12 @@ class ZoneFillModel:
     _touch = 0.5
 
     def __init__(self, pcb_data, zone, net_clearances=None,
-                 conservative=False, hole_clearance=None):
+                 conservative=False, hole_clearance=None, thermals=False):
+        """``thermals`` (for a conservative model): a pad the zone joins by
+        thermal spokes stands in the ring KiCad clears round it, the zone's
+        thermal gap wide -- which can cut the pour in two beside the pad -- and
+        joins the pieces its spokes surely reach (`pad_pieces`). Without it
+        such a pad is taken for part of the fill."""
         self.ok = False
         self.conservative = bool(conservative)
         net_id = zone.net_id
@@ -1451,16 +1456,21 @@ class ZoneFillModel:
         _carve_many(_ops)
         del _ops
         _n_dyn = len(_carves)
-        from kicad_parser import pad_joins_zone
+        from kicad_parser import pad_zone_connection
+        _spoked = []
         for plist in (self._copper.pads_near(pcb_data, (x0, y0, gx1, gy1), _reach),):
             for p in plist:
-                if p.net_id == net_id and pad_joins_zone(p, zone):
+                own = pad_zone_connection(p, zone) if p.net_id == net_id else None
+                if own in ('solid', 'thermal'):
+                    if own == 'thermal' and thermals and core is None \
+                            and (layer in p.layers or '*.Cu' in p.layers):
+                        _spoked.append(p)
                     continue
                 is_th = p.drill and p.drill > 0
                 on_layer = (layer in p.layers or '*.Cu' in p.layers)
                 if not is_th and not on_layer:
                     continue
-                if p.net_id == net_id:
+                if own is not None:
                     # Own pad with zone connection NONE (a solder jumper's
                     # GND half): KiCad's filler knocks it out like foreign
                     # copper, at max(zone clearance, physical_clearance rule)
@@ -1669,6 +1679,14 @@ class ZoneFillModel:
         # bundled Python has none: the GUI's grader) a row-run union-find
         # labels the same components.
         if core is None:
+            # The rings round the pads joined by spokes, last: a spoke lies
+            # across its pad's ring, and only foreign copper stops it.
+            if _spoked:
+                _was = free.copy()
+                for p in _spoked:
+                    guard = thermal_relief(p, zone)[0]
+                    _stamp_pad(p)
+                guard = guard_base
             # conservative: `free` is already the core, 4-connected
             if _HAS_SCIPY:
                 self.labels, self._n = _ndi.label(free)
@@ -1679,6 +1697,9 @@ class ZoneFillModel:
                                       int(math.ceil(mth / cell - 1e-9)))
                 if small.any():
                     self.labels[small[self.labels]] = 0
+            if _spoked:
+                self._spokes = {id(p): self._spoke_pieces(p, *thermal_relief(p, zone), mth, _was)
+                                for p in _spoked}
             self.ok = True
             return
         # Min-thickness OPENING (KiCad parity, #1608): KiCad's fill is the
@@ -2316,6 +2337,60 @@ class ZoneFillModel:
         d2 = (ii + i0 - i) ** 2 + (jj + j0 - j) ** 2
         near = d2 == d2.min()
         return int(win[ii[near], jj[near]].min())
+
+    def _spoke_pieces(self, pad, gap, width, angle, mth, clear) -> Tuple[int, ...]:
+        """The pieces of fill the thermal spokes of `pad` reach. KiCad lays
+        four from the pad's middle, square to one another, the first at `angle`
+        degrees from the pad's own axis, and keeps each whose end stands in
+        fill (zone_filler.cpp, buildThermalSpokes); none is laid narrower than
+        the minimum width, nor wider than the pad. The end lies half the
+        minimum width past the ring: up to KiCad 10.0.9 past the box round it,
+        in the version after along its outline. The two differ on slanted
+        spokes of a pad that is not round, and there both must stand in one
+        piece. No foreign copper may lie in the way (`clear`: the core before
+        the rings). A pad of its own outline counts none."""
+        if min(width, pad.size_x, pad.size_y) < mth - 1e-9 or getattr(pad, 'polygons', None):
+            return ()
+        px, py, hx, hy = pad.global_x, pad.global_y, pad.size_x / 2.0, pad.size_y / 2.0
+        tilt = math.radians(getattr(pad, 'rect_rotation', 0.0) or 0.0)
+        r = min(hx, hy) if pad.shape in ('circle', 'oval') else 0.0
+        geom = ('r', px, py, hx - r, hy - r, math.cos(tilt), math.sin(tilt))
+        # (a cell past the end: a core cell there holds the end in its fill)
+        past, step = mth / 2.0 + self.cell + 0.01, self.cell / 2.0
+        along = np.arange(0.0, 2.0 * (hx + hy + gap + past) + step, step)
+        got = set()
+        for k in range(4):
+            # (the board's y axis points down: a pad turned by +a in KiCad has its axis at -a)
+            a = math.radians(angle + 90.0 * k - (getattr(pad, 'rotation', 0.0) or 0.0))
+            X, Y = px + along * math.cos(a), py + along * math.sin(a)
+            off = np.sqrt(_geom_d2(geom, X, Y)) - r
+            ends = [along[int(np.argmax(off >= gap + 0.005))] + past]
+            if pad.shape != 'circle':
+                c, s = abs(math.cos(a - tilt)), abs(math.sin(a - tilt))
+                ends.append(min((half + gap + 0.005 + mth / 2.0) / x if x > 1e-9 else math.inf
+                                for half, x in ((hx, c), (hy, s))) + past - mth / 2.0)
+            at = [int(math.ceil(e / step)) for e in ends]
+            n = slice(int(np.argmax(off > 0)), max(at) + 1)
+            if max(at) >= len(along):
+                continue
+            I = np.floor((X[n] - self.x0) / self.cell).astype(int)
+            J = np.floor((Y[n] - self.y0) / self.cell).astype(int)
+            if I.min() < 0 or J.min() < 0 or I.max() >= self.nx or J.max() >= self.ny or not clear[I, J].all():
+                continue
+            pieces = {int(self.labels[I[e - n.start], J[e - n.start]]) for e in at}
+            if len(pieces) == 1:
+                got |= pieces
+        return tuple(sorted(got - {0}))
+
+    def pad_pieces(self, pad) -> Optional[Tuple[int, ...]]:
+        """Every piece of the fill `pad` joins: the one it stands on or touches
+        (`query_pad`), or those its thermal spokes reach, where the model reads
+        them (`thermals`). None = outside this model's coverage."""
+        got = getattr(self, '_spokes', {}).get(id(pad))
+        if got is not None:
+            return got
+        c = self.query_pad(pad)
+        return None if c is None else (c,) if c else ()
 
     def query_pad(self, pad) -> Optional[int]:
         """`query_component` of a pad: the component its centre stands on, else
@@ -3238,6 +3313,21 @@ def get_zone_model(pcb_data, zone):
     return m if m.ok else None
 
 
+#: The thermal relief of a zone whose file names none (KiCad's defaults).
+KICAD_THERMAL_GAP = 0.5
+KICAD_THERMAL_WIDTH = 0.5
+
+
+def thermal_relief(pad, zone):
+    """(gap, spoke width, spoke angle) by which KiCad joins `pad` to `zone`
+    with thermal spokes: the pad's own value, else the zone's, else KiCad's.
+    A .kicad_dru rule on either is not read."""
+    def first(*values):
+        return next(v for v in values if v is not None)
+    return (first(getattr(pad, 'thermal_gap', None), zone.thermal_gap, KICAD_THERMAL_GAP),
+            first(getattr(pad, 'thermal_bridge_width', None), zone.thermal_bridge_width, KICAD_THERMAL_WIDTH),
+            first(getattr(pad, 'thermal_bridge_angle', None), 45.0 if pad.shape == 'circle' else 90.0))
+
 #: pcbnew's factory ``m_HoleClearance`` (probed on 10.0.3: a fresh BOARD()
 #: reads 0.25), which KiCad fills and grades at when the project leaves
 #: ``min_hole_clearance`` out.
@@ -3288,8 +3378,9 @@ def trusted_zone_model(pcb_data, zone, cache, net_clearances=None):
 
     KiCad's own fill when it is installed (an IslandFillModel: it IS the
     fill), else a CONSERVATIVE ZoneFillModel (cores at clearance +
-    min_thickness/2, the board's hole clearance stamped), built once per zone
-    into the caller's `cache` dict and never published to the shared caches:
+    min_thickness/2, the board's hole clearance stamped, a pad joined by
+    thermal spokes in its ring), built once per zone into the caller's `cache`
+    dict and never published to the shared caches:
     a grader reading it would grade every marginal channel open. When the
     conservative model cannot be built (an oversize zone) the default model
     answers, as it does for every other reader.
@@ -3316,7 +3407,7 @@ def trusted_zone_model(pcb_data, zone, cache, net_clearances=None):
         else:
             net_clearances = None
         c = ZoneFillModel(pcb_data, zone, net_clearances=net_clearances,
-                          conservative=True,
+                          conservative=True, thermals=True,
                           hole_clearance=fill_hole_clearance(pcb_data))
         m = c if c.ok else std
     cache[id(zone)] = m

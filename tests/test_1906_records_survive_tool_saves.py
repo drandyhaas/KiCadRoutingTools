@@ -31,7 +31,7 @@ Part 2 runs under KiCad's python (re-exec; exit 77 without one) with the
   4. `run_plan` with one routing step: the saved board and its per-step
      snapshot carry the record (ipc-migration: the live board is a stand-in
      that writes its own file, so there is no pcbnew save to compare with);
-  5. `ui_thread.save_board_on_ui_thread`, the GUI's marshalled save: the same;
+  5. `ui_thread.save_board_on_ui_thread_ex`, the GUI's marshalled save: the same;
   6. the pcbnew refill script (`kicad_exact_fill._REFILL_SCRIPT`, which writes
      the filled deliverable): its saved board carries the source's record.
 
@@ -256,12 +256,12 @@ def part2(td):
         check(bool(held) and revision_at_least(held, SEED) and held.get('protected_nets') == SEED['protected_nets'],
               f'{os.path.basename(path)}: the file carries the record', str(held))
 
-    print('5. ui_thread.save_board_on_ui_thread')
+    print('5. ui_thread.save_board_on_ui_thread_ex')
     import ui_thread
     src = seeded_copy(PROJECTLESS, os.path.join(td, 'ui.kicad_pcb'))
     b = pcbnew.LoadBoard(src)
     dst = os.path.join(td, 'ui_saved.kicad_pcb')
-    ok = ui_thread.save_board_on_ui_thread(dst, b)
+    ok, _why = ui_thread.save_board_on_ui_thread_ex(dst, b)
     check(ok and T.board_namespace(dst) == SEED and T.live_board_namespace(b) == SEED,
           'the file and the live board keep the record',
           str((ok, T.board_namespace(dst), T.live_board_namespace(b))))

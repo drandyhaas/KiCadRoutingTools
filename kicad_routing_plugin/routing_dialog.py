@@ -147,43 +147,6 @@ def explicit_net_clearances(path, pcb_data):
     return out
 
 
-#: Pad fields a pose change moves (a rotation swaps the board-space size and
-#: tilts the rect; a flip changes the layers; custom pad polygons are global).
-_POSE_PAD_FIELDS = ('global_x', 'global_y', 'hole_x', 'hole_y', 'size_x',
-                    'size_y', 'rotation', 'rect_rotation', 'polygons', 'layers')
-_POSE_FP_FIELDS = ('x', 'y', 'rotation', 'layer', 'locked')
-
-
-def _sync_footprint_poses(pcb_data, fresh):
-    """Copy each footprint's pose, and its pads' pose-dependent geometry, from
-    a fresh build of the live board into `pcb_data`, in place (#362).
-
-    The IPC twin of main's gui_utils.sync_footprint_positions_from_board.
-    In place because the Pad objects are shared with pcb_data.pads_by_net and
-    net.pads, the views the router consults. Pads are matched by ITERATION
-    ORDER, not pad number: one footprint routinely carries many pads sharing a
-    number (U6 has 11 pads numbered "61"), and the kipy builder walks a
-    footprint's pads in one fixed order, so two builds align 1:1. A footprint
-    whose pad count changed is left alone rather than mis-aligned. Footprints
-    match by PCBData key (#726), which both builds derive the same way.
-    Returns the number of footprints synced."""
-    n = 0
-    for key, fp in (pcb_data.footprints or {}).items():
-        nf = (fresh.footprints or {}).get(key)
-        if nf is None:
-            continue
-        for f in _POSE_FP_FIELDS:
-            if hasattr(nf, f):
-                setattr(fp, f, getattr(nf, f))
-        if len(nf.pads) == len(fp.pads):
-            for p, np_ in zip(fp.pads, nf.pads):
-                for f in _POSE_PAD_FIELDS:
-                    if hasattr(np_, f):
-                        setattr(p, f, getattr(np_, f))
-        n += 1
-    return n
-
-
 def _get_netclass_parameters(class_name, pcb_data=None):
     """Get routing parameters for a specific net class.
 
@@ -477,101 +440,22 @@ class RoutingDialog(wx.Dialog):
         return False
 
     def _sync_pcb_data_from_board(self):
-        """Sync pcb_data's copper, zones, footprint poses, paste openings and
-        `sense:` branches from the live IPC board.
-
-        After applying routes, the on-disk file is stale until the user
-        saves; we re-read the board over IPC so the next routing pass and
-        the connectivity-check both see new tracks/vias/zones.
-
-        One fresh build_pcb_data_from_board supplies all of it, so a step
-        after the first sees what a fresh build sees -- KiCad locks (#521),
-        arc pieces, via types (#1268), held copper (#1279) -- which is what
-        main's SWIG front reaches with resync_live_copper and its siblings.
+        """Read the live board again, whole, into pcb_data
+        (kicad_parser.refresh_from_board): the tracks laid, the parts moved,
+        turned or flipped and the pours drawn since it was last read are only
+        in KiCad's memory until the user saves, and the rules a step wrote are
+        in the project file since.
         """
-        # Clear connectivity cache since board state is changing
-        self._connectivity_cache = {}
-
+        self._connectivity_cache = {}         # (what was joined is asked anew)
         try:
             from kicad_ipc_adapter import get_board
-            from kicad_parser import build_pcb_data_from_board
-
+            from kicad_parser import refresh_from_board
             board = get_board()
-            if board is None:
-                return
-
-            fresh = build_pcb_data_from_board(board)
-            self.pcb_data.segments = fresh.segments
-            self.pcb_data.vias = fresh.vias
-            self.pcb_data.zones = fresh.zones
-            # The same PCBData object lives across routing runs; work cached
-            # against its old copper (rescue maps, escape memos) must not
-            # answer for the board the user has edited since.
-            from pcb_modification import bump_copper_epoch
-            bump_copper_epoch(self.pcb_data)
-            # ...and the memos the epoch does not key: `_protection_map_memo`
-            # is keyed on nothing (locks and `sense:` holds decide it), and
-            # `_foreign_via_arr_cache` on the via count and the tail via, so a
-            # via moved in the editor kept its old position. Dropped as main's
-            # resync_live_copper drops them; each is rebuilt on first use.
-            from kicad_parser import LIVE_COPPER_MEMOS
-            for _memo in LIVE_COPPER_MEMOS:
-                vars(self.pcb_data).pop(_memo, None)
-            # #980: the input-copper mark names the objects just replaced;
-            # the next engine run marks the board it is handed.
-            from rip_up_reroute import forget_input_copper
-            forget_input_copper(self.pcb_data)
-            # #1698: so is the class map a plane step published to the fill
-            # model. It belongs to that step's run, as it does on the CLI,
-            # where the next step is a fresh process that holds none.
-            from plane_fill_model import set_board_net_clearances
-            set_board_net_clearances(self.pcb_data, None)
-            # Net classes too. They are not board state -- the builder reads
-            # them from the sibling .kicad_pro -- but EVERY step rewrites that
-            # file with the floors it just routed to (apply_drc_settings_fix,
-            # the IPC twin of the CLI's per-step fix_project_for_output). Without
-            # this the dialog keeps the map from when it OPENED, so a later step
-            # whose geometry is not pinned by an override resolves it from a
-            # stale (or, on a board that had no project file at load, EMPTY)
-            # netclass and silently falls back to the routing_defaults control
-            # value. Measured: the plane step laid 58 GND taps at 0.3 where the
-            # CLI -- which re-reads the project file every step, being
-            # file-to-file -- used the board's 0.127.
-            self.pcb_data.netclass_params = fresh.netclass_params
-            self.pcb_data.net_to_class = fresh.net_to_class
-            # FOOTPRINT and PAD poses (#362), so a later route step sees a part
-            # where optimize_caps, #666's cap move or a manual edit put it, not
-            # at its load-time pose. Patched IN PLACE: the Pad objects are
-            # shared with pcb_data.pads_by_net and net.pads.
-            _sync_footprint_poses(self.pcb_data, fresh)
-            # #962: the paste openings follow the parts just synced, or the
-            # via-in-paste keep-out and Type VII stamping read them where a
-            # moved part used to be.
-            self.pcb_data.paste_apertures = fresh.paste_apertures
-            # The board's paste, mask and via-protection setup as it stands,
-            # and with it how far the pads' mask openings keep other copper
-            # off, as main's resync_live_paste_apertures reads both again.
-            for _k in ('pad_to_paste_clearance', 'pad_to_paste_clearance_ratio',
-                       'via_protection_setup', 'pad_to_mask_clearance',
-                       'mask_to_copper_clearance'):
-                setattr(self.pcb_data.board_info, _k, getattr(fresh.board_info, _k))
-            from mask_openings import set_reach
-            set_reach(self.pcb_data.footprints, self.pcb_data.board_info)
-            # #1279: the board's `sense:` groups, re-resolved against THIS
-            # PCBData's copper, pads and zones (all current by now) -- a group
-            # drawn or edited in this session counts at the next step. Not
-            # fresh.sense_branches: the resolver tags each sense pad, and those
-            # would be the fresh build's Pad objects, not the dialog's.
-            try:
-                from kicad_parser import kipy_resolve_sense_branches
-                kipy_resolve_sense_branches(self.pcb_data, board)
-            except Exception as e:
-                print(f"Warning: Error resolving sense: groups from board "
-                      f"({type(e).__name__}: {e}); sense branches (#1279) are "
-                      f"not protected this step")
-                self.pcb_data.sense_branches = []
+            if board is not None:
+                refresh_from_board(self.pcb_data, board)
         except Exception as e:
-            print(f"Warning: Could not sync from board: {e}")
+            print(f"Warning: the board could not be read again "
+                  f"({type(e).__name__}: {e}); this step works on it as last read")
 
     def _create_ui(self):
         """Create the dialog UI with tabs for Configure, Advanced, and Log."""
@@ -4417,65 +4301,20 @@ class RoutingDialog(wx.Dialog):
                     print(f"Warning: could not read keepout zones from board: {e}")
 
             def _stage_live_board():
-                """Temp-save the LIVE board for the finalize's oracle leg.
-
-                Returns a path the engine owns and deletes, or None so the
-                engine falls back to the post-apply oracle. Never raises: the
-                oracle leg is an earner, never a blocker.
+                """A copy of the LIVE board for the finalize's oracle leg
+                (ui_thread.copy_live_board). Returns a path the engine owns
+                and deletes, or None so the engine falls back to the post-apply
+                oracle. Never raises: the oracle leg is an earner, never a
+                blocker.
                 """
                 try:
-                    import tempfile
-                    from kicad_ipc_adapter import save_board_snapshot
-                    with tempfile.NamedTemporaryFile(
-                            suffix='.kicad_pcb', delete=False) as _f:
-                        _p = _f.name
-                    # The oracle leg needs the copper, not a .kicad_pro.
-                    # save_board_snapshot is SaveCopyOfDocument with
-                    # include_project=False -- the IPC equivalent of the SWIG
-                    # path's aSkipSettings=True, and for the same reason: the
-                    # implicit project-settings save merges the pre-migration
-                    # on-disk project JSON with KiCad's migrated in-memory
-                    # view and throws on any key whose type changed. It also
-                    # leaves the user's own open file untouched.
-                    #
-                    # (No save_board_via_ui_thread here, #688: that marshals a
-                    # wx-backed C++ SaveBoard off the routing worker thread,
-                    # which deadlocked the SWIG plugin on Windows. kipy is a
-                    # socket client in our OWN process -- no wx call, no
-                    # deadlock to dodge.)
-                    save_board_snapshot(_p)
-                    # #627: the snapshot deliberately carries no project, so
-                    # the oracle's exact-fill refill would fall back to
-                    # pcbnew's STOCK rules -- the "bare board refills at stock
-                    # rules" trap -- and price its A* off a different fill than
-                    # the CLI computes on the same copper.
-                    #
-                    # The SWIG front rebuilds a .kicad_pro from the live board's
-                    # in-memory design settings (stage_live_project_rules),
-                    # because that is where its update_live_drc_floors clamps
-                    # live. Under IPC there is nothing in memory to read and
-                    # nothing that needs reading: kipy cannot write live design
-                    # settings, so this session's floors were written to the
-                    # REAL sibling .kicad_pro on disk (apply_drc_settings_fix).
-                    # Copying the siblings therefore stages the current rules,
-                    # not a reconstruction of them -- and brings the .kicad_dru
-                    # along, whose per-layer clearances (#498) the refill also
-                    # honours and which the SWIG path does not carry at all.
-                    try:
-                        import shutil
-                        from copy_board import SIBLING_EXTS
-                        from kicad_ipc_adapter import get_board_full_path
-                        _live = get_board_full_path()
-                        if _live and _live.endswith('.kicad_pcb'):
-                            _sb = _live[: -len('.kicad_pcb')]
-                            _db = _p[: -len('.kicad_pcb')]
-                            for _ext in SIBLING_EXTS:
-                                if os.path.isfile(_sb + _ext):
-                                    shutil.copy2(_sb + _ext, _db + _ext)
-                    except Exception as _e627:
-                        print(f"(could not stage the board's project rules "
-                              f"for the plane-finalize oracle: {_e627})")
-                    return _p
+                    from ui_thread import copy_live_board
+                    path, status = copy_live_board(None)
+                    if path is None:
+                        print(f"(plane-finalize oracle: live board not staged "
+                              f"-- {status.why()}; degrading to the "
+                              f"post-apply oracle)")
+                    return path
                 except Exception as e:
                     print(f"(could not stage the live board for the "
                           f"plane-finalize oracle: {e})")
@@ -5009,6 +4848,13 @@ class RoutingDialog(wx.Dialog):
         from .gui_utils import persist_live_tool_records
         persist_live_tool_records(None, None if config.get('rails_only')
                                   else config.get('same_net_pad_clearance'))
+
+        # Teardrops, if the "Add teardrops" checkbox is on: the engine sets
+        # them in the file it writes, and here it writes none. After every via
+        # of this step, the oracle's included.
+        if config.get('add_teardrops'):
+            from kicad_ipc_adapter import apply_teardrops
+            apply_teardrops(board)
 
         # The pours around the new copper (#362), once, after the last commit:
         # KiCad itself refills nothing on one.

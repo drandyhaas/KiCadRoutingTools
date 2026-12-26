@@ -1477,6 +1477,12 @@ class DifferentialTab(wx.Panel):
         from .gui_utils import persist_live_tool_records
         persist_live_tool_records(None, (_dcfg or {}).get('same_net_pad_clearance'))
 
+        # Teardrops, if the shared "Add teardrops" checkbox is on: the engine
+        # sets them in the file it writes, and here it writes none.
+        if (getattr(self, "_diff_drc_config", None) or {}).get('add_teardrops'):
+            from kicad_ipc_adapter import apply_teardrops
+            apply_teardrops(board)
+
         # The pours around the new copper: KiCad refills nothing on a commit.
         from kicad_ipc_adapter import refill_pours
         self._apply_status("Refilling zones around the new copper...")

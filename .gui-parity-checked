@@ -1,4 +1,19 @@
-e6215f336974ed7bc78ef4a42e6dda01382839bd 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+8a3c8d201f7756e58645e194d47acd8a05482bdb 2026-12-26 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 8a3c8d201: e6215f336..HEAD is nine outside pull requests (2215, 2233, 2250, 2255, 2256, 2257, 2267, 2269, 2271) and
+ten faults mended, most of them the plugin's.
+(A) Flags: check_impedance.py --min-run-mm, a grader's, has no control. route_bus.py --find follows --escalation; the Bus tab hands its
+  Escalation choice to the finder as to the step.
+(B) Engine params: repair_planes(stage_board_fn=), the board as it stands for the repair's last question to KiCad: batch_route's
+  finalize gives it in the plugin, the command line has its file. PCBData.live_copy_provider does the same for the via stitching.
+  Pad.thermal_gap, thermal_bridge_width and thermal_bridge_angle are read by both parse paths and compared by compare_pcb_data.
+(C) Results: the apply step counts tracks given another width (`resized`), and the Autorouter, Bus and Placement tabs say it.
+  AUTOROUTE_SUMMARY has `kicad_links`, the nets KiCad finds unconnected on the finished board; the Autorouter tab names them.
+In the plugin alone: the live board is read whole before every step (kicad_parser.refresh_from_board) where four functions re-read
+  parts of it; "Add teardrops" is applied on the Route and Differential tabs too; a pin swap moves every pad of a number.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 108: 106 pass on the Macs of the queue, the two that ask git in a
+  checkout; 0 failed, 0 skipped. Suite on Macs with KiCad: 1996 pass, the 18 that ask git in a checkout; 0 failed.
+  tests/release/check_docs.py: 0 findings. tests/release/check_obstacle_balance.py: PASS.
+e6215f336974ed7bc78ef4a42e6dda01382839bd 2026-12-26
 Follow-up through e6215f336: a885ed7bc..HEAD is the fill model of issue 2272: a pour ends where KiCad ends it, at any minimum width.
 (A) Flags: none.
 (B) Engine params: none. The model is plane_fill_model.ZoneFillModel, which both fronts build from their own board data; the grade's

@@ -124,7 +124,6 @@ def build_argv(python, board, out, buses=None, options=None, sizes=None,
     it differs from the CLI's default, so the defaults give the bare command.
     SIZES: SIZE_ARGS name -> mm, or None for one not given (fanout_track_width
     among them)."""
-    import routing_defaults as defaults
     o = options or {}
     argv = [python, '-u', '-X', 'utf8', script, board, out]
     for spec in buses or ():
@@ -136,16 +135,21 @@ def build_argv(python, board, out, buses=None, options=None, sizes=None,
         argv.append('--inproc')
     if o.get('pack'):
         argv.append('--pack')
-    if o.get('escalation') and o['escalation'] != defaults.ESCALATION:
-        argv += ['--escalation', str(o['escalation'])]
-    return argv + size_flags(sizes)
+    return argv + _escalation_flag(o.get('escalation')) + size_flags(sizes)
 
 
-def find_argv(python, board, json_out, sizes=None, script=ROUTE_BUS_SCRIPT):
-    """route_bus --find at SIZES, its listing written to JSON_OUT."""
+def _escalation_flag(escalation):
+    import routing_defaults as defaults
+    return ['--escalation', str(escalation)] if escalation and escalation != defaults.ESCALATION else []
+
+
+def find_argv(python, board, json_out, sizes=None, script=ROUTE_BUS_SCRIPT, escalation=None):
+    """route_bus --find at SIZES, its listing written to JSON_OUT. ESCALATION as
+    build_argv takes it: an array too tight for a via at SIZES is a bus's only
+    where the run may come down to a finer one."""
     sizes = {k: v for k, v in (sizes or {}).items() if k != 'fanout_track_width'}
     return ([python, '-u', '-X', 'utf8', script, board, '--find',
-             '--json-out', json_out] + size_flags(sizes))
+             '--json-out', json_out] + _escalation_flag(escalation) + size_flags(sizes))
 
 
 #: The child-python probe, run in a child, never in KiCad's process

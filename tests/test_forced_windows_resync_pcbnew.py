@@ -8,26 +8,23 @@ pieces of the shape along the covered pad are lifted for the pad's net
 (check_drc.graphic_own_pad_nets, from forced_pad_windows, which the obstacle
 map reads). forced_pad_windows remembers its answer on the PCBData, holding
 the very piece objects it lifts. The GUI keeps one PCBData across its steps
-and re-reads the copper before each (kicad_parser.resync_live_copper), which
-replaces every piece with a new object; the windows were not among the memos
-it drops, so from the second step on they lifted pieces that were no longer
-on the board and the covered pad was sealed on the GUI only (the CLI runs
-each step in a fresh process).
+and re-reads the board before each (kicad_parser.refresh_from_board), which
+replaces every piece with a new object; the windows once outlived it, so from
+the second step on they lifted pieces that were no longer on the board and the
+covered pad was sealed on the GUI only (the CLI runs each step in a fresh
+process).
 
 The live build lifts the pieces along the covered pad, as the text parser's
-board does; after the live re-sync the live board still lifts as many of its
+board does; after refresh_from_board the live board still lifts as many of its
 CURRENT pieces, and none it no longer holds.
 
 ipc-migration: the GUI's live build is the KIPY builder
-(`kicad_parser.build_pcb_data_from_board` over a kipy board) and its re-sync
-is `routing_dialog.RoutingDialog._sync_pcb_data_from_board` -- a fresh kipy
-build whose copper replaces the dialog's, then every memo in
-`kicad_parser.LIVE_COPPER_MEMOS` (which holds `_forced_pad_windows`) dropped
--- where main has resync_live_copper over a pcbnew board. So the live board is
-the same board built by hand from REAL kipy objects
+(`kicad_parser.build_pcb_data_from_board` over a kipy board). So the live board
+is the same board built by hand from REAL kipy objects
 (tests/gui_parity/kipy_hand_board.py), served as the adapter's board with the
-text file as its document, and the dialog's own re-sync method runs on a host
-holding the live PCBData (the method swallows its own errors, so the test
+text file as its document, and the dialog's own re-read
+(`RoutingDialog._sync_pcb_data_from_board`) runs on a host holding the live
+PCBData (the method swallows its own errors, so the test
 also asserts that it replaced every piece). Needs wx (the dialog module) and
 kipy: re-execs into KiCad's python (headless_plan.reexec_into_kicad), and
 exits 77 (SKIP) only when there is none. NOT COVERED: a live KiCad's own
@@ -174,13 +171,13 @@ def main():
         # (the method swallows its own errors: a re-sync that did nothing would
         #  leave the first build's pieces, and their windows, in place)
         kept = sum(1 for s in live.segments if id(s) in before)
-        if kept or not live.segments or 'Could not sync' in log.getvalue():
+        if kept or not live.segments or 'could not be read again' in log.getvalue():
             print(f"BROKEN TEST: the dialog's re-sync did not replace the copper ({kept} of "
                   f"{len(live.segments)} pieces kept):\n{log.getvalue()[-2000:]}")
             return 2
         ck('the fixture: the text path lifts the pieces along the covered pad', t[0] > 0, str(t))
         ck('the live build lifts as many, all of them on the board', first == t, f'{first} vs {t}')
-        ck("after the dialog's live re-sync the live board lifts as many of its current pieces",
+        ck('after refresh_from_board the live board lifts as many of its current pieces',
            second[0] == t[0], f'{second[0]} vs {t[0]}')
         ck('   ...and none it no longer holds', second[1] == 0, f'{second[1]} stale')
         print(f'{4 - len(fails)}/4 checks passed')

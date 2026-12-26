@@ -143,9 +143,6 @@ pcb.segments = [foreign_seg()]   # a NEW object at the same place
 check("copper laid after the mark is priced at the pair", rr._saved_route_collides(
     {'new_segments': [own_seg()], 'new_vias': []}, pcb, [OWN], 0.2,
     config=wide), True)
-rr.forget_input_copper(pcb)
-check("forget_input_copper drops the mark",
-      getattr(pcb, '_input_copper', None), None)
 
 print("7. #1138: the prefilter box reaches every threshold")
 check("2 mm track, 0.2 track 1.25 away (edge gap 0.15)", collides(

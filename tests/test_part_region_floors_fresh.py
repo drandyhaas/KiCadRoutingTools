@@ -5,9 +5,8 @@ rules file as it reads now (area_clearance.part_region_floors).
 The fan-out engines floor their one clearance and one width at the rule regions
 a part's pads stand in, and remember the answer per (board, part, layers,
 sizes). The CLI asks once per process; the GUI keeps one PCBData across its
-steps and moves a part in it in place (gui_utils.sync_footprint_positions_from_
-board), so a part fanned out, moved, and fanned out again read the floors of
-where it had stood -- and a rules file edited between two runs was not read at
+steps, in which a part is moved, so a part fanned out, moved, and fanned out
+again read the floors of where it had stood -- and a rules file edited between two runs was not read at
 all. The answer is now remembered per pose and per rules file as well.
 
 The fixture is tests/fixtures/1843/room_tight: a rule area ROOM whose rule asks

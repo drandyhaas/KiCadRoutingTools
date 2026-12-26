@@ -48,28 +48,21 @@ because run_all.py collects only tests/test_*.py.
 # NOT RUNNABLE ON ipc-migration. It drives the SWIG dialog's re-sync (resync_live_copper /
 # resolve_live_sense_branches over a pcbnew BOARD) and the SWIG builder. The IPC dialog has no
 # pcbnew board and no SWIG re-sync: `routing_dialog.RoutingDialog.
-# _sync_pcb_data_from_board` rebuilds a FRESH `build_pcb_data_from_board`
-# (the kipy builder, over the socket) before each step and takes its
-# fields into the dialog's one PCBData.
+# _sync_pcb_data_from_board` reads the board again whole before each step
+# (`kicad_parser.refresh_from_board`, over the kipy builder).
 #
 # WHERE THE CLAIM IS GRADED HERE: the fresh kipy build reads what a build reads -- every
 # track's and via's uuid, KiCad lock, arc pieces, via type, holds -- and its
-# own `sense:` branches, by tests/test_1279_kipy_builder_parity.py (A, B). The
-# dialog half is `kicad_parser.kipy_resolve_sense_branches(pcb_data, board)`,
-# graded in the same file (I): it re-resolves the groups on the dialog's OWN
-# PCBData, clearing the last resolution's pad tags first, as main's
-# resolve_live_sense_branches does. Adopting a fresh build's branches instead
-# leaves the dialog's pads (the objects the plane taps, the rescue and the
-# oracle read `pad.sense` off) tagged by the last resolution -- section I's
-# negative control.
+# own `sense:` branches, by tests/test_1279_kipy_builder_parity.py (A, B). A
+# group drawn or removed between two steps is graded in the same file (I), and
+# the dialog method itself by tests/gui_parity/test_live_board_reread.py.
 #
-# NOT COVERED: the dialog method itself (no gate drives
-# `_sync_pcb_data_from_board` here) and a group drawn in a live KiCad.
+# NOT COVERED: a group drawn in a live KiCad.
 #
 # main's body is kept below, unreached, so a later sync merges into it.
 if __name__ == '__main__':
     import sys as _sys
-    print('SKIP: #1279 live sense-branch re-sync drives the SWIG dialog; on ipc-migration the builder half and kipy_resolve_sense_branches are graded by tests/test_1279_kipy_builder_parity.py; the dialog method under a live KiCad is NOT covered.')
+    print('SKIP: #1279 live sense-branch re-sync drives the SWIG dialog; on ipc-migration the builder half and the re-read are graded by tests/test_1279_kipy_builder_parity.py, the dialog method by test_live_board_reread.py; a group drawn in a live KiCad is NOT covered.')
     _sys.exit(77)
 # ---------------------------------------------------------------------------
 import glob
@@ -252,14 +245,14 @@ def group_drawn_or_removed_in_session(pcbnew, td):
     got = [(b.name, b.protected) for b in pd.sense_branches]
     check(got == [('sense:C1.1', True)],
           'a sense: group drawn in the session counts at the next sync', got)
-    u1 = next(p for p in pd.footprints['U1'].pads if p.pad_number == '1')
-    check(u1.sense == 'sense:C1.1', 'its sense pad is tagged', repr(u1.sense))
+    tag = lambda: next(p for p in pd.footprints['U1'].pads if p.pad_number == '1').sense  # noqa: E731
+    check(tag() == 'sense:C1.1', 'its sense pad is tagged', repr(tag()))
     group.RemoveAll()
     board.RemoveNative(group)
     _sync(pcbnew, board, pd)
-    check(not pd.sense_branches and u1.sense == '',
+    check(not pd.sense_branches and tag() == '',
           'removing the group in the session clears the branch and its pad tag',
-          f'{[(b.name, b.protected) for b in pd.sense_branches]} {u1.sense!r}')
+          f'{[(b.name, b.protected) for b in pd.sense_branches]} {tag()!r}')
 
 
 def route_tab_keeps_the_branch(pcbnew, td):

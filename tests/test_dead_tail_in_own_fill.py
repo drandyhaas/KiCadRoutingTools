@@ -17,6 +17,13 @@ Rows, on `sweep_dangling_via_branches`:
      stands for the circle's box, is removed
   5. a leg ending inside an UNFILLED outline of the net (strokes, no interior) is removed
 
+...and on `sweep_dead_ends`, which runs at the end of every routing pass:
+
+  6. a leg by a via to one end of a drawn open line (a coil: its far end is free) is kept with its via, and so is
+     the coil, though the leg is copper of an earlier step. The sweep unwound the coil stroke by stroke from its free
+     end, as one dead spur, and took the leg along: a second pass opened what the first had joined
+  7. with no coil there the leg past its via is removed, and so is a dead stub on the coil's own middle
+
     python3 tests/test_dead_tail_in_own_fill.py
 """
 import os
@@ -26,8 +33,8 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 
-from kicad_parser import Pad, Segment, Net, PCBData, BoardInfo   # noqa: E402
-from pcb_modification import sweep_dangling_via_branches         # noqa: E402
+from kicad_parser import Pad, Segment, Net, PCBData, BoardInfo, Via   # noqa: E402
+from pcb_modification import sweep_dangling_via_branches, sweep_dead_ends   # noqa: E402
 
 FAILS = []
 
@@ -111,6 +118,24 @@ def main():
     check('5. an end inside an unfilled outline is not joined: the tail goes',
           bool(rs) and not any(s is leg and (s.end_x, s.end_y) == (20, 14) for s in b.segments), f'{len(rs)} removed')
 
+    def coil():
+        turns = [(25, 14), (28, 14), (28, 20), (22, 20), (22, 15), (26, 15)]      # an open line, its far end free
+        out = [seg(*p, *q, layer='B.Cu') for p, q in zip(turns, turns[1:])]
+        for s in out:
+            s.graphic = True
+        return out
+
+    leg = [seg(20, 10, 20, 14), seg(20, 14, 25, 14, layer='B.Cu')]
+    via = Via(x=20, y=14, size=0.6, drill=0.3, layers=['F.Cu', 'B.Cu'], net_id=1)
+    for drawn, stub, want in ((coil(), [], []), ([], [], leg[1:]), (coil(), [seg(28, 17, 31, 17, layer='B.Cu')], None)):
+        b = board(trunk() + drawn + leg + stub)
+        b.vias = [via]
+        got = sweep_dead_ends([], b, {1})[2]
+        want = stub if want is None else want
+        check('6. a leg to one end of a drawn coil is kept, and the coil' if drawn and not stub else
+              '7. with no coil there the leg past the via is removed' if not drawn else
+              '   and of a stub on the coil and the leg, the stub',
+              sorted(map(id, got)) == sorted(map(id, want)), f'{len(got)} removed, {len(want)} expected')
     print('PASS' if not FAILS else f'FAILED: {len(FAILS)}')
     return 1 if FAILS else 0
 

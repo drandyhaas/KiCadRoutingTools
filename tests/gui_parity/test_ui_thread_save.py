@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#688: prove save_board_on_ui_thread actually marshals, and actually degrades.
+"""#688: prove save_board_on_ui_thread_ex actually marshals, and actually degrades.
 
 The livechain / engine-parity gates drive the engine on the MAIN thread, so
 `wx.IsMainThread()` is True there and the marshalling path never runs -- they
@@ -52,7 +52,7 @@ sys.path.insert(0, os.path.join(ROOT, "py_router"))
 
 import pcbnew  # noqa: E402
 import wx  # noqa: E402
-from ui_thread import save_board_on_ui_thread, save_board_on_ui_thread_ex  # noqa: E402
+from ui_thread import save_board_on_ui_thread_ex  # noqa: E402
 
 BOARD = os.path.join(ROOT, "kicad_files", "splitflap_driver.kicad_pcb")
 
@@ -72,7 +72,7 @@ def main():
 
     def _worker():
         box["ran_on_main"] = None
-        box["ok"] = save_board_on_ui_thread(out, board, timeout_s=60)
+        box["ok"], _why = save_board_on_ui_thread_ex(out, board, timeout_s=60)
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
@@ -104,7 +104,7 @@ def main():
         t0 = time.monotonic()
         # #828: the _ex form, so the REASON is checked too -- a timeout must
         # come back as 'timeout', not as a bare False a caller cannot tell
-        # from a SaveBoard exception. The bool wrapper's identity contract is
+        # from a SaveBoard exception. The bool's identity contract is
         # pinned wx-free in tests/test_828_ui_thread_save_status.py.
         box2["ok"], box2["status"] = save_board_on_ui_thread_ex(
             out2, board, timeout_s=2)

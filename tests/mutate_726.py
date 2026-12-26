@@ -51,21 +51,19 @@ WRITER = os.path.join(ROOT, 'py_placer', 'placement', 'writer.py')
 PPARSER = os.path.join(ROOT, 'py_placer', 'placement', 'parser.py')
 SEEDER = os.path.join(ROOT, 'py_placer', 'placement', 'seeder.py')
 ASSEMBLY = os.path.join(ROOT, 'py_tools', 'check_assembly.py')
-GUIUTIL = os.path.join(ROOT, 'kicad_routing_plugin', 'gui_utils.py')
 
 TARGETS = {'p': PARSER, 'w': WRITER, 'g': PPARSER, 's': SEEDER,
-           'a': ASSEMBLY, 'u': GUIUTIL}
+           'a': ASSEMBLY}
 
 T_KEYS = os.path.join(TESTS, 'test_726_duplicate_reference_keys.py')
 T_WRITER = os.path.join(TESTS, 'test_726_writer_resolves_one_block.py')
 T_PARITY = os.path.join(TESTS, 'test_parser_pcbnew_parity.py')
-# The IPC port removed both SWIG live-board halves #726 also fixed: the
-# pcbnew builder (this branch's `build_pcb_data_from_board` walks a kipy board)
-# and `gui_utils.sync_footprint_positions_from_board`. Their two gates --
-# `gui_parity/test_726_parse_path_parity.py` and `gui_parity/test_726_gui_sync.py`
-# -- compare against a live pcbnew BOARD and so cannot run here. The keying
-# those rows were about is graded instead by `test_726_kipy_reference_keys.py`,
-# on `kipy_raw_references`, which is a function for exactly that reason.
+# The IPC port removed the SWIG live-board half #726 also fixed, the pcbnew
+# builder (this branch's `build_pcb_data_from_board` walks a kipy board), and
+# its gate `gui_parity/test_726_parse_path_parity.py` compares against a live
+# pcbnew BOARD, so it cannot run here. The keying that row was about is graded
+# instead by `test_726_kipy_reference_keys.py`, on `kipy_raw_references`, which
+# is a function for exactly that reason.
 T_KIPY = os.path.join(TESTS, 'test_726_kipy_reference_keys.py')
 #: The footprint's OWN (at ...) in any number spelling KiCad writes. A sibling
 #: of #726's resolver: both answer "which text is THIS footprint's". Its rows
@@ -221,21 +219,6 @@ ROWS = [
      "        if key not in want:\n            continue\n        head_end",
      "        if _raw_ref not in want:\n            continue\n        head_end",
      (T_WRITER,), 'KILLED'),
-
-    # SURVIVED on the first run, because nothing covered this function on a
-    # board with duplicates: `test_footprint_position_sync.py` does cover it
-    # and stays GREEN through the mutation, since it runs on a 61-block board
-    # with 61 distinct references. That is a passing gate on a board that
-    # cannot express the defect. `test_726_gui_sync.py` was written because
-    # this row said so.
-    # ('gui-sync-matches-by-bare-reference', 'u', ...) is deliberately absent.
-    # It mutated `gui_utils.sync_footprint_positions_from_board`, the live
-    # pcbnew position refresh between plan steps, which the IPC port deleted
-    # outright -- the plan executor re-reads the board through the adapter
-    # instead. There is no code here to revert, so the row would be a stale
-    # anchor: it would match nothing, and a row that matches nothing reports
-    # every mutation as killed, which is the most flattering possible bug
-    # (#877). Restore it with the function if the sync ever comes back.
 
     # ---- the footprint's own (at ...) ---------------------------------------
     # Any depth instead of the footprint's direct child: a property's (at ...)

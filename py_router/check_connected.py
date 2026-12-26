@@ -1082,6 +1082,62 @@ def net_break_within_outlines(pcb_data, result):
     return True, (kept or dps)
 
 
+def between_boards_test(pcb_data, islands):
+    """On a file that holds several boards (a panel, a module beside its
+    carrier), the test of a link KiCad reports unconnected,
+    (net name, end, end) of kicad_oracle.kicad_unconnected: `test(net_id,
+    link)` is True where it runs from one board to another. Edge.Cuts cuts
+    every pour between them and no copper can ever join the two ends. Always
+    False on a file of one board.
+
+    An end that is a pad, a track or a via stands where KiCad reports it. A
+    ZONE is reported at its first corner, wherever the island is (one pour
+    under both boards: two ends at one point that lies on neither), so a link
+    that ends in one asks KiCad's exact islands whether the net's copper on
+    each board is one piece. `islands()` gives them
+    (kicad_exact_fill.refill_islands' map), called once and only for such a
+    link; where it has none, the link stands."""
+    outlines = getattr(pcb_data.board_info, 'board_outlines', None) or []
+    if len(outlines) < 2:
+        return lambda net_id, link: False
+    held, whole = {}, {}
+
+    def board_of(x, y):
+        return next((i for i, o in enumerate(outlines)
+                     if point_in_polygon(x, y, o)), None)
+
+    def whole_on_each(net_id, name):
+        if net_id not in whole:
+            whole[net_id] = False
+            try:
+                if 'fill' not in held:
+                    held['fill'] = None
+                    held['fill'] = islands()
+                if held['fill']:
+                    from kicad_exact_fill import exact_clusters
+                    n_on = {}
+                    for c in exact_clusters(
+                            pcb_data, net_id,
+                            [(layer, p) for (n, layer), ps
+                             in held['fill'].items() if n == name for p in ps]):
+                        for b in {board_of(x, y)
+                                  for x, y, _l in c['points']} - {None}:
+                            n_on[b] = n_on.get(b, 0) + 1
+                    whole[net_id] = (len(n_on) >= 2
+                                     and max(n_on.values()) == 1)
+            except Exception:                                 # noqa: BLE001
+                pass
+        return whole[net_id]
+
+    def test(net_id, link):
+        name, a, b = link[:3]
+        if 'zone' in (a[3], b[3]):
+            return whole_on_each(net_id, name)
+        on_a, on_b = board_of(*a[:2]), board_of(*b[:2])
+        return on_a is not None and on_b is not None and on_a != on_b
+    return test
+
+
 def net_pad_pairs_within_outlines(pcb_data, result, pads):
     """Outline-aware pad-pair credit for route.py's #409 tallies. Pairs are
     counted WITHIN each outer Edge.Cuts outline -- pads split across outlines
@@ -1506,13 +1562,14 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                         not zone_credit_validator(x, y, zone.layer):
                     continue
                 if _zm is None:
-                    _c = None
+                    _on = None
                 elif point_info[pid][0] == 'pad':
                     # (as KiCad joins it: wherever the pour meets its copper)
-                    _c = _zm.query_pad(pads[point_info[pid][1]])
+                    _on = _zm.pad_pieces(pads[point_info[pid][1]])
                 else:
                     _c = _zm.query_component(x, y, size=size)
-                if _c is None:
+                    _on = None if _c is None else (_c,) if _c else ()
+                if _on is None:
                     if strict_fragments and _zm is not None:
                         # strict view: a model EXISTS but cannot vouch for
                         # this point (out of bbox) -> no credit. This is the
@@ -1524,9 +1581,10 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                         # print a degraded-credit note off the graph flag.
                         _zone_blob_fallback = True
                     points_in_zone.append(pid)
-                elif _c > 0:
-                    points_by_comp.setdefault(_c, []).append(pid)
-                # _c == 0: fill provably does not touch this point -> no credit
+                else:
+                    # (none: the fill provably does not touch this point, no credit)
+                    for _c in _on:
+                        points_by_comp.setdefault(_c, []).append(pid)
 
         # Connect points that share a fill component
         if stable_zone_hubs:
@@ -2736,66 +2794,19 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                 # Reverse direction: KiCad-only unconnected, within the
                 # graded scope (pattern/component filters honored).
                 #
-                # Multi-outline boards: a link whose two clusters lie on
-                # DIFFERENT outlines is board-to-board (Edge.Cuts clips the
-                # fill per sub-board; no copper can ever join it) -- the
-                # pad-based per-outline exemption never sees PAD-LESS pours
-                # (g474 Earth, len42 GND), so filter at the link level. Ends
-                # that are a pad, a track or a via stand where KiCad reports
-                # them: outline membership directly. A ZONE is reported at its
-                # first corner, wherever the island is (len42: one GND pour
-                # on each face, both outlines under each -- two corners off
-                # both boards, and a net whole on each board graded open), so
-                # a link that ends in one asks KiCad's exact islands (one
-                # pcbnew refill, lazily, multi-outline boards only) whether
-                # the net's copper on each outline is one piece. Unavailable
-                # exact fill keeps the flag (conservative).
-                _outl = pcb_data.board_info.board_outlines or []
-                _multi_out = len(_outl) >= 2
-                _exact_g = {'fetched': False, 'map': None}
-                _whole_g = {}
+                # Multi-outline boards: a link from one board to another is
+                # left out (between_boards_test) -- the pad-based per-outline
+                # exemption never sees PAD-LESS pours (g474 Earth, len42 GND).
+                _exact_g = {}
 
-                def _out_of(x, y):
-                    for _oi, _o in enumerate(_outl):
-                        if point_in_polygon(x, y, _o):
-                            return _oi
-                    return None
+                def _exact_islands():
+                    if 'map' not in _exact_g:
+                        _exact_g['map'] = None
+                        from kicad_exact_fill import refill_islands
+                        _exact_g['map'] = refill_islands(pcb_file)
+                    return _exact_g['map']
 
-                def _whole_per_outline(name):
-                    if name in _whole_g:
-                        return _whole_g[name]
-                    _whole_g[name] = False
-                    try:
-                        if not _exact_g['fetched']:
-                            _exact_g['fetched'] = True
-                            from kicad_exact_fill import refill_islands
-                            _exact_g['map'] = refill_islands(pcb_file)
-                        if _exact_g['map']:
-                            from kicad_exact_fill import exact_clusters
-                            _n_on = {}
-                            for _c in exact_clusters(
-                                    pcb_data, _eligible[name],
-                                    [(_ly, _p) for (_n2, _ly), _ps
-                                     in _exact_g['map'].items()
-                                     if _n2 == name for _p in _ps]):
-                                for _o in {_out_of(_x, _y) for _x, _y, _l
-                                           in _c['points']} - {None}:
-                                    _n_on[_o] = _n_on.get(_o, 0) + 1
-                            _whole_g[name] = (len(_n_on) >= 2 and
-                                              max(_n_on.values()) == 1)
-                    except Exception:                         # noqa: BLE001
-                        pass
-                    return _whole_g[name]
-
-                def _link_cross_board(lk):
-                    if not _multi_out:
-                        return False
-                    _a, _b = lk[1], lk[2]
-                    if 'zone' in (_a[3], _b[3]):
-                        return _whole_per_outline(lk[0])
-                    _oa, _ob = _out_of(*_a[:2]), _out_of(*_b[:2])
-                    return (_oa is not None and _ob is not None
-                            and _oa != _ob)
+                _between_boards = between_boards_test(pcb_data, _exact_islands)
 
                 def _kicad_stranded_pads(nid, name):
                     """The pads KiCad's own fill leaves off the net's main
@@ -2809,11 +2820,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                     the most pads, as the copper grade picks it. [] when the
                     refill is unavailable."""
                     try:
-                        if not _exact_g['fetched']:
-                            _exact_g['fetched'] = True
-                            from kicad_exact_fill import refill_islands
-                            _exact_g['map'] = refill_islands(pcb_file)
-                        _m = _exact_g['map']
+                        _m = _exact_islands()
                         if not _m:
                             return []
                         from kicad_exact_fill import exact_clusters
@@ -2864,7 +2871,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                             and _nid not in component_net_ids:
                         continue
                     _nl = [lk for lk in _links if lk[0] == _name
-                           and not _link_cross_board(lk)]
+                           and not _between_boards(_nid, lk)]
                     if not _nl:
                         print(f"  {_name}: KiCad link(s) span board "
                               f"outlines only (board-to-board) -- exempt")
@@ -2921,7 +2928,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                             or _i['net_id'] not in _zone_net_ids):
                         continue
                     _nl = [lk for lk in _links if lk[0] == _i['net_name']
-                           and not _link_cross_board(lk)]
+                           and not _between_boards(_i['net_id'], lk)]
                     _was = _i.get('num_components') or 0
                     if len(_nl) + 1 == _was:
                         continue

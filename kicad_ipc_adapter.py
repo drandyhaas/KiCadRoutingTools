@@ -1393,31 +1393,31 @@ def _apply_board_swaps(commit: _Commit, board, results_data: dict, pcb_data) -> 
                 found.append(v)
         return found
 
-    def find_board_pad(pad_obj):
-        """Locate the kipy pad matching a kicad_parser Pad (position + number)."""
-        for p in pads:
-            px, py = _vec_xy_mm(p.position)
-            if (abs(px - pad_obj.global_x) < 0.01 and
-                    abs(py - pad_obj.global_y) < 0.01 and
-                    str(p.number) == str(pad_obj.pad_number)):
-                return p
-        return None
+    def board_pads(pad_obj):
+        """The board's pads of a kicad_parser Pad's number on its part that
+        have a net. There may be several (a connector's shield, an exposed pad
+        in panes), and a swap moves them all, as the file writer does
+        (kicad_writer.swap_pad_nets_in_content)."""
+        part = pcb_data.footprints.get(pad_obj.component_ref) if pcb_data else None
+        ids = {q.uuid.lower() for q in (part.pads if part is not None else ())
+               if q.uuid and str(q.pad_number) == str(pad_obj.pad_number)}
+        return [p for p in pads if p.id.value.lower() in ids and item_net_name(p)]
 
     modified = 0
 
     def swap_pad_pair(pad_a, pad_b, label):
         nonlocal modified
-        ka = find_board_pad(pad_a)
-        kb = find_board_pad(pad_b)
-        if ka is None or kb is None:
+        a, b = board_pads(pad_a), board_pads(pad_b)
+        if not a or not b:
             print(f"  WARNING: could not find {label} pads to swap: "
                   f"{pad_a.component_ref}:{pad_a.pad_number} <-> "
                   f"{pad_b.component_ref}:{pad_b.pad_number}")
             return
-        ka.net, kb.net = kb.net, ka.net
-        commit.update(ka)
-        commit.update(kb)
-        modified += 2
+        net_a, net_b = item_net_name(a[0]), item_net_name(b[0])
+        for group, net in ((a, net_b), (b, net_a)):
+            for p in group:
+                set_net(p, net)
+        modified += len(a) + len(b)
 
     # 1. Diff pair target swaps (collect all moves first so the two swap
     #    directions cannot double-swap an item)
@@ -1914,8 +1914,6 @@ def apply_oracle_reconnect(board, *, nets, config, pcb_data,
     reads -- the SWIG front's run_kicad_oracle_on_live_board does the same."""
     from kicad_oracle import oracle_reconnect, find_kicad_cli, oracle_net_ids_by_name
     from routing_utils import pos_key
-    import os
-    import tempfile
     # #713: a bare {} here made "the oracle could not run" byte-identical to
     # "the oracle ran and found everything connected" -- both an empty dict,
     # both silent. `oracle_reconnect` itself reports {'available', 'reason',
@@ -1934,15 +1932,14 @@ def apply_oracle_reconnect(board, *, nets, config, pcb_data,
         n = pcb_data.nets.get(net_id)
         return n.name if n is not None else None
 
-    with tempfile.NamedTemporaryFile(suffix='.kicad_pcb', delete=False) as f:
-        tmp = f.name
+    # The open board with the session's rules beside it, the custom ones too
+    from ui_thread import copy_live_board, drop_board_copy
+    tmp, _saved = copy_live_board(board, label=" oracle")
+    if tmp is None:
+        raise RuntimeError(f"the open board was not saved for it: {_saved.why()}")
     try:
-        save_board_snapshot(tmp)
-        # #490: the snapshot is written with include_project=False, so it has NO
-        # sibling .kicad_pro. Without project_from the exact-fill link source
-        # refills at STOCK netclass rules instead of the ones the board routed
-        # to, and the resulting phantom divergence looks like a routing bug.
-        # Stage the REAL project's netclasses off the open board's own path.
+        # #490: stage the REAL project's netclasses for the refill, or the
+        # exact-fill link source runs at stock rules.
         try:
             _proj_from = get_board_full_path()
         except Exception:
@@ -1958,10 +1955,7 @@ def apply_oracle_reconnect(board, *, nets, config, pcb_data,
             net_ids_by_name=(oracle_net_ids_by_name(pcb_data.nets)
                              if pcb_data is not None else None))
     finally:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        drop_board_copy(tmp)
 
     new_segments = orc.get('new_segments') or []
     new_vias = orc.get('new_vias') or []
@@ -2218,27 +2212,18 @@ def live_board_minima():
     laid since the user last saved: a step that rescued a net with a 0.25 mm
     via left a 0.45 mm minimum beside it, a DRC error in KiCad that the command
     line's board does not have."""
-    import os
-    import shutil
-    import tempfile
-    from copy_board import SIBLING_EXTS
     from fix_kicad_drc_settings import scan_board_minima
-    d = tempfile.mkdtemp(prefix='krt_minima_')
-    try:
-        copy = os.path.join(d, 'board.kicad_pcb')
-        save_board_snapshot(copy)
-        # (a via or a pad that a rule of the board's sizes says nothing of
-        # the board-wide minimum: the scan reads the rules beside the copy)
-        there = os.path.splitext(get_board_full_path() or '')[0]
-        for ext in SIBLING_EXTS:
-            if os.path.isfile(there + ext):
-                shutil.copy2(there + ext, os.path.splitext(copy)[0] + ext)
-        return scan_board_minima(copy)
-    except Exception as e:                                       # noqa: BLE001
-        print(f"(the open board's smallest copper not read: {e}; the saved file's stands in)")
+    from ui_thread import copy_live_board, drop_board_copy
+    # (its rules beside it: a via or a pad that one of them sizes says nothing
+    # of the board-wide minimum)
+    path, saved = copy_live_board(None, label=" smallest copper")
+    if path is None:
+        print(f"(the open board's smallest copper not read: {saved.why()}; the saved file's stands in)")
         return None
+    try:
+        return scan_board_minima(path)
     finally:
-        shutil.rmtree(d, ignore_errors=True)
+        drop_board_copy(path)
 
 
 # --- The rules KiCad grades and fills by ------------------------------------

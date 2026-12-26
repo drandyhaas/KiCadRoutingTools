@@ -703,7 +703,7 @@ class BusTab(wx.Panel):
         self._found_json = os.path.join(self.find_dir, 'found.json')
         if os.path.exists(self._found_json):
             os.remove(self._found_json)
-        argv = bp.find_argv(python, staged, self._found_json, self.get_sizes())
+        argv = bp.find_argv(python, staged, self._found_json, self.get_sizes(), escalation=self.get_escalation())
         return self._start('find', argv, self.find_dir, os.path.join(self.find_dir, 'find.log'),
                            f"Finding the buses: {' '.join(shlex.quote(a) for a in argv[4:])}")
 
@@ -979,7 +979,7 @@ class BusTab(wx.Panel):
             return False
         if board is None:
             return False
-        from .result_apply import plan_apply, run_apply
+        from .result_apply import applied_copper, plan_apply, run_apply
         try:
             plan = plan_apply(board, res, fix_drc=bool(self.get_fix_drc()))
         except Exception as e:                                  # noqa: BLE001
@@ -1014,8 +1014,7 @@ class BusTab(wx.Panel):
         if self.on_complete:
             self.on_complete()
         c = stats.get('copper') or {}
-        msg = (f"Applied: {c.get('tracks_added', 0)} track(s) and {c.get('vias_added', 0)} via(s) "
-               f"added, {c.get('removed', 0)} removed, {stats['moved']} footprint pose(s). "
+        msg = (f"Applied: {applied_copper(c)}, {stats['moved']} footprint pose(s). "
                f"Use {undo_hint(undo_from)} in KiCad to revert.")
         from kicad_ipc_adapter import rejection_line
         if rejection_line(c):

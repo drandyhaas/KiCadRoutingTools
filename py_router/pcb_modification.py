@@ -2313,10 +2313,14 @@ def sweep_dead_ends(results, pcb_data: PCBData, scope_net_ids=None,
             # connectivity in the pruner) instead of offering it as a candidate.
             anchor = [s for s in net_segs if id(s) not in routed_seg_ids]
             net_segs = [s for s in net_segs if id(s) in routed_seg_ids]
-        if any(_locked(s) for s in net_segs):
-            # KiCad-locked copper anchors the same way, always (#1261).
-            anchor = anchor + [s for s in net_segs if _locked(s)]
-            net_segs = [s for s in net_segs if not _locked(s)]
+        # KiCad-locked copper anchors the same way, always (#1261), and so do
+        # copper graphics (#337): a drawn coil has a free end, and pruned from
+        # there it took the track that joins it to its net along.
+        immutable = [s for s in net_segs if _locked(s) or getattr(s, 'graphic', False)]
+        if immutable:
+            anchor = anchor + immutable
+            _im = {id(s) for s in immutable}
+            net_segs = [s for s in net_segs if id(s) not in _im]
         kept, removed = _safe_prune_net(net_id, net_segs, vias, pads, zones,
                                         anchor_segments=anchor or None,
                                         zone_credit_validator=_zcv,
@@ -2338,14 +2342,6 @@ def sweep_dead_ends(results, pcb_data: PCBData, scope_net_ids=None,
                 host.start_x, host.start_y = x, y
             else:
                 host.end_x, host.end_y = x, y
-        # Copper graphics (#337) participate in the connectivity ANALYSIS above
-        # (a routed stub may genuinely continue through one) but are immutable
-        # input art: force-keep any the pruner selected (the writer has no
-        # (segment) block to strip anyway).
-        g = [x for x in removed if getattr(x, 'graphic', False)]
-        if g:
-            kept = list(kept) + g
-            removed = [x for x in removed if not getattr(x, 'graphic', False)]
         kept_segs_by_net[net_id] = kept
         for s in removed:
             if id(s) in routed_seg_ids:

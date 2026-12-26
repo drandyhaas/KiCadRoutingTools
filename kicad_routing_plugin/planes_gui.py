@@ -1525,6 +1525,14 @@ class PlanesTab(wx.Panel):
                           wx.OK | wx.ICON_ERROR)
             return False
 
+        def teardrops():
+            """On every pad and via, if the shared "Add teardrops" checkbox is
+            on (#489 §9), as the CLI's writer puts them into the output file,
+            whatever the step drew."""
+            if (getattr(self, "_plane_drc_config", None) or {}).get('add_teardrops'):
+                from kicad_ipc_adapter import apply_teardrops
+                apply_teardrops(board)
+
         # Before the empty-result return below: the CLI plane writer moves
         # text and graphics off copper whatever the step drew, so a run that
         # adds nothing still leaves the board as the CLI's would be.
@@ -1542,6 +1550,7 @@ class PlanesTab(wx.Panel):
                 'move_copper_text', True))
 
         if not (new_vias or new_segments or new_zones or strips):
+            teardrops()
             return
 
         self._apply_status("Applying plane copper to the board...")
@@ -1691,11 +1700,7 @@ class PlanesTab(wx.Panel):
         # post-apply staged-save oracle own plane completion. Stitching gaps at
         # pour time is premature copper.)
 
-        # Teardrops, if the shared "Add teardrops" checkbox is on (#489 §9), as
-        # the CLI's writer puts them into the output file.
-        if (getattr(self, "_plane_drc_config", None) or {}).get('add_teardrops'):
-            from kicad_ipc_adapter import apply_teardrops
-            apply_teardrops(board)
+        teardrops()
 
         # LAST: the new pours, and the old ones around every via and track
         # above. KiCad fills nothing on a commit, so without this a pour is an

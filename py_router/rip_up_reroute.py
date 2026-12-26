@@ -63,8 +63,9 @@ def mark_input_copper(pcb_data) -> None:
     Called where a run starts with its own board: a top-level route or diff-pair
     run, a sub-run that parsed its own file, and repair_planes when nothing has
     marked the board yet. The objects are kept as well as their ids, so no id
-    can be reused while the mark lives. The GUI rebuilds every copper object
-    before a step and forgets the mark there (forget_input_copper).
+    can be reused while the mark lives. The plugin reads the live board anew
+    before a step (kicad_parser.refresh_from_board), and the mark goes with
+    what it stood for.
 
     Each object's geometry is recorded too (#1609), for pair_stood_so."""
     segs = tuple(pcb_data.segments or ())
@@ -111,12 +112,6 @@ def pair_stood_so(pcb_data):
         return laid[0] < ripped[0] and laid[1] == copper_geometry(other) and (
             gone is None or gone[0] < laid[0])
     return stood_so
-
-
-def forget_input_copper(pcb_data) -> None:
-    """Drop the #980 input-copper mark (its objects are no longer the board's)."""
-    if '_input_copper' in vars(pcb_data):
-        del pcb_data._input_copper
 
 
 def rip_up_net(net_id: int, pcb_data: PCBData, routed_net_ids: List[int],

@@ -1001,6 +1001,9 @@ class AutorouteTab(wx.Panel):
                  + (f" ({', '.join(open_nets[:8])}{' ...' if len(open_nets) > 8 else ''})"
                     if open_nets else "")
                  + f", {_drc_text(s)}" + (f"; {s['note']}" if s.get('note') else "")]
+        unseen = [n for n in s.get('kicad_links') or () if n not in open_nets]
+        if unseen:
+            lines.append(f"KiCad's own check finds unconnected what ours calls whole: {', '.join(unseen[:8])}.")
         for net, why in (s.get('no_way') or {}).items():
             lines.append(f"No order of routing closes {net}: {why}.")
         if counts:
@@ -1037,7 +1040,7 @@ class AutorouteTab(wx.Panel):
         if board is None:
             say("Board is no longer open.")
             return False
-        from .result_apply import plan_apply, run_apply
+        from .result_apply import applied_copper, plan_apply, run_apply
         try:
             plan = plan_apply(board, res, fix_drc=bool(self.get_fix_drc()))
         except Exception as e:                                  # noqa: BLE001
@@ -1069,9 +1072,8 @@ class AutorouteTab(wx.Panel):
             self.on_complete()
         c = stats.get('copper') or {}
         z = stats.get('zones') or {}
-        msg = (f"Applied: {stats['moved']} footprint pose(s), {c.get('tracks_added', 0)} "
-               f"track(s) and {c.get('vias_added', 0)} via(s) added, {c.get('removed', 0)} "
-               f"removed, {z.get('added', 0)} zone(s) added and {z.get('removed', 0)} "
+        msg = (f"Applied: {stats['moved']} footprint pose(s), {applied_copper(c)}, "
+               f"{z.get('added', 0)} zone(s) added and {z.get('removed', 0)} "
                f"removed. Use {undo_hint(undo_from)} in KiCad to revert.")
         from kicad_ipc_adapter import rejection_line
         if rejection_line(c or z):

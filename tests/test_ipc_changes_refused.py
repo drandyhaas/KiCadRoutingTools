@@ -132,8 +132,9 @@ def main():
               and b.nets()['fp-A.1'] == b.nets()['fp-B.1'] == 'N2' and b.items['track'].width == 300000, (refused, b._kicad.sent))
 
     print('2. a pad swap through apply_routing_results')
-    pcb = types.SimpleNamespace(nets={1: P.Net(net_id=1, name='N1'), 2: P.Net(net_id=2, name='N2')})
-    pad = lambda n, x, y: types.SimpleNamespace(global_x=x, global_y=y, pad_number=n, component_ref='B', net_id=int(n))    # noqa: E731
+    pad = lambda n, x, y: types.SimpleNamespace(global_x=x, global_y=y, pad_number=n, component_ref='B', net_id=int(n), uuid=f'fp-B.{n}')   # noqa: E731
+    pcb = types.SimpleNamespace(nets={1: P.Net(net_id=1, name='N1'), 2: P.Net(net_id=2, name='N2')},
+                                footprints={'B': types.SimpleNamespace(pads=[pad('1', 10, 0), pad('2', 10, 5)])})
     seg = P.Segment(start_x=0, start_y=0, end_x=1, end_y=0, width=0.2, layer='F.Cu', net_id=1)
     swap = {'results': [{'new_segments': [seg]}],
             'pad_swaps': [{'p_net_id': 1, 'n_net_id': 2, 'pad_p': pad('1', 10, 0), 'pad_n': pad('2', 10, 5),

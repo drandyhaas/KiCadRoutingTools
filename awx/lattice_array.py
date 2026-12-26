@@ -132,6 +132,57 @@ def fine_rules(rules):
     return w, w + hug, rules['track'] + hug + math.sqrt(2) * grid
 
 
+def gap_lines(hh, ext, rules, several, pairs=False):
+    """THE LINES OF A GAP between two balls' lines, `hh` either side of its middle, the balls' copper reaching `ext` from
+    theirs: (the middle they stand about -- 'mid', the gap's own, or 'ball', a ball's line on another layer, where the board
+    has `several` --, how far off it, how many tracks, the room either side, coupled), or None: one line, as the half-pitch
+    lattice has it"""
+    w_, s_, sp_ = fine_rules(rules)
+    clr_, via_, g_ = rules['clearance'], rules['via_size'], rules.get('grid', 0.025)
+    bar_v = max(via_ / 2 + clr_ + rules['fan_track'] / 2, via_ / 2 + clr_ + 0.005 + rules['track'] / 2 + g_ / 2)
+    room = {'mid': hh - ext - clr_ - w_ / 2, 'ball': hh - bar_v if FINE >= 2 and several else -1.0}
+    for centre in ('mid', 'ball'):
+        rm = room[centre]
+        # (A GRID STEP TO SPARE: a gap is taken for two tracks or more only where its room holds them with one
+        # step of the run's own grid left over -- each fit below. What fits by less is lost to the grid the
+        # copper is laid on: the lines stand where the lattice puts them, the tracks off the array's edge on
+        # the grid, and a fit of a few microns does not survive the hand-over)
+        if rm < s_ / 2 + g_ - 1e-9:
+            continue
+        if pairs and sp_ / 2 + g_ <= rm + 1e-9:
+            # (a pair coupled: its legs at the pair's own pitch, the spare left to the walls either side)
+            return centre, sp_ / 2, 2, round(rm, 4), True
+        if s_ + g_ <= rm + 1e-9:
+            # (three tracks: the middle line and one each side, two lanes' spacing apart; the spare left to
+            # the walls)
+            return centre, s_, 3, round(rm, 4), False
+        # (two tracks: a line each side of the middle, two lanes' spacing apart; the spare left to the
+        # walls)
+        return centre, s_ / 2, 2, round(rm, 4), False
+    if FINE and bar_v > hh + 1e-6 and via_ / 2 + clr_ + rules['fan_track'] / 2 > hh + 1e-6 and bar_v - hh < hh / 2:
+        # (NO ROOM FOR A TRACK BETWEEN TWO VIAS half a pitch either side of a ball's line, room beside one: two lines there, each clear of the via
+        # on its far side, and none on the ball's line itself while either stands. So what may stand by what stays a matter of two)
+        return 'ball', bar_v - hh, 1, round(bar_v - hh, 4), False
+    return None
+
+
+def too_tight(fp, rules, several=True):
+    """The distance between two rows or columns of array `fp`'s balls, where that leaves it no lattice at the sizes `rules`:
+    a track half way between two rows does not clear a via on either (Array.tight), and no gap has lines of its own
+    (gap_lines). None where it has one. An array turned by 45 degrees is read off the board's axes, its rows 0.7 of its
+    pitch apart"""
+    cu = [p for p in fp.pads if p.pad_type != 'np_thru_hole'] or list(fp.pads)
+    gaps = []
+    for at, size in (('global_x', 'size_x'), ('global_y', 'size_y')):
+        v = lattice(getattr(p, at) for p in cu)
+        gaps.append((min((b - a for a, b in zip(v, v[1:])), default=math.inf), max(getattr(p, size) for p in cu) / 2))
+    pitch = min(d for d, _e in gaps)
+    if rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2 <= pitch / 2 + 1e-6 \
+            or FINE and any(gap_lines(d / 2, e, rules, several) for d, e in gaps):
+        return None
+    return pitch
+
+
 def axis_lines(n_c, x0, h, centre, d, m):
     """the lines of one axis: the half-pitch lattice's n_c (a ball's at even c), one more between every two where m is
     2 -- a gap's two lines `d` either side of its middle, the middle a ball's line (centre 'ball') or the line between
@@ -286,44 +337,13 @@ class Array:
         # ---- the gaps' room, each axis: how far either side of a gap's middle a track's centre may stand, between two
         # balls (the pads' extent along the axis) and between two vias beside the balls (the bar a lane beside a via
         # is held to on another layer, lattice_ends.via_off's), and so the gap's lines
-        w_, s_, sp_ = fine_rules(rules)
-        clr_, via_ = rules['clearance'], rules['via_size']
         self._via_rules = {k_: rules.get(k_, 0.0) for k_ in ('via_drill', 'hole_to_hole')}     # (via_near's)
         pl_ = next((l_ for l_ in self.pads[0].layers if l_ in layers), layers[0])
-        bar_v = max(via_ / 2 + clr_ + rules['fan_track'] / 2,
-                    via_ / 2 + clr_ + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2)
         self.gaps = {}
-        g_ = rules.get('grid', 0.025)
         for ax, hh in ((0, self.hx), (1, self.hy)):
             ext = max(((p.size_x if ax == 0 else p.size_y) / 2 for p in self.pads if pl_ in p.layers or '*.Cu' in p.layers),
                       default=0.0)
-            room = {'mid': hh - ext - clr_ - w_ / 2, 'ball': hh - bar_v if FINE >= 2 and len(layers) > 1 else -1.0}
-            got = None
-            for centre in ('mid', 'ball'):
-                rm = room[centre]
-                # (A GRID STEP TO SPARE: a gap is taken for two tracks or more only where its room holds them with one
-                # step of the run's own grid left over -- each fit below. What fits by less is lost to the grid the
-                # copper is laid on: the lines stand where the lattice puts them, the tracks off the array's edge on
-                # the grid, and a fit of a few microns does not survive the hand-over)
-                if rm < s_ / 2 + g_ - 1e-9:
-                    continue
-                if pairs and sp_ / 2 + g_ <= rm + 1e-9:
-                    # (a pair coupled: its legs at the pair's own pitch, the spare left to the walls either side)
-                    got = (centre, sp_ / 2, 2, round(rm, 4), True)
-                elif s_ + g_ <= rm + 1e-9:
-                    # (three tracks: the middle line and one each side, two lanes' spacing apart; the spare left to
-                    # the walls)
-                    got = (centre, s_, 3, round(rm, 4), False)
-                else:
-                    # (two tracks: a line each side of the middle, two lanes' spacing apart; the spare left to the
-                    # walls)
-                    got = (centre, s_ / 2, 2, round(rm, 4), False)
-                break
-            if got is None and FINE and bar_v > hh + 1e-6 and via_ / 2 + clr_ + rules['fan_track'] / 2 > hh + 1e-6 and bar_v - hh < hh / 2:
-                # (NO ROOM FOR A TRACK BETWEEN TWO VIAS half a pitch either side of a ball's line, room beside one: two lines there, each clear of the via
-                # on its far side, and none on the ball's line itself while either stands. So what may stand by what stays a matter of two)
-                got = ('ball', bar_v - hh, 1, round(bar_v - hh, 4), False)
-            self.gaps[ax] = got
+            self.gaps[ax] = gap_lines(hh, ext, rules, len(layers) > 1, pairs)
         self.m = 2 if FINE and any(self.gaps.values()) else 1
         m = self.m
         self.X = axis_lines(ni_c, self.x0, self.hx, *(self.gaps[0][:2] if self.gaps[0] else (None, 0.0)), m)
