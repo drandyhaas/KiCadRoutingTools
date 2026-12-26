@@ -3521,8 +3521,8 @@ class RoutingDialog(wx.Dialog):
         SELECTED layers (what batch_route/generate_bga_fanout expect).
 
         The control's documented order is the board's full copper stack (its
-        defaults are generated per copper layer, and AI plans emit costs
-        "in board layer order") -- but the engines want one value per selected
+        tooltip names it, and AI plans emit costs "in board layer order") --
+        but the engines want one value per selected
         layer. With a subset of layers checked on a >N-layer board, the raw
         list crashed the fanout ("--layer-costs needs one value per layer").
         Translate by name: board-ordered input is subset to the checked

@@ -105,7 +105,7 @@ The other `py_router/` modules are documented in the README's [Module Overview](
 
 | Module | Purpose |
 |--------|---------|
-| `plan_together.py` | Whole routes for all nets of a run found together, before one is laid |
+| `plan_together.py` | Whole routes for all nets of a run found together, before one is laid ([how](planning-together.md)) |
 | `net_ordering.py` | Net order: MPS (default, crossing-aware), inside-out, or original |
 | `layer_swap_optimization.py` | Analyzes and performs layer swaps before routing starts |
 | `layer_swap_fallback.py` | Attempts layer swap when a route fails |
@@ -150,7 +150,7 @@ happens on both fronts.
    that share ground are found again, at a rising price for it, until none does.
    What the plan leaves -- a net under a rule it does not hold, one with no way
    beside the others -- is step 5's. See
-   [Planning the nets together](configuration.md#planning-the-nets-together).
+   [All nets planned together](planning-together.md).
 4. **Build the obstacle maps.** The base map holds everything that does not
    move during the run (`build_base_obstacle_map`); the per-net cache holds
    each routed net's own copper (`precompute_all_net_obstacles`); the

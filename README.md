@@ -62,7 +62,7 @@ an issue for whatever breaks — see [Contributing](#contributing).
 Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Python): octilinear (H/V/45°) multi-layer routing with automatic vias, and batch routing with incremental obstacle caching. Highlights below link to the full deep-dive docs.
 
 **Core routing**
-- [All nets of a run planned together](docs/configuration.md#planning-the-nets-together) before one is laid: each finds its way with the others' in view, and where two want the same ground they settle which goes under
+- [All nets of a run planned together](docs/planning-together.md) before one is laid: each finds its way with the others' in view, and where two want the same ground they settle which goes under
 - Rust-accelerated A\* pathfinding, multi-layer with automatic via insertion
 - [Rip-up and reroute](docs/rip-up-reroute.md) for the nets the plan leaves — progressive N+1 blocker analysis, ripped-corridor avoidance
 - [Net ordering strategies](docs/net-ordering.md) — MPS (crossing-aware), inside-out or original, with MPS layer swaps
@@ -772,6 +772,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 |----------|-------------|
 | [Routing Architecture](docs/routing-architecture.md) | Module structure, obstacle maps, A* algorithm |
 | [Python API](docs/python-api.md) | Using the modules as a library: parser, writer, modification, config, net analysis, impedance — with runnable examples |
+| [All Nets Planned Together](docs/planning-together.md) | How `route.py` finds a way for every net before it lays one: the steps, an example with pictures, what the run prints, what you can influence |
 | [Configuration](docs/configuration.md) | Command-line options, GridRouteConfig parameters |
 | [Differential Pairs](docs/differential-pairs.md) | P/N pairing, polarity swaps, via handling |
 | [Net Ordering](docs/net-ordering.md) | MPS algorithm, inside-out ordering, strategy comparison |
@@ -1142,9 +1143,8 @@ The shared option groups — geometry, power-net widths, algorithm/strategy, pro
 
 ## Limitations
 
-- No push-and-shove (routes around obstacles, doesn't move them)
+- No push-and-shove: copper that lies in the way is taken up and routed again, or gone round, never pushed aside
 - Micro, blind and buried vias one span per route step: `route.py --via-span TOP BOTTOM` lays vias that join only that run of copper layers and routes on those layers ([Configuration](docs/configuration.md#via-span)); `route_diff.py`, `bga_fanout.py` and `qfn_fanout.py` take the same flag; `repair_planes.py` and the route step's plane finalize lay their taps as vias of the span; one search does not choose between via types, and `route_planes.py`'s stitch and thermal vias are through vias
-- No coarse grid assignment before detailed routing to plan overall topology
 - Area-scoped design rules in part: a `.kicad_dru` rule conditioned on a rule area is honoured as a (net-filtered) `disallow` keep-out, and a clearance or track-width rule whose condition is one area predicate or one courtyard predicate (`A.insideCourtyard('U1')`), or an OR of them, is routed to inside the area or the part's courtyard (see [Configuration](docs/configuration.md)); a rule with further condition terms is not routed to (the run reports it), and a diff pair that has to pass an area raising the clearance above its gap is built at the area's value for the run (disclosed per pair; one that need not pass it is kept out of it); `check_drc.py` grades them by where each track, via and pad stands
 
 ## Contributing

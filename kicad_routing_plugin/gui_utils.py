@@ -473,8 +473,8 @@ def layer_costs_for_layers(costs, layers, selected_layers, copper_layers):
     """The Basic tab's Layer Costs values as one cost per entry of `layers`.
 
     The control is read the way it is written: one value per SELECTED routing
-    layer, else one per board copper layer (its default, its tooltip's order
-    and an AI plan's order). Either way the values are placed on `layers` BY
+    layer, else one per board copper layer (its tooltip's order and an AI
+    plan's order). Either way the values are placed on `layers` BY
     NAME -- the engines price them positionally, and a plane step routes on
     F.Cu + its pour layers + B.Cu, not on the selected layers. Returns [] when
     the control is empty. A count that matches neither list is returned as

@@ -26,6 +26,7 @@ Use this index to find instructions for the current checkout. Start with the
 |---|---|
 | CLI options and defaults | [Configuration](configuration.md) |
 | User-layer guide paths | [Guide corridors](configuration.md#guide-corridor-options-preferred-route) |
+| How all nets of a run are planned together, with an example | [All nets planned together](planning-together.md) |
 | Engine structure and data flow | [Routing architecture](routing-architecture.md) |
 | Differential pairs | [Differential pairs](differential-pairs.md) |
 | Bus routing | [Bus routing](bus-routing.md) |

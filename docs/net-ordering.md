@@ -4,7 +4,7 @@ This document describes the net ordering strategies available in the KiCad Grid 
 
 ## Overview
 
-A run [plans its nets together](configuration.md#planning-the-nets-together) and lays the planned ones first, whatever their order. The strategies below order the nets the plan leaves to the search, and all of them on `route_diff.py` or with `KICAD_PLAN_TOGETHER=0`.
+A run [plans its nets together](planning-together.md) and lays the planned ones first, whatever their order. The strategies below order the nets the plan leaves to the search, and all of them on `route_diff.py` or with `KICAD_PLAN_TOGETHER=0`.
 
 The order in which those are routed significantly affects success rate. Nets routed early have more freedom, while later nets must work around existing routes.
 
