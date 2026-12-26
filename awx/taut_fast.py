@@ -84,10 +84,23 @@ REACH = 0.9       # per-point candidate obstacles: within this of the point
 KMAX = 16         # candidates kept per point (the nearest)
 
 
+POINTS = 1 << 12  # points worked on together: their tables half a megabyte
+                  # each and near the processor. All of a batch's at once
+                  # were 20 MB a table, each round another size, and what
+                  # is freed of such a process goes on holding (held.py):
+                  # one bus's strings held 4 GB with 0.1 in use
+
+
 def _deepest_k(Q, T, D, C, od, oc):
     """Per point, over its own candidates (`od`, `oc`): the deepest
     violated obstacle -> (depth, nx, ny), depth <= 0 where none; `T` the
     unit tangent per point, for the capsule crossing rule."""
+    some = [slice(i, i + POINTS) for i in range(0, max(1, len(Q)), POINTS)]
+    got = [_deepest_of(Q[i], T[i], D, C, od[i], oc[i]) for i in some]
+    return tuple(np.concatenate(v) for v in zip(*got)) if len(got) > 1 else got[0]
+
+
+def _deepest_of(Q, T, D, C, od, oc):
     n = len(Q)
     best = np.full(n, -np.inf)
     nx = np.ones(n)
@@ -225,7 +238,15 @@ def _near_table(P, own, onet, lo, hi, dist):
 
 def _batch_candidates(P, own, D, C, dnet, cnet):
     """Per point, the nearest obstacles within REACH that are not the
-    point's own net, as padded (M, KMAX) index arrays (-1 = none)."""
+    point's own net, as padded (M, KMAX) index arrays (-1 = none). A few
+    RUNs of points at a time: the table of all points with all obstacles
+    was over a gigabyte."""
+    some = RUN * max(1, (1 << 20) // (RUN * max(1, len(D), len(C))))
+    got = [_candidates(P[i:i + some], own[i:i + some], D, C, dnet, cnet) for i in range(0, max(1, len(P)), some)]
+    return tuple(np.concatenate(v) for v in zip(*got)) if len(got) > 1 else got[0]
+
+
+def _candidates(P, own, D, C, dnet, cnet):
     m = len(P)
     pad = REACH + 1e-6          # (an obstacle's box a hair wider than its reach: the table's own test decides)
     if len(D):
