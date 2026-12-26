@@ -225,6 +225,25 @@ def _warn_no_kicad_cli() -> None:
     return None
 
 
+def quiet_checks(project_file: str) -> None:
+    """Set every check in PROJECT_FILE (made where there is none) to 'ignore'
+    but the one for unconnected items (#420); its rules and classes stay."""
+    proj = {}
+    if os.path.isfile(project_file):
+        with open(project_file, 'r', encoding='utf-8') as f:
+            proj = json.load(f)
+    ds = proj.setdefault('board', {}).setdefault('design_settings', {})
+    sev = dict(ds.get('rule_severities', {}))
+    for k in _IGNORE_SEVERITIES:
+        sev[k] = 'ignore'
+    sev['unconnected_items'] = 'error'
+    ds['rule_severities'] = sev
+    if 'meta' not in proj:
+        proj['meta'] = {'filename': 'oracle.kicad_pro', 'version': 1}
+    with open(project_file, 'w', encoding='utf-8') as f:
+        json.dump(proj, f, indent=2)
+
+
 def _fast_connectivity_project(board_file: str, project_from: Optional[str] = None):
     """Stage `board_file` in a temp dir beside a .kicad_pro whose DRC rule
     severities are all 'ignore' except unconnected_items (#420), so kicad-cli
@@ -242,37 +261,25 @@ def _fast_connectivity_project(board_file: str, project_from: Optional[str] = No
 
     Returns (staged_board_path, tempdir) on success, or (board_file, None) if
     staging fails (caller runs kicad-cli directly on the original board)."""
+    tmpdir = None
     try:
         from kicad_exact_fill import _effective_sibling
-        sibling_pro = _effective_sibling(board_file, '.kicad_pro', project_from)
-        proj = {}
-        if sibling_pro:
-            with open(sibling_pro, 'r', encoding='utf-8') as f:
-                proj = json.load(f)
-        ds = proj.setdefault('board', {}).setdefault('design_settings', {})
-        sev = dict(ds.get('rule_severities', {}))
-        for k in _IGNORE_SEVERITIES:
-            sev[k] = 'ignore'
-        sev['unconnected_items'] = 'error'
-        ds['rule_severities'] = sev
-        if 'meta' not in proj:
-            proj['meta'] = {'filename': 'oracle.kicad_pro', 'version': 1}
-
         tmpdir = tempfile.mkdtemp(prefix='oracle_drc_')
         stem = os.path.splitext(os.path.basename(board_file))[0]
         staged_pcb = os.path.join(tmpdir, stem + '.kicad_pcb')
-        staged_pro = os.path.join(tmpdir, stem + '.kicad_pro')
         shutil.copyfile(board_file, staged_pcb)
-        with open(staged_pro, 'w', encoding='utf-8') as f:
-            json.dump(proj, f, indent=2)
         # #1494: the board's custom rules move the pour `--refill-zones`
         # makes, so they are staged too, or the opens are read off a fill
         # the board will not ship with
-        sib_dru = _effective_sibling(board_file, '.kicad_dru', project_from)
-        if sib_dru:
-            shutil.copyfile(sib_dru, os.path.join(tmpdir, stem + '.kicad_dru'))
+        for ext in ('.kicad_pro', '.kicad_dru'):
+            sib = _effective_sibling(board_file, ext, project_from)
+            if sib:
+                shutil.copyfile(sib, os.path.join(tmpdir, stem + ext))
+        quiet_checks(os.path.join(tmpdir, stem + '.kicad_pro'))
         return staged_pcb, tmpdir
     except Exception:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
         return board_file, None
 
 

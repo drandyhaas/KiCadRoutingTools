@@ -162,10 +162,12 @@ def test_fragility_survives_unavailable_refill(capsys_print=None):
                           via_drill=0.3, grid_step=0.1,
                           layers=['F.Cu', 'In1.Cu'])
 
-    memo = list(kef._KICAD_PYTHON_MEMO)
+    import kicad_oracle
+    memo, cli = list(kef._KICAD_PYTHON_MEMO), kicad_oracle.find_kicad_cli
     try:
         kef._KICAD_PYTHON_MEMO.clear()
         kef._KICAD_PYTHON_MEMO.append(None)   # simulate: nothing found
+        kicad_oracle.find_kicad_cli = lambda warn=True: None
         kef._REFILL_MEMO.clear()
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -174,6 +176,7 @@ def test_fragility_survives_unavailable_refill(capsys_print=None):
     finally:
         kef._KICAD_PYTHON_MEMO.clear()
         kef._KICAD_PYTHON_MEMO.extend(memo)
+        kicad_oracle.find_kicad_cli = cli
         kef._REFILL_MEMO.clear()
 
     assert 'NoneType' not in out, f"swallowed AttributeError is back: {out}"

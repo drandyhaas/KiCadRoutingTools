@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'rust_router'))
 
 import kicad_exact_fill as kef                      # noqa: E402
+import kicad_oracle                                 # noqa: E402
 import plane_fragility as pf                        # noqa: E402
 from kicad_exact_fill import RefillStatus           # noqa: E402
 from kicad_parser import parse_kicad_pcb            # noqa: E402
@@ -57,6 +58,7 @@ class _Reset:
         self._memo = dict(kef._REFILL_MEMO)
         self._run = subprocess.run
         self._refill = kef.refill_islands_ex
+        self._cli = kicad_oracle.find_kicad_cli
         kef._KICAD_PYTHON_MEMO.clear()
         kef._REFILL_FAILED.clear()
         kef._REFILL_MEMO.clear()
@@ -70,6 +72,7 @@ class _Reset:
         kef._REFILL_MEMO.update(self._memo)
         subprocess.run = self._run
         kef.refill_islands_ex = self._refill
+        kicad_oracle.find_kicad_cli = self._cli
         return False
 
 
@@ -126,9 +129,16 @@ check("the console says so, naming machine speed and the issue",
 check("the outlines still produced a field (the fallback is real, not empty)",
       n_to > 0, n_to)
 
+
+
+def _no_kicad():
+    kef._KICAD_PYTHON_MEMO.append(None)
+    kicad_oracle.find_kicad_cli = lambda warn=True: None
+
+
 print("\n--- NEGATIVE CONTROL: a board/install fact is NOT machine-dependent")
-n_np, geo, out = _run(lambda: kef._KICAD_PYTHON_MEMO.append(None))
-check("no-pcbnew fallback is the zone outlines too",
+n_np, geo, out = _run(_no_kicad)
+check("the fallback without a KiCad is the zone outlines too",
       geo['source'] == 'zone_outlines' and geo['refill_status'] == 'no_kicad_python',
       geo)
 check("but NOT machine-dependent", geo['machine_dependent'] is False, geo)
