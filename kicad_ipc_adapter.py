@@ -2468,7 +2468,9 @@ def take_live_rules(board) -> list:
                 changed.append(f"the class {c.name}")
             for key, attr in _CLASS_SIZES:
                 v = getattr(c, attr)
-                if row is not None and v is not None:
+                # (a size of 0 in the file KiCad reads as none, and holds its
+                # own stock size: no change of the user's)
+                if row is not None and v is not None and row.get(key) != 0:
                     say(row, key, v / 1e6, new=c.name != 'Default')
         patterns = [{'netclass': p.netclass, 'pattern': p.pattern} for p in puts.pattern_assignments]
         pairs = lambda rows: {(p.get('pattern'), p.get('netclass')) for p in rows}                 # noqa: E731

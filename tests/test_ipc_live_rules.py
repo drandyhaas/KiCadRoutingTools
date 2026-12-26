@@ -233,6 +233,12 @@ def main():
     check('8. ...and said', 'min_clearance 0.2 -> 0.15' in out and 'the class Fine' in out, out)
     got, now, wrote, out = read(k, now)
     check('9. nothing changed: the file is not written', (got, wrote, out) == ([], False, ''), (got, wrote, out))
+    zero = json.loads(json.dumps(saved))
+    zero['net_settings']['classes'][0]['clearance'] = 0
+    stock = KiCad({'min_clearance': 0.2, 'min_track_width': 0.2}, [{**DEFAULT, 'clearance': 0.2}, FAST])
+    stock.patterns = {'/USB*': 'Fast'}
+    got, now, wrote, out = read(stock, zero)
+    check("9. ...nor for KiCad's stock size where the file says 0", (got, wrote) == ([], False), (got, wrote))
     got, now, wrote, out = read(k, saved, ahead=True)
     check("10. a KiCad without a step's rules: nothing is taken", (got, wrote, out) == ([], False, ''), (got, wrote, out))
     k.version = 10
