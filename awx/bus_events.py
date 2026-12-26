@@ -18,7 +18,7 @@ With no BUS_EVENTS nothing is written: a stage run by itself, a bench, a harness
 
 A search says how far it has come (kind "progress": the best plan's cost and the bound proved for it, the gap between
 them closing as the plan is proved): a CP-SAT solve from the solver's own progress lines (solver_progress), the search a
-few lanes at a time that follows it (lane_lns), most of a long solve, after every round of its own (plan_progress).
+few lanes at a time that follows it (lane_lns), after every round of its own (plan_progress).
 The search of the group's ends says what it is doing, and how many lanes and balls still wait for a place (search_progress).
 
 A process routing one bus says so once (for_bus: the BUS_EVENTS_BUS setting, beside its other settings), and its

@@ -36,6 +36,7 @@ siblings; exits 77 with a SKIP: reason when either is missing -- never 0.
 import glob
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -331,7 +332,8 @@ def main():
         lat = [w for k, w in shown if k == 'label' and w.startswith('QFN lattice: ')]
         check("the child's progress lines move the status line", len(set(lat)) >= 5, len(set(lat)))
         check("...naming the round, the part and the lattice's start",
-              any(f'round 1/' in w and f'{PART}: lattice start 1/5' in w for w in lat), sorted(set(lat))[:6])
+              # (whichever start the line stood at when it was read: a quick machine is past the first by then)
+              any(re.search(rf'round 1/\d+, {PART}: lattice start [1-5]/5', w) for w in lat), sorted(set(lat)))
         vals = [w for k, w in shown if k == 'value' and 0 < w < 100]
         check("...and the bar, rising", len(set(vals)) >= 3 and all(b >= a for a, b in zip(vals, vals[1:])), vals[:30])
         check("no progress line lands in the Log", not any(ln.lstrip().startswith('KRT_PROGRESS')
