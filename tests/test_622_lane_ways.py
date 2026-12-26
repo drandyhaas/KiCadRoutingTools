@@ -23,7 +23,8 @@
 14. a sight line is asked once, and what several processes read of one board is worked out by whoever comes to it first.
 15. where two things stand nearest each other is found without a table of all their points with all: the same two points to the digit, on tracks side by
    side the first of the many that are as near;
-16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it.
+16. which of all the ways cross a line laid across them, asked of all at once: as each answers by itself, on every layer, past a third part and round it;
+17. the ways among many corners are found with no table of all of them by all.
 """
 import heapq
 import os
@@ -288,6 +289,18 @@ for L in LAYERS:
                         bad.append((L, round_, p, q))
 check('16. which ways cross a line, asked of all at once: as each by itself', not bad and seen > 100 and bent > 100, (bad[:4], seen, bent))
 check('16. ...no line, no way', not wm.cross('F.Cu', np.zeros((0, 4))).any())
+
+# ---- 17
+some = [(float(x), float(y), float(x) + 0.3, float(y), 0.2, 'F.Cu') for x in np.arange(-2.4, 12.4, 0.8) for y in np.arange(4.4, 9.8, 0.75)]
+ways(board(some))[1].length('F.Cu')         # (what is loaded for it once and for all is not counted)
+Wn, wn = ways(board(some))
+N, whole = len(Wn.nodes(0)), wn.length('In1.Cu')
+LW.Ways.PART = 1 << 17
+tracemalloc.start()
+far = wn.length('F.Cu')
+held = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+check('17. among many corners: not one table of them all by all is held', N > 1000 and held < 8 * N * N and (far < LW.NONE).all() and (far >= whole).all(), (N, held, 8 * N * N))
 
 print(f'\n{NCHK[0] - len(BAD)}/{NCHK[0]} checks passed')
 sys.exit(1 if BAD else 0)
