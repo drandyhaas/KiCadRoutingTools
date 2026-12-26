@@ -105,6 +105,7 @@ class Ways:
         for i, L in enumerate(self.layers):
             self.like[L] = next((k for k in self.like.values() if np.array_equal(self.F[..., k], self.F[..., i])), i)
         self._nodes, self._seen, self._passages, self._boxed, self._flat = {}, {}, {}, {}, {}
+        self.named = {}             # (one_sides.Passing's names for the passages, the same for every bus)
 
     # ---- what a way may turn at
     def nodes(self, k):

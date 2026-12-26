@@ -18,7 +18,8 @@ The array in the middle, one connector far to its east, the other close on its w
    placings as there are lanes) alike where that is enough, and where it is not nothing is handed back;
 10. every track of the field, whoever's, runs in one of the eight directions;
 11. THE BOARD READ ONCE FOR EVERY START (lattice_group.Forks): each start searched by a copy of the process that read it ends as it does where it reads the board itself, the best
-    one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step.
+    one's state stands on the arrays afterwards, each one's console is its own; a copy that fails is named with its console, and never comes back into the step;
+12. WHAT IS THE SAME IN ALL THE STARTS STANDS ONCE: the two buses read the board between the parts once for both.
 """
 import contextlib
 import io
@@ -45,6 +46,8 @@ from run_utils import evidence  # noqa: E402
 from check_connected import check_net_connectivity  # noqa: E402
 from check_drc import run_drc  # noqa: E402
 import eight_ways  # noqa: E402
+import lane_ways  # noqa: E402
+import numpy as np  # noqa: E402
 
 BAD, NCHK = [], [0]
 N, PITCH = 6, 0.8                       # the array: N x N balls
@@ -193,6 +196,10 @@ with tempfile.TemporaryDirectory() as td:
     Q = SI.LAST
     third = {j: ([t[0].name for t in g.passing.sides], sorted(g.passing.W.W.boxes)) for j in X_OF for g in [next(Q.gap_of[nm] for nm in BUS if BUS[nm][1] == j)]}
     check('4. each bus\'s lanes have the other\'s part as a third part', third == {'J1': (['J2'], ['J1', 'J2', 'U1']), 'J2': (['J1'], ['J1', 'J2', 'U1'])}, third)
+    own_ = [lane_ways.Ways(x.lane_ways.beside, x.lane_ways.boxes, x.lane_ways.body, x.lane_ways.own, x.lane_ways.shut, x.lane_ways.lanes) for x in kept[-1][0]]
+    check('12. what stands between the parts is read once for both buses, and says what each would read for itself', len({id(x.lane_ways) for x in kept[-1][0]}) == 1 and len(kept[-1][0]) == 2
+          and all(np.array_equal(o.between(w.src, w.P, w.to, w.Q, w.marks).length(L, r), w.length(L, r)) for o, x in zip(own_, kept[-1][0]) for _r, _o, w, _a in x.way_to.values()
+                  for L in x.layers for r in (False, True)), [id(x.lane_ways) for x in kept[-1][0]])
     hang = {k[1]: a.lane for k, a in Q.others.items() if isinstance(a, SI.OS.Hang) and Q.way.get(k) is not None}
     out = {k[1]: (a.lane, Q.own(k)) for k, a in Q.others.items() if isinstance(a, SI.OS.Out) and Q.way.get(k) is not None}
     hang = {k: v for k, v in hang.items() if k not in out}

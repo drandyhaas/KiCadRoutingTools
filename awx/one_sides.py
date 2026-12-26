@@ -848,8 +848,12 @@ def ways_on(x, B):
                 for (lab, ls), (x0, y0, x1, y1) in sorted(whole_passages.island_boxes(ctx, refs, x.layers, clr).items(), key=lambda t: (t[0][0], sorted(t[0][1])))
                 if not (a[0] < x0 and x1 < a[2] and a[1] < y0 and y1 < a[3])]          # (one beneath the source is in no lane's way)
         stands = round_room.Beside(x.pcb, x.layers, trk, clr, grid, pitch, edge=board_rules.edge_clear(x.pcb), skip=set(refs), nets=set(x.nid.values()), closed=shut)
-        x.lane_ways = lane_ways.Ways(stands, {R.ref: FL.box_of(R) for R in Rs}, body, {R.ref: (R.pad_layer,) for R in Rs}, shut=(x.A.ref,),
-                                     lanes=getattr(x, 'wide', None) or wide(x))
+        # (THE BUSES OF ONE GROUP READ ONE BOARD, the same parts on it and the same things between them: what they read alike is there once for them all)
+        boxes, own, lanes, alike = {R.ref: FL.box_of(R) for R in Rs}, {R.ref: (R.pad_layer,) for R in Rs}, getattr(x, 'wide', None) or wide(x), getattr(x, 'alike', {})
+        key = stands.key(), stands.kind.tobytes(), repr((x.layers, boxes, body, own, x.A.ref, lanes))
+        if key not in alike:
+            alike[key] = lane_ways.Ways(stands, boxes, body, own, shut=(x.A.ref,), lanes=lanes)
+        x.lane_ways = alike[key]
     if B.ref not in x.way_to:
         qa, qb = rim(x.A), rim(B)
         W = x.lane_ways.between(x.A.ref, [x.A.xy(q) for q in qa], B.ref, [B.xy(q) for q in qb], x.near_by)
@@ -890,7 +894,7 @@ class Passing:
     def __init__(self, W, sides, cols=None):
         # (`cols` [q]: the places in W's row of the points asked for. A planned lane's bar off a via on every layer: round_room.Beside's)
         self.cols = cols
-        self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], {}
+        self.W, self.sides, self._named = W, [(s, (b[0], b[2], b[2], b[3]), X, Y) for s, b, X, Y in sides], getattr(W.W, 'named', {})
         self._cast, self._at, self._hits = OS.Held(OS.CASTS, OS.CAST), OS.Held(OS.CASTS, OS.CAST), {}
 
     def casts(self, L, p, q):
@@ -903,12 +907,16 @@ class Passing:
     def crosses(self, L, p, q, round_):
         """{(layer, passage): how many lanes wide it is} on that way"""
         def ask():
-            if L not in self._named:
-                # (every passage of the layer under its one name: named again at every way that goes through it they were a hundred megabytes)
-                seg, _f, _t, wide = self.W.W.passages(self.W.W.like[L])
-                self._named[L] = [((L, tuple(s_) if self.many else g), w_) for g, (s_, w_) in enumerate(zip(np.round(seg, 2).tolist(), wide.tolist()))]
-            return dict(self._named[L][g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
+            names = self.names(L)
+            return dict(names[g] for g in self.W.crosses(L, self.W.points(L, p, q, round_)))
         return self._at((L, p, q, round_), ask)
+
+    def names(self, L):
+        """[passage]: (its one name, how many lanes wide it is) of every passage of layer L. (Named again at every way that goes through it they were a hundred megabytes)"""
+        if (L, self.many) not in self._named:
+            seg, _f, _t, wide = self.W.W.passages(self.W.W.like[L])
+            self._named[L, self.many] = [((L, tuple(s_) if self.many else g), w_) for g, (s_, w_) in enumerate(zip(np.round(seg, 2).tolist(), wide.tolist()))]
+        return self._named[L, self.many]
 
     def way(self, L, p, q, round_=False):
         """[n, 2] its turns, both ends with them"""
@@ -1096,8 +1104,9 @@ def as_one(xs):
     x.nid, x.mate, x.dst_of, x.pads = ({k: v for x_ in xs for k, v in getattr(x_, a).items()} for a in ('nid', 'mate', 'dst_of', 'pads'))
     # (what stands ahead of an end of the source: the worst any of the buses reads there, each blind to its own parts alone)
     at = {B.ref: [x_] for x_ in xs for B in x_.Bs}
+    alike = getattr(xs[0], 'alike', {})
     for x_ in xs:
-        x_.every, x_.wide = x.Rs, sum(map(wide, xs))
+        x_.every, x_.wide, x_.alike = x.Rs, sum(map(wide, xs)), alike
     x.front_at = (lambda R, L, p: max(x_.front_at(R, L, p) for x_ in at.get(R.ref, xs))) if xs[0].front_at else None
     return x
 
