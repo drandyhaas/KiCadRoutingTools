@@ -42,6 +42,8 @@ python3 -u -X utf8 py_router/route_planes.py b.kicad_pcb s1.kicad_pcb --nets GND
 {bus}# cwd=/repo
 python3 -u -X utf8 py_router/route.py {last} final.kicad_pcb --nets '*' --power-nets GND --clearance-ceiling 0.09 \\
 --track-width 0.0762 --via-size 0.25
+# cwd=/repo
+python3 -u -X utf8 py_router/autoroute.py final.kicad_pcb finished.kicad_pcb --finish --given b.kicad_pcb
 # Verification -- COMMENTS, never executable lines:
 #   python3 -X utf8 py_router/check_drc.py final.kicad_pcb
 #   python3 -X utf8 py_router/check_connected.py final.kicad_pcb

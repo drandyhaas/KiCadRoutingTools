@@ -12,11 +12,13 @@ to a length KiCad never measures (0.0006 mm matched, 0.76 mm shipped).
 Checks, on one route -- pad A, an F.Cu track ending 0.22 mm off a via's
 centre, the via, a B.Cu track, pad B:
   1. close_soft_joints cuts the routed track at the via's edge and lays a
-     bridge from there to the centre, a protected cleanup kind; the end is
-     then no longer an off-centre end (the check_weird definition).
+     bridge from there to the centre, a protected cleanup kind, in pieces at
+     0, 45 or 90 degrees; the end is then no longer an off-centre end (the
+     check_weird definition).
   2. The path measure reads the same length before the bridge and after it,
-     and that is the copper's own length.
-  3. KiCad's length model reads that length too, for 10.0.4+ and 10.0.3.
+     the straight line's into the centre, as KiCad does.
+  3. KiCad's length model reads that length too, for 10.0.4+, and for 10.0.3,
+     which measures the bridge as drawn, within what its elbow adds.
   4. Copper this run did not lay is never cut: it gets a bridge from where
      it ends.
   5. Only a net whose length a grade reads gets the bridge: a pair member
@@ -88,17 +90,27 @@ before = pin_pair_path_length(pcb, 1, pa, pb)
 results = [{'new_segments': [t1, t2], 'new_vias': [via]}]
 n = close_soft_joints(results, pcb, {1}, cfg())
 bridge = [r for r in results if r.get('cleanup') == 'via_centre_bridge']
-b = bridge[0]['new_segments'][0] if bridge else None
-check("one bridge, a protected kind", n == 1 and b is not None
+b = bridge[0]['new_segments'] if bridge else []
+
+
+def runs(pieces, a, z):
+    """the pieces run from a to z end to end, each at 0, 45 or 90 degrees"""
+    at = [(s.start_x, s.start_y) for s in pieces] + [(s.end_x, s.end_y) for s in pieces[-1:]]
+    return (at[:1] == [a] and at[-1:] == [z]
+            and all((s.end_x, s.end_y) == q for s, q in zip(pieces, at[1:]))
+            and all(min(abs(s.end_x - s.start_x), abs(s.end_y - s.start_y),
+                        abs(abs(s.end_x - s.start_x) - abs(s.end_y - s.start_y))) < 2e-4 for s in pieces))
+
+
+check("one bridge, a protected kind", n == 1 and b
       and 'via_centre_bridge' in CLOSE_SOFT_JOINT_KINDS, f"{n} {results[1:]}")
 te = entry_distance()
 check("the track now ends where it enters the via",
       abs(math.hypot(t1.end_x - CX, t1.end_y - CY) - R) < 1e-9
       and abs(math.hypot(t1.end_x, t1.end_y) - te) < 1e-9,
       f"({t1.end_x:.4f}, {t1.end_y:.4f})")
-check("the bridge runs from there to the centre", b is not None
-      and (b.start_x, b.start_y) == (t1.end_x, t1.end_y)
-      and (b.end_x, b.end_y) == (CX, CY) and b.width == t1.width and b.layer == 'F.Cu')
+check("the bridge runs from there to the centre, clean", runs(b, (t1.end_x, t1.end_y), (CX, CY))
+      and all(s.width == t1.width and s.layer == 'F.Cu' for s in b))
 check("no off-centre end is left", off_centre_via_ends(pcb.segments, pcb.vias,
                                                        ['F.Cu', 'B.Cu']) == [])
 
@@ -112,19 +124,18 @@ check("after it: the same", abs(after - copper) < 1e-6, f"{after:.6f}")
 check("net_signal_length agrees", abs(net_signal_length(pcb, 1) - copper) < 1e-6)
 
 print("3. KiCad's length model reads it too")
-for rel in ('10.0.6', '10.0.3'):
+for rel, off in (('10.0.6', 1e-3), ('10.0.3', 0.083 * R)):
     k = kicad_net_length_nm(pcb, pcb.segments, pcb.vias, [pa, pb], release=rel) / 1e6
-    check(f"KiCad {rel}", abs(k - after) < 1e-3, f"{k:.6f} vs {after:.6f}")
+    check(f"KiCad {rel}", abs(k - after) < off, f"{k:.6f} vs {after:.6f}")
 
 print("4. copper this run did not lay is bridged from where it ends")
 pcb, t1, t2, via, pa, pb = board()
 results = []
 close_soft_joints(results, pcb, {1}, cfg())
 b = [r for r in results if r.get('cleanup') == 'via_centre_bridge']
-b = b[0]['new_segments'][0] if b else None
+b = b[0]['new_segments'] if b else []
 check("the track is not cut", (t1.end_x, t1.end_y) == P)
-check("the bridge starts at its end", b is not None and (b.start_x, b.start_y) == P
-      and (b.end_x, b.end_y) == (CX, CY))
+check("the bridge starts at its end", runs(b, P, (CX, CY)))
 check("no off-centre end is left", off_centre_via_ends(pcb.segments, pcb.vias,
                                                        ['F.Cu', 'B.Cu']) == [])
 

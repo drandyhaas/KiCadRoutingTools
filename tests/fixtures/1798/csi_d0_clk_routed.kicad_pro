@@ -2,6 +2,7 @@
   "board": {
     "design_settings": {
       "rules": {
+        "use_height_for_length_calcs": false,
         "min_clearance": 0.1,
         "min_hole_clearance": 0.1,
         "min_hole_to_hole": 0.2,

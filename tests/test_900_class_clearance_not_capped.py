@@ -130,8 +130,12 @@ def test_the_cap_stops_at_the_rule_floor():
         pcb = _write(tmp, pad_override=OVERRIDE)
         _staged, _ = _read(pcb)
         rules, classes = _fix(pcb)
-        check('rules.min_clearance capped at the pad override (#530 kept)',
-              near(rules.get('min_clearance'), OVERRIDE), rules.get('min_clearance'))
+        # #2244: KiCad floors a pad override at the board's OWN min_clearance
+        # (0.2 here), and so does the router, so the #530 cap stops at that
+        # rule: min(0.15, max(0.0508, 0.2)) = 0.15. The raw #530 cap is held
+        # by the compute_targets unit arm (6), which passes no floor.
+        check('rules.min_clearance: the #530 cap stops at the declared 0.2 rule',
+              near(rules.get('min_clearance'), ROUTED), rules.get('min_clearance'))
         check('net_class[Default].clearance is the ROUTED 0.15, not the cap',
               near(classes['Default'].get('clearance'), ROUTED),
               classes['Default'].get('clearance'))
@@ -213,8 +217,9 @@ def test_a_created_default_class_is_born_at_the_routed_value():
               'never raise',
               near(classes.get('Default', {}).get('clearance'), 0.3),
               classes.get('Default', {}).get('clearance'))
-        check('rules.min_clearance still capped at the pad override',
-              near(rules.get('min_clearance'), OVERRIDE), rules.get('min_clearance'))
+        check('rules.min_clearance capped at the declared 0.2 rule, not the '
+              'pad override (#2244)',
+              near(rules.get('min_clearance'), STOCK), rules.get('min_clearance'))
 
 
 # --------------------------------------------------------------------------

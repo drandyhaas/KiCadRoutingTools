@@ -76,7 +76,7 @@ def board_path_for_analysis(board_filename):
         try:
             # aSkipSettings: analysis snapshot; writing a .kicad_pro besides
             # would crash on pre-KiCad-10 projects (uncaught C++ type_error
-            # in the .kicad_pro merge; see _stage_live_board in swig_gui.py).
+            # in the .kicad_pro merge; see ui_thread.save_board_on_ui_thread_ex).
             # tool_records.save_board keeps the record on the file (#1906)
             import tool_records
             tool_records.save_board(pcbnew.SaveBoard, snapshot, board,
@@ -1072,9 +1072,10 @@ class AITab(wx.Panel):
 
     def _on_plan_step_progress(self, index, step, label, value, rng,
                                elapsed, is_busy, force_repaint=False):
-        """Mirror the working tab's status bar here: same text, same gauge,
-        plus which step and its elapsed time -- a route_diff step reads
-        exactly like the differential tab while it runs.
+        """Mirror the working tab's status bar here: same text, plus which
+        step and its elapsed time -- a route_diff step reads exactly like the
+        differential tab while it runs -- and its gauge as this step's part of
+        the plan.
 
         Two feeds land here: the executor's POLL (main loop alive, normal
         paint) and the ui_thread_status PUSH-mirror (`force_repaint=True`) for
@@ -1086,7 +1087,9 @@ class AITab(wx.Panel):
             return
         mins, secs = divmod(int(elapsed), 60)
         action = step.get('action', '?')
-        text = f"Step {index + 1} ({action}) {mins}:{secs:02d}"
+        order = self._plan_executor.indices if self._plan_executor is not None else [index]
+        at = order.index(index)
+        text = f"Step {index + 1} ({action}{f', {at + 1} of {len(order)}' if len(order) > 1 else ''}) {mins}:{secs:02d}"
         if label and label != 'Ready':
             text += f" - {label}"
         self.elapsed_label.SetLabel(text)
@@ -1099,9 +1102,11 @@ class AITab(wx.Panel):
                 pass
             return  # gauge untouched: the value is meaningless mid-block
         try:
-            if self.gauge.GetRange() != rng and rng > 0:
-                self.gauge.SetRange(rng)
-            self.gauge.SetValue(min(max(0, int(value)), self.gauge.GetRange()))
+            # (the plan's bar: the steps before this one, and this one's own part)
+            part = min(1.0, max(0.0, value / rng)) if rng > 0 else 0.0
+            if self.gauge.GetRange() != 100:
+                self.gauge.SetRange(100)
+            self.gauge.SetValue(int(100 * (at + part) / len(order)))
         except Exception:
             pass
 

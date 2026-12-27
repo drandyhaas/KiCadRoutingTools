@@ -1,0 +1,642 @@
+"""rail_widths.py -- THE FINISHING STEP'S PASS: every track of a net asked for a width of its own, as wide as it fits
+where it lies.
+
+A power net is asked for a width (`--power-nets-widths`), and the search that routes it keeps that width, necking only
+where it does not fit. Not every step that lays its copper asks: a plan finds its ways for the run's track and draws them
+at it, a tap or an escape of an earlier step was drawn before the width was known, and a search refuses by its grid what
+fits by a few hundredths. Measured on eleven finished boards: 5158 mm of supply track under the width asked for, and room
+for the whole of it beside 3337 mm; 115 mm had none.
+
+`widen_rails` runs once, on the finished board (route.py --rails-only), and moves nothing. AFTER EVERY STEP THAT LAYS
+COPPER, never inside one: what it draws wide is room a later step no longer has, and no step can know that it is the last.
+
+A track is drawn wider where the wider track keeps the clearance KiCad holds it to AND everything the router holds the
+net to while it routes: the one question every pass that redraws copper asks (pcb_modification.track_clears_fn: rules of
+every scope, holes, the edge, every kind of keep-out, the net-bound ones too, guarded pours), the room round a terminal
+(single_ended_routing._terminal_room, the net's own sense copper with it), the copper-to-hole floor
+(area_clearance._hole_room), and no more track in another net's keep-away band than before. One thing the router does
+not ask is asked here, since a track drawn to the last hundredth meets it: a pad's solder-mask opening may reach farther
+than the clearance, and no track is widened into one of another net. ONE NET AT A TIME, each on the board as it then
+stands, so of two rails side by side the second takes what room the first has left, and no pair is widened into the
+other.
+
+ANOTHER NET'S POUR IS NOT PARTED for it, NOR SQUEEZED TO A THREAD: a wide track takes more of the fill it lies in, and
+by a ball's via that can be the last channel of the pour to it. Each widening is asked of pour_guard.PourSplitCheck, as
+each straightened chain of the smoothing is; where it would, the track is raised piece by piece, each as far as leaves
+every pad on its pour. (Measured without it: one ground ball off its plane, a net open that was whole.) Nor does it
+leave a new web of the pour narrower than the board is graded at. That guard reads KiCad's fill where there is one, and a
+chain's grade reads our model of it, which loses a web that KiCad just pours: so at the end the model is asked too, about
+every poured net, and the tracks it costs a pad go back to their width (`_back_for_the_pours`). A whole board's power
+tracks had been left thin for one such web: 4 in 717 chains.
+
+NO JOINT IS MADE of two ends that only touch: two free ends of a net a hair apart overlap once their tracks are wide,
+and such a joint reads as one and is none (check_drc's segment-endpoint-gap). NOR OF A TRACK THAT ONLY GRAZES other
+copper of its net, a pad's corner beside it, by less than the narrowest web the board is graded at (KiCad's
+connection_width). The tracks that would make one stay as they are.
+
+NOTHING IS LEFT IN A PAD THAT THE JOINT NO LONGER NEEDS (`without_needless_ends`): a thin track may meet its pad well only
+where it runs on to the pad's middle, and a wide one where it enters it. The bit from there on then joins nothing, and
+check_weird names such copper on the board that ships. Where the track would end on the pad's rim without it, it stays.
+
+WHAT STAYS AS IT IS: locked and held copper; what the caller skips (a branch to pads that carry no current); a track in a
+rule region with a track_width rule of its own (area_clearance's pass drew it by that rule); and within `neckdown_length`
+of a pad no track is wider than that pad's short side (#1318), as the search enters one.
+
+ONE ITEM, ONE WIDTH: an arc is read as many chords and is one track of the board, and a track with exposed copper cannot
+be cut without its solder-mask opening being drawn anew. Each is widened whole, as far as its tightest spot allows, and an
+exposed one keeps other nets' copper out of its opening.
+
+A NECK IS ONE TIGHT SPOT, so every other track is widened piece by piece, and three rules keep it from becoming a saw:
+  - no track is cut finer than the width asked for: what is shorter lies under the round ends of its neighbours;
+  - a piece takes one of `RUNGS` widths, evenly spaced from the run's track to the width asked for;
+  - a wide piece no longer than twice the search's taper (`neckdown_taper_length`) with a narrower one beside it is drawn
+    as narrow as that: the search's own rule for a wide island (_apply_neckdown_widths), kept here along the whole run of
+    tracks and not track by track. A run that is wide from its pad to its via is no island, however short."""
+import collections
+import copy
+import heapq
+import math
+from dataclasses import replace
+
+from progress_stages import ticking
+
+RUNGS = 8           # widths from the run's track (not counted) to the one asked for: 0.025 mm apart from 0.1 to 0.3
+NM = 1e-6           # the file's own step: a track that fits exactly fits (a neighbour on the same grid stands at the
+                    # clearance to the bit; asked for a hair more, every such track was drawn a whole rung narrower)
+
+
+def _node(x, y):
+    return (round(x, 4), round(y, 4))
+
+
+def _length(s):
+    return math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+
+
+def pad_neck_zone_mm() -> float:
+    """Length of the router's pad-entry zone: the stretch of a power route at
+    each pad end that may run at the pad's own width (#1318)."""
+    from routing_config import GridRouteConfig
+    return float(GridRouteConfig.__dataclass_fields__['neckdown_length'].default)
+
+
+def segment_span_in_disc(seg, cx, cy, r):
+    """(start, end) distances along `seg` of its part inside the disc of
+    radius `r` around (cx, cy), or None when no part of it is."""
+    dx, dy = seg.end_x - seg.start_x, seg.end_y - seg.start_y
+    fx, fy = seg.start_x - cx, seg.start_y - cy
+    a = dx * dx + dy * dy
+    c = fx * fx + fy * fy - r * r
+    if a <= 0:
+        return (0.0, 0.0) if c <= 0 else None
+    b = 2.0 * (fx * dx + fy * dy)
+    disc = b * b - 4.0 * a * c
+    if disc < 0:
+        return None
+    root = math.sqrt(disc)
+    f0 = max(0.0, (-b - root) / (2.0 * a))
+    f1 = min(1.0, (-b + root) / (2.0 * a))
+    if f1 <= f0:
+        return None
+    L = math.sqrt(a)
+    return (f0 * L, f1 * L)
+
+
+def union_length(spans) -> float:
+    """Total length covered by (start, end) intervals, overlaps counted once."""
+    total, end = 0.0, None
+    for a, b in sorted(spans):
+        if end is None or a > end:
+            total += b - a
+            end = b
+        elif b > end:
+            total += b - end
+            end = b
+    return total
+
+
+def pad_neck_mm(seg, pads, width, zone) -> float:
+    """The LENGTH of `seg` that is a neck at one of `pads`, its own net's:
+    within `zone` mm of a pad narrower than `width`, at no less than that
+    pad's short side -- the width the router enters a pad at where the full
+    one cannot sit on it (#1318). Only that much is a neck; the rest of the
+    segment is not excused by touching the zone at one end."""
+    spans = [segment_span_in_disc(seg, p.global_x, p.global_y,
+                                  zone + max(p.size_x, p.size_y) / 2.0)
+             for p in pads
+             if min(p.size_x, p.size_y) < width - 1e-9
+             and seg.width >= min(p.size_x, p.size_y) - 1e-3]
+    return union_length(s for s in spans if s)
+
+
+def _pad_nodes(board, net_id, segs):
+    """{(layer, node): the short side of the net's pad a track ends in there} (single_ended_routing._end_pad_caps)"""
+    from types import SimpleNamespace
+    from single_ended_routing import _end_pad_caps
+    pads = (getattr(board, 'pads_by_net', None) or {}).get(net_id) or ()
+    grid = collections.defaultdict(list)
+    for p in pads:
+        r = math.hypot(p.size_x, p.size_y) / 2.0 + 0.01
+        for i in range(int((p.global_x - r) // 1), int((p.global_x + r) // 1) + 1):
+            for j in range(int((p.global_y - r) // 1), int((p.global_y + r) // 1) + 1):
+                grid[(i, j)].append(p)
+    out = {}
+    for s in segs:
+        near = {id(p): p for x, y in ((s.start_x, s.start_y), (s.end_x, s.end_y))
+                for p in grid.get((int(x // 1), int(y // 1)), ())}
+        if near:
+            caps = _end_pad_caps([s], SimpleNamespace(pads_by_net={net_id: list(near.values())}), net_id)
+            for (x, y), c in zip(((s.start_x, s.start_y), (s.end_x, s.end_y)), caps):
+                if c is not None:
+                    out[(s.layer, _node(x, y))] = c
+    return out
+
+
+def _pad_reach(segs, pad_at, reach):
+    """{(layer, node): [(mm along the net's tracks from a pad, that pad's short side)]}, within `reach`"""
+    ways = collections.defaultdict(list)
+    for s in segs:
+        a, b, ln = _node(s.start_x, s.start_y), _node(s.end_x, s.end_y), _length(s)
+        ways[(s.layer, a)].append(((s.layer, b), ln))
+        ways[(s.layer, b)].append(((s.layer, a), ln))
+    out = collections.defaultdict(list)
+    for at, cap in pad_at.items():
+        seen, heap = {}, [(0.0, at)]
+        while heap:
+            d, n = heapq.heappop(heap)
+            if n in seen:
+                continue
+            seen[n] = d
+            out[n].append((d, cap))
+            for m, ln in ways[n]:
+                if m not in seen and d + ln < reach:
+                    heapq.heappush(heap, (d + ln, m))
+    return out
+
+
+def _widths(want, base):
+    """the widths a piece may be drawn at, the widest first"""
+    if base >= want - 1e-9:
+        return [want]
+    return [round(base + (want - base) * k / RUNGS, 6) for k in range(RUNGS, 0, -1)]
+
+
+def _no_islands(pieces, stops, floor):
+    """draw a wide run no longer than `floor` with a narrower run beside it as narrow as that (the text above).
+    `pieces`: [[piece, its width before]] of one net on one layer, `stops`: the nodes a run ends at (a pad, a via)"""
+    at = collections.defaultdict(list)
+    for k, (p, _w0) in enumerate(pieces):
+        for n in {_node(p.start_x, p.start_y), _node(p.end_x, p.end_y)}:
+            at[n].append(k)
+    inner = {n for n, ks in at.items() if len(ks) == 2 and n not in stops}
+    todo = list(range(len(pieces)))
+    while todo:
+        k0 = todo.pop()
+        w = pieces[k0][0].width
+        run, beside, stack = {k0}, set(), [k0]
+        while stack:
+            p = pieces[stack.pop()][0]
+            for n in (_node(p.start_x, p.start_y), _node(p.end_x, p.end_y)):
+                for m in at[n] if n in inner else ():
+                    if m in run:
+                        continue
+                    if abs(pieces[m][0].width - w) < 1e-9:
+                        run.add(m)
+                        stack.append(m)
+                    else:
+                        beside.add(m)
+        if (not beside or any(pieces[m][0].width > w for m in beside)
+                or sum(_length(pieces[m][0]) for m in run) > floor):
+            continue
+        to = max(pieces[m][0].width for m in beside)
+        lowered = [m for m in run if pieces[m][0].width > max(to, pieces[m][1]) + 1e-9]
+        for m in lowered:
+            pieces[m][0].width = max(to, pieces[m][1])
+        todo += lowered
+
+
+def _items(tracks):
+    """{id(track): the tracks that are one item of the board with it}, of the arcs and the tracks with exposed copper"""
+    arcs = collections.defaultdict(list)
+    for s in tracks:
+        if getattr(s, 'arc', 0):
+            arcs[s.arc].append(s)
+    out = {id(s): item for item in arcs.values() for s in item}
+    out.update({id(s): [s] for s in tracks if getattr(s, 'mask_exposed', False) and id(s) not in out})
+    return out
+
+
+def _bulge(item):
+    """the mm an arc reaches past its chords `item`, which every clearance is measured on"""
+    s = item[0]
+    a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+    c = max(((p.end_x, p.end_y) for p in item), key=lambda q: math.dist(a, q) + math.dist(b, q))
+    twice = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+    if len(item) < 2 or twice < 1e-12:
+        return 0.0
+    ab = math.dist(a, b)
+    r = ab * math.dist(b, c) * math.dist(c, a) / (2.0 * twice)
+    return r - math.sqrt(max(0.0, r * r - ab * ab / 4.0))
+
+
+def _one_width(drawn, items, at_width):
+    """draw each of `items` at the least width of its pieces in `drawn`; False where nothing changed"""
+    changed = False
+    for item in items:
+        got = [q for m in item for q in drawn.get(id(m), [[m, m.width]])]
+        w = min(q[0].width for q in got)
+        if len(got) == len(item) and all(abs(q[0].width - w) < 1e-9 for q in got):
+            continue
+        changed = True
+        for m in item:
+            drawn.pop(id(m), None)
+            if w > m.width + 1e-9:
+                drawn[id(m)] = [[at_width(m, w), m.width]]
+    return changed
+
+
+def _touching_ends(board, segments, net_id, config):
+    """{(the two nodes)}: the pairs of free ends of the net that only touch (pcb_modification.close_soft_joints)"""
+    import contextlib
+    import io
+    from pcb_modification import close_soft_joints
+    view, got = copy.copy(board), []
+    view.segments = list(segments)
+    view._foreign_seg_arr_cache = None
+    with contextlib.redirect_stdout(io.StringIO()):
+        close_soft_joints(got, view, {net_id}, config)
+    return {frozenset((_node(c.start_x, c.start_y), _node(c.end_x, c.end_y)))
+            for r in got for c in r.get('new_segments') or ()}
+
+
+def _mask_openings(board):
+    """{outer copper layer: (its solder-mask openings that reach farther than the copper they open, their (x, y, reach,
+    net) as an array)}"""
+    import numpy as np
+    from paste_apertures import mask_openings
+    out, more = {}, getattr(board.board_info, 'mask_to_copper_clearance', 0.0) or 0.0     # (the project's distance off one)
+    for o in mask_openings(board):
+        if o.margin + more > 0.0:
+            out.setdefault(o.layer[0] + '.Cu', []).append(replace(o, margin=o.margin + more))
+    return {L: (got, np.array([(*o.centre, o.reach, o.net_id) for o in got], dtype=float)) for L, got in out.items()}
+
+
+def _mask_room(openings, net_id, track, top):
+    """How far from its centre line `track` may reach before it enters a solder-mask opening of another net's pad beside
+    it (KiCad's solder_mask_bridge); one it lies in already does not count. `top`: the widest it is asked for"""
+    import numpy as np
+    if track.layer not in openings:
+        return math.inf
+    got, at = openings[track.layer]
+    vx, vy = track.end_x - track.start_x, track.end_y - track.start_y
+    dx, dy = at[:, 0] - track.start_x, at[:, 1] - track.start_y
+    t = np.clip((dx * vx + dy * vy) / max(vx * vx + vy * vy, 1e-18), 0.0, 1.0)
+    near = np.flatnonzero((np.hypot(dx - t * vx, dy - t * vy) < at[:, 2] + top / 2.0) & (at[:, 3] != net_id))
+    rooms = (got[i].track_distance(track.start_x, track.start_y, track.end_x, track.end_y) for i in near.tolist())
+    return min((r for r in rooms if r >= track.width / 2.0 - 1e-6), default=math.inf)
+
+
+def _grazing(board, net_id, swap, web):
+    """The keys of `swap` ({id(track): its pieces}, not yet on `board`) with a piece that touches copper of its own net the
+    track did not touch, over less than `web` mm, and no other copper of the net lies on the spot"""
+    import numpy as np
+    import shapely
+    from geometry_utils import via_copper_layers
+    from net_queries import expand_pad_layers
+    from pour_guard import _pad_shape, _seg_shape
+    from shapely.geometry import Point
+    layers = list(board.board_info.copper_layers or ())
+    own = [s for s in board.segments if s.net_id == net_id and not getattr(s, 'graphic', False)]
+    out = set()
+    for L in {s.layer for s in own if id(s) in swap}:
+        tracks = [s for s in own if s.layer == L]
+        items = [(id(s), _seg_shape(p), s) for s in tracks for p in swap.get(id(s), (s,))]
+        items += [(None, _pad_shape(p), None) for p in (getattr(board, 'pads_by_net', None) or {}).get(net_id) or ()
+                  if p.pad_type != 'np_thru_hole' and L in (layers if (p.drill or 0) > 0
+                                                            else expand_pad_layers(p.layers or [], layers))]
+        items += [(None, Point(v.x, v.y).buffer(v.size / 2.0), None) for v in board.vias
+                  if v.net_id == net_id and L in via_copper_layers(v, layers)]
+        shape = np.array([g for _k, g, _s in items], dtype=object)
+        before = np.array([g if t is None else _seg_shape(t) for _k, g, t in items], dtype=object)
+        whose = np.array([k or 0 for k, _g, _s in items], dtype=object)
+        shapely.prepare(shape)
+        tree = shapely.STRtree(shape)
+        for s in tracks:
+            if id(s) not in swap:
+                continue
+            was = _seg_shape(s)
+            shapely.prepare(was)
+            for p in swap[id(s)]:
+                g = _seg_shape(p)
+                near = tree.query(g, predicate='intersects')
+                near = near[whose[near] != id(s)]
+                fresh = np.flatnonzero(~shapely.intersects(was, before[near]))
+                lenses = shapely.intersection(g, shape[near[fresh]])
+                # (how long a spot is: its box settles nearly every one, and the farthest two corners the rest)
+                x0, y0, x1, y1 = shapely.bounds(lenses).reshape(-1, 4).T
+                small = ~(np.maximum(x1 - x0, y1 - y0) >= web - 1e-6)
+                lenses, own_of = lenses[small], fresh[small]
+                # (one neighbour over all of a spot settles it. Each is asked about all the spots still open, those the
+                # track was joined to first: where many short tracks lie in a heap, uniting them all for every spot was
+                # most of the pass's time)
+                old = np.ones(len(near), dtype=bool)
+                old[fresh] = False
+                open_ = np.arange(len(lenses))
+                for k in (*np.flatnonzero(old).tolist(), *fresh.tolist()):
+                    if not len(open_):
+                        break
+                    open_ = open_[~(shapely.covers(shape[near[k]], lenses[open_]) & (own_of[open_] != k))]
+                for lens, j in zip(lenses[open_], own_of[open_]):
+                    at = shapely.get_coordinates(lens)
+                    if len(at) and np.hypot(*(at[:, None] - at[None]).transpose(2, 0, 1)).max() >= web - 1e-6:
+                        continue
+                    there = near[np.arange(len(near)) != j]
+                    there = there[shapely.intersects(shape[there], lens)]       # (nothing else can cover it)
+                    if not shapely.union_all(shape[there]).covers(lens):
+                        out.add(id(s))
+                        break
+                if id(s) in out:
+                    break
+    return out
+
+
+def _back_for_the_pours(board, before, pairs):
+    """PAIRS (widen_rails') without the tracks whose width leaves a pad of a poured net off its pour, in the fill model
+    that check_connected grades on. BEFORE: the board's tracks as they were. Of the other nets' tracks on the pour's
+    layers the fewest go back, found by halves: the last one of the shortest row of them that has to, and again"""
+    from kicad_parser import pour_zones
+    from plane_fill_model import CopperView
+    from pour_guard import audit_pour_cuts, open_pads_by_net
+    key = lambda s: ('arc', s.arc) if getattr(s, 'arc', 0) else id(s)       # noqa: E731  (an arc's chords go together)
+    layers = {}
+    for z in pour_zones(board.zones):
+        if z.net_id:
+            layers.setdefault(board.nets[z.net_id].name, set()).add(z.layer)
+
+    def drawn(back):
+        swap = {id(s): ps for s, ps in pairs if key(s) not in back}
+        return [p for s in before for p in swap.get(id(s), (s,))]
+    back = set()
+    for row in audit_pour_cuts(board, (before, board.vias), board, (drawn(back), board.vias), sorted(layers)):
+        name, had = row['net'], row['open_pads_before']
+        parts = lambda more: open_pads_by_net(board, (drawn(back | set(more)), board.vias), [name])[name] > had  # noqa: E731,B023
+        may = list(dict.fromkeys(key(s) for s, _ps in pairs if s.layer in layers[name] and board.nets[s.net_id].name != name))
+        while parts(()) and not parts(may):
+            lo, hi = 0, len(may)                            # (without the first LO it is parted still, without the first HI whole)
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if parts(may[:mid]) else (lo, mid)
+            back.add(may[hi - 1])
+            may = may[:hi - 1]
+    return [(s, ps) for s, ps in pairs if key(s) not in back] if back else pairs
+
+
+def widen_rails(board, config, net_ids, skip=None, stats=None, pours=True, via_hole=None):
+    """THE TRACKS OF `net_ids` ON `board`, EACH AS WIDE AS IT FITS up to config.get_net_track_width (the module's text):
+    [(track, its pieces)], the tracks that change. `board.segments` is left holding the pieces (pass a view), in the net
+    ids `config` reads. `skip(track)`: leave it as it is. `stats` (a dict): 'pour_held', the tracks drawn narrower than
+    fits, or as they were, for another net's pour. The nets go by name and their tracks by place, so that a board read
+    from KiCad and the same board read from its file are drawn alike. `pours` False: for a
+    count of the room, which asks neither other nets' pours nor whether a joint would only touch. `via_hole`: the rule for
+    copper to a via's hole the board ships with, where the caller writes none (None: the one a routing step writes,
+    obstacle_map.shipped_hole_rule)"""
+    import numpy as np
+    from area_clearance import _hole_room, foreign_holes, room_width_of, split_segment
+    from fix_kicad_drc_settings import connection_width_floor
+    from keep_away import band_meter
+    from kicad_parser import is_immutable_copper
+    from obstacle_map import resolve_hole_clearance, shipped_hole_rule
+    from paste_apertures import track_mask_margin
+    from pcb_modification import track_clears_fn
+    from pour_guard import PourSplitCheck
+    from single_ended_routing import _keepout_gate, _terminal_room, fixed_copper
+    hole = float(resolve_hole_clearance(board, config) or 0.0)
+    area = getattr(config, 'area_clearance', None)
+    keepout = _keepout_gate(board)
+    reach = float(getattr(config, 'neckdown_length', 0.0) or 0.0)
+    floor = 2.0 * float(getattr(config, 'neckdown_taper_length', 0.0) or 0.0)
+    clears, _base = track_clears_fn(board, config, config.clearance, getattr(config, 'net_clearances', None),
+                                    float(getattr(config, 'board_edge_clearance', 0.0) or 0.0))
+    web = connection_width_floor(board)
+    openings = _mask_openings(board)
+    pours = (PourSplitCheck(board, lambda n, L: config.layer_clearance(L, config.obstacle_clearance(n)), web=web)
+             if pours else None)
+    pairs, held, before = [], 0, list(board.segments)
+    for nid in ticking(sorted(net_ids, key=lambda n: board.nets[n].name)):
+        own = sorted((s for s in board.segments if s.net_id == nid and not getattr(s, 'graphic', False)),
+                     key=lambda s: (s.layer, *sorted((_node(s.start_x, s.start_y), _node(s.end_x, s.end_y))), s.width))
+        one = _items(own)
+        may = {id(s) for s in own if s.width < config.get_net_track_width(nid, s.layer) - 1e-6
+               and not is_immutable_copper(s) and not (skip is not None and skip(s))}
+        thin = [s for s in own if id(s) in may and _length(s) > 1e-6 and all(id(m) in may for m in one.get(id(s), ()))]
+        if not thin:
+            continue
+        pad_at = _pad_nodes(board, nid, own)
+        caps = _pad_reach(own, pad_at, reach)
+        band = band_meter(board, config, nid)
+        # (a via's hole at the rule the board ships with, as the router's own tracks keep it: its ring and the clearance
+        # stand between them. At the board's declared floor a supply was refused its width beside every via)
+        holes = (np.asarray(foreign_holes(board, nid, max(0.0, hole - (shipped_hole_rule(config) if via_hole is None else via_hole))),
+                            dtype=float).reshape(-1, 3) if hole > 0.0 else None)
+
+        def at_width(piece, w):
+            q = copy.copy(piece)
+            q.width = w
+            return q
+
+        def widest(piece, cap):
+            """the width `piece` may be drawn at, its own where no wider one fits"""
+            want = config.get_net_track_width(nid, piece.layer)
+            top = min(want, cap)
+            if top <= piece.width + 1e-9 or (area is not None
+                                             and room_width_of(area, at_width(piece, want)) is not None):
+                return piece.width
+            # what a wide item needs beside it more than its width: an arc reaches past its chords, and the opening of
+            # a track with exposed copper may reach farther than the clearance
+            more = 2.0 * (_bulge(one[id(piece)]) if getattr(piece, 'arc', 0) else 0.0)
+            if getattr(piece, 'mask_exposed', False):
+                more += 2.0 * max(0.0, track_mask_margin(piece, board.board_info) - config.clearance)
+            q = at_width(piece, top)
+            need, d, edge, _sense = _terminal_room(q, (), board, nid, config)
+            room = 2.0 * (min(d - need, edge, _hole_room(board, nid, q, hole, holes) + top / 2.0,
+                              _mask_room(openings, nid, piece, top)) + NM) - more
+            line = (piece.start_x, piece.start_y, piece.end_x, piece.end_y)
+            for w in sorted({top, *_widths(want, config.track_width)}, reverse=True):
+                if (piece.width + 1e-9 < w <= min(top, room) + 1e-9 and clears(*line, piece.layer, nid, w + more)
+                        and (keepout is None or not keepout(segments=[at_width(piece, w)], vias=[]))
+                        and (band is None or band(piece.layer, *line, w) <= band(piece.layer, *line, piece.width) + 1e-6)):
+                    return w
+            return piece.width
+
+        def drawn_at(track, ws):
+            """`track` in len(ws) equal parts of these widths: one piece for each run of one width -- it is cut where its
+            width changes and nowhere else"""
+            at = [j for j in range(1, len(ws)) if abs(ws[j] - ws[j - 1]) > 1e-9]
+            return [at_width(p, ws[j]) for p, j in zip(split_segment(track, [j / len(ws) for j in at]), [0, *at])]
+
+        drawn = {}                      # id(track) -> [[piece, its width before]]
+        with fixed_copper(board):
+            for s in ticking(thin):
+                ln, want = _length(s), config.get_net_track_width(nid, s.layer)
+                ends = [caps.get((s.layer, _node(*e)), ()) for e in ((s.start_x, s.start_y), (s.end_x, s.end_y))]
+
+                def cap_of(t0, t1):
+                    return min([c for got, off in zip(ends, (t0 * ln, (1.0 - t1) * ln)) for d, c in got
+                                if d + off < reach], default=math.inf)
+                w = widest(s, cap_of(0.0, 1.0))
+                if w >= want - 1e-9 or id(s) in one:
+                    if w > s.width + 1e-9:
+                        drawn[id(s)] = [[at_width(s, w), s.width]]
+                    continue
+                n = max(1, int(ln / want))
+                ts = [j / n for j in range(1, n)]
+                got = []
+                for p, t0, t1 in zip(split_segment(s, ts), [0.0, *ts], [*ts, 1.0]):
+                    got.append([at_width(p, widest(p, cap_of(t0, t1))), s.width])
+                if any(p.width > w0 + 1e-9 for p, w0 in got):
+                    drawn[id(s)] = got
+        items = list({id(item): item for item in one.values()}.values())
+        _one_width(drawn, items, at_width)
+        if not drawn:
+            continue
+        stops = {(L, n) for L, n in pad_at}
+        vias = {_node(v.x, v.y) for v in board.vias if v.net_id == nid}
+        while True:
+            for L in {s.layer for s in own}:
+                _no_islands([q for s in own if s.layer == L for q in drawn.get(id(s), [[s, s.width]])],
+                            {n for l_, n in stops if l_ == L} | vias, floor)
+            if not _one_width(drawn, items, at_width):
+                break
+        swap, seen = {}, set()
+        for s in ticking(thin):
+            got = [p for p, _w0 in drawn.get(id(s), ())]
+            if id(s) in seen or not any(p.width > s.width + 1e-9 for p in got):
+                continue
+            want = config.get_net_track_width(nid, s.layer)
+            item = one.get(id(s))
+            if item is not None:
+                seen.update(id(m) for m in item)
+                fit, new = got[0].width, [at_width(m, got[0].width) for m in item]
+                if pours is not None and pours.zones and pours.squeezed(nid, s.layer, fit, item, new):
+                    held += 1
+                    new = next((n for w in _widths(want, config.track_width) if s.width + 1e-9 < w < fit - 1e-9
+                                for n in ([at_width(m, w) for m in item],)
+                                if not pours.squeezed(nid, s.layer, w, item, n)), None)
+                    if new is None:
+                        continue
+                if pours is not None:
+                    pours.commit(nid, item, new)
+                for m, p in zip(item, new):
+                    swap[id(m)] = [p]
+                    pairs.append((m, [p]))
+                continue
+            cut_by = (pours is not None and pours.zones
+                      and (lambda new, t=s: pours.squeezed(nid, t.layer, max(p.width for p in new), [t], new)))
+            ws = [p.width for p in got]
+            new = drawn_at(s, ws)
+            if cut_by and cut_by(new):
+                # (raised piece by piece, each as far as the pour allows: the rest of a long track is wide all the same)
+                held += 1
+                n = max(len(got), int(_length(s) / want), 1)
+                fits = [ws[k * len(ws) // n] for k in range(n)]
+                ws = [s.width] * n
+                for k in range(n):
+                    for w in _widths(want, config.track_width):
+                        if s.width + 1e-9 < w <= fits[k] + 1e-9:
+                            trial = ws[:k] + [w] + ws[k + 1:]
+                            if not cut_by(drawn_at(s, trial)):
+                                ws = trial
+                                break
+                new = drawn_at(s, ws)
+            if max(ws) <= s.width + 1e-9:
+                continue
+            if pours is not None:
+                pours.commit(nid, [s], new)
+            swap[id(s)] = new
+            pairs.append((s, new))
+        # (a count of the room does not ask which joints only touch: that is a few tracks, and slow to ask)
+        was = _touching_ends(board, board.segments, nid, config) if swap and pours is not None else ()
+        while swap and pours is not None:
+            drawn_on = [p for s in board.segments for p in swap.get(id(s), (s,))]
+            made = {n for j in _touching_ends(board, drawn_on, nid, config) - was for n in j}
+            back = {k for k, ps in swap.items() if any(_node(p.start_x, p.start_y) in made or _node(p.end_x, p.end_y)
+                                                       in made for p in ps)} | _grazing(board, nid, swap, web)
+            back |= {id(m) for k in back for m in one.get(k, ())}
+            if not back:
+                break
+            swap = {k: ps for k, ps in swap.items() if k not in back}
+            pairs = [(s, ps) for s, ps in pairs if id(s) not in back]
+        if swap:
+            board.segments = [p for s in board.segments for p in swap.get(id(s), (s,))]
+            board._foreign_seg_arr_cache = None
+    kept = _back_for_the_pours(board, before, pairs) if pairs and pours is not None and pours.zones else pairs
+    if len(kept) < len(pairs):
+        held += len(pairs) - len(kept)
+        pairs, swap = kept, {id(s): ps for s, ps in kept}
+        board.segments = [p for s in before for p in swap.get(id(s), (s,))]
+        board._foreign_seg_arr_cache = None
+    if stats is not None:
+        stats['pour_held'] = held
+    return pairs
+
+
+def without_needless_ends(board, pairs):
+    """PAIRS (widen_rails'), and `board.segments` with them, without the pieces that lie on one pad or via of their net from
+    end to end and join nothing now that the tracks are wide: a track left without a piece has none in its pair. Asked of
+    StrictRemovalModel, which check_weird names such copper by: no pad, joint or web is lost for it. No other piece is
+    asked, so a way round of the net's own stays; nor a chord of an arc or a track with exposed copper, one item each."""
+    from check_drc import pad_copper_layers, point_to_pad_distance
+    from connectivity import COINCIDENCE_TOL
+    from geometry_utils import via_on_layer
+    from kicad_parser import pad_on_layer
+    from pcb_modification import collapse_strict_redundant
+    vias = collections.defaultdict(list)
+    for v in board.vias:
+        vias[v.net_id].append(v)
+
+    def on_one(p):
+        """one end of P is in the copper of a pad or via, the other no farther off it than half the track's width"""
+        off = [lambda x, y, q=pad_on_layer(q, p.layer, joins=True): point_to_pad_distance(x, y, q)
+               for q in board.pads_by_net.get(p.net_id) or () if p.layer in pad_copper_layers(q, board.board_info.copper_layers)]
+        off += [lambda x, y, v=v: math.hypot(x - v.x, y - v.y) - v.size / 2 for v in vias[p.net_id] if via_on_layer(v, p.layer)]
+        return any(min(d) <= COINCIDENCE_TOL and max(d) <= p.width / 2
+                   for d in ((f(p.start_x, p.start_y), f(p.end_x, p.end_y)) for f in off))
+    ends = [p for h, ps in pairs if not getattr(h, 'arc', 0) and not getattr(h, 'mask_exposed', False)
+            for p in ps if on_one(p)]
+    if not ends:
+        return pairs
+    collapse_strict_redundant([{'new_segments': ends}], board, {p.net_id for p in ends}, keep_input_copper=True)
+    gone = {id(p) for p in ends} - {id(s) for s in board.segments}
+    if not gone:
+        return pairs
+    board._foreign_seg_arr_cache = None
+    return [(h, [p for p in ps if id(p) not in gone]) for h, ps in pairs]
+
+
+def thin_supplies(pcb, asked, input_file=None):
+    """{net: {'asked_mm', 'under_mm', 'length_mm', 'narrowest_mm'}}, the most millimetres first: the supplies of PCB
+    (list_nets.net_roles) that lie in tracks alone, no pour of theirs on it, and narrower than ASKED(name) mm, for more
+    than one neck's length in all (pad_neck_zone_mm). Not counted is what is narrow on purpose: a neck at a pad
+    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids)."""
+    from kicad_parser import pour_zones
+    from list_nets import net_roles
+    from routing_common import power_branch_ids
+    roles = net_roles(pcb)
+    poured = {z.net_id for z in pour_zones(pcb.zones) if not z.in_footprint}
+    laid = {i: [] for i, n in pcb.nets.items() if i not in poured and len(n.pads) > 2 and roles.get(n.name, (None,))[0] == 'supply'}
+    for s in pcb.segments:
+        if s.net_id in laid and not getattr(s, 'graphic', False):
+            laid[s.net_id].append(s)
+    zone = pad_neck_zone_mm()
+    branch = power_branch_ids(pcb, [s for k in laid.values() for s in k], sorted(pcb.nets[i].name for i in laid), input_file)
+    out = {}
+    for i, segs in laid.items():
+        name = pcb.nets[i].name
+        want = asked(name)
+        thin = [(s, _length(s) - pad_neck_mm(s, pcb.pads_by_net.get(i) or (), want, zone))
+                for s in segs if s.width < want - 1e-3 and id(s) not in branch]
+        under = sum(mm for _s, mm in thin)
+        if under > zone:
+            out[name] = dict(asked_mm=want, under_mm=round(under, 1), length_mm=round(sum(map(_length, segs)), 1),
+                             narrowest_mm=min(s.width for s, mm in thin if mm > 1e-6))
+    return dict(sorted(out.items(), key=lambda r: (-r[1]['under_mm'], r[0])))

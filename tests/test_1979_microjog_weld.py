@@ -17,11 +17,13 @@ end and the shorter neighbour's end moves onto it.
   3. what keeps the old result: two equally long legs meet at the jog's
      midpoint, a 0.02 mm segment is kept untouched, a micro segment at a
      route's end is dropped with its neighbour left alone;
+  3a. where the weld would turn a neighbour more than 5 um off the one of the
+     eight directions it runs in, the jog stays and nothing moves;
   3b. two micro segments in a row: in line, the second takes the first's
      move and is kept as a 0.012 mm piece (the midpoint weld left 9 um
-     between the legs); bent, both are dropped and the legs stay 8.49 um
-     apart, under the 0.010 mm soft-joint gap (the midpoint weld left
-     6.71 um);
+     between the legs); bent, the second takes the first's end and stays, for
+     it is what joins the two legs (both used to go, and left them 8.49 um
+     apart);
   4. a same-net via at the joint changes nothing: the leg keeps its bearing;
   5. the issue's route: Z3's and Z11's legs are exact and the pairs read
      their coupled length (Z3 1.8 mm and Z11 15.6 mm before).
@@ -153,6 +155,18 @@ def today_kept():
        f"a micro segment at a route's end is dropped, its neighbour left alone: {ends(leg)}")
 
 
+def turned_off_its_direction():
+    print("3a. a neighbour the weld would turn")
+    for what, y, stays in (('8.6 um', 0.0086, True), ('6.8 um', 0.0068, False)):
+        a, jog, b = seg((-2, 0), (0, 0)), seg((0, 0), (y, 0)), seg((y, 0), (y - 0.2, 0.2))
+        before = [ends(s) for s in (a, jog, b)]
+        kept = commit([a, jog, b])
+        aside = abs(abs(b.end_x - b.start_x) - abs(b.end_y - b.start_y)) / math.sqrt(2)
+        ok(any(s is jog for s in kept) == stays and ([ends(s) for s in (a, jog, b)] == before) == stays and aside <= 0.005 + 1e-9,
+           f"a {what} jog at a 0.28 mm piece at 45 degrees {'stays, and nothing moves' if stays else 'is welded'}: "
+           f"the piece's end is {aside * 1000:.1f} um aside")
+
+
 def two_in_a_row():
     print("3b. two micro segments in a row between two legs")
     a, m1, m2, b = (seg((0, 0), (1, 0)), seg((1, 0), (1, 0.006)), seg((1, 0.006), (1, 0.012)),
@@ -163,16 +177,12 @@ def two_in_a_row():
        f"in line: the second takes the first's 6 um and stays, 0.012 mm, the legs untouched "
        f"(the midpoint weld left the legs 9 um apart): {[ends(s) for s in kept]}")
     # bent: after the first's weld the second still sees the first, so it is
-    # dropped unwelded and the legs stay apart, inside the soft-joint gap
-    from routing_constants import SOFT_JOINT_MIN_GAP
+    # not welded either; it joins the legs, so it stays
     a, m1, m2, b = (seg((0, 0), (1, 0)), seg((1, 0), (1.006, 0)), seg((1.006, 0), (1.006, 0.006)),
                     seg((1.006, 0.006), (3.006, 2.006)))
     kept = commit([a, m1, m2, b])
-    gap = math.hypot(b.start_x - a.end_x, b.start_y - a.end_y)
-    ok(len(kept) == 2 and ends(a) == ((0, 0), (1, 0)) and ends(b) == ((1.006, 0.006), (3.006, 2.006))
-       and abs(gap - 0.006 * math.sqrt(2)) < 1e-12 and gap < SOFT_JOINT_MIN_GAP,
-       f"bent: both dropped, the legs untouched and {gap * 1000:.2f} um apart, under the "
-       f"{SOFT_JOINT_MIN_GAP} mm soft-joint gap (the midpoint weld left 6.71 um)")
+    ok([ends(s) for s in kept] == [((0, 0), (1, 0)), ((1, 0), (1.006, 0.006)), ((1.006, 0.006), (3.006, 2.006))],
+       f"bent: the second joins the legs from end to end, the legs untouched: {[ends(s) for s in kept]}")
 
 
 def via_end():
@@ -225,6 +235,7 @@ def main():
     the_issue_segments()
     the_pair()
     today_kept()
+    turned_off_its_direction()
     two_in_a_row()
     via_end()
     with tempfile.TemporaryDirectory(prefix='t1979_') as td:

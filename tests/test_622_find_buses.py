@@ -93,7 +93,7 @@ def main():
     want = {'ENABLE': 'ENABLE', 'TEST/ENABLE': 'TEST/ENABLE', '/X': 'X', '/s/Y': 'Y'}
     if got != want:
         fails.append(f'net keys {got}, want {want}')
-    # ...and the K-ladder keeps a pair's two legs in one river, the earlier leg's, side by side (make_bench.pairs_whole):
+    # ...and a bus keeps a pair's two legs in one river, the earlier leg's, side by side (make_bench.pairs_whole):
     # a prefix K that took one leg ran it alone, as a single (the zynq LVDS bus's RX_D3_N in its second river, RX_D3_P in
     # its fourth); a river a leg leaves empty goes
     import make_bench as mb

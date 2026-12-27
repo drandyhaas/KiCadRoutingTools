@@ -8,9 +8,9 @@ the same test the step that adds return vias skips a covered via with
 `return_vias.return_via_coverage` / `ReturnViaModel`.
 
 A signal via is a via on a net that is neither ground (every ground domain)
-nor power (`list_nets.power_net_evidence`: a rail name, power pins on two or
-more parts, or a pour the board draws for the net). The nets left out as
-power are named, each with its via count and the reason it reads as power.
+nor power (`list_nets.power_net_evidence`: a supply by its name, its pins or
+its parts, or a net the board draws a pour for). The nets left out as power
+are named, each with its via count and the reason it reads as power.
 
 Report-only: it exits 0 whatever it counts. A `--nets` pattern that names no
 net of the board is a fault in the request, not a count: it is named and the

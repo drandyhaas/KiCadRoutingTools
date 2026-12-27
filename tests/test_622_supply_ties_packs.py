@@ -21,7 +21,7 @@ route step's own plan, is taken out by itself -- the piece that stands on the wa
 4. the step's router buses are opt-in (BUS_ROUTER=1);
 5. plan_boxed: on a board with one net's pad walled round by other pads and another net free, the route step's plan
    has no way for the first and the check names it alone;
-6. whole_ends.own_parts -- the parts whose pads are no copper in front of a lane's end, the lane's own: the
+6. end_front.own_parts -- the parts whose pads are no copper in front of a lane's end, the lane's own: the
    destination from a tooth and the source from a berth where the bus ends on a small part; none where it ends on an
    array of pads, whose pads stand in front of a lane as any copper does.
 """
@@ -205,7 +205,7 @@ finally:
     rules.active = _active
 
 # ---- 6. own_parts
-import whole_ends as we  # noqa: E402
+import end_front  # noqa: E402
 
 
 def part(ref, pts):
@@ -223,11 +223,11 @@ st_small = {'sref': 'S', 'dref': 'R', 'pcb': board7}
 st_row = {'sref': 'S', 'dref': 'H', 'pcb': board7}
 st_array = {'sref': 'S', 'dref': 'A', 'pcb': board7}
 st_both = {'sref': 'S', 'dref': 'R', 'dests': ['R', 'A'], 'pcb': board7}
-check(we.own_parts(st_small, 0) == {'R'} and we.own_parts(st_small, 1) == {'S'}
-      and we.own_parts(st_row, 0) == {'H'} and we.own_parts(st_row, 1) == {'S'},
+check(end_front.own_parts(st_small, 0) == {'R'} and end_front.own_parts(st_small, 1) == {'S'}
+      and end_front.own_parts(st_row, 0) == {'H'} and end_front.own_parts(st_row, 1) == {'S'},
       '6. a bus to a part of two pads, or to a row of pins: the destination from a tooth, the source from a berth')
-check(we.own_parts(st_array, 0) == frozenset() and we.own_parts(st_array, 1) == frozenset()
-      and we.own_parts(st_both, 0) == frozenset(),
+check(end_front.own_parts(st_array, 0) == frozenset() and end_front.own_parts(st_array, 1) == frozenset()
+      and end_front.own_parts(st_both, 0) == frozenset(),
       '6. a bus to an array of pads -- or to a group with one in it -- names none')
 
 print(f'{"FAILED: " + str(len(fails)) if fails else "all checks passed"}')

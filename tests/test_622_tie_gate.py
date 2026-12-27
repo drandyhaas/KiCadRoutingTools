@@ -237,7 +237,9 @@ if gate is not None:
 # ---- 6. the ask
 import inspect  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import chain_after_bus as cab  # noqa: E402
+import freed_memory  # noqa: E402
 if 'pads' not in inspect.signature(rb.plan_boxed_start).parameters:
     check(False, '6. the supply ties\' ask of the route step\'s plan asks the supply pads\' vias too -- '
                  'plan_boxed_start takes no `pads`: the plan is asked of the nets alone')
@@ -264,15 +266,37 @@ else:
             nets6, pads6 = ask(), ask.pads()
             plain = rb.plan_boxed_start(b6)
             nets0, pads0 = plain(), plain.pads()
-        want = {k_: cab.CHAIN_ENV[k_] for k_ in ('KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT')}
-        check(nets6 == {'S'} and pads6 == {'X at C2.2'} and all(seen[0].get(k_) == v_ for k_, v_ in want.items()),
-              f'6. asked with `pads`, the plan runs with the chain\'s own supply-pad settings {want} and the pads it '
+        check(nets6 == {'S'} and pads6 == {'X at C2.2'} and 'KICAD_PLAN_TAPS' not in seen[0],
+              f'6. asked with `pads`, the plan is made with the supply pads\' vias, as the chain\'s route step makes it, and the pads it '
               f'finds no place for a via come beside the nets -- nets {sorted(nets6)}, pads {sorted(pads6)}')
-        check(nets0 == {'S'} and not any(k_ in seen[1] for k_ in want),
-              f'6. ...and asked without, as the other readers ask, the plan runs as it did and the nets are the same '
-              f'-- nets {sorted(nets0)}; settings {sorted(k_ for k_ in want if k_ in seen[1])}')
+        check(nets0 == {'S'} and seen[1].get('KICAD_PLAN_TAPS') == '0',
+              f'6. ...and asked without, as the other readers ask, of the nets alone, and those are the same -- nets {sorted(nets0)}')
+        # (two plans at once: beside one another where the machine has the memory for both, else one after the other, their answers the same)
+        now, most, both, room = [], [], threading.Barrier(2), freed_memory.side_by_side
+
+        def slow_run(argv, env=None, **k):
+            now.append(1)
+            most.append(len(now))
+            try:
+                both.wait(20 if fits > 1 else 0.3)      # (each waits for the other: alone it waits in vain)
+            except threading.BrokenBarrierError:
+                both.reset()
+            now.pop()
+            return fake_run(argv, env=env, **k)
+        subprocess.run, got6 = slow_run, {}
+        for fits in (2, 1):
+            most.clear()
+            freed_memory.side_by_side = lambda many, each: fits
+            with tempfile.TemporaryDirectory() as td:
+                b6 = os.path.join(td, 'b.kicad_pcb')
+                open(b6, 'w').write('(kicad_pcb)\n')
+                asks = [rb.plan_boxed_start(b6, pads=True) for _ in range(2)]
+                got6[fits] = [(a(), a.pads()) for a in asks], max(most)
+        check(got6 == {2: ([({'S'}, {'X at C2.2'})] * 2, 2), 1: ([({'S'}, {'X at C2.2'})] * 2, 1)},
+              f'6. two plans at once run beside one another where the machine has the memory for both, else one after the other: {got6}')
     finally:
         subprocess.run, rb.parse_kicad_pcb_quiet, rb._route_grid, rules6.active = saved
+        freed_memory.side_by_side = room
 
 # ---- 7. a supply pad the plan names no place for a via that THE TIES JOIN TO ITS NET needs none: the pass is kept
 # (the plan asks a via of a pad joined to nothing, and read a tie ending off its via's centre as joining nothing)

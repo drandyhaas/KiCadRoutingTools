@@ -20,7 +20,9 @@ Copper joins where it OVERLAPS, as KiCad connects it: a track meets a pad,
 a via, or another track wherever their copper touches -- a track end short
 of a pad's edge by less than its half-width, a track passing over a pad, two
 fat tracks whose ends overlap without meeting, a tee within half-width. A
-contact part-way along a track cuts the track there.
+contact part-way along a track cuts the track there. A straight track drawn
+in several pieces is the same copper as one piece, so the pieces are solved as
+one run: a joint inside it is not a track end (#2219).
 
 The sources are held at 0 V of drop and each load draws its stated current;
 the node voltages are the drops. Report-only: nothing reads the result to
@@ -41,7 +43,8 @@ is taken as solid, so its drop reads low by the spokes' resistance), and
 footprint graphic copper.
 """
 import math
-from typing import Dict, Iterable, List, Optional, Tuple
+from bisect import bisect_right
+from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from plane_resistance import (COPPER_RESISTIVITY, OZ_TO_METERS, stackup_copper_oz,
                               calculate_max_current_ipc2152)
@@ -146,6 +149,78 @@ def _crossing(s, t) -> Optional[Tuple[float, float]]:
     return s.start_x + u * ax, s.start_y + u * ay
 
 
+class _Run(NamedTuple):
+    """Straight track of one width on one layer, drawn as one or more pieces."""
+    layer: str
+    width: float
+    start_x: float
+    start_y: float
+    end_x: float
+    end_y: float
+    pieces: List[int]        # the segments drawn, in order from the start
+    joints: List[float]      # where each piece after the first starts, 0..1
+
+
+def _straight_runs(segs) -> List[_Run]:
+    """``segs`` with every straight chain of equal-width pieces on one layer,
+    each ending where the next starts, taken as one run. A bend, a change of
+    width or layer, and a joint where two pieces overlap end a run. A branch
+    or a via at a joint does not: it meets the run part-way along."""
+    ends = [((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in segs]
+    at: Dict[tuple, List[Tuple[int, int]]] = {}
+    for i, s in enumerate(segs):
+        if math.dist(*ends[i]) > JOIN_TOL_MM:
+            for e, (x, y) in enumerate(ends[i]):
+                at.setdefault((s.layer, s.width, round(x, 6), round(y, 6)), []).append((i, e))
+
+    def straight(pts) -> bool:
+        """The points advance along the line from the first to the last, none
+        off it by more than JOIN_TOL_MM."""
+        (x0, y0), (x1, y1) = pts[0], pts[-1]
+        length = math.hypot(x1 - x0, y1 - y0)
+        if length <= JOIN_TOL_MM:
+            return False
+        ux, uy = (x1 - x0) / length, (y1 - y0) / length
+        along = [(x - x0) * ux + (y - y0) * uy for x, y in pts]
+        return (all(a < b for a, b in zip(along, along[1:]))
+                and all(abs((x - x0) * uy - (y - y0) * ux) <= JOIN_TOL_MM for x, y in pts))
+
+    def following(i, e):
+        """The one piece going straight on from end ``e`` of piece ``i``, as
+        (piece, its far end), or None."""
+        x, y = ends[i][e]
+        s = segs[i]
+        on = [(j, 1 - f) for j, f in at.get((s.layer, s.width, round(x, 6), round(y, 6)), ())
+              if j != i and straight([ends[i][1 - e], (x, y), ends[j][1 - f]])]
+        return on[0] if len(on) == 1 else None
+
+    runs, used = [], set()
+    for i, s in enumerate(segs):
+        if i in used:
+            continue
+        used.add(i)
+        pieces, pts = [i], list(ends[i])
+        for e in (1, 0):
+            j, far = i, e
+            while True:
+                step = following(j, far)
+                if step is None or step[0] in used:
+                    break
+                back = following(step[0], 1 - step[1])
+                point = ends[step[0]][step[1]]
+                longer = pts + [point] if e else [point] + pts
+                if back is None or back[0] != j or not straight(longer):
+                    break
+                j, far = step
+                used.add(j)
+                pts = longer
+                pieces = pieces + [j] if e else [j] + pieces
+        length = math.dist(pts[0], pts[-1])
+        runs.append(_Run(s.layer, s.width, *pts[0], *pts[-1], pieces,
+                         [math.dist(pts[0], q) / length for q in pts[1:-1]]))
+    return runs
+
+
 class _Network:
     """Nodes and resistors of one net."""
 
@@ -184,12 +259,17 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
     copper path joins it to a source), `vias` and `segments` (each
     with `current_a`, `rating_a`, `over`), `total_current_a`,
     `stated_current_a`, `max_drop_mv`, `pours` (each pour solved: layer,
-    cells, mesh), `not_modelled` (what was left out of the solve), `errors`
+    cells, mesh, sheet index, origin and terminal_inflow_a), and
+    `unrated_pour_sheets` (indices with solved current but no rating).
+    `rating_coverage` is separate from connectivity. Do not sum sheet
+    inflows along a series path. Other fields include `not_modelled` (what was left out of the solve), `errors`
     (references that are not pads of the net), and `complete` with
     `incomplete` (why not). A solve is INCOMPLETE when a stated load is left
     out -- no copper path to a source, or not a pad of the net -- or the net
-    has no source: the other loads are then solved as if it drew nothing, so
-    `max_drop_mv` and every current read low."""
+    has no source, or a track end reaches both a load's pad and a source's, so
+    the copper between them is not solved. With a load left out, the other
+    loads are solved as if it drew nothing, so `max_drop_mv` and every
+    current read low."""
     from check_drc import (point_to_pad_distance, pad_copper_layers, pad_copper_gap,
                            segment_pad_gap)
     from geometry_utils import via_copper_layers, point_to_segment_distance
@@ -206,9 +286,10 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
     by_ref: Dict[str, List[int]] = {}
     for k, p in enumerate(pads):
         by_ref.setdefault(pad_ref(p), []).append(k)
-    segs = [s for s in pcb_data.segments if s.net_id == net_id
-            and not getattr(s, 'graphic', False) and s.width and s.width > 0
-            and s.layer in copper]
+    drawn = [s for s in pcb_data.segments if s.net_id == net_id
+             and not getattr(s, 'graphic', False) and s.width and s.width > 0
+             and s.layer in copper]
+    segs = _straight_runs(drawn)
     vias = [v for v in pcb_data.vias if v.net_id == net_id]
     result = {'net': net_name, 'loads': [], 'vias': [], 'segments': [], 'pours': [],
               'errors': [], 'not_modelled': [], 'via_plating_mm': via_plating_mm,
@@ -246,15 +327,19 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
     for v in vias:
         via_nodes.append({layer: nw.node() for layer in via_copper_layers(v, copper)})
 
-    # every point a track is cut at: its own ends, and each contact with other
-    # copper part-way along it
+    # every point a track is cut at: its own ends, the joints between the
+    # pieces it is drawn in, and each contact with other copper part-way along
     cuts: List[List[Tuple[float, int]]] = []
     ends: List[Tuple[int, int]] = []
+    joints: List[List[Tuple[Tuple[float, float], int]]] = []
     lengths: List[float] = []
     for s in segs:
         a, b = nw.node(), nw.node()
         ends.append((a, b))
-        cuts.append([(0.0, a), (1.0, b)])
+        inner = [(t, nw.node()) for t in s.joints]
+        cuts.append([(0.0, a), (1.0, b)] + inner)
+        joints.append([((s.start_x + t * (s.end_x - s.start_x),
+                         s.start_y + t * (s.end_y - s.start_y)), node) for t, node in inner])
         lengths.append(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y))
     grid = _SegGrid(segs)
     widest = max((s.width for s in segs), default=0.0)
@@ -320,6 +405,13 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
     # pad to track, via and pad: wherever their copper meets the pad's. A
     # track end within its half-width of the pad joins there; a track that
     # only passes over the pad is cut at the point nearest the pad's centre
+    # `abutting` keeps the joins of pads that touch, directly or through a via
+    abutting = _Network()
+    for _ in range(len(pads) + len(vias)):
+        abutting.node()
+    for members in by_ref.values():
+        for other in members[1:]:
+            abutting.join(members[0], other)
     for k, (p, nodes) in enumerate(zip(pads, pad_nodes)):
         reach_p = math.hypot(p.size_x, p.size_y) / 2.0
         for layer, node in nodes.items():
@@ -336,17 +428,33 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
                         landed = True
                 if not landed:
                     nw.join(node, node_at(j, p.global_x, p.global_y))
-            for v, vn in zip(vias, via_nodes):
+            for m, (v, vn) in enumerate(zip(vias, via_nodes)):
                 if layer in vn and point_to_pad_distance(v.x, v.y, p) <= \
                         v.size / 2.0 + JOIN_TOL_MM:
                     nw.join(node, vn[layer])
-            for q, qn in zip(pads[k + 1:], pad_nodes[k + 1:]):
+                    abutting.join(k, len(pads) + m)
+            for m, (q, qn) in enumerate(zip(pads[k + 1:], pad_nodes[k + 1:]), k + 1):
                 if layer not in qn or math.hypot(q.global_x - p.global_x,
                                                  q.global_y - p.global_y) > \
                         reach_p + math.hypot(q.size_x, q.size_y) / 2.0 + JOIN_TOL_MM:
                     continue
                 if pad_copper_gap(p, q) <= JOIN_TOL_MM:
                     nw.join(node, qn[layer])
+                    abutting.join(k, m)
+
+    # a track end whose copper reaches two pads that do not touch joins them
+    # with no resistance: the copper between them is there but not solved
+    collapsed = []
+    for ref, amps in sorted(loads.items()):
+        for source in sources:
+            a, b = by_ref[source][0], by_ref[ref][0]
+            if (amps > 0 and pad_nodes[a] and pad_nodes[b]
+                    and nw.find(next(iter(pad_nodes[a].values())))
+                    == nw.find(next(iter(pad_nodes[b].values())))
+                    and abutting.find(a) != abutting.find(b)):
+                collapsed.append(f"{source} to {ref}: a track end reaches both pads, so "
+                                 f"the copper between them is not solved")
+    result['not_modelled'].extend(collapsed)
 
     # resistors
     for i, s in enumerate(segs):
@@ -358,8 +466,9 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
             if (t1 - t0) * length <= JOIN_TOL_MM:
                 nw.join(n0, n1)
                 continue
+            piece = s.pieces[bisect_right(s.joints, (t0 + t1) / 2.0)]
             nw.resistor(n0, n1, ohm_per_mm * length * (t1 - t0), kind='segment',
-                        index=i, part_mm=length * (t1 - t0))
+                        index=piece, part_mm=length * (t1 - t0))
     for k, (v, nodes) in enumerate(zip(vias, via_nodes)):
         on = [layer for layer in copper if layer in nodes]
         area_mm2 = via_barrel_area_mm2(v.drill, via_plating_mm)
@@ -374,6 +483,7 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
 
     # pours: each fill model coarsened to a mesh of sheet resistors
     meshed = 0
+    sheet_balance = []
     if zones:
         try:
             from plane_fill_model import get_fill_models
@@ -514,14 +624,17 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
                 for j, t in enumerate(segs):
                     if t.layer != layer:
                         continue
-                    for (ex, ey), end in seg_ends(j):
+                    for (ex, ey), end in (*seg_ends(j), *joints[j]):
                         touch = fill_contact(ex, ey, t.width / 2.0, first=False)
                         if not touch:
                             continue
                         cs = [c for c, _x, _y in cells_within(ex, ey, t.width / 2.0)]
                         for c in cs or contact_cells(touch):
                             nw.join(end, c)
+                sheet_balance.append({})
                 result['pours'].append({'layer': layer, 'cells': count,
+                                        'sheet_index': meshed,
+                                        'mesh_origin_mm': [float(m.x0), float(m.y0)],
                                         'mesh_mm': round(side, 4),
                                         'sheet_mohm_per_sq': round(sheet_ohms * 1e3, 4)})
                 meshed += 1
@@ -616,11 +729,28 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
             continue
         amps = abs(volts[a] - volts[b]) / e['ohms']
         if e['kind'] == 'pour':
+            # KCL on this sheet only. Interior contributions cancel. Counting
+            # absolute edge currents instead would multiply by the path length
+            # in cells. A node joined to a pad or via is a single terminal.
+            current = (volts[a] - volts[b]) / e['ohms']
+            balance = sheet_balance[e['index']]
+            balance[a] = balance.get(a, 0.) + current
+            balance[b] = balance.get(b, 0.) - current
             continue
         bucket = seg_amps if e['kind'] == 'segment' else via_amps
         bucket[e['index']] = max(bucket.get(e['index'], 0.0), amps)
+    # A sheet may be crossed more than once in series. This is the sum
+    # of terminal injections per solved sheet, not a local current limit,
+    # and is not additive across sheets. Disconnected islands carry no flow.
+    result['unrated_pour_sheets'] = []
+    for sheet, balance in zip(result['pours'], sheet_balance):
+        injected = sum(float(i) for i in balance.values() if i > 0)
+        sheet['terminal_inflow_a'] = round(injected, 9)
+        sheet['rating_a'] = None
+        if injected > max(1e-9, abs(total) * 1e-8):
+            result['unrated_pour_sheets'].append(sheet['sheet_index'])
     for i, amps in sorted(seg_amps.items()):
-        s = segs[i]
+        s = drawn[i]
         oz = stackup_copper_oz(pcb_data, s.layer)
         rating = calculate_max_current_ipc2152(s.width, oz, temp_rise_c,
                                                s.layer.startswith('In'))
@@ -650,8 +780,12 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
     unreached = [r['pad'] for r in result['loads'] if r.get('unreached')]
     result['incomplete'] = (
         [f"{len(unreached)} load(s) with no copper path to a source: "
-         + ', '.join(unreached)] if unreached else []) + list(result['errors'])
+         + ', '.join(unreached)] if unreached else []) + collapsed + list(result['errors'])
     result['complete'] = not result['incomplete']
+    result['rating_coverage'] = (
+        'incomplete solve' if not result['complete'] else
+        'unrated sheet current' if result['unrated_pour_sheets'] else
+        'tracks and vias only')
     return result
 
 

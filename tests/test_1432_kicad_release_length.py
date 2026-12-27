@@ -338,6 +338,20 @@ def verdict_flips():
                   got == want and f'measured as KiCad {rel} measures' in log, str(got))
 
 
+def _asked(cli, board, out):
+    """{net: the length in mm that kicad-cli's length_out_of_range names for it}, one run of its DRC over BOARD"""
+    subprocess.run([cli, 'pcb', 'drc', '--severity-all', '--format', 'json', '-o', out, board], capture_output=True, text=True)
+    want = {}
+    for v in json.load(open(evidence(out, 'kicad-cli drc json')))['violations']:
+        if v['type'] != 'length_out_of_range':
+            continue
+        m = re.search(r'actual ([\d.]+) mm', v['description'])
+        names = {re.findall(r'\[([^\]]*)\]', i['description'])[0] for i in v['items'] if re.findall(r'\[([^\]]*)\]', i['description'])}
+        if m and len(names) == 1:
+            want[names.pop()] = m.group(1)
+    return want
+
+
 def live():
     from kicad_oracle import find_kicad_cli, kicad_cli_version
     cli = find_kicad_cli(warn=False)
@@ -352,27 +366,19 @@ def live():
         with open(os.path.join(tmp, 'ro.kicad_dru'), 'w', encoding='utf-8') as fh:
             fh.write("(version 1)\n(rule \"all\"\n  (condition \"A.NetName == '*'\")\n"
                      "  (constraint length (max 0.001mm)))\n")
-        out = os.path.join(tmp, 'drc.json')
-        subprocess.run([cli, 'pcb', 'drc', '--severity-all', '--format', 'json',
-                        '-o', out, b], capture_output=True, text=True)
-        want = {}
-        for v in json.load(open(evidence(out, 'kicad-cli drc json')))['violations']:
-            if v['type'] != 'length_out_of_range':
-                continue
-            m = re.search(r'actual ([\d.]+) mm', v['description'])
-            names = {re.findall(r'\[([^\]]*)\]', i['description'])[0] for i in v['items']
-                     if re.findall(r'\[([^\]]*)\]', i['description'])}
-            if m and len(names) == 1:
-                want[names.pop()] = m.group(1)
         pcb, _ = quiet(parse_kicad_pcb, b)
         by = {n.name.replace('{slash}', '/'): i for i, n in pcb.nets.items()}
-        off = {}
-        for name, w in want.items():
-            nid = by.get(name)
-            got = (net_copper_length(pcb, nid) + net_pad_to_die_length(pcb, nid)
-                   if nid is not None else None)
-            if got is None or not same4(got, w):
-                off[name] = (w, got)
+        got = lambda name: None if by.get(name) is None else net_copper_length(pcb, by[name]) + net_pad_to_die_length(pcb, by[name])   # noqa: E731
+        # (KiCad's own answer is not the same in every run: one net of this board reads 12.4835 mm in five runs of six and 12.5210 in the
+        # sixth. Asked again where the two differ, a few times at most: ours has to be one of its answers)
+        want, off = {}, {}
+        for _ask in range(6):
+            for name, w in _asked(cli, b, os.path.join(tmp, 'drc.json')).items():
+                want.setdefault(name, set()).add(w)
+            mm = {name: got(name) for name in want}
+            off = {name: (sorted(ws), mm[name]) for name, ws in want.items() if mm[name] is None or not any(same4(mm[name], w) for w in ws)}
+            if not off:
+                break
         check(f'live kicad-cli {have}: all {len(want)} nets of routed_output equal, '
               f'measured as the installed release',
               len(want) > 150 and not off and net_queries.length_measure_release() == have,

@@ -4,7 +4,7 @@ recorded, and graded end to end.
 
 Two pairs joined by series caps are one signal, matched end to end by
 `--ac-couple-match`. Its pass reverted its meanders and left the chain
-0.1148 mm off a 0.01 mm tolerance, yet the run printed "matched end-to-end
+0.1200 mm off a 0.01 mm tolerance, yet the run printed "matched end-to-end
 by the AC-coupled pass" for both members, recorded no tolerance for the
 chain (and dropped the per-side ones), and check_drc and board_score then
 graded nothing -- on copper the run without the flag failed on.
@@ -13,7 +13,7 @@ Rows:
   1. over tolerance: no "matched end-to-end" line; the `ac_coupled_xnets`
      row is `unmatched` at `tolerance_mm` 0.01 with the shipped skew; the
      chain is in the board's records; check_drc prints the chain row at
-     0.1148 mm; board_score counts it in `blocking`;
+     0.1200 mm; board_score counts it in `blocking`;
   2. within tolerance (0.2 mm): `within-tolerance`, and check_drc grades the
      chain with none out of tolerance;
   3. control: without --ac-couple-match there is no `ac_coupled_xnets` key,
@@ -102,7 +102,7 @@ def main():
         check("no 'matched end-to-end' line", 'matched end-to-end' not in log)
         check("the row is unmatched at tolerance 0.01 with the shipped skew",
               row.get('status') == 'unmatched' and row.get('tolerance_mm') == 0.01
-              and abs((row.get('skew_mm') or 0) - 0.1148) < 1e-3, str(row))
+              and abs((row.get('skew_mm') or 0) - 0.1200) < 1e-3, str(row))
         check("the run names the chain NOT matched",
               re.search(r'AC-coupled chain NOT matched: DPA\+DPB \(', log) is not None)
         ch = rec.get('ac-chain:DPA+DPB') or {}
@@ -110,8 +110,8 @@ def main():
               ch.get('tolerance_mm') == 0.01 and ch.get('p_nets') == ['DPA_P', 'DPB_P']
               and ch.get('n_nets') == ['DPA_N', 'DPB_N'], str(rec))
         out = graded(tool('check_drc.py'), b)
-        check("check_drc prints the chain row at 0.1148 mm",
-              re.search(r'DPA_N \+ DPB_N: 0\.1148mm shorter than DPA_P \+ DPB_P end '
+        check("check_drc prints the chain row at 0.1200 mm",
+              re.search(r'DPA_N \+ DPB_N: 0\.1200mm shorter than DPA_P \+ DPB_P end '
                         r'to end', out) is not None
               and 'AC-coupled chains (recorded by route_diff, #1799): 1 graded end '
                   'to end, 1 out of tolerance' in out, out[-600:])
@@ -138,7 +138,7 @@ def main():
               sorted(rec3) == ['DPA_P', 'DPB_P'], str(rec3))
         out = graded(tool('check_drc.py'), b3)
         check("check_drc prints the two per-pair rows",
-              len(re.findall(r'DP[AB]_N: 0\.0574mm shorter than DP[AB]_P', out)) == 2
+              len(re.findall(r'DP[AB]_N: 0\.0600mm shorter than DP[AB]_P', out)) == 2
               and 'AC-coupled chains' not in out, out[-400:])
 
         print("4. the #1759 snapshot")
@@ -174,7 +174,7 @@ def main():
               and chains[0].get('nets') == 'DPA+DPB'
               and chains[0].get('status') == 'unmatched'
               and chains[0].get('tolerance_mm') == 0.01
-              and abs((chains[0].get('skew_mm') or 0) - 0.1148) < 1e-3,
+              and abs((chains[0].get('skew_mm') or 0) - 0.1200) < 1e-3,
               f"ac_coupled_xnets: {chains}")
         try:
             from length_matching import ac_chains_not_matched
@@ -184,7 +184,7 @@ def main():
         if ac_chains_not_matched is not None:
             named = ac_chains_not_matched(chains)
             check("the chain is named with its reason and shipped skew",
-                  named == ['DPA+DPB (meanders-would-worsen, skew=0.115mm)'],
+                  named == ['DPA+DPB (meanders-would-worsen, skew=0.120mm)'],
                   str(named))
             check("...in the words of the engine's console line",
                   ', '.join(named) == said.group(1).strip(), said.group(1))

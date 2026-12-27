@@ -4,7 +4,7 @@ short_joins, plan_routes `joins`).
 
   python3 tests/test_plan_short_joins.py
 
-A net the plan does not route -- a width of its own, a rail -- is joined by the router's search after every route of
+A net the plan does not route -- a clearance of its own, a rule's -- is joined by the router's search after every route of
 the plan is laid. Two of its pads a short way apart on one layer were joined there along the line between them, and a
 route of the plan laid across that line fenced one off the other: the router found no other way, and the net shipped
 open. The plan prices such a join's straight way as a lane's copper is priced, so its routes go round it where they

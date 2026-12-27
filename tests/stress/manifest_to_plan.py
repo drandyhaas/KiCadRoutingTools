@@ -36,7 +36,17 @@ TOOL_ACTIONS = {
     'qfn_lattice.py': 'fanout',
     # the bus step (awx/route_bus.py): the GUI's Bus tab runs it as a child
     'route_bus.py': 'bus',
+    # the chain's last steps (--finish): the GUI's Autorouter tab runs them as
+    # a child. Without --finish the tool is refused (AUTOROUTE_REFUSED).
+    'autoroute.py': 'finish',
 }
+
+AUTOROUTE_REFUSED = (
+    'builds its OWN chain of grid-alignment, plane, fanout, decap, '
+    'diff-pair and route '
+    'steps from the board and runs it; the plan format has no step that '
+    're-derives a chain. Run it on the CLI and start the plan from its '
+    'output (the steps it ran are in <output>.autoroute/plan.json)')
 
 # Board-mutating tools with NO plan representation (#431). They are RECORDED in
 # the manifest (#132) so the file-dependency chain stays intact -- a
@@ -57,6 +67,9 @@ REFUSED_TOOLS = {
         'places the board by its groups and one annealed objective; the plan '
         'format has no placement step. Run it BEFORE the plan and start the '
         'plan from the placed board'),
+    'trial_pair_series.py': (
+        'compares placements on scratch boards. Run it before the plan '
+        'and start the plan from the selected placement'),
     'judge_seeds.py': (
         "fast-routes and scores place_simple's judged seeds (the placement "
         "skill's judging step); the plan format has no placement step. Run "
@@ -137,12 +150,6 @@ REFUSED_TOOLS = {
         'that it verified, and the chain continues from that board; the plan '
         'format has no hand-join step. Run it on the CLI and start the plan '
         'from its output'),
-    'autoroute.py': (
-        'builds its OWN chain of grid-alignment, plane, fanout, decap, '
-        'diff-pair and route '
-        'steps from the board and runs it; the plan format has no step that '
-        're-derives a chain. Run it on the CLI and start the plan from its '
-        'output (the steps it ran are in <output>.autoroute/plan.json)'),
     # Every board-writing KRT_TOOL (krt_registry `kind` actor or conditional)
     # is mapped, refused here, or in NOOP_TOOLS below: the parity gate reads
     # the registry and fails on one that is none of the three (#937).
@@ -154,6 +161,9 @@ REFUSED_TOOLS = {
         'seeds the board once per seed and ranks them; the plan format has no '
         'placement step, and adopting a seed is a decision. Run it on the CLI '
         'and start the plan from the adopted board'),
+    'trial_power_crossing.py': (
+        'compares signal routes on copies using a load model. Review the '
+        'report and use the selected route before replaying later steps'),
     'converge.py': (
         'the placement convergence driver (ledger, ranked poses, stepping '
         'back); its moves are decisions and the plan format has no placement '
@@ -175,6 +185,31 @@ REFUSED_TOOLS = {
         'ball arrays, and the chain\'s board is shifted back after its last '
         'step (autoroute\'s frame step); the plan format has no step that moves '
         'the board and moves it back. Run it on the CLI'),
+    'supply_blocks.py': (
+        'takes the tracks of supplies off the finished board and pours them on '
+        'inner layers, one of autoroute\'s last steps; the plan\'s `finish` step '
+        '(autoroute.py --finish) runs it and the route step it needs. By itself: '
+        'run it on the CLI over the board the plan leaves, '
+        'then route.py on the nets it names'),
+    'switch_patches.py': (
+        'lays a patch on each switch node of the finished board, one of '
+        'autoroute\'s last steps; the plan\'s `finish` step (autoroute.py --finish) '
+        'runs it. By itself: run it on the CLI over the board the plan leaves'),
+    'pull_straight.py': (
+        'takes the stairs out of the signal tracks of the finished board '
+        '(autoroute\'s step before the power tracks are drawn wide); the plan\'s '
+        '`finish` step (autoroute.py --finish) runs it. By itself: run it on the '
+        'CLI over the board the plan leaves, with --given the board the plan started from'),
+    'match_lengths.py': (
+        'draws the nets of a length group equally long on the finished board '
+        '(autoroute\'s step after the tracks are straightened); the plan\'s '
+        '`finish` step (autoroute.py --finish) runs it. By itself: run it on the '
+        'CLI over the board the plan leaves, with --given the board the plan started from'),
+    'pour_last.py': (
+        'pours ground on the layers of the finished board that have none '
+        '(autoroute\'s last step); the plan\'s `finish` step (autoroute.py '
+        '--finish) runs it. By itself: run it on the CLI over the board the plan '
+        'leaves'),
     # The awx bus router's stages and benches. route_bus.py, the one that sits
     # in a board's chain (the bus step), converts to a `bus` step; these build
     # or replay research benches, or are a stage of it.
@@ -186,22 +221,6 @@ REFUSED_TOOLS = {
         'packs the lanes an awx bus round laid, each pulled taut against its '
         'neighbour, a stage of route_bus (its --pack); the plan\'s bus step is '
         'route_bus.py, not this. Run it on the CLI'),
-    'joint_escape.py': (
-        'plans and lays one awx escape for every signal ball of an array; the '
-        'plan\'s fanout step is bga_fanout / qfn_fanout, not this. Run it on '
-        'the CLI and start the plan from its output'),
-    'baseline_freerouting.py': (
-        'routes an awx rung with Freerouting, another router; no plan step '
-        'runs it. Run it on the CLI'),
-    'make_bench.py': (
-        'builds an awx bench article from a board, not a step of the board\'s '
-        'own chain. Run it on the CLI'),
-    'human_ends_bench.py': (
-        'builds an awx bench whose ends are the human\'s, not a step of the '
-        'board\'s own chain. Run it on the CLI'),
-    'baseline_bench.py': (
-        'routes an awx bench with two other routers and the designer\'s, for '
-        'comparison, not a step of the board\'s own chain. Run it on the CLI'),
     'synth_bus.py': (
         'generates awx bus articles with known answers (#622), not a step of '
         'a board\'s chain. Run it on the CLI'),
@@ -211,23 +230,14 @@ REFUSED_TOOLS = {
     'synth_layers.py': (
         'generates awx many-layer whole-route cases (#622), not a step of a '
         'board\'s chain. Run it on the CLI'),
-    'whole_route.py': (
-        'runs the awx whole route on a bench rung end to end; the plan\'s bus '
-        'step is route_bus.py, not this. Run it on the CLI'),
-    'whole_ladder.py': (
-        'runs the awx whole route over a ladder of benches; a research driver, '
-        'not a board-chain step. Run it on the CLI'),
     'resolve_round.py': (
         'replays one awx round\'s first solve on that round\'s own files; a '
         'research driver, not a board-chain step. Run it on the CLI'),
-    'whole_compare.py': (
-        'renders an awx rung\'s routed board beside the human\'s; a research '
-        'tool, not a board-chain step. Run it on the CLI'),
-    'fanout_logdiff.py': (
-        'compares two awx fanout logs; a research tool, not a board-chain '
-        'step. Run it on the CLI'),
+    'bus_ends.py': (
+        'hands a group\'s ends to an awx bus\'s own route, a stage of route_bus; '
+        'the plan\'s bus step is route_bus.py, not this. Run it on the CLI'),
     'group_ends.py': (
-        'chooses the ends of every awx bus off one array in one model, a '
+        'finds the ends of every awx bus off one array in one search, a '
         'stage of route_bus; the plan\'s bus step is route_bus.py, not this. '
         'Run it on the CLI'),
     'whole_joint.py': (
@@ -243,10 +253,6 @@ REFUSED_TOOLS = {
         'development grades it (autoroute\'s chain from its bus step on); the '
         'plan\'s steps after the bus step are its own steps, not this. Run it '
         'on the CLI'),
-    'whole_passages.py': (
-        'reads the passages a bus\'s lanes take through an awx bench and '
-        'checks a plan against them; a research tool, not a board-chain step. '
-        'Run it on the CLI'),
     'frame_render.py': (
         'draws an awx bus round with its whole-route frame; a research tool, '
         'not a board-chain step. Run it on the CLI'),
@@ -278,6 +284,9 @@ NOOP_TOOLS = {
         'writes a FILLED copy of the board for delivery (#910); KiCad fills '
         'the live board itself (every GUI step refills its zones), as for '
         'route.py\'s --write-fill'),
+    'check_reachability.py': (
+        'measures escape capacity and tests optional moves on temporary '
+        'copies. The input placement stays unchanged'),
     'plane_score.py': (
         'scores plane fragility on a scratch copy; nothing the chain reads is '
         'written'),
@@ -333,6 +342,7 @@ FLAG_PARAMS = {
     '--min-thickness': 'min_thickness',
     '--plane-max-iterations': 'plane_max_iterations',
     '--voronoi-seed-interval': 'voronoi_seed_interval',
+    '--thermal-pad-min': 'thermal_pad_min',
     '--exit-margin': 'exit_margin',
     '--extension': 'extension',
     # #860 follow-up: bga_fanout/qfn_fanout's escape selector. It was in
@@ -432,6 +442,9 @@ LIST_FLAGS = {
     # executor space-joins the list into the Advanced tab's one-line
     # `keep_away` text control, whose parser splits on whitespace again.
     '--keep-away': 'keep_away',
+    # route.py --net-priority (GLOB:N specs): space-joined into the Advanced
+    # tab's `net_priority` text control, which the engine splits again.
+    '--net-priority': 'net_priority',
     '--nets': None,  # handled per action
     '--pairs': None,
     '--plane-layers': None,
@@ -497,6 +510,12 @@ BOOL_FLAGS = {
     # disclosure-only end-of-run passes to the chain's last route step. The
     # Route tab's checkbox has the engine param's name.
     '--defer-audits': 'defer_audits',
+    # route.py --rails-only: the chain's finishing step. The Route tab's
+    # checkbox has the engine param's name.
+    '--rails-only': 'rails_only',
+    # route.py --class-track-widths: non-Default classes at their own width
+    # with an explicit --track-width. The Route tab's box has the param's name.
+    '--class-track-widths': 'class_track_widths',
     # #860 follow-up: qfn_fanout's under-pad via-in-pad opt-in. #846 made
     # this flag consequential (a via that OVERLAPS its pad is now
     # classified and clamped as one), and it reached the GUI through
@@ -504,17 +523,10 @@ BOOL_FLAGS = {
     # step WITHOUT it. The param name matches the QFNOptionsPanel
     # checkbox, so the executor's generic loop places it once it arrives.
     '--allow-via-in-pad': 'allow_via_in_pad',
-    # route.py's bus mode. Its GUI home is the Advanced-options checkbox
-    # `bus_enabled`, but the unknown-flag fallthrough spelled it `bus`, which
-    # matches no control and no alias: ai_plan logged "no control for bus,
-    # ignored" and a replayed step routed with bus mode OFF, while the
-    # --bus-detection-radius / --bus-min-nets / --ordering bus it travels
-    # with all landed. Same class as --fab-overrides above: the fallthrough
-    # name is not the control name, so emit the control's own name.
-    '--bus': 'bus_enabled',
-    # Same shape, found by the route.py flag enumeration in
+    # Found by the route.py flag enumeration in
     # tests/gui_parity/test_manifest_plan_parity.py: each flag's GUI control
-    # exists, is reset per step, and has a different name.
+    # exists, is reset per step, and has a different name -- the
+    # unknown-flag fallthrough spells the flag's, which no control has.
     '--can-swap-to-top-layer': 'can_swap_to_top',
     '--skip-routing': 'skip_routing_check',
     # #856: opt-in severity relaxation (ai_plan aliases it onto its checkbox).
@@ -551,6 +563,8 @@ INVERTED_BOOL_FLAGS = {
     '--no-fix-drc-settings': 'fix_drc_check',
     # route.py's mask-artwork keep-outs, on by default (a checkbox).
     '--no-mask-keepouts': 'mask_keepouts',
+    # autoroute.py --finish without its lengths step (a checkbox of its tab).
+    '--no-match-lengths': 'match_lengths',
 }
 # Repeatable nargs='+' flags (argparse action='append'): each OCCURRENCE is one
 # group, so the plan param is a list of lists. route.py's --length-match-group
@@ -638,9 +652,7 @@ TOOL_FLAG_PARAMS = {
     'bga_fanout.py': {'--diff-pair-gap': 'bga_diff_pair_gap'},
     # route_bus.py's own options: the Bus tab's controls of these names (its
     # sizes are the global rows, the shared panel's).
-    'route_bus.py': {'--rounds': 'rounds', '--feedback-rounds': 'feedback_rounds',
-                     '--k': 'k', '--fanout-track-width': 'fanout_track_width',
-                     '--round-edits': 'round_edits'},
+    'route_bus.py': {'--k': 'k', '--fanout-track-width': 'fanout_track_width'},
     # qfn_lattice.py's --escalation is the lattice's OWN (off by default), the
     # QFN panel's lattice_escalation choice -- never the routing tabs' shared
     # Escalation, which the global row targets. Its sizes are the global rows,
@@ -650,8 +662,7 @@ TOOL_FLAG_PARAMS = {
 
 # Per-tool REPEATED flags (argparse action='append', one value each) that land
 # as a TOP-LEVEL step key, a list in the order given. route_bus.py's --bus
-# SRC:DEST names a bus, in routing order -- the step's `buses` (route.py's
-# --bus is a switch, BOOL_FLAGS' bus_enabled).
+# SRC:DEST names a bus, in routing order -- the step's `buses`.
 TOOL_APPEND_FLAGS = {
     'route_bus.py': {'--bus': 'buses'},
     # qfn_lattice.py's --component, repeated: the first is the step's
@@ -659,16 +670,32 @@ TOOL_APPEND_FLAGS = {
     'qfn_lattice.py': {'--component': '_lattice_components'},
 }
 
+# Per-tool flags the tool takes and does nothing with, so that a recorded
+# command replays: route_bus.py's rounds (a group runs one), the bus mode the
+# routing CLIs had (py_router/retired_flags.py).
+TOOL_IGNORE_FLAGS = {
+    'route_bus.py': {'--rounds', '--feedback-rounds', '--round-edits'},
+    'route.py': {'--bus', '--bus-detection-radius', '--bus-min-nets'},
+    'route_diff.py': {'--bus', '--bus-detection-radius', '--bus-min-nets'},
+    # what the step is, and the board the chain started from (the plan's own)
+    'autoroute.py': {'--finish', '--given'},
+}
+# ...and a value a flag of theirs had: the tool runs its default for it, the
+# step names none.
+RETIRED_VALUES = {('--ordering', 'bus')}
+
 # Per-tool flags whose presence makes the command no plan step, with why.
 TOOL_REFUSED_FLAGS = {
+    'route_diff.py': {
+        '--preserve-passing': 'selects between two saved projects after DRC, CLI files only',
+    },
     'route_bus.py': {
         '--find': ('prints the buses the step would route and stops; it routes '
                    'nothing, and converting it would ROUTE them'),
-        '--src': ('routes one bus BY ITSELF, with ends of its own outside its '
-                  'group (a group\'s bus\'s own process, or a debugging aid); '
-                  'a chain\'s bus step names its buses with --bus'),
-        '--dest': ('goes with --src: one bus by itself (a debugging aid); a '
-                   'chain\'s bus step names its buses with --bus'),
+        '--src': ('names one bus by its two parts; a chain\'s bus step names '
+                  'its buses with --bus SRC:DEST'),
+        '--dest': ('goes with --src: one bus by its two parts; a chain\'s bus '
+                   'step names its buses with --bus SRC:DEST'),
     },
     # The QFN panel's lattice option has no control for these (its partners,
     # escalation and cap room are the ones it shows): a step without them
@@ -723,7 +750,7 @@ def _num(v):
 # absolute against the command's recorded cwd -- what #1067 does for a cap
 # step's --intent. (--fab-overrides was carried raw: a relative override file
 # then went unread, and the replay ran at the bare tier with escalation on.)
-PATH_PARAMS = {'net_clearances_path', 'fab_overrides_path', 'round_edits'}
+PATH_PARAMS = {'net_clearances_path', 'fab_overrides_path'}
 
 
 def _long_form(argv):
@@ -754,6 +781,8 @@ def parse_command(argv, cwd=None):
     if tool is None:
         return None
     argv = _long_form(argv)
+    if tool == 'autoroute.py' and '--finish' not in argv:
+        return {'_refused': f"{tool}: {AUTOROUTE_REFUSED}"}
     # A `--help` invocation (the agent inspecting a tool during the run) is not a
     # routing step -- skip it so the plan doesn't carry no-op `help: true` steps.
     if '--help' in argv or '-h' in argv:
@@ -812,7 +841,7 @@ def parse_command(argv, cwd=None):
                 step['params'][tool_lists[a]] = vals
             else:
                 step['params'][tool_optional_lists[a]] = vals or True
-        elif a in IGNORE_FLAGS:
+        elif a in IGNORE_FLAGS or a in TOOL_IGNORE_FLAGS.get(tool, ()):
             i += 1
             while i < len(argv) and not argv[i].startswith('--'):
                 if argv[i].endswith('.kicad_pcb'):
@@ -835,6 +864,8 @@ def parse_command(argv, cwd=None):
                 i += 1
             if vals:
                 step['params'].setdefault(GROUP_LIST_FLAGS[a], []).append(vals)
+        elif (a, argv[i + 1] if i + 1 < len(argv) else None) in RETIRED_VALUES:
+            i += 2
         elif a in tool_params or a in FLAG_PARAMS:
             key = tool_params.get(a) or FLAG_PARAMS[a]
             val = _num(argv[i + 1])
@@ -986,7 +1017,7 @@ def parse_command(argv, cwd=None):
     for k in ('--power-nets', '--power-nets-widths', '--layer-costs',
               '--layers', '--via-span', '--polarity-swap-nets', '--coplanar-nets',
               '--rip-existing-nets', '--plane-net-layers', '--keep-away',
-              '--diff-pair-intra-lane'):
+              '--net-priority', '--diff-pair-intra-lane'):
         if k in lists:
             step['params'][LIST_FLAGS[k]] = lists[k]
     return step

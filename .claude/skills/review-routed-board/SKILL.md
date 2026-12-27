@@ -18,6 +18,11 @@ python3 -X utf8 py_tools/check_orphan_stubs.py board.kicad_pcb 2>&1 | tee /tmp/r
 python3 -X utf8 py_router/check_weird.py board.kicad_pcb 2>&1 | tee /tmp/review_weird.txt
 ```
 
+With the board the routing started from at hand, ask for tracks at an odd angle too:
+`python3 -X utf8 py_tools/check_orthonormal.py board.kicad_pcb --baseline <that board>`.
+The router lays every track at 0, 45 or 90 degrees; one it lists was joined, not routed,
+and no DRC names it.
+
 `check_weird.py` is here because the other three cannot see its classes.
 `check_orphan_stubs` iterates SEGMENT endpoints and treats a via as an anchor,
 so it structurally cannot report a bad via; `check_weird` owns `dangling-via`
@@ -309,6 +314,24 @@ How to read it:
   off-target" lengths are the real result: that copper was routed at a width
   assuming a ground that is not there. Some off-target length near via antipads
   and pads is normal; a net that is mostly off-target is a genuine defect.
+  Locate the longest failed interval in the text report. For all intervals
+  see `nets[].gap_runs` in the JSON report. Coordinates are sampled in mm
+  along each track segment. Read the net's `declared_gap_mm` and the report's
+  `gap_source` and `sample_step_mm` before reviewing the fill. The measured
+  gap range is null for missing ground.
+- **A declared impedance is read stretch by stretch.** The net's row in the
+  text report is the length-weighted mean. `--verbose` adds the stretches
+  that are not in range or have no reading, longest first, from
+  `--min-run-mm` (default 1 mm) up. All of them are in `nets[].ohms_runs` in
+  the JSON report: `layer`, `width_mm`, `gap_mm`, `start_mm`, `end_mm`,
+  `length_mm`, `ohms` and `status` (`in range`, `low`, `high`, or why a
+  stretch is unread: `no facing mate`, `ambiguous`, `overlap`,
+  `unequal widths`, `no model`). `ohms_unmeasured_mm` totals the unread rows
+  and `ohms_outside_mm` the `low` and `high` ones. A pair is read where its
+  partner faces the leg within 4 degrees of parallel. A row is one piece of
+  facing copper, so an arc gives a row for every pair of facing chords, and
+  rows shorter than `--min-run-mm` (an arc's, usually) are not in the verbose
+  list: read the two totals.
 
 ## Step 4: Differential Pair Review
 
@@ -404,14 +427,14 @@ Then present a compact report — one pass/fail line per category, details only 
 ```
 ## Board Review: board.kicad_pcb
 
-BLOCKING=0  (unrouted=0 broken=0 drc=0 undersized=0 floorplan=0 assembly=0 impedance=0 length=0 net_widths=0 diff_pairs=0)  vias=214 copper_mm=1893.4
+BLOCKING=2  (unrouted=0 broken=2 drc=0 undersized=0 floorplan=0 assembly=0 net_widths=0 diff_pairs=0)  vias=214 copper_mm=1893.4  joins_needed=2
 UNGRADED (not scored, not passed): impedance, length
 
 | Check | Result |
 |-------|--------|
 | DRC (check_drc.py)        | PASS (0 violations) |
 | Zone DRC (kicad-cli)      | NOT RUN - board has 2 zones, recommend running |
-| check_complete (aspirational rules) | DONE; --authored-from UNSOUND, reported: track 0.2 -> 0.127 on 389 tracks |
+| check_complete (aspirational rules) | INCOMPLETE - 2 nets open; --authored-from, reported: track 0.2 -> 0.127 on 389 tracks |
 | KiCad cross-check (reported) | connwidth=1@<0.18mm thermal=0 dangling=0, 0 KICAD-ONLY |
 | Copper loops (reported)   | 0 nets |
 | Connectivity              | FAIL - 2 nets with disconnected pads |

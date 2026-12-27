@@ -253,9 +253,12 @@ Examples:
     from fab_notes import via_snapshot as _via_snapshot962
     _input_vias962 = _via_snapshot962(pcb_data.vias, pcb_data)
 
+    from progress_stages import line_callback
     result = repair_fanout_clearance(
         pcb_data,
         pcb_file=args.input_file,
+        # (KRT_PROGRESS lines for a front-end running this as a child)
+        progress_callback=line_callback(),
         # Both unresolved: None means "the flag was omitted" and the engine
         # resolves the base from the board, the same contract
         # board_edge_clearance has had since #733.

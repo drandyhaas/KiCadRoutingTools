@@ -50,6 +50,7 @@ from schematic_updater import apply_swaps_to_schematics
 
 # Import from refactored modules
 from routing_config import GridRouteConfig, GridCoord, DiffPairNet
+import retired_flags
 import routing_defaults as defaults
 from keep_away import keep_away_entries   # #1146
 from routing_utils import pos_key
@@ -100,6 +101,7 @@ from diff_pair_loop import route_diff_pairs
 from reroute_loop import run_reroute_loop
 from length_matching import run_intra_pair_matching
 from net_ordering import order_nets_mps, order_nets_inside_out, separate_nets_by_type
+from progress_stages import a_run, upto
 from routing_common import (
     setup_bga_exclusion_zones, resolve_net_ids, filter_already_routed,
     run_length_matching, sync_pcb_data_segments, get_common_config_kwargs,
@@ -643,6 +645,13 @@ def _pair_patterns(pcb_data, net_names):
     return literal_net_patterns(list(net_names), board_net_names(pcb_data))
 
 
+def _retry_members(pcb_data, net_names):
+    """Match the router's selection when a pattern named only one leg or the base."""
+    pairs = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
+    return set(net_names) | {name for p in pairs.values() for name in (p.p_net_name, p.n_net_name)}
+
+
+@a_run
 def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[str],
                 layers: List[str] = None,
                 # #1676: no explicit via was asked for (the CLI's omitted
@@ -678,9 +687,6 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 heuristic_weight: float = defaults.HEURISTIC_WEIGHT,
                 turn_cost: int = defaults.TURN_COST,
                 direction_preference_cost: int = defaults.DIRECTION_PREFERENCE_COST,
-                bus_enabled: bool = False,
-                bus_detection_radius: float = defaults.BUS_DETECTION_RADIUS,
-                bus_min_nets: int = defaults.BUS_MIN_NETS,
                 keepout_enabled: bool = False,
                 keepout_layer: str = defaults.KEEPOUT_LAYER,
                 proximity_heuristic_factor: float = defaults.PROXIMITY_HEURISTIC_FACTOR,
@@ -1176,6 +1182,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # #1843: {P net id: the tightened rule area value a pair that has to
     # pass the area is built at} (`area_clearance.pair_gap_plan`)
     _area_gap_raise = {}
+    # ...and {P net id: the track_width minimum of such an area}
+    _area_width_raise = {}
 
     def _pair_build_gap(_pair, _pn, call_gap, run_clr, announce=True,
                         floor_only=False):
@@ -1458,9 +1466,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # engine bakes one width per layer per call (#156), so the widths apply
     # only when every member resolves the same width on each layer; when they
     # do not, the run says which layers disagree.
+    # An explicit --track-width is the PNS 'custom size', as on the route
+    # step (#2014): drawn where a layer's rule window allows it, clamped into
+    # the window where the rules binding the members exclude it.
     # Members come from pair detection, which expands the patterns the
     # caller passed; resolve_net_ids above matches exact names only.
-    if impedance is None and not layer_widths and net_names and diff_pair_width_from_class:
+    _rules_file = os.path.splitext(input_file or getattr(pcb_data, 'source_path', '')
+                                   or '')[0] + '.kicad_dru'
+    if impedance is None and not layer_widths and net_names and (
+            diff_pair_width_from_class or os.path.isfile(_rules_file)):
         try:
             from design_rules import DesignRules as _DR
             from list_nets import fab_floors as _ff
@@ -1471,11 +1485,14 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             _scoped = False     # a layer-scoped rule sizes some member somewhere
             for _pn, _pr in find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names)).items():
                 for nid in (_pr.p_net_id, _pr.n_net_id):
-                    _base = _dr.draw_size('track_width', nid, default=track_width,
-                                          diff_pair=_pn)
-                    for l in layers:
-                        _w = _dr.draw_size('track_width', nid, l, default=track_width,
+                    _base = (_dr.draw_size('track_width', nid, default=track_width,
                                            diff_pair=_pn)
+                             if diff_pair_width_from_class else track_width)
+                    for l in layers:
+                        _w = (_dr.draw_size('track_width', nid, l, default=track_width,
+                                            diff_pair=_pn)
+                              if diff_pair_width_from_class else
+                              _dr.clamp_track_width(nid, l, track_width, diff_pair=_pn))
                         _by_layer[l].add(round(_w, 6))
                         _scoped = _scoped or abs(_w - _base) > 1e-9
             _split = {l: sorted(v) for l, v in _by_layer.items() if len(v) > 1}
@@ -1485,10 +1502,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                       + ", ".join(f"{l} ({'/'.join(f'{w:g}' for w in ws)}mm)"
                                   for l, ws in _split.items())
                       + " and the diff engine draws one width per layer per call "
-                        "(#156), so they route at their net-class width. Route each "
-                        "group of pairs in its own call to apply the rules.")
+                        "(#156), so they route at their "
+                      + ("net-class width" if diff_pair_width_from_class else "--track-width")
+                      + ". Route each group of pairs in its own call to apply the rules.")
             elif _scoped:
                 layer_widths = {l: next(iter(v)) for l, v in _by_layer.items()}
+                if not diff_pair_width_from_class:
+                    # and the legs off the coupled run, drawn at the call's
+                    # width: never narrower than every layer's window allows
+                    track_width = max(track_width, min(layer_widths.values()))
                 print("  Design-rule layer widths: " + ", ".join(
                     f"{l}={w:g}mm" for l, w in layer_widths.items()))
         except Exception as _dre:                          # noqa: BLE001
@@ -1529,8 +1551,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         layers=layers, max_iterations=max_iterations,
         max_probe_iterations=max_probe_iterations, heuristic_weight=heuristic_weight,
         turn_cost=turn_cost, direction_preference_cost=direction_preference_cost,
-        bus_enabled=bus_enabled, bus_detection_radius=bus_detection_radius,
-        bus_min_nets=bus_min_nets, proximity_heuristic_factor=proximity_heuristic_factor,
+        proximity_heuristic_factor=proximity_heuristic_factor,
         keepout_enabled=keepout_enabled, keepout_layer=keepout_layer,
         bga_exclusion_zones=bga_exclusion_zones,
         stub_proximity_radius=stub_proximity_radius, stub_proximity_cost=stub_proximity_cost,
@@ -1951,11 +1972,19 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # pads' span, at the area's value. Inert without such an area.
     from area_clearance import pair_gap_plan, keepouts_for
     _area_cfg1843 = getattr(config, 'area_clearance', None)
+    def _pair_plan_width(_p):
+        # the width the per-pair geometry below builds the pair at
+        _cw = (_pair_class_geometry(_p)[0]
+               if diff_pair_width_from_class and impedance is None else None)
+        return max(_cw if _cw is not None else config.track_width,
+                   _pair_geometry_inputs()['wfloor'] if _per_pair(_p) else 0.0)
+
     _area_plan = pair_gap_plan(
         _area_cfg1843, pcb_data, diff_pair_ids_to_route_set,
         lambda _p: (_pair_build_gap(_p, _p.p_net_name, config.diff_pair_gap,
                                     config.clearance, announce=False)
-                    if _per_pair(_p) else config.diff_pair_gap))
+                    if _per_pair(_p) else config.diff_pair_gap),
+        width_of=_pair_plan_width)
     if _area_plan:
         _extra_ko = keepouts_for(_area_cfg1843, pcb_data, _area_plan)
         if _extra_ko:
@@ -1963,15 +1992,27 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                        + _extra_ko)
         for _row in _area_plan:
             if _row['how'] == 'widened':
-                _area_gap_raise[_row['p_net_id']] = max(
-                    _row['value'], _area_gap_raise.get(_row['p_net_id'], 0.0))
+                if _row['value'] is not None:
+                    _area_gap_raise[_row['p_net_id']] = max(
+                        _row['value'], _area_gap_raise.get(_row['p_net_id'], 0.0))
+                if _row['width'] is not None:
+                    _area_width_raise[_row['p_net_id']] = max(
+                        _row['width'], _area_width_raise.get(_row['p_net_id'], 0.0))
                 _per_pair_geometry, _rung_only = True, False
-            print(f"  #1843: diff pair {_row['pair']}: gap {_row['gap']:g} mm is below "
-                  f"rule '{_row['rule']}' ({_row['value']:g} mm) in rule area "
-                  f"'{_row['area']}' -- "
-                  + ("kept out of the area, at its own gap" if _row['how'] == 'around'
+            _short1843 = [_t for _t in (
+                (f"gap {_row['gap']:g} mm is below its clearance ({_row['value']:g} mm)"
+                 if _row['value'] is not None else None),
+                (f"its track is narrower than the track_width minimum "
+                 f"({_row['width']:g} mm)" if _row['width'] is not None else None)) if _t]
+            _built1843 = [_t for _t in (
+                (f"gap {_row['value']:g} mm" if _row['value'] is not None else None),
+                (f"track width {_row['width']:g} mm" if _row['width'] is not None else None))
+                if _t]
+            print(f"  #1843: diff pair {_row['pair']}: rule '{_row['rule']}' in "
+                  f"{_row['where']}: {' and '.join(_short1843)} -- "
+                  + ("kept out of the area, at its own geometry" if _row['how'] == 'around'
                      else f"the area lies on its pads' span, so it is built at "
-                          f"{_row['value']:g} mm for the run (its impedance changes)"))
+                          f"{' and '.join(_built1843)} for the run (its impedance changes)"))
 
     # Upfront layer swap optimization: analyze all diff pairs and apply beneficial swaps
     # BEFORE MPS ordering, so ordering sees correct segment layers
@@ -1984,6 +2025,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # pad wall, while the inner layers right there were empty).
         from diff_pair_routing import centreline_extra_clearance as _cec1729p
         _swap_probe_clearance = _cec1729p(config)
+        upto(progress_callback, 0.12)
         if progress_callback:
             progress_callback(0, 0, "Building layer-swap probe obstacle map...")
         swap_probe_obstacles = build_base_obstacle_map(
@@ -2059,6 +2101,20 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         from intra_pair_lane import resolve as _resolve_lanes, settle as _settle_lanes
         config.intra_pair_lanes = _resolve_lanes(diff_pair_intra_lane,
                                                  diff_pair_ids_to_route, pcb_data)
+        for _xn in ac_xnets:
+            _ids = _xn.p_net_ids + _xn.n_net_ids
+            _lanes = config.intra_pair_lanes or {}
+            # A polarity swap relabels the very endpoints the user pinned.
+            # Auto lanes settle on the actual terminals after routing.
+            for _m in _xn.members:
+                if (_m.polarity_swap_allowed and _m.p_net_id in _lanes
+                        and _lanes[_m.p_net_id] != 'auto'):
+                    raise ValueError(f"--polarity-swap-nets overlaps the named AC lane "
+                                     f"on {_m.base_name}. Exclude it from polarity swaps.")
+            if any(i in _lanes for i in _ids) and not all(i in _lanes for i in _ids):
+                _missing = ', '.join(pcb_data.nets[i].name for i in _ids if i not in _lanes)
+                raise ValueError(f"--ac-couple-match needs lanes for the whole chain. "
+                                 f"Missing --diff-pair-intra-lane for {_missing}")
     except ValueError as _lane_err:
         if return_results:
             raise
@@ -2078,6 +2134,24 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
               f"this step does not intra-match ({', '.join(_lane_unmatched[:6])}"
               f"{' ...' if len(_lane_unmatched) > 6 else ''}); a lane takes "
               f"--diff-pair-intra-match")
+    # A binding rule on one half keeps the whole AC sum on total copper.
+    # This includes a skew group without within_diff_pairs. Read authored
+    # rules only, excluding tolerances from any previous route.
+    if ac_xnets and diff_pair_intra_lane:
+        from check_drc import skew_rule_groups
+        from kicad_dru import read_board_length_rules
+        _path = input_file or getattr(pcb_data, 'source_path', '')
+        _rules, _notes = read_board_length_rules(_path, kinds=('skew',)) if _path else ([], [])
+        _groups, _undecided = skew_rule_groups(_path, pcb_data, _rules)
+        _bound = {i for _rule, ids in _groups for i in ids}
+        for _xn in ac_xnets:
+            _ids = _xn.p_net_ids + _xn.n_net_ids
+            if _bound.intersection(_ids) or any(i in _lane_ignored for i in _ids):
+                for _id in _ids:
+                    if config.intra_pair_lanes:
+                        config.intra_pair_lanes.pop(_id, None)
+                print(f"AC-couple {'+'.join(_xn.base_names)}: a member has a skew rule, "
+                      "using total copper for the chain")
     if config.intra_pair_lanes:
         print(f"Intra-pair lane (#1869): {len(config.intra_pair_lanes) // 2} pair(s) "
               f"are matched, recorded and graded on the path between two pads "
@@ -2153,10 +2227,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if progress_callback:
         progress_callback(0, 0, "Building diff-pair obstacle map...")
     dp_base_start = time.time()
-    diff_pair_base_obstacles = build_base_obstacle_map(pcb_data, config, all_net_ids_to_route,
-                                                       diff_pair_extra_clearance,
-                                                       net_clearances=net_clearances,
-                                                       progress_callback=progress_callback)
+    # (The lift records on the board stay those of `base_obstacles`, here and
+    # for each centreline map below: a single net of this step -- a member that
+    # did not couple, a casualty -- is routed on that map, and the rows of one
+    # stamped wider would take other copper's cells off it.)
+    from routing_context import _run_lift_records_kept
+    with _run_lift_records_kept(pcb_data):
+        diff_pair_base_obstacles = build_base_obstacle_map(
+            pcb_data, config, all_net_ids_to_route, diff_pair_extra_clearance,
+            net_clearances=net_clearances, progress_callback=progress_callback)
     dp_base_elapsed = time.time() - dp_base_start
     print(f"Diff pair obstacle map built in {dp_base_elapsed:.2f}s")
     if debug_memory:
@@ -2200,6 +2279,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 # was omitted", the impedance guard lives here).
                 _w = _cw if diff_pair_width_from_class and impedance is None else None
                 _ew = max(_w if _w is not None else config.track_width, _wfloor)
+                # a rule area's track_width minimum the pair has to pass (#1843)
+                _ew = max(_ew, _area_width_raise.get(_pair.p_net_id, 0.0))
                 # the gap the --impedance solve above was synced to (#1630)
                 _eg = _pair_build_gap(_pair, _pn, config.diff_pair_gap, config.clearance)
                 geom = (round(_ew, 4), round(_eg, 4))
@@ -2217,10 +2298,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                         progress_callback(
                             0, 0, f"Building diff-pair obstacle map "
                                   f"(width {geom[0]} / gap {geom[1]})...")
-                    diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
-                        pcb_data, replace(config, track_width=geom[0], diff_pair_gap=geom[1]),
-                        all_net_ids_to_route, _ec, net_clearances=net_clearances,
-                        progress_callback=progress_callback)
+                    with _run_lift_records_kept(pcb_data):
+                        diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
+                            pcb_data, replace(config, track_width=geom[0], diff_pair_gap=geom[1]),
+                            all_net_ids_to_route, _ec, net_clearances=net_clearances,
+                            progress_callback=progress_callback)
             if len(set(pair_diff_geom.values())) > 1:
                 print(f"  #435: {len(diff_pair_base_obstacles_by_geom)} distinct diff-pair "
                       f"geometries across {len(pair_diff_geom)} pair(s).")
@@ -2286,9 +2368,10 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             """#1742: the base centreline map of a pair narrowed to fit, built
             as its geometry's map is -- stamped at the narrowed widths, with
             the same connector regions blocked."""
-            dp_map = build_base_obstacle_map(
-                pcb_data, narrow_config, all_net_ids_to_route,
-                _cec1729(narrow_config), net_clearances=net_clearances)
+            with _run_lift_records_kept(pcb_data):
+                dp_map = build_base_obstacle_map(
+                    pcb_data, narrow_config, all_net_ids_to_route,
+                    _cec1729(narrow_config), net_clearances=net_clearances)
             _block_connector_regions(only_geom=geom, dp_map=dp_map)
             return dp_map
 
@@ -2466,6 +2549,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     route_index = 0
 
     # Route differential pairs
+    upto(progress_callback, 0.82, 1)
     dp_successful, dp_failed, dp_time, dp_iterations, route_index = route_diff_pairs(
         state, diff_pair_ids_to_route
     )
@@ -2519,6 +2603,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         total_time += rb_t
         total_iterations += rb_i
 
+    upto(progress_callback, 0.87)
     # Run reroute loop for nets that were ripped during diff pair routing
     rq_successful, rq_failed, rq_time, rq_iterations, route_index = run_reroute_loop(
         state, route_index_start=route_index,
@@ -2560,6 +2645,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # move it back to the success column.
         successful += _recovered
         failed = max(0, failed - _recovered)
+
+    # ----- A pair that keeps another net from its only way ------------------
+    # ...is taken up again, and its two nets go to the fallback below: a net it
+    # shuts in ships open.
+    from diff_pair_loop import give_way
+    upto(progress_callback, 0.93)
+    if progress_callback:
+        progress_callback(0, 0, "Pairs without a coupled way, and the nets they shut in...")
+    successful -= give_way(state, diff_pair_ids_to_route)
 
     # ----- Single-ended member fallback (Class 2: BOTH members) -------------
     # Pairs with NO coupled result (deferred to "the single-ended follow-up",
@@ -2687,9 +2781,20 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         print("End-to-end AC-coupled diff-pair length matching (#196)")
         print("=" * 60)
         for _xn in ac_xnets:
+            from intra_pair_lane import lane_pins
+            _pins = {pcb_data.nets[i].name: lane_pins(config, pcb_data, i)
+                     for i in _xn.p_net_ids + _xn.n_net_ids}
+            if not all(_pins.values()):
+                if any(_pins.values()):
+                    print("  AC-couple: no auto lane for "
+                          + ', '.join(k for k, v in _pins.items() if not v)
+                          + ". Using total copper for the whole chain.")
+                _pins = None
             _acr = apply_ac_coupled_length_matching(
                 _xn, routed_results, config, pcb_data,
-                pair_diagnostics=state.pair_diagnostics)
+                pair_diagnostics=state.pair_diagnostics, pads=_pins,
+                original_segment_ids=original_segment_ids,
+                original_via_ids=original_via_ids | {id(v) for v in all_swap_vias})
             # #1799: the pass's own verdict; re-read off the shipped copper
             # below (regrade_ac_chains), as the per-pair records are.
             ac_coupled_summary.append({
@@ -2698,6 +2803,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 'tolerance_mm': _acr['tolerance_mm'],
                 'status': _acr['status'], 'reason': _acr['reason'],
                 'bridges': _xn.bridge_refs,
+                **({'pads': _pins} if _pins else {}),
                 'p_nets': [pcb_data.nets[i].name for i in _xn.p_net_ids],
                 'n_nets': [pcb_data.nets[i].name for i in _xn.n_net_ids],
             })
@@ -2727,6 +2833,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
 
     # #521's protection noting moved below the copper measure (#1303): a pair
     # is protected only when the copper it ships is coupled.
+
+    if ac_coupled_summary:
+        from ac_rematch import reading
+        for row in ac_coupled_summary:
+            row['after_match'] = reading(pcb_data, row)
 
     # ----- --force-reroute custody (#1399) ---------------------------------
     # A stripped pair whose re-route landed NO copper gets its ORIGINAL back
@@ -2789,6 +2900,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     _ac_matched_ids = ({nid for _xn in ac_xnets
                         for nid in (_xn.p_net_ids + _xn.n_net_ids)}
                        if config.ac_couple_match else set())
+    upto(progress_callback, 0.98)
     _dp_cleanup = run_post_route_cleanup(
         results, pcb_data, dp_scope, config,
         label='Diff-pair ', snap=False, phantom=False, neck=False,
@@ -2802,7 +2914,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                                diff_pair_ids_to_route):
         print(f"  WARNING: diff pair {_pg['pair']}: its P-to-N gap "
               f"({_pg['gap']:g} mm) is below rule '{_pg['rule']}' "
-              f"({_pg['value']:g} mm) in rule area '{_pg['area']}'; KiCad grades the "
+              f"({_pg['value']:g} mm) in {_pg['where']}; KiCad grades the "
               f"pair there at the area's value and a coupled pair is not widened "
               f"inside it (#1843)")
     cleanup_input_strip = _dp_cleanup.input_strip_segments
@@ -2828,6 +2940,18 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         rematch_intra_pairs_on_shipped_copper(
             intra_pair_reports, diff_pair_ids_to_route, routed_results,
             config, pcb_data, pair_geom=getattr(state, 'pair_diff_geom', None))
+
+    if ac_coupled_summary:
+        from ac_rematch import retry_chain
+        for row, chain in zip(ac_coupled_summary, ac_xnets):
+            retry_chain(row, chain, routed_results, pcb_data, config,
+                        getattr(state, 'pair_diff_geom', None), input_file,
+                        diff_pair_ids_to_route, original_segment_ids)
+            if 'rematch' in row:
+                retry = row['rematch']
+                print(f"  AC re-match {row['nets']} "
+                      f"{row['after_cleanup']['skew_mm']} -> {retry['final']['skew_mm']} mm "
+                      f"({retry.get('reason', 'kept')})")
 
     # Build summary data
     import json
@@ -3039,6 +3163,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             AC_CHAIN_PREFIX + r['nets']: {
                 'p_nets': r['p_nets'], 'n_nets': r['n_nets'],
                 'bridges': r['bridges'], 'tolerance_mm': r['tolerance_mm'],
+                **({'pads': r['pads']} if 'pads' in r else {}),
                 'source': 'cli' if intra_pair_tolerance is not None else 'default'}
             for r in ac_coupled_summary if r.get('tolerance_mm') is not None})
         _ctol = sorted({r['tolerance_mm'] for r in ac_coupled_summary})
@@ -3111,6 +3236,16 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         print(f"  {YELLOW}Hybrid escape: {len(_hyb)} pair(s) routed as a coupled middle "
               f"+ point-to-point terminal legs (terminals NOT coupled): "
               f"{', '.join(_hyb)} — JSON_SUMMARY.pair_reports[].coupled_terminals{RESET}")
+    # Nets still to be routed that a pair of this run cut apart for good, no
+    # other way left to the pair (ways_on.leave_ways_on): no later step joins
+    # them, whatever it takes up.
+    from ways_on import nets_cut_apart
+    cut_apart = nets_cut_apart(state)
+    if cut_apart:
+        print(f"  {RED}Cut apart:     {len(cut_apart)} net(s) still to be routed that no later "
+              f"step can join, past a pair with no better way: "
+              + '; '.join(f"{n} by {c['by']} ({c['why']})" for n, c in sorted(cut_apart.items()))
+              + f" — JSON_SUMMARY.nets_cut_apart{RESET}")
     # Companion GND return vias the shipped routes could not place (no site
     # clears the pair's own copper, or a drill rule) -- each was named when
     # it was dropped; the total is here and in JSON_SUMMARY.
@@ -3171,6 +3306,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # coupled count (which by design still includes a partial pair whose
         # trunk is coupled and whose peeled terminals close later).
         'member_incomplete_pairs': _member_incomplete,
+        # {net: {'by', 'why'}}: nets no later step can join, cut apart by a
+        # pair of this run that had no better way (ways_on)
+        'nets_cut_apart': cut_apart,
         # #1303: routed, but the shipped copper is not coupled (pair_reports[]
         # outcome 'uncoupled', its `copper` record says what does ship).
         'uncoupled_diff_pairs': sorted(uncoupled_diff_pairs),
@@ -3254,8 +3392,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         summary['sense_branches'] = _sense
     # Net-filtered keep-outs: bound-net copper inside a region on the routed
     # board (absent when the run has none; route.py reports the same key).
-    from net_keepouts import audit as _nk_audit, format_audit as _nk_format
-    _nk_found = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias)
+    from net_keepouts import audit as _nk_audit, format_audit as _nk_format, graded as _nk_graded
+    _nk_found = _nk_audit(pcb_data, pcb_data.segments, pcb_data.vias, keepouts=_nk_graded(pcb_data))
     if _nk_found is not None:
         summary['net_keepouts'] = _nk_found
         print(f"{RED}{_nk_format(_nk_found, 'the routed board')}{RESET}"
@@ -3267,7 +3405,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         summary['area_pair_gaps'] = []
         for _row in _area_plan:
             _e = {k: _row[k] for k in ('pair', 'rule', 'area', 'value', 'gap', 'how')}
-            _e['built_gap'] = _row['value'] if _row['how'] == 'widened' else _row['gap']
+            _e['built_gap'] = (_row['value'] if _row['how'] == 'widened'
+                               and _row['value'] is not None else _row['gap'])
+            if _row.get('width') is not None:
+                # the track_width minimum of the area, and whether the pair
+                # is built at it
+                _e['width'] = _row['width']
+                _e['built_width'] = _row['width'] if _row['how'] == 'widened' else None
             _e['routed'] = _row['pair'] in _done
             summary['area_pair_gaps'].append(_e)
     # #1760/#1761: likewise the copper inside a board keep-out RULE AREA that
@@ -3335,13 +3479,26 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if _area1843 is not None:
         from area_clearance import neck_census, neck_lines
         _nm1843 = {_n: _nn.name for _n, _nn in pcb_data.nets.items()}
+        _id1843 = {_nn.name: _n for _n, _nn in pcb_data.nets.items()}
         _necks1843 = neck_census(pcb_data.segments, _area1843,
                                  lambda _n: _nm1843.get(_n, f"Net {_n}"),
-                                 _input_seg_keys1679)
+                                 _input_seg_keys1679,
+                                 full_width_of=lambda _nm, _l: (
+                                     config.get_net_track_width(_id1843[_nm], _l)
+                                     if _nm in _id1843 else None))
         for _ln in neck_lines(_necks1843):
             print(_ln)
         if _necks1843:
             summary['area_necks'] = _necks1843
+        # ...and every track it ships below a region's track_width minimum
+        from area_clearance import width_shortfall_census, width_shortfall_lines
+        _short1843 = width_shortfall_census(pcb_data.segments, _area1843,
+                                            lambda _n: _nm1843.get(_n, f"Net {_n}"),
+                                            _input_seg_keys1679)
+        for _ln in width_shortfall_lines(_short1843):
+            print(_ln)
+        if _short1843:
+            summary['area_width_shortfalls'] = _short1843
     # #857: what this run delivered below a requested size (route.py's
     # key), when it delivered anything there.
     from fab_tiers import narrowed_summary
@@ -3358,6 +3515,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             _ag = disclose_step_rules(_rules1649, pcb_data, results, input_file)
             if _ag:
                 summary.setdefault('design_rules', {}).update(_ag)
+            # the custom rules no descent went below, for the pairs not
+            # routed coupled (left to the route step)
+            from design_rules import held_open_rows
+            _ids_ho = {n.name: i for i, n in pcb_data.nets.items()}
+            _ho = held_open_rows(config, pcb_data, [
+                _ids_ho[n] for n in (summary.get('single_ended_followup_nets') or [])
+                if n in _ids_ho])
+            if _ho:
+                summary.setdefault('design_rules', {})['held_open'] = _ho
         except Exception as _age:                               # noqa: BLE001
             print(f"  (design rule grade skipped: {_age})")
     # #1491: the class/type-scoped rules this call honoured, and each relaxing
@@ -3407,6 +3573,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
             'rule_area_keepouts': summary.get('rule_area_keepouts'),
             # #1843: JSON_SUMMARY['area_necks'] (absent without a neck)
             'area_necks': summary.get('area_necks'),
+            # #1843: JSON_SUMMARY['area_width_shortfalls'] (absent without one)
+            'area_width_shortfalls': summary.get('area_width_shortfalls'),
             # #1842: JSON_SUMMARY['via_span'] (None without a span)
             'via_span': summary.get('via_span'),
             # successful/failed only count pairs that were coupled-routed or
@@ -3721,13 +3889,7 @@ Examples:
                         help="Penalty for direction changes, encourages straighter paths (default: 1000)")
     parser.add_argument("--direction-preference-cost", type=int, default=defaults.DIRECTION_PREFERENCE_COST,
                         help=f"Penalty for non-preferred layer direction, 0=disabled (default: {defaults.DIRECTION_PREFERENCE_COST})")
-    parser.add_argument("--bus", action="store_true",
-                        help="Accepted for parity with route.py; no effect here -- route_diff detects no bus "
-                             "groups, so pairs are not bus-routed (nor do the --bus-* tuning flags below act)")
-    parser.add_argument("--bus-detection-radius", type=float, default=defaults.BUS_DETECTION_RADIUS,
-                        help=f"Max endpoint distance to form bus in mm (default: {defaults.BUS_DETECTION_RADIUS})")
-    parser.add_argument("--bus-min-nets", type=int, default=defaults.BUS_MIN_NETS,
-                        help=f"Minimum nets to form a bus group (default: {defaults.BUS_MIN_NETS})")
+    retired_flags.add_bus_mode(parser)
     parser.add_argument("--keepout", action="store_true",
                         help="Keep routed tracks out of polygons drawn on a User layer (issue #27)")
     parser.add_argument("--keepout-layer", type=str, default=defaults.KEEPOUT_LAYER,
@@ -3853,7 +4015,10 @@ Examples:
                              "N member's pads are its pads on the same two parts, unless "
                              "it is named too: name both members, P_NET=... N_NET=..., "
                              "of a pair whose members end on different parts, such as a "
-                             "series resistor or capacitor per member). Takes "
+                             "series resistor or capacitor per member). For --ac-couple-match "
+                             "give lanes for the entire chain. Exclude named AC lanes "
+                             "from --polarity-swap-nets. A binding skew rule keeps "
+                             "the entire chain on total copper. Takes "
                              "--diff-pair-intra-match; a pair a .kicad_dru skew rule binds "
                              "is matched on total copper, as KiCad grades the rule. "
                              "Default: total copper, as KiCad's skew DRC measures.")
@@ -3922,6 +4087,11 @@ Examples:
                         help="Skip actual routing, only do swaps and write debug info")
     parser.add_argument("--debug-memory", action="store_true",
                         help="Print memory usage statistics at key points during routing")
+    parser.add_argument("--preserve-passing", action="store_true",
+                        help="Stage a --force-reroute in separate files. Reuse the input on "
+                             "loss of a recorded pass, a new open, a DRC or reference-plane regression. "
+                             "Recorded coplanar gaps require fresh KiCad fills. "
+                             "See improvement_gate in --json-out. CLI file workflow only.")
     parser.add_argument("--force-reroute", action="store_true",
                         help="Rip and re-route AS PAIRS every differential pair "
                              "selected by --nets, even if already fully connected "
@@ -3942,6 +4112,7 @@ Examples:
                            enforce_fab_floors, count_copper_layers_in_file)
     add_fab_tier_args(parser)
     args = __import__("cli_nets").pin_dash_digit_values(parser).parse_args()
+    retired_flags.drop_bus_mode(args, 'route_diff.py')
     __import__("cli_nets").refuse_unusable_inputs(parser, args)  # #1410
     # #530: --clearance-ceiling is the clamp switch (see route.py). Given ->
     # non-Default classes capped at min(class, ceiling) + writeback clamps.
@@ -4216,8 +4387,15 @@ Examples:
                   f"(mm: {_classes}); diff-pair routing respects cross-class max(A,B). "
                   f"Override with --net-clearances.")
 
+    if args.preserve_passing:
+        from pair_retry import stage_retry
+        retry = stage_retry(args, _retry_members(pcb_data, net_names), parser)
+
+    from progress_stages import line_callback
     batch_route_diff_pairs(args.input_file, args.output_file, net_names,
                 net_clearances=_net_clearances_map,
+                # (KRT_PROGRESS lines for a front-end running this as a child)
+                progress_callback=line_callback(),
                 quick=args.quick,
                 direction_order=args.direction,
                 ordering_strategy=args.ordering,
@@ -4241,9 +4419,6 @@ Examples:
                 proximity_heuristic_factor=args.proximity_heuristic_factor,
                 turn_cost=args.turn_cost,
                 direction_preference_cost=args.direction_preference_cost,
-                bus_enabled=args.bus,
-                bus_detection_radius=args.bus_detection_radius,
-                bus_min_nets=args.bus_min_nets,
                 keepout_enabled=args.keepout,
                 keepout_layer=args.keepout_layer,
                 stub_proximity_radius=args.stub_proximity_radius,
@@ -4392,5 +4567,9 @@ Examples:
     # and never acted on it).
     from fab_tiers import finish_design_rules
     _rc857 = finish_design_rules(args, 0)
+    # The guarded retry publishes its selection before --strict-sizes' exit 3,
+    # as an unguarded run has already written its board by then.
+    if args.preserve_passing:
+        retry.finish()
     if _rc857:
         sys.exit(_rc857)

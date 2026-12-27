@@ -1,3 +1,549 @@
+3b098cae750d4e7fe066ce4a9ab99f7767ae682b 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 3b098cae7: c1074e49e..HEAD is three commits, no engine among them: the routing and the 3D film say "made longer" of the nets that the
+  lengths step draws out, the projects of 23 boards here have net classes that KiCad 10.0.0 reads, the gate of the Cancel button clicks by what
+  the window shows.
+(A) Flags, (B) engine params: none new. (C) Nothing in the plugin.
+GATES RUN on this code, all 111 of them: in the installed KiCad 10.0.6 on five Macs, 108 pass, the two that ask git in a checkout, and
+  test_progress_and_cancel_gui after its mend (24 of 24 on five machines); in 10.0.0 all but test_714_mirror_pcbnew_parity (KiCad's own flip); in
+  10.0.9, on the code before this, all but test_bus_tab_gui (#1906); on Linux (KiCad 10.0.6), on the code before this, all. Suite on Macs with
+  KiCad: 2022 pass, the 18 that ask git in a checkout; 0 failed. tests/release: check_docs.py 0 findings, check_movies.py all four films,
+  check_obstacle_balance.py pass.
+85b212ba79675e4c7f1f09894bc60d78b314e5a9 2026-12-27
+Follow-up through 85b212ba7: ad7ce25f9..HEAD is three commits: the bus step adds its lanes' costs exactly, so that a field is worth the same in
+  whatever order they come, and the documentation's figures for it.
+(A) Flags, (B) engine params: none new. (C) Nothing in the plugin. (The entry before this one says the lengths step takes a quarter less time:
+  measured over 44 boards it is 15 %.)
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2022 pass, the 18 that ask git in a checkout; 0 failed. tests/release/check_docs.py: 0 findings.
+062cca00ff9daf73a98ec5a72d91c1dc508065ba 2026-12-27
+Follow-up through 062cca00f: 7f4273ec3..HEAD is seven commits: a ball array's lanes and the small parts' tracks beside them read the board's edges,
+  its holes and its no-track areas; check_complete asks KiCad again for what its list of 199 left out; the lengths step takes a quarter less time.
+(A) Flags, (B) engine params: none new. (C) The lengths step is the one the Route tab, the plan and route.py run; nothing to add in the plugin.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 106 pass on the Macs of the queue, the two that ask git in a checkout, and
+  test_qfn_lattice_tab_gui, which failed once by what it asked of a line read now and then: mended, and passes (12 of 12 times before as well);
+  0 skipped. Suite on Macs with KiCad: 2022 pass, the 18 that ask git in a checkout; 0 failed. tests/release/check_docs.py: 0 findings.
+aba037edfe4ebbfea935d5fe42e2edfd68d22de4 2026-12-27
+Follow-up through aba037edf: 3e3f2057d..HEAD is five commits of the bus step's own search and its repairs: a shut-in ball's via before a finer
+  size, a walled-in pad asked as an open net is, a third lay where the second teaches something new, the strip before a small part, a price for
+  what a memory's lanes lack to be drawn out to one another.
+(A) Flags, (B) engine params: none new. (C) Nothing in the plugin: the Bus tab, the command line and the autorouter run the same step.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2019 pass, the 18 that ask git in a checkout; test_1198 failed once in five runs of the suite and
+  2 times in 12 by itself, on the same copper: KiCad lists 199 rows of a type, other ones in every run (mended next). tests/release/check_docs.py:
+  0 findings.
+b220fa97e2a7c3ddb8096ecc541bf4f347d25c2f 2026-12-27
+Follow-up through b220fa97e: ef6b4cbc4..HEAD is five commits: whose lane each piece of a shared line's ends is, the bus film, and a check that
+  took a track's end beside a tiny pad for one on it.
+(A) Flags, (B) engine params: none new. (C) In the plugin the Bus tab shows a bus from chip to chip under the group its lines come from; the
+  connectivity check is the one both fronts ask.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2018 pass, the 18 that ask git in a checkout, one whose fixture stood on the old joint mended;
+  0 failed. tests/release/check_docs.py: 0 findings, check_movies.py --only bus: pass.
+8cfbdee01ecc53136171ebf5090020831d5f3ac9 2026-12-26
+Follow-up through 8cfbdee01: 711c25652..HEAD is thirteen commits: the plugin in the KiCad versions it promises, 9.0.0 to 10.0.9.
+(A) Flags, (B) engine params: none new; run_gui_parity.py takes another KiCad (--kicad APP).
+(C) In the plugin: the Planes tab's keep-outs round milled slots and printed antennas reach the board in every KiCad 10 (they were lost: pours
+  from that tab change on such boards, to the command line's); micro, blind and buried vias stay so in 10.0.0; KiCad 9 answers which nets are
+  open, keeps a via's own tenting and reads a part that allows bridged mask openings; the connectivity check gives the progress bar back
+  counting to 100 (in GTK the end of an Apply was left out on a board of few nets).
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 110: 108 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. In KiCad 10.0.0 109 of 111, 10.0.5 110 of 110, 10.0.9 110 of 111, 9.0.9 100 of 111: what fails there fails for a reason
+  of its own (tests/gui_parity/README.md). On Linux with 10.0.6 all but the two. Suite on Macs with KiCad: 2018 pass, the 18 that ask git in a
+  checkout; 0 failed. tests/release/check_docs.py: 0 findings.
+ffd7d85000abf4c23931985f12970d808eb897ef 2026-12-26
+Follow-up through ffd7d8500: d2591e940..HEAD is seven commits: the bus step lays the lines that several chips share, and a cooler's screws no longer
+  shut a chip in.
+(A) Flags, (B) engine params: none new. (C) The Bus tab runs the same command, whose list has the ways from chip to chip as buses of their own.
+  For both fronts the step that matches lengths takes two memories on the same lines in the order the lines come to them.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2012 pass, the 18 that ask git in a checkout; 0 failed; the 262 of the bus step and the films
+  once more on the last commit. tests/release/check_docs.py: 0 findings.
+d2591e940a748be1e5947b205219b51e2bf27df4 2026-12-26
+Follow-up through d2591e940: 8c3d928ef..HEAD is three commits of pull request 2091 and five faults mended.
+(A) Flags, (B) engine params: none new.
+(C) In the plugin: Apply gives a track or via its uuid on KiCad 9 and 10.0.0 to 10.0.5 too, whose bindings have no SetUuid (it died there,
+  half the copper laid); the check of what is connected may be run inside itself. For both fronts: the late dedup takes off a track that
+  lies wholly on a longer one of its net (26 finished boards, KiCad's own check before and after: 749 taken off, no link open, every
+  violation the same); a KiCad process that did not start is asked again; a net that a length rule holds stops a micrometre inside it.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped; the 109 under KiCad 10.0.5 as well. Suite on Macs with KiCad: 2011 pass, the 21 that ask git in a checkout; 0 failed.
+  tests/release/check_docs.py: 0 findings.
+8c3d928ef2d1e15e044e2ce7745ca6e092477e98 2026-12-26
+Follow-up through 8c3d928ef: 954ab9724..HEAD is the last step that matches lengths, the bus step (several buses off one part), and two faults.
+(A) Flags: autoroute.py --no-match-lengths = the Autorouter tab's box Match lengths (on), saved, restored and reset with the others, and the
+  plan parameter match_lengths (manifest_to_plan). match_lengths.py is a program of its own that autoroute.py runs: a plan's `finish` step
+  runs it through autoroute.py --finish on both fronts.
+(B) Engine params: none new. The boxes of a pair's width and gap hold four decimals, as the track's (57 recorded steps give a gap that two
+  could not hold). --time-matching counts the speed of an outer layer by the track's width and the arms of a meander, for both fronts.
+(C) Results: a run in which no route pass finished ends with `error` and exit code 1; the tab shows that line and offers nothing to apply, as
+  after any run that failed. memory_timing and lengths_left stand in the summary and in the last lines, which the tab's log shows.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2007 pass, the 21 that ask git in a checkout; test_1432_kicad_release_length failed on
+  KiCad's own answer, which is not the same in every run (it asks again now), 0 failed. tests/release/check_docs.py: 0 findings.
+  tests/run_doc_examples.py: 39 run, 0 failed. tests/release/check_obstacle_balance.py: PASS.
+954ab9724d5b6b9d9d24dbdb6f4c516d82c5f1fd 2026-12-26
+Follow-up through 954ab9724: 3cc5fd1af..HEAD is three pull requests (2278, 2279, 2281), the measure of matched lengths, and the bus step.
+(A) Flags: none new for a routing step. build_corpus.py --rules is a tool of the test corpus.
+(B) Engine params: none new. A fill is clipped to a window by an exact cut (pour_guard, 2278); the bus step's clearance and track follow
+  its via (autoroute.bus_census), decided in autoroute.py, which the Autorouter tab runs as it is.
+(C) Results: check_connected grades a net that lies on its pour alone (2281); the plugin's own status line asks each net by itself, as
+  before. The bus step's summary has length_groups; no window reads it.
+(D) A via's height on a board without a stackup (kicad_parser.length_stackup) is read from the board's thickness and its layers' names,
+  which both fronts fill: nine such boards of kicad_files read by both, the same stackup and the same barrel on each.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 106 pass on the Macs of the queue, the two that ask git in a
+  checkout, and test_gui_engine_parity once more by itself (copper sets identical: the queue had cleared its folder under it); 0 failed,
+  0 skipped. Suite on Macs with KiCad: 2001 pass, those that ask git in a checkout, test_engine_progress_and_cancel once more by itself
+  (it times a Cancel, on a busy Mac); 0 failed. tests/release/check_docs.py: 0 findings. tests/run_doc_examples.py: 38 run, 0 failed.
+  tests/release/check_obstacle_balance.py: PASS.
+3cc5fd1af765407c566d8d71772d43dfadfcecc3 2026-12-26
+Follow-up through 3cc5fd1af: 8a3c8d201..HEAD is issue 2274 (the route step's plan and nets wider than the run's track), the bus step's
+memory, two pieces for KiCad 11 and five faults mended.
+(A) Flags: none new. KICAD_PLAN_WHOLE=FILE (env_knobs.PLAN_WHOLE) is for a tool that runs route.py for its own ends: the bus step sets
+  it for its child, on both fronts.
+(B) Engine params: none new. What the plan does with a net of a wider class, and that it leaves the nets of an --impedance run and,
+  under --escalation off, every wider net to the router, is decided in plan_together from the run's config, which both fronts build.
+(C) Results: none new.
+KiCad's own fill of the pours comes from kicad-cli where no Python has pcbnew (KiCad 11 alone): kicad_exact_fill, for both fronts.
+In the plugin alone: a run that clears old work folders away leaves one that is being written to (autoroute_gui._prune_workdirs).
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a
+  checkout; 0 failed, 0 skipped. Suite on Macs with KiCad: 1999 pass, the 18 that ask git in a checkout; 0 failed.
+  tests/release/check_docs.py: 0 findings. tests/release/check_obstacle_balance.py: PASS.
+8a3c8d201f7756e58645e194d47acd8a05482bdb 2026-12-26
+Follow-up through 8a3c8d201: e6215f336..HEAD is nine outside pull requests (2215, 2233, 2250, 2255, 2256, 2257, 2267, 2269, 2271) and
+ten faults mended, most of them the plugin's.
+(A) Flags: check_impedance.py --min-run-mm, a grader's, has no control. route_bus.py --find follows --escalation; the Bus tab hands its
+  Escalation choice to the finder as to the step.
+(B) Engine params: repair_planes(stage_board_fn=), the board as it stands for the repair's last question to KiCad: batch_route's
+  finalize gives it in the plugin, the command line has its file. PCBData.live_copy_provider does the same for the via stitching.
+  Pad.thermal_gap, thermal_bridge_width and thermal_bridge_angle are read by both parse paths and compared by compare_pcb_data.
+(C) Results: the apply step counts tracks given another width (`resized`), and the Autorouter, Bus and Placement tabs say it.
+  AUTOROUTE_SUMMARY has `kicad_links`, the nets KiCad finds unconnected on the finished board; the Autorouter tab names them.
+In the plugin alone: the live board is read whole before every step (kicad_parser.refresh_from_board) where four functions re-read
+  parts of it; "Add teardrops" is applied on the Route and Differential tabs too; a pin swap moves every pad of a number.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 108: 106 pass on the Macs of the queue, the two that ask git in a
+  checkout; 0 failed, 0 skipped. Suite on Macs with KiCad: 1996 pass, the 18 that ask git in a checkout; 0 failed.
+  tests/release/check_docs.py: 0 findings. tests/release/check_obstacle_balance.py: PASS.
+e6215f336974ed7bc78ef4a42e6dda01382839bd 2026-12-26
+Follow-up through e6215f336: a885ed7bc..HEAD is the fill model of issue 2272: a pour ends where KiCad ends it, at any minimum width.
+(A) Flags: none.
+(B) Engine params: none. The model is plane_fill_model.ZoneFillModel, which both fronts build from their own board data; the grade's
+  new question, query_pad, is asked inside check_net_connectivity.
+(C) Results: none.
+GATES RUN: tests/gui_parity/run_gui_parity.py, all 106, on the change before its last speed-up: 106 pass, 0 failed, 0 skipped; the 16 that
+  touch pours and progress again on this code: 16 pass. The labeller without scipy, which KiCad's Python uses, is part of the change's
+  own tests. Suite on Macs with KiCad: all pass, the tests that ask git run apart, but for test_1432_kicad_release_length.py, which
+  wavers without this change too.
+a885ed7bc1c1312401d35b969b1d1290cd52ea92 2026-12-26
+Follow-up through a885ed7bc: 92d39f614..HEAD is pull request 2265: a track's end stays well inside its pad.
+(A) Flags: none.
+(B) Engine params: none. The rule is in StrictRemovalModel, which the route step's clean-up, the straightening, the last widening
+  and check_weird ask on either front.
+(C) Results: none.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 106: 106 pass, 0 failed, 0 skipped. Suite on Macs with KiCad: 2001
+  test files, all pass but test_1432_kicad_release_length.py, which wavers without this change too (KiCad lists other nets each
+  run). tests/release/check_obstacle_balance.py: PASS.
+92d39f6140aaa7e63a99021b1c79fb06e9489042 2026-12-26
+Follow-up through 92d39f614: 3f1ef3f05..HEAD is round 51: every run's nets planned together inside route.py, the chain's last steps as one
+command for an agent's chain, progress and Cancel in every step, the movies and the documents brought up to date.
+(A) Flags: autoroute.py --given BOARD, with --finish: the board the chain started from. The plan has a step `finish` for it
+  (manifest_to_plan, ai_plan), run as a child as the Autorouter tab runs autoroute.py; the plan's own verifying route goes before
+  it. autoroute.py without --finish stays refused in a plan.
+(B) Engine params: none at a GUI call site. The joint plan is the standard inside batch_route (KICAD_PLAN_TOGETHER=0 turns it off
+  for either front). With no layer costs given the engine prices the plane layers itself, so the dialog no longer writes 1 and 3
+  into its Layer Costs field, and leaves out those of a settings file saved by an older version. Every engine takes
+  progress_callback and answers a Cancel (progress_stages.RoutingCancelled) from inside its long loops; each tab catches it and
+  leaves the board as it was.
+(C) Results: quick.skipped names plan_at_full_width. The last widening (rails_only) takes out the bits of widened tracks that
+  joined nothing any more: on the GUI by segments_to_remove, as every pass does.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 106: 106 pass, 0 failed, 0 skipped. Suite: on Modal 1953 passed, 0 failed (without
+  KiCad, before the last mends), and on Macs with KiCad on this tree: 2000 test files,
+  0 failed (12 of them in a real checkout, for they ask git). tests/release/check_movies.py: every movie shows what
+  its run did. tests/release/check_docs.py: 0 findings.
+3f1ef3f05518f8463cfbc6f4f3df7f4f08d821bd 2026-12-25
+Follow-up through 3f1ef3f05: e9df6aa7e..HEAD is the router's crate 0.25.0 (the search behind the joint plan and two loops of the bus step
+compiled, the same copper) and the joint plan's price of crossing another route.
+(A) Flags: none.
+(B) Engine params: none. plan_together calls the crate's plan_search with tables where it wrote prices before; the plan runs inside
+  route.py's step for both fronts (autoroute.py, which the Autorouter tab runs, turns it on).
+(C) Results: none new. autoroute.py says at its start that the router must be built again, where it ran on into refusing steps.
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped (two of them in a real
+  checkout, for they ask git). Suite on Modal: 1947 passed, 0 failed. tests/release/check_obstacle_balance.py: PASS.
+e9df6aa7edb17cbd062d879bf323c1ddbd9f6027 2026-12-25
+Follow-up through e9df6aa7e: aa27eaa40..HEAD is round 50 (eighteen pieces, listed in the merge's message).
+(A) Flags: --bus and its companions are taken by route.py / route_diff.py, do nothing and say so; the plugin's box "Enable bus
+  routing", its two fields and the fourth ordering are gone, ai_plan and manifest_to_plan drop them, a saved settings file or plan
+  with them loads as before (an ordering saved as the fourth comes back as the default).
+(B) Engine params: none new. batch_route and batch_route_diff_pairs no longer take bus_enabled, bus_detection_radius and
+  bus_min_nets, and neither front passes them. A pad's opening in the solder mask, the pair in an open net's way and the
+  small supplies are read from the board inside the engine, for both fronts.
+(C) Results: results_data and JSON_SUMMARY have `mask_openings`, the nets that lie in another pad's opening; the engine names them on
+  the console of either front. The pair step's message of a pair taken up for a shut-in net is the engine's too.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped (two of
+  them in a real checkout, for they ask git). Suite on Modal: 1943 passed, 0 failed.
+aa27eaa40b3ea7a2fd31e5384d882d8b2f7390c1 2026-12-25
+Follow-up through aa27eaa40: 29e79e41e..HEAD is round 49 (thirteen pieces over the joint plan: a track across the
+one foreign pad its pad lies on, supply areas, a converter's short ways, pours out of foreign mask openings, the
+joins of a cut pour, pairs pulled straight, three mends of the checks) and the bus set (awx/ alone).
+(A) Flags: none on the routing CLIs. supply_blocks.py alone has --leave NET.. (supplies that stay in tracks),
+  handed over by autoroute.py; the GUI's Autoroute tab runs autoroute.py, so both fronts have it.
+(B) Engine params: none new at a GUI call site. The ways held free at a converter ride on the board object
+  (net_keepouts), set inside the engine for both fronts; the pair's pull is a part of autoroute.py's last step.
+(C) Results: zones the Planes tab lays carry their holes now (planes_gui, zone_data 'holes'): a pour kept out of
+  a mask opening that lies inside it has one. Contacts with a foreign pad are named by both fronts' summaries.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped (two of
+  them in a real checkout, for they ask git). Suite on Modal: 1931 passed, 0 failed.
+29e79e41e957bed9b1e13b98e01f79c287abf1b5 2026-12-25
+Follow-up through 29e79e41e: b5dffac02..HEAD is every-pass-planned (plan_together: the autorouter plans all
+nets of a board before it lays one, in every pass; the ground pads' vias from the plan; supplies first).
+(A) Flags: none on the routing CLIs. KICAD_PLAN_TOGETHER alone now stands for the four settings the steps
+  after a bus step had; KICAD_PLAN_TAPS stays as "0" for the bus step's two questions.
+(B) Engine params: none new in the GUI's calls. autoroute.py sets the plan for every step it runs, and the
+  GUI's Autoroute tab runs autoroute.py, so both fronts plan. The plan tells the tab's bar how far it is.
+(C) Results: the plugin applied tracks a retry lap had taken off again; what a lap takes off the plan's
+  supply vias leaves the results on both fronts now (a-lap-takes-the-plans-copper-too).
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+Suite on Modal: 1909 passed, 0 failed.
+
+7e062f891f9c2cf082427c9b323404ad8f3ffb34 2026-12-25
+Follow-up through 7e062f891: 8c4207036..HEAD is a-pair-cuts-no-net-apart (route_diff's question before a
+pair's way is kept), tracks-pulled-straight (py_router/pull_straight.py, a step of autoroute before the
+power tracks are drawn wide; the bus step's own locks come off the board that ships),
+one-list-of-supplies (routing_common's one function for what a supply is; thin ones named at the end),
+a-pour-is-asked-of-kicad (a net only our model of a pour sees open is asked of KiCad's fill before a step
+on the finished board is refused), plan-pieces-as-graded, near-tracks-and-whole-pours, no-via-zones-once
+(the plan after a bus step, the lattice, the bus step) and a-narrow-way-names-its-walls (a wide net's
+short edge names what blocked it at every width).
+(A) Flags: none on the routing CLIs. pull_straight.py is a new tool with --given; the GUI's Autoroute
+  tab runs autoroute.py, whose plan lists the step, so it gets it; the plan format has no step for it
+  (manifest_to_plan says so, as for pour_last).
+(B) Engine params: none. The pair's question is asked inside batch_route_diff_pairs and the short edge's
+  frontier inside single_ended_routing, for both fronts, and what a supply is inside the shared modules;
+  the GUI calls none of the functions that moved.
+(C) Results: AUTOROUTE_SUMMARY gains thin_supplies and unlocked; the GUI's tab prints the lines of the
+  run and reads neither.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+Suite on Modal: 1905 passed, 0 failed.
+
+6ff1d85ded9b0125cb3fed857dd422c7e38cb928 2026-12-25
+Follow-up through 6ff1d85de: fc10aef4f..HEAD is round-45: every track at 0, 45 or 90 degrees (the new
+py_router/eight_ways.py and clean_angles.py, both fan-out engines, the pairs' legs, the taps and
+straps, autoroute's patches), a net whose reroute fails gets its free old route back
+(rip_restore.py), and the bus step's ends and lanes (awx/).
+(A) Flags: none added, removed or changed on the routing CLIs. py_tools/check_orthonormal.py lost
+  --max-len, --angle-tol, --pad-tol and --include-stub-pads and gained --aside and --baseline; it is
+  a checker with no GUI control. check_complete.py asks for slanted tracks where it is given
+  --authored-from.
+(B) Engine params: none. The turning pass runs INSIDE batch_route (route.py _late_clean_angles), at
+  the end of a run on both fronts: over the written file on the CLI, over the results the GUI
+  applies with return_results. Fan-outs, pairs, taps and planes draw the two pieces themselves, in
+  the shared engine functions.
+(C) Results: results_data gains clean_angles (given, hairs, lines, longest_mm, furthest_aside_mm,
+  corners, left, shorts), as the CLI's summary does; the GUI prints the engine's lines and reads no
+  key of it.
+(D) Two GUI texts reworded (the fanout tab's extension and inner-layer tooltips); defaults alike.
+(E) Equal ways are chosen alike under every Python (route.py start order of tied chains, 3.9 against
+  3.14): the plan-clearance gate had read the difference as a parity fault.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped. Suite on Modal: 1898 passed, 0 failed.
+
+10df1065f2e49b2fa39ecae85623fef9f93cb802 2026-12-24
+Follow-up through 10df1065f: 27940be70..HEAD is cut-at-its-widest (the pour model reads the board once,
+a pour gives way at the upper one's widest), four-lane-fixes (the bus step), patch-keeps-the-pours
+(autoroute's converter patches), supply-layer-at-a-price and ground-dearer-after-a-bus (what the
+autorouter's route step charges for the inner planes).
+(A) Flags: none on the routing CLIs. The two prices are constants of autoroute.py; the GUI's
+  Autoroute tab runs autoroute.py, so it gets them, and its tooltip of --plane-layer-cost says so.
+  The Route tab's layer costs are the user's own, as route.py's.
+(B) Engine params: none. The pour model is the one both fronts read.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+27940be70a8c645958e29ece6500ba5500356765 2026-12-24
+Follow-up through 27940be70: 4b98709c3..HEAD is converter-outputs (autoroute's patches behind the
+coils, with vias), one-centre-one-disc (the pour model), outer-pour-is-tracks (what the route
+step takes for a plane) and one-bus-a-part (the bus step).
+(A) Flags: none on the routing CLIs.
+(B) Engine params: none. plane_net_ids is asked inside batch_route, for both fronts; the pour
+  model is the one both fronts read.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+4b98709c3b7853fffb9928f9f3bc6be518dda490 2026-12-24
+Follow-up through 4b98709c3: e2c28b44f..HEAD is neck-no-thinner (the finishing step's check of a
+pour's thin necks), switch-node-patches (autoroute lays a patch on each converter's switch
+node), neck-holds-the-area (a neck stops at a rule area's track-width minimum) and
+two-boards-one-file (check_connected on a file of two boards).
+(A) Flags: none on the routing CLIs. switch_patches.py is a CLI of its own that autoroute runs,
+  so the GUI's Autoroute tab, which runs autoroute, gets it; manifest_to_plan names it as a
+  tool the plan format has no step for.
+(B) Engine params: none. The necks' minimum and the pour guard are inside the shared engine,
+  for both fronts.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+e2c28b44f244f41c6c4a368db696e6f77f50932d 2026-12-24
+Follow-up through e2c28b44f: f9df0e7d6..HEAD is coupled-copper-stays (autoroute reads the pair
+step's reason per net and leaves a pair laid coupled alone) and reading-round (the bus step's
+one reading of what stands on the board).
+(A) Flags: none on the routing CLIs. BUS_AREAS, a setting of the bus step nothing set, is gone,
+  and whole_passages.py is no command any more, so manifest_to_plan names it no longer.
+(B) Engine params: none. diff_pair_custody.py gives the reason per net it gave before, and
+  autoroute, which the GUI's Autoroute tab runs, reads it now.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+f9df0e7d6fb515035ed357e1ef06c71c97fe7bb9 2026-12-24
+Follow-up through f9df0e7d6: 69e82f7ae..HEAD is supplies-poured-last (autoroute's step that pours
+the supplies that lie in tracks, supply_blocks.py and one route.py run) and
+planes-off-antennas (create_plane keeps its pours off a printed antenna).
+(A) Flags: none added or re-defaulted on the routing CLIs. --max-ripup 0 now rips nothing in
+  the in-run plane finalize either: inside batch_route, so the GUI's Max rip-up at 0 does
+  the same. supply_blocks.py is a CLI of its own that autoroute runs, so the GUI's
+  Autoroute tab gets it; manifest_to_plan names it as a tool the plan format has no step for.
+(B) Engine params: none. The antenna's rule area is laid inside create_plane, before the
+  write/return split, for both fronts.
+(C) Results: no key added or changed; the antenna's area is one more keep-out entry of
+  all_zone_data, which the Planes tab lays as it lays the others.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+69e82f7aed68d859c26e42c97dc7a05f3fac690d 2026-12-24
+Follow-up through 69e82f7ae: 4eb11cfe4..HEAD is tap-retry-short (tracks laid or moved without
+asking what stands there: inside the shared engine) and ground-poured-last (autoroute's last
+step, pour_last.py).
+(A) Flags: none on the routing CLIs. pour_last.py is a CLI of its own that autoroute runs, so
+  the GUI's Autoroute tab, which runs autoroute, gets it; manifest_to_plan names it as a tool
+  the plan format has no step for.
+(B) Engine params: none.
+(C) Results: no key added or changed.
+GATES RUN on the merged tree: tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed,
+0 skipped.
+
+4eb11cfe4a4d6ab2e47a784c6415e8299cce1dc9 2026-12-24
+Follow-up through 4eb11cfe4: 909222541..HEAD is keep-way-out (a routed pair leaves the
+nets still to be routed a way on), fill-keeps-all-islands, frame-carries-pad-outlines,
+the removal of the crate's unused kernels, keepout-by-its-shape, kept-way-may-go and
+film-faithful (the films; the pose of a 3D model that stands in for another file).
+(A) Flags: none added, removed or re-defaulted.
+(B) Engine params: none. ways_on is inside batch_route_diff_pairs and its reroute loop;
+  the fill model, the turned frame's pad outlines and heights.py are shared modules.
+(C) Results: no key added or changed.
+(D) The Bus tab reads the step's own router as a stage (bus_progress), from events the
+  step sent already.
+GATES RUN on the same tree but for kept-way-may-go (awx/one_search.py):
+tests/gui_parity/run_gui_parity.py, all 104: 104 pass, 0 failed, 0 skipped.
+
+9092225410b59483364da058dfd0a56a4670a894 2026-12-23
+Follow-up through 909222541: 4a6ee15d0..HEAD is main 15ae4801e (plan-leftovers: the
+route step's plan places its last routes one at a time) and the removal of the bus
+step's older ends and of its rounds.
+(A) Flags: route_bus.py's --rounds, --feedback-rounds and --round-edits are taken and
+  not used, so a recorded command replays (manifest_to_plan TOOL_IGNORE_FLAGS). The Bus
+  tab's Rounds, Feedback rounds and Round edits controls are gone with their settings,
+  resets and plan params, and routing_defaults' BUS_ROUNDS / BUS_FEEDBACK_ROUNDS with
+  them; a settings file or a plan that still has them restores without them.
+  autoroute.py no longer passes --rounds.
+(B) Engine params: none added, removed or re-defaulted. plan-leftovers is inside
+  batch_route.
+(C) Results: no key added or removed.
+(D) Bus step: one group round, so the events of the older ends models and of a second
+  round are gone from the step and from bus_progress, which both tabs read.
+GATES RUN on 909222541: tests/gui_parity/run_gui_parity.py, all 104: 104 pass,
+0 failed, 0 skipped.
+
+4a6ee15d0d55fc5d9b45eb4718faec8b28c21cce 2026-12-23
+Follow-up through 4a6ee15d0: eeb512407..HEAD merges main f3079ec35 (the route step's
+plan holds a net's drawn, filled copper as copper: inside the shared engine, no
+param) and changes awx alone: a group's field laid on a board without its buses'
+earlier unlocked copper, a ball escaped again never lifting another bus's lane.
+No flag, param, results key or default changed; the Bus tab runs the same command.
+GATES RUN on 4a6ee15d0: tests/gui_parity/run_gui_parity.py, all 104: 104 pass,
+0 failed, 0 skipped.
+
+eeb512407065bde74d3e0a943e58c1a3d003d071 2026-12-23
+Audit of 8217adfb4..eeb512407: main through d97a5f45d (#2259, #2262, #2263, the
+closing repair's best lap, plan-every-net) and the branch bus-one-search. macOS,
+KiCad 10.0.6.
+(A) Flags: route.py --rails-only (Route tab box rails_only, named after the
+  param; FLAG_PARAMS; reset False; NOT saved with the settings on purpose: a
+  reopened dialog that still had it would route nothing). route_bus.py
+  --keep-work is CLI-only on purpose (it keeps a step's stage boards to look
+  into; test_manifest_plan_parity lists it). No default changed.
+(B) Engine params: batch_route rails_only, passed by the Route tab.
+  batch_route_diff_pairs, create_plane, generate_bga_fanout and
+  generate_qfn_fanout keep their signatures. plan-every-net and the closing
+  repair's best lap are inside batch_route, no param.
+(C) Results: track_widths (gui_utils.set_live_track_widths, before anything is
+  matched by width) and rail_widths (the Route tab's message). pour_reaudit's
+  record changed inside the engine only.
+(D) Bus step: the search of a group's ends sends 'ends progress' events;
+  bus_progress.progress_text reads them for the Bus tab and the Autoroute tab.
+GATES RUN on eeb512407: tests/gui_parity/run_gui_parity.py, all 104: 104 pass,
+0 failed, 0 skipped.
+
+8217adfb410b8a710699207dc53ad5aa0f4c5b58 2026-12-20
+Follow-up through 8217adfb4: b1d8a286b..HEAD adds two KiCad 11 commits (#2245): the
+gui_parity gates' no-KiCad-Python SKIP exits 77 instead of 0 (tests only), and
+kicad_exact_fill's no_kicad_python reason text names KiCad 11 -- shared engine
+text, read the same way by the CLI and the GUI. No parameter, flag, results key
+or default changed, so nothing to thread through kicad_routing_plugin/.
+
+Audit of 5cbbb0015..9416327d7, the v0.24.19 release candidate (origin/main
+9aac81066 + the merges of #2247, #2246, #2248; 258 commits, 168 non-merge),
+and the three fixes it made, to b1d8a286b. macOS, KiCad 10.0.6. Most of the
+range is the bus step (awx/, opt-in, BUS_STEP False), which the GUI reaches
+only as CLI children (Bus tab, Autoroute tab, the lattice child); no awx/ flag
+was added, removed or re-defaulted.
+(A) Flags: route.py --class-track-widths (Route tab box class_track_widths;
+  BOOL_FLAGS; reset False; settings) and --net-priority (Advanced tab Net
+  Priority text, validated with net_ordering.parse_net_priorities before
+  routing as Keep-away is; LIST_FLAGS, space-joined; reset ''; settings);
+  autoroute.py --net-priority (Autoroute tab field -> cli_args, get/set
+  _config, defaults; autoroute is refused by manifest_to_plan); route_planes
+  --thermal-pad-min (Planes tab SpinCtrlDouble thermal_pad_min from
+  PARAM_RANGES; FLAG_PARAMS; reset; settings planes_thermal_pad_min).
+  route_diff --preserve-passing is CLI-only ON PURPOSE (below). route_movie
+  --sound/--voice, judge_seeds --watch-length-groups/--length-groups and the
+  new trial_pair_series.py, trial_power_crossing.py, check_reachability.py
+  are placement/movie tools, refused or no-ops in manifest_to_plan. No
+  default changed (test_cli_defaults_parity: 98 checked, 0 disagree).
+(B) Engine params: batch_route class_track_widths, net_priority (->
+  GridRouteConfig.net_priorities, net_ordering.resolve_net_priorities; read
+  by order_by_priority and rank_blockers); create_plane thermal_pad_min;
+  compute_targets override_floor (#2244): every live writer passes
+  live_min_clearance(board) (Route, Differential and Planes tabs,
+  apply_fix_to_board for the Fanout tab and ai_plan's plan end, and
+  update_live_drc_floors), fix_project_for_output the input
+  project's rules.min_clearance. batch_route_diff_pairs, generate_bga_fanout
+  and generate_qfn_fanout keep their signatures: the custom-rule holds
+  (hold_fanout_nets, custom_track_min, part_region_floors), the AC re-match
+  (ac_rematch.retry_chain, which edits the results both fronts apply) and the
+  oracle's own rules install (oracle_custom_rules; the GUI passes the live
+  board's file as project_from) run inside the engines. Internal only:
+  honour_areas, plane_join_widths rule_w, prune_pour_redundant_tracks
+  channel_margin, trim_net_stub_debris swap_segments, impedance mask_t/
+  mask_er.
+(C) Post-passes: route.py's new end-of-run passes (the plan gives way, the
+  held_open rows, the forced-contact disclosure, area width shortfalls, the
+  finalize-laid snapshots that spare the plane finalize's copper from the
+  pour prune) run inside batch_route, each with its return_results branch
+  on the write model. The one new CLI main() pass is route_diff's
+  --preserve-passing (pair_retry.stage_retry / retry.finish).
+  test_cli_postpass_coverage: 24 registered, 43 in CLI use, 8 CLI-only, 0
+  failures.
+(D) Results data: batch_route adds forced_contacts and area_width_shortfalls
+  to results_data and design_rules.held_open to its summary, each printed by
+  the engine on both fronts (forced_contacts in JSON_SUMMARY_MIN on the
+  CLI). route_diff adds the same shortfalls and held_open, and ac_coupled
+  rows after_match / rematch / pads (the AC chain record carries pads,
+  noted by the engine, persisted by both fronts). qfn_fanout's JSON
+  off_grid_ends now comes from the lattice too (CLI, report only).
+(E) Parse paths: BoardInfo.solder_masks (both paths; on KiCad 10.0.6 the
+  SWIG stackup list is not exposed and both read the file text: identical on
+  five in-repo boards; compare_pcb_data compares it since #2163) and
+  PCBData.copper_groups (both from the file text; test_copper_groups_pcbnew
+  _parity PASS).
+(F) Gaps FIXED (one commit each, each with a test that fails without it):
+  619c1d553: pcbnew_graphic_copper (the live build and the GUI's pre-step
+    re-sync) gave a part's copper pieces no uuid, so check_drc.
+    _graphic_shape_key -- which the router's own-pad lift reads since the
+    two-net shape rule and the forced pad windows -- made every edge of a
+    polygon its own shape on the GUI only: a polygon between two pads of two
+    nets was lifted edge by edge for each net on the GUI and for neither on
+    the CLI. tests/test_graphic_shape_uuid_pcbnew.py 4/10 -> 10/10; four
+    in-repo boards with part copper: uuids and lift equal on both paths.
+  a62247813: area_clearance.part_region_floors cached its answer per (board,
+    part, layers, sizes); the GUI moves a part in its one PCBData in place,
+    so a part fanned out, moved and fanned out again on the Fanout tab read
+    the floors of where it had stood, and a .kicad_dru edited between runs
+    was not read. The key carries the part's pose and the rules file's mtime
+    and size. tests/test_part_region_floors_fresh.py 2/4 -> 4/4.
+  b1d8a286b: forced_pad_windows' memo on the PCBData (holding the pieces it
+    lifts) was not in LIVE_COPPER_MEMOS, so after resync_live_copper the
+    GUI's second step lifted pieces no longer on the board and a covered pad
+    was sealed on the GUI only. Added (via_span's set-aside and the in-run
+    cap move, which drop the same list, now drop it too).
+    tests/test_forced_windows_resync_pcbnew.py 2/4 -> 4/4.
+(G) CLI-only on purpose / known, not fixed:
+  - route_diff --preserve-passing: a CLI file workflow (stages a
+    --force-reroute in separate files, keeps the input on a lost pass, a new
+    open, a DRC or reference-plane regression); refused by manifest_to_plan
+    (TOOL_REFUSED_FLAGS). Its main()-only pass is outside
+    test_cli_postpass_coverage's discovery (pair_retry is not a
+    POSTPASS_MODULES module) and is board-SELECTING, so it fits neither of
+    that gate's lists as written; recommend a one-line entry there if the
+    gate grows a "file workflow" class.
+  - compare_pcb_data does not compare a graphic piece's uuid; adding it would
+    make every pcbnew parse gate guard the shape identity behind F1
+    (recommended after the release, not in it: it grades every existing gate
+    on a new field).
+  - On the live path copper_groups and courtyard outlines are read from the
+    saved file (a courtyard follows the live pose): a group or a side change
+    made in the session and not saved is not seen. oracle_custom_rules reads
+    the saved project beside the live board, so under --escalation board an
+    unsaved in-session floor change is not seen by the oracle's descents.
+    Both low.
+  - Still open from 2026-12-13: power_paths.pads_without_current's cache.
+(H) Gates (this machine): test_manifest_plan_parity PASS (9189 flag-checks,
+  540 manifests, 0 mismatches), test_cli_postpass_coverage PASS,
+  test_cli_defaults_parity PASS, test_copper_groups_pcbnew_parity PASS; the
+  three new tests above; test_908_bridging_shape 31/31,
+  test_1952_drawn_width_graphic, test_dru_region_qfn_lattice,
+  test_dru_region_bus_sizes, test_2078_incremental_rescue_maps,
+  test_1842_via_span_fanout, test_666_cap_move_recheck,
+  test_via_span_consumers PASS. The full run_gui_parity.py sweep was run on
+  another machine on 9416327d7 (before these fixes), not here.
+
+---- previous audit ----
+5cbbb00150f44ea3709f2e3f56b3755643df4713 2026-12-14 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Audit of cb6face40..5cbbb0015: origin/main through 4b1aeb931 (the QFN lattice
+merges, the bus step's stub berths, the lattice's .kicad_dru rules) and the
+gui-progress branch (edf7c001c..5cbbb0015): GUI progress feedback for every
+long GUI process, and no App Nap while one runs. macOS, KiCad 10.0.6.
+(A) Flags: none added, removed or re-defaulted. A new env knob,
+  KICAD_PROGRESS_LINES (display only, env_knobs._NOT_REPLAYED_NAMES so a
+  redo manifest never carries it): the routing CLIs (route, route_diff,
+  route_planes, bga_fanout, qfn_fanout, place_fanout_clearance,
+  awx/qfn_lattice.py) print their engine's progress as KRT_PROGRESS lines;
+  the Autorouter tab and the Fanout tab's lattice child set it and read them.
+(B) Engine params: lay_part / QfnLanes / QfnArray gain progress=None (the
+  lattice's ticks); lattice_method's _ladder / _first_lay / _group_fanout /
+  _stub_no_way gain prog (a progress_stages.Stages). The public engines keep
+  their signatures; every CLI main now passes progress_callback (None unless
+  the knob is on). The BGA and QFN stub engines wrap their callback in
+  progress_stages.loops (one rising fraction across their passes) on both
+  fronts.
+(C) Post-passes: none.
+(D) Results data: none. Progress reports change no copper: the q32/q64/
+  q64-pairs/q76 QFN benches lay identical tracks and vias with and without a
+  callback, and qfn_fanout.py's board is identical with the knob on and off.
+(E) GUI: gui_utils.progress_view is the one formatter (route, diff, planes,
+  fanout); the Fanout tab's bar follows every counted report (it pulsed once
+  before); tick_stage_clock shows how long a worker's status line has stood
+  after 2 s; app_nap holds an NSActivityUserInitiated activity while any
+  long job runs (route, diff, planes, fanout and its cap pass, labels,
+  autorouter, bus, placement, the AI plan) and for headless runs
+  (headless_plan, wx_pump). No control added or removed (settings unchanged).
+(F) Gates: run_gui_parity.py 100/101 on c502d2b5d (21 min, none skipped);
+  the one failure, test_wx_log_no_modal (headless_plan held the App Nap
+  activity between wx.App and its log target), fixed in 5cbbb0015 and
+  passing, with test_fix_drc_preference_plan, test_plan_refused_step_stops
+  and test_1698_plan_clearance_parity_gui re-run on it (PASS).
+  test_gui_engine_parity PARITY; test_manifest_plan_parity,
+  test_cli_postpass_coverage, test_settings_roundtrip PASS.
+  Extended: test_qfn_lattice_method_gui (arm 6: the real Fanout tab's status
+  line and bar while the lattice lays), test_qfn_lattice_tab_gui (progress
+  arm: the child's lines move status and bar, none in the Log),
+  test_autoroute_tab_gui (progress arm: a step's engine progress in its row,
+  the status line and the bar inside the step). Modal suite on 5b5fb75b8
+  (5cbbb0015 less its one-line reorder in headless_plan) 1731 passed, 0
+  failed (+46 self-skipped).
+
+---- previous audit ----
 cb6face40c4f35b61a32bd7b7b59386d93d89fdc 2026-12-13 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
 Audit of 92bfbe76e..cb6face40: local main since v0.24.18 (aef23fcfc: #1394
 rip-ladder naming, the pour-redundant prune, power branches, power-widths F2

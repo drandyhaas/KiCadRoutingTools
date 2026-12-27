@@ -61,8 +61,9 @@ best picked by the same `quick_score.judge_key`. The routes land where
 judge_seeds puts them, in --work as its run folder (`s<S>_route/`,
 `s<S>_fast.score.json`, `s<S>_full_route/`, `s<S>_full.score.json`), and the
 chain's commands run from the current folder, as judge_seeds runs them (the
-repo root): the movie routes and picks as the run's judge does. --route and
---route-chain are exclusive.
+repo root): the movie routes and picks as the run's judge does. {run} is the
+folder FILE is in, the placement run's. --route and --route-chain are
+exclusive.
 
 The movie films the best seed's placement -- the one routed in full -- and
 goes on:
@@ -88,6 +89,7 @@ import argparse
 import json
 import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -433,14 +435,19 @@ def route_dir(work, s, full=False, chain=None):
 
 def chain_steps(path):
     """(the commands of a --route-chain file, None), read and checked by
-    judge_seeds' own `read_chain` / `chain_problems`, or (None, why not)."""
+    judge_seeds' own `read_chain` / `chain_problems`, or (None, why not).
+    `{run}` is the folder the file is in: the placement run whose chain it is,
+    where its intent lies, not the film's own work folder."""
     from judge_seeds import chain_problems, read_chain
     try:
         steps = read_chain(path)
     except OSError as ex:
         return None, f'cannot read --route-chain {path}: {ex}'
     bad = chain_problems(steps)
-    return (None, 'the chain cannot route a seed: ' + '; '.join(bad)) if bad else (steps, None)
+    if bad:
+        return None, 'the chain cannot route a seed: ' + '; '.join(bad)
+    home = os.path.dirname(os.path.abspath(path))
+    return [shlex.join(w.replace('{run}', home) for w in shlex.split(s)) for s in steps], None
 
 
 def _chain_router(steps, board, opts, work):
@@ -623,7 +630,7 @@ def film_routes(a, movie, work, judged, scores, best, full, filmed):
             f.paste(img.resize((bw, bh), Image.BILINEAR), (int(round(box[0])), int(round(box[1]))))
         r._label(f, label)
         movie.add(f)
-    title = f"the {len(scores)} cheapest seeds by the objective, fast-routed"
+    title = f"the {len(scores)} legal seeds judged, each fast-routed"
     for i in range(1, ZOOM + 1):
         zoom(full_img[filmed], cells[filmed], _ease(i / ZOOM), title)
     grid = G.copy()
@@ -703,8 +710,8 @@ def main(argv=None):
                     help=f'the seeds started anchored, numbered after the clustered ones '
                          f'(default {ANCHORED_SEEDS}: opt-in)')
     ap.add_argument('--judge', type=int, default=JUDGED_SEEDS,
-                    help=f'in the flow, how many of the cheapest legal seeds are fast-routed '
-                         f'(default {JUDGED_SEEDS})')
+                    help=f'in the flow, how many of the legal seeds are fast-routed: those with the '
+                         f'fewest defects, then the objective\'s cheapest (default {JUDGED_SEEDS})')
     ap.add_argument('--jobs', type=int, default=4,
                     help='in the flow, placements and fast routes run at once (default 4)')
     ap.add_argument('--route-jobs', type=int, default=0,

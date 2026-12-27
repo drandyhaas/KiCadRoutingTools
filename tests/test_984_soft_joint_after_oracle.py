@@ -112,8 +112,9 @@ try:
     n_before = len(parse_kicad_pcb(p).segments)
     n = _late_soft_joint_bridge984(None, p, False, None, None, {NET}, cfg)
     check("CLI: connectors added", n, 1)
+    # (0.111 mm off at a slant: an elbow of two pieces)
     check("CLI: written into the file",
-          len(parse_kicad_pcb(p).segments), n_before + 1)
+          len(parse_kicad_pcb(p).segments), n_before + 2)
     check("CLI: check_drc now reports no soft joint", len(soft_joints_drc(p)), 0)
     check("CLI: a net outside the scope is left alone",
           _late_soft_joint_bridge984(None, board_with(TAP, tmp), False, None,
@@ -136,7 +137,7 @@ try:
     check("GUI: connectors added", n, 1)
     check("GUI: on the applier's channel, tagged",
           [(r.get('cleanup'), len(r['new_segments'])) for r in rd['results']],
-          [('soft_joint_bridge', 1)])
+          [('soft_joint_bridge', 2)])
     check("GUI: mirrored into pcb_data",
           sum(1 for s in pcb.segments if s is added[0]), 1)
     check("GUI: on the net", added[0].net_id, nid)

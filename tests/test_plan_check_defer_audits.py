@@ -54,7 +54,9 @@ def verdict(d, name, defers, nets=("'/A*'", "'/B*'", "'*'")):
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write(f'set -e\ncd {ROOT}\n'
                  f'python3 -X utf8 py_router/copy_board.py {BOARD} {d}/s0.kicad_pcb\n'
-                 + steps + VERIFY.format(d=d))
+                 + steps
+                 + f'python3 -X utf8 py_router/autoroute.py {d}/final.kicad_pcb {d}/finished.kicad_pcb --finish --given {BOARD}\n'
+                 + VERIFY.format(d=d))
     evidence(path, name)
     r = subprocess.run([sys.executable, '-X', 'utf8', CHECKER, path],
                        capture_output=True, text=True, encoding='utf-8',

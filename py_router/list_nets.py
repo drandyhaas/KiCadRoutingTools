@@ -28,7 +28,7 @@ import json
 import math
 import os
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
 from typing import List
 from kicad_parser import parse_kicad_pcb, find_components_by_type
@@ -1391,6 +1391,23 @@ def _signal_word(token):
     return bool(_SIGNAL_WORD_RE.fullmatch(token))
 
 
+def _leaf_words(name):
+    """(the alphanumeric chunks of NAME's last path part, upper-cased; the
+    same with the words inside a mixed-case chunk)"""
+    chunks = _CHUNK_RE.findall(name.rsplit('/', 1)[-1])
+    words = {c.upper() for c in chunks}
+    for c in chunks:
+        if c != c.upper():
+            words.update(p.upper() for p in _CAMEL_RE.findall(c))
+    return [c.upper() for c in chunks], words
+
+
+def names_a_signal(name):
+    """True where NAME's last path part holds a signal word: an enable, a
+    power-good, a sense line (_SIGNAL_WORD_RE)."""
+    return any(_signal_word(w) for w in _leaf_words(name)[1])
+
+
 def power_name_kind(name):
     """'gnd', 'vcc' or None: what a net NAME alone says it is (#1835).
 
@@ -1405,14 +1422,9 @@ def power_name_kind(name):
     read as `SET`."""
     if not name:
         return None
-    leaf = name.rsplit('/', 1)[-1]
-    up = leaf.upper()
-    chunks = [c.upper() for c in _CHUNK_RE.findall(leaf)]
-    tokens = set(chunks)
-    for c in _CHUNK_RE.findall(leaf):
-        if c != c.upper():
-            tokens.update(p.upper() for p in _CAMEL_RE.findall(c))
-    if any(_signal_word(t) for t in tokens):
+    up = name.rsplit('/', 1)[-1].upper()
+    chunks, words = _leaf_words(name)
+    if any(_signal_word(w) for w in words):
         return None
 
     def stem_in(chunk, stems, edge=False):
@@ -1486,38 +1498,216 @@ def find_power_nets(pcb_data):
 
 
 def power_pin_parts(net):
-    """The parts with a `power_in` / `power_out` pin on NET. Two or more is
-    autoroute's rail rule for a net no name pattern catches: one part's power
-    pins are its own supply tap, an enable or a misdeclared connector pin."""
+    """The parts with a `power_in` / `power_out` pin on NET. Two or more tell a
+    supply no name pattern catches: one part's power pins are its own supply
+    tap, an enable or a misdeclared connector pin."""
     return {p.component_ref for p in net.pads
             if p.pintype in ('power_in', 'power_out')}
 
 
+#: From this many pads a net is asked whether its capacitors and what stands
+#: beside them tell it a supply (NetSigns.supply); a smaller one whether a
+#: supply's current runs through it (small_supplies).
+SUPPLY_PADS = 6
+
+#: This many capacitors to a ground on one net tell a supply by themselves.
+SUPPLY_CAPS = 4
+
+#: What KiCad types a pin that drives or reads a signal.
+_SIGNAL_PINTYPES = frozenset(('input', 'output', 'bidirectional', 'tri_state',
+                              'open_collector', 'open_emitter'))
+
+#: A reference pin's function: VREF, VREFDQ, REFOUT, DRAM_VREF, AREF.
+_REF_FN = re.compile(r'(?:^|[^A-Z])[AV]*REF')
+
+
+#: A ground pin's function: GND, AGND, VSS, AVSS, VSSQ, PGND2, EPAD_GND.
+_GND_FN = re.compile(r'(?:^|[^A-Z])[A-Z]{0,2}(?:GND|VSS)')
+
+
+def copper_pads(pads):
+    """PADS without the unplated holes, which have no copper."""
+    return [p for p in pads if p.pad_type != 'np_thru_hole']
+
+
+def board_grounds(pcb_data):
+    """{net name: why} of the board's grounds: every net NAMED one
+    (power_name_kind). Where no net of two pads or more is -- a battery's or a
+    cell's minus, 'Earth', a name KiCad made of a connector's pin -- the parts
+    tell: the net the ground pins of the most parts stand on, by the function
+    each part of more than two pads gives its pins, two parts at least."""
+    from kicad_parser import non_aperture_pads
+    named = {n.name: 'its name reads as ground' for n in pcb_data.nets.values()
+             if n.name and power_name_kind(n.name) == 'gnd'}
+    if any(len(n.pads) > 1 and not n.name.startswith('unconnected-')
+           for n in pcb_data.nets.values() if n.name in named):
+        return named
+    parts = {}
+    for ref, fp in pcb_data.footprints.items():
+        pads = copper_pads(non_aperture_pads(fp))
+        if len(pads) > 2:
+            for name in {p.net_name for p in pads if p.net_name
+                         and _GND_FN.search((p.pinfunction or '').upper())}:
+                parts.setdefault(name, set()).add(ref)
+    pads_on = {n.name: len(n.pads) for n in pcb_data.nets.values()}
+    told = [n for n, refs in parts.items()
+            if len(refs) > 1 and not n.startswith('unconnected-')]
+    if not told:
+        return named
+    best = min(told, key=lambda n: (-len(parts[n]), -pads_on.get(n, 0), n))
+    return {best: f"no net is named a ground, and the ground pins of "
+                  f"{len(parts[best])} parts stand on it"}
+
+
+class NetSigns:
+    """What PCB_DATA's parts say of the nets they stand on: the capacitors to
+    a ground (`caps`, {net: how many}), the nets on the far side of the
+    resistors (`resistors`) and of the inductors and ferrite beads (`coils`),
+    and the parts of more than two pads (`chips`)."""
+
+    def __init__(self, pcb_data):
+        from kicad_parser import non_aperture_pads
+        self.grounds = board_grounds(pcb_data)
+        self.caps, self.resistors, self.coils, self.chips = {}, {}, {}, set()
+        for ref, fp in pcb_data.footprints.items():
+            pads = copper_pads(non_aperture_pads(fp))
+            nets = {p.net_name for p in pads if p.net_name}
+            if len(pads) > 2:
+                self.chips.add(ref)
+            if re.match(r'(L|FB)\d', ref):
+                for a in nets:
+                    self.coils.setdefault(a, set()).update(nets - {a})
+            if len(pads) != 2 or len(nets) != 2:
+                continue
+            for a, b in (sorted(nets), sorted(nets, reverse=True)):
+                if re.match(r'C\d', ref) and b in self.grounds and a not in self.grounds:
+                    self.caps[a] = self.caps.get(a, 0) + 1
+                elif re.match(r'R\d', ref):
+                    self.resistors.setdefault(a, set()).add(b)
+
+    def reference(self, net):
+        """Why NET is a reference, or None: a DIVIDER feeds it (a resistor to a
+        ground and one to a net with a capacitor, no coil or bead on it, and
+        no resistor to a third net: that one it would feed, as a supply its
+        pull-ups), or half its pins on chips and more are reference pins by
+        their FUNCTION. The net's own name is not asked. A file whose chips
+        carry no pin functions leaves the divider alone to tell."""
+        far = self.resistors.get(net.name, ())
+        grounded = [n for n in far if n in self.grounds]
+        fed = [n for n in far if n in self.caps]
+        if (grounded and fed and len(grounded) + len(fed) == len(far)
+                and net.name not in self.coils):
+            return 'fed by a divider'
+        fns = self.pin_functions(net)
+        if fns and 2 * sum(bool(_REF_FN.search(f)) for f in fns) >= len(fns):
+            return 'its chip pins are reference pins'
+        return None
+
+    def pin_functions(self, net):
+        """The pin functions of NET's pads on chips, upper case, '' where the
+        file has none; [] where it has none at all."""
+        fns = [(p.pinfunction or '').upper() for p in net.pads
+               if p.component_ref in self.chips]
+        return fns if any(fns) else []
+
+    def supply(self, net, pour_bar=None):
+        """What tells NET a supply by its parts, or None: from SUPPLY_PADS pads
+        on, a capacitor to a ground and one sign more -- a reset, a button or
+        an enable has the capacitor too. POUR_BAR: from how many pads
+        designers pour a supply of the board's stack (None: they do not)."""
+        from power_paths import _is_supply_pad
+        pads = copper_pads(net.pads)
+        caps = self.caps.get(net.name, 0)
+        if not caps or len(pads) < SUPPLY_PADS:
+            return None
+        chip = [p for p in pads if p.component_ref in self.chips]
+        said = (f"{caps} capacitors to ground" if caps > 1
+                else 'a capacitor to ground')
+        if power_pin_parts(net) or any(_is_supply_pad(p.pinfunction, '')
+                                       for p in chip):
+            return said + ' and a supply pin'
+        if caps >= SUPPLY_CAPS:
+            return said
+        if caps > 1 and not any((p.pintype or '').split('+')[0]
+                                in _SIGNAL_PINTYPES for p in chip):
+            return said + ' and no signal pin'
+        if any(n not in self.grounds for n in self.coils.get(net.name, ())):
+            return said + ' behind a coil or bead'
+        # As many pads as a pour asks. Below ten, a reset with its button and
+        # two connectors has as many: but it reaches a part by one pin, a
+        # button by two.
+        most = max(Counter(p.component_ref for p in chip).values(), default=0)
+        if pour_bar and len(pads) >= pour_bar and (len(pads) >= 10 or most >= 3):
+            return said + f' and {len(pads)} pads'
+        return None
+
+
+def net_roles(pcb_data, signs=None):
+    """{net name: (role, why)}: WHAT EACH NET IS, the one answer every step
+    asks -- the plan of a chain (autoroute.analyze), the step that pours the
+    finished board's supplies (poured_supplies), the bus step and the via
+    checks (power_net_evidence), and the last lines of a run. ROLE is
+    'ground', 'supply' or 'reference'; a net that is none is left out.
+
+    A ground, and a supply, by NAME (power_name_kind); on a board that names no
+    net a ground, the one the parts' ground pins stand on (board_grounds). Of
+    the other nets:
+
+    - a REFERENCE by its parts (NetSigns.reference): it carries no current,
+      and designers draw it as wide as a signal;
+    - a SUPPLY by power pins on two parts (power_pin_parts), or by its parts
+      (NetSigns.supply; a small one: small_supplies), but where its given name
+      says that it is a signal (names_a_signal). A name KiCad makes of a pin,
+      "Net-(U1-EN)", is not the net's own. A leg of a differential pair is
+      none, whatever its pins say.
+
+    SIGNS: NetSigns(PCB_DATA), where the caller has read them already."""
+    from poured_supplies import pour_bar
+    from small_supplies import small_supplies
+    signs = signs or NetSigns(pcb_data)
+    legs = {n for pair in find_differential_pairs(pcb_data) for n in pair}
+    bar = pour_bar(len(pcb_data.board_info.copper_layers or ()))
+    out = {}
+    for net in pcb_data.nets.values():
+        name = net.name
+        if not name:
+            continue
+        if name in signs.grounds:
+            out[name] = ('ground', signs.grounds[name])
+            continue
+        if power_name_kind(name) == 'vcc':
+            out[name] = ('supply', 'its name reads as a supply rail')
+            continue
+        why = signs.reference(net)
+        if why:
+            out[name] = ('reference', why)
+            continue
+        if name in legs:
+            continue
+        parts = power_pin_parts(net)
+        why = f"power pins on {len(parts)} parts" if len(parts) >= 2 else None
+        if not why and (name.startswith('Net-(') or not names_a_signal(name)):
+            why = signs.supply(net, bar)
+        if why:
+            out[name] = ('supply', why)
+    small = small_supplies(pcb_data, signs, out)
+    out.update({n: ('supply', why) for n, why in small.items() if n not in legs})
+    return out
+
+
 def power_net_evidence(pcb_data, zones=None):
-    """{net_id: why} for each net the general rules read as power or ground,
-    the rules autoroute builds a chain's --power-nets from: a ground or rail
-    NAME (`find_power_nets`, not its pad-count candidates), power pins on two
-    or more parts (`power_pin_parts`), and a pour the board draws for it.
-    A disclosure input (#1743): it decides no width. ZONES stands in for
+    """{net_id: why} for each net that is power or ground: the grounds and the
+    supplies of `net_roles`, and a net the board draws a pour for. A
+    disclosure input (#1743): it decides no width. ZONES stands in for
     `pcb_data.zones` when the caller's board does not hold its pours yet
     (the Planes tab's, before they are applied)."""
     from kicad_parser import pour_zones
-    gnd, vcc, _cand = find_power_nets(pcb_data)
-    by_name = {}
-    for nid, net in pcb_data.nets.items():
-        if nid and net.name:
-            by_name.setdefault(net.name, nid)
+    roles = net_roles(pcb_data)
     why = {}
-    for names, text in ((gnd, 'its name reads as ground'),
-                        (vcc, 'its name reads as a supply rail')):
-        for name, _n in names:
-            if name in by_name:
-                why.setdefault(by_name[name], text)
     for nid, net in pcb_data.nets.items():
-        if nid and nid not in why and net.name:
-            parts = power_pin_parts(net)
-            if len(parts) >= 2:
-                why[nid] = f"power pins on {len(parts)} parts"
+        role, text = roles.get(net.name, (None, None))
+        if nid and role in ('ground', 'supply'):
+            why[nid] = text
     for z in pour_zones(zones if zones is not None
                         else getattr(pcb_data, 'zones', None)):
         nid = getattr(z, 'net_id', 0)

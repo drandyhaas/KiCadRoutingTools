@@ -54,7 +54,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ab_replay_grade import web_delta  # noqa: E402  (one web rule for both graders, #2118)
+from ab_replay_grade import kicad_objections, web_delta  # noqa: E402  (one web rule for both graders, #2118)
 
 
 def load(wave, sets):
@@ -96,7 +96,7 @@ def arm_report(name, base, new, sets, top):
     print(f"CANDIDATE vs {name}")
     print("=" * 104)
     tot = {"drc": 0, "inc": 0, "cw": 0, "dp": 0}
-    per_set, rows = [], []
+    per_set, rows, pairs = [], [], []
     broke, fixed, missing = [], [], []
     for s in sets:
         b_set, n_set = base.get(s, {}), new.get(s, {})
@@ -114,6 +114,7 @@ def arm_report(name, base, new, sets, top):
                     fixed.append(f"set{s}/{board}")
                 continue
             n_cmp += 1
+            pairs.append((f"set{s}/{board}", o, nn))
             dd, di = delta(o, nn, drc), delta(o, nn, incompl)
             dc, dp = web_delta(o, nn)[0], delta(o, nn, dpc)
             for k, v in (("drc", dd), ("inc", di), ("cw", dc), ("dp", dp)):
@@ -140,6 +141,7 @@ def arm_report(name, base, new, sets, top):
         else "no regression"
     print(f"\nVERDICT vs {name}: {verdict}   "
           f"(neg drc/incomplete/conn_width = better; pos dpair = better)")
+    print("\n" + "\n".join(kicad_objections(pairs)))
 
     if broke:
         print(f"\n!! chain BROKE in candidate ({len(broke)}) -- RELEASE BLOCKER: {', '.join(broke)}")

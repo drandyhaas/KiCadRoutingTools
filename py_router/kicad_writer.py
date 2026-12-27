@@ -409,20 +409,30 @@ def move_copper_graphics_to_silkscreen(content: str) -> str:
 EDGE_ROUNDING_MM = 2 ** 0.5 * 1e-6
 
 
+_TRACK_UUID_RE = re.compile(r'\((?:uuid|tstamp)\s+"?([^")\s]+)"?\s*\)')
+_TRACK_WIDTH_RE = re.compile(r'\(width\s+[-\d.eE+]+\s*\)')
+
+
 def generate_segment_sexpr(start: Tuple[float, float], end: Tuple[float, float],
                            width: float, layer: str, net_id: int,
-                           net_name: str = None) -> str:
+                           net_name: str = None, mask_exposed: bool = False,
+                           mask_margin: float = None) -> str:
     """Generate KiCad S-expression for a track segment.
 
     Args:
         net_name: If provided, output KiCad 10 format (net "name") instead of (net id).
+        mask_exposed, mask_margin: a track with exposed copper (Segment's fields of these names).
     """
+    layer_str = f'(layer "{layer}")'
+    if mask_exposed:
+        layer_str = f'(layers "{layer}" "{layer.split(".")[0]}.Mask")' + (
+            f'\n\t\t(solder_mask_margin {mask_margin})' if mask_margin is not None else '')
     net_str = f'(net "{_escape_net_name(net_name)}")' if net_name is not None else f'(net {net_id})'
     return f'''	(segment
 		(start {start[0]:.6f} {start[1]:.6f})
 		(end {end[0]:.6f} {end[1]:.6f})
 		(width {width})
-		(layer "{layer}")
+		{layer_str}
 		{net_str}
 		(uuid "{uuid.uuid4()}")
 	)'''
@@ -1017,7 +1027,8 @@ def generate_zone_sexpr(
     thermal_bridge_width: float = ZONE_THERMAL_BRIDGE_WIDTH,
     direct_connect: bool = True,
     use_net_name: bool = False,
-    priority: int = 0
+    priority: int = 0,
+    holes: List[List[Tuple[float, float]]] = ()
 ) -> str:
     """Generate KiCad S-expression for a filled copper zone.
 
@@ -1041,6 +1052,7 @@ def generate_zone_sexpr(
             both priority 0 on In1.Cu) graded "1 net unconnected" on 4 of 6 UUID
             rolls. Overlapping zones must therefore be emitted at DISTINCT
             priorities -- see zone_overlap_priorities().
+        holes: The zone's cut-outs, outlines the fill never enters (Zone.holes)
 
     Returns:
         S-expression string for the zone
@@ -1083,6 +1095,8 @@ def generate_zone_sexpr(
         extra_zone_props = '\n\t\t(filled_areas_thickness no)'
 
     priority_str = f'\n\t\t(priority {int(priority)})' if priority else ''
+    holes_str = ''.join('\n\t\t(polygon\n\t\t\t(pts\n\t\t\t\t' + ' '.join(f'(xy {x:.6f} {y:.6f})' for x, y in ring)
+                        + '\n\t\t\t)\n\t\t)' for ring in holes)
 
     return f'''	(zone
 		{net_lines}
@@ -1096,7 +1110,7 @@ def generate_zone_sexpr(
 			(pts
 				{pts_str}
 			)
-		)
+		){holes_str}
 	)'''
 
 
@@ -1865,6 +1879,28 @@ def match_stack_members(targets, items, strict_width: bool = False):
         else:
             taken.add(hit)
     return taken, unmatched
+
+
+def set_track_widths(content: str, widths: Dict[str, float]) -> Tuple[str, set]:
+    """Give the tracks and arc tracks named by uuid ({uuid: mm}) that width
+    where they stand: (the content, the uuids changed). The rest of the block --
+    its uuid, and with it its place in a group, its arc, its lock, a solder-mask
+    opening -- stays. A uuid that is on no block, or on more than one, is left
+    alone and not among those returned."""
+    from kicad_parser import _track_blocks
+    where = {}
+    for _kind, at, block in _track_blocks(content)[0] if widths else ():
+        m = _TRACK_UUID_RE.search(block)
+        if m and m.group(1) in widths:
+            where.setdefault(m.group(1), []).append((at, block))
+    out, pos, done = [], 0, set()
+    for (at, block), u in sorted((bs[0], u) for u, bs in where.items() if len(bs) == 1):
+        new, n = _TRACK_WIDTH_RE.subn(f'(width {widths[u]})', block, count=1)
+        if n:
+            out += [content[pos:at], new]
+            pos = at + len(block)
+            done.add(u)
+    return ''.join(out) + content[pos:], done
 
 
 def remove_segments_from_content(content: str, segments: List,

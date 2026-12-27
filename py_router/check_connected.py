@@ -284,6 +284,13 @@ def track_reaches_pad(seg, pad, tolerance: float = 0.02) -> bool:
 #: theirs IS a coincidence question.
 PAD_JOIN_EPS = 1e-6
 
+#: An end within 0.1 mm of a pad's centre is joined to the pad (the flat pad
+#: tolerance), but only one that the thinnest track there is, 0.0762 mm, would
+#: reach the pad's copper from. A net tie's pads are 0.127 mm across: a track's
+#: end 0.098 / 0.076 mm beside the centre of one stood 0.01 mm off its copper,
+#: was called joined, and KiCad found the net open.
+NEAR_COPPER = 0.0762 / 2 - 1e-6
+
 
 class _GraphicStroke:
     """A board-level copper graphic's stroke at its DRAWN width (#962), the
@@ -1019,15 +1026,18 @@ def make_real_fill_validator(pcb_data, net_id, margin: float = 0.25,
     return validate
 
 
-def pad_label(pads, ref, x, y):
-    """The pad number(s) of `ref` at a graded point, or None.
+def pad_label(pads, ref, x, y, layer=None):
+    """The pad number(s) of `ref` at a graded point, or None. With `layer`,
+    of the pads that have copper there: the fingers of a double-sided
+    connector share the point.
 
     Pads whose copper centre IS the point first, every one of them: stacked
     pads (a multi-number thermal pad) share the copper, so the grade cannot
     tell them apart and the label names them all, `33/34`. Failing that, the
     pads whose copper box holds the point, so a point off the exact centre is
     still named rather than left `?`."""
-    mine = [p for p in pads if p.component_ref == ref]
+    mine = [p for p in pads if p.component_ref == ref and (
+        layer is None or layer in expand_pad_layers(p.layers, [layer]))]
     hits = [p for p in mine
             if abs(p.global_x - x) < 1e-3 and abs(p.global_y - y) < 1e-3]
     if not hits:
@@ -1042,7 +1052,7 @@ def failed_pad(pads, point):
     """A `disconnected_pads` point as a failed_pads entry."""
     ref = point[3] if len(point) > 3 else '?'
     return {'x': point[0], 'y': point[1], 'component_ref': ref,
-            'pad_number': pad_label(pads, ref, point[0], point[1]) or '?'}
+            'pad_number': pad_label(pads, ref, *point[:3]) or '?'}
 
 
 def net_break_within_outlines(pcb_data, result):
@@ -1077,6 +1087,62 @@ def net_break_within_outlines(pcb_data, result):
         return False, []
     kept = [p for p in dps if _which(p[0], p[1]) in split]
     return True, (kept or dps)
+
+
+def between_boards_test(pcb_data, islands):
+    """On a file that holds several boards (a panel, a module beside its
+    carrier), the test of a link KiCad reports unconnected,
+    (net name, end, end) of kicad_oracle.kicad_unconnected: `test(net_id,
+    link)` is True where it runs from one board to another. Edge.Cuts cuts
+    every pour between them and no copper can ever join the two ends. Always
+    False on a file of one board.
+
+    An end that is a pad, a track or a via stands where KiCad reports it. A
+    ZONE is reported at its first corner, wherever the island is (one pour
+    under both boards: two ends at one point that lies on neither), so a link
+    that ends in one asks KiCad's exact islands whether the net's copper on
+    each board is one piece. `islands()` gives them
+    (kicad_exact_fill.refill_islands' map), called once and only for such a
+    link; where it has none, the link stands."""
+    outlines = getattr(pcb_data.board_info, 'board_outlines', None) or []
+    if len(outlines) < 2:
+        return lambda net_id, link: False
+    held, whole = {}, {}
+
+    def board_of(x, y):
+        return next((i for i, o in enumerate(outlines)
+                     if point_in_polygon(x, y, o)), None)
+
+    def whole_on_each(net_id, name):
+        if net_id not in whole:
+            whole[net_id] = False
+            try:
+                if 'fill' not in held:
+                    held['fill'] = None
+                    held['fill'] = islands()
+                if held['fill']:
+                    from kicad_exact_fill import exact_clusters
+                    n_on = {}
+                    for c in exact_clusters(
+                            pcb_data, net_id,
+                            [(layer, p) for (n, layer), ps
+                             in held['fill'].items() if n == name for p in ps]):
+                        for b in {board_of(x, y)
+                                  for x, y, _l in c['points']} - {None}:
+                            n_on[b] = n_on.get(b, 0) + 1
+                    whole[net_id] = (len(n_on) >= 2
+                                     and max(n_on.values()) == 1)
+            except Exception:                                 # noqa: BLE001
+                pass
+        return whole[net_id]
+
+    def test(net_id, link):
+        name, a, b = link[:3]
+        if 'zone' in (a[3], b[3]):
+            return whole_on_each(net_id, name)
+        on_a, on_b = board_of(*a[:2]), board_of(*b[:2])
+        return on_a is not None and on_b is not None and on_a != on_b
+    return test
 
 
 def net_pad_pairs_within_outlines(pcb_data, result, pads):
@@ -1171,6 +1237,18 @@ def reconcile_status_line(recon: dict) -> str:
                 f"({recon.get('detail', '')}) -- copper grading only")
     return ("KiCad refill cross-check: not applicable "
             f"({recon.get('detail', 'board has no zones')})")
+
+
+def _open_pads(pad_roots, pad_locations, main_root):
+    """[(x, y, layer, component_ref)] of the pads off MAIN_ROOT, from their
+    points, one per copper layer. A pad's points are one entry, and so are
+    pads of a part that stand at one point and are joined there; two that are
+    not, as the fingers of a double-sided connector, are two."""
+    out = {}
+    for root, loc in zip(pad_roots, pad_locations):
+        if root != main_root:
+            out.setdefault((round(loc[0], 4), round(loc[1], 4), loc[3], root), loc)
+    return list(out.values())
 
 
 def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via],
@@ -1396,7 +1474,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
             # net -- the 0708d collapse regression); every large-pad case the
             # real size was for is now covered by the EXACT rules below
             # (#195 endpoint-in-pad, #89 via-in-pad, #346 pad-pad overlap),
-            # so pad points keep only the small flat tolerance.
+            # so pad points keep only the small flat tolerance, and of a tiny
+            # pad only what stands NEAR_COPPER of its outline (below).
             # strict view: the flat proximity radius is exactly the
             # credit that merged fragments a pad never touches -- the exact
             # rules below still connect every REAL pad attachment.
@@ -1490,8 +1569,15 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 if zone_credit_validator is not None and \
                         not zone_credit_validator(x, y, zone.layer):
                     continue
-                _c = _zm.query_component(x, y, size=size) if _zm is not None else None
-                if _c is None:
+                if _zm is None:
+                    _on = None
+                elif point_info[pid][0] == 'pad':
+                    # (as KiCad joins it: wherever the pour meets its copper)
+                    _on = _zm.pad_pieces(pads[point_info[pid][1]])
+                else:
+                    _c = _zm.query_component(x, y, size=size)
+                    _on = None if _c is None else (_c,) if _c else ()
+                if _on is None:
                     if strict_fragments and _zm is not None:
                         # strict view: a model EXISTS but cannot vouch for
                         # this point (out of bbox) -> no credit. This is the
@@ -1503,9 +1589,10 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                         # print a degraded-credit note off the graph flag.
                         _zone_blob_fallback = True
                     points_in_zone.append(pid)
-                elif _c > 0:
-                    points_by_comp.setdefault(_c, []).append(pid)
-                # _c == 0: fill provably does not touch this point -> no credit
+                else:
+                    # (none: the fill provably does not touch this point, no credit)
+                    for _c in _on:
+                        points_by_comp.setdefault(_c, []).append(pid)
 
         # Connect points that share a fill component
         if stable_zone_hubs:
@@ -1542,6 +1629,14 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
     # the 3x3-cell scan spans ~3x the radius rather than 3 mm, keeps this loop
     # proportional to real neighbours on dense plane fill (issue #363: the
     # fixed radius/cell made it dominate plane-step runtime).
+    def _off_its_copper(pid, x, y):
+        """Is point `pid` a real pad's, and (x, y), near its centre, off its
+        copper by more than NEAR_COPPER?"""
+        kind, idx, layer = point_info[pid][:3]
+        if kind != 'pad' or _pad_is_point(pads[idx]):
+            return False
+        return not _point_in_pad(x, y, pad_on_layer(pads[idx], layer, joins=True), margin=NEAR_COPPER)
+
     max_point_size = max((p[4] for p in all_points), default=0.0)
     max_tolerance = max(max_point_size / 4, tolerance)
     point_index = SpatialIndex(cell_size=max(max_tolerance * 1.01, 0.05))
@@ -1554,7 +1649,8 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 continue
             # Use max(size1, size2) / 4, but at least the minimum tolerance
             point_tolerance = max(max(size1, size2) / 4, tolerance)
-            if points_match(x1, y1, x2, y2, point_tolerance):
+            if points_match(x1, y1, x2, y2, point_tolerance) and not (
+                    _off_its_copper(id1, x2, y2) or _off_its_copper(id2, x1, y1)):
                 _union(id1, id2)
 
     # Same-net pads whose copper physically overlaps are connected even when
@@ -1896,15 +1992,7 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         root_counts[root] += 1
     main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
 
-    disconnected = []
-    seen_pads = set()  # Track (x, y, component_ref) to avoid duplicates for through-hole pads
-    for pid, loc in zip(pad_ids, pad_locations):
-        if uf.find(pid) != main_root:
-            # For through-hole pads, only report once (not per layer)
-            pad_key = (round(loc[0], 4), round(loc[1], 4), loc[3])  # (x, y, component_ref)
-            if pad_key not in seen_pads:
-                seen_pads.add(pad_key)
-                disconnected.append(loc)
+    disconnected = _open_pads(pad_roots, pad_locations, main_root)
 
     # Build debug info if verbose
     debug_info = None
@@ -2015,14 +2103,7 @@ def _analyze_conn_labels(graph, excl, excluded, excluded_vias):
     for r in pad_roots:
         root_counts[r] += 1
     main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
-    disconnected = []
-    seen_pads = set()
-    for root, loc in zip(pad_roots, pad_locations):
-        if root != main_root:
-            pad_key = (round(loc[0], 4), round(loc[1], 4), loc[3])
-            if pad_key not in seen_pads:
-                seen_pads.add(pad_key)
-                disconnected.append(loc)
+    disconnected = _open_pads(pad_roots, pad_locations, main_root)
     return {'connected': len(unique_roots) == 1,
             'num_components': len(unique_roots),
             'disconnected_pads': disconnected,
@@ -2103,14 +2184,7 @@ def analyze_conn_excluding(graph: Dict, excluded_seg_indices=(),
     for r in pad_roots:
         root_counts[r] += 1
     main_root = max(root_counts.keys(), key=lambda r: root_counts[r])
-    disconnected = []
-    seen_pads = set()
-    for pid, loc in zip(pad_ids, pad_locations):
-        if uf.find(pid) != main_root:
-            pad_key = (round(loc[0], 4), round(loc[1], 4), loc[3])
-            if pad_key not in seen_pads:
-                seen_pads.add(pad_key)
-                disconnected.append(loc)
+    disconnected = _open_pads(pad_roots, pad_locations, main_root)
     return {'connected': len(unique_roots) == 1,
             'num_components': len(unique_roots),
             'disconnected_pads': disconnected,
@@ -2344,6 +2418,8 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
 
     # Determine which nets to check
     nets_to_check = []
+    on_pour_alone = set()  # those of them with a pour and no track or via
+    _jumpers = None
     for net_id, net_info in pcb_data.nets.items():
         # Net 0 is the no-net pseudo-net, never a net to connect (#1180). Its
         # "has copper" test used to exclude it, until #908 parsed footprint
@@ -2369,6 +2445,16 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
             # can bridge opposite-layer pads it overlaps, issue #285) and pads
             if (net_id in segments_by_net or net_id in vias_by_net) and net_id in pads_by_net:
                 nets_to_check.append((net_id, net_info.name))
+            elif net_id in zones_by_net and net_id in pads_by_net:
+                # ... or a pour: its fill alone joins the pads, and may leave
+                # one off. Not where the parts themselves declare every pad
+                # joined (#1405).
+                if _jumpers is None:
+                    _jumpers = read_jumper_declarations(pcb_file)
+                if not (_jumpers and pads_joined_inside_parts(
+                        pads_by_net[net_id], _jumpers)):
+                    nets_to_check.append((net_id, net_info.name))
+                    on_pour_alone.add(net_id)
 
     # Multi-board files (a panel / module + control board drawn as separate
     # Edge.Cuts outlines, e.g. len42_filter2, #479): a net whose pads span two
@@ -2412,7 +2498,6 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
     skipped_noconnect = 0
     skipped_noconnect_multi = []  # (name, pad_count): >=2 pads, now counted OPEN (#1405)
     skipped_noconnect_shared = []  # (name, footprints): one auto-name on several parts
-    _jumpers = None
     if not routed_only:
         copper_layers = pcb_data.board_info.copper_layers or ['F.Cu', 'B.Cu']
         for net_id, net_info in pcb_data.nets.items():
@@ -2677,8 +2762,9 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
     # connected (reported, not silent).
     #
     # Reverse (refill divergence): a net this grading passed -- or never
-    # graded at all: a pour-only net has no tracks to enter the copper check
-    # -- while KiCad's refill still demands links. Causes: the refill
+    # graded at all: copper with no pad -- while KiCad's refill still demands
+    # links. A net on its pour alone rests on the modelled fill and nothing
+    # else, so KiCad's answer replaces ours for it. Causes: the refill
     # regrowing at a looser clearance than the fill the router verified,
     # pad-less copper clusters (a dangling via) invisible to pads-only
     # grading (KiCad demands links between ALL copper clusters -- the
@@ -2737,65 +2823,19 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                 # Reverse direction: KiCad-only unconnected, within the
                 # graded scope (pattern/component filters honored).
                 #
-                # Multi-outline boards: a link whose two clusters lie on
-                # DIFFERENT outlines is board-to-board (Edge.Cuts clips the
-                # fill per sub-board; no copper can ever join it) -- the
-                # pad-based per-outline exemption never sees PAD-LESS pours
-                # (g474 Earth, len42 GND), so filter at the link level:
-                # distinct endpoints resolve by outline membership directly;
-                # a same-point zone|zone link needs KiCad's exact islands
-                # (one pcbnew refill, lazily, multi-outline boards only) to
-                # find which outline the anchor island and its partners are
-                # on. Unavailable exact fill keeps the flag (conservative).
-                _outl = pcb_data.board_info.board_outlines or []
-                _multi_out = len(_outl) >= 2
-                _exact_g = {'fetched': False, 'map': None}
+                # Multi-outline boards: a link from one board to another is
+                # left out (between_boards_test) -- the pad-based per-outline
+                # exemption never sees PAD-LESS pours (g474 Earth, len42 GND).
+                _exact_g = {}
 
-                def _out_of(x, y):
-                    for _oi, _o in enumerate(_outl):
-                        if point_in_polygon(x, y, _o):
-                            return _oi
-                    return None
+                def _exact_islands():
+                    if 'map' not in _exact_g:
+                        _exact_g['map'] = None
+                        from kicad_exact_fill import refill_islands
+                        _exact_g['map'] = refill_islands(pcb_file)
+                    return _exact_g['map']
 
-                def _link_cross_board(lk):
-                    if not _multi_out:
-                        return False
-                    _a, _b = lk[1], lk[2]
-                    if abs(_a[0] - _b[0]) > 1e-6 or abs(_a[1] - _b[1]) > 1e-6:
-                        _oa, _ob = _out_of(*_a[:2]), _out_of(*_b[:2])
-                        return (_oa is not None and _ob is not None
-                                and _oa != _ob)
-                    if not _exact_g['fetched']:
-                        _exact_g['fetched'] = True
-                        try:
-                            from kicad_exact_fill import refill_islands
-                            _exact_g['map'] = refill_islands(pcb_file)
-                        except Exception:
-                            _exact_g['map'] = None
-                    _m = _exact_g['map']
-                    if not _m:
-                        return False
-                    from kicad_exact_fill import point_in_poly
-                    _isl = [poly for (_n2, _ly), _polys in _m.items()
-                            if _n2 == lk[0] for poly in _polys]
-                    _cont = next((p for p in _isl
-                                  if point_in_poly(_a[0], _a[1], p)), None)
-                    if _cont is None:
-                        # Anchor ON the island boundary (KiCad anchors zone
-                        # links at fill vertices): nearest vertex within 1mm.
-                        _best = (1.0, None)
-                        for p in _isl:
-                            for vx, vy in p:
-                                _d = ((vx - _a[0]) ** 2
-                                      + (vy - _a[1]) ** 2) ** 0.5
-                                if _d < _best[0]:
-                                    _best = (_d, p)
-                        _cont = _best[1]
-                    if _cont is None:
-                        return False
-                    _ao = _out_of(*_cont[0])
-                    return not any(_out_of(*p[0]) == _ao
-                                   for p in _isl if p is not _cont)
+                _between_boards = between_boards_test(pcb_data, _exact_islands)
 
                 def _kicad_stranded_pads(nid, name):
                     """The pads KiCad's own fill leaves off the net's main
@@ -2809,11 +2849,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                     the most pads, as the copper grade picks it. [] when the
                     refill is unavailable."""
                     try:
-                        if not _exact_g['fetched']:
-                            _exact_g['fetched'] = True
-                            from kicad_exact_fill import refill_islands
-                            _exact_g['map'] = refill_islands(pcb_file)
-                        _m = _exact_g['map']
+                        _m = _exact_islands()
                         if not _m:
                             return []
                         from kicad_exact_fill import exact_clusters
@@ -2839,9 +2875,11 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                     except Exception:                         # noqa: BLE001
                         return []
 
-                _issue_names = {i['net_name'] for i in issues}
-                _skip_names = (set(skipped_cross_board) | set(skipped_off_board)
-                               | {n for n, _ in skipped_overlap})
+                _issue_names = {i['net_name'] for i in issues
+                                if i['net_id'] not in on_pour_alone}
+                _skip_names = ((set(skipped_cross_board) | set(skipped_off_board)
+                                | {n for n, _ in skipped_overlap})
+                               - {pcb_data.nets[i].name for i in on_pour_alone})
                 _zone_net_ids = {_z.net_id for _z in pcb_data.zones}
                 _eligible = {}
                 for _nid, _n in pcb_data.nets.items():
@@ -2864,7 +2902,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                             and _nid not in component_net_ids:
                         continue
                     _nl = [lk for lk in _links if lk[0] == _name
-                           and not _link_cross_board(lk)]
+                           and not _between_boards(_nid, lk)]
                     if not _nl:
                         print(f"  {_name}: KiCad link(s) span board "
                               f"outlines only (board-to-board) -- exempt")
@@ -2896,6 +2934,13 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                                                 f"{_ep(lk[2])}"
                                                 for lk in _nl[:4])),
                     })
+                # KiCad's answer for the nets on their pour alone: open where
+                # it finds a link, on our row where we have one
+                _found = {r['net_id'] for r in _rev}
+                issues[:] = [i for i in issues if i['net_id'] in _found
+                             or i['net_id'] not in on_pour_alone]
+                _ours = {i['net_id'] for i in issues}
+                _rev = [r for r in _rev if r['net_id'] not in _ours]
                 if open_art and not quiet:
                     print(f"  {len(open_art)} net(s) open in KiCad only where "
                           f"net-tagged copper art no route has reached (#659: "
@@ -2921,7 +2966,7 @@ def run_connectivity_check(pcb_file: str, net_patterns: Optional[List[str]] = No
                             or _i['net_id'] not in _zone_net_ids):
                         continue
                     _nl = [lk for lk in _links if lk[0] == _i['net_name']
-                           and not _link_cross_board(lk)]
+                           and not _between_boards(_i['net_id'], lk)]
                     _was = _i.get('num_components') or 0
                     if len(_nl) + 1 == _was:
                         continue

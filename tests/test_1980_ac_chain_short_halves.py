@@ -146,7 +146,7 @@ def main():
         row3 = (doc3.get('ac_coupled_xnets') or [{}])[0]
         check("the chain row is as before",
               (row3.get('status'), row3.get('reason'), row3.get('skew_mm'))
-              == ('unmatched', 'meanders-would-worsen', 0.1148), str(row3))
+              == ('unmatched', 'meanders-would-worsen', 0.12), str(row3))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

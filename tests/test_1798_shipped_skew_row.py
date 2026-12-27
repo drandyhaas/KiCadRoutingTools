@@ -20,7 +20,8 @@ ROUTED_BY below gives them, run at grid_router 0.24.4 (e6376e08b). The 32 um
 segment depends on the exact path of CSI_CLK's hybrid terminal legs, and since
 a leg's lane is priced rather than rewarded (grid_router 0.24.5) the chain no
 longer routes them that way, so the steps after it start from the board those
-two steps wrote.
+two steps wrote. Its project counts no via height, as the other recorded
+board's does and for the reason test_1798_late_collapse_skew.py gives.
 
 Rows:
   1. the chain, CLI: the post-route line names the pair, the end-of-run

@@ -16,7 +16,7 @@ probe, stopped so, ended at three different plans in three runs side by side. So
    are thinned by the log's rate limit past twenty);
 3. `run` reads the proof off the plan and bound the search ended with, asks the question left where the gap was met
    across a whole via, and reports a plan ended by the gap test as a plan (FEASIBLE), not as one proved optimal;
-4. the check on the solve's workers is bounded by batches, not by work, and not stopped at a worker's first plan;
+4. the check of a model with no plan runs on one worker, whose work is its own: to its first plan, within CHECK_WORK;
 5. a small model solved under the probe's parameters with the gap test, in three processes at once: the same plan,
    value for value, and the same status, value and bound in each.
 """
@@ -86,19 +86,11 @@ check('3. ...a plan the gap test ended is FEASIBLE', re.search(
     r'if st_ == cp_model\.OPTIMAL and s_\.ObjectiveValue\(\) > s_\.BestObjectiveBound\(\):\n(\s+#[^\n]*\n)*\s+st_ = cp_model\.FEASIBLE',
     RUN) is not None)
 
-# 4. the check on the solve's workers
-i_ = SRC.find('s_.parameters.num_workers = 1 if WLIT or RLIT else SOLVE_WORKERS')
-blk = SRC[i_:i_ + 2200]
-j_ = blk.find('        else:')
-one_, many_ = blk[:j_], blk[j_:blk.find('        st_ = None')]
+# 4. the check of a model with no plan
+i_ = SRC.find("s_.parameters.num_workers = 1           # (a core is one worker's)")
+one_ = SRC[i_:SRC.find('st_ = s_.Solve(m)', i_)] if i_ >= 0 else ''
 check('4. the check on one worker (a core\'s): its first plan, its work CHECK_WORK',
       'stop_after_first_solution = True' in one_ and 'max_deterministic_time = CHECK_WORK' in one_)
-check('4. ...on the solve\'s workers: interleaved, no clauses shared, CHECK_WORK_BATCHES batches, not its first plan',
-      all(t in many_ for t in ('interleave_search = True', 'share_glue_clauses = False', 'share_binary_clauses = False',
-                               'max_num_deterministic_batches = CHECK_WORK_BATCHES'))
-      and 'max_deterministic_time' not in many_ and 'stop_after_first_solution' not in many_)
-check('4. ...CHECK_WORK_BATCHES a count', isinstance(getattr(ws, 'CHECK_WORK_BATCHES', None), int)
-      and ws.CHECK_WORK_BATCHES > 0)
 
 # 5. a small model, three processes at once
 CHILD = r'''

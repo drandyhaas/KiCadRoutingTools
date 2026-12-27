@@ -44,9 +44,16 @@ BOARD = os.path.join(REPO, 'kicad_files', 'rp2350_fpga_eensy_prePlane.kicad_pcb'
 DP, DN = 'Net-(J1-D+-PadA6)', 'Net-(J1-D--PadA7)'
 LANE = {DP: ['U3.6', 'J1.A6'], DN: ['U3.4', 'J1.A7']}
 # the same lane as the default pair names it: the two pads farthest apart
-# along the copper (U3 -> J1.A6 2.537 mm, over J1.A6 -> J1.B6 1.637 and
-# U3.6 -> J1.B6 0.900), in label order
+# along the copper (U3 -> J1.A6 2.820 mm, over J1.A6 -> J1.B6 1.637 and
+# U3.6 -> J1.B6 1.183), in label order
 FARTHEST = {DP: ['J1.A6', 'U3.6'], DN: ['J1.A7', 'U3.4']}
+# the lane's spread (#2224): D- runs 3.2107 mm from U3.4 to J1.A7, D+
+# 2.8200 mm from U3.6 to J1.A6. It read 0.1886 mm, and passed, while a bend
+# of a run in or grazing an end pad was joined free: D- ended at a bend
+# inside J1.A7, 0.6 mm before its run ends at the pad's centre, and both
+# nets started 0.28 mm late, at a bend just outside U3's pads that grazes
+# them. A chains group takes it from its chains' rounded lengths: 0.3907
+LANE_SPREAD = 0.3908
 failures = []
 
 
@@ -149,9 +156,10 @@ def main():
         for tag, b in (('as shipped', BOARD), ('U3 moved to the end', moved)):
             res, g = group(b, td, dict(base, pads=LANE))
             seen[tag] = g.get('spread_mm')
-            check(f'{tag}: the group passes on the lane from U3 to the connector '
-                  f'(spread 0.1886 mm)', res.get('count') == 0 and g.get('pass') is True
-                  and g.get('spread_mm') == 0.1886, json.dumps(g)[:300])
+            check(f'{tag}: the group reads the lane from U3 to the connector '
+                  f'(spread {LANE_SPREAD} mm, over its 0.25 mm)',
+                  res.get('count') == 1 and g.get('pass') is False
+                  and g.get('spread_mm') == LANE_SPREAD, json.dumps(g)[:300])
             check(f'{tag}: it names the pads it measured, and reads the key',
                   g.get('measured_pads') == LANE and 'unknown_keys' not in g,
                   json.dumps(g)[:300])
@@ -162,9 +170,9 @@ def main():
               'copper, whatever the file order, flagged')
         for tag, b in (('as shipped', BOARD), ('U3 moved to the end', moved)):
             res, g = group(b, td, base)
-            check(f'{tag}: U3 to the first contact, spread 0.1886 mm, pass',
-                  g.get('measured_pads') == FARTHEST and g.get('spread_mm') == 0.1886
-                  and g.get('pass') is True, json.dumps(g)[:300])
+            check(f'{tag}: U3 to the first contact, spread {LANE_SPREAD} mm, failed',
+                  g.get('measured_pads') == FARTHEST and g.get('spread_mm') == LANE_SPREAD
+                  and g.get('pass') is False, json.dumps(g)[:300])
             check(f'{tag}: each 3-pad net is in ambiguous_pair, with its pair',
                   g.get('ambiguous_pair') == FARTHEST, json.dumps(g)[:400])
         res, g = group(moved, td, dict(base, pads={DP: LANE[DP]}))
@@ -290,7 +298,8 @@ def main():
                                    'mode': 'pin_pair', 'pads': LANE})
         rows = g.get('chains') or {}
         check('a chains group measures the named pairs and names them',
-              g.get('pass') is True and g.get('spread_mm') == 0.1886
+              g.get('pass') is False
+              and abs((g.get('spread_mm') or 0) - LANE_SPREAD) <= 1e-4
               and (rows.get(DP) or {}).get('measured_pads') == {DP: LANE[DP]}
               and (rows.get(DN) or {}).get('measured_pads') == {DN: LANE[DN]}
               and 'ambiguous_pair' not in g, json.dumps(g)[:400])
@@ -298,7 +307,8 @@ def main():
                                    'mode': 'pin_pair'})
         rows = g.get('chains') or {}
         check('a chains group without the key: the farthest pairs, flagged',
-              g.get('pass') is True and g.get('spread_mm') == 0.1886
+              g.get('pass') is False
+              and abs((g.get('spread_mm') or 0) - LANE_SPREAD) <= 1e-4
               and (rows.get(DP) or {}).get('measured_pads') == {DP: FARTHEST[DP]}
               and g.get('ambiguous_pair') == FARTHEST, json.dumps(g)[:400])
         r = run_utils.check([sys.executable, '-X', 'utf8',

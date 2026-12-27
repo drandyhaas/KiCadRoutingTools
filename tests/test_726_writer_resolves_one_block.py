@@ -63,9 +63,10 @@ SIX THINGS THIS FILE PINS, each easy to get wrong:
    handed those keys out and the writer could never act on one, so the placer
    believed it had moved a part the file disagreed about.
 
-WHAT THE BATTERY MEASURED (`python3 -X utf8 tests/mutate_726.py`, 18 rows over
+WHAT THE BATTERY MEASURED (`python3 -X utf8 tests/mutate_726.py`; it has rows for
+later changes too) over
 `kicad_parser.py`, `placement/writer.py`, `placement/parser.py`,
-`placement/seeder.py`, `check_assembly.py` and `gui_utils.py`):
+`placement/seeder.py` and `check_assembly.py`):
 
     text-path-reverts-to-last-wins                       KILLED
     pcbnew-path-reverts-to-last-wins                     KILLED
@@ -85,30 +86,18 @@ WHAT THE BATTERY MEASURED (`python3 -X utf8 tests/mutate_726.py`, 18 rows over
     stamp_locked-locks-every-namesake                    KILLED
     stamp_unlocked-unlocks-every-namesake                KILLED
     footprint-blocks-uses-the-old-formula                KILLED
-    gui-sync-matches-by-bare-reference                   KILLED
 
-    19 rows: 19 killed, 0 survived, 0 broken, 0 disagreeing with expectation
-
-The nineteenth row is #892's `stamp_unlocked`, and the row above it had to be
+One row is #892's `stamp_unlocked`, and the row above it had to be
 RE-ANCHORED to admit it: the two halves share a loop head, so
 `        if key not in want:` stopped being unique and `replace(..., 1)` began
 pointing the locking row at whichever copy came first in the file.
 `tests/test_718_static_test_hygiene.py` is what noticed; both anchors now
 carry the line only their own half has.
 
-The FIRST run was 16 killed and 2 survived, and both non-kills were real:
-
-  * `the-key-never-reaches-pad-component_ref` rebound the key AFTER the value
-    had been taken from it, so the row mutated nothing and could only survive.
-    A hole in the battery, not in the tests -- and one a declared expectation
-    launders, since it read as a deliberate non-kill.
-  * `gui-sync-matches-by-bare-reference` survived because NOTHING covered
-    `gui_utils.sync_footprint_positions_from_board` on a board with duplicate
-    references. `tests/gui_parity/test_footprint_position_sync.py` covers that
-    function and stays GREEN through the mutation, because it runs on a
-    61-block board with 61 distinct references -- a passing gate on a board
-    that cannot express the defect. `tests/gui_parity/test_726_gui_sync.py`
-    exists because that row said so.
+The FIRST run had a row that could only survive, `the-key-never-reaches-pad-
+component_ref`: it rebound the key AFTER the value had been taken from it, so it
+mutated nothing. A hole in the battery, not in the tests -- and one a declared
+expectation launders, since it read as a deliberate non-kill.
 
 `--verify-anchors` checks each anchor repo-wide rather than only in its target,
 and caught three of the eighteen before the first run: `file=sys.stderr)` alone

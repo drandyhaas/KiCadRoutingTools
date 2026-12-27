@@ -11,12 +11,18 @@ place_simple's own default seeds and the --route flow use), a line names the
 seed and its start, and a list beside a count that starts the seed otherwise
 is refused (exit 2).
 
+A film of a run takes that run's judging chain too (--route-chain): its `{run}`
+is the run's folder, the one the chain file is in, where the intent a step
+names lies -- not the film's own work folder, where that step found none and no
+seed was routed.
+
     python3 tests/test_1461_movie_seed_start.py
 """
 import contextlib
 import io
 import os
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -75,6 +81,22 @@ def test_lists_kept_and_conflicts_refused():
     assert opts[-4:] == ['--scattered', '2', '--clustered', '2'] and line is None, opts
 
 
+def test_chain_names_its_own_run():
+    from judge_seeds import step_argv, step_env
+    with tempfile.TemporaryDirectory(prefix='a run ') as run:
+        path = os.path.join(run, 'judge_chain.txt')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write("KICAD_X=1 python3 tool.py {in} {out} --nets '*' '!GND' --intent {run}/intent.json\n"
+                     'python3 tool.py {in} {out} --json-out {dir}/route.json\n')
+        steps, why = place_movie.chain_steps(path)
+        assert why is None and len(steps) == 2, (steps, why)
+        argv, _ = step_argv(steps[0], {'in': 'i', 'out': 'o', 'dir': 'd', 'seed': 0, 'run': '/film/work'})
+        want = ['i', 'o', '--nets', '*', '!GND', '--intent', os.path.realpath(run) + '/intent.json']
+        assert [os.path.realpath(w) if w.endswith('intent.json') else w for w in argv[-7:]] == want, (argv, want)
+        assert step_env(steps[0]) == {'KICAD_X': '1'} and '{out}' in steps[0], steps
+        assert step_argv(steps[1], {'in': 'i', 'out': 'o', 'dir': 'd', 'seed': 0, 'run': '/film/work'})[0][-1] == 'd/route.json', steps
+
+
 def test_cli_refuses():
     check([sys.executable, '-X', 'utf8', tool('place_movie.py'), 'b.kicad_pcb', 'o.kicad_pcb',
            '--seed', '1', '--scattered', '2', '--clustered', '2', '--clustered-seeds', '1'],
@@ -99,6 +121,7 @@ def main():
     test_start_lists()
     test_counts_become_lists()
     test_lists_kept_and_conflicts_refused()
+    test_chain_names_its_own_run()
     test_cli_refuses()
     print('test_1461_movie_seed_start: all passed')
     return 0

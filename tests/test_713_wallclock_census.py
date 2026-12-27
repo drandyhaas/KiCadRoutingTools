@@ -116,7 +116,13 @@ REGISTRY = {
     'kicad_routing_plugin/gui_utils.py': (
         'throttle',
         'a 0.05 s UI repaint throttle so a fast per-ball burst costs a '
-        'bounded number of event-loop turns.'),
+        'bounded number of event-loop turns, and the stage clock: the seconds '
+        'a running tab\'s status line has been unchanged, shown after it.'),
+    'py_router/progress_stages.py': (
+        'throttle',
+        'a 0.25 s progress throttle: a clock decides only how often a stage\'s '
+        'report reaches the callback, or prints as a KRT_PROGRESS line; '
+        'nothing it reads reaches a routing decision.'),
 
     # --- records: a timestamp stored as data --------------------------------
     'py_placer/board_store.py': ('record', 'ledger row timestamp'),
@@ -176,10 +182,12 @@ REGISTRY = {
         "check_reachability --part line (#1817); the flow reads no clock"),
     'py_tools/board_score.py': ('reporting', "per-tool wall seconds, SCORE_JSON "
                                 "tool_seconds (#1202)"),
+    'py_tools/trial_power_crossing.py': (
+        'reporting', "a trial's solve_seconds and elapsed_seconds in its "
+        "report.json rows (#2186); no clock decides a trial"),
     'py_router/route_diff.py': ('reporting', 'phase timing prints'),
     'py_router/cli_banner.py': (
         'reporting', "the CLI's whole-run `Wall time:` line before EXIT="),
-    'py_router/global_plan.py': ('reporting', 'plan timing print'),
     'py_router/plan_together.py': (
         'reporting', "the plan's elapsed seconds in its round and summary lines and its "
         "record's `seconds`, which nothing compares"),
@@ -211,7 +219,8 @@ REGISTRY = {
         'comparison and the honest answer was to reclassify it, not to widen '
         'the reporting rule.'),
     'kicad_routing_plugin/swig_gui.py': (
-        'reporting', 'wall_time reported after a routing run'),
+        'throttle', 'wall_time reported after a routing run, and how often the '
+        "net list's connectivity check gives the window its turn"),
     'kicad_routing_plugin/about_tab.py': (
         'throttle',
         "the Donate button's shimmer (#1080): time.monotonic() gives the "
@@ -290,16 +299,14 @@ REGISTRY = {
         'never by a clock.'),
     'kicad_routing_plugin/autoroute_gui.py': (
         'hang_detector',
-        "Stop sends SIGTERM to the autoroute child's process group and, if it "
-        'has not exited 3 s later (_kill_at, read on the UI tick), SIGKILL; '
-        'the run then reads Stopped with no result to apply, never a result. '
-        'The rest is elapsed time shown in the step rows and the status.'),
+        'elapsed time shown in the step rows and the status, and the pause '
+        "between two reads of a running step's progress. (Stop is child_run's.)"),
 
     'kicad_routing_plugin/child_run.py': (
         'hang_detector',
-        "ChildProcess.stop sends SIGTERM to a CLI child's process group and, "
-        'if it has not exited 3 s later (_kill_at, read on the tab\'s UI '
-        'tick), SIGKILL; the run then reads Stopped with no result to apply.'),
+        'stop_tree sends SIGTERM to a CLI child and all it started and, 3 s '
+        'later, SIGKILL to whatever is left; the run then reads Stopped with '
+        'no result to apply.'),
     'kicad_routing_plugin/bus_gui.py': (
         'hang_detector',
         "the Bus tab: a --find child killed for a plan step's run is waited "
@@ -315,10 +322,7 @@ REGISTRY = {
 
     # --- an event-loop yield ------------------------------------------------
     'kicad_routing_plugin/differential_gui.py': (
-        'reporting', "the run's wall_time shown after a routing run (#1780), "
-        'and time.sleep(0.01) yielding to the wx event loop'),
-    'kicad_routing_plugin/planes_gui.py': (
-        'throttle', '_time.sleep(0.01) yielding to the wx event loop'),
+        'reporting', "the run's wall_time shown after a routing run (#1780)"),
     'kicad_routing_plugin/labels_gui.py': (
         'throttle', "time.sleep(0.01) in Beautify Labels' progress callback, "
         'yielding to the wx event loop so the bar paints'),

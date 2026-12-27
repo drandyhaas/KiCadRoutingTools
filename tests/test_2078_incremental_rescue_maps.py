@@ -41,7 +41,7 @@ vias, several failed nets asked for at two copper epochs):
      writeback, or the GUI's live design settings) rebuilds the base, so an
      NPTH hole's keep-out follows the new floor;
  12. so does a keep-out added to the board's keep-out list in place;
- 13. a GUI live re-sync drops the cached bases with the other copper memos.
+ 13. a via span's set-aside drops the cached bases with the other copper memos.
 
     python3 tests/test_2078_incremental_rescue_maps.py
 """
@@ -393,9 +393,9 @@ def _keepout_added(pcb, floor):
 _off_board('11 copper-to-hole floor raised', _hole_floor_raised)
 _off_board('12 keep-out added to the board in place', _keepout_added)
 
-from kicad_parser import LIVE_COPPER_MEMOS  # noqa: E402
-ok('13: a live re-sync drops the cached rescue bases',
-   '_rescue_base_cache' in LIVE_COPPER_MEMOS)
+from via_span import _SET_ASIDE_MEMOS  # noqa: E402
+ok("13: a via span's set-aside drops the cached rescue bases",
+   '_rescue_base_cache' in _SET_ASIDE_MEMOS)
 
 print(f'\n{len(fails)} failure(s)' if fails else '\nall passed')
 sys.exit(1 if fails else 0)

@@ -259,7 +259,10 @@ EDGE_BAND_SANITY_MM = 5.0
 #: into the enclosure and may stand past the board edge, so the grade does
 #: not judge it for that and the placer does not refuse a pose for it. It
 #: changes the verdict and the seat; an older build refuses the key by name.
-READER_VERSION = 28
+#: 29: `proximity[].weight` and `links[].weight` -- a row's own multiplier on
+#: what place_simple prices for it (default 1). It changes the placement, not
+#: the grade; an older build refuses the key by name.
+READER_VERSION = 29
 #: The reader version that first reads `templates[]`.
 TEMPLATES_READER = 13
 #: The reader version that first reads a template row's `kind` and
@@ -537,7 +540,7 @@ _DECAP_KEYS = {'max_distance_mm', 'exempt', 'search_radius_mm',
 #: brief's own `requirement` and `why` still compile into `context`, as for
 #: `interfaces[]`; an intent author writes the reason on the row.
 _PROXIMITY_KEYS = {'ref', 'near', 'max_mm', 'basis', 'pads', 'source',
-                   'context'} | _FREE_TEXT_KEYS
+                   'context', 'weight'} | _FREE_TEXT_KEYS
 #: Which geometry the gap is measured between.
 #:
 #: `pad_edge` is pad copper to pad copper -- the currency `decap_pin_distance`
@@ -593,7 +596,8 @@ _KEEP_AWAY_KEYS = {'rule', 'source', 'context'} | _FREE_TEXT_KEYS
 #: `proximity[]`, names the pads a link is for: a part named there is
 #: measured from those pads (`legality.pad_rect`), not from its courtyard,
 #: so a part at the wrong end of a long connector does not meet the link.
-_LINK_KEYS = {'name', 'a', 'b', 'max_mm', 'pads', 'context'} | _FREE_TEXT_KEYS
+_LINK_KEYS = {'name', 'a', 'b', 'max_mm', 'pads', 'context',
+              'weight'} | _FREE_TEXT_KEYS
 _CHAIN_KEYS = {'name', 'stages', 'max_mm', 'context'} | _FREE_TEXT_KEYS
 #: #1820. The two series parts of one differential-pair junction (`refs`,
 #: the P-leg part and the N-leg part, exact references), graded by
@@ -1099,6 +1103,18 @@ def _number(value, where: str, lo=None, hi=None) -> float:
     return v
 
 
+def _row_weight(value, where: str) -> float:
+    """A row's optional `weight` (`proximity[]`, `links[]`): a positive
+    finite multiplier on what the placer prices for that one row, 1.0 when
+    absent. 0 would silently unprice a declared claim, and infinity or NaN
+    would swamp or poison the whole objective, so all three are refused."""
+    w = _number(value, where)
+    if not math.isfinite(w) or w <= 0.0:
+        raise IntentError(f"{where}: {value!r}. A weight must be a positive "
+                          f"finite number (1 is the default)")
+    return w
+
+
 def check_overhang_band(band: Dict, where: str) -> None:
     """Refuse an `overhang_mm` bound that no pose can meet (#1532).
 
@@ -1198,6 +1214,8 @@ def _proximity_claims(raw: Dict) -> List[Dict]:
                 f"positive finite distance -- infinity can never be exceeded "
                 f"and NaN fails every comparison, so either would be a "
                 f"declared claim nothing can ever violate")
+        if 'weight' in p:
+            _row_weight(p['weight'], f"{where} ({ref}).weight")
         basis = p.get('basis', _PROXIMITY_DEFAULT_BASIS)
         if basis not in _PROXIMITY_BASES:
             raise IntentError(
@@ -1295,7 +1313,9 @@ def _link_claims(raw: Dict) -> List[Dict]:
         seen[name] = src
         out.append({'name': name, 'a': a, 'b': b, 'max_mm': m, 'source': src,
                     'why': free_text(row), 'context': row.get('context') or {},
-                    'pads': pads or {}})
+                    'pads': pads or {},
+                    'weight': (_row_weight(row['weight'], f"{src}.weight")
+                               if 'weight' in row else 1.0)})
 
     def link_pads(v, a, b, where):
         """`links[].pads` (#1819): each named ref on exactly one side, each

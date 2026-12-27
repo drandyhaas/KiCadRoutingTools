@@ -105,7 +105,7 @@ pub fn pair_search(
     pr: u8,
     cross: bool,
     xs: Vec<(u8, u8)>,
-    xo: Option<PyObject>,
+    xo: Option<Py<PyAny>>,
 ) -> PyResult<(Option<Vec<State>>, usize, f64, Option<State>)> {
     let band = band.as_array();
     let bad = bad.as_array();

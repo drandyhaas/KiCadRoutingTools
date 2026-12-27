@@ -17,7 +17,9 @@ is named by its reference, a part split between islands by its reference and its
 6. a part of more than two pads (a pin header, 0.84 mm between pins) is ONE island: decided pin by pin, a lane wove
    through the row;
 7. a two-pad part splits only where `split` allows it (the geometry: its pads across the lanes): with none given,
-   every part is one island.
+   every part is one island;
+8. a cooler over an array, screwed on beside it: its holes are islands of their own, and so are a shield's feet, though
+   the holes have no number and the feet all have the same one: no box from hole to hole over the array.
 """
 import os
 import sys
@@ -33,6 +35,20 @@ import whole_ctx  # noqa: E402
 def pad(num, x, y, sx, sy, layer='F.Cu', drill=0.0):
     return NS(pad_number=num, global_x=x, global_y=y, size_x=sx, size_y=sy, drill=drill,
               pad_type='thru_hole' if drill else 'smd', layers=['*.Cu'] if drill else [layer])
+
+
+def hole(x, y, d):
+    """a screw's hole: no copper, no number"""
+    return NS(pad_number='', global_x=x, global_y=y, size_x=d, size_y=d, drill=d, pad_type='np_thru_hole', layers=['*.Cu'])
+
+
+def over(isl, ref, fps, x, y):
+    """the islands of part `ref` whose box, from pad to pad of one name, lies over (x, y)"""
+    at = {}
+    for (r, i), name in isl.items():
+        if r == ref:
+            at.setdefault(name, []).append((fps[r].pads[i].global_x, fps[r].pads[i].global_y))
+    return [n for n, p in at.items() if min(q[0] for q in p) < x < max(q[0] for q in p) and min(q[1] for q in p) < y < max(q[1] for q in p)]
 
 
 def two(x, y, gap, layer='F.Cu'):
@@ -54,7 +70,10 @@ def main():
            'J1': NS(pads=[pad('1', 30, 0, 1.0, 1.0, drill=0.6)]),
            'C11': two(30, 0.9, 0.30, 'B.Cu'),                               # 0.1 below J1's barrel on B
            'U1': two(40, 0, 0.30),
-           'J2': NS(pads=[pad(str(i + 1), 50 + 2.54 * i, 0, 1.7, 1.7, drill=1.0) for i in range(3)])}
+           'J2': NS(pads=[pad(str(i + 1), 50 + 2.54 * i, 0, 1.7, 1.7, drill=1.0) for i in range(3)]),
+           'H1': NS(pads=[hole(36, -4, 3.2), hole(44, 4, 3.2)]),                                               # a cooler over U1
+           'U2': two(70, 0, 0.30),
+           'S1': NS(pads=[pad('1', x, y, 1.0, 1.0) for x in (67, 73) for y in (-3, 3)])}                        # a shield's four feet round U2
     ctx = NS(cfg=NS(track_width=0.127, clearance=0.105, grid_step=0.025), pcb=NS(footprints=fps))
     isl = whole_ctx.part_islands(ctx, skip=('U1',), split=lambda ref: True)
     lab = lambda ref, i: isl.get((ref, i))
@@ -73,12 +92,18 @@ def main():
     only = whole_ctx.part_islands(ctx, skip=('U1',), split=lambda ref: ref == 'C7')
     if only.get(('C1', 0)) != 'C1' or only.get(('C7', 0)) != 'C7:1':
         fails.append(f"split for C7 only: C1 {only.get(('C1', 0))!r}, C7's pad 1 {only.get(('C7', 0))!r}")
+    arrays = whole_ctx.part_islands(ctx, skip=('U1', 'U2'))
+    for ref, x in (('H1', 40), ('S1', 70)):
+        if over(arrays, ref, fps, x, 0):
+            fails.append(f'{ref} round an array: one box over it, {over(arrays, ref, fps, x, 0)}')
+    if over(isl, 'S1', fps, 70, 0) != ['S1']:
+        fails.append(f"S1 with no array's lane inside it: {over(isl, 'S1', fps, 70, 0)}, want the part whole")
     for f in fails:
         print(f'  FAIL: {f}')
     if fails:
         return 1
     print('PASS: a part split where a lane fits between its pads, joined where it does not; parts joined below the '
-          'bar on a shared layer, never across layers; a barrel on both; a header one island; none split unless asked')
+          'bar on a shared layer, never across layers; a barrel on both; a header one island; none split unless asked; a cooler and a shield never one box over an array')
     return 0
 
 

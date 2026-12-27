@@ -2,8 +2,8 @@
 
 Rows:
   - a net is not priced against its OWN track-proximity entry (a multipoint
-    net's Phase 3 taps were pushed off its own main route), nor its river
-    siblings', and nothing is copied when nothing is dropped; the same view
+    net's Phase 3 taps were pushed off its own main route), and nothing is
+    copied when nothing is dropped; the same view
     is handed out again while its sources are unchanged (the merge memo is
     keyed on its identity) and a new one once any of them changes; an entry
     that prices nothing is not dropped at all;
@@ -39,15 +39,15 @@ import routing_context as rc  # noqa: E402
 
 
 def test_own_track_proximity_entry_dropped():
-    cache = {5: 'own', 6: 'other', 7: 'sibling', -1: 'bga'}
-    got = rc._per_net_cost_sources(cache, (5,), sibs={7})
+    cache = {5: 'own', 6: 'other', 7: 'own too', -1: 'bga'}
+    got = rc._per_net_cost_sources(cache, (5, 7))
     assert set(got) == {6, -1}, got
     assert rc._per_net_cost_sources(cache, (9,)) is cache, "copied for nothing"
     assert set(rc._per_net_cost_sources(cache, (5, 6))) == {7, -1}
-    again = rc._per_net_cost_sources(cache, (5,), sibs={7})
+    again = rc._per_net_cost_sources(cache, (5, 7))
     assert again is got, "an unchanged view was rebuilt: the merge memo misses"
     cache[6] = 'rerouted'
-    fresh = rc._per_net_cost_sources(cache, (5,), sibs={7})
+    fresh = rc._per_net_cost_sources(cache, (5, 7))
     assert fresh is not got and fresh[6] == 'rerouted', fresh
     # An entry that prices nothing (every routed net's at track proximity
     # cost 0) is not worth a new dict: the run's cache itself comes back.

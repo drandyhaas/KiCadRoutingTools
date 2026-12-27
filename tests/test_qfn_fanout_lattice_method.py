@@ -61,8 +61,8 @@ it in a shuffled order.
    both): the stub fanout, path `stubs`, fallback `via-in-pad`, and the very copper `--method stubs` lays with the same
    flags -- the lattice lays no via in a pad. The witness: the same step without them is laid by the lattice.
 6. A SECOND STEP ON A PART THE LATTICE LAID lays nothing (path `already-laid`, the board passed through), whatever its
-   --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). The witness: with that
-   record taken out of the project the same step tries the lattice again.
+   --nets -- the step before recorded the part in the output's project (`qfn_lattice_parts`). With that record taken out
+   of the project the copper itself says it. Both steps count the nets as escaped and as having had their way.
 """
 import contextlib
 import io
@@ -229,7 +229,7 @@ def unmodelled(td, raw, spec):
     ok('...laying what --method stubs lays', a[1:] == b[1:] and a[1], (len(a[1]), len(b[1])))
 
 
-def in_process(raw, spec, patch):
+def in_process(raw, spec, patch, grid_step=0.1):
     """qfn_fanout's engine in this process, --method lattice, with qfn_lattice.lay_part patched by `patch`"""
     import qfn_fanout
     from qfn_fanout import lattice_method as LM
@@ -241,7 +241,7 @@ def in_process(raw, spec, patch):
         with contextlib.redirect_stdout(io.StringIO()):
             got = qfn_fanout.generate_qfn_fanout(
                 pcb.footprints[spec['ref']], pcb, method='lattice', clearance=spec['clearance'],
-                track_width=spec['track'], via_size=spec['via'], via_drill=spec['drill'], grid_step=0.1)
+                track_width=spec['track'], via_size=spec['via'], via_drill=spec['drill'], grid_step=grid_step)
     finally:
         QL.lay_part = was
     return pcb, got, dict(LM.LAST_PARTS.get(spec['ref']) or {})
@@ -308,8 +308,12 @@ def second_step(td, spec, laid):
         json.dump(pj, fh, indent=2)
     js2 = fanout(bare, os.path.join(td, 'norecord_out.kicad_pcb'), spec, '--method', 'lattice')
     r2 = path_of(js2, ref)
-    ok('witness: without the record the step tries the lattice again', r2.get('path') != 'already-laid'
-       and r2.get('lattice_secs') is not None, js2.get('fanout_paths'))
+    ok('without the record the copper says it: nothing laid again', r2.get('path') == 'already-laid'
+       and copper(os.path.join(td, 'norecord_out.kicad_pcb'))[1:] == copper(laid)[1:], js2.get('fanout_paths'))
+    # (either way the step counts the nets whose way stands on the board, and says it laid nothing for them)
+    ok('...and both steps say how many nets had their way', js['escaped'] == js['had_their_way'] > 0
+       and js2['escaped'] == js2['had_their_way'] > 0 and js['failed'] == js2['failed'] == 0,
+       [(j['escaped'], j['had_their_way'], j['failed']) for j in (js, js2)])
 
 
 def pad_override(raw, spec):
@@ -664,7 +668,8 @@ def neighbour_class(td, raw, spec):
 
 def recorded(board, spec):
     """the engine in this process on `board` with every lattice it lays recorded: (board parsed, the engine's copper,
-    the part's path, [(rules, the pins it was given or None, (report, copper))])"""
+    the part's path, [(rules, the pins it was given or None, (report, copper))]) -- with no grid step, so the copper
+    shipped is the ladder's as laid (the lanes' ends moved onto a grid are lattice_method._grid_tips', after it)"""
     calls = []
 
     def patch(lay):
@@ -673,7 +678,7 @@ def recorded(board, spec):
             calls.append((dict(rules), kw.get('only'), got))
             return got
         return rec
-    pcb, got, r = in_process(board, spec, patch)
+    pcb, got, r = in_process(board, spec, patch, grid_step=0.0)
     return pcb, got, r, calls
 
 

@@ -14,9 +14,12 @@ against itself, once the engines are done (`check_drc.hole_rule_step_rows`):
 
 1. `hole_reescape` (the BGA escape) takes off the escape of every ball whose
    copper stands in a row (a chain of touching copper comes off whole) and
-   escapes those balls again at the copper clearance that holds the rule at
-   a via's ring (rule - (via_size - via_drill) / 2): the preferred rung.
-   Re-escape copper still in a row comes off, and a ball the rung leaves
+   escapes those balls again at the rule that actually bound that copper --
+   the largest `required_mm` among the failed rows, less the via's ring
+   (rule - (via_size - via_drill) / 2): the preferred rung. Pricing at the
+   failed rows, not at the board's widest hole_clearance rule, keeps a rule
+   a via escape never meets (a PTH-pad rule, say) from over-strictly holding
+   it. Re-escape copper still in a row comes off, and a ball the rung leaves
    bare gets its first escape back -- the LAST rung, laid within the fab
    floors, below the rule. Where that escape and the rung's copper of
    another ball clash, the other ball gives way to its own first escape
@@ -42,16 +45,26 @@ def hole_violations(pcb_data, dr, tracks, vias, fixed=(0, 0)) -> List[Tuple[str,
     a pair, else the via whose hole it is. `fixed` = (n_tracks, n_vias):
     leading items already kept, never named; a row between one of them and
     newer copper names the newer side."""
+    return [ref for ref, _req in hole_violation_rows(pcb_data, dr, tracks, vias, fixed)]
+
+
+def hole_violation_rows(pcb_data, dr, tracks, vias, fixed=(0, 0)) -> List[Tuple[Tuple[str, int], float]]:
+    """`hole_violations`, each ref with the `required_mm` of the row it is in.
+
+    The re-escape prices itself at the rule that actually bound the copper --
+    the largest `required_mm` among these rows -- not at the board's widest
+    hole_clearance rule, which may be one a via escape never meets (a
+    PTH-pad rule, say)."""
     from check_drc import hole_rule_step_rows
 
     def _kept(ref):
         return ref is not None and ((ref[0] == 't' and ref[1] < fixed[0])
                                     or (ref[0] == 'v' and ref[1] < fixed[1]))
     out = []
-    for _row, cref, href in hole_rule_step_rows(pcb_data, dr, tracks, vias):
+    for row, cref, href in hole_rule_step_rows(pcb_data, dr, tracks, vias):
         for ref in (cref, href):
             if ref is not None and not _kept(ref):
-                out.append(ref)
+                out.append((ref, float(row.get('required_mm') or 0.0)))
                 break
     return out
 
@@ -101,17 +114,21 @@ def hole_reescape(core, args, result, dr):
     the board's `design_rules.DesignRules`. Returns (tracks, vias,
     vias_to_remove, failed, grade): `grade` the rules the copper still
     breaks (`check_drc.hole_rule_step_grade`). See the module docstring."""
-    from check_drc import _hole_rule_reach
     from bga_fanout.class_clearance import _chains
     from bga_fanout import ball_has_copper, unserved_nets
     from kicad_parser import Segment as _Seg, Via as _Via
     tracks, vias, vias_rm, failed = result
     tracks, vias, failed = list(tracks), list(vias), list(failed)
-    reach = _hole_rule_reach(dr)
     pcb, fp = args['pcb_data'], args['footprint']
-    viol = hole_violations(pcb, dr, tracks, vias)
-    if not viol:
+    rows = hole_violation_rows(pcb, dr, tracks, vias)
+    if not rows:
         return tracks, vias, vias_rm, failed, []
+    viol = [ref for ref, _req in rows]
+    # Price at the rule that actually bound this copper -- the largest
+    # required_mm among the failed rows -- not at the board's widest
+    # hole_clearance rule, which a via escape may never meet (a PTH-pad rule
+    # priced a via's re-escape at 0.30 mm where the via rules asked 0.20).
+    reach = max(req for _ref, req in rows)
     tw = float(args.get('track_width') or 0.0)
 
     def take_off(tr, vi, refs, keep_from=(0, 0)):

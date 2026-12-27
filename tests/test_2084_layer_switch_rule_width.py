@@ -20,9 +20,9 @@ Invariants gated here, on a synthetic four-layer board and its .kicad_dru:
      chained move (F -> In1 -> B) lands at the final layer's width.
   5. The keep-out/foreign-pad legality checks size the stub at the destination
      width (relayer_width).
-  6. The rule bounds follow the live config: switching --escalation to fab or
-     installing other rules on the same config changes the answer (no stale
-     per-config cache).
+  6. The rule bounds follow the live config: under --escalation fab the
+     custom rule's minimum still holds, and installing other rules on the
+     same config changes the answer (no stale per-config cache).
 
 Run:
     python3 tests/test_2084_layer_switch_rule_width.py
@@ -192,8 +192,8 @@ def main():
         check("board: 0.102 on B.Cu lifted to 0.18",
               abs(live.rule_width_bounds(addr, 'B.Cu', 0.102) - 0.18) < 1e-9)
         set_escalation_policy('fab')
-        check("fab on the same config: minimum dropped",
-              abs(live.rule_width_bounds(addr, 'B.Cu', 0.102) - 0.102) < 1e-9)
+        check("fab on the same config: the custom minimum still held",
+              abs(live.rule_width_bounds(addr, 'B.Cu', 0.102) - 0.18) < 1e-9)
         set_escalation_policy('board')
         _, wider = _rules('0.25')
         live.rules = wider

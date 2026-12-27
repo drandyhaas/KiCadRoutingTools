@@ -1,18 +1,8 @@
 #!/usr/bin/env python3
-"""Topological string extraction (v1) for the #622 bus experiment.
-
-For each requested net: string = polyline from the source tooth FREE END
-(endpoint census of its stub) to the target ball center. Initialized as
-the straight chord, then relaxed to the taut representative of that
-homotopy class (elastic band: Laplacian contraction + push-out-of-
-obstacles + shortcut passes). Obstacles: foreign pads (full routing
-margin outside the target field, bare-copper margin inside so the ball
-gaps stay threadable), foreign F.Cu segments (layer-conditional; B.Cu
-copper does not constrain a nominal-F string), and all foreign vias.
-
-Outputs: crossing matrix (straight vs taut), per-string lengths and
-hugged obstacles, a strings JSON, and an Eco2.User overlay board for
-render_eco.py.
+"""What a lane's taut string is pulled against (#622): `Obstacles`, the copper
+in its way as discs and capsules with a grid to look them up, and the string's
+own small steps (`densify`, `shortcut`, the distances). The strings are pulled
+in taut_fast.py; braid.py builds each lane's obstacles.
 """
 import math
 import os
@@ -127,6 +117,30 @@ class _Overlay:
 
     def __len__(self):
         return sum(1 for _k in self.keys())
+
+
+class _Packs:
+    """{cell: its geometry (Obstacles._pack_cell)} of a model, a cell's worked out when it is first asked for: of the board's every cell, for a
+    model of each net and layer, they were three million tuples, 400 megabytes, and hardly one in a hundred asked"""
+
+    def __init__(self, of):
+        self.of, self.got = of, {}
+
+    def get(self, k, default=None):
+        v = self.got.get(k, self)
+        if v is self:
+            of = self.of
+            v = self.got[k] = of._pack_cell(k) if k in of._near_d or k in of._near_c else None
+        return default if v is None else v
+
+    def cells(self):
+        return set(self.of._near_d) | set(self.of._near_c)
+
+    def __len__(self):
+        return len(self.cells())
+
+    def items(self):
+        return ((k, self.get(k)) for k in self.cells())
 
 
 class Obstacles:
@@ -294,10 +308,7 @@ class Obstacles:
         # call is 3x SLOWER at these ~14-candidate sizes, so the win
         # is fewer interpreter frames, not vectorisation; arithmetic
         # and order are bit-identical)
-        self._pack = {}
-        keys = set(self._near_d) | set(self._near_c)
-        for k in keys:
-            self._pack[k] = self._pack_cell(k)
+        self._pack = _Packs(self)
 
     def near_discs(self, p):
         return self._near_d.get((int(p[0] / self.cell),

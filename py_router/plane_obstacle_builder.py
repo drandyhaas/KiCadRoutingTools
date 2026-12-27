@@ -421,9 +421,9 @@ def identify_target_pads(
 
 
 def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
-                                      exclude_net_id: int):
+                                      own_net_ids):
     """``[(layer, runs)]``: the interior cells of every FILLED copper
-    graphic foreign to ``exclude_net_id`` (#1545), as the routing map stamps
+    graphic foreign to all of ``own_net_ids`` (#1545), as the routing map stamps
     them (#1181, `obstacle_map.build_base_obstacle_map`) and in the form it
     stamps them: column runs ``(K, 3)`` [gx, gy_lo, gy_hi]
     (`obstacle_map.filled_graphic_interior_runs`, which keeps a board-level
@@ -431,7 +431,8 @@ def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
 
     The perimeter is stamped with the other segments; the interior was free
     to these maps, so a tap or last-resort via landed wholly inside a filled
-    graphic of another net. A shape is the net's own copper when it carries
+    graphic of another net, and a wide strap of a cut plane with its vias
+    under a part's drawn tab. A shape is the net's own copper when it carries
     that net, or when its owner's own pads lift it for that net
     (`check_drc.filled_graphic_lift_nets`).
     """
@@ -447,9 +448,9 @@ def _foreign_filled_graphic_interiors(pcb_data: PCBData, coord: GridCoord,
     clip = getattr(pcb_data.board_info, 'board_bounds', None)
     out = []
     for sh in shapes:
-        if sh.net_id and sh.net_id == exclude_net_id:
+        if sh.net_id and sh.net_id in own_net_ids:
             continue
-        if own and exclude_net_id in filled_graphic_lift_nets(sh, own, fps):
+        if own and not set(own_net_ids).isdisjoint(filled_graphic_lift_nets(sh, own, fps)):
             continue
         runs = filled_graphic_interior_runs(pcb_data, coord, sh, clip)
         if len(runs):
@@ -536,15 +537,21 @@ def build_via_obstacle_map(
     # max(run clearance, their netclass clearance) -- so tap vias honor KiCad's
     # pairwise max(classA, classB); same-net vias keep the run clearance.
     # Group by (size, clearance); all-Default boards collapse to the old groups.
-    centers_by_size: Dict[Tuple[float, float], List[Tuple[int, int]]] = {}
+    # #1853: a .kicad_dru hole_clearance rule grows the keep-out by
+    # config.via_hole_extra, as the per-net mirror a rip takes the stamps off
+    # with (obstacle_cache.precompute_via_placement_obstacles) grows it: built
+    # without it, a rip took off cells the map never held and opened via sites
+    # on the copper still there. 0.0 without such a rule.
+    centers_by_size: Dict[Tuple[float, float, float], List[Tuple[int, int]]] = {}
     for via in pcb_data.vias:
         _clr = (config.clearance if via.net_id == exclude_net_id
                 else config.obstacle_clearance(via.net_id))
         _clr = config.stack_clearance(  # #498: barrels meet on every layer
             _clr, None if via.net_id == exclude_net_id else via.net_id)
-        centers_by_size.setdefault((via.size, _clr), []).append(coord.to_grid(via.x, via.y))
-    for (vsize, _clr), via_centers in centers_by_size.items():
-        via_via_expansion_mm = vsize / 2 + config.via_size / 2 + _clr + grid_cushion
+        centers_by_size.setdefault((via.size, _clr, config.via_hole_extra(_clr, via)),
+                                   []).append(coord.to_grid(via.x, via.y))
+    for (vsize, _clr, _hole), via_centers in centers_by_size.items():
+        via_via_expansion_mm = vsize / 2 + config.via_size / 2 + _clr + grid_cushion + _hole
         circle_offsets = _precompute_circle_offsets((via_via_expansion_mm / config.grid_step) ** 2)
         _batch_block_circles_via(obstacles, via_centers, circle_offsets)
     if verbose:
@@ -565,11 +572,11 @@ def build_via_obstacle_map(
         # Include grid cushion for discretization; price the segment's net at its
         # netclass clearance (#434 cross-class).
         _gr = getattr(seg, 'graphic', False)    # #1931: a Graphic to a scoped rule
-        seg_expansion_mm = (config.via_size / 2 + seg.width / 2
-                            + config.layer_clearance(  # #498: meet on seg.layer
-                                seg.layer, config.obstacle_clearance(seg.net_id, graphic=_gr),
-                                seg.net_id, graphic=_gr)
-                            + grid_cushion)
+        _seg_clr = config.layer_clearance(  # #498: meet on seg.layer
+            seg.layer, config.obstacle_clearance(seg.net_id, graphic=_gr),
+            seg.net_id, graphic=_gr)
+        seg_expansion_mm = (config.via_size / 2 + seg.width / 2 + _seg_clr + grid_cushion
+                            + (0.0 if _gr else config.via_hole_extra(_seg_clr)))  # #1853
         # FFI batching (2026-08-14): accumulate the memoized capsule arrays
         # and stamp once after the loop -- concatenation preserves the exact
         # row multiset/order and the batch inserts commute, so the map state
@@ -595,7 +602,7 @@ def build_via_obstacle_map(
     # #1545: a filled graphic's interior; a via spans the stack, so a shape
     # on any copper layer blocks it.
     for _layer, _runs in _foreign_filled_graphic_interiors(
-            pcb_data, coord, exclude_net_id):
+            pcb_data, coord, {exclude_net_id}):
         if _layer.endswith('.Cu'):
             obstacles.add_blocked_via_spans_batch(_runs)
     if verbose:
@@ -713,8 +720,12 @@ def _add_pad_via_obstacle(obstacles: GridObstacleMap, pad: Pad,
     # Honor a per-pad local clearance override (fiducial keep-clear rings etc.)
     # unless an explicit same-net override was supplied.
     if clearance_override is None:
-        # A pad override REPLACES the resolved value (KiCad, measured).
-        clearance = config.pad_override_clearance(clearance, pad)
+        # A pad override REPLACES the resolved value (KiCad, measured); the
+        # via's DRILL keeps the board's copper-to-hole floor off the pad all
+        # the same, as the signal maps hold it.
+        from obstacle_map import _via_hole_copper_floor
+        clearance = max(config.pad_override_clearance(clearance, pad),
+                        _via_hole_copper_floor(config))
     margin = config.via_size / 2 + clearance + config.grid_step / 2
     if getattr(pad, 'polygons', None):
         _block_custom_pad_polys(obstacles, pad, coord, margin, via_mode=True)
@@ -1393,7 +1404,7 @@ def build_routing_obstacle_map(
                         config.layer_clearance(  # #498: on route_layer
                             route_layer, config.pad_obstacle_clearance(pad),  # #1491
                             pad=pad),
-                        pad)
+                        pad, layer=route_layer)
                     # Half-grid discretization cushion, matching this file's own
                     # VIA stamps and build_base_obstacles (#173) -- the segment
                     # capsule below deliberately carries NO cushion, same as the
@@ -1481,7 +1492,7 @@ def build_routing_obstacle_map(
     # #1545: a filled graphic's interior on this layer.
     from obstacle_map import _interior_run_rows
     for _layer, _runs in _foreign_filled_graphic_interiors(
-            pcb_data, coord, exclude_net_id):
+            pcb_data, coord, {exclude_net_id}):
         if _layer == route_layer:
             obstacles.add_blocked_cell_spans_batch(
                 _interior_run_rows(_runs, layer_idx))

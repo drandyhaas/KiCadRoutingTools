@@ -1,24 +1,19 @@
 #!/usr/bin/env python3
-"""Before a group's arrays are fanned out: a ball joined to its pad beneath the array, and a tie that leaves a net no
-way taken out (awx/field_ties.beneath_nets, lay_beneath; awx/group_ends.ties_boxed).
+"""Before a group's arrays are fanned out: a ball joined to its pad beneath the array
+(awx/field_ties.beneath_nets, lay_beneath).
 
   python3 tests/test_622_beneath_joins.py
 
 A net of one ball whose only other pad stands under its array on the far face -- a test point, a calibration
 resistor -- is a millimetre of copper to a hand: a dog-bone and a short track on the back. Fanned out as any signal's,
 the ball's escape led out to the array's edge on a layer of its own, a neighbour took the via site beside the pad,
-and no later step found a way back in between the field's vias. And a supply tie laid on the fanned-out field stood
-its via a third of a millimetre in front of another signal's edge stub: the walls' test passed the field, the route
-step's own plan found the net no way on it.
+and no later step found a way back in between the field's vias.
 
 1. beneath_nets: the net with a ball and one far-face pad under the array -- not one with a pad outside the array's
    box, not one whose other pad is on the array's own face, not a net named to be skipped;
 2. lay_beneath joins it whole: a stub on the array's face to a via on one of the four sites round the ball, a track
    on the far face from the via to the pad; the ball and the pad then carry copper;
 3. two such nets that want one site are both joined, their vias apart;
-4. ties_boxed: the tie that stands on the way the plan had for a net it then leaves no way -- across the one gap
-   the net had, on the way's layer -- is taken out; the tie across the gap on the other layer and a tie elsewhere
-   are left (no radius round the net's ends decides).
 """
 import math
 import os
@@ -141,33 +136,6 @@ try:
         check('2. a board with no such net: nothing to do',
               field_ties.lay_beneath(b, ['U1'], skip={'TPA', 'TPB'}), None)
 
-    # ---- 4. a tie that leaves a net no way
-    ring = [(round(10 + 0.9 * i, 2), round(10 + 0.9 * j, 2)) for i in range(-2, 3) for j in range(-2, 3)
-            if max(abs(i), abs(j)) == 2 and (i, j) != (0, -2)]         # a ring of pads round (10, 10), one gap in it:
-    #                                                                    net A's pad inside, 0.8 mm from the gap
-    parts = [(f'W{k}', 'F.Cu', [('1', x, y, 'WALL', 'thru')]) for k, (x, y) in enumerate(ring)] \
-        + [('A1', 'F.Cu', [('1', 10.0, 9.0, 'A', 'thru')]), ('A2', 'F.Cu', [('1', 10.0, 3.0, 'A', 'thru')]),
-           ('T1', 'F.Cu', [('1', 4.0, 16.0, 'TIE', 'thru')]), ('T2', 'F.Cu', [('1', 16.0, 16.0, 'TIE', 'thru')])]
-    gap = [(9.1, 8.2, 10.9, 8.2, L_, 'WALL') for L_ in ('F.Cu', 'B.Cu')]      # the gap closed on both layers
-    off = [(4.0, 16.0, 16.0, 16.0, 'F.Cu', 'TIE')]                             # a tie nowhere near
-    _wide = dataclasses.replace(_base, clearance=0.15, track=0.15, via_size=0.5, via_drill=0.3)
-    rules.active = lambda: _wide
-    with tempfile.TemporaryDirectory() as td:
-        tied = os.path.join(td, 'shared_field.kicad_pcb')
-        nid = write_board(tied + '.untied', parts)
-        write_board(tied, parts, tracks=gap + off)
-        ties = {'tracks': [{'start': (t[0], t[1]), 'end': (t[2], t[3]), 'width': 0.15, 'layer': t[4], 'net_id': nid[t[5]]}
-                           for t in gap + off], 'vs': []}
-        said = []
-        gs, gv = group_ends.ties_boxed(td, tied, ties, dict(os.environ), said.append)
-        check('4. the tie across the gap on the layer of the way the plan had goes; the one across it on the other '
-              'layer and the tie elsewhere stay', (sorted(gs), sorted(gv)), ([0], []))
-        check('4. ...and the run names the net left no way', any('no way in the route step\'s plan for A' in s_
-                                                                 for s_ in said), True)
-        write_board(tied, parts, tracks=off)
-        check('4. ties that leave every net its way: none taken out',
-              group_ends.ties_boxed(td, tied, {'tracks': ties['tracks'][2:], 'vs': []}, dict(os.environ), said.append),
-              (set(), set()))
 finally:
     rules.active = _active
 

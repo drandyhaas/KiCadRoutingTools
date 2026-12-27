@@ -1,0 +1,60 @@
+"""held.py -- ANSWERS KEPT AS LONG AS THERE IS ROOM FOR THEM: a table of what a search asks again and again, bounded in bytes. Without a bound
+such a table grows as long as the search runs, and its size is the search's length, not the board's. The one asked longest ago goes first; asked
+again it is found again and says the same. Beside them, tables that stand once for several processes (fixed), and what a process holds and frees (freed_memory)."""
+import collections
+import os
+import sys
+
+import numpy as np
+
+# (last on the path: nothing that was found before is found elsewhere now)
+sys.path.append(os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'py_router')))
+from freed_memory import give_back, holds, left, side_by_side, trim  # noqa: E402, F401
+
+
+def bytes_of(got):
+    """the bytes of the arrays in `got`, lists and dictionaries of them, each once"""
+    seen, todo, n = set(), [got], 0
+    while todo:
+        o = todo.pop()
+        if isinstance(o, np.ndarray):
+            while isinstance(o.base, np.ndarray):
+                o = o.base
+            if id(o) not in seen:
+                seen.add(id(o))
+                n += o.nbytes
+        elif isinstance(o, (list, tuple)):
+            todo += o
+        elif isinstance(o, dict):
+            todo += o.values()
+    return n
+
+
+class Held:
+    """{question: its answer} as far as `room` bytes go, `each` what one takes beside its arrays; `gone(question, answer)` is told of each that goes"""
+
+    def __init__(self, room, each=0, gone=None):
+        self.room, self.each, self.its, self.bytes, self.gone = room, each, collections.OrderedDict(), 0, gone
+
+    def __call__(self, key, ask):
+        got = self.its.get(key)
+        if got is not None:
+            self.its.move_to_end(key)
+            return got[0]
+        got = ask()
+        n = bytes_of(got) + self.each
+        self.its[key] = got, n
+        self.bytes += n
+        while self.bytes > self.room and len(self.its) > 1:
+            old, (it, m) = self.its.popitem(last=False)
+            self.bytes -= m
+            if self.gone is not None:
+                self.gone(old, it)
+        return got
+
+
+def fixed(*tables):
+    """the arrays `tables` as they stand from here on, for whoever asks, in this process and in its copies: nobody writes to them -- one who does has an error, and nobody other numbers"""
+    for t in tables:
+        t.flags.writeable = False
+    return tables

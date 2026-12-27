@@ -15,6 +15,7 @@ DRILLED pad (its barrel passes through the span, whatever layers its copper
 is on). What does not: tracks, pours and undrilled pads on other layers, and
 vias that have no copper on the span's layers.
 """
+import sys
 from contextlib import contextmanager as _contextmanager
 from dataclasses import replace
 from typing import List, Optional, Sequence, Tuple
@@ -96,10 +97,14 @@ def file_via_type(via_type: Optional[str], kicad_version: int) -> Optional[str]:
     split KiCad 9's one BLIND_BURIED type into `blind` and `buried`; a 9.x
     file names both `blind` (its layer pair says which), and KiCad 9's parser
     has no `buried` keyword. So `buried` becomes `blind` in a file older than
-    KiCad 10's format. An unknown version (a live board, where the running
-    pcbnew picks its own constant) is left as asked."""
+    KiCad 10's format. A live board has no version: there it is KiCad 9's
+    where the running pcbnew has that one type (a copy of the live board is
+    written to for KiCad's own checks), else left as asked."""
     from kicad_parser import KICAD_10_MIN_VERSION
-    if via_type == 'buried' and 0 < int(kicad_version or 0) < KICAD_10_MIN_VERSION:
+    version = int(kicad_version or 0)
+    if via_type == 'buried' and (
+            0 < version < KICAD_10_MIN_VERSION
+            or not version and hasattr(sys.modules.get('pcbnew'), 'VIATYPE_BLIND_BURIED')):
         return 'blind'
     return via_type
 
@@ -281,8 +286,8 @@ def board_span(pcb_data, via_span, via_span_type):
     word = file_via_type(kind, getattr(pcb_data, 'kicad_version', 0) or 0)
     if word != kind:
         print(f"Via span (#1842): this board's file format "
-              f"({pcb_data.kicad_version}) predates KiCad 10, which has no "
-              f"'{kind}' via; its vias are written '{word}' "
+              f"({pcb_data.kicad_version or 'that of the running KiCad'}) predates "
+              f"KiCad 10 and has no '{kind}' via; its vias are written '{word}' "
               f"(KiCad 9's blind/buried type), on the same layer pair")
     return span, word
 
@@ -312,24 +317,31 @@ class SpanError(ValueError):
     """A via span a step cannot work on (the part is on neither end of it)."""
 
 
-def _set_aside_memos():
-    """Every memo on a PCBData derived from its copper that a set-aside must
-    drop on the way in and on the way out: the ones a live re-sync drops
-    (`kicad_parser.LIVE_COPPER_MEMOS`), and the pad- and pour-derived ones
-    keyed on less than their content (a pad count, the dict's identity, or
-    nothing at all)."""
-    from kicad_parser import LIVE_COPPER_MEMOS
-    return tuple(LIVE_COPPER_MEMOS) + (
-        '_foreign_pad_arr_cache', '_foreign_pad_type_cache', '_foreign_hole_cap_cache',
-        '_neck_exact_pad_cache', '_neck_exact_standoff_cache', '_npth_holes_cache_390',
-        '_pour_launch_memo', '_net_cost_cache', '_ground_domains', '_rescue_map_cache')
+#: Every memo on a PCBData that a set-aside must drop on the way in and on the
+#: way out: the ones derived from its copper, and the pad- and pour-derived ones
+#: keyed on less than their content (a pad count, the dict's identity, or nothing
+#: at all). Most of the first kind see for themselves that the copper lists were
+#: replaced, but not all: the protection map is not keyed (KiCad locks and
+#: `sense:` holds decide it), the array of foreign vias is keyed on the count and
+#: the last via, and the forced pad windows hold the very pieces they lift.
+_SET_ASIDE_MEMOS = (
+    '_protection_map_memo', '_locked_net_ids_memo',
+    '_foreign_seg_arr_cache', '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed',
+    '_foreign_seg_arr_pin',
+    '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
+    '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
+    '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
+    '_foreign_art_cols_cache', '_forced_pad_windows',
+    '_foreign_pad_arr_cache', '_foreign_pad_type_cache', '_foreign_hole_cap_cache',
+    '_neck_exact_pad_cache', '_neck_exact_standoff_cache', '_npth_holes_cache_390',
+    '_pour_launch_memo', '_net_cost_cache', '_ground_domains', '_rescue_map_cache')
 
 
 def _forget_copper(pcb_data):
     """The copper just changed under every memo: drop them and bump the
     copper epoch the epoch-keyed ones read."""
     from pcb_modification import bump_copper_epoch
-    for attr in _set_aside_memos():
+    for attr in _SET_ASIDE_MEMOS:
         vars(pcb_data).pop(attr, None)
     bump_copper_epoch(pcb_data)
 
@@ -525,9 +537,8 @@ def escape_pads(pcb_data, config, net_ids, all_swap_vias, all_swap_segments,
     `plane_pad_tap.tap_pad_with_escalation` on the board read through
     `SpanView`, each escape seeing the ones laid before it.
 
-    The copper is committed the way `global_plan.apply_plan_escape_fanout`
-    commits its own: appended to ``pcb_data`` (every later map sees it) and
-    to ``all_swap_vias`` / ``all_swap_segments`` (the writer reads those).
+    The copper is appended to ``pcb_data`` (every later map sees it) and to
+    ``all_swap_vias`` / ``all_swap_segments`` (the writer reads those).
 
     Returns {'placed', 'declined': [(net, pad ref)], 'served', 'drilled'}."""
     span = list(getattr(config, 'via_span', None) or ())

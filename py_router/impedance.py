@@ -10,6 +10,7 @@ Based on IPC-2141 and industry-standard approximations.
 """
 from __future__ import annotations
 
+import functools
 import math
 from typing import Optional, Tuple, List, Dict
 from dataclasses import dataclass
@@ -30,25 +31,75 @@ class LayerImpedanceParams:
     height_below: Optional[float] = None  # mm
     er_above: Optional[float] = None
     er_below: Optional[float] = None
+    # Solder mask over an OUTER layer (BoardInfo.solder_masks): thickness mm
+    # and epsilon_r. 0 = no mask, which is also every inner layer.
+    mask_thickness: float = 0.0
+    mask_er: float = 0.0
 
 
-def _microstrip_z0_air(u: float) -> float:
-    """Microstrip impedance of the SAME geometry in a homogeneous air medium.
+#: Coefficients of `solder_mask_epsilon_eff`, fitted to 2-D field solves.
+_MASK_A, _MASK_PC, _MASK_BT, _MASK_TP, _MASK_QU = 1.2471, 0.7543, 0.5294, 0.2, 0.3644
+_MASK_SINGLE = 1.0993
+_MASK_D, _MASK_RO, _MASK_ST, _MASK_SU = 4.081, 2.1862, 5.1719, 0.5587
+_MASK_EP = -0.109
 
-    This is the IPC-2141 / Hammerstad shape function with er_eff factored out:
-    the published Z0 expressions are exactly ``_microstrip_z0_air(u) /
-    sqrt(er_eff)``. Isolating it lets the thickness correction below use the
-    Hammerstad-Jensen er_eff reduction, which is expressed as a ratio of two
-    air-medium impedances.
+
+def solder_mask_epsilon_eff(ee: float, er: float, mask_t: float, mask_er: float,
+                            w: float, h: float, t: float,
+                            s: Optional[float] = None) -> float:
+    """The effective permittivity of a microstrip (or, with the gap `s`, of
+    a coupled pair's odd mode) once a CONFORMAL solder mask covers it: the
+    mask, `mask_t` thick, coats the trace's top and side walls and the bare
+    dielectric beside it, and fills part of the air the fringing field ran
+    through. `ee` is the bare line's effective permittivity as this module's
+    model has it (the er_eff `microstrip_z0` divides into the air impedance,
+    or `_kj_odd_even`'s odd-mode one); the mask only changes the dielectric,
+    so Z0 scales by sqrt(ee / returned).
+
+        ee_m = ee + k * (mask_er - 1) * (mask_er / 3.5)^ep * (er - ee) / (er - 1)
+
+    `(er - ee) / (er - 1)` is the share of the bare line's field in air, and
+    k = 1 - exp(-x) the part of that share the mask takes, x a function of
+    mask_t/h, t/h, w/h and (for a pair) mask_t/s. Published closed forms
+    (Svacina's conformal mapping, IPC-2141's embedded microstrip) model a
+    FLAT cover over a zero-thickness strip; a 10-25 um mask over 18-70 um
+    copper is mostly the part they leave out. So the coefficients are fitted
+    to a 2-D finite-volume field solve (the one behind the coupled and single
+    microstrip reference tables), over 706 random and gridded geometries:
+    h 0.075-1.6 mm, w/h 0.4-5, gap/h 0.5-3 (gap >= 0.05 mm), t 12-70 um,
+    er 3.4-4.7, mask 8-30 um of er 3.0-4.2. On 270 held-out solves the
+    mask's Z ratio is within 0.25% rms, 1.2% worst; the fit is poorest
+    (to 6%) where the mask fills the whole gap of a pair (gap <= 2 x mask).
+    The mask lowers Z0 by 1-10% on that range and a pair's Zdiff by up to
+    17%; KiCad's default 10 um mask on 0.1 mm prepreg is 2-5%.
     """
-    if u <= 0:
-        return 0.0
-    if u <= 1:
-        return 60.0 * math.log(8.0 / u + 0.25 * u)
-    return (120.0 * math.pi) / (u + 1.393 + 0.667 * math.log(u + 1.444))
+    if mask_t <= 0 or mask_er <= 1 or h <= 0 or w <= 0 or er <= 1 or ee <= 0:
+        return ee
+    u = w / h
+    x = _MASK_A * (mask_t / h) ** _MASK_PC * (1 + _MASK_BT * (t / h) ** _MASK_TP) \
+        * u ** -_MASK_QU
+    if s is None:
+        x *= _MASK_SINGLE
+    elif s > 0:
+        x += (_MASK_D * min(mask_t / s, 0.5) ** _MASK_RO * (1 + _MASK_ST * t / h)
+              * u ** -_MASK_SU)
+    k = 1.0 - math.exp(-x)
+    return ee + k * (mask_er - 1) * (mask_er / 3.5) ** _MASK_EP * (er - ee) / (er - 1)
 
 
-def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
+def _thickness_widening(w: float, h: float, t: float, er: float) -> Tuple[float, float]:
+    """(mm in air, mm in the dielectric) that a trace `t` thick reads wider
+    than `w` (Hammerstad-Jensen, see microstrip_z0)."""
+    # Hammerstad-Jensen air-medium width correction. coth^2 is written as
+    # 1/tanh^2 to keep the small-u branch well conditioned.
+    th = math.tanh(math.sqrt(6.517 * (w / h)))
+    du1 = (t / math.pi) * math.log(1.0 + (4.0 * math.e * h / t) * th * th)
+    # ...reduced for the inhomogeneous (dielectric) medium.
+    return du1, 0.5 * (1.0 + 1.0 / math.cosh(math.sqrt(max(er - 1.0, 0.0)))) * du1
+
+
+def microstrip_z0(w: float, h: float, t: float, er: float,
+                  mask_t: float = 0.0, mask_er: float = 0.0) -> float:
     """
     Calculate single-ended microstrip characteristic impedance.
 
@@ -60,63 +111,54 @@ def microstrip_z0(w: float, h: float, t: float, er: float) -> float:
         h: Dielectric height (distance to reference plane) in mm
         t: Trace thickness (copper) in mm
         er: Dielectric constant (epsilon_r)
+        mask_t: Solder mask thickness over the trace in mm (0 = bare)
+        mask_er: Solder mask epsilon_r
 
     Returns:
         Characteristic impedance Z0 in ohms
+
+    A solder mask scales the result by sqrt(er_eff / er_eff_masked), see
+    solder_mask_epsilon_eff. With mask_t == 0 the function is unchanged.
 
     Note on the thickness correction (#486): copper thickness widens the trace
     ELECTRICALLY, and the widening is not the same in air as in the dielectric.
     Hammerstad-Jensen give an air-medium widening dw1 and a smaller
     dielectric-medium widening dwr = 0.5*(1 + 1/cosh(sqrt(er-1))) * dw1 -- for
-    FR4 a factor of ~0.66. The previous implementation applied the FULL air
-    widening in the dielectric and skipped the er_eff thickness reduction
-    entirely, which depressed Z0 by ~10% on a 0.1mm dielectric (vs ~4% real).
-    The width solver then handed back traces ~12% too narrow, and
-    IMPEDANCE_WIDTH_SCALE narrowed them another 10% in the SAME direction --
-    see that constant's note. At t=0 this function is bit-identical to the old
-    one; the whole change lives in the t>0 branch.
+    FR4 a factor of ~0.66. Z0 is the air-medium impedance at the dielectric
+    widening over the square root of er_eff at that same width. Hammerstad-
+    Jensen's thickness reduction of er_eff, er_eff * (Z01(u1) / Z01(ur))^2, is
+    for the propagation constant only: divided into Z01(ur) it read Z0 1-5%
+    high against a 2-D field solve (worst on thin prepreg), and widened every
+    width solved from it. That is also how Qucs's msline computes it
+    (z = zr / sqrt(e); e = e * sqr(z1 / zr)). At t=0 this function is
+    bit-identical to the pre-#486 one; the whole correction lives in the t>0
+    branch.
     """
     if w <= 0 or h <= 0 or er <= 0:
         return 0.0
 
     u = w / h
 
-    if t > 0:
-        # Hammerstad-Jensen air-medium width correction. coth^2 is written as
-        # 1/tanh^2 to keep the small-u branch well conditioned.
-        th = math.tanh(math.sqrt(6.517 * u))
-        du1 = (t / math.pi) * math.log(1.0 + (4.0 * math.e * h / t) * th * th)
-        # ...reduced for the inhomogeneous (dielectric) medium.
-        du_r = 0.5 * (1.0 + 1.0 / math.cosh(math.sqrt(max(er - 1.0, 0.0)))) * du1
-        u1 = (w + du1) / h
-        ur = (w + du_r) / h
-    else:
-        u1 = ur = u
+    ur = (w + _thickness_widening(w, h, t, er)[1]) / h if t > 0 else u
 
     # Effective dielectric constant (frequency-independent approximation)
     er_eff = (er + 1) / 2 + (er - 1) / 2 * (1 / math.sqrt(1 + 12 / ur))
 
-    # Thickness reduction of er_eff: a thicker trace puts proportionally more
-    # field in the air above it. Unity when t == 0.
-    if t > 0:
-        z_air_1 = _microstrip_z0_air(u1)
-        z_air_r = _microstrip_z0_air(ur)
-        if z_air_r > 0:
-            er_eff *= (z_air_1 / z_air_r) ** 2
-
     if er_eff <= 0:
         return 0.0
 
-    # Written in the original two-branch form (rather than reusing
-    # _microstrip_z0_air) so that at t == 0 this is bit-identical to the
-    # pre-#486 function -- the only behavioural delta is the t > 0 thickness
-    # handling above. Float ordering matters here: solved widths become track
+    # Written in the original two-branch form so that at t == 0 this is
+    # bit-identical to the pre-#486 function -- the only behavioural delta is the t > 0 widening
+    # above. Float ordering matters here: solved widths become track
     # widths, and a ULP is enough to flip an A* tie-break.
     if ur <= 1:
         z0 = (60 / math.sqrt(er_eff)) * math.log(8 / ur + 0.25 * ur)
     else:
         z0 = (120 * math.pi / math.sqrt(er_eff)) / (ur + 1.393 + 0.667 * math.log(ur + 1.444))
 
+    if mask_t > 0:
+        z0 *= math.sqrt(er_eff / solder_mask_epsilon_eff(er_eff, er, mask_t, mask_er,
+                                                         w, h, t))
     return max(z0, 0.0)
 
 
@@ -198,10 +240,11 @@ def _hj_single(u: float, er: float) -> Tuple[float, float]:
     return z_air / math.sqrt(ee), ee
 
 
-def _kj_odd_even(u: float, g: float, er: float) -> Tuple[float, float]:
+def _kj_odd_even(u: float, g: float, er: float) -> Tuple[float, float, float]:
     """Kirschning-Jansen (1984) zero-thickness edge-coupled microstrip.
 
-    Returns (Zodd, Zeven) for normalised width u = w/h and gap g = s/h.
+    Returns (Zodd, Zeven, odd-mode er_eff) for normalised width u = w/h and
+    gap g = s/h.
     Published accuracy ~1% for 0.1 <= u <= 10, 0.1 <= g <= 10, er <= 18.
     """
     z0, ee = _hj_single(u, er)
@@ -233,10 +276,11 @@ def _kj_odd_even(u: float, g: float, er: float) -> Tuple[float, float]:
     k = z0 / _ETA0 * math.sqrt(ee)
     z_even = z0 * math.sqrt(ee / ee_even) / (1 - k * q4)
     z_odd = z0 * math.sqrt(ee / ee_odd) / (1 - k * q10)
-    return z_odd, z_even
+    return z_odd, z_even, ee_odd
 
 
-def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float) -> Tuple[float, float]:
+def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float,
+                               mask_t: float = 0.0, mask_er: float = 0.0) -> Tuple[float, float]:
     """
     Calculate differential microstrip impedance.
 
@@ -249,8 +293,10 @@ def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float
     Against a 2-D finite-difference field solve over 11 geometries (h 0.1 to
     1.51 mm, gap/h 0.1 to 2.5, t 35 um): worst error 3.3%, rms 1.8%, exact at
     t = 0. The IPC-2141 form it replaces, Z0 * (1 - 0.48 * exp(-0.96 * s/h)),
-    was off by up to 25% (tight gaps on thick cores). Solder mask is not
-    modelled: 10-25 um of mask lowers Zdiff a further 4-9% on 0.1 mm prepreg.
+    was off by up to 25% (tight gaps on thick cores). A solder mask (mask_t,
+    mask_er) scales Zodd by sqrt(ee_odd / ee_odd_masked), see
+    solder_mask_epsilon_eff: 10-25 um of mask lowers Zdiff 4-9% on 0.1 mm
+    prepreg. With mask_t == 0 the function is unchanged.
 
     Args:
         w: Trace width in mm
@@ -258,6 +304,8 @@ def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float
         h: Dielectric height in mm
         t: Trace thickness in mm
         er: Dielectric constant
+        mask_t: Solder mask thickness in mm (0 = bare)
+        mask_er: Solder mask epsilon_r
 
     Returns:
         Tuple of (Zdiff, Zodd) where:
@@ -278,9 +326,12 @@ def differential_microstrip_z0(w: float, s: float, h: float, t: float, er: float
     else:
         u_odd = u
 
-    z_odd, _ = _kj_odd_even(u_odd, g, er)
+    z_odd, _, ee_odd = _kj_odd_even(u_odd, g, er)
     if z_odd <= 0:
         return (0.0, 0.0)
+    if mask_t > 0:
+        z_odd *= math.sqrt(ee_odd / solder_mask_epsilon_eff(ee_odd, er, mask_t, mask_er,
+                                                            w, h, t, s))
     return (2 * z_odd, z_odd)
 
 
@@ -666,7 +717,8 @@ def differential_cpwg_width_for_z0(zdiff_target: float, s_pair: float,
 
 
 def microstrip_width_for_z0(z0_target: float, h: float, t: float, er: float,
-                            tolerance: float = 0.1, max_iterations: int = 50) -> float:
+                            tolerance: float = 0.1, max_iterations: int = 50,
+                            mask_t: float = 0.0, mask_er: float = 0.0) -> float:
     """
     Calculate trace width needed for target microstrip impedance.
 
@@ -691,8 +743,8 @@ def microstrip_width_for_z0(z0_target: float, h: float, t: float, er: float,
     w_max = 5.0   # 5mm
 
     # Check if target is achievable
-    z_at_min = microstrip_z0(w_min, h, t, er)
-    z_at_max = microstrip_z0(w_max, h, t, er)
+    z_at_min = microstrip_z0(w_min, h, t, er, mask_t, mask_er)
+    z_at_max = microstrip_z0(w_max, h, t, er, mask_t, mask_er)
 
     if z0_target > z_at_min or z0_target < z_at_max:
         # Target outside achievable range
@@ -701,7 +753,7 @@ def microstrip_width_for_z0(z0_target: float, h: float, t: float, er: float,
     # Bisection search (impedance decreases as width increases)
     for _ in range(max_iterations):
         w_mid = (w_min + w_max) / 2
-        z_mid = microstrip_z0(w_mid, h, t, er)
+        z_mid = microstrip_z0(w_mid, h, t, er, mask_t, mask_er)
 
         if abs(z_mid - z0_target) < tolerance:
             return w_mid
@@ -812,7 +864,8 @@ def stripline_asymmetric_width_for_z0(z0_target: float, h1: float, h2: float,
 
 
 def differential_microstrip_width_for_z0(zdiff_target: float, s: float, h: float, t: float, er: float,
-                                         tolerance: float = 0.5, max_iterations: int = 50) -> float:
+                                         tolerance: float = 0.5, max_iterations: int = 50,
+                                         mask_t: float = 0.0, mask_er: float = 0.0) -> float:
     """
     Calculate trace width needed for target differential microstrip impedance.
 
@@ -834,7 +887,7 @@ def differential_microstrip_width_for_z0(zdiff_target: float, s: float, h: float
 
     for _ in range(max_iterations):
         w_mid = (w_min + w_max) / 2
-        zdiff, _ = differential_microstrip_z0(w_mid, s, h, t, er)
+        zdiff, _ = differential_microstrip_z0(w_mid, s, h, t, er, mask_t, mask_er)
 
         if abs(zdiff - zdiff_target) < tolerance:
             return w_mid
@@ -917,7 +970,25 @@ def differential_stripline_asymmetric_width_for_z0(zdiff_target: float, s: float
                                                max_iterations=max_iterations)
 
 
-def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerImpedanceParams]:
+def _outer_layer_mask(pcb: PCBData, stackup, layer_idx: int, top: bool) -> Tuple[float, float]:
+    """(thickness mm, epsilon_r) of the solder mask over an outer copper layer,
+    (0, 0) for none: the board's `solder_masks` (the parser keeps masks out of
+    the stackup), else a 'solder_mask' entry next to the layer on its outer
+    side, as `nominal_stackup` writes one."""
+    from kicad_parser import DEFAULT_SOLDER_MASK_EPSILON_R
+    side = 'F.Mask' if top else 'B.Mask'
+    found = (getattr(pcb.board_info, 'solder_masks', None) or {}).get(side)
+    if found is None:
+        j = layer_idx - 1 if top else layer_idx + 1
+        if 0 <= j < len(stackup) and stackup[j].layer_type == 'solder_mask':
+            found = (stackup[j].thickness, stackup[j].epsilon_r)
+    if not found or found[0] <= 0:
+        return 0.0, 0.0
+    return found[0], found[1] if found[1] > 0 else DEFAULT_SOLDER_MASK_EPSILON_R
+
+
+def get_layer_impedance_params(pcb: PCBData, layer_name: str,
+                               stackup=None) -> Optional[LayerImpedanceParams]:
     """
     Get impedance calculation parameters for a specific copper layer.
 
@@ -926,11 +997,12 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
     Args:
         pcb: Parsed PCB data
         layer_name: Name of copper layer (e.g., "F.Cu", "In1.Cu")
+        stackup: another stackup than the board's own (`delay_stackup`)
 
     Returns:
         LayerImpedanceParams or None if layer not found
     """
-    stackup = pcb.board_info.stackup
+    stackup = pcb.board_info.stackup if stackup is None else stackup
     if not stackup:
         return None
 
@@ -974,6 +1046,8 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
             break
 
     if is_outer:
+        mask_t, mask_er = _outer_layer_mask(pcb, stackup, layer_idx,
+                                            top=(layer_idx == copper_indices[0]))
         # Microstrip - use the dielectric below for top layer, above for bottom
         if layer_idx == copper_indices[0]:
             # Top layer - reference plane is below
@@ -986,7 +1060,9 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
                 height_above=h_above,
                 height_below=h_below,
                 er_above=er_above,
-                er_below=er_below
+                er_below=er_below,
+                mask_thickness=mask_t,
+                mask_er=mask_er
             )
         else:
             # Bottom layer - reference plane is above
@@ -999,7 +1075,9 @@ def get_layer_impedance_params(pcb: PCBData, layer_name: str) -> Optional[LayerI
                 height_above=h_above,
                 height_below=h_below,
                 er_above=er_above,
-                er_below=er_below
+                er_below=er_below,
+                mask_thickness=mask_t,
+                mask_er=mask_er
             )
     else:
         # Stripline - between two reference planes
@@ -1104,14 +1182,18 @@ def calculate_impedance_for_layer(pcb: PCBData, layer_name: str, trace_width: fl
             trace_width,
             params.dielectric_height,
             params.copper_thickness,
-            params.dielectric_constant
+            params.dielectric_constant,
+            params.mask_thickness,
+            params.mask_er
         )
         if spacing > 0:
             zdiff, zodd = differential_microstrip_z0(
                 trace_width, spacing,
                 params.dielectric_height,
                 params.copper_thickness,
-                params.dielectric_constant
+                params.dielectric_constant,
+                params.mask_thickness,
+                params.mask_er
             )
             result['zdiff'] = zdiff
             result['zodd'] = zodd
@@ -1215,7 +1297,9 @@ def calculate_width_for_impedance(pcb: PCBData, layer_name: str, target_z0: floa
                 target_z0, spacing,
                 params.dielectric_height,
                 params.copper_thickness,
-                params.dielectric_constant
+                params.dielectric_constant,
+                mask_t=params.mask_thickness,
+                mask_er=params.mask_er
             )
         elif is_asymmetric_stripline(params):
             # Must match calculate_impedance_for_layer's model choice on the
@@ -1247,7 +1331,9 @@ def calculate_width_for_impedance(pcb: PCBData, layer_name: str, target_z0: floa
                 target_z0,
                 params.dielectric_height,
                 params.copper_thickness,
-                params.dielectric_constant
+                params.dielectric_constant,
+                mask_t=params.mask_thickness,
+                mask_er=params.mask_er
             )
         elif is_asymmetric_stripline(params):
             # Must match calculate_impedance_for_layer's model choice, or the
@@ -1354,11 +1440,11 @@ def print_stackup_impedance_table(pcb: PCBData, trace_width: float = 0.15, spaci
 # over-widened the trace electrically (see its note) and so under-reported Z0;
 # the bisection solver compensated by returning a trace ~12% too NARROW on a
 # 0.1mm dielectric. Scaling by 0.90 pushed it the same way, not the opposite --
-# the two compounded to ~20% too narrow (0.144mm where 0.181mm is the
-# reference 50-ohm width), i.e. ~57 ohms on a nominally 50-ohm trace.
+# the two compounded to ~15% too narrow (0.144mm where a 2-D field solve
+# puts 50 ohm at 0.1695mm), i.e. ~54 ohms on a nominally 50-ohm trace.
 #
-# With the thickness correction fixed, solved widths land within ~1% of the
-# Hammerstad-Jensen reference across h = 0.1..1.6mm, so no empirical fudge is
+# With the thickness correction fixed (#486, then #2157), solved widths land
+# within ~1% of a 2-D field solve across h = 0.1..1.6mm, so no empirical fudge is
 # warranted and this is 1.0. It is kept as a named constant (rather than
 # deleted) because it is the documented knob for anyone who needs to bias
 # widths to a specific fab's measured coupon data.
@@ -1574,60 +1660,153 @@ def print_impedance_routing_plan(pcb: PCBData, layers: List[str], target_z0: flo
 SPEED_OF_LIGHT_MM_PER_NS = 299.792458  # mm/ns (speed of light in vacuum)
 
 
+#: (mm) The track a speed is given for where the caller names no width
+NOMINAL_TRACE_WIDTH_MM = 0.15
+
+
+def microstrip_delay_epsilon_eff(w: float, h: float, t: float, er: float,
+                                 mask_t: float = 0.0, mask_er: float = 0.0) -> float:
+    """
+    The effective permittivity that the SPEED on an outer layer follows from:
+    its square root over c is the delay per length.
+
+    Hammerstad and Jensen (1980): the strip's er_eff at the width it reads in
+    the dielectric, times (Z01(air width) / Z01(dielectric width))^2 for the
+    copper's thickness, which lowers it (that factor has no place in Z0, see
+    microstrip_z0). A solder mask multiplies the line's capacitance, and with
+    it this, by what solder_mask_epsilon_eff gives.
+
+    Against a 2-D field solve of eleven cross-sections (tracks of 0.1 to 0.2 mm,
+    0.08 to 1.51 mm over the plane, 18 and 35 um of copper, masks of 10 to 25
+    um): 0.1 to 0.7 % low bare, 0.4 to 2.1 % low under the mask, half of that
+    in the delay (tests/test_signal_speed.py has the values). Under a mask an
+    outer layer then is 11 to 19 % faster than an inner one of the same er:
+    Micron's TN-41-13 (Rev. B, page 11) gives "usually 10 %".
+    """
+    if w <= 0 or h <= 0 or er <= 0:
+        return max(er, 1.0)
+    wide_air, wide = _thickness_widening(w, h, t, er) if t > 0 else (0.0, 0.0)
+    u, u_air = (w + wide) / h, (w + wide_air) / h
+    z, ee = _hj_single(u, er)
+    ee *= (_hj_single(u_air, 1.0)[0] / (z * math.sqrt(ee))) ** 2
+    if mask_t > 0:
+        as_z0 = (er + 1) / 2 + (er - 1) / 2 * (1 / math.sqrt(1 + 12 / u))
+        ee *= solder_mask_epsilon_eff(as_z0, er, mask_t, mask_er, w, h, t) / as_z0
+    return ee
+
+
+def shared_field(p: LayerImpedanceParams, width: float, apart):
+    """(magnetic, electric): how much of its own field a track `width` mm wide
+    shares with a like one `apart` mm beside it, from middle to middle (a
+    number or a numpy array): mutual inductance over self inductance, mutual
+    potential over self potential.
+
+    What a neighbour does to a signal's speed follows from the two
+    (signal_time): beside a track that carries the opposite current at the same
+    voltage -- the next arm of a meander -- the inductance falls and the
+    capacitance falls, and the signal runs faster.
+
+    An outer layer: the images of a line current above a plane and of a line
+    charge on a grounded slab, over Hammerstad-Jensen's own values of the strip;
+    an inner one: a line between two planes.
+    """
+    import numpy as np
+    d = np.maximum(np.asarray(apart, float), width)
+    t = p.copper_thickness
+    if p.is_outer_layer:
+        h, er = p.dielectric_height, p.dielectric_constant
+        self_l = _hj_single((width + _thickness_widening(width, h, t, er)[0]) / h, 1.0)[0] / _ETA0
+        self_p = self_l / microstrip_delay_epsilon_eff(width, h, t, er, p.mask_thickness, p.mask_er)
+        magnetic = np.log1p((2 * (h + t / 2) / d) ** 2) / (4 * math.pi) / self_l
+        k, h = (1 - er) / (1 + er), h + t
+        n = np.arange(1, 40)[:, None]
+        images = (k ** (n - 1) * np.log((d.ravel() ** 2 + (2 * n * h) ** 2)
+                                        / (d.ravel() ** 2 + (2 * (n - 1) * h) ** 2))).sum(0)
+        return magnetic, images.reshape(d.shape) / (2 * math.pi * (1 + er)) / self_p
+    h1, h2 = p.height_above, p.height_below
+    b, y = h1 + t + h2, h2 + t / 2
+    x = np.cosh(np.minimum(math.pi * d / b, 50.0))
+    # (its impedance has no value for a strip much wider than it stands off its
+    # planes: two plates' and their edges' capacitance)
+    self_l = (stripline_z0_asymmetric(width, h1, h2, t, 1.0) / _ETA0 if width < 1.5 * min(h1, h2)
+              else 1 / (width / h1 + width / h2 + 4 * math.log(2) * 2 / math.pi))
+    both = np.log((x - math.cos(2 * math.pi * y / b)) / (x - 1)) / (4 * math.pi) / self_l
+    return both, both
+
+
+def delay_stackup(pcb: PCBData):
+    """The stackup a delay is read off: the board's own. Where the board has
+    none, or one that nobody set -- the even split of its thickness that KiCad
+    fills in, or a dielectric thinner than the thinnest film -- a nominal one
+    (`nominal_stackup`), of its thickness, its outer layers no more than
+    NOMINAL_PREPREG_MM over the next as fabs press a board of four layers and
+    more. An assumption, but a speed hangs on er and little else, and so is far
+    less of a guess than an impedance, for which none is assumed."""
+    info = pcb.board_info
+    its = [s for s in info.stackup or () if s.layer_type in ('core', 'prepreg')]
+    between = [s.thickness for s in its]
+    if between and min(between) >= 0.012 and not (
+            len(between) > 1 and max(between) - min(between) < 1e-3 and min(between) > NOMINAL_PREPREG_MM
+            and all(s.epsilon_r == NOMINAL_EPSILON_R for s in its)):
+        return info.stackup
+    names = tuple(getattr(info, 'copper_layers', None) or ('F.Cu', 'B.Cu'))
+    thickness = getattr(info, 'board_thickness', None) or NOMINAL_BOARD_THICKNESS_MM
+    return _nominal(names, NOMINAL_BOARD_THICKNESS_MM if between and min(between) < 0.012 else thickness)
+
+
+@functools.lru_cache(maxsize=64)
+def _nominal(names: Tuple[str, ...], thickness: float):
+    import dataclasses
+    out, copper = nominal_stackup(len(names), thickness), iter(names)
+    out = [dataclasses.replace(s, name=next(copper, s.name)) if s.layer_type == 'copper' else s for s in out]
+    between = [i for i, s in enumerate(out) if s.layer_type in ('core', 'prepreg')]
+    if len(between) > 2 and out[between[0]].thickness > NOMINAL_PREPREG_MM:
+        inner = (sum(out[i].thickness for i in between) - 2 * NOMINAL_PREPREG_MM) / (len(between) - 2)
+        for i in between:
+            out[i] = dataclasses.replace(out[i], thickness=NOMINAL_PREPREG_MM if i in (between[0], between[-1]) else inner)
+    return tuple(out)
+
+
 def get_layer_epsilon_eff(pcb: PCBData, layer_name: str,
                           width: float = 0.0, side_gap: float = 0.0) -> float:
     """
     Get effective dielectric constant for propagation delay calculation.
 
-    For microstrip (outer layers): epsilon_eff = (Er + 1) / 2
     For stripline (inner layers): epsilon_eff = Er
+    For microstrip (outer layers): microstrip_delay_epsilon_eff at the trace's
+    width, the copper's thickness and the solder mask over it
 
     Args:
         pcb: Parsed PCB data with stackup
         layer_name: Copper layer name (e.g., "F.Cu", "In1.Cu")
-        width: Optional trace width in mm. When given, outer layers use the
-            width-dependent Hammerstad er_eff instead of the flat (Er + 1) / 2
-            (#486: the flat form is a lower bound -- a real trace always has
-            more field in the dielectric than it implies, so delays came out
-            short). Inner layers are unaffected: stripline really is er.
+        width: Trace width in mm; NOMINAL_TRACE_WIDTH_MM where none is given.
+            Inner layers have no use for it: stripline really is er.
         side_gap: Optional measured side gap to coplanar ground in mm. When
             given together with `width` on an outer layer, and the gap is
             close enough to matter (see cpwg_applies), the CPWG er_eff is
-            used. It lands BETWEEN the two other forms: above the flat
-            (Er + 1) / 2, but below the equivalent microstrip's, because the
-            coplanar gaps are air-filled and hold part of the field. So a
-            coplanar trace is slightly FASTER than a microstrip of the same
-            width, and tightening the gap speeds it up further.
+            used, which knows no mask. Bare, a coplanar trace is slightly
+            FASTER than a microstrip of the same width, because the coplanar
+            gaps are air-filled and hold part of the field, and tightening
+            the gap speeds it up further.
 
     Returns:
-        Effective dielectric constant (defaults to 4.0 for FR4 if layer not found)
-
-    Passing no width reproduces the pre-#486 result exactly, which is what
-    every existing length/time-matching call site does.
+        Effective dielectric constant. A board with no stackup is read by a
+        nominal one (`delay_stackup`); 4.0 for a layer that is in neither.
     """
-    params = get_layer_impedance_params(pcb, layer_name)
+    params = get_layer_impedance_params(pcb, layer_name, delay_stackup(pcb))
     if params is None:
         return 4.0  # Default FR4
 
-    er = params.dielectric_constant
-    if not params.is_outer_layer:
+    er, h, t = params.dielectric_constant, params.dielectric_height, params.copper_thickness
+    if not params.is_outer_layer or h <= 0:
         # Stripline: field entirely in dielectric
         return er
-
-    if width and width > 0 and params.dielectric_height > 0:
-        h = params.dielectric_height
-        t = params.copper_thickness
-        if side_gap and side_gap > 0 and cpwg_applies(side_gap, h):
-            ee = cpwg_epsilon_eff(width, side_gap, h, t, er)
-            if ee > 0:
-                return ee
-        # Width-dependent microstrip er_eff (Hammerstad), the same expression
-        # microstrip_z0 uses internally.
-        u = width / h
-        return (er + 1) / 2 + (er - 1) / 2 * (1 / math.sqrt(1 + 12 / u))
-
-    # Microstrip, width unknown: field partially in air, partially in dielectric
-    return (er + 1) / 2
+    if width and width > 0 and side_gap and side_gap > 0 and cpwg_applies(side_gap, h):
+        ee = cpwg_epsilon_eff(width, side_gap, h, t, er)
+        if ee > 0:
+            return ee
+    return microstrip_delay_epsilon_eff(width if width and width > 0 else NOMINAL_TRACE_WIDTH_MM,
+                                        h, t, er, params.mask_thickness, params.mask_er)
 
 
 #: A nominal FR4 stackup, for the ONE question that can be answered without a
@@ -1641,6 +1820,9 @@ NOMINAL_BOARD_THICKNESS_MM = 1.6
 NOMINAL_COPPER_THICKNESS_MM = 0.035
 NOMINAL_MASK_THICKNESS_MM = 0.01
 NOMINAL_EPSILON_R = 4.5
+#: (mm) An outer layer over the next one, of four and more, as boards are pressed: what a
+#: delay is read by where nobody set the stackup (`delay_stackup`)
+NOMINAL_PREPREG_MM = 0.2
 
 
 def nominal_stackup(n_copper_layers: int = 2,
@@ -1785,7 +1967,8 @@ def achievability_note(pcb: PCBData, layer_name: str, target_z0: float, *,
     return text, detail
 
 
-def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None) -> float:
+def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None,
+                        width: float = 0.0) -> float:
     """
     Get propagation delay in picoseconds per millimeter for a layer.
 
@@ -1801,6 +1984,8 @@ def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None) -> float:
     Args:
         pcb: Parsed PCB data with stackup
         layer_name: Copper layer name
+        width: Trace width in mm, which an outer layer's speed depends on
+            (NOMINAL_TRACE_WIDTH_MM where none is given)
 
     Returns:
         Propagation delay in ps/mm
@@ -1810,7 +1995,7 @@ def get_layer_ps_per_mm(pcb: PCBData, layer_name: str, net_id=None) -> float:
         prof = net_time_profile(pcb, net_id)
         if prof is not None:
             return prof.layer_ps_per_mm.get(layer_name, 0.0)
-    eps_eff = get_layer_epsilon_eff(pcb, layer_name)
+    eps_eff = get_layer_epsilon_eff(pcb, layer_name, width)
     speed_mm_per_ns = SPEED_OF_LIGHT_MM_PER_NS / math.sqrt(eps_eff)
     # Convert ns/mm to ps/mm (1 ns = 1000 ps)
     return 1000.0 / speed_mm_per_ns
@@ -1831,9 +2016,7 @@ def get_via_barrel_epsilon_eff(pcb: PCBData, layer1: str, layer2: str) -> float:
     Returns:
         Weighted average epsilon_eff for the via barrel
     """
-    stackup = pcb.board_info.stackup
-    if not stackup:
-        return 4.0  # Default FR4
+    stackup = delay_stackup(pcb)
 
     # Find layer indices
     idx1 = idx2 = -1
@@ -1875,7 +2058,8 @@ def calculate_route_propagation_time_ps(
     Calculate total propagation time for a route in picoseconds.
 
     Sums the propagation time for each segment based on its layer's
-    effective dielectric constant, plus via barrel delays.
+    effective dielectric constant and its width, less what neighbouring arms
+    of a meander take away (signal_time), plus via barrel delays.
 
     Args:
         segments: List of Segment objects
@@ -1886,12 +2070,11 @@ def calculate_route_propagation_time_ps(
         Total propagation time in picoseconds
     """
     if pcb_data is None:
-        # Fallback: assume FR4 microstrip everywhere
+        # Fallback: an outer layer of a nominal two-layer board everywhere
+        from types import SimpleNamespace
         from net_queries import calculate_route_length
-        length = calculate_route_length(segments, vias, None)
-        # Default FR4 microstrip: eps_eff = (4.3 + 1) / 2 = 2.65
-        default_ps_per_mm = 1000.0 / (SPEED_OF_LIGHT_MM_PER_NS / math.sqrt(2.65))
-        return length * default_ps_per_mm
+        nominal = SimpleNamespace(board_info=SimpleNamespace(stackup=None))
+        return calculate_route_length(segments, vias, None) * get_layer_ps_per_mm(nominal, 'F.Cu')
 
     # #1846: copper of ONE net whose class has a time-domain tuning profile is
     # timed with the profile, as KiCad's DRC times it
@@ -1904,13 +2087,13 @@ def calculate_route_propagation_time_ps(
 
     total_time_ps = 0.0
 
-    # Time for each segment
+    # Time for the tracks of each net, a meander's less what its arms take away
+    from signal_time import SignalTime
+    times, by_net = SignalTime(pcb_data), {}
     for seg in segments:
-        dx = seg.end_x - seg.start_x
-        dy = seg.end_y - seg.start_y
-        length_mm = math.sqrt(dx * dx + dy * dy)
-        ps_per_mm = get_layer_ps_per_mm(pcb_data, seg.layer)
-        total_time_ps += length_mm * ps_per_mm
+        by_net.setdefault(getattr(seg, 'net_id', None), []).append(seg)
+    for its in by_net.values():
+        total_time_ps += times.of(times.in_turn(its, vias))
 
     # Time for via barrels
     if vias:

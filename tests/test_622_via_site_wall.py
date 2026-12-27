@@ -16,9 +16,10 @@ sheet of the bus's track on In1 over the pin's sites:
    b. Q on the other layer but past the reach: not asked (it may run on its own layer to a via on the way);
    c. Q on P's own layer: not asked;
    d. a via of VX already on Q's copper (a dog-bone): the change made, not asked;
-   e. VX poured: its pour joins it, not asked.
+   e. VX poured: its pour joins it, not asked;
+   f. P and Q joined already, one piece of copper by a via 9 mm off: the join made, not asked.
 2. THE SITE TEST (_sites_closed): the sheet over every site within reach closes P; the board without it leaves a
-   site; a window in the sheet within reach of P leaves one.
+   site; a window in the sheet within reach of P leaves one; P and Q joined far off have nothing left to join.
 3. THE GRADE (walled_grade): the sheet laid by the step -- P is no cage (the cage test frees it) but it is WALLED,
    and named apart (`no_site`), and Q with it (another part's pad beside the bus's copper, the same join read from
    its end); with the sheet on the board as it came too, the step made nothing.
@@ -91,11 +92,12 @@ def seg(x1, y1, x2, y2, net, layer, w=0.1, uid='s'):
             f'(net {net}) (uuid "{uid}"))')
 
 
-def board(q_dx=0.55, q_layer='B.Cu', sheet=False, window=False, dogbone=False, poured=False):
+def board(q_dx=0.55, q_layer='B.Cu', sheet=False, window=False, dogbone=False, poured=False, joined=False):
     """U1: its bus pad (B0) 1.5 mm west of its pin P (VX) at (CX, CY); C1's pad Q on VX `q_dx` east of P on
     `q_layer`; R1's pad on VX 12 mm east on the front. `sheet`: B0's track rows on In1, a track apart (no via between
     them), over 1.2 mm round P -- `window` leaves a 0.7 mm hole in them 0.55 mm west of P; `dogbone`: a via of VX on a
-    stub from Q; `poured`: a zone of VX"""
+    stub from Q; `poured`: a zone of VX; `joined`: P's track east on the front to a via of VX 9 mm off, past any view of
+    the pin, and Q's on the back to that via"""
     items = [footprint('U1', CX, CY, [pad(1, -1.5, 0, 1, 'U1'), pad(2, 0, 0, 2, 'U1')]),
              footprint('C1', CX + q_dx, CY, [pad(1, 0, 0, 2, 'C1', layer=q_layer)]),
              footprint('R1', CX + 12, CY, [pad(1, 0, 0, 2, 'R1', size=0.8)])]
@@ -113,6 +115,9 @@ def board(q_dx=0.55, q_layer='B.Cu', sheet=False, window=False, dogbone=False, p
         items.append(seg(CX + q_dx, CY, CX + q_dx, CY + 0.6, 2, q_layer, uid='dog'))
         items.append(f'  (via (at {CX + q_dx:.4f} {CY + 0.6:.4f}) (size 0.3) (drill 0.15) (layers "F.Cu" "B.Cu") '
                      f'(net 2) (uuid "dog-via"))')
+    if joined:
+        items += [seg(CX, CY, CX + 9, CY, 2, 'F.Cu', uid='far-p'), seg(CX + q_dx, CY, CX + 9, CY, 2, q_layer, uid='far-q'),
+                  f'  (via (at {CX + 9:.4f} {CY:.4f}) (size 0.3) (drill 0.15) (layers "F.Cu" "B.Cu") (net 2) (uuid "far-via"))']
     if poured:
         items.append('  (zone (net 2) (net_name "VX") (layer "In2.Cu") (uuid "z") (hatch edge 0.5) '
                      '(connect_pads (clearance 0.2)) (min_thickness 0.2) (fill (thermal_gap 0.3) '
@@ -155,6 +160,7 @@ try:
     check('1c. Q on the pin\'s own layer: not asked', asks(q_layer='F.Cu') is False)
     check('1d. a via of the net on Q\'s copper already: the change made, not asked', asks(dogbone=True) is False)
     check('1e. the net poured: not asked', asks(poured=True) is False)
+    check('1f. the two pads joined already by a via 9 mm off, past the view: not asked', asks(joined=True) is False)
 
     # 2. the site test
     def closed(**kw):
@@ -163,6 +169,8 @@ try:
     check('2. the sheet over every site within reach: closed', closed(sheet=True) == ['U1.2'],
           closed(sheet=True))
     check('2. no sheet: a site', closed() == [], closed())
+    check('2. the sheet, the two pads one piece of copper by a via far off: nothing left to join, not closed',
+          closed(sheet=True, joined=True) == [], closed(sheet=True, joined=True))
     check('2. a window in the sheet within reach: a site', closed(sheet=True, window=True) == [],
           closed(sheet=True, window=True))
 
@@ -214,7 +222,7 @@ try:
         def virtual_vias_of(self, later):
             return []
 
-        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
             calls.append((nm, list(virt_vias or [])))
             segs = [Segment(start_x=CX - 1.5, start_y=CY + 3.0, end_x=CX + 1.5, end_y=CY + 3.0, width=0.1,
                             layer='In1.Cu', net_id=1)]

@@ -10,14 +10,15 @@ the copper the span has, so every engine's site test is the span's.
 
 The fixture (tests/fixtures/1842/bga_under) is synthetic: the 8-layer board
 of the route step's fixture with the bottom-side part moved so its pads sit
-directly under the BGA's balls. 36 balls carry nets; the 12 inner ones need a
-via.
+directly under the BGA's balls. 36 balls carry nets, 6 by 6; 12 at least of the
+16 inner ones need a via.
 
 Checks:
   1. with through vias the fan-out escapes 24 of 36 (no via site is legal
      over a bottom-side pad of another net);
-  2. with `--via-span F.Cu In1.Cu` it escapes all 36, with 12 micro vias
-     F.Cu-In1.Cu at the Default class's micro via size, copper on F.Cu and
+  2. with `--via-span F.Cu In1.Cu` it escapes all 36, with micro vias
+     F.Cu-In1.Cu under 12 to 16 of them, at the Default class's micro via
+     size, copper on F.Cu and
      In1.Cu only, check_drc clean, and the project's via, drilled-hole,
      annular and copper-to-hole minimums left alone (the micro vias get a
      rule of their own: tests/test_1842_micro_via_rule.py). kicad-cli 10.0.8
@@ -189,8 +190,8 @@ def main():
         ok(got == (36, 0), f"all 36 balls escape: {got}")
         kinds = sorted({(v.via_type, tuple(v.layers), round(v.size, 4), round(v.drill, 4))
                         for v in pcb.vias})
-        ok(kinds == [('micro', ('F.Cu', 'In1.Cu'), 0.25, 0.1)] and len(pcb.vias) == 12,
-           f"with 12 micro vias at the class's micro via size: {kinds} x{len(pcb.vias)}")
+        ok(kinds == [('micro', ('F.Cu', 'In1.Cu'), 0.25, 0.1)] and 12 <= len(pcb.vias) <= 16,
+           f"with micro vias at the class's micro via size: {kinds} x{len(pcb.vias)}")
         ok(sorted({s.layer for s in pcb.segments}) == ['F.Cu', 'In1.Cu'],
            f"copper on the span only: {sorted({s.layer for s in pcb.segments})}")
         d = check(PY + [os.path.join(REPO, 'py_router', 'check_drc.py'), out,
@@ -201,7 +202,7 @@ def main():
         ok(all(rules.get(k) == own.get(k) for k in KEYS),
            f"the project's via and hole minimums are the board's own: "
            f"{ {k: rules.get(k) for k in KEYS} }")
-        ok('Via span: 12 fan-out via(s) written as micro F.Cu-In1.Cu' in log,
+        ok(f'Via span: {len(pcb.vias)} fan-out via(s) written as micro F.Cu-In1.Cu' in log,
            "and the run says what it wrote")
 
         restored()

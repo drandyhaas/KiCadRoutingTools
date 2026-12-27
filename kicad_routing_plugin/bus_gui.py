@@ -30,7 +30,7 @@ passes none and the step finds the same buses itself.
 
 Apply Result to Board makes the open board match the step's output
 (result_apply, as the Autorouter tab): its tracks and vias (the lanes are
-KiCad-locked), its poses (a passive the step moved off an escape), its zones,
+KiCad-locked), its poses (a small part the step moved out of a lane's way), its zones,
 the design rules it was graded against and its records -- the bus nets'
 protection (#521) among them.
 """
@@ -47,6 +47,7 @@ import wx
 from . import bus_progress as bp
 from .autoroute_gui import _fmt_secs, _prune_workdirs, _tail_file, python_for_subprocess
 from .child_run import ChildProcess, child_env, snapshot_board
+from .gui_utils import fill_list
 
 #: Each run's work folder is a temp folder with this prefix; a new run keeps
 #: the newest KEEP_RUNS - 1 earlier ones.
@@ -66,11 +67,6 @@ _COLUMNS = (("Group / bus / stage", 230), ("State", 90), ("Time", 56), ("Result"
 
 
 
-def _defaults():
-    import routing_defaults as d
-    return d
-
-
 class BusOptionsPanel(wx.Panel):
     """route_bus.py's own options, each control named after its plan param,
     and the python the step runs under (a setting of this machine, not of a
@@ -78,26 +74,7 @@ class BusOptionsPanel(wx.Panel):
 
     def __init__(self, parent):
         super().__init__(parent)
-        d = _defaults()
         grid = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
-        grid.Add(wx.StaticText(self, label="Rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.rounds = wx.SpinCtrl(self, min=1, max=50, initial=d.BUS_ROUNDS, size=(80, -1))
-        self.rounds.SetToolTip(
-            "--rounds: the group's rounds at most, with the menus finding its ends "
-            "(GROUP_ENDS_LATTICE=0). A round that leaves the board short of clean "
-            "(a net open, a violation, a ball walled in) sends what its buses found "
-            "back to the group's ends model, and the buses are routed again; the "
-            "best round's board is kept. On the ball lattice, the bus step's default, "
-            "a group runs one round whatever this says.")
-        grid.Add(self.rounds, 0)
-        grid.Add(wx.StaticText(self, label="Feedback rounds:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.feedback_rounds = wx.SpinCtrl(self, min=0, max=50, initial=d.BUS_FEEDBACK_ROUNDS,
-                                           size=(80, -1))
-        self.feedback_rounds.SetToolTip(
-            "--feedback-rounds: a bus's own whole route, after a draw that leaves "
-            "nets open, runs up to this many rounds under its seed, the fanout fed "
-            "what the round before found (0: every round a draw).")
-        grid.Add(self.feedback_rounds, 0)
         self.fanout_track_width_check = wx.CheckBox(self, label="Fanout track width:")
         self.fanout_track_width_check.SetToolTip(
             "--fanout-track-width: the escapes' track under the arrays. Unticked: "
@@ -114,33 +91,23 @@ class BusOptionsPanel(wx.Panel):
                 self.fanout_track_width_check.GetValue()))
         grid.Add(wx.StaticText(self, label="Ladder nets (K):"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.k = wx.SpinCtrl(self, min=0, max=100000, initial=0, size=(80, -1))
-        self.k.SetToolTip("--k: route only each bus's first K nets of its ladder "
-                          "(0: the whole ladder, the CLI's default). A debugging aid.")
+        self.k.SetToolTip("--k: route only the first K nets of each bus "
+                          "(0: all of them, the CLI's default). A debugging aid.")
         grid.Add(self.k, 0)
         self.inproc = wx.CheckBox(self, label="Stages in one process")
-        self.inproc.SetToolTip("--inproc: each bus's stages run in its own process rather "
-                               "than each stage in a process of its own.")
+        self.inproc.SetToolTip("--inproc: a bus's stages run in one process rather than "
+                               "each in its own. Faster: nothing is computed twice. The "
+                               "Autorouter and the routing skill run the step so.")
         grid.Add(self.inproc, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.pack = wx.CheckBox(self, label="Pack the laid lanes")
         self.pack.SetToolTip("--pack: after a round's lay each single lane is pulled taut "
                              "against its neighbour and laid again as packed copper; the "
-                             "packed board is kept only where it has no more nets open and "
-                             "no more violations than the lay. Unticked: the lay stands, as "
+                             "packed board is kept only where it has no more nets open, "
+                             "violations or pads shut in than the lay. Unticked: the lay stands, as "
                              "the CLI does without the flag.")
         grid.Add(self.pack, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
-        grid.Add(wx.StaticText(self, label="Round edits:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        edits = wx.BoxSizer(wx.HORIZONTAL)
-        self.round_edits = wx.TextCtrl(self, size=(150, -1))
-        self.round_edits.SetToolTip(
-            "--round-edits EDITS.json: what to ask of each bus's rounds (ends banned, "
-            "pinned or avoided, cuts, areas), per bus and round. Empty: none.")
-        edits.Add(self.round_edits, 1, wx.EXPAND)
-        self.round_edits_btn = wx.Button(self, label="...", size=(30, -1))
-        self.round_edits_btn.Bind(wx.EVT_BUTTON, self._browse_edits)
-        edits.Add(self.round_edits_btn, 0, wx.LEFT, 2)
-        grid.Add(edits, 0, wx.EXPAND)
         grid.Add(wx.StaticText(self, label="Python:"), 0, wx.ALIGN_CENTER_VERTICAL)
         py = wx.BoxSizer(wx.HORIZONTAL)
         self.bus_python = wx.TextCtrl(self, size=(150, -1))
@@ -157,13 +124,6 @@ class BusOptionsPanel(wx.Panel):
         grid.AddGrowableCol(1, 1)
         self.SetSizer(grid)
 
-    def _browse_edits(self, event):
-        dlg = wx.FileDialog(self, "Round edits file", wildcard="JSON (*.json)|*.json|All files|*",
-                            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST)
-        if dlg.ShowModal() == wx.ID_OK:
-            self.round_edits.SetValue(dlg.GetPath())
-        dlg.Destroy()
-
     def _browse_python(self, event):
         dlg = wx.FileDialog(self, "Python for the bus step", style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST)
         if dlg.ShowModal() == wx.ID_OK:
@@ -172,10 +132,8 @@ class BusOptionsPanel(wx.Panel):
 
     def options(self):
         """The options as bus_progress.build_argv takes them."""
-        return {'rounds': self.rounds.GetValue(), 'feedback_rounds': self.feedback_rounds.GetValue(),
-                'k': self.k.GetValue(), 'inproc': self.inproc.GetValue(),
-                'pack': self.pack.GetValue(),
-                'round_edits': self.round_edits.GetValue().strip()}
+        return {'k': self.k.GetValue(), 'inproc': self.inproc.GetValue(),
+                'pack': self.pack.GetValue()}
 
     def fanout_width(self):
         return (self.fanout_track_width.GetValue() if self.fanout_track_width_check.GetValue()
@@ -188,15 +146,12 @@ class BusOptionsPanel(wx.Panel):
 
     def set_config(self, cfg):
         try:
-            for name in ('rounds', 'feedback_rounds', 'k'):
-                if name in cfg:
-                    getattr(self, name).SetValue(int(cfg[name]))
+            if 'k' in cfg:
+                self.k.SetValue(int(cfg['k']))
             if 'inproc' in cfg:
                 self.inproc.SetValue(bool(cfg['inproc']))
             if 'pack' in cfg:
                 self.pack.SetValue(bool(cfg['pack']))
-            if 'round_edits' in cfg:
-                self.round_edits.SetValue(str(cfg['round_edits'] or ''))
             if 'fanout_track_width' in cfg:
                 self.fanout_track_width.SetValue(float(cfg['fanout_track_width']))
             if 'fanout_track_width_check' in cfg:
@@ -210,16 +165,14 @@ class BusOptionsPanel(wx.Panel):
     def reset_to_defaults(self):
         """Every run option to the CLI's default; the python is kept (it is
         this machine's, not a step's)."""
-        d = _defaults()
-        self.set_config({'rounds': d.BUS_ROUNDS, 'feedback_rounds': d.BUS_FEEDBACK_ROUNDS, 'k': 0,
-                         'inproc': False, 'pack': False, 'round_edits': '',
+        self.set_config({'k': 0, 'inproc': False, 'pack': False,
                          'fanout_track_width_check': False})
 
 
 class BusDialog(wx.Dialog):
     """Add or edit a bus: a source (the board's ball arrays) and a SET of
-    destination parts, in the order checked -- the first is the trunk's, a
-    branch leaves it for each other (U4+U3)."""
+    destination parts, in the order checked: several are one bus to all of
+    them (U4+U3)."""
 
     def __init__(self, parent, sources, partners, spec=None):
         super().__init__(parent, title="Bus", style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
@@ -229,8 +182,8 @@ class BusDialog(wx.Dialog):
         s.Add(wx.StaticText(self, label="Source (a ball array):"), 0, wx.ALL, 5)
         self.src = wx.Choice(self, choices=list(sources))
         s.Add(self.src, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 5)
-        s.Add(wx.StaticText(self, label="Destinations, in the order checked (the first is the "
-                                        "trunk's):"), 0, wx.ALL, 5)
+        s.Add(wx.StaticText(self, label="Destination (several checked: one bus to all of "
+                                        "them):"), 0, wx.ALL, 5)
         self.dest = wx.CheckListBox(self, size=(260, 200))
         s.Add(self.dest, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 5)
         self.preview = wx.StaticText(self, label="")
@@ -443,8 +396,9 @@ class BusTab(wx.Panel):
         gauges.Add(wx.StaticText(self, label="Group stages:"), 0, wx.ALIGN_CENTER_VERTICAL)
         self.progress_bar = wx.Gauge(self, range=100)
         self.progress_bar.SetToolTip("The groups' stages ended, of those that will run "
-                                     "(capture, ends model, routing, merge, grade per group "
-                                     "and round)")
+                                     "(capture, ends, routing, merge and grade, for each "
+                                     "group and each time it is laid), and the part of "
+                                     "the one at work that is done")
         gauges.Add(self.progress_bar, 1, wx.EXPAND)
         self.stage_count = wx.StaticText(self, label="", size=(110, -1))
         gauges.Add(self.stage_count, 0, wx.ALIGN_CENTER_VERTICAL)
@@ -701,7 +655,7 @@ class BusTab(wx.Panel):
         self._found_json = os.path.join(self.find_dir, 'found.json')
         if os.path.exists(self._found_json):
             os.remove(self._found_json)
-        argv = bp.find_argv(python, staged, self._found_json, self.get_sizes())
+        argv = bp.find_argv(python, staged, self._found_json, self.get_sizes(), escalation=self.get_escalation())
         return self._start('find', argv, self.find_dir, os.path.join(self.find_dir, 'find.log'),
                            f"Finding the buses: {' '.join(shlex.quote(a) for a in argv[4:])}")
 
@@ -787,10 +741,14 @@ class BusTab(wx.Panel):
 
     def _start(self, job, argv, cwd, log_path, status):
         python = argv[0]
+        # (no App Nap while it runs: app_nap; ended in _finished)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: bus step')
         try:
             self._child = ChildProcess(argv, cwd, env=self._child_env(python), log_path=log_path).start()
         except OSError as e:
             self._child = None
+            app_nap.release(self)
             self.set_status(f"Could not start {python}: {e}")
             return False
         self._job = job
@@ -819,7 +777,6 @@ class BusTab(wx.Panel):
             return
         if self._cancel_requested and not child.stopped:
             child.stop()
-        child.tick()
         lines, done = child.drain()
         if self._job == 'run':
             for ln in lines:
@@ -847,51 +804,30 @@ class BusTab(wx.Panel):
         evs, self._offset = bp.bus_events().read(self.events_path, self._offset)
         if evs:
             self.model.feed_all(evs)
-        self._refresh_progress(bool(evs))
+        self._refresh_progress()
 
-    def _refresh_progress(self, changed):
+    def _refresh_progress(self):
         now = time.time()
-        rows = self.model.flat()
+        rows = self._rows = self.model.flat()
         lst = self.progress_list
-        if changed or len(rows) != lst.GetItemCount():
-            lst.Freeze()
-            try:
-                lst.DeleteAllItems()
-                for i, r in enumerate(rows):
-                    lst.InsertItem(i, '   ' * r['level'] + r['label'])
-                    self._set_row(i, r, now)
-                    colour = _STATE_COLOURS.get(r['state'])
-                    if colour is not None:
-                        lst.SetItemTextColour(i, colour)
-                sel = next((i for i, r in enumerate(rows) if r['key'] == self._shown_key), None)
-                if sel is not None:
-                    lst.SetItemState(sel, wx.LIST_STATE_SELECTED, wx.LIST_STATE_SELECTED)
-            finally:
-                lst.Thaw()
-        else:
-            for i, r in enumerate(rows):
-                if r['state'] == 'running':
-                    lst.SetItem(i, 2, _fmt_secs(self.model.elapsed(r, now)))
-        self._rows = rows
+        fill_list(lst, [(('   ' * r['level'] + r['label'], r['state'], _fmt_secs(self.model.elapsed(r, now)),
+                          r.get('result') or ''), _STATE_COLOURS.get(r['state'])) for r in rows])
+        sel = next((i for i, r in enumerate(rows) if r['key'] == self._shown_key), -1)
+        if sel != lst.GetFirstSelected() and sel >= 0:      # (a row has come in above it)
+            lst.SetItemState(sel, wx.LIST_STATE_SELECTED, wx.LIST_STATE_SELECTED)
         fr = self.model.fractions()
         done, total = fr['stages']
-        self.progress_bar.SetValue(int(100 * done / total) if total else 0)
+        self.progress_bar.SetValue(max(self.progress_bar.GetValue(), int(100 * self.model.fraction())))
         self.stage_count.SetLabel(f"{done} of {total}" if total else "")
         fin, buses = fr['buses']
         self.bus_gauge.SetValue(int(100 * fin / buses) if buses else 0)
         self.bus_count.SetLabel(f"{fin} of {buses}" if buses else "")
-        if self._child is not None:
+        if self._child is not None and not self._child.stopped:
             el = _fmt_secs(now - (self.t_start or now))
             line = self.model.status_line(now)
             self.set_status(f"{el} running -- {line}" if line else f"{el} running -- starting")
         if self._shown_key is not None:
             self._show_row(self._shown_key)
-
-    def _set_row(self, i, r, now):
-        lst = self.progress_list
-        lst.SetItem(i, 1, r['state'])
-        lst.SetItem(i, 2, _fmt_secs(self.model.elapsed(r, now)))
-        lst.SetItem(i, 3, r.get('result') or '')
 
     def _on_row_selected(self, event):
         i = event.GetIndex()
@@ -941,10 +877,12 @@ class BusTab(wx.Panel):
                         f"{len(listing.get('left') or [])} not taken, at the shared sizes")
 
     def _finished(self, child):
+        from . import app_nap
+        app_nap.release(self)
         self._read_events()
         self.model.close(time.time(), 'stopped' if child.stopped else
                          f'the step ended (exit {child.returncode}) while it ran')
-        self._refresh_progress(True)
+        self._refresh_progress()
         el = _fmt_secs(time.time() - (self.t_start or time.time()))
         ok = child.returncode == 0 and self.output and os.path.isfile(self.output)
         if child.stopped:
@@ -992,7 +930,7 @@ class BusTab(wx.Panel):
         board = pcbnew.GetBoard()
         if board is None:
             return False
-        from .result_apply import plan_apply, run_apply
+        from .result_apply import applied_copper, plan_apply, run_apply
         try:
             plan = plan_apply(board, res, pcbnew, fix_drc=bool(self.get_fix_drc()))
         except Exception as e:                                  # noqa: BLE001
@@ -1018,8 +956,7 @@ class BusTab(wx.Panel):
         if self.on_complete:
             self.on_complete()
         c = stats.get('copper') or {}
-        msg = (f"Applied: {c.get('tracks_added', 0)} track(s) and {c.get('vias_added', 0)} via(s) "
-               f"added, {c.get('removed', 0)} removed, {stats['moved']} footprint pose(s). "
+        msg = (f"Applied: {applied_copper(c)}, {stats['moved']} footprint pose(s). "
                f"Use Edit -> Undo in pcbnew to revert.")
         self.set_status(msg)
         self.append_log("Bus step apply: " + msg + "\n")

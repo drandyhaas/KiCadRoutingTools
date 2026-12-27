@@ -306,7 +306,8 @@ def run_chain(workdir):
     shutil.copy2(proj, os.path.join(d, "glasgow_revC.kicad_pro"))
     env = dict(os.environ,
                KICAD_OBSTACLE_AUDIT="1", KICAD_OBSTACLE_LEDGER="1",
-               KICAD_RESIDENCY_STATS="1")
+               KICAD_RESIDENCY_STATS="1",
+               KICAD_PLAN_TOGETHER="0")        # (the rips the audit is of: few, where the nets are planned together)
     out = []
     print(f"running the in-repo glasgow chain in {d}  (~6 min, {len(CHAIN)} steps)")
     for i, tmpl in enumerate(CHAIN, 1):
@@ -352,7 +353,8 @@ def replay(manifest, workdir):
     open(script, "w").write(rewritten)
     env = dict(os.environ,
                KICAD_OBSTACLE_AUDIT="1", KICAD_OBSTACLE_LEDGER="1",
-               KICAD_RESIDENCY_STATS="1")
+               KICAD_RESIDENCY_STATS="1",
+               KICAD_PLAN_TOGETHER="0")        # (the rips the audit is of: few, where the nets are planned together)
     print(f"replaying {manifest}\n  -> {d}  (~6 min)")
     p = subprocess.run(["bash", script], cwd=d, env=env,
                        capture_output=True, text=True)

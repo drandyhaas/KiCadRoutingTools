@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
-"""replay_round.py WORK OUT_DIR --sizes CLR,TRK,FTRK,VIA,DRILL --k K [--fanout-from ROUND_DIR] -- ONE round of a bus's
-whole route run again from its recorded work dir: whole_route.chain at one round under the settings route_bus gives
-it (STEP_SETTINGS, the run's rules at its sizes, the bus's ROUTE_LAYERS), in process as --inproc runs
-it. With `--fanout-from` the round's FANOUT is the recorded round's (its fo.kicad_pcb with siblings, fo.plan.json and
-fo.log copied in where fanout_from_plan.py would write them), so the rest of the round -- solve, loop, lay -- runs on
-the very same ends; with `--solve-from` its first SOLVE is the recorded round's too (solve.json and its log), so the
+"""replay_round.py WORK OUT_DIR --sizes CLR,TRK,FTRK,VIA,DRILL --k K --ends-from ROUND_DIR -- a bus's whole route run
+again from its recorded work dir: whole_route.chain under the settings route_bus gives it (STEP_SETTINGS, the run's rules
+at its sizes, the bus's ROUTE_LAYERS), in process as --inproc runs it, on the ENDS of the recorded round (its fo.kicad_pcb
+with siblings, fo.plan.json and fo.log copied in where bus_ends.py would write them), so the solve, the loop and the lay
+run on the very same ends; with `--solve-from` its first SOLVE is the recorded round's too (solve.json and its log), so the
 loop runs on the very same plan.
 
-What it is for: a change to the solve, the loop or the lay judged on the ends a recorded run laid, the fanout's own
-spread taken out; and a round in a fraction of its time where the fanout is the slow part. WORK is the bus's work
-dir (route_bus's BUS.bus: frame.kicad_pcb). Its lines to stdout, its run dir
-OUT_DIR/run; the last line the chain's grade."""
+What it is for: a change to the solve, the loop or the lay judged on the ends a recorded run laid. WORK is the bus's work
+dir (route_bus's BUS.bus: frame.kicad_pcb). Its lines to stdout, its run dir OUT_DIR/run; the last line the chain's
+grade."""
 KRT_TOOL = {'scope': [], 'kind': 'actor'}   # a research tool (awx), catalogued, shown at no door
 
 import argparse
@@ -35,15 +33,13 @@ def main():
     ap.add_argument('--k', type=int, required=True, help="the bus's width (route_bus's K)")
     ap.add_argument('--dest', default=None, help='the destination part(s) (default: DEST, else U1)')
     ap.add_argument('--layers', default=None, help="the bus's routing layers (default F.Cu,B.Cu and the inner ones)")
-    ap.add_argument('--fanout-from', default=None, metavar='ROUND_DIR', help="a recorded round whose fanout to take")
+    ap.add_argument('--ends-from', required=True, metavar='ROUND_DIR', help='the recorded round whose ends to take')
     ap.add_argument('--solve-from', default=None, metavar='ROUND_DIR',
-                    help="a recorded round whose first solve to take (with --fanout-from that round's fanout's)")
+                    help='a recorded round whose first solve to take (that round\'s ends with it)')
     ap.add_argument('--set', action='append', default=[], metavar='K=V', help='a setting for the round')
-    ap.add_argument('--rounds', type=int, default=1,
-                    help="the rounds to run (default 1); a recorded fanout and solve are the FIRST round's alone")
     a = ap.parse_args()
     work, out = os.path.abspath(a.work), os.path.abspath(a.out_dir)
-    fo_from = os.path.abspath(a.fanout_from) if a.fanout_from else None
+    ends_from = os.path.abspath(a.ends_from)
     so_from = os.path.abspath(a.solve_from) if a.solve_from else None
     os.chdir(HERE)
     import route_bus as rb
@@ -62,22 +58,19 @@ def main():
     settings.update(kv.partition('=')[::2] for kv in a.set)
     os.makedirs(out, exist_ok=True)
     wr.INPROC = True
-    if fo_from:
-        run0 = wr.run
+    run0 = wr.run
 
-        def run_(argv, env, *x, **k):
-            # (the round's fanout taken from the recorded round)
-            if argv and argv[0] == 'fanout_from_plan.py' and os.path.basename(os.path.dirname(argv[1])) == 'r1':
-                d_ = os.path.dirname(argv[1])
-                for f_ in ('fo.kicad_pcb', 'fo.kicad_pro', 'fo.kicad_prl', 'fo.plan.json', 'fo.log'):
-                    if os.path.isfile(os.path.join(fo_from, f_)):
-                        shutil.copy2(os.path.join(fo_from, f_), os.path.join(d_, f_))
-                if k.get('log_path') and os.path.isfile(os.path.join(fo_from, 'fo.log')):
-                    shutil.copy2(os.path.join(fo_from, 'fo.log'), k['log_path'])
-                print(f'replay_round: the fanout taken from {fo_from}', flush=True)
-                return 0, ''
-            return run0(argv, env, *x, **k)
-        wr.run = run_
+    def run_(argv, env, *x, **k):
+        # (the ends taken from the recorded round)
+        if argv and argv[0] == 'bus_ends.py':
+            d_ = os.path.dirname(argv[1])
+            for f_ in ('fo.kicad_pcb', 'fo.kicad_pro', 'fo.kicad_prl', 'fo.plan.json', 'fo.log'):
+                if os.path.isfile(os.path.join(ends_from, f_)):
+                    shutil.copy2(os.path.join(ends_from, f_), os.path.join(d_, f_))
+            print(f'replay_round: the ends taken from {ends_from}', flush=True)
+            return 0, ''
+        return run0(argv, env, *x, **k)
+    wr.run = run_
     if so_from:
         run1 = wr.run
         taken = []
@@ -99,8 +92,7 @@ def main():
             return run1(argv, env, *x, **k)
         wr.run = run_s
     with rb.step_policy(rr, settings):
-        rc, grade = wr.chain(a.k, os.path.join(out, 'run'), a.rounds, base=frame, dest=a.dest or os.environ.get('DEST') or 'U1',
-                             F=0, settings=settings)
+        rc, grade = wr.chain(a.k, os.path.join(out, 'run'), frame, a.dest or os.environ.get('DEST') or 'U1', settings=settings)
     print(f'replay_round: chain exit {rc}; {grade}')
     sys.exit(rc)
 

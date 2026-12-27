@@ -3,7 +3,7 @@
 
   python3 tests/test_622_ends_near.py
 
-whole_feedback names the lanes whose findings stand at the teeth or the berths two rounds running -- the fanout's to
+ends_findings names the lanes whose findings stand at the teeth or the berths two rounds running -- the fanout's to
 change -- and whole_route.repair_ends repairs the rows of that finding it finds there. The feedback counted a point
 beside a side face within the width the face's lanes stack to; the repair looked a face's front round the ends' box
 and no farther. A memory lane's tooth 1.3 mm from a flash part's pad beside the array was named at the teeth, the
@@ -61,12 +61,12 @@ gapx = (bxs[1][0][2] + bxs[1][1][0]) / 2
 check(not near(1, gapx, 3.0) and near(1, bxs[1][0][2] + 0.1, 3.0) and near(1, bxs[1][1][0] - 0.1, 3.0),
       'a point in the gap between two parts\' berths is at neither; one beside either part is')
 # ---- 4. the two callers
-fb = open(os.path.join(ROOT, 'awx', 'whole_feedback.py'), encoding='utf-8').read()
+fb = open(os.path.join(ROOT, 'awx', 'ends_findings.py'), encoding='utf-8').read()
 wr = open(os.path.join(ROOT, 'awx', 'whole_route.py'), encoding='utf-8').read()
 rp = wr[wr.index('def repair_ends('):]
 rp = rp[:rp.index('\ndef ', 10)]
 check('ends_near.near(ends, BOXES, k, x, y, FRONT, bd.LANE_MIN)' in fb and 'def side_reach' not in fb,
-      'whole_feedback asks ends_near, and keeps no test of its own')
+      'ends_findings asks ends_near, and keeps no test of its own')
 check('_en.near(ends_, bxs_,' in rp and 'end_box' not in rp,
       'repair_ends filters its rows by ends_near, and keeps no box of its own')
 

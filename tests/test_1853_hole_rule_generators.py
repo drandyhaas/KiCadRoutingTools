@@ -17,8 +17,9 @@ Checks:
      leaves 0.275 mm from its hole to the next ball): with a 0.2 mm rule it
      drills what it drills with no rule; with a 0.3 mm rule it drills none;
   C. the plane tap (through the route step's rescue, which calls
-     `tap_pad_with_escalation`): on newvia_tight the tap is refused by the
-     rule, by name;
+     `tap_pad_with_escalation`): on newvia_tight no via of the tap stands
+     inside the rule, which the run names (its via map keeps the sites off
+     the rule; `hole_rule_refusal` refuses any the map lets through);
   D. every generator asks: the BGA dogbone and under-pad engines, the QFN
      engine, the GND vias and the plane tap each call the gate.
   E. the gate grades the generator's own copper: a via site beside a via of
@@ -130,8 +131,17 @@ def tap(td):
                     '--via-drill', '0.3', '--clearance', '0.0889', '--track-width', '0.1'],
               accept=True, timeout=900)
     log = (r.stdout or '') + (r.stderr or '')
-    ok('tap of P1.1 refused:' in log and "hole_clearance 0.254mm (rule 'holes')" in log,
-       "the tap of P1.1 is refused by the rule, by name")
+    from kicad_parser import parse_kicad_pcb
+    from geometry_utils import point_to_segment_distance
+    with contextlib.redirect_stdout(io.StringIO()):
+        pcb = parse_kicad_pcb(evidence(out, 'the routed board'))
+    sig = next(i for i, n in pcb.nets.items() if n.name == 'SIG')
+    gaps = [point_to_segment_distance(v.x, v.y, s.start_x, s.start_y, s.end_x, s.end_y)
+            - v.drill / 2.0 - s.width / 2.0
+            for v in pcb.vias if v.net_id == sig for s in pcb.segments if s.net_id != sig]
+    ok(all(g >= 0.254 - 1e-6 for g in gaps)
+       and "rule 'holes': hole_clearance min 0.254 mm" in log,
+       f"the tap of P1.1 places no via inside the rule, which the run names: {gaps}")
 
 
 def asked():

@@ -400,7 +400,8 @@ class Model:
                  hints: Sequence[Dict] = (), halo_coef: float = 0.25,
                  halo_weight: float = 10.0, claim_limits: Sequence = (),
                  claim_limit_weight: float = 0.0, templates: Sequence = (),
-                 template_weight: float = 0.0, keep_away: Sequence = ()):
+                 template_weight: float = 0.0, keep_away: Sequence = (),
+                 claim_weights: Sequence = ()):
         self.state, self.pcb = state, pcb
         self.halo_coef, self.halo_weight = halo_coef, halo_weight
         self.hints = [h for h in hints if h['weight'] > 0]
@@ -430,6 +431,11 @@ class Model:
         self.klw = claim_limit_weight
         self._cmax = ({id(c): float(m) for c, m in zip(claims, claim_limits) if m is not None}
                       if claim_limit_weight > 0 else {})
+        # each claim's own `weight` (the intent row's, default 1): a
+        # multiplier on both of its priced terms, the distance one
+        # (`claim_weight`) and the limit one (`claim_limit_weight`)
+        self._cwt = {id(c): float(w) for c, w in zip(claims, claim_weights)
+                     if w is not None and float(w) != 1.0}
         self._phx: Dict = {}
         # the intent's keep_away[] rules (#1476), each (gap, aggressor
         # nets, victim nets), priced at KEEP_AWAY_WEIGHT per mm of a part
@@ -642,6 +648,10 @@ class Model:
             out.append((x - (b if odd else a), y - (a if odd else b),
                         x + (b if odd else a), y + (a if odd else b)))
         return out
+
+    def claim_wt(self, c):
+        """Claim `c`'s own weight: its intent row's `weight`, 1 without one."""
+        return self._cwt.get(id(c), 1.0)
 
     def claim_over(self, c):
         """mm past claim `c`'s limit (0 without one), summed over its subject
@@ -1521,8 +1531,8 @@ class Model:
                 cross += crossings(E, np.vstack(allE))
             if len(E):
                 allE.append(E)
-        claims = sum(self.claim_cost(c) for c in self.claims)
-        cover = sum(self.claim_over(c) for c in self.claims)
+        claims = sum(self.claim_wt(c) * self.claim_cost(c) for c in self.claims)
+        cover = sum(self.claim_wt(c) * self.claim_over(c) for c in self.claims)
         tmpl = sum(self.template_cost(i) for i in range(len(self.tmpl)))
         dec = sum(self.cluster_cost(k) for k in range(len(self.clusters)))
         per_group = {name: self.group_cost(m) for name, m in self.groups}
@@ -2244,8 +2254,8 @@ class Model:
         R = sorted(refs)
         T = [n for n in nets if n in self.signal]
         if not reprice:
-            claims = sum(self._clc[id(c)] for c in cl)
-            cover = sum(self._clo[id(c)] for c in cl)
+            claims = sum(self.claim_wt(c) * self._clc[id(c)] for c in cl)
+            cover = sum(self.claim_wt(c) * self._clo[id(c)] for c in cl)
             dec = sum(self._dcc[k] for k in dc)
             self._cong_pending = None
             self._pend = None
@@ -2280,8 +2290,8 @@ class Model:
         ccl = {id(c): self.claim_cost(c) for c in cl}
         cco = {id(c): self.claim_over(c) for c in cl}
         cdc = {k: self.cluster_cost(k) for k in dc}
-        claims = sum(ccl[id(c)] for c in cl)
-        cover = sum(cco.values())
+        claims = sum(self.claim_wt(c) * ccl[id(c)] for c in cl)
+        cover = sum(self.claim_wt(c) * cco[id(c)] for c in cl)
         dec = sum(cdc[k] for k in dc)
         self._moving = frozenset(R)
         for n in nets:
@@ -2448,7 +2458,8 @@ def blame(model) -> Dict[str, Dict[str, float]]:
             for r in (own[i][0], own[i][1], own[j][0], own[j][1]):
                 out[r]['cross'] += model.cw / 4.0
     for c in model.claims:
-        out[c[0]]['claims'] += model.kw * model.claim_cost(c) + model.klw * model.claim_over(c)
+        out[c[0]]['claims'] += model.claim_wt(c) * (model.kw * model.claim_cost(c)
+                                                    + model.klw * model.claim_over(c))
     for i, (_a, m) in enumerate(model.tmpl):      # a template member's drift, as a claim
         out[m['ref']]['claims'] += model.tw * model.template_cost(i)
     for cap, n in model.decaps:

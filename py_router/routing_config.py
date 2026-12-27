@@ -7,6 +7,7 @@ import math
 from typing import List, Optional, Tuple, Dict, FrozenSet
 from dataclasses import dataclass, field
 
+from mask_openings import keep as mask_keep
 from routing_constants import FORBIDDEN_LAYER_COST
 
 # Cost knobs (proximity costs, via_cost, attraction bonuses) are calibrated at
@@ -91,6 +92,31 @@ def layer_costs_count_error(layers, layer_costs) -> Optional[str]:
             f"order: {len(layers or ())} layer(s) "
             f"({' '.join(layers or ()) or 'none'}), got {len(layer_costs)} "
             f"value(s) ({shown})")
+
+
+def default_layer_costs(pcb_data, layers) -> List[float]:
+    """What a step on each of `layers` costs a run that names no prices (`--layer-costs`). Up to three layers: 1 on the
+    front, 3 on the others. Four and more: 1, but on an inner layer that is a plane (its pours cover PLANE_SHARE of the
+    board), which tracks keep off where they can go elsewhere: GROUND_LAYER_COST with a ground's pour on it,
+    SUPPLY_LAYER_COST where the pours are supplies' alone."""
+    if len(layers) < 4:
+        return [1.0 if layer == 'F.Cu' else 3.0 for layer in layers]
+    import routing_defaults as RD
+    from kicad_parser import pour_zones
+    from list_nets import net_roles
+
+    def area(ring):
+        return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(ring, [*ring[1:], *ring[:1]]))) / 2.0
+    info = pcb_data.board_info
+    box = info.board_bounds
+    board = area(info.board_outline) if len(info.board_outline or ()) >= 3 else \
+        (box[2] - box[0]) * (box[3] - box[1]) if box else 0.0
+    inner = set(info.copper_layers[1:-1])
+    pours = [z for z in pour_zones(pcb_data.zones) if z.layer in inner and z.net_name and not z.in_footprint]
+    planes = {l for l in inner if sum(area(z.polygon) for z in pours if z.layer == l) >= RD.PLANE_SHARE * board > 0}
+    roles = net_roles(pcb_data) if planes else {}
+    grounds = {z.layer for z in pours if roles.get(z.net_name, (None,))[0] == 'ground'}
+    return [(RD.GROUND_LAYER_COST if l in grounds else RD.SUPPLY_LAYER_COST) if l in planes else 1.0 for l in layers]
 
 
 class LayerExtraClearance(float):
@@ -251,6 +277,10 @@ class GridRouteConfig:
     # blocking_analysis.rank_blockers / mincut_probe_order):
     # count | near-target | bidir | mincut
     ripup_blocker_select: str = 'count'
+    # --net-priority: {net_id: priority}. A higher priority routes earlier
+    # (net_ordering.order_by_priority) and is ripped later
+    # (blocking_analysis.rank_blockers); absent = 0. Rip-up stays on.
+    net_priorities: Dict[int, int] = field(default_factory=dict)
     max_setback_angle: float = 45.0  # Maximum angle (degrees) for setback position search
     track_proximity_distance: float = 2.0  # mm - radius around routed tracks to penalize (same layer)
     stub_layer_swap: bool = True  # Enable stub layer switching optimization
@@ -308,6 +338,11 @@ class GridRouteConfig:
     # whose clearance override is below it still keeps a via's hole this far
     # off its copper. 0 = unset.
     via_hole_clearance: float = 0.0
+    # mm - the board's own `min_hole_clearance` (kicad_dru.install_layer_clearances),
+    # for a run that does write a project: the hole rule its board ships with is
+    # this, lowered to the run's clearance (obstacle_map._via_hole_copper_floor).
+    # 0 = the board declares none.
+    board_hole_rule: float = 0.0
     max_turn_angle: float = 180.0  # Max cumulative turn angle (degrees) before reset, to prevent U-turns
     # Power-tap neck-down (issue #72): when a wide power-net tap edge fails,
     # retry it at the layer's default track width. Within neckdown_length mm
@@ -454,16 +489,6 @@ class GridRouteConfig:
     # ever moved off routing_defaults' value again, re-measure rather than
     # assuming either that coherence is free or that it is harmless.
     direction_preference_cost: int = 250  # Cost penalty for non-preferred direction (0 = disabled)
-    # Bus routing - auto-detection and parallel routing of grouped nets
-    bus_enabled: bool = False  # Enable bus detection and routing
-    bus_detection_radius: float = 5.0  # mm - max endpoint distance to form bus
-    bus_min_nets: int = 2  # Minimum nets to form a bus
-    # A bus member's lane is free this far (mm) about the group's corridor, per net:
-    # half the bus's own width (lane_price.record_bus_lane_free). A FIELD, not an
-    # attribute set on the config, so every replace() clone carries it -- a net's
-    # own via geometry (#530) or layer costs route it on such a clone. Engine-
-    # computed under --bus; no CLI flag, no GUI control. Empty = the default width.
-    lane_free_mm: Dict[int, float] = field(default_factory=dict)
     # Guide corridor - route selected nets through a user-drawn polyline (issue #7)
     guide_corridor_enabled: bool = False  # Steer routed nets along a drawn guide path
     guide_corridor_layer: str = "User.1"  # User layer the guide polyline is drawn on
@@ -576,24 +601,53 @@ class GridRouteConfig:
         v = self.net_via_sizes.get(net_id) if self.net_via_sizes else None
         return (float(v[0]), float(v[1])) if v else (self.via_size, self.via_drill)
 
+    def custom_track_min(self, net_id: int, layer: Optional[str] = None
+                         ) -> Tuple[Optional[float], Optional[str]]:
+        """(the track_width minimum a CUSTOM rule -- the board's .kicad_dru --
+        sets for ``net_id`` on ``layer``, at KiCad's value, and that rule's
+        name), (None, None) when no custom rule sets one. With no ``layer``,
+        the strictest over the run's layers. A Board Setup minimum or a net
+        class sets none: those stay soft. Cached per (rules, net, layer)."""
+        rules = self.rules
+        if rules is None or not getattr(rules, 'rules', None):
+            return None, None
+        cache = self.__dict__.get('_custom_track_min_cache')
+        if cache is None or cache.get('_rules') is not rules:
+            cache = {'_rules': rules}
+            self.__dict__['_custom_track_min_cache'] = cache
+        key = (net_id, layer)
+        if key not in cache:
+            best = (None, None)
+            for l in ([layer] if layer is not None else list(self.layers or ())):
+                try:
+                    c = rules.resolve('track_width', rules.item_for_net(net_id, 'track', l),
+                                      None, l)
+                except Exception:                              # noqa: BLE001
+                    continue
+                v = c.kicad_min if c.fab_bound else c.min
+                if c.min_rule is not None and v and (best[0] is None or v > best[0]):
+                    best = (float(v), c.min_rule)
+            cache[key] = best
+        return cache[key]
+
     def rule_floors(self, net_id: int, layer: Optional[str] = None) -> Dict[str, float]:
         """The .kicad_dru / Board Setup size minimums that bind ``net_id`` (on
         ``layer`` when given), in fab_tiers FLOOR_KEYS vocabulary, for the
         descent sites: a rescue may narrow a track or shrink a via only down
-        to these under ``--escalation board``. Empty when the board declares
-        none, or under ``--escalation fab`` (which may go below them)."""
+        to these. Under ``--escalation board`` every minimum the board
+        declares; under ``--escalation fab`` the board's CUSTOM rules (its
+        .kicad_dru) only, which no descent goes below, while a Board Setup
+        minimum or a net class size stays soft. Empty when nothing binds."""
         out = {}
-        # #1676: a via rule binds this net under every policy that may descend.
-        # Under `board` a rung may not go below it; under `fab` it may, last,
-        # and `first_*` asks only that the ladder's first choice meets it
-        # (fab_tiers.escalation_rungs).
+        # #1676: a via rule binds this net under every policy that may descend:
+        # no rung of the ladder goes below it (fab_tiers.escalation_rungs).
         rules_v = self.rules
         if rules_v is not None and getattr(rules_v, 'dru_path', '') and hasattr(rules_v, 'via_floors'):
             try:
                 from fab_tiers import get_escalation_policy
                 _vf = rules_v.via_floors(net_id)
                 if _vf and get_escalation_policy()[0] == 'fab':
-                    out.update({'first_' + k: v for k, v in _vf.items()})
+                    out.update({'rule_' + k: v for k, v in _vf.items()})
                 elif _vf and 'annular' in _vf:
                     out['annular'] = _vf['annular']
             except Exception:                                  # noqa: BLE001
@@ -612,6 +666,10 @@ class GridRouteConfig:
         try:
             from fab_tiers import get_escalation_policy
             if get_escalation_policy()[0] == 'fab':
+                # the custom track_width rule holds every descent
+                tw, _rule = self.custom_track_min(net_id, layer)
+                if tw:
+                    out['track_width'] = tw
                 return out
         except Exception:                                      # noqa: BLE001
             return out
@@ -636,9 +694,11 @@ class GridRouteConfig:
         width-preserving re-routes (reconciliation, plane-repair reconnect,
         rip victims) feed a net's dominant routed width through it: a net
         whose rule is 0.18 mm outside and 0.102 mm inside came back at 0.102
-        on B.Cu. A rule is a DRC constraint, so no scalar may leave it. The
-        minimum is skipped under --escalation fab (as rule_floors does); the
-        maximum always binds. No rules: ``w`` unchanged."""
+        on B.Cu. A rule is a DRC constraint, so no scalar may leave it. Under
+        --escalation fab the minimum binds only where a custom rule (the
+        .kicad_dru) sets it, a Board Setup minimum staying soft (as
+        rule_floors does); the maximum always binds. No rules: ``w``
+        unchanged."""
         rules = self.rules
         if rules is None or not (getattr(rules, 'rules', None)
                                  or getattr(rules, 'board_min', None)):
@@ -664,7 +724,7 @@ class GridRouteConfig:
                 lo = c.kicad_min if c.fab_bound else c.min
                 hi = c.max
                 if policy == 'fab':
-                    lo = None
+                    lo = lo if c.min_rule is not None else None
             except Exception:                                  # noqa: BLE001
                 pass
             cache[key] = (lo, hi)
@@ -681,17 +741,23 @@ class GridRouteConfig:
         rf = self.rule_floors(net_id, layer).get('track_width')
         return max(fab_value, rf) if rf else fab_value
 
-    def pad_override_clearance(self, base: float, pad, other_pad=None) -> float:
+    def pad_override_clearance(self, base: float, pad, other_pad=None,
+                               layer: Optional[str] = None) -> float:
         """The pair clearance against ``pad`` (and ``other_pad``) once a pad /
         footprint clearance OVERRIDE is applied: KiCad's max(overrides) floored
         at rules.min_clearance, REPLACING ``base`` (design_rules.override_clearance).
         ``base`` is returned unchanged when neither pad carries one, so a board
-        without overrides is byte-identical to before."""
+        without overrides is byte-identical to before.
+
+        Against copper that is no pad, never less than the reach of ``pad``'s
+        mask opening on ``layer`` (mask_openings.keep; no layer: either side's,
+        as a via or a caller that does not say which must keep it)."""
         from design_rules import override_clearance
         rules = self.rules
         bm = (rules.board_min.get('min_clearance', 0.0) if rules is not None
               and getattr(rules, 'board_min', None) else 0.0)
-        return override_clearance(base, bm, pad, other_pad)
+        v = override_clearance(base, bm, pad, other_pad)
+        return v if other_pad is not None else max(v, mask_keep(pad, layer))
 
     def track_obstacle_clearance(self, net_id: int, resolved: float,
                                  graphic: bool = False) -> float:
@@ -977,7 +1043,7 @@ class GridRouteConfig:
             self.pad_pair_clearance_before_override(
                 pad, other_net, layer, other_pad=other_pad, base=base,
                 other_type=other_type),
-            pad, other_pad)
+            pad, other_pad, layer)
 
     def max_pair_clearance(self, base: Optional[float] = None) -> float:
         """An upper bound of `pair_clearance` over every pair and kind: the
@@ -1027,7 +1093,12 @@ class GridRouteConfig:
         For a site that keeps its own override handling (#1136 converts the
         class and rule term only, so a board that declares neither is
         unchanged whatever its pads carry). `pad_pair_clearance` is
-        `pad_override_clearance(<this>, pad, other_pad)`."""
+        `pad_override_clearance(<this>, pad, other_pad)`.
+
+        Never less, against copper that is no pad, than the reach of the pad's
+        mask opening on `layer` (mask_openings.keep; none named: a via, which
+        reaches both sides)."""
+        opening = mask_keep(pad, layer) if other_pad is None else 0.0
         pad_net = getattr(pad, 'net_id', 0) or 0
         shared = None
         if layer is None and self.layer_clearances:
@@ -1044,17 +1115,17 @@ class GridRouteConfig:
                    if other_pad is not None
                    else (other_type,) if other_type is not None
                    else ('track', 'via'))
-            return self.scoped_clearance.pair(
+            return max(opening, self.scoped_clearance.pair(
                 pad_net, other_net, (_pt,), _ot,
                 self._class_pair_clearance(pad_net, other_net, base),
-                self.layer_clearances, layer=layer, pad_layers=shared)
+                self.layer_clearances, layer=layer, pad_layers=shared))
         eff = self.pair_clearance(pad_net, other_net, base=base)
         if layer is not None:
-            return self.layer_clearance(layer, eff)
+            return max(opening, self.layer_clearance(layer, eff))
         if shared is not None:
             from check_drc import pads_shared_layer_clearance
             eff = pads_shared_layer_clearance(eff, self.layer_clearances, *shared)
-        return eff
+        return max(opening, eff)
 
     def net_clearances_by_name(self, nets) -> Dict[str, float]:
         """The class map keyed by NET NAME, for a consumer that re-parses a
@@ -1220,7 +1291,8 @@ class GridRouteConfig:
            does not list falls through to the next rung.
         3. Per-net netclass width (net_track_widths) -- the net's OWN class width,
            EXACTLY (may be narrower than the global track_width); floored at the fab
-           minimum by the caller. Only populated when --track-width was omitted.
+           minimum by the caller. Only populated when --track-width was omitted,
+           or with --class-track-widths.
         4. Per-net COPLANAR impedance width (coplanar_layer_widths, #486) -- the
            net was declared to run through a ground pour, so its width comes
            from the CPW-over-ground model rather than microstrip.

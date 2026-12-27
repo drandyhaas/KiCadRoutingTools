@@ -197,7 +197,7 @@ def _run_oracle(dru):
     calls = {'n': 0}
 
     def fake_exact(board_file, net_names=None, pcb_data=None,
-                   verbose=False, project_from=None):
+                   verbose=False, project_from=None, **_kw):
         calls['n'] += 1
         if calls['n'] > 1:
             return []

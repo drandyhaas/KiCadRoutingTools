@@ -232,12 +232,31 @@ def test_selected_nets_sorted():
         print("  WARN could not confirm; check get_selected_nets by hand")
 
 
+def test_two_tails_at_one_joint():
+    print("5. two track ends each on the other's line: the same one is the tail, however the pair is read")
+    from kicad_parser import Segment
+    from pcb_modification import _soft_joint_pairs, _tail_past_a_tee
+    segs = [Segment(start_x=x1, start_y=y1, end_x=x2, end_y=y2, width=w, layer='B.Cu', net_id=1) for x1, y1, x2, y2, w in (
+        (0.8, 1.0, 0.761991, 1.041795, 0.4), (0.398355, 1.405431, 0.798355, 1.005431, 0.125))]
+    pairs = _soft_joint_pairs(segs, [], [])
+    cuts = [_tail_past_a_tee(p, segs, ()) for pair in pairs for p in (tuple(sorted(pair)), tuple(sorted(pair))[::-1])]
+    if len(cuts) != 2 or None in cuts:
+        failures.append(f"the case is none: {len(pairs)} joint(s), {cuts}")
+        print("  FAIL the case is none")
+    elif cuts[0] != cuts[1]:
+        failures.append("which track is cut at a joint follows the order of a set")
+        print("  FAIL the other track is the tail when the pair is read the other way")
+    else:
+        print("  ok   the same track, cut at the same point")
+
+
 def main():
     for t in (test_no_set_derived_layer_lists,
               test_check_drc_fallback_is_sorted,
               test_merge_memo_keepalive_and_bound,
               test_selected_nets_sorted,
-              test_no_ordered_use_of_string_sets):
+              test_no_ordered_use_of_string_sets,
+              test_two_tails_at_one_joint):
         t()
     print()
     if failures:

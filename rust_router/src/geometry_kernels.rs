@@ -238,7 +238,7 @@ pub fn point_segment_distances(
     let out: Vec<f64> = (0..p.nrows())
         .map(|i| point_to_segment_distance(p[[i, 0]], p[[i, 1]], s[[i, 0]], s[[i, 1]], s[[i, 2]], s[[i, 3]]))
         .collect();
-    Python::with_gil(|py| Ok(out.into_pyarray(py).unbind()))
+    Python::attach(|py| Ok(out.into_pyarray(py).unbind()))
 }
 
 /// `underpad.UnderpadGrid.block_poly`'s cell loop: every lattice cell
@@ -327,7 +327,7 @@ pub fn poly_keepout_cells(
             }
         }
     }
-    Python::with_gil(|py| Ok(out.into_pyarray(py).unbind()))
+    Python::attach(|py| Ok(out.into_pyarray(py).unbind()))
 }
 
 /// Connected-component labels for `check_connected.analyze_conn_excluding`.
@@ -397,5 +397,5 @@ pub fn component_labels(
         let i = check(v)?;
         out.push(find(&mut parent, i as u32) as i64);
     }
-    Python::with_gil(|py| Ok(out.into_pyarray(py).unbind()))
+    Python::attach(|py| Ok(out.into_pyarray(py).unbind()))
 }

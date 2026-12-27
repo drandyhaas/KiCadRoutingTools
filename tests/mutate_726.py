@@ -51,16 +51,14 @@ WRITER = os.path.join(ROOT, 'py_placer', 'placement', 'writer.py')
 PPARSER = os.path.join(ROOT, 'py_placer', 'placement', 'parser.py')
 SEEDER = os.path.join(ROOT, 'py_placer', 'placement', 'seeder.py')
 ASSEMBLY = os.path.join(ROOT, 'py_tools', 'check_assembly.py')
-GUIUTIL = os.path.join(ROOT, 'kicad_routing_plugin', 'gui_utils.py')
 
 TARGETS = {'p': PARSER, 'w': WRITER, 'g': PPARSER, 's': SEEDER,
-           'a': ASSEMBLY, 'u': GUIUTIL}
+           'a': ASSEMBLY}
 
 T_KEYS = os.path.join(TESTS, 'test_726_duplicate_reference_keys.py')
 T_WRITER = os.path.join(TESTS, 'test_726_writer_resolves_one_block.py')
 T_PARITY = os.path.join(TESTS, 'test_parser_pcbnew_parity.py')
 T_GUI = os.path.join(TESTS, 'gui_parity', 'test_726_parse_path_parity.py')
-T_SYNC = os.path.join(TESTS, 'gui_parity', 'test_726_gui_sync.py')
 #: The footprint's OWN (at ...) in any number spelling KiCad writes. A sibling
 #: of #726's resolver: both answer "which text is THIS footprint's".
 T_AT = os.path.join(TESTS, 'test_footprint_at_parsing.py')
@@ -196,17 +194,6 @@ ROWS = [
      "        if key not in want:\n            continue\n        head_end",
      "        if _raw_ref not in want:\n            continue\n        head_end",
      (T_WRITER,), 'KILLED'),
-
-    # SURVIVED on the first run, because nothing covered this function on a
-    # board with duplicates: `test_footprint_position_sync.py` does cover it
-    # and stays GREEN through the mutation, since it runs on a 61-block board
-    # with 61 distinct references. That is a passing gate on a board that
-    # cannot express the defect. `test_726_gui_sync.py` was written because
-    # this row said so.
-    ('gui-sync-matches-by-bare-reference', 'u',
-     "        for bfp, ref in zip(_live, _keys):",
-     "        for bfp, ref in zip(_live, _raw):",
-     (T_SYNC,), 'KILLED'),
 
     # ---- the footprint's own (at ...) ---------------------------------------
     # Any depth instead of the footprint's direct child: a property's (at ...)

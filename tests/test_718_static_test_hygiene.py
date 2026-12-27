@@ -117,6 +117,11 @@ _ROOT_JOIN_ARGV_OK = {
         'relative path rather than a bare basename. `run_utils.tool()` is the '
         'wrong resolver here: these are TEST files rather than shipped CLIs, '
         'and it looks only in the four tool directories #522 created.',
+    'release/check_docs.py':
+        'its `tool` values are paths of krt_registry and of `git ls-files` '
+        '("py_router/route.py"), read afresh in each run, so the join is over '
+        'a relative path of a file that is there and not a bare basename; a '
+        'child that ends before it reports its parser is a finding (`parser`).',
 }
 
 
@@ -722,6 +727,9 @@ _NOT_A_BASELINE = (
     (r'tests/stress/manifest_set\d+(monster)?\.json$',
      'stress-corpus manifests -- set1..set33 and the three `monster` sets: '
      'they name the boards to fetch and record nothing'),
+    (r'tests/stress/corpus_rules\.json$',
+     'where the custom rules files of those boards are to be fetched from '
+     '(build_corpus.py --rules): it names files and records nothing'),
     (r'tests/stress/modal_sweep/arms\.[A-Za-z0-9_]+\.json$',
      'sweep ARM configurations, an input to a study. Deliberately not the '
      'whole modal_sweep/ directory: board_value.json and '

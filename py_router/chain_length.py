@@ -122,14 +122,25 @@ def chain_label(names: List[str]) -> str:
     return ' + '.join(names)
 
 
-def pair_chain_skew(pcb_data, p_nets: Sequence, n_nets: Sequence) -> dict:
+def pair_chain_skew(pcb_data, p_nets: Sequence, n_nets: Sequence, *, pads=None) -> dict:
     """The end-to-end skew of a differential signal split across series
     parts: the P chain and the N chain measured by `measure_chain`.
     {'p': chain, 'n': chain, 'skew_mm': |P - N| of track or None when either
     side is unmeasured, 'spans_differ': the two sides' series spans differ
     by more than 1 um, so the track skew is not the whole electrical skew}."""
-    p = measure_chain(pcb_data, p_nets)
-    n = measure_chain(pcb_data, n_nets)
+    mode = 'total'
+    if pads is not None:
+        # #2177: a saved lane must resolve completely on this board. Never
+        # substitute the farthest pair when one recorded entry is missing.
+        mode = 'pin_pair'
+        for net in (*p_nets, *n_nets):
+            name = pcb_data.nets[net].name if isinstance(net, int) else net
+            pins = pads.get(name) if isinstance(pads, dict) else None
+            if not (isinstance(pins, (list, tuple)) and len(pins) == 2
+                    and all(isinstance(pin, str) and pin for pin in pins)):
+                raise ValueError(f'net {name}: missing or invalid AC lane pads')
+    p = measure_chain(pcb_data, p_nets, mode=mode, pads=pads)
+    n = measure_chain(pcb_data, n_nets, mode=mode, pads=pads)
     skew = (round(abs(p['track_mm'] - n['track_mm']), 4)
             if p['track_mm'] is not None and n['track_mm'] is not None else None)
     differ = (p['span_mm'] is not None and n['span_mm'] is not None

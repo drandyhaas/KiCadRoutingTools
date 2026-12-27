@@ -4,6 +4,8 @@ KiCad Routing Tools - GUI Utilities
 Shared utilities for the plugin GUI.
 """
 
+import time
+
 # Re-entrancy latch for ui_thread_status (see below). Module-level, not
 # per-tab: a nested repaint can reach a DIFFERENT tab's helper.
 _IN_UI_STATUS = False
@@ -44,26 +46,34 @@ def mark_plan_step_produced(owner):
 _LAST_UI_YIELD = 0.0
 
 
-def save_board_via_ui_thread(path, board, timeout_s=None):
-    """Plugin-side alias for :func:`ui_thread.save_board_on_ui_thread` (#688).
+def apply_track_mask(track, seg):
+    """Give a live track made from `seg` its exposed copper and that opening's
+    own margin (Segment.mask_exposed): the GUI twin of the writer's
+    (layers "F.Cu" "F.Mask") (solder_mask_margin ..)."""
+    if getattr(seg, 'mask_exposed', False):
+        from kicad_parser import mm_to_iu
+        track.SetHasSolderMask(True)
+        if seg.mask_margin is not None:
+            track.SetLocalSolderMaskMargin(mm_to_iu(seg.mask_margin))
 
-    The implementation is ENGINE-side because the engine makes worker-thread
-    pcbnew calls of its own (the live-fill provider in
-    ``kicad_parser.build_pcb_data_from_board``), so the guard cannot live only
-    here. See that module for the py-spy evidence and the reasoning.
-    """
-    return save_board_via_ui_thread_ex(path, board, timeout_s)[0]
 
-
-def save_board_via_ui_thread_ex(path, board, timeout_s=None):
-    """Plugin-side alias for :func:`ui_thread.save_board_on_ui_thread_ex`
-    (#828): ``(ok, SaveStatus)``, so a caller can tell the 120 s expiry
-    (this machine, this moment -- retryable) from a ``SaveBoard`` exception
-    (this board -- it will throw again) instead of one bare ``False``."""
-    from ui_thread import save_board_on_ui_thread_ex, SAVE_BOARD_UI_TIMEOUT_S
-    return save_board_on_ui_thread_ex(
-        path, board,
-        SAVE_BOARD_UI_TIMEOUT_S if timeout_s is None else timeout_s)
+def set_live_track_widths(board, widths) -> int:
+    """Give the live tracks and arc tracks named by uuid ({uuid: mm}) that
+    width where they stand, as kicad_writer.set_track_widths does in a file.
+    Returns the number of items changed, and says so when one is not there."""
+    from kicad_parser import mm_to_iu
+    done = 0
+    for track in board.GetTracks():
+        if track.GetClass() not in ('PCB_TRACK', 'PCB_ARC'):
+            continue
+        w = widths.get(track.m_Uuid.AsString())
+        if w is not None:
+            track.SetWidth(mm_to_iu(w))
+            done += 1
+    if done < len(widths):
+        print(f"  WARNING: {len(widths) - done} of {len(widths)} track(s) to draw "
+              f"wider are no longer on the board")
+    return done
 
 
 def remove_listed_segments(board, pcbnew, segments) -> int:
@@ -131,7 +141,207 @@ def remove_listed_vias(board, pcbnew, vias) -> int:
     return removed
 
 
-def ui_thread_status(status_text, progress_bar, message):
+def progress_view(current, total, label):
+    """(percent 0..100 or None, text) of an engine progress report
+    ``progress_callback(current, total, label)``, the one way every tab shows
+    one: a counted report is ``label (current/total)`` at current/total; a
+    FRACTION report (``progress_stages.WHOLE``: a step of many stages, the QFN
+    lattice's) is its label as it says it -- it carries its own counts -- at
+    its fraction; an uncounted one (total 0) is its label with no percent.
+    wx-free."""
+    label = str(label or '')
+    if not total:
+        return None, label
+    pct = max(0, min(100, int(100 * current / total)))
+    try:
+        from progress_stages import is_fraction
+        if is_fraction(total):
+            return pct, label
+    except Exception:                                       # noqa: BLE001
+        pass
+    return pct, f"{label} ({current}/{total})"
+
+
+#: A worker's status line unchanged this long (seconds) shows how long it has
+#: been unchanged (tick_stage_clock).
+STAGE_CLOCK_AFTER = 2.0
+
+
+def tick_stage_clock(owner, status_text):
+    """A running worker's status line, from the tab's poll: where it has said
+    the same thing for STAGE_CLOCK_AFTER seconds or more -- one search, a zone
+    refill, a board read, work no engine counts -- the seconds it has, after
+    it ('... - 12 s'), so the line shows the run alive and how long this stage
+    has run. The engine's next report replaces it. State on OWNER (the tab).
+    Guarded: it never breaks the poll."""
+    try:
+        cur = status_text.GetLabel()
+        now = time.monotonic()
+        st = getattr(owner, '_stage_clock', None)
+        if st is None or cur != st[2]:
+            owner._stage_clock = [cur, now, cur]
+            return
+        n = int(now - st[1])
+        if n >= STAGE_CLOCK_AFTER:
+            text = f"{st[0]} - {n} s"
+            if text != st[2]:
+                status_text.SetLabel(text)
+                st[2] = text
+    except Exception:                                       # noqa: BLE001
+        pass
+
+
+#: A tab's status text from its Cancel to the end of its run.
+CANCELLING = "Cancelling..."
+#: The part of a step's bar its engine fills; the rest is the apply's.
+ENGINE_SHARE = 0.95
+
+
+class WorkerReports:
+    """What the engine on a tab's WORKER THREAD says to the window: kept here,
+    the newest report alone, until the tab's own poll shows it (`show`).
+
+    Keeping it is all the engine pays, however often it reports: no wx call and
+    no sleep. A wx.CallAfter a report (and one a printed line) filled the
+    window's queue, which wx empties before it paints or takes a click, each
+    entry waiting for the interpreter the engine holds: a chatty engine froze
+    the window it reported to. `progress` and `cancelled` are the engine's
+    progress_callback and cancel_check; a report of a run that was cancelled
+    ends it (RoutingCancelled).
+
+    A compiled search holds the interpreter for all its seconds, and every wx
+    call of the window's poll waits for one to end: where they follow one
+    another, the poll takes as many of them as it has calls. So an engine that
+    has not seen the window come by for a while (`cancelled`, which it asks
+    between them) stands aside a hundredth of a second for it."""
+
+    def __init__(self, tab):
+        self.tab = tab
+        self.said = self.shown = None
+        self.looked = time.monotonic()
+
+    def progress(self, current, total, label=''):
+        if self.cancelled():
+            from routing_exceptions import RoutingCancelled
+            raise RoutingCancelled
+        self.heard(current, total, label)
+
+    def heard(self, current, total, label=''):
+        """A report a child printed, read on the window's own thread: kept,
+        and never the end of a cancelled run (a child's end is its Stop)."""
+        self.said = current, total, label
+
+    def cancelled(self):
+        now = time.monotonic()
+        if now - self.looked > 0.3:
+            self.looked = now
+            time.sleep(0.01)
+        return self.tab._cancel_requested
+
+    def show(self):
+        """The newest report on the tab's status line and bar, or the seconds
+        the last one has stood (tick_stage_clock); once Cancel was pressed,
+        CANCELLING and nothing else until the run has ended."""
+        self.looked = time.monotonic()
+        tab, said = self.tab, self.said
+        if tab._cancel_requested:
+            if tab.status_text.GetLabel() != CANCELLING:
+                tab.status_text.SetLabel(CANCELLING)
+        elif said is self.shown:
+            tick_stage_clock(tab, tab.status_text)
+        else:
+            self.shown = said
+            pct, text = progress_view(*said)
+            if pct is not None:
+                if tab.progress_bar.GetRange() != 100:
+                    tab.progress_bar.SetRange(100)
+                tab.progress_bar.SetValue(int(ENGINE_SHARE * pct))
+            tab.status_text.SetLabel(text)
+
+
+def fill_list(lst, rows):
+    """ROWS [(its cells' texts, its colour or None)] shown by the wx.ListCtrl
+    LST: only what has changed is set, so a list a run refreshes several times
+    a second neither flickers nor jumps back to its top while someone reads."""
+    lst.Freeze()
+    try:
+        while lst.GetItemCount() > len(rows):
+            lst.DeleteItem(lst.GetItemCount() - 1)
+        for i, (cells, colour) in enumerate(rows):
+            if i == lst.GetItemCount():
+                lst.InsertItem(i, cells[0])
+            for c, text in enumerate(cells):
+                if lst.GetItemText(i, c) != text:
+                    lst.SetItem(i, c, text)
+            colour = colour or lst.GetForegroundColour()
+            if lst.GetItemTextColour(i) != colour:
+                lst.SetItemTextColour(i, colour)
+    finally:
+        lst.Thaw()
+
+
+def engine_beside_window(tab, engine, *args, **kw):
+    """ENGINE(*args, progress_callback=.., **kw) on a worker thread, for a step
+    a handler of the window runs itself (the cap pass): the window goes on
+    meanwhile, shows how far it is and takes a Cancel. Returns what it
+    returned, raises what it raised."""
+    import threading
+    import wx
+    reports, box = WorkerReports(tab), {}
+
+    def work():
+        try:
+            box['got'] = engine(*args, progress_callback=reports.progress, **kw)
+        except BaseException as e:                          # noqa: BLE001
+            box['raised'] = e
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    while worker.is_alive():
+        worker.join(0.05)
+        reports.show()
+        if _UI_STATUS_MIRROR is not None:
+            _UI_STATUS_MIRROR(tab.status_text.GetLabel())
+        wx.YieldIfNeeded()
+    if 'raised' in box:
+        raise box['raised']
+    return box['got']
+
+
+def apply_status(tab, message):
+    """A step's work on the WINDOW'S thread -- its result applied to the board
+    -- says what it is at (ui_thread_status), the tab's bar a part of what is
+    left further on."""
+    status_text, bar = getattr(tab, 'status_text', None), getattr(tab, 'progress_bar', None)
+    at = None
+    try:
+        at = 100.0 * bar.GetValue() / (bar.GetRange() or 1)
+        at += (100.0 - at) / 4
+    except Exception:                                       # noqa: BLE001
+        pass
+    ui_thread_status(status_text, bar, message, percent=at)
+
+
+def discard_run(sync_pcb_data=None):
+    """A run that was cancelled, or failed, thrown away: nothing of it reaches
+    the board, and nothing of it may stay behind. The engine worked on the
+    dialog's own model of the board, which SYNC_PCB_DATA reads back from the
+    board -- the Planes and Fanout tabs start from that model as it stands, and
+    met copper no board has. And the records it noted for this step's apply
+    (persist_live_tool_records) are dropped, or the next step's apply writes
+    them onto a board without the copper they speak of."""
+    import deferred_audits
+    import improvement_gate
+    import protected_nets as pn
+    for consume in (pn.consume_protection_candidates, pn.consume_impedance_specs,
+                    pn.consume_intra_pair_tolerances, pn.consume_power_widths,
+                    pn.consume_pour_served_pads, pn.consume_qfn_lattice_parts,
+                    improvement_gate.consume_lap_history, deferred_audits.consume):
+        consume()
+    if sync_pcb_data is not None:
+        sync_pcb_data()
+
+
+def ui_thread_status(status_text, progress_bar, message, percent=None):
     """Show `message` for work running ON the wx main thread.
 
     Engine-thread progress reaches the UI through wx.CallAfter, so the main
@@ -166,6 +376,10 @@ def ui_thread_status(status_text, progress_bar, message):
     re-enter a handler mid-run. This is deliberately narrower than the plain
     wx.Yield() the tabs use once at run start.
 
+    PERCENT (0..100), where given, puts `progress_bar` at that value -- a
+    determinate SetValue, which starts no animation (the bar of a worker's
+    run: the fanout tab's engines report through here, marshalled).
+
     Escape hatch: KICAD_NO_UI_STATUS_REPAINT=1 sets the label but never forces
     the paint or pumps the loop. The status then lags on blocking phases (the
     pre-fix behaviour), which is strictly cosmetic -- so if a repaint from
@@ -180,12 +394,20 @@ def ui_thread_status(status_text, progress_bar, message):
         import time
         import wx
         if not wx.IsMainThread():
-            wx.CallAfter(ui_thread_status, status_text, progress_bar, message)
+            wx.CallAfter(ui_thread_status, status_text, progress_bar, message,
+                         percent)
             return
         _IN_UI_STATUS = True
         try:
             no_repaint = os.environ.get('KICAD_NO_UI_STATUS_REPAINT', '') in \
                 ('1', 'yes', 'true')
+            if percent is not None and progress_bar:
+                try:
+                    if progress_bar.GetRange() != 100:
+                        progress_bar.SetRange(100)
+                    progress_bar.SetValue(max(0, min(100, int(percent))))
+                except Exception:                           # noqa: BLE001
+                    pass
             if status_text:
                 status_text.SetLabel(message)
                 if not no_repaint:
@@ -229,8 +451,8 @@ def layer_costs_for_layers(costs, layers, selected_layers, copper_layers):
     """The Basic tab's Layer Costs values as one cost per entry of `layers`.
 
     The control is read the way it is written: one value per SELECTED routing
-    layer, else one per board copper layer (its default, its tooltip's order
-    and an AI plan's order). Either way the values are placed on `layers` BY
+    layer, else one per board copper layer (its tooltip's order and an AI
+    plan's order). Either way the values are placed on `layers` BY
     NAME -- the engines price them positionally, and a plane step routes on
     F.Cu + its pour layers + B.Cu, not on the selected layers. Returns [] when
     the control is empty. A count that matches neither list is returned as
@@ -261,6 +483,7 @@ def layer_costs_for_layers(costs, layers, selected_layers, copper_layers):
     return [by_name[l] for l in layers]
 
 
+import threading
 from contextlib import contextmanager
 
 
@@ -312,6 +535,13 @@ def note_for_the_log(text):
 class StdoutRedirector:
     """Redirects stdout to a callback function while preserving original output."""
 
+    #: Each thread's last redirector, so that it outlives the print() at work
+    #: on it. KiCad's Python holds only a borrowed reference to sys.stdout
+    #: during a print: a worker that puts the old stdout back while the UI
+    #: thread prints freed the redirector between two writes of one print, and
+    #: KiCad went down with it.
+    _printing = threading.local()
+
     def __init__(self, callback, original_stdout):
         self.callback = callback
         self.original = original_stdout
@@ -332,6 +562,8 @@ class StdoutRedirector:
                     self.original.write(text.encode(enc, errors='replace').decode(enc, errors='replace'))
             # Also send to callback (the wx log control handles Unicode fine)
             self.callback(text)
+        # (last: the redirector this one writes on to has noted itself)
+        self._printing.on = self
 
     def flush(self):
         if self.original:
@@ -355,6 +587,11 @@ def apply_via_free(pcb_via, free):
         return False
 
 
+#: Has apply_via_protection said yet that this KiCad cannot set these? (The
+#: bindings of 10.0.0 have the setters and none of the values they take.)
+_SAID_NOT_SETTABLE = []
+
+
 def apply_via_protection(pcb_via, tenting_attrs):
     """Put a Via's parsed protection spec back onto a pcbnew PCB_VIA (#489 §8).
 
@@ -376,7 +613,11 @@ def apply_via_protection(pcb_via, tenting_attrs):
     import re
 
     def _sides(inner):
-        """'(front no) (back yes)' -> {'front': False, 'back': True}"""
+        """'(front no) (back yes)' -> {'front': False, 'back': True}. KiCad 9
+        names the tented sides alone, 'front back', 'back' or 'none': the
+        other side is not tented."""
+        if inner and '(' not in inner:
+            return {side: side in inner.split() for side in ('front', 'back')}
         return {m.group(1): (m.group(2) == 'yes')
                 for m in re.finditer(r'\((front|back)\s+(yes|no)\)', inner or '')}
 
@@ -393,6 +634,10 @@ def apply_via_protection(pcb_via, tenting_attrs):
         yes_const = getattr(pcbnew, yes_name, None)
         no_const = getattr(pcbnew, no_name, None)
         if yes_const is None or no_const is None:
+            if not _SAID_NOT_SETTABLE:
+                _SAID_NOT_SETTABLE.append(token)
+                print("(this KiCad's scripting cannot set a via's own tenting, covering "
+                      "or plugging: a via laid again takes the board's setting)")
             continue
         sides = _sides(tenting_attrs[token])
         for side, setter_name in (('front', front_set), ('back', back_set)):
@@ -535,9 +780,9 @@ def apply_teardrops_to_board(board):
 
     GUI counterpart of the writers' `add_teardrops_to_pads` /
     `add_teardrops_to_vias`: the CLI applies teardrops to the output FILE, while
-    the GUI applies copper straight into pcbnew, so without this the "Add
-    teardrops" checkbox did nothing on the tabs that apply in memory (fanout, and
-    the planes tabs, whose config key was read but never supplied).
+    the GUI applies copper straight into pcbnew, so the "Add teardrops" checkbox
+    does nothing on a tab whose apply does not call this (the Route,
+    Differential, Fanout and Planes tabs do).
 
     Matches the writers' scope -- all pads and all vias, not just the ones this
     run added -- so the two fronts produce the same board. Best-effort; returns
@@ -567,6 +812,19 @@ def apply_teardrops_to_board(board):
     if pads or vias:
         print(f"Teardrops enabled on {pads} pad(s) and {vias} via(s)")
     return (pads, vias)
+
+
+def bar_the_pour(zone):
+    """Make a pcbnew ZONE a rule area that keeps the pours out and lets tracks,
+    vias, pads and footprints in, as kicad_writer.generate_keepout_zone_sexpr
+    writes one. The pour's switch is SetDoNotAllowZoneFills in KiCad 10 and
+    SetDoNotAllowCopperPour in KiCad 9."""
+    zone.SetIsRuleArea(True)
+    (getattr(zone, 'SetDoNotAllowZoneFills', None) or zone.SetDoNotAllowCopperPour)(True)
+    zone.SetDoNotAllowTracks(False)
+    zone.SetDoNotAllowVias(False)
+    zone.SetDoNotAllowPads(False)
+    zone.SetDoNotAllowFootprints(False)
 
 
 def refill_all_zones(board):
@@ -638,98 +896,6 @@ def live_footprints_by_key(board):
         return dict(zip(disambiguate_references(raw), live))
     except Exception:                                            # noqa: BLE001
         return {}
-
-
-def sync_footprint_positions_from_board(board, pcb_data):
-    """Refresh footprint and pad POSITIONS in pcb_data from the live pcbnew board
-    (#362).
-
-    pcb_data is parsed once when the dialog opens and then reused across plan
-    steps. optimize_caps (and manual edits) relocate footprints on the board via
-    SetPosition, but the cached pcb_data keeps their load-time positions -- so a
-    LATER signal/diff route step routes around where a cap USED to be, and the
-    moved cap's pad then shorts the fresh copper (rp2350: +1V1 vias grazing moved
-    decoupling caps C18/C22/C23/C24).
-
-    Re-reads each footprint's x/y/rotation and its pads' absolute positions.
-    Pad objects are shared with pcb_data.pads_by_net and net.pads, so updating
-    them here updates every view the router consults. Best-effort; never raises.
-    Returns the number of footprints synced (0 on error).
-
-    Pads are matched to pcb_data by ITERATION ORDER, not pad number: a single
-    footprint routinely carries many pads sharing one number (U6 has 11 pads
-    numbered "61" for its GND array, plus 4 blank-numbered pads). Matching by
-    number collapses them all onto the first pad's position, deleting the copper
-    obstacle everywhere else and letting the router short straight through it.
-    build_pcb_data_from_board iterates fp.Pads() once with no skips, so order is
-    a faithful 1:1 map. The position math below mirrors that function's
-    copper-offset fold (#324/#325) so a no-op sync is a true no-op."""
-    try:
-        import math
-        import pcbnew
-        from kicad_parser import disambiguate_references
-        n = 0
-        # Names are resolved for the WHOLE board and zipped on, exactly as
-        # `build_pcb_data_from_board` does (#726). A bare `GetReference()`
-        # lookup was the footprint-level twin of the pad bug this function's
-        # docstring already describes: on a board with two `TP4` blocks both
-        # of them looked up the ONE `TP4` entry, so the second overwrote the
-        # first's pose and the parts moved onto each other in the cached model
-        # -- the same class of silent corruption, one level up.
-        _live = list(board.GetFootprints())
-        _raw = []
-        for _f in _live:
-            _r = _f.GetReference()
-            if not _r:
-                try:
-                    _r = "#" + _f.m_Uuid.AsString()
-                except Exception:
-                    _r = "?"
-            _raw.append(_r)
-        _keys = disambiguate_references(_raw)
-        for bfp, ref in zip(_live, _keys):
-            pd_fp = pcb_data.footprints.get(ref)
-            if pd_fp is None:
-                continue
-            fpos = bfp.GetPosition()
-            pd_fp.x = pcbnew.ToMM(fpos.x)
-            pd_fp.y = pcbnew.ToMM(fpos.y)
-            try:
-                pd_fp.rotation = bfp.GetOrientationDegrees()
-            except Exception:
-                pass
-            bpads = list(bfp.Pads())
-            if len(bpads) != len(pd_fp.pads):
-                # Order alignment can't be trusted if the counts disagree
-                # (should never happen from a live board); skip pads for safety.
-                n += 1
-                continue
-            for pd_pad, bp in zip(pd_fp.pads, bpads):
-                ppos = bp.GetPosition()
-                gx = pcbnew.ToMM(ppos.x)
-                gy = pcbnew.ToMM(ppos.y)
-                # Fold the rotated copper offset into the position, exactly as
-                # build_pcb_data_from_board does, so global_x/global_y stays the
-                # copper center for offset pads.
-                try:
-                    off = bp.GetOffset()
-                    if off.x or off.y:
-                        oa = math.radians(-bp.GetOrientationDegrees())
-                        ox, oy = pcbnew.ToMM(off.x), pcbnew.ToMM(off.y)
-                        gx += ox * math.cos(oa) - oy * math.sin(oa)
-                        gy += ox * math.sin(oa) + oy * math.cos(oa)
-                        if bp.GetDrillSize().x:
-                            pd_pad.hole_x = pcbnew.ToMM(ppos.x)
-                            pd_pad.hole_y = pcbnew.ToMM(ppos.y)
-                except Exception:
-                    pass
-                pd_pad.global_x = gx
-                pd_pad.global_y = gy
-            n += 1
-        return n
-    except Exception as e:
-        print(f"Warning: Error syncing footprint positions from board: {e}")
-        return 0
 
 
 def move_copper_text_off_copper_board(board):
@@ -1495,6 +1661,12 @@ def update_live_drc_floors(board, *, clearance=None, track_width=None,
         # floors an override at min_clearance) -- parity with compute_targets.
         try:
             _ovr = board_minima_from_live(board).get('min_pad_clearance_override')
+            # #2244: an override below the live rule was floored at it when
+            # routing (as KiCad floors it), so it never lowers the rule
+            from fix_kicad_drc_settings import live_min_clearance
+            _live_mc = live_min_clearance(board)
+            if _ovr and _live_mc is not None and _live_mc > _ovr:
+                _ovr = _live_mc
             if _ovr and _clr_floor is not None and float(_clr_floor) > _ovr:
                 _clr_floor = _ovr
         except Exception:
@@ -1727,8 +1899,6 @@ def run_kicad_oracle_on_live_board(board, net_names, *, clearance,
     live board's own rule and vias may land in same-net pads, as before.
     """
     try:
-        import os
-        import tempfile
         import pcbnew
         from kicad_parser import mm_to_iu
         from kicad_oracle import oracle_reconnect, find_kicad_cli
@@ -1739,9 +1909,8 @@ def run_kicad_oracle_on_live_board(board, net_names, *, clearance,
         if not nets:
             return None
         from routing_config import GridRouteConfig
-        # #338: the temp save has no sibling .kicad_pro, so oracle_reconnect
-        # cannot resolve the board's copper-to-edge rule itself -- read it
-        # from the live board's design settings (nm -> mm).
+        # #338: the board's copper-to-edge rule, from the live board's design
+        # settings (nm -> mm).
         try:
             _edge_mm = (board.GetDesignSettings().m_CopperEdgeClearance
                         or 0) / 1e6
@@ -1770,9 +1939,8 @@ def run_kicad_oracle_on_live_board(board, net_names, *, clearance,
             clearance=clearance, track_width=track_width,
             via_size=via_size, via_drill=via_drill, grid_step=grid_step,
             board_edge_clearance=_edge_mm, **_cfg_kw)
-        # #498: the temp save has no sibling .kicad_dru, so the oracle's own
-        # auto-read finds nothing -- install the map explicitly (caller's
-        # resolved map when given, else read the LIVE board's project file).
+        # #498: the per-layer clearances: the caller's resolved map when given,
+        # else the live board's rules file.
         try:
             from kicad_dru import install_layer_clearances
             install_layer_clearances(
@@ -1781,26 +1949,13 @@ def run_kicad_oracle_on_live_board(board, net_names, *, clearance,
                 else None, None)
         except Exception:
             pass
-        with tempfile.NamedTemporaryFile(suffix='.kicad_pcb',
-                                         delete=False) as f:
-            tmp = f.name
-        # aSkipSettings: the implicit settings save aborts KiCad on worker
-        # threads for pre-KiCad-10 projects (uncaught C++ type_error in the
-        # .kicad_pro merge; see _stage_live_board in swig_gui.py). But the
-        # sibling .kicad_pro it used to write carried the session's LIVE
-        # rules to the oracle's exact-fill refill -- project_from below only
-        # stages the on-disk project, which is missing every clamp
-        # update_live_drc_floors applied in memory (#627). Re-author the
-        # sibling from the live board instead, crash-free.
-        # tool_records.save_board keeps the record on the file (#1906)
-        import tool_records
-        tool_records.save_board(pcbnew.SaveBoard, tmp, board,
-                                aSkipSettings=True)
-        try:
-            from kicad_parser import stage_live_project_rules
-            stage_live_project_rules(tmp, board)
-        except Exception:
-            pass
+        # The live board with the session's rules beside it: project_from below
+        # only stages the on-disk project, which is missing every clamp
+        # update_live_drc_floors applied in memory (#627).
+        from ui_thread import copy_live_board, drop_board_copy
+        tmp, _saved = copy_live_board(board)
+        if tmp is None:
+            raise RuntimeError(_saved.why())
         # #490: stage the REAL project's netclasses for the refill, or the
         # exact-fill link source runs at stock rules.
         try:
@@ -1827,13 +1982,7 @@ def run_kicad_oracle_on_live_board(board, net_names, *, clearance,
             net_clearances_by_name=net_clearances_by_name,
             net_widths_by_name=net_widths_by_name,
             net_ids_by_name=_live_ids)
-        from copy_board import SIBLING_EXTS as _sib_exts
-        for _p in (tmp,) + tuple(os.path.splitext(tmp)[0] + _e
-                                 for _e in _sib_exts):
-            try:
-                os.unlink(_p)
-            except OSError:
-                pass
+        drop_board_copy(tmp)
         # #713 item 3: this front never inspected `available`, so an oracle
         # that COULD NOT RUN was byte-for-byte indistinguishable here from one
         # that ran and found everything already connected -- both are an empty

@@ -11,12 +11,17 @@ pair's lane its two legs' whole width), vias a via's (a pair's dive its two). Th
 any copper that is not theirs -- the geometry, the polish and its audit, the snap and the lay -- and the stage cache,
 which keys a stage by every file it opened, plans again when a peer publishes. The board's file is never changed.
 Under the negotiation's standing order (JOINT_ORDER: `stands`) a bus's PLANNED lanes are copper only to the buses after
-it; its bench's ends and its laid copper are copper to every bus."""
+it; its bench's ends and its laid copper are copper to every bus.
+
+A NET TWO BUSES LAY, each a lane of its own -- a line from the source to a chip, and on from there to the next --, is two nets to every stage: the other bus's lane stands on
+this bus's board as a net of no bus (strange), in the way of all its lanes, that line's own among them; so does what that lane alone has on the field, its end inside the part
+they share. Read as the net it is, it was one of the run's own nets' copper, which no stage plans round."""
 import json
 import math
 import os
 
 import awx_settings
+import bus_events
 
 
 def _turn(p, q, cx, cy):
@@ -31,6 +36,36 @@ def _me():
         return None
     q, cx, cy = tr.split(',')
     return jd, bus, (int(float(q)), float(cx), float(cy))
+
+
+def _shared():
+    """group_ends.whose of this bus: the nets another bus lays too, and whose their copper on the field is"""
+    import group_ends
+    return group_ends.whose(awx_settings.get('GROUP_ENDS'), awx_settings.get('JOINT_BUS') or '')
+
+
+def strange(nets, names):
+    """{net: what it is called where another bus's lane of it stands on this bus's board} of `nets`, by the whole route's names for them (`names`, all of the board's): marked, as no net
+    of the board is, and so that a pair's two legs stay a pair"""
+    import pairs as _pairs
+    base, mark = {leg: b for b, legs in _pairs.pair_names(sorted(names), admit_all=True).items() for leg in legs}, '~'
+    while True:
+        got = {n: n.replace(base.get(n, n), base.get(n, n) + mark, 1) for n in nets}
+        if set(got.values()).isdisjoint(names):
+            return got
+        mark += '~'
+
+
+def apart(pcb, two, by):
+    """on the board `pcb` THE OTHER BUS'S LANES of the nets `two` buses lay (group_ends.whose, of the bus whose board it is) made nets of their own, that have no pad and no lane
+    (strange): what of the field is theirs alone, and whatever is put on the board after this by the net's number in `by` {the whole route's name of a net: its id}"""
+    from kicad_parser import Net
+    stands_for = {}
+    for i, (n, name) in enumerate(sorted(strange(two.nets & by.keys(), by).items()) if two.nets else (), max(pcb.nets) + 1):
+        pcb.nets[i], stands_for[by[n]], by[n] = Net(net_id=i, name=name), i, i
+    for o in (*pcb.segments, *pcb.vias) if two.theirs else ():
+        if o.uuid in two.theirs:
+            o.net_id = stands_for[o.net_id]
 
 
 def _write(jd, bus, doc):
@@ -198,6 +233,7 @@ def pins(jd, bus, peers, cut, early=None, ended=(), wait=3600.0 * 4, poll=0.5, s
                 if say:
                     say(f'  pinned reads: {p_} not past {c_} after {wait:.0f} s -- its last version')
                 break
+            bus_events.doing(f"waiting for {p_}'s lanes")
             time.sleep(poll)
         out.append(f'{p_}={path if path is not None else version_path(jd, p_, n)}')
     return ';'.join(out)
@@ -218,6 +254,7 @@ def real_pin(jd, path, wait=3600.0 * 4, poll=0.5):
         n = at_cut(jd, peer, (r, 0, 0, 2))
         if n is not None or time.time() - t0 > wait:
             return version_path(jd, peer, n or _nver(_vdir(jd, peer)))
+        bus_events.doing(f"waiting for {peer}'s lanes")
         time.sleep(poll)
 
 
@@ -312,14 +349,17 @@ def _bench_copper(bench, names, q, cx, cy):
         pcb = parse_kicad_pcb(bench)
     sn = namer(pcb)
     name = {i: sn(n.name) for i, n in pcb.nets.items() if n.name}
+    # (of a net another bus lays too its own lane's alone: what both stand on that bus's bench has, its own)
+    two = _shared()
+    not_its = two.theirs | two.both
     pcs, vs = [], []
     for s in pcb.segments:
-        if name.get(s.net_id) in names and not getattr(s, 'graphic', False):
+        if name.get(s.net_id) in names and not getattr(s, 'graphic', False) and s.uuid not in not_its:
             a, b = _turn((s.start_x, s.start_y), -q, cx, cy), _turn((s.end_x, s.end_y), -q, cx, cy)
             pcs.append([round(a[0], 4), round(a[1], 4), round(b[0], 4), round(b[1], 4), s.layer, name[s.net_id],
                         s.width])
     for v in pcb.vias:
-        if name.get(v.net_id) in names:
+        if name.get(v.net_id) in names and v.uuid not in not_its:
             p = _turn((v.x, v.y), -q, cx, cy)
             vs.append([round(p[0], 4), round(p[1], 4), name[v.net_id], v.size])
     return pcs, vs
@@ -368,25 +408,7 @@ def publish_board(board, nets, stage):
     if me is None or not os.path.isfile(board):
         return
     jd, bus, (q, cx, cy) = me
-    import contextlib
-    import io
-    from kicad_parser import parse_kicad_pcb
-    from coherent_nets import namer
-    with contextlib.redirect_stdout(io.StringIO()):
-        pcb = parse_kicad_pcb(board)
-    sn = namer(pcb)
-    want = set(nets)
-    name = {i: sn(n.name) for i, n in pcb.nets.items() if n.name}
-    pcs, vs = [], []
-    for s in pcb.segments:
-        if name.get(s.net_id) in want and not getattr(s, 'graphic', False):
-            a, b = _turn((s.start_x, s.start_y), -q, cx, cy), _turn((s.end_x, s.end_y), -q, cx, cy)
-            pcs.append([round(a[0], 4), round(a[1], 4), round(b[0], 4), round(b[1], 4), s.layer, name[s.net_id],
-                        s.width])
-    for v in pcb.vias:
-        if name.get(v.net_id) in want:
-            p = _turn((v.x, v.y), -q, cx, cy)
-            vs.append([round(p[0], 4), round(p[1], 4), name[v.net_id], v.size])
+    pcs, vs = _bench_copper(board, set(nets), q, cx, cy)
     _write(jd, bus, {'bus': bus, 'stage': stage, 'from': os.path.abspath(board), 'pieces': pcs, 'vias': vs,
                      'laid': True})
 
@@ -405,16 +427,18 @@ def stands(peer, bus, ordr):
     return peer in ordr and bus in ordr and ordr.index(peer) < ordr.index(bus)
 
 
-def foreign(pcb):
+def foreign(pcb, every=False):
     """every other bus's published lanes put on `pcb` (this bus's flow frame) as copper of their own nets; the count.
     Only under JOINT_FOREIGN: 'all' every other bus's, 'finished' only a bus's whose whole route has ended (its laid
     copper final: a round's first solve, which the coupled solve builds again, and the coupled solve itself -- the buses
     still routing are coupled there, not copper). Under a standing order (`stands`) a bus's PLANNED lanes are copper
-    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus"""
+    only to the buses it stands against; its ends on its bench and its laid copper are copper to every bus. `every` (JOINT_EVERY for a whole
+    stage): each bus's plan, whatever the order -- to a move of copper that is no bus's own, or of a lane laid again by itself, which they all planned round where it stood"""
     me = _me()
     mode = awx_settings.get('JOINT_FOREIGN')
     if me is None or mode not in ('all', 'finished'):
         return 0
+    every = every or awx_settings.get('JOINT_EVERY') == '1'
     jd, bus, (q, cx, cy) = me
     d = os.path.join(jd, 'lanes')
     if not os.path.isdir(d):
@@ -434,6 +458,7 @@ def foreign(pcb):
         if n.name:
             by.setdefault(sn(n.name), i)
     base = {b_: legs[0] for b_, legs in _pairs.pair_names(sorted(by), admit_all=True).items()}
+    apart(pcb, _shared(), by)
     w_pair = _pairs.pitch(R.track) + R.track
     ordr = order()
     n_ = 0
@@ -452,12 +477,14 @@ def foreign(pcb):
             src_ = pinned[f[:-len('.json')]]
             if not src_:
                 continue                        # (the peer had published nothing by then)
+            if every:
+                src_ = real_pin(jd, src_)       # (its bench alone, where this bus does not plan round it: its lanes are asked for here)
         try:
             doc = json.load(open(src_))
         except (OSError, ValueError):
             continue
         bench = doc.get('bench') or {}
-        plan = {} if ordr and not doc.get('laid') and not stands(f[:-len('.json')], bus, ordr) else doc
+        plan = {} if ordr and not every and not doc.get('laid') and not stands(f[:-len('.json')], bus, ordr) else doc
         for row in (plan.get('pieces') or []) + (bench.get('pieces') or []):
             x0, y0, x1, y1, L, ln = row[:6]
             nid = by.get(ln) if ln in by else by.get(base.get(ln))

@@ -13,8 +13,8 @@ Invariants gated here, on a synthetic four-layer board and its .kicad_dru:
   1. a preserved 0.102 power width reads 0.18 on F.Cu/B.Cu, 0.102 inside;
   2. a 0.3 power width is held to each layer's maximum (0.18 / 0.102);
   3. a net no rule binds keeps its power width exactly;
-  4. under --escalation fab the rule MINIMUM no longer lifts the width (the
-     maximum still binds), as rule_floors already behaves;
+  4. under --escalation fab the rule's minimum lifts the width too: it is a
+     custom rule, which no policy goes below (the maximum binds as ever);
   5. no rules at all: the power width is returned unchanged.
 """
 import os
@@ -90,11 +90,11 @@ def main():
         check("VCC 0.5 on B.Cu", abs(c.get_net_track_width(vcc, 'B.Cu') - 0.5) < 1e-9)
         check("VCC 0.5 on In1.Cu", abs(c.get_net_track_width(vcc, 'In1.Cu') - 0.5) < 1e-9)
 
-        print("4: --escalation fab drops the minimum, keeps the maximum")
+        print("4: --escalation fab holds the custom minimum and the maximum")
         set_escalation_policy('fab')
         c = cfg({addr: 0.102})
-        check("B.Cu stays 0.102 under fab",
-              abs(c.get_net_track_width(addr, 'B.Cu') - 0.102) < 1e-9)
+        check("B.Cu raised to 0.18 under fab",
+              abs(c.get_net_track_width(addr, 'B.Cu') - 0.18) < 1e-9)
         c = cfg({addr: 0.3})
         check("B.Cu max 0.18 under fab",
               abs(c.get_net_track_width(addr, 'B.Cu') - 0.18) < 1e-9)

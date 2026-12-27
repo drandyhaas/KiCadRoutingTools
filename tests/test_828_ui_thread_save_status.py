@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """#828: a marshalled board save says WHY it did not happen.
 
-`ui_thread.save_board_on_ui_thread` returned one bare `False` for two facts
+the save on the UI thread returned one bare `False` for two facts
 that call for opposite responses: the 120 s expiry (the wx main thread was not
 pumping -- this machine, this moment, retryable) and a `pcbnew.SaveBoard`
 exception (this board -- it will throw again). Each arm PRINTED distinctly, so
@@ -20,9 +20,8 @@ Pinned here, in the order the issue argues them:
      exception's text in `detail`
   4. no wx at all, SaveBoard raises       -> 'save_failed', not a fourth reason
      (the issue's own note: absent wx calls straight through)
-  5. the bool wrapper's contract survives: `is False` on BOTH failure arms and
-     `is True` on success -- a NamedTuple in its place would be truthy and
-     silently pass every `if not save_board_...` site
+  5. the first of the two is a plain bool on every arm: `is False` on both
+     failures, `is True` on success (a NamedTuple in its place is truthy)
   6. the two failure arms are DIFFERENT reasons with different `why()` text --
      the programmatic distinction the issue says did not exist
   7. every reason is in the closed vocabulary, and `why()` names an unknown
@@ -109,8 +108,7 @@ def _on_worker(fn):
 
 
 def main():
-    from ui_thread import (save_board_on_ui_thread, save_board_on_ui_thread_ex,
-                           SaveStatus, SAVE_REASONS)
+    from ui_thread import (save_board_on_ui_thread_ex, SaveStatus, SAVE_REASONS)
     fails = []
     board = object()
 
@@ -127,9 +125,9 @@ def main():
         check(st.saved == [('a.kicad_pcb', True)],
               f"pumping+ok: SaveBoard should run once with aSkipSettings=True, "
               f"saw {st.saved!r}")
-        check(_on_worker(lambda: save_board_on_ui_thread(
-            'b.kicad_pcb', board, timeout_s=5)) is True,
-              "bool wrapper: expected exactly True on success")
+        check(_on_worker(lambda: save_board_on_ui_thread_ex(
+            'b.kicad_pcb', board, timeout_s=5))[0] is True,
+              "the bool: expected exactly True on success")
 
     # 2. never pumps -> timeout, and the abandoned save does no dead work
     with _Stubs(pumping=False) as st:
@@ -152,9 +150,9 @@ def main():
         check(st.saved == [], f"never-pumps: an ABANDONED save ran SaveBoard "
                               f"when the UI thread finally pumped: {st.saved!r}")
         timeout_status = status
-        check(_on_worker(lambda: save_board_on_ui_thread(
-            'd.kicad_pcb', board, timeout_s=0.3)) is False,
-              "bool wrapper: expected exactly False on timeout")
+        check(_on_worker(lambda: save_board_on_ui_thread_ex(
+            'd.kicad_pcb', board, timeout_s=0.3))[0] is False,
+              "the bool: expected exactly False on timeout")
 
     # 3. pumping, SaveBoard raises -> save_failed with the exception text
     with _Stubs(pumping=True, save_raises=IOError("disk is a teapot")) as st:
@@ -166,9 +164,9 @@ def main():
               f"raises: detail should carry the exception type and text: {status.detail!r}")
         check('teapot' in status.why(), f"raises: why() should carry the text: {status.why()!r}")
         failed_status = status
-        check(_on_worker(lambda: save_board_on_ui_thread(
-            'f.kicad_pcb', board, timeout_s=5)) is False,
-              "bool wrapper: expected exactly False on a save exception")
+        check(_on_worker(lambda: save_board_on_ui_thread_ex(
+            'f.kicad_pcb', board, timeout_s=5))[0] is False,
+              "the bool: expected exactly False on a save exception")
 
     # 4. no wx: straight through, and a raise is still 'save_failed'
     with _Stubs(pumping=False, save_raises=RuntimeError("no"), no_wx=True) as st:
@@ -203,7 +201,7 @@ def main():
             print(f"FAIL: {f}")
         return 1
     print("PASS: #828 -- a marshalled save reports 'timeout' apart from "
-          "'save_failed', the bool wrapper keeps its False/True identity, and "
+          "'save_failed', the bool keeps its False/True identity, and "
           "an abandoned save does no dead work")
     return 0
 

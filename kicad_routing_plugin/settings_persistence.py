@@ -109,6 +109,7 @@ def get_dialog_settings(dialog):
         'track_proximity_distance': dialog.track_proximity_distance.GetValue(),
         'track_proximity_cost': dialog.track_proximity_cost.GetValue(),
         'keep_away': dialog.keep_away.GetValue(),
+        'net_priority': dialog.net_priority.GetValue(),
         'net_clearances_path': dialog.net_clearances_path.GetValue(),
         'keep_away_free': dialog.keep_away_free.GetValue(),
         'keep_away_cost': dialog.keep_away_cost.GetValue(),
@@ -136,17 +137,13 @@ def get_dialog_settings(dialog):
         'mps_reverse_rounds': dialog.mps_reverse_rounds.GetValue(),
         'mps_layer_swap': dialog.mps_layer_swap.GetValue(),
         'keep_input_copper': dialog.keep_input_copper.GetValue(),
+        'class_track_widths': dialog.class_track_widths.GetValue(),
         'smoothing': dialog.smoothing.GetValue(),
         'force_reroute': dialog.force_reroute.GetValue(),
         'mps_segment_intersection': dialog.mps_segment_intersection.GetValue(),
         'no_crossing_layer_check': dialog.no_crossing_layer_check.GetValue(),
         'can_swap_to_top': dialog.can_swap_to_top.GetValue(),
         'crossing_penalty': dialog.crossing_penalty.GetValue(),
-
-        # Bus routing options
-        'bus_enabled': dialog.bus_enabled.GetValue(),
-        'bus_detection_radius': dialog.bus_detection_radius.GetValue(),
-        'bus_min_nets': dialog.bus_min_nets.GetValue(),
 
         # Guide corridor (issue #7)
         'guide_corridor_check': dialog.guide_corridor_check.GetValue(),
@@ -287,6 +284,7 @@ def get_dialog_settings(dialog):
         'planes_min_thickness': dialog.planes_tab.create_options.min_thickness.GetValue(),
         'planes_plane_max_iterations': dialog.planes_tab.create_options.plane_max_iterations.GetValue(),
         'planes_voronoi_seed_interval': dialog.planes_tab.create_options.voronoi_seed_interval.GetValue(),
+        'planes_thermal_pad_min': dialog.planes_tab.create_options.thermal_pad_min.GetValue(),
         # Repair mode options
 
         # AI tab settings (issue #40; backend selection #503). Model/effort
@@ -434,7 +432,11 @@ def restore_dialog_settings(dialog, settings):
     if 'rip_existing_nets' in settings:
         dialog.rip_existing_nets_ctrl.SetValue(settings['rip_existing_nets'])
     if 'layer_costs' in settings:
-        dialog.layer_costs_ctrl.SetValue(settings['layer_costs'])
+        # (settings saved by an older version hold what that dialog wrote into the field itself, 1 for F.Cu and 3 for every
+        # other layer: nobody's choice, and a typed cost stands in place of the engine's own, which knows the planes)
+        costs = settings['layer_costs']
+        prefilled = ' '.join('1.0' if layer == 'F.Cu' else '3.0' for layer in dialog.pcb_data.board_info.copper_layers)
+        dialog.layer_costs_ctrl.SetValue('' if costs == prefilled else costs)
 
     # Restore advanced parameters
     if 'impedance_check' in settings:
@@ -458,7 +460,9 @@ def restore_dialog_settings(dialog, settings):
     if 'direction_preference_cost' in settings:
         dialog.direction_preference_cost.SetValue(settings['direction_preference_cost'])
     if 'ordering_strategy' in settings:
-        dialog.ordering_strategy.SetSelection(settings['ordering_strategy'])
+        # (saved as its place in the list; the fourth was the old bus mode's order, over mps)
+        at = settings['ordering_strategy']
+        dialog.ordering_strategy.SetSelection(at if 0 <= at < dialog.ordering_strategy.GetCount() else 0)
     if 'fab_overrides_recent' in settings:
         dialog.fab_overrides_path.Set(list(settings['fab_overrides_recent']))
     if 'fab_overrides_path' in settings:
@@ -487,6 +491,8 @@ def restore_dialog_settings(dialog, settings):
         dialog.track_proximity_cost.SetValue(settings['track_proximity_cost'])
     if 'keep_away' in settings:
         dialog.keep_away.SetValue(settings['keep_away'])
+    if 'net_priority' in settings:
+        dialog.net_priority.SetValue(settings['net_priority'])
     if 'net_clearances_path' in settings:
         dialog.net_clearances_path.SetValue(settings['net_clearances_path'])
     if 'keep_away_free' in settings:
@@ -542,6 +548,8 @@ def restore_dialog_settings(dialog, settings):
         dialog.mps_layer_swap.SetValue(settings['mps_layer_swap'])
     if 'keep_input_copper' in settings:
         dialog.keep_input_copper.SetValue(settings['keep_input_copper'])
+    if 'class_track_widths' in settings:
+        dialog.class_track_widths.SetValue(settings['class_track_widths'])
     if 'smoothing' in settings:
         dialog.smoothing.SetValue(settings['smoothing'])
     if 'force_reroute' in settings:
@@ -554,14 +562,6 @@ def restore_dialog_settings(dialog, settings):
         dialog.can_swap_to_top.SetValue(settings['can_swap_to_top'])
     if 'crossing_penalty' in settings:
         dialog.crossing_penalty.SetValue(settings['crossing_penalty'])
-
-    # Restore bus routing options
-    if 'bus_enabled' in settings:
-        dialog.bus_enabled.SetValue(settings['bus_enabled'])
-    if 'bus_detection_radius' in settings:
-        dialog.bus_detection_radius.SetValue(settings['bus_detection_radius'])
-    if 'bus_min_nets' in settings:
-        dialog.bus_min_nets.SetValue(settings['bus_min_nets'])
 
     # Restore guide corridor (issue #7)
     if 'guide_corridor_check' in settings:
@@ -876,6 +876,9 @@ def restore_dialog_settings(dialog, settings):
     if 'planes_voronoi_seed_interval' in settings:
         dialog.planes_tab.create_options.voronoi_seed_interval.SetValue(
             settings['planes_voronoi_seed_interval'])
+    if 'planes_thermal_pad_min' in settings:
+        dialog.planes_tab.create_options.thermal_pad_min.SetValue(
+            settings['planes_thermal_pad_min'])
     # Repair mode options
 
     # Restore AI tab backend/model/effort (issue #40; #503). Per-backend

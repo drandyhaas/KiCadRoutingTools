@@ -11,7 +11,9 @@ plan far from its best:
    model's reading of it, below the start's by whole units;
 2. some round held several calls, or the rounds are not tested here;
 3. the same model, start and seed give the same plan again, variable for variable;
-4. and the same plan with one thread for four: nothing depends on which call ends first.
+4. and the same plan with one thread for four: nothing depends on which call ends first;
+5. it tells whoever asks how far it is before every round, the plan's cost never higher than before, and gives the
+   same plan for it.
 """
 import os
 import random
@@ -88,6 +90,11 @@ def main():
     finally:
         lane_lns.AT_ONCE = four
     check('4. the same plan on one thread', a3.values == a1.values and (s3.calls, s3.rounds, s3.solved) == same)
+    told = []
+    a4, s4 = lane_lns.search(m, start, maps, seed=3, unit=float(UNIT), bound=-5.0, tell=lambda best, bound: told.append((best, bound)))
+    check('5. told before every round, from the start\'s cost down', len(told) == s4.rounds and told[0] == (o0, -5.0)
+          and all(b[0] <= a[0] for a, b in zip(told, told[1:])), f'{len(told)} of {s4.rounds}: {told[:3]}')
+    check('5. the same plan for it', a4.values == a1.values and (s4.calls, s4.rounds, s4.solved) == same)
     print('FAILED: ' + ', '.join(FAILS) if FAILS else 'all checks passed')
     return 1 if FAILS else 0
 

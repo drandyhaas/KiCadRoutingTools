@@ -451,8 +451,9 @@ def test_the_loader_refuses_every_malformed_along_edge_claim():
     # since #1819: a link's `pads`, the pads a linked part is measured from.
     # 27 since #1820: `pair_series[]`, a pair's two series parts, graded.
     # 28 since #1833: a cover hole's `mount`, `enclosure` for a hole that
-    # screws into the enclosure past the board edge.
-    assert fp.READER_VERSION == 28, (
+    # screws into the enclosure past the board edge. 29: a proximity or
+    # link row's `weight`, its own multiplier on what the placer prices.
+    assert fp.READER_VERSION == 29, (
         f"{fp.READER_VERSION}: the field vocabulary grew. Re-state this "
         f"literal and say which field arrived, the way #712, #837, #902, "
         f"#893, #959 and #1051 did")

@@ -5,16 +5,15 @@ rules, and a rule a run breaks is named.
 Under the default escalation the vias were the same with and without the rules,
 so `via_diameter` min 0.45 and `hole_size` min 0.2 were broken by 0.25/0.15 vias
 in silence, and under `--escalation board` every via was under an `annular_width`
-min 0.127 rule. The decided policy stands: completion first, disclosed, and a
-descent may go below a declared minimum to the tier floor. So:
+min 0.127 rule. A descent may go below a Board Setup minimum to the tier
+floor, completion first and disclosed, but never below a custom rule. So:
 
   1. `via_floors` reads the rule file as KiCad does: a rule's condition decides
      which vias it binds, a project severity of `ignore` retires it, and a kind
      no rule sets is absent. `via_meeting_rules` is raise-only.
-  2. the ladder under `fab`: the first rung meets the rules, the tier's own rungs
-     follow it, so going below a rule is the last thing tried; under `board` no
-     rung is below them; with no rule file it is exactly the tier's; `off` has no
-     ladder.
+  2. the ladder: under `fab` and `board` alike no rung is below the rules (a
+     rung they lift onto the one above it goes); with no rule file it is
+     exactly the tier's; `off` has no ladder.
   3. `rule_floors` carries a net-conditioned rule per net.
   4. the end-of-step grade names each rule: `via_size_grade`, its lines, and
      `disclose_step_rules`, which JSON_SUMMARY.design_rules carries.
@@ -123,17 +122,18 @@ def main():
         tier = ladder('fab')
         assert tier == [(0.45, 0.2), (0.3, 0.15), (0.25, 0.15)], tier
         got = ladder('fab', floors)
-        assert got[0] == (0.454, 0.2) and got[-2:] == [(0.3, 0.15), (0.25, 0.15)], got
-        assert got == sorted(got, reverse=True), 'largest first: a descent is the last thing tried'
+        assert all(d >= 0.45 and h >= 0.2 and (d - h) / 2 >= 0.127 - 1e-9 for d, h in got), got
+        assert got[0] == (0.454, 0.2), got
         big = ladder('fab', {'via_diameter': 0.55, 'via_drill': 0.25})
-        assert big == [(0.55, 0.25)] + tier, big
-        unchanged = ladder('fab', {'via_diameter': 0.4})
-        assert unchanged == tier, 'a rule the first rung meets moves nothing'
+        assert all(d >= 0.55 and h >= 0.25 for d, h in big), big
+        held = ladder('fab', {'via_diameter': 0.4})
+        assert held[0] == tier[0] and all(d >= 0.4 for d, _h in held), \
+            'the first rung meets it; no rung goes below it'
         boardl = ladder('board', floors)
         assert all(d >= 0.45 and h >= 0.2 and (d - h) / 2 >= 0.127 - 1e-9 for d, h in boardl), boardl
         assert ladder('off', floors) == [], 'off has no descent'
         two = ladder('fab', floors, n=2)
-        assert two[0] == (0.454, 0.2), two
+        assert two[0] == (0.454, 0.2) and all(d >= 0.45 for d, _h in two), two
         print(f'   PASS: {got}')
 
         print('3. a net-conditioned rule is per net')
@@ -143,8 +143,10 @@ def main():
         cfg.rules = cls
         assert cfg.rule_floors(1) == {}, 'the rule does not bind this net'
         extra = cfg.rule_floors(2)
-        assert extra == {'first_via_diameter': 0.8}, extra
-        assert ladder('fab', None, extra)[0] == (0.8, 0.2), 'the net starts at its rule'
+        assert extra == {'rule_via_diameter': 0.8}, extra
+        net_ladder = ladder('fab', None, extra)
+        assert net_ladder[0] == (0.8, 0.2) and all(d >= 0.8 for d, _h in net_ladder), \
+            'the net starts at its rule and no rung goes below it'
         print('   PASS')
 
         print('4. the end-of-step grade names each rule')

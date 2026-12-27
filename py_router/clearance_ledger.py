@@ -65,6 +65,23 @@ def reset() -> None:
     _min_clearance = None
 
 
+def undo_from_here(board_info):
+    """A function that sets the run's books back to what they say now: the smallest clearance, here and on BOARD_INFO, and the
+    narrowings and fab escalations of fab_tiers. For copper that is tried and not laid: it lowers no DRC floor and is named in
+    no summary."""
+    import fab_tiers
+    here, there = _min_clearance, getattr(board_info, 'min_clearance_used', None)
+    rows = {k: len(fab_tiers._LEDGER[k]) for k in ('narrowed', 'fab_tier')}
+
+    def undo():
+        global _min_clearance
+        _min_clearance = here
+        board_info.min_clearance_used = there
+        for k, n in rows.items():
+            del fab_tiers._LEDGER[k][n:]
+    return undo
+
+
 @contextmanager
 def fresh_run():
     """Scope one independent routing operation in a long-lived process (#382 E10).

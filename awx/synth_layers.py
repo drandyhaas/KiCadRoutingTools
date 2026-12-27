@@ -5,8 +5,8 @@
 
 Each case is a synth_bus.py bus (its planted permutation and channel), built on a board of 4 copper layers for three
 or four routing layers and of 6 for five or six, its routing layers F.Cu, B.Cu and the inner ones from the top
-(synth_bus.layer_names; ROUTE_LAYERS), prepared by make_bench.py and routed by whole_route.py (BASE the bench, DEST
-SD1) -- and graded on what the route laid, its WHOLE line (connected, DRC, open nets, vias, copper), against the
+(synth_bus.layer_names; ROUTE_LAYERS), routed by the bus step (synth_bus.step:
+route_bus.py on the board, its ends found with it) -- and graded on the board it hands on (open nets, DRC, vias, copper), against the
 optimum on that many layers (synth_bus.truth_layers, from the case's own permutation):
 
   lb     the LIS lower bound, 2 * (K - LIS): a lane off F.Cu leaves it and comes back, two vias, on any number of
@@ -19,9 +19,8 @@ optimum on that many layers (synth_bus.truth_layers, from the case's own permuta
 More layers do not lower `opt` on a clear channel -- measured on every pattern here, the exact optimum is the lower
 bound on two layers as on six -- they give ROOM: the changes a short channel cannot hold on two layers, a part in the
 channel passed under rather than round. `opt` is the CHANNEL's optimum: every tooth on the source's facing column and
-every berth on the destination's, in the balls' order. The whole route fans the destination itself and may leave an
-array by another face, which changes the orders: reversed K=4 on three layers took two berths round the destination's
-north face and laid 2 vias against the channel's 6. So a case is OPTIMAL when it is connected, DRC-clean, has no open
+every berth on the destination's, in the balls' order. The step finds its own ends and may leave an array by another
+face, which changes the orders. So a case is OPTIMAL when it is connected, DRC-clean, has no open
 net and lays `opt` vias; BETTER when it lays fewer (other faces taken -- the channel model is then no bound, and no
 failure either); ROUTED when it is complete above `opt` (the excess printed); FAIL otherwise. A case whose truth is
 not the clear channel's (a part in it, a ring round the destination, pairs) is graded on completion, its vias against
@@ -81,13 +80,6 @@ CASES = [
     ('ring_s4', 12, B8 + ['--ring-s', '4'], False),
     ('ring_ns3', 12, B8 + ['--ring-n', '3', '--ring-s', '3'], False),
     ('pairs_k12', 12, ['--pattern', 'shuffle', '--seed', '3', '--pairs', '2'], False),
-    # VIA ENDS (ESCAPE_VIAS=both: every escape at both arrays through a via -- a lane takes its layer at its via, the
-    # via dropped where it leaves on F.Cu): graded against the same optimum, a lane off F.Cu paying one via an end
-    # whether that end is a surface escape (a change) or a via (its own)
-    ('vias_rev_k6', 6, CL + ['--pattern', 'reversed'], True, {'ESCAPE_VIAS': 'both'}),
-    ('vias_shuf_k12s3', 12, CL + ['--pattern', 'shuffle', '--seed', '3'], True, {'ESCAPE_VIAS': 'both'}),
-    ('vias_shuf_k10s4_g3', 10, CL + ['--pattern', 'shuffle', '--seed', '4', '--gap', '3'], True,
-     {'ESCAPE_VIAS': 'both'}),
     # WINDING: lanes ending on all four faces of the destination, its far face too (--ring-e), each free to go round
     # its north or its south (synth_bus.truth_wind: 'lb' the vias with every lane's way round free, 'whole' the
     # fewest of a whole-lane plan, 'opt' / 'opt_len' / 'wound' the plan the router's own price ranks first) --
@@ -100,10 +92,8 @@ CASES = [
     # ...and the destination close beside the source (a 3 mm channel), the planted order a rotation round it: the
     # source's southern lanes end on the destination's south face east of the middle and on its far face, which a cut
     # on its south face reaches round the north with no crossing at all (truth_wind: 0 vias, five lanes wound, where
-    # a cut on the far face pays 4) -- and the same with every escape a via, a dog-bone at each end as a human lays
+    # a cut on the far face pays 4)
     ('wind_rot16_g3', 16, WC16 + ['--pattern', 'rotate', '--shift', '11', '--gap', '3'], False),
-    ('wind_rot16_g3_vias', 16, WC16 + ['--pattern', 'rotate', '--shift', '11', '--gap', '3'], False,
-     {'ESCAPE_VIAS': 'both'}),
 ]
 
 
@@ -217,59 +207,50 @@ def truth_of(raw, NL):
     return sb.truth_layers(src, dst, NL)
 
 
-def one(tag, K, args, graded, NL, outdir, timeout, sets=None):
+def one(tag, K, args, graded, NL, outdir, timeout):
     import synth_bus as sb
     copper = 2 if NL == 2 else (4 if NL <= 4 else 6)
     d = os.path.join(outdir, f'{tag}_L{NL}')
     os.makedirs(d, exist_ok=True)
-    raw, bench = os.path.join(d, 'raw.kicad_pcb'), os.path.join(d, 'bench.kicad_pcb')
-    env = dict(os.environ, ROUTE_LAYERS=','.join(sb.layer_names(NL)), **(sets or {}))
-    row = {'tag': tag, 'layers': NL, 'k': K,
-           'args': ' '.join(args + [f'{k_}={v_}' for k_, v_ in sorted((sets or {}).items())])}
+    raw = os.path.join(d, 'raw.kicad_pcb')
+    env = {'ROUTE_LAYERS': ','.join(sb.layer_names(NL))}
+    row = {'tag': tag, 'layers': NL, 'k': K, 'args': ' '.join(args)}
     if run([PY, 'synth_bus.py', raw, '--k', str(K)] + (['--copper', str(copper)] if copper != 2 else []) + args,
-           os.path.join(d, 'gen.log'),
-           env=env):
+           os.path.join(d, 'gen.log'), env=dict(os.environ, **env)):
         return dict(row, verdict='GEN FAILED')
     tr = truth_of(raw, NL)
     row.update(lb=tr['lb'], whole=tr['whole'], opt=tr['opt'] if graded else None,
                opt_vias=tr['opt'] if 'opt_len' in tr else None, opt_len=tr.get('opt_len'), wound=tr.get('wound'),
                **{k_: tr.get(k_) for k_ in ('cut_opt', 'cut_len', 'far_opt', 'far_len')})
-    if run([PY, 'make_bench.py', raw, 'SU1', 'SD1', bench], os.path.join(d, 'bench.log'), env=env) \
-            or not os.path.isfile(bench):
-        return dict(row, verdict='BENCH FAILED')
     t0 = time.time()
-    rc = run([PY, 'whole_route.py', str(K), os.path.join(d, 'run')], os.path.join(d, 'run.log'),
-             env=dict(env, BASE=bench, DEST='SD1'), timeout=timeout)
+    rc, got, _run = sb.step(raw, d, env=env, timeout=timeout)
     row['secs'] = round(time.time() - t0)
-    whole = [ln for ln in open(os.path.join(d, 'run.log')) if ln.startswith('WHOLE')]
-    if not whole:
-        return dict(row, verdict=f'NO RESULT (rc {rc})')
-    w = dict(re.findall(r'(\w+)=(\S+)', whole[-1]))
-    row.update({k: w.get(k) for k in ('K', 'round', 'vias', 'copper', 'connected', 'drc', 'open')})
-    done = w.get('connected') == '1' and w.get('drc') == '0' and w.get('open') == '0'
-    vias = int(w['vias']) if (w.get('vias') or '').isdigit() else None
+    if got is None:
+        return dict(row, verdict=f'NO RESULT (exit {rc})')
+    row.update(got)
+    done, vias = got['open'] == 0 and got['drc'] == 0 and got['walled'] == 0, got['vias']
     if not done:
         row['verdict'] = 'FAIL'
     elif not graded or row['opt'] is None:
-        row.update(verdict='ROUTED', excess=None if vias is None or tr['lb'] is None else vias - tr['lb'])
+        row.update(verdict='ROUTED', excess=None if tr['lb'] is None else vias - tr['lb'])
     else:
         row['excess'] = vias - row['opt']
         row['verdict'] = 'OPTIMAL' if row['excess'] == 0 else ('BETTER' if row['excess'] < 0 else 'ROUTED')
     # the laid board, drawn
-    best = os.path.join(d, 'run', 'best.kicad_pcb')
+    best = os.path.join(d, 'out.kicad_pcb')
     if os.path.isfile(best):
         names = json.load(open(raw[:-len('.kicad_pcb')] + '.truth.json')).get('names') or []
         title = (f"{tag} on {NL} layers: {row['verdict']}, {row.get('vias')} vias"
                  + (f" (optimum {row['opt']})" if row.get('opt') is not None else f" (bound {tr['lb']})")
-                 + (f", {row['open']} open" if row.get('open') not in (None, '0', 0) else ''))
+                 + (f", {row['open']} open" if row['open'] else ''))
         allp = render(best, os.path.join(d, 'render.png'), names, title)
         if allp is not None:
             allp.save(os.path.join(d, 'all.png'))
     return row
 
 
-COLS = ('tag', 'layers', 'k', 'verdict', 'opt', 'vias', 'excess', 'lb', 'whole', 'round', 'copper', 'connected', 'drc',
-        'open', 'secs', 'opt_vias', 'opt_len', 'wound', 'cut_opt', 'cut_len', 'far_opt', 'far_len', 'args')
+COLS = ('tag', 'layers', 'k', 'verdict', 'opt', 'vias', 'excess', 'lb', 'whole', 'round', 'copper', 'drc', 'open',
+        'walled', 'secs', 'opt_vias', 'opt_len', 'wound', 'cut_opt', 'cut_len', 'far_opt', 'far_len', 'args')
 
 
 def main(argv=None):
@@ -287,17 +268,14 @@ def main(argv=None):
         raise SystemExit(f'synth_layers: --layers {a.layers}: two to six')
     cases = [c for c in CASES if not a.only or c[0] in a.only.split(',')]
     if a.list:
-        for tag, K, args, graded, *sets in cases:
-            print(f'{tag:20s} K={K:3d} {"graded" if graded else "routed"}  {" ".join(args)}'
-                  + ''.join(f' {k_}={v_}' for st_ in sets for k_, v_ in sorted(st_.items())))
+        for tag, K, args, graded in cases:
+            print(f'{tag:20s} K={K:3d} {"graded" if graded else "routed"}  {" ".join(args)}')
         return 0
     os.makedirs(a.outdir, exist_ok=True)
     jobs = [(c, n) for n in nls for c in cases]
     rows = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        futs = {ex.submit(one, c[0], c[1], c[2], c[3], n, os.path.abspath(a.outdir), a.timeout,
-                          c[4] if len(c) > 4 else None): (c, n)
-                for c, n in jobs}
+        futs = {ex.submit(one, *c, n, os.path.abspath(a.outdir), a.timeout): (c, n) for c, n in jobs}
         for f in concurrent.futures.as_completed(futs):
             r = f.result()
             rows.append(r)

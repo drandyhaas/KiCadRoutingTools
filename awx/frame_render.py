@@ -21,6 +21,8 @@ import math
 import os
 import sys
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, '..', 'py_router'))
@@ -37,6 +39,33 @@ def _font(size, bold=False):
     return None
 
 
+def passages(ctx, F, LAYN, S, step):
+    """what the solve reads of a plan S (None: no lane on any layer) in frame F: SimpleNamespace(REF: each lane's reference route, PMIN: two lanes' middles apart,
+    runs: [(layer, the run's two ends and its middle in frame xy, its lanes, what they need, its room, the names either side)] every `step` of every frame)"""
+    import types
+    import braid as bd
+    import pairs
+    import whole_frame as wf
+    import whole_passages as wp
+    G = bd.LANE_MIN / 5
+    Hn, rs, entry, end, tend, u_ring = wp.route_coords(F, G)
+    C, REF = wf.lane_room(ctx, F), wp.references(ctx, F, G, rs, end, bd.LANE_MIN, bd.TRACK, bd.CLEAR)
+    prs, runs = getattr(ctx, 'pairs', {}) or {}, []
+    for fk, sp, ring in wp.frames(F):
+        for s in np.arange(0.0, sp.L, step):
+            pres = wp.present(F, fk, s, entry, tend, end, Hn, u_ring)
+            for L, name in enumerate(LAYN):
+                here, at = C.column(fk, sp, s, ring)[L] if pres else (), collections.defaultdict(list)
+                for n, u in pres.items() if S and here else ():
+                    if S['layers'][n][sum(c <= u for c in S['changes'].get(n, []))] == name:
+                        o = float(sp.project_pt(wp.ref_at(REF[n], u))[1])
+                        at[min(range(len(here)), key=lambda j: max(here[j][0] - o, o - here[j][1], 0.0))].append(n)
+                for j, r in enumerate(here):
+                    need = sum(C.PMIN + (pairs.pitch(bd.TRACK) if n in prs else 0.0) for n in at[j])
+                    runs.append((name, *(sp.xy(s, o) for o in (r[0], r[1], (r[0] + r[1]) / 2)), at[j], need, r[1] - r[0] + C.PMIN, r[2:4]))
+    return types.SimpleNamespace(REF=REF, PMIN=C.PMIN, runs=runs)
+
+
 def main():
     import replay_stage
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
@@ -47,11 +76,10 @@ def main():
     ap.add_argument('--lanes', default='', help='the lanes drawn in colour, comma separated')
     ap.add_argument('--bench', default=None, help="the bench (default ROUND_DIR/fo.kicad_pcb)")
     ap.add_argument('--passages', default=None, metavar='LAYER[,LAYER..]|all',
-                    help="the PASSAGES (whole_passages.survey): each column's free runs on the layer (board names) "
-                         "drawn across the frames, by how full the plan's lanes and vias make them -- grey empty, "
-                         "green and orange filling, red over -- one picture per layer, OUT with _LAYER added. The "
-                         "lanes stand where --plan laid them (a geometry), else at their references with --solve's "
-                         "(or --plan's) layers; a via with no room is a red cross")
+                    help="the PASSAGES as the solve counts them (whole_frame.lane_room): each column's free runs on the layer "
+                         "(board names) drawn across the frames, by how full the lanes whose reference lies there make "
+                         "them -- grey empty, green and orange filling, red over -- one picture per layer, OUT with "
+                         "_LAYER added. The lanes' layers are --solve's (or --plan's, a solve)")
     ap.add_argument('--solve', default=None, help="the solve --plan's geometry was laid from (its layers and changes)")
     ap.add_argument('--cuts', default=None, metavar='FILE[,FILE..]',
                     help="the loop's cut files in round order (loop/cN.json: round N's new cuts), drawn labelled rN: "
@@ -82,12 +110,9 @@ def main():
             import route_layers
             import whole_passages as wp
             J_ = json.load(open(plan)) if plan else None
-            # (a geometry's or a polish's lanes carry their pieces; a solve's plan its layers)
-            G_ = J_ if J_ and any((v_ or {}).get('pieces') for v_ in (J_.get('lanes') or {}).values()) else None
-            S_ = json.load(open(os.path.abspath(a.solve))) if a.solve else (J_ if J_ and G_ is None else None)
+            S_ = json.load(open(os.path.abspath(a.solve))) if a.solve else J_ if J_ and 'lanes' not in J_ else None      # (a geometry's lanes carry their pieces, a solve's plan its layers)
             LAYN = route_layers.layers()
-            with contextlib.redirect_stdout(io.StringIO()):
-                SV = wp.survey(ctx, F, LAYN, S_, G_, a.step)
+            SV = passages(ctx, F, LAYN, S_, a.step)
     side = json.load(open(os.path.splitext(bench)[0] + '.plan.json'))
     with contextlib.redirect_stdout(io.StringIO()):
         pcb = parse_kicad_pcb(bench)
@@ -236,40 +261,20 @@ def main():
 
         # (the passages under the lanes would be hidden: drawn after them, thin, the lanes still read)
         if PL is not None:
-            groups = []
-            for r_ in SV.records:
-                fk_, s__, L__, run_, ls_, need_, room_, pa_, pb_, mid_, vs_ = r_
+            f18, last = _font(18, bold=True), None
+            for L__, pa_, pb_, mid_, ls_, need_, room_, by_ in SV.runs:
                 if L__ != PL:
                     continue
-                if not ls_ and not vs_:
-                    d.line([M(pa_), M(pb_)], fill=(215, 215, 215), width=1)
-                    continue
                 f_ = need_ / room_
-                c_ = (220, 30, 30) if f_ > 1 + 1e-9 else (240, 150, 30) if f_ > 0.6 else (90, 180, 90)
-                d.line([M(pa_), M(pb_)], fill=c_, width=5 if f_ > 1 + 1e-9 else 2)
-                if f_ > 1 + 1e-9:
-                    key_ = (fk_, run_[2], run_[3], tuple(ls_), tuple(vs_))
-                    if groups and groups[-1][0] == key_ and s__ - groups[-1][1] <= a.step + 1e-6:
-                        groups[-1][1] = s__
-                    else:
-                        groups.append([key_, s__, mid_, need_, room_])
-            f18 = _font(18, bold=True)
-            for key_, _s, mid_, need_, room_ in groups:
-                q_ = M(mid_)
-                txt_ = (f'{key_[1][:10]}/{key_[2][:10]} {need_ / SV.C.PMIN:.1f}>{room_ / SV.C.PMIN:.1f}: '
-                        + ' '.join(n.replace('RAM_', '') for n in key_[3])
-                        + (' v:' + ' '.join(n.replace('RAM_', '') for n in key_[4]) if key_[4] else ''))
-                d.text((q_[0] + 10, q_[1] - 10), txt_, fill=(200, 20, 20), font=f18)
-        if SV is not None:
-            for n_, _cu, vx_, vy_, why_ in SV.vias:
-                q_ = M((vx_, vy_))
-                d.line([(q_[0] - 11, q_[1] - 11), (q_[0] + 11, q_[1] + 11)], fill=(220, 0, 0), width=4)
-                d.line([(q_[0] - 11, q_[1] + 11), (q_[0] + 11, q_[1] - 11)], fill=(220, 0, 0), width=4)
-                d.text((q_[0] + 12, q_[1] + 4), n_.replace('RAM_', '') + ' no via room', fill=(220, 0, 0),
-                       font=_font(16))
+                c_ = (215, 215, 215) if not ls_ else (220, 30, 30) if f_ > 1 + 1e-9 else (240, 150, 30) if f_ > 0.6 else (90, 180, 90)
+                d.line([M(pa_), M(pb_)], fill=c_, width=5 if f_ > 1 + 1e-9 else 2 if ls_ else 1)
+                if f_ > 1 + 1e-9 and (by_, ls_) != last:        # (a passage's name once, at its first column)
+                    last, q_ = (by_, ls_), M(mid_)
+                    d.text((q_[0] + 10, q_[1] - 10), f'{by_[0][:10]}/{by_[1][:10]} {need_ / SV.PMIN:.1f}>{room_ / SV.PMIN:.1f}: '
+                           + ' '.join(n.replace('RAM_', '') for n in ls_), fill=(200, 20, 20), font=f18)
         # each round's cuts: where the loop held a lane off an island, moved a change, took a layer away
         if a.cuts:
-            f20b = _font(20, bold=True)
+            f20b, islands_ = _font(20, bold=True), wp.island_boxes(ctx, (F.src, *F.dests), LAYN, ctx.cfg.clearance)
             for ri_, fn_ in enumerate(a.cuts.split(',')):
                 cj_ = json.load(open(os.path.abspath(fn_)))
                 rc_ = RCOL[ri_ % len(RCOL)]
@@ -278,7 +283,7 @@ def main():
                 for c_ in cj_.get('cuts', []):
                     isl_[c_['island']].append(c_['lane'].replace('RAM_', ''))
                 for lab_, ls_ in isl_.items():
-                    bxs_ = [b_ for (l_, _ls), b_ in SV.C.islands.items() if l_ == lab_]
+                    bxs_ = [b_ for (l_, _ls), b_ in islands_.items() if l_ == lab_]
                     for b_ in bxs_:
                         p0_, p1_ = M((b_[0], b_[1])), M((b_[2], b_[3]))
                         d.rectangle([min(p0_[0], p1_[0]) - 3, min(p0_[1], p1_[1]) - 3, max(p0_[0], p1_[0]) + 3,
@@ -312,7 +317,7 @@ def main():
                + (f'; PASSAGES {swap(PL)}' if PL is not None else ''), fill=(0, 0, 0), font=f30)
         d.text((12, 55), 'lanes: ' + (', '.join(names) or 'none named')
                + ('   [frame mirrored back: chirality -1]' if CY is not None else '')
-               + ('   runs: grey empty, green < 60% full, orange, RED OVER (lanes and vias, each via its room on '
+               + ('   runs: grey empty, green < 60% full, orange, RED OVER'
                   'every layer)' if PL is not None else '')
                + ('   cuts: ' + ', '.join(f'r{i_ + 1} {os.path.basename(f_)}' for i_, f_ in enumerate(a.cuts.split(',')))
                   if a.cuts else ''), fill=(60, 60, 60), font=f22)

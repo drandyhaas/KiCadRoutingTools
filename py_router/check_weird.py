@@ -1078,8 +1078,8 @@ def _check_orphan_islands(net_id, name, net_segs, net_vias, net_pads,
             f"NO pad of the net", size=total))
 
 
-def _check_terminal_web(pcb_data, net_id, name, net_segs, net_pads, floor,
-                        findings):
+def _check_terminal_web(pcb_data, net_id, name, net_segs, net_vias, net_pads,
+                        floor, findings):
     """Flag degree-1 terminal endpoints whose cap overlaps a same-net pad only
     near a CORNER, joining through a copper web thinner than the min-track floor
     (issue #416). DRC-clean and connected, but a manufacturability hazard (the
@@ -1142,7 +1142,8 @@ def _check_terminal_web(pcb_data, net_id, name, net_segs, net_pads, floor,
                     nlx, nly, elx, ely, target.size_x / 2.0,
                     target.size_y / 2.0, r, e)
             if is_neck and terminal_web_neck_exact(
-                    pcb_data, net_id, s.layer, ex, ey, floor) is not False:
+                    pcb_data, net_id, s.layer, ex, ey, floor,
+                    vias=net_vias) is not False:
                 # size=None: narrow pad joints bypass the --tolerance
                 # filter, for the same reason soft joints do (see the note in
                 # _check_soft_joints). Every magnitude available here is
@@ -1236,8 +1237,8 @@ def check_weird(pcb_data: PCBData, net_patterns: Optional[List[str]] = None,
                               net_zones, copper_layers, findings)
         _check_unsupported_vias(net_id, name, net_segs, net_vias, net_pads,
                                 net_zones, copper_layers, findings)
-        _check_terminal_web(pcb_data, net_id, name, net_segs, net_pads,
-                            min_track_w, findings)
+        _check_terminal_web(pcb_data, net_id, name, net_segs, net_vias,
+                            net_pads, min_track_w, findings)
 
     if tolerance and tolerance > 0:
         findings = [f for f in findings

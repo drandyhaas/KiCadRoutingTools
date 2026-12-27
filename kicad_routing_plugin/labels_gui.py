@@ -222,6 +222,9 @@ class LabelsTab(wx.Panel):
         self.stop_btn.Enable()
         self.set_status("Beautifying labels...")
         config = self.labels_options.get_config()
+        # (no App Nap while it runs: app_nap; ended in _beautify_finished)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: labels')
         self._routing_thread = threading.Thread(
             target=self._run_beautify, args=(config,), daemon=True)
         self._routing_thread.start()
@@ -272,6 +275,8 @@ class LabelsTab(wx.Panel):
             self.set_status(f"Beautify: {label}")
 
     def _beautify_finished(self, result, error):
+        from . import app_nap
+        app_nap.release(self)
         if not self:
             return
         self._routing_thread = None

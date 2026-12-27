@@ -1,10 +1,10 @@
 """#1355: the bus step names a missing ortools on the console, in a second.
 
-Without ortools the bus step's fanout, ends model and whole solve each died in a
+Without ortools the bus step's stages each died in a
 stage log: route_bus ran minutes, printed `fanout exit 1` / `laid nothing`,
 exited 1, and never named the library on the console. The gate is
-`startup_checks.check_bus_dependencies`, called by route_bus.py and
-whole_route.py before they start, exit 2 with the pip command.
+`startup_checks.check_bus_dependencies`, called by route_bus.py before
+it starts, exit 2 with the pip command.
 
 The control arm runs the same command with ortools importable and asserts the
 gate does NOT fire (the run is stopped at an argument error right after it, so
@@ -56,23 +56,6 @@ def test_route_bus_names_ortools_and_exits_2():
         assert 'pip install' in (r.stdout + r.stderr), r.stderr[-600:]
 
 
-def test_whole_route_names_ortools_and_exits_2():
-    with tempfile.TemporaryDirectory() as tmp:
-        blocker = os.path.join(tmp, 'no_ortools.py')
-        with open(blocker, 'w', encoding='utf-8') as f:
-            f.write(BLOCKER)
-        evidence(blocker, 'the ortools blocker')
-        evidence(BOARD, 'the input board')
-        check([sys.executable, '-B', '-X', 'utf8', blocker,
-               os.path.join(ROOT_DIR, 'awx', 'whole_route.py'), '--help'],
-              accept=True, timeout=120)
-        r = check([sys.executable, '-B', '-X', 'utf8', blocker,
-                   os.path.join(ROOT_DIR, 'awx', 'whole_route.py'), BOARD,
-                   os.path.join(tmp, 'out.kicad_pcb')],
-                  refuse='ortools', code=2, timeout=120)
-        assert 'pip install' in (r.stdout + r.stderr)
-
-
 def test_gate_passes_when_ortools_is_importable():
     try:
         import ortools  # noqa: F401
@@ -86,6 +69,5 @@ def test_gate_passes_when_ortools_is_importable():
 
 if __name__ == '__main__':
     test_route_bus_names_ortools_and_exits_2()
-    test_whole_route_names_ortools_and_exits_2()
     test_gate_passes_when_ortools_is_importable()
     print('ok')

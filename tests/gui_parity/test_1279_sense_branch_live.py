@@ -117,7 +117,7 @@ def _reexec_into_kicad():
                 sys.exit(subprocess.run(argv).returncode)
             os.execv(cand, argv)
     print("SKIP: no python with pcbnew + wx found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def _board_text(group=True):
@@ -223,14 +223,14 @@ def group_drawn_or_removed_in_session(pcbnew, td):
     got = [(b.name, b.protected) for b in pd.sense_branches]
     check(got == [('sense:C1.1', True)],
           'a sense: group drawn in the session counts at the next sync', got)
-    u1 = next(p for p in pd.footprints['U1'].pads if p.pad_number == '1')
-    check(u1.sense == 'sense:C1.1', 'its sense pad is tagged', repr(u1.sense))
+    tag = lambda: next(p for p in pd.footprints['U1'].pads if p.pad_number == '1').sense  # noqa: E731
+    check(tag() == 'sense:C1.1', 'its sense pad is tagged', repr(tag()))
     group.RemoveAll()
     board.RemoveNative(group)
     _sync(pcbnew, board, pd)
-    check(not pd.sense_branches and u1.sense == '',
+    check(not pd.sense_branches and tag() == '',
           'removing the group in the session clears the branch and its pad tag',
-          f'{[(b.name, b.protected) for b in pd.sense_branches]} {u1.sense!r}')
+          f'{[(b.name, b.protected) for b in pd.sense_branches]} {tag()!r}')
 
 
 def route_tab_keeps_the_branch(pcbnew, td):

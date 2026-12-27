@@ -17,7 +17,9 @@
         "clearance": 0.1,
         "track_width": 0.2,
         "via_diameter": 0.6,
-        "via_drill": 0.3
+        "via_drill": 0.3,
+        "priority": 2147483647,
+        "tuning_profile": ""
       }
     ],
     "meta": {

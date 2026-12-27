@@ -73,7 +73,7 @@ def main():
     for sub in ('py_router', 'py_placer', 'py_tools'):
         sys.path.insert(0, os.path.join(REPO, sub))
     sys.path.insert(0, os.path.dirname(REPO))
-    # as its siblings do (test_962_paste_parity, test_footprint_position_sync):
+    # as its siblings do (test_962_paste_parity):
     # the cap pass's apply loop imports `gui_utils` top-level
     sys.path.insert(0, os.path.join(REPO, 'kicad_routing_plugin'))
     from kicad_parser import parse_kicad_pcb

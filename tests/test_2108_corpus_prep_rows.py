@@ -24,7 +24,12 @@ Repository files only (no KiCad, no network):
      a pre-existing manifest entry has no `short_name`; the control with the
      name present regenerates a MAP holding both rows;
   E. `build_corpus.py` says "no prep row" for a chain whose board no row
-     names, and "no source board" for one whose source is not on disk.
+     names, and "no source board" for one whose source is not on disk;
+  F. every row of `corpus_rules.json` is a board of its set, its address that
+     of the board's own source with the other ending, none twice, and says
+     which rules the file holds;
+  G. `--rules` puts such a file beside a board that has none and leaves one
+     that is there; what an address does not have is said, not written.
 
 Run with:  python3 tests/test_2108_corpus_prep_rows.py
 """
@@ -190,11 +195,50 @@ def test_build_corpus_names_the_stage():
             FAILS.append(f"E: a fetched source prep left out reads {why!r}")
 
 
+def test_rules_files_are_the_sources_own():
+    rows = json.loads(Path(evidence(str(build_corpus.RULES), "list of rules files")).read_text())
+    names = [(r["set"], r["board"]) for r in rows]
+    if len(rows) < 39 or len(set(names)) != len(names):
+        FAILS.append(f"F: {len(rows)} rows, {len(set(names))} boards")
+    for r in rows:
+        kind, prep, _src = _recipe(r["set"])
+        man = json.loads((STRESS / f"manifest_{r['set']}.json").read_text())
+        src = [e["raw_url"] for e in man if r["board"] in prep
+               and build_corpus.row_takes(kind, r["board"], prep[r["board"]], Path(e["file"]).name)]
+        if [u[:-len(".kicad_pcb")] + ".kicad_dru" for u in src] != [r["url"]] or not r["rules"]:
+            FAILS.append(f"F: {r['set']}/{r['board']}: {r['url']} with {r['rules']}, its source {src}")
+
+
+def test_rules_files_put_beside_the_boards():
+    was = build_corpus.RULES
+    with tempfile.TemporaryDirectory() as td:
+        stress = Path(td)
+        (stress / "boards_unrouted_setz").mkdir()
+        for b in ("none", "has", "gone"):
+            (stress / f"boards_unrouted_setz/{b}.kicad_pcb").write_text("(kicad_pcb)\n")
+        (stress / "boards_unrouted_setz/has.kicad_dru").write_text("mine\n")
+        (stress / "up.kicad_dru").write_text("(version 1)\n")
+        up = (stress / "up.kicad_dru").as_uri()
+        build_corpus.RULES = stress / "rules.json"
+        build_corpus.RULES.write_text(json.dumps([
+            {"set": s, "board": b, "url": u, "rules": {}} for s, b, u in (
+                ("setz", "none", up), ("setz", "has", up), ("setz", "gone", up + "x"), ("setz", "no_board", up), ("sety", "none", up))]))
+        try:
+            got, missed = build_corpus.fetch_rules(["setz"], stress)
+        finally:
+            build_corpus.RULES = was
+        there = {p.stem: p.read_text() for p in (stress / "boards_unrouted_setz").glob("*.kicad_dru")}
+        if got != ["setz/none"] or [b for b, _why in missed] != ["setz/has", "setz/gone"] or there != {
+                "none": "(version 1)\n", "has": "mine\n"}:
+            FAILS.append(f"G: got {got}, not {missed}, there {there}")
+
+
 def run():
     test_every_source_has_one_row()
     test_every_chain_has_a_row()
     test_one_prep_per_manifest()
-    for t in (test_assemble_refuses_nameless_entry, test_build_corpus_names_the_stage):
+    for t in (test_assemble_refuses_nameless_entry, test_build_corpus_names_the_stage,
+              test_rules_files_are_the_sources_own, test_rules_files_put_beside_the_boards):
         try:
             t()
         except AssertionError as e:

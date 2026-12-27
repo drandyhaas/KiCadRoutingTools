@@ -513,9 +513,18 @@ def _restored_piece_collides(seg: Optional[Dict], via: Optional[Dict],
         vr = via.get('size', via_size) / 2.0
         thresh = via_r + vr + _clr(None, 'stack')
         thresh_sq = thresh * thresh
+        # The two HOLES keep the board's hole-to-hole floor as well, which can
+        # ask more than the copper of two small vias (rip_up_reroute's restore
+        # asks it too).
+        h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
         for pv in plane_vias:
-            if (via['x'] - pv['x']) ** 2 + (via['y'] - pv['y']) ** 2 < thresh_sq:
+            d_sq = (via['x'] - pv['x']) ** 2 + (via['y'] - pv['y']) ** 2
+            if d_sq < thresh_sq:
                 return True
+            if h2h > 0 and via.get('drill') and pv.get('drill'):
+                holes = (via['drill'] + pv['drill']) / 2.0 + h2h - 1e-6
+                if d_sq < holes * holes:
+                    return True
         # Restored via vs plane SEGMENTS (the barrel spans all layers, so a
         # segment on any layer counts). The original #88.1 call sites only
         # restored against stitching VIAS so this was never needed; the #329

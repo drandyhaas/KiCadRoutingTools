@@ -11,7 +11,7 @@ traceback and no counts): that fails too, as does a pitch count the per-pair lin
 --hot OUT.json writes where the audit found the plan short -- every dive, pitch, static and shape finding's position,
 and the lanes it names, and every lane a snap could not lay where its search got stuck (whole_snap's conflicts, SNAP),
 {"hot": [[x, y, kind, [lanes]], ...]} -- the history the solve prices (whole_solve, HIST) and the ends the fanout is
-asked to avoid (whole_feedback)."""
+asked to avoid (ends_findings)."""
 import json
 import re
 import sys
@@ -70,7 +70,7 @@ plan = []
 for line in aud:
     m = re.match(rf'^PITCH (\S+)\s+(\S+)\s+(?:[FB]|In\d+\.Cu) min {NUM}\s+over [\d.]+ mm\s+at \({NUM},\s*{NUM}\)', line)
     if m:
-        plan.append(f'{m.group(1)}/{m.group(2)} {float(m.group(3)):.3f}')
+        plan.append(f'{m.group(1)}/{m.group(2)} {float(m.group(3)):.3f} mm apart')
 unread = int(found['PITCH']) - len(plan)
 folded = geo.get('folded', [])
 bad = geo.get('failed') or missing or unread or folded or broken

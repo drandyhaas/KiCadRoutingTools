@@ -6,7 +6,8 @@ regions from the 0.2 mm REPAIR_MIN_TRACK_WIDTH up, and its last-resort bridge
 `--escalation off` a GND plane asked at 0.5 mm shipped 0.2-0.3 mm straps.
 Now each plane net gets its own range: under `off` nothing
 narrower than that net's width (two nets asking x and y each get theirs),
-under `board` nothing below that net's rule floor, under `fab` unchanged.
+under `board` nothing below that net's rule floor, under `fab` nothing below
+a custom rule's minimum (a Board Setup minimum stays soft there).
 """
 import os
 import shutil
@@ -87,6 +88,12 @@ def test_resolver_reads_the_board_rules():
             cfg, pcb, board, [gnd, other], None, None, 0.2, 2.0)
         assert resolve(gnd, ['B.Cu']) == (0.5, 2.0, 0.5)
         fab_tiers.set_escalation_policy('board', {'track_width': 0.15})
+        resolve = _plane_join_width_resolver(
+            cfg, pcb, board, [gnd, other], None, None, 0.2, 2.0)
+        assert resolve(gnd, ['B.Cu']) == (0.3, 2.0, 0.3)
+        assert resolve(other, ['B.Cu']) == (0.2, 2.0, 0.25)
+        # fab: the custom rule's min holds; the Board Setup floor does not
+        fab_tiers.set_escalation_policy('fab', {'track_width': 0.15})
         resolve = _plane_join_width_resolver(
             cfg, pcb, board, [gnd, other], None, None, 0.2, 2.0)
         assert resolve(gnd, ['B.Cu']) == (0.3, 2.0, 0.3)

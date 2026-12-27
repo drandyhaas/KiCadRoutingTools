@@ -115,7 +115,7 @@ def _reexec_into_kicad():
                     sys.exit(subprocess.run(argv).returncode)
                 os.execv(cand, argv)
     print("SKIP: no python with pcbnew found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 #: path -> the violation RECORDS the chain introduced at that stage, so a
@@ -355,7 +355,7 @@ def main():
     start_board = START_BOARD
     if not os.path.exists(start_board):
         print(f"SKIP: checked-in board not found at {start_board}")
-        return 0
+        return 77
     if not _self_test():
         return 1
 

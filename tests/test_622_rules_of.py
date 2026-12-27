@@ -200,7 +200,6 @@ truthy('a supplied geometry says so', 'router config' in wide.source,
 # --------------------------------------- 3a. install is inert on DEFAULT
 import topo_strings as ts      # noqa: E402
 import braid as br             # noqa: E402
-import select_moves as sm      # noqa: E402
 import source_realize as sr    # noqa: E402
 
 TARGETS = [
@@ -312,8 +311,8 @@ for fn in sorted(os.listdir(AWX)):
 truthy('the AST scan actually scanned something', scanned > 10,
        f'only {scanned} file(s) parsed')
 
-# every stage's entry point installs (the threading is the deliverable)
-for fn in ('fanout_from_plan.py', 'make_bench.py',):
+# the group's step and the stage that hands a bus its ends install (the threading is the deliverable)
+for fn in ('group_ends.py', 'bus_ends.py'):
     body = open(os.path.join(AWX, fn), encoding='utf-8').read()
     truthy(f'{fn} installs the chain constants',
            'install_defaults()' in body,

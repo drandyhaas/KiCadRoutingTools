@@ -5,7 +5,7 @@ The router's time matching computed delay from the stackup dielectric alone,
 while KiCad 10's DRC times a net with the per-layer delay of the tuning
 profile its net class names. On the fixture (tests/fixtures/1846: nets `P`
 20 mm and `Q` 21 mm on F.Cu, class `TIMED` with profile `PROF6` at 6.0 ps/mm,
-a stackup that gives 5.53 ps/mm) the router tuned to 110.63 / 116.16 ps where
+a stackup read at 5.53 ps/mm then, 5.83 now) the router tuned to 110.63 / 116.16 ps where
 KiCad reads 120.00 / 126.00.
 
 Checks:
@@ -125,9 +125,9 @@ def delays(td):
        f"P {got['P']:.2f} ps, Q {got['Q']:.2f} ps (KiCad: 120.00, 126.00)")
     nid = copper(pcb, 'P')[0]
     ok(impedance.get_layer_ps_per_mm(pcb, 'F.Cu', nid) == 6.0
-       and near(impedance.get_layer_ps_per_mm(pcb, 'F.Cu'), 5.532, 0.001)
+       and near(impedance.get_layer_ps_per_mm(pcb, 'F.Cu', width=0.1), 5.834, 0.001)
        and impedance.get_layer_ps_per_mm(pcb, 'B.Cu', nid) == 0.0,
-       "F.Cu is 6.0 ps/mm for the net, 5.532 from the stackup alone, and B.Cu "
+       "F.Cu is 6.0 ps/mm for the net, 5.834 from the stackup alone, and B.Cu "
        "(no entry in the profile) 0 for the net")
 
     pcb = load(stage(td, 'v', vias=True, edit=_bcu))
@@ -138,8 +138,8 @@ def delays(td):
     pcb = load(stage(td, 'n', edit=_no_profile))
     nid, segs, vias = copper(pcb, 'P')
     p = impedance.calculate_route_propagation_time_ps(segs, vias, pcb)
-    ok(near(p, 110.63) and near(impedance.get_layer_ps_per_mm(pcb, 'F.Cu', nid), 5.532, 0.001),
-       f"a net with no profile is timed from the stackup, as before: {p:.2f} ps")
+    ok(near(p, 116.68) and near(impedance.get_layer_ps_per_mm(pcb, 'F.Cu', nid, 0.1), 5.834, 0.001),
+       f"a net with no profile is timed from the stackup: {p:.2f} ps")
 
 
 def routed(td):

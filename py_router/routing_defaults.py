@@ -23,13 +23,6 @@ VIA_DRILL = 0.3  # mm
 FAB_TIER = 'auto'        # 'standard' | 'advanced' | 'auto'
 ESCALATION = 'fab'       # 'off' | 'board' | 'fab'
 
-# The bus step (awx/route_bus.py): its --rounds and --feedback-rounds, read by
-# its argparse, by autoroute's bus step (which passes them), and by the GUI's
-# Bus tab, which runs the step as a child process and passes a flag only where
-# its control differs from these. The plan skill's bus step leaves both unset.
-BUS_ROUNDS = 2
-BUS_FEEDBACK_ROUNDS = 0
-
 # Whether the full-route ways run the bus step, EXPERIMENTAL, on every board
 # where it finds a bus: autoroute's step 2a (its --bus-step / --no-bus-step
 # default, and the Autorouter tab's box), and the plan checker's R21, which then
@@ -92,6 +85,11 @@ TRACK_PROXIMITY_DISTANCE = 2.0  # mm
 # band is not priced.
 KEEP_AWAY_COST = 0.5
 KEEP_AWAY_FREE = 1.5  # mm
+# A track that leaves its pad across another part's pad lying on it
+# (PCBData.overlaid_pads): a mm there counts as this many more. Crossing the
+# foreign pad must cost more than going round it, half its outline, does: a
+# Kelvin line leaves the shunt it is tied to at its near edge, not its far one.
+OVERLAID_PAD_COST = 5.0
 BGA_PROXIMITY_RADIUS = 7.0  # mm
 BGA_PROXIMITY_COST = 0.2
 
@@ -216,13 +214,17 @@ DIRECTION_PREFERENCE_COST = 250  # Cost penalty per off-axis move (0 = disabled)
 # functionally inert. 250 (~25% of a move) keeps a real lane nudge without the
 # cost-5000 wall that made short diagonal diode/matrix hops unroutable.
 
-# Bus routing - auto-detection and parallel routing of grouped nets
-BUS_DETECTION_RADIUS = 5.0  # mm - max endpoint distance to form bus
-BUS_MIN_NETS = 2  # Minimum nets to form a bus
-# A net's LANE -- a bus's corridor, a plan's way for the net -- and the price of leaving it (lane_price)
-LANE_COST = 5.0  # a step off the lane costs 1 + this many steps on it
-LANE_FREE = 0.2  # mm - within this of the lane, on its layer, a cell is free (a bus: half the bus's width, where wider)
-LANE_RAMP = 1.0  # mm - the price rises over this to the full one
+# What a step on an inner layer that is a plane costs a track, where a run that may cross it names no price
+# (routing_config.default_layer_costs; autoroute's own passes): a ground's, which carries only what cannot go elsewhere,
+# and a layer of supplies alone. Over 30 four-layer boards the signals' vias fell 10 % with the supplies' layer at 1, 8 % at 2 and
+# at 2.5 and 7 % at 3, and the typical board had 6, 2.8, 1.6 and 1.5 % of its track on inner layers; the designers' typical
+# board has 2 %
+GROUND_LAYER_COST = 3.0
+SUPPLY_LAYER_COST = 2.5
+PLANE_SHARE = 0.5             # an inner layer whose pours cover this much of the board is a plane
+
+# A pair leg's LANE, its partner's way beside it, and the price of leaving it (lane_price)
+PARTNER_LANE_COST = 15.0  # a step off the lane costs 1 + this many steps on it
 
 # Guide corridor - route selected nets through a user-drawn polyline (issue #7)
 GUIDE_CORRIDOR_ENABLED = False
@@ -307,6 +309,8 @@ PLANE_MAX_SEARCH_RADIUS = 10.0  # mm - max radius to search for via position
 # #487: an SMD plane-net pad at least this wide in BOTH axes is a thermal/
 # exposed pad and gets a via ARRAY instead of one shared via. ON by default
 # (Andy 2026-07-29); --no-thermal-vias / the planes-tab checkbox disable it.
+# #1975: route_planes.py --thermal-pad-min / the planes-tab control set the
+# size; an exposed pad below it is named in the step's output.
 THERMAL_PAD_MIN_MM = 2.0
 THERMAL_VIAS = True
 PLANE_PAD_STRAP_RADIUS = 1.5  # mm - max distance to strap a plane pad to an
@@ -389,7 +393,8 @@ PARAM_RANGES = {
     # 4 digits: fab-floor widths/drills carry a 4th decimal (e.g. a 6-layer
     # min track 0.0762mm). At digits=3 the SpinCtrlDouble rounded 0.0762 -> 0.076,
     # so the GUI routed BELOW the floor and every such track tripped a
-    # track-width DRC the CLI (full precision) does not (#362).
+    # track-width DRC the CLI (full precision) does not (#362). So for every size
+    # of copper (tests/test_box_decimals.py): a pair's gap of 0.127 was routed at 0.13.
     'track_width': {'min': 0.05, 'max': 25.0, 'inc': 0.05, 'digits': 4},
     'clearance': {'min': 0.05, 'max': 5.0, 'inc': 0.05, 'digits': 4},
     'via_size': {'min': 0.2, 'max': 2.0, 'inc': 0.05, 'digits': 4},
@@ -436,10 +441,10 @@ PARAM_RANGES = {
     'stitch_max_freq': {'min': 0.0, 'max': 20000.0, 'inc': 50.0, 'digits': 0},
     # Fanout parameters
     'exit_margin': {'min': 0.1, 'max': 5.0, 'inc': 0.1, 'digits': 1},
-    'diff_pair_gap': {'min': 0.05, 'max': 5.0, 'inc': 0.01, 'digits': 2},
+    'diff_pair_gap': {'min': 0.05, 'max': 5.0, 'inc': 0.01, 'digits': 4},
     'qfn_extension': {'min': 0.05, 'max': 10.0, 'inc': 0.05, 'digits': 2},
     # Differential pair routing parameters
-    'diff_pair_width': {'min': 0.05, 'max': 5.0, 'inc': 0.05, 'digits': 2},
+    'diff_pair_width': {'min': 0.05, 'max': 5.0, 'inc': 0.05, 'digits': 4},
     'diff_pair_min_turning_radius': {'min': 0.05, 'max': 2.0, 'inc': 0.05, 'digits': 2},
     'diff_pair_max_setback_angle': {'min': 10.0, 'max': 90.0, 'inc': 5.0, 'digits': 0},
     'diff_pair_max_turn_angle': {'min': 45.0, 'max': 360.0, 'inc': 15.0, 'digits': 0},
@@ -454,6 +459,8 @@ PARAM_RANGES = {
     # CLI is handed (a fab-floor width like 0.0762), not a rounding of it.
     'plane_min_thickness': {'min': 0.01, 'max': 2.0, 'inc': 0.05, 'digits': 4},
     'voronoi_seed_interval': {'min': 0.05, 'max': 50.0, 'inc': 0.5, 'digits': 3},
+    # route_planes.py --thermal-pad-min (#1975); digits 3 for the same reason.
+    'thermal_pad_min': {'min': 0.1, 'max': 20.0, 'inc': 0.1, 'digits': 3},
     'plane_edge_clearance': {'min': 0.0, 'max': 5.0, 'inc': 0.1, 'digits': 1},
     'plane_max_search_radius': {'min': 1.0, 'max': 50.0, 'inc': 1.0, 'digits': 1},
     'plane_max_via_reuse_radius': {'min': 0.0, 'max': 10.0, 'inc': 0.5, 'digits': 1},
@@ -463,7 +470,4 @@ PARAM_RANGES = {
     'repair_max_track_width': {'min': 0.1, 'max': 10.0, 'inc': 0.1, 'digits': 3},
     'repair_min_track_width': {'min': 0.05, 'max': 5.0, 'inc': 0.05, 'digits': 2},
     'repair_analysis_grid_step': {'min': 0.1, 'max': 2.0, 'inc': 0.1, 'digits': 1},
-    # Bus routing parameters
-    'bus_detection_radius': {'min': 0.5, 'max': 100.0, 'inc': 0.5, 'digits': 1},
-    'bus_min_nets': {'min': 2, 'max': 20},
 }

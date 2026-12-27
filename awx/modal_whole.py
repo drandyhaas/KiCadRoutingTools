@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
-"""Modal app: the WHOLE ROUTE's K ladder (whole_route.py), one container per rung.
-
-    modal run awx/modal_whole.py::main --ks 15,28,35,41,51 --out DIR   (::main: the app has two entrypoints)
-    modal run awx/modal_whole.py::main --ks 18,26,32,38,42,44 --out DIR --env "BASE=tmp/zynq/zynqF.kicad_pcb;DEST=U2" \
-        --ins tmp/zynq/zynqF.kicad_pcb,tmp/zynq/zynqF.kicad_pro,tmp/zynq/zynqF.ladder.txt   (the zynq article)
-
-Each rung runs whole_route.py (the fanout on the whole route's ends, the solve, the loop, the route, the checks) in
-its own container and sends back its log and its routed board, written to DIR/kK.log and DIR/kK_seq.kicad_pcb, so a
-cloud ladder can be held against the laptop's copper for copper. The stack is the LAPTOP's: its Python (3.14) and
-the same pinned numpy / scipy / shapely / ortools (a python or numpy change moves routed copper). The
-working tree is shipped as it stands, uncommitted edits and all.
+"""Modal app: the bus step in the cloud. The stack is the LAPTOP's: its Python (3.14) and the same pinned numpy / scipy /
+shapely / ortools (a python or numpy change moves routed copper). The working tree is shipped as it stands, uncommitted
+edits and all.
 
     MODAL_WHOLE_KICAD=1 modal run awx/modal_whole.py::stage --cmd 'zsh CHAIN.sh ...' --ins ... --outs ...
 
 runs a whole routing chain (the route step's KiCad legs and grades want pcbnew and kicad-cli) in an image built on
 KiCad's own, with the same pins on KiCad's system python.
 
-    modal run awx/modal_whole.py::boards --seeds 2,3,4 --out DIR [--cases zynq,sdi] [--rounds R] [--sets "K=V;K=V"]
+    modal run awx/modal_whole.py::boards --seeds 2,3,4 --out DIR [--cases zynq,sdi] [--sets "K=V;K=V"]
 
 runs the BUS BOARDS check (tests/stress/bus_boards.py), one container per board and SEED: the bus step's one seed
 (BUS_SEED, cp_seed -- every solve of a round searches under it, so another seed is another draw of the same board).
@@ -95,91 +87,11 @@ image = (
     )
 )
 
-app = modal.App("bus622-whole-ladder", image=image)
-
-
-@app.function(cpu=(0.125, 4), memory=(256, 8192), timeout=21600, max_containers=20)
-def run_rung(K: int, rounds: int = 3, env: dict | None = None, tgz: bytes = b"", cap: int = 10800) -> dict:
-    """One rung of the whole route, graded; its log and its routed board back. `env`: settings for the run (a bench
-    of its own: BASE, DEST); `tgz`: files under awx/ the image leaves out (its tmp/: a bench built on the laptop);
-    `cap`: seconds before the run and every stage under it are stopped -- its log and its best board still come back
-    (the function's own timeout, past it, would return nothing)"""
-    wd = f"{REPO}/awx"
-    out = f"/tmp/whole_k{K}"
-    if tgz:
-        with tarfile.open(fileobj=io.BytesIO(tgz), mode="r:gz") as t:
-            t.extractall(wd, filter="data")
-    t0 = time.time()
-    p = subprocess.Popen(["python3", "whole_route.py", str(K), out, str(rounds)], cwd=wd,
-                         env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, errors="replace", start_new_session=True)
-    try:
-        log, _ = p.communicate(timeout=cap)
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)        # the driver and every stage it started: one session
-        log, _ = p.communicate()
-        log += f"\n(stopped at the {cap} s cap)\n"
-    board = ""
-    # the run's result: its best round's board (whole_route: OUTDIR/best.kicad_pcb), else the last round's
-    for f in [Path(out) / "best.kicad_pcb"] + [Path(out) / f"r{r}" / "seq.kicad_pcb" for r in range(rounds, 0, -1)]:
-        if f.exists():
-            board = f.read_text(errors="replace")
-            break
-    # every stage's output beside the board (the fanout's intermediate source boards aside), to find where two machines part
-    tb = io.BytesIO()
-    with tarfile.open(fileobj=tb, mode="w:gz") as t:
-        t.add(out, arcname=f"k{K}", filter=lambda ti: None if "_srcres" in ti.name else ti)
-    cpu = subprocess.run(["sh", "-c", "grep -m1 'model name' /proc/cpuinfo"], capture_output=True, text=True).stdout
-    return {"K": K, "rc": p.returncode, "secs": round(time.time() - t0), "log": log,
-            "board": board, "cpu": cpu.strip(), "tgz": tb.getvalue()}
-
-
-@app.function(cpu=(0.125, 4), memory=(256, 8192), timeout=7200, max_containers=50)
-def run_synth(tag: str) -> dict:
-    """one synth_handoff.py case in its own container (synth_handoff.py --modal): its graded row and its files"""
-    import csv
-    out = "/tmp/synth"
-    t0 = time.time()
-    p = subprocess.run(["python3", "synth_handoff.py", "--only", tag, "--jobs", "1", "--outdir", out],
-                       cwd=f"{REPO}/awx", capture_output=True, text=True, errors="replace")
-    tsv = Path(out) / "handoff.tsv"
-    rows = list(csv.DictReader(tsv.open(), delimiter="\t")) if tsv.exists() else []
-    tb = io.BytesIO()
-    with tarfile.open(fileobj=tb, mode="w:gz") as t:
-        if (Path(out) / tag).is_dir():
-            t.add(str(Path(out) / tag), arcname=tag)
-    return {"tag": tag, "rc": p.returncode, "secs": round(time.time() - t0), "log": p.stdout + p.stderr,
-            "row": rows[0] if rows else None, "tgz": tb.getvalue()}
-
-
-@app.local_entrypoint()
-def main(ks: str = "15,28,35,41,51", out: str = "modal_whole_out", rounds: int = 3, env: str = "", ins: str = "",
-         cap: int = 10800):
-    """`env` K=V;K=V for every rung (the zynq article: BASE=tmp/zynq/zynqF.kicad_pcb;DEST=U2); `ins` files under awx/,
-    comma separated, shipped to every rung at the same relative paths (the zynq bench: its board, project and ladder);
-    `cap` seconds a rung may run (3 h: the cloud's cores are slower than a laptop's)"""
-    d = Path(out)
-    d.mkdir(parents=True, exist_ok=True)
-    Ks = [int(k) for k in ks.split(",") if k]
-    E = dict(kv.split("=", 1) for kv in env.split(";") if kv)
-    tb = io.BytesIO()
-    if ins:
-        with tarfile.open(fileobj=tb, mode="w:gz") as t:
-            for f in [x for x in ins.split(",") if x]:
-                t.add(str(_src / "awx" / f), arcname=f)
-    for res in run_rung.map(Ks, kwargs={"rounds": rounds, "env": E, "tgz": tb.getvalue(), "cap": cap}):
-        K = res["K"]
-        (d / f"k{K}.log").write_text(res["log"])
-        if res["board"]:
-            (d / f"k{K}_seq.kicad_pcb").write_text(res["board"])
-        if res.get("tgz"):
-            (d / f"k{K}_run.tgz").write_bytes(res["tgz"])
-        grade = next((ln for ln in reversed(res["log"].splitlines()) if ln.startswith("WHOLE ")), "(no grade)")
-        print(f"K{K}: rc {res['rc']}, {res['secs']} s on {res['cpu'][:60]} -- {grade}", flush=True)
+app = modal.App("bus622-bus-step", image=image)
 
 
 @app.function(cpu=(2, 8), memory=(256, 16384), timeout=86400, max_containers=40)
-def run_board(case: str, seed: int = 1, rounds: int = 1, sets: list | None = None, cap: int = 79200) -> dict:
+def run_board(case: str, seed: int = 1, sets: list | None = None, cap: int = 79200) -> dict:
     """One board of the BUS BOARDS check (tests/stress/bus_boards.py --cases CASE) under the bus step's seed (BUS_SEED),
     in its own container: its report row, its log, the route's own log and the board it hands on (a board not clean:
     its whole run directory, every stage's files). `sets`: K=V settings
@@ -191,7 +103,7 @@ def run_board(case: str, seed: int = 1, rounds: int = 1, sets: list | None = Non
     out = "/tmp/bb"
     cmd = [ROUTE_PY if os.path.exists(ROUTE_PY) else "python3", "-u", f"{REPO}/tests/stress/bus_boards.py",
            "--cases", case, "--out", out, "-j", "1",
-           "--rounds", str(rounds), "--timeout", str(cap), "--set", f"BUS_SEED={seed}"]
+           "--timeout", str(cap), "--set", f"BUS_SEED={seed}"]
     for kv in sets or []:
         cmd += ["--set", kv]
     t0 = time.time()
@@ -221,8 +133,8 @@ def run_board(case: str, seed: int = 1, rounds: int = 1, sets: list | None = Non
 
 
 @app.local_entrypoint()
-def boards(seeds: str = "1", cases: str = "", out: str = "modal_boards_out", rounds: int = 1, sets: str = ""):
-    """modal run awx/modal_whole.py::boards --seeds 2,3,4 --out DIR [--cases a,b] [--rounds R] [--sets "K=V;K=V"]: the
+def boards(seeds: str = "1", cases: str = "", out: str = "modal_boards_out", sets: str = ""):
+    """modal run awx/modal_whole.py::boards --seeds 2,3,4 --out DIR [--cases a,b] [--sets "K=V;K=V"]: the
     BUS BOARDS check, one container per board and seed -- every board (or `cases`) under each of `seeds`; each run's
     files under DIR/seedS, DIR/report.json ({case/seed: its row}) written as the runs come back, and the table"""
     import json
@@ -234,7 +146,7 @@ def boards(seeds: str = "1", cases: str = "", out: str = "modal_boards_out", rou
     d.mkdir(parents=True, exist_ok=True)
     print(f"{len(cs) * len(ss)} run(s): {', '.join(cs)} under seed(s) {', '.join(map(str, ss))} -> {d}", flush=True)
     rows = {}
-    for res in run_board.starmap([(c, s_, rounds, kv) for s_ in ss for c in cs], order_outputs=False,
+    for res in run_board.starmap([(c, s_, kv) for s_ in ss for c in cs], order_outputs=False,
                                  return_exceptions=True):
         if isinstance(res, BaseException):
             print(f"a run failed in its container: {res!r}", flush=True)

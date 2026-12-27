@@ -91,21 +91,22 @@ def checker_cases(td):
     evidence(BOARD, 'fixture board')
     r = check([sys.executable, '-X', 'utf8', CHECKER, write(os.path.join(td, 'chain.txt'), CHAIN),
                '--board', BOARD, '--bus-step'], accept=True)
-    ok('the compliant chain is OK', 'OK: 20 rule(s) checked, 1 skipped' in r.stdout, r.stdout[-600:])
+    ok('the compliant chain is OK', 'OK: 21 rule(s) checked, 2 skipped' in r.stdout, r.stdout[-600:])
     ok('...read as a judging chain, both steps board-mutating',
        'a judging chain' in r.stdout and '2 command(s), 2 of them board-mutating' in r.stdout,
        r.stdout[:400])
-    ok('...R01 (the cd) not asked of it, and said so',
-       rules(r.stdout, 'SKIP') == {'R01'} and 'not asked of a judging chain' in r.stdout,
+    ok('...R01 (the cd) and R23 (the finishing command) not asked of it, and said so',
+       rules(r.stdout, 'SKIP') == {'R01', 'R23'} and r.stdout.count('not asked of a judging chain') == 2,
        r.stdout[:600])
     plan = ('#!/bin/bash\nset -e\ncd /repo\n' + VERIFY
             + POUR.replace('{in}', 's0.kicad_pcb').replace('{out}', '1.kicad_pcb')
             + ROUTE.replace('{in}', '1.kicad_pcb').replace('{out}', '2.kicad_pcb')
-            .replace('{dir}', '.'))
+            .replace('{dir}', '.')
+            + 'python3 -X utf8 py_router/autoroute.py 2.kicad_pcb final.kicad_pcb --finish --given s0.kicad_pcb\n')
     r = check([sys.executable, '-X', 'utf8', CHECKER, write(os.path.join(td, 'plan.sh'), plan),
                '--board', BOARD, '--bus-step'], accept=True)
-    ok('control: the same commands as a plan are OK, all 21 rules run',
-       'OK: 21 rule(s) checked, 0 skipped' in r.stdout and 'judging chain' not in r.stdout,
+    ok('control: the same commands as a plan that ends finished are OK, all 23 rules run',
+       'OK: 23 rule(s) checked, 0 skipped' in r.stdout and 'judging chain' not in r.stdout,
        r.stdout[-600:])
 
     print('2. R04 reports what the chain does')

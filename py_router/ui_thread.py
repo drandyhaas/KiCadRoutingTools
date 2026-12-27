@@ -102,20 +102,6 @@ def _wx():
         return None
 
 
-def save_board_on_ui_thread(path, board, timeout_s=SAVE_BOARD_UI_TIMEOUT_S,
-                            label="") -> bool:
-    """``pcbnew.SaveBoard(path, board, aSkipSettings=True)`` on the wx MAIN
-    thread. True on success, False if it could not be run.
-
-    The bool alone. A caller that must tell a timeout (retryable, a fact about
-    this machine right now) from a save exception (a fact about this board)
-    wants :func:`save_board_on_ui_thread_ex`, which returns the reason beside
-    the bool (#828). This wrapper exists so the ``if not save_board_...``
-    sites keep their contract: ``False`` is exactly ``False``, never a tuple.
-    """
-    return save_board_on_ui_thread_ex(path, board, timeout_s, label)[0]
-
-
 def save_board_on_ui_thread_ex(path, board, timeout_s=SAVE_BOARD_UI_TIMEOUT_S,
                                label="") -> Tuple[bool, SaveStatus]:
     """``pcbnew.SaveBoard(path, board, aSkipSettings=True)`` on the wx MAIN
@@ -185,3 +171,33 @@ def save_board_on_ui_thread_ex(path, board, timeout_s=SAVE_BOARD_UI_TIMEOUT_S,
     # try/except makes impossible; kept as a guard rather than assumed.
     return ok, SaveStatus('ok' if ok else 'save_failed',
                           '' if ok else 'the save ran and reported nothing')
+
+
+def copy_live_board(board, label=""):
+    """(path, SaveStatus): the live board saved to a temporary file for KiCad's
+    own tools to read, with the rules it is held to beside it: its project as
+    the session has it and its custom rules (`stage_live_project_rules`). The
+    path is None when the board could not be saved. The caller drops the file
+    with `drop_board_copy`."""
+    import os
+    import tempfile
+    from kicad_parser import stage_live_project_rules
+    fd, path = tempfile.mkstemp(suffix='.kicad_pcb')
+    os.close(fd)
+    ok, status = save_board_on_ui_thread_ex(path, board, label=label)
+    if not ok:
+        drop_board_copy(path)
+        return None, status
+    stage_live_project_rules(path, board)
+    return path, status
+
+
+def drop_board_copy(path) -> None:
+    """Remove a temporary board file and every sibling written beside it."""
+    import os
+    from copy_board import SIBLING_EXTS
+    for p in (path, *(os.path.splitext(path)[0] + ext for ext in SIBLING_EXTS)):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass

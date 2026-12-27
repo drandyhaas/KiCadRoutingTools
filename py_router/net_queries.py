@@ -12,8 +12,9 @@ import difflib
 import functools
 import fnmatch
 import re
+from collections import defaultdict
 from dataclasses import dataclass
-from typing import List, Optional, Tuple, Dict, Set, Union
+from typing import Iterable, List, Optional, Sequence, Tuple, Dict, Set, Union
 
 
 def split_net_patterns(patterns: List[str],
@@ -320,7 +321,7 @@ def literal_net_patterns(patterns: Optional[List[str]],
             out.append(lit(p))
     return out
 
-from kicad_parser import PCBData, Segment, Via, Pad
+from kicad_parser import PCBData, Segment, Via, Pad, length_stackup
 from routing_config import GridRouteConfig, GridCoord, DiffPairNet
 from chip_boundary import (
     build_chip_list, identify_chip_for_point, compute_far_side,
@@ -586,17 +587,16 @@ def length_measure_note() -> str:
 #     inscribed sides) and measured to the anchor (OptimiseTraceInPad).
 #  5. The via is charged BOARD_STACKUP::GetLayerDistance(first, last): the
 #     stackup between them, from 10.0.2 with half of each INNER copper layer
-#     that ends the span.
+#     that ends the span. A board with no (stackup) block has KiCad's default
+#     one, made from its thickness (`kicad_parser.length_stackup`).
 #     Every release: a board whose Board Setup does not "use stackup height
 #     for length calculations" (`rules.use_height_for_length_calcs` off)
 #     charges no via anything (#1731, `via_height_in_length`).
 #
 # Items are taken in board-file order; KiCad takes them in memory order, which
 # matters only where a joint could merge either way. Not modelled: true arc
-# length (an arc is measured on the parser's chords, within a few um), oval,
-# custom and tilted pad outlines (the exact outline is used), and a board
-# with no (stackup) block --
-# KiCad builds a default stack from the board thickness; here the barrel is 0.
+# length (an arc is measured on the parser's chords, within a few um), and
+# oval, custom and tilted pad outlines (the exact outline is used).
 _NM_PER_MM = 1_000_000
 
 
@@ -1018,9 +1018,10 @@ def _merge_runs(items: List[_Line], key) -> List[_Line]:
 def _stackup_height_nm(pcb_data, first: str, second: str, half_inner: bool) -> int:
     """BOARD_STACKUP::GetLayerDistance: the stackup from `first` to `second`
     inclusive -- with half of each INNER copper layer that ends the span when
-    `half_inner` (KiCad 10.0.2, 848f6dcd). 0 when the board has no stackup or
-    the layers are equal."""
-    stackup = getattr(pcb_data.board_info, 'stackup', None) or []
+    `half_inner` (KiCad 10.0.2, 848f6dcd). A board that declares no stackup
+    is measured through KiCad's default one (`length_stackup`). 0 when the
+    layers are equal or not in it."""
+    stackup = length_stackup(pcb_data.board_info)
     if not stackup or first == second:
         return 0
     idx = {}
@@ -1384,9 +1385,18 @@ def pin_pair_path_length(pcb_data: PCBData, net_id: int,
     meet: a track end inside the pad or whose round end touches it, the
     centre of a via whose copper overlaps it, or -- for two passed pads whose
     copper touches -- the other pad's centre. Changing layer in a drilled
-    pad's barrel costs nothing, as in an end pad. The two end pads stay
-    free, and so does a pad whose copper touches one of them (#1629: one
-    terminal with it, such as a module's overlapping twin of that pad). A
+    pad's barrel costs nothing, as in an end pad. The two end pads, and a
+    pad whose copper touches one of them (#1629: one terminal with it, such
+    as a module's overlapping twin of that pad), are joined free where a
+    run of track ENDS in or on them -- a track end, or a branch point where
+    three or more pieces meet -- the run measured as drawn, as KiCad
+    measures a run to its end. A node where a run only goes on (two pieces:
+    a joint or a bend) is charged its straight distance to the pad's
+    centre, and a run is cut where it crosses their outline: the hop KiCad
+    measures for a run that ends at the pad's anchor (#2224). So where a
+    run's segments are split does not change its length; a joint on an end
+    pad's edge or inside it used to be joined free, and one straight lane
+    read 10, 9 or 8 mm. A
     length the track copper alone gives is returned as it was: the other
     pads are not attached then, so a pad's centre is never a short cut for
     it.
@@ -1412,7 +1422,8 @@ def _pin_pair_walk(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
     with the pads in `passed` attached as pads a walk only passes; None when
     nothing joins the two."""
     graph = _net_track_graph(pcb_data, net_id, [pad_a, pad_b] + list(passed),
-                             tolerance, through=frozenset(id(p) for p in passed))
+                             tolerance, through=frozenset(id(p) for p in passed),
+                             charge_end_joints=True)
     if graph is None:
         return None
     adjacency, pad_nodes = graph
@@ -1439,6 +1450,63 @@ def _pin_pair_walk(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
                 heapq.heappush(heap, (nd, counter, nxt))
                 counter += 1
     return None
+
+
+def _walk_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad, tolerance: float):
+    """(the graph's adjacency, its detail, the edges and the nodes of the walk `pin_pair_path_length` measures between two pads of the
+    net, from `pad_b` back to `pad_a`); None where no copper joins them"""
+    others = [p for p in _copper_pads(pcb_data, net_id)
+              if p is not pad_a and p is not pad_b]
+    for passed in ([], others) if others else ([],):
+        detail: dict = {}
+        graph = _net_track_graph(pcb_data, net_id, [pad_a, pad_b] + passed, tolerance,
+                                 detail=detail, through=frozenset(id(p) for p in passed),
+                                 charge_end_joints=True)
+        nodes: list = []
+        walk = _pad_pair_walk(graph[0], detail['edges'], graph[1], pad_a, pad_b, nodes) if graph else None
+        if walk is not None:
+            return graph[0], detail, walk, nodes
+    return None
+
+
+def tracks_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
+                   tolerance: float = 0.02) -> List[Segment]:
+    """The tracks of the net that lie on the way `pin_pair_path_length`
+    measures between two of its pads, in file order: a track elsewhere on the
+    net -- the stub to a termination, the way on to a third part -- makes that
+    way no longer. [] where no copper joins the two."""
+    got = _walk_between(pcb_data, net_id, pad_a, pad_b, tolerance)
+    on = {id(info[1]) for info in got[2] if info and info[0] == 'track'} if got else ()
+    return [s for s in pcb_data.segments if id(s) in on]
+
+
+def way_between(pcb_data: PCBData, net_id: int, pad_a: Pad, pad_b: Pad,
+                tolerance: float = 0.02) -> Optional[list]:
+    """The way a signal takes from `pad_a` to `pad_b` of the net, piece by piece and in turn: [(the track, or None for a hop inside a
+    via's or a pad's copper, x, y where the piece begins, x, y where it ends, its layer, mm)], for a step down or up a via's barrel
+    (None, x, y, x, y, (layer it comes from, layer it goes to), mm). The mm sum to `pin_pair_path_length`. None where no copper joins
+    the two."""
+    got = _walk_between(pcb_data, net_id, pad_a, pad_b, tolerance)
+    if got is None:
+        return None
+    adjacency, detail, walk, nodes = got
+    xy, out = detail['node_xy'], []
+    for info, u, v in zip(reversed(walk), reversed(nodes), reversed(nodes[:-1])):
+        (x0, y0, la), (x1, y1, lb) = xy[u], xy[v]
+        if info and info[0] == 'track':
+            _k, s, t0, t1 = info
+            whole = math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+            at = lambda t: (s.start_x + (s.end_x - s.start_x) * t / whole,                                     # noqa: E731
+                            s.start_y + (s.end_y - s.start_y) * t / whole)
+            p, q = at(t0), at(t1)
+            if math.dist(p, (x0, y0)) + math.dist(q, (x1, y1)) > math.dist(q, (x0, y0)) + math.dist(p, (x1, y1)):
+                p, q = q, p
+            out.append((s, *p, *q, la, t1 - t0))
+        else:
+            mm = min(w for n, w in adjacency[u] if n == v)
+            if mm:
+                out.append((None, x0, y0, x1, y1, la if la == lb else (la, lb), mm))
+    return out
 
 
 def _copper_pads(pcb_data: PCBData, net_id: int) -> List[Pad]:
@@ -2003,7 +2071,7 @@ def _segment_crossings(segments) -> Dict[int, List[Tuple[float, float]]]:
 
 def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                      tolerance: float = 0.02, detail: Optional[dict] = None,
-                     through=frozenset()):
+                     through=frozenset(), charge_end_joints: bool = False):
     """(adjacency, pad_nodes) over ONE net's track copper, with `pads` attached.
 
     The weighted graph `pin_pair_path_length` walks (see its docstring for the
@@ -2024,7 +2092,12 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
     pad -- is charged its straight distance to the pad's centre, as a via's
     is; a pad a walk starts or ends on joins at no cost, and so does a
     passed pad whose copper touches one (directly or through other passed
-    pads: one terminal, #1629).
+    pads: one terminal, #1629). With `charge_end_joints` (#2224, the
+    pin-pair walk) a node where a run only goes on (two track pieces: a
+    joint or a bend) is charged its straight distance to such a pad's
+    centre, and a track is cut where it crosses its outline; a track end or
+    a branch point still joins it at no cost. Splitting a run makes only
+    such two-piece nodes, so it cannot shorten the walk.
 
     `detail`, when given, is filled with what each edge IS, for a measure
     that reads the copper a walk selected (`_selected_copper_mm`):
@@ -2176,10 +2249,12 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                                            if kind == 'via' else tolerance))
             if t is not None:
                 cuts.append(t)
-            if kind == 'pad' and id(_obj) in through:
+            if kind == 'pad' and (charge_end_joints or id(_obj) in through):
                 # #1867: a passed pad is cut where the track crosses its
                 # outline, as a via is at its edge, so a walk across it is
-                # charged from that edge straight to the centre
+                # charged from that edge straight to the centre (#2224: and
+                # with charge_end_joints an end pad, for a run that goes on
+                # to its centre)
                 cuts.extend(_pad_outline_crossings(s, ux, uy, length, _obj,
                                                    tolerance))
             if kind == 'via':
@@ -2245,6 +2320,10 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                 via_contact_layers.setdefault(id(via), set()).update(common)
 
     track_nodes = list(adjacency.keys())
+    # #2224: a node where a run only goes on -- a joint or a bend -- has two
+    # neighbours on the track copper; a track end has one, a branch more
+    track_joints = {n for n, nbrs in adjacency.items()
+                    if len({m for m, _w in nbrs}) == 2}
     pad_nodes: Dict[int, List[int]] = {}
     hubs_by_obj: Dict[int, Dict[str, int]] = {}
     _half_inner = _release_key(length_measure_release()) >= (10, 0, 2)
@@ -2264,8 +2343,10 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
                                  ('via_join', obj, node))
                         joined = True
                 elif hit(nx, ny, half_w.get(node, 0.0)):
+                    charged = (id(obj) in through
+                               or (charge_end_joints and node in track_joints))
                     add_edge(hub, node, math.hypot(nx - cx, ny - cy)
-                             if id(obj) in through else 0.0, ('pad', obj))
+                             if charged else 0.0, ('pad', obj))
                     hub_joins.setdefault(hub, []).append(node)
                     joined = True
             if joined or kind == 'pad' \
@@ -2401,6 +2482,15 @@ def _selected_copper_mm(pcb_data: PCBData, net_id: int, picked, detail,
 #: KiCad's DRC epsilon (ADVANCED_CFG m_DRCEpsilon, 0.0005 mm): a coupled
 #: segment pair's gap is out of a diff_pair_gap window only beyond it.
 KICAD_DRC_EPSILON_MM = 0.0005
+
+
+def kicad_grades_shortfall(shortfall_mm: float) -> bool:
+    """Whether KiCad's DRC reports a clearance ``shortfall_mm`` short (the
+    clearance asked minus the gap there is): it measures in whole nm, as
+    check_drc reads a shortfall (``round(req - gap, 6)``), and reports one
+    only beyond its absolute epsilon, KICAD_DRC_EPSILON_MM -- check_drc's
+    grade at ``--clearance-margin-mm`` set to it."""
+    return round(shortfall_mm, 6) > KICAD_DRC_EPSILON_MM
 
 
 class CopperIndex:
@@ -3769,6 +3859,107 @@ def matches_diff_pair_patterns(net_name: str, base_name: str, patterns: List[str
                                  base_name, base_name.rsplit('/', 1)[-1])):
             return True
     return False
+
+
+def _leg_readings(name: str) -> List[Tuple[Tuple[str, ...], str]]:
+    """Every way ``name`` reads as a pair's leg: [(its other tokens, 'P' or 'N')], for a P or an N that is a token
+    of its own, or the last letter of one after a digit (``L5P``), anywhere in the name; or a + or a - at its end."""
+    end = {'+': 'P', '-': 'N'}.get(name[-1:])
+    toks = [t for t in re.split(r'[^A-Za-z0-9]+', name) if t]
+    out = [(tuple(toks), end)] if end else []
+    for i, t in enumerate(toks):
+        u = t.upper()
+        if u in ('P', 'N'):
+            out.append((tuple(toks[:i] + toks[i + 1:]), u))
+        elif len(u) > 1 and u[-1] in 'PN' and u[-2].isdigit():
+            out.append((tuple(toks[:i] + [t[:-1]] + toks[i + 1:]), u[-1]))
+    return out
+
+
+def class_pairs(nets_of_class: Dict[str, Sequence[str]]) -> Dict[str, List[Tuple[str, str]]]:
+    """THE DIFFERENTIAL PAIRS A PROJECT DECLARES BY NET CLASS: {class: [(P net, N net)]} for each class of
+    ``nets_of_class`` {class: its nets' names} WHOSE NETS ARE ALL LEGS OF COUPLES, each with one mate in the class.
+
+    A net name that carries its P or N inside (``IO_L10_P_35``: a bank's pin, its polarity one the chip can use or
+    not) says nothing by itself: of 436 boards that have such couples outside such a class not one draws them as pairs,
+    where a class holds nothing else the designer has said so, and its width and gap are the pair's. Mates are two
+    names that differ in the polarity alone, or in one more word in one of them (``IO_L19_P_35`` and
+    ``IO_L19_N_VREF_35``). A class with one net that has no mate, or more than one, declares none."""
+    def within(a, b):
+        it = iter(b)
+        return all(t in it for t in a)
+    out = {}
+    for cls, names in nets_of_class.items():
+        names = sorted(set(names))
+        reads = {n: _leg_readings(n) for n in names}
+        if len(names) < 2 or len(names) % 2 or not all(reads.values()):
+            continue
+        exact = defaultdict(set)
+        for n in names:
+            for toks, pol in reads[n]:
+                exact[toks, pol].add(n)
+        other = {'P': 'N', 'N': 'P'}
+        mates, alone = {}, []
+        for n in names:
+            got = {(m, pol) for toks, pol in reads[n] for m in exact.get((toks, other[pol]), ()) if m != n}
+            if len(got) == 1:
+                mates[n] = next(iter(got))
+            elif got:
+                break
+            else:
+                alone.append(n)
+        else:
+            for n in alone:             # (one word more in one of the two: among those the plain reading leaves alone)
+                got = {(m, pol) for toks, pol in reads[n] for m in alone if m != n for t2, p2 in reads[m]
+                       if p2 != pol and abs(len(t2) - len(toks)) == 1 and (within(toks, t2) or within(t2, toks))}
+                if len(got) != 1:
+                    break
+                mates[n] = next(iter(got))
+        if len(mates) == len(names) and all(mates[m][0] == n for n, (m, _p) in mates.items()):
+            out[cls] = sorted((n, m) for n, (m, pol) in mates.items() if pol == 'P')
+    return out
+
+
+def board_class_pairs(pcb_path: str, net_names: Iterable[str], design_rules=None) -> List[Dict]:
+    """class_pairs of the board at ``pcb_path``, by its project's net classes: [{'p', 'n', 'class', 'width', 'gap'}],
+    the width and the gap those the class gives a pair (``diff_pair_width``, else its track width; ``diff_pair_gap``;
+    mm, None where it gives none). [] with no project or no class of pairs. The Default class declares nothing.
+
+    ...AND THE PAIRS BY THEIR NAMES (extract_diff_pair_base) in a named class that holds other nets too -- a memory byte's
+    strobe among its data --, where that class gives a pair a width and a gap of its own: neither what the Default class
+    has nor the 0.2 / 0.25 mm KiCad fills in ({..., 'named': True})"""
+    from list_nets import read_design_rules, resolve_net_class
+    try:
+        dr = design_rules if design_rules is not None else read_design_rules(pcb_path)
+    except Exception:
+        return []
+    classes = (dr or {}).get('classes') or {}
+    if not classes:
+        return []
+    by = defaultdict(list)
+    for n in net_names:
+        if n:
+            by[resolve_net_class(n, dr)].append(n)
+    by.pop('Default', None)
+    out = []
+    for cls, prs in sorted(class_pairs(by).items()):
+        c = classes.get(cls) or {}
+        num = lambda k: float(c[k]) if isinstance(c.get(k), (int, float)) and c[k] > 0 else None       # noqa: E731
+        out += [{'p': p, 'n': n, 'class': cls, 'width': num('diff_pair_width') or num('track_width'), 'gap': num('diff_pair_gap')} for p, n in prs]
+    had = {g['class'] for g in out}
+    pair_of = lambda c: (c.get('diff_pair_width'), c.get('diff_pair_gap'))       # noqa: E731
+    for cls, names in sorted(by.items()):
+        w, g = pair_of(classes.get(cls) or {})
+        if cls in had or not w or not g or (w, g) in ((0.2, 0.25), pair_of(classes.get('Default') or {})):
+            continue
+        legs = defaultdict(dict)
+        for n in names:
+            got = extract_diff_pair_base(n)
+            if got:
+                legs[got[0], got[2]][got[1]] = n
+        out += [{'p': two[True], 'n': two[False], 'class': cls, 'width': float(w), 'gap': float(g), 'named': True}
+                for _k, two in sorted(legs.items()) if len(two) == 2]
+    return out
 
 
 def find_differential_pairs(pcb_data: PCBData, patterns: List[str]) -> Dict[str, DiffPairNet]:

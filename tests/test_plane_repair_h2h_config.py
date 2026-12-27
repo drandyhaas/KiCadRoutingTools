@@ -88,7 +88,7 @@ calls = {'n': 0}
 
 
 def fake_exact(board_file, net_names=None, pcb_data=None, verbose=False,
-               project_from=None):
+               project_from=None, **_kw):
     calls['n'] += 1
     return [] if calls['n'] > 1 else [
         ('A', (5.0, 10.0, 'F.Cu', 'track'), (5.0, 12.0, 'F.Cu', 'track'))]

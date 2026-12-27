@@ -11,7 +11,9 @@ The repair must join the two GND halves through that gap. On main, under
 * off, two GND zone polygons, 3.0 mm gap: main widened the join to 0.8 mm;
   it is not stopped at the net's 0.6 mm (the first version of this fix
   widened from 0.6 to 1.2 and stopped at 0.6);
-* fab: the same joins as before (0.4 mm, 0.2 mm);
+* fab: the net's 0.6 mm through the 2.4 mm gap, though the strap was found
+  at 0.4 mm (its legs are widened wherever they clear), and 0.2 mm through
+  the one of 0.9 mm, as before;
 * off, 0.9 mm gap, GND's 0.6 mm from a .kicad_dru rule rather than
   --power-nets: the guaranteed-join gate used to cross the gap at the run's
   --track-width after the joins had refused it, and the CLI's oracle width
@@ -128,8 +130,8 @@ def _run(gap, policy, two_polygons=False, dru=None):
         gnd = next(n for n, net in pcb.nets.items() if net.name == '/GND')
         return (sorted({round(s.width, 3) for s in pcb.segments
                         if s.net_id == gnd and s.layer == 'F.Cu'
-                        and min(s.start_x, s.end_x) < FENCE_X
-                        < max(s.start_x, s.end_x)}),
+                        and min(s.start_x, s.end_x) <= FENCE_X
+                        <= max(s.start_x, s.end_x)}),
                 json.loads(line[-1][len('ORACLE_WIDTH_MAP: '):]))
 
 
@@ -149,8 +151,8 @@ def test_off_is_not_narrower_than_main_on_two_polygons():
     assert _repair(3.0, 'off', two_polygons=True) == [0.8]
 
 
-def test_fab_is_unchanged():
-    assert _repair(2.4, 'fab') == [0.4]
+def test_fab_takes_the_nets_width_where_it_clears():
+    assert _repair(2.4, 'fab') == [0.6]
     assert _repair(0.9, 'fab') == [0.2]
 
 
@@ -167,7 +169,7 @@ def test_off_holds_a_rule_width_in_the_gate_and_the_oracle_map():
 TESTS = [test_off_crosses_at_the_nets_width,
          test_off_lays_nothing_narrower_through_a_narrow_gap,
          test_off_is_not_narrower_than_main_on_two_polygons,
-         test_fab_is_unchanged,
+         test_fab_takes_the_nets_width_where_it_clears,
          test_off_holds_a_rule_width_in_the_gate_and_the_oracle_map]
 
 if __name__ == '__main__':

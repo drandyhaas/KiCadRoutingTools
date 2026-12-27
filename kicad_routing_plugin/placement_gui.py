@@ -174,9 +174,14 @@ class PlacementRunMonitor:
         self._newest = None
 
     def start(self):
+        # (no App Nap while the run lasts: app_nap; ended in stop)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: placement')
         self._timer.Start(self.TICK_MS)
 
     def stop(self):
+        from . import app_nap
+        app_nap.release(self)
         self._timer.Stop()
 
     def note_transcript(self, text):
@@ -1012,7 +1017,7 @@ class PlacementTab(wx.Panel):
         their fills (not refilled, so the board grades as the result file
         does), and the result project's design rules when "Fix DRC settings
         after routing" is ticked (#693). Every change is listed first."""
-        from .result_apply import plan_apply, run_apply
+        from .result_apply import applied_copper, plan_apply, run_apply
         try:
             plan = plan_apply(board, result_path, pcbnew,
                               fix_drc=bool(self.get_fix_drc()))
@@ -1044,9 +1049,7 @@ class PlacementTab(wx.Panel):
         c = stats.get('copper') or {}
         z = stats.get('zones') or {}
         msg = (f"Applied: {stats['moved']} footprint pose(s), {stats['locks']} "
-               f"lock change(s), {c.get('tracks_added', 0)} track(s) and "
-               f"{c.get('vias_added', 0)} via(s) added, {c.get('removed', 0)} "
-               f"removed, {z.get('added', 0)} zone(s) added and "
+               f"lock change(s), {applied_copper(c)}, {z.get('added', 0)} zone(s) added and "
                f"{z.get('removed', 0)} removed. Use Edit -> Undo in pcbnew to "
                f"revert.")
         self.set_status(msg)

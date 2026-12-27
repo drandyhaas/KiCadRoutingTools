@@ -78,7 +78,7 @@ check("the power pin's straight escape widens (0.225 mm to its neighbours' at 0.
 check("its fan, parallel to its left neighbour's 0.283 mm away, stays at --width (0.108 < 0.15)",
       w[id(row[1])][1] == TW, str(w[id(row[1])]))
 check("the signal stubs are untouched",
-      w[id(row[0])] == (TW, TW, TW) and w[id(row[2])] == (TW, TW, TW))
+      w[id(row[0])] == [TW, TW] and w[id(row[2])] == [TW, TW])
 row = [stub(2, -PITCH), stub(1, 0.0), stub(3, PITCH, fan=+1)]
 w = run(row, {1: PW}, refuse=lambda a, b, nid, width: width > TW and a == (0.0, 0.0))
 check("a leg the stub test refuses at the wide width stays at --width",
@@ -86,7 +86,7 @@ check("a leg the stub test refuses at the wide width stays at --width",
 row = [stub(2, -PITCH), stub(1, 0.0, pad_w=0.2), stub(3, PITCH, fan=+1)]
 w = run(row, {1: PW})
 check("negative control: a 0.2 mm pad under a 0.25 mm rail widens nothing",
-      w[id(row[1])] == (TW, TW, TW), str(w[id(row[1])]))
+      w[id(row[1])] == [TW, TW], str(w[id(row[1])]))
 
 # ---- 2. tigard U3 -------------------------------------------------------------
 print("2. tigard U3, +3V3 and VREG at 0.25 mm")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A route run's plan asks the keep-outs that bind some nets and not others (py_router/plan_together.py, with
-KICAD_PLAN_TOGETHER=1 KICAD_PLAN_TAPS=1).
+KICAD_PLAN_TOGETHER=1).
 
   python3 tests/test_plan_keepouts.py
 
@@ -22,8 +22,11 @@ board as the run attaches them (net_keepouts.attach), and the plan is the route 
    nothing for it.
 5. A layer closed to a net's tracks by a rule (a track ban): the net is not planned; the others are.
 6. A keep-away rule that prices ground for a net: the net is not planned; the others are.
+7. An area the board closes to every net's tracks on a pad's layer, and to no via, a supply pad inside it, its middle a
+   hair off the grid: the pad has its via in it, and the piece from the pad's middle to that via, which joins nothing,
+   is not drawn.
 
-Checks 1 (its first two lines), 2 (both lines), 3, 4, 5 and 6 (their first lines) fail on a tree whose plan does not
+Checks 1 (its first two lines), 2 (both lines), 3, 4, 5, 6 and 7 (their first lines) fail on a tree whose plan does not
 ask the keep-outs: there the copper named is laid through the region, or the net is planned. The other lines are
 controls, and hold on both.
 """
@@ -44,7 +47,7 @@ TRACK = CLEAR = 0.15
 STEP = 0.1
 FULL = [(0.5, 0.5), (19.5, 0.5), (19.5, 19.5), (0.5, 19.5)]
 FRONT = (1, 5, 5, 5)             # the layers' prices: the front cheap (a signal stays on it)
-KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_CUT', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
+KNOBS = ('KICAD_PLAN_TOGETHER', 'KICAD_PLAN_TAPS', 'KICAD_PLAN_TAPS_PADS', 'KICAD_PLAN_ONLY',
          'KICAD_PLAN_ROUNDS', 'KICAD_PLAN_MAX_PADS')
 
 
@@ -91,9 +94,9 @@ def region(name, box, nets, tracks=False, vias=False, layers=None):
             'layers': set(layers or LAYERS), 'tracks_allowed': tracks, 'vias_allowed': vias, 'nets': frozenset(nets)}
 
 
-def plan(path, signals, keepouts=(), costs=FRONT, **config):
+def plan(path, signals, keepouts=(), costs=FRONT, areas=(), **config):
     """The route step's plan of the board at `path` (plan_together.plan_run) with `keepouts` attached to the board as
-    the run attaches its own, KICAD_PLAN_TOGETHER=1 KICAD_PLAN_TAPS=1 in the environment -> (the supply pads'
+    the run attaches its own and `areas` its own rule areas, KICAD_PLAN_TOGETHER=1 in the environment -> (the supply pads'
     copper {name: result}, the signals' routes {net: result}, the plan's own lines, the parsed board)."""
     import env_knobs
     import plan_together as pt
@@ -101,13 +104,14 @@ def plan(path, signals, keepouts=(), costs=FRONT, **config):
     from net_keepouts import attach
     from routing_config import GridRouteConfig
     old = {k: os.environ.pop(k, None) for k in KNOBS}
-    os.environ.update({'KICAD_PLAN_TOGETHER': '1', 'KICAD_PLAN_TAPS': '1'})
+    os.environ.update({'KICAD_PLAN_TOGETHER': '1'})
     env_knobs.refresh()
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             pcb = parse_kicad_pcb(path)
             attach(pcb, list(keepouts))
+            pcb.board_info.keepouts = list(pcb.board_info.keepouts or ()) + list(areas)
             cfg = GridRouteConfig(layers=list(LAYERS), clearance=CLEAR, track_width=TRACK, via_size=0.5,
                                   via_drill=0.3, grid_step=STEP, layer_costs=list(costs), **config)
             ids = {n.name: i for i, n in pcb.nets.items()}
@@ -175,7 +179,7 @@ def main():
             ('S1', 4.0, 4.0, 'S', 'F.Cu', 0.4, 0.4), ('S2', 16.0, 4.0, 'S', 'F.Cu', 0.4, 0.4),
             ('T1', 3.0, 3.0, 'T', 'F.Cu', 0.4, 0.4), ('T2', 6.0, 3.0, 'T', 'F.Cu', 0.4, 0.4)]
     write_board(path, pads, [('G', 'In1.Cu', FULL)])
-    strip = (8.0, 9.4, 12.0, 13.0)
+    pads0, strip = pads, (8.0, 9.4, 12.0, 13.0)
     kos = [region('no via', strip, {'G', 'S', 'T'}, tracks=True)]
     taps, routes, lines, pcb = plan(path, ['S', 'T'], kos)
     found = inside(pcb, list(taps.values()) + list(routes.values()), kos)
@@ -224,6 +228,17 @@ def main():
     _taps, routes, lines, pcb = plan(path, ['S', 'T', 'U'], keep_away=('S:W:1.0',))
     check('6. a net a keep-away rule prices is not planned', 'S' not in routes, f'planned: {sorted(routes)}')
     check('6. ...and the other nets are', {'T', 'U'} <= set(routes), f'planned: {sorted(routes)}')
+
+    # 7. an area the board closes to every net's tracks, a supply pad inside it, its middle a hair off the grid
+    path = os.path.join(tmp, 'middle.kicad_pcb')
+    write_board(path, [('P', 10.0, 10.015, 'G', 'F.Cu', 0.8, 0.8)] + pads0[1:], [('G', 'In1.Cu', FULL)])
+    area = {k: v for k, v in region('no tracks', strip, (), vias=True, layers=['F.Cu']).items() if k != 'nets'}
+    taps, routes, lines, pcb = plan(path, ['S', 'T'], areas=[area])
+    mine = taps.get('G at P.1') or {'new_segments': [], 'new_vias': []}
+    from check_drc import copper_keepout_gate
+    why = copper_keepout_gate(pcb)(mine['new_segments'], mine['new_vias'])
+    check("7. a supply pad in an area closed to every net's tracks: none enters it", not why, why)
+    check('7. ...and the pad has its via', len(mine['new_vias']) == 1, f'{sorted(taps)}; {lines[1:2]}')
 
     print(f'\n{N[0] - len(BAD)} of {N[0]} checks hold' + (': FAIL ' + '; '.join(BAD) if BAD else ''))
     return 1 if BAD else 0

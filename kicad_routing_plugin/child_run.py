@@ -7,14 +7,19 @@ prints while it runs. The pieces both use:
 
   snapshot_board   the live board saved to WORKDIR/input.kicad_pcb, with the
                    board file's project siblings (.kicad_pro, .kicad_dru, ...)
-  signal_group     a signal to the child's whole process group (every stage
-                   of the CLI runs under it); taskkill /T on Windows
+  stop_tree        the child ended with every process it started, whatever
+                   group each is in: SIGTERM, then SIGKILL; taskkill /T on
+                   Windows
   ChildProcess     Popen in its own process group, a reader thread queueing
                    its output (kept whole in a log file), drained by the
-                   tab's wx timer; Stop is SIGTERM, then SIGKILL
+                   tab's wx timer; Stop is stop_tree
   child_env        the environment a child python starts with: KiCad's,
                    unbuffered, less the variables that point an interpreter
                    at KiCad's own library when the python is another one
+  progress_env     an environment with KICAD_PROGRESS_LINES on: the CLI
+                   prints its engine's progress as KRT_PROGRESS lines
+  ProgressTail     a running step's log file followed for its latest
+                   KRT_PROGRESS line (the Autorouter tab's steps)
 
 Nothing here imports wx: the tabs own the UI.
 """
@@ -44,6 +49,49 @@ def child_env(python, own_python):
     return env
 
 
+def progress_env(env):
+    """ENV with the KICAD_PROGRESS_LINES knob on: a CLI run under it prints its
+    engine's progress reports as KRT_PROGRESS lines (progress_stages), which a
+    tab reads (progress_stages.parse_line) for its status line and its bar."""
+    return dict(env, KICAD_PROGRESS_LINES='1')
+
+
+class ProgressTail:
+    """A running CLI's log file followed for its progress: each poll reads the
+    whole lines written since the last and keeps the latest KRT_PROGRESS
+    report. `report` is (current, total, label) or None."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.report = None
+        self._part = ''
+
+    def poll(self):
+        """Read what the run wrote since the last poll; True when its latest
+        progress report changed."""
+        try:
+            from progress_stages import parse_line
+            with open(self.path, encoding='utf-8', errors='replace') as fh:
+                fh.seek(self.offset)
+                text = fh.read()
+                self.offset = fh.tell()
+        except (OSError, ImportError):
+            return False
+        text = self._part + text
+        lines = text.split('\n')
+        self._part = lines.pop()
+        got = None
+        for ln in lines:
+            r = parse_line(ln)
+            if r is not None:
+                got = r
+        if got is None or got == self.report:
+            return False
+        self.report = got
+        return True
+
+
 def snapshot_board(workdir, board_filename, name='input.kicad_pcb'):
     """Write the open board to WORKDIR/NAME with its project siblings;
     returns the path, or raises. The live board (pcbnew.GetBoard) when there
@@ -62,7 +110,7 @@ def snapshot_board(workdir, board_filename, name='input.kicad_pcb'):
         board = None
     if board is not None:
         # aSkipSettings: a snapshot; writing a .kicad_pro beside it crashes
-        # on pre-KiCad-10 projects (see swig_gui._stage_live_board). The
+        # on pre-KiCad-10 projects (see ui_thread.save_board_on_ui_thread_ex). The
         # siblings come from the board's own files, as the AI tabs stage.
         import pcbnew
         # tool_records.save_board keeps the record on the file (#1906)
@@ -82,24 +130,69 @@ def snapshot_board(workdir, board_filename, name='input.kicad_pcb'):
     return staged
 
 
-def signal_group(proc, sig):
-    """SIG to PROC's whole process group (None on Windows: taskkill /T /F)."""
+def process_tree(pid):
+    """PID and every process it started, itself or through another, as they
+    stand now. By their parents, not by their group: a CLI may give a stage a
+    session of its own (the bus step its captures), which no signal to the
+    group reaches, and once its parent is gone nothing says whose it was."""
+    kids = {}
+    try:
+        for line in subprocess.run(['ps', '-Ao', 'pid=,ppid='], capture_output=True,
+                                   text=True).stdout.splitlines():
+            p, parent = line.split()
+            kids.setdefault(int(parent), []).append(int(p))
+    except (OSError, ValueError):
+        pass
+    tree = [pid]
+    for p in tree:
+        tree += kids.get(p, ())
+    return tree
+
+
+def stop_tree(proc, grace=3.0):
+    """PROC ended with every process it started (process_tree): SIGTERM now,
+    and SIGKILL GRACE seconds on to whatever is left -- sent by a thread of
+    its own, since a tab stops looking at its child when the child itself has
+    ended. GRACE 0: SIGKILL now. Windows: taskkill /T /F."""
     if proc is None or proc.poll() is not None:
         return
-    try:
-        if os.name == 'nt':
+    if os.name == 'nt':
+        try:
             subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)],
                            capture_output=True)
-        else:
-            os.killpg(os.getpgid(proc.pid), sig)
-    except (OSError, ProcessLookupError):
-        pass
+        except OSError:
+            pass
+        return
+    tree = process_tree(proc.pid)
+
+    def send(sig):
+        """SIG to the whole tree; whether any of it was there to get it"""
+        there = False
+        for kill, pid in [(os.kill, p) for p in tree] + [(os.killpg, proc.pid)]:
+            try:
+                kill(pid, sig)
+                there = True
+            except OSError:
+                pass
+        return there
+
+    def end_the_rest():
+        until = time.time() + grace
+        while time.time() < until:
+            if not send(0):
+                return
+            time.sleep(0.1)
+        send(signal.SIGKILL)
+    if not grace:
+        send(signal.SIGKILL)
+        return
+    send(signal.SIGTERM)
+    threading.Thread(target=end_the_rest, daemon=True).start()
 
 
 class ChildProcess:
     """One CLI run: ARGV in CWD with ENV, its stdout and stderr together,
-    line by line, kept whole in LOG_PATH. `drain()` from the UI thread;
-    `stop()` then `tick()` from its timer."""
+    line by line, kept whole in LOG_PATH. `drain()` from the UI thread."""
 
     def __init__(self, argv, cwd, env=None, log_path=None):
         self.argv = list(argv)
@@ -110,7 +203,6 @@ class ChildProcess:
         self.returncode = None
         self.stopped = False
         self._queue = queue.Queue()
-        self._kill_at = None
         self._done = False
 
     def start(self):
@@ -165,18 +257,11 @@ class ChildProcess:
         return self.proc is not None and not self._done
 
     def stop(self):
-        """SIGTERM to the group now, SIGKILL three seconds on (tick)."""
+        """End the child and all it started (stop_tree)."""
         if self.proc is None or self._done:
             return
         self.stopped = True
-        signal_group(self.proc, signal.SIGTERM if os.name != 'nt' else None)
-        self._kill_at = time.time() + 3.0
-
-    def tick(self):
-        if self._kill_at is not None and time.time() > self._kill_at:
-            self._kill_at = None
-            if os.name != 'nt':
-                signal_group(self.proc, signal.SIGKILL)
+        stop_tree(self.proc)
 
     def kill(self):
-        signal_group(self.proc, signal.SIGKILL if os.name != 'nt' else None)
+        stop_tree(self.proc, grace=0)

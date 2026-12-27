@@ -117,6 +117,9 @@ def _install(dru, areas=AREAS, routing=True):
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         install_layer_clearances(cfg, None, path, pcb, net_keepouts=routing)
+    # (the rules' regions alone: the board has a converter, whose ways a route
+    # step holds beside them; tests/test_converter_ways.py)
+    cfg.rules.net_keepouts = [k for k in cfg.rules.net_keepouts if not k.get('converter_way')]
     return pcb, cfg.rules, buf.getvalue()
 
 
@@ -571,7 +574,7 @@ def test_gui_shaped_call_and_forwarded_regions():
 
     bare = _fixture(None)
     _quiet(batch_route, bare, "", ["Net-(D9-A)"], pcb_data=pcb, **kw)
-    assert not getattr(pcb, "_net_keepouts", None), "a run with no rule keeps no region"
+    assert not nk.graded(pcb), "a run with no rule keeps no region of one"
 
     pcb2 = _quiet(parse_kicad_pcb, bare)
     res = _quiet(batch_route, bare, "", ["Net-(D8-A)"], pcb_data=pcb2,

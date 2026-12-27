@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Every routing-CLI flag must replay through a GUI plan, or say why it does not.
 
-`route.py --bus` has a GUI home -- the Advanced-options checkbox `bus_enabled`
--- and a recorded manifest replayed through a GUI plan still routed with bus
-mode OFF: the converter's unknown-flag fallthrough spelled the param `bus`,
-which matches no control and no alias, so the plan executor logged "no control
-for bus, ignored". The converter-parity gate never saw it, because it checks
-only the flags a recorded manifest uses AND a hand-kept table names, and
-`--bus` was on no table.
+A flag may have a GUI home under another name, and a recorded manifest
+replayed through a GUI plan then routes without it: the converter's
+unknown-flag fallthrough spells the param after the flag, which matches no
+control and no alias, so the plan executor logs "no control, ignored". The
+converter-parity gate never saw one that shipped so, because it checks only the
+flags a recorded manifest uses AND a hand-kept table names.
 
 `tests/gui_parity/test_manifest_plan_parity.py` now carries
 `check_flag_coverage`, which enumerates EVERY flag the argparse of route.py,
@@ -85,7 +84,7 @@ class TheEnumeration(unittest.TestCase):
                     path = os.path.join(caps.ROOT, 'awx', tool)
                 real = set(caps.script_flags(path))
                 self.assertEqual(set(rows), real)
-        self.assertIn('--bus', self.results['route.py'][1])
+        self.assertIn('--can-swap-to-top-layer', self.results['route.py'][1])
 
     def test_each_flag_has_one_disposition(self):
         for tool, (_bad, rows) in self.results.items():
@@ -112,35 +111,96 @@ class TheEnumeration(unittest.TestCase):
         self.assertEqual(self.gate.ROUTE_RESET_KNOWN_GAPS, {})
 
 
-class TheBusFix(unittest.TestCase):
-    """The defect itself, pinned on both halves of the path."""
+class TheRenamedSwitch(unittest.TestCase):
+    """A switch whose checkbox has another name, pinned on both halves of the
+    path: --can-swap-to-top-layer, whose control is can_swap_to_top."""
 
     def test_the_converter_emits_the_control_name(self):
         import manifest_to_plan as m2p
         step = m2p.parse_command(
             ['python3', 'py_router/route.py', 'in.kicad_pcb', 'out.kicad_pcb',
-             '--nets', '*', '--bus', '--bus-detection-radius', '4'])
-        self.assertIs(step['params'].get('bus_enabled'), True)
-        self.assertNotIn('bus', step['params'])
-        self.assertEqual(step['params'].get('bus_detection_radius'), 4)
+             '--nets', '*', '--can-swap-to-top-layer', '--ordering',
+             'inside_out'])
+        self.assertIs(step['params'].get('can_swap_to_top'), True)
+        self.assertNotIn('can_swap_to_top_layer', step['params'])
+        self.assertEqual(step['params'].get('ordering_strategy'), 'inside_out')
 
     def test_a_plan_converted_before_the_row_still_reaches_it(self):
         import test_manifest_plan_parity as gate
         aliases, _special = gate._ai_plan_tables()
-        self.assertEqual(aliases.get('bus'), 'bus_enabled')
+        self.assertEqual(aliases.get('can_swap_to_top_layer'), 'can_swap_to_top')
         self.assertEqual(gate._class_widgets()['RoutingDialog'].get(
-            'bus_enabled'), 'CheckBox')
+            'can_swap_to_top'), 'CheckBox')
 
     def test_the_control_is_reset_and_persisted(self):
         """CLAUDE.md: a plan-settable control must be in
         reset_params_to_defaults or it leaks between steps -- and a
         persisted one must be saved AND restored."""
         import test_manifest_plan_parity as gate
-        self.assertIn('bus_enabled', gate._reset_touched())
+        self.assertIn('can_swap_to_top', gate._reset_touched())
         persist = _src(os.path.join(_ROOT, 'kicad_routing_plugin',
                                     'settings_persistence.py'))
-        self.assertIn("'bus_enabled': dialog.bus_enabled.GetValue()", persist)
-        self.assertIn("if 'bus_enabled' in settings:", persist)
+        self.assertIn("'can_swap_to_top': dialog.can_swap_to_top.GetValue()",
+                      persist)
+        self.assertIn("if 'can_swap_to_top' in settings:", persist)
+
+
+class TheRetiredBusMode(unittest.TestCase):
+    """route.py's old bus mode is gone; a recorded command that asks for it
+    still parses, still routes, and replays as the step without it."""
+
+    ASKED = ['--nets', '*', '--ordering', 'bus', '--bus',
+             '--bus-detection-radius', '4', '--bus-min-nets', '3',
+             '--clearance', '0.2']
+
+    def test_the_plan_step_carries_nothing_of_it(self):
+        import manifest_to_plan as m2p
+        for tool, asked in (('route.py', self.ASKED),
+                            ('route_diff.py', [a for a in self.ASKED
+                                               if a not in ('--ordering', 'bus')])):
+            with self.subTest(tool=tool):
+                step = m2p.parse_command(['python3', 'py_router/' + tool,
+                                          'in.kicad_pcb', 'out.kicad_pcb'] + asked)
+                self.assertEqual(step['params'], {'clearance': 0.2})
+
+    def test_both_tools_take_it_and_say_so(self):
+        import cli_argv_check
+        for tool, asked in (('route.py', self.ASKED),
+                            ('route_diff.py', [a for a in self.ASKED
+                                               if a not in ('--ordering', 'bus')])):
+            with self.subTest(tool=tool):
+                self.assertIsNone(cli_argv_check.rejection(
+                    ['python3', 'py_router/' + tool, 'in.kicad_pcb',
+                     'out.kicad_pcb'] + asked))
+        sys.path.insert(0, os.path.join(_ROOT, 'py_router'))
+        import argparse
+        import contextlib
+        import retired_flags
+        p = argparse.ArgumentParser()
+        p.add_argument('--ordering', default='mps')
+        retired_flags.add_bus_mode(p)
+        self.assertIn('taken and not used', p.format_help())
+        for argv, order, said in (
+                (['--bus', '--bus-min-nets', '3', '--ordering', 'bus'], 'mps',
+                 'route.py: --bus, --bus-min-nets, --ordering bus (the order is mps): taken and not used'),
+                (['--ordering', 'inside_out'], 'inside_out', '')):
+            args, out = p.parse_args(argv), io.StringIO()
+            with contextlib.redirect_stdout(out):
+                retired_flags.drop_bus_mode(args, 'route.py', 'mps')
+            self.assertEqual(vars(args), {'ordering': order})
+            self.assertTrue(out.getvalue().startswith(said) if said else not out.getvalue(), out.getvalue())
+
+    def test_the_recorded_chain_that_has_it_is_not_refused(self):
+        import glob
+        import shlex
+        import cli_argv_check
+        n = 0
+        for path in glob.glob(os.path.join(_TESTS, 'stress', 'corpus_chains', '*', '*', 'redo_commands.sh')):
+            for line in _src(path).splitlines():
+                if ' --bus ' in line and 'route.py' in line:
+                    n += 1
+                    self.assertIsNone(cli_argv_check.rejection(shlex.split(line)), path)
+        self.assertGreater(n, 0)
 
 
 class TheComponentScope(unittest.TestCase):

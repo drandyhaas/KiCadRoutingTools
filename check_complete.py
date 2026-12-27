@@ -225,6 +225,11 @@ def _kicad_drc_report(board, timeout=3600, project_edit=None, rules_edit=None):
 #: kicad-cli lists at most this many violations of one type, so a type that
 #: reaches it may have dropped a row naming a rule that reports under it.
 _KICAD_TYPE_CAP = 199
+#: The reference is asked again for a kind of pair where its report is cut
+#: there, this many times at most, and this far above the pair's distance
+#: (KiCad lists a pair that is more than its own 0.0005 mm below the rule).
+_REFERENCE_READINGS = 4
+_LISTED_FROM = 0.002
 #: ... except `clearance`, which it lists up to 499 of (#1865; KiCad's
 #: `drc_engine.cpp`, `EXTENDED_ERROR_LIMIT`, the same from KiCad 7 to 10): 483
 #: `clearance` rows are a whole report, not one cut at 199. (Its other 499
@@ -870,6 +875,27 @@ def fab_floor_integrity(board, authored_from, hole_grader=None, timeout=3600):
         if not rg.get('error') and rg.get('count') \
                 and g.get('items') and rg.get('items') is not None:
             left = _unmatched_by_reference(g['items'], rg['items'])
+            # (KiCad lists 199 rows of a type, other ones in every run, and a
+            # board was worse than itself by what such a report did not show
+            # of the reference. So each kind that is left is asked for at the
+            # distance of the board's worst: few pairs are as near as that)
+            asked = set()
+            while rg['count'] >= _KICAD_TYPE_CAP:
+                worst = {}
+                for i in left:
+                    if i.get('actual') is not None:
+                        worst[i['kinds']] = min(i['actual'], worst.get(i['kinds'], i['actual']))
+                kinds = next((k for k in sorted(worst, key=worst.get) if k not in asked), None)
+                if kinds is None:
+                    break
+                asked.add(kinds)
+                for _again in range(_REFERENCE_READINGS):
+                    more = grade_holes(authored_from, min(was, worst[kinds] + _LISTED_FROM)) or {}
+                    rg['items'] = [*rg['items'], *(more.get('items') or ())]
+                    row['reference'] = min((v for v in (row['reference'], more.get('min_actual')) if v is not None), default=None)
+                    left = _unmatched_by_reference(g['items'], rg['items'])
+                    if (more.get('count') or 0) < _KICAD_TYPE_CAP or all(i['kinds'] != kinds for i in left):
+                        break
             row['not_in_reference'] = len(left)
             if not left:
                 reference_too.append(row)
@@ -1020,6 +1046,12 @@ def _grade(a, doc):
                                   a.board, '--cross-footprint'])):
             c, o = _run(cmd, timeout=a.timeout)
             extra[name] = {'ran': True, 'exit': c, 'clean': c == 0}
+        if a.authored_from:
+            # (without the board the run was given, a track its author drew at
+            # an odd angle cannot be told from one the run laid)
+            c, o = _run([os.path.join('py_tools', 'check_orthonormal.py'), a.board,
+                         '--baseline', a.authored_from], timeout=a.timeout)
+            extra['odd_angles'] = {'ran': True, 'exit': c, 'clean': c == 0}
     doc['components'] = extra
 
     # ---- 2b. copper on another net's pad (#1680) ---------------------------

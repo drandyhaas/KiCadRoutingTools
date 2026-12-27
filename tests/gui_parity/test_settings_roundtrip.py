@@ -49,7 +49,7 @@ def _reexec_into_kicad():
                 sys.exit(subprocess.run(argv).returncode)
             os.execv(cand, argv)
     print("SKIP: no python with pcbnew+wx found")
-    sys.exit(0)
+    sys.exit(77)
 
 
 def main():
@@ -105,13 +105,36 @@ def main():
             'planes_repair_analysis_grid': 0.5,
             'planes_repair_pads': True,
             'planes_repair_rip_blocker_check': True,
+            # route.py's old bus mode; its ordering was the choice's fourth
+            'bus_enabled': True,
+            'bus_detection_radius': 5.0,
+            'bus_min_nets': 2,
+            'ordering_strategy': 3,
         })
         try:
             restore_dialog_settings(dlg, legacy)
+            order = dlg.ordering_strategy.GetStringSelection()
+            if order != 'mps':
+                failures.append(f"a dropped ordering came back as {order!r}, "
+                                f"want 'mps', the default")
             print("  restore_dialog_settings (legacy keys): OK")
         except Exception as e:
             failures.append(f"restore with legacy keys raised "
                             f"{type(e).__name__}: {e}")
+
+        # 3a. the layer costs an older dialog wrote into its own field (1 for
+        #     F.Cu, 3 for every other layer) are nobody's choice: they come
+        #     back as an empty field, which leaves the prices to the engine.
+        #     Any other text is the user's and comes back as typed.
+        own = ' '.join('1.0' if layer == 'F.Cu' else '3.0'
+                       for layer in dlg.pcb_data.board_info.copper_layers)
+        for saved, want in ((own, ''), ('1.0 2.5', '1.0 2.5'), ('', '')):
+            restore_dialog_settings(dlg, dict(settings, layer_costs=saved))
+            got = dlg.layer_costs_ctrl.GetValue()
+            if got != want:
+                failures.append(f"layer costs saved as {saved!r} came back as "
+                                f"{got!r}, want {want!r}")
+        restore_dialog_settings(dlg, settings)
 
         # 3b. RESTORE from a dict MISSING a key: a settings file saved before
         #     that control existed. Each key is dropped alone (an empty dict
@@ -254,6 +277,9 @@ def main():
         # the bus step's box, away from its default (routing_defaults.BUS_STEP)
         from kicad_routing_plugin.autoroute_gui import DEFAULT_BUS_STEP
         opts.bus_step.SetValue(not DEFAULT_BUS_STEP)
+        # (ticked is the default of this one)
+        opts.match_lengths.SetValue(False)
+        opts.net_priority.SetValue('CLK*:5')
         saved = get_dialog_settings(dlg)
         dlg2 = RoutingDialog(None, parse_kicad_pcb(board), board)
         try:
@@ -262,10 +288,18 @@ def main():
             restore_dialog_settings(dlg2, saved)
             want = {'finish': True, 'effort_factor': 3.5, 'plane_layer_cost': 2.5,
                     'board_rules': True, 'floor_first': True, 'keep_placement': True,
-                    'bus_step': not DEFAULT_BUS_STEP, 'write_fill': True}
+                    'bus_step': not DEFAULT_BUS_STEP, 'match_lengths': False, 'write_fill': True,
+                    'net_priority': 'CLK*:5'}
             got2 = dlg2.autoroute_tab.get_config()
             if got2 != want:
                 bad.append(f"autoroute options: restored {got2}, want {want}")
+            # (the box whose flag says that it is NOT ticked)
+            sent = []
+            for ticked in (False, True):
+                dlg2.autoroute_tab.options.set_config({'floor_first': False, 'match_lengths': ticked})
+                sent.append('--no-match-lengths' in dlg2.autoroute_tab.options.cli_args())
+            if sent != [True, False]:
+                bad.append(f"--no-match-lengths sent with the box unticked, ticked: {sent}, want [True, False]")
         finally:
             dlg2.Destroy()
         if bad:
@@ -282,7 +316,6 @@ def main():
     #    keeps the python (a setting of the machine, not of a step).
     if settings is not None:
         from kicad_routing_plugin.tab_names import MAIN_PAGES
-        import routing_defaults as rd
         bad = []
         pages = [dlg.notebook.GetPageText(i) for i in range(dlg.notebook.GetPageCount())]
         if pages != list(MAIN_PAGES) or pages.index('Bus') != pages.index('Fanout') + 1:
@@ -290,8 +323,7 @@ def main():
         restore_dialog_settings(dlg, dict(settings, active_tab_name='Bus', active_tab=0))
         if dlg.notebook.GetPageText(dlg.notebook.GetSelection()) != 'Bus':
             bad.append("the Bus page is not restored by name")
-        want = {'rounds': 1, 'feedback_rounds': 2, 'k': 12, 'inproc': True, 'pack': True,
-                'round_edits': '/x/edits.json', 'fanout_track_width_check': True,
+        want = {'k': 12, 'inproc': True, 'pack': True, 'fanout_track_width_check': True,
                 'fanout_track_width': 0.0975, 'bus_python': '/x/python3'}
         dlg.bus_tab.set_config(want)
         saved = get_dialog_settings(dlg)
@@ -304,9 +336,7 @@ def main():
                 bad.append(f"bus options: restored {got}, want {want}")
             dlg2.reset_params_to_defaults()
             got = dlg2.bus_tab.get_config()
-            reset_want = dict(want, rounds=rd.BUS_ROUNDS, feedback_rounds=rd.BUS_FEEDBACK_ROUNDS,
-                              k=0, inproc=False, pack=False, round_edits='',
-                              fanout_track_width_check=False)
+            reset_want = dict(want, k=0, inproc=False, pack=False, fanout_track_width_check=False)
             got['fanout_track_width'] = round(got['fanout_track_width'], 4)
             if got != reset_want:
                 bad.append(f"after reset_params_to_defaults: {got}, want {reset_want}")
@@ -321,6 +351,14 @@ def main():
             if got != dict(want, pack=False):
                 bad.append(f"bus options without 'pack': restored {got}, "
                            f"want {dict(want, pack=False)}")
+            # ...and a file saved with options that are gone (the group's
+            # rounds): theirs are passed over, the rest restored.
+            restore_dialog_settings(dlg2, dict(saved, bus_options=dict(
+                saved['bus_options'], rounds=3, feedback_rounds=1, round_edits='/x/edits.json')))
+            got = dlg2.bus_tab.get_config()
+            got['fanout_track_width'] = round(got['fanout_track_width'], 4)
+            if got != want:
+                bad.append(f"bus options with the rounds' keys: restored {got}, want {want}")
         finally:
             dlg2.Destroy()
         if bad:

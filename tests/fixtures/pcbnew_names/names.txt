@@ -1,0 +1,197 @@
+# Names of KiCad's Python bindings that some of these versions have and others lack: `pcbnew.NAME` of the
+# module, `.NAME` of any of its classes. Written by record.py; read by tests/test_pcbnew_names_per_version.py.
+versions 9.0.0 9.0.9 10.0.0 10.0.5 10.0.6 10.0.9
+
+in 9.0.0
+  .GetAnchorAndOppositeCorner .GetPadFast .GetPlotInvisibleText .GetPlotOnAllLayersSelection .SetPlotInvisibleText
+  .SetPlotOnAllLayersSelection .SetStrokeHeader .StrokeHeader .m_NetcodeSelection pcbnew.DIM_UNITS_MODE_INCHES
+  pcbnew.DIM_UNITS_MODE_MILLIMETRES pcbnew.DXF_UNITS_INCHES pcbnew.DXF_UNITS_MILLIMETERS pcbnew.EDA_UNITS_CENTIMETRES
+  pcbnew.EDA_UNITS_INCHES pcbnew.EDA_UNITS_MICROMETRES pcbnew.EDA_UNITS_MILLIMETRES pcbnew.FP_CACHE_ITEM
+  pcbnew.GetTextVars pcbnew.IS_ROLLOVER pcbnew.IsTextVar pcbnew.LAYER_SHAPES
+
+in 9.0.0 9.0.9
+  .AddField .CUSTOM_SHAPE_ZONE_MODE_CONVEXHULL .CUSTOM_SHAPE_ZONE_MODE_OUTLINE .ClearFields .DupPolyPointsList
+  .ForbiddenFootprintLayers .GetDoNotAllowCopperPour .GetFieldById .GetFieldByName .GetFontIndex .GetHPGLPenDiameter
+  .GetHPGLPenNum .GetHPGLPenSpeed .GetItem .GetNextFieldId .GetPlotMode .GetRuleAreaPlacementEnabled
+  .GetRuleAreaPlacementSource .GetRuleAreaPlacementSourceType .GetSelectedCorner .GetShapes1 .GetShapes2
+  .GroupLegalOps .HasFieldByName .MigrateIfNeeded .PluginFind .PrintMarker .RemoveField .RunOnDescendants
+  .SetComponentClass .SetCornerPosition .SetDoNotAllowCopperPour .SetFontIndex .SetHPGLPenDiameter .SetHPGLPenNum
+  .SetHPGLPenSpeed .SetId .SetLength .SetMigrateLibraryTables .SetMigrationSource .SetPlotMode
+  .SetRuleAreaPlacementEnabled .SetRuleAreaPlacementSource .SetRuleAreaPlacementSourceType .SetSegmentAngle
+  .SetSelectedCorner .SetShapes1 .SetShapes2 .UNCONNECTED_LAYER_MODE_KEEP_ALL .UNCONNECTED_LAYER_MODE_REMOVE_ALL
+  .UNCONNECTED_LAYER_MODE_REMOVE_EXCEPT_START_AND_END pcbnew.FP_ALLOW_MISSING_COURTYARD
+  pcbnew.FP_ALLOW_SOLDERMASK_BRIDGES pcbnew.ID_AUX_TOOLBAR pcbnew.ID_GEN_PLOT pcbnew.ID_GEN_PLOT_DXF
+  pcbnew.ID_GEN_PLOT_GERBER pcbnew.ID_GEN_PLOT_HPGL pcbnew.ID_GEN_PLOT_PDF pcbnew.ID_GEN_PLOT_PS
+  pcbnew.ID_GEN_PLOT_SVG pcbnew.ID_H_TOOLBAR pcbnew.ID_LANGUAGE_UKRANIAN pcbnew.ID_LOAD_FILE pcbnew.ID_NEW_BOARD
+  pcbnew.ID_OPT_TOOLBAR pcbnew.ID_SAVE_BOARD pcbnew.ID_SAVE_BOARD_AS pcbnew.ID_V_TOOLBAR pcbnew.LAYER_3D_AXES
+  pcbnew.LAYER_DRC_SHAPE1 pcbnew.LAYER_DRC_SHAPE2 pcbnew.LAYER_VIA_BBLIND pcbnew.MARKER_SHAPE_POINT_COUNT
+  pcbnew.PCB_LOCATE_BBVIA_T pcbnew.RULE_AREA_PLACEMENT_SOURCE_TYPE_COMPONENT_CLASS
+  pcbnew.RULE_AREA_PLACEMENT_SOURCE_TYPE_SHEETNAME pcbnew.StrPrintf pcbnew.TENTING_MODE_FROM_RULES pcbnew.TimestampDir
+  pcbnew.VIATYPE_BLIND_BURIED
+
+in 9.0.0 9.0.9 10.0.0 10.0.5 10.0.6
+  .SMOOTHING_CHAMFER .SMOOTHING_FILLET .SMOOTHING_LAST .SMOOTHING_NONE .SMOOTHING_UNDEFINED
+
+in 9.0.0 9.0.9 10.0.5 10.0.6 10.0.9
+  pcbnew.ENDPOINT_END pcbnew.ENDPOINT_START pcbnew.TENTING_MODE_NOT_TENTED pcbnew.TENTING_MODE_TENTED
+  pcbnew.UNDEFINED_DRILL_DIAMETER pcbnew.VIATYPE_MICROVIA pcbnew.VIATYPE_NOT_DEFINED pcbnew.VIATYPE_THROUGH
+
+in 9.0.0 10.0.0 10.0.5 10.0.6 10.0.9
+  .AddArea
+
+in 9.0.9
+  .IsHypertext
+
+in 9.0.9 10.0.0 10.0.5 10.0.6 10.0.9
+  .BulkRemoveStaleTeardrops .CheckClippedSilk .Combine .CopyFrom .DetachAllFootprints .DrawBorders .FixUpPadsForBoard
+  .FlipStandardLayers .ForEachBusMember .GetCornersInSequence .GetDrawFont .GetKnockoutCache .GetPlotMirrored
+  .GetPlotOnAllLayersSequence .GetSvgFitPagetoBoard .HasItemsOnLayer .INSTANCE_TO_INSTANCE .InitializeClearanceCache
+  .InvalidateClearanceCache .InvalidateGeometryCaches .IsBackLayer .IsFrontLayer .LayerMaskDescribe .PackNet
+  .PyGetClass .RemoveAllItemsOnLayer .RunOnNestedEmbeddedFiles .SetEmbeddedFilesDelegate .SetIsRollover
+  .SetPlotMirrored .SetPlotOnAllLayersSequence .SetStrokeHeaderSeparator .SetSvgFitPageToBoard .StrokeHeaderSeparator
+  .TransformGraphicItemsToPolySet .UnpackNet .m_Netcode pcbnew.ARC_HIGH_DEF_MM pcbnew.ARC_LOW_DEF_MM
+  pcbnew.DIM_UNITS_MODE_INCH pcbnew.DIM_UNITS_MODE_MM pcbnew.DXF_UNITS_INCH pcbnew.DXF_UNITS_MM pcbnew.EDA_UNITS_CM
+  pcbnew.EDA_UNITS_INCH pcbnew.EDA_UNITS_MM pcbnew.EDA_UNITS_UM pcbnew.FP_CACHE_ENTRY
+  pcbnew.GetGeneratedFieldDisplayName pcbnew.IsGeneratedField pcbnew.LAYER_3D_USER_1 pcbnew.LAYER_3D_USER_10
+  pcbnew.LAYER_3D_USER_11 pcbnew.LAYER_3D_USER_12 pcbnew.LAYER_3D_USER_13 pcbnew.LAYER_3D_USER_14
+  pcbnew.LAYER_3D_USER_15 pcbnew.LAYER_3D_USER_16 pcbnew.LAYER_3D_USER_17 pcbnew.LAYER_3D_USER_18
+  pcbnew.LAYER_3D_USER_19 pcbnew.LAYER_3D_USER_2 pcbnew.LAYER_3D_USER_20 pcbnew.LAYER_3D_USER_21
+  pcbnew.LAYER_3D_USER_22 pcbnew.LAYER_3D_USER_23 pcbnew.LAYER_3D_USER_24 pcbnew.LAYER_3D_USER_25
+  pcbnew.LAYER_3D_USER_26 pcbnew.LAYER_3D_USER_27 pcbnew.LAYER_3D_USER_28 pcbnew.LAYER_3D_USER_29
+  pcbnew.LAYER_3D_USER_3 pcbnew.LAYER_3D_USER_30 pcbnew.LAYER_3D_USER_31 pcbnew.LAYER_3D_USER_32
+  pcbnew.LAYER_3D_USER_33 pcbnew.LAYER_3D_USER_34 pcbnew.LAYER_3D_USER_35 pcbnew.LAYER_3D_USER_36
+  pcbnew.LAYER_3D_USER_37 pcbnew.LAYER_3D_USER_38 pcbnew.LAYER_3D_USER_39 pcbnew.LAYER_3D_USER_4
+  pcbnew.LAYER_3D_USER_40 pcbnew.LAYER_3D_USER_41 pcbnew.LAYER_3D_USER_42 pcbnew.LAYER_3D_USER_43
+  pcbnew.LAYER_3D_USER_44 pcbnew.LAYER_3D_USER_45 pcbnew.LAYER_3D_USER_5 pcbnew.LAYER_3D_USER_6 pcbnew.LAYER_3D_USER_7
+  pcbnew.LAYER_3D_USER_8 pcbnew.LAYER_3D_USER_9 pcbnew.LAYER_FILLED_SHAPES pcbnew.Map3DLayerToPCBLayer
+  pcbnew.MapPCBLayerTo3DLayer
+
+in 10.0.0 10.0.5 10.0.6 10.0.9
+  .ALLEGRO .AddTemplateFieldName .AddTemplateFieldNames .AddVariant .AllowSolderMaskBridges .AsEdaItem
+  .AssembleBarcode .Autosize .BackPostMachining .BoardOutline .BySizeAndCenter .CacheItemById
+  .CachesEnumeratedFootprints .ClearCachedFootprints .ClearFileHistory .ClearSecondaryDrillSize
+  .ClearTertiaryDrillSize .ComputeBarcode .ComputeTextPoly .ContainsAll .DeleteAllFieldNameTemplates .DeleteVariant
+  .DisambiguateItemDescription .DrillEndLayer .DrillStartLayer .EvaluateText .FindPlugin .FormatBoardToFormatter
+  .FrontPostMachining .GenerateHatchLines .GetAutoThickness .GetBackCoveringMode .GetBackPluggingMode
+  .GetBackPostMachining .GetBackPostMachiningAngle .GetBackPostMachiningDepth .GetBackPostMachiningMode
+  .GetBackPostMachiningSize .GetBackdrillEndLayer .GetBackdrillMode .GetBackdrillSize .GetBoardItems
+  .GetBottomBackdrillLayer .GetBottomBackdrillSize .GetCappingMode .GetCurrentVariant .GetDNP .GetDNPForVariant
+  .GetDXFMultiLayeredExportOption .GetDXFPlotMode .GetDelay .GetDesc .GetDesignBlockLibId .GetDoNotAllowZoneFills
+  .GetDuplicatePadNumbersAreJumpers .GetEmbeddedFonts .GetErrorCorrection .GetExcludedFromBOM
+  .GetExcludedFromBOMForVariant .GetExcludedFromPosFiles .GetExcludedFromPosFilesForVariant .GetFieldName
+  .GetFieldValue .GetFieldValueForVariant .GetFillModeProp .GetFillingMode .GetFontProp .GetFrontCoveringMode
+  .GetFrontPluggingMode .GetFrontPostMachining .GetFrontPostMachiningAngle .GetFrontPostMachiningDepth
+  .GetFrontPostMachiningMode .GetFrontPostMachiningSize .GetGroupMemberIds .GetHatchLineSpacing .GetHatchLineWidth
+  .GetHatching .GetItemByIdCache .GetJumperPadGroup .GetKind .GetLIB_ID .GetLastError .GetLayersToExport
+  .GetLengthCalculation .GetMargin .GetMarginX .GetMarginY .GetMaxError .GetMinSize .GetNextFieldOrdinal .GetOrdinal
+  .GetPDFBackgroundColor .GetPadToDieDelay .GetPadWithCastellatedAttrCount .GetPadWithPressFitAttrCount
+  .GetParentGroupId .GetPinCount .GetPlacementAreaEnabled .GetPlacementAreaSource .GetPlacementAreaSourceType
+  .GetPolyPoints .GetPostMachiningKnockout .GetPrimaryDrillCapped .GetPrimaryDrillCappedFlag .GetPrimaryDrillEndLayer
+  .GetPrimaryDrillFilled .GetPrimaryDrillFilledFlag .GetPrimaryDrillShape .GetPrimaryDrillSize .GetPrimaryDrillSizeX
+  .GetPrimaryDrillSizeY .GetPrimaryDrillStartLayer .GetRolloverPos .GetSearchTerms .GetSecondaryDrillEndLayer
+  .GetSecondaryDrillShape .GetSecondaryDrillSize .GetSecondaryDrillSizeX .GetSecondaryDrillSizeY
+  .GetSecondaryDrillStartLayer .GetShowText .GetStackupLayers .GetStackupMode .GetStaticComponentClass .GetSymbolPoly
+  .GetTemplateFieldNames .GetTertiaryDrillEndLayer .GetTertiaryDrillShape .GetTertiaryDrillSize .GetTertiaryDrillSizeX
+  .GetTertiaryDrillSizeY .GetTertiaryDrillStartLayer .GetTextPoly .GetTextThicknessProperty .GetToolbarSettingsPath
+  .GetTopBackdrillLayer .GetTopBackdrillSize .GetTotalLength .GetTuningProfile .GetTuningProfileParent
+  .GetTypeFromUnits .GetUnitInfo .GetUnitsFromType .GetVariant .GetVariantDescription .GetVariantNames
+  .GetVariantNamesForUI .GetVariants .HasDesignBlockLink .HasExplicitDefinitionForLayer .HasFieldValue .HasHypertext
+  .HasTuningProfile .HasVariant .IU_PER_PS .IU_PER_PS_PER_MM .IntersectsLine .InvalidateComponentClassCache .IsAnyFill
+  .IsBackdrilledOrPostMachined .IsBlindVia .IsBuriedVia .IsCapped .IsCovered .IsHatchedFill .IsMicroVia
+  .IsNPTHWithNoCopper .IsPCB_IO .IsPlugged .IsSolidFill .JumperPadGroups .KeepSquare .LayerProperties
+  .MakeEffectiveShapesForHitTesting .MessageTextFromUnscaledValue .MigrateFromPreviousVersion .MutableString
+  .NESTED_TABLE .PADS .Pair .Points .ProjectElementType .RecomputeComponentClass .RenameVariant .ResetToDefaults
+  .ResolveItem .SaveToHistory .SetActiveUrl .SetAllowSolderMaskBridges .SetAutoThickness .SetBackCoveringMode
+  .SetBackPluggingMode .SetBackPostMachining .SetBackPostMachiningAngle .SetBackPostMachiningDepth
+  .SetBackPostMachiningMode .SetBackPostMachiningSize .SetBackdrillEndLayer .SetBackdrillMode .SetBackdrillSize
+  .SetBarcodeErrorCorrection .SetBarcodeHeight .SetBarcodeKind .SetBarcodeText .SetBarcodeWidth
+  .SetBottomBackdrillLayer .SetBottomBackdrillSize .SetCappingMode .SetCurrentVariant .SetDXFMultiLayeredExportOption
+  .SetDXFPlotMode .SetDesignBlockLibId .SetDesignSettings .SetDoNotAllowZoneFills .SetDoNotExportUnconnectedPads
+  .SetDuplicatePadNumbersAreJumpers .SetErrorCorrection .SetFieldValue .SetFillModeProp .SetFillingMode .SetFontProp
+  .SetFrontCoveringMode .SetFrontPluggingMode .SetFrontPostMachining .SetFrontPostMachiningAngle
+  .SetFrontPostMachiningDepth .SetFrontPostMachiningMode .SetFrontPostMachiningSize .SetHatchingDirty .SetKind
+  .SetLayerProperties .SetLayersToExport .SetMargin .SetMarginX .SetMarginY .SetOrdinal .SetPDFBackgroundColor
+  .SetPadToDieDelay .SetPlacementAreaEnabled .SetPlacementAreaSource .SetPlacementAreaSourceType
+  .SetPrimaryDrillCapped .SetPrimaryDrillCappedFlag .SetPrimaryDrillEndLayer .SetPrimaryDrillFilled
+  .SetPrimaryDrillFilledFlag .SetPrimaryDrillShape .SetPrimaryDrillSize .SetPrimaryDrillSizeX .SetPrimaryDrillSizeY
+  .SetPrimaryDrillStartLayer .SetRect .SetSecondaryDrillEndLayer .SetSecondaryDrillShape .SetSecondaryDrillSize
+  .SetSecondaryDrillSizeX .SetSecondaryDrillSizeY .SetSecondaryDrillStartLayer .SetShowText .SetStackupLayers
+  .SetStackupMode .SetStaticComponentClass .SetTertiaryDrillEndLayer .SetTertiaryDrillShape .SetTertiaryDrillSize
+  .SetTertiaryDrillSizeX .SetTertiaryDrillSizeY .SetTertiaryDrillStartLayer .SetTopBackdrillLayer .SetTopBackdrillSize
+  .SetTuningProfile .SetTuningProfileParent .SetUnitInfo .SetVariant .SetVariantDescription .SetVariantNames
+  .SettingsDirectoryValid .ShowLegacyPadShape .ShowSyntaxHelp .SynchronizeComponentClasses
+  .SynchronizeTuningProfileProperties .TertiaryDrill .ThickOval .ThickPoly .TransformShapeToPolySet .UncacheItemById
+  .UpdateBoardOutline .UpdateHatching .ValidateViaParameters .m_BackPostMachining .m_BackPostMachiningAngle
+  .m_BackPostMachiningDepth .m_BackPostMachiningSize .m_CapVias .m_CoverViasBack .m_CoverViasFront
+  .m_DeflatedZoneOutlineCache .m_DrillEnd .m_DrillStart .m_EndLayer .m_FillVias .m_FrontPostMachining
+  .m_FrontPostMachiningAngle .m_FrontPostMachiningDepth .m_FrontPostMachiningSize .m_HasPostMachining
+  .m_Hole_Bot_Covered .m_Hole_Bot_Plugged .m_Hole_Bot_Tented .m_Hole_Capped .m_Hole_Filled .m_Hole_Top_Covered
+  .m_Hole_Top_Plugged .m_Hole_Top_Tented .m_Hover .m_IsBackdrill .m_IsNonPlatedFile .m_LayerProperties
+  .m_MaxStubLength .m_MinStubLength .m_PDFBackgroundColor .m_PlugViasBack .m_PlugViasFront .m_StartLayer .m_StubLength
+  .m_StyleFPBarcodes .m_StyleFPDimensions .m_URL .m_ZoneLayerProperties .m_ZonesByNameCache .m_pins .m_text
+  .m_unitName pcbnew.BACKDRILL_MODE_BACKDRILL_BOTH pcbnew.BACKDRILL_MODE_BACKDRILL_BOTTOM
+  pcbnew.BACKDRILL_MODE_BACKDRILL_TOP pcbnew.BACKDRILL_MODE_NO_BACKDRILL pcbnew.BARCODE_ECC_T_H pcbnew.BARCODE_ECC_T_L
+  pcbnew.BARCODE_ECC_T_M pcbnew.BARCODE_ECC_T_Q pcbnew.BARCODE_T_CODE_128 pcbnew.BARCODE_T_CODE_39
+  pcbnew.BARCODE_T_DATA_MATRIX pcbnew.BARCODE_T_MICRO_QR_CODE pcbnew.BARCODE_T_QR_CODE pcbnew.CONNECTIVITY_CANDIDATE
+  pcbnew.CROSS_HATCH pcbnew.CUSTOM_SHAPE_ZONE_MODE_CONVEXHULL pcbnew.CUSTOM_SHAPE_ZONE_MODE_OUTLINE
+  pcbnew.Cast_to_PCB_BARCODE pcbnew.DO_TRANSLATE pcbnew.DRILL_SPAN
+  pcbnew.DXF_LAYER_OUTPUT_MODE_Current_Layer_Color_Name pcbnew.DXF_LAYER_OUTPUT_MODE_Current_Layer_Name
+  pcbnew.DXF_LAYER_OUTPUT_MODE_Layer_Color_Name pcbnew.DXF_LAYER_OUTPUT_MODE_Layer_Name pcbnew.DescribeRef
+  pcbnew.EDAItemFlagsToString pcbnew.EDA_DATA_TYPE_LENGTH_DELAY pcbnew.EDA_DATA_TYPE_TIME pcbnew.EDA_GROUP
+  pcbnew.EDA_UNITS_FS pcbnew.EDA_UNITS_PS pcbnew.EDA_UNITS_PS_PER_CM pcbnew.EDA_UNITS_PS_PER_INCH
+  pcbnew.EDA_UNITS_PS_PER_MM pcbnew.EXCLUDE_ZONES pcbnew.FIELD_T_DATASHEET pcbnew.FIELD_T_DESCRIPTION
+  pcbnew.FIELD_T_FOOTPRINT pcbnew.FIELD_T_INTERSHEET_REFS pcbnew.FIELD_T_REFERENCE pcbnew.FIELD_T_SHEET_FILENAME
+  pcbnew.FIELD_T_SHEET_NAME pcbnew.FIELD_T_SHEET_USER pcbnew.FIELD_T_USER pcbnew.FIELD_T_VALUE
+  pcbnew.FILL_T_CROSS_HATCH pcbnew.FILL_T_HATCH pcbnew.FILL_T_REVERSE_HATCH pcbnew.FOOTPRINT_STACKUP_CUSTOM_LAYERS
+  pcbnew.FOOTPRINT_STACKUP_EXPAND_INNER_LAYERS pcbnew.FOOTPRINT_VARIANT pcbnew.FP_UNIT_INFO
+  pcbnew.GetCanonicalFieldName pcbnew.GetColorSettings pcbnew.GetDefaultFieldName pcbnew.GetScaleForInternalUnitType
+  pcbnew.GetUserFieldName pcbnew.HATCH pcbnew.HOLE_ATTRIBUTE_HOLE_PAD_CASTELLATED
+  pcbnew.HOLE_ATTRIBUTE_HOLE_PAD_PRESSFIT pcbnew.HOLE_ATTRIBUTE_HOLE_VIA_BACKDRILL pcbnew.ID_LANGUAGE_ARABIC
+  pcbnew.ID_LANGUAGE_CROATIAN pcbnew.ID_LANGUAGE_ESTONIAN pcbnew.ID_LANGUAGE_FARSI pcbnew.ID_LANGUAGE_GEORGIAN
+  pcbnew.ID_LANGUAGE_HINDI pcbnew.ID_LANGUAGE_NORWEGIAN_BOKMAL pcbnew.ID_LANGUAGE_ROMANIAN pcbnew.ID_LANGUAGE_TAMIL
+  pcbnew.ID_LANGUAGE_TELUGU pcbnew.ID_LANGUAGE_UKRAINIAN pcbnew.ID_ON_LAYER_SELECT pcbnew.ID_ON_OVERRIDE_LOCKS
+  pcbnew.IGNORE_NETS pcbnew.IGNORE_PARENT_GROUP pcbnew.IPC4761_FEATURES_CAPPED pcbnew.IPC4761_FEATURES_COVERED_BACK
+  pcbnew.IPC4761_FEATURES_COVERED_FRONT pcbnew.IPC4761_FEATURES_FILLED pcbnew.IPC4761_FEATURES_PLUGGED_BACK
+  pcbnew.IPC4761_FEATURES_PLUGGED_FRONT pcbnew.IPC4761_FEATURES_TENTED_BACK pcbnew.IPC4761_FEATURES_TENTED_FRONT
+  pcbnew.IsPointsLayer pcbnew.JoinExtensions pcbnew.LAYERS_CHECKED pcbnew.LAYER_3D_NAVIGATOR
+  pcbnew.LAYER_3D_PLATED_BARRELS pcbnew.LAYER_BOARD_OUTLINE_AREA pcbnew.LAYER_DRAG_NET_COLLISION
+  pcbnew.LAYER_DRC_SHAPES pcbnew.LAYER_GROUP pcbnew.LAYER_POINTS pcbnew.LAYER_POINT_END pcbnew.LAYER_POINT_START
+  pcbnew.LAYER_VIA_BLIND pcbnew.LAYER_VIA_BURIED pcbnew.MCT_SKIP_STRUCT pcbnew.NONE pcbnew.NO_RECURSE
+  pcbnew.PAD_DRILL_POST_MACHINING_MODE_COUNTERBORE pcbnew.PAD_DRILL_POST_MACHINING_MODE_COUNTERSINK
+  pcbnew.PAD_DRILL_POST_MACHINING_MODE_NOT_POST_MACHINED pcbnew.PAD_DRILL_POST_MACHINING_MODE_UNKNOWN
+  pcbnew.PAD_PROP_PRESSFIT pcbnew.PCB_BARCODE pcbnew.PCB_BARCODE_T pcbnew.PCB_BOARD_OUTLINE_T
+  pcbnew.PCB_LOCATE_BLINDVIA_T pcbnew.PCB_LOCATE_BURIEDVIA_T pcbnew.PCB_POINTS pcbnew.PCB_POINT_T
+  pcbnew.PLACEMENT_SOURCE_T_COMPONENT_CLASS pcbnew.PLACEMENT_SOURCE_T_DESIGN_BLOCK
+  pcbnew.PLACEMENT_SOURCE_T_GROUP_PLACEMENT pcbnew.PLACEMENT_SOURCE_T_SHEETNAME pcbnew.PLOT_PARAMS pcbnew.RECURSE
+  pcbnew.REVERSE_HATCH pcbnew.ResolveTextVars pcbnew.SCH_GROUP_T pcbnew.SELECTION_CANDIDATE pcbnew.SOLID
+  pcbnew.SetOpenGLBackendInfo pcbnew.TEMPLATES pcbnew.TEMPLATE_FIELDNAME pcbnew.UNCONNECTED_LAYER_MODE_KEEP_ALL
+  pcbnew.UNCONNECTED_LAYER_MODE_REMOVE_ALL pcbnew.UNCONNECTED_LAYER_MODE_REMOVE_EXCEPT_START_AND_END
+  pcbnew.UNCONNECTED_LAYER_MODE_START_END_ONLY pcbnew.ZONE_LAYER_PROPERTIES
+
+in 10.0.5 10.0.6 10.0.9
+  .ContainsItem .CustomName .GetAutosaveRootForProject .GetBackupRootForProject .GetCurrentTimeHHMMSS
+  .GetCurrentTimeLocale .GetLocalHistoryDirForPath .GetLocalHistoryDirForProject .GetProjectForPath .GetUniqueZoneName
+  .HasSelectedAncestorGroup .IsTreatedAsExcluded .RenameNetPathPrefix .SetCustomName .SwapShapePositions
+  pcbnew.APPEND_PRESERVE_DESTINATION_STACKUP pcbnew.CAPPING_MODE_CAPPED pcbnew.CAPPING_MODE_FROM_BOARD
+  pcbnew.CAPPING_MODE_NOT_CAPPED pcbnew.COVERING_MODE_COVERED pcbnew.COVERING_MODE_FROM_BOARD
+  pcbnew.COVERING_MODE_NOT_COVERED pcbnew.EDA_SHAPE_HATCH_CACHE_DATA pcbnew.FILLING_MODE_FILLED
+  pcbnew.FILLING_MODE_FROM_BOARD pcbnew.FILLING_MODE_NOT_FILLED pcbnew.FOOTPRINT_COURTYARD_CACHE_DATA
+  pcbnew.FOOTPRINT_GEOMETRY_CACHE_DATA pcbnew.FieldNamesAreDuplicates pcbnew.PLUGGING_MODE_FROM_BOARD
+  pcbnew.PLUGGING_MODE_NOT_PLUGGED pcbnew.PLUGGING_MODE_PLUGGED pcbnew.TENTING_MODE_FROM_BOARD pcbnew.VIATYPE_BLIND
+  pcbnew.VIATYPE_BURIED
+
+in 10.0.6 10.0.9
+  .CacheAndReturnItemById .CacheChildrenById .CacheItemSubtreeById .ClearItemByIdCache .Constraint .FieldHash
+  .FromName .GetCachedItemById .GetHistoryLifetimeToken .IsIndexedInBoard .IsItemIndexedById
+  .MakeEffectiveShapesForStroking .RebindItemUuid .RepairDuplicateItemUuids .ResetUuid .ResetUuidDirect .Selector
+  .SetUuid .SetUuidDirect .UncacheChildrenById .UncacheItemByPtr .UncacheItemSubtreeById pcbnew.ITEM_FIELD_CACHE_KEY
+  pcbnew.ITEM_SELECTOR_LAYER_CACHE_KEY
+
+in 10.0.9
+  .CORNER_SMOOTHING_CHAMFER .CORNER_SMOOTHING_FILLET .CORNER_SMOOTHING_NO_SMOOTHING .ChangeArrowLength
+  .ChangeExtensionOffset .ChangeLineThickness .ChangeTextPositionMode .ClearPlottedFootprints .CopyVariant
+  .GetBackdrillOrPostMachiningKnockout .GetConstituentOwners .GetFootprintType .GetIsNotFree .GetMaxHoleSize
+  .GetZoneIslandConnections .HasCopperRemoved .MachiningKnockout .MakeUniqueZoneName .MarkFootprintPlotted
+  .PostMachiningKnockout .SetArcAngle .SetArcOrSegment .SetConstituentOwners .SetFootprintType .SetIsNotFree
+  .WasFootprintPlotted pcbnew.ExpandPathVariables pcbnew.FOOTPRINT_TYPE_SMD pcbnew.FOOTPRINT_TYPE_THROUGH_HOLE
+  pcbnew.FOOTPRINT_TYPE_UNSPECIFIED pcbnew.FOR_URI pcbnew.ResolveProjectPath pcbnew.typing

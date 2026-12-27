@@ -30,7 +30,6 @@ sys.path.insert(0, os.path.join(ROOT, 'awx'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 import flow_frame  # noqa: E402
 import whole_frame as wf  # noqa: E402
-import whole_ends  # noqa: E402
 import braid as bd  # noqa: E402
 import route_bus as rb  # noqa: E402
 

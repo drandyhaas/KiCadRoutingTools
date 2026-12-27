@@ -9,9 +9,9 @@ and board_score's `advisory.return_vias` report the vias it leaves uncovered.
 A SIGNAL via is a via on a net that is neither ground nor power:
 - ground is every ground domain (`net_queries.resolve_ground_domains`, #489)
   plus the resolved return net;
-- power is `list_nets.power_net_evidence`: a rail NAME, power pins on two or
-  more parts, or a pour the board draws for the net. A supply rail's via is
-  not a signal and needs no return via of its own.
+- power is `list_nets.power_net_evidence`: a supply, by its name, its pins or
+  its parts (`list_nets.net_roles`), or a net the board draws a pour for. A
+  supply's via is not a signal and needs no return via of its own.
 Return copper is the ground net's vias and its drilled pads (`pad.drill > 0`).
 """
 from __future__ import annotations

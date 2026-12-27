@@ -25,10 +25,10 @@ import path: `PYTHONPATH=py_router python3 <your script>` (see the
 Pure functions of geometry and dielectric — usable standalone:
 
 ```python
-microstrip_z0(w, h, t, er) -> float            # outer layer, IPC-2141
+microstrip_z0(w, h, t, er, mask_t=0.0, mask_er=0.0) -> float   # outer layer, IPC-2141
 stripline_z0(w, h, t, er) -> float             # symmetric inner layer
 stripline_z0_asymmetric(w, h1, h2, t, er) -> float
-differential_microstrip_z0(w, s, h, t, er) -> (zdiff, zodd)
+differential_microstrip_z0(w, s, h, t, er, mask_t=0.0, mask_er=0.0) -> (zdiff, zodd)
 differential_stripline_z0(w, s, h, t, er) -> (zdiff, zodd)
 differential_stripline_z0_asymmetric(w, s, h1, h2, t, er) -> (zdiff, zodd)
 ```
@@ -39,6 +39,13 @@ differential_stripline_z0_asymmetric(w, s, h1, h2, t, er) -> (zdiff, zodd)
   and lower planes for asymmetric stripline)
 - `t` — copper thickness
 - `er` — relative permittivity (FR4 ≈ 4.3)
+- `mask_t`, `mask_er` — solder mask over a microstrip: thickness and
+  permittivity (0 = bare). The mask coats the trace and the dielectric beside
+  it and lowers Z0: KiCad's default 10 µm / Er 3.3 mask takes 2–5% off a trace
+  on 0.1 mm prepreg, 25 µm up to 8% off a pair. `solder_mask_epsilon_eff`
+  holds the correction, a fit to a 2-D field solve (within 0.5% of the mask's
+  effect on the reference rows in `tests/test_solder_mask_impedance.py`; it is
+  poorest where the mask fills a pair's whole gap, gap ≤ 2 × mask).
 
 ```python
 from impedance import microstrip_z0, differential_microstrip_z0
@@ -54,7 +61,7 @@ print(f"Zdiff = {zdiff:.1f} ohms (Zodd = {zodd:.1f})")
 
 A trace running *through a ground pour on its own layer* is not a microstrip.
 The side copper adds capacitance and pulls Z0 down — hard. On a 0.2 mm
-dielectric a 0.36 mm trace is ~51 Ω as a microstrip but only ~34 Ω with ground
+dielectric a 0.36 mm trace is ~50 Ω as a microstrip but only ~34 Ω with ground
 0.1 mm away on each side. Routing a microstrip-derived width through a pour is
 the error #486 describes.
 
@@ -140,11 +147,13 @@ Bisection solvers over the formulas above (search range 0.05–5.0 mm; return
 
 ```python
 microstrip_width_for_z0(z0_target, h, t, er,
-                        tolerance=0.1, max_iterations=50) -> float
+                        tolerance=0.1, max_iterations=50,
+                        mask_t=0.0, mask_er=0.0) -> float
 stripline_width_for_z0(z0_target, h, t, er,
                        tolerance=0.1, max_iterations=50) -> float
 differential_microstrip_width_for_z0(zdiff_target, s, h, t, er,
-                                     tolerance=0.5, max_iterations=50) -> float
+                                     tolerance=0.5, max_iterations=50,
+                                     mask_t=0.0, mask_er=0.0) -> float
 differential_stripline_width_for_z0(zdiff_target, s, h, t, er,
                                     tolerance=0.5, max_iterations=50) -> float
 stripline_asymmetric_width_for_z0(z0_target, h1, h2, t, er,
@@ -169,12 +178,13 @@ backwards: `microstrip_z0`'s thickness correction applied the full *air-medium*
 width widening inside the dielectric, which under-reported Z0 and made the
 solver return traces ~12% too narrow on a 0.1 mm dielectric — and the 0.90
 scale then narrowed them another 10% in the **same** direction. Combined, a
-nominal 50 Ω trace came out at 0.144 mm where 0.181 mm is right (≈57 Ω).
+nominal 50 Ω trace came out at 0.144 mm (≈54 Ω), where a 2-D field solve puts
+50 Ω at 0.1695 mm.
 
-With the Hammerstad–Jensen correction in place, solved widths land within ~1%
-of the reference across h = 0.1–1.6 mm, so no fudge is warranted. The constant
-is kept as the documented knob for biasing widths to a fab's measured coupon
-data.
+With the Hammerstad–Jensen correction in place (#486, then #2157), solved
+widths land within ~1% of a 2-D field solve across h = 0.1–1.6 mm, so no fudge
+is warranted. The constant is kept as the documented knob for biasing widths to
+a fab's measured coupon data.
 
 ## Stackup-aware calculations
 
@@ -191,8 +201,13 @@ Resolves a copper layer to its impedance context: copper thickness,
 dielectric height(s), Er, and whether it's microstrip (outer) or stripline
 (inner). `LayerImpedanceParams` fields: `layer_name`, `copper_thickness`,
 `dielectric_height`, `dielectric_constant`, `is_outer_layer`,
-`height_above`, `height_below`, `er_above`, `er_below`. `None` when the board
-has no stackup or the layer is not a copper layer in it.
+`height_above`, `height_below`, `er_above`, `er_below`, `mask_thickness`,
+`mask_er`. An outer layer carries its side's solder mask from
+`pcb.board_info.solder_masks` (`{'F.Mask': (thickness, er), ...}`, read from
+the stackup; Er 3.3, KiCad's default, when the mask declares none); inner
+layers carry 0. Set the mask's thickness to 0 in Board Setup → Board Stackup
+to size an outer layer without it. `None` when the board has no stackup or
+the layer is not a copper layer in it.
 
 ```python
 calculate_impedance_for_layer(pcb, layer_name, trace_width,
@@ -284,23 +299,36 @@ layers (microstrip, part of the field in air) than inner ones (stripline).
 
 ```python
 get_layer_epsilon_eff(pcb, layer_name, width=0.0, side_gap=0.0) -> float
-get_layer_ps_per_mm(pcb, layer_name, net_id=None) -> float
+get_layer_ps_per_mm(pcb, layer_name, net_id=None, width=0.0) -> float
+microstrip_delay_epsilon_eff(w, h, t, er, mask_t=0.0, mask_er=0.0) -> float
 get_via_barrel_epsilon_eff(pcb, layer1, layer2) -> float
+delay_stackup(pcb) -> List[StackupLayer]
 calculate_route_propagation_time_ps(segments, vias=None,
                                     pcb_data=None) -> float
 ```
 
-`get_layer_epsilon_eff` is `(er+1)/2` on an outer layer and `er` on an inner
-one; 4.0 when the layer is not in a stackup. Given a `width`, an outer layer
-uses the width-dependent Hammerstad value instead (the flat `(er+1)/2` is a
-lower bound, so it under-reads delay, #486), and with a `side_gap` close
-enough to matter (`cpwg_applies`) the CPWG value. Called without them, as
-every length/time-matching call site does, it gives the flat answer.
+`get_layer_epsilon_eff` is `er` on an inner layer. On an outer one it is
+`microstrip_delay_epsilon_eff` at the trace's `width`
+(`NOMINAL_TRACE_WIDTH_MM`, 0.15, where none is given): Hammerstad-Jensen's with
+the copper's thickness, times what the solder mask adds. Against a 2-D field
+solve of eleven cross-sections it is 0.1 to 0.7 % low on a bare board and 0.4
+to 2.1 % low under a mask, half of that in the delay. Under the mask an outer
+layer is 11 to 19 % faster than an inner one of the same er; Micron's technical
+note TN-41-13 (DDR3 Point-to-Point Design Support, Rev. B 08/13, page 11) says
+"usually amounts to a 10% decrease". (It used to be the flat `(er+1)/2`, a track
+of no width with no mask on it: 21 % faster.) With a `side_gap` close enough to
+matter (`cpwg_applies`) it is the CPWG value, which knows no mask.
 
-`calculate_route_propagation_time_ps` sums per-segment delay by layer plus
-via barrel delays (a through via's barrel is the whole stack, whatever layer
-pair it carries). Without `pcb_data` it assumes FR4 microstrip
-(eps_eff ≈ 2.65) everywhere.
+A board whose stackup nobody set (none, KiCad's even split of the thickness, or
+a dielectric thinner than any film) is read by a nominal one of its thickness
+(`delay_stackup`: er 4.5, the outer layers of a board of four and more 0.2 mm
+over the next): an assumption, but a speed hangs on er and little else. A layer
+that is in no stackup reads 4.0.
+
+`calculate_route_propagation_time_ps` sums per-segment delay by layer and
+width plus via barrel delays (a through via's barrel is the whole stack,
+whatever layer pair it carries). Without `pcb_data` it assumes an outer layer
+of a nominal two-layer board (5.7 ps/mm) everywhere.
 
 **Tuning profiles (#1846).** When the net's class names a KiCad 10 tuning
 profile with time-domain tuning on and no via overrides
@@ -323,7 +351,7 @@ from impedance import get_layer_ps_per_mm, calculate_route_propagation_time_ps
 
 pcb = parse_kicad_pcb('kicad_files/routed_output.kicad_pcb')
 for layer in pcb.board_info.copper_layers:
-    print(f"{layer:8s} {get_layer_ps_per_mm(pcb, layer):.2f} ps/mm")
+    print(f"{layer:8s} {get_layer_ps_per_mm(pcb, layer, width=0.1):.2f} ps/mm")
 
 net = max(pcb.nets.values(), key=lambda n: sum(
     1 for s in pcb.segments if s.net_id == n.net_id))
@@ -331,6 +359,41 @@ segs = [s for s in pcb.segments if s.net_id == net.net_id]
 vias = [v for v in pcb.vias if v.net_id == net.net_id]
 print(f"{net.name}: {calculate_route_propagation_time_ps(segs, vias, pcb):.1f} ps")
 ```
+
+### What runs beside a track (`signal_time`)
+
+A meander delays a signal by less than its copper: in the next arm the signal
+runs the other way, so neighbouring arms weaken each other's field. Tracks of
+0.1 mm, 0.1 mm over their plane, arms 2 mm long; as this module has it, and as an
+edge sent through the meander's coupled lines says:
+
+| Arms apart, edge to edge | 0.1 mm (one width) | 0.2 mm | 0.3 mm |
+|---|---|---|---|
+| Delay lost, outer layer | 25 %, 29 % | 13 %, 13 % | 7 %, 7 % |
+| Delay lost, inner layer | 24 %, 30 % | 12 %, 16 % | 6 %, 8 % |
+
+(H. Johnson, "Serpentine Delays", EDN, 5 February 2001: "the net reduction in
+delay can be as great as four times the NEXT coefficient".) The two tracks of a
+pair, whose field lies between them, are 2 to 5 % faster on an outer layer than
+a single track. `calculate_route_propagation_time_ps` counts the arms;
+`signal_time` has both, from one pad of a net to another:
+
+```python
+from kicad_parser import parse_kicad_pcb
+from signal_time import SignalTime
+
+pcb = parse_kicad_pcb('kicad_files/routed_output.kicad_pcb')
+times = SignalTime(pcb)
+net, pads = next((n, p) for n, p in sorted(pcb.pads_by_net.items())
+                 if n and len(p) == 2 and times.way(n, *p))
+way = times.way(net, *pads)              # tracks, vias, the ways inside the parts
+print(f"{pcb.nets[net].name}: {way.mm:.2f} mm of track, {times.of(way):.1f} ps")
+```
+
+`times.of(way, mate)` with the way of its partner times one track of a pair.
+`impedance.shared_field(params, width, apart)` is what two tracks beside each
+other share of their fields, from which both follow. KiCad counts neither: a net
+timed by a tuning profile is timed as KiCad times it.
 
 ## Reports
 
@@ -360,7 +423,7 @@ as `calculate_layer_widths_for_impedance` does.
   target would need on a `nominal_stackup` (1.6 mm FR4, Er 4.5), set against
   the gap between the pins the nets leave from (`tightest_pin_gap`, #909) — an
   assumption, printed as one; nothing writes that stackup. The delay
-  functions assume Er 4.0. Run `/recommend-stackup` to set up a real stackup
+  functions read such a board by a nominal stackup (`delay_stackup`). Run `/recommend-stackup` to set up a real stackup
   first.
 - **`IMPEDANCE_WIDTH_SCALE` is 1.0** (#486) and applies only in
   `calculate_layer_widths_for_impedance` and `print_impedance_routing_plan`,
@@ -391,6 +454,10 @@ because two of them were silently wrong on real boards.
   gap is a declaration you then verify.
 - **Er comes from the stackup, at one frequency.** No dispersion, no
   copper-roughness loss, no resin-content variation across the panel.
+- **The solder mask is one even coat.** Microstrip and coupled microstrip, and
+  the delay of an outer layer, read the stackup's mask as one conformal coat of
+  its thickness everywhere (a real mask is thinner over the trace's corners and
+  thicker in a tight gap). CPWG does not read it yet.
 - **Asymmetric stripline uses the harmonic mean** of the two plane distances,
   and the solver and the verifier now agree on that choice
   (`is_asymmetric_stripline` is the single source of truth) on the

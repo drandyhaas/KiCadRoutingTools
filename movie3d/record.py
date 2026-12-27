@@ -268,7 +268,7 @@ class Recorder(Story):
                 colour.setdefault(r, th.rgb('place_court_front'))
         fixed_rgb = (120, 118, 108)
         if len(self.movable) < len(st.parts):
-            key.append({'rgb': list(fixed_rgb), 'mark': 'solid', 'text': 'fixed'})
+            key.append({'rgb': list(fixed_rgb), 'mark': 'solid', 'text': 'fixed (see-through)'})
         from placement import floorplan
         walls = can_walls(floorplan.load_intent(args.intent)) if args.intent else []
         if walls:
@@ -740,6 +740,14 @@ class Recorder(Story):
                 'refs': self.refs, 'base_az': self.base_az, 'frames': out}
 
 
+def _by_reason(why):
+    """'R1, R2 (reason); C1 (other)' of {ref: reason}."""
+    by = {}
+    for r in sorted(why):
+        by.setdefault(why[r], []).append(r)
+    return '; '.join(f"{', '.join(v)} ({k})" for k, v in by.items())
+
+
 def attach_models(a, rec):
     """The parts' KiCad models (models.py), named in the scene; a part
     without one keeps its box. Prints what fell back."""
@@ -762,7 +770,7 @@ def attach_models(a, rec):
     fitted = [p for p in sc['parts'] if not p.get('dnp')]
     boxed = sorted(p['ref'] for p in fitted if not p['model'] and p['body'])
     bare = sorted(p['ref'] for p in fitted if not p['model'] and not p['body'])
-    sc['glb'] = {'path': info['path'], 'matched': sorted(matched), 'found': info['found']}
+    sc['glb'] = {'path': info['path'], 'matched': sorted(matched)}
     rec.model_report = {'models': len(matched), 'parts': len(fitted), 'boxes': boxed,
                         'bare': bare, 'dnp': dnp, 'cached': info['cached']}
     print(f"record: {len(matched)} of {len(fitted)} populated parts drawn from their KiCad "
@@ -770,13 +778,16 @@ def attach_models(a, rec):
           + (f"; {info['note']}" if info['note'] else '') + "); "
           + (f"{len(boxed)} fell back to a box ({', '.join(boxed)})" if boxed else 'none fell back to a box')
           + (f"; {len(bare)} have no model and nothing assembled ({', '.join(bare)})" if bare else '')
-          + (f"; {len(info['unreadable'])} found model(s) kicad-cli cannot read, drawn as a box: "
-             + ', '.join(f"{u['model']} ({', '.join(u['refs'])})" for u in info['unreadable'])
-             if info['unreadable'] else '')
-          + (f"; drawn from models found on the web: {', '.join(info['found'])}"
+          + ('; a file that could stand in for its model does not fit, so a box: '
+             + _by_reason({u['ref']: f"{os.path.basename(u['model'])}: {u['why']}"
+                           for u in info['refused']}) if info['refused'] else '')
+          + (f"; drawn from a model looked up with find_models: {', '.join(info['found'])}"
              if info['found'] else '')
           + (f"; {len(dnp)} DNP part(s) not populated, so drawn as pads: "
              f"{', '.join(dnp[:8])}{'...' if len(dnp) > 8 else ''}" if dnp else ''))
+    if info['off']:
+        print("record: the board's own model does not stand on its pads, drawn as the board has it: "
+              + _by_reason(info['off']))
     # a model the skill already looked for and recorded as not found is not asked for again
     import find_models
     idx = find_models.load_index()

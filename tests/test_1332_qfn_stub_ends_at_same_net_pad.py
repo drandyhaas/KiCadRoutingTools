@@ -17,7 +17,11 @@ Checks:
      runs past it; at a 0.05 mm floor the web is fine and no closing segment
      is laid, at a 0.15 mm floor it is a neck and one is laid, ending inside
      the pad. The same fan past a FOREIGN-net pad, and past a same-net pad it
-     never touches, is left alone.
+     never touches, is left alone. And the stub ended on the pad's rounded
+     corner, its end point outside the copper, its track over it, is no end the
+     route has to take on (copper_tips): autoroute read one as an escape off the
+     grid and routed the whole board on its finer one. Beside a pad it does not
+     reach, or one of another net, the same end is.
   2. End to end on kit-dev-coldfire U102 (LQFP-100, whose +3.3V and VDDPLL
      fans clip their decoupling caps): the CLI says which stubs it ended,
      every one of them ends in contact with that pad, check_weird finds no
@@ -46,10 +50,10 @@ sys.path.insert(0, TESTS_DIR)
 from kicad_parser import parse_kicad_pcb                       # noqa: E402
 from check_drc import point_to_pad_distance, segment_pad_gap   # noqa: E402
 from pcb_modification import terminal_web_neck_exact           # noqa: E402
-from qfn_fanout import _end_stubs_at_same_net_pads             # noqa: E402
+from qfn_fanout import _end_stubs_at_same_net_pads, copper_tips  # noqa: E402
 from qfn_fanout.types import FanoutStub                        # noqa: E402
 from run_utils import check as run_check, evidence             # noqa: E402
-from synth import make_pad                                     # noqa: E402
+from synth import make_net, make_pad, make_pcb, make_seg      # noqa: E402
 
 BOARD = os.path.join(ROOT, 'kicad_files', 'kit-dev-coldfire-xilinx_5213.kicad_pcb')
 TW = 0.15
@@ -86,6 +90,16 @@ def run_unit(net_cap, floor, cap_shift=(0.0, 0.0)):
     return n, stub, cap
 
 
+def open_ends(stub, own, cap):
+    """the ends copper_tips finds of the stub's copper, laid on a board of its two pads"""
+    from kicad_parser import Footprint
+    laid = [make_seg(*a, *b, width=TW, net_id=1) for a, b in zip(stub.points, stub.points[1:])]
+    pcb = make_pcb(nets={1: make_net(1, '+1V8'), 2: make_net(2, 'OTHER')}, segments=laid,
+                   footprints={p.component_ref: Footprint(reference=p.component_ref, footprint_name='', x=0.0, y=0.0,
+                                                          rotation=0.0, layer='F.Cu', pads=[p]) for p in (own, cap)})
+    return [pt for _s, pt in copper_tips(pcb, laid)]
+
+
 def main():
     # 1. Unit.
     n, stub, cap = run_unit(1, 0.05)
@@ -96,6 +110,13 @@ def main():
           f'tip {stub.stub_end} is {tip_d:.4f} mm from the copper')
     check('and it no longer runs past the pad (old tip x=116.30)',
           stub.stub_end[0] > 116.573, f'tip x {stub.stub_end[0]:.4f}')
+    check('...its end point outside the copper, its track over it, and so no end the route has to take on',
+          tip_d > 1e-3 and open_ends(stub, stub.pad, cap) == [], f'{tip_d:.4f} {open_ends(stub, stub.pad, cap)}')
+    cap.global_x, cap.global_y = cap.global_x + TW, cap.global_y + TW
+    check('...where the pad stands beyond the track\'s reach it is one', open_ends(stub, stub.pad, cap) == [stub.stub_end])
+    _n, stub, cap = run_unit(1, 0.05)
+    cap.net_id, cap.net_name = 2, 'OTHER'
+    check('...and beside a pad of another net', open_ends(stub, stub.pad, cap) == [stub.stub_end])
     n, stub, cap = run_unit(1, TW)
     check('this corner contact is a full web even at a 0.15 mm floor '
           '(KiCad-exact erosion): no closing segment', n == 1

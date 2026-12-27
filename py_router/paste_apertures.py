@@ -168,6 +168,66 @@ def resolve_paste_margin(pad, fp, board_info) -> Tuple[float, float]:
     return mx, my
 
 
+def resolve_mask_margin(pad, fp, board_info) -> float:
+    """The solder-mask margin (mm) of `pad`: its own, else its footprint's,
+    else the board's `pad_to_mask_clearance`, as PAD::GetSolderMaskExpansion
+    resolves it (its custom rule apart). Foreign copper nearer to the pad than
+    this lies in the pad's opening: KiCad's solder_mask_bridge."""
+    for v in (getattr(pad, 'mask_margin', None), getattr(fp, 'mask_margin', None),
+              getattr(board_info, 'pad_to_mask_clearance', None)):
+        if v is not None:
+            return max(float(v), -min(pad.size_x, pad.size_y) / 2.0)
+    return 0.0
+
+
+def track_mask_margin(track, board_info) -> float:
+    """The mm the solder-mask opening of a track with exposed copper
+    (`Segment.mask_exposed`) reaches past it: its own margin, else the board's."""
+    m = getattr(track, 'mask_margin', None)
+    return float((getattr(board_info, 'pad_to_mask_clearance', 0.0) if m is None else m) or 0.0)
+
+
+@dataclass
+class MaskOpening:
+    """An opening of the solder mask. A reader asks only `centre`, `reach` and
+    `track_distance`, whatever the opening comes from."""
+    layer: str              # 'F.Mask' | 'B.Mask'
+    owner_ref: str
+    net_id: int
+    margin: float           # mm it reaches past the pad's copper
+    pad: object
+
+    @property
+    def centre(self) -> Tuple[float, float]:
+        return self.pad.global_x, self.pad.global_y
+
+    @property
+    def reach(self) -> float:
+        """No point of it is farther than this from `centre`."""
+        return math.hypot(self.pad.size_x, self.pad.size_y) / 2.0 + self.margin
+
+    def track_distance(self, x1: float, y1: float, x2: float, y2: float) -> float:
+        """From the line (x1, y1)-(x2, y2) to its edge, negative inside."""
+        from check_drc import segment_to_pad_copper_distance
+        return segment_to_pad_copper_distance(x1, y1, x2, y2, self.pad) - self.margin
+
+
+def mask_openings(pcb_data) -> List[MaskOpening]:
+    """The openings of the board's solder mask over its pads, each grown by its
+    resolved margin. Openings DRAWN on a mask layer (a footprint's or the
+    board's own graphics) are not among them yet."""
+    out = []
+    for ref, fp in pcb_data.footprints.items():
+        for pad in fp.pads:
+            if not pad_has_copper(pad):
+                continue
+            margin = resolve_mask_margin(pad, fp, pcb_data.board_info)
+            out += [MaskOpening(side + '.Mask', ref, pad.net_id, margin, pad) for side in 'FB'
+                    if any(n in pad.layers for n in (side + '.Mask', '*.Mask', 'F&B.Mask'))
+                    and any(n in pad.layers for n in (side + '.Cu', '*.Cu', 'F&B.Cu'))]
+    return out
+
+
 def _inflated_pad(pad, mx: float, my: float):
     """A COPY of `pad` whose copper IS the paste opening.
 
@@ -474,15 +534,81 @@ def _pad_overlaps(ap: PasteAperture, pad) -> bool:
             aperture_distance(pad.global_x, pad.global_y, ap) <= 1e-9:
         return True
     n = max(8, int(max(pad.size_x, pad.size_y) / 0.05) + 1)
-    for (px, py) in _pad_perimeter_points(pad, n):
-        if _in_bounds(px, py, ab) and aperture_distance(px, py, ap) <= 1e-9:
+    pts = [(px, py) for (px, py) in _pad_perimeter_points(pad, n) if _in_bounds(px, py, ab)]
+    if ap.shape_pad is not None and _many_edges(ap.shape_pad):
+        # (a polygon opening of many sides: the samples asked together, as
+        # point_to_pad_distance answers each -- _pad_points_within)
+        if _pad_points_within(pts, ap.shape_pad, 1e-9):
             return True
+    else:
+        for (px, py) in pts:
+            if aperture_distance(px, py, ap) <= 1e-9:
+                return True
     reach = ap.width / 2.0 if ap.shape_pad is None else 0.0
     pb = _pad_copper_bounds(pad)
-    for (vx, vy) in _boundary_samples(ap):
-        if _in_bounds(vx, vy, pb, reach) and \
-                point_to_pad_distance(vx, vy, pad) <= reach + 1e-9:
+    pts = [(vx, vy) for (vx, vy) in _boundary_samples(ap) if _in_bounds(vx, vy, pb, reach)]
+    if _many_edges(pad):
+        return _pad_points_within(pts, pad, reach + 1e-9)
+    for (vx, vy) in pts:
+        if point_to_pad_distance(vx, vy, pad) <= reach + 1e-9:
             return True
+    return False
+
+
+#: A custom pad of at least this many polygon sides has its samples measured
+#: together (`_pad_points_within`); below it, one at a time.
+_MANY_EDGES = 64
+
+
+def _many_edges(pad) -> bool:
+    polys = getattr(pad, 'polygons', None)
+    return bool(polys) and sum(len(p) for p in polys) >= _MANY_EDGES
+
+
+def _pad_points_within(pts, pad, thr: float, chunk: int = 512) -> bool:
+    """Is any of the points within `thr` (> 0) of custom pad `pad`'s copper --
+    `check_drc.point_to_pad_distance(x, y, pad) <= thr` for some point -- with
+    exactly that function's answer?
+
+    The pad's polygons are read with numpy, a chunk of points at once: inside
+    one (the even-odd test `check_drc._point_in_poly` makes, step by step) is
+    distance 0; else the least distance to a side, by the formula of
+    `geometry_utils.point_to_segment_distance`. Where that reading stands
+    within a hair (1e-7 mm, ten million times the rounding either can carry)
+    of `thr`, the point is asked of point_to_pad_distance itself, so no answer
+    turns on how the two round."""
+    if not pts:
+        return False
+    import numpy as np
+    from check_drc import point_to_pad_distance
+    polys = [np.asarray(p, dtype=float) for p in pad.polygons if len(p)]
+    band = 1e-7
+    for k in range(0, len(pts), chunk):
+        P = np.asarray(pts[k:k + chunk], dtype=float)
+        x, y = P[:, :1], P[:, 1:]
+        inside = np.zeros(len(P), dtype=bool)
+        best = np.full(len(P), np.inf)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            for poly in polys:
+                xi, yi = poly[:, 0][None, :], poly[:, 1][None, :]
+                xj, yj = np.roll(poly[:, 0], 1)[None, :], np.roll(poly[:, 1], 1)[None, :]
+                cross = ((yi > y) != (yj > y)) & (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+                inside |= (cross.sum(axis=1) % 2) == 1
+                x2, y2 = np.roll(poly[:, 0], -1)[None, :], np.roll(poly[:, 1], -1)[None, :]
+                dx, dy = x2 - xi, y2 - yi
+                l2 = dx * dx + dy * dy
+                t = ((x - xi) * dx + (y - yi) * dy) / l2
+                t = np.where(t < 1, t, 1.0)
+                t = np.where(t > 0, t, 0.0)
+                d = np.sqrt((x - (xi + t * dx)) ** 2 + (y - (yi + t * dy)) ** 2)
+                # (a side of no length: its end's distance)
+                d = np.where(l2 < 1e-10, np.sqrt((x - xi) ** 2 + (y - yi) ** 2), d)
+                best = np.minimum(best, d.min(axis=1))
+        if (inside | (best <= thr - band)).any():
+            return True
+        for i in np.nonzero(~inside & (best <= thr + band))[0].tolist():
+            if point_to_pad_distance(float(P[i, 0]), float(P[i, 1]), pad) <= thr:
+                return True
     return False
 
 

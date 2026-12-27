@@ -34,6 +34,8 @@ import tempfile
 import uuid
 from types import SimpleNamespace
 
+os.environ['KICAD_PLAN_TOGETHER'] = '0'     # (a board this small is finished at its sizes by the search)
+
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(REPO, 'py_router'))

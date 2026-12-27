@@ -47,10 +47,11 @@ from startup_checks import exit_on_error_if_main
 # (#457 item 3).
 exit_on_error_if_main(__name__)
 
-from kicad_parser import parse_kicad_pcb, PCBData, Segment, Via, pcb_uses_name_nets, pad_is_plated_through
+from kicad_parser import parse_kicad_pcb, PCBData, Segment, Via, board_uses_name_nets, pad_is_plated_through
 from kicad_writer import (generate_segment_sexpr, generate_gr_line_sexpr,
                           generate_via_sexpr, via_net_name)
 from geometry_utils import PARTIAL_VIA_TYPES
+from net_queries import expand_pad_layers
 from routing_config import GridRouteConfig
 from plane_io import extract_zones
 from plane_region_connector import (route_disconnected_regions,
@@ -118,11 +119,12 @@ def plane_tap_launch_layers(pad, zone_layers, routing_layers) -> List[str]:
 
 def pad_floating_entries(disconnected_pads, pad) -> int:
     """How many still-disconnected entries the authoritative check reports
-    for `pad`, across all layers."""
+    for `pad`, across all layers it has."""
     px, py = round(pad.global_x, 3), round(pad.global_y, 3)
-    return sum(1 for (x, y, _l, ref) in (disconnected_pads or [])
+    return sum(1 for (x, y, layer, ref) in (disconnected_pads or [])
                if ref == pad.component_ref
-               and round(x, 3) == px and round(y, 3) == py)
+               and round(x, 3) == px and round(y, 3) == py
+               and layer in expand_pad_layers(pad.layers, [layer]))
 
 
 def pad_repair_rejected(before_dp, after_dp, pad, legacy=False) -> bool:
@@ -484,12 +486,6 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
     non-colliding copper is still given back, so #329's zero-copper nets do
     not come back either.
     Returns a successful TapResult, or None."""
-    # #658 power discipline: taps for power nets honor the per-net layer
-    # economics (KICAD_POWER_LAYER_COSTS); no-op when the knob is off or
-    # the net is not a power net.
-    from global_plan import power_layer_config
-    tap_config = power_layer_config(tap_config, tap_config, net_id)
-
     failure = first_failure
     ripped_local = []  # (net_id, segments, vias) in rip order
     ripped_ids_local = set()
@@ -586,7 +582,8 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                     else:
                         keep_segs.append(s)
                 for v in rvias:
-                    vd = {'x': v.x, 'y': v.y, 'size': v.size}
+                    vd = {'x': v.x, 'y': v.y, 'size': v.size,
+                          'drill': v.drill}
                     if _restored_piece_collides(None, vd, new_vias, new_segs,
                                                 via_size, clr, config=tap_config,
                                                 piece_net=blocker,
@@ -596,7 +593,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                         keep_vias.append(v)
                 from pcb_modification import drop_orphan_restore_pieces
                 dropped += drop_orphan_restore_pieces(
-                    keep_segs, keep_vias, blocker, pcb_data)
+                    keep_segs, keep_vias, blocker, pcb_data, whole=rsegs)
                 if not keep_segs and not keep_vias:
                     # Nothing restorable: honest full rip for the reconnect pass.
                     if blocker not in ripped_net_ids:
@@ -668,7 +665,7 @@ def _tap_pad_with_ripup(pad, pad_layer, net_id, pcb_data, tap_config, blocker_co
                              pcb_data, _own, clr, config=tap_config, near=near)]
             dropped = (len(rsegs) - len(keep_segs)) + (len(rvias) - len(keep_vias))
             dropped += drop_orphan_restore_pieces(
-                keep_segs, keep_vias, blocker, pcb_data)
+                keep_segs, keep_vias, blocker, pcb_data, whole=rsegs)
             if not keep_segs and not keep_vias:
                 # Nothing restorable: honest full rip for the reconnect pass.
                 if blocker not in ripped_net_ids:
@@ -872,14 +869,15 @@ def auto_detect_zones(
 
 
 def plane_join_widths(policy: str, min_w: float, max_w: float, default_w: float,
-                      requested_w: float, floor_w: float = 0.0
+                      requested_w: float, floor_w: float = 0.0, rule_w: float = 0.0
                       ) -> Tuple[float, float, float]:
     """The ``(min, max, last_resort)`` region-join widths for ONE plane net.
 
     ``min_w``/``max_w`` are the run's join range (--min/--max-track-width),
     ``default_w`` the run's --track-width, ``requested_w`` the width this net
     routes at (power width, net class, .kicad_dru opt, impedance), ``floor_w``
-    the narrowest track the board's rules accept on this net.
+    the narrowest track the board's rules accept on this net, ``rule_w`` the
+    narrowest a CUSTOM rule (the board's .kicad_dru) accepts on it.
 
     * ``off``: nothing narrower than the net's own width -- the joins start at
       max(min_w, requested_w), and the last-resort narrow bridge (#217) is the
@@ -887,14 +885,17 @@ def plane_join_widths(policy: str, min_w: float, max_w: float, default_w: float,
       and y mm each get theirs.
     * ``board``: down to the net's rule floor, never below it: the joins start
       at max(min_w, floor_w), the last resort at max(default_w, floor_w).
-    * ``fab``: unchanged (min_w .. max_w, last resort default_w).
-    Under ``off`` and ``board`` the max never drops under the min."""
+    * ``fab``: min_w .. max_w, last resort default_w, each held at the
+      custom rule's ``rule_w`` (a Board Setup minimum stays soft).
+    The max never drops under the min."""
     if policy == 'off':
         lo, narrow = max(min_w, requested_w), requested_w
     elif policy == 'board':
         lo, narrow = max(min_w, floor_w), max(default_w, floor_w)
     else:
-        return min_w, max_w, default_w
+        if not rule_w:
+            return min_w, max_w, default_w
+        lo, narrow = max(min_w, rule_w), max(default_w, rule_w)
     return lo, max(max_w, lo), narrow
 
 
@@ -920,8 +921,26 @@ def _plane_join_width_resolver(config, pcb_data, input_file, net_ids,
     policy, floors = get_escalation_policy()
     default_w = config.track_width
     if policy not in ('off', 'board'):
+        # the custom rules (.kicad_dru) hold every join under every policy
+        rules = design_rules if design_rules is not None else getattr(config, 'rules', None)
+        _path = input_file or getattr(pcb_data, 'source_path', '') or ''
+        if rules is None and _path and os.path.isfile(os.path.splitext(_path)[0] + '.kicad_dru'):
+            try:
+                from design_rules import DesignRules
+                rules = DesignRules.from_project(pcb_data, _path, copper_layers=list(config.layers))
+            except Exception:                                  # noqa: BLE001
+                rules = None
+
+        def rule_w(nid, layers):
+            out = 0.0
+            for l in (layers if rules is not None and getattr(rules, 'rules', None) else ()):
+                c = rules.resolve('track_width', rules.item_for_net(nid, 'track', l), None, l)
+                v = c.kicad_min if c.fab_bound else c.min
+                if c.min_rule is not None and v:
+                    out = max(out, float(v))
+            return out
         return lambda nid, layers: plane_join_widths(
-            policy, min_w, max_w, default_w, default_w)
+            policy, min_w, max_w, default_w, default_w, rule_w=rule_w(nid, layers))
 
     rules = design_rules
     if rules is None:
@@ -1108,6 +1127,11 @@ def _repair_planes_all(
     # never ripped as a tap blocker here nor by the sub-runs below. The #562
     # finalize passes its step's set; None (the standalone CLI) = none.
     hands_off_nets: Optional[List[str]] = None,
+    # A callable returning the path of a file that holds the board as
+    # `pcb_data` was handed over. The plugin's finalize passes one: its
+    # `input_file` is the board as last SAVED, without what the session has
+    # laid since. None = `input_file` holds it.
+    stage_board_fn=None,
 ) -> Tuple[int, int]:
     """
     Route between disconnected regions in power plane zones.
@@ -1310,13 +1334,15 @@ def _repair_planes_all(
         # two P_1.35_DRAM tap vias to 0.402 mm from a U11 ball's via (needs
         # 0.45).
         hole_to_hole_clearance=hole_to_hole_clearance,
+        # The pours of other nets the calling route step is not to cut (#1260):
+        # its sub-runs here were told, the taps and the joins were not.
+        pour_barriers=list((route_knobs or {}).get('pour_barriers') or []),
     )
     # #658: the finalize/repair legs previously routed with UNIFORM layer
     # costs -- the chain's --layer-costs never reached this engine, so
     # welds/taps freely traveled layers the whole run priced up (measured:
     # 100+mm of rail copper on the GND plane layer at an effective 36x
-    # main-pass price). Forward the chain's costs; power nets additionally
-    # get the KICAD_POWER_LAYER_COSTS per-net override at the tap sites.
+    # main-pass price). Forward the chain's costs.
     if layer_costs:
         config.layer_costs = list(layer_costs)
     if power_nets and power_nets_widths:
@@ -1994,12 +2020,14 @@ def _repair_planes_all(
                                    file_strip_segments, file_strip_vias),
                             records=(_copper_provenance,),
                             ghosts=corridor_ghosts) if live else None
-                        n0, p0 = len(ripped_net_ids), len(partial_restores)
+                        # (this tap's own list: a net ripped for an earlier
+                        # pad, and still to be joined, is its victim again)
+                        taken, p0 = [], len(partial_restores)
                         rr = _tap_pad_with_ripup(
                             pad, pad_layer, net_id, pcb_data, tap_config, config,
                             max_search_radius, via_size, via_drill, max_rip_nets,
                             plane_net_ids | barred, first_failure,
-                            ripped_net_ids, verbose,
+                            taken, verbose,
                             distant_trace_radius=distant_radius,
                             shared_via_maps=shared_maps,
                             partial_restores=(partial_restores
@@ -2008,11 +2036,11 @@ def _repair_planes_all(
                             plane_oracle=plane_oracle,
                             corridor_ghosts=corridor_ghosts,
                             write_lists=(all_new_segments, all_new_vias))
+                        ripped_net_ids.extend(n for n in taken if n not in ripped_net_ids)
                         if not live:
                             return rr
                         off = list(dict.fromkeys(
-                            ripped_net_ids[n0:]
-                            + [e[0] for e in partial_restores[p0:]]))
+                            taken + [e[0] for e in partial_restores[p0:]]))
                         if rr is None:
                             if off:
                                 was.restore()
@@ -3041,13 +3069,14 @@ def _repair_planes_all(
                 print("  guaranteed-join gate: SKIPPED (cancelled; the gate "
                       "oracle shells out and would overrun the budget)")
                 return None
+            _base = stage_board_fn() if stage_board_fn is not None else input_file
+            if not _base:
+                print("  (gate oracle unavailable: no file of the board as it stands)")
+                return False
             try:
                 _tmp = tempfile.NamedTemporaryFile(
                     suffix='.kicad_pcb', delete=False)
                 _tmp.close()
-                _nm10 = (pcb_data.net_id_to_name
-                         if pcb_uses_name_nets(pcb_data)
-                         else None)
                 _reconcile_write_list_vs_board('pre-oracle')
                 # #1842: under a via span the vias this step laid are graded
                 # as the span's, as they will be written -- a through via in
@@ -3059,9 +3088,9 @@ def _repair_planes_all(
                     _gate_vias = [dict(d) for d in all_new_vias]
                     apply_span([d for d in _gate_vias if not d.get('from_restore')],
                                _span_cfg)
-                _write_output(input_file, _tmp.name, all_new_segments,
+                _write_output(_base, _tmp.name, all_new_segments,
                               _gate_vias, None,
-                              net_id_to_name=_nm10,
+                              net_id_to_name=pcb_data.net_id_to_name,
                               exclude_net_ids=(ripped_net_ids + partial_ids
                                                + inplace_reconnected_ids))
                 _links = None
@@ -3077,7 +3106,7 @@ def _repair_planes_all(
                                for g in unique_nets
                                if g in pcb_data.nets]
                     _links = exact_unconnected(
-                        _tmp.name, _gnames, project_from=input_file)
+                        _tmp.name, _gnames, project_from=_base)
                 except Exception as _xe:
                     print(f"  (exact gate source failed: {_xe}; "
                           f"falling back to kicad-cli)")
@@ -3088,18 +3117,11 @@ def _repair_planes_all(
                     _cli = find_kicad_cli()
                     if not _cli:
                         return False
-                    _links = kicad_unconnected(_tmp.name, _cli)
-                try:
-                    os.unlink(_tmp.name)
-                except OSError:
-                    pass
-                # The siblings the writer seeded (#513 item 12, #1286).
-                from copy_board import SIBLING_EXTS
-                for _ext in SIBLING_EXTS:
-                    try:
-                        os.unlink(os.path.splitext(_tmp.name)[0] + _ext)
-                    except OSError:
-                        pass
+                    _links = kicad_unconnected(_tmp.name, _cli,
+                                               project_from=_base)
+                # (with the siblings the writer seeded, #513 item 12, #1286)
+                from ui_thread import drop_board_copy
+                drop_board_copy(_tmp.name)
                 return False if _links is None else _links
             except Exception as _oe:
                 print(f"  (gate oracle unavailable: {_oe})")
@@ -3361,8 +3383,11 @@ def _repair_planes_all(
                 else:
                     cands = plane_tap_launch_layers(p, net_zone_layers,
                                                     routing_layers)
-                pad_by_key[(round(p.global_x, 3), round(p.global_y, 3),
-                            p.component_ref)] = (p, cands)
+                # (by layer: a part's pads can share a point on two faces)
+                for pl in expand_pad_layers(p.layers,
+                                            pcb_data.board_info.copper_layers):
+                    pad_by_key[(round(p.global_x, 3), round(p.global_y, 3),
+                                pl, p.component_ref)] = (p, cands)
             # Relax the board-edge clearance for this forced last-resort tap: the
             # pad being repaired is already placed at the edge, so a via INSIDE it
             # is no closer to the edge than the pad itself (the fab accepts that),
@@ -3386,11 +3411,11 @@ def _repair_planes_all(
             # this pad's count -- see pad_repair_made_progress.
             _cur_dp = res.get('disconnected_pads') or []
             _sweep_pads = res.get('disconnected_pads', [])
-            for _sw_idx, (fx, fy, _flayer, fref) in enumerate(_sweep_pads):
+            for _sw_idx, (fx, fy, flayer, fref) in enumerate(_sweep_pads):
                 if cancel_check and cancel_check():
                     print("    (cancelled)")
                     break
-                pp = pad_by_key.get((round(fx, 3), round(fy, 3), fref))
+                pp = pad_by_key.get((round(fx, 3), round(fy, 3), flayer, fref))
                 if pp is None:
                     continue
                 pad, pad_cands = pp
@@ -3761,8 +3786,6 @@ def _repair_planes_all(
     except Exception as _e:
         print(f"  (soft-joint close skipped: {_e})")
 
-    kv10_names = pcb_data.net_id_to_name if pcb_uses_name_nets(pcb_data) else None
-
     # GUI (return_results): hand the plane/repair copper + the ripped net ids
     # back; the partial-restore kept pieces were emitted (and the in-memory
     # rip-casualty reconnect ran) before the final fill-aware verification
@@ -3896,15 +3919,15 @@ def _repair_planes_all(
 
     if dry_run:
         print("\nDry run - no output file written")
-    elif total_routes > 0 or total_pads_repaired > 0 or ripped_net_ids \
-            or partial_ids or inplace_reconnected_ids:
+    elif all_new_segments or all_new_vias or file_strip_segments or file_strip_vias \
+            or ripped_net_ids or partial_ids or inplace_reconnected_ids:
         print(f"\nWriting output to {output_file}...")
         # Strip the ripped signal nets' copper from the output - they are left
         # unrouted for a subsequent route.py pass to reconnect (#141 reverted).
         # Partially-restored nets are stripped too; their kept pieces are in
         # all_new_segments/all_new_vias (replacement).
         _write_output(input_file, output_file, all_new_segments, all_new_vias, all_debug_lines,
-                      net_id_to_name=kv10_names,
+                      net_id_to_name=pcb_data.net_id_to_name,
                       exclude_net_ids=(ripped_net_ids + partial_ids
                                        + inplace_reconnected_ids),
                       removed_segments=file_strip_segments,
@@ -3950,6 +3973,10 @@ def _write_output(input_file: str, output_file: str, segments: List[Dict], vias:
                   add_teardrops: bool = False):
     """Write the output PCB file with new segments, vias, and optional debug lines.
 
+    net_id_to_name: the board's net names by id. Used where the FILE refers to
+    its nets by name, as KiCad 10 writes them: there a number is another
+    net's. The plugin's file is a copy of the live board, whatever form the
+    board was opened from.
     exclude_net_ids: nets whose existing copper is stripped from the output (used
     for nets ripped to clear a blocked pad repair, which are re-routed separately).
     removed_segments/removed_vias: SPECIFIC input-board copper to delete (#484
@@ -3965,6 +3992,8 @@ def _write_output(input_file: str, output_file: str, segments: List[Dict], vias:
     seed_project_for_output(output_file, input_file)
     with open(input_file, 'r', encoding='utf-8') as f:
         content = f.read()
+    if not board_uses_name_nets(content):
+        net_id_to_name = None
 
     if exclude_net_ids:
         from plane_io import filter_nets_from_content

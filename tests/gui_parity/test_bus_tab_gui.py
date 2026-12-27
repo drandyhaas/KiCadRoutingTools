@@ -97,10 +97,10 @@ def summary_grade(out):
     for b in s.get('buses') or []:
         g = b.get('grade') or ''
         on = g.split('| on the board:', 1)[-1]
-        nums = {k: v for k, v in re.findall(r'(lanes|vias|copper|connected|drc|walled)=(\S+)', on)}
+        nums = {k: v for k, v in re.findall(r'(lanes|vias|copper|connected|drc)=(\S+)', on)}
         lanes = re.search(r'lanes=(\S+)', g)
         buses.append((f"{b['src']}:{b['dest']}", lanes.group(1) if lanes else None,
-                      {k: nums.get(k) for k in ('vias', 'copper', 'connected', 'drc', 'walled')}))
+                      {k: nums.get(k) for k in ('vias', 'copper', 'connected', 'drc')}))
     gj = json.load(open(b['group'], encoding='utf-8')).get('grade') if s.get('buses') else None
     group = (len(gj['open']), gj['drc']['n'], len(gj['walled']['walled'])) if gj else None
     return s.get('exit'), buses, group
@@ -191,7 +191,7 @@ def main():
     cli_dir = os.path.join(tmp, 'cli')
     os.makedirs(cli_dir, exist_ok=True)
     cli_out = os.path.join(cli_dir, 'bus.kicad_pcb')
-    cli_argv = [py, '-u', '-X', 'utf8', SCRIPT, src, cli_out, '--rounds', '1'] + SIZES
+    cli_argv = [py, '-u', '-X', 'utf8', SCRIPT, src, cli_out] + SIZES
     env = {k: v for k, v in os.environ.items() if k not in ('PYTHONHOME', 'PYTHONPATH', 'BUS_EVENTS', 'REDO_MANIFEST')}
     t0 = time.time()
     r = subprocess.run(cli_argv, capture_output=True, text=True, timeout=RUN_TIMEOUT, cwd=cli_dir, env=env)
@@ -238,7 +238,6 @@ def main():
         for name, v in (('track_width', 0.1), ('via_size', 0.35), ('via_drill', 0.15)):
             getattr(dlg, name).SetValue(v)
             getattr(dlg, name + '_check').SetValue(True)
-        tab.options.rounds.SetValue(1)
 
         print("find", flush=True)
         check("--find starts", tab.find(), tab.status_text.GetLabel())
@@ -312,7 +311,7 @@ def main():
         check("Apply is armed", tab.apply_btn.IsEnabled())
         gui_sum = summary_grade(tab.output)
         print(f"  tab: {gui_secs:.0f} s, status {gui_sum[0]}, buses {gui_sum[1]}, group {gui_sum[2]}", flush=True)
-        check("the step's own grade is the CLI run's (status, each bus's lanes/vias/copper/connected/drc/walled, "
+        check("the step's own grade is the CLI run's (status, each bus's lanes/vias/copper/connected/drc, "
               "the group's open/drc/walled)", gui_sum == cli_sum, f"tab {gui_sum} cli {cli_sum}")
         cli_g, gui_g = grade(cli_out), grade(tab.output)
         print(f"  check_connected / check_drc: CLI {len(cli_g[0])} issue(s), {cli_g[1]} DRC; "
@@ -347,7 +346,7 @@ def main():
         dlg._sync_pcb_data_from_board()
         from kicad_routing_plugin.ai_plan import PlanExecutor, parse_plan_result, step_label
         steps, errs = parse_plan_result(json.dumps({'steps': [{'action': 'bus', 'params': {
-            'rounds': 1, 'clearance_ceiling': 0.1, 'track_width': 0.1, 'via_size': 0.35, 'via_drill': 0.15}}]}))
+            'clearance_ceiling': 0.1, 'track_width': 0.1, 'via_size': 0.35, 'via_drill': 0.15}}]}))
         check("the plan parses: one bus step", steps and [s['action'] for s in steps] == ['bus'], errs)
         check("its label", steps and step_label(1, steps[0]) == '1. Bus step: the buses it finds (--find)',
               steps and step_label(1, steps[0]))

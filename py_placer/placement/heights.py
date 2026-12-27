@@ -325,7 +325,7 @@ class Cover:
             hit &= ~((p[:, 0] >= r[0]) & (p[:, 0] <= r[2]) & (p[:, 1] >= r[1]) & (p[:, 1] <= r[3]))
         return int(hit.sum()) * CELL_MM * CELL_MM
 
-    def declared_area(self, box, top, body=None) -> float:
+    def declared_area(self, box, top, body=None, angle=0.) -> float:
         """The declared body (`covers[]`) against a part: 0.0 when the part
         fits under it (its top `MARGIN_MM` under the declared underside), else
         mm^2 of the part under it -- its model cell by cell where it has one
@@ -341,20 +341,64 @@ class Cover:
             pts, hv = body
             if not len(pts):
                 return 0.0
-            inside = cells_in_rect(pts, r) & (hv + MARGIN_MM > under)
-            return int(inside.sum()) * CELL_MM * CELL_MM
+            return float(cell_overlap(pts[hv + MARGIN_MM > under], r, angle).sum())
         w = min(box[2], r[2]) - max(box[0], r[0])
         h = min(box[3], r[3]) - max(box[1], r[1])
         return w * h if w > 0 and h > 0 else 0.0
 
 
-def cells_in_rect(pts, r):
-    """Which of a body's cell centres `pts` (n, 2) lie in the local rect `r`:
-    the one test of a model being under a declared body, shared by the
-    verdict (`Cover.declared_area`) and the report (`Heights.under_declared`,
-    #1539)."""
-    return ((pts[:, 0] >= r[0]) & (pts[:, 0] <= r[2]) & (pts[:, 1] >= r[1])
-            & (pts[:, 1] <= r[3]))
+def cell_overlap(pts, r, angle=0.):
+    """Intersection areas of square height cells with a local cover rectangle.
+
+    Angle is the body cell orientation in the cover frame. A centre-only
+    test misses a tall cell straddling a cover edge (#2212). Handle grid
+    rotations analytically. Only clip boundary cells at other angles.
+    """
+    import numpy as np
+    half = CELL_MM / 2.
+    x, y = pts[:, 0], pts[:, 1]
+    theta = math.radians(angle % 90)
+    c, s = math.cos(theta), math.sin(theta)
+    extent = half * (c + s)
+    dx = np.minimum(x + extent, r[2]) - np.maximum(x - extent, r[0])
+    dy = np.minimum(y + extent, r[3]) - np.maximum(y - extent, r[1])
+    hit = (dx > 1e-10) & (dy > 1e-10)
+    if abs(c * s) < 1e-12:
+        return np.where(hit, dx * dy, 0.)
+    area = np.zeros(len(pts))
+    full = hit & (dx >= 2*extent - 1e-10) & (dy >= 2*extent - 1e-10)
+    area[full] = CELL_MM ** 2
+    corners = [((a*c-b*s)*half, (a*s+b*c)*half)
+               for a, b in ((-1,-1), (1,-1), (1,1), (-1,1))]
+    for i in np.flatnonzero(hit & ~full):
+        # Clip in cell-relative coordinates to avoid area cancellation.
+        poly = corners
+        for axis, edge, sign in ((0, r[0]-x[i], 1), (1, r[1]-y[i], 1),
+                                 (0, r[2]-x[i], -1), (1, r[3]-y[i], -1)):
+            if not poly:
+                break
+            out = []
+            prev = poly[-1]
+            for pt in poly:
+                a = (prev[axis] - edge) * sign
+                b = (pt[axis] - edge) * sign
+                if (a < 0) != (b < 0):
+                    f = a / (a - b)
+                    out.append(tuple(u + f*(v-u) for u, v in zip(prev, pt)))
+                if b >= 0:
+                    out.append(pt)
+                prev = pt
+            poly = out
+        overlap = abs(sum(a[0]*b[1] - b[0]*a[1]
+                          for a, b in zip(poly, poly[1:] + poly[:1]))) / 2
+        if overlap > 1e-12:
+            area[i] = overlap
+    return area
+
+
+def cells_in_rect(pts, r, angle=0.):
+    """Cells with positive area inside the cover, also used for least room."""
+    return cell_overlap(pts, r, angle) > 0
 
 
 def to_local(box, pose):
@@ -483,7 +527,8 @@ class Heights:
                     td = self.height(y) if y in cov.decl[3] else ty
                     meet += cov.declared_area(
                         box, math.inf if td is None else td,
-                        self._body_in(y, py, px) if bb is not None else None)
+                        self._body_in(y, py, px) if bb is not None else None,
+                        angle=px[2] - py[2])
                 # #1504: past the body's far end, the path the card goes in
                 # by passes over the part, and must clear it too
                 sw = getattr(cov.decl, 'sweep', None)
@@ -537,7 +582,7 @@ class Heights:
         top = self.height(b) if b in decl[3] else self.under_height(b)
         if b in self.bodies and top is not None and math.isfinite(top):
             pts, hv = self._body_in(b, pose_b, pose_a)
-            inside = cells_in_rect(pts, r) if len(pts) else None
+            inside = cells_in_rect(pts, r, pose_a[2] - pose_b[2]) if len(pts) else None
             if inside is None or not inside.any():
                 return None
             tall = float(hv[inside].max())
@@ -1043,7 +1088,7 @@ def _for_board(pcb_data, pcb_file):
                        note='no kicad-cli: heights from IPC names only',
                        depth_note='no kicad-cli: no model was read')
     board_dir = os.path.dirname(os.path.abspath(path))
-    staged, _counts, _missing, _f = stage_models(text, model_dirs(cli, board_dir), board_dir)
+    staged = stage_models(text, model_dirs(cli, board_dir), board_dir).text
     thickness = board_thickness(text)
     key = _key(staged, cli, iter_footprint_blocks, thickness)
     if key in _MEMO:
@@ -1197,13 +1242,14 @@ def _measure(staged, cli, pcb_data, thickness=_THICKNESS_MM):
         import shutil
         shutil.rmtree(td, ignore_errors=True)
     from kicad_parser import footprint_at_match, iter_footprint_blocks
+    from model_export import glb_parts
     poses = {}
     for _s, _e, fp, _raw, k in iter_footprint_blocks(staged):
         m = footprint_at_match(fp)
         if m:
             poses[k] = (float(m.group(1)), float(m.group(2)),
                         float(m.group(3)) if m.group(3) else 0.0)
-    tris, norms, roots = _glb_parts(data, set(pcb_data.footprints or {}) & set(poses))
+    tris, norms, roots = glb_parts(data, set(pcb_data.footprints or {}) & set(poses))
     if not roots:
         return {'top': {}, 'covers': {}, 'depth': {}, 'gaps': {},
                 'frame_fits': 0}
@@ -1649,89 +1695,6 @@ def _subdivide(t):
         t = np.concatenate([np.stack(k, 1) for k in ((a, ab, ca), (ab, b, bc), (ca, bc, c),
                                                      (ab, bc, ca))])
     return np.concatenate(out)
-
-
-def _glb_parts(data, refs):
-    """({ref: (n, 3, 3) world triangles}, {ref: (n, 3) their unit normals,
-    world frame}, {ref: world matrix of its node}). A triangle's normal is
-    its vertices' mean where the mesh gives them, else its winding's."""
-    import numpy as np
-    if len(data) < 20 or struct.unpack('<I', data[:4])[0] != 0x46546C67:
-        return {}, {}, {}
-    jl = struct.unpack('<I', data[12:16])[0]
-    g = json.loads(data[20:20 + jl])
-    off = 20 + jl
-    bin_ = b''
-    if off + 8 <= len(data):
-        bl = struct.unpack('<I', data[off:off + 4])[0]
-        bin_ = data[off + 8:off + 8 + bl]
-    ct = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
-    nc = {'SCALAR': 1, 'VEC3': 3}
-
-    def acc(i):
-        a = g['accessors'][i]
-        bv = g['bufferViews'][a['bufferView']]
-        dt = np.dtype(ct[a['componentType']]).newbyteorder('<')
-        n = nc[a['type']]
-        start = bv.get('byteOffset', 0) + a.get('byteOffset', 0)
-        stride = bv.get('byteStride', 0)
-        if stride and stride != dt.itemsize * n:
-            arr = np.ndarray((a['count'], n), dt, bin_, start, (stride, dt.itemsize))
-        else:
-            arr = np.frombuffer(bin_, dt, a['count'] * n, start).reshape(a['count'], n)
-        return np.array(arr, dtype=np.float64 if dt.kind == 'f' else np.int64)
-
-    def local(n):
-        if 'matrix' in n:
-            return np.array(n['matrix'], float).reshape(4, 4).T
-        x, y, z, w = n.get('rotation', [0, 0, 0, 1])
-        s = n.get('scale', [1, 1, 1])
-        t = n.get('translation', [0, 0, 0])
-        r = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
-        m = np.eye(4)
-        m[:3, :3] = r * np.array(s)
-        m[:3, 3] = t
-        return m
-
-    tris, norms, roots = {}, {}, {}
-    stack = [(i, np.eye(4), None) for i in g['scenes'][g.get('scene', 0)]['nodes']]
-    while stack:
-        i, m, own = stack.pop()
-        node = g['nodes'][i]
-        w = m @ local(node)
-        name = node.get('name')
-        # kicad-cli names a part's node by its bare reference; a duplicate
-        # reference's later blocks cannot be told apart, so only the first
-        if own is None and name in refs and name not in roots:
-            own = name
-            roots[name] = w
-        if 'mesh' in node and own:
-            for prim in g['meshes'][node['mesh']]['primitives']:
-                if prim.get('mode', 4) != 4:
-                    continue
-                v = acc(prim['attributes']['POSITION'])
-                v = (w[:3, :3] @ v.T).T + w[:3, 3]
-                idx = (acc(prim['indices']).reshape(-1) if 'indices' in prim
-                       else np.arange(len(v)))
-                idx = idx[:len(idx) // 3 * 3].reshape(-1, 3)
-                t = v[idx]
-                if 'NORMAL' in prim['attributes']:
-                    nv = acc(prim['attributes']['NORMAL'])
-                    nv = (np.linalg.inv(w[:3, :3]).T @ nv.T).T
-                    n = nv[idx].mean(1)
-                else:
-                    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-                    if np.linalg.det(w[:3, :3]) < 0:
-                        n = -n
-                n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
-                tris.setdefault(own, []).append(t)
-                norms.setdefault(own, []).append(n)
-        for ch in node.get('children', []):
-            stack.append((ch, w, own))
-    return ({r: np.concatenate(v) for r, v in tris.items()},
-            {r: np.concatenate(v) for r, v in norms.items()}, roots)
 
 
 def _load(raw, pcb_data, pcb_file, names) -> Heights:

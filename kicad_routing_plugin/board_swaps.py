@@ -23,8 +23,10 @@ def _to_mm_key(pcbnew, point):
     return pos_key(pcbnew.ToMM(point.x), pcbnew.ToMM(point.y))
 
 
-def _find_pad(board, component_ref, pad_number):
-    """Find a pad on the board by footprint reference and pad number.
+def _find_pads(board, component_ref, pad_number):
+    """The pads of that number on one footprint that have a net. There may be
+    several (a connector's shield, an exposed pad in panes), and a swap moves
+    them all, as the file writer does (kicad_writer.swap_pad_nets_in_content).
 
     `component_ref` comes from a `kicad_parser.Pad`, so it is the PCBData key
     (#726) -- which for a duplicated reference is `TP4~2`, a name
@@ -37,25 +39,24 @@ def _find_pad(board, component_ref, pad_number):
     footprint = (live_footprints_by_key(board).get(component_ref)
                  or board.FindFootprintByReference(component_ref))
     if footprint is None:
-        return None
-    for pad in footprint.Pads():
-        if str(pad.GetNumber()) == str(pad_number):
-            return pad
-    return None
+        return []
+    return [pad for pad in footprint.Pads()
+            if str(pad.GetNumber()) == str(pad_number) and pad.GetNetCode()]
 
 
 def _swap_pad_nets(board, pad_info1, pad_info2):
     """Swap the net assignments of two pads (given as kicad_parser Pad objects)."""
-    pad1 = _find_pad(board, pad_info1.component_ref, pad_info1.pad_number)
-    pad2 = _find_pad(board, pad_info2.component_ref, pad_info2.pad_number)
-    if pad1 is None or pad2 is None:
+    pads1 = _find_pads(board, pad_info1.component_ref, pad_info1.pad_number)
+    pads2 = _find_pads(board, pad_info2.component_ref, pad_info2.pad_number)
+    if not pads1 or not pads2:
         print(f"  WARNING: could not find pads to swap: "
               f"{pad_info1.component_ref}:{pad_info1.pad_number} <-> "
               f"{pad_info2.component_ref}:{pad_info2.pad_number}")
         return False
-    net1 = pad1.GetNetCode()
-    pad1.SetNetCode(pad2.GetNetCode())
-    pad2.SetNetCode(net1)
+    net1, net2 = pads1[0].GetNetCode(), pads2[0].GetNetCode()
+    for pads, net in ((pads1, net2), (pads2, net1)):
+        for pad in pads:
+            pad.SetNetCode(net)
     return True
 
 

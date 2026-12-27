@@ -20,7 +20,10 @@ Checks, by pixel probe (supersample 1, so no antialiasing):
   2. render_placement's own panel agrees at the same probes;
   3. control: without the pour the background probes are background and the
      board probes are board body -- so 1-2 test the clip, not the fixture;
-  4. board_brief's text line prints the real outline area (bbox differs).
+  4. board_brief's text line prints the real outline area (bbox differs);
+  5. pours lie as KiCad fills them, whatever their order in the file: one on the
+     front over one on the back, and on one layer the higher priority over the
+     lower, which keeps its gap round it (a ground poured last hid them all).
 
     python3 tests/test_1205_zone_clip_render.py
 """
@@ -34,7 +37,7 @@ for _d in ('py_router', 'py_tools', 'py_placer', 'tests'):
     sys.path.insert(0, os.path.join(ROOT, _d))
 
 import run_utils                                              # noqa: E402
-from kicad_parser import parse_kicad_pcb                      # noqa: E402
+from kicad_parser import Zone, parse_kicad_pcb                # noqa: E402
 from route_render import BoardRenderer                        # noqa: E402
 
 ESP = run_utils.evidence(os.path.join(ROOT, 'kicad_files', 'esp_prog.kicad_pcb'))
@@ -168,6 +171,28 @@ def main():
         pline = [ln for ln in plain.stdout.splitlines() if ln.strip().startswith('outline')]
         check('...and keeps the old line on a rectangle, where they agree',
               pline and 'outline area' not in pline[0], pline)
+
+        # 5. a patch of another net under a ground poured after it
+        def pcb_of(*zones):
+            p = parse_kicad_pcb(build(td, pour=False))
+            p.zones = [Zone(net_id=n, net_name=net, layer=layer, priority=rank, clearance=0.5,
+                            polygon=[(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+                       for n, net, layer, rank, (x0, y0, x1, y1) in zones]
+            return p
+        whole, patch = (110, 87, 155, 110), (118, 92, 126, 96)
+        seen = {}
+        for name, zones in (('same layer', [(2, 'P', 'F.Cu', 1, patch), (1, 'GND', 'F.Cu', 0, whole)]),
+                            ('back', [(2, 'P', 'F.Cu', 0, patch), (1, 'GND', 'B.Cu', 0, whole)])):
+            rz = BoardRenderer(pcb_of(*zones), size=SIZE, supersample=1, show_pads=False)
+            im = rz.render()
+            seen[name] = [im.getpixel(tuple(int(round(v)) for v in rz.tf.pt(x, y)))[:3]
+                          for x, y in ((122, 94), (117.75, 94), (116.5, 94))]
+            tint = {la: tuple(int(b * 0.55 + c * 0.45) for b, c in zip(rz.theme.rgb('board_body'), rz.palette[la]))
+                    for la in ('F.Cu', 'B.Cu')}
+        body = tuple(rz.theme.rgb('board_body'))
+        check('a pour of a higher priority keeps its gap in the ground poured after it',
+              seen['same layer'] == [tint['F.Cu'], body, tint['F.Cu']], seen['same layer'])
+        check("a pour on the front is seen over the back's", seen['back'] == [tint['F.Cu'], tint['B.Cu'], tint['B.Cu']], seen['back'])
 
     if failures:
         print(f"\nFAILED: {len(failures)} check(s)")

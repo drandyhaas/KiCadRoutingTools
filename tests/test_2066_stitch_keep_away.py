@@ -14,16 +14,17 @@ Chain (the issue's): route_diff the LVDS pairs, route.py the rest, then
 route_planes --stitch-vias pours /VCC on F.Cu and B.Cu and stitches it.
 
 1. With the brief: the planes log says the rule was read from the brief and
-   the stitch summary counts the band; no new /VCC via is within 0.5 mm (edge
-   to edge) of a /CLK+/- or /DATA+/- track. (Fails before the fix: the via
-   at (99.50, 61.50) is 0.360 mm from /CLK-.)
+   the stitch summary counts the band; no new /VCC via is within 0.7 mm (edge
+   to edge) of a /CLK+/- or /DATA+/- track, but where it stands within the
+   rule's 1.5 mm free radius of a /VCC pad.
 2. Control, the same board with the brief removed: the log names no
-   keep-away, and the stitch pass places the via at (99.50, 61.50) inside the
-   band -- so check 1 is testing the rule, not a board where no site came
-   near the pairs.
+   keep-away, and the stitch pass places a via inside the band -- so check 1
+   is testing the rule, not a board where no site came near the pairs.
 3. Every site the control has and the brief run does not was within GAP of
    the other side's copper (tracks, vias or pads, measured here
-   independently), so the rule dropped only sites inside a band.
+   independently), or stands a nudge aside there: a site moved out of a band
+   moves the one next to it where the two would stand too near. So the rule
+   took away only sites inside a band.
 4. A malformed brief rule is refused (exit 2) before the board is parsed.
 
     python3 tests/test_2066_stitch_keep_away.py [--workdir DIR]
@@ -46,10 +47,10 @@ from run_utils import check, evidence, tool                    # noqa: E402
 BOARD = os.path.join(ROOT, 'kicad_files', 'lvds_converter_dualclk_gnd.kicad_pcb')
 AGG = '/VCC'
 VICTIMS = ('/CLK+', '/CLK-', '/DATA+', '/DATA-')
-GAP = 0.5
+GAP = 0.7
+FREE = 1.5      # (keep_away_free: the band is open that near the net's own pads)
+NUDGE = 0.25    # (a site is tried up to a quarter of the pitch, 1 mm here, aside)
 RULE = f"{AGG}:{','.join(VICTIMS)}:{GAP:g}"
-#: The site the stitch pass took inside the band before the fix.
-BAND_SITE = (99.5, 61.5)
 TOL = 1e-6
 
 
@@ -80,6 +81,10 @@ def _new_vias(before, after):
     new = [v for v in a.vias if v.net_id == nid[AGG]
            and (round(v.x, 3), round(v.y, 3)) not in old]
     return a, new, {nid[n] for n in VICTIMS}
+
+
+def _by_own_pad(pcb, v):
+    return any(_pad_dist(v.x, v.y, p) <= FREE for p in pcb.pads_by_net.get(v.net_id, ()))
 
 
 def _track_spacing(pcb, vic, v):
@@ -174,7 +179,7 @@ def main():
     assert new, "the planes step stitched nothing: the check below tests nothing"
     hits = [(round(v.x, 2), round(v.y, 2), round(sp, 3), net)
             for v in new for sp, net in [_track_spacing(pcb, vic, v)]
-            if sp < GAP - TOL]
+            if sp < GAP - TOL and not _by_own_pad(pcb, v)]
     assert not hits, (f"{len(hits)} of {len(new)} new {AGG} stitch vias are "
                       f"inside the {GAP} mm band of a pair track: {hits}")
     want = "Keep-away: 1 rule(s) read from the design brief r1.design-brief.json"
@@ -194,25 +199,25 @@ def main():
     assert 'keep-away' not in nb_log.lower(), \
         f"a board with no brief mentions a keep-away:\n{nb_log[-2000:]}"
     nb_pcb, nb_new, nb_vic = _new_vias(nb_r1, nb_p1)
-    at = [v for v in nb_new if math.hypot(v.x - BAND_SITE[0], v.y - BAND_SITE[1]) < 1e-3]
-    assert at, (f"the control placed no via at {BAND_SITE}: the board no longer "
-                f"reaches the band, so check 1 proves nothing")
-    sp, net = _track_spacing(nb_pcb, nb_vic, at[0])
-    assert sp < GAP - TOL, (f"the control's via at {BAND_SITE} is {sp:.3f} mm "
-                            f"from {net}, outside the band")
+    (sp, net), at = min(((_track_spacing(nb_pcb, nb_vic, v), v) for v in nb_new if not _by_own_pad(nb_pcb, v)),
+                        key=lambda t: t[0][0])
+    assert sp < GAP - TOL, (f"the control placed no via inside the band (the nearest {sp:.3f} mm from "
+                            f"{net}): the board no longer reaches it, so check 1 proves nothing")
     print(f"PASS 2: without the brief, {len(nb_new)} stitch vias, the one at "
-          f"{BAND_SITE} {sp:.3f} mm from {net}; no keep-away in the log")
+          f"({at.x:.2f}, {at.y:.2f}) {sp:.3f} mm from {net}; no keep-away in the log")
 
     # 3. What the rule took away was inside a band.
     kept = {(round(v.x, 3), round(v.y, 3)) for v in new}
     dropped = [v for v in nb_new if (round(v.x, 3), round(v.y, 3)) not in kept]
     assert dropped, "the brief changed no site"
-    outside = [(round(v.x, 2), round(v.y, 2), round(s, 3)) for v in dropped
+    moved = [v for v in dropped if any(math.hypot(v.x - n.x, v.y - n.y) <= NUDGE + TOL for n in new)]
+    assert len(moved) < len(dropped), "the brief gave no site up: check 3 has nothing to judge"
+    outside = [(round(v.x, 2), round(v.y, 2), round(s, 3)) for v in dropped if v not in moved
                for s in [_copper_spacing(nb_pcb, nb_vic, v)] if s >= GAP - TOL]
     assert not outside, (f"the brief run dropped control sites that were "
                          f"outside every band: {outside}")
-    print(f"PASS 3: the {len(dropped)} control site(s) the brief run does not "
-          f"have were all inside a band")
+    print(f"PASS 3: of the {len(dropped)} control site(s) the brief run does not have {len(moved)} "
+          f"stand a nudge aside, the others were all inside a band")
 
     # 4. A malformed rule in the brief is a usage error, as route.py makes it.
     bad = os.path.join(d, 'bad')

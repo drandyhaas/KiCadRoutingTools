@@ -42,6 +42,15 @@ from typing import Dict, Iterable, List, Optional, Set
 
 import tool_records
 
+#: The reasons that record a net's GEOMETRY -- a coupled pair, a matched group:
+#: its copper is not redrawn, not even in place. Every other reason (a bus
+#: step's nets, its supplies among them) guards the net against a rip alone.
+#: MATCHED_LANE: a lane of the bus step that was matched on the finished board
+#: (match_lengths); the lock that step set on it is still the step's own.
+MATCHED_LANE = 'length-matched bus lane'
+MATCHED_REASONS = ('length-matched', 'time-matched', MATCHED_LANE)
+GEOMETRY_REASONS = ('diff-pair', *MATCHED_REASONS)
+
 PRO_NAMESPACE = "kicad_routing_tools"
 PRO_KEY = "protected_nets"
 IMPEDANCE_KEY = "net_impedance"
@@ -561,6 +570,12 @@ def read_power_widths(pro_path: str) -> Dict[str, float]:
     """Power-net widths the board's routing steps were asked for
     ({} when none were recorded)."""
     return _widths_from(_namespace(pro_path))
+
+
+def read_power_widths_for_pcb_data(pcb_data, input_file: Optional[str] = None
+                                   ) -> Dict[str, float]:
+    """read_power_widths of the board an engine holds, on both fronts."""
+    return _widths_from(_pcb_data_namespace(pcb_data, input_file))
 
 
 # --- #678: pour-served balls are a COMMITMENT, carried down the chain -------

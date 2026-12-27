@@ -18,14 +18,15 @@ Checks:
      raster-joined island KiCad splits is lost, a raster-split pour KiCad
      calls whole is not, a pour the oracle left open at the audit is graded
      open on both sides, one KiCad graded on one side only is left out
-  C. _verified_pour_reaudit on the CLI file, KiCad oracle stubbed: a pour
-     the weld cannot mend REFUSES a reconciliation that connected one net
-     (the file is the verified board again), KEEPS one that connected two
-     (and hands the links to the re-grade), keeps and says so when the
-     reconciliation moved a part, and leaves a whole board alone
+  C. _verified_pour_reaudit on the CLI file, KiCad oracle stubbed, under
+     reconcile_laps.hand_on_best: a pour the weld cannot mend REFUSES a
+     reconciliation that connected one net (the file is the verified board
+     again, a part it moved included), KEEPS one that connected two (and
+     hands the links to the re-grade), and leaves a whole board alone; a
+     weld is part of the board that goes on
   D. the same on the GUI change-set: the refusal puts back results_data's
      lists and result dicts, pcb_data's copper, and drops the weld it merged
-  E. batch_route takes the snapshot before the final reconciliation and runs
+  E. batch_route keeps the board before the final reconciliation and runs
      the re-audit after it, before the #984 bridge and the end-of-run
      collapse, and hands the re-grade the links of a pour it kept cut
 
@@ -50,6 +51,7 @@ from kicad_writer import generate_segment_sexpr                 # noqa: E402
 from improvement_gate import (verified_pour_compare,           # noqa: E402
                               copper_signature)
 import kicad_oracle                                              # noqa: E402
+import reconcile_laps as rl                                      # noqa: E402
 import route                                                     # noqa: E402
 
 BOARD = os.path.join(ROOT, 'kicad_files',
@@ -136,38 +138,49 @@ def move_c2(path):
 
 class Oracle:
     """Stands in for kicad_oracle.oracle_reconnect: records its calls and
-    answers with `links` still missing on the zone net."""
+    answers with `links` still missing on the zone net. `welds` {net: ...}:
+    the nets it joins in the file first."""
 
-    def __init__(self, links):
-        self.links, self.calls = links, []
+    def __init__(self, links, welds=()):
+        self.links, self.welds, self.calls = links, welds, []
 
     def __call__(self, board, nets, config, **kw):
         self.calls.append((board, list(nets), kw))
+        if self.welds:
+            with_links(board, self.welds)
         rl = [[ZONE, [100.0, 70.0, 'B.Cu', 'zone'],
                [101.0, 70.0, 'B.Cu', 'zone']]] * self.links
         return {'available': True, 'reason': 'ok', 'rounds': 1,
-                'links_routed': 0, 'links_failed': self.links,
+                'links_routed': len(self.welds), 'links_failed': self.links,
                 'remaining': self.links, 'remaining_links': rl}
 
 
-def run_finish(snap, pcb, out, rd, oracle, **over):
+def run_finish(before, pcb, out, rd, oracle, write_model=None, **over):
+    """The end of a reconciliation of one lap: the board as it stands is the
+    lap's. Returns (audit record, log, links of a pour left cut)."""
     real = kicad_oracle.oracle_reconnect
     kicad_oracle.oracle_reconnect = oracle
-    nets, links = set(), []
     kw = dict(stage=lambda: (None, []), drop=lambda t: None,
-              merge=lambda o, r: None, write_model=None,
-              oracle_nets=nets, open_links=links)
+              merge=lambda o, r: None, oracle_nets=set())
     kw.update(over)
+
+    def audit(lap):
+        return route._verified_pour_reaudit(
+            before, lap, [ZONE], {}, pcb, out, rd, (None, object(), {}, {}),
+            type('C', (), {'hole_to_hole_clearance': 0.25})(), out, None, **kw)
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rec = route._verified_pour_reaudit(
-                snap, [ZONE], {}, pcb, out, rd, (None, object(), {}, {}),
-                type('C', (), {'hole_to_hole_clearance': 0.25})(), out, None,
-                **kw)
+            boards = [before, rl.LapBoard(pcb, out, rd, write_model,
+                                          before=before, cut_links=[])]
+            lap, rec, _keys = rl.hand_on_best(boards, [ZONE], (), audit,
+                                              lambda names: {},
+                                              lambda grades: True)
+            for x in boards:
+                x.drop()
     finally:
         kicad_oracle.oracle_reconnect = real
-    return rec, buf.getvalue(), links
+    return rec, buf.getvalue(), lap.about['cut_links']
 
 
 def sig(path):
@@ -182,18 +195,18 @@ def t_cli():
     d = tempfile.mkdtemp(prefix='pour_reaudit_')
     try:
         out = os.path.join(d, 'out.kicad_pcb')
+        BOARD_B = shutil.copy(BOARD, os.path.join(d, 'both.kicad_pcb'))
 
-        def case(nets, links, moved=False):
+        def case(nets, links, moved=False, welds=()):
             shutil.copy(BOARD, out)
             pcb = quiet(parse_kicad_pcb, out)
-            snap = route._verified_pour_snapshot(pcb, out, None)
+            before = quiet(rl.LapBoard, pcb, out, None, None, cut_links=[])
             with_links(out, nets)               # the reconciliation's copper
             if moved:
                 move_c2(out)
             after = sig(out)
-            oracle = Oracle(links)
-            rec, log, kept = run_finish(snap, pcb, out, None, oracle)
-            os.unlink(snap['file'])
+            oracle = Oracle(links, welds)
+            rec, log, kept = run_finish(before, pcb, out, None, oracle)
             return rec, log, kept, after, [c[:2] for c in oracle.calls]
 
         rec, log, kept, after, calls = case(['/OUT_A'], 1)
@@ -216,13 +229,19 @@ def t_cli():
               len(kept) == 1 and kept[0][0] == ZONE, str(kept))
 
         rec, log, kept, after, _ = case(['/OUT_A'], 1, moved=True)
-        check('a reconciliation that moved a part is kept, and says why',
-              rec.get('verdict') == 'kept' and 'moved a part' in log
-              and sig(out) == after, str(rec))
+        at = quiet(parse_kicad_pcb, out).footprints['C2'].x
+        check('a refused reconciliation\'s part move goes back with it',
+              rec.get('verdict') == 'refused' and sig(out) == sig(BOARD)
+              and abs(at - 114.75) < 1e-9, f'{rec} {at}')
 
         rec, log, kept, after, _ = case(['/OUT_A'], 0)
         check('a board whose pours the re-audit finds whole is left alone',
               rec.get('verdict') == 'whole' and sig(out) == after, str(rec))
+        rec, log, kept, after, _ = case(['/OUT_A'], 0, welds=['/OUT_B'])
+        with_links(BOARD_B, ['/OUT_A', '/OUT_B'])
+        check('... and one it welds goes on with the weld',
+              rec.get('verdict') == 'whole' and sig(out) == sig(BOARD_B)
+              and sig(out) != after, str(rec))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -237,7 +256,21 @@ def t_gui():
     rd = {'results': [first], 'segments_to_remove': [], 'vias_to_remove': [],
           'all_swap_vias': [], 'all_swap_segments': [], 'pad_swaps': []}
     results_alias, swap_alias = rd['results'], rd['all_swap_vias']
-    snap = route._verified_pour_snapshot(pcb, '', rd)
+
+    def write_model(r):
+        drop_ids = {id(x) for x in r.get('segments_to_remove') or []}
+        segs, vias = {}, {}
+        for x in base_segs:
+            if id(x) not in drop_ids:
+                segs.setdefault(x.net_id, []).append(x)
+        for x in pcb.vias:
+            vias.setdefault(x.net_id, []).append(x)
+        for res in r.get('results') or []:
+            for x in res.get('new_segments') or []:
+                segs.setdefault(x.net_id, []).append(x)
+        return segs, vias
+
+    before = quiet(rl.LapBoard, pcb, '', rd, write_model, cut_links=[])
     # the reconciliation: a new result, a rebound list, a removal, pcb copper
     s = Segment(start_x=pads[0].global_x, start_y=pads[0].global_y,
                 end_x=pads[1].global_x, end_y=pads[1].global_y, width=0.2,
@@ -267,21 +300,8 @@ def t_gui():
         r['results'].append({'net_name': '(pour re-audit)',
                              'new_segments': [weld], 'new_vias': []})
 
-    def write_model(r):
-        drop_ids = {id(x) for x in r.get('segments_to_remove') or []}
-        segs, vias = {}, {}
-        for x in base_segs:
-            if id(x) not in drop_ids:
-                segs.setdefault(x.net_id, []).append(x)
-        for x in pcb.vias:
-            vias.setdefault(x.net_id, []).append(x)
-        for res in r.get('results') or []:
-            for x in res.get('new_segments') or []:
-                segs.setdefault(x.net_id, []).append(x)
-        return segs, vias
-
     oracle = Oracle(1)
-    rec, log, kept = run_finish(snap, pcb, '', rd, oracle, stage=stage,
+    rec, log, kept = run_finish(before, pcb, '', rd, oracle, stage=stage,
                                 drop=drop, merge=merge,
                                 write_model=write_model)
     check('the GUI re-audit ran on a staged board', bool(staged)
@@ -299,8 +319,8 @@ def t_gui():
 
 # ------------------------------------------------------------- E. the wiring
 def t_wiring():
-    print('E. batch_route snapshots before the reconciliation, re-audits '
-          'after')
+    print('E. batch_route keeps the board before the reconciliation, '
+          're-audits after')
     with open(os.path.join(ROOT, 'py_router', 'route.py'),
               encoding='utf-8') as f:
         src = f.read()
@@ -308,26 +328,28 @@ def t_wiring():
               if isinstance(n, ast.FunctionDef) and n.name == 'batch_route')
     body = ast.get_source_segment(src, fn)
     pos = {k: body.find(k) for k in (
-        '_verified_pour_snapshot(', "Final reconciliation: retrying",
-        '_vp_ran = True', 'def _gui_write_model', '_verified_pour_reaudit(',
+        "Final reconciliation: retrying", '            _keep_lap()\n',
+        'for _lap10 in range(5)', '_verified_pour_reaudit(',
+        '= hand_on_best(', "(_aud678b, 'ship')",
         '_late_soft_joint_bridge984(', '_late_strict_collapse1063(',
         '_final_regrade(')}
     check('every anchor is in batch_route', all(v >= 0 for v in pos.values()),
           str(pos))
-    check('the snapshot precedes the reconciliation, which marks that it ran',
-          pos['_verified_pour_snapshot(']
-          < pos["Final reconciliation: retrying"]
-          < pos['_vp_ran = True'])
-    check('the re-audit follows the reconciliation and _gui_write_model, and '
-          'precedes the #984 bridge and the strict collapse',
-          pos['_vp_ran = True'] < pos['def _gui_write_model']
-          < pos['_verified_pour_reaudit('] < pos['_late_soft_joint_bridge984(']
-          < pos['_late_strict_collapse1063('])
+    check('the board is kept before the first lap',
+          pos["Final reconciliation: retrying"]
+          < pos['            _keep_lap()\n'] < pos['for _lap10 in range(5)'])
+    check('the best board and its re-audit come before every pass that reads '
+          'the board the run ships',
+          pos['for _lap10 in range(5)'] < pos['_verified_pour_reaudit(']
+          < pos['= hand_on_best('] < pos["(_aud678b, 'ship')"]
+          < pos['_late_soft_joint_bridge984(']
+          < pos['_late_strict_collapse1063(']
+          < pos['_final_regrade('])
     check('the final re-grade is handed the links of a pour kept cut',
-          '+ list(_vp_open_links)' in body[pos['_final_regrade(']:])
-    check('... and, after a refusal, every custody link again',
-          '_vp_open_links.extend(_custody_links9'
-          in body[pos['_verified_pour_reaudit(']:pos['_final_regrade(']])
+          '+ list(_cut_links)' in body[pos['_final_regrade(']:])
+    check('... and the custody links pending on the board handed on',
+          "_pending_links1339 = _lap.about['pending']"
+          in body[pos['= hand_on_best(']:pos['_final_regrade(']])
 
 
 def main():

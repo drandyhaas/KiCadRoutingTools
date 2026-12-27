@@ -137,6 +137,7 @@ from dataclasses import dataclass
 SPEC_CLEARANCE = 0.1      # the spec clearance the chain plans and grades at
 TRACK = 0.127             # the braid's lane track (5 mil)
 HUG_OVER = 0.005          # ...and the hug's 5 um over the spec
+VIA_MM = 7.5              # a via is worth this much track: the router's own rate (75 units on the 0.1 mm grid), the ONE every price here converts at
 VIA_SIZE = 0.25
 VIA_DRILL = 0.15
 GRID = 0.025              # the routing grid the chain plans and routes on (braid.setup)
@@ -187,6 +188,30 @@ class Rules:
     fan_track: float = FAN_TRACK
     lane_pitch: float = LANE_PITCH
     exit_pitch: float = EXIT_PITCH
+    #: the track-width minimum of a rule region the run's parts stand in (route_bus.region_sizes, read off the
+    #: board's rules file by py_router): no stage draws a track below it of its own accord -- a rung of the fab
+    #: escalation, a lane's necked end stretch, an array's escape a rung down. 0: none
+    track_floor: float = 0.0
+    #: the via minimums the board's rules file sets on a via the run lays -- its diameter, its drill and its ring
+    #: (route_bus.region_sizes, read off the board by py_router's DesignRules.via_floors): no stage steps a via below
+    #: them of its own accord -- a rung of the fab escalation, a via in a pad, an array's escape a rung down
+    #: (rung_floors). 0: none
+    via_floor: float = 0.0
+    drill_floor: float = 0.0
+    ring_floor: float = 0.0
+    #: THE PAIR TABLE's file (pair_rules.PairTable as JSON: route_bus.region_sizes writes it), where the board's rules
+    #: ask a pair of kinds of nets' copper more than `clearance` -- pair_rules.pair_view reads it. None: every pair of
+    #: nets at `clearance`, the chain as it was
+    pairs: str = None
+    #: centre to centre of a pair's two legs where the project's net class of the run's pairs asks more than the run's own gap (pairs.space_of): a
+    #: bus has one, its pairs' widest. 0: the run's own
+    pair_space: float = 0.0
+    #: whether other nets' copper keeps out of the pads' solder-mask openings (py_router/mask_openings, read through
+    #: board_rules.pad_ask): 1 or 0 -- the first rung below a run that did (route_bus._ladder) lays its sizes again without
+    openings: float = 1.0
+    #: the run's own lane track, on a rung of its fab escalation (route_bus._ladder): the steps after the bus step draw at the run's sizes, whatever rung a group of its
+    #: buses took (route_bus._cage_rung). 0: the run is at its own sizes, `track`
+    run_track: float = 0.0
     source: str = 'awx/rules.py constants'
     notes: tuple = ()
 
@@ -205,8 +230,8 @@ class Rules:
     @property
     def pair_gap(self):
         """A pair's P-to-N edge gap: the hug and a grid diagonal (the inner leg of a turn the pose router
-        generates on the grid lands up to that much closer). ``pairs.GAP``."""
-        return _r(self.hug + math.sqrt(2) * self.grid)
+        generates on the grid lands up to that much closer) -- or what the pairs' net class asks (`pair_space`). ``pairs.GAP``."""
+        return max(_r(self.hug + math.sqrt(2) * self.grid), _r(self.pair_space - self.track))
 
     @property
     def lane_slice(self):
@@ -339,13 +364,24 @@ resolves its own and supplies them to every stage; without it every stage
 has the constants."""
 
 _NUMBERS = ('clearance', 'track', 'via_size', 'via_drill', 'grid', 'hole_to_hole', 'edge_clearance', 'fan_track',
-            'lane_pitch', 'exit_pitch')
+            'lane_pitch', 'exit_pitch', 'track_floor', 'via_floor', 'drill_floor', 'ring_floor', 'pair_space', 'openings',
+            'run_track')
+
+
+def rung_floors(rules=None):
+    """The floors a step-down of the fab ladder keeps a via of the run at (`rules`, else the active): {FLOOR_KEYS
+    name: mm} of the rules' via minimums that are set -- passed as fab_tiers.escalation_rungs' `extra_floors`, which
+    raises every rung to them under every policy. {} where the board's rules file sets none: the ladder as it is"""
+    r = rules or active()
+    return {k: v for k, v in (('via_diameter', r.via_floor), ('via_drill', r.drill_floor),
+                              ('annular', r.ring_floor)) if v}
 
 
 def as_setting(rules):
-    """``rules`` as the value of SETTING."""
+    """``rules`` as the value of SETTING (and the pair table's file, where there is one: `pairs`)."""
+    from urllib.parse import quote
     return ' '.join(f'{k}={"none" if getattr(rules, k) is None else repr(float(getattr(rules, k)))}'
-                    for k in _NUMBERS)
+                    for k in _NUMBERS) + (f' pairs={quote(rules.pairs)}' if getattr(rules, 'pairs', None) else '')
 
 
 def supplied():
@@ -356,6 +392,10 @@ def supplied():
     d = {}
     for tok in raw.split():
         k, v = tok.split('=', 1)
+        if k == 'pairs':
+            from urllib.parse import unquote
+            d[k] = unquote(v)
+            continue
         if k not in _NUMBERS:
             raise ValueError(f'{SETTING}: no rule {k!r}')
         d[k] = None if v == 'none' else float(v)
@@ -367,29 +407,6 @@ def supplied():
 ACTIVE = None
 """The Rules the last `install` put in place (None = the modules carry what
 they were initialized with). `active()` reads it."""
-
-
-def fan_via_reach(rules):
-    """How far a via keeps another net's ESCAPE run (a fanout track) off it, as the router keeps a track's grid cells
-    off a via: its RING (pairs.via_ring) -- the via-to-track clearance rounded up to whole grid cells, plus a quarter
-    cell for a track passing between grid points diagonally -- for a fanout track. 0.28125 at the defaults, 0.38125 at
-    the zynq LVDS's 0.45 mm via, 0.09 clearance and 0.12 escapes. (select_moves._VIA_REACH, the ends model's and the
-    fanout's site-against-run conflicts: a fixed 0.30 let the LVDS's vias stand 0.30 to 0.38 off another net's run;
-    rounded up to two grid steps it was 0.40, exactly where a 0.8 mm array's dog-bone stands off the next ball line --
-    every dog-bone met every neighbouring row's run, and the ends had no plan)"""
-    return (math.ceil((rules.via_size / 2 + rules.fan_track / 2 + rules.clearance) / rules.grid - 1e-9) + 0.25) \
-        * rules.grid
-
-
-def fan_via_clear(rules):
-    """How far a via keeps another net's escape run off it where the run is laid EXACTLY as planned, not routed on a
-    grid: the escape fanout (escape_plan) lays its moves as they are, and joint_escape plans the shared array's runs at
-    exactly this -- the via's radius, the run's half width and the clearance. fan_via_reach's grid ring is 0.40625 at
-    0.45 mm vias, 0.12 escapes and 0.1 clearance: past the 0.4 a 0.8 mm array's dog-bone stands off the next ball line,
-    so every dog-bone met every neighbouring line's run on every layer, and the ends model found no plan with no
-    conflict for sdi_mipi_conv's SDI bus on four routing layers or on eight (11 of 15 teeth at most), where the joint
-    escape laid them"""
-    return rules.via_size / 2 + rules.fan_track / 2 + rules.clearance
 
 
 def active():
@@ -477,28 +494,21 @@ def install(rules, verbose=False):
     # module imported before the install -- a GUI's process, an earlier stage in the driver's -- is not re-imported
     put('braid', 'PAIR_FANIN', PAIR_FANIN_LANES * rules.lane_min)
     for m in _modules('pairs'):
-        put('pairs', 'MAX_SEP', 2.0 * rules.lane_pitch)
         pp = rules.track + m.GAP                                  # pairs.pitch(TRACK), after GAP above
+        put('pairs', 'MAX_SEP', max(2.0 * rules.lane_pitch, pp + rules.lane_pitch))
         put('braid', 'PP', pp)
         put('braid', 'PAIR_APPROACH', PAIR_APPROACH_PITCHES * pp)
-    stack = rules.track + rules.clearance + HUG_OVER
-    put('select_moves', '_STACK_PITCH', stack)
-    put('select_moves', '_VIA_REACH', fan_via_reach(rules))
-    # whole_solve, which the ends model's solve check imports into the driver: its sizes as it derives them
+    # whole_solve: its sizes as it derives them
     put('whole_solve', 'TRK', rules.track)
     put('whole_solve', 'CLR', rules.hug)
     put('whole_solve', 'VIA', rules.via_size)
     put('whole_solve', 'VNEED', rules.via_need)
     put('whole_solve', 'PITCH', rules.lane_min)
     put('whole_solve', 'LEGROOM', rules.lane_min)
-    put('whole_solve', 'G', rules.lane_min / 5)
+    put('whole_solve', 'GRID', rules.lane_min / 5)
     put('whole_solve', 'MARG', rules.hug)
     put('whole_solve', 'FACE_ROOM', 2 * rules.via_need)
-    put('whole_ends', 'DUP_TOL', stack / 2)
-    put('whole_ends', '_LANE_PITCH', rules.lane_min)
-    put('whole_ends', '_CHG_ROOM', 2 * 1.1 * rules.via_need)
     put('plan_audit', 'TINY', rules.track / 25)
-    put('whole_feedback', 'FRONT', 2 * rules.via_need + rules.lane_min)
 
     if verbose:
         print(rules.describe(), flush=True)

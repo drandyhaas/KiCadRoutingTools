@@ -138,7 +138,8 @@ def t_neck_is_clipped_to_the_zone():
     leaves the pad at the pad's width counts for everything past the zone, on
     both the graded (--net-min-widths) and the measured (recorded) path."""
     import board_score
-    zone = board_score._pad_neck_zone_mm()
+    from rail_widths import pad_neck_zone_mm
+    zone = pad_neck_zone_mm()
     reach = zone + 0.6 / 2.0                 # the zone, from the pad's centre
     check('the pad-entry zone is shorter than the long run (non-vacuous)',
           0 < reach < 30.0, str(reach))

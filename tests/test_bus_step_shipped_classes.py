@@ -13,8 +13,14 @@ class at 0.2 mm and a Wide class at 0.4 mm with nets in it, OUT's project after 
 3. run at --clearance 0.4 (bus_clearance's, with --board-rules): every class kept -- Wide stays 0.4, and Default
    stays 0.2 (the Default class is lowered only, never raised).
 
-It passes on main too, by design: shipped_rules is not changed here. It pins the behaviour autoroute.bus_clearance
-relies on (test_autoroute_bus_step tests that change), so a change to the clamp that broke it fails here.
+They pin the behaviour autoroute.bus_clearance relies on (test_autoroute_bus_step tests that), so a change to the
+clamp that broke it fails here.
+
+And its design rules' ledger, what the step delivered below the sizes asked for:
+
+4. every track and via the step laid, on whatever net -- a supply net's finer via, a pad joined where it stood, a track
+   narrower than the escapes' on a net no bus routes, a bus's lane between the escapes' width and the lanes' -- and
+   none the board came in with, finer than asked as it may be.
 """
 import contextlib
 import io
@@ -28,7 +34,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'awx'))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
+import field_ties  # noqa: E402
 import route_bus as rb                                         # noqa: E402
+from copy_board import copy_board                              # noqa: E402
 from run_utils import evidence                               # noqa: E402
 
 BOARD = os.path.join(ROOT, 'kicad_files', 'flat_hierarchy.kicad_pcb')
@@ -68,6 +76,35 @@ def main():
         check(got == {'Default': 0.2, 'Wide': 0.2}, f'2: --clearance 0.2, below Wide: Wide clamped: {got}')
         got = shipped(td, dict(clearance=0.4))
         check(got == {'Default': 0.2, 'Wide': 0.4}, f'3: --clearance 0.4, every class kept: {got}')
+        # 4: the design rules' ledger names every finer piece the step laid, on whatever net, and none it found there
+        out, came = os.path.join(td, 'laid.kicad_pcb'), os.path.join(td, 'came.kicad_pcb')
+        via = lambda x, nid, size, drill: dict(x=x, y=100.0, size=size, drill=drill, layers=['F.Cu', 'B.Cu'], net_id=nid)
+        run = lambda y, nid, width: dict(start=(100.0, y), end=(104.0, y), width=width, layer='F.Cu', net_id=nid)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            copy_board(BOARD, came)
+            pcb = rb.parse_kicad_pcb_quiet(BOARD)
+            nid = {n.name: i for i, n in pcb.nets.items() if n.name}
+            others = [n for n in sorted(nid) if n != 'GND' and pcb.nets[nid[n]].pads][:2]
+            if 'GND' not in nid or len(others) < 2:
+                raise SystemExit(f'BROKEN TEST: the fixture has not the nets asked for: {sorted(nid)[:8]}')
+            bus, other = others
+            # (what the board came in with, finer than asked: two vias and a track)
+            field_ties.relay(came, [run(110.0, nid['GND'], 0.12)], [via(x, nid['GND'], 0.4, 0.2) for x in (100.0, 104.0)])
+            copy_board(came, out)
+            field_ties.relay(out, [run(120.0, nid[other], 0.1), run(121.0, nid[other], 0.2), run(122.0, nid[bus], 0.25),
+                                   run(123.0, nid[bus], 0.3)], [via(108.0, nid['GND'], 0.25, 0.15)])
+            rr = rb.resolve_rules(BOARD, log=lambda *a, **k: None, clearance_ceiling=0.2, track_width=0.3,
+                                  fanout_track_width=0.2, via_size=0.5, via_drill=0.3)
+            said = rb.shipped_rules(out, came, [bus], rr, lambda *a, **k: None)
+        now = rb.parse_kicad_pcb_quiet(out)
+        own = [v for v in now.vias if v.net_id in now.nets and now.nets[v.net_id].name == 'GND']
+        if len(own) != 3:
+            raise SystemExit(f'BROKEN TEST: GND should have three vias on the board handed on, not {len(own)}')
+        rows = sorted((r['net_name'], r['kind'], r['delivered'], r['count']) for r in (said or {}).get('narrowed') or ())
+        want = sorted([('GND', 'hole_size', 0.15, 1), ('GND', 'via_diameter', 0.25, 1), (other, 'track_width', 0.1, 1),
+                       (bus, 'track_width', 0.25, 1)])
+        check(rows == want, f'4: the ledger names what the step laid finer, on whatever net, and nothing it found: {rows}'
+              + ('' if rows == want else f' -- not {want}'))
     print('bus step shipped classes: ' + ('FAIL' if fails else 'PASS'))
     return 1 if fails else 0
 

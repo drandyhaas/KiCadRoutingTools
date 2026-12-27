@@ -6,12 +6,13 @@ as an open net; it is named in a line of its own instead:
 
   1. SHORTED AS DRAWN -- a pad the design already shorts to another net
      (`check_pads.pads_shorted_as_drawn`, route.py's `unroutable_as_designed`:
-     another net's pad on it, two parts' pads touching) cannot be joined
-     without the short. A net complete without such pads, or holding fewer
-     than two others, is named apart. A same-net overlap blocks nothing, and
+     the pad of another circuit on it, two parts' pads touching) cannot be
+     joined without the short. A net complete without such pads, or holding
+     fewer than two others, is named apart. A same-net overlap blocks nothing,
      a net tie's pad on an ordinary part's copper of the net the tie joins it
-     to (a Kelvin tie on its shunt) is the tie's purpose: both nets still
-     count (controls). check_drc grades the short itself.
+     to (a Kelvin tie on its shunt) is the tie's purpose, and a pin not
+     connected on our pad joins it to nothing (PCBData.overlaid_pads): those
+     nets still count (controls). check_drc grades the short itself.
   2. ART ISLAND (#659) -- KiCad links every copper cluster, and net-tagged
      copper art reaching none of the net's pads is one. A route step gives
      such an island a terminal (art_terminals), so the net is ROUTABLE: it
@@ -137,8 +138,11 @@ def write_board(path, parts):
 def check_overlap(td):
     print('design overlap:')
     board = write_board(os.path.join(td, 'overlap.kicad_pcb'), [
-        # OVL: R1 lies under P1, a one-pad net OTHER's pad -> bucketed
+        # OVL: R1 lies under P1, a pad of the net OTHER, which goes on to P3 -> bucketed
         _pad('R1', 5, 4, 'OVL'), _pad('R2', 20, 4, 'OVL'), _pad('P1', 5.3, 4, 'OTHER'),
+        _pad('P3', 5.3, 7, 'OTHER'), _track(5.3, 4, 5.3, 7, 'OTHER'),
+        # UNDER: R8 lies under P2, a pin not connected -> a track leaves across it, still open
+        _pad('R8', 25, 7, 'UNDER'), _pad('R9', 25, 12, 'UNDER'), _pad('P2', 25.3, 7, 'unconnected-(P2-Pad1)'),
         # SAME: R3 overlaps a pad of its OWN net -> blocks nothing, still open
         _pad('R3', 5, 10, 'SAME'), _pad('R4', 20, 10, 'SAME'), _pad('R5', 5.3, 10, 'SAME'),
         # SENSE: a Kelvin net tie NT1 (pads 1 SENSE, 2 PWR, tied) whose pad 1
@@ -154,6 +158,7 @@ def check_overlap(td):
     line = next((ln for ln in text.splitlines() if 'pads the design shorts' in ln), '')
     ok('OVL is named in the overlap bucket, with the pad pair',
        line.strip().startswith('1 net(s)') and 'OVL (R1.1 x P1.1)' in line, line.strip())
+    ok('UNDER (a pin not connected on its pad) stays an open net', 'UNDER (' in text.split('FOUND')[-1])
     ok('SAME stays an open net', 'SAME' in text.split('FOUND')[-1] if 'FOUND' in text else False)
     ok('SENSE (a net tie on its own partner net, by design) stays an open net',
        'SENSE' in text.split('FOUND')[-1] and 'SENSE (' not in line, line.strip())
@@ -161,7 +166,7 @@ def check_overlap(td):
     ok('ab_replay_grade reads nets_overlap = 1', ab_replay_grade._bucket_count(
         text, r"net\(s\) open only at pads the design shorts") == 1)
     _, incomplete, _ = ab_replay_grade._completion(text)
-    ok('nets_incomplete counts SAME and SENSE (and PWR) only', incomplete == 3,
+    ok('nets_incomplete counts SAME, SENSE, PWR and UNDER only', incomplete == 4,
        f'incomplete={incomplete}')
 
 

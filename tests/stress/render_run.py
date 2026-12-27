@@ -35,18 +35,17 @@ sys.path.insert(0, os.path.join(_REPO, 'py_tools'))  # #522
 
 
 def final_board_of(run_dir):
-    """The run dir's final board: an explicit ``final*`` board when there is
-    one, else the chain's last board, in route_movie's chain order (the
-    final board's lineage in the order redo_commands.sh writes it, #1638;
-    without one, step-numbered order, else write-time order). None when
-    there is no board at all."""
+    """The run dir's final board: the last of route_movie's chain order (the
+    final board's lineage in the order redo_commands.sh writes it, #1638,
+    which ends on the board the chain's finishing command made of a
+    ``final*`` one). Without a manifest an explicit ``final*`` board when
+    there is one, else the last in step-numbered, else write-time order.
+    None when there is no board at all."""
     from route_movie import run_boards
     boards = run_boards(run_dir)
-    final = boards[-1] if boards else None
-    for b in boards:                      # an explicit final_board wins
-        if 'final' in os.path.basename(b).lower():
-            final = b
-    return final
+    if not os.path.isfile(os.path.join(run_dir, 'redo_commands.sh')):
+        boards += [b for b in boards if 'final' in os.path.basename(b).lower()]
+    return boards[-1] if boards else None
 
 
 def render_final_snapshot(board_path, size=1600, per_layer=True, quiet=False):

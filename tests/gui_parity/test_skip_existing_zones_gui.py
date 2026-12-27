@@ -29,6 +29,8 @@ priority):
              zone uuids, and then priced it as a replacement.
   teardrop   only a GND teardrop on B.Cu: the pour must still be added (the
              applier's duplicate guard used to count the teardrop as a pour).
+  mask       SIG's pad open in the solder mask 0.5 mm past its copper: both
+             draw the new pour with a cut-out round it, of the same area.
 
 Needs KiCad python (wx + pcbnew); re-execs into it, and exits 2 rather than
 self-skipping when there is none. Seconds.
@@ -110,7 +112,9 @@ MULTI_POUR = _zone(MULTI, ['F.Cu', 'B.Cu'], 0.5, 0.25,
                    [(2, 12), (8, 12), (8, 18), (2, 18)], priority=1)
 
 
-def _board(zones):
+def _board(zones, opening=None):
+    mask = ('(layers "*.Cu")' if opening is None else
+            f'(layers "*.Cu" "*.Mask") (solder_mask_margin {opening})')
     return ('(kicad_pcb (version 20240108) (generator "test")\n'
             '  (general (thickness 1.6))\n'
             '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n'
@@ -121,7 +125,7 @@ def _board(zones):
             '    (pad "1" thru_hole circle (at -2 0) (size 1.6 1.6) (drill 0.8)\n'
             '      (layers "*.Cu") (net 1 "GND"))\n'
             '    (pad "2" thru_hole circle (at 2 0) (size 1.6 1.6) (drill 0.8)\n'
-            '      (layers "*.Cu") (net 2 "SIG")))\n'
+            f'      {mask} (net 2 "SIG")))\n'
             + ''.join(zones) +
             '  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type default))\n'
             '    (fill none) (layer "Edge.Cuts"))\n)\n')
@@ -129,8 +133,8 @@ def _board(zones):
 
 def _pours(board):
     """Canonical GND zones on B.Cu: (which, layers, teardrop, clearance, min
-    width, priority) -- `which` is the fixture's name for an input zone, or
-    'new' for one this run poured."""
+    width, priority, the mm2 of each cut-out) -- `which` is the fixture's name
+    for an input zone, or 'new' for one this run poured."""
     import pcbnew
     out = []
     for z in board.Zones():
@@ -148,7 +152,9 @@ def _pours(board):
                     bool(z.IsTeardropArea()),
                     round(pcbnew.ToMM(z.GetLocalClearance()), 4),
                     round(pcbnew.ToMM(z.GetMinThickness()), 4),
-                    prio))
+                    prio,
+                    tuple(round(abs(z.Outline().CHole(0, k).Area()) / 1e12, 2)
+                          for k in range(z.Outline().HoleCount(0)))))
     return sorted(out)
 
 
@@ -203,9 +209,9 @@ def _cli(d, board_path, skip):
 
 
 NEW = ('new', ('B.Cu',), False, ZONE_CLR, MIN_W)
-OLD_ROW = ('old', ('B.Cu',), False, 0.5, 0.25, 0)
-TEAR_ROW = ('teardrop', ('B.Cu',), True, 0.0, 0.0254, 30000)
-MULTI_ROW = ('multi', ('F.Cu', 'B.Cu'), False, 0.5, 0.25, 1)
+OLD_ROW = ('old', ('B.Cu',), False, 0.5, 0.25, 0, ())
+TEAR_ROW = ('teardrop', ('B.Cu',), True, 0.0, 0.0254, 30000, ())
+MULTI_ROW = ('multi', ('F.Cu', 'B.Cu'), False, 0.5, 0.25, 1, ())
 
 ARMS = (
     dict(name='replace', zones=[OLD_POUR, TEARDROP], skip=False,
@@ -225,6 +231,10 @@ ARMS = (
          want=lambda p: (TEAR_ROW in p
                          and [r[:5] for r in p if r[0] == 'new'] == [NEW]),
          what='the teardrop kept and the pour added beside it'),
+    dict(name='mask', zones=[], skip=False, opening=0.5,
+         want=lambda p: ([r[:5] for r in p] == [NEW] and len(p[0][6]) == 1
+                         and 5.3 < p[0][6][0] < 5.6),
+         what='the pour cut out round the opening of the pad (1.31 mm round)'),
 )
 
 
@@ -249,7 +259,7 @@ def main():
         try:
             path = os.path.join(d, 'b.kicad_pcb')
             with open(path, 'w', encoding='utf-8') as f:
-                f.write(_board(arm['zones']))
+                f.write(_board(arm['zones'], arm.get('opening')))
             cli = _cli(d, path, arm['skip'])
             check(f"[{name}] route_planes.py produced a board", cli is not None)
             gui = _gui(path, arm['skip'])

@@ -414,8 +414,8 @@ def reference_plane_report(pcb_data, net_ids=None, step: float = DEFAULT_STEP,
 
 def signal_net_ids(pcb_data) -> set:
     """The nets measured by default: every net with a name that is neither a
-    ground domain nor power (`list_nets.power_net_evidence`: a rail name,
-    power pins on two or more parts, or a pour the board draws for it)."""
+    ground domain nor power (`list_nets.power_net_evidence`: a supply, or a
+    net the board draws a pour for)."""
     from list_nets import power_net_evidence
     try:
         from net_queries import resolve_ground_domains

@@ -18,6 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+from board_rules import edge_clear, hole_track_clear, pad_ask, pad_more  # noqa: E402  (a pad's own clearance and a bare hole's, one reading for the ends and the plan)
 
 
 _ORTH = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -32,13 +33,6 @@ def pad_reach(p):
     return p.size_x / 2 if p.shape == 'circle' else math.hypot(p.size_x / 2, p.size_y / 2)
 
 
-def pad_more(p, clr):
-    """how much more than the clearance `clr` pad p keeps another net's copper off: its own clearance
-    (pad.local_clearance -- the pad's override, else its footprint's), of which KiCad holds the larger with the
-    copper's own, as check_drc grades it. 0 for a pad that declares none, or none above `clr`"""
-    return max(0.0, (getattr(p, 'local_clearance', 0.0) or 0.0) - clr)
-
-
 def pad_gap(p, q, reach=None, far=1.0):
     """the distance from point q to pad p's copper AS THE BOARD IS GRADED -- check_drc.point_to_pad_distance: a pad
     turned off the axes, a rounded one, a drawn one -- asked only where the pad is within `far` (else a lower bound,
@@ -50,10 +44,24 @@ def pad_gap(p, q, reach=None, far=1.0):
     return point_to_pad_distance(q[0], q[1], p)
 
 
+def leave_ways(arrays, ban):
+    """the points of `arrays` (Array, prepared) on a layer within reach of a way kept there for a pour, no track's: `ban` {((x, y), (x, y), layer, reach): net} among its places for a via
+    (leave_sites) -- a ball's drop that the runs beside it shut off its pour (group_ends.off_pour). Array.kept {layer: the points}"""
+    for (a, b, L, reach) in (k for k in ban or {} if len(k) == 4):
+        for R in arrays:
+            d = np.array([b[0] - a[0], b[1] - a[1]])
+            P = np.array([[R.xy((i, j)) for j in range(R.nj)] for i in range(R.ni)]) - a
+            t = np.clip(P @ d / max(float(d @ d), 1e-12), 0.0, 1.0)
+            hit = {(int(i), int(j)) for i, j in zip(*np.nonzero(np.hypot(*(P - t[..., None] * d).transpose(2, 0, 1)) < reach - 1e-6))} & R.free.get(L, set())
+            if hit:
+                R.free[L] -= hit
+                R.__dict__.setdefault('kept', {}).setdefault(L, set()).update(hit)
+
+
 def leave_sites(arrays, ban):
     """each site of `arrays` (Array) at a point of `ban` {(x, y): net} -- the points no via of another net may stand
     on, the walled pads' and cut islands' lessons -- left to a via of that net alone (Array.leave_to)"""
-    for (bx_, by_), bn_ in (ban or {}).items():
+    for (bx_, by_), bn_ in ((k_, n_) for k_, n_ in (ban or {}).items() if len(k_) == 2):
         for R_ in arrays:
             for i_ in range(R_.ni):
                 for j_ in range(R_.nj):
@@ -106,6 +114,14 @@ def grid_span(vals, pitch, h, tol=0.02):
 FINE = 2          # 0 never; 1 between balls on the pads' layer only; 2 also between vias beside balls on another layer
 
 
+def via_pitch(via, clr, rules):
+    """THE LEAST DISTANCE BETWEEN TWO VIAS' CENTRES, whoever's and of whatever nets: their copper a clearance apart, and
+    their holes the board's hole-to-hole rule apart (`rules`: 'via_drill', 'hole_to_hole', as the run reads them off the
+    board). Every via the lattices place is held to it from every other -- a ball array's (Array.via_near), a row
+    part's (QfnArray), a fan's depth (fan_depth)"""
+    return max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))
+
+
 def fine_rules(rules):
     """(the width every lattice track is laid within, the least centre to centre of two lanes' tracks, a pair's legs'
     centre to centre) by the board's own rules: the fan-out's track and the lanes' (the wider), the braid's hug (the
@@ -114,6 +130,57 @@ def fine_rules(rules):
     hug = rules['clearance'] + 0.005
     grid = rules.get('grid', 0.025)
     return w, w + hug, rules['track'] + hug + math.sqrt(2) * grid
+
+
+def gap_lines(hh, ext, rules, several, pairs=False):
+    """THE LINES OF A GAP between two balls' lines, `hh` either side of its middle, the balls' copper reaching `ext` from
+    theirs: (the middle they stand about -- 'mid', the gap's own, or 'ball', a ball's line on another layer, where the board
+    has `several` --, how far off it, how many tracks, the room either side, coupled), or None: one line, as the half-pitch
+    lattice has it"""
+    w_, s_, sp_ = fine_rules(rules)
+    clr_, via_, g_ = rules['clearance'], rules['via_size'], rules.get('grid', 0.025)
+    bar_v = max(via_ / 2 + clr_ + rules['fan_track'] / 2, via_ / 2 + clr_ + 0.005 + rules['track'] / 2 + g_ / 2)
+    room = {'mid': hh - ext - clr_ - w_ / 2, 'ball': hh - bar_v if FINE >= 2 and several else -1.0}
+    for centre in ('mid', 'ball'):
+        rm = room[centre]
+        # (A GRID STEP TO SPARE: a gap is taken for two tracks or more only where its room holds them with one
+        # step of the run's own grid left over -- each fit below. What fits by less is lost to the grid the
+        # copper is laid on: the lines stand where the lattice puts them, the tracks off the array's edge on
+        # the grid, and a fit of a few microns does not survive the hand-over)
+        if rm < s_ / 2 + g_ - 1e-9:
+            continue
+        if pairs and sp_ / 2 + g_ <= rm + 1e-9:
+            # (a pair coupled: its legs at the pair's own pitch, the spare left to the walls either side)
+            return centre, sp_ / 2, 2, round(rm, 4), True
+        if s_ + g_ <= rm + 1e-9:
+            # (three tracks: the middle line and one each side, two lanes' spacing apart; the spare left to
+            # the walls)
+            return centre, s_, 3, round(rm, 4), False
+        # (two tracks: a line each side of the middle, two lanes' spacing apart; the spare left to the
+        # walls)
+        return centre, s_ / 2, 2, round(rm, 4), False
+    if FINE and bar_v > hh + 1e-6 and via_ / 2 + clr_ + rules['fan_track'] / 2 > hh + 1e-6 and bar_v - hh < hh / 2:
+        # (NO ROOM FOR A TRACK BETWEEN TWO VIAS half a pitch either side of a ball's line, room beside one: two lines there, each clear of the via
+        # on its far side, and none on the ball's line itself while either stands. So what may stand by what stays a matter of two)
+        return 'ball', bar_v - hh, 1, round(bar_v - hh, 4), False
+    return None
+
+
+def too_tight(fp, rules, several=True):
+    """The distance between two rows or columns of array `fp`'s balls, where that leaves it no lattice at the sizes `rules`:
+    a track half way between two rows does not clear a via on either (Array.tight), and no gap has lines of its own
+    (gap_lines). None where it has one. An array turned by 45 degrees is read off the board's axes, its rows 0.7 of its
+    pitch apart"""
+    cu = [p for p in fp.pads if p.pad_type != 'np_thru_hole'] or list(fp.pads)
+    gaps = []
+    for at, size in (('global_x', 'size_x'), ('global_y', 'size_y')):
+        v = lattice(getattr(p, at) for p in cu)
+        gaps.append((min((b - a for a, b in zip(v, v[1:])), default=math.inf), max(getattr(p, size) for p in cu) / 2))
+    pitch = min(d for d, _e in gaps)
+    if rules['via_size'] / 2 + rules['clearance'] + rules['fan_track'] / 2 <= pitch / 2 + 1e-6 \
+            or FINE and any(gap_lines(d / 2, e, rules, several) for d, e in gaps):
+        return None
+    return pitch
 
 
 def axis_lines(n_c, x0, h, centre, d, m):
@@ -136,6 +203,113 @@ def axis_lines(n_c, x0, h, centre, d, m):
     return out
 
 
+# (_read_board's readings, many points at once: Array._rb_points and Array._rb_cuts. A reading whose numpy answer may
+# round apart from the scalar code's in the last place -- a hypot, a power -- and stands within this of its bar is
+# asked of the scalar code itself)
+_RB_BAND = 1e-7
+
+
+def edge_rule(pcb, rules):
+    """how far copper keeps off the board's edges: as the run was told (rules 'edge'), else by the board's own rule, the clearance where that asks more"""
+    return rules['edge'] if 'edge' in rules else edge_clear(pcb) or rules['clearance']
+
+
+class _PadForm:
+    """the pads _read_board measures against, as arrays -- what check_drc.point_to_pad_distance reads of each (centre,
+    half sizes, corner radius, turn) -- for its formula over many points of many pads at once (dist); a drawn pad's
+    polygons are measured a pad at a time (poly_dist)"""
+
+    def __init__(self, pads):
+        from check_drc import pad_corner_radius
+        self.pads = pads
+        self.gx = np.array([p.global_x for p in pads], float)
+        self.gy = np.array([p.global_y for p in pads], float)
+        self.hx = np.array([p.size_x / 2 for p in pads], float)
+        self.hy = np.array([p.size_y / 2 for p in pads], float)
+        self.r = np.array([0.0 if getattr(p, 'polygons', None) else pad_corner_radius(p) for p in pads], float)
+        self.rot = np.array([bool(p.rect_rotation) and not getattr(p, 'polygons', None) for p in pads], bool)
+        rad = [math.radians(p.rect_rotation) if p.rect_rotation else 0.0 for p in pads]
+        self.c = np.array([math.cos(a) for a in rad], float)
+        self.s = np.array([math.sin(a) for a in rad], float)
+        self.poly = np.array([bool(getattr(p, 'polygons', None)) for p in pads], bool)
+
+    def dist(self, k, x, y):
+        """point_to_pad_distance of pad k at (x, y) (arrays broadcast; k pads of no polygon): its formula step for step
+        -- the same operations in the same order, no hypot and no power: the same doubles"""
+        gx, gy, hx, hy, r = self.gx[k], self.gy[k], self.hx[k], self.hy[k], self.r[k]
+        rot = self.rot[k]
+        if rot.any():
+            dx, dy = x - gx, y - gy
+            c, s = self.c[k], self.s[k]
+            x, y = np.where(rot, gx + dx * c + dy * s, x), np.where(rot, gy - dx * s + dy * c, y)
+        rx, ry = np.abs(x - gx), np.abs(y - gy)
+        fx, fy = np.maximum(0.0, rx - hx), np.maximum(0.0, ry - hy)
+        d = np.sqrt(fx * fx + fy * fy)
+        ix, iy = hx - r, hy - r
+        corner = (r > 0) & (rx > ix) & (ry > iy)
+        if corner.any():
+            cx, cy = rx - ix, ry - iy
+            d = np.where(corner, np.maximum(0.0, np.sqrt(cx * cx + cy * cy) - r), d)
+        return d
+
+    @staticmethod
+    def poly_dist(p, x, y):
+        """point_to_pad_distance of a drawn pad p at (x, y) (arrays): _point_in_poly's crossing test step for step (the
+        same answers) and point_to_segment_distance's formula, whose powers may round apart in the last place"""
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        inside = np.zeros(x.shape, dtype=bool)
+        best = np.full(x.shape, np.inf)
+        X_, Y_ = x[..., None], y[..., None]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            for poly in p.polygons:
+                if not len(poly):
+                    continue
+                P = np.asarray(poly, float)
+                xi, yi = P[:, 0], P[:, 1]
+                xj, yj = np.roll(xi, 1), np.roll(yi, 1)
+                cross = ((yi > Y_) != (yj > Y_)) & (X_ < (xj - xi) * (Y_ - yi) / (yj - yi) + xi)
+                inside |= (cross.sum(axis=-1) % 2) == 1
+                x2, y2 = np.roll(xi, -1), np.roll(yi, -1)
+                dx, dy = x2 - xi, y2 - yi
+                l2 = dx * dx + dy * dy
+                t = ((X_ - xi) * dx + (Y_ - yi) * dy) / l2
+                t = np.where(t < 1, t, 1.0)
+                t = np.where(t > 0, t, 0.0)
+                d = np.sqrt((X_ - (xi + t * dx)) ** 2 + (Y_ - (yi + t * dy)) ** 2)
+                d = np.where(l2 < 1e-10, np.sqrt((X_ - xi) ** 2 + (Y_ - yi) ** 2), d)
+                best = np.minimum(best, d.min(axis=-1))
+        return np.where(inside, 0.0, best)
+
+
+def _pads_on(near, on, layers):
+    """the pads of near standing on one of the layers (on: each layer's, a subsequence of near), each once, in near's
+    order -- so a layer's own pads keep their order among them"""
+    ids = {id(p) for l_ in layers for p in on[l_]}
+    return [p for p in near if id(p) in ids]
+
+
+def _rows_within(X, Y, cx, cy, cr):
+    """(i, j, k): every point (X[i], Y[j]) within cr[k] of (cx[k], cy[k]) -- a row of points against every centre
+    at once, numpy's hypot, the test _read_board has always made -- i, then j, then k ascending"""
+    out_i, out_j, out_k = [], [], []
+    if not len(cx):
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    ys = np.asarray(Y, float)[:, None]
+    for i, xq in enumerate(X):
+        # (the centres whose reach spans the row, and a hair: a pair beyond is beyond the hypot too)
+        ks = np.nonzero(np.abs(xq - cx) <= cr + 1e-6)[0]
+        if not len(ks):
+            continue
+        jj, kk = np.nonzero(np.hypot(xq - cx[ks][None, :], ys - cy[ks][None, :]) <= cr[ks][None, :])
+        if len(jj):
+            out_i.append(np.full(len(jj), i, np.int64))
+            out_j.append(jj)
+            out_k.append(ks[kk])
+    if not out_i:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    return np.concatenate(out_i), np.concatenate(out_j), np.concatenate(out_k)
+
+
 class Array:
     """one part's ball lattice: half-pitch points (i, j), i along x, j along y; a ring two points wide round it -- FINE
     (m = 2) where a gap holds two tracks or more with a step of the run's grid to spare: a line more between every two
@@ -144,13 +318,13 @@ class Array:
     def __init__(self, pcb, ref, layers, rules, other_c, pairs=False):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
-        self.pads = list(fp.pads)
+        # (a locating hole is no ball: it has no copper, and may stand off the lattice altogether)
+        self.pads = cu_ = [p for p in fp.pads if p.pad_type != 'np_thru_hole'] or list(fp.pads)
         # (THE GRID ITS PINS STAND ON: the pitch read off the pads with copper -- a locating hole is no ball, and one
         # stood nearer a pin than any two pins -- and the origin on the grid most of them share, grid_span. A
         # connector's mounting pins stand off its signal pins' grid: read from the first pad, every signal pin stood a
         # quarter pitch off its point, the lines between two columns ran through the pins, and a pin behind a pin of
         # the next column had no way out on any layer)
-        cu_ = [p for p in self.pads if p.pad_type != 'np_thru_hole'] or self.pads
         xs = lattice(p.global_x for p in cu_)
         ys = lattice(p.global_y for p in cu_)
         dx = [b - a for a, b in zip(xs, xs[1:])]
@@ -168,39 +342,13 @@ class Array:
         # ---- the gaps' room, each axis: how far either side of a gap's middle a track's centre may stand, between two
         # balls (the pads' extent along the axis) and between two vias beside the balls (the bar a lane beside a via
         # is held to on another layer, lattice_ends.via_off's), and so the gap's lines
-        w_, s_, sp_ = fine_rules(rules)
-        clr_, via_ = rules['clearance'], rules['via_size']
+        self._via_rules = {k_: rules.get(k_, 0.0) for k_ in ('via_drill', 'hole_to_hole')}     # (via_near's)
         pl_ = next((l_ for l_ in self.pads[0].layers if l_ in layers), layers[0])
-        bar_v = max(via_ / 2 + clr_ + rules['fan_track'] / 2,
-                    via_ / 2 + clr_ + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2)
         self.gaps = {}
-        g_ = rules.get('grid', 0.025)
         for ax, hh in ((0, self.hx), (1, self.hy)):
             ext = max(((p.size_x if ax == 0 else p.size_y) / 2 for p in self.pads if pl_ in p.layers or '*.Cu' in p.layers),
                       default=0.0)
-            room = {'mid': hh - ext - clr_ - w_ / 2, 'ball': hh - bar_v if FINE >= 2 and len(layers) > 1 else -1.0}
-            got = None
-            for centre in ('mid', 'ball'):
-                rm = room[centre]
-                # (A GRID STEP TO SPARE: a gap is taken for two tracks or more only where its room holds them with one
-                # step of the run's own grid left over -- each fit below. What fits by less is lost to the grid the
-                # copper is laid on: the lines stand where the lattice puts them, the tracks off the array's edge on
-                # the grid, and a fit of a few microns does not survive the hand-over)
-                if rm < s_ / 2 + g_ - 1e-9:
-                    continue
-                if pairs and sp_ / 2 + g_ <= rm + 1e-9:
-                    # (a pair coupled: its legs at the pair's own pitch, the spare left to the walls either side)
-                    got = (centre, sp_ / 2, 2, round(rm, 4), True)
-                elif s_ + g_ <= rm + 1e-9:
-                    # (three tracks: the middle line and one each side, two lanes' spacing apart; the spare left to
-                    # the walls)
-                    got = (centre, s_, 3, round(rm, 4), False)
-                else:
-                    # (two tracks: a line each side of the middle, two lanes' spacing apart; the spare left to the
-                    # walls)
-                    got = (centre, s_ / 2, 2, round(rm, 4), False)
-                break
-            self.gaps[ax] = got
+            self.gaps[ax] = gap_lines(hh, ext, rules, len(layers) > 1, pairs)
         self.m = 2 if FINE and any(self.gaps.values()) else 1
         m = self.m
         self.X = axis_lines(ni_c, self.x0, self.hx, *(self.gaps[0][:2] if self.gaps[0] else (None, 0.0)), m)
@@ -222,6 +370,25 @@ class Array:
             self.tight = False
         self.vias_now = set()                               # the sites that carry, or are promised, a via
         self._read_board(pcb, layers, rules)
+        # (THE BALLS THE BOARD ALREADY JOINS TO THEIR NET: a via of its net that reaches the ball, a track of it that
+        # ends on the ball on the ball's layer -- bga_fanout.ball_has_copper, the test the group's own model drops a
+        # ball from its menus by (group_ends.served_balls). Such a ball asks the array for nothing
+        # (lattice_ends.prepare); its copper is the board's, read above as any other. Unread, a ball joined to its
+        # pad beneath the array was asked a place all the same: its join closes the site it stands on to every net,
+        # its own too, so the ball took a second via on another site -- or, with none left, a lane of its own out of
+        # the array -- and the lanes beside it were left a place short)
+        from bga_fanout import ball_has_copper
+        mine_ = {p.net_id for p in self.pads if p.net_id}
+        vias_, trks_ = collections.defaultdict(list), collections.defaultdict(list)
+        for v in pcb.vias:
+            if v.net_id in mine_:
+                vias_[v.net_id].append({'x': v.x, 'y': v.y, 'size': v.size, 'net_id': v.net_id})
+        for s in pcb.segments:
+            if s.net_id in mine_ and not getattr(s, 'graphic', False):
+                trks_[s.net_id].append({'start': (s.start_x, s.start_y), 'end': (s.end_x, s.end_y), 'layer': s.layer,
+                                        'net_id': s.net_id})
+        self.served = frozenset(p.pad_number for p in self.pads if p.net_id
+                                and ball_has_copper(p, vias_.get(p.net_id, ()), trks_.get(p.net_id, ()), trk))
 
     def _read_board(self, pcb, layers, rules, extra=(), open_=None):
         """the board read onto the lattice as it stands (X, Y, m, pad_layer): the points a track's centre may stand on
@@ -257,7 +424,9 @@ class Array:
         far_ = via / 2 + clr + 0.01
         # (a pad's own clearance above the board's -- a test point's, a part's override -- is kept off another net's
         # copper as check_drc grades it: the pad stands that much nearer every point measured against it)
-        more = {id(p): self._pad_more(p, clr) for p in near}
+        # (...and a hole with no copper -- a connector's locating peg, a mounting hole -- as far as the router keeps a track off its wall)
+        bare_ = hole_track_clear(pcb, clr) - clr
+        more = {id(p): max(self._pad_more(p, clr), bare_ if p.pad_type == 'np_thru_hole' else 0.0) for p in near}
 
         def gap(p, q):
             """the distance from point q to pad p's copper, as the board is graded (pad_gap), less what the pad's own
@@ -271,61 +440,14 @@ class Array:
             for l_ in layers:
                 if thru or l_ in p.layers or '*.Cu' in p.layers:
                     on[l_].append(p)
-        # (EVERY POINT AGAINST EVERY PAD, a row of points at once: a pad whose copper cannot come within far_ of a point
-        # is not measured there -- pad_gap answers with a distance past far_, clear of both bars below -- and so with a
-        # via or a hole that far off. Those are told from the rest by their centres' distances, a whole row together;
-        # only the rest are measured, each as before)
+        # (EVERY POINT AGAINST EVERY PAD: a pad whose copper cannot come within far_ of a point is not measured there --
+        # pad_gap answers with a distance past far_, clear of both bars below -- and so with a via or a hole that far
+        # off. Those are told from the rest by their centres' distances, a row of points at once; the rest are
+        # measured, every pair at once (_rb_points), each as gap() measures it)
         t_trk, t_via = trk / 2 + clr - 1e-6, via / 2 + clr - 1e-6
         lim_p, lim_v = max(far_, t_trk, t_via) + 1e-9, max(t_trk, t_via) + 1e-9
-        on_a = {l_: [np.array([getattr(p, a_) for p in on[l_]]) for a_ in ('global_x', 'global_y')]
-                + [np.array([rch[id(p)] + more[id(p)] for p in on[l_]])]
-                for l_ in layers}
-        v_a = [np.array([v_[k_] for v_ in vias]) for k_ in range(3)]
-        h_a = [np.array([h_[k_] for h_ in holes]) for k_ in range(3)]
-        ys = np.array(self.Y)[:, None]
-        mine_, own_by = {id(p) for p in self.pads} | {id(p) for p in extra}, {}
-
-        def by_point(xq, cx, cy, cr, items):
-            """{j: the items within their reach `cr` (more) of the point (xq, ys[j])}, each j's in the items' order"""
-            out = {}
-            if items:
-                jj, kk = np.nonzero(np.hypot(xq - cx[None, :], ys - cy[None, :]) <= cr[None, :])
-                for j_, k_ in zip(jj.tolist(), kk.tolist()):
-                    out.setdefault(j_, []).append(items[k_])
-            return out
-        for i in range(self.ni):
-            xq = self.X[i]
-            near_p ={l_: by_point(xq, on_a[l_][0], on_a[l_][1], on_a[l_][2] + lim_p, on[l_]) for l_ in layers}
-            near_v = by_point(xq, v_a[0], v_a[1], v_a[2] + lim_v, vias)
-            near_h = by_point(xq, h_a[0], h_a[1], h_a[2] + 1e-9, holes)
-            for j in range(self.nj):
-                q = self.xy((i, j))
-                blk = set()
-                vs_ = near_v.get(j, ())
-                # (no via: the old reading's 9.0 against the bar)
-                v_ok = all(math.hypot(q[0] - vx, q[1] - vy) - vr >= t_trk for vx, vy, vr, _n in vs_) if vias else 9.0 >= t_trk
-                for l_ in layers:
-                    ps_ = near_p[l_].get(j, ())
-                    if (all(gap(p, q) >= t_trk for p in ps_) if on[l_] else 9.0 >= t_trk) and v_ok:
-                        self.free[l_].add((i, j))
-                    elif m > 1 and l_ == self.pad_layer and v_ok:
-                        bk_ = [p for p in ps_ if gap(p, q) < t_trk]
-                        if bk_ and all(id(p_) in mine_ for p_ in bk_):
-                            own_by[(i, j)] = bk_
-                    blk |= {p.net_id for p in ps_ if gap(p, q) < t_via}
-                    blk |= {n_ for vx, vy, vr, n_ in vs_ if math.hypot(q[0] - vx, q[1] - vy) - vr < t_via}
-                # (a hole too near another's: no net's site -- but a via's own place, which its net may take as its own)
-                if any((not own_ or math.hypot(q[0] - vx, q[1] - vy) >= 1e-3) and math.hypot(q[0] - vx, q[1] - vy) < rr_ - 1e-6
-                       for vx, vy, rr_, own_ in near_h.get(j, ())):
-                    blk.add(0)
-                # (FINE: a via stands on a point of the half-pitch lattice alone, as it did; the lines between are the
-                # tracks')
-                if (m > 1 and (i % m or j % m)) or len(blk) > 1 or 0 in blk:
-                    pass
-                elif not blk:
-                    self.site_ok.add((i, j))
-                else:
-                    self.site_nets[(i, j)] = next(iter(blk))
+        mine_ = {id(p) for p in self.pads} | {id(p) for p in extra}
+        own_by = self._rb_points(layers, near, on, rch, more, far_, t_trk, t_via, lim_p, lim_v, vias, holes, mine_, gap)
         # ---- THE TRACK BETWEEN two points a track may stand on: a pad standing off the lattice -- a small part under the
         # array, a pad turned off the axes -- can clear both points and not the track joining them. self.cut: a layer ->
         # the steps (a, b), both ways, no track may take
@@ -333,47 +455,16 @@ class Array:
             self.free[self.pad_layer] |= set(open_)
         if self.reads_keepouts:
             self._keep_out(pcb, rules)
+        self._edges(pcb, rules)
         self.cut = {l_: set() for l_ in layers}
         thr = trk / 2 + clr - 1e-6
         self.ball = self.ball_points()              # pad number -> its lattice point
         balls_ = self.ball_set()
-        from check_drc import point_to_pad_distance
         # (the steps a lane takes: along a row and a column, and a ball's first on the diagonal -- to the site beside
         # it, m points on; FINE: a ball's first along the row or the column too, m points on, where the point beside
         # it is in its own pad -- no track's)
         steps_ = ((1, 0), (0, 1), (m, m), (m, -m))
-        for l_ in layers:
-            ends_ = self.free[l_] | balls_
-            past_ = {b_: tuple((m * a_, m * c_) for a_, c_ in ((1, 0), (-1, 0), (0, 1), (0, -1))
-                               if (b_[0] + a_, b_[1] + c_) not in self.free[l_]) for b_ in balls_} if m > 1 else {}
-            for p in on[l_]:
-                thr_ = thr + more[id(p)]
-                rc = rch[id(p)] + thr_
-                i0, i1 = self.span(0, p.global_x - rc, p.global_x + rc, m)
-                j0, j1 = self.span(1, p.global_y - rc, p.global_y + rc, m)
-                for i in range(i0, i1 + 1):
-                    for j in range(j0, j1 + 1):
-                        a = (i, j)
-                        if a not in ends_:
-                            continue
-                        qa = self.xy(a)
-                        for da, dc in steps_ + past_.get(a, ()):
-                            b = (i + da, j + dc)
-                            if b not in ends_ or (a, b) in self.cut[l_]:
-                                continue
-                            qb = self.xy(b)
-                            ux, uy = qb[0] - qa[0], qb[1] - qa[1]
-                            ln = math.hypot(ux, uy)
-                            t_ = max(0.0, min(1.0, ((p.global_x - qa[0]) * ux + (p.global_y - qa[1]) * uy) / (ln * ln)))
-                            if math.hypot(qa[0] + t_ * ux - p.global_x, qa[1] + t_ * uy - p.global_y) > rc:
-                                continue
-                            # (a step out of a pad's own copper -- a ball's first -- is not measured against that pad)
-                            if point_to_pad_distance(qa[0], qa[1], p) <= 1e-9 or point_to_pad_distance(qb[0], qb[1], p) <= 1e-9:
-                                continue
-                            n_ = max(2, int(ln / 0.01))
-                            if any(point_to_pad_distance(qa[0] + ux * t / n_, qa[1] + uy * t / n_, p) < thr_ for t in range(1, n_)):
-                                self.cut[l_].add((a, b))
-                                self.cut[l_].add((b, a))
+        self._rb_cuts(layers, near, on, rch, more, thr, balls_, steps_)
         self.used = {l_: {} for l_ in layers}       # layer -> {point: lane}
         self.via_at = {}                            # point -> its owner (a lane)
         self.match = {}                             # site -> the other ball (not the bus's) whose via it will carry
@@ -381,6 +472,324 @@ class Array:
         self.own = self.own_points(own_by)
         self._on, self._t_trk, self._rch = on, t_trk, rch     # (pushed_into_pad: the pads a layer's points are read against)
         self._more = more                                   # (...and what each pad's own clearance asks above the board's)
+
+    def _rb_points(self, layers, near, on, rch, more, far_, t_trk, t_via, lim_p, lim_v, vias, holes, mine_, gap):
+        """_read_board's reading of every point: the points a track's centre may stand on (free), the via sites
+        (site_ok, site_nets), and (returned: own_by) the points beside a ball only the part's own pads keep a track
+        off -- each container filled in the order a loop over the points, then the layers, fills it. Every pair of a
+        point and a pad (a via, a hole) whose centre stands within reach of it (the test a row of points has always
+        been read by) is read at once, as gap() reads it (_PadForm.dist); a reading that may round apart from gap's
+        or math.hypot's and stands within _RB_BAND of a bar is asked of those"""
+        m, ni, nj, band = self.m, self.ni, self.nj, _RB_BAND
+        xs = np.array([self.xy((i, 0))[0] for i in range(ni)], float)
+        ys = np.array([self.xy((0, j))[1] for j in range(nj)], float)
+        n_pts = ni * nj
+        # ---- the pads on a layer, each once, in the order every layer's list keeps (near's), and the points within
+        # their reach
+        P = _pads_on(near, on, layers)
+        kof = {id(p): k for k, p in enumerate(P)}
+        on_l = {l_: np.zeros(len(P), bool) for l_ in layers}
+        for l_ in layers:
+            for p in on[l_]:
+                on_l[l_][kof[id(p)]] = True
+        F_ = _PadForm(P)
+        e_ = np.array([more[id(p)] for p in P], float)
+        rh = np.array([rch[id(p)] for p in P], float)
+        cr = np.array([rch[id(p)] + more[id(p)] for p in P], float) + lim_p
+        I, J, K = _rows_within(self.X, self.Y, F_.gx, F_.gy, cr)
+        qx, qy = xs[I], ys[J]
+        far = far_ + e_[K]
+        dc = np.hypot(qx - F_.gx[K], qy - F_.gy[K]) - rh[K]
+        dp = np.empty(len(K))
+        plain = ~F_.poly[K]
+        dp[plain] = F_.dist(K[plain], qx[plain], qy[plain])
+        unsure = np.abs(dc - far) <= band
+        if (~plain).any():
+            for k in np.unique(K[~plain]).tolist():
+                w = np.nonzero(K == k)[0]
+                dp[w] = _PadForm.poly_dist(P[k], qx[w], qy[w])
+        g = np.where(dc > far, dc, dp) - e_[K]
+        near_bar = (np.abs(g - t_trk) <= band) | (np.abs(g - t_via) <= band)
+        unsure |= near_bar & ((dc > far) | ~plain)
+        a_trk, a_via = g < t_trk, g < t_via
+        for n_ in np.nonzero(unsure)[0].tolist():
+            g_ = gap(P[int(K[n_])], (float(qx[n_]), float(qy[n_])))
+            a_trk[n_], a_via[n_] = g_ < t_trk, g_ < t_via
+        F = I * nj + J
+        # ---- the vias: v_ok (none keeps a track off the point), and the nets that keep a via off it
+        v_bad = np.zeros(n_pts, bool)
+        bF, bN = [F[a_via]], [np.array([P[k].net_id for k in K[a_via].tolist()], dtype=np.int64)]
+        if vias:
+            vx_, vy_, vr_ = (np.array([v_[k_] for v_ in vias], float) for k_ in range(3))
+            Iv, Jv, Kv = _rows_within(self.X, self.Y, vx_, vy_, vr_ + lim_v)
+            d = np.hypot(xs[Iv] - vx_[Kv], ys[Jv] - vy_[Kv]) - vr_[Kv]
+            v_trk, v_via = d < t_trk, d < t_via
+            for n_ in np.nonzero((np.abs(d - t_trk) <= band) | (np.abs(d - t_via) <= band))[0].tolist():
+                vx, vy, vr, _n = vias[int(Kv[n_])]
+                d_ = math.hypot(float(xs[Iv[n_]]) - vx, float(ys[Jv[n_]]) - vy) - vr
+                v_trk[n_], v_via[n_] = d_ < t_trk, d_ < t_via
+            Fv = Iv * nj + Jv
+            v_bad[Fv[v_trk]] = True
+            bF.append(Fv[v_via])
+            bN.append(np.array([vias[k][3] for k in Kv[v_via].tolist()], dtype=np.int64))
+            v_ok = ~v_bad
+        else:
+            v_ok = np.full(n_pts, 9.0 >= t_trk)
+        # ---- the holes: no site within one's rule (but a via's own place)
+        hole_blk = np.zeros(n_pts, bool)
+        if holes:
+            hx_, hy_, hr_ = (np.array([h_[k_] for h_ in holes], float) for k_ in range(3))
+            own_ = np.array([bool(h_[3]) for h_ in holes], bool)
+            Ih, Jh, Kh = _rows_within(self.X, self.Y, hx_, hy_, hr_ + 1e-9)
+            h = np.hypot(xs[Ih] - hx_[Kh], ys[Jh] - hy_[Kh])
+            lim = hr_[Kh] - 1e-6
+            hit = (~own_[Kh] | (h >= 1e-3)) & (h < lim)
+            for n_ in np.nonzero((np.abs(h - 1e-3) <= band) | (np.abs(h - lim) <= band))[0].tolist():
+                hx, hy, rr_, o_ = holes[int(Kh[n_])]
+                h_ = math.hypot(float(xs[Ih[n_]]) - hx, float(ys[Jh[n_]]) - hy)
+                hit[n_] = (not o_ or h_ >= 1e-3) and h_ < rr_ - 1e-6
+            hole_blk[(Ih * nj + Jh)[hit]] = True
+        # ---- free, a layer: no pad on it keeps a track off, and every via lets it; on the pads' layer the points only
+        # the part's own pads keep a track off (own_by: those pads, in the layer's order)
+        own_by = {}
+        for l_ in layers:
+            if on[l_]:
+                bad = np.zeros(n_pts, bool)
+                sel = a_trk & on_l[l_][K]
+                bad[F[sel]] = True
+                ok = ~bad & v_ok
+            else:
+                ok = v_ok & (9.0 >= t_trk)
+            f = np.nonzero(ok)[0]
+            self.free[l_].update(zip((f // nj).tolist(), (f % nj).tolist()))
+            if m > 1 and l_ == self.pad_layer and on[l_]:
+                sel = np.nonzero(sel & v_ok[F])[0]
+                sel = sel[np.lexsort((K[sel], F[sel]))]
+                bk = {}
+                for f_, k in zip(F[sel].tolist(), K[sel].tolist()):
+                    bk.setdefault(f_, []).append(P[k])
+                for f_, ps_ in bk.items():
+                    if all(id(p_) in mine_ for p_ in ps_):
+                        own_by[(f_ // nj, f_ % nj)] = ps_
+        # ---- the via sites (FINE: a point of the half-pitch lattice alone): none's copper -- every net; one net's alone
+        # -- that net's; else none
+        site = np.ones((ni, nj), bool)
+        if m > 1:
+            site[np.arange(ni) % m != 0, :] = False
+            site[:, np.arange(nj) % m != 0] = False
+        site = site.ravel() & ~hole_blk
+        bF, bN = np.concatenate(bF), np.concatenate(bN)
+        taken = np.zeros(n_pts, bool)
+        taken[bF] = True
+        f = np.nonzero(site & ~taken)[0]
+        self.site_ok.update(zip((f // nj).tolist(), (f % nj).tolist()))
+        nets_at = {}
+        for f_, n_ in zip(bF.tolist(), bN.tolist()):
+            nets_at.setdefault(f_, set()).add(n_)
+        for f_ in np.nonzero(site & taken)[0].tolist():
+            ns_ = nets_at[f_]
+            if len(ns_) == 1 and 0 not in ns_:
+                self.site_nets[(f_ // nj, f_ % nj)] = next(iter(ns_))
+        return own_by
+
+    READ = 1 << 16          # (steps read at once)
+
+    def _rb_cuts(self, layers, near, on, rch, more, thr, balls_, steps_):
+        """_read_board's steps no track may take (self.cut): on each layer, for each pad on it in the layer's order,
+        every step -- along a row, a column, a site's diagonal; a ball's m points on where the point beside it is no
+        track's -- out of a point a track may stand on (or a ball), within the span of the pad's reach and bar, to
+        another, the pad within reach of the step, that does not leave the pad's own copper and passes nearer it than
+        the bar at one of its samples a hundredth of a millimetre apart: added, both ways, in the loop's order (pad,
+        point, step) where not cut already. A pad and a step are one reading on every layer: all are read at once
+        (_PadForm.dist); the projection's hypot, and a drawn pad's distances, may round apart from math.hypot and
+        point_to_pad_distance in the last place -- such a reading within _RB_BAND of its bar is asked of the scalar
+        code for that step"""
+        from check_drc import point_to_pad_distance
+        m, ni, nj, band = self.m, self.ni, self.nj, _RB_BAND
+        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+        xs = np.array([self.xy((i, 0))[0] for i in range(ni)], float)
+        ys = np.array([self.xy((0, j))[1] for j in range(nj)], float)
+
+        def one(p, a, b, thr_, rc):
+            """the scalar reading of step a-b against pad p"""
+            qa, qb = self.xy(a), self.xy(b)
+            ux, uy = qb[0] - qa[0], qb[1] - qa[1]
+            ln = math.hypot(ux, uy)
+            t_ = max(0.0, min(1.0, ((p.global_x - qa[0]) * ux + (p.global_y - qa[1]) * uy) / (ln * ln)))
+            if math.hypot(qa[0] + t_ * ux - p.global_x, qa[1] + t_ * uy - p.global_y) > rc:
+                return False
+            if point_to_pad_distance(qa[0], qa[1], p) <= 1e-9 or point_to_pad_distance(qb[0], qb[1], p) <= 1e-9:
+                return False
+            n_ = max(2, int(ln / 0.01))
+            return any(point_to_pad_distance(qa[0] + ux * t / n_, qa[1] + uy * t / n_, p) < thr_ for t in range(1, n_))
+        # ---- the points each layer's steps join (a point a track may stand on, or a ball), and a ball's steps m points
+        # on where the point beside it is no track's (FINE), in the order of ((1, 0), (-1, 0), (0, 1), (0, -1))
+        E, PD = {}, {}
+        dirs4 = ((1, 0), (-1, 0), (0, 1), (0, -1))
+        for l_ in layers:
+            E[l_] = np.zeros(ni * nj, bool)
+            ends_ = self.free[l_] | balls_
+            if ends_:
+                E[l_][np.fromiter((i * nj + j for i, j in ends_), dtype=np.int64, count=len(ends_))] = True
+            E[l_] = E[l_].reshape(ni, nj)
+            PD[l_] = {}
+            if m > 1:
+                for b_ in balls_:
+                    ds_ = tuple((m * a_, m * c_) for a_, c_ in dirs4 if (b_[0] + a_, b_[1] + c_) not in self.free[l_])
+                    if ds_:
+                        PD[l_][b_] = ds_
+        P = _pads_on(near, on, layers)
+        kof = {id(p): k for k, p in enumerate(P)}
+        if not P:
+            return
+        F_ = _PadForm(P)
+        thr_k = np.array([thr + more[id(p)] for p in P], float)
+        rc_k = np.array([rch[id(p)] + (thr + more[id(p)]) for p in P], float)
+        # (each pad's span of points: Array.span's bisect, for every pad at once)
+        i0 = np.maximum(np.searchsorted(X, F_.gx - rc_k, side='left') - m - 1, 0)
+        i1 = np.minimum(np.searchsorted(X, F_.gx + rc_k, side='right') + m, ni - 1)
+        j0 = np.maximum(np.searchsorted(Y, F_.gy - rc_k, side='left') - m - 1, 0)
+        j1 = np.minimum(np.searchsorted(Y, F_.gy + rc_k, side='right') + m, nj - 1)
+        # (A DRAWN PAD's points: its reach is a circle round its centre, and a pad drawn as a frame or long strips -- a
+        # shield's -- reaches every point of the lattice while its copper crosses a few of them; every step of the
+        # lattice was then measured against it, sample by sample, vertex by vertex. Its copper is its polygons and
+        # nothing else (point_to_pad_distance), so a step any of whose samples stands within the bar (and a hair) of
+        # it starts within m points of one polygon's box so widened: its points are those boxes' (drawn), within its
+        # span, and a step left out is one no reading cuts)
+        drawn = {}
+        for k in np.nonzero(F_.poly)[0].tolist():
+            w_ = thr_k[k] + 1e-6
+            mk = np.zeros((ni, nj), bool)
+            for poly in P[k].polygons:
+                if not len(poly):
+                    continue
+                px_, py_ = [x for x, _y in poly], [y for _x, y in poly]
+                a0 = max(i0[k], np.searchsorted(X, min(px_) - w_, side='left') - m - 1)
+                a1 = min(i1[k], np.searchsorted(X, max(px_) + w_, side='right') + m)
+                b0 = max(j0[k], np.searchsorted(Y, min(py_) - w_, side='left') - m - 1)
+                b1 = min(j1[k], np.searchsorted(Y, max(py_) + w_, side='right') + m)
+                if a0 <= a1 and b0 <= b1:
+                    mk[a0:a1 + 1, b0:b1 + 1] = True
+            drawn[k] = tuple(q.astype(np.int64) for q in np.nonzero(mk))
+            i1[k] = i0[k] - 1                       # (its points are drawn[k]'s, not its span's whole box)
+        Eany = np.zeros((ni, nj), bool)
+        for l_ in layers:
+            Eany |= E[l_]
+
+        def pairs(ks):
+            """(k, i, j): pads ks' spans' points, a pad's i then j ascending, the drawn pads' (drawn) after the rest --
+            the steps cut are kept in (pad, point, step) order, whatever order they are read in"""
+            ks = np.asarray(ks, np.int64)
+            wi, wj = np.maximum(i1[ks] - i0[ks] + 1, 0), np.maximum(j1[ks] - j0[ks] + 1, 0)
+            cnt = wi * wj
+            Kp = np.repeat(ks, cnt)
+            t = np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+            wj_ = np.repeat(wj, cnt)
+            out = [(Kp, i0[Kp] + t // wj_, j0[Kp] + t % wj_)]
+            out += [(np.full(len(drawn[k][0]), k, np.int64),) + drawn[k] for k in ks.tolist() if k in drawn]
+            return tuple(np.concatenate([o[q] for o in out]) for q in range(3))
+
+        def read(Kc, ai, aj, bi, bj):
+            """whether each step a -> b is cut by pad Kc (arrays), as one() answers"""
+            qax, qay, qbx, qby = xs[ai], ys[aj], xs[bi], ys[bj]
+            ux, uy = qbx - qax, qby - qay
+            # (the step's length and its samples' count: math.hypot of each length the lattice has, as one() reads it)
+            Ux, ix = np.unique(ux, return_inverse=True)
+            Uy, iy = np.unique(uy, return_inverse=True)
+            lt = [[math.hypot(u, v) for v in Uy.tolist()] for u in Ux.tolist()]
+            ln = np.array(lt, float).reshape(len(Ux), len(Uy))[np.ravel(ix), np.ravel(iy)]
+            nt = np.array([[max(2, int(v / 0.01)) if v > 0 else 0 for v in r_] for r_ in lt], np.int64).reshape(len(Ux), len(Uy))
+            nn = nt[np.ravel(ix), np.ravel(iy)]
+            px, py, rc, th = F_.gx[Kc], F_.gy[Kc], rc_k[Kc], thr_k[Kc]
+            unsure = ln <= 0
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t_ = np.maximum(0.0, np.minimum(1.0, ((px - qax) * ux + (py - qay) * uy) / (ln * ln)))
+            dd = np.hypot(qax + t_ * ux - px, qay + t_ * uy - py)
+            unsure |= np.abs(dd - rc) <= band
+            live = (dd <= rc) & ~unsure
+            plain = ~F_.poly[Kc]
+            da_, db_ = np.zeros(len(Kc)), np.zeros(len(Kc))
+            w = np.nonzero(live & plain)[0]
+            da_[w] = F_.dist(Kc[w], qax[w], qay[w])
+            db_[w] = F_.dist(Kc[w], qbx[w], qby[w])
+            for k in np.unique(Kc[live & ~plain]).tolist():
+                w2 = np.nonzero(live & ~plain & (Kc == k))[0]
+                da_[w2] = _PadForm.poly_dist(P[k], qax[w2], qay[w2])
+                db_[w2] = _PadForm.poly_dist(P[k], qbx[w2], qby[w2])
+                bad = (np.abs(da_[w2] - 1e-9) <= band) | (np.abs(db_[w2] - 1e-9) <= band)
+                unsure[w2[bad]] = True
+            live &= ~unsure & (da_ > 1e-9) & (db_ > 1e-9)
+            hit = np.zeros(len(Kc), bool)
+            for n_ in np.unique(nn[live]).tolist():
+                w = np.nonzero(live & (nn == n_))[0]
+                tt = np.arange(1, n_)[None, :]
+                sx = qax[w][:, None] + ux[w][:, None] * tt / n_
+                sy = qay[w][:, None] + uy[w][:, None] * tt / n_
+                pw = plain[w]
+                if pw.any():
+                    v = w[pw]
+                    hit[v] = (F_.dist(Kc[v][:, None], sx[pw], sy[pw]) < th[v][:, None]).any(axis=1)
+                for k in np.unique(Kc[w[~pw]]).tolist():
+                    sel = (~pw) & (Kc[w] == k)
+                    v = w[sel]
+                    ds = _PadForm.poly_dist(P[k], sx[sel], sy[sel])
+                    sure = (ds < th[v][:, None] - band).any(axis=1)
+                    hit[v] = sure
+                    unsure[v[~sure & (np.abs(ds - th[v][:, None]) <= band).any(axis=1)]] = True
+            for n_ in np.nonzero(unsure)[0].tolist():
+                k = int(Kc[n_])
+                hit[n_] = one(P[k], (int(ai[n_]), int(aj[n_])), (int(bi[n_]), int(bj[n_])), float(thr_k[k]), float(rc_k[k]))
+            return hit
+        # ---- every pad's regular steps, read once for every layer it stands on
+        Kp, I, J = pairs(range(len(P)))
+        ok = Eany[I, J]
+        Kp, I, J = Kp[ok], I[ok], J[ok]
+        parts = []
+        for s_, (da, dc) in enumerate(steps_):
+            bi, bj = I + da, J + dc
+            ok = (bi >= 0) & (bi < ni) & (bj >= 0) & (bj < nj)
+            ok[ok] = Eany[bi[ok], bj[ok]]
+            q_ = Kp[ok], I[ok], J[ok], bi[ok], bj[ok]
+            # (a part of them at a time, those cut alone kept: every step near every pad with its samples was a gigabyte on a long row)
+            hit = np.zeros(len(q_[0]), bool)
+            for n_ in range(0, len(hit), self.READ):
+                hit[n_:n_ + self.READ] = read(*(v[n_:n_ + self.READ] for v in q_))
+            parts.append((*(v[hit] for v in q_), np.full(int(hit.sum()), s_, np.int64)))
+        Kc, ai, aj, bi, bj, sk = (np.concatenate([q[k] for q in parts]) for k in range(6))
+        for l_ in layers:
+            cut, El = self.cut[l_], E[l_]
+            ol = np.zeros(len(P), bool)
+            for p in on[l_]:
+                ol[kof[id(p)]] = True
+            sel = ol[Kc] & El[ai, aj] & El[bi, bj]
+            rows = [np.stack([Kc[sel], ai[sel], aj[sel], sk[sel], bi[sel], bj[sel]], 1)]
+            # (...and the balls' steps m points on, read for this layer: few)
+            if PD[l_]:
+                Bm = np.zeros((ni, nj), bool)
+                for b_ in PD[l_]:
+                    Bm[b_] = True
+                ks = [kof[id(p)] for p in on[l_]]
+                Kq, Iq, Jq = pairs(ks)
+                w = np.nonzero(Bm[Iq, Jq] & El[Iq, Jq])[0]
+                qk, qa_, qb_, qs_ = [], [], [], []
+                for n_ in w.tolist():
+                    a = (int(Iq[n_]), int(Jq[n_]))
+                    for s_, (da, dc) in enumerate(PD[l_][a]):
+                        b = (a[0] + da, a[1] + dc)
+                        if 0 <= b[0] < ni and 0 <= b[1] < nj and El[b]:
+                            qk.append(int(Kq[n_])); qa_.append(a); qb_.append(b); qs_.append(len(steps_) + s_)
+                if qk:
+                    qk_ = np.array(qk, np.int64)
+                    A_, B_ = np.array(qa_, np.int64), np.array(qb_, np.int64)
+                    h2 = read(qk_, A_[:, 0], A_[:, 1], B_[:, 0], B_[:, 1])
+                    rows.append(np.stack([qk_[h2], A_[h2, 0], A_[h2, 1], np.array(qs_, np.int64)[h2], B_[h2, 0], B_[h2, 1]], 1))
+            R_ = np.concatenate(rows)
+            R_ = R_[np.lexsort((R_[:, 3], R_[:, 2], R_[:, 1], R_[:, 0]))]
+            for k, i, j, _s, b0, b1 in R_.tolist():
+                a, b = (i, j), (b0, b1)
+                if (a, b) not in cut:
+                    cut.add((a, b))
+                    cut.add((b, a))
 
     def _pad_more(self, p, clr):
         """how much more than the clearance `clr` the lattice keeps another net's copper off pad p: its own clearance
@@ -447,10 +856,53 @@ class Array:
             self.site_nets.pop(q, None)
         self.ko_sites = frozenset(ko_sites)
 
+    def _edges(self, pcb, rules):
+        """THE BOARD'S EDGES kept off the lattice as the grade reads them (check_drc.board_edge_geometry: its outline, cut-outs,
+        milled contours): no point a track's centre stands on off the board or nearer an edge than the track's half and the
+        edge clearance (edge_rule), and no via site nearer one than the via's half and it. A part whose face stands at
+        the edge keeps its lattice on the board where the room in front of it is less than its fan's depth, and an array
+        that stands round holes in the board has no way across them"""
+        from check_drc import board_edge_geometry
+        rings, outer, cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
+        if not rings or not outer:
+            return
+        import shapely
+        edge = edge_rule(pcb, rules)
+        r_t = max(rules['fan_track'], rules['track']) / 2 + edge - 1e-6
+        r_v = rules['via_size'] / 2 + edge - 1e-6
+        outers = [outer] if isinstance(outer[0], tuple) else outer
+        board = shapely.union_all([shapely.Polygon(o_) for o_ in outers])
+        if cutouts:
+            board = board.difference(shapely.union_all([shapely.Polygon(c_) for c_ in cutouts]))
+        edges = shapely.MultiLineString([list(r_) + [r_[0]] for r_ in rings])
+        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+        field = shapely.box(X.min(), Y.min(), X.max(), Y.max())
+        if shapely.distance(edges, field) >= max(r_t, r_v) and shapely.covers(board, field):
+            return
+        gi, gj = np.meshgrid(np.arange(len(X)), np.arange(len(Y)), indexing='ij')
+        gi, gj = gi.ravel(), gj.ravel()
+        pts = shapely.points(X[gi], Y[gj])
+        d_ = shapely.distance(edges, pts)
+        off = ~shapely.covers(board, pts)
+        hit_t = off | (d_ < r_t)
+        if not hit_t.any():
+            return
+        hit = {(int(i_), int(j_)) for i_, j_ in zip(gi[hit_t], gj[hit_t])}
+        for l_ in self.free:
+            self.free[l_].difference_update(hit)
+        ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[off | (d_ < r_v)], gj[off | (d_ < r_v)])}
+        self.site_ok -= ko
+        for q in ko:
+            self.site_nets.pop(q, None)
+        self.ko_sites = frozenset(self.ko_sites | ko)
+
     # ---- THE ARRAY'S OWN GEOMETRY, asked by lattice_ends: a ball's places, a via site's balls, the pattern. A ball
-    # array's below; a row part on four faces answers its own (QfnArray)
+    # array's below; a row part answers its own (QfnArray)
+    hugs = False            # (two lanes' tracks held to the lanes' audit's bar, near_tables)
     kind = 'bga'
     shares_sites = False        # (balls of a poured net with a via site in common tied as one, lattice_ends.prepare)
+    pins_together = False       # (a row part's supply pins read together: RowArray)
+    searched = False            # (nothing of a pin's laid or kept for it before the search: RowArray)
     reads_keepouts = True       # (the board's keep-out areas kept off the lattice's points and via sites: _keep_out)
     ko_sites = frozenset()      # (...the via sites a keep-out area takes)
     served = frozenset()        # (pad numbers whose copper the board already joins to their net: no plan of the array's)
@@ -524,11 +976,15 @@ class Array:
         return (b[0] + (self.m if 2 * b[0] >= self.ni - 1 else -self.m), b[1] + (self.m if 2 * b[1] >= self.nj - 1 else -self.m))
 
     def via_near(self, via, clr):
-        """THE POINTS TOO NEAR A VIA FOR ANOTHER: every step off it, of the eight round it, shorter than a via and the
-        clearance -- by this array's own half pitch and the board's rules. Along a row or a column always; on the
-        diagonal where the pitch is that fine. Two vias, whoever's and of whatever nets, stand on no two such points"""
-        return tuple((self.m * a_, self.m * c_) for a_ in (-1, 0, 1) for c_ in (-1, 0, 1) if (a_, c_) != (0, 0)
-                     and math.hypot(a_ * self.hx, c_ * self.hy) < via + clr - 1e-6)
+        """THE POINTS TOO NEAR A VIA FOR ANOTHER: every step off it shorter than via_pitch -- a via and the clearance, or
+        the run's drill and the board's hole-to-hole rule, the larger -- by this array's own half pitch. Two vias,
+        whoever's and of whatever nets, stand on no two such points. Held to the copper alone, a via in a ball's pad
+        stood on the diagonal of a via beside the ball, 0.57 mm off at a 0.8 mm pitch, where the board's 0.5 mm between
+        two 0.2 mm holes asks 0.7: the field shipped two hundred such pairs, and every bus lost the lanes they held"""
+        vv = via_pitch(via, clr, getattr(self, '_via_rules', {}))
+        A = int(math.ceil(vv / min(self.hx, self.hy))) + 1
+        return tuple((self.m * a_, self.m * c_) for a_ in range(-A, A + 1) for c_ in range(-A, A + 1) if (a_, c_) != (0, 0)
+                     and math.hypot(a_ * self.hx, c_ * self.hy) < vv - 1e-6)
 
     def is_site(self, b, t):
         """t is one of ball b's via sites (beside it), not another ball a strap reaches"""
@@ -585,7 +1041,8 @@ class Array:
     def near_tables(self, rules):
         """FINE (m > 1): what stands too near what, by a point's place in the lattice's period (2 m along each axis,
         the lines' pattern repeating): {(i % P, j % P): [(a, c)..]} --
-          tt: another lane's track at (a, c) off a track: their centres nearer than a track and the clearance;
+          tt: another lane's track at (a, c) off a track: their centres nearer than a track and the clearance (`hugs`: and
+              what the lanes' audit adds to it -- the hug clearance and half a grid step);
           tv[k]: a track at (a, c) off a via, or a via off a track -- on the pads' layer (k 0) or another (k 1) --
               nearer than lattice_ends' via_off bars: the via, the clearance and the track (on another layer the
               lanes' audit's bar, the wider).
@@ -594,7 +1051,7 @@ class Array:
         P = 2 * self.m
         w, _s, _sp = fine_rules(rules)
         clr, via = rules['clearance'], rules['via_size']
-        need = w + clr
+        need = w + clr + (0.005 + rules.get('grid', 0.025) / 2 if self.hugs else 0.0)
         bars = (via / 2 + clr + w / 2,
                 max(via / 2 + clr + w / 2, via / 2 + clr + 0.005 + rules['track'] / 2 + rules.get('grid', 0.025) / 2))
         step = min(min(b - a for a, b in zip(self.X, self.X[1:])), min(b - a for a, b in zip(self.Y, self.Y[1:])))
@@ -644,6 +1101,110 @@ class Array:
             import bisect
             a_, b_ = bisect.bisect_left(L_, lo) - pad - 1, bisect.bisect_right(L_, hi) + pad
         return max(a_, 0), min(b_, n_ - 1)
+
+    def read_tracks(self, tracks, rules):
+        """THE TRACKS THAT STAND ON THE LATTICE, `tracks` -- the board's own (lattice_ends.prepare), and those an earlier
+        lattice of the part laid (QfnArray, HELD): no point nearer one on its layer than a lane's track clears it, no via
+        site nearer one, on ANY copper layer, than a via does -- a via goes through them all --, and no step between two
+        points that passes one nearer than a track may (_track_steps). Each track is asked of the points within its reach
+        alone, a window of the lattice, all of them at once; a reading within _RB_BAND of its bar is
+        lattice_ends.seg_dist's own, so the answer is the one a loop over every point gives. (That loop stood in
+        prepare: 1500 tracks against every point of one fine-pitch part's lattice, 22 s; so, 0.3 s, the lattice the
+        same to the last step)"""
+        if not tracks:
+            return
+        from lattice_ends import seg_dist, seg_gap
+        trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
+        X = np.array([self.xy((i, 0))[0] for i in range(self.ni)], float)
+        Y = np.array([self.xy((0, j))[1] for j in range(self.nj)], float)
+        for s in tracks:
+            on = s.layer in self.free           # (a layer the lanes do not use: its tracks close via sites alone)
+            a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
+            r_ = s.width / 2 + max(trk, via) / 2 + clr + 1e-3
+            i0, i1 = int(np.searchsorted(X, min(a[0], b[0]) - r_)), int(np.searchsorted(X, max(a[0], b[0]) + r_, side='right'))
+            j0, j1 = int(np.searchsorted(Y, min(a[1], b[1]) - r_)), int(np.searchsorted(Y, max(a[1], b[1]) + r_, side='right'))
+            if i0 < i1 and j0 < j1:
+                gx, gy = np.meshgrid(X[i0:i1], Y[j0:j1], indexing='ij')
+                vx, vy = b[0] - a[0], b[1] - a[1]
+                L2 = vx * vx + vy * vy
+                tt = np.zeros_like(gx) if L2 < 1e-12 else np.clip(((gx - a[0]) * vx + (gy - a[1]) * vy) / L2, 0.0, 1.0)
+                dq = np.hypot(gx - a[0] - tt * vx, gy - a[1] - tt * vy) - s.width / 2
+
+                def nearer(bar):
+                    hit = dq < bar                                                      # noqa: B023
+                    for i_, j_ in np.argwhere(np.abs(dq - bar) < _RB_BAND).tolist():    # noqa: B023
+                        hit[i_, j_] = seg_dist(self.xy((i_ + i0, j_ + j0)), a, b) - s.width / 2 < bar       # noqa: B023
+                    ii, jj = np.nonzero(hit)
+                    return list(zip((ii + i0).tolist(), (jj + j0).tolist()))            # noqa: B023
+                if on:
+                    self.free[s.layer].difference_update(nearer(trk / 2 + clr - 1e-6))
+                for q in nearer(via / 2 + clr - 1e-6):
+                    self.site_ok.discard(q)
+                    self.site_nets.pop(q, None)
+            # (...and THE STEP BETWEEN two points that both clear it is closed where the step does not: a track off the
+            # lattice's lines -- a ball joined to its pad beneath the array by a straight track, a kept lane's diagonal --
+            # passes between two points half a pitch apart, a track's bar off each, and a lane stepping from one to the
+            # other is laid across it. Array.cut, as for a pad off the lattice. One board's field had a ball's way out
+            # laid across another net's join beneath the array: the lane failed its grade, was put back as it came and
+            # shipped open from the bus step, and three rungs of the fab ladder were tried for it)
+            if s.layer in self.cut:
+                thr_ = s.width / 2 + trk / 2 + clr - 1e-6
+                cut = self.cut[s.layer]
+                for p_, q_ in self._track_steps(X, Y, a, b, s.width, thr_, seg_dist, seg_gap):
+                    if (p_, q_) not in cut:
+                        cut.add((p_, q_))
+                        cut.add((q_, p_))
+
+    def _track_steps(self, X, Y, a, b, width, thr_, seg_dist, seg_gap):
+        """the steps (p, q) of the lattice (its lines `X`, `Y`; each step of a row, a column, a via site's diagonal) that
+        track a-b of `width` keeps a lane's track off: neither end within its half width of it (its own copper: a step out
+        of a track's end, its net going on from there, is not measured against it, as a ball's first step is not against
+        its own pad), the step nearer it than `thr_` (seg_gap) -- lattice_ends' measures, each step's answer theirs, in
+        the order a loop over the points and then the steps meets them. Every step is read at once with numpy first; one
+        whose reading stands within a hair (_RB_BAND, far past what the two can differ by in rounding) of either bar is
+        asked of seg_dist / seg_gap themselves"""
+        m, w_ = self.m, width / 2 + 1e-9
+        ia, ib = self.span(0, min(a[0], b[0]) - thr_, max(a[0], b[0]) + thr_, m)
+        ja, jb = self.span(1, min(a[1], b[1]) - thr_, max(a[1], b[1]) + thr_, m)
+        if ib < ia or jb < ja:
+            return []
+        I, J = np.meshgrid(np.arange(ia, ib + 1), np.arange(ja, jb + 1), indexing='ij')
+        I, J = I.ravel(), J.ravel()
+        ax, ay, bx, by = a[0], a[1], b[0], b[1]
+
+        def dist(qx, qy, ux, uy, wx, wy):
+            # (lattice_ends.seg_dist, arrays broadcast)
+            vx, vy = wx - ux, wy - uy
+            L2 = vx * vx + vy * vy
+            with np.errstate(divide='ignore', invalid='ignore'):
+                t = np.where(L2 < 1e-12, 0.0, np.maximum(0.0, np.minimum(1.0, ((qx - ux) * vx + (qy - uy) * vy) / L2)))
+            return np.hypot(qx - ux - t * vx, qy - uy - t * vy)
+
+        def o(ux, uy, vx, vy, wx, wy):
+            return (vx - ux) * (wy - uy) - (vy - uy) * (wx - ux)
+        out = []
+        for n_, (di, dj) in enumerate(((1, 0), (0, 1), (m, m), (m, -m))):
+            I2, J2 = I + di, J + dj
+            ok = (I2 >= 0) & (I2 < self.ni) & (J2 >= 0) & (J2 < self.nj)
+            pi, pj, qi, qj = I[ok], J[ok], I2[ok], J2[ok]
+            if not len(pi):
+                continue
+            px, py, qx, qy = X[pi], Y[pj], X[qi], Y[qj]
+            near = np.minimum(dist(px, py, ax, ay, bx, by), dist(qx, qy, ax, ay, bx, by))
+            across = (o(px, py, qx, qy, ax, ay) * o(px, py, qx, qy, bx, by) < 0) \
+                & (o(ax, ay, bx, by, px, py) * o(ax, ay, bx, by, qx, qy) < 0)
+            gap = np.where(across, 0.0, np.minimum(near, np.minimum(dist(ax, ay, px, py, qx, qy), dist(bx, by, px, py, qx, qy))))
+            sure = (near > w_ + _RB_BAND) & ((gap < thr_ - _RB_BAND) | (gap > thr_ + _RB_BAND))
+            for k in np.nonzero(sure & (gap < thr_))[0].tolist():
+                out.append((int(pi[k]), int(pj[k]), n_, (int(qi[k]), int(qj[k]))))
+            for k in np.nonzero(~sure & (near > w_ - _RB_BAND))[0].tolist():
+                p_, q_ = (int(pi[k]), int(pj[k])), (int(qi[k]), int(qj[k]))
+                if min(seg_dist(self.xy(p_), a, b), seg_dist(self.xy(q_), a, b)) <= w_:
+                    continue
+                if seg_gap(self.xy(p_), self.xy(q_), a, b) < thr_:
+                    out.append((p_[0], p_[1], n_, q_))
+        out.sort()
+        return [((i, j), q_) for i, j, _n, q_ in out]
 
     def aug(self, p, seen):
         """ball p a via site of its own, moving the balls matched before it where that frees one"""
@@ -726,8 +1287,10 @@ class Array:
         nrm = (-self.d[1], self.d[0])
         return math.atan2(v[0] * nrm[0] + v[1] * nrm[1], v[0] * self.d[0] + v[1] * self.d[1])
 
-    def off(self, pad):
-        nrm = (-self.d[1], self.d[0])
+    def off(self, pad, d=None):
+        """how far to one side of the way to the other array a pad stands (`d`: that way, of one bus of several off this array)"""
+        d = d or self.d
+        nrm = (-d[1], d[0])
         return (pad.global_x - self.c[0]) * nrm[0] + (pad.global_y - self.c[1]) * nrm[1]
 
     def corners(self, pad):
@@ -820,12 +1383,32 @@ def _seg_dist(q, a, b):
     return math.hypot(q[0] - a[0] - t * vx, q[1] - a[1] - t * vy)
 
 
+def pins_phase(off, h, tol=0.02):
+    """how far off the lines a step `h` apart through 0 the most of `off` stand, in (-h/2, h/2]: 0 where as many stand on
+    them as on any others"""
+    at_ = []                # [[a phase, the values that share it]]
+    for v in off:
+        r_ = v - h * round(v / h)
+        near = next((g for g in at_ if min(abs(r_ - g[0]), h - abs(r_ - g[0])) <= tol), None)
+        if near is None:
+            at_.append([r_, 1])
+        else:
+            near[1] += 1
+    if not at_:
+        return 0.0
+    most = max(n for _r, n in at_)
+    best = min((g[0] for g in at_ if g[1] == most), key=abs)
+    return 0.0 if abs(best) <= tol else best
+
+
 def qfn_geometry(fp, tol=0.02):
-    """A ROW PART ON FOUR FACES (two at least): its pins in rows along the sides of a rectangle, every pin's pad longer
+    """A ROW PART, its pins on two faces or more (a QFN, a QFP, a two-row connector): its pins in rows along the sides of a rectangle, every pin's pad longer
     across its row than along it, and what stands inside the rows -- one net at most (an exposed pad, or its pieces),
     or nothing. None where the part is not one: a ball array (round pads; pads inside the rows on many nets).
     {'c': (x, y), 'faces': {face: [pads along it]}, 'inside': [pads], 'pitch': (along x, along y), 'r0': {face: the
     pads' outer ends off the middle}, 'r_in': {face: their inner ends}, 'ep': the largest pad inside or None}"""
+    if getattr(fp, 'row_geometry', None) is not None:
+        return fp.row_geometry          # (a row of small parts shown as one: part_rows)
     pads = [p for p in fp.pads if p.pad_type != 'np_thru_hole']
     if len(pads) < 6 or any(abs(p.rect_rotation or 0.0) > 1e-6 for p in pads):
         return None
@@ -877,6 +1460,48 @@ def qfn_geometry(fp, tol=0.02):
     return {'c': (cx, cy), 'faces': faces, 'inside': inside, 'pitch': (px, py), 'r0': r0, 'r_in': r_in, 'ep': ep}
 
 
+def pin_rows(fp, toward=None):
+    """qfn_geometry of a part a bus ends at, WITHOUT ITS MOUNTING TABS: the two big pads that hold a socket stand past its pins, long across like a
+    pin's, and were taken for its outermost row, the pins of that side for pads inside the rows. A part that shows ONE ROW without them (a ribbon
+    connector, a card edge's face) is a row part of one face, the side of `toward` (x, y): its bus's other end. 'tabs': the pads set aside, no pin's,
+    copper of their net to every lane"""
+    import types
+    from escape_moves import mounting_tabs
+    if getattr(fp, 'row_geometry', None) is not None:
+        return qfn_geometry(fp)
+    held = {id(p) for p in mounting_tabs([p for p in fp.pads if p.pad_type != 'np_thru_hole' and any(l_.endswith('.Cu') for l_ in p.layers)])}
+    g = qfn_geometry(types.SimpleNamespace(pads=[p for p in fp.pads if id(p) not in held]))
+    if g is not None:
+        return dict(g, tabs=[p for p in fp.pads if id(p) in held])
+    return _one_row(fp, toward) or qfn_geometry(fp)
+
+
+def _one_row(fp, toward=None, tol=0.02):
+    """pin_rows of a part whose pins (escape_moves._row_pads) all stand across one line, or None"""
+    from escape_moves import _row_pads
+    pins = (_row_pads(fp) or ((),))[0]
+    if not pins or any(abs(p.rect_rotation or 0.0) > 1e-6 for p in pins):
+        return None
+    at, half = (lambda p: (p.global_x, p.global_y)), (lambda p: (p.size_x / 2, p.size_y / 2))
+    c = tuple((min(at(p)[k] for p in pins) + max(at(p)[k] for p in pins)) / 2 for k in (0, 1))
+    for ax in (0, 1):               # (the axis the row runs along; across it one line passes through every pin)
+        ac = 1 - ax
+        if any(half(p)[ac] <= half(p)[ax] for p in pins) or max(at(p)[ac] - half(p)[ac] for p in pins) >= min(at(p)[ac] + half(p)[ac] for p in pins):
+            continue
+        v = sorted(at(p)[ax] for p in pins)
+        pitch = min((b - a for a, b in zip(v, v[1:]) if b - a > tol), default=0.0)
+        if not pitch:
+            return None
+        far = toward is not None and toward[ac] > c[ac]
+        f = ('S' if far else 'N') if ax == 0 else ('E' if far else 'W')
+        out = 1 if far else -1
+        its = {id(p) for p in pins}
+        return {'c': c, 'faces': {f: sorted(pins, key=lambda p: (p.global_x, p.global_y))}, 'inside': [], 'pitch': (pitch, pitch), 'ep': None,
+                'r0': {f: max(out * (at(p)[ac] - c[ac]) + half(p)[ac] for p in pins)}, 'r_in': {f: min(out * (at(p)[ac] - c[ac]) - half(p)[ac] for p in pins)},
+                'tabs': [p for p in fp.pads if id(p) not in its]}
+    return None
+
+
 def qfn_outline_room(pcb, c, R0, half, step):
     """THE ROOM THE OUTLINE LEAVES IN FRONT OF EACH FACE of a row part centred on `c`: {face: the distance from the
     face's line (R0[face] out from the middle) straight out to the first edge of the board -- its outline, a cut-out, a
@@ -923,7 +1548,7 @@ def fan_depth(n, pitch, rules):
     clr, via = rules['clearance'], rules['via_size']
     tt = w + clr                                            # a track's centre off another's
     vneed = via / 2 + clr + w / 2                           # ...off a via's centre
-    vv = max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))      # a via's off a via's
+    vv = via_pitch(via, clr, rules)                         # a via's off a via's
     best = None
     for k in range(1, 5):
         if k == 1:
@@ -1236,11 +1861,10 @@ def plan_twin_joins(pcb, ref, twin, rules):
                     or p.global_y < y0 - m_ - pad_reach(p) or p.global_y > y1 + m_ + pad_reach(p):
                 continue
             ls = _pad_cu_layers(p, cu)
-            lc = getattr(p, 'local_clearance', 0.0) or 0.0
             if ls:
-                d_ = shapely.distance(_pad_shape(p), pts) - max(0.0, lc - clr0)
+                d_ = shapely.distance(_pad_shape(p), pts)
                 for L_ in ls:
-                    add(L_, p.net_id, d_)
+                    add(L_, p.net_id, d_ - max(0.0, pad_ask(p, L_) - clr0))
             if p.drill:
                 hole = np.minimum(hole, shapely.distance(shapely.Point(p.hole_x if p.hole_x is not None else p.global_x,
                                                                        p.hole_y if p.hole_y is not None else p.global_y), pts)
@@ -1636,10 +2260,13 @@ class QfnArray(Array):
     copper -- already stands on the board, laid by an earlier lattice of the part: every pin but `lanes`' is a pad and
     nothing more (no stub, no service of the array's: served), the fan's pattern still read off every lane the part
     has, and the lattice inside `box` (x0, y0, x1, y1), that earlier lattice's: no lane laid past the boundary the part's
-    other lanes leave by. Its tracks (`held_tracks`, the parser's Segments) are read here, each against the points near
-    it (_hold_tracks), not by lattice_ends.prepare against every point of the lattice."""
+    other lanes leave by. Its tracks (`held_tracks`, the parser's Segments) are read here (Array.read_tracks), as
+    lattice_ends.prepare reads the board's own."""
     kind = 'qfn'
     shares_sites = True
+    grain = 4               # (the lattice's step: about a track and its clearance over this)
+    both_ways = False       # (a pin's corridor: straight on out of its pad alone -- or every point only its pad shuts)
+    together = frozenset()  # (RowArray's)
     # (A POURED PIN THE BARE LATTICE GIVES NO VIA PLACE gets no lane of its own out to the boundary: the cut-out
     # lattice_ends.prepare gives it is taken back by QfnLanes. A pin on the part's edge has its pad open to the route
     # after from outside the part, and a lane drawn out with no via ends dead in the room in front, among the parts
@@ -1647,17 +2274,18 @@ class QfnArray(Array):
     cut_out_poured = False
 
     def __init__(self, pcb, ref, layers, rules, other_c, pairs=False, geo=None, lanes=None, dests=None, partners=None,
-                 held=False, box=None, held_tracks=()):
+                 held=False, box=None, held_tracks=(), progress=None, rails=()):
         self.ref, self.layers = ref, layers
         fp = pcb.footprints[ref]
-        self.pads = list(fp.pads)
         # (rules 'net_class' {net: its class's clearance}: a pad of a net in a class above the lattice's clearance kept
         # off by that class -- _pad_more)
         self._net_class = dict(rules.get('net_class') or {})
         geo = geo or qfn_geometry(fp)
         if geo is None:
-            raise ValueError(f'QfnArray: {ref} is not a row part on four faces')
+            raise ValueError(f'QfnArray: {ref} is not a row part: pins in rows on two faces or more')
         self.geo = geo
+        # (a tab that holds the part is none of its pins (pin_rows). Its locating holes stay: the lattice reaches round them)
+        self.pads = [p for p in fp.pads if not any(p is t_ for t_ in geo.get('tabs', ()))]
         faces, (cx, cy) = geo['faces'], geo['c']
         self.c = (cx, cy)
         d = (other_c[0] - cx, other_c[1] - cy)
@@ -1674,27 +2302,43 @@ class QfnArray(Array):
         clr, via = rules['clearance'], rules['via_size']
         # ---- m: an even split of the pitch whose step is nearest the run's grid (no finer than a quarter of a track
         # and its clearance -- finer reads nothing more of a lane's room)
-        g_ = max(rules.get('grid', 0.025), (w + clr) / 4)
+        g_ = max(rules.get('grid', 0.025), (w + clr) / self.grain)
         self.m = m = max(2, int(round(self.pt / (2 * g_))))
         self.gaps = {0: None, 1: None}
         self.tight = False
         self.vias_now = set()
         sx, sy = self.ptx / (2 * m), self.pty / (2 * m)
         self.sx, self.sy = sx, sy
+        # ---- WHERE THE POINTS COUNT FROM: the part's middle -- and, its pins read together (pins_together), the pins' own
+        # lines nearest it: a via stands on every m-th point alone, half a pitch on, and two rows of pins half a pitch
+        # apart put the middle a quarter pitch off both: every pin stood off the points, and none in step with a via place
+        ox = oy = 0.0
+        if self.pins_together:
+            ox = pins_phase([p.global_x - cx for f_ in 'NS' for p in faces.get(f_, ())], m * sx)
+            oy = pins_phase([p.global_y - cy for f_ in 'WE' for p in faces.get(f_, ())], m * sy)
+        self.o = (cx + ox, cy + oy)
         # ---- which pins are served outward (a lane's) and which inward (a supply pin's)
         zone_nets = {z.net_id for z in (pcb.zones or []) if z.net_id}
         ep = geo['ep']
         cnt = collections.Counter(p.net_id for ps in faces.values() for p in ps if p.net_id)
         self.supply_nets = zone_nets | ({ep.net_id} if ep is not None and ep.net_id else set()) \
-            | {n for n, c_ in cnt.items() if c_ > 1}
+            | {n for n, c_ in cnt.items() if c_ > 1} | (set(rails) & set(cnt))
         self.pin_face = {p.pad_number: f for f, ps in faces.items() for p in ps}
         # (a lane is a signal pin's whose net has a pad on another part -- the lanes QfnLanes lays: a pin whose net
         # has no pad elsewhere -- a no-connect pin with a net of its own, or one whose only other pad is a stacked
         # twin's (lane_dest_pads) -- has no lane, and so no corridor: its pad keeps every lane off as every other
         # pad does)
+        # (...and a pin whose lane DIVED at its pin -- rules 'dive_pins' {part: pins}, qfn_fanout.lattice_method._dives: its
+        # destination under its own pins, its via laid at or in its pad before the lattice -- has none: its copper is on
+        # the board, a pad and a via of its net the lanes keep off)
+        # (...and a pin whose way out the board carries already -- rules 'finished_pins' {part: pins}, qfn_fanout.
+        # lattice_method._finished: a bus step's or an earlier step's copper from its pad out past the part's rim or to a
+        # via -- has none either, and asks no service: that copper is the board's, every lane kept off it)
+        self.finished = finished = set((rules.get('finished_pins') or {}).get(ref, ()))
+        dived = set((rules.get('dive_pins') or {}).get(ref, ())) | finished
         every = {p.pad_number for ps in faces.values() for p in ps if p.net_id and p.net_id not in self.supply_nets
-                 and lane_dest_pads(pcb, ref, p.net_id)}
-        self.lane_pins = set(every if lanes is None else lanes)
+                 and p.pad_number not in dived and lane_dest_pads(pcb, ref, p.net_id)}
+        self.lane_pins = set(every if lanes is None else lanes) - dived
         self.held = bool(held)
         # (the pins the fan's pattern is read off: every lane's, a held lattice's too -- its lanes' vias stand where the
         # part's whole fan puts them)
@@ -1706,7 +2350,8 @@ class QfnArray(Array):
         r0 = geo['r0']
         R0x = max([r0[f] for f in 'WE' if f in r0] or [max(abs(p.global_x - cx) + p.size_x / 2 for p in self.pads)])
         R0y = max([r0[f] for f in 'NS' if f in r0] or [max(abs(p.global_y - cy) + p.size_y / 2 for p in self.pads)])
-        self.fans = {f: fan_depth(len(ps), self.pty if f in 'WE' else self.ptx, rules) for f, ps in faces.items()}
+        self.apart = apart = geo.get('apart') or geo['pitch']            # (the pins' own pitch, where the points are counted by a part of it)
+        self.fans = {f: fan_depth(len(ps), apart[1 if f in 'WE' else 0], rules) for f, ps in faces.items()}
         # ---- A STACKED TWIN'S ROOM (twin_area): kept from every via of this part and every track off its pads' layer
         # (_keep_out); the pins whose pad or start stands in it -- their lanes leave it on the pads' layer
         # (lattice_qfn's pairs: their legs in their pins' order, a swap left to the route)
@@ -1741,7 +2386,7 @@ class QfnArray(Array):
                         clear_[f] = min(clear_[f], d / 2 if partners and p.component_ref in partners else d)
         bb = pcb.board_info.board_bounds
         if bb:
-            edge = rules.get('edge', 0.3) + w / 2
+            edge = edge_rule(pcb, rules) + w / 2
             for f, v_ in (('W', cx - bb[0]), ('E', bb[2] - cx), ('N', cy - bb[1]), ('S', bb[3] - cy)):
                 clear_[f] = min(clear_[f], v_ - edge - R0_[f])
             # (...and the OUTLINE ITSELF where it is no rectangle -- a notch, a tongue, a cut-out in front of a face: the
@@ -1798,7 +2443,7 @@ class QfnArray(Array):
                                 ahead_[f] = min(ahead_[f], max(d, 0.0))
             for f, ps in faces.items():
                 if ahead_[f] < D_[f] - 1e-9:
-                    d_ = min(D_[f], max(ahead_[f], fan_depth(len(ps), self.pty if f in 'WE' else self.ptx, rf_)[0]))
+                    d_ = min(D_[f], max(ahead_[f], fan_depth(len(ps), apart[1 if f in 'WE' else 0], rf_)[0]))
                     if d_ < D_[f] - 1e-9:
                         self.room_faces[f] = (round(D_[f], 4), round(d_, 4))
                         D_[f] = d_
@@ -1815,7 +2460,15 @@ class QfnArray(Array):
             k_ = (b_ - 1e-9) / (m * s_)
             return m * (int(math.floor(k_ + 1e-9)) if b_ > D2 + 1e-9 and math.floor(k_ + 1e-9) * m * s_ >= D2 - 1e-9
                         else int(math.ceil(k_)))
-        N_ = {f: snap(self.bounds[f], R0_[f] + D_[f], sx if f in 'WE' else sy) for f in 'NESW'}
+        off_ = {'W': ox, 'E': -ox, 'N': oy, 'S': -oy}
+        N_ = {f: snap(self.bounds[f] + off_[f], R0_[f] + D_[f] + off_[f], sx if f in 'WE' else sy) for f in 'NESW'}
+        # (...and, SEARCHED, never short of the places beside a pin (sites_of: half a pitch on, either way) -- the outermost pin's of a face, off the
+        # end of its pad, and the last pin's along the rows: where the pins stand far apart, or not all one pitch, the fan's depth and
+        # the last pad's end are nearer than that)
+        for f in 'NESW' if self.searched else ():
+            a_, c_ = _NRM[f]
+            far_ = max([r0[f]] if f in r0 else [a_ * (p.global_x - cx) + c_ * (p.global_y - cy) for ps in faces.values() for p in ps])
+            N_[f] = max(N_[f], m * int(math.ceil((far_ + off_[f]) / (m * (sx if f in 'WE' else sy)) + 1.0 - 1e-6)))
         if box is not None:
             # (HELD: inside the earlier lattice's box -- the boundary its lanes leave by -- each face on the last via
             # site's line that stands within it)
@@ -1823,14 +2476,14 @@ class QfnArray(Array):
             N_ = {f: m * int(math.floor((lim[f] + 1e-6) / (m * (sx if f in 'WE' else sy)))) for f in 'NESW'}
             self.bounds = {f: N_[f] * (sx if f in 'WE' else sy) for f in 'NESW'}
             self.bound = (max(self.bounds['W'], self.bounds['E']), max(self.bounds['N'], self.bounds['S']))
-        self.X = [cx + k * sx for k in range(-N_['W'], N_['E'] + 1)]
-        self.Y = [cy + k * sy for k in range(-N_['N'], N_['S'] + 1)]
+        self.X = [self.o[0] + k * sx for k in range(-N_['W'], N_['E'] + 1)]
+        self.Y = [self.o[1] + k * sy for k in range(-N_['N'], N_['S'] + 1)]
         self.ni, self.nj = len(self.X), len(self.Y)
         self.x0, self.y0 = self.X[0], self.Y[0]
-        self.Nc = (N_['W'], N_['N'])                # (the middle's point)
+        self.Nc = (N_['W'], N_['N'])                # (the point they count from)
         # ---- THE FACING PINS' EXITS (facing_exits): kept from every via of this lattice and its tracks on their layer
         # (_keep_out)
-        self.exits = facing_exits(pcb, ref, rules, (self.X[0], self.Y[0], self.X[-1], self.Y[-1]), skip=self.twins) \
+        self.exits = facing_exits(pcb, ref, rules, (self.X[0], self.Y[0], self.X[-1], self.Y[-1]), skip={*self.twins, *self.together}) \
             if FACING_EXITS else []
         self._exit_pts = None
         # (THE BOARD'S OWN COPPER a supply pin's stub, its ball and its via must clear: its tracks, and the copper a
@@ -1842,18 +2495,22 @@ class QfnArray(Array):
         for _round in range(QFN_RECHOOSE + 1):
             # (FIRST READING: the board alone -- the pins' balls are chosen on it)
             self._balls = None
+            progress and progress(0.15, 'reading the board round the part')
             self._read_board(pcb, layers, rules)
             self._balls, self.way, self._dir, stubs = self._choose_balls(pcb, rules, skip)
             # ---- each signal pin's CORRIDOR: the points past its pad, on the way out, that only its own pad keeps a track
             # off -- open to its own lane alone (the caller keeps every other lane off them)
             self.corridor = {}
+            # (SEARCHED: and each other pin's whose net has a pad elsewhere: it leaves its pad by them too)
+            goes = {p.net_id for f_ in pcb.footprints.values() for p in f_.pads if f_.reference != ref and p.net_id} if self.searched else ()
             for q_, ps_ in self._own_by.items():
                 pn = ps_[0].pad_number
-                if len(ps_) == 1 and pn in self.lane_pins:
+                if len(ps_) == 1 and (pn in self.lane_pins or (self.searched and pn in self._dir and ps_[0].net_id in goes)):
                     b_, (a_, c_) = self._balls[pn], self._dir[pn]
-                    if (q_[0] - b_[0]) * a_ + (q_[1] - b_[1]) * c_ > 0:
+                    if self.both_ways or (q_[0] - b_[0]) * a_ + (q_[1] - b_[1]) * c_ > 0:
                         self.corridor.setdefault(pn, set()).add(q_)
             # (SECOND READING: with each supply pin's stub to its ball read as pads are, and the corridors open)
+            progress and progress(0.35, 'reading the board again, the supply stubs and the corridors')
             self._read_board(pcb, layers, rules, extra=stubs, open_={q_ for qs in self.corridor.values() for q_ in qs})
             self._stubs = {s_.pad_number: s_ for s_ in stubs}
             # (...a step out of a corridor -- or into it, from the ball -- is a step of the pin's own lane: its own pad is no
@@ -1871,14 +2528,15 @@ class QfnArray(Array):
                            for o in self._on.get(pl, ())
                            if o is not own and abs(o.global_x - xa) < 2 and abs(o.global_y - ya) < 2):
                         cut_.discard(st)
-            self._hold_tracks(held_tracks, rules)
-            self.vv = max(via + clr, rules.get('via_drill', 0.0) + rules.get('hole_to_hole', 0.0))
+            progress and progress(0.55, 'holding the copper laid before')
+            self.read_tracks(held_tracks, rules)
+            self.vv = via_pitch(via, clr, rules)
             # ---- each signal pin's START: the segment from its ball straight out to the fan's first row; no other net's
             # via a via's bar off it
             vneed = via / 2 + clr + w / 2
             self.keep_seg, self._keep_pts, self._pre_keep = {}, {}, {}
             self._net_of = {p.pad_number: p.net_id for p in self.pads}
-            for pn in sorted(self.lane_pins):
+            for pn in sorted(self.lane_pins) if not self.searched else ():
                 if pn not in self._balls or self.way.get(pn) != 'lane':
                     continue
                 b = self._balls[pn]
@@ -1901,7 +2559,8 @@ class QfnArray(Array):
                     self._keep_site(q, self._net_of[pn])
 
             bad = [pn for pn, k_ in self.way.items() if k_ in ('in', 'out') and self._net_of.get(pn)
-                   and not any(self._valid(s_, self._net_of[pn]) for s_ in self.sites_of(self._balls[pn]))]
+                   and not any(self._valid(s_, self._net_of[pn]) for s_ in self.sites_of(self._balls[pn])
+                               + ([self._balls[pn]] if self.pins_together else []))]
             if not bad or _round == QFN_RECHOOSE:
                 break
             for pn in bad:
@@ -1914,56 +2573,10 @@ class QfnArray(Array):
         # (...and a pin JOINED to its stacked twin's in the body (twin_joins) whose lane is the twin's: the join serves it)
         joined_ = {n for n, o_ in twin_joins(pcb, ref).items() if o_ != ref} if TWIN_JOINS and self.twins else set()
         self.served = frozenset(p.pad_number for p in self.pads if p.net_id and (
-            (self.held and p.pad_number not in self.lane_pins) or (p.net_id in joined_ and p.pad_number not in self.lane_pins)
+            p.pad_number in finished or (self.held and p.pad_number not in self.lane_pins)
+            or (p.net_id in joined_ and p.pad_number not in self.lane_pins)
             or any(v.net_id == p.net_id and abs(v.x - p.global_x) <= p.size_x / 2 and abs(v.y - p.global_y) <= p.size_y / 2
                    for v in pcb.vias)))
-
-    def _hold_tracks(self, tracks, rules):
-        """HELD: the tracks the part's earlier lattice laid, read as lattice_ends.prepare reads the board's own -- no
-        point a track's centre stands on within a track and the clearance of one on its layer, no via site within a via
-        and the clearance, no step that passes one nearer than that -- each against the points within that reach of it
-        alone, a window at a time"""
-        if not tracks:
-            return
-        from lattice_ends import seg_dist, seg_gap
-        trk, clr, via = rules['fan_track'], rules['clearance'], rules['via_size']
-        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
-        m = self.m
-        for s in tracks:
-            if s.layer not in self.free:
-                continue
-            a, b = (s.start_x, s.start_y), (s.end_x, s.end_y)
-            r_ = s.width / 2 + max(trk, via) / 2 + clr + 1e-3
-            i0, i1 = int(np.searchsorted(X, min(a[0], b[0]) - r_)), int(np.searchsorted(X, max(a[0], b[0]) + r_, side='right'))
-            j0, j1 = int(np.searchsorted(Y, min(a[1], b[1]) - r_)), int(np.searchsorted(Y, max(a[1], b[1]) + r_, side='right'))
-            if i0 < i1 and j0 < j1:
-                gx, gy = np.meshgrid(X[i0:i1], Y[j0:j1], indexing='ij')
-                vx, vy = b[0] - a[0], b[1] - a[1]
-                L2 = vx * vx + vy * vy
-                tt = np.zeros_like(gx) if L2 < 1e-12 else np.clip(((gx - a[0]) * vx + (gy - a[1]) * vy) / L2, 0.0, 1.0)
-                dq = np.hypot(gx - a[0] - tt * vx, gy - a[1] - tt * vy) - s.width / 2
-                ii, jj = np.nonzero(dq < trk / 2 + clr - 1e-6)
-                self.free[s.layer].difference_update(zip((ii + i0).tolist(), (jj + j0).tolist()))
-                ii, jj = np.nonzero(dq < via / 2 + clr - 1e-6)
-                for q in zip((ii + i0).tolist(), (jj + j0).tolist()):
-                    self.site_ok.discard(q)
-                    self.site_nets.pop(q, None)
-            # (...and the step between two points that both clear it, where the step does not: lattice_ends.prepare's)
-            thr_ = s.width / 2 + trk / 2 + clr - 1e-6
-            ia, ib = self.span(0, min(a[0], b[0]) - thr_, max(a[0], b[0]) + thr_, m)
-            ja, jb = self.span(1, min(a[1], b[1]) - thr_, max(a[1], b[1]) + thr_, m)
-            cut = self.cut[s.layer]
-            for i in range(ia, ib + 1):
-                for j in range(ja, jb + 1):
-                    for di, dj in ((1, 0), (0, 1), (m, m), (m, -m)):
-                        p_, q_ = (i, j), (i + di, j + dj)
-                        if not (0 <= q_[0] < self.ni and 0 <= q_[1] < self.nj) or (p_, q_) in cut:
-                            continue
-                        if min(seg_dist(self.xy(p_), a, b), seg_dist(self.xy(q_), a, b)) <= s.width / 2 + 1e-9:
-                            continue
-                        if seg_gap(self.xy(p_), self.xy(q_), a, b) < thr_:
-                            cut.add((p_, q_))
-                            cut.add((q_, p_))
 
     def _read_copper(self, pcb, rules):
         """THE BOARD'S OWN COPPER NEAR THE LATTICE, read for the supply pins' copper, chosen before lattice_ends.prepare
@@ -2106,11 +2719,7 @@ class QfnArray(Array):
                        and bx[1] - pad_reach(p) <= p.global_y <= bx[3] + pad_reach(p)]
 
     def _keep_out(self, pcb, rules):
-        """the board's keep-out areas (Array._keep_out), and THE BOARD'S EDGES as the grade reads them
-        (check_drc.board_edge_geometry: its outline, cut-outs, milled contours): no point a track's centre stands on
-        off the board or nearer an edge than the track's half and the edge clearance (rules 'edge'), and no via site
-        nearer one than the via's half and it -- a part whose face stands at the edge keeps its lattice on the board
-        where the room in front of it is less than its fan's depth; and A STACKED TWIN'S ROOM (twin_area)"""
+        """Array's, and A STACKED TWIN'S ROOM (twin_area)"""
         Array._keep_out(self, pcb, rules)
         if getattr(self, 'twin_area', None) is not None:
             # (A STACKED TWIN'S ROOM: no via of this part nearer it than the via's half and the clearance -- its own net's
@@ -2163,43 +2772,13 @@ class QfnArray(Array):
             for q in ko:
                 self.site_nets.pop(q, None)
             self.ko_sites = frozenset(self.ko_sites | ko)
-        from check_drc import board_edge_geometry
-        rings, outer, cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
-        if not rings or not outer:
-            return
-        import shapely
-        edge = rules.get('edge', 0.3)
-        r_t = max(rules['fan_track'], rules['track']) / 2 + edge - 1e-6
-        r_v = rules['via_size'] / 2 + edge - 1e-6
-        outers = [outer] if isinstance(outer[0], tuple) else outer
-        board = shapely.union_all([shapely.Polygon(o_) for o_ in outers])
-        if cutouts:
-            board = board.difference(shapely.union_all([shapely.Polygon(c_) for c_ in cutouts]))
-        edges = shapely.MultiLineString([list(r_) + [r_[0]] for r_ in rings])
-        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
-        gi, gj = np.meshgrid(np.arange(len(X)), np.arange(len(Y)), indexing='ij')
-        gi, gj = gi.ravel(), gj.ravel()
-        pts = shapely.points(X[gi], Y[gj])
-        d_ = shapely.distance(edges, pts)
-        off = ~shapely.covers(board, pts)
-        hit_t = off | (d_ < r_t)
-        if not hit_t.any():
-            return
-        hit = {(int(i_), int(j_)) for i_, j_ in zip(gi[hit_t], gj[hit_t])}
-        for l_ in self.free:
-            self.free[l_].difference_update(hit)
-        ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[off | (d_ < r_v)], gj[off | (d_ < r_v)])}
-        self.site_ok -= ko
-        for q in ko:
-            self.site_nets.pop(q, None)
-        self.ko_sites = frozenset(self.ko_sites | ko)
 
     def xy(self, n):
-        return (self.c[0] + (n[0] - self.Nc[0]) * self.sx, self.c[1] + (n[1] - self.Nc[1]) * self.sy)
+        return (self.o[0] + (n[0] - self.Nc[0]) * self.sx, self.o[1] + (n[1] - self.Nc[1]) * self.sy)
 
     def at(self, q):
         """the lattice point nearest (x, y)"""
-        return (int(round((q[0] - self.c[0]) / self.sx)) + self.Nc[0], int(round((q[1] - self.c[1]) / self.sy)) + self.Nc[1])
+        return (int(round((q[0] - self.o[0]) / self.sx)) + self.Nc[0], int(round((q[1] - self.o[1]) / self.sy)) + self.Nc[1])
 
     def ball_points(self):
         if self._balls is None:
@@ -2259,6 +2838,13 @@ class QfnArray(Array):
         sup = []            # (the supply pins' stubs chosen so far, pad to ball: (a, b, net))
         order_ = [(f, p) for f, ps in self.geo['faces'].items() for p in ps]
         order_.sort(key=lambda fp_: not (fp_[1].pad_number in self.lane_pins or not fp_[1].net_id or fp_[1].net_id not in self.supply_nets))
+        placed, two = [], via_pitch(rules['via_size'], rules['clearance'], rules)       # [(net, the via places)] of the supply pins chosen
+
+        def room(st_, net):
+            """a via of `net` on st_ leaves each supply pin chosen before a place of its own two vias' pitch off -- or, of
+            the same net, is on a place of its: one via serves both"""
+            q_ = self.xy(st_)
+            return not self.pins_together or all(any((n_ == net and s_ == st_) or math.dist(q_, self.xy(s_)) >= two - 1e-6 for s_ in ss_) for n_, ss_ in placed)
         for f, ps in [(f_, [p_]) for f_, p_ in order_]:
             for p in ps:
                 _f, (a, c), b0 = self._axis(p)
@@ -2275,15 +2861,16 @@ class QfnArray(Array):
                             return
                         yield q
                         k += 1
-                if p.pad_number in self.lane_pins or not p.net_id or p.net_id not in self.supply_nets:
-                    # (a signal pin's: the last point of its axis inside its pad, outward -- its lane's start)
+                if self.searched or p.pad_number in self.lane_pins or not p.net_id or p.net_id not in self.supply_nets:
+                    # (a signal pin's: the last point of its axis inside its pad, outward -- its lane's start; SEARCHED: every
+                    # pin's, a supply pin's way out of its pad found as a lane's is)
                     last = b0
                     for q in walk(1):
                         if self._pad_gap(p, q) > 1e-9:
                             break
                         last = q
                     balls[p.pad_number], way[p.pad_number], dirs[p.pad_number] = last, 'lane', (a, c)
-                    if p.pad_number in self.lane_pins:
+                    if p.pad_number in self.lane_pins and not self.searched:
                         seg = self._start_seg(last, (a, c), f)
                         if seg is not None:
                             segs.append((seg, p.net_id))
@@ -2293,10 +2880,13 @@ class QfnArray(Array):
                 pc = (p.global_x, p.global_y)
                 for sign, kind in ((-1, 'in'), (1, 'out')):
                     # (the first point of its axis past its pad that way, clear of every other net's copper, with a via
-                    # site of its net beside it on the diagonal that way. Its stub -- the track from the pad to it --
+                    # site of its net beside it on the diagonal that way (pins_together: any place the ball is offered,
+                    # the two beside its pad's end too). Its stub -- the track from the pad to it --
                     # clears every other net's copper too: the board's own (_track_clear: its tracks, a part's drawn
                     # copper) and the stubs chosen before it -- two pins' stubs inward at a corner of the part meet
-                    # there. A stub that does not clear goes no further that way: further on it is only longer)
+                    # there. A stub that does not clear goes no further that way: further on it is only longer. And its via
+                    # leaves the pins chosen before their places (room): two pins side by side whose one place each stood
+                    # nearer the other's than two holes may were both given it, and one was cut off)
                     for q in walk(sign):
                         if self._pad_gap(p, q) <= 1e-9 or abs(q[0] - b0[0]) + abs(q[1] - b0[1]) < (skip or {}).get(p.pad_number, 0):
                             continue
@@ -2305,10 +2895,14 @@ class QfnArray(Array):
                             break
                         if not self._stub_clear_of(pc, self.xy(q), net, sup):
                             break
-                        if any(self._valid(st_, net) and all(_seg_dist(self.xy(st_), *sg_) >= vneed - 1e-9 for sg_, n_ in segs if n_ != net)
-                               and self._site_clear_of(st_, net, sup)
-                               for st_ in ((q[0] + m * x_, q[1] + m * y_) for x_, y_ in _DIAG if sign * (x_ * a + y_ * c) > 0)):
+                        on_ = [st_ for st_ in [(q[0] + m * x_, q[1] + m * y_) for x_, y_ in _DIAG
+                                              if self.pins_together or sign * (x_ * a + y_ * c) > 0]
+                               + ([q] if self.pins_together else [])
+                               if self._valid(st_, net) and all(_seg_dist(self.xy(st_), *sg_) >= vneed - 1e-9 for sg_, n_ in segs if n_ != net)
+                               and self._site_clear_of(st_, net, sup) and room(st_, net)]
+                        if on_:
                             got = (q, kind, (sign * a, sign * c))
+                            placed.append((net, on_))
                             break
                     if got is not None:
                         break
@@ -2387,8 +2981,10 @@ class QfnArray(Array):
         return (q0, (q0[0] + d[0] * ext, q0[1] + d[1] * ext))
 
     def _near_pads(self, q, reach=1.5):
+        """the pads near point q that a supply pin's stub must clear -- pins_together: the pads' layer's alone (a pad on
+        another layer keeps a via off, _valid, and no track of this one)"""
         xq, yq = self.xy(q)
-        return [p for ps in self._on.values() for p in ps if abs(p.global_x - xq) < reach + p.size_x and abs(p.global_y - yq) < reach + p.size_y]
+        return [p for l_, ps in self._on.items() if l_ == self.pad_layer or not self.pins_together for p in ps if abs(p.global_x - xq) < reach + p.size_x and abs(p.global_y - yq) < reach + p.size_y]
 
     def _pad_more(self, p, clr):
         """Array's (the pad's own clearance above `clr`), and the class of the pad's net above it (rules 'net_class'):
@@ -2418,11 +3014,14 @@ class QfnArray(Array):
             a, c = _NRM[f]
             ax = 1 if a == 0 else 0                 # (the axis across the face: x on N/S, y on E/W)
             g_lat, g_dep = (gv[0], gv[1]) if ax == 1 else (gv[1], gv[0])
-            pitch = self.ptx if ax == 1 else self.pty
+            pitch = self.apart[0] if ax == 1 else self.apart[1]
             _depth, k, sp, d1, dz = fan_depth(n, pitch, rules)
             ctr = self.c[0] if ax == 1 else self.c[1]
             mid = sum((p.global_x if ax == 1 else p.global_y) for p in ls) / n
             lat = [round((mid + (i_ - (n - 1) / 2) * sp - ctr) / g_lat) for i_ in range(n)]
+            if k == 1 and self.geo.get('apart') and sp <= pitch + 1e-9:
+                # (a row of small parts, as far apart as their vias ask or farther, and not all one step: each via straight past its own pad)
+                lat = [round(((p.global_x if ax == 1 else p.global_y) - ctr) / g_lat) for p in ls]
             d0 = int(math.ceil((self.geo['r0'][f] + d1) / g_dep - 1e-9))
             step = max(1, int(math.ceil(dz / g_dep - 1e-9))) if k > 1 else 0
             for _t in range(8):
@@ -2464,6 +3063,10 @@ class QfnArray(Array):
         # (...none whose stub from the ball does not clear another net's copper on the pads' layer: the ball's own
         # net's pads and stubs are no block to it -- a pin's stub to a via beside the next pin of its net)
         return [s_ for s_ in out if self._stub_clear(b, s_, net)]
+
+    def via_on_ball(self, p):
+        """whether pin p's ball stands off its pad, on the pin's own stub: a via of the run's size may stand on it"""
+        return self.pins_together and self.way.get(p.pad_number) in ('in', 'out')
 
     def _pin_of(self):
         if not hasattr(self, '_pinof'):
@@ -2560,3 +3163,157 @@ class QfnArray(Array):
         import bisect
         a_, b_ = bisect.bisect_left(L_, lo) - pad - 1, bisect.bisect_right(L_, hi) + pad
         return max(a_, 0), min(b_, len(L_) - 1)
+
+
+class Others:
+    """{pin: every point of `all_` ([points]) but its `own`}, each made where it is asked for: kept for every pin of a long row beside its own few, the
+    others' points were two hundred megabytes"""
+
+    def __init__(self, own, all_):
+        self.own, self.every = own, frozenset().union(*all_)
+
+    def __bool__(self):
+        return bool(self.own)
+
+    def __getitem__(self, pin):
+        return self.every - self.own[pin]
+
+    def shut(self):
+        """the points that are another's to some pin"""
+        return self.every - frozenset.intersection(*map(frozenset, self.own.values()))
+
+
+class RowArray(QfnArray):
+    """A ROW PART AS A BUS'S OTHER ARRAY: a two-row connector, a QFN, on QfnArray's lattice, asked by the search what a
+    ball array is asked (Array), so the bus's two ends are searched together (lattice_ends.solve_pair,
+    lattice_qfn) and every via of a lane is counted from pad to pad.
+    What it gives the search:
+      A PIN'S BALL: the last point of its axis inside its pad, on the way out. Its lane leaves by the boundary on the
+        pads' layer with no via -- a row turned to the bus's other array --, or by one via past its pad and on another
+        layer, over or under the part, to whatever face it goes to: a far row's lane passes under the part to the face
+        turned to the other array and its via stands beyond its own row.
+      ITS PRIVATE POINTS (`shut`): the points only one pin's pad keeps a track off -- in the pad, and straight on past
+        either end of it -- are that pin's lane's, and no other's (lattice_ends.route): it leaves its pad outward or
+        into the strip inside the rows, its via there or beyond its row.
+      ITS SUPPLY PINS: each a via beside it, in the strip inside the rows first (QfnArray's plan), drawn with the field.
+    Coarser than a QFN's own fan-out: a step of half a track and its clearance -- the via sites stand on the same
+    points --, so a connector's search costs what a ball array's does.
+    `lanes`: the pins of the bus's lanes; the part's other signal pins keep their pads alone.
+    `searched`: read for a search that lays every pin's copper itself: no supply pin's track, no via place of it and no lane's
+    straight start is laid or kept beforehand; each pin whose net goes on starts in its pad (pad_line) and has the points only
+    its own pad shuts to itself.
+    `together`: the parts laid in the same search: each pin of theirs looks after its own way out there, and none is kept for it here (facing_exits).
+    `bus`: the nets of the bus's lanes. A net of none of them with two pins or more on one part, whichever, is a supply
+    net here too, though one pin of this part is all it has here (its pin has no lane, and wants its via)"""
+    kind = 'row'
+    grain = 2
+    hugs = True             # (its lanes' ends stand side by side at the edge, where the lanes' route goes on from them)
+    both_ways = True
+    # (ITS SUPPLY PINS READ TOGETHER, each pin's via with its neighbours' in mind: a pin's ball is one that leaves the pins
+    # chosen before it their places, two holes apart (_choose_balls); the pins of one net with a place in common ask for
+    # one via there, poured or not (lattice_ends.prepare); a pin's stub is stopped by the pads of its own layer alone; and
+    # a via may stand on the ball itself, straight behind the pin, where the places to its sides are shut)
+    pins_together = True
+
+    def __init__(self, pcb, ref, layers, rules, other_c, pairs=False, bus=None, searched=False, together=(), **kw):
+        self.searched, self.together = searched, frozenset(together)
+        rails = set() if bus is None else {n for fp in pcb.footprints.values() for n, c_ in
+                                           collections.Counter(p.net_id for p in fp.pads if p.net_id).items() if c_ > 1} - set(bus)
+        if bus is not None:
+            # (A PIN WHOSE WAY OUT THE BOARD CARRIES ALREADY -- a lane an earlier bus of the step brought to it, a stub and its via -- asks for nothing, as in a
+            # fan-out of this part alone: rules 'finished_pins'. Read as bare, each such pin of a connector two buses share was given a second way out)
+            from qfn_fanout import pads_with_their_way
+            fp, cu = pcb.footprints[ref], set(pcb.board_info.copper_layers or ())
+            rest = [p for p in fp.pads if p.net_id and p.net_id not in bus and p.pad_type != 'np_thru_hole']
+            on = next((l_ for p in rest for l_ in p.layers if l_ in cu), layers[0])
+            rules = dict(rules, finished_pins={ref: {p.pad_number for p in pads_with_their_way(pcb, fp, rest, on)}})
+        geo = getattr(pcb.footprints[ref], 'row_geometry', None)
+        if geo is None:
+            kw.setdefault('geo', pin_rows(pcb.footprints[ref], other_c))
+        else:
+            # (A ROW OF SMALL PARTS, its pins a millimetre or two apart: a via's places stand half a pitch apart, and by theirs the one past a
+            # pad stood half a millimetre farther out than it need. The points counted by an even part of the pins' pitch, as near as a
+            # connector's of the finest pitch this lattice splits)
+            most = self.grain * (max(rules['fan_track'], rules['track']) + rules['clearance'])
+            kw['geo'] = dict(geo, pitch=tuple(p_ / max(1, int(p_ / most + 1e-6)) for p_ in geo['pitch']), apart=geo['pitch'])
+        super().__init__(pcb, ref, layers, rules, other_c, pairs=pairs, rails=rails, **kw)
+        # (ball -> the points of other pins' ways straight out, shut to its lane)
+        self.shut = Others({self._balls[p.pad_number]: self.corridor.get(p.pad_number, set()) for p in self.pads}, self.corridor.values())
+
+    def _keep_out(self, pcb, rules):
+        """Array's, and THE STRIP OF A CARD EDGE, which the board draws no area for (net_keepouts.derive_mating_keepouts, what the router keeps free and
+        the grade reads): no via in a finger nor beside one down to the board's edge; a finger is entered from its inner end alone, in its own
+        column, and nothing runs on past its outer end. (The regions before the fingers that are but the router's preference are the search's to
+        settle: whoever faces a finger is laid with it)"""
+        super()._keep_out(pcb, rules)
+        import shapely
+        from net_keepouts import derive_mating_keepouts
+        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+        sites, corridor = set(), getattr(self, 'corridor', None) or {}
+        for ko in derive_mating_keepouts(pcb):
+            band = ko.get('finger_band')
+            if band in ('exit', 'place'):
+                continue
+            area, no_v = shapely.Polygon(ko['polygon']), not ko['vias_allowed']
+            r = (rules['via_size'] if no_v else rules['fan_track']) / 2 + (ko.get('clearance') or 0.0) - 1e-6
+            x0, y0, x1, y1 = area.bounds
+            ii, jj = np.nonzero((X >= x0 - r) & (X <= x1 + r))[0], np.nonzero((Y >= y0 - r) & (Y <= y1 + r))[0]
+            if not len(ii) or not len(jj):
+                continue
+            gi, gj = (g.ravel() for g in np.meshgrid(ii, jj, indexing='ij'))
+            near = shapely.distance(area, shapely.points(X[gi], Y[gj])) < r
+            hit = {(int(i), int(j)) for i, j in zip(gi[near], gj[near])}
+            if no_v:
+                sites |= hit
+                continue
+            own = corridor.get(ko['pad'], set()) if ko['ref'] == self.ref else set()
+            if band == 'tail':
+                own -= hit
+            for l_ in set(ko['layers']) & set(self.free):
+                self.free[l_] -= hit - own
+        self.site_ok -= sites
+        for q in sites:
+            self.site_nets.pop(q, None)
+        self.ko_sites = frozenset(self.ko_sites | sites)
+
+    def pad_line(self, pin):
+        """the points of pin `pin`'s axis inside its pad, from its ball on: copper of its own already, a way out of either end of
+        the pad starts on the last of them"""
+        p = next(p_ for p_ in self.pads if p_.pad_number == pin)
+        b, (a, c) = self._balls[pin], self._dir.get(pin, (0, 0))
+        out = [b]
+        if not (a or c):
+            return out          # (a pad inside the rows: its middle)
+        while True:
+            q = (out[-1][0] - a, out[-1][1] - c)
+            if not (0 <= q[0] < self.ni and 0 <= q[1] < self.nj) or self._pad_gap(p, q) > 1e-9:
+                return out
+            out.append(q)
+
+
+def sure_area(pcb, ref, rules):
+    """(x0, y0, x1, y1): the ground the lattice of part `ref` covers whatever stands round the part, known before a point of it is read: a row
+    part's rows and the depth of their fan past them, the finest the run may lay (RowArray's boundary comes no nearer), a ball array's balls"""
+    fp = pcb.footprints[ref]
+    g = pin_rows(fp)
+    if g is None:
+        ps = [p for p in fp.pads if p.pad_type != 'np_thru_hole']
+        return (min(p.global_x for p in ps), min(p.global_y for p in ps), max(p.global_x for p in ps), max(p.global_y for p in ps))
+    fine = dict(rules, **(rules.get('fan_rung') or {}))
+    far = {f: g['r0'][f] + min(fan_depth(len(ps), g['pitch'][1 if f in 'WE' else 0], r_)[0] for r_ in (rules, fine)) if ps and f in g['r0'] else 0.0
+           for f, ps in ((f_, g['faces'].get(f_)) for f_ in 'NESW')}
+    x, y = max(far['W'], far['E']), max(far['N'], far['S'])
+    half = lambda f, over: far[f] or over           # noqa: E731
+    cx, cy = g['c']
+    px, py = max(abs(p.global_x - cx) + p.size_x / 2 for p in fp.pads), max(abs(p.global_y - cy) + p.size_y / 2 for p in fp.pads)
+    return (cx - half('W', x or px), cy - half('N', y or py), cx + half('E', x or px), cy + half('S', y or py))
+
+
+def lattice_of(pcb, ref, layers, rules, other_c, pairs=False, partners=None, bus=None, searched=False, together=()):
+    """the lattice of part `ref` at an end of a bus: a ROW PART's own (RowArray) where its pins stand in rows
+    (pin_rows), else a ball array's (Array). `partners`: the bus's parts where it ends at several -- a row part's
+    boundary keeps to its half of the room between it and another. `bus`: the nets of the lanes that end here;
+    `searched`, `together`: RowArray's"""
+    if pin_rows(pcb.footprints[ref]) is None:
+        return Array(pcb, ref, layers, rules, other_c, pairs=pairs)
+    return RowArray(pcb, ref, layers, rules, other_c, pairs=pairs, partners=partners, bus=bus, searched=searched, together=together)

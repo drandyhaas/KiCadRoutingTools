@@ -128,6 +128,11 @@ def coupled_gaps(path):
                 if (p.layer != n.layer or lp < 0.5 or ln < 0.5
                         or abs(vp[0] * vn[1] - vp[1] * vn[0]) > 1e-6 * lp * ln):
                     continue
+                # (beside each other for half a millimetre, not somewhere on the board)
+                at = sorted(((x - p.start_x) * vp[0] + (y - p.start_y) * vp[1]) / lp
+                            for x, y in ((n.start_x, n.start_y), (n.end_x, n.end_y)))
+                if min(at[1], lp) - max(at[0], 0.0) < 0.5:
+                    continue
                 mx, my = (n.start_x + n.end_x) / 2, (n.start_y + n.end_y) / 2
                 dd = abs((mx - p.start_x) * vp[1] - (my - p.start_y) * vp[0]) / lp
                 gaps.add(round(dd - (p.width + n.width) / 2, 3))

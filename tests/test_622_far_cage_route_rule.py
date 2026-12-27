@@ -15,9 +15,9 @@ part (awx/route_bus.py: _caged_on, _far_caged, walls_made; rust_router/src/cage.
       no via there): CAGED;
    c. a via 0.005 mm too wide: CAGED;
    (a-c the raster's verdicts, before _far_caged asks a free ball again on the route step's own grid) and
-   d. ON THE ROUTE STEP'S OWN GRID (0.1 mm: the board has no fine-pitch part) the via with 0.018 mm to spare is no
-      via either: CAGED. route.py on this board, the fence locked, at the rung and the grid: SIG failed in the main
-      pass and in its fine rescue, whose search from the ball was boxed in at 1415 cells.
+   d. ON THE ROUTE STEP'S OWN GRIDS: no point of its main one (0.1 mm: the board has no fine-pitch part) holds the via
+      with 0.018 mm to spare, a point of its rescue's (0.025 mm) does: FREE. route.py on this board, the fence locked,
+      at these sizes and no smaller via: SIG failed in the main pass and was joined in the rescue.
 2. THE FAR QUESTION IS ASKED WHEREVER THE NET'S OTHER PAD IS. A ball free in its view by the view's edge, whose net's
    only other pad (2 mm off, inside the view) a fixed net's copper rings on both layers: _caged_on reads it CAGED
    (it was asked only past the view, and read free); without the ring, FREE. And the remedy sees the wall the grade
@@ -131,8 +131,11 @@ try:
         finally:
             rb._on_route_grid = grid
         check(f'1{why} (via {via:.4f})', got == want, got)
-    got = bool(rb._far_caged(a, [ball], (TRACK, 2 * (ROOM - 0.018), CLEAR), to)[0])
-    check('1d. the via with 0.018 mm to spare on the route step\'s own grid: CAGED', got is True, got)
+    rung = (TRACK, 2 * (ROOM - 0.018), CLEAR)
+    main_ = rb._shut_on_grid(a, [ball], rung, to, [0], rb._route_grid(pcb), (CX - 5, CY - 5, CX + 20, CY + 5))
+    check('1d. the via with 0.018 mm to spare: shut on the route step\'s main grid', main_ == [0], main_)
+    got = bool(rb._far_caged(a, [ball], rung, to)[0])
+    check('1d. ... and FREE: its rescue\'s grid holds the via', got is False, got)
 
     # 2. the far question wherever the net's other pad is
     def near_board(fence):

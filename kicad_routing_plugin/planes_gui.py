@@ -32,7 +32,9 @@ for _sib in ('py_placer', 'py_tools'):
 import routing_defaults as defaults
 from kicad_parser import mm_to_iu
 from .fanout_gui import NetSelectionPanel
-from .gui_utils import StdoutRedirector, board_minima_from_live
+from routing_exceptions import RoutingCancelled
+from .gui_utils import (CANCELLING, StdoutRedirector, WorkerReports, apply_status,
+                        board_minima_from_live, discard_run)
 
 
 def _live_board_edge_clearance():
@@ -333,9 +335,25 @@ class CreatePlanesOptionsPanel(wx.Panel):
         self.thermal_vias = wx.CheckBox(self, label="Thermal via arrays under exposed pads")
         self.thermal_vias.SetValue(defaults.THERMAL_VIAS)
         self.thermal_vias.SetToolTip(
-            "Give exposed/thermal pads (>= 2mm both axes) a lattice of vias into "
-            "the plane instead of a single shared via (#487)")
+            "Give exposed/thermal pads (at least the size below, both axes) a "
+            "lattice of vias into the plane instead of a single shared via (#487)")
         zone_sizer.Add(self.thermal_vias, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
+        # #1975: route_planes.py --thermal-pad-min, named after the
+        # create_plane param so a plan step replaying the flag sets it.
+        _trow = wx.BoxSizer(wx.HORIZONTAL)
+        _trow.Add(wx.StaticText(self, label="Smallest exposed pad for an array (mm):"),
+                  0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
+        r = defaults.PARAM_RANGES['thermal_pad_min']
+        self.thermal_pad_min = wx.SpinCtrlDouble(
+            self, min=r['min'], max=r['max'],
+            initial=defaults.THERMAL_PAD_MIN_MM, inc=r['inc'])
+        self.thermal_pad_min.SetDigits(r['digits'])
+        self.thermal_pad_min.SetToolTip(
+            "An exposed pad smaller than this on either axis gets no thermal "
+            "via array; the step names it (route_planes.py --thermal-pad-min)")
+        _trow.Add(self.thermal_pad_min, 1, wx.EXPAND)
+        zone_sizer.Add(_trow, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
 
         # route_planes.py --skip-existing-zones, named after the create_plane
         # param. Unchecked is the CLI default: a net's pour already on the
@@ -543,6 +561,7 @@ class CreatePlanesOptionsPanel(wx.Panel):
             'gnd_via_net': self.gnd_via_net.GetValue(),
             'thermal_relief': self.thermal_relief.GetValue(),
             'thermal_vias': self.thermal_vias.GetValue(),
+            'thermal_pad_min': self.thermal_pad_min.GetValue(),
             'skip_existing_zones': self.skip_existing_zones.GetValue(),
             'stitch_vias': self.stitch_vias.GetValue(),
             'stitch_pitch': self.stitch_pitch.GetValue(),
@@ -598,6 +617,7 @@ class PlanesTab(wx.Panel):
         self.sync_pcb_data_callback = sync_pcb_data_callback
         self._routing_thread = None
         self._cancel_requested = False
+        self._reports = WorkerReports(self)
 
         self._create_ui()
 
@@ -793,8 +813,8 @@ class PlanesTab(wx.Panel):
         """Handle cancel/close button."""
         if self._routing_thread and self._routing_thread.is_alive():
             self._cancel_requested = True
-            self.status_text.SetLabel("Cancelling...")
-        else:
+            self.status_text.SetLabel(CANCELLING)
+        elif self.action_btn.IsEnabled():
             self.GetTopLevelParent().EndModal(wx.ID_CANCEL)
 
     def _on_action(self, event):
@@ -837,12 +857,16 @@ class PlanesTab(wx.Panel):
         self.cancel_btn.SetLabel("Cancel")
         self._cancel_requested = False
 
+        self._reports = WorkerReports(self)
         self.status_text.SetLabel("Creating planes...")
-        self.progress_bar.Pulse()
+        self.progress_bar.SetValue(0)
         wx.Yield()
 
         # Run in thread
         import threading
+        # (no App Nap while it runs: app_nap; ended in _on_operation_complete)
+        from . import app_nap
+        app_nap.hold(self, 'KiCad Routing Tools: planes')
         self._routing_thread = threading.Thread(
             target=self._run_planes_operation,
             args=(config,),
@@ -883,6 +907,9 @@ class PlanesTab(wx.Panel):
             from fab_tiers import finish_design_rules
             finish_design_rules(None, 0)
 
+        except RoutingCancelled:
+            self._operation_result = None
+
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -891,45 +918,9 @@ class PlanesTab(wx.Panel):
         finally:
             sys.stdout = original_stdout
 
-    def _make_progress_callback(self):
-        """Engine progress hook (issue #364): marshals engine-thread milestone
-        updates onto the UI thread so the status bar / gauge track the plane
-        create/repair phases instead of freezing on "Creating planes...".
-        The plan executor mirrors status_text/progress_bar into the AI
-        tab via _status_source, so it lights up there too."""
-        import time as _time
-
-        def on_progress(current, total, label=""):
-            wx.CallAfter(self._update_progress, current, total, label)
-            # Brief sleep releases the GIL so the main thread can paint the
-            # CallAfter update (same pattern as the route tab's callback).
-            _time.sleep(0.01)
-        return on_progress
-
-    def _update_progress(self, current, total, label):
-        """Update progress bar and status text (must run on the UI thread)."""
-        if total > 0:
-            self.progress_bar.SetRange(100)
-            self.progress_bar.SetValue(min(100, int(100 * current / total)))
-            self.status_text.SetLabel(f"{label} ({current}/{total})")
-        else:
-            self.progress_bar.Pulse()  # Indeterminate phase
-            self.status_text.SetLabel(label)
-
     def _apply_status(self, message):
-        """Status update for work running ON the UI thread (the apply path).
-
-        _update_progress is marshalled from the engine thread via CallAfter, so
-        the main loop paints it. Anything running ON the main thread blocks that
-        loop, so a bare SetLabel would not repaint until the work finished --
-        leaving the previous phase's label on screen and reading as a hang.
-        Guarded: a status update must never break the apply. See
-        gui_utils.ui_thread_status for why the repaint is deliberately narrow
-        (no Gauge.Pulse) inside an action plugin.
-        """
-        from .gui_utils import ui_thread_status
-        ui_thread_status(getattr(self, 'status_text', None),
-                         getattr(self, 'progress_bar', None), message)
+        """The apply runs on the UI thread: gui_utils.apply_status."""
+        apply_status(self, message)
 
     def _run_create_planes(self, config):
         """Run plane creation."""
@@ -1109,6 +1100,7 @@ class PlanesTab(wx.Panel):
                 voronoi_seed_interval=config.get('voronoi_seed_interval',
                                                  defaults.VORONOI_SEED_INTERVAL),
                 plane_max_iterations=config.get('plane_max_iterations', defaults.MAX_ITERATIONS),
+                thermal_pad_min=config.get('thermal_pad_min', defaults.THERMAL_PAD_MIN_MM),
                 debug_lines=config.get('debug_lines', False),
                 add_teardrops=config.get('add_teardrops', False),
                 verbose=config.get('verbose', False),
@@ -1163,8 +1155,8 @@ class PlanesTab(wx.Panel):
                 net_clearances=_plane_net_clearances,
                 clamp_netclasses=_plane_clamp,
                 clearance_ceiling=_plane_ceiling,
-                progress_callback=self._make_progress_callback(),
-                cancel_check=lambda: self._cancel_requested,
+                progress_callback=self._reports.progress,
+                cancel_check=self._reports.cancelled,
             )
 
             total_vias = vias
@@ -1253,7 +1245,8 @@ class PlanesTab(wx.Panel):
                     # (the same clamped map the plane step used above).
                     obstacles = build_base_obstacle_map(
                         self.pcb_data, gnd_config, [],
-                        net_clearances=_plane_net_clearances)
+                        net_clearances=_plane_net_clearances,
+                        progress_callback=self._reports.progress)
 
                     # Add GND vias near existing signal vias. self.pcb_data does
                     # not hold this call's pours yet (the applier adds them), so
@@ -1267,7 +1260,9 @@ class PlanesTab(wx.Panel):
                         coord,
                         net_clearances=_plane_net_clearances,
                         poured_now=new_zones,
-                        warnings=gnd_via_warnings
+                        warnings=gnd_via_warnings,
+                        progress_callback=self._reports.progress,
+                        cancel_check=self._reports.cancelled
                     )
 
                     # Add to new vias list
@@ -1344,8 +1339,7 @@ class PlanesTab(wx.Panel):
     def _poll_operation(self):
         """Poll for operation completion."""
         if self._routing_thread and self._routing_thread.is_alive():
-            if self._cancel_requested:
-                self.status_text.SetLabel("Cancelling...")
+            self._reports.show()
             wx.CallLater(100, self._poll_operation)
         else:
             self._on_operation_complete()
@@ -1354,18 +1348,23 @@ class PlanesTab(wx.Panel):
         """Handle operation completion."""
         # Button re-enabled AFTER apply (finally): it is the plan executor's
         # busy signal, and error/completion MessageBoxes pump events -- an
-        # early enable let the executor start the next step mid-apply.
+        # early enable let the executor start the next step mid-apply. The
+        # run is over: it can no longer be cancelled, nor the dialog be closed.
+        self.cancel_btn.Disable()
         try:
             self._on_operation_complete_body()
         finally:
+            from . import app_nap
+            app_nap.release(self)
             self.action_btn.Enable()
             self.cancel_btn.SetLabel("Close")
+            self.cancel_btn.Enable()
 
     def _on_operation_complete_body(self):
-        self.progress_bar.SetValue(0)
-
         if self._cancel_requested:
             self._cancel_requested = False
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
             self.status_text.SetLabel("Cancelled")
             return
 
@@ -1375,6 +1374,8 @@ class PlanesTab(wx.Panel):
             return
 
         if 'error' in result:
+            discard_run(self.sync_pcb_data_callback)
+            self.progress_bar.SetValue(0)
             self.status_text.SetLabel(f"Error: {result['error']}")
             wx.MessageBox(
                 f"Plane operation failed:\n\n{result['error']}",
@@ -1434,6 +1435,7 @@ class PlanesTab(wx.Panel):
         if failed_pads:
             status += f", {failed_pads} failed"
         self.status_text.SetLabel(status)
+        self.progress_bar.SetValue(100)
 
         # If any pads failed to get a via, append heuristic suggestions.
         if result.get('failed_pads', 0) > 0:
@@ -1735,16 +1737,9 @@ class PlanesTab(wx.Panel):
                         zones_skipped += 1
                         continue
                     try:
+                        from .gui_utils import bar_the_pour
                         zone = pcbnew.ZONE(board)
-                        zone.SetIsRuleArea(True)
-                        zone.SetDoNotAllowCopperPour(True)
-                        zone.SetDoNotAllowTracks(False)
-                        zone.SetDoNotAllowVias(False)
-                        try:
-                            zone.SetDoNotAllowPads(False)
-                            zone.SetDoNotAllowFootprints(False)
-                        except AttributeError:
-                            pass  # older pcbnew API names
+                        bar_the_pour(zone)
                         if kname:
                             zone.SetZoneName(kname)
                         lset = pcbnew.LSET()
@@ -1814,6 +1809,10 @@ class PlanesTab(wx.Panel):
                 outline.NewOutline()
                 for x, y in zone_data['polygon_points']:
                     outline.Append(mm_to_iu(x), mm_to_iu(y))
+                for ring in zone_data.get('holes') or ():
+                    hole = outline.NewHole()
+                    for x, y in ring:
+                        outline.Append(mm_to_iu(x), mm_to_iu(y), -1, hole)
 
                 # Fill priority: overlapping zones MUST differ, or KiCad has no
                 # defined winner for the contested area and tie-breaks on KIID
@@ -1942,7 +1941,7 @@ class PlanesTab(wx.Panel):
             via_drill=(cfg or {}).get('via_drill'))
         if cfg and cfg.get('fix_drc_settings', True):
             try:
-                from fix_kicad_drc_settings import (compute_targets, severity_plan,
+                from fix_kicad_drc_settings import (compute_targets, live_min_clearance, severity_plan,
                                                     apply_targets_to_board, fab_edge_floor)
                 # Grade at the smallest clearance any step actually routed at
                 # (e.g. fine-pitch taps below nominal), mirroring the CLI.
@@ -1974,7 +1973,9 @@ class PlanesTab(wx.Panel):
                     fab_edge=fab_edge_floor(),
                     copper_holes=_pkw['copper_holes'],
                     # #530: caps min_clearance at the smallest pad override
-                    minima=board_minima_from_live(board))
+                    minima=board_minima_from_live(board),
+                    # #2244: overrides floor at the live rule, as KiCad's
+                    override_floor=live_min_clearance(board))
                 # #856: severities only on explicit request; {} = untouched.
                 _sev = severity_plan() if cfg.get('relax_drc_severities') else {}
                 if apply_targets_to_board(

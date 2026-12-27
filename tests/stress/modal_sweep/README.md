@@ -95,7 +95,9 @@ a plain `baseline` would resume a previous campaign's rows from another commit.
 
 An arm may also carry `"keep_artifacts": true` to keep each final board — with
 its `.kicad_pro`/`.kicad_dru`/`.kicad_prl` siblings and the replayed manifest —
-under `<arm>/artifacts/<set>__<board>/` on the results volume.
+under `<arm>/artifacts/<set>__<board>/` on the results volume. An autoroute arm's board
+also keeps `autoroute_plan.json`, the chain's own record: each step's seconds, the decisions
+and which board shipped.
 `cloud_replay_sets.py` sets it; a sweep that only needs the numbers should not.
 
 ## The files
@@ -215,7 +217,7 @@ answered nothing.
 For a quick look, `modal_app.py --limit N` keeps the N *cheapest* boards — the
 default order is longest-first, which is right for throughput but would hand you
 the 50-minute board first. A negative N drops the |N| *slowest* instead
-(`cloud_replay_sets.py` passes `-3` by default). Both rank by
+(`cloud_replay_sets.py` passes `-5` by default). Both rank by
 `sweep_lib.load_cost_table`: each board's newest harvested cloud replay time,
 else its original stress run's agent-session time.
 

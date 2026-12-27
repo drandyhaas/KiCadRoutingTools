@@ -19,7 +19,10 @@ the net open on every run. This pins, on a board shaped like it:
   4. a run whose --nets leaves the net out adds no terminal for it;
   5. a via the route lands inside a FILLED island (a rectangle, no stroke
      reaching the barrel) is joined there: check_weird's via support credits
-     the fill, so the end-of-run dangling-via sweep keeps it and its track.
+     the fill, so the end-of-run dangling-via sweep keeps it and its track;
+  6. a run on a board in memory gives it back without its terminals, so the
+     next run on the same board (the plugin's second step) gives the islands
+     of ITS nets their own: with the first run's left on it, none were added.
 
     python3 tests/test_659_art_terminals.py
 """
@@ -200,6 +203,19 @@ def main():
                 ok('its support is two layers, the fill one of them',
                    set(fixed) | set(by_seg.values()) == {'F.Cu', 'B.Cu'},
                    f'{sorted(set(fixed) | set(by_seg.values()))}')
+
+        print('6. two runs on one board in memory:')
+        from route import batch_route
+        both = write_board(os.path.join(td, 'in6.kicad_pcb'), [
+            _disc(10, 15, 0.75, 'TP', 'F.Cu'), _disc(25, 10, 0.75, 'OTHER', 'F.Cu')])
+        live = parse(both)
+        for net in ('TP', 'OTHER'):
+            log = io.StringIO()
+            with contextlib.redirect_stdout(log):
+                batch_route(both, '', [net], pcb_data=live, return_results=True, clearance=0.2, track_width=0.25)
+            ok(f"{net}'s run gives its island a terminal", f'art~{net}~1' in log.getvalue())
+            ok('   and takes it back', not any(r.startswith('art~') for r in live.footprints)
+               and not any(p.component_ref.startswith('art~') for l in live.pads_by_net.values() for p in l))
     print('PASS' if not failures else f'FAIL ({len(failures)}): {failures}')
     return 1 if failures else 0
 

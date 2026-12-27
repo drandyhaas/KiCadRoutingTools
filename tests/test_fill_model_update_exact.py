@@ -22,12 +22,14 @@ step of a sequence of added, removed and moved copper:
   B. both label paths ran: steps that left the components alone were
      labelled from the tile rims, and a step that cut the pour in two took
      the whole-raster labelling
-  C. the model a reader held before the change keeps the labels it had
+  C. the model a reader held before the change keeps the labels it had (one
+     no change reaches is that very model still)
   D. the shared cache (get_zone_model) hands out the updated model, and it
      too equals a fresh build
   E. a pinch between two round knock-outs that KiCad's fill keeps open is
      joined, and unjoined when a third comes between them, as in a fresh
-     build
+     build; and so is the neck the end of a thin track leaves open when a
+     via lands a nanometre off that end
   F. the rim labelling refuses what it cannot show from one window: a
      piece cut in two, pieces joined to the rim differently (two of one
      component, and two of two), and a component whose first cell goes;
@@ -44,6 +46,9 @@ step of a sequence of added, removed and moved copper:
   J. the largest component, kept per model once counted, is counted on
      each updated model's own labels and never carried from the model it
      was made from
+  K. a small pour on the same board: copper laid, moved and ripped out of its
+     reach leaves it the very model it had, copper within its reach does not,
+     and each time it equals a fresh build
 
     python3 tests/test_fill_model_update_exact.py
 """
@@ -64,10 +69,14 @@ import plane_fill_model as pfm                          # noqa: E402
 from pcb_modification import bump_copper_epoch          # noqa: E402
 
 FAILS = []
-# (board, zone layer): a four-layer board with inner planes among through-
-# hole parts, and a two-layer board with one pour
-BOARDS = [('kit-dev-coldfire-xilinx_5213.kicad_pcb', 'In2.Cu'),
-          ('flat_hierarchy.kicad_pcb', 'B.Cu')]
+# (board, zone layer, minimum width; None = the zone's own, 0.3 mm on both): a
+# four-layer board with inner planes among through-hole parts, and a two-layer
+# board with one pour; that one at the 0.1 mm of our own pours too, whose pieces
+# too small to pour are not looked for, so each window is made with no more of a
+# rim than the dilation and the inflate ask for
+BOARDS = [('kit-dev-coldfire-xilinx_5213.kicad_pcb', 'In2.Cu', None),
+          ('flat_hierarchy.kicad_pcb', 'B.Cu', None),
+          ('flat_hierarchy.kicad_pcb', 'B.Cu', 0.1)]
 ARRAYS = ('links', 'free', 'c', 'first', 'clip')
 
 
@@ -76,6 +85,11 @@ def check(name, cond, detail=''):
         FAILS.append(name)
     print(('  PASS ' if cond else '  FAIL ') + name
           + (f'  {detail}' if detail else ''))
+
+
+def stamped(m):
+    """The values of the vias and tracks the model is held to, by layer."""
+    return {p: [k for _it, k in its] for p, its in m._copper._parts.items()}
 
 
 def differences(m, fresh):
@@ -98,7 +112,7 @@ def differences(m, fresh):
                        % (k, x.dtype, x.shape, y.dtype, y.shape))
         elif not np.array_equal(x, y):
             out.append('%s (%d cells)' % (k, int((x != y).sum())))
-    if a.geo != b.geo:
+    if stamped(m) != stamped(fresh):
         out.append('stamped values')
     return out
 
@@ -121,12 +135,14 @@ class Counter:
         pfm.ZoneFillModel._label = self._orig
 
 
-def run_board(name, layer):
-    print(f'{name} {layer}')
+def run_board(name, layer, width=None):
+    print(f'{name} {layer}' + (f', {width} mm' if width else ''))
     path = evidence(os.path.join(ROOT, 'kicad_files', name))
     pcb = parse_kicad_pcb(path)
     zone = next(z for z in pcb.zones
                 if z.layer == layer and z.net_id and z.polygon)
+    if width:
+        zone.min_thickness = width
     foreign = next(n for n in pcb.nets if n and n != zone.net_id)
     xs = [p[0] for p in zone.polygon]
     ys = [p[1] for p in zone.polygon]
@@ -179,7 +195,8 @@ def run_board(name, layer):
         d = differences(new, fresh)
         check(f'A. {label}: equals a fresh build', not d, '; '.join(d))
         check(f'C. {label}: the held model keeps its labels',
-              new is not held and np.array_equal(held.labels, held_labels))
+              np.array_equal(held.labels, held_labels)
+              and (new is not held or np.array_equal(new.labels, held_labels)))
         counts = np.bincount(new.labels.ravel())
         counts[0] = 0
         big = new.largest_component()
@@ -190,6 +207,34 @@ def run_board(name, layer):
               and new._largest_memo[0] is new.labels
               and held._largest_memo[0] is held.labels)
         model = new
+
+    # K. a small pour: what lies out of its reach is none of its business
+    import copy
+    cx, cy = round(bx0 + 0.3 * (bx1 - bx0), 3), round(by0 + 0.3 * (by1 - by0), 3)
+    small = copy.copy(zone)
+    small.polygon = [(cx - 4, cy - 4), (cx + 4, cy - 4), (cx + 4, cy + 4), (cx - 4, cy + 4)]
+    small.holes = []
+    sm = pfm.ZoneFillModel(pcb, small)
+    far = [via(round(bx1 - 3.0, 3), round(by1 - 3.0, 3)), seg(bx1 - 9.0, by1 - 4.0, bx1 - 4.0, by1 - 4.0)]
+    near = [via(round(cx + 4.3, 3), cy), seg(cx - 6.0, cy + 1.0, cx + 1.0, cy + 1.0)]
+
+    def shifted():
+        far[1].end_x -= 0.4
+        far[0].x -= 0.3
+    for label, fn, same in (
+            ('copper far off laid', lambda: (pcb.vias.append(far[0]), pcb.segments.append(far[1])), True),
+            ('...moved in place', shifted, True),
+            ('a via beside it', lambda: pcb.vias.append(near[0]), False),
+            ('a track into it', lambda: pcb.segments.append(near[1]), False),
+            ('the copper far off ripped', lambda: (pcb.vias.remove(far[0]), pcb.segments.remove(far[1])), True),
+            ('the copper beside it ripped', lambda: (pcb.vias.remove(near[0]), pcb.segments.remove(near[1])), False)):
+        fn()
+        bump_copper_epoch(pcb)
+        new = sm.updated(pcb, small) or pfm.ZoneFillModel(pcb, small)
+        d = differences(new, pfm.ZoneFillModel(pcb, small))
+        check(f'K. {label}: ' + ('the same model' if same else 'another model') + ', equal to a fresh build',
+              (new is sm) == same and not d, '; '.join(d))
+        sm = new
 
     vias = [via(*pt()) for _ in range(30)]
     tracks = [short_track() for _ in range(30)]
@@ -272,6 +317,26 @@ def run_board(name, layer):
         step('E. the pair ripped',
              lambda: (pcb.vias.remove(va), pcb.vias.remove(vb)))
         step('E. the third ripped', lambda: pcb.vias.remove(vc))
+        # the end of a thinner track in the first one's place, and that via
+        # come back a nanometre off it
+        rt = r - 0.075
+        end = seg(px, py, round(px - 1.2, 4), py, round(2 * (rt - zc), 4))
+        vd = via(round(px + rt + gap + r, 4), py)
+        on = via(px, round(py + 1e-6, 6))
+
+        def held_open():
+            f = model._inc.fc
+            return bool(model._inc.links.all()[
+                int((px + rt + gap / 2.0 - model.x0) / f), int((py - model.y0) / f)])
+        step('E. a track end and a via a neck apart',
+             lambda: (pcb.segments.append(end), pcb.vias.append(vd)))
+        check('E. the neck between them is open', held_open())
+        step('E. a via a nanometre off the track end', lambda: pcb.vias.append(on))
+        check('E. it closes the neck', not held_open())
+        step('E. that via ripped', lambda: pcb.vias.remove(on))
+        check('E. the neck is open again', held_open())
+        step('E. the track and the other via ripped',
+             lambda: (pcb.segments.remove(end), pcb.vias.remove(vd)))
 
     # H. a neck across a tile border
     fc = model._inc.fc
@@ -462,14 +527,14 @@ def rim_guards():
 
 
 def main():
-    for name, layer in BOARDS:
-        run_board(name, layer)
+    for row in BOARDS:
+        run_board(*row)
     rim_guards()
     if pfm._HAS_SCIPY:
         print('G. without scipy')
         pfm._HAS_SCIPY = False
         try:
-            run_board(*BOARDS[1])
+            run_board(*BOARDS[2])
         finally:
             pfm._HAS_SCIPY = True
     print()

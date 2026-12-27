@@ -44,9 +44,16 @@ def check(cond, msg):
         fails.append(msg)
 
 
-# the model a worker proves infeasible as it loads it, solved in a process of its own (the library may abort it)
+# the model a worker proves infeasible as it loads it, solved in a process of its own (the library may abort it: it then
+# ends by _exit, with what the library said on stderr as before -- macOS opens a crash report for a process that aborts)
 CHILD = r'''
+import os
 import sys
+if os.name == 'posix':
+    import ctypes
+    import signal
+    libc = ctypes.CDLL(None)
+    libc.signal(signal.SIGABRT, ctypes.cast(libc._exit, ctypes.c_void_p))
 sys.path.insert(0, sys.argv[2])
 from ortools.sat.python import cp_model
 import cp_seed

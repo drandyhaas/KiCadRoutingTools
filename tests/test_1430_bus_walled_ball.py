@@ -80,8 +80,8 @@ def board(rings=(), gap=None):
     return head + '\n' + '\n'.join(body) + '\n)\n'
 
 
-def grade(before, after):
-    """walled_grade of `after` against `before` (texts), U1 the array, BUS1 the bus: (result, its log lines)"""
+def grade(before, after, bus='BUS1'):
+    """walled_grade of `after` against `before` (texts), U1 the array, `bus` the bus: (result, its log lines)"""
     import route_bus
     with tempfile.TemporaryDirectory() as tmp:
         paths = []
@@ -92,7 +92,7 @@ def grade(before, after):
             paths.append(p)
         lines = []
         with contextlib.redirect_stdout(io.StringIO()):
-            got = route_bus.walled_grade(paths[0], paths[1], ['U1'], ['BUS1'], log=lines.append)
+            got = route_bus.walled_grade(paths[0], paths[1], ['U1'], [bus], log=lines.append, stands=True)
     return got, lines
 
 
@@ -112,6 +112,15 @@ def test_ring_with_a_gap_walls_nothing():
         assert not any('WALLED IN' in ln for ln in lines), lines
 
 
+def test_ring_of_a_net_a_later_step_moves_walls_it_in_too():
+    # (no copper of the bus's: the ring may go -- but the ball is shut in as it stands, and is counted: the later steps were trusted with it, and left its net open)
+    got, lines = grade(board(), board(rings=('F.Cu', 'B.Cu')), bus='NONE')
+    assert got['walled'] == ['U1.5'] and got['by_all'] == ['U1.5'] and got['shut'] == [], got
+    assert any("WALLED IN by the step, by other nets' escapes" in ln and 'U1.5 (SIG)' in ln for ln in lines), lines
+    got, _lines = grade(board(rings=('F.Cu', 'B.Cu')), board(rings=('F.Cu', 'B.Cu')), bus='NONE')
+    assert got['walled'] == got['by_all'] == got['shut'] == [], got                       # (so on the board as it came)
+
+
 def test_unchanged_board_walls_nothing():
     """a board graded against itself walls nothing: a ball is named only when the step made it unreachable"""
     walled = board(rings=('F.Cu', 'B.Cu'))
@@ -122,6 +131,8 @@ def test_unchanged_board_walls_nothing():
 if __name__ == '__main__':
     test_unchanged_board_walls_nothing()
     print('control ok')
+    test_ring_of_a_net_a_later_step_moves_walls_it_in_too()
+    print('named apart ok')
     test_ring_with_a_gap_walls_nothing()
     print('gap ok')
     test_ring_walls_the_ball_in()

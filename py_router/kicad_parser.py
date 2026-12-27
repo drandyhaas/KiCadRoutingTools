@@ -8,6 +8,7 @@ from __future__ import annotations
 KRT_TOOL = {'scope': [], 'kind': 'instrument'}
 
 import collections
+import contextlib
 import functools
 import hashlib
 import pickle
@@ -17,14 +18,16 @@ import os
 import re
 import math
 import json
+import shutil
 import sys
 import routing_defaults as defaults  # fab-floor outline width for 0-stroke copper polys (#337/M2)
 from swig_compat import patch_swig_iterators as _patch_swig_iterators
 # #962: the paste-stencil model. A leaf module (it imports check_drc/this module
 # only inside its functions), so importing it here cannot cycle.
+from mask_openings import set_reach as set_mask_reach
 from paste_apertures import PasteAperture, build_paste_apertures, pad_has_copper
 from dataclasses import dataclass, field
-from typing import Dict, List, Sequence, Tuple, Optional
+from typing import Dict, FrozenSet, List, Sequence, Tuple, Optional
 from pathlib import Path
 
 # #795: KiCad's own `__iter__` for GetTracks()/GetDrawings() calls the py2
@@ -484,6 +487,14 @@ class Pad:
     # pad_zone_connection(pad, zone) applies the zone and THT rules. Set by
     # BOTH parse paths.
     zone_connection: Optional[str] = None
+    # How a pour joins this pad by thermal spokes, where the pad has values of
+    # its own: the ring's gap and the spokes' width in mm (None = the zone's),
+    # and the angle in degrees between the first spoke and the pad's own axis
+    # (KiCad's default: 45 for a round pad, 90 for every other; None = that).
+    # Set by BOTH parse paths; plane_fill_model.thermal_relief resolves them.
+    thermal_gap: Optional[float] = None
+    thermal_bridge_width: Optional[float] = None
+    thermal_bridge_angle: Optional[float] = None
     # #1737: the pad's own KiCad uuid ('' when the file gives none). KiCad
     # 10's DRC waives a net-tie contact only when the track's uuid sorts
     # BEFORE its partner pad's (check_drc.kicad_tests_tie_waiver). Set by
@@ -492,7 +503,10 @@ class Pad:
     # A KiCad 9+ PADSTACK's per-layer copper: {layer: (size_x, size_y, shape,
     # rect_rotation, roundrect_rratio)}, board frame, for each copper layer
     # whose own copper is SMALLER than `size_x`/`size_y` -- those are the max
-    # over the pad's layers, which clearance keeps (DRC-safe). A track on such
+    # over the pad's layers, which clearance keeps (DRC-safe; where that shape
+    # does not hold every layer's copper, `polygons` has the outlines of them
+    # all, set_padstack_copper). A layer of custom shape, or off the pad's
+    # centre, has its own outlines as a sixth item. A track on such
     # a layer meets only that layer's copper: a DIP pad that is a 2.54 x 1.27
     # oval on F.Cu and a 2.6416 x 1.778 custom pad on B.Cu took F.Cu tracks
     # landing on B.Cu-only copper as joined, and KiCad graded them open.
@@ -507,6 +521,17 @@ class Pad:
     # filled discs and a hairline ring per unfilled circle. None = `polygons`.
     # Read through `pad_on_layer`. Set by BOTH parse paths.
     join_polygons: Optional[List[List[Tuple[float, float]]]] = None
+    # The pad's OWN solder-mask margin (`(solder_mask_margin mm)`), raw; None =
+    # not set, so the footprint's and then the board's apply
+    # (paste_apertures.resolve_mask_margin). Set by BOTH parse paths.
+    mask_margin: Optional[float] = None
+    # How far other nets' copper keeps from this pad's on the outer layers its
+    # mask opening lies on, in mm: the RESOLVED margin and the project's
+    # solder_mask_to_copper_clearance, 0 where nothing opens
+    # (mask_openings.set_reach; read it through mask_openings.keep). Beside
+    # local_clearance, not in it: an opening is no clearance rule, and two pads
+    # do not keep it from each other. Set by BOTH parse paths.
+    mask_reach: float = 0.0
 
 
 def pad_on_layer(pad, layer=None, joins=False):
@@ -514,8 +539,9 @@ def pad_on_layer(pad, layer=None, joins=False):
     carrying that layer's size and shape when they differ from the pad's
     max-over-layers model (`Pad.layer_copper`), else the pad itself.
     `joins=True` also swaps in the copper KiCad's connectivity joins through
-    (`Pad.join_polygons`). For CONNECTIVITY and pad LANDING only: clearance
-    keeps the max model."""
+    (`Pad.join_polygons`). Connectivity, pad landing and check_drc's
+    track-to-pad grade read the pad this way; the obstacle maps keep the max
+    model."""
     lc = getattr(pad, 'layer_copper', None)
     entry = lc.get(layer) if (lc and layer is not None) else None
     jp = getattr(pad, 'join_polygons', None) if joins else None
@@ -524,33 +550,76 @@ def pad_on_layer(pad, layer=None, joins=False):
     import dataclasses
     kw = {'layer_copper': None, 'join_polygons': None}
     if entry is not None:
-        sx, sy, shape, rr, rratio = entry
+        sx, sy, shape, rr, rratio, *own = entry
         kw.update(size_x=sx, size_y=sy, shape=shape, rect_rotation=rr,
-                  roundrect_rratio=rratio, polygons=None, copper_box=None)
+                  roundrect_rratio=rratio, polygons=own[0] if own else None,
+                  copper_box=None)
     if jp is not None and (entry is None or pad.shape == 'custom'):
         kw['polygons'] = jp
     return dataclasses.replace(pad, **kw)
 
 
-def padstack_layer_copper(base_size, base_shape, base_rratio, layer_geom,
-                          pad_rotation, max_size, max_shape):
-    """`Pad.layer_copper` from per-layer padstack geometry, shared by both
-    parse paths. `layer_geom` = {layer: (frame_w, frame_h, shape, rratio)} for
-    each copper layer the pad is on (pad frame, KiCad's own per-layer values);
-    an entry whose board-frame copper differs from the max model
-    (`max_size`, `max_shape`) and is not custom (a custom layer keeps the
-    max model) becomes one row."""
+def set_padstack_copper(pad, layers, pad_rotation):
+    """Give `pad` the copper of its padstack's layers, shared by both parse
+    paths. `layers` = {layer: (frame_w, frame_h, shape, rratio, centre,
+    drawn)} for each copper layer the pad is on: KiCad's own per-layer values,
+    the size in the pad's frame, the copper's centre (a layer has an offset of
+    its own), and for a custom shape `drawn` = its outlines and their box
+    (x0, y0, x1, y1), all on the board.
+
+    The pad's own model -- what clearance keeps -- is its base shape at the
+    largest size of its layers. Where a layer's copper reaches past that (a
+    custom shape longer than its anchor, a rect's corners under an oval), the
+    obstacle map and check_drc were both blind to it and tracks ran through
+    it: the model is then a custom pad's, the outlines of all its layers.
+
+    `Pad.layer_copper` gets a row for each layer whose copper differs from
+    the model."""
+    from check_drc import point_to_pad_distance     # (it imports this module)
+    x, y, own = pad.global_x, pad.global_y, {}
+    for layer, (w, h, shape, rratio, centre, drawn) in layers.items():
+        if drawn is None and w > 0 and h > 0:
+            if shape in ('circle', 'oval', 'rect', 'roundrect'):
+                r = {'rect': 0.0, 'roundrect': rratio}.get(shape, 0.5) * min(w, h)
+                one = chamfered_rect_polygon(*centre, w, h, pad_rotation, (), 0.0, r)
+            else:               # (its box, already grown to hold the copper)
+                one = chamfered_rect_polygon(*centre, pad.size_x, pad.size_y,
+                                             -pad.rect_rotation, (), 0.0, 0.0)
+            drawn = [one], _outline_box(one)
+        if drawn is not None:
+            outlines, (x0, y0, x1, y1) = drawn
+            own[layer] = outlines, (x0 - x, y0 - y, x1 - x, y1 - y)
+    if any(point_to_pad_distance(px, py, pad) > 1e-3
+           for outlines, _box in own.values() for one in outlines for px, py in one):
+        polys = []
+        for outlines, _box in own.values():
+            polys += [one for one in outlines if one not in polys]
+        x0, y0 = (min(b[k] for _o, b in own.values()) for k in (0, 1))
+        x1, y1 = (max(b[k] for _o, b in own.values()) for k in (2, 3))
+        pad.shape, pad.polygons, pad.rect_rotation = 'custom', polys, 0.0
+        pad.size_x, pad.size_y = 2 * max(-x0, x1), 2 * max(-y0, y1)
+        pad.copper_box = copper_box_if_offset(x0, y0, x1, y1)
     out = {}
-    for layer, (fw, fh, shape, rratio) in layer_geom.items():
-        if shape == 'custom' or fw <= 0 or fh <= 0:
+    for layer, (outlines, box) in own.items():
+        w, h, shape, rratio, centre, _drawn = layers[layer]
+        if shape == 'custom' or math.dist(centre, (x, y)) > 1e-6:
+            if outlines != pad.polygons:
+                out[layer] = (2 * max(-box[0], box[2]), 2 * max(-box[1], box[3]),
+                              'custom', 0.0, 0.0, outlines)
             continue
-        sx, sy, rr = _resolve_pad_rect(fw, fh, pad_rotation)
-        if (abs(sx - max_size[0]) < 1e-6 and abs(sy - max_size[1]) < 1e-6
-                and shape == max_shape):
+        sx, sy, rr = _resolve_pad_rect(w, h, pad_rotation)
+        if (abs(sx - pad.size_x) < 1e-6 and abs(sy - pad.size_y) < 1e-6
+                and shape == pad.shape):
             continue
         out[layer] = (sx, sy, shape, rr,
                       rratio if shape == 'roundrect' else 0.0)
-    return out or None
+    pad.layer_copper = out or None
+
+
+def _outline_box(poly):
+    """The box `(x0, y0, x1, y1)` of an outline."""
+    xs, ys = zip(*poly)
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def _pad_circle_n(R):
@@ -651,11 +720,12 @@ def _pcbnew_pad_texts(fp):
     return blocks
 
 
-def _padstack_layer_geom(pad_text, base_size, base_shape, base_rratio,
-                         pad_layers, board_copper):
-    """{layer: (frame_w, frame_h, shape, rratio)} from a KiCad 9 `(padstack
-    ...)` for each copper layer the pad is on (the text path's half of
-    `padstack_layer_copper`), or None without a per-layer padstack."""
+def _padstack_layers(pad_text, base_size, base_shape, base_rratio, base_offset,
+                     pad_layers, board_copper, at, pad_rotation):
+    """`set_padstack_copper`'s `layers` from a KiCad 9 `(padstack ...)`, or
+    None without a per-layer padstack. `at` is the pad's own place, its copper
+    offset (`base_offset`) not in it: a layer with an entry has the offset that
+    entry names, none if it names none, and any other layer the pad's."""
     m = re.search(r'\(padstack\b', pad_text)
     if not m:
         return None
@@ -664,27 +734,49 @@ def _padstack_layer_geom(pad_text, base_size, base_shape, base_rratio,
     mode = mm.group(1) if mm else 'normal'
     if mode not in ('front_inner_back', 'custom'):
         return None
-    per = {}
+    per = {None: (*base_size, base_shape, base_rratio, base_offset, pad_text[:m.start()])}
     for lm in re.finditer(r'\(layer\s+"([^"]+)"', blk):
         lb = blk[lm.start():find_matching_paren(blk, lm.start())]
         sm = re.search(r'\(size\s+(%s)\s+(%s)\)' % (AT_NUM, AT_NUM), lb)
         shm = re.search(r'\(shape\s+(\w+)\)', lb)
         rm = re.search(r'\(roundrect_rratio\s+([\d.]+)\)', lb)
+        om = re.search(r'\(offset\s+(%s)\s+(%s)\)' % (AT_NUM, AT_NUM), lb)
         per[lm.group(1)] = (float(sm.group(1)) if sm else base_size[0],
                             float(sm.group(2)) if sm else base_size[1],
                             shm.group(1) if shm else base_shape,
-                            float(rm.group(1)) if rm else base_rratio)
-    on = [ln for ln in board_copper if '*.Cu' in pad_layers or ln in pad_layers]
-    base = (base_size[0], base_size[1], base_shape, base_rratio)
+                            float(rm.group(1)) if rm else base_rratio,
+                            (float(om.group(1)), float(om.group(2))) if om else (0.0, 0.0),
+                            lb)
+    rad = math.radians(-pad_rotation)
+    c, s = math.cos(rad), math.sin(rad)
     out = {}
-    for ln in on:
-        if ln == 'F.Cu':
-            out[ln] = base
-        elif mode == 'front_inner_back':
-            out[ln] = per.get('B.Cu' if ln == 'B.Cu' else 'Inner', base)
-        else:
-            out[ln] = per.get(ln, base)
+    for ln in board_copper:
+        if '*.Cu' not in pad_layers and ln not in pad_layers:
+            continue
+        key = ln if mode == 'custom' or ln == 'B.Cu' else 'Inner'
+        w, h, shape, rratio, (ox, oy), text = per[None if ln == 'F.Cu' or key not in per else key]
+        centre = at[0] + ox * c - oy * s, at[1] + ox * s + oy * c
+        out[ln] = (w, h, shape, rratio, centre,
+                   _custom_layer_copper(text, (w, h), *centre, pad_rotation)
+                   if shape == 'custom' else None)
     return out
+
+
+def _custom_layer_copper(text, size, x, y, pad_rotation):
+    """The outlines, and their box, of the custom copper drawn in `text` -- a
+    pad's own block or a padstack layer's -- about its centre (x, y) on the
+    board. Its anchor alone where it has no primitive, its box where it has
+    one we cannot outline."""
+    polys = _custom_pad_global_polygons(text, x, y, pad_rotation)
+    box = _custom_pad_board_box(text, pad_rotation, *size)
+    if box is None:
+        round_ = _custom_anchor_kind(text) != 'rect'
+        w, h = (min(size),) * 2 if round_ else size
+        polys = [chamfered_rect_polygon(x, y, w, h, pad_rotation, (), 0.0,
+                                        w / 2.0 if round_ else 0.0)]
+        return polys, _outline_box(polys[0])
+    x0, y0, x1, y1 = box[0] + x, box[1] + y, box[2] + x, box[3] + y
+    return polys or [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]], (x0, y0, x1, y1)
 
 
 _VIA_BIRTH_WATCH = None
@@ -858,6 +950,15 @@ class Segment:
     # and it does not make the net never-rippable (only the net's pre-existing
     # copper is spared from whole-net strips, protected_nets.protection_map).
     held_by: str = ""
+    # A chord of an (arc ...) track: the arc's number on the board as read, 0
+    # for a straight track. The chords of one arc are ONE item of the board,
+    # with one width and one uuid; no chord of it can leave or change alone.
+    # Set by BOTH parse paths.
+    arc: int = 0
+    # A track with exposed copper, (layers "F.Cu" "F.Mask"), and its own raw
+    # (solder_mask_margin mm), None = the board's. Set by BOTH parse paths.
+    mask_exposed: bool = False
+    mask_margin: Optional[float] = None
 
 
 def is_immutable_copper(item) -> bool:
@@ -914,6 +1015,22 @@ def pour_zones(zones):
     F.Cu read as "GND already pours on F.Cu", so route_planes kept the pour it
     was asked to create."""
     return [z for z in (zones or ()) if not getattr(z, 'teardrop', False)]
+
+
+def plane_net_ids(pcb_data) -> set:
+    """The nets that have a PLANE: a pour on an inner layer, which a via joins
+    from wherever a pad stands. On a board that pours no inner layer, every
+    poured net.
+
+    A net poured only on the outer layers, round its own parts, is a net of
+    tracks still: its pour joins the pads it reaches, and a pad a track seals
+    off from it is reached as any other net's is -- a route of its own, others
+    giving way to it, its copper taken up where it walls another net in."""
+    copper = pcb_data.board_info.copper_layers or []
+    outer = {copper[0], copper[-1]} if copper else set()
+    pours = [z for z in pour_zones(getattr(pcb_data, 'zones', None)) if z.net_id]
+    inner = {z.net_id for z in pours if z.layer not in outer}
+    return inner or {z.net_id for z in pours}
 
 
 @dataclass
@@ -1045,6 +1162,9 @@ class Footprint:
     # Pad.zone_connection, which already carries it for every pad without one
     # of its own). None = not set. Appended.
     zone_connection: Optional[str] = None
+    # Footprint-level solder-mask margin, raw (None = not set); see
+    # Pad.mask_margin.
+    mask_margin: Optional[float] = None
 
 
 #: The (attr ...) flags `Footprint.attrs` keeps -- the ones the text form and
@@ -1081,6 +1201,12 @@ class BoardInfo:
     copper_layers: List[str]
     board_bounds: Optional[Tuple[float, float, float, float]] = None  # min_x, min_y, max_x, max_y
     stackup: List[StackupLayer] = field(default_factory=list)  # ordered top to bottom
+    # The board's solder masks, {'F.Mask': (thickness mm, epsilon_r), ...}: the
+    # stackup above leaves them out (the via barrel and the drilled thickness
+    # sum it), but a mask over an outer layer lowers that layer's impedance
+    # (impedance.solder_mask_epsilon_eff). A side with no mask, or a mask of
+    # no thickness, is absent.
+    solder_masks: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     # #502: the drilled board thickness in mm (board_thickness_mm): the stackup
     # entries summed, else the declared (general (thickness ...)), else None
     # (unknown -- the drill aspect-ratio floor is then inert).
@@ -1131,6 +1257,12 @@ class BoardInfo:
     # A via with no spec of its own inherits this. check_drc's via-in-paste
     # grade reads it per token.
     via_protection_setup: Dict[str, str] = field(default_factory=dict)
+    # The board's `(setup (pad_to_mask_clearance X))`, the last rung of a pad's
+    # solder-mask margin (0 = not set, KiCad's default).
+    pad_to_mask_clearance: float = 0.0
+    # The project's solder_mask_to_copper_clearance (mm): what KiCad's
+    # solder_mask_bridge check asks for past a mask opening. 0 = none declared.
+    mask_to_copper_clearance: float = 0.0
 
 
 @dataclass
@@ -1167,6 +1299,11 @@ class PCBData:
     # match the copper the engine is routing against. Not a file path on
     # purpose: the GUI never needs to save to be priced correctly.
     exact_fill_provider: object = None
+    # Callable returning (path, status) of a temporary copy of the LIVE board
+    # with the rules it is held to beside it (ui_thread.copy_live_board): what
+    # a check hands to KiCad's own tools in the plugin, where the file on disk
+    # is the board as last SAVED. None = the data was read from a file.
+    live_copy_provider: object = None
     # #1187: callable returning the LIVE board's design-settings rules,
     # {rule key: mm} in the .kicad_pro's own keys (min_track_width,
     # min_connection), which the floor readers (fix_kicad_drc_settings.
@@ -1238,6 +1375,14 @@ class PCBData:
     #: tracks and vias by uuid on BOTH parse paths; a branch that cannot be
     #: protected carries its `reason`.
     sense_branches: list = field(default_factory=list)
+    #: The KiCad groups each member item belongs to, by the item's uuid:
+    #: {uuid: frozenset of the names of its group and of every group that
+    #: group is nested in} (`extract_copper_groups`). What a rule's
+    #: `memberOfGroup()` reads of a track or a via, measured on kicad-cli
+    #: 10.0.6: the name matched as a wildcard pattern, an enclosing group's
+    #: name too. Read on BOTH parse paths from the board file's text; empty on
+    #: a board with no group.
+    copper_groups: Dict[str, FrozenSet[str]] = field(default_factory=dict)
 
     def net_tie_exempt_pad_ids(self, net_id: int):
         """id()s of pads whose keep-out copper of `net_id` may IGNORE.
@@ -1272,6 +1417,73 @@ class PCBData:
         cache[net_id] = exempt
         return exempt
 
+    def overlaid_pads(self, net_id: int) -> Dict[int, Tuple[List['Pad'], 'Pad']]:
+        """{id(theirs): ([ours, ..], theirs)}: the pads of other parts, of
+        another net or of none, that pads of `net_id` lie on as the board is
+        given, copper on copper on a layer both are on, where a track across
+        them joins no two circuits.
+
+        Such a pair is one piece of copper before anything is drawn. A
+        module's footprint without nets stands over the header it plugs into;
+        a net tie for a Kelvin line stands on the shunt's pad. So a TRACK of
+        `net_id` may leave across that one pad, and may come to its own across
+        it. Nothing else is lifted: no other pad of that part, no other copper
+        of that pad's net, no via. The obstacle map, check_drc and the end pass
+        (pad_contact) all ask here; check_drc and the route step count and name
+        each pad a track uses.
+
+        Not where the two are circuits the board keeps apart: two capacitors
+        placed on each other, a supply's pad on the ground's, are in series
+        until a track of each net reaches them, and a short of the two supplies
+        then. Theirs must have no net, or one of a single pin (a pin not
+        connected), or one that net ties join to ours. The other pads stay
+        shut, and are named (check_pads.pads_shorted_as_drawn).
+
+        Two pads of ONE part on each other are not meant either: that is how
+        the part is drawn (net_tie_exempt_pad_ids has the pairs it ties)."""
+        pairs = getattr(self, '_overlaid_pads', None)
+        if pairs is None:
+            from check_drc import _pad_has_no_copper, pad_copper_gap
+            from geometry_utils import UnionFind
+            from net_queries import expand_pad_layers
+            copper = list(self.board_info.copper_layers) if self.board_info else []
+            pairs, grid, cell = {}, {}, 2.0
+            tied, pins = UnionFind(), {}                # nets that ties join; net -> its pins
+            for key, fp in self.footprints.items():
+                for p in fp.pads:
+                    pins.setdefault(p.net_id, set()).add((key, p.pad_number))
+                for group in getattr(fp, 'net_tie_groups', None) or ():
+                    nets = [p.net_id for p in fp.pads if p.pad_number in group and p.net_id]
+                    for n in nets[1:]:
+                        tied.union(nets[0], n)
+
+            def apart(a, b):
+                return (a and b and tied.find(a) != tied.find(b)
+                        and min(len(pins[a]), len(pins[b])) > 1)
+            for key, fp in self.footprints.items():
+                for p in fp.pads:
+                    on = frozenset(expand_pad_layers(p.layers, copper)) & frozenset(copper)
+                    if not on or _pad_has_no_copper(p):
+                        continue
+                    # (the half diagonal: a tilted pad's box is wider than its sides)
+                    r = math.hypot(p.size_x, p.size_y) / 2.0
+                    cells = [(i, j)
+                             for i in range(int((p.global_x - r) // cell), int((p.global_x + r) // cell) + 1)
+                             for j in range(int((p.global_y - r) // cell), int((p.global_y + r) // cell) + 1)]
+                    for other, q, theirs, rq in {id(e[1]): e for c in cells for e in grid.get(c, ())}.values():
+                        if (other == key or q.net_id == p.net_id or not on & theirs
+                                or apart(p.net_id, q.net_id)
+                                or math.hypot(p.global_x - q.global_x, p.global_y - q.global_y) > r + rq
+                                or pad_copper_gap(p, q) > 0.0):
+                            continue
+                        for a, b in ((p, q), (q, p)):
+                            if a.net_id:
+                                pairs.setdefault(a.net_id, {}).setdefault(id(b), ([], b))[0].append(a)
+                    for c in cells:
+                        grid.setdefault(c, []).append((key, p, on, r))
+            self._overlaid_pads = pairs
+        return pairs.get(net_id, {})
+
     def get_via_barrel_length(self, layer1: str, layer2: str) -> float:
         """Calculate the via barrel length between two copper layers.
 
@@ -1280,9 +1492,11 @@ class PCBData:
             layer2: Second copper layer name
 
         Returns:
-            Distance in mm through the board between the two layers
+            Distance in mm through the board between the two layers, on a
+            board that declares no stackup through KiCad's default one
+            (`length_stackup`)
         """
-        stackup = self.board_info.stackup
+        stackup = length_stackup(self.board_info)
         if not stackup:
             return 0.0
 
@@ -2327,6 +2541,31 @@ def _pcbnew_custom_copper_is_anchor(pad, to_mm, eps: float = 1e-4) -> bool:
         return False
 
 
+def _pcbnew_padstack_layers(pad, copper, shape_name, to_mm, pad_rotation):
+    """`_padstack_layers` for a live pcbnew pad: {layer: ...} over `copper` =
+    {layer id: name}, a custom layer drawn by its effective polygon."""
+    at, rad, out = pad.GetPosition(), math.radians(-pad_rotation), {}
+    c, s = math.cos(rad), math.sin(rad)
+    for layer in pad.GetLayerSet().CuStack():
+        if layer not in copper:
+            continue
+        size, off = pad.GetSize(layer), pad.GetOffset(layer)
+        shape, drawn = shape_name(pad.GetShape(layer)), None
+        if shape == 'custom':
+            b = pad.GetEffectiveShape(layer).BBox()
+            x0, y0, x1, y1 = (to_mm(v) for v in (b.GetLeft(), b.GetTop(), b.GetRight(), b.GetBottom()))
+            polys = pad.GetEffectivePolygon(layer)
+            outlines = [[(to_mm(o.CPoint(i).x), to_mm(o.CPoint(i).y)) for i in range(o.PointCount())]
+                        for o in (polys.Outline(k) for k in range(polys.OutlineCount()))]
+            drawn = ([o for o in outlines if len(o) >= 3]
+                     or [[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]]), (x0, y0, x1, y1)
+        out[copper[layer]] = (to_mm(size.x), to_mm(size.y), shape,
+                              pad.GetRoundRectRadiusRatio(layer),
+                              (to_mm(at.x) + to_mm(off.x) * c - to_mm(off.y) * s,
+                               to_mm(at.y) + to_mm(off.x) * s + to_mm(off.y) * c), drawn)
+    return out
+
+
 def _pcbnew_effective_pad_polygons(pad, to_mm):
     """`[outline]` in board mm for a live pcbnew chamfered-rect pad (#1450) or
     trapezoid pad with a non-zero delta (#2103), else None --
@@ -2796,7 +3035,8 @@ def extract_layers(content: str) -> BoardInfo:
     return BoardInfo(layers=layers, copper_layers=copper_layers, board_bounds=bounds,
                      stackup=stackup, board_outline=(outers[0] if outers else []),
                      board_outlines=outers, board_cutouts=cutouts,
-                     board_thickness=board_thickness_mm(stackup, general_thickness(content)))
+                     board_thickness=board_thickness_mm(stackup, general_thickness(content)),
+                     solder_masks=extract_solder_masks(content))
 
 
 def _layer_table(content: str) -> Tuple[Dict[int, str], List[str]]:
@@ -2921,6 +3161,40 @@ def board_thickness_mm(stackup: List[StackupLayer],
     return general if general and general > 0 else None
 
 
+def length_stackup(board_info) -> Sequence[StackupLayer]:
+    """The stackup a via's height is read from where a net's length is
+    measured: the board's own, else the default one KiCad measures a board
+    with that declares none (LENGTH_DELAY_CALCULATION::StackupHeight,
+    BOARD_STACKUP::BuildDefaultStackupList) -- 0.035 mm a copper layer,
+    0.01 mm a solder mask, and what is left of the board's thickness (1.6 mm
+    where that is not declared either) shared evenly between the copper
+    layers.
+
+    For lengths alone: nobody chose that default's materials, so an
+    impedance is not worked out on it and `board_info.stackup` stays empty."""
+    declared = getattr(board_info, 'stackup', None)
+    copper = tuple(getattr(board_info, 'copper_layers', None) or ())
+    if declared or len(copper) < 2:
+        return declared or []
+    masks = sum(name in ('F.Mask', 'B.Mask') for name in
+                (getattr(board_info, 'layers', None) or {}).values())
+    return _default_stackup(
+        copper, masks, getattr(board_info, 'board_thickness', None) or 1.6)
+
+
+@functools.lru_cache(maxsize=64)
+def _default_stackup(copper: Tuple[str, ...], masks: int,
+                     thickness: float) -> Tuple[StackupLayer, ...]:
+    """`length_stackup`'s default, in KiCad's whole nanometres."""
+    left = round(thickness * 1e6) - 35_000 * len(copper) - 10_000 * masks
+    between = int(left / (len(copper) - 1)) / 1e6
+    out = [StackupLayer(copper[0], 'copper', 0.035)]
+    for i, name in enumerate(copper[1:], 1):
+        out += [StackupLayer(f'dielectric {i}', 'core', between),
+                StackupLayer(name, 'copper', 0.035)]
+    return tuple(out)
+
+
 def extract_stackup(content: str) -> List[StackupLayer]:
     """Extract board stackup information for impedance calculation and via barrel length.
 
@@ -2979,6 +3253,32 @@ def extract_stackup(content: str) -> List[StackupLayer]:
 
     return stackup
 
+
+
+#: KiCad's own solder-mask epsilon_r, for a mask whose stackup entry declares
+#: none (BOARD_STACKUP's DEFAULT_EPSILON_R_SOLDERMASK).
+DEFAULT_SOLDER_MASK_EPSILON_R = 3.3
+
+
+def extract_solder_masks(content: str) -> Dict[str, Tuple[float, float]]:
+    """The stackup's solder masks: ``{'F.Mask': (thickness, epsilon_r), ...}``.
+
+    Read from the same ``(stackup ...)`` block as `extract_stackup`, which
+    leaves them out. A mask without ``(epsilon_r ...)`` takes KiCad's default
+    `DEFAULT_SOLDER_MASK_EPSILON_R`; one without a thickness is left out.
+    """
+    masks: Dict[str, Tuple[float, float]] = {}
+    span = _stackup_block_span(content)
+    if span is None:
+        return masks
+    text = content[span[0]:span[1]]
+    for m in re.finditer(r'\(layer\s+"([FB]\.Mask)"', text):
+        body = text[m.end():find_matching_paren(text, m.start())]
+        t = _stackup_number(body, 'thickness')
+        if t > 0:
+            er = _stackup_number(body, 'epsilon_r')
+            masks[m.group(1)] = (t, er if er > 0 else DEFAULT_SOLDER_MASK_EPSILON_R)
+    return masks
 
 #: Chord sag at which `board_bounds` reads an Edge.Cuts arc, on both parse paths
 #: (#1700). Coarser than the rings (`EDGE_CHORD_EPS`), so a ring may stand this
@@ -5400,6 +5700,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
         # clearance above, so a PAD's own token cannot be mistaken for one.
         fp_paste_margin, fp_paste_ratio = _paste_overrides(fp_text[:_clr_end],
                                                            _file_version)
+        fp_mask_margin = _mask_override(fp_text[:_clr_end], _file_version)
         # Footprint-level zone connection override. KiCad writes it right
         # after the header (clearance ...); its own bound, because the one
         # above stops at '(zone', which is a prefix of '(zone_connect'.
@@ -5472,6 +5773,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
             ref_label=ref_label,
             paste_margin=fp_paste_margin,
             paste_margin_ratio=fp_paste_ratio,
+            mask_margin=fp_mask_margin,
             zone_connection=fp_zone_connection,
             parsed_pose=(fp_x, fp_y, fp_rotation, fp_layer),
             attrs=fp_attrs,
@@ -5640,7 +5942,9 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
             # Ignoring it modelled the copper up to its full offset away from
             # reality -- the router laid tracks THROUGH real pad copper and
             # check_drc graded the shorts clean (piantor).
-            offset_match = re.search(r'\(offset\s+([-\d.]+)\s+([-\d.]+)\)', pad_text)
+            # (the pad's own: a padstack's layers name theirs in its block)
+            offset_match = re.search(r'\(offset\s+([-\d.]+)\s+([-\d.]+)\)',
+                                     pad_text.partition('(padstack')[0])
             pad_offset_x = float(offset_match.group(1)) if offset_match else 0.0
             pad_offset_y = float(offset_match.group(2)) if offset_match else 0.0
 
@@ -5747,6 +6051,7 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                     if re.search(r'\(' + token + r'\s', pad_text)),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
+                mask_margin=_mask_override(pad_text, _file_version),
                 anchor_size=_anchor_size,
                 unconnected_layer_mode=unconnected_layer_mode_from_text(pad_text),
                 die_length=_pad_die[0],
@@ -5754,19 +6059,21 @@ def extract_footprints_and_pads(content: str, nets: Dict[int, Net],
                 copper_box=copper_box,
                 zone_connection=(zone_connect_from_text(pad_text)
                                  or fp_zone_connection),
+                **thermal_relief_from_text(pad_text, pad_shape, _file_version),
                 uuid=own_uuid_from_text(pad_text),
             )
-            # Per-layer padstack copper and the custom pad's join outline
-            # (Pad.layer_copper / join_polygons); the pcbnew path builds the
-            # same through the same two helpers.
+            # The padstack's copper, layer by layer, and the custom pad's join
+            # outline (Pad.layer_copper / join_polygons); the pcbnew path
+            # builds the same through the same two helpers.
             if sizes:
-                _plg = _padstack_layer_geom(
+                _stack = _padstack_layers(
                     pad_text, (float(sizes[0][0]), float(sizes[0][1])),
-                    pad_shape, roundrect_rratio, pad_layers, board_copper)
-                if _plg:
-                    pad.layer_copper = padstack_layer_copper(
-                        None, pad_shape, roundrect_rratio, _plg, pad_rotation,
-                        (pad.size_x, pad.size_y), pad.shape)
+                    pad_shape, roundrect_rratio, (pad_offset_x, pad_offset_y),
+                    pad_layers, board_copper,
+                    local_to_global(fp_x, fp_y, fp_rotation, local_x, local_y),
+                    pad_rotation)
+                if _stack:
+                    set_padstack_copper(pad, _stack, pad_rotation)
             if pad_shape == 'custom' and _anchor_size is not None:
                 _prims = _custom_pad_circle_prims(pad_text)
                 if _prims:
@@ -5835,6 +6142,68 @@ def extract_groups(content: str, footprints: Dict[str, 'Footprint']) -> Dict[str
             # and anything that does must be deterministic (#457).
             out[m.group(1)] = sorted(set(refs))
     return out
+
+
+_GROUP_HEAD_RE = re.compile(r'\(group\s+"((?:[^"\\]|\\.)*)"')
+_GROUP_ID_RE = re.compile(r'\((?:uuid|id)\s+"?([0-9a-fA-F-]{36})"?\s*\)')
+_UUID_RE = re.compile(r'"?([0-9a-fA-F-]{36})"?')
+
+
+def extract_copper_groups(content: str) -> Dict[str, FrozenSet[str]]:
+    """KiCad ``(group "name" (uuid ...) (members <uuid> ...))`` blocks as
+    {member uuid: frozenset of group names}: the name of the group that lists
+    the uuid and of every group that group is nested in -- what a rule's
+    `memberOfGroup()` reads of an item, measured on kicad-cli 10.0.6 (a track
+    in a group nested in group X is a member of X). Both dialects: the group's
+    own ``(uuid "...")`` or KiCad 6/7's ``(id ...)``, members quoted or bare.
+
+    Every member is kept, whatever it is (a track, a via, a part, a group);
+    `PCBData.copper_groups` is read by a track's or a via's uuid. {} when the
+    board has no group, the corpus norm."""
+    if '(group' not in content:
+        return {}
+    own: Dict[str, str] = {}             # group uuid -> its name
+    parent: Dict[str, str] = {}          # group uuid -> the group listing it
+    direct: Dict[str, List[str]] = {}    # member uuid -> the groups listing it
+    for m in _GROUP_HEAD_RE.finditer(content):
+        block = content[m.start():find_matching_paren(content, m.start())]
+        mem = re.search(r'\(members\b', block)
+        head = block if mem is None else block[:mem.start()]
+        gid = _GROUP_ID_RE.search(head)
+        if gid is None:
+            continue
+        gid = gid.group(1).lower()
+        own[gid] = m.group(1)
+        if mem is None:
+            continue
+        for u in _UUID_RE.findall(block[mem.start():find_matching_paren(block, mem.start())]):
+            direct.setdefault(u.lower(), []).append(gid)
+    for u, gs in direct.items():
+        for g in gs:
+            if u in own:
+                parent[u] = g
+    out: Dict[str, FrozenSet[str]] = {}
+    for u, gs in direct.items():
+        names = set()
+        for g in gs:
+            seen = set()
+            while g is not None and g not in seen:
+                seen.add(g)
+                names.add(own[g])
+                g = parent.get(g)
+        out[u] = frozenset(names)
+    return out
+
+
+def copper_groups_of(pcb_data, item) -> FrozenSet[str]:
+    """The groups `item` (a Segment or a Via of `pcb_data`) is a member of, by
+    its uuid (`PCBData.copper_groups`); empty for an item of no group, and for
+    copper a run lays (a fresh uuid no group lists)."""
+    cg = getattr(pcb_data, 'copper_groups', None)
+    if not cg:
+        return frozenset()
+    u = getattr(item, 'uuid', '') or ''
+    return cg.get(u.lower(), frozenset()) if u else frozenset()
 
 
 # Every child KiCad's teardrop reader knows (parseTEARDROP_PARAMETERS).
@@ -6250,7 +6619,10 @@ def pcbnew_protection_accessors_usable(via=None) -> bool:
         import pcbnew
     except ImportError:
         return False
-    if any(getattr(pcbnew, n, None) is None for n in _PROTECTION_ENUM_NAMES):
+    names = _PROTECTION_ENUM_NAMES
+    if not hasattr(getattr(pcbnew, 'PCB_VIA', None), 'GetFrontCoveringMode'):
+        names = names[:2]       # KiCad 9: a via has a tenting and nothing more
+    if any(getattr(pcbnew, n, None) is None for n in names):
         return False
     if via is None:
         return True
@@ -6319,8 +6691,23 @@ def _pcbnew_via_protection_attrs(via) -> Dict[str, str]:
     the board setting", which is the absence of a token in the file. Returns {}
     on a KiCad without these accessors, so the builder degrades to today's
     behavior rather than raising.
+
+    In KiCad 9 it is the tenting alone, in the words of KiCad 9's file (a step
+    writes it into a copy of the board for KiCad's own checks): the sides that
+    are tented, or `none`.
     """
     import pcbnew
+
+    if not hasattr(via, 'GetFrontCoveringMode'):
+        try:
+            modes = {'front': via.GetFrontTentingMode(), 'back': via.GetBackTentingMode()}
+            tented, bare = pcbnew.TENTING_MODE_TENTED, pcbnew.TENTING_MODE_NOT_TENTED
+        except AttributeError:
+            return {}
+        sides = [side for side, mode in modes.items() if mode == tented]
+        if sides or bare in modes.values():
+            return {'tenting': ' '.join(sides) or 'none'}
+        return {}
 
     def _side(getter, tented_const, not_tented_const):
         try:
@@ -6558,6 +6945,17 @@ def _paste_overrides(text: str, version: int = 0):
         mv = mv if mv else None
         rv = rv if rv else None
     return mv, rv
+
+
+def _mask_override(text: str, version: int = 0) -> Optional[float]:
+    """The `(solder_mask_margin mm)` written directly in `text`, as
+    `_paste_overrides` reads the paste one: None where unset, and an explicit 0
+    is unset up to the same file version."""
+    m = re.search(r'\(solder_mask_margin\s+(-?[\d.]+)\)', text)
+    v = float(m.group(1)) if m else None
+    if version and version <= PASTE_ZERO_IS_UNSET_MAX_VERSION:
+        v = v or None
+    return v
 
 
 def _shape_layer_names(blk: str) -> List[str]:
@@ -7034,7 +7432,9 @@ def _track_from_tokens(kind, block, name_to_id):
         missing.insert(1, 'mid')
     if missing:
         return None, f"{kind} without {'/'.join(missing)}"
-    return dict(start=start, mid=mid, end=end, width=width[0], layer=layer,
+    exposed = any(x.startswith('"') and x[1:-1].endswith('.Mask') for a in ch.get('layers', ()) for x in a)
+    margin = _child_floats(ch, 'solder_mask_margin', 1) if exposed else None
+    return dict(mask=(exposed, margin[0] if margin else None), start=start, mid=mid, end=end, width=width[0], layer=layer,
                 net_id=net[0], named=net[1], uuid=_child_uuid(ch),
                 locked=_track_locked(block)), None
 
@@ -7061,7 +7461,10 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
     arc_named: List[Segment] = []
     unparsed = []
 
-    def _seg(sx, sy, ex, ey, width, layer, net_id, uuid, locked, strs=None):
+    n_arcs = [0]
+
+    def _seg(sx, sy, ex, ey, width, layer, net_id, uuid, locked, strs=None,
+             arc=0, mask=(False, None)):
         if strs is None:
             strs = (repr(sx), repr(sy), repr(ex), repr(ey))
         return Segment(
@@ -7069,16 +7472,19 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
             layer=layer, net_id=net_id, uuid=uuid,
             # Store original strings for exact file matching
             start_x_str=strs[0], start_y_str=strs[1],
-            end_x_str=strs[2], end_y_str=strs[3], locked=locked)
+            end_x_str=strs[2], end_y_str=strs[3], locked=locked,
+            arc=arc, mask_exposed=mask[0], mask_margin=mask[1])
 
-    def _arc(out, sx, sy, mx, my, ex, ey, width, layer, net_id, uuid, locked):
+    def _arc(out, sx, sy, mx, my, ex, ey, width, layer, net_id, uuid, locked,
+             mask=(False, None)):
         # Arc tracks: KiCad routes rounded corners as (arc (start)(mid)(end)...).
         # Linearize each into straight Segments so the copper graph is complete
         # -- dropped, they fragmented arc-routed (human) boards into false gaps.
         # (The router never emits arcs; this only matters for ingested boards.)
+        n_arcs[0] += 1
         for (p0, p1) in _arc_to_segments((sx, sy), (mx, my), (ex, ey)):
             out.append(_seg(p0[0], p0[1], p1[0], p1[1], width, layer, net_id,
-                            uuid, locked))
+                            uuid, locked, arc=n_arcs[0], mask=mask))
 
     blocks, unbalanced = _track_blocks(content)
     for off in unbalanced:
@@ -7124,12 +7530,13 @@ def extract_segments(content: str, name_to_id: Dict[str, int] = None) -> List[Se
         if kind == 'segment':
             (seg_named if f['named'] else seg_num).append(_seg(
                 f['start'][0], f['start'][1], f['end'][0], f['end'][1],
-                f['width'], f['layer'], f['net_id'], f['uuid'], f['locked']))
+                f['width'], f['layer'], f['net_id'], f['uuid'], f['locked'],
+                mask=f['mask']))
         else:
             _arc(arc_named if f['named'] else arc_num,
                  f['start'][0], f['start'][1], f['mid'][0], f['mid'][1],
                  f['end'][0], f['end'][1], f['width'], f['layer'],
-                 f['net_id'], f['uuid'], f['locked'])
+                 f['net_id'], f['uuid'], f['locked'], mask=f['mask'])
     _report_unparsed_copper(content, 'track', unparsed)
     segments = seg_num + seg_named + arc_num + arc_named
 
@@ -8223,6 +8630,40 @@ def zone_connect_from_pcbnew(item) -> Optional[str]:
         return None
 
 
+_THERMAL_RELIEF_RE = re.compile(
+    r'\((thermal_gap|thermal_bridge_width|thermal_width|thermal_bridge_angle)\s+([-+\d.eE]+)\)')
+
+
+def thermal_relief_from_text(pad_text: str, shape: str, file_version=None) -> dict:
+    """{thermal_gap, thermal_bridge_width, thermal_bridge_angle} of a pad
+    block (Pad's fields of those names): what the pad says itself, and KiCad's
+    own angle where it says none -- 45 degrees for a round pad and, since
+    KiCad 6, for a custom one round its anchor, else 90."""
+    # (a padstack's layers may each have their own: the pad's come first)
+    got = {}
+    for key, value in _THERMAL_RELIEF_RE.findall(pad_text.split('(padstack', 1)[0]):
+        got.setdefault('thermal_bridge_width' if key == 'thermal_width' else key,
+                       float(value))
+    if 'thermal_bridge_angle' not in got:
+        round_anchor = (shape == 'custom'
+                        and re.search(r'\(anchor\s+circle\)', pad_text)
+                        and not (file_version and file_version <= 20211014))
+        got['thermal_bridge_angle'] = 45.0 if shape == 'circle' or round_anchor else 90.0
+    return got
+
+
+def thermal_relief_from_pcbnew(pad, to_mm) -> dict:
+    """The pcbnew twin of thermal_relief_from_text."""
+    try:
+        gap, width = (pad.GetLocalThermalGapOverride(),
+                      pad.GetLocalThermalSpokeWidthOverride())
+        return {'thermal_gap': None if gap is None else to_mm(gap),
+                'thermal_bridge_width': None if width is None else to_mm(width),
+                'thermal_bridge_angle': pad.GetThermalSpokeAngle().AsDegrees()}
+    except (AttributeError, TypeError):
+        return {}
+
+
 def pad_zone_connection(pad, zone) -> str:
     """How `zone` connects to `pad`: 'none', 'thermal' or 'solid' -- KiCad's
     resolution (DRC_ENGINE::EvalZoneConnection): the pad's own override, else
@@ -8368,13 +8809,61 @@ def release_text_caches() -> None:
 # esp_prog parses 19 times for 7 distinct texts, a 10.8 MB board 48 times at
 # 2.5 s each. A hit costs a sha1 of the bytes plus one pickle.loads (0.03 s on
 # that board), and returns a FRESH object, because callers mutate PCBData
-# (art terminals, renumbered nets). The key is the path (PCBData records
-# source_path), the bytes' sha1 and the two layer arguments; the parse reads
-# nothing else. What the parse printed is recorded and said again on a hit.
-# KRT_PARSE_CACHE=0 turns it off.
+# (art terminals, renumbered nets). The key is the bytes' sha1 and the two
+# layer arguments; the parse reads nothing else, and the path only names the
+# result (source_path): the copies a step makes of one board, three in a row
+# before a bus is laid, are one text. What the parse printed is recorded and
+# said again on a hit. KRT_PARSE_CACHE=0 turns it off.
 _PARSE_CACHE = collections.OrderedDict()
 _PARSE_CACHE_SIZE = 4
 _PARSE_CACHE_LOCK = threading.Lock()
+
+# THE PARSES OF ONE RUN, SHARED BY ITS PROCESSES: a folder the run makes and
+# removes (shared_parses; its children are told of it by KRT_PARSE_STORE).
+# A step that lays seven buses reads one 39 MB board in seven processes at
+# once, and grades each of its boards in two more: a parse is 3.5 s, and 5 MB
+# read back in 0.03 s.
+_PARSE_STORE = None
+PARSE_STORE = 'KRT_PARSE_STORE'
+
+
+@contextlib.contextmanager
+def shared_parses(folder):
+    """Within, every board this process parses is kept in `folder` as well, and
+    one kept there is read back instead of parsed. For a run of several
+    processes: each child given {PARSE_STORE: folder} does the same."""
+    global _PARSE_STORE
+    os.makedirs(folder, exist_ok=True)
+    was, _PARSE_STORE = _PARSE_STORE, folder
+    try:
+        yield folder
+    finally:
+        _PARSE_STORE = was
+
+
+def _stored_parse(key, value=None):
+    """The (blob, said) kept under `key` in the run's folder, None where there
+    is none; or `value` kept there. Whatever goes wrong with a file there -- it
+    is not written whole, the folder is gone, another Python wrote it -- is a
+    parse not found."""
+    folder = _PARSE_STORE or os.environ.get(PARSE_STORE)
+    if not folder:
+        return None
+    name = hashlib.sha1(repr(key).encode()).hexdigest()
+    path = os.path.join(folder, name + '.parse')
+    try:
+        if value is None:
+            with open(path, 'rb') as f:
+                got = pickle.load(f)
+            pickle.loads(got[0])
+            return got
+        part = f'{path}.{os.getpid()}.{threading.get_ident()}'
+        with open(part, 'wb') as f:
+            pickle.dump(value, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(part, path)
+    except Exception:
+        pass
+    return None
 
 
 def _parse_cache_key(filepath, guide_layer, keepout_layer):
@@ -8385,13 +8874,20 @@ def _parse_cache_key(filepath, guide_layer, keepout_layer):
             digest = hashlib.sha1(f.read()).hexdigest()
     except (OSError, TypeError):
         return None
-    return (os.path.abspath(filepath), digest, guide_layer, keepout_layer)
+    return (digest, guide_layer, keepout_layer)
 
 
 def clear_parse_cache() -> None:
     """Forget every cached parse (tests that patch the parser's internals)."""
     with _PARSE_CACHE_LOCK:
         _PARSE_CACHE.clear()
+
+
+def _remember_parse(key, value):
+    with _PARSE_CACHE_LOCK:
+        _PARSE_CACHE[key] = value
+        while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
+            _PARSE_CACHE.popitem(last=False)
 
 
 class _ParseOutputTee:
@@ -8445,9 +8941,10 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
     Returns:
         PCBData object containing all parsed data
 
-    A board whose text was parsed before in this process (the same path, the
-    same bytes, the same layers) is answered from that parse (`_PARSE_CACHE`):
-    a copy of its own, as a fresh parse would be.
+    A board whose text was parsed before in this process (the same bytes under
+    any name, the same layers), or in another of a run that shares its parses
+    (`shared_parses`), is answered from that parse (`_PARSE_CACHE`): a copy of
+    its own, as a fresh parse would be.
     """
     global _PARSE_MEMO
     key = _parse_cache_key(filepath, guide_layer, keepout_layer)
@@ -8456,11 +8953,17 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
             hit = _PARSE_CACHE.get(key)
             if hit is not None:
                 _PARSE_CACHE.move_to_end(key)
+        if hit is None:
+            hit = _stored_parse(key)
+            if hit is not None:
+                _remember_parse(key, hit)
         if hit is not None:
             blob, said = hit
             for err, text in said:
                 (sys.stderr if err else sys.stdout).write(text)
-            return pickle.loads(blob)
+            pcb = pickle.loads(blob)
+            pcb.source_path = os.path.abspath(filepath)
+            return _with_the_projects_mask(pcb, filepath)
     outer = _PARSE_MEMO is None
     if outer:
         _PARSE_MEMO = {'live': {}, 'masked_from': {}, 'ends': {}, 'shapes': {}}
@@ -8479,10 +8982,18 @@ def parse_kicad_pcb(filepath: str, guide_layer: str = "User.1",
         except Exception:
             blob = None
         if blob is not None:
-            with _PARSE_CACHE_LOCK:
-                _PARSE_CACHE[key] = (blob, tuple(tee.said))
-                while len(_PARSE_CACHE) > _PARSE_CACHE_SIZE:
-                    _PARSE_CACHE.popitem(last=False)
+            _remember_parse(key, (blob, tuple(tee.said)))
+            _stored_parse(key, (blob, tuple(tee.said)))
+    return _with_the_projects_mask(pcb, filepath)
+
+
+def _with_the_projects_mask(pcb: PCBData, filepath: str) -> PCBData:
+    """What the pads' mask openings keep other copper off, once the project's
+    own mask-to-copper distance is known. Apart from the parse, whose cache
+    knows the board's bytes alone."""
+    from fix_kicad_drc_settings import read_project_mask_clearance
+    pcb.board_info.mask_to_copper_clearance = read_project_mask_clearance(filepath)
+    set_mask_reach(pcb.footprints, pcb.board_info)
     return pcb
 
 
@@ -8559,12 +9070,17 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
     drop_pad_containing_cutouts(board_info, pads_by_net)
 
     groups = extract_groups(content, footprints)
+    copper_groups = extract_copper_groups(content)
 
     # #962: the paste stencil. The board setup provides the last rung of the
     # margin precedence and the via-protection policy; the apertures come from
     # the shared builder, fed this path's graphics.
     (board_info.pad_to_paste_clearance, board_info.pad_to_paste_clearance_ratio,
      board_info.via_protection_setup) = extract_board_setup_paste_and_protection(content)
+    _mask_setup = re.search(r'\(pad_to_mask_clearance\s+(-?[\d.]+)\)',
+                            _balanced_token_text(content, 'setup') or '')
+    board_info.pad_to_mask_clearance = (
+        float(_mask_setup.group(1)) if _mask_setup else 0.0)
     paste_apertures = build_paste_apertures(
         footprints, board_info, extract_paste_graphics(content))
     graphic_copper_unmeasured = extract_unmodelled_footprint_copper(content)
@@ -8583,6 +9099,7 @@ def _parse_kicad_pcb(filepath: str, guide_layer: str,
         guide_paths=guide_paths,
         keepout_zones=keepout_zones,
         groups=groups,
+        copper_groups=copper_groups,
         duplicate_references=_dups,
         source_path=os.path.abspath(filepath) if filepath else "",
         paste_apertures=paste_apertures,
@@ -8792,7 +9309,7 @@ def stage_live_project_rules(board_path: str, board):
     classes, assignments, and every key we do not own survive verbatim),
     then overwrites the design-settings rule floors and the Default net
     class with the live in-memory values -- the only values the GUI mutates
-    mid-session. Serializing plain values cannot re-trigger the KiCad 10
+    mid-session. The board's .kicad_dru is copied beside it. Serializing plain values cannot re-trigger the KiCad 10
     settings-save merge crash. Best-effort: returns the written path, or
     None (callers refill bare, exactly today's behavior).
     """
@@ -8875,6 +9392,11 @@ def stage_live_project_rules(board_path: str, board):
         with open(tmp, 'w', encoding='utf-8') as fh:
             json.dump(proj, fh, indent=2)
         os.replace(tmp, pro)
+        # KiCad fills to the custom rules too, and reads them from the file
+        # beside the board it loads (#1494)
+        src_dru = os.path.splitext(src)[0] + '.kicad_dru' if src else ''
+        if src_dru and os.path.isfile(src_dru):
+            shutil.copyfile(src_dru, os.path.splitext(board_path)[0] + '.kicad_dru')
         return pro
     except Exception:
         return None
@@ -8895,6 +9417,16 @@ def _pcbnew_paste_overrides(obj, to_mm):
         r = None
     return (to_mm(m) if m is not None else None,
             float(r) if r is not None else None)
+
+
+def _pcbnew_mask_override(obj, to_mm):
+    """The solder-mask margin (mm) a live pcbnew PAD or FOOTPRINT sets for
+    itself; None where unset."""
+    try:
+        m = obj.GetLocalSolderMaskMargin()
+    except Exception:
+        m = None
+    return to_mm(m) if m is not None else None
 
 
 def _pcbnew_paste_graphics(board, live_fps, live_keys, get_layer_name, to_mm):
@@ -9063,6 +9595,25 @@ def pcbnew_copper_layer_names() -> Dict[int, str]:
     return names
 
 
+#: Via.via_type -> pcbnew's names for it (KiCad 9 has one type for blind and
+#: buried, read as `blind`) and KiCad 10's number for it.
+_VIATYPES = (('through', ('VIATYPE_THROUGH',), 4),
+             ('micro', ('VIATYPE_MICROVIA',), 1),
+             ('blind', ('VIATYPE_BLIND', 'VIATYPE_BLIND_BURIED'), 2),
+             ('buried', ('VIATYPE_BURIED', 'VIATYPE_BLIND_BURIED'), 3))
+
+
+def _pcbnew_viatypes() -> Dict[str, int]:
+    """{Via.via_type: the value this pcbnew has for it}. KiCad 10.0.0's bindings
+    give and take KiCad 10's numbers but name none of them."""
+    import pcbnew
+    named = {t: next((getattr(pcbnew, n) for n in names if hasattr(pcbnew, n)), None)
+             for t, names, _number in _VIATYPES}
+    if any(v is not None for v in named.values()):
+        return named
+    return {t: number for t, _names, number in _VIATYPES}
+
+
 def pcbnew_via_type(via) -> str:
     """A pcbnew PCB_VIA's type in Via.via_type's spelling, for parity with
     the text parser's `_via_type_from_block`. KiCad 9 has one BLIND_BURIED
@@ -9072,13 +9623,8 @@ def pcbnew_via_type(via) -> str:
     import pcbnew
     try:
         vt = via.GetViaType()
-        for attr, name in (('VIATYPE_THROUGH', 'through'),
-                           ('VIATYPE_MICROVIA', 'micro'),
-                           ('VIATYPE_BURIED', 'buried'),
-                           ('VIATYPE_BLIND', 'blind'),
-                           ('VIATYPE_BLIND_BURIED', 'blind')):
-            const = getattr(pcbnew, attr, None)
-            if const is not None and vt == const:
+        for name, value in _pcbnew_viatypes().items():
+            if value is not None and vt == value:
                 return name
     except Exception:                                            # noqa: BLE001
         pass
@@ -9091,16 +9637,11 @@ def pcbnew_via_type(via) -> str:
 
 
 def pcbnew_viatype_value(via_type):
-    """The pcbnew VIATYPE constant for a Via.via_type, or None for a through
+    """The pcbnew VIATYPE value for a Via.via_type, or None for a through
     via (a new PCB_VIA is already THROUGH). The reverse of pcbnew_via_type:
     KiCad 10 has BLIND and BURIED, KiCad 9 one BLIND_BURIED for both."""
-    import pcbnew
-    if via_type == 'micro':
-        return getattr(pcbnew, 'VIATYPE_MICROVIA', None)
-    if via_type in ('blind', 'buried'):
-        own = getattr(pcbnew, 'VIATYPE_BURIED' if via_type == 'buried'
-                      else 'VIATYPE_BLIND', None)
-        return own if own is not None else getattr(pcbnew, 'VIATYPE_BLIND_BURIED', None)
+    if via_type in ('micro', 'blind', 'buried'):
+        return _pcbnew_viatypes()[via_type]
     return None
 
 
@@ -9156,14 +9697,11 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
     """([Segment], [Via]) for a live pcbnew board's tracks, arcs and vias --
     the ONE reader of live track copper (#1279).
 
-    build_pcb_data_from_board builds its copper with it, and the GUI's
-    pre-route re-sync (resync_live_copper) replaces a dialog's copper with it,
-    so every field the parse paths agree on -- uuid (what a `sense:` group's
-    members resolve against), the KiCad lock (#521), arc pieces chorded like
-    the text parser's, via type (#1268) and protection spec (#489) -- reaches
-    the router whichever way the board was read. The re-sync used to build its
-    own Segment/Via with a subset of the fields and no arcs at all, so a GUI
-    route after the first sync saw no lock, no uuid and no arc copper.
+    build_pcb_data_from_board builds its copper with it, so every field the
+    parse paths agree on -- uuid (what a `sense:` group's members resolve
+    against), the KiCad lock (#521), arc pieces chorded like the text parser's,
+    via type (#1268) and protection spec (#489) -- reaches the router whichever
+    way the board was read.
 
     `owners`, when a dict, is filled with {id(Segment or Via): the pcbnew item
     it was read from} -- every piece of an arc maps to its one PCB_ARC -- for
@@ -9189,11 +9727,23 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 else via_protection_attrs_from_board_file(board))
         return _text_specs_memo[0]
 
+    def _exposed(track):
+        """(is its copper exposed, its own solder-mask margin): KiCad 9+"""
+        try:
+            if not track.HasSolderMask():
+                return False, None
+            m = track.GetLocalSolderMaskMargin()
+        except Exception:
+            return False, None
+        return True, to_mm(m) if m is not None else None
+
     segments = []
     vias = []
+    n_arcs = 0
     for track in board.GetTracks():
         track_class = track.GetClass()
         if track_class == "PCB_TRACK":
+            _mask = _exposed(track)
             seg = Segment(
                 start_x=to_mm(track.GetStart().x),
                 start_y=to_mm(track.GetStart().y),
@@ -9204,6 +9754,7 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 net_id=track.GetNetCode(),
                 uuid=_item_uuid(track),
                 locked=bool(track.IsLocked()),
+                mask_exposed=_mask[0], mask_margin=_mask[1],
             )
             segments.append(seg)
             if owners is not None:
@@ -9220,6 +9771,8 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                 e = (to_mm(track.GetEnd().x), to_mm(track.GetEnd().y))
             except Exception:
                 continue
+            n_arcs += 1
+            _mask = _exposed(track)
             for p0, p1 in _arc_to_segments(s, a_mid, e):
                 segments.append(Segment(
                     start_x=p0[0], start_y=p0[1], end_x=p1[0], end_y=p1[1],
@@ -9228,6 +9781,7 @@ def pcbnew_track_copper(board, to_mm=None, get_layer_name=None, owners=None):
                     net_id=track.GetNetCode(),
                     uuid=_item_uuid(track),
                     locked=bool(track.IsLocked()),
+                    arc=n_arcs, mask_exposed=_mask[0], mask_margin=_mask[1],
                 ))
                 if owners is not None:
                     owners[id(segments[-1])] = track
@@ -9287,9 +9841,7 @@ def pcbnew_live_footprints(board):
     exactly -- which is what lets the two parse paths compute the same
     ordinal independently. That is an empirical fact about one release, not a
     documented contract, so `tests/gui_parity/test_726_parse_path_parity.py`
-    pins it and says what to do if a newer KiCad breaks it. Shared by
-    build_pcb_data_from_board and resync_live_copper, so a graphic's
-    `owner_ref` is the same key on both."""
+    pins it and says what to do if a newer KiCad breaks it."""
     live_fps = list(board.GetFootprints())
     _raw_refs = []
     for _fp in live_fps:
@@ -9320,11 +9872,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
     second hand-written copy that drifts (the tree already carries four
     disagreeing answers to the same question for Edge.Cuts).
 
-    THE one emitter of live graphic copper: build_pcb_data_from_board builds
-    with it, and the GUI's pre-step re-sync (resync_live_copper) re-reads it,
-    so copper art follows a footprint moved in the session (the re-sync used
-    to keep the graphics built when the dialog opened -- a phantom obstacle
-    where the part had been and nothing where its copper is).
+    THE one emitter of live graphic copper, for build_pcb_data_from_board.
     """
     segments = []
     try:
@@ -9419,6 +9967,12 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                 except Exception:
                     _filled_b = False
             _nid = _d.GetNetCode() if hasattr(_d, 'GetNetCode') else 0
+            # The shape's uuid on every piece, as the text parser gives it:
+            # the pieces of one drawn shape share it, and that is how the
+            # router's own-pad lift and check_drc tell one shape from its
+            # edges (check_drc._graphic_shape_key). Without it each edge of a
+            # polygon was its own shape on this front only.
+            _uid = _item_uuid(_d)
             _POLY = getattr(_pcbnew_g, 'SHAPE_T_POLY', -10)
             _RECT = getattr(_pcbnew_g, 'SHAPE_T_RECT', -11)
             _CIRC = getattr(_pcbnew_g, 'SHAPE_T_CIRCLE', -12)
@@ -9433,7 +9987,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                             continue        # see _emit_outline (text path)
                         segments.append(Segment(
                             start_x=_a[0], start_y=_a[1], end_x=_b[0], end_y=_b[1],
-                            width=ew, layer=_ln, net_id=_nid, graphic=True,
+                            width=ew, layer=_ln, net_id=_nid, uuid=_uid, graphic=True,
                             owner_ref=_owner, drawn_width=max(0.0, _w),
                             graphic_kind=kind, graphic_circle=circle,
                             graphic_filled=_filled_b, graphic_ring=_ring))
@@ -9444,7 +9998,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                     segments.append(Segment(
                         start_x=to_mm(_d.GetStart().x), start_y=to_mm(_d.GetStart().y),
                         end_x=to_mm(_d.GetEnd().x), end_y=to_mm(_d.GetEnd().y),
-                        width=_w, layer=_ln, net_id=_nid, graphic=True,
+                        width=_w, layer=_ln, net_id=_nid, uuid=_uid, graphic=True,
                         owner_ref=_owner, drawn_width=_w, graphic_kind='line'))
                 elif _shape == getattr(_pcbnew_g, 'SHAPE_T_ARC', 2):
                     if _w <= 0:
@@ -9458,7 +10012,7 @@ def pcbnew_graphic_copper(board, live_fps, live_keys, get_layer_name, to_mm):
                     for _p0, _p1 in _arc_to_segments(_s0, _m0, _e0):
                         segments.append(Segment(
                             start_x=_p0[0], start_y=_p0[1], end_x=_p1[0], end_y=_p1[1],
-                            width=_w, layer=_ln, net_id=_nid, graphic=True,
+                            width=_w, layer=_ln, net_id=_nid, uuid=_uid, graphic=True,
                             owner_ref=_owner, drawn_width=_w, graphic_kind='arc'))
                 elif _shape in (_POLY, _RECT, _CIRC):
                     # FILLED copper areas (#337): outline as graphic segments (parity
@@ -9749,6 +10303,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         board_bounds=board_bounds,
         stackup=stackup,
         board_thickness=board_thickness_mm(stackup, _general_thickness_from_pcbnew(board)),
+        solder_masks=_extract_solder_masks_from_pcbnew(board, to_mm),
         board_outline=board_outline,
         board_outlines=board_outlines,
         board_cutouts=board_cutouts
@@ -9849,14 +10404,18 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                                  ('exclude_from_pos_files',
                                   'FP_EXCLUDE_FROM_POS_FILES'),
                                  ('exclude_from_bom', 'FP_EXCLUDE_FROM_BOM'),
-                                 ('dnp', 'FP_DNP')):
+                                 ('dnp', 'FP_DNP'),
+                                 ('allow_missing_courtyard',
+                                  'FP_ALLOW_MISSING_COURTYARD'),
+                                 ('allow_soldermask_bridges',
+                                  'FP_ALLOW_SOLDERMASK_BRIDGES')):
                 _v = getattr(pcbnew, _const, None)
                 if _v is not None and _bits & int(_v):
                     fp_attrs.append(_tok)
         except Exception:
             pass
-        # Not in the bitmask on KiCad 10 (no FP_ALLOW_* constant exists):
-        # they have getters of their own.
+        # KiCad 9 has the last two in the bitmask, KiCad 10 (no FP_ALLOW_*
+        # constant there) getters of their own.
         for _tok, _getter in (('allow_missing_courtyard',
                                'AllowMissingCourtyard'),
                               ('allow_soldermask_bridges',
@@ -9887,6 +10446,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         # header read. pcbnew 10 returns None when unset (probed), else IU / a
         # ratio.
         fp_paste_margin, fp_paste_ratio = _pcbnew_paste_overrides(fp, to_mm)
+        fp_mask_margin = _pcbnew_mask_override(fp, to_mm)
         # Footprint-level zone connection override, parity with the text read.
         fp_zone_connection = zone_connect_from_pcbnew(fp)
 
@@ -10020,6 +10580,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             ref_label=fp_ref_label,
             paste_margin=fp_paste_margin,
             paste_margin_ratio=fp_paste_ratio,
+            mask_margin=fp_mask_margin,
             zone_connection=fp_zone_connection,
             parsed_pose=(fp_x, fp_y, fp_rotation, fp_layer),
             attrs=fp_attrs,
@@ -10323,6 +10884,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 geometry_approximations=tuple(geometry_approximations),
                 paste_margin=_pad_paste[0],
                 paste_margin_ratio=_pad_paste[1],
+                mask_margin=_pcbnew_mask_override(pad, to_mm),
                 anchor_size=_anchor_size_b if shape == 'custom' else None,
                 unconnected_layer_mode=unconnected_layer_mode_from_pcbnew(pad),
                 die_length=_pad_die[0],
@@ -10330,6 +10892,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                 copper_box=copper_box,
                 zone_connection=(zone_connect_from_pcbnew(pad)
                                  or fp_zone_connection),
+                **thermal_relief_from_pcbnew(pad, to_mm),
                 uuid=str(pad.m_Uuid.AsString()),        # #1737
             )
             # Per-layer padstack copper and the custom pad's join outline,
@@ -10337,19 +10900,11 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
             # join_polygons), from pcbnew's own per-layer values.
             try:
                 if pad.Padstack().Mode() != pcbnew.PADSTACK.MODE_NORMAL:
-                    _geom = {}
-                    for _lyr in pad.GetLayerSet().CuStack():
-                        _ln = copper_id_to_name.get(_lyr)
-                        if _ln not in _board_cu_names:
-                            continue
-                        _s = pad.GetSize(_lyr)
-                        _geom[_ln] = (to_mm(_s.x), to_mm(_s.y),
-                                      get_pad_shape_name(pad.GetShape(_lyr)),
-                                      pad.GetRoundRectRadiusRatio(_lyr))
-                    pad_obj.layer_copper = padstack_layer_copper(
-                        None, shape, roundrect_rratio, _geom, pad_rotation,
-                        (pad_obj.size_x, pad_obj.size_y), pad_obj.shape)
-            except Exception:
+                    set_padstack_copper(pad_obj, _pcbnew_padstack_layers(
+                        pad, {i: n for i, n in copper_id_to_name.items()
+                              if n in _board_cu_names},
+                        get_pad_shape_name, to_mm, pad_rotation), pad_rotation)
+            except (AttributeError, TypeError):
                 pass  # KiCad < 9: no padstack, one copper for every layer
             if shape == 'custom':
                 # pcbnew's Python bindings do not expose a custom pad's
@@ -10401,8 +10956,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
               f"moved (#829)")
 
     # --- Extract segments and vias (single pass over tracks) ---
-    # The one extractor (#1279): the GUI's pre-route re-sync reads the live
-    # board's tracks through the same function, so the two never disagree.
+    # The one extractor of live track copper (#1279)
     segments, vias = pcbnew_track_copper(board, to_mm, get_layer_name)
 
     # --- Extract zones ---
@@ -10410,8 +10964,6 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
 
     # --- Extract user-layer guide corridors (issue #7) ---
     # --- Net-tied copper GRAPHICS (#337), footprint copper (#908) ---
-    # One emitter, shared with the GUI's live re-sync (resync_live_copper),
-    # so a footprint moved in the session carries its copper art with it.
     segments.extend(pcbnew_graphic_copper(board, _live_fps, _live_keys,
                                           get_layer_name, to_mm))
 
@@ -10445,14 +10997,18 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
     # member resolution instead of maintaining a second uuid-walk against a SWIG
     # API whose accessors move between KiCad versions. Best-effort -- an unsaved
     # or missing file simply yields no groups, which is also the corpus norm.
-    groups = {}
+    groups, copper_groups = {}, {}
     try:
         _bf = board.GetFileName()
         if _bf:
             with open(_bf, 'r', encoding='utf-8') as f:
-                groups = extract_groups(f.read(), footprints)
+                _btext = f.read()
+            groups = extract_groups(_btext, footprints)
+            # (the groups a track or a via belongs to, from the same text as
+            # parse_kicad_pcb reads them: extract_copper_groups)
+            copper_groups = extract_copper_groups(_btext)
     except Exception:
-        groups = {}
+        groups, copper_groups = {}, {}
 
     # Drop Edge.Cuts contours mis-classified as cutouts (they enclose pads).
     drop_pad_containing_cutouts(board_info, pads_by_net)
@@ -10515,8 +11071,8 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
     def _live_fill(_board=board, _memo=_live_fill_memo, _dead=_live_fill_dead):
         import copy as _copy
         import hashlib
-        import tempfile
         from kicad_exact_fill import live_fill_islands, refill_islands_ex
+        from ui_thread import copy_live_board, drop_board_copy
         tmp = None
         # #831: the provider's own account of WHICH fill it returned, read by
         # plane_fragility (`provider.last_status`) so an in-process fallback
@@ -10540,29 +11096,16 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                          'why': f"{_dead['why']} (not retried, #828)",
                          'machine_dependent': False}
                 return live_fill_islands(_board)
-            import pcbnew as _pcbnew
-            fd, tmp = tempfile.mkstemp(suffix='.kicad_pcb')
-            os.close(fd)
-            # aSkipSettings: the implicit settings save aborts KiCad on
-            # pre-KiCad-10 projects (uncaught type_error merging the
-            # pre-migration file with the migrated in-memory settings).
-            # The sibling .kicad_pro that save used to write is what made
-            # the refill run at the session's LIVE rules -- losing it was
-            # #627's GUI-only copper drift (the refill fell back to stock
-            # rules; project_from=tmp resolved nothing). stage_live_
-            # project_rules re-authors it from the live board, crash-free.
-            # #688: this provider is invoked BY THE ENGINE (exact_unconnected,
-            # plane_fragility -- every oracle round), which in the GUI means the
-            # routing WORKER thread. A worker-thread SaveBoard is what deadlocked
-            # the plugin on Windows, so marshal it to the wx main thread; on the
-            # CLI (no wx) the helper calls straight through. A refusal falls
-            # through to the in-process fill below, which is exactly the
-            # documented fallback -- and (#828) the warning names WHICH refusal:
-            # a timeout is this machine not pumping right now (retry next
-            # round), a save exception is this board (never retry).
-            from ui_thread import save_board_on_ui_thread_ex as _save688
-            _ok688, _sst688 = _save688(tmp, _board, label=" live-fill")
-            if not _ok688:
+            # A copy of the live board with the session's rules beside it, and
+            # the board's custom rules: a bare one refills at stock rules
+            # (#627, #1494). The engine asks from the routing WORKER thread, so
+            # the save goes to the wx main thread (#688). A refusal falls
+            # through to the in-process fill below, and the warning names WHICH
+            # one it was (#828): a timeout is this machine not pumping right
+            # now (retry next round), a save exception is this board (never
+            # retry).
+            tmp, _sst688 = copy_live_board(_board, label=" live-fill")
+            if tmp is None:
                 if _sst688.reason == 'save_failed':
                     _dead['why'] = _sst688.why()
                 _warn_live_fill_fallback(f"{_sst688.why()} (#688 guard)")
@@ -10573,16 +11116,14 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
                          'why': f"{_sst688.why()} (#688 guard)",
                          'machine_dependent': _sst688.reason == 'timeout'}
                 return live_fill_islands(_board)
-            _pro = stage_live_project_rules(tmp, _board)
+            # The fill depends on the staged rules too: a step boundary can
+            # change the live floors on an unchanged board, and the memo must
+            # miss then.
             _h = hashlib.sha256()
-            with open(tmp, 'rb') as _fh:
-                _h.update(_fh.read())
-            if _pro:
-                # The fill depends on the staged rules too: a step boundary
-                # can change the live floors on an unchanged board, and the
-                # memo must miss then.
-                with open(_pro, 'rb') as _fh:
-                    _h.update(_fh.read())
+            for _p in (tmp, *(os.path.splitext(tmp)[0] + _e for _e in ('.kicad_pro', '.kicad_dru'))):
+                if os.path.isfile(_p):
+                    with open(_p, 'rb') as _fh:
+                        _h.update(_fh.read())
             _key = _h.digest()
             if _key in _memo:
                 # Deep copy on hit: a caller mutating its polygons must not
@@ -10617,18 +11158,18 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         finally:
             _live_fill.last_status = _acct
             if tmp:
-                for _p in (tmp, os.path.splitext(tmp)[0] + '.kicad_pro',
-                           os.path.splitext(tmp)[0] + '.kicad_prl'):
-                    try:
-                        os.unlink(_p)
-                    except OSError:
-                        pass
+                drop_board_copy(tmp)
         return live_fill_islands(_board)
+
+    def _live_copy(_board=board):
+        from ui_thread import copy_live_board
+        return copy_live_board(_board, label=" live-copy")
 
     # #962: the paste stencil, parity with parse_kicad_pcb. The board setup is
     # read from the LIVE design settings (the file can be stale mid-plan), and
     # the apertures come from the same shared builder, fed this path's graphics.
     _pcbnew_paste_setup(board, board_info, to_mm)
+    set_mask_reach(footprints, board_info)
     _paste_apertures = build_paste_apertures(
         footprints, board_info,
         _pcbnew_paste_graphics(board, _live_fps, _live_keys, get_layer_name, to_mm))
@@ -10643,6 +11184,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         pads_by_net=pads_by_net,
         zones=zones,
         groups=groups,
+        copper_groups=copper_groups,
         paste_apertures=_paste_apertures,
         graphic_copper_unmeasured=_unmeasured_cu,
         duplicate_references=_dups_live,
@@ -10665,6 +11207,7 @@ def build_pcb_data_from_board(board, guide_layer: str = "User.1",
         source_path=os.path.abspath(board.GetFileName()) if board.GetFileName() else "",
         # #424: exact-fill consumers read the LIVE board, never a stale file
         exact_fill_provider=_live_fill,
+        live_copy_provider=_live_copy,
         # #1187: the floors the plan lowered live in memory, not in the file
         live_rules_provider=lambda _board=board: _live_design_rules(_board),
         # The board's records, as the session holds them (tool_records)
@@ -10730,28 +11273,13 @@ def _item_uuid(item) -> str:
         return ""
 
 
-#: Per-PCBData memos derived from the copper that a re-sync must drop (#1279).
-#: Most self-invalidate on the copper lists' identity, but not all:
-#: `_protection_map_memo` is not keyed at all (KiCad locks and `sense:` holds
-#: decide it), and `_foreign_via_arr_cache` is keyed on the via count and the
-#: TAIL via only, so a via moved in the editor kept its old position. Dropped
-#: like plane_pad_tap's rescue window drops its parent's (#665); each is
-#: rebuilt on first use.
-LIVE_COPPER_MEMOS = (
-    '_protection_map_memo', '_locked_net_ids_memo',
-    '_foreign_seg_arr_cache', '_foreign_seg_arr_trust', '_foreign_seg_arr_fixed',
-    '_foreign_seg_arr_pin',
-    '_foreign_via_arr_cache', '_gopn_cache', '_net_graph_cache',
-    '_pourable_anchor_cache', '_tap_spatial_index_cache', '_attach_pts_memo',
-    '_blockid_geom_memo', '_via_place_fail_memo', '_rescue_base_cache',
-    '_foreign_art_cols_cache')
-
-
 def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
     """The live board's paste margin and via-protection setup onto
     `board_info` (#962), KiCad's defaults when pcbnew cannot say."""
     try:
         _ds962 = board.GetDesignSettings()
+        board_info.pad_to_mask_clearance = to_mm(_ds962.m_SolderMaskExpansion)
+        board_info.mask_to_copper_clearance = to_mm(_ds962.m_SolderMaskToCopperClearance)
         board_info.pad_to_paste_clearance = to_mm(_ds962.m_SolderPasteMargin)
         board_info.pad_to_paste_clearance_ratio = float(_ds962.m_SolderPasteMarginRatio)
         board_info.via_protection_setup = via_protection_setup_from_design_settings(_ds962)
@@ -10762,86 +11290,26 @@ def _pcbnew_paste_setup(board, board_info, to_mm) -> None:
         board_info.via_protection_setup = dict(VIA_PROTECTION_SETUP_DEFAULTS)
 
 
-def resync_live_paste_apertures(pcb_data, board) -> None:
-    """Rebuild `pcb_data.paste_apertures` from the live board (#962), as
-    build_pcb_data_from_board builds them: the board's paste setup, then the
-    shared builder over the footprints and the paste graphics.
+def refresh_from_board(pcb_data, board) -> None:
+    """Make `pcb_data` what the live board is NOW, the object staying the same.
 
-    Call it once the footprints and pads are current
-    (gui_utils.sync_footprint_positions_from_board). An opening is a pad's
-    paste grown by its margin, or a paste graphic, so a part moved in the
-    session (optimize_caps, the placement Apply, the user) moves its
-    openings. Kept as built, they stayed where the part had been, and the
-    via-in-paste keep-out (obstacle_map) and Type VII stamping (fab_notes)
-    read them there."""
-    import pcbnew
-    get_layer_name = pcbnew_layer_maps(board)[2]
-    live_fps, _raw, live_keys = pcbnew_live_footprints(board)
-    _pcbnew_paste_setup(board, pcb_data.board_info, pcbnew.ToMM)
-    pcb_data.paste_apertures = build_paste_apertures(
-        pcb_data.footprints, pcb_data.board_info,
-        _pcbnew_paste_graphics(board, live_fps, live_keys, get_layer_name, pcbnew.ToMM))
-
-
-def resync_live_copper(pcb_data, board) -> None:
-    """Replace `pcb_data`'s tracks and vias with the live board's (#1279).
-
-    The GUI keeps ONE PCBData across steps and re-reads the copper before each
-    (RoutingDialog._sync_pcb_data_from_board), because tracks a step adds live
-    only in pcbnew until the user saves. The copper comes from
-    pcbnew_track_copper -- the extractor build_pcb_data_from_board uses -- so
-    it carries what a fresh build carries: uuids, KiCad locks, arc pieces, via
-    types and protection specs. Copper GRAPHICS (#337/#908, `graphic=True`)
-    are re-read too, through pcbnew_graphic_copper -- the build's own emitter
-    -- after the tracks as a fresh build orders them: a footprint moved in the
-    session (optimize_caps, the placement Apply, the user) carries its tab or
-    antenna with it. Kept as built, they stayed where the part had been: a
-    phantom obstacle there and nothing where the copper is.
-    Every memo derived from the old copper is dropped, and so is the class map
-    a plane step published to the fill model: it belongs to that step's run, as
-    it does on the CLI, where the next step is a fresh process that holds none.
-    Call resolve_live_sense_branches afterwards, once pads and zones are
-    current.
-    """
-    import pcbnew
-    get_layer_name = pcbnew_layer_maps(board)[2]
-    segments, vias = pcbnew_track_copper(board, pcbnew.ToMM, get_layer_name)
-    live_fps, _raw, live_keys = pcbnew_live_footprints(board)
-    pcb_data.segments = segments + pcbnew_graphic_copper(
-        board, live_fps, live_keys, get_layer_name, pcbnew.ToMM)
-    pcb_data.vias = vias
-    # The same PCBData object lives across routing runs; work cached against
-    # its old copper (rescue maps, escape memos) must not answer for the board
-    # the user has edited since.
+    The plugin's tabs all hold the one PCBData its window was opened with, and
+    between two steps tracks are laid, parts are moved, turned or flipped, pours
+    and groups are drawn. So the board is read again, whole, by the build the
+    window itself was opened with: a step after the first sees what a first step
+    on this board would, as on the command line, where every step reads its
+    file. Everything cached on the old state goes with it. Kept are the fill
+    provider, whose memo spares the refill of an unchanged board, and the count
+    of copper changes, with which work kept outside the object is stamped."""
     from pcb_modification import bump_copper_epoch
+    now, had = vars(build_pcb_data_from_board(board)), vars(pcb_data)
+    for k in ('exact_fill_provider', '_copper_epoch'):
+        if had.get(k) is not None:
+            now[k] = had[k]
+    had.update(now)
+    for k in set(had) - set(now):
+        del had[k]
     bump_copper_epoch(pcb_data)
-    # #980: the input-copper mark names the objects just replaced; the next
-    # engine run marks the board it is handed.
-    from rip_up_reroute import forget_input_copper
-    forget_input_copper(pcb_data)
-    from plane_fill_model import set_board_net_clearances
-    set_board_net_clearances(pcb_data, None)
-    for attr in LIVE_COPPER_MEMOS:
-        vars(pcb_data).pop(attr, None)
-
-
-def resolve_live_sense_branches(pcb_data, board) -> None:
-    """Re-resolve `pcb_data.sense_branches` from the live board's `sense:`
-    groups (#1279), the way build_pcb_data_from_board resolves them.
-
-    A group drawn, edited or removed in the session counts at the next step,
-    and the branches hold the CURRENT track objects (resync_live_copper
-    replaced the ones they were resolved against). Pads persist across a
-    re-sync, so their `sense` tags from the last resolution are cleared first;
-    the protection memo is dropped because holds decide it."""
-    from sense_branch import sense_groups_from_board, resolve_sense_branches
-    for pads in pcb_data.pads_by_net.values():
-        for pad in pads:
-            if getattr(pad, 'sense', ''):
-                pad.sense = ''
-    pcb_data.sense_branches = resolve_sense_branches(
-        pcb_data, sense_groups_from_board(board))
-    vars(pcb_data).pop('_protection_map_memo', None)
 
 
 def _global_to_local(fp_x, fp_y, fp_rotation_deg, global_x, global_y):
@@ -11187,6 +11655,36 @@ def _extract_stackup_from_pcbnew(board, to_mm):
     return stackup
 
 
+
+def _extract_solder_masks_from_pcbnew(board, to_mm) -> Dict[str, Tuple[float, float]]:
+    """`extract_solder_masks` for a live board: the stackup descriptor's
+    F.Mask/B.Mask items, else the board file's text."""
+    masks: Dict[str, Tuple[float, float]] = {}
+    try:
+        for item in board.GetDesignSettings().GetStackupDescriptor().GetList():
+            try:
+                name = item.GetLayerName()
+                if name not in ('F.Mask', 'B.Mask'):
+                    continue
+                t = to_mm(item.GetThickness(0))
+                if t > 0:
+                    er = getattr(item, 'GetEpsilonR', lambda k: 0.0)(0)
+                    masks[name] = (t, er if er > 0 else DEFAULT_SOLDER_MASK_EPSILON_R)
+            except Exception:
+                continue
+        if masks:
+            return masks
+    except Exception:
+        pass
+    try:
+        board_filename = board.GetFileName()
+        if board_filename:
+            with open(board_filename, 'r', encoding='utf-8') as f:
+                return extract_solder_masks(f.read())
+    except Exception:
+        pass
+    return masks
+
 def _general_thickness_from_pcbnew(board) -> Optional[float]:
     """The board file's ``(general (thickness ...))``, as the text parser reads
     it (#502). Not ``GetBoardThickness()``: that answers KiCad's 1.6 mm default
@@ -11502,6 +12000,11 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 diffs.append(f"Stackup layer {i} {sb.name!r} {_attr}: "
                              f"board={vb!r} file={vf!r}")
 
+    for _mk in sorted(set(bi_b.solder_masks) | set(bi_f.solder_masks)):
+        mb, mf = bi_b.solder_masks.get(_mk), bi_f.solder_masks.get(_mk)
+        if mb is None or mf is None or any(abs(a - b) > 1e-6 for a, b in zip(mb, mf)):
+            diffs.append(f"Solder mask {_mk}: board={mb} file={mf}")
+
     # --- Compare nets (net 0 = unconnected pseudo-net; one path may list it) ---
     board_net_ids = set(from_board.nets.keys()) - {0}
     file_net_ids = set(from_file.nets.keys()) - {0}
@@ -11684,19 +12187,30 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
                 bc = getattr(bp, 'local_clearance', 0.0); fc = getattr(fp, 'local_clearance', 0.0)
                 if not close(bc, fc):
                     diffs.append(f"Pad {ref}:{bp.pad_number} local_clearance: board={bc:.3f} file={fc:.3f}")
+                # What its mask opening keeps other nets' copper off (mask_openings).
+                if not close(bp.mask_reach, fp.mask_reach):
+                    diffs.append(f"Pad {ref}:{bp.pad_number} mask_reach: board={bp.mask_reach:.3f} "
+                                 f"file={fp.mask_reach:.3f}")
                 # Zone connection override: 'none' keeps the pour off the pad,
                 # so a path that dropped it would credit pour contact KiCad
                 # never makes.
                 bzc = getattr(bp, 'zone_connection', None); fzc = getattr(fp, 'zone_connection', None)
                 if bzc != fzc:
                     diffs.append(f"Pad {ref}:{bp.pad_number} zone_connection: board={bzc} file={fzc}")
+                for k in ('thermal_gap', 'thermal_bridge_width', 'thermal_bridge_angle'):
+                    bt, ft = getattr(bp, k, None), getattr(fp, k, None)
+                    if (bt is None) != (ft is None) or bt is not None and not close(bt, ft):
+                        diffs.append(f"Pad {ref}:{bp.pad_number} {k}: board={bt} file={ft}")
                 # Per-layer padstack copper and the join outline: what
                 # connectivity and pad landing read (`pad_on_layer`).
                 blc = getattr(bp, 'layer_copper', None) or {}
                 flc = getattr(fp, 'layer_copper', None) or {}
                 if set(blc) != set(flc) or any(
                         not (close(blc[k][0], flc[k][0]) and close(blc[k][1], flc[k][1])
-                             and blc[k][2] == flc[k][2]) for k in blc):
+                             and blc[k][2] == flc[k][2]) or blc[k][2] == 'custom' and max(
+                                 _polygon_union_excess(blc[k][5], flc[k][5])[0],
+                                 _polygon_union_excess(flc[k][5], blc[k][5])[0]) >= tolerance
+                        for k in blc):
                     diffs.append(f"Pad {ref}:{bp.pad_number} layer_copper: "
                                  f"board={blc} file={flc}")
                 bjp = getattr(bp, 'join_polygons', None)
@@ -11943,6 +12457,12 @@ def compare_pcb_data(from_board: 'PCBData', from_file: 'PCBData', tolerance: flo
             f"Board paste setup: board=({bi_b.pad_to_paste_clearance}, "
             f"{bi_b.pad_to_paste_clearance_ratio}) file=("
             f"{bi_f.pad_to_paste_clearance}, {bi_f.pad_to_paste_clearance_ratio})")
+    if not close(bi_b.pad_to_mask_clearance, bi_f.pad_to_mask_clearance):
+        diffs.append(f"Board mask margin: board={bi_b.pad_to_mask_clearance} "
+                     f"file={bi_f.pad_to_mask_clearance}")
+    if not close(bi_b.mask_to_copper_clearance, bi_f.mask_to_copper_clearance):
+        diffs.append(f"Board mask-to-copper distance: board={bi_b.mask_to_copper_clearance} "
+                     f"file={bi_f.mask_to_copper_clearance}")
     if bi_b.via_protection_setup != bi_f.via_protection_setup:
         diffs.append(f"Via protection setup: board={bi_b.via_protection_setup} "
                      f"file={bi_f.via_protection_setup}")

@@ -1,9 +1,12 @@
 """parse_kicad_pcb's content-keyed cache: a hit equals a fresh parse, is an
-independent object, says what the parse said, and a changed file re-parses."""
+independent object, says what the parse said, and a changed file re-parses. A
+copy of a board under another name is the same text; and a run of several
+processes shares its parses in a folder (shared_parses)."""
 import contextlib
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -76,6 +79,79 @@ def test_changed_file_reparses():
         after = kicad_parser.parse_kicad_pcb(board)
         assert len(after.segments) == len(before.segments) + 1
         assert repr(after) == repr(_fresh(board))
+
+
+@contextlib.contextmanager
+def _counted():
+    """[the boards really parsed inside]"""
+    real, seen = kicad_parser._parse_kicad_pcb, []
+
+    def counting(path, guide_layer, keepout_layer):
+        seen.append(os.path.basename(path))
+        return real(path, guide_layer, keepout_layer)
+    kicad_parser._parse_kicad_pcb = counting
+    try:
+        yield seen
+    finally:
+        kicad_parser._parse_kicad_pcb = real
+
+
+def test_a_copy_under_another_name_is_the_same_text():
+    with _board() as board, _counted() as seen:
+        copy = os.path.join(os.path.dirname(board), 'copy.kicad_pcb')
+        shutil.copyfile(board, copy)
+        a, b = kicad_parser.parse_kicad_pcb(board), kicad_parser.parse_kicad_pcb(copy)
+        again = kicad_parser.parse_kicad_pcb(board)
+        assert seen == ['b.kicad_pcb'], seen
+        # (each named by its own path: what is read beside a board is read by it)
+        assert (a.source_path, b.source_path, again.source_path) == tuple(
+            os.path.abspath(p) for p in (board, copy, board))
+        assert repr(b) == repr(_fresh(copy))
+
+
+def test_processes_of_a_run_share_their_parses():
+    with _board() as board, _counted() as seen:
+        folder = os.path.join(os.path.dirname(board), 'parses')
+        kicad_parser.parse_kicad_pcb(board)                 # (outside: kept nowhere)
+        kicad_parser.clear_parse_cache()
+        with kicad_parser.shared_parses(folder):
+            first, said, err = _quiet(kicad_parser.parse_kicad_pcb, board)
+            assert len(seen) == 2 and len(os.listdir(folder)) == 1
+            kicad_parser.clear_parse_cache()                # (as another process begins)
+            back, said2, err2 = _quiet(kicad_parser.parse_kicad_pcb, board)
+            assert len(seen) == 2 and repr(back) == repr(first)
+            assert (said2, err2) == (said, err)
+            kicad_parser.clear_parse_cache()
+            kicad_parser.parse_kicad_pcb(board, guide_layer='User.3')
+            assert len(seen) == 3 and len(os.listdir(folder)) == 2
+            # a file there that is no parse, and a folder that is gone: the board is parsed
+            for f in os.listdir(folder):
+                with open(os.path.join(folder, f), 'wb') as h:
+                    h.write(b'no parse')
+            kicad_parser.clear_parse_cache()
+            assert repr(kicad_parser.parse_kicad_pcb(board)) == repr(first)
+            assert len(seen) == 4
+            shutil.rmtree(folder)
+            kicad_parser.clear_parse_cache()
+            kicad_parser.parse_kicad_pcb(board)
+            assert len(seen) == 5
+        # another process, told of the folder, reads what this one keeps there
+        with kicad_parser.shared_parses(folder):
+            kicad_parser.clear_parse_cache()
+            kicad_parser.parse_kicad_pcb(board)
+            assert len(seen) == 6
+            code = ('import sys; sys.path.insert(0, sys.argv[1]); import kicad_parser as k\n'
+                    'k._parse_kicad_pcb = None\n'          # (a parse would be an error)
+                    'print(len(k.parse_kicad_pcb(sys.argv[2]).footprints))')
+            argv = [sys.executable, '-c', code, os.path.dirname(kicad_parser.__file__), board]
+            env = {**os.environ, kicad_parser.PARSE_STORE: folder}
+            r = subprocess.run(argv, env=env, capture_output=True, text=True)
+            assert r.stdout.split()[-1:] == [str(len(first.footprints))], r.stderr[-400:]
+            r = subprocess.run(argv, env=dict(os.environ), capture_output=True, text=True)
+            assert r.returncode and "'NoneType' object is not callable" in r.stderr, r.stderr[-400:]
+        kicad_parser.clear_parse_cache()
+        kicad_parser.parse_kicad_pcb(board)                 # (outside again)
+        assert len(seen) == 7
 
 
 def test_layer_arguments_are_part_of_the_key():
@@ -161,6 +237,8 @@ def test_off_switch():
 TESTS = [
     test_hit_equals_fresh_parse_and_is_independent,
     test_changed_file_reparses,
+    test_a_copy_under_another_name_is_the_same_text,
+    test_processes_of_a_run_share_their_parses,
     test_layer_arguments_are_part_of_the_key,
     test_hit_repeats_what_the_parse_printed,
     test_other_threads_output_is_not_replayed,

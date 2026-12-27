@@ -148,9 +148,13 @@ with tempfile.TemporaryDirectory() as d2:
     _sh.copy(_FANOUT_SEED, fsrc)
     open(os.path.join(d2, "fan.kicad_dru"), "w").write(
         '(version 1)\n(rule t (layer "F.Cu") (constraint clearance (min 0.22mm)))\n')
+    # (the QFN on the board it is not fanned out on yet: a part whose pins have their ways is left as it is)
+    qsrc = os.path.join(d2, "qfn.kicad_pcb")
+    _sh.copy(os.path.join(REPO, "kicad_files", "haasoscope_pro_max_test.kicad_pcb"), qsrc)
+    _sh.copy(os.path.join(d2, "fan.kicad_dru"), os.path.join(d2, "qfn.kicad_dru"))
     rq = subprocess.run(
-        [sys.executable, os.path.join(REPO, 'py_router', 'qfn_fanout.py'), fsrc,
-         "--component", "U2", "--width", "0.1", "--clearance", "0.1",
+        [sys.executable, os.path.join(REPO, 'py_router', 'qfn_fanout.py'), qsrc,
+         "--component", "U2", "--width", "0.1", "--clearance", "0.1", "--method", "stubs",
          "--output", os.path.join(d2, "qfn_out.kicad_pcb")],
         capture_output=True, text=True, timeout=900)
     check("QFN swaps to the escape-layer rule",

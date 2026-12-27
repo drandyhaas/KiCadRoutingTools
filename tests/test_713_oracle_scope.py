@@ -71,9 +71,12 @@ _ALLOWED = {
     '_UNCONNECTED_MEMO': 'keyed on the board BYTES, so it cannot answer for a '
                          'different board',
     '_NET_RE': 'a compiled regex', '_LAYER_RE': 'a compiled regex',
+    '_ESCAPED_NAME_RE': 'a compiled regex',
     '_CLI_VERSION_CACHE': 'the version string a kicad-cli BINARY prints, keyed '
                           'on its path (#1432) -- a fact about the install, '
                           'never about a board',
+    '_CHECKS_AS_FILLED': 'the kicad-cli BINARIES that refuse --refill-zones '
+                         '(KiCad 9) -- a fact about the install as well',
 }
 _unregistered = sorted(set(_globals) - set(_ALLOWED))
 check("every module-global container is registered with a reason",

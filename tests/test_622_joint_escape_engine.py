@@ -4,7 +4,7 @@
   python3 tests/test_622_joint_escape_engine.py
 
 generate_bga_fanout(escape_method='jointescape') is how awx's whole-array fanout
-(route_bus --whole-array, awx/joint_escape.py) lays its plan: the under-pad
+lays its plan: the under-pad
 engine with `joint` on, the plan's plane-ball drops laid before anything else
 (part 0), and the bus's nets held to their layers (`bus` -> net_layers). This
 pins both on kicad_files/ulx3s.kicad_pcb U1, with one signal net fanned
@@ -128,7 +128,7 @@ def main():
     checks.append(('part 0: its stub runs on F.Cu from the ball to the site', stub))
 
     # FINE: the plan's own via for the drop, where it found the call's too big for the site (a finer rung of the fab
-    # ladder's: joint_escape._drops) -- laid at that size; the same drop without one, at the call's
+    # ladder's) -- laid at that size; the same drop without one, at the call's
     _s, _p, _t7, v7, _f = run(hints={key: dict(plan[key], via=(0.25, 0.15))})
     sized = lambda vs: [(v['size'], v['drill']) for v in vs
                         if v['net_id'] == pln.net_id and math.hypot(v['x'] - site[0], v['y'] - site[1]) < 1e-6]

@@ -9,7 +9,7 @@ The fixture (tests/fixtures/1846) is synthetic: net class `TIMED` (nets `P`,
 20 mm, and `Q`, 21 mm, on F.Cu pad to pad) with tuning profile `PROF6`
 (F.Cu 6.0 ps/mm, via 6.0 ps/mm, time-domain tuning on) and the rule
 `length (min 100ps) (max 140ps)` + `skew (max 5ps)` on the class. Its
-stackup alone gives 5.53 ps/mm, so the two sources can be told apart.
+stackup alone gives 5.83 ps/mm, so the two sources can be told apart.
 
 Every row of `ROWS` is one variant with the delays kicad-cli 10.0.8 reports
 for P and Q (measured, read off a `length (min 1000ps)` rule's rows):

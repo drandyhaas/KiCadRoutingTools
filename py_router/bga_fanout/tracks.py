@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Tuple
 
+import eight_ways
 from kicad_parser import PCBData
 from bga_fanout.types import create_track, route_uid, FanoutRoute
 from bga_fanout.collision import check_segment_collision, spacing_to
@@ -177,124 +178,57 @@ def generate_tracks_from_routes(
     for route in routes:
         # Neighbor connection: direct link to adjacent same-net pad
         if getattr(route, 'neighbor_connection', False):
-            # Simple direct connection from this pad to neighbor pad
-            tracks.append(create_track(route.pad_pos, route.exit_pos, track_width,
-                                       route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
+            # This pad to the neighbor pad, by its turn (stub_end) where they
+            # stand at no multiple of 45°
+            link = eight_ways.corners([route.pad_pos, route.stub_end, route.exit_pos])
+            for a, b in zip(link, link[1:]):
+                tracks.append(create_track(a, b, track_width,
+                                           route.layer, route.net_id, route.pair_id,
+                                           route_uid=route_uid(route)))
             neighbor_count += 1
             continue
+
+        def lay(*points):
+            for a, b in zip(points, points[1:]):
+                tracks.append(create_track(a, b, track_width,
+                                           route.layer, route.net_id, route.pair_id,
+                                           route_uid=route_uid(route)))
+
+        # The straight run to the exit goes on to where the end jog turns.
+        out = (route.jog_end and route.jog_extension) or route.exit_pos
 
         if route.is_edge:
             # Edge pad: Check if stub_end differs from pad_pos (differential pair convergence)
             if route.pair_id and (abs(route.stub_end[0] - route.pad_pos[0]) > POSITION_TOLERANCE or
                                    abs(route.stub_end[1] - route.pad_pos[1]) > POSITION_TOLERANCE):
                 # Differential edge pair: 45° stub to converge, then straight to exit
-                # 45° stub: pad -> stub_end (convergence point)
-                tracks.append(create_track(route.pad_pos, route.stub_end, track_width,
-                                           route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                # Straight segment: stub_end -> exit
-                tracks.append(create_track(route.stub_end, route.exit_pos, track_width,
-                                           route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
+                lay(route.pad_pos, route.stub_end, out)
             else:
                 # Single-ended edge pad: direct segment to exit
-                tracks.append(create_track(route.pad_pos, route.exit_pos, track_width,
-                                           route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-            # Add jog segment(s)
-            if route.jog_end:
-                if route.jog_extension:
-                    # Outside track of diff pair: extension segment first
-                    tracks.append(create_track(route.exit_pos, route.jog_extension, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                    # Then the 45° jog from extension point
-                    tracks.append(create_track(route.jog_extension, route.jog_end, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                else:
-                    # Inside track or single-ended: direct 45° jog
-                    tracks.append(create_track(route.exit_pos, route.jog_end, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
+                lay(route.pad_pos, out)
             edge_count += 1
         else:
             # Inner pad: 45° stub + channel segment + jog
-            # For half-edge pairs: pad -> channel_point -> stub_end -> exit
-
             if route.channel_point:
                 # Half-edge inner pad: tent shape with channel segment
-                # Path: pad -> channel_point -> channel_point2 -> stub_end -> exit
-                #
-                # First 45°: pad -> channel_point (entry to channel)
-                tracks.append(create_track(route.pad_pos, route.channel_point, track_width,
-                                           route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                # Straight segment in channel: channel_point -> channel_point2 (1 pitch)
-                if route.channel_point2:
-                    tracks.append(create_track(route.channel_point, route.channel_point2, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                    # Second 45°: channel_point2 -> stub_end (exit from channel)
-                    tracks.append(create_track(route.channel_point2, route.stub_end, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                else:
-                    # Fallback if no channel_point2 (shouldn't happen)
-                    tracks.append(create_track(route.channel_point, route.stub_end, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                # Straight segment: stub_end -> exit
-                tracks.append(create_track(route.stub_end, route.exit_pos, track_width,
-                                           route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
+                # First 45°: pad -> channel_point (entry to channel), straight in
+                # the channel to channel_point2 (1 pitch), second 45° to stub_end
+                # (exit from channel), then straight to the exit
+                lay(*[q for q in (route.pad_pos, route.channel_point, route.channel_point2,
+                                  route.stub_end, out) if q])
             else:
                 # Normal inner pad: single 45° stub to channel, then straight to exit
                 # Check for zero-length stubs (pad is exactly on channel)
                 dx = abs(route.stub_end[0] - route.pad_pos[0])
                 dy = abs(route.stub_end[1] - route.pad_pos[1])
-                has_stub = dx >= POSITION_TOLERANCE or dy >= POSITION_TOLERANCE
-
-                if has_stub:
+                if dx >= POSITION_TOLERANCE or dy >= POSITION_TOLERANCE:
                     # 45-degree stub: pad -> stub_end
-                    tracks.append(create_track(route.pad_pos, route.stub_end, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-
-                if route.pre_channel_jog:
-                    # Jogged route: stub_end -> jog_point -> exit
-                    # Jog segment: stub_end -> pre_channel_jog
-                    tracks.append(create_track(route.stub_end, route.pre_channel_jog, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                    # Channel segment: pre_channel_jog -> exit
-                    tracks.append(create_track(route.pre_channel_jog, route.exit_pos, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                else:
-                    # Normal route: stub_end -> exit
-                    tracks.append(create_track(route.stub_end, route.exit_pos, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-
-            # Jog segment(s): exit -> jog_end
-            if route.jog_end:
-                if route.jog_extension:
-                    # Outside track of diff pair: extension segment first
-                    tracks.append(create_track(route.exit_pos, route.jog_extension, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                    # Then the 45° jog from extension point
-                    tracks.append(create_track(route.jog_extension, route.jog_end, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
-                else:
-                    # Inside track or single-ended: direct 45° jog
-                    tracks.append(create_track(route.exit_pos, route.jog_end, track_width,
-                                               route.layer, route.net_id, route.pair_id,
-                                       route_uid=route_uid(route)))
+                    lay(route.pad_pos, route.stub_end)
+                # A jogged route passes by its pre_channel_jog to the farther channel
+                lay(*[q for q in (route.stub_end, route.pre_channel_jog, out) if q])
             inner_count += 1
+        if route.jog_end:
+            lay(out, route.jog_end)     # the 45° end jog
 
     print(f"  Generated {len(tracks)} track segments")
     print(f"    Edge pads: {edge_count} (direct H/V on {top_layer})")

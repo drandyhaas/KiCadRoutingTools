@@ -70,10 +70,8 @@ ROWS = [
 
   # --- the caps must not reach the class ---------------------------------
   ('pad-override-cap-leaks-into-the-class-again', FKD,
-   '        _ovr = minima.get("min_pad_clearance_override")\n'
    '        if _ovr is not None and _ovr > 0 and clearance > _ovr:\n'
    '            targets["min_clearance"] = round(float(_ovr), 6)',
-   '        _ovr = minima.get("min_pad_clearance_override")\n'
    '        if _ovr is not None and _ovr > 0 and clearance > _ovr:\n'
    '            targets["min_clearance"] = round(float(_ovr), 6)\n'
    '            targets["class_clearance"] = targets["min_clearance"]'),

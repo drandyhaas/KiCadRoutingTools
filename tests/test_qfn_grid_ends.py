@@ -1,30 +1,26 @@
 #!/usr/bin/env python3
-"""qfn_fanout ends every stub it can on the routing grid (qfn_fanout._grid_end).
+"""qfn_fanout ends every stub it can on the routing grid (qfn_fanout.geometry
+escape).
 
 One stub ending off the grid sends autoroute's whole board to the finer grid
 (four times the cells): the decision after the fanouts reads the fanout's
-JSON_SUMMARY.off_grid_ends. #446's snap walks a shortened fan inward only, and
-a fan cut back to its bend ends at the bend, the pad's half length plus the
-extension out, which no grid line need pass through. Checks:
+JSON_SUMMARY.off_grid_ends. A stub cut back to its straight escape ended at the
+pad's half length plus the extension out, which no grid line need pass through.
 
-1. _grid_end against a brute-force search over random ends, bases and
-   blocked points: the point it returns is on the grid, at most one grid step
-   from the end, its leg clears, it is not inside the pad, and no grid point
-   that qualifies is nearer the end; None only when none qualifies.
-2. End to end on an in-repo QFN (pins on the 0.1 mm grid, bends 0.025 mm off
-   it): a track of another net laid across the escapes just past one pin's
-   bend cuts that pin's fan back to the bend. The stub then ends ON the grid
-   (the grid point nearest its bend that clears, outside its pad), the
-   fanout names no off-grid end for it, and its copper keeps the clearance
-   from that track. Before the fix the bend was the end, and the fanout named
-   it off the grid.
+End to end on an in-repo QFN (pins on the 0.1 mm grid, the ends of their straight
+escapes 0.025 mm off it): a track of another net laid across the escapes just
+past the end of one pin's straight escape cuts its stub back. The stub then ends
+ON the grid (the grid point nearest that end that clears, outside its pad), the
+fanout names no off-grid end for it, it runs at multiples of 45 degrees and its
+copper keeps the clearance from that track.
+(tests/test_qfn_fan_at_45.py searches every way of single pins among random
+obstacles.)
 
     python3 tests/test_qfn_grid_ends.py
 """
 import json
 import math
 import os
-import random
 import re
 import subprocess
 import sys
@@ -36,7 +32,6 @@ sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import contextlib                                              # noqa: E402
 import io                                                      # noqa: E402
-import qfn_fanout                                              # noqa: E402
 from kicad_parser import parse_kicad_pcb                       # noqa: E402
 from run_utils import evidence                                 # noqa: E402
 
@@ -66,52 +61,6 @@ def check(name, cond, detail=''):
 
 def on_grid(v, g=GRID):
     return abs(v / g - round(v / g)) < 1e-6
-
-
-def test_grid_end():
-    print("_grid_end")
-    fn = getattr(qfn_fanout, '_grid_end', None)
-    if fn is None:
-        check("qfn_fanout moves an off-grid end onto the grid (_grid_end)", False)
-        return
-    rnd = random.Random(7)
-    bad = []
-    for _ in range(3000):
-        g = rnd.choice((0.05, 0.1, 0.2))
-        end = (rnd.uniform(-3, 3), rnd.uniform(-3, 3))
-        base = (end[0] + rnd.uniform(-0.6, 0.6), end[1] + rnd.uniform(-0.6, 0.6))
-        pad = (base[0] + rnd.uniform(-0.3, 0.3), base[1] + rnd.uniform(-0.3, 0.3), rnd.uniform(0, 0.3))
-        blocked = {(round(end[0] / g) + rnd.randint(-2, 2), round(end[1] / g) + rnd.randint(-2, 2))
-                   for _k in range(rnd.randint(0, 6))}
-
-        def clears(a, b):
-            return (round(b[0] / g), round(b[1] / g)) not in blocked
-
-        def inside(q):
-            return abs(q[0] - pad[0]) <= pad[2] and abs(q[1] - pad[1]) <= pad[2]
-        got = fn(base, end, g, clears, inside)
-        best = None
-        for i in range(math.floor(end[0] / g) - 2, math.floor(end[0] / g) + 4):
-            for j in range(math.floor(end[1] / g) - 2, math.floor(end[1] / g) + 4):
-                q = (i * g, j * g)
-                d = math.hypot(q[0] - end[0], q[1] - end[1])
-                if d > g + 1e-9 or inside(q) or math.hypot(q[0] - base[0], q[1] - base[1]) < 1e-9 \
-                        or not clears(base, q):
-                    continue
-                if best is None or d < best - 1e-9:
-                    best = d
-        if best is None:
-            if got is not None:
-                bad.append(('none qualifies, got', got))
-            continue
-        if got is None:
-            bad.append(('one qualifies, got None', end))
-            continue
-        d = math.hypot(got[0] - end[0], got[1] - end[1])
-        if not (on_grid(got[0], g) and on_grid(got[1], g)) or d > g + 1e-9 or inside(got) \
-                or not clears(base, got) or d > best + 1e-9:
-            bad.append((got, end, d, best))
-    check("on the grid, within a step, clear, out of the pad, the nearest such", not bad, str(bad[:3]))
 
 
 def fanout(board, out):
@@ -157,7 +106,7 @@ def seg_dist(a, b, c, d):
 
 
 def test_end_to_end():
-    print(f"end to end, {REF} of an in-repo board, a track across one pin's escape past its bend")
+    print(f"end to end, {REF} of an in-repo board, a track across one pin's escape")
     evidence(BOARD)
     with tempfile.TemporaryDirectory() as td:
         out0 = os.path.join(td, 'plain.kicad_pcb')
@@ -166,24 +115,23 @@ def test_end_to_end():
         if s0 is None:
             return
         pcb0 = parse(out0)
-        # a pin escaping along y, on a grid column, whose bend is off the grid and whose fan leans away
+        # a pin escaping along y, on a grid column, the end of its straight escape off the grid and its stub going on past
+        # it (qfn_fanout.py's default --extension)
+        import routing_defaults
         pick = None
         for num, (q, chain) in sorted(stubs_of(pcb0).items(), key=lambda t: t[0]):
-            if len(chain) < 2:
-                continue
-            a = chain[0]
-            if abs(a.end_x - a.start_x) < 1e-6 and on_grid(a.start_x) and not on_grid(a.end_y) \
-                    and abs(chain[1].end_x - chain[1].start_x) > 0.2:
-                pick = (num, q, a)
+            a, end = chain[0], chain[-1]
+            sgn = 1.0 if a.end_y > a.start_y else -1.0
+            bend = q.global_y + sgn * (q.size_y / 2 + routing_defaults.QFN_EXTENSION)
+            if q.size_y > q.size_x and on_grid(a.start_x) and not on_grid(bend) and (end.end_y - bend) * sgn > 0.3:
+                pick = (num, q, a, sgn, bend)
                 break
-        check("a pin on a grid column with its bend off the grid", pick is not None)
+        check("a pin on a grid column with its straight escape's end off the grid", pick is not None)
         if pick is None:
             return
-        num, q, a = pick
-        sgn = 1.0 if a.end_y > a.start_y else -1.0
-        bend = a.end_y
+        num, q, a, sgn, bend = pick
         past = (math.floor(bend / GRID) + 1) * GRID if sgn > 0 else (math.ceil(bend / GRID) - 1) * GRID
-        # the track leaves even the grid point past the bend its clearance, and no fan any room
+        # the track leaves the grid point past that end its clearance, and nothing beyond it any room
         yt = past + sgn * (WIDTH + CLEAR + 0.005)
         other = next(n for i, n in pcb0.nets.items()
                      if i and n.name and all(p.component_ref != REF for p in n.pads))
@@ -216,7 +164,11 @@ def test_end_to_end():
             return
         _q, chain = got
         end = (chain[-1].end_x, chain[-1].end_y)
-        check(f"{name}: its stub ends on the grid", on_grid(end[0]) and on_grid(end[1]), str(end))
+        check(f"{name}: its stub ends on the grid, just past its pad", on_grid(end[0]) and on_grid(end[1])
+              and 0 < (end[1] - q.global_y) * sgn - q.size_y / 2 <= GRID + 0.05, str(end))
+        check(f"{name}: every piece at a multiple of 45 degrees", all(
+            min(abs(c.end_x - c.start_x), abs(c.end_y - c.start_y),
+                abs(abs(c.end_x - c.start_x) - abs(c.end_y - c.start_y))) < 1e-3 for c in chain))
         tr = [x for x in pcb.segments if x.net_id == other.net_id and abs(x.start_y - yt) < 1e-6]
         gap = min(seg_dist((c.start_x, c.start_y), (c.end_x, c.end_y), (t.start_x, t.start_y),
                            (t.end_x, t.end_y)) - c.width / 2 - t.width / 2 for c in chain for t in tr)
@@ -224,7 +176,6 @@ def test_end_to_end():
 
 
 def main():
-    test_grid_end()
     test_end_to_end()
     if FAILS:
         print(f"FAIL: {len(FAILS)} check(s)")

@@ -3,7 +3,7 @@ pin's lane from its pad to the lattice's boundary, there in the order and on a l
 destination without crossing another.
 
 The array is prepared, served and gated as a ball array is (lattice_ends.prepare, serve, settle, audit), and each lane
-is routed by lattice_ends.route under a price of its exit -- lattice_group's prices, as solve_array lays a source's
+is routed by lattice_ends.route under a price of its exit, as an array's lanes were laid one at a time before the one search: a source's
 lanes, with two that a row part's destinations ask otherwise:
 
   THE RUN BEYOND THE BOUNDARY. A lane leaves the boundary at its exit s and runs round it to where it is headed, its
@@ -131,18 +131,22 @@ PAIR_APART = 2.0        # (a pair as a pair at the boundary, its legs laid apart
 # other net's via, so the route after joins it to the pads in front on its own layer. A via there only took the room in
 # front a pin beside it needed for its own via, and the route after came back up to the pads' layer. 0 off)
 FRONT_FLAT = 1
-# (A SUPPLY WAY WITH NO VIA STOPS AT ITS PAD: a rail's way out (RAIL_WAYS) of a POWER net -- one the board reads as
-# power or ground: list_nets.power_net_evidence, the rules a chain's --power-nets are built from -- is drawn only where
-# it takes a via -- in the fan, onto a layer beneath the pads' -- or where it ends at a pad of its net (within a track
-# and a clearance of it: the cap it was headed for, joined by the route in one step). Such a way laid on the pads'
-# layer alone and ending short of its net's pads is planned as before (the lanes laid round it) but not drawn
-# (rail_stops, qfn_lattice.draw): the run is left to the route and the planes, its pads bare. A signal net on two pins
-# of the part (a rail by its pins alone) keeps its way. Such a way ran out into the room in front with nothing to drop
-# to and parked there, among the parts in front, where another net had to launch. Only on a board with a copper layer
-# between its outer two: on a board of two the pins left bare have no inner plane to come to, and the way to the cap
-# on the pads' layer is the route's own (the stub fanout lays such a board under --method auto). 0 off)
+# (A GROUND'S WAY WITH NO VIA STOPS AT ITS PAD: a rail's way out (RAIL_WAYS) of a GROUND (list_nets.board_grounds) is
+# drawn only where it takes a via -- in the fan, onto a layer beneath the pads' -- or where it ends at a pad of its net
+# (within a track and a clearance of it: the cap it was headed for, joined by the route in one step). Laid on the pads'
+# layer alone and ending short of its net's pads it is planned as before (the lanes laid round it) but not drawn
+# (rail_stops, qfn_lattice.draw): the ground is poured, if not before the fanout then after it, and the pins left bare
+# come down to that; drawn, the way ran out into the room in front with nothing to drop to and parked there, among the
+# parts in front, where another net had to launch. Any other net's way is drawn as far as it goes: a net the board pours
+# has none here (read_rail_runs), so nothing but a track will join the pins it left bare. Only on a board with a copper
+# layer between its outer two: on a board of two the pins left bare have no inner plane to come to, and the way to the
+# cap on the pads' layer is the route's own (the stub fanout lays such a board under --method auto). 0 off)
 RAIL_VIA = 1
 STARTS = ('by name', 'round the part', 'round the part, the other way', 'by target', 'crossers first')
+#: PROGRESS (QfnLanes' `progress`): the shares of a lattice's work its preparation and its last pair fix take; each start
+#: of solve an equal share of the rest -- and within a start, the share its first laying, its passes and its repairs take
+PROG_PREP, PROG_PAIRS = 0.1, 0.05
+PROG_LAY = (0.4, 0.8, 0.9)
 
 
 def runs_cross(P, sa, da, ra, sb, db, rb, lane):
@@ -322,13 +326,16 @@ class QfnLanes:
     no supply pin served"""
 
     def __init__(self, pcb, ref, layers, rules, nbus=NBUS, log=print, partners=None, ends=None, cross=None, only=None,
-                 box=None, held_tracks=()):
+                 box=None, held_tracks=(), progress=None):
         self.pcb, self.ref, self.layers, self.rules, self.log = pcb, ref, list(layers), rules, log
+        # (PROGRESS: progress(fraction of this lattice's work, stage, detail) or None -- _tick)
+        self.progress, self._share, self._stage = progress, (0.0, PROG_PREP), ''
+        self._tick(0.0, 'preparing the lattice')
         self.cross_asked = dict(cross or {})
         t0 = time.time()
         geo = RE.qfn_geometry(pcb.footprints[ref])
         if geo is None:
-            raise ValueError(f'{ref} is not a row part on four faces')
+            raise ValueError(f'{ref} is not a row part: pins in rows on two faces or more')
         # (each pin's destination, the nearest pad of its net on another part: the boundary grows toward them)
         dests = {}
         for p in pcb.footprints[ref].pads:
@@ -340,8 +347,10 @@ class QfnLanes:
                 if e_ is not None:
                     dests[p.pad_number] = (e_[1], e_[2])
         R = RE.QfnArray(pcb, ref, self.layers, rules, (0.0, 0.0), geo=geo, dests=dests if GROW_TOWARD else None, partners=partners,
-                        lanes=None if only is None else set(only), held=only is not None, box=box, held_tracks=held_tracks)
+                        lanes=None if only is None else set(only), held=only is not None, box=box, held_tracks=held_tracks,
+                        progress=None if progress is None else (lambda at, what: self._tick(at, 'preparing the lattice: ' + what)))
         self.R = R
+        self._tick(0.6, 'preparing the lattice: the lanes and their destinations')
         # ---- the lanes: each signal pin with a pad of its net on another part
         self.pad, self.dest, self.nid = {}, {}, {}
         for p in R.pads:
@@ -421,6 +430,7 @@ class QfnLanes:
                         self.flat_vban.setdefault(q_, set()).add(self.nid[k])
             self.flat_front -= {R.ball[self.pad[k].pad_number] for k in self.lanes}
         self.held, self.face_plan, self.held_way, self.plan_why = {}, {}, {}, {}
+        self._tick(0.7, 'preparing the lattice: the faces and the rails')
         if SHORT_FACE_PLAN:
             self.plan_short_faces(pcb, rules)
         bus_pads = {(ref, self.pad[k].pad_number) for k in list(self.lanes) + list(self.flat)}
@@ -438,6 +448,7 @@ class QfnLanes:
             for key_ in [k_ for k_ in (getattr(R, 'cutout', None) or {}) if R.others.get(k_, (None,))[0] in plane_nets]:
                 R.others.pop(key_, None)
                 R.cutout.pop(key_, None)
+        self._tick(0.85, 'preparing the lattice: the boundary and the targets')
         R.s_of, R.toward, R.P = LG.ring(R)
         R.s = {n: R.s_of(R.xy(n)) for i in range(R.ni) for j in range(R.nj) for n in [(i, j)] if R.edge(n)}
         R.face_of = {n: R.face(n) for n in R.s}
@@ -583,12 +594,13 @@ class QfnLanes:
         # (the lanes kept on the pads' layer by order alone: the most whose targets stand in the pins' order)
         # ---- RAIL_WAYS: each run of a rail's pins side by side, one way out, toward its nearest other pad
         self.rail_tgt = {}
-        # (RAIL_VIA: the nets the board reads as power or ground -- on a board with a copper layer between its outer two)
-        self.power_nets = set()
+        # (RAIL_VIA: the grounds -- on a board with a copper layer between its outer two)
+        self.grounds = set()
         self.rail_via = bool(RAIL_VIA) and len(pcb.board_info.copper_layers or ()) >= 3
         if self.rail_via and self.rail_runs:
-            from list_nets import power_net_evidence
-            self.power_nets = set(power_net_evidence(pcb))
+            from list_nets import board_grounds
+            named = board_grounds(pcb)
+            self.grounds = {i_ for i_, n_ in pcb.nets.items() if n_.name in named}
         for key, (net_, p_, q_) in self.rail_runs.items():
             R.others[key] = (net_, [p_])
             self.rail_tgt[key] = R.toward((q_.global_x, q_.global_y))
@@ -601,14 +613,14 @@ class QfnLanes:
         self._held = {}                               # (held_by's, by the sites kept and the way)
 
     def rail_stops(self, key):
-        """RAIL_VIA: whether rail way `key` (laid) is not drawn -- a power net's way with no via whose end stands farther
-        than a track and a clearance from every pad of its net on another part, on a board with inner copper"""
+        """RAIL_VIA: whether rail way `key` (laid) is not drawn -- a ground's way with no via whose end stands farther than
+        a track and a clearance from every pad of its net on another part, on a board with inner copper"""
         R = self.R
         r = R.routes.get(key)
         if not self.rail_via or key not in self.rail_tgt or r is None or r['via'] is not None:
             return False
         net = R.others[key][0]
-        if net not in self.power_nets:
+        if net not in self.grounds:
             return False
         x_, y_ = R.xy(r['pts'][-1][1])
         reach = self.rules['track'] + self.rules['clearance']
@@ -1101,6 +1113,13 @@ class QfnLanes:
                                'its second leg found no way within its pitch of the first (and its via beside the first\'s), either leg first: laid apart')
         return all(self.name[x] in R.routes for x in key)
 
+    def _tick(self, at, stage, detail=''):
+        """PROGRESS: `at` of the current share of this lattice's work done (its preparation, a start of solve, the last
+        pair fix: PROG_PREP, PROG_PAIRS), what it is doing and its count -- to `progress`, where one was given"""
+        if self.progress is not None:
+            a, b = self._share
+            self.progress(a + (b - a) * at, self._stage + stage, detail)
+
     def relay(self, k, deep=0):
         """lane k laid again: a pair's leg with its mate (lay_pair), any other alone (do)"""
         return self.lay_pair(k, deep=deep) if k in self.mate else self.do(k, deep)
@@ -1112,7 +1131,9 @@ class QfnLanes:
         the layers its legs stand on first, the first try that mends it kept. The pairs so mended"""
         R = self.R
         n_ok = 0
-        for key in self.pairs:
+        for i_, key in enumerate(self.pairs):
+            if not quick:
+                self._tick(i_ / len(self.pairs), 'pairs laid again together', f'pairs {i_}/{len(self.pairs)}')
             E = self.exits()
             st0 = self.pair_state(key, E)
             if not st0 and self.name[key[0]] in self.together:
@@ -1686,7 +1707,8 @@ class QfnLanes:
 
     def read_rail_runs(self, pcb, plane_nets):
         """key -> (net, the pin its way starts from, the pad elsewhere it heads for): each run of a rail's pins side by
-        side along a face -- a supply net with no pour, not the exposed pad's -- one way"""
+        side along a face -- a supply net with no pour, not the exposed pad's -- one way; none for a pin whose way out the
+        board carries already"""
         R, out = self.R, {}
         self._run_pins = {}
         ep_ = R.geo['ep']
@@ -1694,7 +1716,8 @@ class QfnLanes:
             runs_, cur = [], []
             for p in ps:
                 rail = p.net_id and p.net_id in R.supply_nets and p.net_id not in plane_nets \
-                    and not (ep_ is not None and p.net_id == ep_.net_id) and R.way.get(p.pad_number) in ('in', 'out')
+                    and not (ep_ is not None and p.net_id == ep_.net_id) and R.way.get(p.pad_number) in ('in', 'out') \
+                    and p.pad_number not in R.finished
                 if rail and cur and cur[-1].net_id == p.net_id:
                     cur.append(p)
                     continue
@@ -1846,7 +1869,7 @@ class QfnLanes:
         return memo[k]
 
     def do(self, k, deep=0, inn=None):
-        """lane k laid again -- lattice_group.solve_array's do(): its cheapest way, the lanes it stands on moved and laid
+        """lane k laid again: its cheapest way, the lanes it stands on moved and laid
         again after it, every change through the one gate (FL.settle) -- True where it is out"""
         R = self.R
         name = self.name[k]
@@ -1900,7 +1923,7 @@ class QfnLanes:
 
     def lay(self, start=0, passes=4):
         """every lane laid from the array as prepared, in the order of start `start` (STARTS), then again in passes
-        while one moves, then the lanes not out repaired as solve_array repairs them; the state's worth"""
+        while one moves, then the lanes not out repaired; the state's worth"""
         R = self.R
         self.budget = [600]
         if start == 0:
@@ -1913,15 +1936,19 @@ class QfnLanes:
             order = [k for k in self.round_ if k not in self.keepers] + [k for k in self.round_ if k in self.keepers]
         self.order = order
         n0 = FL.N_ROUTE[0]
-        # (the other nets' ways first -- a rail's to its cap -- on the bare array, as solve_array lays them)
+        # (the other nets' ways first -- a rail's to its cap -- on the bare array)
+        self._tick(0.0, 'laying: the rails\' ways first')
         self.walled0 = R.walled0 = [key for key in sorted(R.others) if key not in R.routes and not self.escape(key)]
-        for k in order:
+        for i_, k in enumerate(order):
+            self._tick(PROG_LAY[0] * i_ / len(order), 'laying', f'lanes {i_}/{len(order)}')
             if self.name[k] not in R.routes:
                 self.relay(k)
         hist = [self.est()]
         for _p in range(passes):
             moved = 0
-            for k in order:
+            for i_, k in enumerate(order):
+                self._tick(PROG_LAY[0] + (PROG_LAY[1] - PROG_LAY[0]) * (_p + i_ / len(order)) / passes,
+                           f'pass {_p + 1}/{passes}', f'lanes {i_}/{len(order)}')
                 if k in self.mate and k != self.pair_key(k)[0]:
                     continue                # (a pair laid again once, both legs, at its P)
                 before = R.routes.get(self.name[k])
@@ -1934,16 +1961,20 @@ class QfnLanes:
             hist.append(self.est())
             if not moved:
                 break
-        # (the last repairs: a lane still in forced through the others, which are laid again -- solve_array's)
+        # (the last repairs: a lane still in forced through the others, which are laid again)
         for _rnd in range(3):
             gone = [k for k in self.lanes if self.name[k] not in R.routes]
             if not gone:
                 break
+            self._tick(PROG_LAY[1] + (PROG_LAY[2] - PROG_LAY[1]) * _rnd / 3, f'repair {_rnd + 1}/3',
+                       f'{len(gone)} lane(s) not out')
             self.budget[0] = 300
             kept, queue = set(), list(gone)
             for _it in range(60):
                 if not queue:
                     break
+                self._tick(PROG_LAY[1] + (PROG_LAY[2] - PROG_LAY[1]) * (_rnd + _it / 60) / 3, f'repair {_rnd + 1}/3',
+                           f'{len(gone)} lane(s) not out, try {_it + 1}')
                 k = queue.pop(0)
                 if self.relay(k):
                     continue
@@ -1983,12 +2014,14 @@ class QfnLanes:
                     elif not self.relay(self.key_of[m_]):
                         queue.append(self.key_of[m_])
         # (A LANE STILL IN, ITS NEIGHBOURHOOD LAID AGAIN WITH IT FIRST: the lanes near its ball taken off, it laid, then
-        # they -- kept where the state is worth more; solve_array's local repair of a leg)
+        # they -- kept where the state is worth more)
         for rnd in range(3):
             bad = [k for k in self.lanes if self.name[k] not in R.routes]
             if not bad:
                 break
-            for k in bad:
+            for i_, k in enumerate(bad):
+                self._tick(PROG_LAY[2] + (1.0 - PROG_LAY[2]) * (rnd + i_ / len(bad)) / 3,
+                           f'lanes not out laid with their neighbours, round {rnd + 1}/3', f'lanes {i_}/{len(bad)}')
                 if self.name[k] in R.routes:
                     continue
                 was, sn = self.est(), self.snap()
@@ -2021,7 +2054,10 @@ class QfnLanes:
         best = None
         self.by_start = {}
         names = STARTS
-        for st in (range(len(names)) if starts is None else starts):
+        sts = list(range(len(names)) if starts is None else starts)
+        for i_, st in enumerate(sts):
+            w_ = (1.0 - PROG_PREP - PROG_PAIRS) / len(sts)
+            self._share, self._stage = (PROG_PREP + w_ * i_, PROG_PREP + w_ * (i_ + 1)), f'start {i_ + 1}/{len(sts)}: '
             self.back(base)
             t0 = time.time()
             w = self.lay(st, passes)
@@ -2034,6 +2070,8 @@ class QfnLanes:
         self.start = best[1]
         if self.pairs:
             # (the pairs not as pairs, on the best start's state: laid again together -- pair_fix)
+            self._share, self._stage = (1.0 - PROG_PAIRS, 1.0), ''
+            self._tick(0.0, 'pairs laid again together')
             self.budget = [600]
             self.pair_fix()
             return self.est()

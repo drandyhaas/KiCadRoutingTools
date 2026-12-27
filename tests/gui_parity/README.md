@@ -23,13 +23,33 @@ chain's CLI steps run file-to-file.
 
     python3 tests/gui_parity/<gate>.py
     python3 tests/gui_parity/run_gui_parity.py      # every gate, one at a time
+    python3 tests/gui_parity/run_gui_parity.py --filter 1698 fanout   # those whose name has a term
 
 `run_gui_parity.py` prints each gate's verdict by its exit code (0 PASS, 77 a
 declared SKIP listed apart, anything else FAIL; a gate past `--timeout` is
-killed with its process group and FAILS) and exits 1 on any failure.
+killed with its process group and FAILS) and exits 1 on any failure. Each
+gate's output is kept in `--log-dir` (default: a temp dir).
+
+To run them in another KiCad than the installed one -- the oldest that
+`metadata.json` promises, the newest -- copy its app anywhere, install numpy,
+scipy and shapely into its python, and name it; it is never started:
+
+    python3 tests/gui_parity/run_gui_parity.py --kicad ~/old/KiCad.app
+
+Most gates name the installed KiCad themselves, so `KICAD_PYTHON` given to a
+single gate may not reach it; the runner starts every gate in that python.
+KiCad 9 cannot open the boards here that KiCad 10 saved, so the gates that use
+one fail in it. What a run in one KiCad cannot see -- a call that another
+lacks -- `tests/test_pcbnew_names_per_version.py` looks up without any KiCad.
+
+Two gates fail in another KiCad 10 for a reason of their own: in 10.0.0
+`test_714_mirror_pcbnew_parity.py` (its Flip leaves the inner layers where they
+are); from 10.0.7 on `test_bus_tab_gui.py` (a plain save there drops the board's
+records, #1906). A net class in a board's project here has every entry KiCad
+writes, `priority` and `tuning_profile` too: 10.0.0 drops one that lacks either.
 
 Plain `python3` is right: a gate that needs pcbnew or wx re-execs itself into
-KiCad's bundled python (`KICAD_PYTHON` names one explicitly), and the dialog is
+KiCad's bundled python, and the dialog is
 built headless (`parent=None`, never shown), so no window appears. Without a
 KiCad python a gate either prints `SKIP:` or refuses with exit 2 (`NOT RUN`);
 neither is a pass. `tests/run_all.py` never collects this directory; many
@@ -64,6 +84,11 @@ Plan conversion and delivery:
   settings" choice (#693).
 - `test_plan_refused_step_stops.py` — a step that produces nothing stops the
   plan.
+- `test_plan_finish_step_gui.py` — a plan's `finish` step gives the live board
+  the tracks, vias and zones that `autoroute.py --finish --given` gives the same
+  routed board on the command line.
+- `test_ai_plan_outcome.py` — a refused AI plan reports its outcome through the
+  real tab (#1655).
 
 Engine parameters and defaults:
 - `test_engine_kwarg_parity.py` — every engine kwarg a CLI main passes reaches
@@ -89,14 +114,36 @@ Engine parameters and defaults:
 - `test_1699_cap_ceiling_fab_floor_gui.py` — an `optimize_caps` step's ceiling
   below the physical fab floor is held at it: what the engine is handed, and the
   classes written, against `place_fanout_clearance.py`'s (#1699).
+- `test_1698_typed_ceiling_gui.py` — a clearance ceiling typed into the dialog
+  reads as a plan's and `--clearance-ceiling` do, and a value pinned to the fab
+  floor is named in the log of the run it concerns (#1698).
 - `test_zero_diff_pair_width_gui.py` — a 0 class diff-pair width/gap resolves
   the way `route_diff.py` resolves it.
+- `test_1842_via_span_gui.py`, `test_1842_via_span_diff_pairs_gui.py`,
+  `test_1842_via_span_fanout_gui.py` — a via span gives a net, a pair and a BGA
+  fanout the same vias, layers and project minimums as `--via-span` on
+  `route.py`, `route_diff.py` and `bga_fanout.py` (#1842).
+- `test_1869_intra_pair_lane_gui.py` — the intra-pair lane reaches the pair
+  engine from a plan as from `route_diff.py --diff-pair-intra-lane` (#1869).
+- `test_rails_only_gui.py` — the finishing step (`route.py --rails-only`) gives
+  the same power tracks the same widths through a plan as on the command line.
 - `test_settings_roundtrip.py` — the dialog's settings save and restore.
+
+Rules read from the board's `.kicad_dru`, with no flag and no control: both
+fronts must lay the same copper to `test_1843_area_clearance_gui.py` (a rule
+area's clearance and track width), `test_dru_courtyard_rule_gui.py` (a rule on a
+part's courtyard), `test_1853_route_hole_clearance_gui.py` (hole clearance),
+`test_1897_layer_scoped_clearance_gui.py` (a net class rule for one layer) and
+`test_bga_fanout_rule_area_gui.py` (a BGA fanned out inside a rule area).
 
 Planes tab: `test_plane_all_layers_parity.py`, `test_plane_layer_costs_gui.py`,
 `test_gnd_vias_gui.py`, `test_skip_existing_zones_gui.py`,
-`test_1056_renamed_layers_gui.py`, `test_1698_plane_step_leaves.py` (all
-described below).
+`test_1299_multilayer_zone_replace_gui.py`, `test_1056_renamed_layers_gui.py`,
+`test_1698_plane_step_leaves.py` (all described below),
+`test_pour_keepouts_gui.py` — the rule areas that keep a pour off a milled slot
+and a printed antenna reach the live board as `route_planes.py` writes them —
+and `test_2066_planes_brief_refusal_gui.py` — a design brief the stitching pass
+cannot read is refused before the run, as `route_planes.py` refuses it (#2066).
 
 Fanout tab and cap placement:
 - `test_qfn_lattice_method_gui.py` — the QFN fanout's default method (`auto`)
@@ -117,6 +164,9 @@ Fanout tab and cap placement:
 - `test_1834_fanout_stub_rerun_gui.py` — the same for the QFN stub escape: no
   second stub on a pad that has its surface escape, and the count in the
   completion message.
+- `test_1775_fanout_board_setup_gui.py` — a via the tab sizes itself meets the
+  board's own via minimums under Escalation `board`, and is named where it does
+  not under `fab` (#1775).
 - `test_581_fanout_via_in_pad_gui.py`, `test_1195_qfn_floors_gui.py`,
   `test_fanout_floor_parity_gui.py` — described below.
 - `test_666_cap_move_gui.py` — a scoped cap move is applied, re-welded and
@@ -138,18 +188,19 @@ Live-board writeback and records: `test_900_live_class_clearance.py`,
 `test_live_fab_floor_origin.py`, `test_records_survive_save.py`,
 `test_1187_live_web_floor.py`, `test_live_hole_clearance.py`,
 `test_1133_staged_save_widths.py` (all described below), and
-`test_ui_thread_save.py` — `save_board_on_ui_thread` marshals a save from a
+`test_ui_thread_save.py` — `save_board_on_ui_thread_ex` marshals a save from a
 worker thread, and gives up instead of blocking when the UI thread is not
 pumping (#688). `test_2104_copper_text_gui.py` — the Route and Planes tabs'
 real apply take board text off every copper layer to the same layer, knockout
 flag kept, as the CLI writer's `move_copper_text_to_silkscreen`, and leave it
 where it was with the shared Move copper text box unchecked (#2104). Seconds
-to run.
+to run. `test_1556_live_strip_counted.py` — where several tracks lie on one
+span, a strip that lists one of them removes that one alone, in every place the
+plugin takes copper off the board (#1556).
 
-The live model's re-sync between steps: `test_footprint_position_sync.py` and
-`test_1279_sense_branch_live.py` (below), `test_726_gui_sync.py` (both blocks
-of a duplicated reference), `test_962_paste_resync.py` (paste openings move
-with their parts).
+The live board read again between steps: `test_live_board_reread.py` and
+`test_1279_sense_branch_live.py` (below), `test_962_paste_resync.py` (paste
+openings move with their parts).
 
 Text parser vs pcbnew (both parse paths, with pcbnew as the referee where it
 can be): `test_726_parse_path_parity.py` (duplicated references),
@@ -164,7 +215,10 @@ openings and graphic copper), `test_967_pad_geometry_coverage.py`,
 `test_1164_teardrop_parity.py`, `test_1211_sheet_name_parity.py`,
 `test_1248_die_length_parity.py`, `test_edge_poly_outline_parity.py`,
 `test_noncopper_zone_parity.py`, `test_zone_arc_outline_parity.py`,
-`test_zone_closing_vertex_parity.py`, and `test_714_mirror_pcbnew_parity.py`
+`test_zone_closing_vertex_parity.py`, `test_pad_zone_connect_parity.py` (how a
+pad joins a pour, against KiCad's own fill), `test_copper_groups_pcbnew_parity.py`
+(the groups a track or via is in), `test_2102_netclass_pattern_pcbnew_parity.py`
+(which nets a net class pattern takes, #2102), and `test_714_mirror_pcbnew_parity.py`
 (the placement writer's layer flip against pcbnew's own `Flip`; the flip's
 acceptance gate, which exits 2 rather than skipping without pcbnew).
 
@@ -182,6 +236,15 @@ line, the bus row's live line (the latest event and the gauges) in its Result
 cell while it runs and the step's own rows in its details, later lines read
 on the next poll, nothing left running once the step ends, and NOT RUN with
 the install line where OR-Tools is missing. Seconds; needs no OR-Tools.
+
+Progress and Cancel: `test_progress_and_cancel_gui.py` -- splitflap_driver
+with its ground poured through the REAL Route tab, whole and cancelled at three
+places, read as a user sees it by a 50 ms timer: no long stretch without news
+or with a window that does not answer, a bar that only rises and ends with the
+run, "Cancelling..." from the click to the end, the run ended soon after it, the
+board and the dialog's model of it as they were, the next run's copper that of
+a run alone; and a computing worker's 3000 log lines with the window alive. The
+limits are shares of the whole run's own time. About 90 s.
 
 Bus tab: `test_bus_tab_gui.py` -- the REAL tab on a 12-net synthetic pair of
 ball arrays (`awx/synth_bus.py`): the page after Fanout; the step's python
@@ -218,6 +281,10 @@ fake claude CLI, `fixtures/fake_claude.py`).
 Labels tab: `test_labels_tab_gui.py` -- the REAL Beautify Labels button on a
 live board against `py_placer/beautify_labels.py`: every Reference label's
 position, angle, size and thickness the same.
+
+The harness itself: `test_wx_log_no_modal.py` — a logged wx error opens no box
+that would stop a headless gate, and every headless `wx.App` here sets its log
+target.
 
 Tools, not gates: `diff_engine_kwargs.py` (below), `probe_effective_floors.py`
 (the one-off probe behind the splitflap track-width measurement below), and
@@ -440,7 +507,8 @@ gaps (escape_method value->index, no_gnd_vias inversion) are ai_plan.py's
 job, and the wx gates own them (`test_plan_flags_reach_dialog.py` below).
 
 Those checks only see a flag that a manifest uses AND a table here names, so
-`route.py --bus` replayed with bus mode OFF and nothing noticed. The gate's
+a switch whose control has another name replayed as if it were not there, and
+nothing noticed. The gate's
 `check_flag_coverage` therefore enumerates EVERY flag the argparse of each
 `FLAG_COVERAGE` tool accepts -- route.py, route_diff.py, route_planes.py,
 bga_fanout.py and qfn_fanout.py -- from `krt_capabilities.script_flags`, and
@@ -490,7 +558,7 @@ board-writing `KRT_TOOL` declaration (`kind` actor or conditional, by AST via
 `krt_registry`) and requires each to be MAPPED to a plan action (or
 `CAP_TOOL`), REFUSED with a reason (`REFUSED_TOOLS`, loud on stderr), or a
 named NO-OP with a reason (`NOOP_TOOLS`: `copy_board`, `fill_for_delivery`,
-`plane_score` -- nothing to replay on a live board); a `check_*` conditional
+`check_reachability`, `plane_score` -- nothing to replay on a live board); a `check_*` conditional
 is dropped by `is_check_cmd`. It runs three negative controls every time (one
 entry removed from each table must be reported). `KRT_REGISTRY_ROOT` points
 the registry read at the real checkout when a harness runs the gate on a
@@ -535,10 +603,10 @@ delivery.
 
 This gate drives the REAL `PlanExecutor._next_step` on a real headless
 `RoutingDialog` and reads the kwargs `repair_fanout_clearance` is handed.
-Eleven groups: all ten knobs delivered; the Basic-tab override left
+Eleven groups: all ten knobs delivered; the Route tab's override left
 unticked; the legacy spelling re-homed; 0-means-UNSET on both fronts; no
 leak between two consecutive cap steps; a bare step still inheriting; the
-shared Basic-tab knobs untouched; #768's clearance and ceiling still
+Route tab's shared knobs untouched; #768's clearance and ceiling still
 arriving; the full reset covering all ten controls; the defaults table true
 of a freshly constructed panel; and that table equal to the engine
 signature.
@@ -626,9 +694,15 @@ Gates that each lock in one fixed GUI/CLI divergence. Each needs KiCad's
 python and re-execs into it; without one it prints `SKIP:` or exits 2, never a
 pass. Run any directly:
 
-- `test_footprint_position_sync.py` -- `_sync_pcb_data_from_board` refreshes
-  footprint/pad positions after optimize_caps (matched by iteration ORDER, not
-  pad number -- U6 has 11 pads numbered "61"); a no-op sync moves ZERO pads.
+- `test_live_board_reread.py` -- `_sync_pcb_data_from_board` reads the live
+  board whole before each step: with parts moved, turned and flipped and
+  copper and a pour drawn in the session, every field of the dialog's PCBData
+  equals a fresh build, on a board where two blocks share a reference; with
+  nothing changed, nothing changes.
+- `test_work_folder_in_use.py` -- a run that clears old work folders away leaves the
+  one another KiCad window's step is still writing to.
+- `test_apply_widths_alone.py` -- a result that only gives tracks another width
+  (the finishing step's) is a change: the apply step names it and makes it.
 - `test_settings_roundtrip.py` -- save/restore of the dialog's settings dict
   against the REAL headless dialog: the close path (`get_dialog_settings`),
   the reopen path (`restore_dialog_settings`), restore from a LEGACY dict
@@ -639,7 +713,9 @@ pass. Run any directly:
   the user's settings -- this gate is what catches that. Key parity cannot see
   a VALUE that silently fails to come back, so it also round-trips one: a
   non-current Escalation choice must reappear in a fresh dialog (it never did
-  from #857 until the fix: a swallowed NameError on `wx.NOT_FOUND`).
+  from #857 until the fix: a swallowed NameError on `wx.NOT_FOUND`). And the
+  Autorouter tab's box *Match lengths*, the one that is ticked by default, has to
+  reach the command: `--no-match-lengths` where it is not ticked, nothing where it is.
 - `test_900_live_class_clearance.py` -- `apply_targets_to_board` must write the
   net classes at the ROUTED clearance, never at the `rules.min_clearance` value
   capped at a pad's `(clearance ...)` override (#530/#900). The signal, planes
@@ -654,7 +730,7 @@ pass. Run any directly:
   outer+pour (the route_planes default), not all 6 copper layers (mocks
   create_plane to capture the kwarg).
 - `test_plane_layer_costs_gui.py` -- and one Layer Costs value per entry of
-  that `all_layers`, placed by name from the Basic-tab field (one per copper
+  that `all_layers`, placed by name from the Route tab's field (one per copper
   or per selected layer). The tab used to hand over the SELECTED layers'
   costs, which create_plane read positionally against its own list; a
   per-selected-layer field that cannot price an unselected pour layer is
@@ -805,7 +881,7 @@ pass. Run any directly:
   design settings. Its first 17 checks failed 7 on the code before the live
   read (b861d208); the 5 the declared view added fail on the code before it
   (0ec26d35). The wx-free half is `tests/test_1038_hole_floor_fresh.py`.
-- `test_581_fanout_via_in_pad_gui.py` -- the Basic tab's via-in-pad policy
+- `test_581_fanout_via_in_pad_gui.py` -- the Route tab's via-in-pad policy
   (#581) reaches BOTH escape engines from the REAL fanout tab, on glasgow's
   U30 (BGA) and U1 (QFN), engines spied: unticked with a 0.15 spin, each
   receives `same_net_pad_clearance=0.15`; ticked (the control), -1.0. On the

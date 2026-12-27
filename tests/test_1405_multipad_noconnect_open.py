@@ -15,6 +15,8 @@ FULLY CONNECTED", board_score blocking 0 and check_complete DONE. Now:
      stock libraries write) is open.
   4. Pads of two DIFFERENT footprints are never joined by a jumper
      declaration.
+  5. A net with a pour and no track, graded on its fill: pads the footprint
+     declares jumpered are joined where the pour reaches only one of them.
 
     python3 tests/test_1405_multipad_noconnect_open.py
 """
@@ -128,6 +130,19 @@ def main():
               'references)', unrouted(cp) == [], str(unrouted(cp)))
         check('...unless the net is named, which still checks it',
               unrouted(cp, net_patterns=[NC]) == [NC], str(unrouted(cp, net_patterns=[NC])))
+
+        # a pour over the first pad only (cross-check off: the checker's own grade)
+        pour = f'''  (zone (net 9) (net_name "{NC}") (layer "F.Cu") (uuid "00000000-0000-0000-0000-000000000002")
+    (hatch edge 0.5) (connect_pads yes (clearance 0.2)) (min_thickness 0.2) (fill yes)
+    (polygon (pts (xy 147 87) (xy 153 87) (xy 153 93) (xy 147 93))))'''
+        os.environ['KICAD_NO_GRADE_RECONCILE'] = '1'
+        for word, want in (('no', [NC]), ('yes', [])):
+            p = write(tmp, f'pour_{word}.kicad_pcb', board(f'(duplicate_pad_numbers_are_jumpers {word})').rstrip()[:-1]
+                      + pour + '\n)\n')
+            got = [i['net_name'] for i in run_connectivity_check(p, quiet=True)]
+            check(f'a pour on one of the two pads, jumpers declared "{word}": '
+                  + ('open' if want else 'joined'), got == want, str(got))
+        del os.environ['KICAD_NO_GRADE_RECONCILE']
 
         # The graders built on check_connected see it too.
         js = os.path.join(tmp, 'score.json')

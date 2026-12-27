@@ -11,7 +11,10 @@ way kept on the plan's bench, lift_walls' lanes lifted and routed again). A way 
 the lanes already leave: kept, it adds none, and a lane lifted and routed again round the ball's via site leaves
 the wall where it stood. Asked so of every wall, nine of a memory bus's balls had such ways kept, the plan's loop
 ran again on them and the lay routed each walling lane again round six via sites -- 135 s, the same seven balls
-walled, and every lane of the bus moved by the plan those ways changed. So such a ball is named and handed on.
+walled, and every lane of the bus moved by the plan those ways changed. So such a ball is named, and no plan is made
+again for it. But the grade is right about it: past its view's edge the way comes to nothing. Once the others have
+their remedy the lay asks for it once more, by its whole way to its net: left walled it cost a whole lay of the group
+at a finer fab's sizes.
 
 On a synthetic two-layer board -- U1's ball 1 (net NA) and ball 2 (net NB), each in a corridor a fixed net's copper
 (W0) walls on both layers, each ball's net's other pad 15 mm along its corridor on a part of its own:
@@ -24,8 +27,8 @@ On a synthetic two-layer board -- U1's ball 1 (net NA) and ball 2 (net NB), each
 1. (the fixture) both balls walled in (the grade's question); ball 1's way names L0, ball 2's way names no lane;
    lanes_to_move: none for no way, and only lanes a remedy can lay again.
 2. kept_ways.find, the plan's lanes L0 and L1 on the bench: ball 1's way kept, naming L0; ball 2 none, said so.
-3. lift_walls: L0 routed again in its band (a stand-in route_lane), ball 1 reached, the remedy kept; L1 never
-   routed again, ball 2 named and left as laid, and L1 stands as laid.
+3. lift_walls: L0 routed again in its band (a stand-in route_lane), ball 1 reached, the remedy kept; ball 2 named, L1
+   not asked beside it; then ball 2 asked again past its view's edge, L1 routed again, ball 2 reached.
 4. the router step's ways_for (a closure of the step, read in its source): a way that asks no route to move is not
    kept for the round, and the round's log names the ball.
 """
@@ -176,7 +179,7 @@ try:
     why = dict(none).get('U1.2') or ''
     check('2. kept_ways: ball 2 said walled with a way that asks no lane to move', 'asks no lane' in why, none)
 
-    # 3. lift_walls: L0 routed again (in its band, its end off the gap), L1 asked nothing
+    # 3. lift_walls: L0 routed again (in its band, its end off the gap), L1 asked last
     calls = []
 
     class Lanes:
@@ -191,7 +194,7 @@ try:
         def virtual_vias_of(self, later):
             return []
 
-        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0):
+        def route_lane(self, nm, virt, virt_vias=None, free=False, slack=0.0, layers=None):
             calls.append((nm, free, slack))
             if nm == 'L0':
                 segs = [Segment(start_x=L0_X, start_y=10.0, end_x=L0_X, end_y=12.0, width=0.2, layer=L, net_id=1)
@@ -214,13 +217,11 @@ try:
           any(nm == 'L0' for nm, _f, _s in calls), calls)
     check('3. ...ball 1 reached, the remedy kept', not walled(ctx.pcb, 'U1.1')
           and 'U1.1 WALLED IN by L0: lifted and routed again' in said, said[-500:])
-    check('3. L1 never routed again (no remedy for a way that asks no lane)',
-          not any(nm == 'L1' for nm, _f, _s in calls), calls)
-    check('3. ...ball 2 named and left as laid, said so',
-          'U1.2 WALLED IN by L1: its way out between the lanes asks none of them to move' in said, said[-500:])
-    check('3. ...L1 stands as laid', [id(s) for s in laid['L1'][1]] == [id(s) for s in lane1]
-          and sorted(id(s) for s in ctx.pcb.segments if s.net_id == 5) == sorted(id(s) for s in lane1))
-    check('3. ...ball 2 still walled in, handed on', walled(ctx.pcb, 'U1.2'))
+    check('3. L1 routed again after every other, once', [nm for nm, _f, _s in calls].count('L1') == 1 and calls[-1][0] == 'L1', calls)
+    first, again = said.find('U1.2 WALLED IN by L1: its way out between the lanes asks none of them to move'), said.find('U1.2 WALLED IN past its view\'s edge')
+    check('3. ...ball 2 named and left as laid beside the others, then asked past its view\'s edge', 0 <= first < again, said[-700:])
+    check('3. ...reached, its remedy kept', not walled(ctx.pcb, 'U1.2') and 'U1.2 WALLED IN by L1: lifted and routed again' in said[again:]
+          and not {id(s) for s in laid['L1'][1]} & {id(s) for s in lane1}, said[-700:])
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -94,10 +94,10 @@ with tempfile.TemporaryDirectory() as td:
                           grid_step=STEP)
     wins = {}
 
-    def spy(*a):
-        # (the window the search is given: its last argument, (i0, j0, i1, j1) on the plan's grid)
-        got = real(*a)
-        wins.setdefault(a[9], []).append((a[-1], got is not None))
+    def spy(*a, **k):
+        # (the window the search is given, (i0, j0, i1, j1) on the plan's grid)
+        got = real(*a, **k)
+        wins.setdefault(a[9], []).append((a[18], got is not None))
         return got
     grid_router.plan_search = spy
     try:

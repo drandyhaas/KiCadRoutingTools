@@ -1,0 +1,1050 @@
+"""The nets of a memory bus, and of every length rule of the board, brought together on the finished board: in time, or in length.
+
+    python3 py_router/match_lengths.py IN.kicad_pcb OUT.kicad_pcb [--given BOARD] [--tolerance PS]
+
+The bits of a byte and the strobe they are read by have to arrive together, so a designer draws the short ones in meanders. No step
+that lays a track knows how long the others of its group will be; here every net is laid and none needs the room any more. A net that
+is too short is made longer where it runs straight and the ground beside it is free (meander_room); none is made shorter, no via comes
+or goes, no other net's track moves.
+
+WHICH NETS, AND BY WHAT. The groups that a length or skew rule of the board's own (.kicad_dru) holds together, by their length, as KiCad
+grades them (check_drc.length_groups). And, with rules or without, the groups of the board's DDR memories, told by the nets' names
+(length_matching.classify_ddr_nets), between the controller and each memory, by the time a signal takes (signal_time): each net of a byte
+to within --tolerance ps of its strobe, each address and command to within it of the clock, and to within half of it where there is
+ground. A net that a rule holds as well stays inside that rule. A synchronous DRAM without strobes, and a HyperRAM, whose strobe is all it
+has of a DDR's, are slow enough to do without.
+
+HOW LONG. As a length rule says; under a skew rule each net against the longest of its group, as KiCad has it. In a DDR's group the strobe,
+or the clock, is LED: if some of its nets take longer it is made longer first, before any other net takes the ground beside it, as far as
+its nets can follow it; then they are drawn out to it. A lead so long that hardly a net can follow it is a fault of the routing and is
+named as one: its nets are then drawn out to one another, as near to it as they can come. None is drawn out to one that takes more than
+FAR_OUT times as long as is usual in its group.
+
+HOW. The outer layers first, where nothing but the bus's own ground is beside a track; in as few bumps as give the length, SHORT_REACH far,
+FAR_REACH where that is not enough. The arms of a meander stand three tracks' widths apart where there is ground for it, as close as the
+clearance where another net needs it: close arms take from each other's delay, which is counted (signal_time). A pair's two tracks are
+drawn from ONE meander, their gap as it was, and what one of them lacks of the other by bumps of its own. Every new track is asked of all
+that the route step holds a track to (pcb_modification.track_clears_fn), parts no other net's pour from a pad (pour_guard) and lies in no
+band that the board keeps apart (keep_away). Where a KiCad is there its own fill has the last word: what it finds unconnected afterwards
+and not before gives back the meanders on the layers of that net's pours.
+
+What stays as it is: the tracks of the board the run was GIVEN, held ones and arcs; without --given every locked one. The nets
+matched, and those that got a part of what they lack, are recorded as such (protected_nets), so that no later step rips them or
+takes their meanders out.
+"""
+import collections
+import contextlib
+import io
+import json
+import math
+import os
+import sys
+
+import numpy as np
+
+import meander_room
+from progress_stages import a_run, line_callback, ticking
+
+KRT_TOOL = {'scope': ['routing'], 'kind': 'actor'}
+
+#: (ps) How far from its strobe a net of a DDR's byte may arrive, and an address from its clock: what AMD's Zynq-7000 PCB Design Guide UG933
+#: (v1.12, 27 September 2016), table 5-9, asks for of a DDR3 at its top speed. Half of it is what a net is brought to where there is ground
+TOLERANCE = 10.0
+#: How far inside its limit a net is brought, where the limits leave that much, and what is not worth a bump
+SURE, WORTH = {'mm': 0.3, 'ps': 1.0}, {'mm': 0.02, 'ps': 0.3}
+#: (mm) how far inside the longest that a rule lets a net be it stops: KiCad rounds the ends of every piece, and its length, to a whole nanometre
+HAIR = 0.001
+#: (mm) How far a bump reaches from its track: as designers draw them, and where that is not enough
+SHORT_REACH, FAR_REACH = 1.0, 2.0
+#: How far two arms of a net's meander stand apart, in widths of its track, never less than the clearance: the first that gives what it lacks
+WIDE = 3, 2, 1
+#: (mm) Two tracks of a pair farther apart than this, middle to middle, are two tracks, and what they have to run beside each other
+BESIDE, TOGETHER = 0.6, 0.5
+#: How often at most a group is drawn out anew after a net stayed short, and how many times the usual time in it one may take that others are drawn out to
+TURNS, FAR_OUT = 6, 3.0
+#: How many of the things that stand in a net's way are named
+NAMED = 8
+#: How many nets a group has at least
+LEAST = 4
+#: What a DDR's interface has that no other memory's has as well: a strobe, and a command of a DRAM's own; and the nets that the others are read by
+STROBE, COMMANDS, LEADS = 'DQS', {'BA', 'BG', 'CA', 'CKE', 'ODT', 'ACT', 'RAS/CAS'}, ('strobe', 'clock')
+#: (ps) How far apart AMD's UG933, tables A-1 to A-4, lets a net and its strobe be, and an address and its clock, where a controller runs at its own
+#: top speed {Mb/s: {Mb/s that the memory is rated for: ps}}: the lower of DDR3 and DDR3L
+ALLOWED = {
+    'strobe': {1333: {1333: 10, 1600: 15, 1866: 56, 2133: 69}, 1066: {1066: 10, 1333: 45, 1600: 50, 1866: 91, 2133: 104},
+               800: {800: 10, 1066: 72, 1333: 107, 1600: 113, 1866: 150, 2133: 150}},
+    'clock': {1333: {1333: 10, 1600: 30, 1866: 50, 2133: 60}, 1066: {1066: 10, 1333: 83, 1600: 103, 1866: 123, 2133: 133},
+              800: {800: 10, 1066: 85, 1333: 150}}}
+
+
+class Group:
+    """Nets that belong together. KIND 'length': every one from LOW to HIGH mm long; 'skew': every one between LOW and HIGH mm shorter than the
+    longest; both as a rule of the board says (DECLARED) and by all of a net's copper, as KiCad measures it. 'time': every one of them arrives within
+    HIGH ps of the LEADS, the strobe or the clock it is read BY, ENDS {net: (pad, pad)} what it is timed between; MATES {net: its partner in a pair}"""
+
+    def __init__(self, name, kind, nets, low, high, declared=True, ends=None, by='', leads=(), mates=None):
+        self.name, self.kind, self.nets, self.low, self.high = name, kind, list(nets), low, high
+        self.declared, self.ends, self.by, self.leads, self.mates = declared, ends or {}, by, list(leads), mates or {}
+        self.unit = 'ps' if kind == 'time' else 'mm'
+        self.lengths, self.start, self.ways = {}, {}, {}
+
+    def read(self, pcb, times=None):
+        """its nets measured on the board as it stands, in its unit (`start`: the first time); None for one that no track joins"""
+        if self.unit == 'mm':
+            from net_queries import net_match_length
+            self.lengths = {n: net_match_length(pcb, n) for n in self.nets}
+        else:
+            from signal_time import SignalTime
+            times = times or SignalTime(pcb)
+            self.ways = {n: times.way(n, *self.ends[n]) for n in self.nets}
+            self.lengths = {n: way and times.of(way, self.ways.get(self.mates.get(n))) for n, way in self.ways.items()}
+        self.start = self.start or dict(self.lengths)
+
+    def lead(self, lengths=None):
+        """when its strobe or clock arrives, in the middle of its two tracks; without one, when the middle one of its nets does"""
+        lengths = lengths or self.lengths
+        its = [lengths[n] for n in self.leads if lengths.get(n) is not None]
+        if its:
+            return sum(its) / len(its)
+        its = sorted(l for l in lengths.values() if l is not None)
+        return its[len(its) // 2] if its else None
+
+    def window(self, lengths=None):
+        """(from, to) what a net of it may be, either None where nothing is asked; None where nobody can say: a skew group with a net that no track
+        joins yet has no longest one"""
+        if self.kind == 'length':
+            return self.low, self.high
+        lengths = lengths or self.lengths
+        if self.kind == 'time':
+            lead = self.lead(lengths)
+            return None if lead is None else (lead - self.high, lead + self.high)
+        its = list(lengths.values())
+        if not its or None in its:
+            return None
+        return None if self.high is None else max(its) - self.high, max(its) - (self.low or 0.0)
+
+    def apart(self, lengths=None):
+        """{net: what it is too short (below 0) or too long}, with its nets as they are, or as LENGTHS says"""
+        lengths = lengths or self.lengths
+        low, high = self.window(lengths) or (None, None)
+        out = {n: l - low if low is not None and l < low - 1e-6 else l - high if high is not None and l > high + 1e-6 else 0.0
+               for n, l in lengths.items() if l is not None}
+        return {n: d for n, d in out.items() if d}
+
+    def worst(self, lengths=None):
+        """how far from its lead the net is that is farthest from it, or by how much the one farthest out of a rule's limits is out of them"""
+        lengths = lengths or self.lengths
+        its = [abs(l - self.lead(lengths)) for l in lengths.values() if l is not None] if self.unit == 'ps' else [abs(d) for d in self.apart(lengths).values()]
+        return max(its, default=0.0)
+
+
+def groups_on(pcb, board, tolerance=TOLERANCE):
+    """[[Group]]: what is to be matched on the board PCB, read from the file BOARD, one list after the other: the groups of its rules and of the memory
+    nearest to each controller, then of those further on; [] where there is nothing"""
+    from check_drc import length_groups
+    ids = {n.name: i for i, n in pcb.nets.items() if n.name}
+    # (a rule in picoseconds, over a tuning profile, is named by the grade: KiCad times such a net by that profile alone)
+    rules = [Group(g['rule'], g['kind'], [ids[n] for n in (*g['lengths'], *g['unmeasured'])], g['min'], g['max'])
+             for g in length_groups(pcb, board) if g['unit'] == 'mm']
+    waves = dram_groups(pcb, board, tolerance)
+    return [rules + (waves[0] if waves else []), *waves[1:]] if rules or waves else []
+
+
+def dram_groups(pcb, board, tolerance=TOLERANCE):
+    """[[Group]] of the board's DDR memories by the names of their nets: first the groups between each controller and the memory that their
+    lines come to first, then those with the memories further on: by the ways there on the copper, and by how far off they stand where no
+    line is laid to all of them"""
+    from length_matching import _ddr_read_name, classify_ddr_nets
+    from net_queries import find_differential_pairs
+    from signal_time import SignalTime
+    ids = {n.name: i for i, n in pcb.nets.items() if i and n.name}
+    names = classify_ddr_nets(sorted(ids))
+    kinds = {p: set(k) for p, k in names['interfaces'].items()}
+    waves, times = [], SignalTime(pcb)
+    for key, nets in names['groups'].items():
+        has = kinds.get(_ddr_read_name(nets[0])['prefix'], set())
+        if STROBE not in has or not has & COMMANDS:
+            continue
+        on = {}                 # {part: {net: its pads there}}
+        for n in nets:
+            for p in pcb.pads_by_net.get(ids[n], ()):
+                on.setdefault(p.component_ref, {}).setdefault(ids[n], []).append(p)
+        # (the parts most of the group's nets go to: of them the one with the most pads is the controller, and no resistor is among them)
+        parts = sorted((r for r, its in on.items() if len(its) >= max(LEAST, len(nets) / 2)), key=lambda r: (-len(pcb.footprints[r].pads), r))
+        if len(parts) < 2:
+            continue
+        chip = pcb.footprints[parts[0]]
+        ends = {r: {n: (on[parts[0]][n][0], on[r][n][0]) for n in on[r] if len(on[r][n]) == 1 == len(on[parts[0]].get(n, ()))} for r in parts[1:]}
+        far = {r: math.dist((chip.x, chip.y), (pcb.footprints[r].x, pcb.footprints[r].y)) for r in ends}
+        if len(ends) > 1:
+            # (a line may pass by the memory that stands nearer and come back to it from the other one: with the whole way matched first, no
+            # track of the way to the other is left that may still be drawn out)
+            ways = [{r: times.way(n, *ends[r][n]) for r in ends} for n in sorted(set.intersection(*map(set, ends.values())))]
+            ways = [way for way in ways if None not in way.values()]
+            far = {r: math.fsum(way[r].mm for way in ways) for r in ends} if ways else far
+        leads = [n for n in nets if (_ddr_read_name(n) or {}).get('role') in LEADS]
+        by = LEADS['command' in key]
+        mates = {a: b for q in find_differential_pairs(pcb, leads).values() for a, b in ((q.p_net_id, q.n_net_id), (q.n_net_id, q.p_net_id))} if leads else {}
+        for k, r in enumerate(sorted(ends, key=lambda r: (far[r], r))):
+            its = list(ends[r])
+            if len(its) >= LEAST:
+                while len(waves) <= k:
+                    waves.append([])
+                waves[k].append(Group(f'{key}, {parts[0]} to {r}', 'time', its, None, tolerance, False, ends[r],
+                                      by, [ids[n] for n in leads if ids[n] in its], {a: b for a, b in mates.items() if a in its and b in its}))
+    return waves
+
+
+class _Piece:
+    """A straight piece of a net's track from A to B, or of a pair's two from the line half way between them: the TRACKS it is made of
+    [(net, [track], (its own ends), how far it lies to the left of the line)]"""
+    __slots__ = ('layer', 'a', 'b', 'half', 'step', 'cut', 'gap', 'rim', 'tracks')
+
+    def __init__(self, layer, a, b, tracks, gap):
+        self.layer, self.a, self.b, self.tracks, self.gap = layer, a, b, tracks, gap
+        width, apart = tracks[0][1][0].width, abs(tracks[0][3]) * 2
+        # (from the line to the edge of what is drawn: at a corner the outer track of a pair stands off it a little more)
+        self.half = width / 2 + apart / 2 / math.cos(math.pi / 8)
+        self.step = (apart + width + gap) / 2                       # (half of what two arms stand apart)
+        self.cut = max(self.step / 2, 0.3 * apart)                  # (what a corner is cut by: the inner track has to go round it)
+        self.rim = apart / 2 * math.tan(math.pi / 8)                # (at the ends as well)
+
+    @property
+    def key(self):
+        return self.layer, self.a, self.b
+
+
+class _Goal:
+    """What a net is to come to in its UNIT: WANT, never more than MOST, and never longer than LONGEST mm by KiCad's measure. LOOSE: how far it may be from
+    its partner in a pair before a bump on one of the two alone brings them together"""
+    __slots__ = ('unit', 'want', 'most', 'longest', 'loose')
+
+    def __init__(self, unit, want=-math.inf, most=math.inf, longest=math.inf, loose=0.0):
+        self.unit, self.want, self.most, self.longest, self.loose = unit, want, most, longest, loose
+
+
+class _Tuner:
+    """The board PCB, read from the file PATH, under the rules CONFIG, its tracks in FREE {id: track} to be drawn anew. PAIRS {net: its
+    partner}; TIMES: the board's SignalTime"""
+
+    def __init__(self, pcb, path, config, free, pairs, times):
+        from kicad_dru import board_skew_rules
+        from pcb_modification import track_clears_fn
+        from pull_straight import _BesidePartner, _Exchange
+        self.pcb, self.path, self.config, self.free, self.pairs, self.times = pcb, path, config, free, pairs, times
+        self.began = dict(free)     # (those that a meander replaces go out of FREE)
+        # (a rule of the board limits how much of a pair's way its two tracks may go apart)
+        self.coupled = bool(board_skew_rules(path, kinds=('diff_pair_uncoupled',))[0])
+        self.board, self.beside = _Exchange(pcb, config, free, narrow=True), [_BesidePartner(pcb, config) for _ in range(2)]
+        self.clears = track_clears_fn(pcb, config, config.clearance, config.net_clearances, config.board_edge_clearance)[0]
+        self.room = meander_room.Room(pcb, config, FAR_REACH)
+        self.inner = set(pcb.board_info.copper_layers[1:-1])
+        self.mm, self.added = {}, collections.Counter()     # {net: mm as KiCad measured it before}, {net: mm of track it got}
+        self.ways, self.mates, self.ends = {}, {}, {}       # of the nets that are timed: {net: signal_time.Way}, {net: its partner}, {net: (pad, pad)}
+        self.fast = {}              # {net: {id of its tracks on the way to a memory nearer by}}: they stay as they are
+        self.close = set()          # the nets whose meanders stand as close as they may: another needs the ground
+        self.far = set()            # those that stayed short with bumps of SHORT_REACH: theirs reach FAR_REACH from the start
+        self.refused = {}           # {a piece: how far a bump may reach there after one that reached further was refused}
+        self.laid = []              # [([(net, layer, width, those that went, those that came)], how many bumps, [those that may be drawn anew])], in turn
+        self._ps, self._whole, self._runs, self._bumps = {}, {}, {}, {}
+
+    def has(self, net, unit):
+        """how long the net is now, in mm or in ps"""
+        if unit == 'mm':
+            return self.mm.get(net, 0.0) + self.added[net]
+        way, mate = self.ways[net], self.ways.get(self.mates.get(net))
+        if self._ps.get(net, ())[:2] != (way, mate):
+            self._ps[net] = way, mate, self.times.of(way, mate)
+        return self._ps[net][2]
+
+    def _on_the_way(self, net):
+        """{id of a track: mm of it at its start, and at its end, that its net's way leaves out} of a net that is timed: no other track makes it later;
+        None: any of the net's counts"""
+        way = self.ways.get(net)
+        if way is None:
+            return None
+        if self._whole.get(net, (None,))[0] is not way:
+            on = {}
+            for s, x, y, u, v, *_rest in way.pieces:
+                if s is not None and id(s) not in self.fast.get(net, ()):
+                    at = [math.hypot(p - s.start_x, q - s.start_y) for p, q in ((x, y), (u, v))]
+                    was = on.get(id(s), (math.inf, 0.0, s))
+                    on[id(s)] = min(was[0], *at), max(was[1], *at), s
+            self._whole[net] = way, {i: (low, math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) - high) for i, (low, high, s) in on.items()}
+        return self._whole[net][1]
+
+    def singles(self, net, but=(), wide=1):
+        """[_Piece] of the net's own, none of a track in BUT {id}; WIDE: in widths, how far the arms of a meander on them stand apart"""
+        from pull_straight import _way, own_runs
+        out, way, gap = [], self._on_the_way(net), lambda w: max(w * wide, self.config.clearance)
+        if net not in self._runs:
+            self._runs[net] = list(own_runs(self.pcb, net, self.free))
+        for layer, width, ends, tracks in self._runs[net]:
+            for a, b, its in zip(ends, ends[1:], tracks):
+                x, y = _way(a, b)
+                if any(id(s) in but or way is not None and id(s) not in way for s in its) \
+                        or min(abs(x), abs(y), abs(abs(x) - abs(y))) > 1e-9 or math.dist(a, b) <= 2 * width:
+                    continue
+                # (what the way leaves out of a track, past a via or a pad it turns off at, is an end of the piece where no bump begins)
+                tails = [(mm, min(math.dist(p, a), math.dist(p, b))) for s in its for p, mm in zip(
+                    ((s.start_x, s.start_y), (s.end_x, s.end_y)), way[id(s)] if way is not None else (0.0, 0.0)) if mm > 1e-3]
+                if all(off < 1e-6 for _mm, off in tails):
+                    out.append(_Piece(layer, a, b, [(net, its, (a, b), 0.0)], gap(width)))
+                    out[-1].rim = max([out[-1].rim, *(mm for mm, _off in tails)])
+        return out
+
+    def together(self, net, mate, wide=1):
+        """[_Piece] of the pair's: where a straight piece of either runs beside one of the other"""
+        out = []
+        for one in self.singles(net, wide=wide):
+            (ax, ay), length = one.a, math.dist(one.a, one.b)
+            ux, uy = (one.b[0] - ax) / length, (one.b[1] - ay) / length
+            for two in self.singles(mate, wide=wide):
+                its = [((x - ax) * ux + (y - ay) * uy, (y - ay) * ux - (x - ax) * uy) for x, y in (two.a, two.b)]
+                (s, h), (t, k) = sorted(its)
+                s, t = max(s, 0.0), min(t, length)
+                if two.layer != one.layer or abs(h - k) > 1e-3 or not 1e-3 < abs(h) <= BESIDE or t - s < TOGETHER \
+                        or one.tracks[0][1][0].width != two.tracks[0][1][0].width:
+                    continue
+                at = lambda s, h=h: (ax + ux * s - uy * h / 2, ay + uy * s + ux * h / 2)                    # noqa: E731
+                out.append(_Piece(one.layer, at(s), at(t), [(net, *one.tracks[0][1:3], -h / 2), (mate, *two.tracks[0][1:3], h / 2)], one.gap))
+                out[-1].rim = max(out[-1].rim, one.rim, two.rim)
+        return out
+
+    @staticmethod
+    def asked(piece, reach):
+        """what the room is asked by of a piece"""
+        return (piece.layer, piece.a, piece.b, tuple(net for net, *_rest in piece.tracks), piece.half, reach, piece.gap,
+                {id(s) for _n, its, *_r in piece.tracks for s in its})
+
+    def on(self, piece, reach, without=()):
+        """(places, room to the left, to the right) of a piece, the tracks of the nets WITHOUT thought away"""
+        return self.room.beside(*self.asked(piece, reach), piece.rim, without)
+
+    def rate(self, piece, its, unit):
+        """what a mm of the bumps ITS on a piece makes a net longer by, in its UNIT: ps, less what the arms take from one another"""
+        if unit == 'mm':
+            return 1.0
+        net, tracks, _ends, off = piece.tracks[0]
+        arms = 2 * len(its) - sum(meander_room.follows(a, b, piece.step) for a, b in zip(its, its[1:]))
+        return self.times.rate(piece.layer, tracks[0].width, 2 * piece.step, 2 * sum(r for _x, _q, r in its) / max(arms, 1), arms, 2 * abs(off), net)
+
+    def _past(self, net, to):
+        """(the way of a net to the last of TO [{net: its two pads}], None where it is not timed there; {id of its tracks on the way to one before}; mm of
+        its tracks past those)"""
+        *nearer, way = [self.times.way(net, *ends[net]) for ends in to if net in ends] or [None]
+        fast = {i for w in nearer if w for i in w.tracks}
+        its = [p[:5] for p in way.pieces if p[0] is not None] if way else [(s, s.start_x, s.start_y, s.end_x, s.end_y) for s in self.pcb.segments if s.net_id == net]
+        return way, fast, math.fsum(math.hypot(u - x, v - y) for s, x, y, u, v in its if id(s) not in fast)
+
+    def short_of(self, net, was, lanes, to=()):
+        """what stands in the way of a net that stayed too short, as its tracks WAS were laid and the others stand now: {'given_mm': how much longer it
+        has become; 'straight_mm': where a meander could stand; 'gives_mm': what the longest there would give in all, those it has among them,
+        'as_it_stands', 'without_lanes', were the tracks of the other nets to be matched, LANES, away, and 'without_tracks', were all others';
+        'in_the_way': [{'net', 'what', 'mm2'}], the most ground taken first}. TO [{net: its two pads}]: of one that is timed, to the memories nearer
+        by and last to the one it is too short to: only what comes after those counts"""
+        nets, mm = {net, self.pairs.get(net, net)}, self._past(net, to)[2]
+        now, its, keep = self.pcb.segments, [s for s in was if s.net_id in nets], (self.ways, self.fast, self.free)
+        self.pcb.segments, self.free, self._runs = [s for s in now if s.net_id not in nets] + its, self.began, {}
+        self.room.moved([*its, *(s for s in now if s.net_id in nets)])
+        past = {n: self._past(n, to) for n in nets}
+        self.ways, self.fast = {n: way for n, (way, *_rest) in past.items()}, {n: fast for n, (_way, fast, _mm) in past.items()}
+        # (a pair's: the stretch its two tracks share, and what the one runs apart)
+        pieces = self.together(net, self.pairs[net]) if net in self.pairs else []
+        pieces += self.singles(net, {id(s) for p in pieces for _n, tracks, *_rest in p.tracks for s in tracks})
+        given, taken, every = round(mm - past[net][2], 3) + 0.0, {}, frozenset(s.net_id for s in now)
+        # (what it has got its ground gives, also where that stands on what another meander left over)
+        gives = lambda without: round(max(given, sum(meander_room.bumps(*self.on(p, FAR_REACH, without), p.step, p.cut)[0] for p in pieces)), 2)     # noqa: E731
+        for p in pieces:
+            for who, mm2 in self.room.in_the_way(*self.asked(p, SHORT_REACH)).items():
+                taken[who] = taken.get(who, 0.0) + mm2
+        name = lambda i: self.pcb.nets[i].name if i in self.pcb.nets else ''                                 # noqa: E731
+        out = {'given_mm': given, 'straight_mm': round(sum(math.dist(p.a, p.b) for p in pieces), 2),
+               'gives_mm': {'as_it_stands': gives(()), 'without_lanes': gives(frozenset(lanes - nets)), 'without_tracks': gives(every - nets)},
+               'in_the_way': [{'net': name(i), 'what': 'lane' if what == 'track' and i in lanes else what, 'mm2': round(mm2, 2)}
+                              for (what, i), mm2 in sorted(taken.items(), key=lambda t: (-t[1], t[0]))[:NAMED]]}
+        self.pcb.segments, (self.ways, self.fast, self.free), self._runs = now, keep, {}
+        self.room.moved([*its, *(s for s in now if s.net_id in nets)])
+        return out
+
+    def neighbours(self, net, lanes):
+        """the nets of LANES whose tracks take ground from a meander of NET"""
+        mate = self.pairs.get(net)
+        return {i for p in self.singles(net) for what, i in self.room.in_the_way(*self.asked(p, FAR_REACH)) if what == 'track' and i in lanes and i != mate}
+
+    def gives(self, pieces, reach, unit):
+        """what the longest meanders on the PIECES give, each by itself"""
+        return sum(mm * self.rate(p, bumps, unit) for p in pieces for mm, bumps in [self.bumps(p, reach)] if bumps)
+
+    def bumps(self, p, reach):
+        """(mm, [bump]) of the longest meander on a piece, each worked out once for the ground as it is"""
+        if not meander_room.fits(math.dist(p.a, p.b), p.step, p.cut):
+            return 0.0, []
+        t, left, right = self.on(p, reach)
+        key = p.step, p.cut, t[-1], left.tobytes(), right.tobytes()
+        if key not in self._bumps:
+            self._bumps[key] = meander_room.bumps(t, left, right, p.step, p.cut)
+        return self._bumps[key]
+
+    def most(self, net, reach, unit, mate=None):
+        """what NET could be longer by, in its UNIT, each of its pieces by itself; of a pair, as `_draw` draws it out: with its partner MATE, where both
+        run apart as much as either, and what it lacks of the partner now"""
+        gives = lambda pieces: self.gives(pieces, reach, unit)                                               # noqa: E731
+        if mate is None:
+            return gives(self.singles(net))
+        both = self.together(net, mate)
+        beside = {id(s) for p in both for _n, its, *_rest in p.tracks for s in its}
+        less = max(0.0, self.has(mate, unit) - self.has(net, unit))
+        return gives(both) + min(gives(self.singles(n, beside)) for n in (net, mate)) + (min(less, gives(self.singles(net))) if less else 0.0)
+
+    def give(self, pieces, need, reach, unit, spare=math.inf):
+        """what the net, or the pair, got longer by, in its UNIT, NEED at most and SPARE mm: meanders on the pieces that PIECES() names, one after
+        another -- those on the outer layers first; of these the one that gives it in the fewest bumps, else the one that gives most"""
+        done = mm_in_all = 0.0
+        while need - done > WORTH[unit] and spare - mm_in_all > WORTH['mm']:
+            best = None
+            for p in pieces():
+                far = min(reach, self.refused.get(p.key, reach))
+                t, left, right = self.on(p, reach)
+                every = its = meander_room.bumps(t, np.minimum(left, far), np.minimum(right, far), p.step, p.cut)[1]
+                for _again in range(1 if unit == 'mm' else 3):
+                    # (how much a mm of it is worth hangs on how many arms there are and how long they are)
+                    mm, its = meander_room.just(every, min((need - done) / self.rate(p, its, unit), spare - mm_in_all), p.step, p.cut) if its else (0.0, [])
+                if its:
+                    gain = mm * self.rate(p, its, unit)
+                    enough = gain >= need - done - (1e-6 if unit == 'mm' else WORTH[unit])
+                    rank = p.layer in self.inner, not enough, len(its) if enough else -gain, p.key
+                    best = min(best, (rank, gain, mm, its, p)) if best else (rank, gain, mm, its, p)
+            if not best:
+                break
+            _rank, gain, mm, its, p = best
+            if unit == 'ps':
+                gain, mm, its = self.exact(p, its, mm, gain, need - done, spare - mm_in_all)
+            # (the smallest bump there is may be more than a rule still lets it have)
+            if mm <= spare - mm_in_all + 1e-6 and self.lay(p, its):
+                done, mm_in_all = done + gain, mm_in_all + mm
+            else:
+                self.refused[p.key] = max(r for _x, _q, r in its) / 2
+        return done
+
+    def exact(self, piece, its, mm, gain, need, spare):
+        """(ps, mm, bumps): of the bumps ITS on a piece, MM long and good for some GAIN ps, as much as gives NEED, by the time that their net would take
+        with them, nothing laid yet"""
+        nets = [net for net, *_rest in piece.tracks]
+        now = sum(self.has(n, 'ps') for n in nets) / len(nets)
+
+        def gives(its):
+            ways = {net: self.times.redrawn(self.ways[net], was, new) for net, _layer, _width, was, new in self.drawn(piece, its)}
+            if None in ways.values():
+                return None
+            mates = {**self.ways, **ways}
+            return sum(self.times.of(way, mates.get(self.mates.get(net))) for net, way in ways.items()) / len(nets) - now
+        every = its
+        for _again in range(4):
+            ps = gives(its)
+            if ps is None or ps <= WORTH['ps'] or abs(ps - need) < WORTH['ps'] or ps < need and its is every:
+                return gain if ps is None else ps, mm, its
+            mm, its = meander_room.just(every, min(mm * need / ps, spare), piece.step, piece.cut)
+        return gives(its), mm, its
+
+    def bring(self, nets, goals, pieces, need, reach):
+        """what the NETS, one or a pair, got longer by, NEED at most, in the unit of their GOALS: meanders on the pieces that PIECES(how wide) names, their
+        arms the widest apart that give it (`close`: the closest), else those that give most. A net that is timed is timed anew after each, and drawn
+        again where it came out later than it may be"""
+        unit = goals[nets[0]].unit
+        worth, best, mark = WORTH[unit], (0.0, []), self.mark()
+        spare = lambda: min(goals[n].longest - self.has(n, 'mm') for n in nets)                              # noqa: E731
+        # (of a pair the middle of its two tracks: a meander makes the one that turns outside a little later than the other)
+        now = lambda: sum(self.has(n, unit) for n in nets) / len(nets)                                       # noqa: E731
+        was, most = now(), sum(goals[n].most for n in nets) / len(nets)
+        close = bool(self.close & set(nets))
+        # (one that is to leave its neighbours ground takes more of it only for a good deal more)
+        more = lambda: best[0] * (1.25 if close else 1.0) + worth                                            # noqa: E731
+        # (the first that can give it as things stand; where none can, the one that can give most, and another only if that got less than it could)
+        can = {}
+        for wide in WIDE[::-1] if close else WIDE:
+            can[wide] = self.gives(pieces(wide), reach, unit)
+            if can[wide] >= need:
+                break
+        for wide in sorted(can, key=lambda wide: -min(can[wide], need)):
+            if can[wide] < more():
+                continue
+            ask, got = need, 0.0
+            for tries in range(1 if unit == 'mm' else 5):
+                before, laid = got, self.give(lambda: pieces(wide), ask, reach, unit, spare())
+                got = laid if unit == 'mm' else now() - was
+                if laid and unit != 'mm' and was + got > most + 1e-6:
+                    self.back_to(mark)
+                    ask, got = need * (need / got if not before else 1.0) * 0.95 ** tries, 0.0
+                elif got > need - worth or got - before < worth:
+                    break
+                else:
+                    ask = need - got
+            if got > need - 2 * worth:
+                return got
+            gone = self.back_to(mark)
+            if got > more():
+                best = got, gone
+        self.again(best[1])
+        return best[0]
+
+    @staticmethod
+    def drawn(piece, its):
+        """[(net, layer, width, its tracks on the piece, those with the bumps ITS for them)]"""
+        from kicad_parser import Segment
+        line, out = meander_room.line_of(piece.a, piece.b, its, piece.step, piece.cut), []
+        for net, was, (a, b), off in piece.tracks:
+            way = meander_room.beside_line(line, off) if off else line
+            # (a partner drawn the other way round; its own ends lie on past the stretch the two have in common)
+            if (way[-1][0] - way[0][0]) * (b[0] - a[0]) + (way[-1][1] - way[0][1]) * (b[1] - a[1]) < 0:
+                way = way[::-1]
+            way = [a, *(way[1:-1] if len(piece.tracks) == 1 else way), b]
+            way = [p for k, p in enumerate(way) if not k or math.dist(p, way[k - 1]) > 1e-6]
+            new = []
+            for p, q in zip(way, way[1:]):
+                new.append(Segment(*p, *q, was[0].width, piece.layer, net))
+                new[-1].locked = was[0].locked
+            out.append((net, piece.layer, was[0].width, was, new))
+        return out
+
+    def lay(self, piece, its):
+        """whether the bumps ITS are on the piece now: all that goes for its tracks is asked of the router's rules, and of the pours"""
+        out, nets = self.drawn(piece, its), [net for net, *_rest in piece.tracks]
+        aside = lambda s, a, b: max(abs((b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])) for x, y in (                    # noqa: E731
+            (s.start_x, s.start_y), (s.end_x, s.end_y))) / math.dist(a, b) > 1e-6
+        for k, ((net, layer, width, was, new), (_n, _w, ends, _off)) in enumerate(zip(out, piece.tracks)):
+            clears = (lambda p, q: self.clears(*p, *q, layer, net, width)) if len(nets) == 1 else self.beside[k].of(
+                net, nets[1 - k], layer, width, was, out[1 - k][3])
+            if not all(clears((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in new if aside(s, *ends)):
+                return False
+        if self.coupled and nets[0] in self.pairs and self.goes_apart(out) or not self.board.lay(nets, (), out):
+            return False
+        self.now(out)
+        for (net, _l, _w, _was, new), (_n, _i, ends, _off) in zip(out, piece.tracks):
+            self._runs.pop(net, None)
+            for s in new:
+                if aside(s, *ends):
+                    del self.free[id(s)]                # (no bump on a bump)
+        self.laid.append((out, len(its), [s for *_q, new in out for s in new if id(s) in self.free]))
+        return True
+
+    def now(self, its):
+        """tracks came for others: ITS [(net, layer, width, those that went, those that came)]"""
+        mm = lambda its: math.fsum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in its)        # noqa: E731
+        for net, _layer, _width, was, new in its:
+            self._runs.pop(net, None)
+            self.added[net] += mm(new) - mm(was)
+            if net in self.ways:
+                self.ways[net] = self.times.redrawn(self.ways[net], was, new) or self.times.way(net, *self.ends[net])
+            self.room.moved([*was, *new])
+
+    def mark(self):
+        """the board as it stands, for `back_to`"""
+        pours = self.board.pours
+        return (len(self.laid), dict(self.refused), dict(self.ways), self.added.copy(),
+                {k: list(v) for k, v in pours._fill().items()} if pours.zones else {})
+
+    def back_to(self, mark):
+        """the board as it was at the MARK; the meanders that go, for `again`"""
+        k, refused, ways, added, pieces = mark
+        gone, self.laid, self.refused = self.laid[k:], self.laid[:k], dict(refused)
+        for its, _bumps, _free in reversed(gone):
+            self._swap([(net, layer, width, new, was) for net, layer, width, was, new in reversed(its)], [s for *_q, was, _new in its for s in was])
+        self.ways, self.added = dict(ways), added.copy()
+        self.board.pours._pieces, self.board.pours._copper = {k: list(v) for k, v in pieces.items()}, {}
+        return gone
+
+    def again(self, gone):
+        """the meanders that went (`back_to`) laid as they were"""
+        for its, bumps, free in gone:
+            self._swap(its, free)
+            self.laid.append((its, bumps, free))
+
+    def unclear(self, given):
+        """those of the meanders GIVEN back (`again`) that are too near to another net's track as the board stands, as far as they still lie there: one that was drawn out when they were drawn
+        may lie straight again"""
+        out, there = [], {id(s) for s in self.pcb.segments}
+        for entry in given:
+            for k, (net, layer, width, was, new) in enumerate(entry[0]):
+                other = entry[0][1 - k] if len(entry[0]) == 2 and self.pairs.get(net) == entry[0][1 - k][0] else None
+                clears = self.beside[k].of(net, other[0], layer, width, was, other[4]) if other else lambda p, q: self.clears(*p, *q, layer, net, width)          # noqa: B023
+                if not all(clears((s.start_x, s.start_y), (s.end_x, s.end_y)) for s in new if id(s) in there):
+                    out.append(entry)
+                    break
+        return out
+
+    def _swap(self, its, free):
+        """tracks for others and nobody asked, for all of it was so before: ITS [(net, layer, width, those that go, those that come)], FREE those of
+        these that may be drawn anew"""
+        for net, _layer, _width, was, new in its:
+            gone = {id(s) for s in was}
+            self.pcb.segments = [s for s in self.pcb.segments if id(s) not in gone] + new
+            self.pcb._foreign_seg_arr_cache = None
+            self.board.pours.commit(net, was, new)
+            for s in was:
+                self.free.pop(id(s), None)
+        self.free.update((id(s), s) for s in free)
+        self.now(its)
+
+    def each(self, net, mate, goals, need, reach):
+        """what both tracks of a pair got longer by where they run apart anyway, each by itself, the one as much as the other"""
+        beside = {id(s) for p in self.together(net, mate) for _n, its, *_rest in p.tracks for s in its}
+        mark, worth, alike = self.mark(), WORTH[goals[net].unit], max(3 * WORTH[goals[net].unit], goals[net].loose / 2)
+        for _try in range(3):
+            got = [self.bring((n,), goals, lambda wide, n=n: self.singles(n, beside, wide), need, reach) for n in (net, mate)]
+            if abs(got[0] - got[1]) <= alike:
+                return min(got)
+            self.back_to(mark)
+            need = min(got)
+            if need <= worth:
+                break
+        return 0.0
+
+    def goes_apart(self, its):
+        """whether a pair would break a rule on how much of its way its tracks may go apart, and does not now, with the tracks that come in
+        ITS [(net, layer, width, those that go, those that come)]"""
+        from check_drc import _pair_rule_pass
+        now, gone, broken = self.pcb.segments, {id(s) for *_q, was, _new in its for s in was}, []
+        for tracks in (now, [s for s in now if id(s) not in gone] + [s for *_q, new in its for s in new]):
+            self.pcb.segments, rows = tracks, []
+            _pair_rule_pass(self.path, self.pcb, {its[0][0], self.pairs[its[0][0]]}, rows, True)
+            broken.append(sum(r['type'] == 'diff-pair-uncoupled' for r in rows))
+        self.pcb.segments = now
+        return broken[1] > broken[0]
+
+
+def _skew(off, limit):
+    """what it costs that nets arrive OFF [ps] from their lead: the cube of what each is beyond LIMIT, for the farthest one of a group decides how fast
+    its memory can run (one 30 ps beyond it weighs as much as eight that are 15)"""
+    return sum(max(0.0, abs(d) - limit) ** 3 for d in off)
+
+
+def _levels(times, room, leads, limit, fixed=False):
+    """(when the LEADS of a group are to arrive, when the others are): of its arrival TIMES {net: ps}, each of which can be made later by its ROOM {net:
+    ps}. The lead goes where the others can come nearest to it (_skew), then where the fewest stay more than half of LIMIT away, then with the least track.
+    So do the others; but where most of them cannot come within LIMIT of the lead, it is that which has gone astray, and they go where they can all be
+    together, as near to it as that is. FIXED: the lead stays. Without a lead: (None, when they are all to arrive)"""
+    others, own = {n: t for n, t in times.items() if n not in leads}, [times[n] for n in leads if n in times]
+    # (two tracks of a pair that are far apart are brought together first)
+    now = None if not own else sum(own) / len(own) if fixed or max(own) - min(own) <= limit / 2 else max(own)
+    if not others:
+        return now, now
+    aim, usual = limit / 2, FAR_OUT * sorted(others.values())[len(others) // 2]
+    drawn = lambda level: [max(t, min(t + room.get(n, 0.0), level - aim + SURE['ps'])) for n, t in others.items()]              # noqa: E731
+
+    def cost(level):
+        off = [t - level for t in drawn(level)]
+        return round(_skew(off, limit)), sum(abs(d) > aim for d in off), level
+    if now is None:
+        return None, min({t for t in others.values() if t <= usual}, key=cost)
+    most = now if fixed else now + min(room.get(n, 0.0) for n in leads if n in times)
+    lead = min({now} | {min(most, t - aim) for t in others.values() if now < t - aim and now < most and t <= usual}, key=cost)
+    if 2 * sum(abs(t - lead) > limit for t in drawn(lead)) <= len(others):
+        return lead, lead
+    return lead, min({lead} | {t + d + aim - SURE['ps'] for n, t in others.items() for d in (0.0, room.get(n, 0.0)) if t + d < lead}, key=lambda level: (*cost(level)[:1], -level))
+
+
+def _draw(tuner, goals, room, say):
+    """the nets drawn out as far as their GOALS {net: _Goal} ask and the ground beside them gives, the pairs first, which find the fewest places, then the
+    net with the least ROOM {net: what it could get} for what it lacks"""
+    pairs, lacks = tuner.pairs, lambda n: goals[n].want - tuner.has(n, goals[n].unit)
+    worth = lambda n: WORTH[goals[n].unit]                                                                   # noqa: E731
+    its = {n: lacks(n) for n in goals}
+    its = {n: d for n, d in its.items() if d > worth(n)}
+    two = [n for n in sorted(its, key=lambda n: (-its[n], n)) if pairs.get(n) in goals]
+    one = sorted(set(its) - set(two), key=lambda n: (room.get(n, 0.0) / its[n], n))
+    two = [n for k, n in enumerate(two) if pairs[n] not in two[:k]]
+    for every in (SHORT_REACH, FAR_REACH) if its else ():
+        say(f'bumps of {every:g} mm')
+        for n in ticking([*two, *one]):
+            reach = FAR_REACH if n in tuner.far else every
+            if n in two:
+                m = pairs[n]
+                both = min(max(lacks(n), lacks(m)), min(goals[i].most - tuner.has(i, goals[i].unit) for i in (n, m)) - worth(n))
+                if both > worth(n):
+                    got = tuner.bring((n, m), goals, lambda wide: tuner.together(n, m, wide), both, reach)
+                    if both - got > 2 * worth(n):
+                        tuner.each(n, m, goals, both - got, reach)
+                if tuner.has(n, goals[n].unit) > tuner.has(m, goals[m].unit):
+                    n, m = m, n
+                # (what the one lacks of the other: no more, or the two would no longer go together)
+                more = tuner.has(m, goals[m].unit) - tuner.has(n, goals[n].unit)
+                more = min(lacks(n), more) if more > goals[n].loose else 0.0
+            else:
+                more = lacks(n)
+            if more > worth(n):
+                tuner.bring((n,), goals, lambda wide: tuner.singles(n, wide=wide), more, reach)
+
+
+class _Wave:
+    """GROUPS that are brought together at a time, those of the board's rules in mm and those of a DDR in ps, on the TUNER's board. SAY: the
+    progress callback"""
+
+    def __init__(self, tuner, groups, say):
+        self.tuner, self.say, self.lanes = tuner, say, {n for g in groups for n in g.nets}
+        self.rules = [g for g in groups if g.declared]
+        self.ddr = [g for g in groups if not g.declared and sum(l is not None for l in g.lengths.values()) > 1]
+        for g in groups:
+            if g.declared:
+                tuner.mm.update({n: l - tuner.added[n] for n, l in g.lengths.items() if l is not None})
+                continue
+            for n, way in g.ways.items():
+                if way is not None:
+                    # (on the way to a memory further on only the tracks past the nearer one)
+                    tuner.fast[n] = tuner.fast.get(n, set()) | (tuner.ways[n].tracks if n in tuner.ways else set())
+                    tuner.ways[n], tuner.ends[n] = way, g.ends[n]
+            tuner.mates.update(g.mates)
+        self.begin, tuner.close, tuner.far = {n: tuner.has(n, 'ps') for g in self.ddr for n in self.timed(g)}, set(), set()
+
+    def timed(self, g):
+        """the nets of a DDR group that tracks join"""
+        return [n for n in g.nets if g.ways.get(n) is not None]
+
+    def held(self):
+        """{net: (mm it has to be long, mm it may be long)} by the rules, as long as their nets are now: under a skew rule the longest net stays the
+        longest, but the two tracks of a pair, held to each other alone, may be made longer together"""
+        tuner, out = self.tuner, {}
+        for g in self.rules:
+            now = {n: tuner.has(n, 'mm') for n, l in g.lengths.items() if l is not None}
+            low, high = g.window({**g.lengths, **now}) or (None, None)
+            if g.kind == 'skew' and len(now) == 2 and tuner.pairs.get(next(iter(now))) in now:
+                high = None
+            for n in now:
+                a, b = out.get(n, (0.0, math.inf))
+                out[n] = max(a, low or 0.0), min(b, math.inf if high is None else high - HAIR)
+        return out
+
+    def rooms(self, held):
+        """({net: mm that it could get longer by}, {net: ps}), each by itself: of the nets that a rule finds too short, and of all of a DDR's"""
+        tuner, mm, ps = self.tuner, {}, {}
+        for g in ticking([*self.rules, *self.ddr]):
+            its, room = {n: l for n, l in g.lengths.items() if l is not None}, mm if g.declared else ps
+            for n in g.apart() if g.declared else its:
+                mate = tuner.pairs.get(n)
+                mate = mate if mate in its else None
+                room[n] = tuner.most(n, SHORT_REACH, g.unit, mate)
+                if not g.declared:
+                    if its[n] + room[n] < max(its.values()) - g.high:
+                        room[n] = tuner.most(n, FAR_REACH, g.unit, mate)
+                    # (a rule it is held by as well: at most so much longer, and no mm of track takes more than 8 ps)
+                    room[n] = min(room[n], 8.0 * max(0.0, held[n][1] - tuner.has(n, 'mm'))) if n in held else room[n]
+        return mm, ps
+
+    def _goals(self, g, held, room, leads, first=False):
+        """{net: _Goal} for the LEADS of a DDR group, or for its other nets; FIRST: only as far as they are all brought before any goes on"""
+        tuner, aim = self.tuner, g.high / 2
+        # (one that a rule still finds too short will be as long as that asks)
+        times = {n: tuner.has(n, 'ps') + (0.0 if n in g.leads else 6.0 * max(0.0, held.get(n, (0.0,))[0] - tuner.has(n, 'mm'))) for n in self.timed(g)}
+        own = [n for n in g.leads if n in times]
+        lead, level = _levels(times, {n: max(0.0, room.get(n, 0.0) - times[n] + self.begin[n]) for n in times}, own, g.high, fixed=not leads)
+        longest = lambda n: held.get(n, (0.0, math.inf))[1]                                                  # noqa: E731
+        if not leads:
+            self.level[id(g)] = level
+            if first:
+                level = min(level, self.first.get(id(g), level))
+            return {n: _Goal('ps', level - aim + SURE['ps'] if t < level - aim else -math.inf, level + aim, longest(n)) for n, t in times.items() if n not in own}
+        near = max((times[n] for n in own), default=0.0) - min((times[n] for n in own), default=0.0) <= aim
+        middle = sum(times[n] for n in own) / max(1, len(own))
+        # (the two tracks of a pair stay as far from each other as they are where that is little)
+        off = {n: times[n] - middle if near else 0.0 for n in own}
+        return {n: _Goal('ps', lead + off[n], lead + off[n] + aim / 2, longest(n), aim) for n in own}
+
+    def _by_rule(self, held):
+        """{net: _Goal} in mm of the nets that a rule holds, and of their partners"""
+        from net_queries import net_match_length
+        tuner = self.tuner
+        out = {n: _Goal('mm', low + min(SURE['mm'], (high - low) / 2) if tuner.has(n, 'mm') < low - 1e-6 else -math.inf, high, high) for n, (low, high) in held.items()}
+        for m in [tuner.pairs[n] for n in out if out[n].want > 0 and tuner.pairs.get(n, n) not in out]:
+            # (a rule that holds one track of a pair alone: the other goes with it all the same)
+            tuner.mm.setdefault(m, (net_match_length(tuner.pcb, m) or 0.0) - tuner.added[m])
+            out[m] = _Goal('mm')
+        return out
+
+    def undone(self):
+        """what is left to do on the board as it stands: (nets out of a rule's limits; how far those of a DDR are from their lead, and from one another where
+        they are not with it, _skew; how many farther than half their limit; mm of track added)"""
+        tuner, out, skew, near = self.tuner, 0, 0.0, 0
+        for g in self.rules:
+            g.read(tuner.pcb)
+            out += len(g.apart())
+        for g in self.ddr:
+            times = {n: tuner.has(n, 'ps') for n in self.timed(g)}
+            others = [t for n, t in times.items() if n not in g.leads]
+            lead, level = g.lead(times) if any(n in times for n in g.leads) else self.level[id(g)], self.level[id(g)]
+            skew += _skew((t - lead for t in others), g.high) + (_skew((t - level for t in others), g.high) if abs(level - lead) > g.high else 0.0)
+            near += sum(abs(t - lead) > g.high / 2 for t in others)
+        return out, round(skew), near, round(math.fsum(tuner.added[n] for n in sorted(self.lanes)), 1)
+
+    def _learn(self, g, room, seen):
+        """whether the nets of a DDR group should be brought to another level first: the one farthest behind could have come nearer by itself, so the others took
+        its ground. SEEN {group: [a level that all came to, one that not all did]}"""
+        tuner, level = self.tuner, self.level[id(g)]
+        times = {n: tuner.has(n, 'ps') for n in self.timed(g) if n not in g.leads}
+        if not times:
+            return False
+        last = min(times, key=lambda n: (times[n], n))
+        could, was = min(level, self.begin[last] + room.get(last, 0.0)), self.first.get(id(g), level)
+        if times[last] >= level - g.high or could - times[last] < g.high / 2:
+            return False
+        low, high = seen.setdefault(id(g), [times[last], could + g.high / 2])
+        if times[last] >= was - g.high / 2 - 1.0:
+            low = max(low, was)
+        else:
+            high = min(high, was)
+        seen[id(g)] = low, high
+        if high - low < g.high / 2:
+            return False
+        self.first[id(g)] = (low + high) / 2
+        return True
+
+    def run(self):
+        """its nets drawn out, and anew where one stayed short: with the arms of its neighbours closer, and with all brought first to where the last can come"""
+        tuner, best, seen, doubt = self.tuner, None, {}, []
+        self.first, self.level = {}, {}
+        self.say(0, 0, 'Lengths: the room beside the nets...')
+        mark, room = tuner.mark(), self.rooms(self.held())
+        for turn in range(1, TURNS + 1):
+            say = lambda what: self.say(0, 0, f'Lengths matched, {what}' + (f', turn {turn}' if turn > 1 else '') + '...')       # noqa: E731
+            short = set()
+
+            def draw(goals, room, note=True):
+                _draw(tuner, goals, room, say)
+                short.update(n for n, q in goals.items() if note and q.want - tuner.has(n, q.unit) > 3 * WORTH[q.unit])
+            # the leads first, before anything else takes the ground beside them; then the rules; then all others
+            held = self.held()
+            draw({n: q for g in self.ddr for n, q in self._goals(g, held, room[1], True).items()}, room[1])
+            held = self.held()
+            draw(self._by_rule(held), room[0])
+            if self.first:
+                draw({n: q for g in self.ddr for n, q in self._goals(g, held, room[1], False, True).items()}, room[1], False)
+            draw({n: q for g in self.ddr for n, q in self._goals(g, held, room[1], False).items()}, room[1])
+            left = self.undone()
+            # (a turn that wins less than a twentieth is the last)
+            enough = best and left[0] >= best[0][0] and left[1] > 0.95 * best[0][1] and self.first
+            # (nor does one count that leaves a meander too near to what lies beside it by now)
+            if (not best or left < best[0]) and not tuner.unclear(doubt):
+                best = left, tuner.laid[mark[0]:]
+            if not short or enough or turn == TURNS:
+                break
+            again = [self._learn(g, room[1], seen) for g in self.ddr]
+            gone = tuner.back_to(mark)
+            # (these are drawn anew; all others get back what they had)
+            anew = short | {m for n in sorted(short) for m in tuner.neighbours(n, self.lanes)}
+            close = anew - {n for g in self.ddr for n in g.leads}
+            if close <= tuner.close and not any(again):
+                break
+            tuner.close |= close
+            tuner.far |= short
+            anew |= {tuner.pairs[n] for n in anew if n in tuner.pairs}
+            back = [e for e in gone if not any(net in anew for net, *_rest in e[0])]
+            tuner.again(back)
+            doubt = tuner.unclear(back)
+        tuner.back_to(mark)
+        tuner.again(best[1])
+
+
+def good_for(ps, lead):
+    """[(Mb/s, Mb/s)]: at which rates of a DDR3 AMD's guide lets a net be PS from its LEAD, 'strobe' or 'clock', and what its memory has to be rated for
+    there at least (ALLOWED); [] where at none"""
+    return [(rate, min(m for m, most in by.items() if ps <= most)) for rate, by in ALLOWED[lead].items() if ps <= max(by.values())]
+
+
+@a_run
+def match(pcb, board, given=None, tolerance=TOLERANCE, spoilt=None, progress_callback=None):
+    """(the tracks of PCB, read from the file BOARD, that go; those that come for them; what was done), the tracks that the board
+    GIVEN has as well left as they are. SPOILT(those that go, those that come): asked at the end, {layer} whose meanders have to go again"""
+    from kicad_parser import pour_zones
+    from net_queries import find_differential_pairs
+    from pull_straight import rules_of, runs_own
+    from signal_time import SignalTime
+    waves, was = groups_on(pcb, board, tolerance), list(pcb.segments)
+    said = {'groups': [], 'matched': [], 'held': False, 'tuned': 0, 'bumps': 0, 'added_mm': 0.0}       # (`held`: every track of theirs stays as it is)
+    if not any(waves):
+        return [], [], said
+    with contextlib.redirect_stdout(io.StringIO()):         # (it says of the very rules this step is for that nobody routes to them)
+        config = rules_of(pcb, board)
+    poured = {z.net_id for z in pour_zones(pcb.zones)}
+    free = {id(s): s for s in runs_own(pcb, given) if s.net_id not in poured}
+    pairs = {a: b for q in find_differential_pairs(pcb, ['*']).values() for a, b in ((q.p_net_id, q.n_net_id), (q.n_net_id, q.p_net_id))}
+    times, say = SignalTime(pcb), progress_callback or (lambda *_a: None)
+    tuner = _Tuner(pcb, board, config, free, pairs, times)
+    mm = lambda its: sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in its)                 # noqa: E731
+    for g in (g for wave in waves for g in wave):
+        g.read(pcb, times)
+    for k, wave in enumerate(waves):
+        for g in wave if k else ():
+            g.read(pcb, times)
+        _Wave(tuner, wave, say).run()
+    old, taken = {id(s) for s in was}, None
+    while taken is None or taken:
+        now = {id(s) for s in pcb.segments}
+        gone, new = [s for s in was if id(s) not in now], [s for s in pcb.segments if id(s) not in old]
+        taken = spoilt(gone, new) if spoilt and new else set()
+        pcb.segments = [s for s in pcb.segments if id(s) in old or s.layer not in taken] + [s for s in gone if s.layer in taken]
+        tuner.room.moved([s for s in (*gone, *new) if s.layer in taken])
+    say(0, 0, 'Lengths: what stands beside the nets left short...')
+    lanes, matched, groups = {n for wave in waves for g in wave for n in g.nets}, set(), [g for wave in waves for g in wave]
+    longer = collections.Counter()
+    for sign, its in ((1, new), (-1, gone)):
+        for s in its:
+            longer[s.net_id] += sign * math.hypot(s.end_x - s.start_x, s.end_y - s.start_y)
+    touched = {s.net_id for s in new}
+    for k, g in [(k, g) for k, wave in enumerate(waves) for g in wave]:
+        g.read(pcb, times)
+        to = [h.ends for wave in waves[:k + 1] for h in wave]                   # (where nets are timed to, the memories nearer by first)
+        said['groups'].append(_said(g, pcb, lambda n: tuner.short_of(n, was, lanes, to), longer))
+        if touched & set(g.nets):
+            # (one that is too short still keeps what it got; one too long may be laid again)
+            out = g.apart()
+            matched |= {pcb.nets[n].name for n, l in g.lengths.items() if l is not None and (n in touched or n not in out)}
+    for one, g in zip(said['groups'], groups):
+        # (write leveling can make a strobe later, not earlier: the same guide wants no strobe's way longer than the clock's)
+        if one.get('lead') and one['lead']['is'] == 'clock' and one['lead']['nets']:
+            ends = {p.component_ref for pads in g.ends.values() for p in pads}
+            strobes = [h.lead() for h, two in zip(groups, said['groups']) if two.get('lead') and two['lead']['is'] == 'strobe' and two['lead']['nets']
+                       and h.lead() is not None and {p.component_ref for pads in h.ends.values() for p in pads} == ends]
+            if strobes and g.lead() is not None:
+                one['lead']['after_strobes_ps'] = round(g.lead() - max(strobes), 1)
+    ids = {id(s) for s in new}
+    said.update(matched=sorted(matched), held=not any(s.net_id in lanes for s in free.values()), tuned=len(touched), bumps=sum(k for its, k, _free in tuner.laid if any(id(s) in ids for s in its[0][4])),
+                added_mm=round(mm(new) - mm(gone), 2) + 0.0)
+    return gone, new, said
+
+
+def _said(g, pcb, short_of, longer):
+    """what is said of a group once it is done: see main's summary in docs/matched-lengths.md"""
+    low, high = g.window() or (None, None)
+    name, left = lambda n: pcb.nets[n].name, {}                                                              # noqa: E731
+    for n, d in sorted(g.apart().items(), key=lambda t: t[1]):
+        left[name(n)] = {**({'mm': round(d / g.ways[n].per_mm, 3), 'ps': round(d, 1)} if g.unit == 'ps' else {'mm': round(d, 6)}),
+                         'given_mm': round(longer[n], 3) + 0.0, **(short_of(n) if d < 0 else {})}
+    out = {'name': g.name, 'kind': g.kind, 'unit': g.unit, 'declared': g.declared, 'nets': len(g.nets), 'open': sum(l is None for l in g.lengths.values()), 'window': [low, high],
+           'apart': [len(g.apart(g.start)), len(g.apart())], 'worst': [round(g.worst(g.start), 2), round(g.worst(), 2)], 'left': left}
+    if g.unit == 'ps':
+        now = {n: l for n, l in g.lengths.items() if l is not None}
+        lead, others = g.lead(), sorted(l for n, l in now.items() if n not in g.leads)
+        own = [n for n in g.leads if n in now]
+        out['lead'] = {'is': g.by, 'nets': [name(n) for n in own], 'ps': [None if v is None else round(v, 1) for v in (g.lead(g.start), lead)]}
+        if own and any(l - lead > g.high for l in others):
+            # (the lead would have to be made longer for these: of a pair the track that has the least left holds both)
+            out['lead'].update(min((short_of(n) for n in own), key=lambda d: d['gives_mm']['as_it_stands'] - d['given_mm']))
+        out['good_for'] = good_for(out['worst'][1], g.by) if own and others else []
+        level = others[len(others) // 2] if others else lead
+        by = lambda at: sum(abs(l - at) <= g.high for l in others)                                           # noqa: E731
+        if out['lead']['nets'] and abs(level - lead) > g.high and by(level) > by(lead):
+            # (more of its nets are with one another than with the lead: it is that which has gone astray)
+            per_mm = g.ways[next(n for n in g.leads if n in now)].per_mm
+            out['fault'] = {'ps': round(lead - level, 1), 'mm': round((lead - level) / per_mm, 1), 'together': by(level)}
+    return out
+
+
+def opened_by_kicad(before, after):
+    """{net} that KiCad's own check finds in more pieces on the board file AFTER than on BEFORE, their pours filled by KiCad; none
+    where there is no KiCad to ask"""
+    from kicad_oracle import links_on_the_board
+    now = links_on_the_board(after)
+    was = links_on_the_board(before) if now else {}
+    return {net for net, k in (now or {}).items() if k > (was or {}).get(net, 0)}
+
+
+def good_for_words(g):
+    """what the farthest net of a DDR group of the summary leaves good, in words"""
+    good = g['good_for']
+    if g['open']:
+        return f"{g['open']} of its nets not joined by tracks"
+    if not good:
+        return 'more than is allowed at any speed of a DDR3 (AMD UG933)'
+    return 'good for a DDR3 ' + ('at its top speed' if g['worst'][1] <= min(ALLOWED[g['lead']['is']][1333].values()) else 'at ' + ', '.join(
+        f'{rate} Mb/s with a memory rated {m}' for rate, m in good)) + ' (AMD UG933)'
+
+
+def line_of(g):
+    """a group of the summary, in words"""
+    a, b = g['apart']
+    if g['unit'] == 'mm':
+        low, high = g['window']
+        out = f"  Rule {g['name']}: {g['nets']} net(s)" + (
+            ', not all joined by tracks: nothing to match them to' if low is None and high is None else f', {a} of them out of '
+            + (f'{low:.2f} to {high:.2f} mm' if None not in (low, high) else f'{low:.2f} mm and more' if high is None else f'{high:.2f} mm and less') + (f', {b} now' if a else ''))
+    else:
+        lead, low, high = g['lead'], *g['window']
+        if low is None or g['nets'] - g['open'] < 2:
+            return f"  DDR group {g['name']}: {g['nets']} net(s), {g['open']} of them not joined by tracks: nothing to match"
+        limit = (high - low) / 2
+        out = f"  DDR group {g['name']}: {g['nets']} net(s), " + (
+            f"{a} of them more than {limit:g} ps from " + (f"their {lead['is']}" if lead['nets'] else f"one another (no {lead['is']} among them)")
+            + f", the farthest {g['worst'][0]:.0f} ps; now {b}, the farthest {g['worst'][1]:.0f} ps")
+        out += ': ' + good_for_words(g) if lead['nets'] else ''
+    show = lambda d: (f"{abs(d['ps']):.0f} ps ({abs(d['mm']):.1f} mm) too " + ('late' if d['ps'] > 0 else 'early') if 'ps' in d else                     # noqa: E731
+                      f"{abs(d['mm']):.{2 if abs(d['mm']) >= 0.01 else 6}f} too " + ('long' if d['mm'] > 0 else 'short'))
+    if g['unit'] == 'ps' and lead.get('in_the_way') and not g.get('fault') and lead['gives_mm']['as_it_stands'] - lead['given_mm'] < 1:
+        out += f"; no more ground for the {lead['is']}: " + ' and '.join(x['net'] or 'an area without tracks' for x in lead['in_the_way'][:2]) + ' beside it'
+    left = list(g['left'].items())
+    out += (': ' if g['unit'] == 'mm' else '; ') + ', '.join(f"{n} {show(d)}" + (
+        ' (' + ' and '.join(x['net'] or 'an area without tracks' for x in d['in_the_way'][:2]) + ' beside it)' if d.get('in_the_way') else '')
+        for n, d in left[:12]) + (f' and {len(left) - 12} more' if len(left) > 12 else '') if left else ''
+    if g.get('fault'):
+        f = g['fault']
+        out += (f"\n    FAULT OF THE ROUTING: the {g['lead']['is']} {' / '.join(g['lead']['nets'])} arrives {abs(f['ps']):.0f} ps ({abs(f['mm']):.1f} mm of track) "
+                + ('after the middle one of its nets, which cannot all follow it' if f['ps'] > 0 else 'before the middle one of its nets and can be made no longer')
+                + f"; {f['together']} of them are within {limit:g} ps of one another")
+    if g.get('lead', {}).get('after_strobes_ps', 0) < 0:
+        out += f"\n    The clock arrives {-g['lead']['after_strobes_ps']:.0f} ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling"
+    return out
+
+
+def main():
+    try:
+        from redo_record import record_invocation
+        record_invocation()
+    except Exception:                   # noqa: BLE001 -- outside a recorded run
+        pass
+    import argparse
+    from kicad_parser import parse_kicad_pcb, pour_zones
+    from protected_nets import MATCHED_LANE, persist_protected_nets, pro_path_for_board, read_protected_nets
+    from pull_straight import LANES, write_tracks
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('input')
+    p.add_argument('output')
+    p.add_argument('--given', metavar='BOARD', help='the board the run was given: a track it has as well stays as it is')
+    p.add_argument('--tolerance', type=float, default=TOLERANCE, metavar='PS',
+                   help='how many ps from its strobe a net of a DDR byte lane may arrive, and an address or command from its clock; half of it is '
+                        f'what they are brought to where there is ground (default: {TOLERANCE:g}, for a DDR3 at its top speed)')
+    args = p.parse_args()
+    if not args.tolerance > 0:
+        p.error('--tolerance must be more than 0')
+    if os.path.abspath(args.input) == os.path.abspath(args.output):
+        p.error('OUT has to be another file than IN, which it is compared with')
+    pcb = parse_kicad_pcb(args.input)
+
+    def spoilt(gone, new):
+        """the layers whose meanders opened a net in KiCad's fill: those its pours lie on, else all"""
+        write_tracks(args.input, args.output, pcb, gone, new)
+        opened = opened_by_kicad(args.input, args.output)
+        laid = {s.layer for s in new} if opened else set()
+        layers = {z.layer for z in pour_zones(pcb.zones) if z.net_name in opened} & laid or laid
+        if layers:
+            print(f"  KiCad's own fill leaves {', '.join(sorted(opened))} open: the meanders on {', '.join(sorted(layers))} go again")
+        return layers
+    gone, new, said = match(pcb, args.input, parse_kicad_pcb(args.given) if args.given else None, args.tolerance, spoilt,
+                            progress_callback=line_callback())
+    if not write_tracks(args.input, args.output, pcb, gone, new):
+        return 1
+    if said['matched']:
+        # (a lane of the bus step stays one: the lock it has from there comes off at the end, unlock_lanes)
+        pro = pro_path_for_board(args.output)
+        lanes = {n for n, why in read_protected_nets(pro).items() if why in (*LANES, MATCHED_LANE)}
+        persist_protected_nets(pro, {n: MATCHED_LANE if n in lanes else 'length-matched' for n in said['matched']}, verbose=False)
+    for g in said['groups']:
+        print(line_of(g))
+    print(f"  Lengths matched: {sum(g['apart'][0] for g in said['groups'])} net(s) out of their group's limits, {sum(g['apart'][1] for g in said['groups'])} now; "
+          + ("every track of theirs is the given board's, or locked, and stays as it is" if said['held'] else
+             f"{said['bumps']} bump(s) on {said['tuned']} net(s), {said['added_mm']:g} mm more track") if said['groups'] else
+          '  No length or skew rule and no DDR memory here: no length to match')
+    print('JSON_SUMMARY: ' + json.dumps({k: v for k, v in said.items() if k != 'matched'}), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    sys.exit(main())

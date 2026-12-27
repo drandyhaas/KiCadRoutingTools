@@ -1,6 +1,6 @@
-"""ends_near: is a point AT a run's ends -- ONE test, the loop's feedback's (whole_feedback: a finding at the teeth
+"""ends_near: is a point AT a run's ends -- ONE test, the loop's findings' (ends_findings: a finding at the teeth
 or the berths is the fanout's to change) and its ends' repair's (whole_route.repair_ends: the rows of that finding it
-repairs). Two tests disagreed: the feedback named a lane's tooth crowded by a pad beside the array's side face, within
+repairs). Two tests disagreed: the findings named a lane's tooth crowded by a pad beside the array's side face, within
 the width the face's lanes stack to, and the repair, which looked only as far as the front of a face, found "no row of
 it there" and moved nothing -- the loop ran again on the same ends and stopped on the same finding.
 

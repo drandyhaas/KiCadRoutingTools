@@ -19,8 +19,9 @@ Invariants, on synthetic two-layer boards with one 10x10 mm rule area at
 8. `--nets` excluding the track's net drops it.
 9. `--baseline` holding the same track: accepted `inherited-keepout`, exit 0;
    a new track in the area still counts.
-10. board_score counts it in `drc`; kicad_drc_compare puts it on its own
-    `keepout` channel, off the copper match (kicad-cli stubbed to no items).
+10. board_score counts it in `drc`, and kicad_drc_compare in `check_drc`,
+    paired with KiCad's own rows apart from the copper match (kicad-cli stubbed
+    to no items: no disagreement where its release is not named).
 
 Run:
     python3 tests/test_checkdrc_keepout.py
@@ -207,8 +208,8 @@ def main():
             d = kdc.compare_board_data(b1)
         finally:
             kdc.kicad_items_for = _real
-        check('10. kicad_drc_compare: its own keepout channel, not checkdrc_only',
-              d['keepout']['check_drc'] == 1 and d['check_drc'] == 0
+        check('10. kicad_drc_compare counts it, and an older KiCad\'s silence is no divergence',
+              d['keepout']['check_drc'] == 1 and d['check_drc'] == 1
               and d['checkdrc_only'] == 0 and 'keepout' in kdc._SUMMARY_KEYS,
               str({k: d.get(k) for k in ('keepout', 'check_drc', 'checkdrc_only')}))
     finally:

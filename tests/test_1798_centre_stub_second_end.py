@@ -17,6 +17,8 @@ ROUTED_BY below gives them, run at grid_router 0.24.4 (e6376e08b). The shape
 depends on the exact path of CSI_CLK's hybrid terminal legs, and since a leg's
 lane is priced rather than rewarded (grid_router 0.24.5) the chain no longer
 routes them that way, so the rows start from the board those two steps wrote.
+Its project counts no via height, as the other recorded board's does and for
+the reason test_1798_late_collapse_skew.py gives.
 
 Rows:
   1. unit, on a three-segment net (pad track to the centre, a stub from the

@@ -9,9 +9,10 @@ gate as a subprocess on a mutated TEMP COPY of the tree (never the repo) and
 asserts the refusal's REASON through run_utils.check, which reports a
 traceback or an import failure as a broken test rather than a held guard:
 
-  * the --bus converter row AND legacy alias removed -> --bus NOT REACHED;
-  * only the alias removed -> the legacy `bus` name resolves nowhere;
-  * only the row removed -> the fixture's --bus expectation fails;
+  * a renamed switch's converter row AND legacy alias removed -> NOT REACHED
+    (--can-swap-to-top-layer, whose control is can_swap_to_top);
+  * only the alias removed -> the legacy name resolves nowhere;
+  * only the row removed -> the fixture's expectation of it fails;
   * a made-up flag added to route.py's parser and to nothing else, and one
     each in route_diff.py's, route_planes.py's, bga_fanout.py's,
     qfn_fanout.py's, awx/route_bus.py's and awx/qfn_lattice.py's parsers, each
@@ -20,7 +21,7 @@ traceback or an import failure as a broken test rather than a held guard:
   * a stale CLI-only entry for a flag that reaches the GUI;
   * the route selection no longer reading --component's refs;
   * --no-bga-zones refs, and --plane-net-layers, dropped by the converter;
-  * a reset line removed: bus_enabled, fix_drc_check, and each of the five
+  * a reset line removed: can_swap_to_top, fix_drc_check, and each of the five
     keepout / guide-corridor lines, one at a time.
 
 Each control is its own gate run on its own restored copy, so `run_all` runs
@@ -162,28 +163,30 @@ class NegativeControls(unittest.TestCase):
         for tool in TOOLS:
             self.assertIn('Flag coverage, %s: OK' % tool, r.stdout)
 
-    def test_bus_row_and_alias_removed(self):
-        self._mutate(M2P, "'--bus': 'bus_enabled',", '')
-        self._mutate(AI_PLAN, "'bus': 'bus_enabled',", '')
-        self._run(refuse="--bus: NOT REACHED -- param 'bus' -> 'bus', which "
-                         "is no settable control")
+    def test_a_renamed_switchs_row_and_alias_removed(self):
+        self._mutate(M2P, "'--can-swap-to-top-layer': 'can_swap_to_top',", '')
+        self._mutate(AI_PLAN, "'can_swap_to_top_layer': 'can_swap_to_top',", '')
+        self._run(refuse="--can-swap-to-top-layer: NOT REACHED -- param "
+                         "'can_swap_to_top_layer' -> 'can_swap_to_top_layer', "
+                         "which is no settable control")
 
-    def test_bus_alias_removed_only(self):
-        """The converter still emits bus_enabled, so the ENUMERATION holds;
-        a plan converted before the row carries `bus`, and that name must
-        still resolve."""
-        self._mutate(AI_PLAN, "'bus': 'bus_enabled',", '')
-        self._run(refuse='bus: no control, no alias')
+    def test_its_alias_removed_only(self):
+        """The converter still emits the control's name, so the ENUMERATION
+        holds; a plan converted before the row carries the flag's, and that
+        name must still resolve."""
+        self._mutate(AI_PLAN, "'can_swap_to_top_layer': 'can_swap_to_top',", '')
+        self._run(refuse='can_swap_to_top_layer: no control, no alias')
 
-    def test_bus_row_removed_only(self):
+    def test_its_row_removed_only(self):
         """The legacy alias still reaches the control, so the ENUMERATION
         holds; the fixture's independent expectation is what catches a
         converter that stopped emitting the control's own name."""
-        self._mutate(M2P, "'--bus': 'bus_enabled',", '')
-        self._run(refuse='--bus: bool flag not set (bus_enabled)')
+        self._mutate(M2P, "'--can-swap-to-top-layer': 'can_swap_to_top',", '')
+        self._run(refuse='--can-swap-to-top-layer: bool flag not set '
+                         '(can_swap_to_top)')
 
     def test_a_made_up_route_flag_added_to_nothing(self):
-        anchor = 'parser.add_argument("--bus", action="store_true",'
+        anchor = 'parser.add_argument("--guide-corridor", action="store_true",'
         self._mutate(ROUTE, anchor,
                      'parser.add_argument("--zz-probe-knob", type=float, '
                      'default=1.0, help="negative control"); ' + anchor)
@@ -254,8 +257,9 @@ class NegativeControls(unittest.TestCase):
         """A plain alias renames; it cannot invert. `no_smoothing -> smoothing`
         would TICK the box the flag exists to untick."""
         self._mutate(M2P, "'--no-smoothing': 'smoothing',", '')
-        self._mutate(AI_PLAN, "'bus': 'bus_enabled',",
-                     "'bus': 'bus_enabled', 'no_smoothing': 'smoothing',")
+        self._mutate(AI_PLAN, "'can_swap_to_top_layer': 'can_swap_to_top',",
+                     "'can_swap_to_top_layer': 'can_swap_to_top', "
+                     "'no_smoothing': 'smoothing',")
         self._run(refuse="a --no-X switch landing on the POSITIVE checkbox "
                          "'smoothing' must untick it")
 
@@ -286,14 +290,17 @@ class NegativeControls(unittest.TestCase):
 
     def test_a_stale_cli_only_entry(self):
         self._mutate(GATE_REL, "ROUTE_CLI_ONLY = {",
-                     "ROUTE_CLI_ONLY = {'--bus': 'negative control',")
-        self._run(refuse='--bus: STALE list entry: it now reaches the GUI')
+                     "ROUTE_CLI_ONLY = {'--can-swap-to-top-layer': "
+                     "'negative control',")
+        self._run(refuse='--can-swap-to-top-layer: STALE list entry: it now '
+                         'reaches the GUI')
 
     def test_a_control_missing_from_the_reset(self):
-        self._mutate(SWIG, 'self.bus_enabled.SetValue(False)', 'pass',
+        self._mutate(SWIG, 'self.can_swap_to_top.SetValue(False)', 'pass',
                      within='reset_params_to_defaults')
-        self._run(refuse='--bus: LEAKS between plan steps: bus_enabled is '
-                         'not restored by reset_params_to_defaults')
+        self._run(refuse='--can-swap-to-top-layer: LEAKS between plan steps: '
+                         'can_swap_to_top is not restored by '
+                         'reset_params_to_defaults')
 
     def test_each_keepout_and_corridor_reset_line_is_load_bearing(self):
         """The five reset lines that ended the keepout / guide-corridor leak.

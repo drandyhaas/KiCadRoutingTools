@@ -196,13 +196,14 @@ def test_phantom_split_is_not_dead_copper():
     "strictly pad-less" must NEVER be used as the dead-copper test: the
     authoritative graph, which joins that gap, has to be the one asked.
 
-    Fixture is the #578 shape: a long run whose ends sit 0.09 mm from two
-    0.06 mm pads, plus a stub that touches pad 1 exactly.
+    Fixture is the #578 shape: a long run whose ends sit 0.09 mm from the
+    centres of two 0.11 mm pads, 0.035 mm off their copper (the graph joins
+    up to check_connected.NEAR_COPPER), plus a stub that touches pad 1 exactly.
     """
     pads = [make_pad(net_id=1, x=0.0, y=0.0, ref='U1', num='1',
-                     size_x=0.06, size_y=0.06),
+                     size_x=0.11, size_y=0.11),
             make_pad(net_id=1, x=10.0, y=0.0, ref='U2', num='2',
-                     size_x=0.06, size_y=0.06)]
+                     size_x=0.11, size_y=0.11)]
     segs = [make_seg(0.09, 0.0, 9.91, 0.0, net_id=1, width=0.06),
             make_seg(0.0, 0.0, 0.0, 1.5, net_id=1, width=0.06)]
     pcb = _pcb(segs, [], pads)
