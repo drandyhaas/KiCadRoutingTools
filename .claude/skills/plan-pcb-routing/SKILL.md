@@ -3990,7 +3990,7 @@ two lines are still apart, `round_ways` each line that took a long way round, an
 `not_side_by_side` each pair whose two lines run side by side for less than half of their way:
 faults of the route that no meander mends, so report them, and where the link matters go back
 and route that pair again (`route_diff.py` on its nets alone, first). Under `no_way` it names each net still open that no order of
-routing closes, with the pads, keep-outs or locked copper that shut it in: spend no
+routing closes, with the pads, keep-outs, locked copper or rule that shut it in: spend no
 further route step on it, report it as a finding about the placement or the board. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.
 

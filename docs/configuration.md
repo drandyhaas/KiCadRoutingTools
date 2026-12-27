@@ -754,6 +754,9 @@ The step says `.kicad_dru rule 'xtal': honoured: 2 of 83 net(s) get no via`. A
 net that cannot be joined so stays open, and the step names the rule for it:
 `.kicad_dru rule 'xtal' held: 1 open net(s) may have no via: ...`, a row
 `{rule, kind: "disallow via", nets}` of `design_rules.held_open` in `JSON_SUMMARY`.
+`autoroute.py` does not route the board again for a net that no order of routing joins
+under its rules, one with pads on two layers and no drilled pad between them: it names the
+pads and the rule (`no_way`).
 In a fan-out a ball or a pin of such a net gets out on its own layer or stays
 bare. The bus step lays no lane for one: a lane goes down at both its ends, so the net is the
 route step's. The step names the rule where it binds a rail, whose balls it takes down

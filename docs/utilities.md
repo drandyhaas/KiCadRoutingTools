@@ -3392,10 +3392,12 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    the ceiling. Before another pass, on whichever sizes, the nets still open are
    asked whether they have a way at all (`ways_on.no_way`, a second or so): on the
    board the step started from, past only what no pass moves -- pads, keep-outs,
-   the board's edge, locked copper, that of pairs and of nets with a pour -- at
+   the board's edge, locked copper, that of pairs and of nets with a pour, and what
+   the board's `.kicad_dru` keeps the net itself from -- at
    the finest sizes any pass runs at. Where none has, no order of routing closes
    the board, and the passes end; each such net is named with why (`R1.1 at (4.50, 5.00)
-   stands in the no-tracks area of U3`). When the board's `.kicad_dru` keeps groups of nets
+   stands in the no-tracks area of U3`, `U8.20 at ... and R33.2 at ... have no layer in
+   common, and the rule 'flat' allows the net no via`). When the board's `.kicad_dru` keeps groups of nets
    apart (`list_nets.py --route-groups`), each pass is one `route.py` call
    per group, each from the board the one before laid (`route`, `route_g2`,
    ... under the pass's row), its router iterations summed for the effort
