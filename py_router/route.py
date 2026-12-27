@@ -5412,6 +5412,16 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
 
     # All nets are single-ended in this tool
     single_ended_nets = net_ids
+    # A chip mirrored by one on the other face: one shared via per bus net,
+    # laid as the nets' own copper before the base map.
+    if single_ended_nets and not skip_routing:
+        from mirror_pads import lay_mirror_pads
+        _mv, _ms = lay_mirror_pads(pcb_data, config, [nid for _, nid in single_ended_nets])
+        all_swap_vias.extend(_mv)
+        all_swap_segments.extend(_ms)
+        if _mv:                           # a net it completed is done
+            single_ended_nets = net_ids = filter_already_routed(
+                pcb_data, net_ids, config, assume_open=_assume_open572, fragment_gate=True)[0]
     total_routes = len(single_ended_nets)
 
     # Generate stub position labels for single-ended nets (when debug_lines enabled)
