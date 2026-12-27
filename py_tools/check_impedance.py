@@ -39,6 +39,8 @@ A net whose class names a KiCad 10 tuning profile is also reported against
 the width, and a pair the P/N gap, the profile stores for each layer (#1936):
 the length drawn at another width, and the coupled length at another gap.
 Disclosure only, like the declared-impedance rows: never in the exit code.
+KiCad's own DRC reports the same copper where the severity "Tuning profile
+track geometries" (Board Setup, off by default) is on.
 
 The coplanar gap is read on KiCad's own fill at exact distance (#1624): the
 (filled_polygon ...) KiCad stored in the board, else the fill model at the
@@ -914,18 +916,20 @@ def shipped_impedance(pcb, segs, partner_segs, spec: dict,
     return (math.fsum(weighted) / length if length else 0.), length
 
 
-def profile_geometry(segs, partner_segs, profile,
-                     sample_step: float = DEFAULT_SAMPLE_STEP) -> dict:
+def profile_geometry(segs, partner_segs, profile, in_pair: Optional[bool] = None) -> dict:
     """A net's shipped copper against its tuning profile's geometry (#1936).
 
     `profile` is the net's `tuning_profiles.TuningProfile`: per signal layer
     the track width, and for a differential profile the P/N gap, that meet
-    its target impedance there. Returns the lengths (mm) `NetImpedance`
+    its target impedance there. Both are read as KiCad reads them
+    (`TuningProfile.geometry`): a differential profile sizes only the nets of
+    a pair (`in_pair`; None: one with `partner_segs`), and only on a layer it
+    stores a width and a gap for. Returns the lengths (mm) `NetImpedance`
     carries: `length` on layers the profile gives a width and `off_width` of
     it drawn more than PROFILE_WIDTH_TOLERANCE off that width; `unsized` on
     layers it gives none, which nothing is graded on; and for a differential
-    profile with `partner_segs`, `coupled` -- the length running parallel to
-    the partner on its layer, beside it, within COUPLED_GAP_FACTOR x the
+    profile with `partner_segs`, `coupled` -- the length that faces the
+    partner on its layer (`_facing`), within COUPLED_GAP_FACTOR x the
     profile's gap -- and `off_gap` of it more than PROFILE_GAP_TOLERANCE off
     that gap. A member fanning in to its pads is not parallel to its partner,
     so it is graded on width alone. `rows` lists what is off with its length,
@@ -935,11 +939,17 @@ def profile_geometry(segs, partner_segs, profile,
            'off_gap': 0.0}
     rows: Dict[Tuple[str, float, float], float] = {}     # (layer, width, want)
     gap_rows: Dict[str, List[float]] = {}                 # layer: [mm, min, max]
-    widths = profile.layer_width_mm
-    gaps = profile.layer_gap_mm if profile.differential else {}
+    paired = bool(partner_segs) if in_pair is None else in_pair
+    sizes = {layer: profile.geometry(layer, paired) for layer in profile.layer_width_mm}
+    widths = {layer: w for layer, (w, _g) in sizes.items() if w}
+    gaps = {layer: g for layer, (_w, g) in sizes.items() if g}
+    partners: Dict[str, list] = {}
+    for mate in partner_segs:
+        axis = _axis(mate)
+        if axis:
+            partners.setdefault(mate.layer, []).append((mate, axis))
     for seg in segs:
-        dx, dy = seg.end_x - seg.start_x, seg.end_y - seg.start_y
-        seg_len = math.hypot(dx, dy)
+        seg_len = math.hypot(seg.end_x - seg.start_x, seg.end_y - seg.start_y)
         if seg_len <= 0 or not seg.width:
             continue
         want = widths.get(seg.layer)
@@ -952,39 +962,17 @@ def profile_geometry(segs, partner_segs, profile,
                 key = (seg.layer, round(seg.width, 4), want)
                 rows[key] = rows.get(key, 0.0) + seg_len
         gap_want = gaps.get(seg.layer)
-        if gap_want is None or not partner_segs:
+        if gap_want is None:
             continue
-        mates = []
-        for p in partner_segs:
-            px, py = p.end_x - p.start_x, p.end_y - p.start_y
-            p_len = math.hypot(px, py)
-            # parallel: under about one degree between the two directions
-            if (p.layer == seg.layer and p.width and p_len > 0
-                    and abs(dx * py - dy * px) <= 0.02 * seg_len * p_len):
-                mates.append(p)
-        if not mates:
-            continue
-        n_int = max(1, int(math.ceil(seg_len / sample_step)))
-        per = seg_len / n_int
-        for k in range(n_int):
-            # the middle of each step, read square across to the partner: a
-            # point past the partner's end has no partner beside it
-            t = (k + 0.5) / n_int
-            sx, sy = seg.start_x + t * dx, seg.start_y + t * dy
-            beside = [_point_seg_dist(sx, sy, p) - p.width / 2.0 for p in mates
-                      if 0.0 <= ((sx - p.start_x) * (p.end_x - p.start_x)
-                                 + (sy - p.start_y) * (p.end_y - p.start_y))
-                      <= (p.end_x - p.start_x) ** 2 + (p.end_y - p.start_y) ** 2]
-            if not beside:
+        for a, b, gap, _status in _facing(_axis(seg), seg.width, partners.get(seg.layer, ()),
+                                          COUPLED_GAP_FACTOR * gap_want):
+            if gap is None:                 # no partner beside it, or two
                 continue
-            gap = min(beside) - seg.width / 2.0
-            if gap <= 0 or gap > COUPLED_GAP_FACTOR * gap_want:
-                continue
-            out['coupled'] += per
+            out['coupled'] += b - a
             if abs(gap - gap_want) > PROFILE_GAP_TOLERANCE:
-                out['off_gap'] += per
+                out['off_gap'] += b - a
                 row = gap_rows.setdefault(seg.layer, [0.0, gap, gap])
-                row[0] += per
+                row[0] += b - a
                 row[1], row[2] = min(row[1], gap), max(row[2], gap)
     out['rows'] = sorted(
         [{'layer': layer, 'what': 'width', 'drawn_mm': drawn, 'profile_mm': want,
@@ -1525,7 +1513,8 @@ def analyze_impedance(pcb, net_patterns: Optional[List[str]] = None,
         if prof is not None:
             got = profile_geometry(
                 segments_by_net[net_id],
-                segments_by_net.get(partners.get(net_id), []), prof, sample_step)
+                segments_by_net.get(partners.get(net_id), []), prof,
+                in_pair=partners.get(net_id) is not None)
             result.profile_name = prof.name
             result.profile_differential = bool(prof.differential)
             result.profile_length_mm = got['length']

@@ -98,7 +98,7 @@ def measured():
     p = [seg(0, 0, 10, 0, 0.2), seg(10, 0, 14, 0, 0.15), seg(14, 0, 17, 1, 0.2),
          seg(17, 1, 19, 1, 0.2, 'B.Cu')]
     n = [seg(0, 0.5, 10, 0.5, 0.2), seg(10, 0.55, 14, 0.55, 0.15)]
-    got = profile_geometry(p, n, prof, sample_step=0.1)
+    got = profile_geometry(p, n, prof)
     fan = (3 ** 2 + 1) ** 0.5
     ok(abs(got['length'] - (14 + fan)) < 1e-6 and abs(got['off_width'] - 4) < 1e-6
        and abs(got['unsized'] - 2) < 1e-6,
@@ -113,7 +113,7 @@ def measured():
         {'layer': 'F.Cu', 'what': 'width', 'drawn_mm': 0.15, 'profile_mm': 0.2,
          'length_mm': 4.0}], f"the rows name both: {got['rows']}")
     single = TuningProfile('S', False, {}, 0.0, {}, {'F.Cu': 0.2}, {'F.Cu': 0.3}, False)
-    got = profile_geometry(p, n, single, sample_step=0.1)
+    got = profile_geometry(p, n, single)
     ok(got['coupled'] == 0 and got['off_gap'] == 0 and abs(got['off_width'] - 4) < 1e-6,
        'a single-ended profile grades the width and no gap')
 
