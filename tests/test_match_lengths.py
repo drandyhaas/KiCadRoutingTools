@@ -443,9 +443,9 @@ def without_rules(td):
     bits = [now[n] for n in LANE if 'DQS' not in n]
     check('12. a strobe far too long: a fault of the routing, with its numbers, and the bits are with one another', lane.get('fault', {}).get('ps', 0) > 100 and lane['fault']['mm'] > 15
           and lane['fault']['together'] == 9 and max(bits) - min(bits) <= 20 and 'FAULT OF THE ROUTING: the strobe DDR_DQS0_N / DDR_DQS0_P arrives' in text, f'{lane} {now} {text[-900:]}')
-    # (DQ0 between walls but for 1.5 mm of its way, and on to a resistor 20 mm further; A0 between walls all the way to the memory nearer by, and but
+    # (DQ0 between walls but for 1.4 mm of its way, and on to a resistor 20 mm further; A0 between walls all the way to the memory nearer by, and but
     # for 1.5 mm from there to the one behind it)
-    walls = [(f'G{x0}{dy}', 'F.Cu', x0, y + dy, x1, y + dy) for y, x0, x1 in ((4, 11, 24), (4, 25.5, 39), (52, 11, 39), (52, 41, 54), (52, 55.5, 69)) for dy in (-0.45, 0.45)]
+    walls = [(f'G{x0}{dy}', 'F.Cu', x0, y + dy, x1, y + dy) for y, x0, x1 in ((4, 11, 24), (4, 25.4, 39), (52, 11, 39), (52, 41, 54), (52, 55.5, 69)) for dy in (-0.45, 0.45)]
     src = memory(td, 'two', {**LANE, **ORDERS, 'DDR_CKE': (16, 8)}, [*walls, ('DDR_DQ0', 'F.Cu', 40, 4, 60, 4)], on=[*ORDERS])
     said = step(src, os.path.join(td, 'two_out.kicad_pcb'))[1]
     left = {g['name'].split('_')[0] + g['name'][-3:]: g['left'] for g in said['groups']}

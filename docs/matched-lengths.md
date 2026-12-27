@@ -51,7 +51,8 @@ python3 -X utf8 py_router/match_lengths.py ram.kicad_pcb matched.kicad_pcb --giv
 
 ## What it does
 
-- **It makes short nets longer, and touches no other.** A net is drawn in bumps where it runs straight and the ground beside it is free. No net is made shorter, no via comes or goes, no other net's track moves.
+- **It makes short nets longer.** A net is drawn in bumps where it runs straight and the ground beside it is free. No net is made shorter, and no via comes or goes.
+- **Nets of the same memory step aside for one that lacks ground,** and no others. Where the first drawing leaves nets of a memory outside their limits, the ground is shared out to all of them and they are drawn once more: the tracks beside a straight stretch of a net that lacks ground go round the place its bumps need, and each takes along the ground that its own bumps need, so that one side of a bundle moves out into what lies empty beyond it. The second drawing is kept only where it leaves less and no byte, and not the addresses, come out worse. A pair, a strobe, a clock, a track of your board and a locked one never move, and nobody arrives later for it than the last of his group did.
 - **The strobe and the clock lead.** Where bits take longer than their strobe, the strobe is made longer first, before any other net takes the ground beside it, as far as its bits can follow. Then they are drawn out to it. A net three times as late as is usual in its group is named, and nobody is drawn out to it.
 - **The farthest net counts most,** for it decides how fast the memory can run. Where not all can come to the strobe, all are first brought to where the last of them can come, and then on.
 - **Where:** on the outer layers first. A bump reaches 1 mm from the track, 2 mm where that is not enough. Its arms stand three tracks' widths apart, closer only where another net needs the ground. Tracks run at 0, 45 and 90 degrees only.
@@ -170,11 +171,11 @@ A board without a DDR hears nothing of it.
 A line for each group and one for all (of the board in the picture):
 
 ```
-  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 109 ps: were it a DDR3, good at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); 4 on F.Cu, 3 on In2.Cu, 2 on In1.Cu, 1 on In4.Cu, 17 from layer to layer; no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 70 ps (12.0 mm) too early (RAM_A12 and RAM_A8 beside it), RAM_WE# 7 ps (1.0 mm) too late, RAM_A5 14 ps (2.0 mm) too late, ... and 1 more
-    The clock arrives 112 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
-  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: were it a DDR3, good at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); 2 on In2.Cu, 2 on In4.Cu, 1 on B.Cu, 1 on F.Cu, 1 on In1.Cu, 1 on In3.Cu, 3 from layer to layer; RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 29 ps (4.1 mm) too early (RAM_D8 and RAM_CKE beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
+  DDR group command_address, U3 to U4: 27 net(s), 24 of them more than 10 ps from their clock, the farthest 132 ps; now 13, the farthest 105 ps: were it a DDR3, good at 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1333 (AMD UG933); 4 on F.Cu, 3 on In2.Cu, 2 on In1.Cu, 1 on In4.Cu, 17 from layer to layer; no more ground for the clock: RAM_D12 and RAM_D14 beside it; RAM_A4 74 ps (12.8 mm) too early (RAM_A8 and RAM_A12 beside it), RAM_WE# 3 ps (0.4 mm) too late, RAM_A5 9 ps (1.3 mm) too late, RAM_A0 10 ps (1.4 mm) too late, ...
+    The clock arrives 108 ps before a strobe: AMD UG933 (table 5-9) wants its way no shorter than a strobe's, for write leveling
+  DDR group byte_lane_0, U3 to U4: 11 net(s), 10 of them more than 10 ps from their strobe, the farthest 141 ps; now 3, the farthest 55 ps: were it a DDR3, good at 1333 Mb/s with a memory rated 1866, 1066 Mb/s with a memory rated 1866, 800 Mb/s with a memory rated 1066 (AMD UG933); 2 on In2.Cu, 2 on In4.Cu, 1 on B.Cu, 1 on F.Cu, 1 on In1.Cu, 1 on In3.Cu, 3 from layer to layer; RAM_D1 45 ps (7.7 mm) too early (RAM_D10 and RAM_UDQS+ beside it), RAM_D3 43 ps (6.1 mm) too early (RAM_CKE and RAM_D8 beside it), RAM_D5 11 ps (1.5 mm) too early (RAM_LDM and RAM_D7 beside it)
   DDR group byte_lane_1, U3 to U4: 11 net(s), 8 of them more than 10 ps from their strobe, the farthest 85 ps; now 0, the farthest 4 ps: were it a DDR3, good at its top speed (AMD UG933); 2 on B.Cu, 2 on In4.Cu, 1 on In1.Cu, 1 on In2.Cu, 5 from layer to layer
-  Lengths matched: 42 net(s) out of their group's limits, 16 now; 457 bump(s) on 35 net(s), 581.76 mm more track
+  Lengths matched: 42 net(s) out of their group's limits, 16 now; 393 bump(s) on 35 net(s), 566.81 mm more track
 ```
 
 Twelve addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.
@@ -190,6 +191,7 @@ Every net that stays outside its limits is named, with how much and what stands 
 | `good_for` | the speeds of a DDR3 that allow for `worst`, each with the slowest memory that does, Mb/s |
 | `memory` | the kind of memory as the nets' names say it (`DDR3`, `LPDDR4`, ...), or empty |
 | `layers` | of a memory's group: the `one` layer that all its nets run on, or null; the layer of its strobe or clock (`lead`); of each of its `nets` the layers in turn and how many vias it takes |
+| `aside` | who stepped aside in the end, and how far (mm) from where they lay: {the net it was for: {net: mm}} |
 | `fault` | where the lead has gone astray: how much after the middle one of its nets it arrives, in `ps` and in `mm` of track, and how many of them are `together` |
 | `left` | each net outside its limits, with the fields below |
 
@@ -215,7 +217,7 @@ and a pair (`pairs`)
 
 ## What it does not do
 
-- **It cannot make room.** Where a net's neighbours lie close on both sides it stays short, and is named. Mostly they are nets of the same memory (`without_lanes` below `gives_mm` tells what it could get without them). Give the memory more room, or another layer, and route again.
+- **It moves no via, no pad, no pair and no other net to make room.** Where those stand beside a net, or where the nets of the memory fill all the ground there is, it stays short, and is named (`without_lanes` below `gives_mm` tells what it could get were they gone). Give the memory more room, or another layer, and route again.
 - **It does not shorten a net that is too long.** One that took a long way round is a matter of the routing, not of meanders. The [bus step](bus-routing.md) prefers ways on which the others of its group can still follow.
 - **It leaves a rule in picoseconds alone.** KiCad times such a net by its class's tuning profile; [`--time-matching`](length-matching.md#time-matching) of the route step matches by that.
 - **It is not the route step's `--length-match-group`,** which draws meanders [while it routes](length-matching.md), for the groups you name, with the nets that come later not yet laid.

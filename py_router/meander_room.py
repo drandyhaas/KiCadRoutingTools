@@ -41,6 +41,7 @@ class Room:
         from routing_defaults import NPTH_TO_TRACK_CLEARANCE
         self.pcb, self.config, self.layers = pcb, config, list(pcb.board_info.copper_layers)
         self._pair, self._seen, self._tracks, self._lines, self._wide, self.reach = {}, {}, {}, {}, {}, reach
+        self.kept = {}              # {whose: [(layer, half, the piece it is beside, corners, their least and greatest x and y)]} (`keep`)
         self._known, self._alive = {}, []       # what was found for a piece with just these tracks near it; the tracks (or their identity might be given to another)
         self.far = max(1.0, config.max_pair_clearance() + 0.5)
         line = lambda a, b: shapely.Point(a) if a == b else shapely.LineString([a, b])                       # noqa: E731
@@ -91,6 +92,56 @@ class Room:
                 if key[0] == l and box[0] <= x1 and box[2] >= x0 and box[1] <= y1 and box[3] >= y0 \
                         and (not whose <= nets if key[5] is None else whose & nets):
                     del self._seen[key]
+
+    def keep(self, whose, its=()):
+        """ground that the nets WHOSE are going to draw on: no longer there for any other net, until it is said anew. ITS [(layer, mm from the middle of what they draw to its edge, the piece it
+        is beside, [the four corners of a rectangle])]"""
+        self.kept.pop(whose, None)
+        its = [(layer, half, piece, np.array(corners)) for layer, half, piece, corners in its if corners]
+        if its:
+            self.kept[whose] = [(layer, half, piece, c, c.min(axis=(0, 1)), c.max(axis=(0, 1))) for layer, half, piece, c in its]
+
+    def _less_kept(self, out, layer, a, b, nets, half, far, own_gap, without, others):
+        """what is left of the ground OUT beside a piece (`beside`) once that is taken which is kept, for others or for other pieces of its own nets"""
+        off, t = far + half + self.far, out[0]
+        x0, y0, x1, y1 = min(a[0], b[0]) - off, min(a[1], b[1]) - off, max(a[0], b[0]) + off, max(a[1], b[1]) + off
+        near, needs = [], []
+        for whose, its in self.kept.items():
+            own = not nets.isdisjoint(whose)
+            if own and others or not without.isdisjoint(whose):
+                continue
+            for at_layer, r, piece, corners, low, high in its:
+                # (its own on this very piece goes for what is asked)
+                if at_layer != layer or low[0] >= x1 or high[0] <= x0 or low[1] >= y1 or high[1] <= y0 or own and piece[1:] == (a, b):
+                    continue
+                least = 0.0 if own else max((q.value for q in self.regions if q.value is not None and layer in q.layers and q.polygon.intersects(_box(low, high))), default=0.0)
+                near.append(corners)
+                needs += [r + half + (own_gap if own else max(least, *(self.apart(n, m, layer) for n in nets for m in whose)) + SPARE)] * len(corners)
+        if not near:
+            return out
+        # (along the piece and aside from it)
+        long, near, need = math.dist(a, b), np.concatenate(near), np.array(needs)
+        ux, uy = (b[0] - a[0]) / long, (b[1] - a[1]) / long
+        s, h = (near[..., 0] - a[0]) * ux + (near[..., 1] - a[1]) * uy, (near[..., 1] - a[1]) * ux - (near[..., 0] - a[0]) * uy
+        on = (s.max(1) + need > 0) & (s.min(1) - need < long) & (h.min(1) - need < far) & (h.max(1) + need > -far)
+        if not on.any():
+            return out
+        s, h, need = s[on], h[on], need[on]
+        # (NEED off each: a quarter of a circle round a corner, and beside a side a line)
+        w = need[:, None, None] ** 2 - (t - s[..., None]) ** 2
+        ok, w = w >= 0, np.sqrt(np.maximum(w, 0.0))
+        low, high = np.where(ok, h[..., None] - w, np.inf).min(1), np.where(ok, h[..., None] + w, -np.inf).max(1)
+        ds, dh = np.roll(s, -1, 1) - s, np.roll(h, -1, 1) - h
+        flat, length = np.abs(ds) > 1e-9, np.maximum(np.hypot(ds, dh), 1e-12)
+        slope = np.where(flat, dh, 0.0) / np.where(flat, ds, 1.0)
+        for sign in (1, -1):
+            s_, h_ = s - sign * dh / length * need[:, None], h + sign * ds / length * need[:, None]
+            ok = flat[..., None] & (t >= np.minimum(s_, s_ + ds)[..., None] - 1e-9) & (t <= np.maximum(s_, s_ + ds)[..., None] + 1e-9)
+            line = h_[..., None] + (t - s_[..., None]) * slope[..., None]
+            low, high = np.minimum(low, np.where(ok, line, np.inf).min(1)), np.maximum(high, np.where(ok, line, -np.inf).max(1))
+        left = np.where((low <= BEGINS) & (high >= BEGINS), 0.0, np.where(low > BEGINS, low, np.inf)).min(0)
+        right = np.where((low <= -BEGINS) & (high >= -BEGINS), 0.0, np.where(high < -BEGINS, -high, np.inf)).min(0)
+        return t, np.minimum(out[1], left), np.minimum(out[2], right)
 
     def apart(self, net, other, layer, kind='track'):
         """mm between a track of NET and a KIND of the net OTHER on LAYER"""
@@ -176,14 +227,18 @@ class Room:
         out = {who: shapely.union_all(its).intersection(strip).area for who, its in out.items()}
         return {who: mm2 for who, mm2 in out.items() if mm2 > 1e-3 and who[1] not in nets}
 
-    def beside(self, layer, a, b, nets, half, reach, own_gap, own=(), rim=0.0, without=()):
+    def touched(self, layer, a, b, net, half, gone=()):
+        """what a track of the net from A to B, HALF wide to either side, would come too near to, the tracks GONE {id} thought away"""
+        return self._near(layer, a, b, (net,), half, 0.0, 0.0, gone, (), False)[1]
+
+    def beside(self, layer, a, b, nets, half, reach, own_gap, own=(), rim=0.0, without=(), others=False):
         """(the places along the piece from A to B, how far a bump there may reach to its left, and to its right), REACH at most. NETS:
         whose piece it is; HALF: from the middle of what is drawn there to its edge; OWN_GAP: mm to the net's own other copper;
         OWN: {id} of the tracks that go for it; RIM: mm at either end of the piece where no bump is to begin; WITHOUT: nets whose tracks
-        are thought away. (The piece need not be laid: a way that is only planned is asked the same, on a board with the other planned ways)"""
+        are thought away; OTHERS: only what others leave. (The piece need not be laid: a way that is only planned is asked the same, on a board with the other planned ways)"""
         # (what others leave free is the same however far the net keeps off itself, and out to `reach` what it is out to any more)
         far, out = max(reach, self.reach), None
-        for gap in (None, own_gap):
+        for gap in (None,) if others else (None, own_gap):
             key = layer, a, b, half, far, gap, without
             if key not in self._seen:
                 off = far + half + self.far
@@ -198,8 +253,8 @@ class Room:
                 self._seen[key] = box, frozenset(nets), self._known[known]
             got = self._seen[key][2]
             out = got if out is None else (got[0], np.minimum(out[1], got[1]), np.minimum(out[2], got[2]))
-        t, *free = out
-        end = (t < rim) | (t > math.dist(a, b) - rim)
+        t, *free = self._less_kept(out, layer, a, b, frozenset(nets), half, far, own_gap, frozenset(without), others) if self.kept else out
+        end = (t < rim) | (t > math.dist(a, b) - rim) if not others else np.zeros(len(t), bool)
         # (no choice between bumps that are worth the same hangs on the last digits)
         return t, *(np.round(np.where(end, 0.0, np.minimum(f, reach)), 9) for f in free)
 
@@ -238,6 +293,11 @@ class Room:
                 ok = (its >= BEGINS) & (its < np.inf)
                 np.minimum.at(f, at[ok], its[ok])
         return t, *free
+
+
+def _box(low, high):
+    import shapely
+    return shapely.box(*low, *high)
 
 
 def _on_lattice(half, cut):

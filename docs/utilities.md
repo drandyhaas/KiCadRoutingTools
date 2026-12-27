@@ -3466,7 +3466,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    board's own length and skew rules drawn equally long, those of its DDR memories to
    arrive within 10 ps of their strobe or clock, and the two lines of each fast
    differential pair to within 0.1 mm of each other. The short ones get meanders
-   where they run straight and the ground beside them is free: after the stairs, which
+   where they run straight and the ground beside them is free, and where a net of a memory
+   lacks ground, single tracks of the same memory step aside for it: after the stairs, which
    make a net longer than it need be, and before the power tracks and the ground, which
    take what is left. The board is kept where no net more is open and no kind of violation has
    one more. The run's last lines say whether each byte runs on one layer with its strobe
