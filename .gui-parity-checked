@@ -1,4 +1,11 @@
-062cca00ff9daf73a98ec5a72d91c1dc508065ba 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+85b212ba79675e4c7f1f09894bc60d78b314e5a9 2026-12-27 -- FIRST TOKEN OF THIS FILE MUST BE THE AUDITED SHA.
+Follow-up through 85b212ba7: ad7ce25f9..HEAD is three commits: the bus step adds its lanes' costs exactly, so that a field is worth the same in
+  whatever order they come, and the documentation's figures for it.
+(A) Flags, (B) engine params: none new. (C) Nothing in the plugin. (The entry before this one says the lengths step takes a quarter less time:
+  measured over 44 boards it is 15 %.)
+GATES RUN on this code: tests/gui_parity/run_gui_parity.py, all 109: 107 pass on the Macs of the queue, the two that ask git in a checkout;
+  0 failed, 0 skipped. Suite on Macs with KiCad: 2022 pass, the 18 that ask git in a checkout; 0 failed. tests/release/check_docs.py: 0 findings.
+062cca00ff9daf73a98ec5a72d91c1dc508065ba 2026-12-27
 Follow-up through 062cca00f: 7f4273ec3..HEAD is seven commits: a ball array's lanes and the small parts' tracks beside them read the board's edges,
   its holes and its no-track areas; check_complete asks KiCad again for what its list of 199 left out; the lengths step takes a quarter less time.
 (A) Flags, (B) engine params: none new. (C) The lengths step is the one the Route tab, the plan and route.py run; nothing to add in the plugin.
