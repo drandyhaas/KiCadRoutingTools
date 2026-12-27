@@ -40,13 +40,15 @@ with the mesh size or with where the mesh grid falls (#2069).
 What is NOT in the solve, and is said so in the result: a pour whose fill
 model could not be built, thermal-relief spokes (a pad's contact with a pour
 is taken as solid, so its drop reads low by the spokes' resistance), and
-footprint graphic copper.
+footprint graphic copper. So is what is only assumed: a via's height, and the
+copper weight of a layer, where the board does not state them.
 """
 import math
 from bisect import bisect_right
 from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-from plane_resistance import (COPPER_RESISTIVITY, OZ_TO_METERS, stackup_copper_oz,
+from plane_resistance import (COPPER_RESISTIVITY, OZ_TO_METERS, THIN_INNER_OZ,
+                              assumed_copper_layers, is_inner_layer, stackup_copper_oz,
                               calculate_max_current_ipc2152)
 
 #: plated barrel wall of a via, mm (IPC-6012 class 2 asks an average of 20 um;
@@ -650,6 +652,14 @@ def solve_net(pcb_data, net_id: int, sources: Iterable[str], loads: Dict[str, fl
         if meshed:
             result['not_modelled'].append(
                 "thermal-relief spokes: a pad's contact with a pour is taken as solid")
+    # #2222: a layer whose copper the board does not state is solved at 1 oz
+    used = {s.layer for s in segs} | {p['layer'] for p in result['pours']}
+    guessed = assumed_copper_layers(pcb_data, [l for l in copper if l in used])
+    if guessed:
+        result['not_modelled'].append(
+            f"copper weight: the board states none for {', '.join(guessed)}, taken as 1 oz (35 um)"
+            + (f"; inner copper is often {THIN_INNER_OZ:g} oz, which has twice the resistance"
+               if any(map(is_inner_layer, guessed)) else ''))
 
     # reduce to joined nodes and solve G v = i with the sources at 0
     roots = sorted({nw.find(n) for n in range(len(nw.parent))})

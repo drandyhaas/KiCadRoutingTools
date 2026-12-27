@@ -174,6 +174,9 @@ for layer in pcb.board_info.stackup:  # List[StackupLayer], ordered top to botto
   (`impedance.achievability_note`, Step 10 rule 1) — on many 2-layer boards the honest
   verdict is that the target is neither achievable nor needed, and that is a stronger
   result than "skipped".
+- A board with inner layers and no stackup: the widths and currents of its power nets
+  are for 1 oz copper there, and inner copper is often 0.5 oz. `route.py` warns where
+  power widths are given; put it in the report too.
 - A 2-layer board with multiple differential pairs or planes-worth of power nets is
   itself worth flagging (no inner layers for reference planes).
 - If the stackup looks deliberate, say so in one line and move on.

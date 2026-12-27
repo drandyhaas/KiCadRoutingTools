@@ -378,6 +378,17 @@ recommended column already carries safety margin over the bare formula.
 | 2-5A    | 1.00mm (40 mil)   | 0.75mm (30 mil)   | 1.00mm      |
 | >5A     | Use planes        | Use planes        | Plane       |
 
+The table is for 1 oz (35 µm) copper. Half the copper needs twice the width for
+the same current, or carries about 40% less at the same width, and the inner
+layers of common 4-layer stacks are often 0.5 oz. The router reads each layer's
+copper from the board's stackup (Board Setup > Physical Stackup). Where power
+widths are given and the board states none for an inner layer the run may use,
+it warns; its current report then says `1 oz copper assumed` and what the
+current is if the inner copper is 0.5 oz (`copper_oz_assumed` and
+`max_current_thin_inner_a` in `power_trace_ampacity` of `JSON_SUMMARY`). Outer
+copper is 1 oz at any fab unless it is ordered otherwise, so a two-layer board
+gets the word `assumed` and no warning.
+
 ### General Recommendations
 
 - **Ground nets**: Use widest practical width (0.4-0.5mm) or copper planes

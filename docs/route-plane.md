@@ -508,7 +508,7 @@ After zone creation, the tool calculates and displays approximate plane resistan
 - **Max current:** the **IPC-2221** chart fit `I = k × ΔT^0.44 × A^0.725`, k = 0.024 internal / 0.048 external, A = cross-sectional area in mils². This was documented as IPC-2152, but the formula and both k values are 2221's (#489 §6). IPC-2152 came later and specifically **overturned** 2221's 2× derating of internal layers — an inner trace in FR4 runs *cooler* than an external one in still air — so `Imax` under-credits inner planes by roughly 2×. `plane_resistance.calculate_max_current_ipc2152()` gives the corrected estimate, and it is printed alongside for internal layers.
 
 **Assumptions:**
-- Copper weight is read from the board's own **stackup**, per layer (1 oz / 35 µm only when the board has no stackup)
+- Copper weight is read from the board's own **stackup**, per layer. Where it states none, 1 oz / 35 µm is taken and the report says so (`1 oz copper assumed`, `copper_oz_assumed` in `JSON_SUMMARY`); for an inner layer the step warns too, since inner copper is often 0.5 oz, which has twice the resistance (#2222)
 - 10°C maximum temperature rise
 - **Chart range:** the 2221 curves are drawn for cross-sections up to ~700 mils². A plane pour is far outside that, so a result past the range is reported as *not rated* instead of as a current, with the extrapolated number shown only for reference — this is why the example below no longer states "21.05 A" as fact.
 
@@ -680,7 +680,9 @@ The plane generation code is organized into several modules:
 - `calculate_max_current_ipc2221()` - Max current from the IPC-2221 chart fit (was `calculate_max_current_ipc`, which is kept as an alias)
 - `calculate_max_current_ipc2152()` - Same fit with IPC-2152's internal/external correction (no 2× inner-layer derating)
 - `ipc2221_area_in_range()` - Whether the conductor is inside the 2221 chart's data range (False ⇒ the number is an extrapolation, not a rating)
-- `stackup_copper_oz()` - Copper weight in oz for a layer, read from the board's stackup
+- `stackup_copper_oz()` - Copper weight in oz for a layer, read from the board's stackup (1 oz where it states none)
+- `stated_copper_oz()` - The same, `None` where the board states none
+- `assumed_copper_layers()` - Those of the given layers whose copper weight is an assumption
 
 ## Repairing Disconnected Plane Regions
 

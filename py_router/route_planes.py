@@ -87,6 +87,8 @@ from plane_resistance import (
     print_single_net_resistance,
     print_multi_net_resistance,
     stackup_copper_oz,
+    stated_copper_oz,
+    warn_assumed_inner_copper,
     note_resistance_result
 )
 from progress_stages import a_run, tick, ticking, upto
@@ -1894,6 +1896,8 @@ def _generate_multinet_layer_zones(
             result = analyze_single_net_plane(largest_polygon, layer, copper_oz=copper_oz)
             if result is not None:
                 result['path_basis'] = 'diagonal'
+        if result is not None:
+            result['copper_oz_assumed'] = stated_copper_oz(pcb_data, layer) is None
         resistance_results[net_name] = result
         # #487: main() folds these into JSON_SUMMARY (stdout-only before).
         note_resistance_result(net_name, result)
@@ -3698,6 +3702,9 @@ def create_plane(
                   f"record, #581)")
     if same_net_pad_clearance > 0:
         config.same_net_pad_clearance = same_net_pad_clearance
+    # #2222: what the planes' resistance and current are worth where the board
+    # states no copper for the layer
+    warn_assumed_inner_copper(pcb_data, plane_layers)
     # #498: per-layer .kicad_dru clearance rules -- tap tracks/vias, region
     # joins and blocker reroutes must obey them like every other routed copper.
     from kicad_dru import install_layer_clearances, install_track_clearances
@@ -4060,6 +4067,8 @@ def create_plane(
             result = analyze_single_net_plane(
                 zone_polygon, plane_layer,
                 copper_oz=stackup_copper_oz(pcb_data, plane_layer))
+            if result is not None:
+                result['copper_oz_assumed'] = stated_copper_oz(pcb_data, plane_layer) is None
             print_single_net_resistance(result, net_name)
             # #487: main() folds these into JSON_SUMMARY (stdout-only before).
             note_resistance_result(net_name, result)
@@ -5274,6 +5283,7 @@ Examples:
                  "max_current_a": round(_r.get("max_current", 0.0), 2),
                  "max_current_ipc2152_a": round(_r.get("max_current_ipc2152", 0.0), 2),
                  "copper_oz": _r.get("copper_oz"),
+                 "copper_oz_assumed": bool(_r.get("copper_oz_assumed")),
                  "temp_rise_c": _r.get("temp_rise_c"),
                  "path_length_mm": round(_r.get("path_length", 0.0), 2),
                  # 'route': the longest routed path between the net's vias; 'diagonal': its region's bounding

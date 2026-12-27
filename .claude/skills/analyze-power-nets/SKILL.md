@@ -141,7 +141,10 @@ not a load, and is never added. Each ground net carries the sinks that have a
 pad on it, once each. Nets under 50 mA (`min_current_ma`) are left out.
 Current maps to width by the IPC-2221 table with a 2x margin
 (`docs/power-nets.md`): under 50 mA 0.3 mm, under 100 mA 0.5, under 500 mA
-0.7, under 1 A 1.0, under 2 A 1.2, under 5 A 2.0, else 3.0.
+0.7, under 1 A 1.0, under 2 A 1.2, under 5 A 2.0, else 3.0. The table is for
+1 oz copper: on a 0.5 oz layer the margin is used up. When the call warns that
+the board states no copper weight for its inner layers, pass that on to the
+user with the widths.
 
 How a classified part finds its nets: by the pad's pintype and pin function
 (`power_in`/`power_out`, VCC/VDD/VBUS/VBAT-style names), else by net names that

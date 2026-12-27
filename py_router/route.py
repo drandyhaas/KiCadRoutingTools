@@ -4760,6 +4760,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     print(f"  {width}mm: {', '.join(names)}")
                 else:
                     print(f"  {width}mm: {len(names)} nets ({', '.join(names[:3])}...)")
+            if not _SUMMARY_SINK:       # (said once, by the run and not by its laps)
+                # #2222: what the widths are worth where the board states no copper
+                from plane_resistance import warn_assumed_inner_copper
+                warn_assumed_inner_copper(pcb_data, config.routable_layers())
 
     # Find net IDs and filter already-routed nets
     net_ids = resolve_net_ids(pcb_data, net_names)
@@ -8282,8 +8286,11 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                  'bottleneck_width_mm': round(_r['bottleneck_width'], 4),
                  'bottleneck_layer': _r['bottleneck_layer'],
                  'copper_oz': _r['copper_oz'],
+                 'copper_oz_assumed': _r['copper_oz_assumed'],
                  'max_current_a': round(_r['max_current'], 2),
                  'max_current_ipc2152_a': round(_r['max_current_ipc2152'], 2),
+                 **({'max_current_thin_inner_a': round(_r['max_current_thin_inner'], 2)}
+                    if _r['max_current_thin_inner'] is not None else {}),
                  'temp_rise_c': _r['temp_rise_c'],
                  'trace_length_mm': round(_r['trace_length'], 1)}
                 for _n, _r in sorted(_amp.items())]

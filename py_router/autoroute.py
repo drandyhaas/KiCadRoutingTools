@@ -1635,6 +1635,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     switch_nodes, coil_outputs = ([n for n in nets if n in globs] for nets in (switch_nodes, coil_outputs))
     # the width each route step asks of a power net: what the board asks of it
     widths = rail_widths(pcb, power_nets + switch_nodes + coil_outputs, board)
+    if power_nets:
+        # (#2222: the steps say it in their logs, the chain on its own console)
+        from plane_resistance import warn_assumed_inner_copper
+        warn_assumed_inner_copper(pcb, layers)
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
 

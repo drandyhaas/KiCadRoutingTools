@@ -4216,7 +4216,8 @@ Pads of one part that share a number are one pin: `J1.1` names every pad of
 feed and an exposed pad split into several pads of one number all draw.
 
 - A track segment is `rho * length / (width * thickness)`, at its layer's own
-  copper weight from the stackup (1 oz without one). A via is a barrel
+  copper weight from the stackup (1 oz without one, which the report then
+  names under `not_modelled`). A via is a barrel
   between the layers it is joined on, `rho * height / (pi * (drill + wall) *
   wall)` -- the drill is the finished hole, the wall the plating around it.
   Its height is the span between the layers it joins: from the stackup's
