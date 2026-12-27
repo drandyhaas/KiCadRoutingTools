@@ -358,9 +358,10 @@ def plan(pcb, ref, layers, rules, pairs=None):
                     room[f], block[f] = max(d, 0.0), p.component_ref
     bb = pcb.board_info.board_bounds
     if bb:
+        edge = RE.edge_rule(pcb, rules)
         for f, v_ in (('W', cx - bb[0] - Hx), ('E', bb[2] - cx - Hx), ('N', cy - bb[1] - Hy), ('S', bb[3] - cy - Hy)):
-            if v_ - rules.get('edge', 0.3) - w / 2 < room[f]:
-                room[f], block[f] = max(v_ - rules.get('edge', 0.3) - w / 2, 0.0), 'the outline'
+            if v_ - edge - w / 2 < room[f]:
+                room[f], block[f] = max(v_ - edge - w / 2, 0.0), 'the outline'
     # ---- THE TRACKS (_assign): every lane that goes round gets a way round, a running layer and a track such that the
     # plan can be drawn. A lane no layer has a track for within the sides' room is laid FREE: it leaves where it can,
     # its way round left to the route beyond

@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'py_router')):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-from board_rules import hole_track_clear, pad_ask, pad_more  # noqa: E402  (a pad's own clearance and a bare hole's, one reading for the ends and the plan)
+from board_rules import edge_clear, hole_track_clear, pad_ask, pad_more  # noqa: E402  (a pad's own clearance and a bare hole's, one reading for the ends and the plan)
 
 
 _ORTH = ((1, 0), (-1, 0), (0, 1), (0, -1))
@@ -207,6 +207,11 @@ def axis_lines(n_c, x0, h, centre, d, m):
 # round apart from the scalar code's in the last place -- a hypot, a power -- and stands within this of its bar is
 # asked of the scalar code itself)
 _RB_BAND = 1e-7
+
+
+def edge_rule(pcb, rules):
+    """how far copper keeps off the board's edges: as the run was told (rules 'edge'), else by the board's own rule, the clearance where that asks more"""
+    return rules['edge'] if 'edge' in rules else edge_clear(pcb) or rules['clearance']
 
 
 class _PadForm:
@@ -450,6 +455,7 @@ class Array:
             self.free[self.pad_layer] |= set(open_)
         if self.reads_keepouts:
             self._keep_out(pcb, rules)
+        self._edges(pcb, rules)
         self.cut = {l_: set() for l_ in layers}
         thr = trk / 2 + clr - 1e-6
         self.ball = self.ball_points()              # pad number -> its lattice point
@@ -849,6 +855,46 @@ class Array:
         for q in ko_sites:
             self.site_nets.pop(q, None)
         self.ko_sites = frozenset(ko_sites)
+
+    def _edges(self, pcb, rules):
+        """THE BOARD'S EDGES kept off the lattice as the grade reads them (check_drc.board_edge_geometry: its outline, cut-outs,
+        milled contours): no point a track's centre stands on off the board or nearer an edge than the track's half and the
+        edge clearance (edge_rule), and no via site nearer one than the via's half and it. A part whose face stands at
+        the edge keeps its lattice on the board where the room in front of it is less than its fan's depth, and an array
+        that stands round holes in the board has no way across them"""
+        from check_drc import board_edge_geometry
+        rings, outer, cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
+        if not rings or not outer:
+            return
+        import shapely
+        edge = edge_rule(pcb, rules)
+        r_t = max(rules['fan_track'], rules['track']) / 2 + edge - 1e-6
+        r_v = rules['via_size'] / 2 + edge - 1e-6
+        outers = [outer] if isinstance(outer[0], tuple) else outer
+        board = shapely.union_all([shapely.Polygon(o_) for o_ in outers])
+        if cutouts:
+            board = board.difference(shapely.union_all([shapely.Polygon(c_) for c_ in cutouts]))
+        edges = shapely.MultiLineString([list(r_) + [r_[0]] for r_ in rings])
+        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
+        field = shapely.box(X.min(), Y.min(), X.max(), Y.max())
+        if shapely.distance(edges, field) >= max(r_t, r_v) and shapely.covers(board, field):
+            return
+        gi, gj = np.meshgrid(np.arange(len(X)), np.arange(len(Y)), indexing='ij')
+        gi, gj = gi.ravel(), gj.ravel()
+        pts = shapely.points(X[gi], Y[gj])
+        d_ = shapely.distance(edges, pts)
+        off = ~shapely.covers(board, pts)
+        hit_t = off | (d_ < r_t)
+        if not hit_t.any():
+            return
+        hit = {(int(i_), int(j_)) for i_, j_ in zip(gi[hit_t], gj[hit_t])}
+        for l_ in self.free:
+            self.free[l_].difference_update(hit)
+        ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[off | (d_ < r_v)], gj[off | (d_ < r_v)])}
+        self.site_ok -= ko
+        for q in ko:
+            self.site_nets.pop(q, None)
+        self.ko_sites = frozenset(self.ko_sites | ko)
 
     # ---- THE ARRAY'S OWN GEOMETRY, asked by lattice_ends: a ball's places, a via site's balls, the pattern. A ball
     # array's below; a row part answers its own (QfnArray)
@@ -2340,7 +2386,7 @@ class QfnArray(Array):
                         clear_[f] = min(clear_[f], d / 2 if partners and p.component_ref in partners else d)
         bb = pcb.board_info.board_bounds
         if bb:
-            edge = rules.get('edge', 0.3) + w / 2
+            edge = edge_rule(pcb, rules) + w / 2
             for f, v_ in (('W', cx - bb[0]), ('E', bb[2] - cx), ('N', cy - bb[1]), ('S', bb[3] - cy)):
                 clear_[f] = min(clear_[f], v_ - edge - R0_[f])
             # (...and the OUTLINE ITSELF where it is no rectangle -- a notch, a tongue, a cut-out in front of a face: the
@@ -2673,11 +2719,7 @@ class QfnArray(Array):
                        and bx[1] - pad_reach(p) <= p.global_y <= bx[3] + pad_reach(p)]
 
     def _keep_out(self, pcb, rules):
-        """the board's keep-out areas (Array._keep_out), and THE BOARD'S EDGES as the grade reads them
-        (check_drc.board_edge_geometry: its outline, cut-outs, milled contours): no point a track's centre stands on
-        off the board or nearer an edge than the track's half and the edge clearance (rules 'edge'), and no via site
-        nearer one than the via's half and it -- a part whose face stands at the edge keeps its lattice on the board
-        where the room in front of it is less than its fan's depth; and A STACKED TWIN'S ROOM (twin_area)"""
+        """Array's, and A STACKED TWIN'S ROOM (twin_area)"""
         Array._keep_out(self, pcb, rules)
         if getattr(self, 'twin_area', None) is not None:
             # (A STACKED TWIN'S ROOM: no via of this part nearer it than the via's half and the clearance -- its own net's
@@ -2730,36 +2772,6 @@ class QfnArray(Array):
             for q in ko:
                 self.site_nets.pop(q, None)
             self.ko_sites = frozenset(self.ko_sites | ko)
-        from check_drc import board_edge_geometry
-        rings, outer, cutouts = board_edge_geometry(pcb.board_info, rect_ring=True)
-        if not rings or not outer:
-            return
-        import shapely
-        edge = rules.get('edge', 0.3)
-        r_t = max(rules['fan_track'], rules['track']) / 2 + edge - 1e-6
-        r_v = rules['via_size'] / 2 + edge - 1e-6
-        outers = [outer] if isinstance(outer[0], tuple) else outer
-        board = shapely.union_all([shapely.Polygon(o_) for o_ in outers])
-        if cutouts:
-            board = board.difference(shapely.union_all([shapely.Polygon(c_) for c_ in cutouts]))
-        edges = shapely.MultiLineString([list(r_) + [r_[0]] for r_ in rings])
-        X, Y = np.asarray(self.X, float), np.asarray(self.Y, float)
-        gi, gj = np.meshgrid(np.arange(len(X)), np.arange(len(Y)), indexing='ij')
-        gi, gj = gi.ravel(), gj.ravel()
-        pts = shapely.points(X[gi], Y[gj])
-        d_ = shapely.distance(edges, pts)
-        off = ~shapely.covers(board, pts)
-        hit_t = off | (d_ < r_t)
-        if not hit_t.any():
-            return
-        hit = {(int(i_), int(j_)) for i_, j_ in zip(gi[hit_t], gj[hit_t])}
-        for l_ in self.free:
-            self.free[l_].difference_update(hit)
-        ko = {(int(i_), int(j_)) for i_, j_ in zip(gi[off | (d_ < r_v)], gj[off | (d_ < r_v)])}
-        self.site_ok -= ko
-        for q in ko:
-            self.site_nets.pop(q, None)
-        self.ko_sites = frozenset(self.ko_sites | ko)
 
     def xy(self, n):
         return (self.o[0] + (n[0] - self.Nc[0]) * self.sx, self.o[1] + (n[1] - self.Nc[1]) * self.sy)
