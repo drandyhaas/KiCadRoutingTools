@@ -85,6 +85,19 @@ confirm the matching `kicad_routing_plugin/` call site was updated (see the
 parity rules in `CLAUDE.md`). Fix any gap and commit it, then update
 `.gui-parity-checked` to the new HEAD (SHA + date + outcome) and commit that.
 
+Run the window gates in the installed KiCad, and in the oldest and the newest
+KiCad 10 as well (about 25 minutes each; [how to get
+them](../tests/gui_parity/README.md)):
+
+```bash
+python3 tests/gui_parity/run_gui_parity.py
+python3 tests/gui_parity/run_gui_parity.py --kicad ~/kicad/10.0.0/KiCad.app
+python3 tests/gui_parity/run_gui_parity.py --kicad ~/kicad/10.0.9/KiCad.app
+```
+
+A call that one version lacks fails there and nowhere else. Apply once died in
+every KiCad before 10.0.6 while all gates passed in 10.0.6.
+
 `check_release_version.py --tag vX.Y.Z` (step 5) **fails** when any file under
 `py_router/` or `kicad_routing_plugin/` changed after the SHA recorded in
 `.gui-parity-checked`, so this audit is mandatory. Commits touching only other

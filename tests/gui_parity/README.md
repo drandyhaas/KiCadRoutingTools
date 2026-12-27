@@ -42,6 +42,12 @@ KiCad 9 cannot open the boards here that KiCad 10 saved, so the gates that use
 one fail in it. What a run in one KiCad cannot see -- a call that another
 lacks -- `tests/test_pcbnew_names_per_version.py` looks up without any KiCad.
 
+Three gates fail in another KiCad 10 for a reason of their own: in 10.0.0
+`test_714_mirror_pcbnew_parity.py` (its Flip leaves the inner layers where they
+are) and `test_via_type_parse_parity.py` (it asks for names 10.0.0 lacks); from
+10.0.7 on `test_bus_tab_gui.py` (a plain save there drops the board's records,
+#1906).
+
 Plain `python3` is right: a gate that needs pcbnew or wx re-execs itself into
 KiCad's bundled python, and the dialog is
 built headless (`parent=None`, never shown), so no window appears. Without a
