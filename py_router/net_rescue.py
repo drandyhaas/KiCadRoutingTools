@@ -2439,7 +2439,7 @@ def _replan(pcb_data, config, nets, net_clearances, taps=()):
                   tap_pads={(ref, num) for ref, _dot, num in pads})
     base = PT.plan_base(pcb_data, config, list(nets) + poured, net_clearances)
     small, small_ = PT.plan_small(pcb_data, config, list(nets) + poured, net_clearances)
-    routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, small=small, **kw)
+    routes, rep = PT.plan_routes(pcb_data, config, list(nets), base, rounds=PT.ROUNDS, small=small, net_clearances=net_clearances, **kw)
     small = (*small_, rep['small']) if small_ else None
     asked = {t['tap'] for t in taps}
     joints = PT._idle_joints(pcb_data, config, small)
