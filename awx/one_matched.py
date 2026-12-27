@@ -16,6 +16,7 @@ for a pair's meanders, as designers do. Each half comes to exactly what the grou
 
 A LENGTH IS A TIME here, told in millimetres of a track on the board's fastest layer (signal_time): an inner layer is slower by a fifth, a via's barrel is worth up to two millimetres."""
 import collections
+import math
 
 import numpy as np
 
@@ -31,9 +32,9 @@ def reach(length, run, tracks):
 
 
 def lacking(tracks):
-    """mm that the tracks `tracks` [(its length, its reach)] of a group lack of its longest"""
+    """mm that the tracks `tracks` [(its length, its reach)] of a group lack of its longest, the same to the last digit in whatever order they come (one_sides.worth)"""
     most = max((m for m, _r in tracks), default=0.0)
-    return sum(max(0.0, most - r) for _m, r in tracks)
+    return math.fsum(max(0.0, most - r) for _m, r in tracks)
 
 
 def groups_of(x):

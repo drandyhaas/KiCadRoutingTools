@@ -2108,7 +2108,7 @@ def worth(x, nid=None, count=None, lines=None):
     beside a small part on its layer or on a plane's (ways_on), the pairs out of order on one layer, mm of its ways). One of several buses:
     `nid` the nets of all their lanes, `count` the parts whose parties it counts, `lines` filled with (lane, {layer: its way's turns, a step inside its part before and after them}, as
     Gap.stand)"""
-    bad, vias, mm, L, U, rides, cost_of, WR, ways = 0, 0, 0.0, [], [], {}, {}, way_round(x), between(x, nid)
+    bad, paid, mm, L, U, rides, cost_of, WR, ways = 0, [], 0.0, [], [], {}, {}, way_round(x), between(x, nid)
     together, long = one_matched.groups_of(x), {}
     drawn, pace = {l for g in together for l in g}, one_matched.pace_of(x, planned(x.rules)[0]) if together else None
     for l in x.legs:
@@ -2127,7 +2127,7 @@ def worth(x, nid=None, count=None, lines=None):
         run, cost, W, (at_a, at_c) = ways_on(x, C)
         i, j = at_a[tuple(pa)], at_c[tuple(qc)]
         bad += all(run[L_][i, j] >= OS.NONE for L_ in on)
-        vias += (a['via'] is not None) + (b['via'] is not None) + (La != Lb) + min(cost[L_][i, j] for L_ in on)
+        paid.append((a['via'] is not None) + (b['via'] is not None) + (La != Lb) + min(cost[L_][i, j] for L_ in on))
         here = part_place(x.RW, B, pb, Lb)
         if b.get('under') is not None:
             here = (b['under']['at'], 0) + tuple(here[2:])
@@ -2158,6 +2158,8 @@ def worth(x, nid=None, count=None, lines=None):
         if l in drawn:
             mid = min((pace.track[L_] * one_matched.mm_of(p) for L_, p in (b.get('way') or {}).items() if b.get('under') is None), default=min(far, 1000.0) * pace.track[Lb])
             long[l] = pace.lane(mid, (La, Lb), ((a['pts'], x.A.xy), (b['pts'], B.xy)), 1 + (x.mate.get(l) in drawn))
+    # (added exactly: the process that forks its starts has the legs in another order than a start's own copy, and a field worth a last digit less there was searched once more)
+    vias = math.fsum(paid)
     for R in x.Rs if count is None else count:
         bad += len(FL.unserved(R) - R.un0) + sum(1 for k in R.others if k not in R.routes and k not in x.walled0[R.ref])
         # (the pads that hang on the lanes: a via of their own, their tracks)

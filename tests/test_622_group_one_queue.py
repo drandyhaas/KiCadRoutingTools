@@ -232,6 +232,16 @@ with tempfile.TemporaryDirectory() as td:
     check('5. ...told in the arrays\' state: put on them again it is worth the same (the best start\'s was searched a second time)', SI.worth_of(xs)[0] == w1, (SI.worth_of(xs)[0], w1))
     check('5. ...its via and its track count in the worth, one that hangs on nothing as what must not be', w[1] - w0[1] == own and mm - 0.02 < w[3] - w0[3] < mm + 0.71 and mm > 0.1
           and w1[0] == w0[0] + 1, (w, w0, w1, own, mm))
+    # (the price of room is no round number: added one by one, two orders of the legs came out a last digit apart)
+    x_, sums = xs[0], set()
+    legs, ways_ = x_.legs, dict(x_.way_to)
+    x_.way_to.update((r_, (run_, {L: c_ + (1 + np.arange(c_.size).reshape(c_.shape) % 7) / 10 for L, c_ in cost_.items()}, *more_)) for r_, (run_, cost_, *more_) in ways_.items())
+    for n in range(len(legs)):
+        x_.legs = [*legs[n:], *legs[:n]]
+        sums.add(SI.worth_of(xs)[0][1])
+    x_.legs = legs
+    x_.way_to.update(ways_)
+    check('5. ...the same to the last digit whatever order its legs stand in: the process that forks its starts has them in another than a start\'s own copy', len(legs) > 3 and len(sums) == 1, sums)
     # (the way each lane was laid is said at its end, and two lanes of two buses meet by those ways, not by the shortest there are)
     far = {l: x.dst_of[l].routes[l] for x in xs for l in x.legs}
     laid = {l: {L: [tuple(map(float, q)) for q in pts] for L, pts in Q.between(l, Q.way[l])} for l in far}
