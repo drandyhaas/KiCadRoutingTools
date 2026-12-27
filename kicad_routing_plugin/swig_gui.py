@@ -2828,6 +2828,9 @@ class RoutingDialog(wx.Dialog):
         # Note: Don't refresh here - caller (refresh_from_board) will do it
         # after restoring selections
         if bar:
+            # The bar goes back to the 100 that everybody else counts to: left
+            # at the number of nets, a SetValue(100) past it is an error in GTK.
+            self.progress_bar.SetRange(100)
             self.progress_bar.SetValue(0)
 
     def _update_net_list(self):

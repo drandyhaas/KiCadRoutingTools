@@ -14,7 +14,8 @@ runs the check again, over 4 of the 10 nets, on its first call:
 
   1. the outer check finishes without an exception (wx assertion included);
   2. every net is cached;
-  3. no net is checked twice.
+  3. no net is checked twice;
+  4. the gauge counts to 100 again, as the rest of the dialog has it count.
 
 Needs KiCad's python with wx, and a display where wx needs one (GTK).
 Re-execs into KiCad's python; exit 77 (a declared skip, not a pass) when
@@ -105,6 +106,8 @@ def main():
           f'{len(dlg._connectivity_cache)}/10')
     twice = sorted(n for n in set(calls) if calls.count(n) > 1)
     check('no net is checked twice', not twice, f'twice: {twice}')
+    check('the gauge counts to 100 again', dlg.progress_bar.GetRange() == 100,
+          f'to {dlg.progress_bar.GetRange()}')
     frame.Destroy()
     print(f"\n{'ALL PASS' if not FAILS else f'{len(FAILS)} FAILED: ' + ', '.join(FAILS)}")
     return 1 if FAILS else 0
