@@ -6,7 +6,7 @@ Distributes routes evenly across available layers after initial assignment.
 from __future__ import annotations
 
 from typing import List, Dict, Set, Tuple
-from bga_fanout.types import FanoutRoute, route_uid
+from bga_fanout.types import FanoutRoute, edge_pair_barred, route_uid
 from bga_fanout.collision import check_segment_collision, spacing_to
 from bga_fanout.constants import MAX_REBALANCE_ITERATIONS, MAX_EDGE_PAIR_ITERATIONS
 
@@ -111,6 +111,7 @@ def rebalance_layers(
     existing_tracks: List[Dict],
     layers: List[str],
     min_spacing: float,
+    no_inner_top_layer=False,
 ) -> int:
     """
     Rebalance routes across layers for even distribution.
@@ -121,6 +122,9 @@ def rebalance_layers(
         existing_tracks: List of existing track dicts (read-only)
         layers: List of available layer names
         min_spacing: Minimum spacing between tracks
+        no_inner_top_layer: the inner balls kept off the top layer
+            (types.top_layer_barred); a pair with one ball on the outer ring
+            is not moved onto it when its inner ball is one of them
 
     Returns:
         Number of routes that were moved to different layers
@@ -143,12 +147,15 @@ def rebalance_layers(
             partner_routes = [r for r in routes if r.pair_id == route.pair_id and r is not route]
             if any(r.is_edge for r in partner_routes):
                 edge_pair_ids.add(route.pair_id)
+    off_top = {pid for pid in edge_pair_ids
+               if edge_pair_barred(no_inner_top_layer, [r for r in routes if r.pair_id == pid])}
 
     # Categorize edge pairs by their escape direction (which edge they're on)
     edge_pairs_by_dir: Dict[str, List[Tuple[float, str]]] = {'left': [], 'right': [], 'up': [], 'down': []}
     seen_pairs = set()
     for route in routes:
-        if route.pair_id in edge_pair_ids and route.is_edge and route.pair_id not in seen_pairs:
+        if route.pair_id in edge_pair_ids and route.is_edge and route.pair_id not in seen_pairs \
+                and route.pair_id not in off_top:
             esc_dir = route.escape_dir
             if esc_dir and esc_dir in edge_pairs_by_dir:
                 seen_pairs.add(route.pair_id)
@@ -247,7 +254,7 @@ def rebalance_layers(
                     continue
                 if layer_counts[try_layer] >= avg_count:
                     continue
-                if not route.is_edge and try_layer == layers[0]:
+                if try_layer == layers[0] and (not route.is_edge or route.pair_id in off_top):
                     continue
 
                 if _check_conflicts_on_layer(pair_routes, all_route_segs, all_net_ids, try_layer,
@@ -319,7 +326,8 @@ def rebalance_layers(
                     all_net_ids.add(r.net_id)
 
                 candidate_layers = [l for l in all_layers if l != max_edge_layer and
-                                    edge_layer_counts[l] < edge_layer_counts[max_edge_layer]]
+                                    edge_layer_counts[l] < edge_layer_counts[max_edge_layer] and
+                                    not (l == layers[0] and route.pair_id in off_top)]
                 candidate_layers.sort(key=lambda l: (edge_layer_counts[l], total_layer_counts[l]))
 
                 for try_layer in candidate_layers:

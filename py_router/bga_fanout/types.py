@@ -139,3 +139,13 @@ def top_layer_barred(no_inner_top_layer, net_id) -> bool:
     if isinstance(no_inner_top_layer, (set, frozenset)):
         return net_id in no_inner_top_layer
     return bool(no_inner_top_layer)
+
+
+def edge_pair_barred(no_inner_top_layer, legs) -> bool:
+    """Is a differential pair with a ball on the outer ring (`legs`: its two
+    routes) kept off the top layer? With the other ball behind the ring, that
+    one's leg runs out between two balls of the ring, like any inner ball's
+    (#2287), and the pair goes whole. A pair with both balls on the ring
+    crosses no gap."""
+    return any(not r.is_edge and top_layer_barred(no_inner_top_layer, r.net_id)
+               for r in legs)

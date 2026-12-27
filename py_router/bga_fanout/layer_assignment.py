@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import List, Dict, Set, Tuple, Optional
 from collections import defaultdict
 
-from bga_fanout.types import FanoutRoute, Channel, top_layer_barred
+from bga_fanout.types import FanoutRoute, Channel, edge_pair_barred, top_layer_barred
 from bga_fanout.collision import (check_segment_collision, spacing_to,
                                   tracks_match_identifier)
 
@@ -65,7 +65,8 @@ def assign_layers_smart(routes: List[FanoutRoute],
     Assign layers to routes to avoid all collisions.
 
     Strategy:
-    - Edge pads stay on first layer (F.Cu) with direct H/V escape
+    - Edge pads stay on first layer (F.Cu) with direct H/V escape; the edge
+      ball of a pair whose other leg is kept off that layer goes with it
     - Differential pairs are assigned to the same layer together
     - Inner pads grouped by channel AND escape direction
     - Routes with overlapping channel segments must use different layers
@@ -97,10 +98,15 @@ def assign_layers_smart(routes: List[FanoutRoute],
             pair_routes[route.pair_id].append(route)
 
     # Identify half-edge pairs (pairs where one route is an edge route)
-    # These pairs should have ALL routes on F.Cu, not just the edge route
+    # These pairs should have ALL routes on F.Cu, not just the edge route --
+    # unless the inner ball's leg does not fit between the balls there: then
+    # both legs go with the inner routes below (#2287)
     half_edge_pairs: Set[str] = set()
     for pair_id, routes_in_pair in pair_routes.items():
         if any(r.is_edge for r in routes_in_pair):
+            if len(available_layers) > 1 and edge_pair_barred(no_inner_top_layer, routes_in_pair):
+                edge_routes = [r for r in edge_routes if r.pair_id != pair_id]
+                continue
             half_edge_pairs.add(pair_id)
             # Set ALL routes in this pair to F.Cu
             for r in routes_in_pair:

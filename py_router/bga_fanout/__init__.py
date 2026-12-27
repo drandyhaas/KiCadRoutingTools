@@ -38,12 +38,14 @@ from bga_fanout.types import (
     BGAGrid,
     DiffPairPads,
     FanoutRoute,
+    route_uid,
 )
 from bga_fanout.layer_balance import rebalance_layers
 from bga_fanout.layer_assignment import assign_layers_smart
 from bga_fanout.grid import (
     analyze_bga_grid,
     ball_row_gap,
+    dominant_ball,
     staggered_lattice_diagnosis,
     calculate_channels,
     is_edge_pad,
@@ -70,8 +72,11 @@ from bga_fanout.reroute import (
     resolve_collisions,
     repair_pad_crossings,
     route_clear_of_foreign_pads,
+    route_segments,
     clear_escapes_of_foreign_pads,
+    pairs_in_the_way,
     segments_clear_of_pads,
+    OwnBalls,
 )
 from obstacle_map import build_base_obstacle_map, build_layer_map
 from progress_stages import a_run, loops, tick, upto
@@ -4088,6 +4093,14 @@ def _generate_bga_fanout_core(footprint: Footprint,
     print(f"  Channels: {h_count} horizontal, {v_count} vertical")
     print(f"  Available layers: {layers}")
 
+    # What a channel runs between (#2287): the other balls' vias, off the
+    # balls' own layer. Where every layer this run has is the balls' own -- a
+    # single layer, or drilled balls -- it is the balls themselves.
+    _ball_x, _ball_y, _ball_drill = dominant_ball(
+        footprint, lambda p: p.size_x, lambda p: p.size_y, lambda p: p.drill or 0.0)
+    _only_ball_layers = len(layers) == 1 or _ball_drill > 0
+    _beside_h, _beside_v = (_ball_y, _ball_x) if _only_ball_layers else (via_size, via_size)
+
     # Check for existing fanouts if requested
     fanned_out_nets: Set[int] = set()
     # The balls skipped below: a ball is skipped when it is fanned ITSELF,
@@ -4153,7 +4166,7 @@ def _generate_bga_fanout_core(footprint: Footprint,
             track_width=track_width,
             clearance=clearance,
             diff_pair_gap=diff_pair_gap,
-            via_size=via_size,
+            via_size=max(_beside_h, _beside_v),
             rebalance=rebalance_escape,
             pre_occupied=pre_occupied_exits,
             force_escape_direction=force_escape_direction,
@@ -4175,15 +4188,15 @@ def _generate_bga_fanout_core(footprint: Footprint,
 
     # Check if channels are wide enough for both tracks of a diff pair
     # If not, route P and N in adjacent channels instead of same channel with offsets
-    # The track at offset from channel center must maintain clearance from adjacent vias
-    # For inner layers, use via size (not pad size) since that's the actual constraint
-    via_radius = via_size / 2
+    # The track at offset from channel center must maintain clearance from what
+    # stands beside the channel: the vias (not the pads), except where the
+    # balls are on every layer of the run
 
     # Calculate maximum allowed track offset from channel center
     # Channel is midway between via rows, so distance to nearest via center = pitch/2
     # For track to clear via: track_center_offset + track_width/2 + clearance <= pitch/2 - via_radius
-    max_offset_h = grid.pitch_y / 2 - via_radius - track_width / 2 - clearance
-    max_offset_v = grid.pitch_x / 2 - via_radius - track_width / 2 - clearance
+    max_offset_h = grid.pitch_y / 2 - _beside_h / 2 - track_width / 2 - clearance
+    max_offset_v = grid.pitch_x / 2 - _beside_v / 2 - track_width / 2 - clearance
 
     # Determine per-direction whether adjacent channels are needed
     # For horizontal escape (left/right): tracks in horizontal channels, constrained by pitch_y
@@ -4274,12 +4287,17 @@ def _generate_bga_fanout_core(footprint: Footprint,
     # against 0.1 + 2 x 0.09) every such escape is a clearance violation
     # against its own package, so inner balls escape on the other layers
     # (through their via), exactly as --no-inner-top-layer asks. Edge balls
-    # exit outward and cross no gap, so they keep the top layer.
+    # exit outward and cross no gap, so they keep the top layer. A pair with
+    # one ball on the outer ring has its other ball's leg between two balls of
+    # that ring, and leaves the top layer with the inner ones (#2287).
+    _gap = ball_row_gap(footprint, grid)
+    # (the balls' own clearance or mask opening where it is the wider)
+    _top_cl = max(obstacle_cfg.layer_clearance(layers[0], clearance),
+                  *dominant_ball(footprint, lambda p: pad_asks(p, layers[0])))
+    _need = track_width + 2.0 * _top_cl
+    _gap_holds = _gap >= _need - 1e-6
     if not no_inner_top_layer and len(layers) > 1:
-        _gap = ball_row_gap(footprint, grid)
-        _top_cl = obstacle_cfg.layer_clearance(layers[0], clearance)
-        _need = track_width + 2.0 * _top_cl
-        if _gap < _need - 1e-6:
+        if not _gap_holds:
             no_inner_top_layer = True
             print(f"  Inner balls stay off {layers[0]}: the gap between its "
                   f"balls ({_gap:.3f}mm) cannot hold a {track_width:.3f}mm "
@@ -4334,12 +4352,12 @@ def _generate_bga_fanout_core(footprint: Footprint,
     # collision resolver's candidates, the pad-aware trigger and its repairs.
     # The per-route checks skip pads on the route's own net, so a stub still
     # starts on its own ball. The clearance-margin escape trim keeps the
-    # foreign list: a channel track clears its own package's balls by
-    # construction (the top-layer gap test above, #1518).
+    # foreign list; the own balls are held at their clearance by `_balls`.
     short_pads = foreign_pads + [
         p for p in footprint.pads
         if p.drill > 0 or any(l in copper_layer_set for l in (p.layers or []))
     ]
+    _balls = OwnBalls(footprint, obstacle_cfg, track_width)
 
     # The copper already on the board, as obstacles for every collision check
     # (#1551). It used to enter them only with check_for_previous -- an
@@ -4508,6 +4526,28 @@ def _generate_bga_fanout_core(footprint: Footprint,
         if reassigned_count > 0:
             print(f"  Reassigned {reassigned_count} on-channel pads to adjacent channels")
 
+        # Where the gap does not hold a track and every layer of the run is the
+        # balls' own, an inner escape has no other to go to. It is not laid at
+        # all, nor is its pair, nor a link that ends on its ball: laid, it would
+        # only take the room of the escapes that can stay (#2287).
+        shut_nets: List[str] = []
+        if _only_ball_layers and not _gap_holds:
+            _no_way = {id(r) for r in routes if not any(
+                _balls.clear(route_segments(r), L, r.net_id, classes=False) for L in layers)}
+            _pairs = {r.pair_id for r in routes if id(r) in _no_way and r.pair_id}
+            _no_way |= {id(r) for r in routes if r.pair_id in _pairs}
+            _bare = {(r.net_id, r.pad_pos) for r in routes if id(r) in _no_way}
+            shut = [r for r in routes if id(r) in _no_way
+                    or (r.neighbor_connection and (r.net_id, r.exit_pos) in _bare)]
+            if shut:
+                shut_nets = sorted({r.pad.net_name for r in shut if r.pad.net_name})
+                _shut = {id(r) for r in shut}
+                routes = [r for r in routes if id(r) not in _shut]
+                print(f"  {len(shut)} ball(s) have no way out between the others at "
+                      f"clearance on {'/'.join(layers)}: not laid")
+                if not routes:
+                    return [], [], [], shut_nets, []
+
         # Smart layer assignment (keeps diff pairs together, avoids existing tracks)
         _prog(f"assigning layers to {len(routes)} route(s)...")
         assign_layers_smart(routes, layers, track_width, clearance, diff_pair_gap, existing_tracks, no_inner_top_layer)
@@ -4578,7 +4618,8 @@ def _generate_bga_fanout_core(footprint: Footprint,
         # (soon-to-be-plane) layers keep only the greedy pass's overflow (#288).
         if collisions_remaining == 0 and len(balance_layers) > 1 \
                 and not _ignore_prefanned:  # pass-2 extras keep their validated layers (#129)
-            rebalanced_count = rebalance_layers(routes, tracks, existing_tracks, balance_layers, min_spacing)
+            rebalanced_count = rebalance_layers(routes, tracks, existing_tracks, balance_layers, min_spacing,
+                                                no_inner_top_layer)
             if rebalanced_count > 0:
                 print(f"  Rebalanced {rebalanced_count} routes for even layer distribution")
 
@@ -4620,7 +4661,8 @@ def _generate_bga_fanout_core(footprint: Footprint,
                 if name not in failed_nets:
                     failed_nets.append(name)
 
-        return tracks, vias_to_add, vias_to_remove, list(failed_nets), routes
+        return (tracks, vias_to_add, vias_to_remove,
+                shut_nets + [n for n in failed_nets if n not in shut_nets], routes)
 
     # Outer orthogonal re-escape retry loop.
     # Run the pass; if diff-pair-vs-diff-pair (Z-Z) shorts remain, re-run with
@@ -4669,15 +4711,18 @@ def _generate_bga_fanout_core(footprint: Footprint,
     # machinery as collision resolution.
     failed_nets = list(failed_nets)
     n_bad = sum(1 for r in best_routes
-                if not route_clear_of_foreign_pads(r, short_pads, obstacle_layer_map))
+                if not route_clear_of_foreign_pads(r, short_pads, obstacle_layer_map)
+                or not _balls.clear(route_segments(r), r.layer, r.net_id))
     if n_bad > 0:
-        print(f"  Pad-aware check: {n_bad} route(s) cross a foreign pad; repairing...")
+        print(f"  Pad-aware check: {n_bad} route(s) cross a foreign pad or pass a ball of "
+              f"{footprint.reference} too near; repairing...")
         existing_tracks = _board_tracks
         net_id_to_name_all = {r.net_id: r.pad.net_name for r in best_routes if r.pad.net_name}
         pad_repaired, pad_failed = repair_pad_crossings(
             best_routes, tracks, layers, track_width, clearance, diff_pair_gap,
             existing_tracks, grid, channels, exit_margin, net_id_to_name_all,
-            no_inner_top_layer, obstacles, obstacle_cfg, obstacle_layer_map, short_pads)
+            no_inner_top_layer, obstacles, obstacle_cfg, obstacle_layer_map, short_pads,
+            _balls)
         if pad_repaired:
             print(f"  Pad-aware: repaired {pad_repaired} route(s)")
         if pad_failed:
@@ -4833,6 +4878,33 @@ def _generate_bga_fanout_core(footprint: Footprint,
                 failed_nets.append(r.pad.net_name)
         print(f"  WARNING: dropped the escapes of {len(_self_pairs)} diff pair(s) "
               f"whose P and N touch (#1684): {sorted(_self_pairs)}")
+
+    # The last word (#2287): a pair that still runs into another escape or the
+    # board's copper, and copper that comes nearer to one of the part's own
+    # balls than its clearance, is no escape, whatever laid it. It comes off,
+    # a pair whole, and counts as failed -- before `auto` asks the under-pad
+    # engine: counted as escaped, it kept that engine from being asked.
+    def _take_off(rs, why):
+        pids = {r.pair_id for r in rs if r.pair_id}
+        rs = [r for r in best_routes if r in rs or r.pair_id in pids]
+        for r in rs:
+            _drop_escape(r)
+            if r.pad.net_name and r.pad.net_name not in failed_nets:
+                failed_nets.append(r.pad.net_name)
+        if rs:
+            print(f"  WARNING: dropped {len(rs)} escape(s) that {why} (#2287): "
+                  f"{sorted({r.pad.net_name for r in rs if r.pad.net_name})}")
+
+    _crossed = set(pairs_in_the_way(best_routes, tracks, _board_tracks, track_width + clearance, grid))
+    _take_off([r for r in best_routes if r.pair_id in _crossed],
+              "run into another escape or the board's copper on every layer")
+    _short = {t.get('route_uid') for t in tracks
+              if not _balls.clear([t], t['layer'], t['net_id'], classes=False)}
+    _near = [r for r in best_routes if route_uid(r) in _short]
+    for v in vias_to_add:
+        if not _balls.via_clear(v['x'], v['y'], v['size'], v['net_id'], classes=False):
+            _near += [r for r in _via_users(v['x'], v['y'], v['net_id']) if r not in _near]
+    _take_off(_near, f"come nearer to a ball of {footprint.reference} than the clearance")
 
     # Under-pad auto-fallback (issue #288). On dense/locked-neighbour arrays the
     # channel engine deterministically drops balls the grid escapes handle
@@ -5906,7 +5978,8 @@ def main():
                         help='Check for existing fanout tracks and skip pads that are already '
                              'fanned out. Also avoids occupied channel positions.')
     parser.add_argument('--no-inner-top-layer', action='store_true',
-                        help='Prevent inner pads from using F.Cu (top layer). '
+                        help='Prevent inner pads from using F.Cu (top layer), and with them '
+                             'the differential pairs they belong to. '
                              'Automatic when the gap between balls cannot hold the track at '
                              'clearance (#1518).')
     parser.add_argument('--same-net-pad-clearance', type=float, default=None,

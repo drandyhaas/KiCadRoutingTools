@@ -105,7 +105,7 @@ board written, as `route.py` refuses one.
 | `--force-escape-direction` | Only use primary direction | False |
 | `--rebalance-escape` | Rebalance escape directions | False |
 | `--check-for-previous` | Skip existing fanouts | False |
-| `--no-inner-top-layer` | Prevent inner pads from using F.Cu (automatic when the ball gap cannot hold the track at clearance, #1518) | False |
+| `--no-inner-top-layer` | Prevent inner pads from using F.Cu, and with them the pairs they belong to (automatic when the ball gap cannot hold the track at clearance, #1518) | False |
 | `--escape-method` | `auto`, `channel`, `underpad` (dense arrays) or `dogbone` (gap vias); see [Escape methods](#escape-methods) | auto |
 | `--plane-drop` | `auto` = drop a via for every excluded plane-net ball after the signal escape (#424); `off` disables. `KICAD_FANOUT_PLANE_DROP=0/1` overrides either | auto |
 | `--plane-net-layers` | The future plane plan, `NET:LAYER[,LAYER...]` per plane net (e.g. `GND:In1.Cu,In4.Cu P3.3V:In2.Cu`): a ball the declared pour will reach on its own layer gets no drop via (see [Plane-ball drops](#plane-ball-drops-424)) | none |
@@ -152,10 +152,23 @@ automatically.
 
 On the **top layer** (the balls' own layer) the channel runs between two rows of
 balls instead of vias, so it needs `ball gap ≥ track_width + 2·clearance`, where
-the ball gap is the pitch minus the ball size. When it does not hold (0.5 mm
-pitch with 0.35 mm balls leaves 0.15 mm), the channel engine keeps inner balls
-off the top layer on its own, as `--no-inner-top-layer` does, and says so; edge
-balls exit outward across no gap and keep it (#1518).
+the ball gap is the pitch minus the ball size (and the clearance a ball's own,
+or the reach of its mask opening, where that is more). When it does not hold
+(0.5 mm pitch with 0.35 mm balls leaves 0.15 mm), the channel engine keeps inner
+balls off the top layer on its own, as `--no-inner-top-layer` does, and says so;
+edge balls exit outward across no gap and keep it (#1518). A differential pair
+with one ball on the outer ring and the other behind it goes with the inner
+balls: the second ball's leg would run through such a gap, and a pair's legs
+stay on one layer (#2287).
+
+**The channel engine leaves no escape nearer to a ball of its own part than the
+clearance (#2287).** What still passes one too near (beside a ball larger than the
+others, or with a wider clearance of its own) is moved to another layer. If none
+takes it, the escape comes off, a pair's with both legs, and counts as failed, so
+that `auto` asks the under-pad engine for it. So does a pair that runs into another
+escape, or the board's own copper, on every layer it may take. On a run with a
+single layer, or with drilled balls, there is no other layer: a ball that no gap
+lets out is not laid at all.
 
 ## Net classes: spaced pairwise, and kept (#1529)
 
@@ -483,6 +496,8 @@ bga_fanout/
 - **`detect_collisions()`** - Detects track spacing violations between nets and pairs
 - **`pair_self_collisions()`** - Detects a diff pair's two legs colliding with each other (#1684): the `Validated:` line reports legs closer than the pair's spacing, and a pair whose legs touch is dropped and reported failed
 - **`resolve_collisions()`** - Attempts to fix collisions via rerouting
+- **`OwnBalls`** - Measures an escape against the part's own balls, at the clearance check_drc grades the pair at (#2287)
+- **`pairs_in_the_way()`** - The pairs to take off so that none runs into another escape: `resolve_collisions()` can only move a pair to another layer
 - **`BGAGrid`** - Analyzes BGA pad grid geometry
 - **`FanoutRoute`** - Represents a single pad's fanout route
 - **`Channel`** - Routing channel between pad rows/columns

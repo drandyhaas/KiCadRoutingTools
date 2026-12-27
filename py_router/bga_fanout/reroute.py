@@ -137,6 +137,72 @@ class PadFreeMap:
                 and self.pads_clear(x1, y1, x2, y2, layer))
 
 
+class OwnBalls:
+    """The array's OWN balls, asked of the copper itself (#2287).
+
+    A channel lies between two rows of balls, so on the balls' layer a track in
+    it clears them only where their gap holds what runs there. That hangs on
+    the size of each ball beside it, on a ball's own clearance or mask opening
+    and on the way a reroute takes: it is measured here, on the ball's copper,
+    and is short where KiCad says so (`net_queries.kicad_grades_shortfall`). A
+    ball of the escape's own net is no obstacle to it.
+
+    The clearance is the one check_drc grades the pair at
+    (`cfg.pad_pair_clearance`: the nets' classes, the board's rules, the ball's
+    own). With `classes=False` a wider class or a scoped rule is left out: what
+    is short of that alone the class check (class_clearance) takes off the
+    finished escape and lays anew at it."""
+
+    def __init__(self, footprint, cfg, track_width):
+        import numpy as np
+        from bga_fanout.geometry import pad_reach
+        from check_drc import _pad_has_no_copper
+        self._cfg, self._hw = cfg, track_width / 2.0
+        self._pads = [p for p in footprint.pads if not _pad_has_no_copper(p)]
+        widest = max([cfg.max_pair_clearance()] + [pad_asks(p) for p in self._pads])
+        self._at = np.array([(p.global_x, p.global_y, pad_reach(p) + widest)
+                             for p in self._pads], dtype=float).reshape(-1, 3)
+
+    def _near(self, x1, y1, x2, y2, half, net_id):
+        """The balls of other nets that copper `half` wide to each side of this
+        line can come too near to."""
+        import numpy as np
+        x, y, r = self._at[:, 0], self._at[:, 1], self._at[:, 2] + half
+        hit = ((x + r > min(x1, x2)) & (x - r < max(x1, x2))
+               & (y + r > min(y1, y2)) & (y - r < max(y1, y2)))
+        return [p for p in (self._pads[i] for i in np.nonzero(hit)[0]) if p.net_id != net_id]
+
+    def _short(self, p, net_id, gap, kind, layer, classes) -> bool:
+        from net_queries import kicad_grades_shortfall
+        cfg = self._cfg
+        need = cfg.pad_pair_clearance(p, net_id, layer, other_type=kind)
+        if not classes:
+            run = cfg.layer_clearance(layer, cfg.clearance) if layer else cfg.stack_clearance(cfg.clearance)
+            need = min(need, cfg.pad_override_clearance(run, p, layer=layer))
+        return kicad_grades_shortfall(need - gap)
+
+    def clear(self, segments: List[Dict], layer: str, net_id: int, classes: bool = True) -> bool:
+        """Do these pieces of track, on `layer`, keep off every ball?"""
+        from check_drc import segment_pad_gap
+        from kicad_parser import pad_on_layer
+        from net_queries import expand_pad_layers
+        for seg in segments:
+            (x1, y1), (x2, y2) = seg['start'], seg['end']
+            for p in self._near(x1, y1, x2, y2, self._hw, net_id):
+                if layer in expand_pad_layers(p.layers, [layer]) and self._short(
+                        p, net_id, segment_pad_gap(x1, y1, x2, y2, pad_on_layer(p, layer)) - self._hw,
+                        'track', layer, classes):
+                    return False
+        return True
+
+    def via_clear(self, x: float, y: float, size: float, net_id: int, classes: bool = True) -> bool:
+        """Does a via of this size here keep off every ball?"""
+        from check_drc import point_to_pad_distance
+        half = size / 2.0
+        return not any(self._short(p, net_id, point_to_pad_distance(x, y, p) - half, 'via', None, classes)
+                       for p in self._near(x, y, x, y, half, net_id))
+
+
 def segments_clear_of_pads(segments: List[Dict],
                            layer: str,
                            obstacles,
@@ -461,7 +527,8 @@ def try_reroute_single_ended(route: 'FanoutRoute',
                               obstacles=None,
                               cfg=None,
                               layer_map: Dict[str, int] = None,
-                              foreign_pads=None) -> Optional[Tuple['FanoutRoute', str]]:
+                              foreign_pads=None,
+                              balls: 'OwnBalls' = None) -> Optional[Tuple['FanoutRoute', str]]:
     """
     Try rerouting a single-ended signal through an alternate channel.
 
@@ -476,6 +543,8 @@ def try_reroute_single_ended(route: 'FanoutRoute',
         track_width: Track width
         clearance: Required clearance
         no_inner_top_layer: If True, inner pads cannot use F.Cu (top layer)
+        balls: the array's own balls (OwnBalls); a layer on which the way comes
+            too near to one is no option
 
     Returns:
         (new_route, layer) if successful, None if no collision-free option found
@@ -527,6 +596,8 @@ def try_reroute_single_ended(route: 'FanoutRoute',
             # legally-spaced candidates and cascades into worse layer choices.
             if not segments_clear_of_foreign_pads(new_segments, layer, route.net_id,
                                                   foreign_pads, layer_map):
+                continue
+            if balls is not None and not balls.clear(new_segments, layer, route.net_id):
                 continue
             # Found a collision-free route
             new_route = FanoutRoute(
@@ -629,7 +700,8 @@ def try_jogged_route(route: 'FanoutRoute',
                      obstacles=None,
                      cfg=None,
                      layer_map: Dict[str, int] = None,
-                     foreign_pads=None) -> Optional[Tuple['FanoutRoute', str, List[Dict]]]:
+                     foreign_pads=None,
+                     balls: 'OwnBalls' = None) -> Optional[Tuple['FanoutRoute', str, List[Dict]]]:
     """
     Try rerouting a signal through a farther channel using a jogged path.
 
@@ -652,6 +724,7 @@ def try_jogged_route(route: 'FanoutRoute',
         track_width: Track width
         clearance: Required clearance
         jog_length: Length of the 45° jog at exit (defaults to half pitch)
+        balls: as try_reroute_single_ended's
 
     Returns:
         (new_route, layer, new_tracks) if successful, None if no collision-free option found
@@ -728,6 +801,8 @@ def try_jogged_route(route: 'FanoutRoute',
             # Reject only a true foreign-pad short (see try_reroute_single_ended).
             if not segments_clear_of_foreign_pads(check_segs, layer, route.net_id,
                                                   foreign_pads, layer_map):
+                continue
+            if balls is not None and not balls.clear(check_segs, layer, route.net_id):
                 continue
 
             # Found a collision-free route
@@ -1201,6 +1276,58 @@ def resolve_collisions(routes: List[FanoutRoute], tracks: List[Dict],
     return reassigned + rerouted, failed_nets
 
 
+def pairs_in_the_way(routes: List[FanoutRoute], tracks: List[Dict],
+                     existing_tracks: List[Dict], min_spacing: float,
+                     grid: BGAGrid) -> List[str]:
+    """The differential pairs to take off so that none runs into another escape
+    or the board's copper (#2287).
+
+    resolve_collisions can only move a pair to another layer, and one that no
+    layer takes stays where it ran. Off come the pairs that meet the board's
+    copper, then one at a time the pair that meets the most others; of equals
+    the one nearest its edge, which the router reaches most easily from outside.
+    Measured exactly, and short only where KiCad says so."""
+    import numpy as np
+    from bga_fanout.collision import _track_bbox_arrays
+    from geometry_utils import segment_to_segment_distance
+    from net_queries import KICAD_DRC_EPSILON_MM
+    legs = [r for r in routes if r.pair_id]
+    if not legs:
+        return []
+    need = min_spacing - KICAD_DRC_EPSILON_MM
+    copper = tracks + existing_tracks
+    x0, x1, y0, y1 = _track_bbox_arrays(copper)
+    nets = np.array([o['net_id'] for o in copper])
+    layers = np.array([o['layer'] for o in copper], dtype=object)
+    reach = np.array([spacing_to(o, need) for o in copper])
+    meets: Dict[str, set] = {i: set() for i in sorted({r.pair_id for r in legs})}
+    for t in tracks:
+        mine = meets.get(t.get('pair_id'))
+        if mine is None:
+            continue
+        (ax, ay), (bx, by) = t['start'], t['end']
+        near = ((layers == t['layer']) & (nets != t['net_id'])
+                & (x1 >= min(ax, bx) - reach) & (x0 <= max(ax, bx) + reach)
+                & (y1 >= min(ay, by) - reach) & (y0 <= max(ay, by) + reach))
+        for k in np.nonzero(near)[0]:
+            o = copper[k]
+            who = (None if o.get('is_existing') else
+                   o.get('pair_id') or f"net_{o['net_id']}")
+            if who not in mine and who != t['pair_id'] and segment_to_segment_distance(
+                    ax, ay, bx, by, *o['start'], *o['end']) < reach[k]:
+                mine.add(who)
+    edge = {i: min(get_distance_to_escape_edge(r, grid) for r in legs if r.pair_id == i)
+            for i in meets}
+    gone: List[str] = []
+    while any(meets.values()):
+        worst = max(meets, key=lambda i: (None in meets[i], len(meets[i]), -edge[i]))
+        gone.append(worst)
+        del meets[worst]
+        for others in meets.values():
+            others.discard(worst)
+    return gone
+
+
 def _route_collides(route: 'FanoutRoute', tracks: List[Dict],
                     existing_tracks: List[Dict], min_spacing: float) -> bool:
     """True if one of `route`'s tracks comes within `min_spacing` of another
@@ -1294,8 +1421,10 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
                          exit_margin: float, net_names: Dict[int, str],
                          no_inner_top_layer: bool,
                          obstacles, cfg, layer_map: Dict[str, int],
-                         foreign_pads=None) -> Tuple[int, List[str]]:
-    """Reroute fanout routes whose copper crosses a foreign pad/track/via.
+                         foreign_pads=None,
+                         balls: Optional[OwnBalls] = None) -> Tuple[int, List[str]]:
+    """Reroute fanout routes whose copper crosses a foreign pad/track/via, or
+    comes too near to a ball of the array itself (`balls`, at its clearance).
 
     Reuses the obstacle map: a route is "bad" if it crosses a foreign pad/track/via.
     Resolution order, reusing the existing jog/reroute machinery:
@@ -1331,7 +1460,16 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
     # semantics. The clearance-padded obstacle map is used only to pick clean
     # ALTERNATIVES (jog/reroute candidate avoidance) - using it as the trigger
     # would drop legally-spaced routes that merely sit within clearance of a pad.
-    bad = [r for r in routes if not route_clear_of_foreign_pads(r, foreign_pads, layer_map)]
+    # The array's own balls are measured at their clearance (OwnBalls): nothing
+    # later trims or moves an escape off one.
+    def _pads_ok(segs, layer, net_id, classes=True):
+        return (segments_clear_of_foreign_pads(segs, layer, net_id, foreign_pads, layer_map)
+                and (balls is None or balls.clear(segs, layer, net_id, classes)))
+
+    def _route_ok(r, classes=True):
+        return _pads_ok(route_segments(r), r.layer, r.net_id, classes)
+
+    bad = [r for r in routes if not _route_ok(r)]
     handled_pairs: Set[str] = set()
 
     for route in list(bad):
@@ -1352,8 +1490,7 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
             for leg in legs:
                 if not route_clear_of_foreign_pads(leg, foreign_pads, layer_map):
                     _route_jog_clears_pads(leg, obstacles, cfg, layer_map, foreign_pads)
-            if all(route_clear_of_foreign_pads(leg, foreign_pads, layer_map)
-                   for leg in legs):
+            if all(_route_ok(leg) for leg in legs):
                 for leg in legs:
                     _rebuild_track_for_route(tracks, leg, track_width)
                 repaired += 1
@@ -1367,8 +1504,7 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
             def _pair_layer_ok(layer, strict):
                 for leg in legs:
                     segs = route_segments(leg)
-                    if not segments_clear_of_foreign_pads(segs, layer, leg.net_id,
-                                                          foreign_pads, layer_map):
+                    if not _pads_ok(segs, layer, leg.net_id):
                         return False
                     if strict and not segments_clear_of_pads(segs, layer, obstacles,
                                                              cfg, layer_map):
@@ -1393,6 +1529,11 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
                         break
                 if moved:
                     break
+            if not moved and all(_route_ok(leg, classes=False) for leg in legs):
+                # short of a wider class alone: it stays, the class check's
+                for leg in legs:
+                    _rebuild_track_for_route(tracks, leg, track_width)
+                continue
             if not moved:
                 for leg in legs:
                     name = net_names.get(leg.net_id, f"net_{leg.net_id}")
@@ -1401,7 +1542,8 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
                     if leg in routes:
                         routes.remove(leg)
                     _remove_route_tracks(tracks, leg)   # #508 finding 6: this leg's only
-                print(f"    Pad-aware FAILED: diff pair {pair_id} crosses a pad on all layers")
+                print(f"    Pad-aware FAILED: diff pair {pair_id} crosses a pad, or passes one "
+                      f"too near, on all layers")
             continue
 
         # ---- Single-ended route ----
@@ -1409,7 +1551,9 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
         resolved = False
 
         # 0. Cheapest fix: drop the decorative exit jog if that clears it.
-        if _route_jog_clears_pads(route, obstacles, cfg, layer_map, foreign_pads):
+        if not route_clear_of_foreign_pads(route, foreign_pads, layer_map) \
+                and _route_jog_clears_pads(route, obstacles, cfg, layer_map, foreign_pads) \
+                and _route_ok(route):
             _rebuild_track_for_route(tracks, route, track_width)
             repaired += 1
             print(f"    Pad-aware: trimmed exit jog on {net_names.get(net_id, net_id)}")
@@ -1424,8 +1568,7 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
                 if layer == orig_layer:
                     continue
                 segs = route_segments(route)
-                if not segments_clear_of_foreign_pads(segs, layer, net_id,
-                                                      foreign_pads, layer_map):
+                if not _pads_ok(segs, layer, net_id):
                     continue
                 if strict and not segments_clear_of_pads(segs, layer, obstacles,
                                                          cfg, layer_map):
@@ -1452,7 +1595,7 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
                     route, alt_channel, grid, exit_margin,
                     tracks, existing_tracks, available_layers,
                     track_width, clearance, no_inner_top_layer,
-                    obstacles, cfg, layer_map, foreign_pads)
+                    obstacles, cfg, layer_map, foreign_pads, balls)
                 if result:
                     new_route, new_layer = result
                     # The replacement is a NEW route with its own uid, so the
@@ -1477,7 +1620,7 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
                     route, farther_ch, grid, exit_margin,
                     tracks, existing_tracks, available_layers,
                     track_width, clearance, None, no_inner_top_layer,
-                    obstacles, cfg, layer_map, foreign_pads)
+                    obstacles, cfg, layer_map, foreign_pads, balls)
                 if result:
                     new_route, new_layer, _ = result
                     _remove_route_tracks(tracks, route)    # as for step 2
@@ -1489,8 +1632,11 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
                     print(f"    Pad-aware: jogged {net_names.get(net_id, net_id)} "
                           f"to farther channel on {new_layer}")
 
-        # 4. Give up - remove and report.
-        if not resolved:
+        # 4. Give up - remove and report; what is short of a wider class alone
+        # stays, the class check's.
+        if not resolved and _route_ok(route, classes=False):
+            _rebuild_track_for_route(tracks, route, track_width)
+        elif not resolved:
             name = net_names.get(net_id, f"net_{net_id}")
             failed_nets.append(name)
             if route in routes:
@@ -1500,6 +1646,6 @@ def repair_pad_crossings(routes: List[FanoutRoute], tracks: List[Dict],
             # one V1P2 ball given up here left 32 of its 50 balls bare and 16
             # vias with no track)
             _remove_route_tracks(tracks, route)
-            print(f"    Pad-aware FAILED: {name} crosses a pad, no clear path")
+            print(f"    Pad-aware FAILED: {name} crosses a pad or passes one too near, no clear path")
 
     return repaired, failed_nets

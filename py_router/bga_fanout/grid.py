@@ -117,20 +117,25 @@ def analyze_bga_grid(footprint: Footprint) -> Optional[BGAGrid]:
     )
 
 
+def dominant_ball(footprint: Footprint, *values) -> Tuple[float, ...]:
+    """Each of `values` (a function of a pad) as nearly every ball of the
+    array has it, so one odd pad does not speak for the whole array."""
+    balls = [p for p in footprint.pads if p.pad_type != 'np_thru_hole']
+
+    def dominant(value):
+        counts = defaultdict(int)
+        for p in balls:
+            counts[round(value(p), 4)] += 1
+        return max(counts, key=lambda k: (counts[k], k)) if counts else 0.0
+    return tuple(dominant(v) for v in values)
+
+
 def ball_row_gap(footprint: Footprint, grid: BGAGrid) -> float:
     """Copper-to-copper gap between two adjacent balls of the array, the
     narrower of the two axes: what a track laid down a channel on the
     BALLS' OWN layer must fit, with its clearance to the ball on either side
-    (#1518). The balls' dominant size is used -- the one nearly every ball
-    has -- so one odd pad does not speak for the whole array."""
-    def dominant(values):
-        counts = defaultdict(int)
-        for v in values:
-            counts[round(v, 4)] += 1
-        return max(counts, key=lambda k: (counts[k], k)) if counts else 0.0
-    balls = [p for p in footprint.pads if p.pad_type != 'np_thru_hole']
-    size_x = dominant(p.size_x for p in balls)
-    size_y = dominant(p.size_y for p in balls)
+    (#1518)."""
+    size_x, size_y = dominant_ball(footprint, lambda p: p.size_x, lambda p: p.size_y)
     return min(grid.pitch_x - size_x, grid.pitch_y - size_y)
 
 
