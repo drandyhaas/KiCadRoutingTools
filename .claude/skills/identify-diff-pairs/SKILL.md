@@ -64,8 +64,8 @@ A pair is **confirmed** when both nets trace back to a documented differential p
 From the impedance, derive the routing flags:
 
 - `--impedance <Z>` computes the per-layer trace width from the stackup at the `--diff-pair-gap` spacing (preferred when the stackup is realistic — see `/recommend-stackup`); the gap is yours to set (it defaults to the board's Default net-class `diff_pair_gap`, else 0.101). Without a stackup, set `--track-width`/`--diff-pair-gap` explicitly. One `--impedance` per call, so group pairs by target.
-- `--diff-pair-intra-match` for interfaces fast enough that P/N skew matters (USB HS+, PCIe, SATA, HDMI, LVDS at high rates).
-- `--ac-couple-match` (#196) for a pair split by series DC-blocking caps (PCIe/SATA/USB 3.x TX): it matches the whole P path against the whole N path across the caps instead of each segment alone.
+- Equal lengths need no flag where the chain ends with the finishing command (`autoroute.py --finish`): on the finished board it draws the two lines of every pair that `list_nets.py --diff-pairs` calls `fast` equally long, from end to end across series caps, to 0.1 mm (`docs/matched-lengths.md`). For another number, or a pair that no name calls fast, record what its datasheet says (`/find-high-speed-nets`, its Step 7).
+- In a chain without that command: `--diff-pair-intra-match` for interfaces fast enough that P/N skew matters (PCIe, SATA, HDMI, LVDS at high rates), and `--ac-couple-match` (#196) for a pair split by series DC-blocking caps (PCIe/SATA/USB 3.x TX): it matches the whole P path against the whole N path across the caps instead of each segment alone.
 - Classify every pair's polarity-swappability from the datasheet pin functions and report a machine-readable verdict per pair: `polarity_swappable: yes|no|unknown`. `yes` = an endpoint can compensate a P/N swap (FPGA/CPLD generic I/O pin pairs, PCIe lanes, SerDes with RX/TX polarity-invert, 1000BASE-T MDI); `no` = polarity-critical (USB D+/D-, MIPI, TMDS/HDMI/DP, CAN, RS-485/422, DDR CK/DQS, fixed-function receivers, connectors to unknown hardware, or an asymmetric attachment like a single-sided pull-up on one net); `unknown` = treat as `no`. Feed the `yes` pairs into `route_diff.py --polarity-swap-nets <patterns>` (swaps are denied by default, #279).
 
 ## Step 4: Output
@@ -76,7 +76,7 @@ From the impedance, derive the routing flags:
 # USB is polarity-critical: no --polarity-swap-nets (swaps denied by default)
 python3 -X utf8 py_router/route_diff.py board.kicad_pcb board_usb.kicad_pcb \
     --nets "USB_DP" "USB_DM" \
-    --impedance 90 --diff-pair-intra-match \
+    --impedance 90 \
     2>&1 | tee /tmp/route_usb.txt
 
 # FPGA generic-I/O pairs CAN swap (pin functions reassigned in gateware)
@@ -88,6 +88,6 @@ python3 -X utf8 py_router/route_diff.py board.kicad_pcb board_lvds.kicad_pcb \
 
 2. **Suspected pairs** with the evidence (matching pin functions but unverified part, name-only pairing), asking the user to confirm before routing them as pairs.
 
-   A confirmed pair whose net names fit no P/N convention (Step 1) gets no `route_diff.py` command: the router cannot see it as a pair. List it separately and recommend renaming its nets in the schematic to a P/N convention (e.g. `TX_P`/`TX_N`), then re-running from the updated board.
+   A confirmed pair whose net names fit no P/N convention (Step 1) gets no `route_diff.py` command: the router cannot see it as a pair. List it separately and recommend renaming its nets in the schematic to a P/N convention (e.g. `TX_P`/`TX_N`), then re-running from the updated board. Until then a record of its two nets (`/find-high-speed-nets`, Step 7) at least has them made equally long at the end.
 
 3. A note of any pairs found by Step 1 but *not* corroborated by pin function — possible false positives of name matching (e.g. unrelated nets that happen to end in P/N).
