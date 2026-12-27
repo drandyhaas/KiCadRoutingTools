@@ -9577,6 +9577,25 @@ def pcbnew_copper_layer_names() -> Dict[int, str]:
     return names
 
 
+#: Via.via_type -> pcbnew's names for it (KiCad 9 has one type for blind and
+#: buried, read as `blind`) and KiCad 10's number for it.
+_VIATYPES = (('through', ('VIATYPE_THROUGH',), 4),
+             ('micro', ('VIATYPE_MICROVIA',), 1),
+             ('blind', ('VIATYPE_BLIND', 'VIATYPE_BLIND_BURIED'), 2),
+             ('buried', ('VIATYPE_BURIED', 'VIATYPE_BLIND_BURIED'), 3))
+
+
+def _pcbnew_viatypes() -> Dict[str, int]:
+    """{Via.via_type: the value this pcbnew has for it}. KiCad 10.0.0's bindings
+    give and take KiCad 10's numbers but name none of them."""
+    import pcbnew
+    named = {t: next((getattr(pcbnew, n) for n in names if hasattr(pcbnew, n)), None)
+             for t, names, _number in _VIATYPES}
+    if any(v is not None for v in named.values()):
+        return named
+    return {t: number for t, _names, number in _VIATYPES}
+
+
 def pcbnew_via_type(via) -> str:
     """A pcbnew PCB_VIA's type in Via.via_type's spelling, for parity with
     the text parser's `_via_type_from_block`. KiCad 9 has one BLIND_BURIED
@@ -9586,13 +9605,8 @@ def pcbnew_via_type(via) -> str:
     import pcbnew
     try:
         vt = via.GetViaType()
-        for attr, name in (('VIATYPE_THROUGH', 'through'),
-                           ('VIATYPE_MICROVIA', 'micro'),
-                           ('VIATYPE_BURIED', 'buried'),
-                           ('VIATYPE_BLIND', 'blind'),
-                           ('VIATYPE_BLIND_BURIED', 'blind')):
-            const = getattr(pcbnew, attr, None)
-            if const is not None and vt == const:
+        for name, value in _pcbnew_viatypes().items():
+            if value is not None and vt == value:
                 return name
     except Exception:                                            # noqa: BLE001
         pass
@@ -9605,16 +9619,11 @@ def pcbnew_via_type(via) -> str:
 
 
 def pcbnew_viatype_value(via_type):
-    """The pcbnew VIATYPE constant for a Via.via_type, or None for a through
+    """The pcbnew VIATYPE value for a Via.via_type, or None for a through
     via (a new PCB_VIA is already THROUGH). The reverse of pcbnew_via_type:
     KiCad 10 has BLIND and BURIED, KiCad 9 one BLIND_BURIED for both."""
-    import pcbnew
-    if via_type == 'micro':
-        return getattr(pcbnew, 'VIATYPE_MICROVIA', None)
-    if via_type in ('blind', 'buried'):
-        own = getattr(pcbnew, 'VIATYPE_BURIED' if via_type == 'buried'
-                      else 'VIATYPE_BLIND', None)
-        return own if own is not None else getattr(pcbnew, 'VIATYPE_BLIND_BURIED', None)
+    if via_type in ('micro', 'blind', 'buried'):
+        return _pcbnew_viatypes()[via_type]
     return None
 
 
