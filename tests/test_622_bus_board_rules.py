@@ -23,7 +23,9 @@ was refused, and each rung of its escalation laid it again narrower and with sma
   7. the run's rules carry the via minimums to a stage in its own process, and the ladder a stage steps a via down
      is raised to them;
   8. a supply net whose rule asks a width above the lanes': a stage that searches its own way for its copper (a tie)
-     plans it at that width, room and clearance and all, and draws it so -- or finds none and names the pad.
+     plans it at that width, room and clearance and all, and draws it so -- or finds none and names the pad;
+  9. a KiCad 10 tuning profile (#1936) asks a width for each layer, and the lanes have one track on all of them: the
+     sizes stay as they are and the step names the profile and the nets, those of this group alone.
 
     python3 tests/test_622_bus_board_rules.py
 """
@@ -385,6 +387,30 @@ def stages():
            f'the ladder a stage steps its via down is raised to them: {[(f["via_diameter"], f["via_drill"]) for f in held]}')
 
 
+def profiled():
+    print('9. a tuning profile')
+    with tempfile.TemporaryDirectory() as td:
+        board = _board(td, 'prof', None)
+        pro = board[:-len('.kicad_pcb')] + '.kicad_pro'
+        with open(pro, encoding='utf-8') as fh:
+            proj = json.load(fh)
+        entry = {'top_reference_layer': '', 'bottom_reference_layer': '', 'delay': 0, 'diff_pair_gap': 0}
+        proj['net_settings']['classes'].append({'name': 'DQ', 'priority': 0, 'tuning_profile': 'P40'})
+        proj['net_settings']['netclass_patterns'] = [{'netclass': 'DQ', 'pattern': 'S1*'},
+                                                     {'netclass': 'DQ', 'pattern': 'T1'}]
+        proj['tuning_profiles'] = {'meta': {'version': 0}, 'tuning_profiles_impedance_geometric': [{
+            'profile_name': 'P40', 'type': 0, 'target_impedance': 40.0, 'enable_time_domain_tuning': False,
+            'via_prop_delay': 0, 'via_overrides': [], 'layer_entries': [
+                dict(entry, signal_layer='F.Cu', width=287000), dict(entry, signal_layer='In1.Cu', width=120000)]}]}
+        with open(pro, 'w', encoding='utf-8') as fh:
+            json.dump(proj, fh)
+        said = []
+        got = rb.region_sizes(board, None, ['U1', 'U2'], SIZES, lambda *a_: said.append(' '.join(map(str, a_))))
+        ok(got is SIZES, 'the very sizes')
+        ok(len(said) == 1 and "tuning profile 'P40' asks F.Cu 0.287, In1.Cu 0.12 mm of 11 net(s)" in said[0]
+           and 'S10' in said[0] and 'T1' not in said[0], f'and the profile named, with this group\'s nets: {said}')
+
+
 def main():
     sizes()
     driver()
@@ -394,6 +420,7 @@ def main():
     widths()
     planned()
     stages()
+    profiled()
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}):')

@@ -366,7 +366,10 @@ def region_sizes(board, pcb, refs, sizes, log=print):
     strap -- is drawn at the width that binds ITS net (rule_widths). A rule the group's sizes cannot hold is named
     (net_rules' `not_obeyed`, the group's REGION and the step's summary). A relaxing rule changes nothing. `sizes`
     itself where no rule binds the group and none is to be named -- and a board with no rules file is not read at
-    all: the group as it was. `pcb` None: BOARD is parsed here."""
+    all: the group as it was. `pcb` None: BOARD is parsed here. The bus nets whose class names a tuning profile are
+    said too (profile_lanes)"""
+    for ln in profile_lanes(board, pcb, refs, sizes):
+        log(f'route_bus: {ln}')
     if not os.path.isfile(os.path.splitext(board)[0] + '.kicad_dru'):
         return sizes
     from area_clearance import part_region_floors, part_rule_width_minimum
@@ -459,6 +462,39 @@ def region_sizes(board, pcb, refs, sizes, log=print):
     return out
 
 
+def bus_net_names(pcb, parts):
+    """the names of a group's BUS nets, those its lanes carry: every destination's make_bench.pair_nets off its
+    source, `parts` the group's parts, the source first"""
+    with step_policy():
+        import make_bench as mb
+    return {n for d_ in parts[1:] for n in mb.pair_nets(pcb, parts[0], d_)}
+
+
+def profile_lanes(board, pcb, refs, sizes):
+    """[what to say of a group's bus nets whose net class names a KiCad 10 tuning profile (#1936)], a line a profile:
+    the profile asks a track width for each layer (a pair, a gap too), and the step lays a lane at one track on all of
+    them. The route step draws such a net at its profile's widths, so a lane is off them where they differ from the
+    bus's track. [] for a board whose classes name none (nothing is parsed)"""
+    from tuning_profiles import names_a_profile
+    if not names_a_profile(board):
+        return []
+    from design_rules import DesignRules
+    if pcb is None:
+        pcb = parse_kicad_pcb_quiet(board)
+    with rules_said.quietly():
+        dr = DesignRules.from_project(pcb, board)
+    parts, by = [r_ for r_ in dict.fromkeys(refs) if r_ in pcb.footprints], {}
+    names = bus_net_names(pcb, parts) if parts else set()
+    track = resolve_rules(board, log=lambda *a_, **k_: None, **step_sizes(sizes)).track
+    for i, n in sorted(pcb.nets.items()):
+        asks = dr.profile_widths(i, pcb.board_info.copper_layers) if n.name in names else {}
+        if any(abs(w_ - track) > 1e-9 for w_ in asks.values()):
+            by.setdefault((dr.tuning_profile(i).name, tuple(asks.items())), []).append(n.name)
+    return [f"tuning profile '{p_}' asks {', '.join(f'{L} {w_:g}' for L, w_ in asks)} mm of {len(its)} net(s) of the "
+            f"bus ({', '.join(its[:4])}{', ...' if len(its) > 4 else ''}): their lanes are laid at the bus's one "
+            f"track, {track:g} mm" for (p_, asks), its in sorted(by.items())]
+
+
 def refuse_unheld(sizes):
     """The strict check of the board's rules (KICAD_RULES_STRICT=1, design_rules.refuse_strictly), by the step's own account
     of what the group's `sizes` cannot hold (region_sizes): the step's reads of the rules for a question of their own refuse
@@ -547,11 +583,7 @@ def net_rules(board, pcb, refs, run_rules, clearance=0.0, pairs=None):
     layers = list(pcb.board_info.copper_layers or ())
     names = {i: n.name for i, n in pcb.nets.items()}
     on = sorted({p.net_id for r_ in parts for p in pcb.footprints[r_].pads if p.net_id})
-    with step_policy():
-        import make_bench as mb
-    bus_names = set()
-    for d_ in parts[1:]:
-        bus_names |= set(mb.pair_nets(pcb, parts[0], d_))
+    bus_names = bus_net_names(pcb, parts)
     bus = [n for n in on if names.get(n) in bus_names]
     sig_on, sig_bus = _sig_nets(dr, on, names), _sig_nets(dr, bus, names)
 
