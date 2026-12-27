@@ -10,23 +10,25 @@ finger net, at every geometry and rescue window it routed at. On a board with
 a few hundred strip regions that is most of a second per net and geometry,
 spent before the routing it delays.
 
-The fix caches the cells per region and gives a binding set the union of its
-regions' cells; the native pass stamps every keep-out on its own, so the
-union is the joint rasterisation, row for row.
+The regions that bind the same nets go on a map and off it together: their
+cells are kept by such groups, and a net's set is stamped group by group; the
+native pass stamps every keep-out on its own, so together they are the joint
+rasterisation. (Each set's union was kept before, sixteen at a time: a board
+of nine hundred keep-outs has a hundred and fifty sets, and made them again
+at nearly every search of the plan.)
 
 Checks (a synthetic strip of N nets off-origin, two geometries):
-  1. every net's (track, via) cells equal the joint rasterisation of its set,
-     same rows, order and dtype;
+  1. the cells a net's set closes, track and via, are those of the joint
+     rasterisation of its regions;
   2. across all nets and both geometries each region is rasterised once per
      geometry (not once per net that binds it);
   3. a second pass hits the cache: no rasterisation at all;
   4. the packed unique equals np.unique(axis=0) on rows with negative
      coordinates and on a span too wide to pack;
-  5. the binding sets' unions are kept UNIONS_KEPT at a time (most recently
-     used), and a set dropped and asked again is rebuilt from its regions'
-     cells: the same rows, no rasterisation. Kept for every set, at every
-     geometry, the unions of a card edge's finger nets held each a near copy
-     of the whole strip.
+  5. no region's cells are held twice, however many nets have been asked for;
+  6. a net's keep-outs taken off again leave a map as it was, also one that
+     keeps what stood under each cell (the plan's tables), where two regions
+     of different nets lie over one another.
 
     python3 tests/test_2039_keepout_region_cache.py
 """
@@ -95,6 +97,43 @@ def joint(pcb, idx, cfg):
     return cells, vias
 
 
+def rows_of(a):
+    return set(map(tuple, a.tolist()))
+
+
+class Under:
+    """A map that keeps what stood under each cell it closes, and puts that back: the plan's tables."""
+
+    def __init__(self, stood=()):
+        self.now, self.under, self.shut = dict(stood), {'track': [], 'via': []}, {'track': set(), 'via': set()}
+
+    def _on(self, kind, arr):
+        cells = [(kind, *c) for c in arr.tolist()]
+        self.under[kind].append((arr, [(c, self.now.get(c)) for c in cells]))
+        self.now.update((c, -1) for c in cells)
+        self.shut[kind].update(c[1:] for c in cells)
+
+    def _off(self, kind, arr):
+        at = next(i for i, (a, _was) in enumerate(self.under[kind]) if a is arr)
+        for c, was in self.under[kind].pop(at)[1]:
+            if was is None:
+                self.now.pop(c, None)
+            else:
+                self.now[c] = was
+
+    def add_blocked_cells_batch(self, a):
+        self._on('track', a)
+
+    def add_blocked_vias_batch(self, a):
+        self._on('via', a)
+
+    def remove_blocked_cells_batch(self, a):
+        self._off('track', a)
+
+    def remove_blocked_vias_batch(self, a):
+        self._off('via', a)
+
+
 def same(a, b):
     return a.dtype == b.dtype and np.array_equal(a, b)
 
@@ -121,21 +160,22 @@ def main():
         diff = []
         for n in nets:
             for c, cfg in enumerate(cfgs):
-                got = nk._cells_for(pcb, nk._binding(pcb, (n,)), cfg)
+                m = Under()
+                nk.block(m, pcb, (n,), cfg)
                 want = ref[(n, c)]
-                if not (same(got[0], want[0]) and same(got[1], want[1])):
+                if m.shut['track'] != rows_of(want[0]) or m.shut['via'] != rows_of(want[1]):
                     diff.append((n, c))
         first = count[0]
         for n in nets:
             for cfg in cfgs:
-                nk._cells_for(pcb, nk._binding(pcb, (n,)), cfg)
+                nk.block(Under(), pcb, (n,), cfg)
         second = count[0] - first
     finally:
         obstacle_map.add_rule_area_keepout_obstacles = real
 
     regions = len(pcb._net_keepouts)
     nonempty = all(len(ref[k][0]) and len(ref[k][1]) for k in ref)
-    ok('1. per-net cells equal the joint rasterisation', not diff and nonempty,
+    ok('1. what a net\'s keep-outs close is the joint rasterisation', not diff and nonempty,
        f'differ {diff}')
     ok('2. each region rasterised once per geometry',
        first == regions * len(cfgs),
@@ -155,34 +195,22 @@ def main():
     ok('4. packed unique equals np.unique(axis=0)',
        all(same(g, w) for g, w in zip(got, want)))
 
-    kept = getattr(nk, 'UNIONS_KEPT', None)
-    unions = pcb.__dict__.get('_net_keepout_unions')
-    keys = len(nets) * len(cfgs)
-    nk.UNIONS_KEPT = 4
-    if unions is not None:
-        unions.clear()
-    obstacle_map.add_rule_area_keepout_obstacles = counting
-    try:
-        before = count[0]
-        diff, sizes = [], []
-        for _ in range(2):
-            for n in nets:
-                for c, cfg in enumerate(cfgs):
-                    got = nk._cells_for(pcb, nk._binding(pcb, (n,)), cfg)
-                    want = ref[(n, c)]
-                    if not (same(got[0], want[0]) and same(got[1], want[1])):
-                        diff.append((n, c))
-                    sizes.append(len(pcb.__dict__.get('_net_keepout_unions') or ()))
-        again = count[0] - before
-    finally:
-        obstacle_map.add_rule_area_keepout_obstacles = real
-        if kept is not None:
-            nk.UNIONS_KEPT = kept
-    ok('5. the unions kept are bounded, and a dropped one is rebuilt the same from its regions',
-       kept is not None and unions is not None and keys > 4 and max(sizes) <= 4 and not diff
-       and again == 0,
-       f'UNIONS_KEPT {kept}, kept at most {max(sizes) if sizes else None} of {keys} sets, '
-       f'differ {diff}, rasterised {again}')
+    held = [k[0] for k in pcb._net_keepout_cells]
+    per_geometry = [sorted(i for k in pcb._net_keepout_cells if k[1] == cfg.grid_step for i in k[0]) for cfg in cfgs]
+    ok('5. each region\'s cells are held once a geometry', all(r == list(range(regions)) for r in per_geometry),
+       f'{len(held)} groups for {regions} regions at {len(cfgs)} geometries')
+
+    one = pcb._net_keepouts[0]
+    nk.attach(pcb, [dict(one, polygon=rect(-3.0, -3.0, -2.0, -1.0), tracks_allowed=False, nets=frozenset({'/F0', '/F1'})),
+                    dict(one, polygon=rect(-2.5, -2.0, 1.0, 0.0), tracks_allowed=False, nets=frozenset({'/F0'}))])
+    for c, cfg in enumerate(cfgs):
+        m = Under({('track', int(-2.25 / cfg.grid_step), int(-1.5 / cfg.grid_step), 0): 7})
+        before = dict(m.now)
+        off = nk.block(m, pcb, (1,), cfg)
+        shut, laid = {k for k, v in m.now.items() if v == -1}, sum(len(a) for its in m.under.values() for a, _was in its)
+        off()
+        ok(f'6. taken off again they leave what stood there (geometry {c})', m.now == before and set(before) < shut and laid > len(shut),
+           f'{laid - len(shut)} cells closed twice')
     print('\n' + ('ALL PASS' if not fails else f'{len(fails)} FAILED: {fails}'))
     return 1 if fails else 0
 

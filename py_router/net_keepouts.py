@@ -1329,11 +1329,9 @@ def attach(pcb_data, keepouts: Optional[List[dict]]) -> None:
     if not keepouts:
         pcb_data.__dict__.pop('_net_keepouts', None)
         pcb_data.__dict__.pop('_net_keepout_cells', None)
-        pcb_data.__dict__.pop('_net_keepout_unions', None)
         return
     pcb_data._net_keepouts = list(keepouts)
     pcb_data._net_keepout_cells = {}
-    pcb_data._net_keepout_unions = OrderedDict()
 
 
 class _EdgeBandSink:
@@ -1473,57 +1471,46 @@ def _unique_rows(parts, width):
     return (out + lo).astype(arr.dtype)
 
 
-#: How many binding sets' unions `_cells_for` keeps, the most recently used: a
-#: finger strip gives each finger net its own set (every column but its own),
-#: and kept for every set, at every geometry, the unions held each a near copy
-#: of the whole strip -- on a 1 mm card edge 0.7 GB of a route step's 1.8 GB of
-#: cells. A union is rebuilt from its regions' cells, which stay cached.
-UNIONS_KEPT = 16
+def _groups(pcb_data, idx: Tuple[int, ...]) -> List[Tuple[int, ...]]:
+    """Keep-outs `idx` parted by the nets they bind: those of one group go on a
+    map and off it together, whichever net the map is for."""
+    kos = pcb_data._net_keepouts
+    held = pcb_data.__dict__.get('_net_keepout_groups')
+    if held is None or held[0] is not kos or len(held[1]) != len(kos):
+        first: Dict[frozenset, int] = {}
+        held = pcb_data._net_keepout_groups = (
+            kos, [first.setdefault(frozenset(ko.get('nets', ())), i) for i, ko in enumerate(kos)])
+    by: Dict[int, List[int]] = {}
+    for i in idx:
+        by.setdefault(held[1][i], []).append(i)
+    return [tuple(its) for its in by.values()]
 
 
 def _cells_for(pcb_data, idx: Tuple[int, ...], config) -> Tuple[np.ndarray, np.ndarray]:
     """(track cells (N, 3), via cells (M, 2)) keep-outs `idx` stamp at the
-    run's geometry. Cached per (binding set, geometry, clip) on pcb_data: the
-    regions' cells for good, the binding sets' unions UNIONS_KEPT at a time.
+    run's geometry, each cell once. Kept for good on pcb_data, per (`idx`,
+    geometry, clip): asked group by group (`_groups`), a region is rasterised
+    once per geometry and its cells are held once. (A finger strip gives each
+    finger net a binding set of its own -- every column but its own --, each a
+    near copy of the whole strip: a hundred and fifty of them, on a board of
+    nine hundred keep-outs, were made again and again out of a cache of
+    sixteen.)
 
     The clip (board_bounds) is part of the key because the rasteriser clips
     to it: keyed on geometry alone, a window's clipped cells would be handed
     to a whole-board route at the same geometry, which would then see only
     part of the region. A rescue window (plane_pad_tap.make_local_window)
-    keeps its own cache, so its clipped cells go with it.
-
-    Each REGION is rasterised once per geometry and a binding set is the
-    union of its regions' cells: the native pass stamps every keep-out on its
-    own, so the union is what the joint pass stamps. A finger strip gives
-    each finger net its own set (every column but its own), and rasterising
-    each set whole cost every such net the strip's full rasterisation."""
-    geo = (config.grid_step, config.track_width, config.clearance,
+    keeps its own cache, so its clipped cells go with it."""
+    key = (idx, config.grid_step, config.track_width, config.clearance,
            getattr(config, 'edge_extra_clearance', 0.0),
            config.via_size, config.via_drill, tuple(config.layers),
            getattr(pcb_data.board_info, 'board_bounds', None))
-    key = (idx,) + geo
     cache: Dict = pcb_data.__dict__.setdefault('_net_keepout_cells', {})
-    unions: OrderedDict = pcb_data.__dict__.setdefault('_net_keepout_unions', OrderedDict())
-    got = unions.get(key)
-    if got is not None:
-        unions.move_to_end(key)
-        return got
-    cells, vias = [], []
-    for i in idx:
-        one = ('region', i) + geo
-        if one not in cache:
-            rec = _Recorder()
-            _stamper(pcb_data, (i,))(rec, config)
-            cache[one] = (_unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2))
-        c, v = cache[one]
-        if len(c):
-            cells.append(c)
-        if len(v):
-            vias.append(v)
-    got = unions[key] = (_unique_rows(cells, 3), _unique_rows(vias, 2))
-    while len(unions) > UNIONS_KEPT:
-        unions.popitem(last=False)
-    return got
+    if key not in cache:
+        rec = _Recorder()
+        _stamper(pcb_data, idx)(rec, config)
+        cache[key] = (_unique_rows(rec.cells, 3), _unique_rows(rec.vias, 2))
+    return cache[key]
 
 
 def block(obstacles, pcb_data, net_ids: Iterable[int], config):
@@ -1590,31 +1577,33 @@ def _shut_to_vias(obstacles, pcb_data, config):
 
 
 def _block_regions(obstacles, pcb_data, idx: Tuple[int, ...], config):
-    """`block` for the regions ``idx``, by the cells each covers."""
-    cells, vias = _cells_for(pcb_data, idx, config)
+    """`block` for the regions ``idx``, by the cells each group of them covers."""
+    parts = [_cells_for(pcb_data, its, config) for its in _groups(pcb_data, idx)]
+    cells, vias = [c for c, _v in parts if len(c)], [v for _c, v in parts if len(v)]
     from obstacle_map import (_rung_small_armed, _stamp_rungs_at_own_via,
                               populated_via_rungs)
     # #1070: an unpopulated small rung falls back to rung 0, which sees the
     # region; stamped, it would hold the region ALONE (a rescue clone map)
     small = (_rung_small_armed() and hasattr(obstacles, 'add_blocked_vias_small_batch')
              and 1 in populated_via_rungs(obstacles))
-    rungs = len(vias) and hasattr(obstacles, 'rung_count')
-    if len(cells):
-        obstacles.add_blocked_cells_batch(cells)
-    if len(vias):
-        obstacles.add_blocked_vias_batch(vias)
+    rungs = vias and hasattr(obstacles, 'rung_count')
+    for c in cells:
+        obstacles.add_blocked_cells_batch(c)
+    for v in vias:
+        obstacles.add_blocked_vias_batch(v)
         if small:
-            obstacles.add_blocked_vias_small_batch(vias)
+            obstacles.add_blocked_vias_small_batch(v)
     if rungs:
         _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx))
 
     def remove():
-        if len(cells):
-            obstacles.remove_blocked_cells_batch(cells)
-        if len(vias):
-            obstacles.remove_blocked_vias_batch(vias)
+        # (the last first: the plan's tables keep what stood under each, and two groups may close the same cell)
+        for c in reversed(cells):
+            obstacles.remove_blocked_cells_batch(c)
+        for v in reversed(vias):
+            obstacles.remove_blocked_vias_batch(v)
             if small:
-                obstacles.remove_blocked_vias_small_batch(vias)
+                obstacles.remove_blocked_vias_small_batch(v)
         if rungs:
             _stamp_rungs_at_own_via(obstacles, config, _stamper(pcb_data, idx),
                                     remove=True)

@@ -1167,6 +1167,8 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
             if not us or not cells:
                 return set()
             c = np.fromiter(cells, dtype=np.int64, count=len(cells))
+            if fast is not None:
+                c = c[OWN_A[c] == -1]           # (what is open nothing closes)
             m = np.zeros(len(c), dtype=bool)
             for u in us:
                 m |= among(c, u)
