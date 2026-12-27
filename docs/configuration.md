@@ -549,7 +549,11 @@ is respected; a pad is kept out only where the rule is above the pair's class
 clearance. The console says `.kicad_dru rule 'phase_c_off_C12': honoured as a
 part keep-out: 1 net(s) kept 3 mm (copper edge to pad edge) from 2 pad(s) of C12`,
 and the shipped-board audit above counts bound-net copper left inside a pad's
-reach. `B.Reference` reads the pad's part, compared as a net name is
+reach. A net whose own pad stands so near to pads the rule guards that no track
+leaves it at the rule's distance stays open, and the step names the rule with the
+pad: `rule 'mains' (clearance min 2 mm) held: 1 open net(s) with a pad that no track
+leaves at that distance: SENSE (R7.2)`, a row `{rule, kind: "clearance", min, nets, pads}` of
+`design_rules.held_open` in `JSON_SUMMARY`. `B.Reference` reads the pad's part, compared as a net name is
 (case-insensitive, a `*` / `?` literal a wildcard), and is undefined on a track
 or via (kicad-cli 10.0.6, `tests/oracle/constraint_agreement.py` `part_*` rows).
 A part term under `!`, beside an `||`, or `B.Reference != 'X'` (every other part)

@@ -31,9 +31,12 @@ all; `memberOfFootprint()` parsed and no channel priced one part.
      routes;
   5. control: a rule naming a part the net never comes near (C1) lays
      exactly the copper the rule-less route lays;
-  6. (kicad-cli present) KiCad reports 0 violations of the rule on each
+  6. a pin whose own neighbours stand nearer than the rule asks: no track
+     leaves it and keeps the rule, its net stays open, and the step names the
+     rule and the pin; the outer pins of the row get out;
+  7. (kicad-cli present) KiCad reports 0 violations of the rule on each
      routed board and >= 1 on the rule-less one. Without kicad-cli the file
-     exits 77 after 1-5.
+     exits 77 after 1-6.
 
     python3 tests/test_2071_dru_part_scoped_clearance.py
 """
@@ -192,6 +195,35 @@ def drawn_anew(gap, net):
         10, y, 20, y, 'F.Cu', 1 if net == 'SIG' else 2, 0.2)
 
 
+def row_of_pins(tmp):
+    """A board with three pins 0.2 mm apart on U1, nets A, B and C, each to a
+    part of its own, and a rule that keeps every other net 0.4 mm off U1's pins."""
+    def part(ref, x, y, *pads):
+        return (f'  (footprint "made:up" (layer "F.Cu") (at {x} {y})\n    (property "Reference" "{ref}" (at 0 0) '
+                f'(layer "F.SilkS"))\n' + ''.join(
+                    f'    (pad "{n}" smd rect (at {dx} 0) (size {w} {h}) (layers "F.Cu") (net {i} "{net}"))\n'
+                    for n, (dx, w, h, i, net) in enumerate(pads, 1)) + '  )\n')
+    nets = list(enumerate('ABC', 1))
+    text = ('(kicad_pcb (version 20241229) (generator "made_up")\n  (general (thickness 1.6))\n  (paper "A4")\n'
+            '  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (25 "Edge.Cuts" user))\n  (net 0 "")\n'
+            + ''.join(f'  (net {i} "{n}")\n' for i, n in nets)
+            + part('U1', 10, 8, *((0.6 * (i - 2), 0.4, 0.8, i, n) for i, n in nets))
+            + ''.join(part(f'J{i}', 4 * i + 2, 16, (0, 1, 1, i, n)) for i, n in nets)
+            + '  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts"))\n)\n')
+    path = os.path.join(tmp, 'pins.kicad_pcb')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    with open(path[:-len('.kicad_pcb')] + '.kicad_dru', 'w', encoding='utf-8') as fh:
+        fh.write('(version 1)\n(rule "guard" (constraint clearance (min 0.4mm)) (condition "B.Reference == \'U1\'"))\n')
+    out = os.path.join(tmp, 'pins_routed.kicad_pcb')
+    r = subprocess.run([sys.executable, '-X', 'utf8', run_utils.tool('route.py'), path, out, '--nets', '*',
+                        '--track-width', '0.127', '--clearance', '0.127', '--via-size', '0.45', '--via-drill', '0.2',
+                        '--json-out', out + '.json'], capture_output=True, text=True, cwd=ROOT,
+                       encoding='utf-8', errors='replace', timeout=600)
+    with open(run_utils.evidence(out + '.json', "the step's report"), encoding='utf-8') as fh:
+        return json.load(fh), r.stdout
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='t2071_')
     routed = {}
@@ -294,14 +326,25 @@ def main():
               net_copper(far_out) == net_copper(plain_out),
               f"{net_copper(far_out)} vs {net_copper(plain_out)}")
 
+        print("6. a pin its own neighbours shut in under the rule")
+        doc, log = row_of_pins(tmp)
+        check("the middle pin's net is open, the outer ones are routed", doc.get('failed_single') == ['B']
+              and sorted(doc.get('routed_single') or ()) == ['A', 'C'],
+              str((doc.get('routed_single'), doc.get('failed_single'))))
+        rows = (doc.get('design_rules') or {}).get('held_open')
+        check("the rule is named for it, with the pin", rows == [
+            {'rule': 'guard', 'kind': 'clearance', 'min': 0.4, 'nets': ['B'], 'pads': ['U1.2']}]
+              and "rule 'guard' (clearance min 0.4 mm) held: 1 open net(s) with a pad that no track leaves "
+                  "at that distance: B (U1.2)" in log, str(rows))
+
         cli = find_kicad_cli()
         if not cli:
-            print("\nSKIP: 6. needs kicad-cli, not found (checks 1-5 ran and passed)")
+            print("\nSKIP: 7. needs kicad-cli, not found (checks 1-6 ran and passed)")
             if failures:
                 print(f"\nFAILED: {len(failures)} check(s): {failures}")
                 return 1
             return 77
-        print("6. KiCad's DRC")
+        print("7. KiCad's DRC")
         for form, out in routed.items():
             v = kicad_rule_violations(cli, out)
             check(f"{form}: kicad-cli reports 0 violations of the rule", not v,

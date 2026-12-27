@@ -4098,14 +4098,16 @@ def hold_fanout_nets(pcb_data, footprint, net_filter, width, tool='fanout'):
 def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
                    what: str = 'open net(s)') -> List[dict]:
     """The custom rules (the board's .kicad_dru, or a tuning profile KiCad
-    grades) a step held its descents at, for the nets it left open (``net_ids``): one row per rule, ``{rule,
-    kind, min, nets}`` -- a track_width minimum above the fab tier's
-    narrowest track, a via_diameter / hole_size minimum above its smallest
-    via -- printed one line per set of open nets (``what`` they are called).
-    A rule that forbids such a net its vias, or its tracks on some layers, is a
-    row of the kind ``disallow via`` or ``disallow track`` (with ``layers``) and
-    no ``min``. A Board Setup minimum or a net class is not a custom rule and is
-    not named. [] without one."""
+    grades) a step held its descents at, for the nets it left open
+    (``net_ids``): one row per rule, ``{rule, kind, min, nets}`` -- a
+    track_width minimum above the fab tier's narrowest track, a via_diameter /
+    hole_size minimum above its smallest via -- printed one line per set of
+    open nets (``what`` they are called). A rule that forbids such a net its
+    vias, or its tracks on some layers, is a row of the kind ``disallow via``
+    or ``disallow track`` (with ``layers``) and no ``min``; a clearance rule
+    that names parts, where their pads shut in a pad of the net's own, one of
+    the kind ``clearance`` with those ``pads``. A Board Setup minimum or a net
+    class is not a custom rule and is not named. [] without one."""
     rules = getattr(config, 'rules', None)
     if rules is None or not rules.binds_over_classes or not net_ids:
         return []
@@ -4159,6 +4161,14 @@ def held_open_rows(config, pcb_data, net_ids, echo: bool = True,
             print(f"  .kicad_dru rule '{rule}' held: {len(nets)} {what} may have no "
                   f"{'track on ' + ', '.join(on) if on else 'via'}: "
                   + ', '.join(nets[:8]) + (' ...' if len(nets) > 8 else ''))
+    from net_keepouts import pads_shut_in
+    for (rule, value), its in sorted(pads_shut_in(pcb_data, net_ids, deep.get('track_width', 0.0)).items()):
+        nets, pads = sorted(its), sorted({p for ps in its.values() for p in ps})
+        out.append({'rule': rule, 'kind': 'clearance', 'min': round(value, 4), 'nets': nets, 'pads': pads})
+        if echo:
+            said = [f"{n} ({', '.join(its[n][:3])}{', ...' if len(its[n]) > 3 else ''})" for n in nets]
+            print(f"  .kicad_dru rule '{rule}' (clearance min {value:g} mm) held: {len(nets)} {what} with a pad that no "
+                  f"track leaves at that distance: " + ', '.join(said[:8]) + (' ...' if len(said) > 8 else ''))
     return out
 
 

@@ -714,6 +714,9 @@ def walls(ways, net_id, piece, closed):
     for v in pcb.vias:
         if v.net_id != net_id and (v.net_id in held or is_immutable_copper(v)) and near(v.x, v.y, v.size):
             its.append((ways.staying(v), set(c.layers), half + v.size / 2 + c.clearance, lambda x, y, v=v: float(np.hypot(v.x - x, v.y - y))))
+    for k in (k for k in ruled if k.get('part_clearance') and not k.get('tracks_allowed', True)):
+        its.append((f"the {k['clearance']:g} mm of the rule '{k['rule']}'", set(_expand_layers(k['layers'], c.layers)), half + k['clearance'],
+                    lambda x, y, k=k: 0.0 if within(x, y, k) else point_to_polygon_edge_distance(x, y, k['polygon'])))
     b = info.board_bounds
     rings = [r for r in [*(info.board_outlines or ([info.board_outline] if info.board_outline else [])), *(info.board_cutouts or ())] if r] or (
         [[(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]] if b else [])

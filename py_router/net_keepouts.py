@@ -466,6 +466,40 @@ def derive_part_clearance_keepouts(rules, pcb_data) -> List[dict]:
     return out
 
 
+def pads_shut_in(pcb_data, net_ids, width: float) -> Dict[Tuple[str, float], Dict[str, List[str]]]:
+    """The nets of ``net_ids`` a part's clearance rule shuts in at a pad of
+    their own: {(rule, its mm): {net name: ['REF.PAD', ...]}}. No point of such
+    a pad is far enough from the pads the rule guards for a track ``width``
+    wide, on any layer it has copper on, so none leaves it and keeps the rule."""
+    from net_queries import expand_pad_layers
+    parts = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if ko.get('part_clearance')]
+    if not parts:
+        return {}
+    from shapely.geometry import Polygon, box
+    from shapely.ops import unary_union
+    copper = list(getattr(pcb_data.board_info, 'copper_layers', None) or [])
+    out: Dict[Tuple[str, float], Dict[str, List[str]]] = {}
+    for nid in sorted(set(net_ids)):
+        net = getattr(pcb_data.nets.get(nid), 'name', '')
+        mine = [ko for ko in parts if binds(ko, net)] if net else []
+        for pad in pcb_data.pads_by_net.get(nid, ()) if mine else ():
+            own = unary_union([Polygon(r) for r in _pad_copper_rings(pad)])
+            layers = copper if pad.drill else [l for l in expand_pad_layers(pad.layers, copper) if l in copper]
+            by: Dict[Tuple[str, float], int] = {}
+            for layer in layers:
+                off = {}
+                for ko in mine:
+                    r = ko['clearance'] + width / 2
+                    if layer in ko['layers'] and box(*own.bounds).distance(Polygon(ko['polygon'])) < r:
+                        off.setdefault((ko['rule'], ko['clearance']), []).append(Polygon(ko['polygon']).buffer(r - 1e-6))
+                for key, its in off.items():
+                    by[key] = by.get(key, 0) + own.within(unary_union(its))
+            for key, shut in by.items():
+                if shut == len(layers):
+                    out.setdefault(key, {}).setdefault(net, []).append(f'{pad.component_ref}.{pad.pad_number}')
+    return out
+
+
 def derive_layer_bans(rules, pcb_data) -> List[dict]:
     """The track bans the board's scope-evaluable `disallow` rules define
     (#1527): `(rule "hs_layers" (constraint disallow track) (condition

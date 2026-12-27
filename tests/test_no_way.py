@@ -19,6 +19,7 @@ whatever is routed first, and the route step ran up to eight passes over the who
 6. A BOARD FILE: the nets asked for alone, each with why;
 6b. ...WITH RULES OF ITS OWN (#865), which bind a net while it is asked, as they do while it routes: one that may have no via, with pads on
    two layers and nothing of its own between them, has no way; with a drilled pad it has; one kept off a layer, or an area, none out of it;
+   nor one whose pad stands nearer to a part than that part's rule lets it come;
 7. THE ROUTE PASSES stop where no open net has a way, and go on while one has; asked of the board the step starts from, at its finest sizes;
    with --finish before the first pass; a question that fails stops nothing; no net is asked twice.
 """
@@ -256,6 +257,9 @@ with tempfile.TemporaryDirectory() as tmp:
     got = by_rule('(rule "off" (layer "F.Cu") (condition "A.NetName == \'FLAT\'") (constraint disallow track))')
     check('6b. ...which alone shuts it in as well: the router ends no via on a layer the net is kept off', got == {
         'FLAT': "R1.3 at (5.00, 9.00) stands in the ground the rule 'off' keeps the net off"}, got)
+    got = by_rule('(rule "guard" (condition "B.Reference == \'R3\'") (constraint clearance (min 13mm)))')
+    check('6b. a part whose rule keeps other nets farther off its pads than theirs stand from them', set(got) == {'FLIP', 'LINK'} and
+          "is walled in by the 13 mm of the rule 'guard'" in got['FLIP'], got)
 
     # ---- 7
     ch = AP.Chain(at, tmp)
