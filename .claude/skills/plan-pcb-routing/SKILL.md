@@ -1160,6 +1160,22 @@ If DDR signals detected:
   bus step (Step 1a, experimental) -- `awx/route_bus.py --find` (Step 3) lists
   it with the board's other buses.
 
+### Both lines of a fast pair equally long
+
+The finishing command does this too, on the finished board: the two lines of each pair
+that is fast by what it is called (`list_nets.py --diff-pairs` prints `fast: PCIe` beside
+it) are drawn to within 0.1 mm of each other, from end to end where the pair runs on
+through series capacitors. No pair step needs `--diff-pair-intra-match` or
+`--ac-couple-match` for it: what a step matches early takes ground from the nets still to
+come. USB 2, CAN and an amplifier's inputs are left alone. Two things are yours to do, before
+the chain starts:
+
+- `/find-high-speed-nets` reads in the datasheets how equal the lines of each link have to
+  be, of buses of single nets (RGMII, ULPI ..) as well, and records it on the board
+  (its Step 7); the finishing command goes by that first.
+- Where the user gives a budget for a pair, declare it as a `.kicad_dru` rule
+  (`(constraint skew (max ..) (within_diff_pairs))`): KiCad grades it too.
+
 Report to user:
 - List of detected differential pairs (or "none found")
 - Whether `route_diff.py` is needed
@@ -1203,6 +1219,9 @@ Step 3 of the example chain (what a return via needs):
   Say what the SCAN found, not that the vias are "optional" -- optional invites
   dropping them on a board where the scan simply was not run, and a missing
   return path is not visible in any DRC.
+
+It ALSO records how equally long the lines of each link have to be (its Step 7), on the
+board this chain starts from: no command of the plan names it, the finishing command reads it.
 
 `/find-high-speed-nets` ALSO reports **controlled-impedance nets** (its Step 4.5):
 RF/antenna feeds (radio/PA/LNA -> SMA/U.FL/chip-antenna = **50 ohm single-ended**,
@@ -3152,7 +3171,9 @@ issue #116). Use the same copper-layer list you passed to `bga_fanout.py`; drop
 Key options:
 - `--diff-pair-gap 0.1` - Gap between P and N traces (mm)
 - `--no-gnd-vias` - Disable automatic GND via placement near signal vias
-- `--diff-pair-intra-match` - Match P/N lengths within each pair. Its verdict
+- `--diff-pair-intra-match` - Match P/N lengths within each pair, in this step already. The
+  finishing command does it later and better for every fast pair ("Both lines of a fast pair
+  equally long", above); give it in a chain that ends without that command. Its verdict
   (`intra_pair_matching[].status`) is read off the shipped copper (#1303), so a
   `matched` means the board's P/N skew is inside its tolerance. The tolerance
   is a `.kicad_dru` `(constraint skew (max ..) (within_diff_pairs))` rule's
@@ -3916,7 +3937,7 @@ step graded and kept only where no net more is open and no violation more stands
 | `route.py`, up to four passes | only while a net is open: every net once more at the standard sizes, then at the fab floor; ships only where it beats your board | the closing repair |
 | `supply_blocks.py`, then `route.py` on those nets | 4+ layers: each supply that still lies in tracks gets an area on an inner layer where the signals leave room, as designers draw it, and its pads their vias | poured earlier it would be filled again by every step and take the arrays' room |
 | `pull_straight.py` | the stairs taken out of signal tracks and of both tracks of a pair | each lane was laid in the room there was, stepped where its neighbour stepped |
-| `match_lengths.py`, only on a board with a length or skew rule of its own, or a DDR | the nets of each such rule drawn equally long, and each DDR byte to arrive with its strobe, the addresses with the clock (within 10 ps), by meanders in the ground left beside them | how late the last is, and what room is left, is known only now |
+| `match_lengths.py`, only on a board with a length or skew rule of its own, a DDR, a fast pair or a record of what a datasheet asks for | the nets of each such rule drawn equally long, each DDR byte to arrive with its strobe, the addresses with the clock (within 10 ps), and the two lines of each fast pair to within 0.1 mm of each other, by meanders in the ground left beside them | how late the last is, and what room is left, is known only now |
 | `switch_patches.py` | a patch of copper at a converter's input, its switch node and behind its coil | the whole current runs there, and its net's name says nothing of it |
 | `route.py --rails-only` | the power tracks as wide as they fit | a step after it would find less room |
 | `pour_last.py` | ground on every copper layer that has none, clear of impedance tracks, antennas and connector fingers | what the tracks leave is known now |
@@ -3937,7 +3958,11 @@ DDR how far from its strobe or clock the farthest net arrives, and which speeds 
 AMD's published limits allow with that: report it. Under `lengths_left` it names each net
 still out of its limits, in ps and mm (below 0: too short); the log of its step `lengths`
 says what stands beside each, and which strobe or clock has gone astray
-(docs/matched-lengths.md): report them too. Under `no_way` it names each net still open that no order of
+(docs/matched-lengths.md): report them too. Of the fast pairs `pairs_left` names those whose
+two lines are still apart, `round_ways` each line that took a long way round, and
+`not_side_by_side` each pair whose two lines run side by side for less than half of their way:
+faults of the route that no meander mends, so report them, and where the link matters go back
+and route that pair again (`route_diff.py` on its nets alone, first). Under `no_way` it names each net still open that no order of
 routing closes, with the pads, keep-outs or locked copper that shut it in: spend no
 further route step on it, report it as a finding about the placement or the board. In the GUI plan it is the `finish` action, which the converter
 makes of this line; by hand it is the Autorouter tab with *Finish only*.
@@ -4440,11 +4465,12 @@ runs", defines them and each `reason`):
   pair): nothing yet. It has no length
   until the all-nets step joins its far terminals, and `check_drc` grades it
   after that step at its recorded tolerance.
-- Any other `unmatched`, and a peeled pair `check_drc` then finds out of range:
-  a skew the board ships out of its tolerance (`check_drc` grades it,
-  `board_score` counts it). It is a shipped blocker and nothing more: there is
-  no recipe for it, so carry it into the report rather than re-routing for it.
-  The step has already matched it again on the copper its cleanup left (the
+- Any other `unmatched`, a chain over its tolerance, and a peeled pair `check_drc` then
+  finds out of range: nothing yet. The finishing command draws the short line out on the
+  finished board, at the tolerance this step recorded. What it leaves (its `pairs_left`,
+  with what stands beside the line) is a skew the board ships out of its tolerance
+  (`check_drc` grades it, `board_score` counts it): a shipped blocker, to be carried into
+  the report. The step has already matched it again on the copper its cleanup left (the
   record's `rematch`), so `reason` and `delta_mm` say what is left.
 - The exception (#1762): a pair in `single_ended_diff_pairs` that `check_drc`
   finds out of range already ships as two single-ended members, so re-routing

@@ -53,7 +53,7 @@ class LapBoard:
                  before=None, **about):
         from improvement_gate import copper_signature, net_connectivity_map
         from kicad_parser import parse_kicad_pcb, pour_zones
-        from plane_fill_model import CopperView, release_fill_models
+        from plane_fill_model import CopperView
         from repair_planes import _BoardState
         import fix_kicad_drc_settings
         import protected_nets
@@ -91,7 +91,6 @@ class LapBoard:
         reuse = (before._graded if before is not None
                  and before._graded[2] == placed else None)
         grades = net_connectivity_map(board, reuse=reuse and reuse[:2])
-        release_fill_models(board)
         self._graded = (board, grades, placed)
         if before is not None:
             before._graded = (None, None, None)       # (its board is done with)

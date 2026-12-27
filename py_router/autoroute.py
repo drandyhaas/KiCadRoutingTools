@@ -113,9 +113,10 @@ congestion before the router starts:
 
 On the board to ship come the steps that need every net laid: the supplies
 poured (lay_supplies), the stairs taken out of the signal tracks
-(pull_straight), the nets of a length rule of the board drawn equally long, and
-those of a DDR memory to arrive with their strobe or clock (match_lengths, not
-with --no-match-lengths), the switch nodes patched, the power tracks drawn wide
+(pull_straight), the nets of a length rule of the board drawn equally long,
+those of a DDR memory to arrive with their strobe or clock, and the two lines of
+each fast differential pair to one length (match_lengths, not with
+--no-match-lengths), the switch nodes patched, the power tracks drawn wide
 (finish_rails), ground on the other layers (pour_ground); the nets KiCad's own
 check then finds unconnected and ours does not, routed once more
 (join_by_kicad); and the locks the bus step set on its lanes come off
@@ -174,7 +175,11 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              asked of them (`thin_supplies`), the nets out of
                              their group's length limits (`lengths_left`), how
                              far from its strobe or clock the farthest net of
-                             each DDR group arrives (`memory_timing`)
+                             each DDR group arrives (`memory_timing`), the fast
+                             pairs whose two lines are still apart
+                             (`pairs_left`), the lines that took a long way
+                             round (`round_ways`), the pairs whose lines hardly
+                             run side by side (`not_side_by_side`)
 """
 from __future__ import annotations
 
@@ -1106,33 +1111,37 @@ def pull_straight(ch, board, grade):
 
 
 def match_lengths(ch, board, grade):
-    """THE LENGTHS MATCHED (match_lengths.py) on BOARD, the board to ship: the nets of the board's length rules drawn equally long, and those of
-    its DDR memories to arrive with their strobe or clock, by meanders in the ground left beside them. Once their stairs are out, which make a net longer
-    than it need be, and before the power tracks are drawn wide and the ground is poured, which take what is left. (the board to
-    ship, its grade): with the meanders where no net more is open and no KIND of violation has one more, else BOARD as it was"""
-    ch.cur, ch.lengths, ch.timing = board, None, None
+    """THE LENGTHS MATCHED (match_lengths.py) on BOARD, the board to ship: the nets of the board's length rules drawn equally long, those of
+    its DDR memories to arrive with their strobe or clock, and the two lines of each fast pair to one length, by meanders in the ground left
+    beside them. Once their stairs are out, which make a net longer than it need be, and before the power tracks are drawn wide and the ground
+    is poured, which take what is left. (the board to ship, its grade): with the meanders where no net more is open and no KIND of violation
+    has one more, else BOARD as it was"""
+    ch.cur, ch.lengths, ch.timing, ch.pairs = board, None, None, None
     out, said, _ = ch.run('match_lengths', ['{IN}', '{OUT}', *_given_args(ch)], 'lengths', hold=True)
     if not out or not said:
         ch.end_step()
         return board, grade
     was, now = (sum(g['apart'][k] for g in said['groups']) for k in (0, 1))
-    timing = memory_timing(said)
+    timing, twos = memory_timing(said), said.get('pairs') or []
+    apart = [sum(q['apart'][k] is not None and q['apart'][k] > q['limit'] + 1e-6 for q in twos) for k in (0, 1)]
     if not said['tuned']:
-        ch.lengths, ch.timing = lengths_left(said), timing
-        ch.end_step(result=f"{was} net(s) out of their group's limits, and " + ('every track of theirs is the given board\'s: they stay as they are'
-                                                                                if said.get('held') else 'no room beside them')
-                    if was else "every net within its group's limits")
+        ch.lengths, ch.timing, ch.pairs = lengths_left(said), timing, twos
+        out = [f"{was} net(s) out of their group's limits"] * bool(was) + [f'{apart[0]} pair(s) of unequal lines'] * bool(apart[0])
+        good = ["every net within its group's limits"] * bool(said['groups']) + ['the two lines of every pair equally long'] * bool(twos)
+        ch.end_step(result=' and '.join(out) + (', and every track of theirs is the given board\'s: they stay as they are' if said.get('held') else ', and no room beside them')
+                    if out else ' and '.join(good) or 'nothing to match')
         return board, grade
     got = ch.grade(out, before=grade)
     more = [t for t, k in ((got or {}).get('drc_by_type') or {}).items() if k > ((grade or {}).get('drc_by_type') or {}).get(t, 0)]
     kept = bool(got) and (not grade or got['open'] <= grade['open'] and not more)
     far = [max(t['farthest_ps'][k] for t in timing) for k in (0, 1)] if timing else None
-    ch.end_step(result=f"{was} -> {now} net(s) out of their group's limits, "
+    ch.end_step(result=(f"{was} -> {now} net(s) out of their group's limits, " if said['groups'] else '')
+                       + (f"{apart[0]} -> {apart[1]} pair(s) of unequal lines, " if twos else '')
                        + (f"the farthest of a memory's {far[0]:.0f} -> {far[1]:.0f} ps from its strobe or clock, " if far else '') + f"{said['added_mm']:g} mm more track; "
                        + (f"{got['open']} open, {got['drc']} DRC" if got else 'a checker could not grade it') + (': kept' if kept else ': not kept'),
                 grade=got, kept=kept)
     if kept:
-        ch.lengths, ch.timing = lengths_left(said), timing
+        ch.lengths, ch.timing, ch.pairs = lengths_left(said), timing, twos
     return (out, got) if kept else (board, grade)
 
 
@@ -1384,8 +1393,8 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     """The board read for the chain. BUS_STEP (None: routing_defaults.BUS_STEP,
     the --bus-step default) asks the bus step for the board's buses (step 2a);
     off, the analysis carries no bus record and the plan no bus step. LENGTHS
-    asks for the groups of nets the last step 'lengths' is to match, and where
-    there are none the analysis and the plan have no word of it either."""
+    asks for the groups of nets and the pairs the last step 'lengths' is to match,
+    and where there are none the analysis and the plan have no word of it either."""
     if bus_step is None:
         bus_step = routing_defaults.BUS_STEP
     from kicad_parser import parse_kicad_pcb, pour_zones
@@ -1536,10 +1545,12 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     # and only with --bus-step).
     extra = {}
     if lengths:
-        from match_lengths import groups_on
-        groups = [g for wave in groups_on(pcb, board) for g in wave]
+        from match_lengths import groups_on, pairs_on
+        groups, twos = [g for wave in groups_on(pcb, board) for g in wave], pairs_on(pcb, board)
         if groups:
-            extra['lengths'] = [{'name': g.name, 'nets': len(g.nets), 'declared': g.declared} for g in groups]
+            extra['lengths'] = [{'name': g.name, 'nets': len(g.nets), 'declared': g.declared, 'told': g.told} for g in groups]
+        if twos:
+            extra['equal_pairs'] = [{'name': q.name(pcb), 'why': q.why, 'asked': q.asked} for q in twos]
     by_bus = False
     if not finish and bus_step:
         bus = bus_census(board, pcb, census, clearance, track, via, drill,
@@ -1890,7 +1901,7 @@ def step_summary(kind, text, summary, summary_min):
         return d, (f"routed {d.get('routed', 0)}, {d.get('failed', 0)} failed, "
                    f"{d.get('vias', 0)} via(s)")
     if kind == 'match_lengths':
-        return {**{k: s[k] for k in ('tuned', 'bumps', 'added_mm') if k in s}, 'left': lengths_left(s)}, ''
+        return {**{k: s[k] for k in ('tuned', 'bumps', 'added_mm') if k in s}, 'left': lengths_left(s), 'pairs_left': pairs_left(s.get('pairs'))}, ''
     return {}, ''
 
 
@@ -1903,6 +1914,18 @@ def lengths_left(said):
             if abs(d['mm']) > abs(out.get(n, {}).get('mm', 0.0)):
                 out[n] = {k: d[k] for k in ('mm', 'ps') if k in d}
     return out
+
+
+def pairs_left(twos):
+    """{the two lines of a pair: how many mm the one is still longer than the other} of those of the pairs TWOS, as match_lengths.py said them, that are
+    farther apart than they may be"""
+    return {q['name']: q['apart'][1] for q in twos or () if 'left' in q}
+
+
+def pairs_badly_laid(twos):
+    """({a line: [the mm it runs, the mm of its partner]} of those of the pairs TWOS, as match_lengths.py said them, whose one line took a long way round,
+    {the two lines: [mm that they run beside each other, mm of the shorter]} of those that hardly run side by side)"""
+    return {q['round']['net']: [q['round']['mm'], q['round']['partner_mm']] for q in twos or () if 'round' in q}, {q['name']: q['beside'] for q in twos or () if q.get('alone')}
 
 
 def memory_timing(said):
@@ -1980,6 +2003,7 @@ class Chain(ChainEvents):
         self.given = baseline
         self.finish = False         # (--finish: the last steps on a board that another chain has routed)
         self.lengths = None         # ({net: what it is out of its length group's limits} on the board to ship, once match_lengths has run on it)
+        self.pairs = None           # (the pairs whose two lines are to be equally long, as it left them, likewise)
         self.timing = None          # (how far from its strobe or clock the farthest net of each DDR group arrives there, memory_timing)
         self.unjudged = {}          # ({net: its pour, and why no model of it could be made} of the last grade's open nets nobody could judge)
         # the chain input's declared minimum clearance, which a relaxed
@@ -2400,12 +2424,17 @@ def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
     row('straight', 'pull_straight', 'take the stairs out of the signal tracks',
         'each lane was laid in the room there was and stepped where its neighbour stepped; now that every net is laid, a '
         'straight run and a diagonal take the place of the steps wherever they are clear')
-    if a.get('lengths'):
-        its = a['lengths']
-        why = ["the board's own length and skew rules ask for it"] if any(g['declared'] for g in its) else []
-        why += ["the bits of a DDR memory's byte have to arrive with their strobe, and its addresses with the clock"] if not all(g['declared'] for g in its) else []
-        row('lengths', 'match_lengths', f"draw the nets of {len(its)} group(s) equally long: {'; '.join(g['name'] for g in its[:6])}"
-            + ('; ...' if len(its) > 6 else ''), ', and '.join(why) + '; by meanders in the ground left beside their tracks, now that every net is laid')
+    if a.get('lengths') or a.get('equal_pairs'):
+        its, twos = a.get('lengths') or [], a.get('equal_pairs') or []
+        why = ["the board's own length and skew rules ask for it"] if any(g['declared'] and not g.get('told') for g in its) else []
+        why += ['the datasheets of their parts ask for it, as recorded on the board'] if any(g.get('told') for g in its) else []
+        why += ["the bits of a DDR memory's byte have to arrive with their strobe, and its addresses with the clock"] * (not all(g['declared'] or g.get('told') for g in its))
+        why += ['the two halves of a fast signal have to arrive together'] if twos else []
+        links = ', '.join(dict.fromkeys(q['why'] for q in twos))
+        row('lengths', 'match_lengths', ', and '.join(
+            [f"draw the nets of {len(its)} group(s) equally long: {'; '.join(g['name'] for g in its[:6])}" + ('; ...' if len(its) > 6 else '')] * bool(its)
+            + [f'draw the two lines of {len(twos)} pair(s) equally long ({links})'] * bool(twos)),
+            ', and '.join(why) + '; by meanders in the ground left beside their tracks, now that every net is laid')
     if a.get('switch_nodes'):
         row('switch_nodes', 'switch_patches', f"lay a patch on each switch node, {', '.join(a['switch_nodes'])}, on the coil's "
             "other side and at the converter's input", 'the whole current of a converter runs there; as short and as wide as '
@@ -4091,9 +4120,10 @@ def main():
     ap.add_argument('--no-match-lengths', action='store_false', dest='match_lengths',
                     help='leave out the step that draws the nets of a length group '
                          'equally long on the finished board (docs/matched-lengths.md): '
-                         'those of the board\'s own length and skew rules, and the byte '
+                         'those of the board\'s own length and skew rules, the byte '
                          'lanes and addresses of its DDR memories, which are matched by '
-                         'the time a signal takes. A board with neither has no such step')
+                         'the time a signal takes, and the two lines of each fast '
+                         'differential pair. A board with none of them has no such step')
     ap.add_argument('--write-fill', action='store_true',
                     help='write the shipped board with its zones FILLED (KiCad\'s own '
                          'ZONE_FILLER, needs KiCad\'s python), so it reads no phantom '
@@ -4179,7 +4209,7 @@ def main():
         final, grade = ship_by_supplies(ch, a, final, grade)
     if final:
         final, grade = pull_straight(ch, final, grade)
-    if final and a.get('lengths'):
+    if final and (a.get('lengths') or a.get('equal_pairs')):
         final, grade = match_lengths(ch, final, grade)
     if final and (a['power_nets'] or a['switch_nodes']):
         # (before the plan and the summary are written: they name the board that ships)
@@ -4267,11 +4297,21 @@ def main():
         print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"
             for n, r in summary['thin_supplies'].items()), flush=True)
-    if a.get('lengths'):
+    if a.get('lengths') or a.get('equal_pairs'):
         # (None: the step did not end, or its board graded worse and is not the one that ships)
         summary['lengths_left'], summary['memory_timing'] = ch.lengths, ch.timing
+        summary['pairs_left'], summary['round_ways'], summary['not_side_by_side'] = (None,) * 3 if ch.pairs is None else (pairs_left(ch.pairs), *pairs_badly_laid(ch.pairs))
         if ch.lengths is None:
-            print("AUTOROUTE: the nets of the length groups are not matched (see the step 'lengths')", flush=True)
+            print("AUTOROUTE: the nets of the length groups and pairs are not matched (see the step 'lengths')", flush=True)
+        if summary['pairs_left']:
+            left = sorted(summary['pairs_left'].items(), key=lambda t: -t[1])
+            print('AUTOROUTE: fast pairs whose two lines are still apart: ' + ', '.join(f'{n} by {mm:.2f} mm' for n, mm in left), flush=True)
+        if summary['round_ways']:
+            print('AUTOROUTE: one line of a fast pair took a long way round: '
+                  + ', '.join(f'{n} {mm:g} mm for {partner:g}' for n, (mm, partner) in summary['round_ways'].items()), flush=True)
+        if summary['not_side_by_side']:
+            print('AUTOROUTE: fast pairs whose two lines hardly run side by side: '
+                  + ', '.join(f'{n} for {near:g} of {mm:g} mm' for n, (near, mm) in summary['not_side_by_side'].items()), flush=True)
         for t in ch.timing or ():
             print(f"AUTOROUTE: {t['group']}: the net farthest from its {t['from']} arrives {t['farthest_ps'][1]:.0f} ps from it (was {t['farthest_ps'][0]:.0f}): "
                   + t['good_for'], flush=True)

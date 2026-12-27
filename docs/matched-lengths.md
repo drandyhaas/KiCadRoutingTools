@@ -1,6 +1,6 @@
 # Matched Lengths
 
-The bits of a byte have to arrive together with the strobe that says when to read them, so a designer draws the short ones in meanders. `match_lengths.py` does that at the end, when every net is laid. How late the last of them is, and what ground is left beside the others, is known only then.
+The bits of a byte have to arrive together with the strobe that says when to read them, and the two lines of a fast differential pair with each other, so a designer draws the short ones in meanders. `match_lengths.py` does that at the end, when every net is laid. How late the last of them is, and what ground is left beside the others, is known only then.
 
 ![Two layers of a DDR3 before and after](matched_lengths.png)
 
@@ -11,11 +11,13 @@ The bits of a byte have to arrive together with the strobe that says when to rea
 | The board has | What is matched | In |
 |---|---|---|
 | a DDR memory | each byte with its strobe, the addresses and commands with the clock, between the controller and each memory | the time a signal takes: within 10 ps, and within 5 where there is ground |
+| a fast differential pair: PCIe, USB 3, SATA, HDMI or DisplayPort, MIPI, LVDS, Ethernet, a serial link or a clock | [its two lines](#the-two-lines-of-a-pair), to within 0.1 mm of each other, as KiCad's skew tuner does it | the time their copper takes, which is millimetres where both run on the same layers |
 | a length or a skew rule in its custom rules (`.kicad_dru`) | the nets of that rule | millimetres, as the rule says and as KiCad grades it |
-| both | both: a net that a rule holds stays inside it, and comes as near to its strobe as that lets it | |
-| neither | nothing: the step does not run | |
+| [what a datasheet asks for](#what-a-datasheet-asks-for), recorded on it by the skill `/find-high-speed-nets` | the pairs and the groups of nets named there | millimetres or picoseconds, as recorded |
+| several of these | all of them: a net that a rule holds stays inside it, and comes as near to its strobe as that lets it | |
+| none | nothing: the step does not run | |
 
-A DDR is told by the names of its nets, read as the [DDR auto-grouping](length-matching.md#ddr-auto-grouping) reads them: a strobe (`DQS`), and a command that only a DRAM has (`BA`, `RAS`, `CKE`, ...). An SDRAM without strobes and a HyperRAM are slow enough to do without. `autoroute.py --dry-run` tells you: its plan has a row `lengths`, with the groups, where there is something to match.
+A DDR is told by the names of its nets, read as the [DDR auto-grouping](length-matching.md#ddr-auto-grouping) reads them: a strobe (`DQS`), and a command that only a DRAM has (`BA`, `RAS`, `CKE`, ...). An SDRAM without strobes and a HyperRAM are slow enough to do without. `autoroute.py --dry-run` tells you: its plan has a row `lengths`, with the groups and the pairs, where there is something to match.
 
 ## Ways to run it
 
@@ -57,6 +59,51 @@ python3 -X utf8 py_router/match_lengths.py ram.kicad_pcb matched.kicad_pcb --giv
 - **It asks before it draws:** each new track is asked of the same rules that the route step obeys, and none may part a pour from a pad of its net. Where KiCad is installed its own fill has the last word: a net it finds open now and did not before gives back the meanders that lie on the layers of its pours.
 - **What is drawn stays:** the nets matched, and those that got a part of what they lack, are recorded in the project as protected, and no later step rips them.
 
+## The two lines of a pair
+
+One half of a signal that arrives before the other is noise. The step that lays a pair lays its two lines side by side; but they turn corners, they end at two pads, and one line may have to go round something, so they end up some tenths of a millimetre apart, now and then many. This step draws the shorter one out.
+
+- **Which pairs.** Those that are fast by what they are called: by the names of their nets (`/PCIE_TX0_P`), by the functions of the pins they go to (`PERp0`), or by a connector made for one link (HDMI, SATA). `list_nets.py --diff-pairs` prints it beside each pair. USB 2, CAN, RS-485, sound and the two inputs of an amplifier do without. **To have such a pair evened out as well,** give it a skew rule in the board's custom rules, or record what its datasheet asks for (below); that number goes before the name's:
+
+  ```
+  (rule "usb" (condition "A.inDiffPair('/USB_D')") (constraint skew (max 0.5mm) (within_diff_pairs)))
+  ```
+
+- **From end to end.** A pair that runs on through capacitors or resistors in series is one pair: what the one half lacks, the other may give. A pair that `route_diff.py` matched itself (`--diff-pair-intra-match`, `--ac-couple-match`) is held to what it recorded there.
+- **By which measure.** Where a rule, the pair step or a datasheet says how many millimetres, it is KiCad's number. For all others a millimetre counts by the time it takes on its layer. Where both lines run on the same layers that is the same thing. The two lines of a memory's strobe or clock are made equal before anything is matched to them; where they run on different layers, or were more than 10 ps apart, they are brought to within 5 ps by the time their signal takes, as the rest of their group is.
+- **Where the bumps stand:** where the two lines run apart anyway, mostly at their ends; only what finds no room there goes beside the stretch that they share, to the side away from the partner.
+- **What it names and does not mend:** a line that took a long way round (`A LONG WAY ROUND`: it runs 41 mm where its partner takes 19), and a pair whose lines run beside each other for less than half of their way and more than 10 mm apart, on two layers perhaps (`NOT SIDE BY SIDE`). They arrive together all the same, but a pair of that kind has lost what it is a pair for: route it again.
+
+```
+  Pairs: 8 whose two lines are to be equally long (8 Ethernet), 8 of them farther apart than they may be, the farthest 9.43 mm; now 0
+    A LONG WAY ROUND, for the route to mend: /Connectors/EthIN_45_N 25.7 mm where its partner takes 16.9, /Connectors/EthIN_78_N 20.7 mm where its partner takes 13.6
+```
+
+## What a datasheet asks for
+
+A name tells that a link is fast, not how equal its lines have to be. The skill [`/find-high-speed-nets`](claude-skills.md#find-high-speed-nets) reads that in the datasheets of the parts and records it on the board; this step reads the record, wherever it runs. You can write one yourself:
+
+```python
+import sys
+sys.path.insert(0, 'py_router')
+from fast_nets import save_length_groups
+
+save_length_groups('board.kicad_pcb', {
+    'MIPI camera': {'nets': ['/CSI_CLK_P', '/CSI_CLK_N', '/CSI_D0_P', '/CSI_D0_N'], 'tolerance_mm': 0.15, 'within_pairs': True, 'why': 'its datasheet, page 31'},
+    'RGMII receive': {'nets': ['/RXC', '/RXD0', '/RXD1', '/RXD2', '/RXD3', '/RX_CTL'], 'tolerance_ps': 50, 'by': ['/RXC']},
+})
+```
+
+| Field | Meaning |
+|---|---|
+| `nets` | the nets, by name. Two nets are a pair whatever they are called |
+| `tolerance_mm` or `tolerance_ps` | how far apart they may be: one of the two |
+| `within_pairs` | true: that holds for the two lines of each pair among them. Without it every net is held to the others: in millimetres to the longest of them |
+| `by` | the clock or strobe that the others are read by: each comes within the tolerance of that (in picoseconds; between the two parts that most of the nets go to) |
+| `why` | where it is written, for whoever reads the record |
+
+A call replaces what was recorded before. It says what is wrong, and records nothing, where a net is not on the board or a group does not say what it allows. The record lies with the board's other records, in its project and in the board file, and goes with every later step's output. It is no rule: KiCad does not grade it.
+
 ## How long a signal takes
 
 | Counted | How |
@@ -97,7 +144,7 @@ A line for each group and one for all (of the board in the picture):
 
 Twelve addresses of this board stay too late for its clock. One of the clock's two tracks runs straight for 3 mm in all and has used what a meander there gives, and a pair can go no further than the poorer of its tracks: that is for the route to mend, not for a meander.
 
-Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory_timing`, `lengths_left`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group has
+Every net that stays outside its limits is named, with how much and what stands beside it: "too early" by so many picoseconds beyond the 10 it is allowed. A strobe or a clock that has gone astray, and not its nets, is named as a fault of the routing. The autorouter says both again in its last lines, and in its summary (`memory_timing`, `lengths_left`; of the pairs `pairs_left`, `round_ways` and `not_side_by_side`). In `JSON_SUMMARY`, the last line of `match_lengths.py`, a group (`groups`) has
 
 | Field | Meaning |
 |---|---|
@@ -116,6 +163,18 @@ Every net that stays outside its limits is named, with how much and what stands 
 | `straight_mm` | how much of it ran straight before, where a meander could stand. In a memory's group only its way between the two chips counts, not a stub to a resistor, and on the way to a second memory what comes after the first |
 | `gives_mm` | what meanders there could give it in all, their arms as close as they go, those it has now among them: `as_it_stands`, `without_lanes` (were the other nets to be matched away) and `without_tracks` (were all other nets' tracks away) |
 | `in_the_way` | what takes the ground beside it, the most first: `net`, `what` (`lane`, `track`, `via`, `pad` or `area`) and `mm2` |
+
+and a pair (`pairs`)
+
+| Field | Meaning |
+|---|---|
+| `name`, `why`, `asked` | its two lines; the link it is by name, or the rule or the record that holds it, and then `asked` is true |
+| `by`, `limit`, `apart` | how its lines are compared (`length`: KiCad's millimetres, `time`: millimetres by the time they take, `signal`: a memory's strobe that its group brings together); how many mm apart they may be, and are, before and now |
+| `mm`, `ps_per_mm` | the length of each line as KiCad counts it, before and now; what a mm of them takes |
+| `left` | where it is still too far apart: the short line (`net`), and the fields of a net (above) from `given_mm` on |
+| `round` | the line that took a long way round: `net`, its `mm`, and those of its partner (`partner_mm`) |
+| `beside`, `alone` | for how many mm the two ran beside each other when the step began, and how long the shorter of them was; true where that is hardly a pair |
+| `layers` | where the two ran on different layers for more than 2 mm: for each layer how many mm the first line ran there more than the second |
 
 ## What it does not do
 

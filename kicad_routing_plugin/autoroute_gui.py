@@ -238,8 +238,10 @@ class AutorouteOptionsPanel(wx.Panel):
         self.match_lengths.SetToolTip(
             "On the routed board, match the nets of a length group by meanders in the ground "
             "left beside their tracks: those of the board's own length and skew rules "
-            "(.kicad_dru), and the byte lanes and the addresses of its DDR memories, to arrive "
-            "within 10 ps of their strobe or clock. A board with neither has no such step.")
+            "(.kicad_dru), the byte lanes and the addresses of its DDR memories, to arrive "
+            "within 10 ps of their strobe or clock, and the two lines of each fast "
+            "differential pair (PCIe, HDMI, MIPI, LVDS, Ethernet ..) to within 0.1 mm of "
+            "each other. A board with none of them has no such step.")
         grid.Add(self.match_lengths, 0, wx.ALIGN_CENTER_VERTICAL)
         grid.AddSpacer(0)
         self.write_fill = wx.CheckBox(self, label="Write filled zones (--write-fill)")

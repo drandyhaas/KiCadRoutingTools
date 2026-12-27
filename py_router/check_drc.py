@@ -6167,7 +6167,81 @@ def length_groups(pcb_data, path, scope_ids=None):
     return out
 
 
-def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet):
+#: Under a diff-pair-uncoupled row (#2214) at most this many of the stretches
+#: that KiCad's test drops are listed, the longest first, and on the line of one
+#: at most this many of the things it is dropped for; the row's
+#: obstruction_detail has every one. And the least (mm) that is worth a word.
+COUPLING_DETAIL_MAX_STRETCHES = 5
+COUPLING_DETAIL_MAX_OBSTACLES = 4
+COUPLING_DETAIL_LEAST_MM = 0.05
+
+
+def _obstruction_detail(pcb_data, p, n, gap_min, gap_max, index, names):
+    """Why KiCad calls a pair uncoupled that runs side by side, for its
+    diff-pair-uncoupled row (#2214): the `obstruction_detail` of
+    `net_queries.diff_pair_coupling(..., diagnostics=True)`, under the window
+    the row was graded at, each obstacle given its net as the rows name one
+    (`net`: the name, `net_<id>` without one). None where KiCad's test drops
+    nothing of it: the pair is uncoupled because its lines run apart."""
+    from net_queries import diff_pair_coupling
+    detail = diff_pair_coupling(pcb_data, p, n, gap_min, gap_max, index=index,
+                                diagnostics=True)['obstruction_detail']
+    if detail['uncounted_p_mm'] < COUPLING_DETAIL_LEAST_MM:
+        return None
+    for span in detail['spans']:
+        for item in span['kicad_hits'] + span['blocked_intervals']:
+            item['net'] = names.get(item['net_id']) or f"net_{item['net_id']}"
+    return detail
+
+
+def coupling_detail_lines(row):
+    """The lines under a diff-pair-uncoupled row that carries
+    `obstruction_detail` (#2214); none for a row without.
+
+    Every length is P copper, each piece once, so the figures add up: what
+    runs beside N is what KiCad counts and what it drops. Then the stretches
+    it drops, the longest first (equal ones as they come): the layer, the
+    copper's two ends on P, the gap, and what touches the one line KiCad
+    looks along there, a repeat counted. A stretch whose copper is counted
+    through another N track costs nothing and is not listed."""
+    detail = row.get('obstruction_detail')
+    if detail is None:
+        return []
+    from collections import Counter
+
+    def at(pt):
+        return f"({pt[0]:.2f},{pt[1]:.2f})"
+
+    def length(piece):
+        return piece['from_p_start_mm'][1] - piece['from_p_start_mm'][0]
+    twice = detail['counted_kicad_mm'] - detail['counted_p_mm']
+    lines = [f"    {row['net1']} runs {detail['projected_p_mm']:.2f}mm beside {row['net2']}; KiCad counts "
+             f"{detail['counted_p_mm']:.2f}mm of it" + (f" ({twice:.2f}mm twice)" if twice >= 0.005 else '')
+             + f". It looks along one line across each straight stretch and drops the stretch if other "
+             f"copper touches that line: {detail['uncounted_p_mm']:.2f}mm, "
+             f"{detail['uncounted_clear_p_mm']:.2f}mm of them with nothing in the gap"]
+    lost = sorted(((piece, span) for span in detail['spans']
+                   for piece in span['uncounted_intervals']),
+                  key=lambda ps: -round(length(ps[0]), 4))
+    for piece, span in lost[:COUPLING_DETAIL_MAX_STRETCHES]:
+        seen = Counter(f"{h['kind'].capitalize()}:{h['net']}"
+                       + (f" ({h['ref']})" if h['ref'] else '')
+                       for h in span['kicad_hits'])
+        named = [f"{k} x{c}" if c > 1 else k for k, c in seen.items()]
+        unnamed = sum(list(seen.values())[COUPLING_DETAIL_MAX_OBSTACLES:])
+        lines.append(
+            f"      {span['layer']} {at(piece['at'][0])}-{at(piece['at'][1])}, {length(piece):.2f}mm at a "
+            f"gap of {span['gap_mm']:.3f}mm: " + ', '.join(named[:COUPLING_DETAIL_MAX_OBSTACLES])
+            + (f" and {unnamed} more" if unnamed else '')
+            + f" on the line {at(span['cross_section'][0])}-{at(span['cross_section'][1])}")
+    more = lost[COUPLING_DETAIL_MAX_STRETCHES:]
+    if more:
+        lines.append(f"      ... and {len(more)} more, {sum(length(piece) for piece, _ in more):.2f}mm")
+    return lines
+
+
+def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet,
+                    coupling_detail=False):
     """Grade every `.kicad_dru` skew and diff_pair_uncoupled rule (#1303).
 
     The diff-pair half of #1313's length channel
@@ -6196,6 +6270,11 @@ def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet):
     because nothing else counts it. A rule whose scope is not modelled is listed NOT
     GRADED with its reason. Returns the summary, or None when the board
     declares neither kind.
+
+    `coupling_detail` (#2214) adds `obstruction_detail` to each
+    diff-pair-uncoupled row whose pair runs beside each other for longer than
+    KiCad counts (`_obstruction_detail`): what its test drops, and for which
+    copper. It is worked out for those rows only and grades nothing.
     """
     path = pcb_file or getattr(pcb_data, 'source_path', '') or ''
     from kicad_dru import (board_skew_rules, binding_length_rule,
@@ -6341,6 +6420,7 @@ def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet):
         meas = diff_pair_coupling(pcb_data, p, n, gmin, gap.max, index=index)
         n_unc += 1
         if meas['uncoupled_mm'] > rp.max_mm + 1e-6:
+            detail = _obstruction_detail(pcb_data, p, n, gmin, gap.max, index, names) if coupling_detail else None
             violations.append({
                 'type': 'diff-pair-uncoupled', 'net1': names[p], 'net2': names[n],
                 'rule': rp.name, 'severity': rp.severity,
@@ -6349,7 +6429,7 @@ def _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet):
                 'length_p_mm': round(meas['length_p_mm'], 4),
                 'length_n_mm': round(meas['length_n_mm'], 4),
                 'limit_mm': rp.max_mm,
-                'gap_window': [gmin, gap.max]})
+                'gap_window': [gmin, gap.max], **({'obstruction_detail': detail} if detail else {})})
 
     # ---- recorded AC-coupled chains (#1799) ---------------------------
     # Each side's nets summed (chain_length), |P - N| against the tolerance
@@ -10740,7 +10820,7 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
     for _summary in (
             _length_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet),
             _via_count_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet),
-            _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet),
+            _pair_rule_pass(pcb_file, pcb_data, matching_net_ids, violations, quiet, coupling_detail=True),
             _disallow_rule_pass(pcb_file, pcb_data, routing_layers, matching_net_ids,
                                 violations, quiet)):
         for _nm, _e in sorted(((_summary or {}).get('not_graded') or {}).items()):
@@ -11307,6 +11387,8 @@ def run_drc(pcb_file: str, clearance: float = 0.1, net_patterns: Optional[List[s
                         print(f"    .kicad_dru rule '{v['rule']}', gap window "
                               f"{v['gap_window']} (KiCad: "
                               f"diff_pair_uncoupled_length_too_long)")
+                        for _line in coupling_detail_lines(v):
+                            print(_line)
                     elif vtype == 'items-not-allowed':
                         print(f"  {v['item'].capitalize()}:{v['net1']} not allowed by "
                               f".kicad_dru rule '{v['rule']}'"

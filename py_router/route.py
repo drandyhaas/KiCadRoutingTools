@@ -2153,9 +2153,12 @@ def _late_dangling_via_sweep1166(pcb_data, output_file, return_results,
             from kicad_parser import parse_kicad_pcb as _pk1166
             board = _pk1166(output_file)
             # the run's net-filtered keep-outs, which the weld's keep-out
-            # gate reads (#1784); the GUI's copy of pcb_data carries them
+            # gate reads (#1784), and the class clearances its pours are
+            # filled at; the GUI's copy of pcb_data carries both
             if getattr(pcb_data, '_net_keepouts', None):
                 board._net_keepouts = list(pcb_data._net_keepouts)
+            from plane_fill_model import board_net_clearances, set_board_net_clearances
+            set_board_net_clearances(board, board_net_clearances(pcb_data))
         else:
             return 0, 0
         name_of = {nid: n.name for nid, n in board.nets.items()}
@@ -6376,7 +6379,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                 [s for s in pcb_data.segments if s.net_id == _rid],
                 [v for v in pcb_data.vias if v.net_id == _rid],
                 pcb_data.pads_by_net.get(_rid, []),
-                [z for z in pcb_data.zones if z.net_id == _rid])
+                [z for z in pcb_data.zones if z.net_id == _rid],
+                pcb_data=pcb_data)
             return bool(_r.get('connected'))
         if not _ckpt_stop:
             from rip_up_reroute import (rip_up_net as _pe_rip,
@@ -6681,7 +6685,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         if len(_pads209) < 2:
             continue
         _r209 = _cnc209(_nid, _pre_s_209.get(_nid, []), _pre_v_209.get(_nid, []),
-                        _pads209, _zbn_209.get(_nid, []), tolerance=0.02)
+                        _pads209, _zbn_209.get(_nid, []), tolerance=0.02,
+                        pcb_data=pcb_data)
         _pre_conn_209[_nid] = (
             bool(_r209.get('connected')),
             len(_r209.get('disconnected_pads') or []),
@@ -6996,7 +7001,8 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         for _nid, (_was_conn, _was_disc, _pre_segsig, _pre_viasig) in _pre_conn_209.items():
             _pads209 = pcb_data.pads_by_net.get(_nid, [])
             _r209 = _cnc209(_nid, _post_s_209.get(_nid, []), _post_v_209.get(_nid, []),
-                            _pads209, _zbn_209.get(_nid, []), tolerance=0.02)
+                            _pads209, _zbn_209.get(_nid, []), tolerance=0.02,
+                            pcb_data=pcb_data)
             _now_disc = len(_r209.get('disconnected_pads') or [])
             if not ((_was_conn and not _r209.get('connected')) or _now_disc > _was_disc):
                 continue
@@ -10488,7 +10494,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
         input file on the CLI."""
         if not _gate_input:
             from improvement_gate import net_connectivity_map
-            from plane_fill_model import CopperView, release_fill_models
+            from plane_fill_model import CopperView
             if return_results:
                 # Each state is read through its OWN CopperView: a zone's
                 # fill model is cached on the board it is built for, from
@@ -10502,8 +10508,6 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             else:
                 _b = parse_kicad_pcb(input_file)
             _gate_input.extend((_b, net_connectivity_map(_b)))
-            # (the "after" grade brings these models up to its copper)
-            release_fill_models(_b)
         return _gate_input
 
     # The board the reconciliation hands on (reconcile_laps): a lap may leave

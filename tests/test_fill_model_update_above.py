@@ -9,15 +9,15 @@ for that, so with several pours a layer nearly every model was built anew at
 every query.
 
   A. after each change of copper the updated model of the lower pour is the
-     fresh build, array for array: tracks and vias in the open, through the
+     fresh build, run for run: tracks and vias in the open, through the
      higher pour, one that cuts it in two, its own via ripped so that an
      island goes, and the higher pour emptied and filled again
   B. it was updated, not refused, and what the higher pour keeps did change
   C. a higher pour whose outline moved, one more pour above and one gone are
      followed too, and each ends as a fresh build
-  F. a model lent to another board (`lend`): a sequence of changes on both
+  F. one model brought up to two boards: a sequence of changes on both
      boards in turn, each model a fresh build's after each
-  D. a teardrop above is given way to as its outline
+  D. a teardrop above is given way to as its outline; and so are two, one that moved, and one after another is gone
   E. a class clearance no larger than the pour's own changes nothing it is
      stamped at, and does not refuse the update; a larger one does
 
@@ -27,8 +27,6 @@ import copy
 import os
 import random
 import sys
-
-import numpy as np
 
 TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(TESTS_DIR)
@@ -81,7 +79,7 @@ pcb.vias.extend([left, right])
 bump_copper_epoch(pcb)
 kept = lambda: pfm.kept_fill(pcb, high, pfm.get_zone_model(pcb, high))
 model, moved, took = pfm.ZoneFillModel(pcb, low), 0, 0
-check('the model can be updated', getattr(model, '_inc', None) is not None)
+check('the model can be updated', model.can_update(pcb, low))
 was = kept()
 
 
@@ -92,7 +90,7 @@ def step(label, fn):
     new = model.updated(pcb, low)
     fresh = pfm.ZoneFillModel(pcb, low)
     now = kept()
-    if (now is None) != (was is None) or (now is not None and not np.array_equal(now, was)):
+    if (now is None) != (was is None) or (now is not None and not now.same(was)):
         moved += 1
     was = now
     if new is None:
@@ -154,6 +152,18 @@ model = pfm.ZoneFillModel(pcb, low)
 step('D. a track beside a teardrop', lambda: pcb.segments.append(seg(.19, .19, .21, .19)))
 n = model.query_component(*(sum(c) / 3 for c in zip(*high.polygon)))
 check('D. no fill of the lower pour under it', n == 0, str(n))
+second = copy.copy(high)
+second.polygon = [(x + .5 * W, y + .1 * H) for x, y in high.polygon]
+step('D. a second teardrop', lambda: pcb.zones.append(second))
+middle = tuple(sum(c) / 3 for c in zip(*second.polygon))
+check('D. no fill under it either', model.query_component(*middle) == 0)
+step('D. it moves', lambda: setattr(second, 'polygon', [(x + 3.0, y) for x, y in second.polygon]))
+check('D. where it was there is fill again, where it is there is none',
+      (model.query_component(*middle) or 0) > 0 and model.query_component(middle[0] + 3.0, middle[1]) == 0)
+step('D. the first one gone', lambda: pcb.zones.remove(high))
+check('D. the ground where it stood is filled', (model.query_component(*(sum(c) / 3 for c in zip(*high.polygon))) or 0) > 0)
+step('D. the last one gone', lambda: pcb.zones.remove(second))
+step('D. the first one back, where there was none', lambda: pcb.zones.append(high))
 
 # E. class clearances
 gap = low.clearance if low.clearance is not None else pfm.defaults.PLANE_ZONE_CLEARANCE
@@ -166,7 +176,7 @@ step('E. and updated from a model that has it', lambda: pcb.segments.append(seg(
 setattr(pcb, pfm._NC_ATTR, {})
 check('E. the class gone is refused', not model.can_update(pcb, low))
 
-# F. a model lent
+# F. one model, two boards
 high.teardrop = False
 high.polygon = [(x0 + .3 * W, y0 + .3 * H), (x0 + .7 * W, y0 + .32 * H), (x0 + .72 * W, y0 + .6 * H), (x0 + .28 * W, y0 + .62 * H)]
 setattr(pcb, pfm._NC_ATTR, {})
@@ -177,7 +187,7 @@ for b in (pcb, twin):
 bump_copper_epoch(pcb)
 mine_ = pfm.ZoneFillModel(pcb, low)
 twin.segments.append(seg(.45, .2, .55, .5, .3))
-theirs = mine_.updated(twin, low, lend=True)
+theirs = mine_.updated(twin, low)
 bad = []
 for k in range(12):
     for b, m in ((pcb, mine_), (twin, theirs)):
@@ -195,7 +205,7 @@ for k in range(12):
     if mine_ is None or theirs is None:
         bad.append(f'{k}: refused')
         break
-check('F. lent, both boards going on: each equals a fresh build', not bad, '; '.join(bad[:4]))
+check('F. one model for two boards, both going on: each equals a fresh build', not bad, '; '.join(bad[:4]))
 
 print('\nALL PASS' if not FAILS else f'\n{len(FAILS)} FAILED: ' + '; '.join(FAILS))
 sys.exit(1 if FAILS else 0)

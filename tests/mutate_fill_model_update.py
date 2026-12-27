@@ -2,7 +2,8 @@
 """Mutation battery for the fill model's update in place of a rebuild: each
 row breaks ONE part of ZoneFillModel.updated and must turn
 tests/test_fill_model_update_exact.py red, or, where it is of the pieces too
-small for KiCad to pour (OF_SMALL), tests/test_fill_model_small_pieces.py. A row
+small for KiCad to pour (OF_SMALL), tests/test_fill_model_small_pieces.py, or, of
+a pour under another (OF_ABOVE), tests/test_fill_model_update_above.py. A row
 that SURVIVES means that test does not gate that part.
 
 Run it after touching the updater:
@@ -26,69 +27,62 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PFM = os.path.join(ROOT, 'py_router/plane_fill_model.py')
 TEST = os.path.join(ROOT, 'tests/test_fill_model_update_exact.py')
 SMALL = os.path.join(ROOT, 'tests/test_fill_model_small_pieces.py')
-OF_SMALL = {'small-piece-not-seen-whole', 'change-forgets-a-small-piece',
-            'small-pieces-leave-their-numbers', 'window-keeps-small-pieces'}
+OF_SMALL = {'small-pieces-leave-their-numbers', 'small-pieces-stay'}
+ABOVE = os.path.join(ROOT, 'tests/test_fill_model_update_above.py')
+OF_ABOVE = {'held-model-is-changed-too', 'pour-above-that-moved-not-seen', 'pour-above-gone-not-seen',
+            'teardrop-that-moved-not-seen'}
 
 ROWS = [
   ('ripped-copper-stays-stamped', PFM,
-   "            inc.index.remove(op)",
-   "            pass"),
+   "            reached.append(self._reached(gone + new, was.static + moving + gone, was))",
+   "            reached.append(self._reached(new, was.static + moving + gone, was))"),
   ('copper-moved-in-place-not-seen', PFM,
    "                n = [k for i, k in b.items() if a.get(i) != k]",
    "                n = [k for i, k in b.items() if i not in a]"),
-  ('changed-tiles-forget-the-reach', PFM,
-   "            a0 = max(0, int(math.floor((bx0 - m - x0) / fc)) - 1)",
-   "            a0 = max(0, int(math.floor((bx0 - x0) / fc)) + 1)"),
-  ('window-stamped-from-too-few-knock-outs', PFM,
-   "        grow = max(base + rmax + er + _KICAD_ARC_SURPLUS, (kd + 2) * fc)",
-   "        grow = -1.0"),
-  ('pinch-bridge-not-redone', PFM,
-   "        _bridge_round_pinches(links, ops, inc.clips, inc.outer_rings,",
-   "        _bridge_round_pinches(links, [], inc.clips, inc.outer_rings,"),
-  ('free-mask-not-redone', PFM,
-   "                     self._free_window(inc, ops, i0, i1, j0, j1, ways))",
-   "                     inc.free.get(i0, i1, j0, j1))"),
+  ('changed-boxes-forget-the-reach', PFM,
+   "                         p[:, 4] + max(made.rho, 0.0)) + er + 3.0 * fc",
+   "                         p[:, 4] + max(made.rho, 0.0)) * 0.3"),
+  ('part-made-from-too-few-knock-outs', PFM,
+   "                made.rho + 2.0 * cells.step, 2.0 * _PINCH_REACH + _PINCH_BAND + _KICAD_ARC_SURPLUS + 2.0 * cells.step))))",
+   "                -1.0, -1.0))))"),
+  ('pinches-not-redone', PFM,
+   "        links |= _round_pinches(knocks, made.clip, cells, fine, made.er)",
+   "        links |= _round_pinches(knocks if where is None else _Knocks(), made.clip, cells, fine, made.er)"),
+  ('free-cells-not-redone', PFM,
+   "            free = (made.free - where) | (free & where)",
+   "            free = made.free"),
+  ('core-that-was-there-stays', PFM,
+   "            links = (made.links - there) | (links & there)",
+   "            links = made.links | (links & there)"),
   ('dilation-reads-no-margin', PFM,
-   "        ca0, ca1 = max(0, a0 - kd), min(fnx, a1 + kd)",
-   "        ca0, ca1 = a0, a1"),
-  ('inflate-reads-no-margin', PFM,
-   "        s0, s1 = max(0, i0 - ks), min(self.nx, i1 + ks)",
-   "        s0, s1 = i0, i1"),
-  ('inflate-run-window-by-window', PFM,
-   "            local = m._update_window(inc, *w, local, ways, beside)",
-   "            local = m._update_window(inc, *w, local, ways, beside)\n"
-   "            if local:\n"
-   "                m._inflate_window(inc, *w)\n"
-   "                wins = [q for q in wins if q is not w]"),
+   "            clip = clip & where.grown(math.ceil(max(made.rho, 0.0) / cells.step) + 1)",
+   "            clip = clip & where"),
   ('moved-pad-not-seen', PFM,
-   "                    or _static_sig(pcb_data, zone) != inc.sig)",
-   "                    or False)"),
-  ('split-not-noticed', PFM,
-   "        if nb != na:\n            return False",
-   "        if False:\n            return False"),
-  ('rim-partition-not-compared', PFM,
-   "                or np.unique(rb * (na + 1) + ra).size != na):",
-   "                or False):"),
-  ('first-cell-not-checked', PFM,
-   "        if not np.all(np.where(held, low == f, low > f)):",
-   "        if False:"),
-  ('held-model-shares-its-labels', PFM,
-   "        m.labels = self.labels.copy()",
-   "        m.labels = self.labels"),
+   "                and _static_sig(pcb_data, zone) == made.sig)",
+   "                and True)"),
+  ('largest-piece-carried-over', PFM,
+   "        for memo in ('_kept_memo', '_largest_memo', '_label_boxes_memo'):",
+   "        for memo in ():"),
+  ('held-model-is-changed-too', PFM,
+   "        made = m._made = copy.copy(was)",
+   "        made = m._made = was"),
+  ('pour-above-that-moved-not-seen', PFM,
+   "            boxes = a.changed(old)",
+   "            boxes = a.changed(old) if old is None else np.zeros((0, 5))"),
+  ('pour-above-gone-not-seen', PFM,
+   "        moved = np.concatenate(moved + [a.changed(None) for rest in before.values() for a in rest] + [np.zeros((0, 5))])",
+   "        moved = np.concatenate(moved + [np.zeros((0, 5))])"),
+  ('teardrop-that-moved-not-seen', PFM,
+   "        old = was.drops if was is not None else {}",
+   "        old = was.drops if was is not None else self.drops"),
   ('cache-rebuilds-instead', PFM,
-   "    m = _upd(pcb_data, zone) if _upd is not None else None",
-   "    m = None"),
-  ('small-piece-not-seen-whole', PFM,
-   "        g = self._small or 0",
-   "        g = min(self._small or 0, 4)"),
-  ('change-forgets-a-small-piece', PFM,
-   "        whole = (self._small or 0) * fc",
-   "        whole = 0.0"),
+   "        m = old.updated(pcb_data, zone) if old is not None else None",
+   "        m = None"),
   ('small-pieces-leave-their-numbers', PFM,
-   "                self._n = int(kept.sum())",
+   "                n -= int(np.count_nonzero(small))",
    "                pass"),
-  ('window-keeps-small-pieces', PFM,
-   "                links[small[lab]] = False",
+  ('small-pieces-stay', PFM,
+   "                core = core.renumbered(np.where(small, 0, np.cumsum(~small) - 1))",
    "                pass"),
 ]
 
@@ -118,7 +112,7 @@ for name, path, old, new in ROWS:
         continue
     open(path, 'w', encoding='utf-8', newline='').write(orig.replace(old, new))
     try:
-        r = subprocess.run([sys.executable, SMALL if name in OF_SMALL else TEST],
+        r = subprocess.run([sys.executable, SMALL if name in OF_SMALL else ABOVE if name in OF_ABOVE else TEST],
                            capture_output=True, text=True, cwd=ROOT, timeout=900)
         out = r.stdout + r.stderr
         # a red test names its checks; a crash or a refusal names none and

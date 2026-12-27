@@ -26,8 +26,12 @@ Also run `list_nets.py` to get differential pairs and power nets (these inform t
 python3 py_router/list_nets.py path/to/file.kicad_pcb --diff-pairs --power
 ```
 
+Beside each pair that is fast by its names, its pins or its connector it prints the link
+(`fast: PCIe`), read by `py_router/fast_nets.py`, the one reader of such names. Step 7 is
+about how equally long the lines of these have to be.
+
 Note: Differential pairs are handled separately by `route_diff.py`, which adds its own GND
-return vias automatically. This analysis focuses on single-ended signal vias from `route.py`.
+return vias automatically. The GND via distances below are for single-ended signal vias from `route.py`.
 
 ## Step 2: Pre-Classify Nets by Name Patterns
 
@@ -530,6 +534,46 @@ continuous ground plane (the planes step provides the reference); if the board h
 an antenna/RF region, recommend the user draw a `User.2` keepout around it and pass
 `--keepout` so other tracks/vias stay clear (you describe where; the user draws it
 — see `/plan-pcb-routing`).
+
+## Step 7: Record how equally long the lines of a fast link have to be
+
+The two lines of a fast pair have to arrive together, and the bits of a parallel bus with the
+clock they are read by. The last step of a routed board (`match_lengths.py`, run by
+`autoroute.py` and by its `--finish`) draws the short ones out in meanders. By itself it
+evens out each pair that `list_nets.py` calls `fast`, to 0.1 mm, and the bytes and addresses
+of a DDR memory. For everything else, and where the parts ask for another number, it reads
+what you record here, so look it up while you have the datasheets open:
+
+- **Where it stands:** the layout guide of the chip or module, or its datasheet's chapter on
+  layout: "length matching", "intra-pair skew", "trace length mismatch", "skew between data
+  and clock".
+- **Record a pair** where the guide gives another number than 0.1 mm, and where a pair is
+  fast and `list_nets.py` does not say so (a name without its link, a module's bare pin
+  names). Not USB 2, CAN, RS-485 or an amplifier's inputs, unless their part's guide asks for it.
+- **Record a bus of single nets** (RGMII, ULPI, SDIO, QSPI, a parallel camera) where the guide
+  says how far a bit may be from its clock: `by` names the clock. In ps the nets have to begin
+  at one part; where each goes on through a resistor of its own, name the longer halves.
+- **In the guide's own unit:** `tolerance_ps`, or `tolerance_mm` (1 mil is 0.0254 mm). `why`
+  says where it is written.
+
+```python
+from fast_nets import save_length_groups
+save_length_groups('path/to/file.kicad_pcb', {
+    'MIPI camera': {'nets': ['/CSI_CLK_P', '/CSI_CLK_N', '/CSI_D0_P', '/CSI_D0_N'],
+                    'tolerance_mm': 0.15, 'within_pairs': True, 'why': 'layout guide, page 31'},
+    'RGMII receive': {'nets': ['/RXC', '/RXD0', '/RXD1', '/RXD2', '/RXD3', '/RX_CTL'],
+                      'tolerance_ps': 50, 'by': ['/RXC'], 'why': 'PHY datasheet, table 9'},
+})
+```
+
+It writes the board's own records (`length_groups` in the sibling `.kicad_pro`'s
+`kicad_routing_tools`), which every later step's output carries, and replaces what was recorded
+before: give all groups in one call. It refuses a net that is not on the board and says why. Record it on
+the board that the chain STARTS from. In a session that may not write files, skip this step and
+list the groups in the report: the names are then all that the last step goes by. The fields:
+`docs/matched-lengths.md`, "What a datasheet asks for".
+
+Report what you recorded, a line a group: its nets, the number, the source.
 
 ## Important Notes
 

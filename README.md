@@ -83,7 +83,7 @@ Fast, grid-based A\* routing with a native Rust core (~10× faster than pure Pyt
 - [The last steps on the finished board](docs/power-nets.md#power-and-ground-on-a-whole-board), which `autoroute.py` takes by itself: an area for each larger supply that ended in tracks, patches of copper at a voltage converter, power tracks as wide as they fit, ground on every layer
 
 **Signal integrity**
-- [Matched lengths](docs/matched-lengths.md): on the finished board, the nets of a DDR memory made to arrive with their strobe or clock, and those of a length or skew rule drawn equally long, by meanders in the ground left beside them (`match_lengths.py`)
+- [Matched lengths](docs/matched-lengths.md): on the finished board, the nets of a DDR memory made to arrive with their strobe or clock, the two lines of each fast differential pair with each other, and those of a length or skew rule drawn equally long, by meanders in the ground left beside them (`match_lengths.py`)
 - [Length matching](docs/length-matching.md) in a route step — trombone meanders, auto DQ/DQS grouping, via-barrel aware
 - [Time matching](docs/length-matching.md#time-matching) — propagation delay, microstrip vs stripline
 - [Bus routing](docs/bus-routing.md) (experimental): a DDR, or another bus from one large chip to the next, planned whole -- every net's way out of both chips, order and layers -- before any of it is laid
@@ -789,7 +789,7 @@ The [documentation index](docs/README.md) is organised by task (install, route, 
 | [Net Ordering](docs/net-ordering.md) | MPS algorithm, inside-out ordering, strategy comparison |
 | [Rip-Up and Reroute](docs/rip-up-reroute.md) | Blocking analysis, progressive N+1 escalation, reroute loop |
 | [Deferred Audits](docs/deferred-audits.md) | `--defer-audits`: several route steps in a row without the closing audits of each |
-| [Matched Lengths](docs/matched-lengths.md) | The nets of a DDR memory made to arrive with their strobe or clock, those of a length rule drawn equally long |
+| [Matched Lengths](docs/matched-lengths.md) | The nets of a DDR memory made to arrive with their strobe or clock, the two lines of a fast pair and the nets of a length rule drawn equally long |
 | [Length Matching](docs/length-matching.md) | Length and time matching in a route step: trombone meanders, via barrel lengths, DDR auto-grouping |
 | [Bus Routing](docs/bus-routing.md) | The topo bus step: which nets are a bus, how it is planned and laid, what it hands on, the Bus tab |
 | [Guide Corridor](docs/configuration.md#guide-corridor-options-preferred-route) | User-layer guide paths, waypoints, best-effort following |
@@ -822,7 +822,7 @@ KiCadRoutingTools/
 │   ├── autoroute.py              # Build a routing chain from the board itself and run it, no agent
 │   ├── supply_blocks.py          # Last steps: an area of an inner layer for each supply that lies in tracks
 │   ├── pull_straight.py          # Last steps: the stairs pulled out of the tracks
-│   ├── match_lengths.py          # Last steps: the nets of a DDR memory, or of a length rule, matched
+│   ├── match_lengths.py          # Last steps: the nets of a DDR memory, a fast pair or a length rule matched
 │   ├── switch_patches.py         # Last steps: patches of copper at a voltage converter and its coil
 │   ├── pour_last.py              # Last steps: ground on every copper layer that has none
 │   ├── board_frame.py            # Shift the whole board, so that a ball array stands on the routing grid
@@ -833,7 +833,7 @@ KiCadRoutingTools/
 │   ├── plane_blocker_detection.py # Blocker detection and rip-up for plane vias
 │   ├── plane_zone_geometry.py    # Voronoi cells for a shared plane layer's split
 │   ├── plane_split_raster.py     # Raster finishing of a shared plane layer's split
-│   ├── tiled_raster.py           # A raster kept by tiles: the fill model of a large pour
+│   ├── run_raster.py             # A raster kept by its runs along each line: the fill model of a pour
 │   ├── plane_resistance.py       # Plane resistance and current capacity calculations
 │   ├── plane_region_connector.py # Detect and route between disconnected plane regions
 │   ├── routing_config.py         # GridRouteConfig, GridCoord, DiffPairNet classes

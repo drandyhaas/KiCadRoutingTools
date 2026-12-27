@@ -33,10 +33,9 @@ What is pinned here:
   E. a long pad the pour meets at its end alone is on it; the same pad out of
      the pour's reach is not
   F. a model made for a REMOVAL (conservative) holds no small piece either
-  G. a model brought up to later copper equals a fresh one, array for array,
+  G. a model brought up to later copper equals a fresh one, run for run,
      while pockets shrink under the size and grow over it again, at 0.25, 0.5
      and 2 mm, with and without a pour of another net on top
-  H. A, D and G on the scipy-free labeller, the one KiCad's Python has
 
     python3 tests/test_fill_model_small_pieces.py
 """
@@ -132,7 +131,6 @@ def fresh(pcb):
     pcb.__dict__.pop(pfm._CACHE_ATTR, None)
     pcb.__dict__.pop('_fill_copper', None)
     pfm._LEFT_BEHIND.clear()
-    pfm._MODELS_BY_ZONE_ID.clear()
     return pcb
 
 
@@ -146,6 +144,8 @@ def part_a_b_f(tmp, tag=''):
         check(f'A. {tag}{mth} mm: fill in the pockets KiCad pours',
               got == [p for *_q, p in at],
               str([(q[2], g) for q, g in zip(at, got)]))
+        check(f'A. {tag}{mth} mm: it counts the pieces that are left, numbered one after another',
+              m._n == len(m.label_set()) == max(m.label_set()) and len(m.label_set()) < 1 + len(at), f'{m._n}: {sorted(m.label_set())}')
         cons = pfm.ZoneFillModel(pcb, zone, conservative=True)
         in_cons = [bool(cons.query_component(x, y)) for x, y, _m, _p in at]
         check(f'F. {tag}{mth} mm: a conservative model pours no small one',
@@ -286,13 +286,13 @@ def part_g(mth, above, tmp, steps, tag=''):
     pcb.vias.extend(vias)
     bump_copper_epoch(pcb)
     seen = []
-    orig = pfm._small_pieces
+    orig = pfm.ZoneFillModel._too_small
 
     def spy(*a, **kw):
         got = orig(*a, **kw)
         seen.append(int(got.sum()))
         return got
-    pfm._small_pieces = spy
+    pfm.ZoneFillModel._too_small = staticmethod(spy)
     try:
         model = pfm.ZoneFillModel(fresh(pcb), zone)
         first, bad, rebuilt, changed = seen[-1], [], 0, set()
@@ -337,7 +337,7 @@ def part_g(mth, above, tmp, steps, tag=''):
                 bad.append(f'step {k} ({what}): ' + '; '.join(d))
             model = new
     finally:
-        pfm._small_pieces = orig
+        pfm.ZoneFillModel._too_small = staticmethod(orig)
     what = f"G. {tag}{mth} mm{' under another pour' if above else ''}"
     check(f'{what}: {steps} steps, each as a fresh build has it', not bad,
           ' | '.join(bad[:3]))
@@ -355,15 +355,6 @@ def main():
         for mth in (0.25, 0.5, 2.0):
             for above in (0, 1):
                 part_g(mth, above, tmp, 24)
-        had = pfm._HAS_SCIPY
-        pfm._HAS_SCIPY = False
-        try:
-            tag = 'without scipy, '
-            part_a_b_f(tmp, tag)
-            part_d(tmp, tag)
-            part_g(0.5, 1, tmp, 10, tag)
-        finally:
-            pfm._HAS_SCIPY = had
     print(f'{len(FAILS)} failed' if FAILS else 'all passed')
     return 1 if FAILS else 0
 

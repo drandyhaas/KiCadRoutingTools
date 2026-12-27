@@ -1530,9 +1530,9 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
         # islands (a dogbone via's pinched ring deep in a BGA field graded
         # plane-connected while open at fab; 7 phantom balls on ottercast,
         # and step8's repair skipped them for the same reason). A caller that
-        # hands over no board, for a zone nobody has built a model of yet,
-        # gets the legacy blob credit; a pour whose model was asked for and
-        # could not be made joins nothing, and says so (unread).
+        # hands over no board gets the legacy blob credit (none of ours does,
+        # tests/test_pours_are_read_off_the_board.py); a pour whose model was
+        # asked for and could not be made joins nothing, and says so (unread).
         _zm, _why = None, None
         try:
             if fill_model_for is not None:
@@ -1541,11 +1541,6 @@ def check_net_connectivity(net_id: int, segments: List[Segment], vias: List[Via]
                 from plane_fill_model import get_zone_model, why_no_model
                 _zm = get_zone_model(pcb_data, zone)
                 _why = why_no_model(pcb_data, zone) if _zm is None else None
-            else:
-                # No pcb_data (removal-pass call sites): a model built
-                # earlier for this same zone OBJECT still applies.
-                from plane_fill_model import lookup_zone_model
-                _zm = lookup_zone_model(zone)
         except Exception as _e:
             _zm, _why = None, f'{type(_e).__name__}: {_e}'.rstrip(': ')
         _unread = _zm is None and (fill_model_for is not None or pcb_data is not None)

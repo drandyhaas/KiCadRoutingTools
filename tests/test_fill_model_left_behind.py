@@ -16,11 +16,11 @@ the one a dead board (or the board itself, its cache dropped) left behind.
 Checks, on two in-repo boards with pours (a four-layer board with inner
 planes, a two-layer one):
   A. the same file read again, the first board gone: the second gets its
-     model without a build, and every array equals a fresh build's
+     model without a build, and every raster equals a fresh build's
   B. read again with copper added, removed and moved: likewise, stamped only
      where the copper differs
   C. a board still alive keeps its model: a second reading beside it is
-     updated from a copy of that model's state, and both equal fresh builds,
+     updated from that very model, which stays as it is, and both equal fresh builds,
      the live board's after its own copper has moved too; so do two views of
      one board, and
      once both are gone two more readings each take the model of their own
@@ -30,7 +30,7 @@ planes, a two-layer one):
   E. a board whose cache was dropped gets its own model back, equal to a
      fresh build, after copper changed in between
   F. copper replaced by equal copper (other objects, the same values) on a
-     live board stamps nothing: no tile is touched
+     live board stamps nothing
 
     python3 tests/test_fill_model_left_behind.py
 """
@@ -64,29 +64,29 @@ def check(name, cond, detail=''):
 
 
 class Builds:
-    """Counts fresh builds (ZoneFillModel.__init__) and stamped windows."""
+    """Counts fresh builds (ZoneFillModel.__init__) and models made anew in part (ZoneFillModel._lay)."""
 
     def __init__(self):
-        self.builds = self.windows = 0
+        self.builds = self.parts = 0
 
     def __enter__(self):
         self._init = pfm.ZoneFillModel.__init__
-        self._win = pfm.ZoneFillModel._update_window
+        self._lay = pfm.ZoneFillModel._lay
 
         def init(model, *a, **kw):
             self.builds += 1
             return self._init(model, *a, **kw)
 
-        def win(model, *a, **kw):
-            self.windows += 1
-            return self._win(model, *a, **kw)
+        def lay(model, made, moving, where=None):
+            self.parts += where is not None
+            return self._lay(model, made, moving, where)
         pfm.ZoneFillModel.__init__ = init
-        pfm.ZoneFillModel._update_window = win
+        pfm.ZoneFillModel._lay = lay
         return self
 
     def __exit__(self, *exc):
         pfm.ZoneFillModel.__init__ = self._init
-        pfm.ZoneFillModel._update_window = self._win
+        pfm.ZoneFillModel._lay = self._lay
 
 
 def read(path, layer):
@@ -145,8 +145,8 @@ def run_board(name, layer):
     c = read(path, layer)
     with Builds() as b:
         m = pfm.get_zone_model(c, zone_of(c, layer))
-    check('A. the second reading gets its model without a build, no tile stamped',
-          b.builds == 0 and b.windows == 0, f'{b.builds} builds, {b.windows} windows')
+    check('A. the second reading gets its model without a build, nothing stamped',
+          b.builds == 0 and b.parts == 0, f'{b.builds} builds, {b.parts} made anew in part')
     n_foreign = m._copper.foreign(zone_of(c, layer).net_id, layer)
     check('A. the board carries foreign copper on the pour\'s layer (the pairing '
           'has work to do)', n_foreign > 80, f'{n_foreign}')
@@ -180,7 +180,7 @@ def run_board(name, layer):
     with Builds() as b:
         m = pfm.get_zone_model(e, zone_of(e, layer))
     check('B. a reading with other copper is updated, not built, where it differs',
-          b.builds == 0 and b.windows > 0, f'{b.builds} builds, {b.windows} windows')
+          b.builds == 0 and b.parts > 0, f'{b.builds} builds, {b.parts} made anew in part')
     d = fresh_differences(e, layer, m)
     check('B. ...and it equals a fresh build', not d, '; '.join(d))
 
@@ -191,7 +191,7 @@ def run_board(name, layer):
     check('C. a reading beside a live board is lent its model', b.builds == 0 and mf is not m, f'{b.builds}')
     d1, d2 = fresh_differences(f, layer, mf), fresh_differences(e, layer, m)
     check('C. both models equal fresh builds', not d1 and not d2, '; '.join(d1 + d2))
-    check('C. the live board\'s model can still be updated', m._inc is not None)
+    check('C. the live board\'s model can still be updated', m.can_update(e, zone_of(e, layer)))
     v1 = pfm.CopperView(f, f.segments, f.vias)
     v2 = pfm.CopperView(f, f.segments[:-1], f.vias)
     with Builds() as b:
@@ -213,9 +213,9 @@ def run_board(name, layer):
         n1 = pfm.get_zone_model(w1, zone_of(f, layer))
     d1, d2 = fresh_differences(w1, layer, n1), fresh_differences(w2, layer, n2)
     check('C. two readings after two that are gone: each takes the model of its '
-          'own copper, no build, no tile stamped',
-          b.builds == 0 and b.windows == 0 and seg_last.layer == layer,
-          f'{b.builds} builds, {b.windows} windows')
+          'own copper, no build, nothing stamped',
+          b.builds == 0 and b.parts == 0 and seg_last.layer == layer,
+          f'{b.builds} builds, {b.parts} made anew in part')
     check('C. ...and each equals a fresh build', not d1 and not d2, '; '.join(d1 + d2))
     del w1, w2, n1, n2
 
@@ -251,7 +251,7 @@ def run_board(name, layer):
     with Builds() as b:
         m = pfm.get_zone_model(h, zone_of(h, layer))
     check('E. a board whose cache was dropped gets its own model back, updated',
-          b.builds == 0 and b.windows > 0, f'{b.builds} builds, {b.windows} windows')
+          b.builds == 0 and b.parts > 0, f'{b.builds} builds, {b.parts} made anew in part')
     d = fresh_differences(h, layer, m)
     check('E. ...and it equals a fresh build', not d, '; '.join(d))
 
@@ -263,7 +263,7 @@ def run_board(name, layer):
     with Builds() as b:
         m = pfm.get_zone_model(h, zone_of(h, layer))
     check('F. copper replaced by copper of the same values stamps nothing',
-          b.builds == 0 and b.windows == 0, f'{b.builds} builds, {b.windows} windows')
+          b.builds == 0 and b.parts == 0, f'{b.builds} builds, {b.parts} made anew in part')
     d = fresh_differences(h, layer, m)
     check('F. ...and the model equals a fresh build', not d, '; '.join(d))
 

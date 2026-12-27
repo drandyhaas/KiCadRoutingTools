@@ -5,19 +5,16 @@ model once, not once per state.
 The end of a route step grades its input copper and its shipped copper
 through a fill model of each (the pour-cut audit, then the improvement gate).
 A model left behind by one reading serves the next (`ZoneFillModel.updated`),
-but only once its board is gone: both states of one grade are referenced
-together, so the second state's models were built from nothing, every pad and
-track of the layer stamped again. `release_fill_models` says a state has been
-read for the last time, and both grades call it between their two states.
+the board it was made for still referenced or not: it is not changed by it.
 
 Checks, on two in-repo boards with pours:
   A. audit_pour_cuts builds each of the audited net's zones once, and its rows
      are those of two gradings that share nothing
-  B. net_connectivity_map of the "after" board, the "before" board released
-     and still referenced, builds nothing, and equals a map that shares
+  B. net_connectivity_map of the "after" board, the "before" board
+     still referenced, builds nothing, and equals a map that shares
      nothing
-  C. a released board still reads its own models, and a model whose update
-     state was taken is rebuilt when that board's copper then moves
+  C. the "before" board still reads its own models, and they are brought up
+     when its copper then moves
 
     python3 tests/test_pour_grade_one_build.py
 """
@@ -98,7 +95,7 @@ def run_board(name, layer):
         rows = pour_guard.audit_pour_cuts(pcb, before, pcb, after, [net])
     check('A. the audit builds each zone of the net once',
           b.builds == n_zones, f'{b.builds} builds for {n_zones} zone(s)')
-    check('A. ...and stamps only where the copper differs', b.windows > 0, f'{b.windows}')
+    check('A. ...and stamps only where the copper differs', b.parts > 0, f'{b.parts}')
     check('A. its row is that of two gradings that share nothing',
           rows == [{'net': net, 'open_pads_before': ob, 'open_pads_after': oa}], f'{rows}')
 
@@ -110,10 +107,9 @@ def run_board(name, layer):
     with Builds() as b:
         b_map = net_connectivity_map(b_board)
     built_before = b.builds
-    pfm.release_fill_models(b_board)
     with Builds() as b:
         a_map = net_connectivity_map(a_board, reuse=(b_board, b_map))
-    check('B. the "after" map builds nothing once "before" is released',
+    check('B. the "after" map builds nothing beside "before"',
           built_before > 0 and b.builds == 0, f'{built_before} then {b.builds}')
     pfm._LEFT_BEHIND.clear()
     lone = read(path, layer)
@@ -122,18 +118,18 @@ def run_board(name, layer):
     d = fresh_differences(a_board, layer, pfm.get_zone_model(a_board, zone_of(a_board, layer)))
     check('B. ...its model a fresh build\'s', not d, '; '.join(d))
 
-    # C. the released board
+    # C. the board graded first
     with Builds() as b:
         again = net_connectivity_map(b_board)
-    check('C. a released board reads its own models again, no build',
+    check('C. it reads its own models again, no build',
           b.builds == 0 and again == b_map, f'{b.builds}')
     b_board.segments.extend(cut_copper(b_board, layer)[:3])
     bump_copper_epoch(b_board)
     with Builds() as b:
         m = pfm.get_zone_model(b_board, zone_of(b_board, layer))
     d = fresh_differences(b_board, layer, m)
-    check('C. its copper moved: the model is one of the new copper',
-          not d, '; '.join(d))
+    check('C. its copper moved: the model is brought up to the new copper',
+          not d and b.builds == 0, f'{b.builds} built; ' + '; '.join(d))
     del b_board, a_board, lone
 
 

@@ -57,13 +57,11 @@ def no_room(self, *a, **k):
 def without_models():
     was = pfm.ZoneFillModel.__init__
     pfm.ZoneFillModel.__init__ = no_room
-    pfm._MODELS_BY_ZONE_ID.clear()
     pfm._LEFT_BEHIND.clear()
     try:
         yield
     finally:
         pfm.ZoneFillModel.__init__ = was
-        pfm._MODELS_BY_ZONE_ID.clear()
 
 
 def board(path):

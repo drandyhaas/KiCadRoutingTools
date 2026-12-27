@@ -1659,7 +1659,7 @@ def _net_connected_pad_locs(pcb_data: PCBData, net_id: int, tolerance: float) ->
     vias = [v for v in pcb_data.vias if v.net_id == net_id]
     pads = pcb_data.pads_by_net.get(net_id, [])
     zones = [z for z in (getattr(pcb_data, 'zones', None) or []) if getattr(z, 'net_id', None) == net_id]
-    res = check_net_connectivity(net_id, segs, vias, pads, zones, tolerance=tolerance)
+    res = check_net_connectivity(net_id, segs, vias, pads, zones, tolerance=tolerance, pcb_data=pcb_data)
     # pad_components keys are (x, y, layer, component_ref): a THROUGH-HOLE pad
     # spans EVERY copper layer, so its per-layer expansion produces one entry per
     # layer, all sharing the same union-find root but at the SAME (x, y). Collapse

@@ -1,53 +1,40 @@
 #!/usr/bin/env python3
 """A zone fill model brought up to later copper is the model a fresh build
-makes, array for array.
+makes, run for run.
 
 A route step asks a plane net's fill model again and again while it lays and
 rips copper for the other nets, and a model whose foreign copper has moved on
 used to be built again from nothing: every pad, every track and via on the
-layer stamped again, for the sake of the few that changed. On a large board
-with tens of thousands of copper art strokes on one layer that was most of a
-power-nets step's model time.
+layer stamped again, for the sake of the few that changed.
 
 `ZoneFillModel.updated` makes the new model from the old one: the rasters
-are stamped again only in the tiles the changed vias and tracks reach, and
-the labels follow from the rim of each tile where its components and their
-first cells are as they were, else from one labelling of the whole raster.
+are made again only in the boxes the changed vias and tracks reach, and the
+labels are found over the whole of them.
 The claim is exactness, so this test holds it to a fresh build after every
 step of a sequence of added, removed and moved copper:
 
-  A. every array a reader or a later update reads (`labels`, the component
-     count, the dilated core, the free mask, the pre-inflate labels, the
-     first cells) equals the fresh build's
-  B. both label paths ran: steps that left the components alone were
-     labelled from the tile rims, and a step that cut the pour in two took
-     the whole-raster labelling
+  A. every raster a reader or a later update reads (`labels`, the component
+     count, the grown core, the free cells, the clip) equals the fresh
+     build's
+  B. a step that changes one via or track makes a small part anew
   C. the model a reader held before the change keeps the labels it had (one
-     no change reaches is that very model still)
+     no change reaches is lent on as it is)
   D. the shared cache (get_zone_model) hands out the updated model, and it
      too equals a fresh build
   E. a pinch between two round knock-outs that KiCad's fill keeps open is
      joined, and unjoined when a third comes between them, as in a fresh
      build; and so is the neck the end of a thin track leaves open when a
      via lands a nanometre off that end
-  F. the rim labelling refuses what it cannot show from one window: a
-     piece cut in two, pieces joined to the rim differently (two of one
-     component, and two of two), and a component whose first cell goes;
-     and takes a plain hole
-  G. all of A-E, H and I again on the scipy-free labeller, the one KiCad's
-     bundled Python has
-  H. a neck narrower than min_thickness between a track and a via, lying
-     across the border of two update tiles: the inflate of one tile reads
-     the pre-inflate labels of the next, so it must wait until both hold
-     their final ones. Then a fixed-seed run of adds, rips and moves in
-     place crowded round tile corners
+  H. a neck narrower than min_thickness between a track and a via, on the
+     border of the part made anew. Then a fixed-seed run of adds, rips and moves in
+     place crowded round three spots
   I. a pad moved between two updates (nothing the updater stamps again)
      ends in a model that equals a fresh build: the model is built anew
   J. the largest component, kept per model once counted, is counted on
      each updated model's own labels and never carried from the model it
      was made from
   K. a small pour on the same board: copper laid, moved and ripped out of its
-     reach leaves it the very model it had, copper within its reach does not,
+     reach leaves it the very labels it had, copper within its reach does not,
      and each time it equals a fresh build
 
     python3 tests/test_fill_model_update_exact.py
@@ -72,12 +59,11 @@ FAILS = []
 # (board, zone layer, minimum width; None = the zone's own, 0.3 mm on both): a
 # four-layer board with inner planes among through-hole parts, and a two-layer
 # board with one pour; that one at the 0.1 mm of our own pours too, whose pieces
-# too small to pour are not looked for, so each window is made with no more of a
-# rim than the dilation and the inflate ask for
+# too small to pour are not looked for
 BOARDS = [('kit-dev-coldfire-xilinx_5213.kicad_pcb', 'In2.Cu', None),
           ('flat_hierarchy.kicad_pcb', 'B.Cu', None),
           ('flat_hierarchy.kicad_pcb', 'B.Cu', 0.1)]
-ARRAYS = ('links', 'free', 'c', 'first', 'clip')
+RASTERS = ('links', 'free', 'clip')
 
 
 def check(name, cond, detail=''):
@@ -97,42 +83,38 @@ def differences(m, fresh):
     out = []
     if m._n != fresh._n:
         out.append('n %d vs %d' % (m._n, fresh._n))
-    if not np.array_equal(m.labels, fresh.labels):
+    if not m.labels.same(fresh.labels):
         out.append('labels (%d cells)'
-                   % int((m.labels != fresh.labels).sum()))
-    a, b = getattr(m, '_inc', None), getattr(fresh, '_inc', None)
+                   % int((m.labels.all() != fresh.labels.all()).sum()))
+    a, b = m._made, fresh._made
     if a is None or b is None:
-        out.append('no update state')
+        out.append('nothing to bring it up from')
         return out
-    for k in ARRAYS:
+    for k in RASTERS:
         x, y = getattr(a, k), getattr(b, k)
-        x, y = getattr(x, 'p', x), getattr(y, 'p', y)   # (a packed raster)
-        if x.dtype != y.dtype or x.shape != y.shape:
-            out.append('%s (%s %s vs %s %s)'
-                       % (k, x.dtype, x.shape, y.dtype, y.shape))
-        elif not np.array_equal(x, y):
-            out.append('%s (%d cells)' % (k, int((x != y).sum())))
+        if x.shape != y.shape:
+            out.append('%s (%s vs %s)' % (k, x.shape, y.shape))
+        elif not x.same(y):
+            out.append('%s (%d cells)' % (k, int((x.all() != y.all()).sum())))
     if stamped(m) != stamped(fresh):
         out.append('stamped values')
     return out
 
 
-class Counter:
-    """Counts the whole-raster labellings (ZoneFillModel._label)."""
-
-    def __init__(self):
-        self.n = 0
-        self._orig = pfm.ZoneFillModel._label
+class Made:
+    """The shares of the raster the models made meanwhile were made anew in, 1.0 a whole one (ZoneFillModel._lay)."""
 
     def __enter__(self):
-        def _label(model, *a, **kw):
-            self.n += 1
-            return self._orig(model, *a, **kw)
-        pfm.ZoneFillModel._label = _label
+        self.shares, self._orig = [], pfm.ZoneFillModel._lay
+
+        def lay(model, made, moving, where=None):
+            self.shares.append(1.0 if where is None else int(where.sizes(1)[1]) / (model.nx * model.ny))
+            return self._orig(model, made, moving, where)
+        pfm.ZoneFillModel._lay = lay
         return self
 
     def __exit__(self, *exc):
-        pfm.ZoneFillModel._label = self._orig
+        pfm.ZoneFillModel._lay = self._orig
 
 
 def run_board(name, layer, width=None):
@@ -171,10 +153,10 @@ def run_board(name, layer, width=None):
                    rng.choice([0.15, 0.2, 0.5]))
 
     model = pfm.ZoneFillModel(pcb, zone)
-    check('the model can be updated', getattr(model, '_inc', None) is not None)
-    if getattr(model, '_inc', None) is None:
+    check('the model can be updated', model.can_update(pcb, zone))
+    if not model.can_update(pcb, zone):
         return
-    step_paths = []
+    shares = {}
 
     def step(label, fn):
         """Change the copper with fn(), update, compare with a fresh build."""
@@ -182,30 +164,27 @@ def run_board(name, layer, width=None):
         fn()
         bump_copper_epoch(pcb)
         held = model
-        held_labels = model.labels.copy()
+        held_labels = model.labels.all()
         held.largest_component()        # (J: the held model's count is kept)
-        with Counter() as c:
+        with Made() as c:
             new = model.updated(pcb, zone)
         if new is None:
             check(f'{label}: updated in place of a rebuild', False)
             model = pfm.ZoneFillModel(pcb, zone)
             return
-        step_paths.append(c.n)
+        shares[label] = sum(c.shares)
         fresh = pfm.ZoneFillModel(pcb, zone)
         d = differences(new, fresh)
         check(f'A. {label}: equals a fresh build', not d, '; '.join(d))
         check(f'C. {label}: the held model keeps its labels',
-              np.array_equal(held.labels, held_labels)
-              and (new is not held or np.array_equal(new.labels, held_labels)))
-        counts = np.bincount(new.labels.ravel())
+              np.array_equal(held.labels.all(), held_labels))
+        counts = np.bincount(new.labels.all().ravel())
         counts[0] = 0
         big = new.largest_component()
         check(f'J. {label}: the largest component is counted on the new '
               f'model\'s own labels',
               big == int(counts.argmax()) == fresh.largest_component()
-              and new.largest_component() == big
-              and new._largest_memo[0] is new.labels
-              and held._largest_memo[0] is held.labels)
+              and new.largest_component() == big)
         model = new
 
     # K. a small pour: what lies out of its reach is none of its business
@@ -232,8 +211,8 @@ def run_board(name, layer, width=None):
         bump_copper_epoch(pcb)
         new = sm.updated(pcb, small) or pfm.ZoneFillModel(pcb, small)
         d = differences(new, pfm.ZoneFillModel(pcb, small))
-        check(f'K. {label}: ' + ('the same model' if same else 'another model') + ', equal to a fresh build',
-              (new is sm) == same and not d, '; '.join(d))
+        check(f'K. {label}: ' + ('the same labels' if same else 'other labels') + ', equal to a fresh build',
+              (new.labels is sm.labels) == same and not d, '; '.join(d))
         sm = new
 
     vias = [via(*pt()) for _ in range(30)]
@@ -274,12 +253,15 @@ def run_board(name, layer, width=None):
         v = vias[0]
         v.x = round(v.x + 0.25, 3)
     step('a track and a via moved in place', moved)
+
+    def moved_far():
+        v = vias[1]
+        v.x, v.y = pt()
+    step('a via moved in place to quite another spot', moved_far)
     # a track right across the pour: the fill is cut in two
     ym = round((by0 + by1) / 2.0, 3)
     cut = seg(bx0 - 1.0, ym, bx1 + 1.0, ym, 0.3)
-    n_before = len(step_paths)
     step('a track across the whole pour', lambda: pcb.segments.append(cut))
-    cut_path = step_paths[n_before:]
     step('the lists replaced by copies',
          lambda: (setattr(pcb, 'segments', list(pcb.segments)),
                   setattr(pcb, 'vias', list(pcb.vias))))
@@ -325,9 +307,9 @@ def run_board(name, layer, width=None):
         on = via(px, round(py + 1e-6, 6))
 
         def held_open():
-            f = model._inc.fc
-            return bool(model._inc.links.all()[
-                int((px + rt + gap / 2.0 - model.x0) / f), int((py - model.y0) / f)])
+            f = model._made.fine
+            return bool(model._made.links[
+                int((px + rt + gap / 2.0 - f.x0) / f.step), int((py - f.y0) / f.step)])
         step('E. a track end and a via a neck apart',
              lambda: (pcb.segments.append(end), pcb.vias.append(vd)))
         check('E. the neck between them is open', held_open())
@@ -338,41 +320,31 @@ def run_board(name, layer, width=None):
         step('E. the track and the other via ripped',
              lambda: (pcb.segments.remove(end), pcb.vias.remove(vd)))
 
-    # H. a neck across a tile border
-    fc = model._inc.fc
-    tile = pfm._UPDATE_TILE
+    # H. a neck on the border of the part made anew
     big = model.largest_component()
 
     def is_open(x, y, r=2.0):
         k = int(r / 0.5)
         return all(model.query_component(x + 0.5 * a, y + 0.5 * b) == big
                    for a in range(-k, k + 1) for b in range(-k, k + 1))
-    spot = next(((model.x0 + ti * tile * fc, model.y0 + tj * tile * fc)
-                 for ti in range(2, model.nx * model._sub // tile - 1)
-                 for tj in range(2, model.ny * model._sub // tile - 1)
-                 if is_open(model.x0 + ti * tile * fc,
-                            model.y0 + tj * tile * fc + 1.0)), None)
-    check('H. open fill found on a tile border', spot is not None)
+    spot = next(((x, y) for x in np.arange(bx0 + 4.0, bx1 - 4.0, 1.7) for y in np.arange(by0 + 4.0, by1 - 4.0, 1.7) if is_open(x, y)), None)
+    check('H. open fill found', spot is not None)
     if spot is not None:
-        xb, yt = spot[0], spot[1] + 1.0
+        xb, yt = (round(float(v), 3) for v in spot)
         tr = seg(xb - 1.5, yt, xb + 1.5, yt)
-        step('H. a track across a tile border',
-             lambda: pcb.segments.append(tr))
-        for gap in (0.06, 0.1, 0.14):
+        step('H. a track', lambda: pcb.segments.append(tr))
+        # (the box a via makes anew ends some 0.8 mm off it: the neck's far side moves through that border)
+        for gap in (0.06, 0.1, 0.14, 0.4, 0.7, 0.9):
             nv = via(round(xb + 0.02, 4),
                      round(yt + (0.1 + zc) + r + gap, 4))
-            step(f'H. a via {gap} mm from it, on the border',
+            step(f'H. a via {gap} mm from it',
                  lambda: pcb.vias.append(nv))
-            step('H. the via ripped', lambda: pcb.vias.remove(nv))
+            step(f'H. the via {gap} mm from it ripped', lambda: pcb.vias.remove(nv))
         step('H. the track ripped', lambda: pcb.segments.remove(tr))
-    # H. crowded round three tile corners
+    # H. crowded round three spots
     import math
     frng = random.Random(3)
-    nti = model.nx * model._sub // tile
-    ntj = model.ny * model._sub // tile
-    corners = [(model.x0 + frng.randrange(3, nti - 3) * tile * fc,
-                model.y0 + frng.randrange(3, ntj - 3) * tile * fc)
-               for _ in range(3)]
+    corners = [(frng.uniform(bx0 + 5, bx1 - 5), frng.uniform(by0 + 5, by1 - 5)) for _ in range(3)]
     fv, fs = [], []
 
     def near():
@@ -416,11 +388,9 @@ def run_board(name, layer, width=None):
         [pcb.vias.remove(x) for x in fv],
         [pcb.segments.remove(x) for x in fs]))
 
-    check('B. some steps were labelled from the tile rims alone',
-          step_paths.count(0) >= 5, f'whole-raster labellings per step: '
-          f'{step_paths}')
-    check('B. the cut took one whole-raster labelling', cut_path == [1],
-          f'{cut_path}')
+    one = {k: v for k, v in shares.items() if k.startswith(('via ', 'track ')) or ' via ' in k and 'crowd' in k}
+    check('B. one via or one short track: a small part made anew, never the whole',
+          len(one) > 20 and all(0 < v < 0.05 for v in one.values()), f'{max(one.values()):.3f} at most of {len(one)}')
 
     # D. the shared cache
     held = pfm.get_zone_model(pcb, zone)
@@ -443,8 +413,6 @@ def run_board(name, layer, width=None):
     check('D. the cache hands out an updated model, not a rebuilt one',
           got is not held and not built, f'{len(built)} build(s)')
     check('D. and it equals a fresh build', not d, '; '.join(d))
-    check('D. it is the one the zone lookup answers',
-          pfm.lookup_zone_model(zone) is got)
     pcb.vias.remove(v)
     bump_copper_epoch(pcb)
     got = pfm.get_zone_model(pcb, zone)
@@ -471,72 +439,9 @@ def run_board(name, layer, width=None):
     bump_copper_epoch(pcb)
 
 
-def rim_guards():
-    print('rim labelling')
-    m = object.__new__(pfm.ZoneFillModel)
-    m._sub, m.nx, m.ny, m._eight = 1, 12, 12, True
-
-    def relabel(before, after, c=None):
-        """The window is the 12 x 12 raster less its outer cells; `c` the
-        labels the raster has (its own components when not given)."""
-        if c is None:
-            c, n = pfm._label_components(before, eight=True)
-        else:
-            n = int(c.max())
-        inc = pfm._Inc(c=c, first=pfm._first_cells(c, n))
-        return m._relabel_window(inc, before, after, 0, 0, 1, 11, 1, 11), inc
-    # one piece cut in two, both halves on the rim
-    before = np.ones((12, 12), dtype=bool)
-    before[5:7, 0] = before[5:7, 11] = False
-    after = before.copy()
-    after[5:7, :] = False
-    check('F. a piece cut in two: refused', not relabel(before, after)[0])
-    # top | bottom becomes left | right: two pieces both times, every one
-    # on the rim, the rim's cells as they were
-    before = np.ones((12, 12), dtype=bool)
-    before[5:7, :] = False
-    before[0, 5:7] = before[11, 5:7] = False
-    after = np.ones((12, 12), dtype=bool)
-    after[:, 5:7] = False
-    after[5:7, 0] = after[5:7, 11] = False
-    check('F. two components joined to the rim differently: refused',
-          not relabel(before, after)[0])
-    # left | right, one component outside the window; the left piece is
-    # cut in two and its lower half joined to the right piece: two pieces
-    # both times, one label on every rim cell
-    before = np.ones((12, 12), dtype=bool)
-    before[:, 5:7] = False
-    before[5, 0] = False
-    after = before.copy()
-    after[5, 1:5] = False
-    after[8:10, 5:7] = True
-    check('F. two pieces of one component joined differently: refused',
-          not relabel(before, after, before.astype(np.int32))[0])
-    # the component's first cell goes
-    before = np.ones((12, 12), dtype=bool)
-    before[0, :] = before[:, 0] = False
-    after = before.copy()
-    after[1, 1] = False
-    check('F. a first cell removed: refused', not relabel(before, after)[0])
-    # a hole in the middle changes nothing else
-    after = before.copy()
-    after[5, 5] = False
-    ok, inc = relabel(before, after)
-    check('F. a hole inside one piece: labelled from the rim',
-          ok and inc.c[5, 5] == 0 and inc.c[4, 4] == 1)
-
-
 def main():
     for row in BOARDS:
         run_board(*row)
-    rim_guards()
-    if pfm._HAS_SCIPY:
-        print('G. without scipy')
-        pfm._HAS_SCIPY = False
-        try:
-            run_board(*BOARDS[2])
-        finally:
-            pfm._HAS_SCIPY = True
     print()
     if FAILS:
         print(f'FAILED ({len(FAILS)}): ' + '; '.join(FAILS))

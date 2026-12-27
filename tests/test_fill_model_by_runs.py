@@ -1,39 +1,37 @@
 #!/usr/bin/env python3
-"""A pour of any size has a fill model, the one a small pour has (#2290).
+"""A pour of any size has a fill model, and it is the one the plain rasters of cells give (#2290).
 
-A pour of more than plane_fill_model._MAX_CELLS cells of half its minimum
-width -- at the 0.1 mm of our own pours, 274 x 274 mm -- had no model, and the
-connectivity check then took every pad inside its outline for joined: the
-autorouter read "0 open" and skipped the pass that would have joined a pad cut
-off from the ground. Such a pour is now kept by tiles (tiled_raster), made
-from what lies on each. The claim is that this changes nothing but the memory:
+The model never paints its rasters: it keeps their runs (py_router/run_raster.py) and makes them from the run each
+knock-out takes of each line of cells. The claim is that this changes nothing but the time and the memory:
 
   A. the reported board: a ground pad inside a ring of another net's track is
      off the pour on 280 x 275 mm and on 600 x 500 mm, the two pads outside it
-     are on; so is it on a small board once the limit is under its size; and
-     the clean-up that takes away tracks a pour makes needless leaves the one
-     track that joins it (it took it, on the outline's word); the arrays of
-     the 600 x 500 mm model take under 60 MB, 120 million cells
-  B. the same pour held whole and by tiles: every array a reader or an update
-     reads is equal, cell for cell -- the plain model, the conservative one with
+     are on (a pour that large had no model once, and its outline was taken for
+     the fill); and the clean-up that takes away tracks a pour makes needless
+     leaves the one track that joins it; the 120 million cells of the 600 x 500
+     mm pour take under 20 MB while it is made
+  B. the same program on plain arrays, each cell measured by itself
+     (tests/plain_raster.py), makes the same model: labels, free cells, grown
+     core and clip -- the plain model, the conservative one with
      the pads joined by spokes, and one of wider net classes; what a pour below
      gives way to, too -- on boards with inner planes, with a pour under others,
-     with a keep-out, a cut-out and a pad of its own outline; with scipy and
-     on our own labeller, the one KiCad's bundled Python has
-  C. a model by tiles brought up to later copper is the model a fresh build
-     makes, where the labels follow from the changed windows and where they
-     are found anew
-  D. KiCad's own fill, read into a model, is the same by tiles
-  E. the readers of the whole raster say the same: the voltage drop, the
+     with a keep-out, a cut-out and a pad of its own outline
+  C. KiCad's own fill, read into a model, is the same
+  D. the readers say the same of both: the voltage drop, the
      regions of a plane, which pieces of two pours share copper, how far one
      piece lies from another, what a pour's own copper stands on
+  E. scipy has no part in it: KiCad's bundled Python has none
+  F. what lies above a pour costs what it says to it: five hundred teardrops are laid onto each grid at once, and a pour
+     whose outline does not come near is not asked for its fill
+  G. a foreign rectangular pad is no fill at a zone clearance of 0 either
 
-    python3 tests/test_fill_model_by_tiles.py
+    python3 tests/test_fill_model_by_runs.py
 """
 import contextlib
+import copy
 import io
 import os
-import random
+import subprocess
 import sys
 import tempfile
 import tracemalloc
@@ -45,16 +43,15 @@ ROOT = os.path.dirname(TESTS_DIR)
 sys.path[:0] = [os.path.join(ROOT, 'py_router'), os.path.join(ROOT, 'py_tools'), TESTS_DIR]
 RUN_ALL_TIMEOUT = 600
 
+from plain_raster import PlainRuns, plainly             # noqa: E402
 from run_utils import evidence                          # noqa: E402
 from synth import RoutingBoard                          # noqa: E402
 import plane_fill_model as pfm                          # noqa: E402
 from check_connected import check_net_connectivity      # noqa: E402
-from kicad_parser import Segment, Via, parse_kicad_pcb  # noqa: E402
+from kicad_parser import Segment, parse_kicad_pcb       # noqa: E402
 from pcb_modification import bump_copper_epoch, prune_pour_redundant_tracks  # noqa: E402
 
 FAILS = []
-WHOLE = pfm._MAX_CELLS
-FEW = 100           # (a limit every pour here is over)
 
 
 def check(name, cond, detail=''):
@@ -83,25 +80,6 @@ def parsed(b, tmp, name):
     return parse_kicad_pcb(evidence(path))
 
 
-def forget(pcb):
-    pcb.__dict__.pop(pfm._CACHE_ATTR, None)
-    pfm._LEFT_BEHIND.clear()
-    pfm._MODELS_BY_ZONE_ID.clear()
-
-
-@contextlib.contextmanager
-def limit(cells):
-    was, pfm._MAX_CELLS = pfm._MAX_CELLS, cells
-    pfm._LEFT_BEHIND.clear()
-    pfm._MODELS_BY_ZONE_ID.clear()
-    try:
-        yield
-    finally:
-        pfm._MAX_CELLS = was
-        pfm._LEFT_BEHIND.clear()
-        pfm._MODELS_BY_ZONE_ID.clear()
-
-
 def ringed(w, h, tmp, name):
     """The reported board: a ground pour over all of it, a pad at two corners,
     and a pad in a ring of another net's track with a 0.32 mm gap in it, which
@@ -124,55 +102,41 @@ def off_the_ground(pcb):
 
 
 def part_a(tmp):
-    for w, h, cells in ((280, 275, None), (600, 500, None), (48, 44, FEW)):
+    for w, h in ((280, 275), (600, 500)):
         pcb = ringed(w, h, tmp, f'ring_{w}')
-        size = f'{w} x {h} mm' + ('' if cells is None else ', over a limit set under its size')
-        with limit(cells or WHOLE):
-            got = off_the_ground(pcb)
-        check(f'A. {size}: the pad in the ring is off the pour', got == (False, ['R1']), got)
+        got = off_the_ground(pcb)
+        check(f'A. {w} x {h} mm: the pad in the ring is off the pour', got == (False, ['R1']), got)
         gnd = next(i for i, n in pcb.nets.items() if n.name == 'GND')
         pcb.segments.append(Segment(30, 30, 37, 30, width=0.1, layer='F.Cu', net_id=gnd))
         bump_copper_epoch(pcb)
-        with limit(cells or WHOLE):
-            gone, _nets = prune_pour_redundant_tracks(pcb, {gnd}, channel_margin=0.2)
-        check(f'A. {size}: the track through the gap, which alone joins it, stays', not gone, len(gone))
+        gone, _nets = prune_pour_redundant_tracks(pcb, {gnd}, channel_margin=0.2)
+        check(f'A. {w} x {h} mm: the track through the gap, which alone joins it, stays', not gone, len(gone))
     pcb = parse_kicad_pcb(os.path.join(tmp, 'ring_600.kicad_pcb'))
+    pfm._LEFT_BEHIND.clear()
     tracemalloc.start()
     m = pfm.get_zone_model(pcb, next(z for z in pcb.zones if z.net_id))
     peak = tracemalloc.get_traced_memory()[1] / 1e6
     tracemalloc.stop()
-    check('A. 600 x 500 mm: 120 million cells in under 60 MB', m.nx * m.ny > 115e6 and peak < 60, f'{m.nx * m.ny / 1e6:.0f} M, {peak:.0f} MB')
+    check('A. 600 x 500 mm: 120 million cells in under 20 MB', m.nx * m.ny > 115e6 and peak < 20, f'{m.nx * m.ny / 1e6:.0f} M, {peak:.0f} MB')
 
 
-def plain(a):
-    return a if isinstance(a, np.ndarray) else a.all()
-
-
-def differences(whole, tiled):
-    """What two models of one pour do not have in common."""
-    if not (whole.ok and tiled.ok):
-        return [f'ok {whole.ok} {tiled.ok}']
-    out = [] if not isinstance(tiled.labels, np.ndarray) else ['held whole']
-    if whole._n != tiled._n:
-        out.append(f'n {whole._n} {tiled._n}')
-    pairs = [('labels', whole.labels, tiled.labels)]
-    a, b = getattr(whole, '_inc', None), getattr(tiled, '_inc', None)
-    if (a is None) != (b is None):
-        out.append('update state')
-    elif a is not None:
-        pairs += [(k, getattr(a, k), getattr(b, k)) for k in ('links', 'free', 'clip', 'c', 'first')]
-    if getattr(whole, '_free', None) is not None:
-        pairs.append(('_free', whole._free, tiled._free))
-    for k, x, y in pairs:
-        x, y = plain(x), plain(y)
-        if x.shape != y.shape or not np.array_equal(x, y):
-            out.append(k)
-    if getattr(whole, '_spokes', None) != getattr(tiled, '_spokes', None):
+def differences(a, b):
+    """What two models of one pour do not have in common, `b` the one on plain arrays."""
+    if not (a.ok and b.ok):
+        return [f'ok {a.ok} {b.ok}']
+    out = [] if isinstance(b.labels, PlainRuns) and not isinstance(a.labels, PlainRuns) else ['not on plain arrays']
+    if a._n != b._n:
+        out.append(f'n {a._n} {b._n}')
+    pairs = [('labels', a.labels, b.labels)]
+    if (a._made is None) != (b._made is None):
+        out.append('what it was made of')
+    elif a._made is not None:
+        pairs += [(k, getattr(a._made, k), getattr(b._made, k)) for k in ('links', 'free', 'clip')]
+    out += [k for k, x, y in pairs if x.shape != y.shape or x.dtype != y.dtype or not np.array_equal(x.all(), y.all())]
+    if getattr(a, '_spokes', None) != getattr(b, '_spokes', None):
         out.append('spokes')
-    if whole.largest_component() != tiled.largest_component() or whole.label_set() != tiled.label_set():
-        out.append('largest or set')
-    if whole.label_boxes() is not None and whole.label_boxes() != tiled.label_boxes():
-        out.append('boxes')
+    if a.largest_component() != b.largest_component() or a.label_boxes() != b.label_boxes():
+        out.append('largest or boxes')
     return out
 
 
@@ -209,7 +173,6 @@ def part_b(tmp):
     boards = [('a board with everything on it', crowded(tmp))]
     for name in ('kit-dev-coldfire-xilinx_5213.kicad_pcb', 'flat_hierarchy.kicad_pcb', 'sonde_u.kicad_pcb'):
         boards.append((name, parse_kicad_pcb(evidence(os.path.join(ROOT, 'kicad_files', name)))))
-    scipy = pfm._HAS_SCIPY
     for what, pcb in boards:
         bad, n = [], 0
         classes = {i: 0.31 for i in sorted(pcb.nets)[::3]}
@@ -218,93 +181,38 @@ def part_b(tmp):
                 continue
             for kind, kw in (('plain', {}), ('conservative', dict(conservative=True, thermals=True, hole_clearance=0.25)),
                              ('wider classes', dict(net_clearances=classes))):
-                for has in sorted({scipy, False}):
-                    pfm._HAS_SCIPY = has
-                    got = []
-                    for cells in (WHOLE, FEW):
-                        with limit(cells):
-                            forget(pcb)
-                            m = pfm.ZoneFillModel(pcb, z, **kw)
-                            got.append((m, *(pfm.kept_fill(pcb, z, m, widest=w) for w in ((False, True) if not kw else ()))))
-                    n += 1
-                    d = differences(got[0][0], got[1][0])
-                    for x, y in zip(got[0][1:], got[1][1:]):
-                        if (x is None) != (y is None) or x is not None and not np.array_equal(x, plain(y)):
-                            d.append('what a pour below gives way to')
-                    if d:
-                        bad.append((z.net_name, z.layer, kind, has, d))
-        pfm._HAS_SCIPY = scipy
-        check(f'B. {what}: {n} models are the same whole and by tiles', n > 0 and not bad, bad[:3])
+                got = []
+                for how in (contextlib.nullcontext, plainly):
+                    with how():
+                        pcb.__dict__.pop(pfm._CACHE_ATTR, None)
+                        m = pfm.ZoneFillModel(pcb, z, **kw)
+                        got.append((m, *(pfm.kept_fill(pcb, z, m, widest=w) for w in ((False, True) if not kw else ()))))
+                n += 1
+                d = differences(got[0][0], got[1][0])
+                for x, y in zip(got[0][1:], got[1][1:]):
+                    if (x is None) != (y is None) or x is not None and not np.array_equal(x.all(), y.all()):
+                        d.append('what a pour below gives way to')
+                if d:
+                    bad.append((z.net_name, z.layer, kind, d))
+        pcb.__dict__.pop(pfm._CACHE_ATTR, None)
+        check(f'B. {what}: {n} models are those of the plain arrays', n > 0 and not bad, bad[:3])
 
 
 def part_c(tmp):
     pcb = crowded(tmp)
     z = next(z for z in pcb.zones if z.net_name == 'GND' and z.layer == 'F.Cu')
-    sig = next(i for i, n in pcb.nets.items() if n.name == 'SIG')
-    rng = random.Random(5)
-    anew = [0]
-    orig = pfm.ZoneFillModel._label_by_tiles
-
-    def counted(self, *a, **kw):
-        anew[0] += 1
-        return orig(self, *a, **kw)
-    bad, updated, relabelled = [], 0, 0
-    pfm.ZoneFillModel._label_by_tiles = counted
-    try:
-        with limit(FEW):
-            m = pfm.ZoneFillModel(pcb, z)
-        laid = []
-        for k in range(26):
-            x, y = rng.uniform(6, 60), rng.uniform(6, 44)
-            if k % 5 == 4:
-                it = laid.pop(rng.randrange(len(laid)))
-                (pcb.segments if isinstance(it, Segment) else pcb.vias).remove(it)
-            elif k % 5 == 1:
-                laid.append(Via(x=x, y=y, size=0.6, drill=0.3, layers=['F.Cu', 'B.Cu'], net_id=sig))
-                pcb.vias.append(laid[-1])
-            else:
-                # (every third one runs from edge to edge: it cuts the pour in two)
-                ends = (x, y, x + rng.uniform(-5, 5), y + rng.uniform(-5, 5)) if k % 5 else (x, 0.3, x, 49.7)
-                laid.append(Segment(*ends, width=0.2, layer='F.Cu', net_id=sig))
-                pcb.segments.append(laid[-1])
-            bump_copper_epoch(pcb)
-            anew[0] = 0
-            with limit(FEW):
-                new = m.updated(pcb, z)
-            relabelled += anew[0]
-            with limit(WHOLE):
-                fresh = pfm.ZoneFillModel(pcb, z)
-            if new is None:
-                with limit(FEW):
-                    new = pfm.ZoneFillModel(pcb, z)
-            else:
-                updated += 1
-            d = differences(fresh, new)
-            if d:
-                bad.append((k, d))
-            m = new
-    finally:
-        pfm.ZoneFillModel._label_by_tiles = orig
-    check(f'C. {updated} updates by tiles, {relabelled} of them labelled anew: each the model a fresh build makes',
-          not bad and updated > 15 and 0 < relabelled < updated, (bad[:3], updated, relabelled))
-
-
-def part_d(tmp):
-    pcb = crowded(tmp)
-    z = next(z for z in pcb.zones if z.net_name == 'GND' and z.layer == 'F.Cu')
+    # (two that overlap, and one of a few cells)
     islands = [rect(0.7, 0.7, 40, 40), [(45, 1), (68, 1), (68, 48), (42, 48), (42, 44), (60, 44), (60, 5), (45, 5)],
-               rect(41, 41, 41.6, 41.6)]
-    with limit(WHOLE):
-        a = pfm.IslandFillModel(pcb, z, islands)
-    with limit(FEW):
+               rect(39, 39, 41, 41), rect(41, 41, 41.6, 41.6)]
+    a = pfm.IslandFillModel(pcb, z, islands)
+    with plainly():
         b = pfm.IslandFillModel(pcb, z, islands)
-        forget(pcb)
-        kept = pfm.kept_fill(pcb, z, b)
-    check("D. KiCad's own fill is read the same by tiles", not differences(a, b) and np.array_equal(plain(kept), a.labels > 0),
+    kept = pfm.kept_fill(pcb, z, a)
+    check("C. KiCad's own fill is read the same", not differences(a, b) and np.array_equal(kept.all(), b.labels > 0) and a._n == 4,
           differences(a, b))
 
 
-def part_e(tmp):
+def part_d(tmp):
     import check_impedance
     import power_drop
     from plan_together import tap_nets
@@ -316,11 +224,12 @@ def part_e(tmp):
     on_f = [z for z in pcb.zones if z.net_id == gnd and z.layer == 'F.Cu'][0]
     # a track across the pour: two large pieces and the small ones
     pcb.segments.append(Segment(0.3, 25, 69.7, 25, width=0.2, layer='F.Cu', net_id=ids['SIG']))
-    said = {}
-    for cells in (WHOLE, FEW):
-        with limit(cells):
-            forget(pcb)
-            said_ = said[cells] = {}
+    said = []
+    for how in (contextlib.nullcontext, plainly):
+        with how():
+            pcb.__dict__.pop(pfm._CACHE_ATTR, None)
+            said.append({})
+            said_ = said[-1]
             drop = power_drop.solve_net(pcb, gnd, ['J1.1'], {'J2.1': 1.0, 'C2.1': 0.5})
             said_['the voltage drop'] = [(k, drop[k]) for k in sorted(drop) if k not in ('pcb', 'seconds')]
             regions = find_disconnected_zone_regions(gnd, 'F.Cu', (0.5, 0.5, 69.5, 49.5), pcb, GridRouteConfig(), zone_layers={'F.Cu', 'B.Cu'})
@@ -337,13 +246,68 @@ def part_e(tmp):
             said_['the piece at a point'] = [m.query_component(x, y, 0.4) for x, y in pts]
             said_['the nearest point of the largest piece'] = [m.nearest_component_point(x, y, main, 2.0) for x, y in pts[:60]]
             said_['the piece under a pad'] = [m.query_pad(p) for p in pcb.pads_by_net[gnd]]
-    for k, v in said[WHOLE].items():
-        check(f'E. {k}: the same whole and by tiles', v == said[FEW][k] and bool(v), str((v, said[FEW][k]))[:300])
+    for k, v in said[0].items():
+        check(f'D. {k}: the same', v == said[1][k] and bool(v), str((v, said[1][k]))[:300])
+
+
+def part_e(tmp):
+    crowded(tmp)
+    code = ("import sys; sys.modules['scipy'] = None; sys.path[:0] = [%r]; import plane_fill_model as p; from kicad_parser import parse_kicad_pcb; "
+            "b = parse_kicad_pcb(%r); print(*[(m._n, m.labels.a.size, len(p.own_copper_components(b, z.net_id, z.layer, m))) for z in b.zones if z.net_id "
+            "for m in [p.get_zone_model(b, z)]])" % (os.path.join(ROOT, 'py_router'), os.path.join(tmp, 'crowded.kicad_pcb')))
+    r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    pcb = parse_kicad_pcb(os.path.join(tmp, 'crowded.kicad_pcb'))
+    want = [(m._n, m.labels.a.size, len(pfm.own_copper_components(pcb, z.net_id, z.layer, m))) for z in pcb.zones if z.net_id for m in [pfm.get_zone_model(pcb, z)]]
+    check('E. the same models without scipy', r.stdout.strip().endswith(' '.join(map(str, want))) and len(want) == 4, (r.stdout + r.stderr)[-300:])
+
+
+def part_f(tmp):
+    b = RoutingBoard(w=90, h=60)
+    b.pad('J1', 5, 5, 'GND', tht=True, sx=1.6, sy=1.6)
+    zone(b, 'GND', 'F.Cu', rect(0.5, 0.5, 60, 59))
+    zone(b, 'VCC', 'F.Cu', rect(40, 40, 58, 55), prio=1)
+    zone(b, 'SIG', 'F.Cu', rect(70, 5, 88, 55), prio=2)
+    pcb = parsed(b, tmp, 'above')
+    low, near, far = (next(z for z in pcb.zones if z.net_name == n) for n in ('GND', 'VCC', 'SIG'))
+    for k in range(500):
+        d = copy.copy(near)
+        x, y = 3 + 1.8 * (k % 20), 8 + 1.9 * (k // 20)
+        d.teardrop, d.priority, d.polygon = True, 9, [(x, y), (x + 0.8, y + 0.2), (x, y + 0.5)]
+        pcb.zones.append(d)
+    asked = [0]
+    orig = pfm.Grid.near
+
+    def counted(self, *a, **kw):
+        asked[0] += 1
+        return orig(self, *a, **kw)
+    pfm.Grid.near = counted
+    try:
+        m = pfm.get_zone_model(pcb, low)
+    finally:
+        pfm.Grid.near = orig
+    check('F. 500 teardrops and two pours above: a dozen shapes laid onto the grids', m is not None and asked[0] < 20, asked[0])
+    bare = [m.query_component(z.polygon[0][0] + 0.2, z.polygon[0][1] + 0.25) for z in pcb.zones if getattr(z, 'teardrop', False)]
+    check('F. under each teardrop there is no fill', bare == [0] * 500, sum(map(bool, bare)))
+    made = {k[2] for k in getattr(pcb, pfm._CACHE_ATTR)}
+    check('F. the pour far off was not asked for its fill, the near one was', id(near) in made and id(far) not in made)
+
+
+def part_g(tmp):
+    b = RoutingBoard(w=30, h=20)
+    b.pad('J1', 5, 5, 'GND', tht=True, sx=1.6, sy=1.6)
+    b.pad('R1', 15, 10, 'SIG', sx=2.0, sy=1.2)
+    zone(b, 'GND', 'F.Cu', rect(0.5, 0.5, 29, 19))
+    pcb = parsed(b, tmp, 'zero')
+    z = next(z for z in pcb.zones if z.net_id)
+    z.clearance = 0.0
+    m = pfm.ZoneFillModel(pcb, z)
+    on = [m.query_component(15 + dx, 10 + dy) for dx in (-0.9, 0, 0.9) for dy in (-0.5, 0, 0.5)]
+    check('G. at a clearance of 0 the pour stops at the pad', on == [0] * 9 and all(m.query_component(15 + dx, 10) for dx in (-1.1, 1.1)), on)
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
-        for part in (part_a, part_b, part_c, part_d, part_e):
+        for part in (part_a, part_b, part_c, part_d, part_e, part_f, part_g):
             part(tmp)
     print('ALL PASS' if not FAILS else f'{len(FAILS)} FAILED: ' + '; '.join(FAILS))
     return 1 if FAILS else 0

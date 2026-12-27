@@ -3546,7 +3546,7 @@ def sweep_dangling_via_branches(board, net_ids, protected_ids=frozenset(),
         return new
 
     def grade(nid, segs, vias, pads, zones):
-        r = check_net_connectivity(nid, segs, vias, pads, zones)
+        r = check_net_connectivity(nid, segs, vias, pads, zones, pcb_data=board)
         f = []
         _check_dangles(nid, '', segs, vias, pads, zones, set(), f,
                        copper_layers=copper)
@@ -4582,7 +4582,8 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
                     _trim_zcv = _zcv_t
                     _base_r = check_net_connectivity(
                         net_id, all_net_segs, vias, pads_n, zones_n,
-                        zone_credit_validator=_trim_zcv, return_graph=True)
+                        zone_credit_validator=_trim_zcv, return_graph=True,
+                        pcb_data=pcb_data)
                     base_disc = len(_base_r['disconnected_pads'])
                     _tprot_roots, _tprot_uf = \
                         _base_disconnected_component_ids(_base_r.get('graph'))
@@ -4596,7 +4597,8 @@ def trim_dangles_past_body_anchor(results, pcb_data: PCBData, scope_net_ids=None
                 _trial = [x for x in all_net_segs if x is not s] + [_twin]
                 if len(check_net_connectivity(
                         net_id, _trial, vias, pads_n, zones_n,
-                        zone_credit_validator=_trim_zcv)['disconnected_pads']) \
+                        zone_credit_validator=_trim_zcv,
+                        pcb_data=pcb_data)['disconnected_pads']) \
                         > base_disc:
                     continue
                 if id(s) in routed_seg_ids:
@@ -7819,11 +7821,6 @@ def smooth_octolinear_chains(results, pcb_data: PCBData, scope_net_ids=None,
             delattr(pcb_data, '_plane_fill_models')
         except AttributeError:
             pass
-        try:
-            import plane_fill_model as _pfm
-            _pfm._MODELS_BY_ZONE_ID.clear()
-        except Exception:
-            pass
 
     stats['saved_mm'] = round(stats['saved_mm'], 4)
     if _pour_split is not None and _pour_split.checked:
@@ -9641,7 +9638,7 @@ def merge_close_route_vias(results, segs_by_net, vias_by_net, pcb_data, config,
         return check_net_connectivity(
             nid, segs_by_net.get(nid, []), vias_by_net.get(nid, []),
             pcb_data.pads_by_net.get(nid, []), zones_by_net.get(nid, []),
-            tolerance=0.02)
+            tolerance=0.02, pcb_data=pcb_data)
 
     def worse(before, after):
         return ((before.get('connected') and not after.get('connected'))

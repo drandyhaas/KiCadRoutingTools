@@ -67,18 +67,19 @@ def boxes_on(name, layer):
                                     end_y=max(ys) + 1, width=0.3, layer=layer, net_id=foreign))
     m = pfm.get_zone_model(pcb, zone)
     bx = m.label_boxes()
-    n = int(m.labels.max())
-    good = bx is not None and sorted(bx) == sorted(int(v) for v in np.unique(m.labels) if v > 0)
+    labels = m.labels.all()
+    n = int(labels.max())
+    good = bx is not None and sorted(bx) == sorted(int(v) for v in np.unique(labels) if v > 0)
     for lb in (bx or {}):
-        ii, jj = np.nonzero(m.labels == lb)
+        ii, jj = np.nonzero(labels == lb)
         good = good and bx[lb] == (ii.min(), ii.max() + 1, jj.min(), jj.max() + 1)
     check(f'1. {name} {layer}: each of {n} regions has the box of its cells', good and n >= 4)
     missed = away = 0
-    nx, ny = m.labels.shape
+    nx, ny = labels.shape
     for _ in range(4000):
         i0, j0 = rng.randrange(nx), rng.randrange(ny)
         i1, j1 = min(nx, i0 + rng.randrange(1, 60)), min(ny, j0 + rng.randrange(1, 60))
-        win = m.labels[i0:i1, j0:j1]
+        win = labels[i0:i1, j0:j1]
         for lb in np.unique(win):
             if lb > 0:
                 missed += not pfm.box_meets_window(bx[int(lb)], i0, i1, j0, j1)
@@ -91,7 +92,7 @@ def boxes_on(name, layer):
           missed == 0, f'{missed} missed')
     check(f'1. {name} {layer}: a window beside the box is told apart from one on its corner',
           away == 0, f'{away} wrong')
-    check('2. the boxes are kept for the label array', m.label_boxes() is bx)
+    check('2. the boxes are kept', m.label_boxes() is bx)
     pcb.vias.append(Via(x=(min(xs) + max(xs)) / 2, y=(min(ys) + max(ys)) / 2, size=0.8,
                         drill=0.4, layers=['F.Cu', 'B.Cu'], net_id=foreign))
     bump_copper_epoch(pcb)
@@ -99,7 +100,7 @@ def boxes_on(name, layer):
     b2 = m2.label_boxes()
     ok2 = m2 is not m and b2 is not bx
     for lb in b2:
-        ii, jj = np.nonzero(m2.labels == lb)
+        ii, jj = np.nonzero(m2.labels.all() == lb)
         ok2 = ok2 and b2[lb] == (ii.min(), ii.max() + 1, jj.min(), jj.max() + 1)
     check('2. an updated model reads its own', ok2)
 

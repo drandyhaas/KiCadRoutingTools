@@ -22,7 +22,7 @@ Rows:
     returns the same lost and gained lists in results_data;
   * plane_fill_model.CopperView in process: two views of ONE board, cut
     and uncut, grade differently. Neither touches the board's own model
-    cache or the zone-object lookup that later consumers read.
+    cache, which later consumers read.
 
     python3 tests/test_600_gui_gate_fresh_fill.py
 """
@@ -113,7 +113,6 @@ def test_view(tmp):
     ids = {n.name: i for i, n in pcb.nets.items()}
     cut = Segment(start_x=5, start_y=21, end_x=35, end_y=21, width=0.25,
                   layer='F.Cu', net_id=ids['SIG2'])
-    registered = dict(plane_fill_model._MODELS_BY_ZONE_ID)
     after = net_connectivity_map(CopperView(pcb, pcb.segments + [cut], pcb.vias))
     before = net_connectivity_map(CopperView(pcb, pcb.segments, pcb.vias))
     z = ids['ZONE_NET']
@@ -123,8 +122,6 @@ def test_view(tmp):
           f"after={after[z]} before={before[z]}")
     check("the board's own fill cache is untouched",
           not getattr(pcb, plane_fill_model._CACHE_ATTR, None))
-    check("the zone-object lookup is untouched",
-          plane_fill_model._MODELS_BY_ZONE_ID == registered)
 
 
 def main():

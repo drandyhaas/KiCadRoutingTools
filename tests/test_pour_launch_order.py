@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""The order pour-launch offers a region's cells in (single_ended_routing._best_first) and the fill model's disc
-(plane_fill_model._dilate_disc) are those of the plain loops they stand for, to the last bit.
+"""The order pour-launch offers a region's cells in (single_ended_routing._best_first) and how near two sets of cells
+come (single_ended_routing._edge_span_mm) are those of the plain loops they stand for, to the last bit.
 
 1. _best_first against every cell scored and sorted one by one: cells on a grid, so that many lie equally far off, some
    exactly on the radius; copper cells among them; taken whole and taken a dozen at a time.
    _CopperNear against each copper cell measured one by one, cells exactly on the radius among them.
-2. _dilate_disc against one shift an offset, masks smaller than the disc and radii on and between whole cells.
+2. _edge_span_mm against each pair of cells measured; and a pour's cells against a net's, 40 million pairs, in under a
+   second: measured pair by pair they were a fifth of a whole route step on a board with one ground pour.
 """
 import itertools
+import math
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'py_router'))
 import numpy as np                                            # noqa: E402
-import plane_fill_model as PFM                                # noqa: E402
-from single_ended_routing import _best_first, _CopperNear     # noqa: E402
+from single_ended_routing import _best_first, _CopperNear, _edge_span_mm     # noqa: E402
 
 FAILS = []
 
@@ -35,18 +37,6 @@ def one_by_one(cells, copper, sx, sy, r, frag_mm, deep_mm, cell, layer):
         frag = max(0.0, 1.0 - float(dep) * cell / deep_mm)
         out.append((d2 ** 0.5 + frag_mm * frag, fx, fy, layer))
     return sorted(out)
-
-
-def disc_by_offsets(mask, r):
-    out = mask.copy()
-    n_i, n_j = mask.shape
-    k = int(r)
-    for di in range(-k, k + 1):
-        for dj in range(-k, k + 1):
-            if di * di + dj * dj <= r ** 2 and abs(di) < n_i and abs(dj) < n_j:
-                out[max(0, -di):n_i + min(0, -di), max(0, -dj):n_j + min(0, -dj)] |= \
-                    mask[max(0, di):n_i + min(0, di), max(0, dj):n_j + min(0, dj)]
-    return out
 
 
 def main():
@@ -89,13 +79,22 @@ def main():
                         want.append((d2 ** 0.5, fx, fy, k[2]))
                 same &= near(sx, sy, r) == want == near(sx, sy, r)
     expect(same, "a component's copper near a pad, asked once and again")
-    print('2. the disc')
+    print('2. how near two sets of cells come')
+
+    def cells(n, far=4000):
+        return [(int(i), int(j), int(k)) for i, j, k in zip(*rng.integers(0, far, (2, n)), rng.integers(0, 6, n))]
     same = True
-    for _ in range(400):
-        m = rng.random((int(rng.integers(1, 25)), int(rng.integers(1, 25)))) > rng.random() ** 0.3
-        r = float(rng.choice([0.0, 0.4, 1.0, 2 ** 0.5, 2.0, 2.5, 5.0, 7.07, float(rng.random()) * 12]))
-        same &= np.array_equal(PFM._dilate_disc(m, r), disc_by_offsets(m, r))
-    expect(same, 'the cells one shift an offset gives')
+    for _ in range(300):
+        a, b = cells(int(rng.integers(1, 40)), int(rng.choice([5, 60, 4000]))), cells(int(rng.integers(1, 40)))
+        step = float(rng.choice([0.05, 0.1, 0.025]))
+        same &= _edge_span_mm(a, b, step) == min(math.hypot(s[0] - t[0], s[1] - t[1]) for s in a for t in b) * step
+    expect(same, 'the distance the pairs give one by one')
+    expect(_edge_span_mm([], cells(3), 0.1) == _edge_span_mm(cells(3), [], 0.1) == float('inf'), 'no cell: no distance')
+    a, b = cells(20_000), cells(2_000)
+    t = time.process_time()
+    _edge_span_mm(a, b, 0.1)
+    t = time.process_time() - t
+    expect(t < 1.0, f'20,000 cells against 2,000 in under a second of the processor ({t:.2f} s)')
     print(f'\n{len(FAILS)} failure(s)' if FAILS else '\nPASS')
     return 1 if FAILS else 0
 
