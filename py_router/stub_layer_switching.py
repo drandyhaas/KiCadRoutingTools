@@ -566,8 +566,14 @@ def relayer_width(seg, new_layer: str, config) -> float:
     0.102 mm tracks on an outer layer whose rule minimum is 0.18 mm and 0.18 mm
     tracks on inner layers capped at 0.102 mm. The segment keeps its own width
     (neck-downs, fanout stubs, diff-pair widths), clamped into the destination
-    layer's rule window only: a net no rule binds is never resized."""
-    return config.rule_width_bounds(seg.net_id, new_layer, seg.width)
+    layer's rule window only -- but for a track at the width its net has on the
+    layer it leaves, where the net has another on this one (an impedance's, a
+    tuning profile's, #1936): it takes this one's."""
+    width = seg.width
+    was, now = (config.get_net_track_width(seg.net_id, l) for l in (seg.layer, new_layer))
+    if abs(was - now) > 1e-6 and abs(width - was) <= 1e-6:
+        width = now
+    return config.rule_width_bounds(seg.net_id, new_layer, width)
 
 
 def revert_stub_layer_switch(pcb_data: 'PCBData', segment_mods: List[Dict], new_vias: List) -> None:
