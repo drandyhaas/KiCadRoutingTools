@@ -4042,8 +4042,7 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     # met unbound names. No file -> no class widths or vias, as for tracks.
     _per_net, _per_layer, _per_net_via = {}, {}, {}
     _per_layer_explicit = {}   # explicit --track-width clamped per layer
-    _dr = None                      # the board's design rules, when readable
-    _twfloor = _adv_tw = 0.0        # the standard and the deepest track floor
+    _profiled, _profile_said = {}, lambda _nids: None   # #1936, set below
     if input_file and os.path.isfile(input_file):
         try:
             from list_nets import net_track_width_map_by_id, fab_floors
@@ -4099,13 +4098,21 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     w_all, by_layer = _dr.track_draw_widths(nid, _cu)
                     if by_layer:
                         _per_layer[nid] = by_layer
+                    # #1936: the widths the net's tuning profile gives it
+                    _pw = _dr.profile_widths(nid, _cu) if impedance is None else {}
+                    if _pw:
+                        _profiled[nid] = _pw
                     # An explicit --track-width is the PNS 'custom size': it
                     # wins where a layer's rule allows it and is clamped into
                     # the window where the rule excludes it (measured: a
                     # 55-ohm class fixed at 0.18 outer / 0.102 inner drew
-                    # 0.18 on inner layers, 199 track_width errors).
+                    # 0.18 on inner layers, 199 track_width errors). It is
+                    # the call's width, for all its nets; one the project
+                    # sizes for its impedance by a tuning profile keeps the
+                    # profile's, as one with a stored --impedance does (#521).
                     if not track_width_from_class and impedance is None and _cu:
-                        _xl = {l: _dr.clamp_track_width(nid, l, track_width) for l in _cu}
+                        _xl = {l: _pw.get(l) or _dr.clamp_track_width(nid, l, track_width)
+                               for l in _cu}
                         if any(abs(w - track_width) > 1e-9 for w in _xl.values()):
                             _per_layer_explicit[nid] = _xl
                     if w_all is not None and (_dflt_w is None or abs(w_all - _dflt_w) > 1e-9
@@ -4125,9 +4132,19 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                         if _vd and _vh and _vh < _vd and (
                                 abs(_vd - via_size) > 1e-9 or abs(_vh - via_drill) > 1e-9):
                             _per_net_via[nid] = (round(_vd, 4), round(_vh, 4))
+
+                def _profile_said(_nids):
+                    """What the step says of the nets it draws at their profile."""
+                    from tuning_profiles import drawn_at_profile_lines
+                    _lines, _under = drawn_at_profile_lines(
+                        _dr, {_n: _profiled[_n] for _n in _nids}, _twfloor)
+                    print("\n".join(_lines))
+                    for _what in _under:
+                        _wfe435(_what)
             except Exception as _dre:                          # noqa: BLE001
                 print(f"Warning: design-rule widths unavailable ({_dre}); "
                       f"falling back to the net-class map.")
+                _profiled.clear()
                 _per_net = dict(net_track_width_map_by_id(
                     input_file, {nid: n.name for nid, n in pcb_data.nets.items()}))
             for nid, w in _per_net.items():
@@ -4576,69 +4593,21 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
     if coplanar_net_ids and coplanar_layer_widths:
         config_kwargs['coplanar_net_ids'] = coplanar_net_ids
         config_kwargs['coplanar_layer_widths'] = coplanar_layer_widths
+    # #1936: the nets of this step a tuning profile sizes (#521 pinned the ones
+    # with a stored --impedance)
+    _at_profile = sorted({_nid for _nm, _nid in _targets
+                          if _nid in _profiled and _nid not in net_layer_widths_map})
+    if _at_profile:
+        _profile_said(_at_profile)
     # #530: layer-scoped .kicad_dru width opts (e.g. a 50R class drawn 0.2 on
     # outer and 0.11 on inner layers) ride the same per-net per-layer channel,
-    # only when the operator gave no --track-width and no --impedance (both
-    # outrank a draw default) and #521 did not already pin the net.
+    # and a tuning profile's widths with them (#1936), only when the operator
+    # gave no --track-width and no --impedance (both outrank a draw default)
+    # and #521 did not already pin the net.
     if (track_width_from_class or class_track_widths) and impedance is None:
-        _stored_ids = set(net_layer_widths_map)     # #521 pinned these
         for _nid, _bl in (_per_layer or {}).items():
             if _nid not in net_layer_widths_map:
                 net_layer_widths_map[_nid] = dict(_bl)
-        # KiCad 10 tuning profiles: a net whose class names one is drawn on
-        # each layer at the width the profile gives that layer, under the
-        # same two conditions. A layer's width is, in order: a stored
-        # impedance declaration's, a .kicad_dru rule's, the profile's, the
-        # class's; a profile width is clamped into the rule's and Board
-        # Setup's min/max and held at the fab floor as a class width is.
-        _pf_rep = {}
-        try:
-            from tuning_profiles import profile_layer_widths
-            from fab_tiers import warn_fab_escalation as _wfe1936
-            if not _adv_tw:
-                from fab_tiers import fab_floor_min as _pf_floor
-                _adv_tw = _pf_floor(len(getattr(
-                    pcb_data.board_info, 'copper_layers', None) or []) or 4
-                    ).get('track_width', 0.0)
-            _pf_w, _pf_used, _pf_raised = profile_layer_widths(
-                pcb_data, input_file, floor=_adv_tw, rules=_dr, report=_pf_rep)
-        except (OSError, ValueError) as _pfe:
-            print(f"Warning: tuning-profile widths unavailable ({_pfe}).")
-            _pf_w, _pf_used, _pf_raised = {}, {}, []
-        _pf_routed = {_nid for _nm, _nid in _targets}
-        _pf_ruled = _pf_rep.get('ruled', {})
-        _pf_n, _pf_by, _pf_low = 0, {}, {}
-        for _nid, _bl in _pf_w.items():
-            if _nid in _stored_ids:
-                continue
-            # a rule's own layer widths stay where the profile is silent
-            net_layer_widths_map[_nid] = {**(_per_layer or {}).get(_nid, {}), **_bl}
-            _pn = _pf_rep.get('profile_of', {}).get(_nid)
-            if _nid in _pf_routed and _pn and any(
-                    (_pn, _l) not in _pf_ruled for _l in _bl):
-                _pf_n += 1
-                _pf_by[_pn] = _pf_by.get(_pn, 0) + 1
-                for _l, _w in _bl.items():
-                    if (_pn, _l) not in _pf_ruled and _w < _twfloor - 1e-9:
-                        _pf_low[(_pn, _l)] = _w
-        if _pf_n:
-            print(f"Tuning-profile widths: {_pf_n} net(s) are drawn at their "
-                  f"profile's width on each layer ("
-                  + ", ".join(f"{_k}: {_v}" for _k, _v in sorted(_pf_by.items()))
-                  + ").")
-            for (_pn, _pl), _rn in sorted(_pf_ruled.items()):
-                if _pn in _pf_by:
-                    print(f"  profile '{_pn}' {_pl}: .kicad_dru rule \"{_rn}\" "
-                          f"sets the width there")
-            for _pn, _pl, _pw0, _pfl in _pf_raised:
-                if _pn in _pf_by:
-                    print(f"  profile '{_pn}' {_pl}: {_pw0:g} mm is "
-                          f"{'below' if _pfl > _pw0 else 'above'} what the board's "
-                          f"rules, Board Setup and the fab floor allow, drawn at "
-                          f"{_pfl:g} mm")
-            # below the standard tier floor: disclosed as a class width is
-            for (_pn, _pl), _w in sorted(_pf_low.items()):
-                _wfe1936(f"tuning profile '{_pn}' width {_w:g} on {_pl}")
     # ...and an explicit --track-width a layer's rule window excludes is
     # clamped into it on that layer (the rule outranks the operator's flag
     # where they disagree, as KiCad's DRC grades it).

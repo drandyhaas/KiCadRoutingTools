@@ -432,7 +432,9 @@ def coupled_pair_floors(pcb_data, input_file, pairs, routable_layers,
       (design_rules.pair_gap_clearance, #1542);
     * a .kicad_dru clearance rule scoped by net class or item type that binds
       the two nets, `A.NetClass == 'CSI' && B.NetClass == 'CSI'` (#1491),
-      which REPLACES the class value for them (#1526).
+      which REPLACES the class value for them (#1526);
+    * the tuning profile of the class, whose gap on a layer is the clearance
+      between P and N there when it is below the class clearance (#1936).
 
     Where such a rule is the one KiCad grades P against N at (design_rules
     resolves it: the last matching rule, so a later layer or class rule still
@@ -446,7 +448,9 @@ def coupled_pair_floors(pcb_data, input_file, pairs, routable_layers,
     map holds the layers it governs, per pair_clearance kind: 'track' (track
     vs track), 'layer' (track vs track or via), 'pad' (track vs pad), 'stack'
     (via vs via, every copper layer). Both are empty when the board has no
-    such rule.
+    such rule. A pair of a tuning profile has no floor for all its layers: it
+    is built layer by layer (`pair_geometry`), and the map holds, for each
+    layer the profile gives it a gap on, what KiCad grades it at there.
 
     ``net_clearances`` (the run's class map, capped by --clearance-ceiling)
     and ``run_clearance`` (its Default class, which the writeback lowers the
@@ -472,7 +476,8 @@ def coupled_pair_floors(pcb_data, input_file, pairs, routable_layers,
         print(f"  (#1293: design rules not read: {e})")
         return {}, {}
     scoped = frozenset(r.name for r in dr.rules if is_scoped_clearance_rule(r))
-    if not (dr.has_coupled_rules() or dr.has_pair_gap_classes() or scoped):
+    if not (dr.has_coupled_rules() or dr.has_pair_gap_classes() or scoped
+            or dr.class_profiles):
         return {}, {}
     # The engine's default stack names inner layers a 2-layer board lacks;
     # a layer with no copper cannot carry the pair.
@@ -497,9 +502,18 @@ def coupled_pair_floors(pcb_data, input_file, pairs, routable_layers,
         dropped = (implicit[1] if implicit is not None and wc
                    and implicit[0] >= max(wc) - 1e-9 else None)
 
+        # the layers a tuning profile gives the pair a gap on
+        profiled = {l for l in copper if dr.profile_geometry(dr.item_for_net(
+            p, 'track', l, diff_pair=pair.base_name), l)[2]}
+
         def gov(types, layer):
             c = dr.resolve('clearance', dr.item_for_net(p, types[0], layer),
                            dr.item_for_net(n, types[1], layer), layer)
+            if c.min is not None and layer in profiled and not c.min_rule_coupled:
+                # the two are graded at a custom rule's clearance, or at their
+                # class's as the run writes it, whatever the run's own (the
+                # Default class's) is
+                return c if c.min_rule or not wc else replace(c, min=min(c.min, max(wc)))
             if c.min is None or not (c.min_rule_coupled or c.min_rule in scoped):
                 return None
             if dropped is not None and c.min_rule == dropped:
@@ -525,7 +539,7 @@ def coupled_pair_floors(pcb_data, input_file, pairs, routable_layers,
             continue
         cmap[frozenset((p, n))] = {'track': track, 'layer': layer_kind,
                                    'pad': pad_kind, 'stack': stack}
-        if routable_layers and all(l in track for l in routable_layers):
+        if routable_layers and not profiled and all(l in track for l in routable_layers):
             kind, tag = (('scoped rule', '#1526') if rules & scoped else
                          ('coupled-pair rule', '#1542')
                          if implicit is not None and rules <= {implicit[1]}
@@ -1171,21 +1185,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         from list_nets import resolve_net_class, class_diff_pair_geometry
         ctx = _pair_geometry_inputs()
         _classes = ctx['classes']
-        _tw, _tg = _profile_terminal_geom.get(_pair.p_net_id, (None, None))
         if not _classes:
-            return _tw, _tg
+            return None, None
         _c = _classes.get(resolve_net_class(_pair.p_net_name, ctx['rules']), {})
         # A 0 (or absent) class pair width / gap is unset: it inherits
         # Default's, else the class track width / clearance -- read as
         # a width, a stored 0 put every pair at the fab floor.
-        _cw, _cg = class_diff_pair_geometry(_c, _classes.get('Default'))
-        return (_tw if _tw is not None else _cw, _tg if _tg is not None else _cg)
-
-    # #1936: {P net id: (width, gap or None)} of a pair whose tuning profile
-    # gives one geometry on every layer its pads and stubs are on. It stands
-    # in for the class's pair width and gap, which the terminal connectors
-    # are drawn at (set where the profile geometry is resolved, below).
-    _profile_terminal_geom = {}
+        return class_diff_pair_geometry(_c, _classes.get('Default'))
 
     # #1843: {P net id: the tightened rule area value a pair that has to
     # pass the area is built at} (`area_clearance.pair_gap_plan`)
@@ -1268,6 +1274,17 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                       f"{_rwhy} {_rg:.4g} mm (KiCad grades P<->N under it).")
             _eg = _rg
         return _eg
+
+    def _pair_layer_gap(_pair, layer, asked):
+        """#1936: the gap a pair built layer by layer has on `layer`: its
+        tuning profile's there, `asked`, not below what KiCad grades P
+        against N at on that layer; without one, the pair's as for any pair."""
+        if asked is None:
+            return _pair_build_gap(_pair, _pair.p_net_name, diff_pair_gap, clearance,
+                                   announce=False)
+        _held = ((_coupled_map.get(frozenset((_pair.p_net_id, _pair.n_net_id))) or {})
+                 .get('track') or {}).get(layer, 0.0)
+        return max(asked, _held)
 
     _per_pair_geometry = bool(diff_pair_width_from_class or diff_pair_gap_from_class
                               or net_clearances or _gap_rules_bind or _coupled_floor)
@@ -1470,10 +1487,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # how a stripline layer carries a narrower pair than the outer microstrip.
     # Members resolve as coupled-pair members, so a layer no rule scopes keeps
     # the class diff_pair_width the pair routes at anyway (KiCad's inDiffPair
-    # implicit rule), not the class's single-ended track_width. The diff
-    # engine bakes one width per layer per call (#156), so the widths apply
-    # only when every member resolves the same width on each layer; when they
-    # do not, the run says which layers disagree.
+    # implicit rule), not the class's single-ended track_width. Where every
+    # member resolves the same width on each layer they are the call's (#156);
+    # where they do not, each pair is built at its own (#1936).
     # An explicit --track-width is the PNS 'custom size', as on the route
     # step (#2014): drawn where a layer's rule window allows it, clamped into
     # the window where the rules binding the members exclude it.
@@ -1481,10 +1497,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # caller passed; resolve_net_ids above matches exact names only.
     _rules_file = os.path.splitext(input_file or getattr(pcb_data, 'source_path', '')
                                    or '')[0] + '.kicad_dru'
-    if layer_widths and net_names and os.path.isfile(_rules_file):
+    from tuning_profiles import names_a_profile
+    _profiles = names_a_profile(input_file or getattr(pcb_data, 'source_path', '') or '')
+    if layer_widths and net_names and (_profiles or os.path.isfile(_rules_file)):
         # Widths solved for an impedance: a rule that excludes one outranks it,
-        # as it does an explicit --track-width. The engine draws one width a
-        # layer a call, so every pair of the call gets the widest a rule asks.
+        # as it does an explicit --track-width (a tuning profile KiCad grades
+        # is one). The engine draws one width a layer a call, so every pair of
+        # the call gets the widest a rule asks.
         try:
             from design_rules import DesignRules as _DR
             _dr = _DR.from_project(pcb_data, input_file, copper_layers=list(
@@ -1504,20 +1523,23 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 layer_widths = _held
         except Exception as _dre:                          # noqa: BLE001
             print(f"  Warning: design-rule layer widths unavailable ({_dre}).")
-    _pair_rules = None          # the board's design rules, when readable
-    _lw_from_rules = False      # layer_widths are a .kicad_dru rule's
+    # So is a pair of a class that names a tuning profile (#1936): it is built
+    # at the profile's width and gap on each layer, whatever width and gap the
+    # call was given for its pairs -- one the project sizes for its impedance
+    # keeps that, as one with a stored --impedance does (#521, above).
+    _layered = {}       # {pair name: (the pair, its PairGeometry, its profile's name)}
     if impedance is None and not layer_widths and net_names and (
-            diff_pair_width_from_class or os.path.isfile(_rules_file)):
+            diff_pair_width_from_class or _profiles or os.path.isfile(_rules_file)):
         try:
             from design_rules import DesignRules as _DR
             from list_nets import fab_floors as _ff
             _cu_all = list(getattr(pcb_data.board_info, 'copper_layers', None) or layers)
-            _dr = _pair_rules = _DR.from_project(
-                pcb_data, input_file, fab_floor=_ff(len(_cu_all)),
-                copper_layers=_cu_all)
+            _dr = _DR.from_project(pcb_data, input_file, fab_floor=_ff(len(_cu_all)),
+                                   copper_layers=_cu_all)
             _by_layer = {l: set() for l in layers}
             _scoped = False     # a layer-scoped rule sizes some member somewhere
-            for _pn, _pr in find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names)).items():
+            _prs = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
+            for _pn, _pr in _prs.items():
                 for nid in (_pr.p_net_id, _pr.n_net_id):
                     _base = (_dr.draw_size('track_width', nid, default=track_width,
                                            diff_pair=_pn)
@@ -1529,155 +1551,41 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                               _dr.clamp_track_width(nid, l, track_width, diff_pair=_pn))
                         _by_layer[l].add(round(_w, 6))
                         _scoped = _scoped or abs(_w - _base) > 1e-9
-            _split = {l: sorted(v) for l, v in _by_layer.items() if len(v) > 1}
-            if _scoped and _split:
-                print("  NOTE: layer-scoped track_width rule(s) NOT applied: the "
-                      "targeted pairs resolve different widths on "
-                      + ", ".join(f"{l} ({'/'.join(f'{w:g}' for w in ws)}mm)"
-                                  for l, ws in _split.items())
-                      + " and the diff engine draws one width per layer per call "
-                        "(#156), so they route at their "
-                      + ("net-class width" if diff_pair_width_from_class else "--track-width")
-                      + ". Route each group of pairs in its own call to apply the rules.")
+            if any(_dr.tuning_profile(nid) is not None for _pr in _prs.values()
+                   for nid in (_pr.p_net_id, _pr.n_net_id)) or (
+                    _scoped and any(len(v) > 1 for v in _by_layer.values())):
+                from pair_geometry import layer_geometry, geometry_lines, end_layers
+                _ends = end_layers(pcb_data, _prs.values(), _routable_layers)
+                for _pn, _pr in _prs.items():
+                    _geom, _prof = layer_geometry(
+                        _dr, _pn, _pr, layers, _routable_layers, _ends[_pr.p_net_id],
+                        track_width, diff_pair_width_from_class,
+                        lambda l, asked, _p=_pr: _pair_layer_gap(_p, l, asked))
+                    if _geom is not None:
+                        _layered[_pn] = (_pr, _geom, _prof)
+                if _layered:
+                    print("\n".join(geometry_lines(_dr, _layered, _routable_layers)))
+                    # below the standard tier floor: disclosed as a class width is
+                    from fab_tiers import warn_fab_escalation
+                    _std = _ff(len(_cu_all)).get('track_width', 0.0)
+                    for _what in dict.fromkeys(
+                            f"tuning profile '{_prof}' pair width {w:g} on {l}"
+                            for _pr, _geom, _prof in _layered.values() if _prof
+                            for l, w, _g in _geom.layers
+                            if l in _routable_layers and w < _std - 1e-9):
+                        warn_fab_escalation(_what)
             elif _scoped:
                 layer_widths = {l: next(iter(v)) for l, v in _by_layer.items()}
                 if not diff_pair_width_from_class:
                     # and the legs off the coupled run, drawn at the call's
                     # width: never narrower than every layer's window allows
                     track_width = max(track_width, min(layer_widths.values()))
-                _lw_from_rules = True
                 print("  Design-rule layer widths: " + ", ".join(
                     f"{l}={w:g}mm" for l, w in layer_widths.items()))
         except Exception as _dre:                          # noqa: BLE001
             print(f"  Warning: design-rule layer widths unavailable ({_dre}).")
-
-    # #1936: KiCad 10 tuning profiles. A differential profile stores the pair's
-    # member width and P/N gap on each signal layer; with no --track-width, no
-    # --diff-pair-gap and no --impedance, after a stored impedance declaration
-    # and a .kicad_dru rule's layer widths, the pairs of a class that names
-    # one are coupled at them. The engine carries one width and one gap per
-    # layer per call (#156, #1747), so they apply when every targeted pair
-    # resolves the same geometry on every layer the call routes on.
-    pair_layer_gaps = {}
-    if (impedance is None and (not layer_widths or _lw_from_rules) and _target_pairs
-            and diff_pair_width_from_class and diff_pair_gap_from_class):
-        try:
-            from tuning_profiles import profile_pair_geometry
-            from fab_tiers import fab_floor_min as _pf_floor, fab_floors as _pf_std
-            _pf_ncl = len(getattr(pcb_data.board_info, 'copper_layers', None) or []) or 4
-            _pf_names = {_pr.p_net_id: _pn for _pn, _pr in
-                         find_differential_pairs(pcb_data, net_names or []).items()}
-            _pf_rep = {}
-            _pf_geom, _pf_raised = profile_pair_geometry(
-                pcb_data, input_file,
-                [(_p.p_net_id, _p.n_net_id, _pf_names.get(_p.p_net_id))
-                 for _p in _target_pairs],
-                _routable_layers,
-                floor=_pf_floor(_pf_ncl).get('track_width', 0.0),
-                rules=_pair_rules, report=_pf_rep)
-        except (OSError, ValueError) as _pfe:
-            print(f"Warning: tuning-profile pair geometry unavailable ({_pfe}).")
-            _pf_geom, _pf_raised, _pf_rep = {}, [], {}
-        if _pf_geom:
-            _pf_maps, _pf_gap_raised = {}, []
-            _pf_gap0 = {(_pn, _pl): _v0 for _pn, _pl, _pk, _v0, _v1 in _pf_raised
-                        if _pk == 'gap'}
-            for _p in _target_pairs:
-                _name, _got = _pf_geom.get(_p.p_net_id, (None, {}))
-                # the narrowest gap KiCad grades clean between this P and N
-                _gf = _pair_build_gap(_p, _p.p_net_name, 0.0, clearance,
-                                      announce=False, floor_only=True)
-                _m = {}
-                for _l, (_w, _g) in _got.items():
-                    if (_g is not None and _g < _gf - 1e-9
-                            and (_name, _l, 'gap') not in _pf_rep.get('ruled', {})):
-                        # (the stored gap, where a rule's minimum already
-                        # raised it part of the way)
-                        _row = (_name, _l, _pf_gap0.get((_name, _l), _g), _gf)
-                        if _row not in _pf_gap_raised:
-                            _pf_gap_raised.append(_row)
-                        _g = _gf
-                    _m[_l] = (round(_w, 6), None if _g is None else round(_g, 6))
-                _pf_maps[_p.p_net_name] = (_name, _m)
-            _distinct = {tuple(sorted(_m.items())) for _n, _m in _pf_maps.values()}
-            if len(_distinct) > 1:
-                _split = sorted({_l for _n, _m in _pf_maps.values() for _l in _m
-                                 if len({_m2.get(_l) for _n2, _m2 in _pf_maps.values()}) > 1})
-                print("  NOTE: tuning-profile pair geometry NOT applied: the targeted "
-                      "pairs resolve different widths or gaps on "
-                      + ", ".join(_split)
-                      + " (" + ", ".join(sorted(
-                          f"{_pn}: {_n or 'no differential profile'}"
-                          for _pn, (_n, _m) in _pf_maps.items()))
-                      + ") and the diff engine draws one width and one gap per layer "
-                        "per call (#156), so they route at their net-class geometry. "
-                        "Route each profile's pairs in its own call to apply it.")
-            else:
-                _m = next(iter(_pf_maps.values()))[1]
-                # a rule's own layer widths stay where the profile is silent
-                layer_widths = {**layer_widths, **{_l: _w for _l, (_w, _g) in _m.items()}}
-                pair_layer_gaps = {_l: _g for _l, (_w, _g) in _m.items() if _g is not None}
-                _used = {}
-                for _n, _m2 in _pf_maps.values():
-                    _used[_n] = _used.get(_n, 0) + 1
-                print(f"Tuning-profile pair geometry: {len(_pf_maps)} pair(s) are "
-                      f"coupled at their profile's width and gap on each layer ("
-                      + ", ".join(f"{_k}: {_v}" for _k, _v in sorted(_used.items()))
-                      + "): "
-                      + ", ".join(
-                          f"{_l}={_w:g}mm" + (f"/gap {_g:g}mm" if _g is not None else "")
-                          for _l, (_w, _g) in _m.items()) + ".")
-                # The connectors from the pads to the coupled run are drawn at
-                # the pair's one call width and gap: the profile's where it
-                # gives one geometry on every layer the pair's pads and stubs
-                # are on, else the net class's.
-                from net_queries import expand_pad_layers
-                _class_ends = []
-                for _p in _target_pairs:
-                    _tl = set()
-                    for _nid in (_p.p_net_id, _p.n_net_id):
-                        for _pad in pcb_data.pads_by_net.get(_nid, []):
-                            _tl.update(expand_pad_layers(
-                                list(getattr(_pad, 'layers', None) or []),
-                                _routable_layers))
-                    _own = (_p.p_net_id, _p.n_net_id)
-                    _tl.update(_s.layer for _s in pcb_data.segments if _s.net_id in _own)
-                    _vals = {_m.get(_l) for _l in _tl if _l in _routable_layers}
-                    if len(_vals) == 1 and None not in _vals:
-                        _profile_terminal_geom[_p.p_net_id] = next(iter(_vals))
-                    else:
-                        _class_ends.append(_p.p_net_name)
-                if _class_ends:
-                    print(f"  {len(_class_ends)} pair(s) have pads or stubs on layers "
-                          f"the profile gives different geometry (or none): their "
-                          f"connectors from the pads to the coupled run are drawn at "
-                          f"the net-class pair width and gap ("
-                          + ", ".join(sorted(_class_ends)[:6])
-                          + (", ..." if len(_class_ends) > 6 else "") + ").")
-                for (_pn, _pl, _pk), _rn in sorted(_pf_rep.get('ruled', {}).items()):
-                    print(f"  profile '{_pn}' {_pl}: .kicad_dru rule \"{_rn}\" sets "
-                          f"the {_pk} there")
-                _pf_graded = {(_pn, _pl) for _pn, _pl, _g0, _g1 in _pf_gap_raised}
-                for _pn, _pl, _pk, _pw0, _pfl in _pf_raised:
-                    if _pk == 'gap' and (_pn, _pl) in _pf_graded:
-                        continue
-                    print(f"  profile '{_pn}' {_pl}: {_pk} {_pw0:g} mm is "
-                          f"{'below' if _pfl > _pw0 else 'above'} what the board's "
-                          f"rules, Board Setup and the fab floor allow, drawn at "
-                          f"{_pfl:g} mm")
-                # below the standard tier floor: disclosed as a class width is
-                _pf_std_w = _pf_std(_pf_ncl).get('track_width', 0.0)
-                _pf_ruled_w = {_pl for (_pn, _pl, _pk) in _pf_rep.get('ruled', {})
-                               if _pk == 'width'}
-                for _l, (_w, _g) in sorted(_m.items()):
-                    if _w < _pf_std_w - 1e-9 and _l not in _pf_ruled_w:
-                        from fab_tiers import warn_fab_escalation
-                        warn_fab_escalation(
-                            f"tuning profile '{'/'.join(sorted(_used))}' pair "
-                            f"width {_w:g} on {_l}")
-                for _pn, _pl, _pg0, _pfl in _pf_gap_raised:
-                    print(f"  profile '{_pn}' {_pl}: gap {_pg0:g} mm is below what "
-                          f"KiCad grades P against N at, built at {_pfl:g} mm")
+            _layered = {}
+    _own_geom = {_pr.p_net_id: _geom for _pr, _geom, _prof in _layered.values()}
 
     if _span1842 and disable_bga_zones is None:
         # #1842: "no new via in a BGA's pad field" is a rule for through
@@ -1752,8 +1660,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     if layer_widths:
         config_kwargs['layer_widths'] = layer_widths
         config_kwargs['impedance_target'] = impedance
-    if pair_layer_gaps:
-        config_kwargs['pair_layer_gaps'] = pair_layer_gaps
+    if _own_geom:
+        # what their members are drawn at where they are routed one by one
+        config_kwargs['net_layer_widths'] = {
+            nid: {l: w for l, w, _g in _own_geom[_pr.p_net_id].layers}
+            for _pr, _geom, _prof in _layered.values() for nid in (_pr.p_net_id, _pr.n_net_id)}
     config_kwargs['layer_costs'] = layer_costs  # per-layer bias for coupled diff routing (#193)
     # #1253: the rules the board's design brief declares join the caller's,
     # read in the engine (input_file, else PCBData.source_path) so the CLI
@@ -2137,8 +2048,17 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # pads' span, at the area's value. Inert without such an area.
     from area_clearance import pair_gap_plan, keepouts_for
     _area_cfg1843 = getattr(config, 'area_clearance', None)
+    def _pair_plan_gap(_p):
+        if _p.p_net_id in _own_geom:
+            return min(g for l, _w, g in _own_geom[_p.p_net_id].layers if l in _routable_layers)
+        return (_pair_build_gap(_p, _p.p_net_name, config.diff_pair_gap,
+                                config.clearance, announce=False)
+                if _per_pair(_p) else config.diff_pair_gap)
+
     def _pair_plan_width(_p):
         # the width the per-pair geometry below builds the pair at
+        if _p.p_net_id in _own_geom:
+            return min(w for l, w, _g in _own_geom[_p.p_net_id].layers if l in _routable_layers)
         _cw = (_pair_class_geometry(_p)[0]
                if diff_pair_width_from_class and impedance is None else None)
         return max(_cw if _cw is not None else config.track_width,
@@ -2146,10 +2066,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
 
     _area_plan = pair_gap_plan(
         _area_cfg1843, pcb_data, diff_pair_ids_to_route_set,
-        lambda _p: (_pair_build_gap(_p, _p.p_net_name, config.diff_pair_gap,
-                                    config.clearance, announce=False)
-                    if _per_pair(_p) else config.diff_pair_gap),
-        width_of=_pair_plan_width)
+        _pair_plan_gap, width_of=_pair_plan_width)
     if _area_plan:
         _extra_ko = keepouts_for(_area_cfg1843, pcb_data, _area_plan)
         if _extra_ko:
@@ -2178,6 +2095,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                   + ("kept out of the area, at its own geometry" if _row['how'] == 'around'
                      else f"the area lies on its pads' span, so it is built at "
                           f"{' and '.join(_built1843)} for the run (its impedance changes)"))
+        for _pr, _geom, _prof in _layered.values():
+            _own_geom[_pr.p_net_id] = _geom.at_least(
+                _area_width_raise.get(_pr.p_net_id, 0.0), _area_gap_raise.get(_pr.p_net_id, 0.0))
+            for nid in (_pr.p_net_id, _pr.n_net_id):
+                config.net_layer_widths[nid] = {
+                    l: w for l, w, _g in _own_geom[_pr.p_net_id].layers}
 
     # Upfront layer swap optimization: analyze all diff pairs and apply beneficial swaps
     # BEFORE MPS ordering, so ordering sees correct segment layers
@@ -2413,12 +2336,15 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # pair to its own controlled-impedance geometry. Build one base obstacle map per
     # DISTINCT (width, gap) so each pair reserves exactly its own coupled channel;
     # block each pair's connector regions on ITS geometry map.
-    pair_diff_geom = {}                       # {p_net_id: (width, gap)}; EMPTY when
+    # #1936: a pair the board sizes layer by layer has a geometry with layers.
+    from pair_geometry import PairGeometry, pair_config
+    pair_diff_geom = {}                       # {p_net_id: PairGeometry}; EMPTY when
                                               # geometry is explicit (loop stays inert)
-    diff_pair_base_obstacles_by_geom = {}     # {(width, gap): obstacle_map}
+    diff_pair_base_obstacles_by_geom = {}     # {PairGeometry: centreline map}
+    pair_base_obstacles_by_geom = {}          # ...and the map of its legs, with layers
     _pair_map_builder = None                  # #1742, set below
     if diff_pair_ids_to_route:
-        _global_geom = (round(config.track_width, 4), round(config.diff_pair_gap, 4))
+        _global_geom = PairGeometry(round(config.track_width, 4), round(config.diff_pair_gap, 4))
         diff_pair_base_obstacles_by_geom[_global_geom] = diff_pair_base_obstacles
         # Only resolve per-pair geometry when a flag was OMITTED (from_class). When
         # both were explicit, pair_diff_geom stays empty and every pair routes at the
@@ -2433,9 +2359,12 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
         # max(class clearance of P, of N) through the same per-pair geometry
         # machinery, so the pair reserves and routes its wider channel.
         # #1145: ...or when a .kicad_dru rule binds a pair (`_pair_rule_gap`).
-        if _per_pair_geometry:
+        if _per_pair_geometry or _own_geom:
             _wfloor = _pair_geometry_inputs()['wfloor']
             for _pn, _pair in diff_pair_ids_to_route:
+                if _pair.p_net_id in _own_geom:
+                    pair_diff_geom[_pair.p_net_id] = _own_geom[_pair.p_net_id]
+                    continue
                 if not _per_pair(_pair):
                     continue    # (a lattice's rung classes alone switched it on: the call's geometry)
                 _cw = _pair_class_geometry(_pair)[0]
@@ -2448,26 +2377,33 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 _ew = max(_ew, _area_width_raise.get(_pair.p_net_id, 0.0))
                 # the gap the --impedance solve above was synced to (#1630)
                 _eg = _pair_build_gap(_pair, _pn, config.diff_pair_gap, config.clearance)
-                geom = (round(_ew, 4), round(_eg, 4))
+                geom = PairGeometry(round(_ew, 4), round(_eg, 4))
                 if geom == _global_geom and not (diff_pair_width_from_class
                                                  or diff_pair_gap_from_class):
                     continue    # explicit geometry, nothing raised: stay byte-identical
                 pair_diff_geom[_pair.p_net_id] = geom
-                # Build one base obstacle map per DISTINCT geometry (dedup; ~1-3 classes).
+            # Build one base obstacle map per DISTINCT geometry (dedup; ~1-3 classes).
+            for geom in dict.fromkeys(pair_diff_geom.values()):
                 if geom not in diff_pair_base_obstacles_by_geom:
-                    _ec = _cec1729(replace(config, track_width=geom[0],
-                                           diff_pair_gap=geom[1]))
-                    print(f"  #435: building diff obstacle map for class geometry "
-                          f"width={geom[0]} gap={geom[1]} (extra clearance {_ec:.3f}mm)...")
+                    _pcfg = pair_config(config, geom)
+                    _ec = _cec1729(_pcfg)
+                    print(f"  #435: building diff obstacle map for "
+                          f"{'a geometry by layer' if geom.layers else 'class geometry'} "
+                          f"width={geom.width} gap={geom.gap} (extra clearance {_ec:.3f}mm)...")
                     if progress_callback:
                         progress_callback(
                             0, 0, f"Building diff-pair obstacle map "
-                                  f"(width {geom[0]} / gap {geom[1]})...")
+                                  f"(width {geom.width} / gap {geom.gap})...")
                     with _run_lift_records_kept(pcb_data):
                         diff_pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
-                            pcb_data, replace(config, track_width=geom[0], diff_pair_gap=geom[1]),
-                            all_net_ids_to_route, _ec, net_clearances=net_clearances,
+                            pcb_data, _pcfg, all_net_ids_to_route, _ec,
+                            net_clearances=net_clearances,
                             progress_callback=progress_callback)
+                        if geom.layers:
+                            pair_base_obstacles_by_geom[geom] = build_base_obstacle_map(
+                                pcb_data, _pcfg, all_net_ids_to_route,
+                                net_clearances=net_clearances,
+                                progress_callback=progress_callback)
             if len(set(pair_diff_geom.values())) > 1:
                 print(f"  #435: {len(diff_pair_base_obstacles_by_geom)} distinct diff-pair "
                       f"geometries across {len(pair_diff_geom)} pair(s).")
@@ -2478,11 +2414,11 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 _built_specs = {}
                 for _pn, _pair in diff_pair_ids_to_route:
                     _geom = pair_diff_geom.get(_pair.p_net_id)
-                    if _geom is not None and abs(_geom[1] - diff_pair_gap) > 1e-9:
+                    if _geom is not None and abs(_geom.gap - diff_pair_gap) > 1e-9:
                         for _nm in (_pair.p_net_name, _pair.n_net_name):
                             _built_specs[_nm] = {
                                 'ohms': _rec_ohms, 'differential': True,
-                                'pair_gap': _geom[1],
+                                'pair_gap': _geom.gap,
                                 'coplanar_gap': coplanar_gap or 0.0,
                                 'applied': _applied}
                             if impedance is None:
@@ -2507,8 +2443,7 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
                 if only_geom is not None and geom != only_geom:
                     continue
                 _dp_map = dp_map if dp_map is not None else diff_pair_base_obstacles_by_geom[geom]
-                _pcfg = config if geom == _global_geom else replace(
-                    config, track_width=geom[0], diff_pair_gap=geom[1])
+                _pcfg = config if geom == _global_geom else pair_config(config, geom)
                 _cells = (_launch_via_cells.setdefault((pair.p_net_id, pair.n_net_id), [])
                           if dp_map is None else None)
                 connector_info = get_diff_pair_connector_regions(pcb_data, pair, _pcfg)
@@ -2649,8 +2584,9 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     # reads them via getattr and is inert when unset.
     state.pair_diff_geom = pair_diff_geom
     state.diff_pair_base_obstacles_by_geom = diff_pair_base_obstacles_by_geom
+    state.pair_base_obstacles_by_geom = pair_base_obstacles_by_geom
     state.pair_map_builder = _pair_map_builder
-    state.global_pair_geom = (round(config.track_width, 4), round(config.diff_pair_gap, 4))
+    state.global_pair_geom = PairGeometry(round(config.track_width, 4), round(config.diff_pair_gap, 4))
     # #1747: a pair narrowed to fit narrows its gap toward the impedance
     # target, down to the gap its own clearance allows
     state.pair_narrow_target = _narrow_target if layer_widths else None
@@ -3135,8 +3071,8 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     _geom1303 = getattr(state, 'pair_diff_geom', None) or {}
     pair_copper = measure_pair_copper(
         pcb_data, diff_pair_ids_to_route, routed_results,
-        lambda _pr: _geom1303.get(_pr.p_net_id,
-                                  (config.track_width, config.diff_pair_gap)))
+        lambda _pr: _geom1303.get(
+            _pr.p_net_id, PairGeometry(config.track_width, config.diff_pair_gap)).widest())
     # #1873: a member whose copper runs back along itself (every overlap is
     # in the record; the line names one longer than twice its track width)
     from diff_pair_custody import self_overlap_line as _so_line1873

@@ -85,7 +85,7 @@ def _seg_seg_dist(a: Pt, b: Pt, c: Pt, d: Pt) -> float:
 
 
 def _intra_clear(segs: Sequence[Segment], vias: Sequence[Via], p_id: int, n_id: int,
-                 track: float, via_size: float, clearance: float, via_pitch: float) -> bool:
+                 via_size: float, clearance: float, via_pitch: float) -> bool:
     """True when the pair's own pieces keep their intra-pair clearance: P and N
     segments on one layer, each barrel (a through via: every layer) against the
     other leg's segments, and the two legs' barrels against each other."""
@@ -95,13 +95,13 @@ def _intra_clear(segs: Sequence[Segment], vias: Sequence[Via], p_id: int, n_id: 
         for t in N:
             if s.layer == t.layer and _seg_seg_dist((s.start_x, s.start_y), (s.end_x, s.end_y),
                                                     (t.start_x, t.start_y), (t.end_x, t.end_y)) \
-                    < track + clearance - 1e-6:
+                    < (s.width + t.width) / 2 + clearance - 1e-6:
                 return False
     for v in vias:
         other = N if v.net_id == p_id else P
         for t in other:
             if _seg_seg_dist((v.x, v.y), (v.x, v.y), (t.start_x, t.start_y), (t.end_x, t.end_y)) \
-                    < via_size / 2 + track / 2 + clearance - 1e-6:
+                    < via_size / 2 + t.width / 2 + clearance - 1e-6:
                 return False
     pv = [v for v in vias if v.net_id == p_id]
     nv = [v for v in vias if v.net_id == n_id]
@@ -112,7 +112,7 @@ def _intra_clear(segs: Sequence[Segment], vias: Sequence[Via], p_id: int, n_id: 
     return True
 
 
-def crossover_geometry(V: Pt, u: Pt, s_in: int, half: float, via_half: float, via_size: float,
+def crossover_geometry(V: Pt, u: Pt, s_in: int, half, via_half: float, via_size: float,
                        drill: float, track: float, clearance: float, h2h: float, grid: float,
                        first: str = 'P') -> dict:
     """A pair's crossover at V on a straight stretch along u: the two legs swap
@@ -123,6 +123,8 @@ def crossover_geometry(V: Pt, u: Pt, s_in: int, half: float, via_half: float, vi
     runs its old line on L1, jogs at 45 degrees over the first's new-layer leg
     to its barrel beside its new line, dives and steps back onto it. Both
     barrels stand on one side, staggered along u. Port of awx/pairs.crossover.
+    `half` is half the pair's pitch, (L1's, L2's) where the two layers have
+    pitches of their own.
 
     -> dict(entry={'P','N'}, exit={'P','N'}, poses=(in, out) on the centreline,
     legs={'P': [(points, 'L1'|'L2')], 'N': ...}, vias=[(x, y, 'P'|'N')],
@@ -134,48 +136,52 @@ def crossover_geometry(V: Pt, u: Pt, s_in: int, half: float, via_half: float, vi
     def to_xy(x, y):
         return (V[0] + x * ux + y * lx, V[1] + x * uy + y * ly)
 
-    yP0 = s_in * half                                  # P's line before; after, -yP0
+    h1, h2 = half if isinstance(half, tuple) else (half, half)
+    yP0, yP1 = s_in * h1, -s_in * h2                   # P's line before, and after
     yF0 = yP0 if first == 'P' else -yP0                # the first diver's old line
     sg = 1.0 if yF0 > 0 else -1.0
+    yS1 = sg * h2                                      # the second diver's new line
     vy = sg * via_half                                 # both barrels' offset
-    jog = half + via_half                              # a jog's reach (and its length along u at 45)
+    jog1, jog2 = h1 + via_half, h2 + via_half          # a jog's reach (and its length along u at 45)
     need = max(via_size + clearance,
                (via_size / 2 + track / 2 + clearance) / math.sin(math.pi / 4),
                drill + h2h)
     dx = math.ceil(need / grid - 1e-9) * grid          # the stagger
     xa = -math.floor(dx / 2 / grid) * grid
     xb = xa + dx
-    st = abs(vy - yF0)                                 # a line-to-barrel step (45 degrees)
-    x_in, x_out = min(xa - st, xb - jog), max(xa + jog, xb + st)
+    st1, st2 = abs(vy - yF0), abs(vy - yS1)            # a line-to-barrel step (45 degrees)
+    x_in, x_out = min(xa - st1, xb - jog1), max(xa + jog2, xb + st2)
     step = grid / max(abs(ux), abs(uy))                # a grid step along u
     pose_in = math.floor(x_in / step + 1e-9) * step
     pose_out = math.ceil(x_out / step - 1e-9) * step
-    F = [([(pose_in, yF0), (xa - st, yF0), (xa, vy)], 'L1'),
-         ([(xa, vy), (xa + jog, -yF0), (pose_out, -yF0)], 'L2')]
-    S = [([(pose_in, -yF0), (xb - jog, -yF0), (xb, vy)], 'L1'),
-         ([(xb, vy), (xb + st, yF0), (pose_out, yF0)], 'L2')]
+    F = [([(pose_in, yF0), (xa - st1, yF0), (xa, vy)], 'L1'),
+         ([(xa, vy), (xa + jog2, -yS1), (pose_out, -yS1)], 'L2')]
+    S = [([(pose_in, -yF0), (xb - jog1, -yF0), (xb, vy)], 'L1'),
+         ([(xb, vy), (xb + st2, yS1), (pose_out, yS1)], 'L2')]
     legs = {'P': F, 'N': S} if first == 'P' else {'P': S, 'N': F}
     legs = {k: [([to_xy(*q) for q in pts], L) for pts, L in v] for k, v in legs.items()}
     va, vb = to_xy(xa, vy), to_xy(xb, vy)
     second = 'N' if first == 'P' else 'P'
     return dict(entry={'P': to_xy(pose_in, yP0), 'N': to_xy(pose_in, -yP0)},
-                exit={'P': to_xy(pose_out, -yP0), 'N': to_xy(pose_out, yP0)},
+                exit={'P': to_xy(pose_out, yP1), 'N': to_xy(pose_out, -yP1)},
                 poses=(to_xy(pose_in, 0.0), to_xy(pose_out, 0.0)),
                 legs=legs, vias=[(va[0], va[1], first), (vb[0], vb[1], second)],
                 span=(pose_in, pose_out))
 
 
-def crossover_copper(geo: dict, L1: str, L2: str, p_id: int, n_id: int, track: float,
+def crossover_copper(geo: dict, L1: str, L2: str, p_id: int, n_id: int, track,
                      via_size: float, drill: float, via_layers: List[str], via_type: str = 'through'):
-    """(segments, vias) for a crossover's geometry on layers L1 -> L2."""
+    """(segments, vias) for a crossover's geometry on layers L1 -> L2; `track`
+    is the legs' width, (L1's, L2's) where each layer has its own."""
     ids = {'P': p_id, 'N': n_id}
     lname = {'L1': L1, 'L2': L2}
+    width = dict(zip(('L1', 'L2'), track if isinstance(track, tuple) else (track, track)))
     segs = []
     for k, runs in geo['legs'].items():
         for pts, L in runs:
             for a, b in zip(pts, pts[1:]):
                 if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9:
-                    segs.append(Segment(a[0], a[1], b[0], b[1], track, lname[L], ids[k]))
+                    segs.append(Segment(a[0], a[1], b[0], b[1], width[L], lname[L], ids[k]))
     vias = [Via(x=x, y=y, size=via_size, drill=drill, layers=list(via_layers), net_id=ids[k],
                 via_type=via_type) for x, y, k in geo['vias']]
     return segs, vias
@@ -278,7 +284,7 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     from routing_utils import build_layer_map
     from routing_config import GridCoord
     from obstacle_map import add_segments_list_as_obstacles, add_vias_list_as_obstacles, check_line_clearance
-    from diff_pair_routing import (_leg_width, _pair_via_offset, _min_via_center_distance,
+    from diff_pair_routing import (_leg_width, _pair_via_offset, _min_via_center_distance, layer_pair_spacing,
                                    centreline_extra_clearance, _pn_tracks_cross_full, _neck_pair_partner_grazes)
     from via_span import via_layer_pair as _via_layer_pair, via_kind as _via_kind
 
@@ -291,9 +297,13 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
     names = list(config.layers)
     single = base_obstacles if base_obstacles is not None else obstacles
     half = (config.track_width + config.diff_pair_gap) / 2
-    via_half = max(_pair_via_offset(config, half, p_id, n_id),
+    # (a pair the board sizes layer by layer, #1936, has each layer's own pitch)
+    spacing = layer_pair_spacing(config) if config.legs_at_layer_width else half
+    halves = [spacing(l) if callable(spacing) else half for l in names]
+    least = min(halves)
+    via_half = max(_pair_via_offset(config, least, p_id, n_id),
                    (config.via_size + config.clearance) / 2.0,
-                   (config.via_size / 2 + config.clearance + config.track_width / 2 - half) / 0.7071 + 0.005)
+                   (config.via_size / 2 + config.clearance + config.track_width / 2 - least) / 0.7071 + 0.005)
     h2h = getattr(config, 'hole_to_hole_clearance', 0.0) or 0.0
     clr = config.pair_clearance(p_id, n_id, names[0]) if hasattr(config, 'pair_clearance') else config.clearance
     via_pitch = _min_via_center_distance(config, p_id, n_id)
@@ -336,17 +346,16 @@ def try_crossover(pcb_data, diff_pair, config, obstacles, base_obstacles, unrout
         for L2i in L2s:
             for first in ('P', 'N'):
                 L1, L2 = names[L1i], names[L2i]
-                # (one width for the legs on both layers: the most a rule of
-                # the board asks of either leg on either)
-                track = max(_leg_width(config, n, l) for n in (p_id, n_id) for l in (L1, L2))
-                geo = crossover_geometry(V, u, s_in, half, via_half, config.via_size, config.via_drill,
-                                         track, clr, h2h, config.grid_step, first=first)
+                # (one width for both legs on a layer: the most a rule of the
+                # board asks of either there)
+                track = tuple(max(_leg_width(config, n, l) for n in (p_id, n_id)) for l in (L1, L2))
+                geo = crossover_geometry(V, u, s_in, (halves[L1i], halves[L2i]), via_half, config.via_size,
+                                         config.via_drill, max(track), clr, h2h, config.grid_step, first=first)
                 segs, vias = crossover_copper(geo, L1, L2, p_id, n_id, track,
                                               config.via_size, config.via_drill, via_layers,
                                               via_type=_via_kind(config))
                 tried += 1
-                if not _intra_clear(segs, vias, p_id, n_id, track, config.via_size, clr,
-                                    via_pitch):
+                if not _intra_clear(segs, vias, p_id, n_id, config.via_size, clr, via_pitch):
                     continue
                 # the crossover's own copper against the board: the single-track
                 # map first (cheap; it holds the static obstacles, rule areas

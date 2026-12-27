@@ -5,29 +5,38 @@ its target impedance there (`layer_entries[].width`, nanometres). The reader
 took the delays (#1846) and ignored the widths, so a net of a class that names
 a profile was drawn at the class's one `track_width` on every layer.
 
+To KiCad a profile is a rule, between the net classes and the custom rules:
+on a layer it has an entry for, its width is the minimum, the width drawn and
+the maximum at once, and it is graded where the project's severity for it is
+on or where a custom rule of the kind matches the track too
+(tests/oracle/constraint_agreement.py asks KiCad itself). `DesignRules`
+resolves it there, so every step that asks a width has it.
+
 The board is #1846's fixture (nets P and Q of class TIMED, profile PROF6, class
-track width 0.1 mm) with Q's track removed and the profile's widths edited.
+track width 0.1 mm, Board Setup minimum 0.09 mm) with the tracks taken off and
+the profile's widths edited (F.Cu 0.2, B.Cu 0.13, none on In1.Cu).
 
-  1. `profile_layer_widths` gives each profiled net its width per layer, and
-     nothing for a layer whose entry stores no width;
-  2. a floor pins a narrower width up and says which;
-  3. route.py with no --track-width draws Q on F.Cu at the profile's F.Cu
-     width and says so;
-  4. an explicit --track-width wins;
-  5. a class that names no profile is drawn at the class width, as before.
-
-A layer's width is, in order: a stored impedance declaration's, a `.kicad_dru`
-rule's, the profile's, the class's. Each pair has a row:
-  6. --impedance outranks the profile;
-  7. a stored impedance declaration outranks it;
-  8. a `.kicad_dru` rule that gives one width for every layer outranks it,
-     and a rule scoped to another layer leaves the profile its own layers;
-  9. the profile's width is clamped into Board Setup's minimum and a rule's
-     maximum, and raised to the standard fab floor, each said;
- 10. where the board's rules cannot be read the width is held at the fab
-     tier's deepest floor and the descent below the standard one is
-     disclosed as a class width's is;
- 11. the `Tuning-profile widths` line counts the nets the step routes.
+  1. the reader: a width per layer, none for a layer that stores 0; a
+     differential profile sizes only a net in a pair, only where the entry
+     stores a width and a gap;
+  2. the resolver: what is drawn, and what is graded, with no custom rule,
+     with one, and with the severity on; a layer without an entry keeps the
+     class width;
+  3. route.py with no --track-width draws Q at the profile's F.Cu width and
+     says so, counting the nets it routes;
+  4. an explicit --track-width sizes the other nets, not one with a profile
+     (as a stored --impedance keeps its net's, #521); --power-nets-widths,
+     which names the net, wins;
+  5. a class that names no profile is drawn at the class width, as before;
+  6. --impedance, and a stored impedance declaration, outrank the profile;
+  7. so does a `.kicad_dru` rule with a minimum and a maximum of its own; one
+     that gives a width alone does not (KiCad then grades the track at the
+     profile's width), and the run says so; a rule scoped to another layer
+     leaves the profile its own;
+  8. a width below Board Setup's minimum, or above a rule's maximum, is drawn
+     at that and named;
+  9. where KiCad grades the profile, check_drc reports a track off it either
+     way, and no neck goes below it.
 """
 import contextlib
 import io
@@ -50,6 +59,7 @@ import test_1846_time_domain_rules as t1846  # noqa: E402
 PY = [sys.executable]
 FAILS = []
 F_W, B_W = 0.2, 0.13          # the widths the edited profile gives F.Cu and B.Cu
+LINE = 'Tuning-profile widths:'
 
 
 def ok(cond, msg):
@@ -65,29 +75,61 @@ def _widths(proj):
     prof['layer_entries'].append(dict(t1846.BCU, signal_layer='In1.Cu', width=0))
 
 
-def _no_profile(proj):
-    _widths(proj)
-    t1846._no_profile(proj)
+def _edit(*edits):
+    def edit(proj):
+        _widths(proj)
+        for e in edits:
+            e(proj)
+    return edit
 
 
-def stage(td, name, edit):
-    """The fixture with Q's track removed and the project edited."""
-    board = t1846.stage(td, name, t1846.FLOOR, False, edit)
+def _f_width(mm):
+    return lambda proj: t1846._profile(proj)['layer_entries'][0].update(
+        width=int(round(mm * 1e6)))
+
+
+def _board_min(mm):
+    return lambda proj: proj['board']['design_settings']['rules'].update(min_track_width=mm)
+
+
+def _graded(proj):
+    proj['board']['design_settings'].setdefault('rule_severities', {})[
+        'tuning_profile_track_geometries'] = 'error'
+
+
+def _only_q(proj):
+    proj['net_settings']['netclass_patterns'] = [{'netclass': 'TIMED', 'pattern': 'Q'}]
+
+
+def _stored(proj):
+    proj['kicad_routing_tools'] = {'net_impedance': {
+        'Q': {'ohms': 60.0, 'differential': False}}}
+
+
+RULE = ('(version 1)\n(rule "W"\n  %s(constraint track_width %s)\n'
+        '  (condition "A.hasNetclass(\'TIMED\')"))\n')
+WHOLE = '(min 0.3mm) (opt 0.3mm) (max 0.3mm)'
+
+
+def stage(td, name, edit, dru='', tracks=False):
+    """The fixture with its tracks taken off and the project edited."""
+    board = t1846.stage(td, name, dru or '(version 1)\n', False, edit)
     with open(board, encoding='utf-8') as fh:
         text = fh.read()
-    text, n = re.subn(r'\t\(segment\s*\(start 3 6\).*?\n\t\)\n', '', text, flags=re.S)
-    assert n == 1, "BROKEN TEST: the fixture has Q's one track"
+    if not tracks:
+        text, n = re.subn(r'\t\(segment\s*\(start.*?\n\t\)\n', '', text, flags=re.S)
+        assert n == 2, "BROKEN TEST: the fixture has P's track and Q's"
     with open(board, 'w', encoding='utf-8') as fh:
         fh.write(text)
     return run_utils.evidence(board)
 
 
-def q_widths(board):
-    """The widths of Q's routed segments, by layer."""
+def widths(board, net='Q'):
+    """The widths of a net's routed segments, by layer."""
     from kicad_parser import parse_kicad_pcb
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         pcb = parse_kicad_pcb(board)
-    nid = next(i for i, n in pcb.nets.items() if n.name == 'Q')
+    nid = next(i for i, n in pcb.nets.items() if n.name == net)
     out = {}
     for s in pcb.segments:
         if s.net_id == nid:
@@ -103,207 +145,163 @@ def route(td, board, tag, extra=(), nets=('Q',)):
     line = next((ln for ln in r.stdout.splitlines()
                  if ln.startswith('JSON_SUMMARY_MIN:')), None)
     doc = json.loads(line[len('JSON_SUMMARY_MIN:'):]) if line else {}
-    assert doc.get('routed') == 1, (f"BROKEN TEST: the net did not route ({tag})\n"
-                                    f"{(r.stdout + r.stderr)[-800:]}")
+    assert doc.get('routed') == len(nets), (f"BROKEN TEST: the nets did not route ({tag})\n"
+                                            f"{(r.stdout + r.stderr)[-800:]}")
     return run_utils.evidence(out), r.stdout
 
 
-def reader(td):
-    print('1-2. the reader')
+def rules_of(board):
+    """(the board's DesignRules, {net name: id})."""
     from kicad_parser import parse_kicad_pcb
-    from tuning_profiles import profile_layer_widths, read_tuning_profiles
-    board = stage(td, 'rd', _widths)
+    from design_rules import DesignRules
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         pcb = parse_kicad_pcb(board)
-    ids = {n.name: i for i, n in pcb.nets.items() if i}
-    prof = read_tuning_profiles(board)[0]['PROF6']
-    ok(prof.layer_width_mm == {'F.Cu': F_W, 'B.Cu': B_W} and not prof.differential,
-       f"the profile carries its widths, and none for the layer that stores 0: "
-       f"{prof.layer_width_mm}")
-    got, used, raised = profile_layer_widths(pcb, board)
-    ok(got.get(ids['Q']) == {'F.Cu': F_W, 'B.Cu': B_W}
-       and got.get(ids['P']) == {'F.Cu': F_W, 'B.Cu': B_W}
-       and used == {'PROF6': len(got)} and not raised,
-       f"each net of the class gets them: {got.get(ids['Q'])}, {used}")
-    got, _used, raised = profile_layer_widths(pcb, board, floor=0.15)
-    ok(got[ids['Q']] == {'F.Cu': F_W, 'B.Cu': 0.15}
-       and raised == [('PROF6', 'B.Cu', B_W, 0.15)],
-       f"a floor pins the narrower width up and names it: {got[ids['Q']]}, {raised}")
-    got, _u, _r = profile_layer_widths(pcb, board, net_ids=[ids['Q']])
-    ok(list(got) == [ids['Q']], 'and it answers for the nets asked')
+        return DesignRules.from_project(pcb, board), {n.name: i for i, n in pcb.nets.items()}
+
+
+def reader(td):
+    print('1. the reader')
+    from tuning_profiles import read_tuning_profiles
+    prof = read_tuning_profiles(stage(td, 'rd', _widths))[0]['PROF6']
+    got = {l: prof.geometry(l, False) for l in ('F.Cu', 'B.Cu', 'In1.Cu', 'In2.Cu')}
+    ok(got == {'F.Cu': (F_W, None), 'B.Cu': (B_W, None), 'In1.Cu': (None, None),
+               'In2.Cu': (None, None)} and not prof.differential,
+       f"a width for each layer that stores one: {got}")
+
+    def pair(proj):
+        _widths(proj)
+        p = t1846._profile(proj)
+        p['type'] = 1
+        p['layer_entries'][0]['diff_pair_gap'] = 150000
+    prof = read_tuning_profiles(stage(td, 'rp', pair))[0]['PROF6']
+    ok(prof.differential and prof.geometry('F.Cu', True) == (F_W, 0.15)
+       and prof.geometry('F.Cu', False) == (None, None)
+       and prof.geometry('B.Cu', True) == (None, None),
+       "a differential profile sizes a net in a pair, where its entry stores both")
+
+
+def resolver(td):
+    print('2. the resolver')
+
+    def ask(tag, edit, dru=''):
+        dr, ids = rules_of(stage(td, tag, edit, dru))
+        out = {}
+        for l in ('F.Cu', 'B.Cu', 'In1.Cu'):
+            c = dr.resolve('track_width', dr.item_for_net(ids['Q'], 'track', l), None, l)
+            out[l] = (c.min, c.opt, c.max)
+        return out, dr, ids
+    got, dr, ids = ask('r0', _widths)
+    ok(got == {'F.Cu': (0.09, F_W, None), 'B.Cu': (0.09, B_W, None), 'In1.Cu': (0.09, 0.1, None)},
+       f"no custom rule: drawn at the profile, graded at Board Setup's minimum: {got}")
+    ok(dr.track_draw_widths(ids['Q'], ['F.Cu', 'B.Cu', 'In1.Cu'])
+       == (0.1, {'F.Cu': F_W, 'B.Cu': B_W, 'In1.Cu': 0.1}), 'and the steps draw it so')
+    got, _dr, _ids = ask('r1', _edit(_graded))
+    ok(got['F.Cu'] == (F_W, F_W, F_W) and got['In1.Cu'] == (0.09, 0.1, None),
+       f"with the severity on it is a minimum and a maximum too: {got['F.Cu']}")
+    got, _dr, _ids = ask('r2', _widths, RULE % ('', '(min 0.12mm)'))
+    ok(got['F.Cu'] == (0.12, F_W, F_W) and got['B.Cu'] == (0.12, B_W, B_W)
+       and got['In1.Cu'] == (0.12, 0.1, None),
+       f"what a matching custom rule leaves open is graded at the profile's: {got['F.Cu']}")
+    got, _dr, _ids = ask('r3', _widths, RULE % ('', '(min 0.15mm)'))
+    ok(got['B.Cu'] == (0.15, B_W, 0.15),
+       f"a rule's bound that excludes the profile holds: {got['B.Cu']}")
 
 
 def routed(td):
     print('3-5. routed')
     board = stage(td, 'rt', _widths)
     out, log = route(td, board, 'rt_o')
-    ok(q_widths(out) == {'F.Cu': {F_W}},
-       f"with no --track-width Q is drawn at the profile's F.Cu width: {q_widths(out)}")
-    ok('Tuning-profile widths:' in log and 'PROF6' in log,
-       'and the run says which profile gave the widths')
-    out, log = route(td, board, 'rt_tw', ['--track-width', '0.15'])
-    ok(q_widths(out) == {'F.Cu': {0.15}} and 'Tuning-profile widths:' not in log,
-       f"an explicit --track-width wins: {q_widths(out)}")
-    board = stage(td, 'np', _no_profile)
+    ok(widths(out) == {'F.Cu': {F_W}},
+       f"with no --track-width Q is drawn at the profile's F.Cu width: {widths(out)}")
+    line = next((ln for ln in log.splitlines() if ln.startswith(LINE)), '')
+    ok('1 net(s)' in line and 'PROF6: 1' in line,
+       f"two nets have the profile, the step routes one and says so: {line!r}")
+    board = stage(td, 'tw', _edit(_only_q))
+    out, log = route(td, board, 'tw_o', ['--track-width', '0.15'], ('P', 'Q'))
+    ok(widths(out) == {'F.Cu': {F_W}} and widths(out, 'P') == {'F.Cu': {0.15}} and LINE in log,
+       f"an explicit --track-width sizes the other net alone: Q {widths(out)}, "
+       f"P {widths(out, 'P')}")
+    out, log = route(td, board, 'pw_o', ['--power-nets', 'Q', '--power-nets-widths', '0.3'])
+    ok(widths(out) == {'F.Cu': {0.3}}, f"--power-nets-widths names the net and wins: {widths(out)}")
+    board = stage(td, 'np', _edit(t1846._no_profile))
     out, log = route(td, board, 'np_o')
-    ok(q_widths(out) == {'F.Cu': {0.1}} and 'Tuning-profile widths:' not in log,
-       f"a class that names no profile is drawn at the class width: {q_widths(out)}")
-
-
-RULE = ('(version 1)\n(rule "W"\n  %s(constraint track_width (%s))\n'
-        '  (condition "A.hasNetclass(\'TIMED\')"))\n')
-
-
-def _edit(*edits):
-    def edit(proj):
-        _widths(proj)
-        for e in edits:
-            e(proj)
-    return edit
-
-
-def _f_width(mm):
-    def edit(proj):
-        t1846._profile(proj)['layer_entries'][0]['width'] = int(round(mm * 1e6))
-    return edit
-
-
-def _board_min(mm):
-    def edit(proj):
-        proj['board']['design_settings']['rules']['min_track_width'] = mm
-    return edit
-
-
-def _stored(proj):
-    proj['kicad_routing_tools'] = {'net_impedance': {
-        'Q': {'ohms': 60.0, 'differential': False}}}
-
-
-def with_dru(board, text):
-    with open(os.path.splitext(board)[0] + '.kicad_dru', 'w', encoding='utf-8') as fh:
-        fh.write(text)
-    return board
-
-
-def one_width(out):
-    got = q_widths(out).get('F.Cu', set())
-    return next(iter(got)) if len(got) == 1 else None
+    ok(widths(out) == {'F.Cu': {0.1}} and LINE not in log,
+       f"a class that names no profile is drawn at the class width: {widths(out)}")
 
 
 def precedence(td):
-    print('6-8. what outranks the profile')
-    board = stage(td, 'pi', _widths)
-    out, log = route(td, board, 'pi_o', ['--impedance', '60'])
-    w_imp = one_width(out)
-    ok(w_imp is not None and abs(w_imp - F_W) > 0.01
-       and 'Tuning-profile widths:' not in log,
+    print('6-7. what outranks the profile')
+    out, log = route(td, stage(td, 'pi', _widths), 'pi_o', ['--impedance', '60'])
+    w_imp = widths(out)
+    ok(len(w_imp['F.Cu']) == 1 and abs(min(w_imp['F.Cu']) - F_W) > 0.01 and LINE not in log,
        f"--impedance outranks the profile: Q at {w_imp}, not {F_W}")
-    board = stage(td, 'ps', _edit(_stored))
-    out, log = route(td, board, 'ps_o')
-    ok(one_width(out) == w_imp and 'Reapplying stored 60 ohm' in log
-       and 'Tuning-profile widths:' not in log,
-       f"a stored impedance declaration outranks it: Q at {one_width(out)}, "
-       f"the width --impedance 60 gave")
-    board = with_dru(stage(td, 'pr', _widths), RULE % ('', 'opt 0.3mm'))
-    out, log = route(td, board, 'pr_o')
-    ok(one_width(out) == 0.3 and 'Tuning-profile widths:' not in log,
-       f"a .kicad_dru rule with one width for every layer outranks it: "
-       f"{q_widths(out)}")
-    board = with_dru(stage(td, 'pl', _widths),
-                     RULE % ('(layer "B.Cu")\n  ', 'opt 0.3mm'))
+    out, log = route(td, stage(td, 'ps', _edit(_stored)), 'ps_o')
+    ok(widths(out) == w_imp and 'Reapplying stored 60 ohm' in log and LINE not in log,
+       f"a stored impedance declaration outranks it: Q at {widths(out)}")
+    out, log = route(td, stage(td, 'pr', _widths, RULE % ('', WHOLE)), 'pr_o')
+    ok(widths(out) == {'F.Cu': {0.3}} and 'F.Cu: .kicad_dru rule "W" sets the width' in log,
+       f"so does a .kicad_dru rule with bounds of its own: {widths(out)}")
+    out, log = route(td, stage(td, 'po', _widths, RULE % ('', '(opt 0.3mm)')), 'po_o')
+    ok(widths(out) == {'F.Cu': {F_W}} and 'asks width 0.3 mm, but KiCad then holds the net to '
+       '0.2 mm' in log, f"one that gives a width alone does not, and the run says why: "
+                        f"{widths(out)}")
+    board = stage(td, 'pl', _widths, RULE % ('(layer "B.Cu")\n  ', WHOLE))
     out, log = route(td, board, 'pl_o')
-    ok(one_width(out) == F_W and "B.Cu: .kicad_dru rule \"W\" sets the width" in log
-       and "F.Cu: .kicad_dru rule" not in log,
-       f"a rule scoped to B.Cu leaves the profile F.Cu and says which layer "
-       f"it sets: {q_widths(out)}")
-    from kicad_parser import parse_kicad_pcb
-    from design_rules import DesignRules
-    from tuning_profiles import profile_layer_widths
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        pcb = parse_kicad_pcb(board)
-        rules = DesignRules.from_project(pcb, board)
-    q = next(i for i, n in pcb.nets.items() if n.name == 'Q')
-    rep = {}
-    got, used, _r = profile_layer_widths(pcb, board, rules=rules, report=rep)
-    ok(got[q] == {'F.Cu': F_W, 'B.Cu': 0.3} and used == {'PROF6': 2}
-       and rep.get('ruled') == {('PROF6', 'B.Cu'): 'W'},
-       f"and the reader gives B.Cu the rule's width: {got[q]}, {rep.get('ruled')}")
+    dr, ids = rules_of(board)
+    got = dr.profile_widths(ids['Q'], ['F.Cu', 'B.Cu', 'In1.Cu'])
+    ok(widths(out) == {'F.Cu': {F_W}} and 'B.Cu: .kicad_dru rule "W" sets the width' in log
+       and got == {'F.Cu': F_W, 'B.Cu': 0.3},
+       f"a rule scoped to B.Cu leaves the profile F.Cu: {got}")
 
 
 def clamped(td):
-    print('9. the clamp')
-    board = stage(td, 'cm', _edit(_f_width(0.11), _board_min(0.127)))
-    out, log = route(td, board, 'cm_o')
-    ok(one_width(out) == 0.127 and "F.Cu: 0.11 mm is below" in log
+    print('8. the bounds')
+    out, log = route(td, stage(td, 'cm', _edit(_f_width(0.11), _board_min(0.127))), 'cm_o')
+    ok(widths(out) == {'F.Cu': {0.127}} and 'F.Cu: width 0.11 mm is below' in log
        and 'drawn at 0.127 mm' in log,
-       f"a profile width under Board Setup's minimum track is drawn at the "
-       f"minimum: {q_widths(out)}")
-    board = with_dru(stage(td, 'cx', _widths), RULE % ('', 'max 0.15mm'))
-    out, log = route(td, board, 'cx_o')
-    ok(one_width(out) == 0.15 and "F.Cu: 0.2 mm is above" in log,
-       f"and one over a rule's maximum at the maximum: {q_widths(out)}")
-    board = stage(td, 'cf', _edit(_f_width(0.08), _board_min(0.05)))
-    out, log = route(td, board, 'cf_o')
-    ok(one_width(out) == 0.0889 and "F.Cu: 0.08 mm is below" in log,
-       f"one between the advanced and the standard fab floor is raised to "
-       f"the standard floor, as a class width is: {q_widths(out)}")
+       f"a profile width under Board Setup's minimum is drawn at the minimum: {widths(out)}")
+    out, log = route(td, stage(td, 'cx', _widths, RULE % ('', '(max 0.15mm)')), 'cx_o')
+    ok(widths(out) == {'F.Cu': {0.15}} and 'F.Cu: width 0.2 mm is above' in log,
+       f"and one over a rule's maximum at the maximum: {widths(out)}")
 
 
-def disclosed(td):
-    print('10. below the standard floor with the rules unread')
-    import route as route_mod
-    import design_rules
-    import fab_tiers
-    board = stage(td, 'ds', _edit(_f_width(0.08), _board_min(0.05)))
-    out = os.path.join(td, 'ds_o.kicad_pcb')
-    real = design_rules.DesignRules.from_project
-    state = {'failed': 0}
-
-    def once(*a, **k):
-        # batch_route's own reader is its width resolver
-        if (not state['failed'] and os.path.basename(
-                sys._getframe(1).f_code.co_filename) == 'route.py'):
-            state['failed'] = 1
-            raise ValueError('rules unreadable (test)')
-        return real(*a, **k)
-    design_rules.DesignRules.from_project = once
-    buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-            route_mod.batch_route(board, out, ['Q'], layers=['F.Cu'],
-                                  track_width=0.1, track_width_from_class=True)
-            summary = fab_tiers.escalation_summary()
-    finally:
-        design_rules.DesignRules.from_project = real
-    log = buf.getvalue()
-    assert state['failed'] and 'design-rule widths unavailable' in log, \
-        "BROKEN TEST: the width resolver did not take the fallback"
-    ctx = [c for c in summary['fab_tier_contexts'] if 'PROF6' in c and 'F.Cu' in c]
-    ok(one_width(run_utils.evidence(out)) == 0.08 and len(ctx) == 1
-       and "WARNING: tuning profile 'PROF6' width 0.08 on F.Cu" in log,
-       f"the width is drawn and the descent is in design_rules: "
-       f"{q_widths(out)}, {ctx}")
-
-
-def counted(td):
-    print('11. the count')
-    board = stage(td, 'ct', _widths)
-    _out, log = route(td, board, 'ct_o')
-    line = next((ln for ln in log.splitlines()
-                 if ln.startswith('Tuning-profile widths:')), '')
-    ok('Tuning-profile widths: 1 net(s)' in line and 'PROF6: 1' in line,
-       f"two nets take the profile and the step routes one: {line!r}")
+def graded(td):
+    print('9. graded')
+    from design_rules import install_design_rules
+    from routing_config import GridRouteConfig
+    from kicad_parser import parse_kicad_pcb
+    for tag, edit, want in (('go', _widths, (0, 0)), ('gg', _edit(_graded), (1, 1))):
+        board = stage(td, tag, edit, tracks=True)
+        with open(board, encoding='utf-8') as fh:       # P 0.1 mm: too thin; Q 0.25: too wide
+            text = fh.read()
+        head, tail = text.split('(start 3 6)')
+        with open(board, 'w', encoding='utf-8') as fh:
+            fh.write(head + '(start 3 6)' + tail.replace('(width 0.1)', '(width 0.25)', 1))
+        doc, _text = t1846.grade(board)
+        rows = [v for v in doc['items'] if v['type'] == 'track-width']
+        got = (sum(v['net1'] == 'P' and v.get('min_width') == F_W for v in rows),
+               sum(v['net1'] == 'Q' and v.get('max_width') == F_W for v in rows))
+        ok(got == want and len(rows) == sum(want),
+           f"severity {'on' if want[0] else 'off'}: check_drc names the track too thin and the "
+           f"one too wide {want}: {got}")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            pcb = parse_kicad_pcb(board)
+            config = GridRouteConfig(layers=['F.Cu', 'B.Cu'], track_width=0.1)
+            install_design_rules(config, None, pcb)
+        q = next(i for i, n in pcb.nets.items() if n.name == 'Q')
+        ok(config.neck_floor(q, 'F.Cu', 0.1) == (F_W if want[0] else 0.1),
+           f"and a neck to 0.1 mm goes to {config.neck_floor(q, 'F.Cu', 0.1):g} mm")
 
 
 def main():
     td = tempfile.mkdtemp(prefix='krt1936_')
     try:
         reader(td)
+        resolver(td)
         routed(td)
         precedence(td)
         clamped(td)
-        disclosed(td)
-        counted(td)
+        graded(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     if FAILS:

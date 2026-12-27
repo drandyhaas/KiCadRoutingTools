@@ -1236,6 +1236,13 @@ RF/antenna feeds (radio/PA/LNA -> SMA/U.FL/chip-antenna = **50 ohm single-ended*
 or 100 ohm if balanced), DDR SSTL, and the impedance-controlled diff interfaces.
 Thread these into the plan:
 
+- **A net whose class names a KiCad 10 tuning profile is sized already** (#1936):
+  `list_nets.py --design-rules` prints `[CLASS] follows KiCad's tuning profile
+  ...`. Every step draws it at the profile's width on each layer, and couples a
+  pair at the profile's gap, whatever `--track-width` and `--diff-pair-gap` the
+  step is given. So give it no `--impedance` and no step of its own: it stays in
+  the diff-pair step or the general signal route. `check_impedance.py` lists any
+  of its copper that came out off the profile.
 - **Differential** impedance nets stay in the diff-pair step (Step 2) — just add
   `route_diff.py --impedance <ohms>`.
 - **Single-ended** impedance nets (RF 50, DDR SSTL 40) get a **dedicated
@@ -1838,7 +1845,8 @@ Based on the analysis, generate a step-by-step plan. The general order is:
    them — pours never block the router; the fragility field only prices
    plane-severing paths.)
 2b. **Impedance-controlled single-ended nets** (only if `/find-high-speed-nets`
-   found any - RF/antenna feeds = 50 ohm, DDR SSTL = 40 ohm). A dedicated
+   found any - RF/antenna feeds = 50 ohm, DDR SSTL = 40 ohm - whose net class
+   names no tuning profile: one that does is sized by it in every step). A dedicated
    `route.py --impedance <ohms>` pass, routed here - after diff pairs, before the
    bulk signal route - because they need a stackup-derived width and a short,
    direct path over a clean ground reference, so (like diff pairs) they must claim

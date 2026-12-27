@@ -184,7 +184,7 @@ python3 py_router/route_diff.py in.kicad_pcb out.kicad_pcb --nets "/DQS_P" "/DQS
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--track-width` | Default net-class track width (else 0.3) | Track width in mm. `route.py` ignores it when `--impedance` is given. `route_diff.py`: the pair's leg width, defaulting to the Default class's `diff_pair_width` (else 0.3); with `--impedance` it is the minimum width and the fallback when the board has no stackup. Without it `route.py` draws each net at its net class's track width, and a net whose class names a KiCad 10 tuning profile at that profile's stored width on each layer (#1936; the run prints `Tuning-profile widths: ...`); an explicit `--track-width` or `--impedance` wins. `route_diff.py`, given neither of those and no `--diff-pair-gap`, couples the pairs of a class that names a differential tuning profile at the profile's width and gap on each layer (the run prints `Tuning-profile pair geometry: ...`), when every pair of the call resolves the same geometry |
+| `--track-width` | Default net-class track width (else 0.3) | Track width in mm. `route.py` ignores it when `--impedance` is given. `route_diff.py`: the pair's leg width, defaulting to the Default class's `diff_pair_width` (else 0.3); with `--impedance` it is the minimum width and the fallback when the board has no stackup. Omitted, `route.py` draws each net at its net class's track width. A net whose class names a KiCad 10 tuning profile keeps the profile's width on each layer either way (see [Tuning profiles](#tuning-profiles-1936)) |
 | `--class-track-widths` | off | `route.py`: with an explicit `--track-width` (which then sizes the Default class only), every net of a non-Default net class still routes at its OWN class width (`.kicad_pro` class, `.kicad_dru` `track_width` rule), as it does when `--track-width` is omitted, through rip-up and reroute, with clearance priced at that width. A power net with a class width of its own routes at the wider of it and `--power-nets-widths`. No effect with `--impedance`. GUI: the Route tab's *Net-class widths with a set track width* box. `autoroute.py --board-rules` passes it |
 | `--impedance` | - | Target single-ended impedance in ohms (calculates width per layer from stackup) |
 | `--impedance-declare-only` | off | With `--impedance`: record the target ohms (a `declare_only` net_impedance record) and change nothing else -- the nets route as without `--impedance`, at their own widths, and `check_impedance.py` grades the shipped copper against the ohms. No later step recomputes widths from such a record. For a net class the project sized itself (#1630); the GUI's "declare only" box beside Impedance |
@@ -456,6 +456,41 @@ the vias, the distance from a hole, from one part's pads and from copper on a la
 escape on. A rule that is not read and that no piece happens to break is not named, but for `edge_clearance`
 and `hole_to_hole`, which are named where they ask more than the distance kept. A ball or a pin that gets out
 only at the fab floor is laid below a clearance or a width that a rule asks, and the line says how many are.
+
+#### Tuning profiles (#1936)
+
+KiCad 10 lets a project store, for each layer, the track width that gives a target impedance there,
+and for pairs the gap too (Board Setup, Tuning Profiles); a net class names the profile its nets
+follow. To KiCad such a profile is a rule, and it stands between the net classes and the custom
+rules. So it does here: nothing to pass and no control, on the command line and in the plugin.
+
+- **A net** of such a class is drawn at the profile's width on each layer: 0.287 mm on the outer
+  layers and 0.12 mm inside, say, for one impedance. The run counts them (`Tuning-profile widths: 3
+  net(s) ...`).
+- **A pair** is coupled at the profile's width and gap on each layer, its legs to the pads included,
+  and each pair of a call at its own profile's (`Tuning-profile pair geometry: ...` names each
+  geometry with its pairs). A differential profile sizes only nets that are in a pair, and only on a
+  layer it stores both a width and a gap for.
+- **What comes before it:** `--power-nets-widths` naming the net, the `--impedance` of the call, a
+  stored impedance declaration, and a custom rule. **What comes after it:** `--track-width` and
+  `--diff-pair-gap`, which size every other net of the call, then the net class. A layer the profile
+  has no entry for takes what the net would have without it.
+- **A custom rule outranks it only with a minimum and a maximum of its own.** Where a `track_width` or
+  `diff_pair_gap` rule matches a net, KiCad grades whatever the rule leaves open at the profile's
+  value, so a rule that gives a size alone would be drawn in violation. The profile's is drawn, and
+  the run says so.
+- **A width below** Board Setup's minimum or the fab floor is drawn at that. **A gap below the class
+  clearance** is built at the clearance, but where KiCad takes the profile's gap for the clearance
+  between P and N: on a board with a net class whose own pair gap is below its clearance, or with any
+  custom clearance rule (measured on 10.0.0 to 10.0.9). Each is named.
+- **What grades it.** KiCad reports a track or a gap off its profile only where the severity "Tuning
+  profile track geometries" (Board Setup, Violation Severity) is not "ignore", which is what it is
+  until somebody changes it, or where a custom rule of that kind matches the net too. There the
+  profile binds like a custom rule in every step: no neck goes below it, and `check_drc.py` reports a
+  track off it. Otherwise a net that does not fit may be narrowed, as one of any net class may, and
+  the run says so. `check_impedance.py` lists what is off its profile in either case.
+- **The bus step** lays the lanes of a bus at one width on every layer. It names the lanes whose class
+  has a profile.
 
 #### Keep-outs for some nets only
 
@@ -1481,7 +1516,7 @@ These options are only available in `route_diff.py`. All nets passed to route_di
 |--------|---------|-------------|
 | `--impedance` | - | Target differential impedance in ohms (calculates width per layer from stackup) |
 | `--impedance-declare-only` | off | With `--impedance`: record the target ohms and the gap each pair is built at (a `declare_only` net_impedance record) and change nothing else -- the pairs route as without `--impedance`, at their class geometry, and `check_impedance.py` grades the shipped width and P/N gap against the ohms. No later step recomputes widths from such a record. For a pair class the project solved itself (#1630); the Differential tab's Declare Only box |
-| `--diff-pair-gap` | Default net-class `diff_pair_gap` (else 0.101) | Gap between P and N traces (mm), also used as spacing for impedance calculation. Omitted along with `--track-width` and `--impedance`, a pair of a class that names a differential tuning profile takes the profile's gap on each layer (#1936) |
+| `--diff-pair-gap` | Default net-class `diff_pair_gap` (else 0.101) | Gap between P and N traces (mm), also used as spacing for impedance calculation. A pair whose class names a differential tuning profile keeps the profile's gap on each layer (see [Tuning profiles](#tuning-profiles-1936)) |
 | `--diff-pair-centerline-setback` | 2x P-N dist | Distance in front of stubs to start centerline (mm) |
 | `--min-turning-radius` | 0.2 | Minimum turning radius for pose-based routing (mm) |
 | `--max-turn-angle` | 180 | Max cumulative turn angle (degrees) to prevent U-turns |

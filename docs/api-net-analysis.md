@@ -581,43 +581,35 @@ on the GUI front, the project file next to the board as last saved.
 `route_delay_ps` times one net's copper with a profile, without pad-to-die.
 
 A profile also stores the track width (and, for a differential profile, the
-pair gap) that meets its target impedance on each signal layer; the
+pair gap) that meets its target impedance on each signal layer (#1936); the
 `TuningProfile` carries them as `layer_width_mm` and `layer_gap_mm`, with
-`differential`. `profile_layer_widths(pcb_data, board_path)` gives
-`{net id: {layer: mm}}` for the nets whose class names a profile with widths.
-Given `rules` (a `DesignRules`) it ranks each width as the router does: a
-`.kicad_dru` rule that gives the net a `track_width` `opt` on a layer is
-drawn there instead, and a profile width is clamped into the rule's and
-Board Setup's min/max (`DesignRules.ranked_draw_size`), then pinned up at
-`floor`; the rows not drawn as stored are returned too. A route step given no
-`--track-width` and no `--impedance` draws such a net at its profile's width
-on each layer (#1936) and prints how many of the nets it routes took them. A
-layer's width is, in order: a stored impedance declaration's, a `.kicad_dru`
-rule's, the profile's, the class's.
+`differential`, and `TuningProfile.geometry(layer, in_pair)` answers `(width,
+gap)` as KiCad reads an entry. They are resolved with the board's other rules:
 
-A differential pair takes a differential profile's width and gap the same
-way. `profile_pair_geometry(pcb_data, board_path, pairs, layers, floor,
-rules)` gives `{P net id: (profile name, {layer: (width mm, gap mm or
-None)})}` for the pairs whose two nets take one differential profile, each
-value ranked and clamped by `rules` as a single-ended width is (a
-`track_width` rule for the width, a `diff_pair_gap` rule for the gap). The
-pair step, given no `--track-width`, no `--diff-pair-gap` and no
-`--impedance`, couples such pairs on each layer at the profile's width and
-gap for that layer, after a stored impedance declaration and a `.kicad_dru`
-rule, and prints `Tuning-profile pair geometry: ...`. A gap below what KiCad grades P
-against N at (the clearance, the class, a rule) is built at that and named.
-The pair engine carries one width and one gap per layer per call, so the
-geometry applies when every pair of the call resolves the same one; when
-they do not, nothing is applied and the run names the pairs, to be routed a
-profile per call. The connectors from the pads to the coupled run are drawn
-at one width per pair: the profile's where it gives one geometry on every
-layer the pair's pads and stubs are on, else the net class's, which the run
-says.
+```python
+# design_rules.DesignRules
+tuning_profile(net_id) -> Optional[TuningProfile]
+profile_widths(net_id, layers, diff_pair=None) -> Dict[str, float]
+profile_departure(kind, net_id, layer, diff_pair=None) -> Optional[str]
+profiles_graded -> bool
+# tuning_profiles
+names_a_profile(board_path) -> bool
+drawn_at_profile_lines(rules, drawn, fab_track=0.0) -> (List[str], List[str])
+geometry_profiles(pcb_data, board_path) -> Dict[int, TuningProfile]
+```
 
-`geometry_profiles(pcb_data, board_path)` gives `{net id: TuningProfile}` for
-the nets whose class names a profile with widths; `check_impedance.py` reads
-it to report shipped copper that is off its profile's width or pair gap
-([Impedance API](api-impedance.md)).
+`DesignRules.resolve` and `draw_size` give a net its profile's width, or a pair
+its gap, on a layer the profile has an entry for: over the net class, under the
+custom rules, field by field, and as a minimum and a maximum only where KiCad
+grades it (`profiles_graded`, or a custom rule of the kind that matches the net
+too). `profile_widths` is what the route step draws, for the layers the profile
+sizes; `profile_departure` says why a layer is not drawn as the project stores
+it. [Tuning profiles](configuration.md#tuning-profiles-1936) has what it means
+for a run.
+
+`geometry_profiles` gives the nets whose class names a profile with widths;
+`check_impedance.py` reads it to report shipped copper that is off its
+profile's width or pair gap ([Impedance API](api-impedance.md)).
 
 ```python
 from kicad_parser import parse_kicad_pcb

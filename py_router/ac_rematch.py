@@ -80,7 +80,8 @@ def _lost_coupling(board, trial, pairs, results, config, pair_geom):
     from diff_pair_custody import measure_pair_copper
 
     def geometry(pair):
-        return (pair_geom or {}).get(pair.p_net_id, (config.track_width, config.diff_pair_gap))
+        geom = (pair_geom or {}).get(pair.p_net_id)
+        return geom.widest() if geom else (config.track_width, config.diff_pair_gap)
 
     old, new = [measure_pair_copper(b, pairs, results, geometry) for b in (board, trial)]
     return any(name not in new or rec.get('error') or new[name].get('error')

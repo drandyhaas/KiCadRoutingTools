@@ -21,6 +21,7 @@ pieces it is built from:
      Both are rebuilt here on the in-repo esp_prog board, refused, and shown
      to pass once moved clear (so a refusal is the geometry, not a crash).
 """
+import itertools
 import math
 import os
 import sys
@@ -56,25 +57,31 @@ def turn_deg(a, b, c):
 def test_geometry():
     print('1. crossover geometry')
     from diff_pair_crossover import crossover_geometry, crossover_copper, _intra_clear
-    half, via_half, via, drill, track, clr, h2h, grid = 0.1, 0.33, 0.45, 0.2, 0.1, 0.09, 0.2, 0.1
-    for u in ((1.0, 0.0), (0.0, 1.0), (math.sqrt(0.5), math.sqrt(0.5))):
-        for s_in in (1, -1):
-            for first in ('P', 'N'):
-                V = (100.0, 50.0)
-                g = crossover_geometry(V, u, s_in, half, via_half, via, drill, track, clr, h2h, grid,
-                                       first=first)
-                tag = f'u={tuple(round(x, 2) for x in u)} s_in={s_in} {first} first'
-                check(f'{tag}: P enters on its side and leaves on the other',
-                      side(g['entry']['P'], V, u) == s_in and side(g['exit']['P'], V, u) == -s_in)
-                bs = {side((x, y), V, u) for x, y, _k in g['vias']}
-                check(f'{tag}: both barrels on one side', len(bs) == 1)
-                worst = max((turn_deg(*pts[i:i + 3]) for runs in g['legs'].values()
-                             for pts, _L in runs for i in range(len(pts) - 2)), default=0.0)
-                check(f'{tag}: no leg turns more than 45 degrees', worst <= 45.0 + 1e-6, f'{worst:.1f}')
-                segs, vias = crossover_copper(g, 'F.Cu', 'B.Cu', 1, 2, track, via, drill,
-                                              ['F.Cu', 'B.Cu'])
-                check(f'{tag}: intra-pair clear', _intra_clear(segs, vias, 1, 2, track, via, clr,
-                                                                via + clr))
+    via_half, via, drill, clr, h2h, grid = 0.33, 0.45, 0.2, 0.09, 0.2, 0.1
+    # one pitch and width for both layers, and each layer's own (#1936)
+    for half, track in ((0.1, 0.1), ((0.1, 0.13), (0.1, 0.16))):
+        for u, s_in, first in itertools.product(
+                ((1.0, 0.0), (0.0, 1.0), (math.sqrt(0.5), math.sqrt(0.5))), (1, -1), ('P', 'N')):
+            V, L = (100.0, 50.0), {'F.Cu': 0, 'B.Cu': 1}
+            halves, widths = (x if isinstance(x, tuple) else (x, x) for x in (half, track))
+            g = crossover_geometry(V, u, s_in, half, via_half, via, drill, max(widths), clr, h2h, grid,
+                                   first=first)
+            tag = f'u={tuple(round(x, 2) for x in u)} s_in={s_in} {first} first, half pitch {half}'
+            check(f'{tag}: P enters on its side and leaves on the other',
+                  side(g['entry']['P'], V, u) == s_in and side(g['exit']['P'], V, u) == -s_in)
+            for end, h in zip(('entry', 'exit'), halves):
+                check(f'{tag}: its {end} is at that layer\'s pitch',
+                      abs(math.dist(g[end]['P'], g[end]['N']) - 2 * h) < 1e-9)
+            bs = {side((x, y), V, u) for x, y, _k in g['vias']}
+            check(f'{tag}: both barrels on one side', len(bs) == 1)
+            worst = max((turn_deg(*pts[i:i + 3]) for runs in g['legs'].values()
+                         for pts, _L in runs for i in range(len(pts) - 2)), default=0.0)
+            check(f'{tag}: no leg turns more than 45 degrees', worst <= 45.0 + 1e-6, f'{worst:.1f}')
+            segs, vias = crossover_copper(g, 'F.Cu', 'B.Cu', 1, 2, track, via, drill,
+                                          ['F.Cu', 'B.Cu'])
+            check(f'{tag}: each leg has the width of its layer',
+                  all(s.width == widths[L[s.layer]] for s in segs))
+            check(f'{tag}: intra-pair clear', _intra_clear(segs, vias, 1, 2, via, clr, via + clr))
 
 
 def test_board_clear():

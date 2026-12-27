@@ -4,18 +4,19 @@ and gap as route_diff.py does.
 
 The profile geometry is resolved inside the shared engine
 (`batch_route_diff_pairs`) from the project next to the board, with no flag
-and no control, so the GUI gets it when the tab leaves its Width and Gap
-overrides unchecked. Both legs run the pair step on cap_chain staged with a
-class that names a differential profile (F.Cu 0.15 mm / gap 0.3 mm, B.Cu
-0.2 mm / gap 0.35 mm), F.Cu priced up so the pairs run on both layers: the
-CLI with route_diff.py, the GUI with the same step as a plan through the REAL
-headless dialog and plan executor (`py_router/run_plan.py`).
+and no control, so the GUI gets it whatever its Width and Gap overrides say.
+Both legs run the pair step on cap_chain staged with a class that names a
+differential profile (F.Cu 0.15 mm / gap 0.3 mm, B.Cu 0.2 mm / gap 0.35 mm),
+F.Cu priced up so the pairs run on both layers: the CLI with route_diff.py,
+the GUI with the same step as a plan through the REAL headless dialog and plan
+executor (`py_router/run_plan.py`).
 
   - both fronts print the engine's `Tuning-profile pair geometry:` line with
     the same layers, widths and gaps;
   - both boards carry the same track widths on each layer, the profile's
     among them;
-  - with the plan setting an explicit pair width the engine takes no profile
+  - with one of the two pairs in the class, and an explicit pair width, that
+    pair keeps its profile on both fronts and the other has the width given
     (the tab's override reaches it).
 
 Needs KiCad's python (pcbnew + wx). Run under any python, it re-execs into
@@ -99,16 +100,19 @@ def main():
     import test_1936_tuning_profile_pair_widths as t
     py = [sys.executable, '-X', 'utf8']
     nets = ['DPA_P', 'DPA_N', 'DPB_P', 'DPB_N']
+    entries = [t.entry('F.Cu', 0.15, 0.3), t.entry('B.Cu', 0.2, 0.35)]
     with tempfile.TemporaryDirectory() as td:
-        board, cli_out = t.stage(td, 'g', t.project(
-            [t.entry('F.Cu', 0.15, 0.3), t.entry('B.Cu', 0.2, 0.35)]))
-        sub = os.path.dirname(board)
-        cli_log = run(py + [os.path.join(REPO, 'py_router', 'route_diff.py'), board,
-                            cli_out, '--nets'] + nets
-                      + ['--layers', 'F.Cu', 'B.Cu', '--layer-costs', '20', '1'],
-                      'route_diff.py')
-        logs = {}
-        for tag, extra in (('gui', {}), ('gui_width', {'diff_pair_width': 0.22})):
+        logs, cli_logs, cli_outs, gui_outs = {}, {}, {}, {}
+        for tag, pattern, extra, args in (
+                ('gui', 'DP*', {}, []),
+                ('gui_width', 'DPA_*', {'diff_pair_width': 0.22}, ['--track-width', '0.22'])):
+            board, cli_outs[tag] = t.stage(td, tag, t.project(entries, pattern=pattern))
+            sub = os.path.dirname(board)
+            gui_outs[tag] = os.path.join(sub, tag + '.kicad_pcb')
+            cli_logs[tag] = run(
+                py + [os.path.join(REPO, 'py_router', 'route_diff.py'), board, cli_outs[tag],
+                      '--nets'] + nets + ['--layers', 'F.Cu', 'B.Cu', '--layer-costs', '20',
+                                          '1'] + args, 'route_diff.py')
             plan = os.path.join(sub, tag + '_plan.json')
             with open(plan, 'w', encoding='utf-8') as fh:
                 json.dump({'steps': [{'action': 'route_diff',
@@ -116,19 +120,21 @@ def main():
                                                       'layer_costs': [20, 1]}, **extra),
                                       'nets': nets}]}, fh)
             logs[tag] = run(py + [os.path.join(REPO, 'py_router', 'run_plan.py'), board,
-                                  plan, '-o', os.path.join(sub, tag + '.kicad_pcb'),
-                                  '--timeout', '1500'], 'run_plan.py')
+                                  plan, '-o', gui_outs[tag], '--timeout', '1500'],
+                            'run_plan.py')
         print("a differential tuning profile, CLI vs the real dialog")
-        ok('F.Cu=0.15mm/gap 0.3mm, B.Cu=0.2mm/gap 0.35mm' in line(cli_log),
-           f"the CLI takes the profile: {line(cli_log)}")
-        ok(line(logs['gui']) == line(cli_log) != '',
-           f"the tab's engine call takes the same geometry: {line(logs['gui'])}")
-        w_cli, w_gui = widths(cli_out), widths(os.path.join(sub, 'gui.kicad_pcb'))
-        ok(w_cli == w_gui and 0.2 in w_cli.get('B.Cu', []) and 0.15 in w_cli.get('F.Cu', []),
+        ok('F.Cu=0.15mm/gap 0.3mm, B.Cu=0.2mm/gap 0.35mm' in line(cli_logs['gui']),
+           f"the CLI takes the profile: {line(cli_logs['gui'])}")
+        for tag in logs:
+            ok(line(logs[tag]) == line(cli_logs[tag]) != '',
+               f"{tag}: the tab's engine call takes the same geometry: {line(logs[tag])}")
+        w_cli, w_gui = widths(cli_outs['gui']), widths(gui_outs['gui'])
+        ok(w_cli == w_gui == {'F.Cu': [0.15], 'B.Cu': [0.2]},
            f"both boards carry the same widths per layer: CLI {w_cli}, GUI {w_gui}")
-        w_set = widths(os.path.join(sub, 'gui_width.kicad_pcb'))
-        ok(LINE not in logs['gui_width'] and {w for v in w_set.values() for w in v} == {0.22},
-           f"with the tab's width override set the engine takes no profile: {w_set}")
+        w_cli, w_gui = widths(cli_outs['gui_width']), widths(gui_outs['gui_width'])
+        ok(w_cli == w_gui == {'F.Cu': [0.15, 0.22], 'B.Cu': [0.2, 0.22]},
+           f"with the width override set it sizes the pair without a profile alone: "
+           f"CLI {w_cli}, GUI {w_gui}")
     if FAILS:
         print(f"\nFAILED: {len(FAILS)}")
         return 1

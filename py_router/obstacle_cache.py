@@ -1675,6 +1675,7 @@ def refresh_net_obstacles(working_obstacles, net_obstacles_cache, pcb_data,
     """
     if working_obstacles is None or net_obstacles_cache is None:
         return
+    config = config.shared_config()     # (a pair's own settings, #1936)
     for nid in net_ids:
         if nid in net_obstacles_cache:
             remove_net_obstacles_from_cache(working_obstacles, net_obstacles_cache[nid])

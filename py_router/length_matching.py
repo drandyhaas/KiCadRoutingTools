@@ -5117,9 +5117,9 @@ def intra_pair_tolerance(config, p_net_id) -> float:
 
 def intra_pair_config(config, p_net_id, tolerance, pair_geom=None):
     """The config a pair is meandered with: `config` at the pair's own
-    tolerance and, when `pair_geom` ({p_net_id: (width, gap)}, route_diff's
+    tolerance and, when `pair_geom` ({p_net_id: PairGeometry}, route_diff's
     `pair_diff_geom`) names the pair, at the width and gap it was ROUTED at
-    (#1703), as diff_pair_loop routes it. The meander keep-outs and the
+    (#1703), each layer's own among them, as diff_pair_loop routes it. The meander keep-outs and the
     chamfer are sized from `track_width`; at the run's base width a pair in
     a narrower class priced its own bumps and its partner wider than they
     are, and every bump away from the partner was refused at its root."""
@@ -5128,7 +5128,9 @@ def intra_pair_config(config, p_net_id, tolerance, pair_geom=None):
     cfg.length_match_tolerance = tolerance
     geom = (pair_geom or {}).get(p_net_id)
     if geom:
-        cfg.track_width, cfg.diff_pair_gap = geom
+        from pair_geometry import pair_fields
+        for name, value in pair_fields(geom).items():
+            setattr(cfg, name, value)
     return cfg
 
 

@@ -1639,6 +1639,20 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
         # (#2222: the steps say it in their logs, the chain on its own console)
         from plane_resistance import warn_assumed_inner_copper
         warn_assumed_inner_copper(pcb, layers)
+    # (#1936: and the nets the board sizes by a tuning profile, which every step
+    # draws so whatever width the chain gives it)
+    from tuning_profiles import names_a_profile
+    if names_a_profile(board):
+        from collections import Counter
+        from design_rules import DesignRules
+        with contextlib.redirect_stdout(sys.stderr):
+            dr = DesignRules.from_project(pcb, board)
+        by = Counter(dr.tuning_profile(i).name for i, n in pcb.nets.items()
+                     if i and len(n.pads) > 1 and dr.profile_widths(i, layers))
+        if by:
+            print(f"AUTOROUTE: {sum(by.values())} net(s) follow a tuning profile of the project "
+                  f"({', '.join(f'{k}: {v}' for k, v in sorted(by.items()))}): each step draws "
+                  f"them at its widths and pair gaps", flush=True)
     pairs = [n for i in range(0, len(pairs) - 1, 2) for n in pairs[i:i + 2]
              if pairs[i] in globs and pairs[i + 1] in globs]
 

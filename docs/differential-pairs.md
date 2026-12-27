@@ -403,36 +403,27 @@ pair width on that layer when neither `--track-width` nor `--impedance` is given
 coupled-pair track: its net class's `diff_pair_width`, then the rules that match it
 on that layer, clamped into their min/max and the fab floor. A layer no rule scopes
 therefore keeps the class pair width, not the class's single-ended track width. The
-run prints `Design-rule layer widths: ...`. The engine draws one width per layer per
-call, so when the targeted pairs resolve different widths on a layer (pairs in
-different classes, a rule scoped to some of them) the rules are not applied and the
-run prints a NOTE naming the layer; route each group of pairs in its own call. An
+run prints `Design-rule layer widths: ...`. Pairs that resolve different widths on a
+layer (pairs in different classes, a rule scoped to some of them) are each built at
+their own (`Design-rule layer widths of 2 pair(s) (...)`, #1936). An
 explicit `--track-width` is `route.py`'s custom size (#2014): drawn as asked where
 the rules binding the members allow it, and clamped into their window on a layer
-where they exclude it (the legs off the coupled run too, each on the layer it is on),
-on the same one-width-per-layer terms. A width solved for `--impedance` that a
+where they exclude it (the legs off the coupled run too, each on the layer it is on).
+A width solved for `--impedance` that a
 rule excludes is drawn at the rule's too, for every pair of the call, and the run
 says so (`Impedance widths held by the board's track_width rules: ...`, #2288).
 
-A KiCad 10 differential tuning profile gives the same thing from the project
-(#1936): it stores, per signal layer, the member width and the P/N gap that meet
-its target impedance there. When `--track-width`, `--diff-pair-gap` and
-`--impedance` are all omitted (the GUI: both overrides unchecked) and no stored
-impedance set the widths, the pairs of a class that names such a profile are
-coupled on each layer at the profile's width and gap for that layer, and the run
-prints `Tuning-profile pair geometry: ...`. A layer's width and gap are, in order:
-a stored impedance declaration's, a `.kicad_dru` rule's, the profile's, the
-class's. A rule that gives the members a `track_width` or a `diff_pair_gap` `opt`
-on a layer is drawn there in the profile's place (the run names the rule), and a
-profile value is clamped into the rule's and Board Setup's min/max as a class
-value is. A width below the fab floor is drawn at the floor and a gap below what
-KiCad grades P against N at (the clearance, the class, a rule) is built at that;
-each is named. A layer the profile has no width for keeps the class geometry. As above, one geometry per layer
-per call: when the targeted pairs do not all resolve the same one (two profiles, or
-a pair with none) nothing is applied and the run names the pairs. The connectors
-from the pads to the coupled run are drawn at one width per pair: the profile's
-when it gives one geometry on every layer the pair's pads and stubs are on,
-otherwise the net class's, and the run says which pairs.
+A KiCad 10 differential tuning profile gives the same thing from the project (#1936):
+per signal layer, the member width and the P/N gap that meet its target impedance
+there. A pair whose class names one is coupled on each layer at the profile's width
+and gap for that layer, its legs to the pads at the width of the layer they are on,
+whatever width and gap the call was given; the other pairs of the call are built as
+before. Two profiles in one call are two geometries, each with obstacle maps of its
+own (`pair_geometry.PairGeometry`, `pair_frame`), and a pair that is ripped comes back
+at the geometry it was first built at. The run prints `Tuning-profile pair geometry:
+...` for each. What outranks a profile, how a gap below the class clearance is built,
+and what KiCad grades is under
+[Tuning profiles](configuration.md#tuning-profiles-1936).
 
 ### Corner Handling (Miters)
 

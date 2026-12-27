@@ -420,10 +420,19 @@ class GridRouteConfig:
     impedance_target: Optional[float] = None  # Target impedance in ohms (None = use fixed track_width)
     layer_widths: Dict[str, float] = field(default_factory=dict)  # Per-layer widths for impedance control
     # #1747: a diff pair's P/N gap per layer, where it differs from
-    # diff_pair_gap. Set only on the config of a pair narrowed to fit (#1742):
-    # a layer whose width was narrowed takes the gap that holds the impedance
-    # target at the narrowed width. Empty = diff_pair_gap on every layer.
+    # diff_pair_gap. Set on the config of a pair narrowed to fit (#1742): a
+    # layer whose width was narrowed takes the gap that holds the impedance
+    # target at the narrowed width; and on that of a pair with a width and a
+    # gap of its own on each layer (#1936, pair_geometry.pair_config). Empty =
+    # diff_pair_gap on every layer.
     pair_layer_gaps: Dict[str, float] = field(default_factory=dict)
+    # #1936: the same pair's legs off its coupled run are drawn at their
+    # layer's width (layer_widths), not at track_width to match a stub.
+    legs_at_layer_width: bool = False
+    # #1936: on a pair's own config, the run's (pair_geometry.pair_config),
+    # where the pair's tracks are not the run's width: what the maps every net
+    # of the run is searched on are stamped with (`shared_config`).
+    run_config: Optional['GridRouteConfig'] = None
     # Coplanar-waveguide-over-ground declaration (#486). A trace running through
     # a ground pour on its OWN layer is a CPW, not a microstrip: the side ground
     # pulls Z0 down, so hitting the target needs a NARROWER trace. The pour does
@@ -603,13 +612,15 @@ class GridRouteConfig:
 
     def custom_track_min(self, net_id: int, layer: Optional[str] = None
                          ) -> Tuple[Optional[float], Optional[str]]:
-        """(the track_width minimum a CUSTOM rule -- the board's .kicad_dru --
-        sets for ``net_id`` on ``layer``, at KiCad's value, and that rule's
-        name), (None, None) when no custom rule sets one. With no ``layer``,
+        """(the track_width minimum a CUSTOM rule -- the board's .kicad_dru, or
+        a tuning profile KiCad grades (#1936) -- sets for ``net_id`` on
+        ``layer``, at KiCad's value, and that rule's name), (None, None) when
+        no custom rule sets one. With no ``layer``,
         the strictest over the run's layers. A Board Setup minimum or a net
         class sets none: those stay soft. Cached per (rules, net, layer)."""
         rules = self.rules
-        if rules is None or not getattr(rules, 'rules', None):
+        if rules is None or not (getattr(rules, 'rules', None)
+                                 or getattr(rules, 'class_profiles', None)):
             return None, None
         cache = self.__dict__.get('_custom_track_min_cache')
         if cache is None or cache.get('_rules') is not rules:
@@ -721,7 +732,8 @@ class GridRouteConfig:
     def _has_width_rules(self) -> bool:
         rules = self.rules
         return rules is not None and bool(getattr(rules, 'rules', None)
-                                          or getattr(rules, 'board_min', None))
+                                          or getattr(rules, 'board_min', None)
+                                          or getattr(rules, 'class_profiles', None))
 
     def rule_width_bounds(self, net_id: int, layer: Optional[str], w: float) -> float:
         """``w`` clamped into the track_width [min, max] a .kicad_dru rule /
@@ -1193,6 +1205,18 @@ class GridRouteConfig:
         if self.layer_widths and layer in self.layer_widths:
             return self.layer_widths[layer]
         return self.track_width
+
+    def pair_gap(self, layer: str) -> float:
+        """The P/N gap a pair is built at on ``layer``: the layer's own
+        (``pair_layer_gaps``), else ``diff_pair_gap``."""
+        return (self.pair_layer_gaps or {}).get(layer, self.diff_pair_gap)
+
+    def shared_config(self) -> 'GridRouteConfig':
+        """The settings the maps every net of the run is searched on are
+        stamped with: the run's, whichever pair's config is asked. A map
+        reserves the width of the track that comes next, and that is any
+        net's, not the pair's whose copper is stamped."""
+        return self.run_config or self
 
     def route_reserve_width(self, layer: str) -> float:
         """Routing-side track width (mm) the obstacle stamps reserve on `layer`

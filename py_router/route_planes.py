@@ -572,9 +572,10 @@ def _bound_tap_neck(segments, net_id, pad_layer, config):
     # unconnected rather than tapped below it
     least = config.rule_width_bounds(net_id, pad_layer, config.track_width)
     if config.track_width < least - 1e-9:
+        from design_rules import rule_label
         rule = config.custom_track_min(net_id, pad_layer)[1]
         print(f"    {YELLOW}plane tap for net {net_id} refused: "
-              + (f".kicad_dru rule '{rule}'" if rule else 'the Board Setup minimum')
+              + (rule_label(rule) if rule else 'the Board Setup minimum')
               + f" holds it at {least:g}mm, above the {config.track_width:g}mm tap{RESET}")
         return None
     from fab_tiers import may_narrow, note_narrowing
