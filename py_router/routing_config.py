@@ -637,10 +637,7 @@ class GridRouteConfig:
         to these. Under ``--escalation board`` every minimum the board
         declares; under ``--escalation fab`` the board's CUSTOM rules (its
         .kicad_dru) only, which no descent goes below, while a Board Setup
-        minimum or a net class size stays soft. Empty when nothing binds.
-
-        A minimum the fab profile raised is given as the board has it, so the
-        last rungs reach the smallest via and track the board allows (#2244)."""
+        minimum or a net class size stays soft. Empty when nothing binds."""
         out = {}
         # #1676: a via rule binds this net under every policy that may descend:
         # no rung of the ladder goes below it (fab_tiers.escalation_rungs).
@@ -676,28 +673,19 @@ class GridRouteConfig:
                 return out
         except Exception:                                      # noqa: BLE001
             return out
-
-        def floor(kind, layer, **item):
-            c = rules.resolve_for_copper(
-                kind, rules.item_for_net(net_id or 0, layer=layer, **item), None, layer)
-            # (a rule not resolved here, an area's say, may ask more: the fab floor stays)
-            if c.fab_bound and not any(r.unsupported and kind in r.constraints for r in rules.rules):
-                return c.kicad_min or c.min
-            return c.min
-
         try:
             # (no layer: the strictest over the run's, as custom_track_min
             # reads it -- a rule with a (layer ...) clause binds on no layer
             # that is not named)
-            tw = max((floor('track_width', l) or 0.0
+            tw = max((rules.floor('track_width', net_id, l) or 0.0
                       for l in ([layer] if layer is not None else list(self.layers or ()) or [None])),
                      default=0.0)
             if tw:
                 out['track_width'] = tw
-            vd = floor('via_diameter', layer, type='via', via_type='through')
+            vd = rules.floor('via_diameter', net_id, layer, type='via')
             if vd:
                 out['via_diameter'] = vd
-            hs = floor('hole_size', layer, type='via', via_type='through')
+            hs = rules.floor('hole_size', net_id, layer, type='via')
             if hs:
                 out['via_drill'] = hs
         except Exception:                                      # noqa: BLE001

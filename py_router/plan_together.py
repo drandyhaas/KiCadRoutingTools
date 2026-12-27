@@ -1464,9 +1464,10 @@ def plan_routes(pcb, config, net_ids, base, rounds=ROUNDS, log=None, search=None
                 for i, o in zip(k, old):
                     VOWN[i] = o
 
-    no_small = {nid for nid in want | tapn if small is not None and any(
-        (config.rule_floors(nid) or {}).get(k, 0.0) > v + 1e-9
-        for k, v in (('via_diameter', small[0]), ('via_drill', small[2])))}
+    no_small = {nid for nid in want | tapn if small is not None and (
+        config.rule_floors(nid) or {}).get('via_diameter', 0.0) > small[0] + 1e-9}
+    if no_small:
+        no_small -= board_allows(config, no_small, small[0], small[2])
     boxed_in = set()      # (nets a leg of which found no way while their own SMD pads were closed to their vias)
 
     def siblings(s):
@@ -2771,6 +2772,24 @@ def small_via(pcb_data, config):
     rungs = escalation_rungs(len(pcb_data.board_info.copper_layers) or 2) or []
     got = min(((r['via_diameter'], r['via_drill']) for r in rungs), default=None)
     return got if got and got[0] < config.via_size - 1e-9 else None
+
+
+def board_allows(config, nids, size, drill):
+    """the nets of `nids` for which the board itself allows a via `size`/`drill`: its rules and its own minimums do, the
+    minimums as they were before a step lowered them, and only the fab profile's floor is above it (#2244)"""
+    from design_rules import BOARD_MIN_KEYS
+    from fix_kicad_drc_settings import declared_fab_floor
+    r = config.rules
+    asks = (('via_diameter', size), ('hole_size', drill), ('annular_width', (size - drill) / 2.0))
+    if any((declared_fab_floor(r.source, BOARD_MIN_KEYS[k]) or 0.0) > v + 1e-9 for k, v in asks) or any(
+            q.unsupported and k in q.constraints for q in r.rules for k, _ in asks):
+        return set()
+
+    def allowed(nid, kind, v):
+        c = r.resolve_for_copper(kind, r.item_for_net(nid, type='via', via_type='through'))
+        own = c.kicad_min if c.fab_bound else c.min
+        return bool(own) and own <= v + 1e-9
+    return {nid for nid in nids if all(allowed(nid, k, v) for k, v in asks)}
 
 
 def route_results(config, routes, small=None, joints=lambda nid: None):
