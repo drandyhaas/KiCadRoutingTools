@@ -237,6 +237,9 @@ import whole_route as WR  # noqa: E402
 own = [WR.grade_counts(field, {'A5'}, group, b) for b in ('M', 'M-N')]
 check('6. ...and a bus\'s vias and millimetres are its own lanes\', what both stand on counted for each', own == [('1', '5'), ('1', '6')] and WR.grade_counts(field, {'A5', 'X'}) == ('1', '11'), own)
 
+check('6. ...and its lanes counted once, whether the lay left one open, was not given it, or laid it and it is laid again',
+      [WR.lanes_laid(lays, 18) for lays in (('17/18', '1/1'), ('17/17', '1/1'), ('18/18', '1/1'), ('15/18', '2/3'))] == ['18/18', '18/18', '18/18', '17/18'])
+
 # ---- 7
 jd = os.path.join(tmp.name, 'jd')
 os.makedirs(os.path.join(jd, 'lanes'))

@@ -1571,6 +1571,12 @@ def grade_counts(board, nets, group=None, name=''):
             str(round(sum(math.hypot(s.end_x - s.start_x, s.end_y - s.start_y) for s in p.segments if its(s)))))
 
 
+def lanes_laid(lays, n):
+    """'laid/n', for a grade line: how many of a bus's `n` lanes the lays `lays` ['laid/given to it'] have laid together, each after the one before it. A lay is given the lanes that have a
+    plan, which may be fewer than all, and one that it laid and that is open all the same is laid again: one lane still"""
+    return f"{min(n, sum(int(v.split('/')[0]) for v in lays))}/{n}"
+
+
 def count_open(conn_log):
     """the nets check_connected's log finds open: those with no copper ('Unrouted nets (N)') and those in pieces
     ('Connectivity issues (M)')"""
@@ -3726,10 +3732,9 @@ def _chain(K, o, base, dest, settings=None):
             say("  the mini re-route: no fewer open -- the round's lay stands"
                 + (f" ({res2['open']} open against {res['open']})" if res2 else ''))
             return None
-        # (its grade's lanes: the round's laid and these laid together, of the round's -- the lay counted its own few)
+        # (its grade's lanes: the round's laid and these together, of all the bus has)
         try:
-            (a_, n_), (b_, _n) = (map(int, v_.split('/')) for v_ in (res['lanes'], res2['lanes']))
-            lanes_all = f'{a_ + b_}/{n_}'
+            lanes_all = lanes_laid((res['lanes'], res2['lanes']), len(lane_legs()))
             res2 = dict(res2, lanes=lanes_all, grade=res2['grade'].replace(f"lanes={res2['lanes']} ", f'lanes={lanes_all} '))
         except (ValueError, KeyError):
             pass
