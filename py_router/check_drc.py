@@ -4672,8 +4672,11 @@ def new_copper_refusal(segs, vias, pcb_data, config) -> str:
     # hole edge on a board whose rule was 0.155, KiCad clean.
     for s in segs:
         for t in b_segs:
-            if t.net_id != s.net_id and t.layer == s.layer \
-                    and check_segment_overlap(s, t, clr(s.net_id, t.net_id, s.layer), 0.0)[0]:
+            # (the overlap test measures from the tracks' ends: of two that cross
+            # in the middle it knows only how far off the ends stand)
+            if t.net_id != s.net_id and t.layer == s.layer and (
+                    segments_cross(s, t, touching=True)[0]
+                    or check_segment_overlap(s, t, clr(s.net_id, t.net_id, s.layer), 0.0)[0]):
                 return f'track {s.layer} grazes net {t.net_id} track'
         for w in b_vias:
             if w.net_id != s.net_id and check_via_segment_overlap(
