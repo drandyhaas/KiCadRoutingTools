@@ -503,8 +503,8 @@ def coupled_pair_floors(pcb_data, input_file, pairs, routable_layers,
                    and implicit[0] >= max(wc) - 1e-9 else None)
 
         # the layers a tuning profile gives the pair a gap on
-        profiled = {l for l in copper if dr.profile_geometry(dr.item_for_net(
-            p, 'track', l, diff_pair=pair.base_name), l)[2]}
+        profiled = {l for l in (copper if dr.class_profiles else ()) if dr.profile_geometry(
+            dr.item_for_net(p, 'track', l, diff_pair=pair.base_name), l)[2]}
 
         def gov(types, layer):
             c = dr.resolve('clearance', dr.item_for_net(p, types[0], layer),

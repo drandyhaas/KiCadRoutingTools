@@ -3993,8 +3993,9 @@ def _pad_obstacle_segments(pad, layer_names):
         cu = list(layer_names)  # THT / unknown copper -> block every routing layer
     else:
         cu = [L for L in cu if L in layer_names]
-    return [Segment(start_x=a[0], start_y=a[1], end_x=a[2], end_y=a[3],
-                    width=a[4], layer=L, net_id=pad.net_id, owner_ref=pad.component_ref) for L in cu]
+    # (owner_ref: this is a part's copper, no track, `_route_hybrid_leg`)
+    return [Segment(start_x=a[0], start_y=a[1], end_x=a[2], end_y=a[3], width=a[4], layer=L, net_id=pad.net_id,
+                    owner_ref=getattr(pad, 'component_ref', '') or 'pad') for L in cu]
 
 
 #: #1542: how many times a layer combination whose coupled middle crossed its
