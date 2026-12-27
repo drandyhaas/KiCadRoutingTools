@@ -17,7 +17,8 @@ corners half the pair's distance off the line between them (pull_straight.legs_b
    length; not where it would be either, nor nearer than the gap of its class for longer than it was (K). Where one straight way for all
    of its steps would be, a part of them is asked (Q: a little less steep than the other, in steps, after a jog of both): it comes to run beside the other.
    ON THE GRID (R): two that wind together, 0.2 mm apart on the straights, 0.212 on the diagonals, 0.3 at the tip, as a grid lays them, are pulled together
-   as well: every new piece 0.2 apart, the ends in the lines they had;
+   as well: every new piece 0.2 apart, the ends in the lines they had. A RULE OF THE BOARD on the pair's gap (S, 0.3 mm in the .kicad_dru; none for U, else the
+   same): one bows towards the other round a pad and stays; the other, bowed away there, is pulled straight in U, where that is 0.2 mm off it, not in S;
 5. BOTH OR NEITHER: where either may not lie, where the new way of either cuts a pour from a pad, or would part a net, or the
    pair would come out more apart than it was, both stay;
 6. NO SHARP CORNER comes in, and one that is there may go;
@@ -78,6 +79,9 @@ def ways():
     for _ in range(12):
         n += [(round(n[-1][0] - 0.1, 4), n[-1][1]), (round(n[-1][0] - 0.6, 4), round(n[-1][1] + 0.5, 4))]
     out.update({'Q_P': [(28, 70.7), (22.2, 70.7), (22.1, 70.8), (22, 70.8), (21.9, 70.9), (21.8, 70.9), (14.6, 78.1), (13.5, 78.1)], 'Q_N': [*n, (n[-1][0] - 1.5, n[-1][1])]})
+    for n, y in (('S', 76.0), ('U', 78.6)):
+        out[n + '_P'] = [(40, y), (45, y), (45.2, y - 0.2), (49, y - 0.2), (49.2, y), (56, y)]
+        out[n + '_N'] = [(38, y - 0.5), (44.8, y - 0.5), (45.1, y - 0.8), (49.1, y - 0.8), (49.4, y - 0.5), (56, y - 0.5)]
     out['W'] = line(2, 4.55, 9)
     out['R_P'] = [(30, 73), (31, 73), (32, 74), (33, 74), (33.1, 73.9), (33.2, 73.9), (33.7, 73.4), (33.8, 73.4), (34.3, 73.9), (34.4, 73.9), (34.5, 74), (37, 74)]
     out['R_N'] = [(30, 72.8), (31.1, 72.8), (32.1, 73.8), (32.9, 73.8), (33, 73.7), (33.1, 73.7), (33.7, 73.1), (33.8, 73.1), (34.4, 73.7), (34.5, 73.7), (34.6, 73.8), (37, 73.8)]
@@ -88,6 +92,7 @@ def board(path, nets, locked=()):
     from protected_nets import persist_impedance_specs, persist_protected_nets
     its = {n: q for n, q in ways().items() if n == 'W' or n[:-2] in nets}
     pads = [(f'{n}{e}', *q, n, 'F.Cu', 0.1, 0.1) for n, pts in its.items() for e, q in (('a', pts[0]), ('b', pts[-1]))]
+    pads += [(f'{n}x', 47, pts[0][1] + 0.12, 'POST', 'F.Cu', 0.3, 0.3) for n, pts in its.items() if n in ('S_P', 'U_P')]
     tracks, vias = [], []
     for n, pts in its.items():
         half = len(pts) // 2
@@ -113,7 +118,8 @@ def board(path, nets, locked=()):
                                     'netclass_patterns': [{'netclass': 'Wide', 'pattern': 'K_*'}, {'netclass': 'Wide', 'pattern': 'Q_*'}]},
                    'board': {'design_settings': {'rules': {'min_clearance': 0.1, 'min_copper_edge_clearance': 0.2}}}}, f)
     with open(path[:-len('kicad_pcb')] + 'kicad_dru', 'w', encoding='utf-8') as f:
-        f.write('(version 1)\n(rule "kept" (condition "A.NetName == \'H_*\'") (constraint skew (max 1mm)))\n')
+        f.write('(version 1)\n(rule "kept" (condition "A.NetName == \'H_*\'") (constraint skew (max 1mm)))\n'
+                '(rule "wide" (condition "A.NetName == \'S_*\'") (constraint diff_pair_gap (min 0.3mm)))\n')
     persist_protected_nets(pro, {**{n: 'diff-pair' for n in its if n != 'W'}, 'M_P': 'matched group', 'M_N': 'matched group'}, verbose=False)
     persist_impedance_specs(pro, {n: {'ohms': 100.0, 'differential': True} for n in ('I_P', 'I_N')}, verbose=False)
     return path
@@ -187,7 +193,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='pairs_straight_') as td:
         nothing_loose(td)
         every = ('B1', 'B2', 'B3', 'V', 'G', 'L', 'M', 'I', 'H', 'T', 'O', 'K', 'Q')
-        done = board(os.path.join(td, 'done.kicad_pcb'), (*every, 'R'), locked=('L',))
+        done = board(os.path.join(td, 'done.kicad_pcb'), (*every, 'R', 'S', 'U'), locked=('L',))
         given = board(os.path.join(td, 'given.kicad_pcb'), ('G',))
         was = look(read(done))
         out = os.path.join(td, 'out.kicad_pcb')
@@ -202,7 +208,7 @@ def main():
                   all(y <= x + 1e-6 for x, y in zip(a.mm, b.mm)) and a.ends == b.ends and abs((a.mm[0] - a.mm[1]) - (b.mm[0] - b.mm[1])) < 1e-3
                   and abs(a.gap - b.gap) < 1e-3, f'{a.mm} -> {b.mm}, {a.gap:.4f} -> {b.gap:.4f}')
         check('1. no violation, no track at an odd angle', drc(done) == {} == drc(out) and not odd(pcb), f'{drc(done)} {drc(out)} {len(odd(pcb))}')
-        check('1. the step says how many pairs', '9 of 11 pair(s)' in said, said[-400:])
+        check('1. the step says how many pairs', '10 of 13 pair(s)' in said, said[-400:])
         rounds, PS.ROUNDS = PS.ROUNDS, 1
         one = read(done)
         PS.pull(one, done, read(given))
@@ -236,6 +242,8 @@ def main():
         check('4. R: laid on the grid, wound together, straight together', was['R'].corners == [10, 10] and now['R'].corners == [2, 2] and now['R'].ends == was['R'].ends
               and abs(now['R'].gap - (SIDE - W)) < 1e-3 and all(b < a - 0.4 for a, b in zip(was['R'].mm, now['R'].mm)) and abs(now['R'].mm[0] - now['R'].mm[1]) < 0.05,
               f"{was['R'].corners} -> {now['R'].tracks}, {was['R'].mm} -> {now['R'].mm}")
+        check('4. S, U: no nearer than a rule of the board asks of the pair', [now[n].corners for n in 'SU'] == [[4, 4], [2, 0]] and now['S'].tracks == was['S'].tracks
+              and abs(now['U'].gap - 0.2) < 1e-3, f"{[(was[n].corners, now[n].corners, now[n].gap) for n in 'SU']}")
         # ---- 5
         L = line(0, 0, 3)
         p, n = legs(L, SIDE)
@@ -253,7 +261,7 @@ def main():
                 b = read(done)
                 pour_guard.PourSplitCheck.cut = lambda self, net_id, *_a, b=b, cuts=cuts, **_k: asked.append(net_id) or ('a pad' if b.nets[net_id].name.endswith(cuts) else None)
                 PS.pull(b, done, read(given))
-                check(f'5. none where {what} would cut a pour from a pad', {n: v.tracks for n, v in look(b).items() if n not in 'OQ'} == {n: v.tracks for n, v in was.items() if n not in 'OQ'} and asked)
+                check(f'5. none where {what} would cut a pour from a pad', {n: v.tracks for n, v in look(b).items() if n not in 'OQSU'} == {n: v.tracks for n, v in was.items() if n not in 'OQSU'} and asked)
         finally:
             pour_guard.PourSplitCheck.cut, pour_guard.PourSplitCheck.__init__ = real
         import check_connected as CC

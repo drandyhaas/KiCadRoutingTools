@@ -24,7 +24,7 @@ still waits for its copper may need the room for a via (#958). Here every net is
   on makes of it (pull_pairs, ON_GRID): the line half way between them is pulled as a single track is, and both are drawn from it, or
   neither. A piece that stays keeps its distance, a new one has the distance the two go at most of their way, and they come out no
   more different in length. Where they do not -- one turns into its pad, the two were laid as singles --, either goes by
-  itself like a single track, where no more of the pair's way comes out apart, or nearer than its class asks, and the two no more
+  itself like a single track, where no more of the pair's way comes out apart, or nearer than its class or a rule asks, and the two no more
   different in length;
 - of a net that was pulled, what joins nothing any more goes, as the route step takes it out of its own copper; and of a net with a
   pour, which that step leaves alone there, the bits that lie whole in a pad (crumbs);
@@ -823,8 +823,15 @@ def pull(pcb, board, given=None, progress_callback=None, own=None, config=None, 
     pcb._foreign_seg_arr_cache = None
     rules = read_design_rules(board) or {}
     classes = rules.get('classes') or {}
-    gap = lambda name: class_diff_pair_geometry(classes.get(resolve_net_class(name, rules)), classes.get('Default'))[1] or config.clearance  # noqa: E731
-    pairs = {(q.p_net_id, q.n_net_id): gap(q.p_net_name) for q in sorted(find_differential_pairs(pcb, ['*']).values(), key=lambda q: q.p_net_name)
+    own_rules = getattr(config, 'rules', None)
+
+    def gap(name, q):
+        """the gap that the class of the pair Q, NAME, gives it; the widest that a rule of the board or its tuning profile asks on a layer, where one does"""
+        its = class_diff_pair_geometry(classes.get(resolve_net_class(q.p_net_name, rules)), classes.get('Default'))[1] or config.clearance
+        if own_rules is None or not (any('diff_pair_gap' in r.constraints for r in own_rules.rules) or own_rules.tuning_profile(q.p_net_id)):
+            return its
+        return max(own_rules.draw_size('diff_pair_gap', q.p_net_id, layer, default=its, diff_pair=name) for layer in pcb.board_info.copper_layers)
+    pairs = {(q.p_net_id, q.n_net_id): gap(name, q) for name, q in sorted(find_differential_pairs(pcb, ['*']).items(), key=lambda q: q[1].p_net_name)
              if alone.get(q.p_net_id) == alone.get(q.n_net_id) == 'a pair'}
     paired = {i for ids in pairs for i in ids}
     free, beside = [], {}

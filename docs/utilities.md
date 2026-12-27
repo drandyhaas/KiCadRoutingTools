@@ -3454,7 +3454,8 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    have (laid on a grid they stand a little farther apart on a diagonal, or at the
    tip of a bend, than on a straight: a new piece has the gap of most of their way);
    elsewhere either by itself, where the two come out no farther apart, no
-   nearer than their class asks and no more different in length. Vias and joints stay, and so does the copper whose shape was asked for:
+   nearer than their class, a rule of the board or a tuning profile asks and no
+   more different in length. Vias and joints stay, and so does the copper whose shape was asked for:
    tracks of the board the run was given (`--given`), matched groups, nets of a
    declared impedance, nets that keep to a length or skew rule of the board now, and
    tracks in their own net's pour. The board is kept where neither its open nets nor its

@@ -194,8 +194,8 @@ the routing pipeline applies both so the model and the output file agree.
 > side.
 
 > **The last look at the tracks.** `pull_straight.pull(pcb, board, given=None,
-> own=None, config=None)` returns the tracks that go, those that come for them
-> and what was done. It asks `smooth_octolinear_chains(..., last=rooms)` again and
+> own=None, config=None, clearance=None)` returns the tracks that go, those that
+> come for them and what was done. It asks `smooth_octolinear_chains(..., last=rooms)` again and
 > again until nothing moves. `last` says that nothing is laid after it: the
 > fine-pitch fields (#958) then guard nothing, only the rooms of the pads that
 > still wait for their copper do (`waiting_pad_rooms`: `check_connected.bare_pad_nets`,
