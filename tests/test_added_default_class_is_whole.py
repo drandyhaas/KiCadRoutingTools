@@ -5,7 +5,7 @@ A routing step writes the clearance it routed at into the project's Default
 class, and adds the class where the project has none. KiCad drops a class that
 lacks a key it wants, without a word, and then checks the board at its stock
 0.2 mm: 10.0.0 wants `tuning_profile`, which the added class did not have
-(9.0.x and 10.0.0 want `priority` as well; 10.0.5 on takes what is there).
+(9.0.x and 10.0.0 want `priority` as well; 10.0.1 on takes what is there).
 
   1. the added class has every key that the installed KiCad writes for the
      Default class of a project of its own;

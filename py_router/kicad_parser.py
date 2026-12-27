@@ -6619,7 +6619,10 @@ def pcbnew_protection_accessors_usable(via=None) -> bool:
         import pcbnew
     except ImportError:
         return False
-    if any(getattr(pcbnew, n, None) is None for n in _PROTECTION_ENUM_NAMES):
+    names = _PROTECTION_ENUM_NAMES
+    if not hasattr(getattr(pcbnew, 'PCB_VIA', None), 'GetFrontCoveringMode'):
+        names = names[:2]       # KiCad 9: a via has a tenting and nothing more
+    if any(getattr(pcbnew, n, None) is None for n in names):
         return False
     if via is None:
         return True
@@ -6688,8 +6691,23 @@ def _pcbnew_via_protection_attrs(via) -> Dict[str, str]:
     the board setting", which is the absence of a token in the file. Returns {}
     on a KiCad without these accessors, so the builder degrades to today's
     behavior rather than raising.
+
+    In KiCad 9 it is the tenting alone, in the words of KiCad 9's file (a step
+    writes it into a copy of the board for KiCad's own checks): the sides that
+    are tented, or `none`.
     """
     import pcbnew
+
+    if not hasattr(via, 'GetFrontCoveringMode'):
+        try:
+            modes = {'front': via.GetFrontTentingMode(), 'back': via.GetBackTentingMode()}
+            tented, bare = pcbnew.TENTING_MODE_TENTED, pcbnew.TENTING_MODE_NOT_TENTED
+        except AttributeError:
+            return {}
+        sides = [side for side, mode in modes.items() if mode == tented]
+        if sides or bare in modes.values():
+            return {'tenting': ' '.join(sides) or 'none'}
+        return {}
 
     def _side(getter, tented_const, not_tented_const):
         try:

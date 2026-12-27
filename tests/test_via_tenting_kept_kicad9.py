@@ -10,7 +10,10 @@ again, brought by Apply -- came back with the board's setting.
 
   1. KiCad 9's words, given to a via of the installed KiCad;
   2. one via of every kind saved by the installed KiCad, read off the saved
-     board as the plugin reads it, and laid again: the same on both sides.
+     board as the plugin reads it, and laid again: the same on both sides;
+  3. the same vias where they are in no file yet, as a second step finds those
+     a first one laid, there also with everything taken from the bindings that
+     KiCad 9 does not have.
 Skips (77) without KiCad's bundled python, and in KiCad 10.0.0, whose bindings
 do not name the values.
 
@@ -36,7 +39,7 @@ from kicad_parser import build_pcb_data_from_board
 from kicad_routing_plugin.gui_utils import apply_via_protection
 T, N = getattr(pcbnew, 'TENTING_MODE_TENTED', None), getattr(pcbnew, 'TENTING_MODE_NOT_TENTED', None)
 if T is None:
-    print('RESULT ' + json.dumps([pcbnew.GetBuildVersion(), None, None]))
+    print('RESULT ' + json.dumps([pcbnew.GetBuildVersion(), None, None, None]))
     sys.exit()
 said = lambda v: [{T: 'yes', N: 'no'}.get(m, 'board') for m in (v.GetFrontTentingMode(), v.GetBackTentingMode())]
 board = pcbnew.BOARD()
@@ -58,7 +61,17 @@ pcbnew.SaveBoard(path, board)
 saved = pcbnew.LoadBoard(path)
 was = {round(pcbnew.ToMM(v.GetPosition().x)): said(v) for v in saved.GetTracks()}
 now = {round(v.x): laid(v.tenting_attrs) for v in build_pcb_data_from_board(saved).vias}
-print('RESULT ' + json.dumps([pcbnew.GetBuildVersion(), words, [[was[x], now[x]] for x in sorted(was)]]))
+from kicad_parser import pcbnew_via_protection_attrs
+fresh = lambda: [[said(v), laid(pcbnew_via_protection_attrs(v, {}))] for v in board.GetTracks()]
+unsaved = [fresh()]
+for x in ('Covering', 'Plugging'):
+    for side in ('Front', 'Back'):
+        for do in ('Get', 'Set'):
+            if hasattr(pcbnew.PCB_VIA, f'{do}{side}{x}Mode'): delattr(pcbnew.PCB_VIA, f'{do}{side}{x}Mode')
+for n in [n for n in vars(pcbnew) if n.startswith(('COVERING_MODE', 'PLUGGING_MODE', 'CAPPING_MODE', 'FILLING_MODE'))]:
+    delattr(pcbnew, n)
+unsaved.append(fresh())
+print('RESULT ' + json.dumps([pcbnew.GetBuildVersion(), words, [[was[x], now[x]] for x in sorted(was)], unsaved]))
 '''
 
 
@@ -75,15 +88,22 @@ def main():
     if len(rows) != 1:
         print(f'BROKEN TEST: the pcbnew probe exited {r.returncode}:\n{r.stdout[-2000:]}\n{r.stderr[-3000:]}')
         return 1
-    version, words, vias = rows[0]
+    version, words, vias, unsaved = rows[0]
     if words is None:
         print(f"SKIP: the bindings of KiCad {version} do not name the values")
         return 77
     fails = 0
     want = {'front': ['yes', 'no'], 'back': ['no', 'yes'], 'front back': ['yes', 'yes'], 'none': ['no', 'no']}
-    for what, ok, detail in ((f"KiCad 9's words, given to a via of {version}", words == want, words),
-                             (f'nine vias saved by {version}, laid again', len(vias) == 9 and all(a == b for a, b in vias),
-                              [v for v in vias if v[0] != v[1]] or f'{len(vias)} the same')):
+    # (KiCad 9's file has no word for a side that follows the board beside one that does not: it is not tented)
+    nine = lambda got: [[['no' if m == 'board' and v[0] != ['board', 'board'] else m for m in v[0]], v[1]] for v in got]
+    if version.startswith('9.'):
+        unsaved[0] = nine(unsaved[0])
+    rows = [(f"KiCad 9's words, given to a via of {version}", words == want, words)]
+    for what, got in ((f'nine vias saved by {version}, laid again', vias),
+                      ('nine vias in no file, laid again', unsaved[0]),
+                      ("the same, by what KiCad 9's bindings have", nine(unsaved[1]))):
+        rows.append((what, len(got) == 9 and all(a == b for a, b in got), [v for v in got if v[0] != v[1]] or '9 the same'))
+    for what, ok, detail in rows:
         fails += not ok
         print(f"  {'PASS' if ok else 'FAIL'} {what}: {detail}")
     print('FAILED' if fails else 'ALL PASS')

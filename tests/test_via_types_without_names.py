@@ -2,7 +2,7 @@
 """A micro, blind or buried via stays one where pcbnew does not name its types.
 
 KiCad 10.0.0's bindings give and take the numbers of the via types but have no
-VIATYPE_* names (10.0.5's have the same numbers with their names). The plugin
+VIATYPE_* names (10.0.1 on names them, with the same numbers). The plugin
 then read a micro via as blind, and laid every micro, blind and buried via as
 a THROUGH via: of a micro via's size, on every layer of the board.
 
