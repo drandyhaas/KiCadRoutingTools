@@ -30,6 +30,8 @@ T5 NOBODY SHUT IN: a ball let out flat between two legs, its track ending past t
 T6 ONE WAY OUT A LEG: the field runs a served ball's net on from its via to the array's edge. B's tooth from the vias is
    the same with such ways on standing in its lines, and they are gone: each leg has one end, the tooth's; what the
    ball and its via have stays, and so does the way on of a pair with no tooth.
+T7 THE SAME TEETH IN EVERY RUN: what a tooth needs taken up first is asked of the solver in one order, whichever way
+   round it is read: read as its set came, which of two teeth of one price was taken changed from run to run.
 """
 import contextlib
 import io
@@ -319,6 +321,7 @@ def main():
           + ('; "no valid position"' if 'no valid position' in text0 else '') + ')')
 
     t5()
+    t7()
     print()
     if BAD:
         print(f'FAILED: {len(BAD)} check(s)')
@@ -352,6 +355,27 @@ def t5():
     check(ways.shut(seg(3, *left, (x - 0.4, y - 3)) + seg(4, *right, (x + 0.4, y - 3))) is None, 'T5: ...nor where they run on side by side')
     pcb.segments += seg(8, (x - 0.25, y - 0.1), (x - 0.25, y - 1.05), (x + 0.25, y - 1.05), (x + 0.25, y - 0.1))
     check(sp.WaysOut(pcb, 'U1', {3, 4}, cfg, 0.0).shut(over(0.1)) is None, 'T5: an end that had no way on is not its doing')
+
+
+def t7():
+    """T7: choose's model for a tooth that needs five others' escapes, told of them in two orders"""
+    import served_pairs as sp
+    from ortools.sat.python import cp_model
+    units = [('U1', u + '_P', u + '_N') for u in 'ABCDE']
+    was, made, models = cp_model.CpModel, [], []
+    for needs in ([(u, 'on') for u in units], [(u, 'on') for u in units[::-1]]):
+        its = [sp.Option(unit=u, kind='pad', layer=L, cost=5, owners=()) for u in units for L in ('F.Cu', 'B.Cu')]
+        its += [sp.Option(unit=('U1', 'T_P', 'T_N'), kind='via', layer=L, cost=7, owners=needs) for L in ('F.Cu', 'B.Cu')]
+        for i, o in enumerate(its):
+            o.idx = i
+        cp_model.CpModel = lambda: made.append(was()) or made[-1]
+        try:
+            got = sp.choose(its, units, [])
+        finally:
+            cp_model.CpModel = was
+        models.append((str(made[-1].Proto()), len(got)))
+    check(models[0] == models[1] and 'constraints' in models[0][0] and models[0][1] == 6,
+          f'T7: the solver is asked the same, whichever way round a tooth\'s needs are read ({[(len(m), n) for m, n in models]})')
 
 
 if __name__ == '__main__':

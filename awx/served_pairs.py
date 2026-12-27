@@ -722,7 +722,8 @@ def choose(options, units, clashes, banned=()):
     for o in options:
         if o.idx not in x:
             continue
-        for q, part in o.owners:
+        # (in one order: read as the set came, which of two teeth of one price was taken changed from run to run)
+        for q, part in sorted(o.owners):
             takes = [x[p.idx] for p in by_unit.get(q, ()) if part == 'on' or p.kind == 'pad']
             if takes:
                 m.Add(x[o.idx] <= sum(takes))
@@ -997,7 +998,7 @@ def _why_not(u, options, chosen, clashes, banned):
                 cl[f"{o.unit[1]}/{o.unit[2]}'s tooth"] += 1
     need = collections.Counter()
     for o in mine:
-        for q, part in o.owners:
+        for q, part in sorted(o.owners):
             if q not in chosen or part != 'on' and chosen[q].kind != 'pad':
                 need[f"{q[1]}/{q[2]}'s " + ('way on (taken up only by a tooth there)' if part == 'on' else 'escape (taken up only by a pad tooth there)')] += 1
     parts = [f'clashes with {k}' for k, _ in cl.most_common(2)] + [f'needs {k}' for k, _ in need.most_common(2)]
