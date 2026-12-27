@@ -193,6 +193,10 @@ def test_board_rules_and_keep_placement():
     runs = ch.runs + ch2.runs
     expect(not [t for k, t, _ in runs if k == 'decap' or 'decap' in t],
            "--keep-placement: no decap pass ran")
+    # (the decap step's --clearance is a ceiling: given, it wrote every net class of the project down to it, and each
+    # step after it routed at the lowered classes)
+    expect(AP._decap_rules_args(a, BOARD) == [] and AP._decap_rules_args(dict(a, board_rules=False), BOARD)
+           == ['--clearance', '0.2'], "the decap step is given no ceiling under --board-rules, the chain's clearance without")
     for kind, tag, args in runs:
         if kind == 'prune':
             continue

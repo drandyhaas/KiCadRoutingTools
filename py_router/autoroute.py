@@ -2295,6 +2295,18 @@ def _fanout_rules_args(a, clearance=None):
     return ['--clearance', str(c)] + _rules_args(a, clearance)
 
 
+def _decap_rules_args(a, board):
+    """The decap step's clearance. Its --clearance is a ceiling (#768): every
+    net class of the project is written down to it. So --board-rules gives none,
+    and each pair keeps its own classes' -- as the skill has it for the user's
+    own rules -- but where BOARD's Default class names none, which the step
+    would take for the built-in 0.25."""
+    from list_nets import board_default_netclass_clearance
+    if a.get('board_rules') and board_default_netclass_clearance(board):
+        return []
+    return ['--clearance', str(a['clearance'])]
+
+
 def plan_steps(a, finish=False, effort_factor=2.0, keep_placement=False):
     """AUTOROUTE_PLAN's payload: the design rules the chain routes at and the
     steps it means to run, in order, as {tag, tool, what, why, optional}. A
@@ -3231,7 +3243,7 @@ def run_plan(board, output, a, work, finish=False, effort_factor=2.0, keep_place
                          + (', only the pairs\' balls of one it served, every part held'
                             if refanned else ''))
     elif fanned:
-        decap = ['{IN}', '{OUT}', '--clearance', str(a['clearance'])] + (['--near', *near] if near else [])
+        decap = ['{IN}', '{OUT}', *_decap_rules_args(a, ch.cur)] + (['--near', *near] if near else [])
         out, _, _ = ch.run('decap', decap, 'decap')
         ch.accept(out)
         if out:

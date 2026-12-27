@@ -3321,7 +3321,9 @@ to make, and runs each step as its own process in `<output>.autoroute/`:
    attempt that escaped most, then grazed least (`drc_grazes`, less what the
    decap step clears, #1685).
    BGA escapes take the same layer costs as the route step.
-4. **Decaps**: `place_fanout_clearance.py` once, after the fanouts. After a
+4. **Decaps**: `place_fanout_clearance.py` once, after the fanouts, with the
+   chain's clearance as its ceiling, or with none under `--board-rules`, so that
+   every net class keeps its own. After a
    kept bus step it moves only the parts by the ball arrays the chain itself
    fanned out (`--near`), and does not run when the bus step served every
    ball array: the parts by an array the bus step served stay where its
