@@ -82,15 +82,16 @@ def _build(pcbnew, path):
     net = pcbnew.NETINFO_ITEM(board, "SIG")
     board.Add(net)
     mm = pcbnew.FromMM
-    blind = getattr(pcbnew, 'VIATYPE_BLIND', None)
-    if blind is None:
-        blind = pcbnew.VIATYPE_BLIND_BURIED          # KiCad 9
-    buried = getattr(pcbnew, 'VIATYPE_BURIED', blind)
-    specs = [(pcbnew.VIATYPE_THROUGH, pcbnew.F_Cu, pcbnew.B_Cu),
+    # (KiCad 9 has one name for a blind and a buried via, 10.0.0 no name for any: KiCad's own numbers there)
+    both = getattr(pcbnew, 'VIATYPE_BLIND_BURIED', None)
+    blind = getattr(pcbnew, 'VIATYPE_BLIND', 2 if both is None else both)
+    buried = getattr(pcbnew, 'VIATYPE_BURIED', 3 if both is None else both)
+    micro, through = getattr(pcbnew, 'VIATYPE_MICROVIA', 1), getattr(pcbnew, 'VIATYPE_THROUGH', 4)
+    specs = [(through, pcbnew.F_Cu, pcbnew.B_Cu),
              (blind, pcbnew.F_Cu, pcbnew.In2_Cu),
              (buried, pcbnew.In1_Cu, pcbnew.In3_Cu),
-             (pcbnew.VIATYPE_MICROVIA, pcbnew.F_Cu, pcbnew.In1_Cu),
-             (pcbnew.VIATYPE_MICROVIA, pcbnew.B_Cu, pcbnew.In4_Cu)]
+             (micro, pcbnew.F_Cu, pcbnew.In1_Cu),
+             (micro, pcbnew.B_Cu, pcbnew.In4_Cu)]
     for i, (vt, top, bot) in enumerate(specs):
         v = pcbnew.PCB_VIA(board)
         v.SetPosition(pcbnew.VECTOR2I(mm(2 + 2 * i), mm(5)))

@@ -78,8 +78,10 @@ def write_board(path, tight=False, margin=0.05, exposed=True, uuids=True):
     with open(path[:-len('.kicad_pcb')] + '.kicad_pro', 'w', encoding='utf-8') as f:
         json.dump({'board': {'design_settings': {'rules': {
             'min_clearance': 0.1, 'min_track_width': 0.1, 'min_copper_edge_clearance': 0.2}}},
-            'net_settings': {'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': 0.1,
-                                          'via_diameter': 0.5, 'via_drill': 0.3}]},
+            # (with the two last entries: KiCad 10.0.0 drops a class that has not both)
+            'net_settings': {'meta': {'version': 5}, 'classes': [{'name': 'Default', 'clearance': 0.1, 'track_width': 0.1,
+                                                                  'via_diameter': 0.5, 'via_drill': 0.3,
+                                                                  'priority': 2147483647, 'tuning_profile': ''}]},
             'kicad_routing_tools': {'power_widths': {n: WANT for n in NETS}}}, f)
 
 

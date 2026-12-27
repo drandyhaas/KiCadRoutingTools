@@ -34,7 +34,9 @@
         "bus_width": 12,
         "line_style": 0,
         "pcb_color": "rgba(0, 0, 0, 0.000)",
-        "schematic_color": "rgba(0, 0, 0, 0.000)"
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "priority": 2147483647,
+        "tuning_profile": ""
       },
       {
         "name": "TIMED",
