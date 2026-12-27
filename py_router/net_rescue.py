@@ -1177,11 +1177,60 @@ def _gap_line(k, n, gap, outcome, stats, secs):
     """One retry line per gap attempt (#1806): which gap (its two ends, its
     length), what came of it, and what it cost -- so a long retry pass can
     be told from a hung one. `stats` is the attempt's {'iterations',
-    'searches'} tally."""
+    'searches'} tally, 'before': the questions answered as the last time
+    (_asked_before)."""
     d, ax, ay, bx, by = gap
+    before = f"{stats['before']} time(s) as before, " if stats.get('before') else ''
     return (f"    gap {k}/{n} ({ax:.3f}, {ay:.3f}) -> ({bx:.3f}, {by:.3f}), "
-            f"{d:.2f} mm: {outcome}; {stats.get('searches', 0)} search(es), "
+            f"{d:.2f} mm: {outcome}; {before}{stats.get('searches', 0)} search(es), "
             f"{stats.get('iterations', 0)} iterations, {secs:.1f}s")
+
+
+def _held_against(pcb_data, net_id):
+    """What the searches of a net have noted on the board about its pads: those
+    whose via did not help and are passed over from then on, the vias found
+    for the others, the copper that barred one (single_ended_routing's
+    via-in-pad unblock)."""
+    of = {k: getattr(pcb_data, k, None) or {} for k in ('_via_unblock_failed', '_unblock_via_sizes', '_unblock_via_sites')}
+    blame = (getattr(pcb_data, '_via_unblock_blame', None) or {}).get(net_id)
+    return repr([sorted((k, its[k] if isinstance(its, dict) else None) for k in its if k[0] == net_id)
+                 for its in of.values()] + [sorted(blame or ())])
+
+
+def _asked_before(pcb_data, window, net_id, config, net_clearances, how):
+    """ALL THE ANSWER TO A GAP'S QUESTION HANGS ON, as one digest -> (it, what
+    it knows by identity: held, so that nothing else takes its place in
+    memory); None where that cannot be told.
+
+    On a crowded board the same gaps are asked in every pass and lap, and a
+    window round most of them has not changed since: the answer is the one it
+    had. So a question that found no way is kept (_attempt_edge) by the
+    window's copper, its pads, keep-outs and edge as they are, the keep-outs
+    that bind the net alone, the config, HOW it was asked, and what is held
+    against the net's pads: a pad whose via did not help is passed over the
+    next time, and the question may get farther. Only a net's own pours reach
+    past the window; for one that has any, the answer is good until the
+    board's copper changes."""
+    import hashlib
+    import marshal
+    from net_keepouts import binds
+    from plane_pad_tap import _config_key, _read_beside, _tap_window_key, inflight_copper_dicts
+    if getattr(config, 'keep_away', None) or any(inflight_copper_dicts(pcb_data)):
+        return None                 # (priced or barred by copper the window does not hold)
+    whole, keep = _tap_window_key(window, pcb_data)
+    poured = any(z.net_id == net_id for z in getattr(pcb_data, 'zones', None) or ())
+    name = getattr(pcb_data.nets.get(net_id), 'name', '')
+    barred = [ko for ko in getattr(pcb_data, '_net_keepouts', None) or () if binds(ko, name)]
+    try:
+        what = marshal.dumps((whole, _pads_digest(window.pads_by_net, keep), _pads_digest(pcb_data.pads_by_net.get(net_id), keep),
+                              _value_digest(barred, keep),
+                              _config_key(config), _read_beside(window, config), net_id,
+                              tuple(sorted((net_clearances or {}).items())), how,
+                              _held_against(pcb_data, net_id),
+                              getattr(pcb_data, '_copper_epoch', 0) if poured else None), 2)
+    except ValueError:              # (a value marshal cannot take)
+        return None
+    return hashlib.blake2b(what, digest_size=20).digest(), (keep, config)
 
 
 def _tally_search(stats, result):
@@ -1245,6 +1294,15 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
     cx, cy, half, half_y, fine_grid = gap_window(gap, config, fit_gap)
     window = make_local_window(pcb_data, cx, cy, half, half_y)
     scope_key = ('win', cx, cy, half) if half_y is None else ('win', cx, cy, half, half_y)
+    in_vain = pcb_data.__dict__.setdefault('_asked_in_vain', {})
+    asked = None if lifted else _asked_before(
+        pcb_data, window, net_id, config, net_clearances,
+        (gap, fit_gap, run_grid, run_sizes, strict_endpoints, sorted(map(repr, island_points or ())), repr(endpoints)))
+    if asked is not None and asked[0] in in_vain:
+        if stats is not None:
+            stats['before'] = stats.get('before', 0) + 1
+        return None, None
+    held = _held_against(pcb_data, net_id)
 
     # BGA exclusion zones are ADVISORY router policy, not DRC geometry -- and
     # the last-resort rescue is exactly where they turn self-defeating: the
@@ -1404,6 +1462,8 @@ def _attempt_edge(pcb_data, net_id, gap, config, net_clearances,
             if _tie_band_rejects(pcb_data, net_id, cfg, result, 'rescue rung'):
                 continue
             return result, cfg
+    if asked is not None and _held_against(pcb_data, net_id) == held:
+        in_vain[asked[0]] = asked[1]
     return None, None
 
 

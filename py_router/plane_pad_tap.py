@@ -837,6 +837,16 @@ def _keepouts_value(board_info):
         return repr(ko)
 
 
+def _read_beside(local: PCBData, config) -> tuple:
+    """What a map of the window `local` reads that neither the window nor the
+    config holds: the copper-to-hole floor, off the project file (or the live
+    design settings) -- a writeback changes it under an unchanged board --, and
+    the mask default a board with mask_keepouts unset falls back to."""
+    from obstacle_map import resolve_hole_clearance
+    import routing_defaults
+    return resolve_hole_clearance(local, config), routing_defaults.MASK_KEEPOUTS
+
+
 def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
                        net_id: int, *args, **kwargs):
     """builder(local, config, net_id, *args, **kwargs), memoized on the parent
@@ -846,15 +856,8 @@ def _memo_window_build(parent: PCBData, builder, wkey, local: PCBData, config,
     cache = parent.__dict__.get('_tap_map_cache')
     if cache is None:
         cache = parent.__dict__['_tap_map_cache'] = OrderedDict()
-    # The copper-to-hole floor is read off the project file (or the live
-    # design settings), not held in the window or the config: a writeback
-    # changes it under an unchanged board.
-    # Likewise the mask default a board with mask_keepouts unset falls back to.
-    from obstacle_map import resolve_hole_clearance
-    import routing_defaults
     key = (builder.__name__, wkey[0], _config_key(config), net_id, args,
-           tuple(sorted(kwargs.items())), resolve_hole_clearance(local, config),
-           routing_defaults.MASK_KEEPOUTS)
+           tuple(sorted(kwargs.items())), *_read_beside(local, config))
     hit = cache.get(key)
     if hit is not None:
         cache.move_to_end(key)
