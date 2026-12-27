@@ -221,6 +221,9 @@ as_drawn = open(field).read()
 at = lambda *e, **k: LG.place(1, *e, **k)          # noqa: E731
 told = LG.told_whose(field, {at((0, 0), (1, 0), layer='F.Cu'): ['M', 'M-N'], at((1, 0)): ['M', 'M-N'], at((-3, 0), (1, 0), layer='B.Cu'): ['M'], at((1, 0), (1, 5), layer='F.Cu'): ['M-N']}, {1: 'A5'})
 check('6. the field says whose each piece is, by its uuid', told == {'A5': {u('stub'): ['M', 'M-N'], u('via'): ['M', 'M-N'], u('in'): ['M'], u('on'): ['M-N']}}, told)
+near = [k * 5e-5 + d for k in range(1, 40000, 97) for d in (-3e-14, 0.0, 3e-14)]
+check('6. ...a point half way between two places too: the same one as drawn and as the file has it', all(at((x, 0)) == at((float(f'{x:.6f}'), 0)) for x in near)
+      and at((0.0001, 0)) != at((0.0002, 0)))
 p = read(field)
 locked = {o.uuid for o in (*p.segments, *p.vias) if o.locked}
 check('6. ...what both lanes stand on is locked, and nothing else', locked == {u('stub'), u('via')} and len(p.segments) == 4 and len(p.vias) == 1, locked)

@@ -204,8 +204,9 @@ def frame_pads(fp):
 
 
 def place(net, *ends, layer=None):
-    """where a piece of `net`'s copper stands: a via's one place, a track's two ends on its layer, whichever way round"""
-    return net, layer, frozenset((round(float(x), 4), round(float(y), 4)) for x, y in ends)
+    """where a piece of `net`'s copper stands: a via's one place, a track's two ends on its layer, whichever way round -- the same as drawn and as its file has it, to the nanometre
+    (a point just half way between two places was one's as drawn and the other's as read back, and the piece nobody's)"""
+    return net, layer, frozenset((round(round(float(x), 6), 4), round(round(float(y), 6), 4)) for x, y in ends)
 
 
 def drawn_once(tracks, vias, nets):
