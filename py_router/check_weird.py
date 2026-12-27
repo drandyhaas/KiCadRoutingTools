@@ -1041,10 +1041,10 @@ def _check_unsupported_vias(net_id, name, net_segs, net_vias, net_pads,
 
 
 def _check_orphan_islands(net_id, name, net_segs, net_vias, net_pads,
-                          net_zones, findings):
+                          net_zones, findings, pcb_data):
     """Connected components of track copper that reach no pad of the net.
     Built on check_net_connectivity's own graph, so vias, T-junctions, cap
-    overlaps, and zone-outline membership all count as connections -- an
+    overlaps, and the fill of the net's pours all count as connections -- an
     island flagged here is one the AUTHORITATIVE model calls pad-less. A
     via-only island is left to unsupported-via."""
     track_segs = [s for s in net_segs if not getattr(s, 'graphic', False)]
@@ -1052,7 +1052,7 @@ def _check_orphan_islands(net_id, name, net_segs, net_vias, net_pads,
         return
     from geometry_utils import UnionFind
     r = check_net_connectivity(net_id, net_segs, net_vias, net_pads,
-                               net_zones, return_graph=True)
+                               net_zones, return_graph=True, pcb_data=pcb_data)
     graph = r.get('graph')
     if not graph:
         return
@@ -1222,7 +1222,7 @@ def check_weird(pcb_data: PCBData, net_patterns: Optional[List[str]] = None,
                        soft_pts, findings, join_tol=tolerance or 0.0,
                        copper_layers=copper_layers)
         _check_orphan_islands(net_id, name, net_segs, net_vias, net_pads,
-                              net_zones, findings)
+                              net_zones, findings, pcb_data)
         removable = _strict_removable(net_id, name, net_segs, net_vias,
                                       net_pads, has_zone, copper_layers,
                                       thorough, skipped_nets, min_track_w,

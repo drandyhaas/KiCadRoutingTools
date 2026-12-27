@@ -2806,7 +2806,7 @@ def _with_the_plan(pcb_data, results, taps=()):
     view = copy.copy(pcb_data)
     view.segments = list(pcb_data.segments) + [s for r in laid for s in r['new_segments']]
     view.vias = list(pcb_data.vias) + [v for r in laid for v in r['new_vias']]
-    view._foreign_seg_arr_cache, view._isolated_fill = None, True
+    view._foreign_seg_arr_cache = None
     setattr(view, _CACHE_ATTR, {})
     return view
 

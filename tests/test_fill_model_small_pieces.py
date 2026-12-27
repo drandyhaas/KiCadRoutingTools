@@ -132,7 +132,6 @@ def fresh(pcb):
     pcb.__dict__.pop(pfm._CACHE_ATTR, None)
     pcb.__dict__.pop('_fill_copper', None)
     pfm._LEFT_BEHIND.clear()
-    pfm._MODELS_BY_ZONE_ID.clear()
     return pcb
 
 

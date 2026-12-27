@@ -67,21 +67,6 @@ _CACHE_ATTR = '_plane_fill_models'
 # stamped at a different clearance than the next consumer assumes.
 _NC_ATTR = '_plane_fill_net_clearances'
 
-# Zone-identity lookup: models built via get_zone_model/get_fill_models are
-# ALSO registered here, so consumers that only have the zone object (the
-# ~20 removal-pass call sites in pcb_modification that never carried
-# pcb_data) still get component-aware credit once any primary consumer
-# (grader, oracle, skip gate, repair) has built the model for that board.
-# Bounded: cleared when it grows past 64 zones (a board has ~10).
-# Each entry holds its zone, so that no other zone can be made at its address
-# while the entry stands: a board that is gone left its entries, and a zone of
-# the next one read, at a freed zone's address, was handed that one's model.
-_MODELS_BY_ZONE_ID = {}
-
-
-def _publish_model(zone, m):
-    _MODELS_BY_ZONE_ID[id(zone)] = (zone, m)
-
 
 def _label_components(free, eight=False):
     """4-connected (8-connected with `eight`) component labeling of a boolean
@@ -1238,7 +1223,7 @@ class ZoneFillModel:
         # i.e. inert -- net_clearance_map_by_id records only NON-Default
         # classes, and the Default class is already inside `zc`.
         _nc = net_clearances if net_clearances is not None \
-            else (getattr(pcb_data, _NC_ATTR, None) or {})
+            else board_net_clearances(pcb_data)
         zc = zone.clearance if zone.clearance is not None \
             else defaults.PLANE_ZONE_CLEARANCE
         mth = zone.min_thickness if zone.min_thickness is not None \
@@ -2384,7 +2369,7 @@ class ZoneFillModel:
         `pcb_data`'s copper at all: everything it was stamped from besides
         the foreign vias and tracks and the pours above it is what `zone` on
         `pcb_data` reads now."""
-        nc = getattr(pcb_data, _NC_ATTR, None) or {}
+        nc = board_net_clearances(pcb_data)
         guard = max(zone.clearance if zone.clearance is not None
                     else defaults.PLANE_ZONE_CLEARANCE,
                     nc.get(zone.net_id, 0.0))
@@ -3235,8 +3220,7 @@ def install_kicad_fill(pcb_data, islands):
     a pour zone whose (net, layer) is absent poured nothing. Each zone's
     model in `pcb_data`'s cache becomes an IslandFillModel, so
     `check_net_connectivity(..., pcb_data=pcb_data)` and everything built on
-    it (improvement_gate.grade_nets) grade the pour KiCad ships. Not
-    registered for the zone-object lookup: only readers of this board see it.
+    it (improvement_gate.grade_nets) grade the pour KiCad ships.
 
     Returns {(net name, layer): island count} for the zones it installed."""
     cache = getattr(pcb_data, _CACHE_ATTR, None)
@@ -3322,6 +3306,12 @@ def zone_edge_gap(pcb_data, net_id, layer) -> float:
     return rules.for_zone(net_id, layer, base)[1]
 
 
+def board_net_clearances(pcb_data):
+    """The per-net class clearances the board's fill models are stamped at, as
+    `set_board_net_clearances` published them; {} where nothing did."""
+    return getattr(pcb_data, _NC_ATTR, None) or {}
+
+
 def set_board_net_clearances(pcb_data, net_clearances):
     """Publish the per-net class clearance map every fill model for this board
     should stamp at (#483 item 5).
@@ -3339,7 +3329,7 @@ def set_board_net_clearances(pcb_data, net_clearances):
     """
     nc = {int(k): float(v) for k, v in (net_clearances or {}).items()
           if v}
-    if (getattr(pcb_data, _NC_ATTR, None) or {}) == nc:
+    if board_net_clearances(pcb_data) == nc:
         return
     try:
         setattr(pcb_data, _NC_ATTR, nc)
@@ -3349,7 +3339,6 @@ def set_board_net_clearances(pcb_data, net_clearances):
         delattr(pcb_data, _CACHE_ATTR)
     except (AttributeError, TypeError):
         pass
-    _MODELS_BY_ZONE_ID.clear()
 
 
 class _Copper:
@@ -3636,7 +3625,7 @@ def why_no_model(pcb_data, zone) -> str:
 
 
 def _cached_model(pcb_data, zone):
-    """(model, built) for `zone` from `pcb_data`'s cache: built when there is
+    """The model of `zone` from `pcb_data`'s cache: built when there is
     none, and made anew -- from the cached one where that can be done
     (ZoneFillModel.updated), else built -- when the cached one no longer
     matches the board's copper. A pour whose model cannot be made (the
@@ -3652,7 +3641,7 @@ def _cached_model(pcb_data, zone):
     key = (zone.net_id, zone.layer, id(zone))
     m = cache.get(key)
     if m is not None and _model_is_current(pcb_data, zone, m):
-        return m, False
+        return m
     # The copper has moved on: the model brought up to it where it can be
     # (ZoneFillModel.updated, the same state as a fresh build), else rebuilt.
     # Either way a NEW model object, so a reader holding the old one keeps
@@ -3675,12 +3664,7 @@ def _cached_model(pcb_data, zone):
               f"({m.why}): the pads it covers are not taken for joined")
     cache[key] = m
     _leave_behind(pcb_data, zone, m)
-    # A zone already published for the zone-object lookup gets the fresh
-    # model there too, whichever reader rebuilt it.
-    if (id(zone) in _MODELS_BY_ZONE_ID
-            and not getattr(pcb_data, '_isolated_fill', False)):
-        _publish_model(zone, m)
-    return m, True
+    return m
 
 
 def get_fill_models(pcb_data, net_id):
@@ -3693,10 +3677,11 @@ def get_fill_models(pcb_data, net_id):
     zones = [z for z in (getattr(pcb_data, 'zones', None) or [])
              if z.net_id == net_id and z.polygon]
     for z in zones:
-        m, _ = _cached_model(pcb_data, z)
+        m = _cached_model(pcb_data, z)
         if m.ok:
             out.setdefault(z.layer, []).append(m)
     return out
+
 
 class CopperView:
     """`base` read through another copper set, with fill models of its own.
@@ -3706,11 +3691,8 @@ class CopperView:
     grades of one board in different copper states, "before" and "after" a
     run, would share one fill: the first state's. A view carries its own
     `segments`, `vias` and model cache; everything else (nets, pads, zones,
-    board_info) is the base board's. Its models are not registered for the
-    zone-object lookup (`lookup_zone_model`) either, so grading a view never
-    changes what a later consumer of the real board reads."""
-
-    _isolated_fill = True
+    board_info) is the base board's, so grading a view never changes what a
+    later consumer of the real board reads."""
 
     def __init__(self, base, segments, vias):
         self._base = base
@@ -3724,12 +3706,7 @@ class CopperView:
 
 def get_zone_model(pcb_data, zone):
     """Cached ZoneFillModel for ONE zone object (see get_fill_models)."""
-    m, built = _cached_model(pcb_data, zone)
-    if built:
-        if not getattr(pcb_data, '_isolated_fill', False):
-            if len(_MODELS_BY_ZONE_ID) > 64:
-                _MODELS_BY_ZONE_ID.clear()
-            _publish_model(zone, m)
+    m = _cached_model(pcb_data, zone)
     return m if m.ok else None
 
 
@@ -3821,7 +3798,7 @@ def trusted_zone_model(pcb_data, zone, cache, net_clearances=None):
     else:
         if net_clearances:
             _given = net_clearances
-            net_clearances = dict(getattr(pcb_data, _NC_ATTR, None) or {})
+            net_clearances = dict(board_net_clearances(pcb_data))
             net_clearances.update({int(k): float(v)
                                    for k, v in _given.items() if v})
         else:
@@ -3843,7 +3820,7 @@ def channel_fill_model(pcb_data, zone, margin):
     can be built (the caller then has no such reading)."""
     if not margin or margin <= 0:
         return None
-    base = dict(getattr(pcb_data, _NC_ATTR, None) or {})
+    base = dict(board_net_clearances(pcb_data))
     zc = zone.clearance if zone.clearance is not None \
         else defaults.PLANE_ZONE_CLEARANCE
     own = zone.net_id
@@ -3854,10 +3831,3 @@ def channel_fill_model(pcb_data, zone, margin):
         nc[own] = base[own]
     m = ZoneFillModel(pcb_data, zone, net_clearances=nc)
     return m if m.ok else None
-
-
-def lookup_zone_model(zone):
-    """Prebuilt model for this zone OBJECT, or None. No pcb_data needed --
-    for call sites that only carry the zone (build happens elsewhere)."""
-    of, m = _MODELS_BY_ZONE_ID.get(id(zone)) or (None, None)
-    return m if (m is not None and of is zone and m.ok) else None

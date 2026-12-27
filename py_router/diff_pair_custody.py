@@ -276,7 +276,8 @@ def audit_pair_members(pcb_data, diff_pairs_list, tolerance: float = 0.02) -> Di
                 continue
             r = check_net_connectivity(
                 nid, segs_by_net.get(nid, []), vias_by_net.get(nid, []),
-                pads, zones_by_net.get(nid, []), tolerance=tolerance)
+                pads, zones_by_net.get(nid, []), tolerance=tolerance,
+                pcb_data=pcb_data)
             rec[tag] = bool(r.get('connected'))
         audit[pair_name] = rec
     return audit
@@ -675,7 +676,8 @@ def _member_connected(pcb_data, nid: int) -> bool:
     vias = [v for v in pcb_data.vias if v.net_id == nid]
     zones = [z for z in (getattr(pcb_data, 'zones', []) or [])
              if z.net_id == nid]
-    r = check_net_connectivity(nid, segs, vias, pads, zones, tolerance=0.02)
+    r = check_net_connectivity(nid, segs, vias, pads, zones, tolerance=0.02,
+                               pcb_data=pcb_data)
     return bool(r.get('connected'))
 
 

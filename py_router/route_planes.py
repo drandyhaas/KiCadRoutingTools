@@ -1959,7 +1959,8 @@ def _geometric_plane_verification(
             segs_by_net.get(net_id, []),
             vias_by_net.get(net_id, []),
             pads,
-            zones_by_net.get(net_id, []))
+            zones_by_net.get(net_id, []),
+            pcb_data=out_pcb)
         disconnected = r.get('disconnected_pads', []) or []
         total = len(pads)
         failed = len(disconnected)

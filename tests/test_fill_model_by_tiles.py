@@ -86,20 +86,17 @@ def parsed(b, tmp, name):
 def forget(pcb):
     pcb.__dict__.pop(pfm._CACHE_ATTR, None)
     pfm._LEFT_BEHIND.clear()
-    pfm._MODELS_BY_ZONE_ID.clear()
 
 
 @contextlib.contextmanager
 def limit(cells):
     was, pfm._MAX_CELLS = pfm._MAX_CELLS, cells
     pfm._LEFT_BEHIND.clear()
-    pfm._MODELS_BY_ZONE_ID.clear()
     try:
         yield
     finally:
         pfm._MAX_CELLS = was
         pfm._LEFT_BEHIND.clear()
-        pfm._MODELS_BY_ZONE_ID.clear()
 
 
 def ringed(w, h, tmp, name):

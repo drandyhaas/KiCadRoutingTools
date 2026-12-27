@@ -1501,7 +1501,7 @@ def _repair_planes_all(
         if not (_segs_293.get(_nid) or _vias_293.get(_nid) or _zones_by_net_293.get(_nid)):
             continue  # unrouted before us; not ours to regress
         _r = _cnc293(_nid, _segs_293.get(_nid, []), _vias_293.get(_nid, []),
-                     _pads, _zones_by_net_293.get(_nid, []))
+                     _pads, _zones_by_net_293.get(_nid, []), pcb_data=pcb_data)
         if not _zones_by_net_293.get(_nid):
             _graded_293[_nid] = _r
         if _r.get('connected'):
@@ -3682,7 +3682,7 @@ def _repair_planes_all(
                 continue  # ripped/partial nets are reported for reconnect separately
             _pads = pcb_data.pads_by_net.get(_nid, [])
             _r = _cnc293(_nid, _segs_now.get(_nid, []), _vias_now.get(_nid, []),
-                         _pads, _zones_by_net_293.get(_nid, []))
+                         _pads, _zones_by_net_293.get(_nid, []), pcb_data=pcb_data)
             if not _r.get('connected'):
                 _net = pcb_data.nets.get(_nid)
                 _regressed_293.append(

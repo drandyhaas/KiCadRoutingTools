@@ -443,8 +443,6 @@ def run_board(name, layer, width=None):
     check('D. the cache hands out an updated model, not a rebuilt one',
           got is not held and not built, f'{len(built)} build(s)')
     check('D. and it equals a fresh build', not d, '; '.join(d))
-    check('D. it is the one the zone lookup answers',
-          pfm.lookup_zone_model(zone) is got)
     pcb.vias.remove(v)
     bump_copper_epoch(pcb)
     got = pfm.get_zone_model(pcb, zone)

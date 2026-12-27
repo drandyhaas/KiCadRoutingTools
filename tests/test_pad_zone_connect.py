@@ -142,15 +142,8 @@ def main():
                     hits.add((cref, num))
         return hits
 
-    # Outline credit FIRST, on a fresh parse: no fill model has been built for
-    # those zone objects, so lookup_zone_model finds none and the legacy
-    # outline credit answers (the removal passes' path without pcb_data).
-    import plane_fill_model
-    bare = parse_kicad_pcb(path)
-    bare_zones = [z for z in bare.zones if z.net_id == gnd]
-    check(all(plane_fill_model.lookup_zone_model(z) is None for z in bare_zones),
-          'witness: no fill model is registered for the fresh parse')
-    got = open_pads([], plist=list(bare.pads_by_net[gnd]), zlist=bare_zones)
+    # (without the board there is no fill to read: the outline answers)
+    got = open_pads([])
     check(got == {('J1', '1'), ('J2', '1')},
           'outline credit: exactly the two opted-out pads are open', repr(sorted(got)))
     got = open_pads([], pcb_data=pcb)
