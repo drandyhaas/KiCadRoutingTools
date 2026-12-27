@@ -661,7 +661,7 @@ placement is judged by routing it.
 # there's no project. Pass -c to override.
 python3 py_router/check_drc.py kicad_files/output.kicad_pcb
 
-# Cross-check with KiCad's own DRC engine (requires KiCad; --refill-zones avoids
+# Cross-check with KiCad's own DRC engine (requires KiCad 10; --refill-zones avoids
 # bogus zone-clearance errors from stale pours - see tests/README.md for details)
 kicad-cli pcb drc --refill-zones --format json -o drc.json kicad_files/output.kicad_pcb
 

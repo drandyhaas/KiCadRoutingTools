@@ -314,6 +314,9 @@ emit site that forgets is caught rather than discovered on a board.
 reader, not `_pcbnew_via_protection_attrs`: the shipping KiCad 10.0.0 SWIG
 wrapper does not export the `TENTING_MODE_*` family, so the live-object reader
 answers `{}` for every via and the resolver falls back to the board file (#751).
+A KiCad 9 via has a tenting and nothing else; it is given in the words of that
+KiCad's file, the tented sides (`front`, `front back`) or `none`, and
+`apply_via_protection` reads those words too.
 
 **CLI and GUI now agree on new vias.** The GUI builds a `PCB_VIA` and calls
 `apply_via_protection`, which returns early on an empty spec and leaves every
