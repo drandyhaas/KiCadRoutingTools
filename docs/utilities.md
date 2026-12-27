@@ -2640,7 +2640,8 @@ Differential Pairs (5 found):
 `fast:` stands beside a pair whose nets, pins or connector name a fast link: the
 last steps draw its two lines equally long ([Matched Lengths](matched-lengths.md#the-two-lines-of-a-pair)).
 Below the list stand the pairs that the pins tell but the names do not, with the labels that
-would make them pairs ([more](differential-pairs.md#pairs-by-their-pins-but-not-by-their-names)).
+would make them pairs, and the nets that only KiCad's own router pairs by their names
+([more](differential-pairs.md#pairs-by-their-pins-but-not-by-their-names)).
 
 Power/ground nets (`--power`):
 ```

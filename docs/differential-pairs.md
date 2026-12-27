@@ -64,9 +64,15 @@ A pair is named only where two pins of one part are called the two of a pair (`D
 `TXP` / `TXN`, a clock) and the names of their nets differ in one polarity sign. Names alone
 are no reason (`CMP_DP_1` and `CMP_DM_1` are the outputs of two comparators), nor are pins
 that can be many things, an FPGA's for instance. A pair with less than 3 mm to go is not named:
-it is too short to be laid as one. The skill
-[`/identify-diff-pairs`](claude-skills.md#identify-diff-pairs) looks for the others in the
-parts' datasheets.
+it is too short to be laid as one.
+
+KiCad's own router reads names in another way: it also pairs `GP12` with `GN12` and
+`GPIO-P1` with `GPIO-N1`, where a number follows the sign directly. `list_nets.py
+--diff-pairs` lists such nets at its end, under "KiCad's own router pairs these by their
+names, route_diff.py does not". That is no statement about them: of 128 on seven boards
+the designers had drawn 72 as pairs. The skill
+[`/identify-diff-pairs`](claude-skills.md#identify-diff-pairs) looks in the parts'
+datasheets which of them are, and for pairs that no name tells.
 
 ## Usage
 

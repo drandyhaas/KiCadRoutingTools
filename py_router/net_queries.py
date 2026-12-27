@@ -4224,6 +4224,20 @@ def near_miss_diff_pairs(pcb_data: PCBData) -> List[Dict]:
     return sorted(out.values(), key=lambda miss: (miss['p'], miss['n']))
 
 
+def kicad_only_pairs(pcb_data: PCBData) -> List[Tuple[str, str]]:
+    """[(P net, N net)] that KiCad's own router pairs by their names
+    (`design_rules.match_dp_suffix`) and route_diff does not: a number right
+    behind the sign ('GP12' / 'GN12', 'GPIO-P1' / 'GPIO-N1'). Nothing is said
+    of whether they are pairs: of 128 on seven boards the designers drew 72 as
+    such. Those that `near_miss_diff_pairs` tells by their pins are left out."""
+    from design_rules import match_dp_suffix
+    told = {miss['p'] for miss in near_miss_diff_pairs(pcb_data)}
+    names = {net.name for i, net in pcb_data.nets.items() if net.name and len(pcb_data.pads_by_net.get(i, ())) > 1}
+    by_number = lambda name: [int(t) if t.isdigit() else t for t in re.split(r'([0-9]+)', name)]      # noqa: E731
+    its = ((name, match_dp_suffix(name)[:2]) for name in sorted(names - told, key=by_number))
+    return [(p, n) for p, (sign, n) in its if sign > 0 and n in names and not _route_diff_pairs(p, n)]
+
+
 def near_miss_text(miss: Dict) -> str:
     """One near-miss pair in words: where it is, and the labels that would make it
     one (a sheet's path is no part of a label)"""

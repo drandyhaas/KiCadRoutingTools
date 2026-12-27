@@ -11,7 +11,8 @@ Names alone cannot tell: most that look like halves of a pair are the outputs of
    D- with two lines on them that are none;
 3. nor of a pair too short to be laid as one;
 4. it is said ONCE in each of the places a user looks: by the pair step for the nets it was asked for, by list_nets.py --diff-pairs, by
-   the autorouter (which gives the pair step the pairs it knows, and says nothing where it finishes a board already routed).
+   the autorouter (which gives the pair step the pairs it knows, and says nothing where it finishes a board already routed);
+5. the nets that KiCad's own router pairs by their names and route_diff.py does not are listed, by the lister alone and as no more than that.
 """
 import os
 import subprocess
@@ -20,7 +21,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'tests'), os.path.join(ROOT, 'py_router')]
-from net_queries import near_miss_diff_pairs, near_miss_text  # noqa: E402
+from net_queries import kicad_only_pairs, near_miss_diff_pairs, near_miss_text  # noqa: E402
 from run_utils import tool  # noqa: E402
 from test_diff_pair_detection import board_of, board_text  # noqa: E402
 
@@ -97,8 +98,26 @@ def said_once():
         check('...not where it finishes a routed board', not said(tool('autoroute.py'), board, out, '--dry-run', '--finish'))
 
 
+def by_kicad_alone():
+    print("5. what KiCad's own router pairs besides")
+    pins = [('IO_L1P_0', '/io/GP2'), ('IO_L1N_0', '/io/GN2'), ('IO_L2P_0', '/io/GP10'), ('IO_L2N_0', '/io/GN10'), ('IO1', '/io/GP3'),        # (its other line is not there)
+            ('D+', '/USB_DP_2'), ('D-', '/USB_DN_2'), ('TX+', 'TX_P'), ('TX-', 'TX_N'), ('A', 'EN'), ('B', 'EP')]
+    got = kicad_only_pairs(board_of(pins))
+    check('those with a number behind the sign, not one that its pins tell, nor one that route_diff.py makes', got == [('/io/GP2', '/io/GN2'), ('/io/GP10', '/io/GN10')], got)
+    with tempfile.TemporaryDirectory() as d:
+        board = os.path.join(d, 'b.kicad_pcb')
+        with open(board, 'w', encoding='utf-8') as f:
+            f.write(board_text(pins))
+        out = {name: subprocess.run([sys.executable, '-X', 'utf8', tool(name), board, *more], capture_output=True, text=True, encoding='utf-8', cwd=ROOT).stdout
+               for name, more in (('list_nets.py', ['--diff-pairs']), ('autoroute.py', [os.path.join(d, 'o.kicad_pcb'), '--dry-run']))}
+        want = "\nKiCad's own router pairs these by their names, route_diff.py does not (2):\n  /io/GP2 / GN2, /io/GP10 / GN10\n"
+        check('the lister names them, after the others', want in out['list_nets.py'] and out['list_nets.py'].index(want) > out['list_nets.py'].index('Pairs by their pins'), out['list_nets.py'][-600:])
+        check('...nobody else', 'pairs these by their names' not in out['autoroute.py'] and 'AUTOROUTE_PLAN' in out['autoroute.py'])
+
+
 by_the_pins()
 nothing_else()
 said_once()
+by_kicad_alone()
 print(f'{RUN[0] - len(FAILED)}/{RUN[0]} checks passed')
 sys.exit(1 if FAILED else 0)

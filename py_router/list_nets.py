@@ -28,6 +28,7 @@ import json
 import math
 import os
 import re
+import textwrap
 from collections import Counter, defaultdict
 from fnmatch import fnmatchcase
 from typing import List
@@ -1865,12 +1866,18 @@ def main():
                       "first,\n  recorded by the skill find-high-speed-nets)")
         else:
             print("  None detected")
-        from net_queries import near_miss_diff_pairs, near_miss_text
+        from net_queries import kicad_only_pairs, near_miss_diff_pairs, near_miss_text
         missed = near_miss_diff_pairs(pcb_data)
         if missed:
             print(f"\nPairs by their pins, but not by their names ({len(missed)} found):")
             for miss in missed:
                 print(f"  {near_miss_text(miss)}")
+        only = kicad_only_pairs(pcb_data)
+        if only:
+            print(f"\nKiCad's own router pairs these by their names, route_diff.py does not ({len(only)}):")
+            # (no line ends between the two of a pair)
+            print(textwrap.fill(', '.join(f"{p}\0/\0{n.rsplit('/', 1)[-1]}" for p, n in only), 110, break_on_hyphens=False,
+                                initial_indent='  ', subsequent_indent='  ').replace('\0', ' '))
         print()
 
     # Power net detection

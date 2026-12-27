@@ -222,7 +222,8 @@ The single-net helper is `extract_diff_pair_base(net_name)`, returning
 though two pins of one part say that they are pairs: `[{'p', 'n', 'at': (part, pin of p,
 pin of n), 'rename': {old: new}}]`, the renames being the ones that would pair
 ([how it decides](differential-pairs.md#pairs-by-their-pins-but-not-by-their-names)).
-`near_miss_text(miss)` puts one into words.
+`near_miss_text(miss)` puts one into words. `kicad_only_pairs(pcb_data)` gives the
+`[(P net, N net)]` that KiCad's own router pairs by their names and `route_diff.py` does not.
 
 A project can also declare its pairs by a net class. `board_class_pairs(pcb_path,
 net_names)` gives those: `[{'p', 'n', 'class', 'width', 'gap'}]` for each class
