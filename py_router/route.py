@@ -2985,11 +2985,13 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
     changed, 'pieces': drawn from them, 'mm': of them wider than before,
     'nets': [...], 'shortest_mm': the shortest piece a track was cut into,
     'pour_held': tracks drawn narrower than fits, or left, for another net's
-    pour}, or None where it did not run."""
+    pour, 'narrow_places' (not in a dry run): {net: where it is narrower than
+    asked still} (rail_widths.narrow_places)}, or None where it did not run."""
     import copy as _copy
     import math as _math
     from protected_nets import GEOMETRY_REASONS, read_for_pcb_data
-    from rail_widths import widen_rails, without_needless_ends
+    from rail_widths import (narrow_places, said_places, widen_rails,
+                             without_needless_ends)
     _held = (set(getattr(config, 'net_layer_widths', None) or ())
              | set(getattr(config, 'coplanar_net_ids', None) or ()))
     try:
@@ -3071,7 +3073,22 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
         if pairs and not dry_run:
             pairs = _ship_widths(pcb_data, output_file, rd, pairs, name_of,
                                  'rail_widths', 'rail widths')
+        if not dry_run:
+            # (`board` holds the pieces: widen_rails left them there)
+            _left = {nm: narrow_places(
+                board, [s for s in board.segments if s.net_id == n
+                        and not getattr(s, 'graphic', False)],
+                n, rails[nm], skip) for nm, n in sorted(asked.items())}
+            rec['narrow_places'] = {nm: q for nm, q in _left.items() if q}
+
+        def _say_places():
+            if rec.get('narrow_places'):
+                print("  Rail widths: narrow still for longer than a pad's "
+                      "neck, the worst first: " + said_places(
+                          [(nm, rails[nm], q) for nm, qs in
+                           rec['narrow_places'].items() for q in qs]))
         if not pairs:
+            _say_places()
             return rec
         rec.update(
             under_mm=round(under - sum(less[id(h)] for h, _ps in pairs), 2),
@@ -3090,6 +3107,7 @@ def _rail_widths_pass(pcb_data, output_file, return_results, results_data,
                   f"under the width asked for"
                   + (f"; {rec['pour_held']} held narrower for another net's pour"
                      if rec['pour_held'] else ''))
+            _say_places()
         return rec
     except Exception as _e:                                     # noqa: BLE001
         print(f"  (rail widths skipped: {type(_e).__name__}: {_e})")
@@ -10942,9 +10960,10 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
             _board1033 = None
             _segs1033 = None
             if return_results:
-                _board1033 = pcb_data
-                _as1033, _ = _gui_write_model(results_data)
+                _board1033 = copy.copy(pcb_data)
+                _as1033, _av1033 = _gui_write_model(results_data)
                 _segs1033 = [s for _l in _as1033.values() for s in _l]
+                _board1033.vias = [v for _l in _av1033.values() for v in _l]
             elif output_file and os.path.isfile(output_file):
                 from kicad_parser import parse_kicad_pcb as _pk1033
                 _board1033 = _pk1033(output_file)
@@ -10971,6 +10990,18 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                     lambda _ni: (_board1033.nets[_ni].name
                                  if _ni in _board1033.nets else f"Net {_ni}"),
                     branch_ids=_branch1033)
+                # ...and where each is narrow: how long, how narrow, at
+                # which pad (#1872)
+                from rail_widths import narrow_places, said_places
+                _places1033 = []
+                for _nm, _r in _pw1033.items():
+                    _r['narrow_places'] = narrow_places(
+                        _board1033, [_s for _s in _segs1033
+                                     if _s.net_id == _ids1033[_nm]
+                                     and not getattr(_s, 'graphic', False)],
+                        _ids1033[_nm], _r['requested_mm'], _branch1033)
+                    _places1033 += [(_nm, _r['requested_mm'], _q)
+                                    for _q in _r['narrow_places']]
                 # #1033: WHICH power nets this run routed. The block above
                 # measures every --power-nets net on the board (disclosure);
                 # the design_rules rows and --strict-sizes below judge only
@@ -11052,6 +11083,9 @@ def batch_route(input_file: str, output_file: str, net_names: List[str],
                               f" (min {_r['min_mm']:g})"
                               for _nm, _r in _short1033)
                           + f" -- JSON_SUMMARY power_widths{RESET}")
+                if _places1033:
+                    print("Power widths: narrow for longer than a pad's neck, "
+                          "the worst first: " + said_places(_places1033))
                 _br1033 = [(_nm, _r['branch_mm']) for _nm, _r in _pw1033.items()
                            if _r.get('branch_mm')]
                 if _br1033:

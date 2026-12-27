@@ -118,6 +118,24 @@ the pin entry narrows. When no such route exists the edge fails at the power wid
 than shipping a thin trunk, and the log says so: `Neck-down refused (--escalation off)`
 with the edge's span, and a hint naming the allowance instead of advising a smaller track.
 
+## The Narrow Places That Remain
+
+A route step, the finishing step below and `autoroute.py` say in their last lines where a
+supply is narrower than asked for longer than a pad's neck (2.5 mm): the net, how long, how
+narrow, and the pads the place ends on, the worst first.
+
+```
+Power widths: narrow for longer than a pad's neck, the worst first: +12V 36.2 mm down to 0.25 of 3 mm at J12.5, J13.5, J7.5 (F); +12V 14.3 mm down to 0.25 of 3 mm at J6.5 (F)
+```
+
+A place that ends on no pad is given by its middle, `round (108.65, 118.4)`; `(F/B)` is one that
+goes on through a via. The summary (`--json-out`) has them all, under
+`power_widths.<net>.narrow_places` of a route step, `rail_widths.narrow_places.<net>` of the
+finishing step and `thin_supplies.<net>.places` of `autoroute.py`: `mm`, `narrowest_mm`, `layers`,
+`pads`, `at`, and `more_squares`, what the place adds to the net's resistance, in squares of copper
+(one square of 35 um copper is half a milliohm). Not counted are a neck at a pad, a branch to pads
+that carry no current, and a net with a pour, which carries its current.
+
 ## The Finishing Step: Power Tracks as Wide as They Fit
 
 The search asks for a power net's width and necks where it does not fit. Other copper of the

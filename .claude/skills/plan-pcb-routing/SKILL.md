@@ -3341,7 +3341,9 @@ rail's width capped at the pad's short side wherever that fits, and at
 `--track-width` only where it does not (#1318): a 0.3 mm rail into a 0.3 mm
 LQFP pin keeps 0.3 where the neighbours allow. What still ships narrow is in
 the JSON summary's `power_widths` (and one `power copper shipped under width`
-row per net in `design_rules`).
+row per net in `design_rules`), and the step's last lines name each place longer
+than a pad's neck, the worst first: `+12V 36.2 mm down to 0.25 of 3 mm at J7.5`
+(`power_widths.<net>.narrow_places`).
 
 ### Target Swap Optimization (Memory Routing)
 
@@ -3952,8 +3954,8 @@ board.kicad_pcb`: every track the chain laid runs at 0, 45 or 90 degrees, and ea
 lists is a defect to report. The finishing command writes
 what it did to `<out>.autoroute/plan.json` and prints it as `AUTOROUTE_*` lines;
 its `AUTOROUTE_SUMMARY` names the supplies left in tracks thinner than asked of
-them (`thin_supplies`): one tight spot, or a pour that wants a second layer; say
-so in the summary. Under `memory_timing` it says for each byte lane and the addresses of a
+them (`thin_supplies`) and where (`places`: how long, how narrow, at which pad): one
+tight spot, or a pour that wants a second layer; say so in the summary. Under `memory_timing` it says for each byte lane and the addresses of a
 DDR how far from its strobe or clock the farthest net arrives, and which speeds of a DDR3
 AMD's published limits allow with that: report it. Under `lengths_left` it names each net
 still out of its limits, in ps and mm (below 0: too short); the log of its step `lengths`

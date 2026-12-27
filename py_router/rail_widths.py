@@ -615,11 +615,73 @@ def without_needless_ends(board, pairs):
     return [(h, [p for p in ps if id(p) not in gone]) for h, ps in pairs]
 
 
+def narrow_places(pcb, tracks, net_id, want, branch=()):
+    """[{'mm', 'narrowest_mm', 'layers', 'pads', 'at', 'more_squares'}], the worst first: WHERE THE NET IS NARROWER THAN `want`
+    mm: its `tracks` under it that hang together, by their ends or by a via, for more than one neck's length
+    (pad_neck_zone_mm). As in thin_supplies the neck at a pad and a `branch` to pads that carry no current are not counted,
+    nor a net with a pour, which carries its current.
+    'pads': those of the net the place ends on ('U1.3'), 'at': the middle of its longest narrow track, [x, y],
+    'more_squares': what it adds to the net's resistance over a track of the width asked for, in squares of copper"""
+    from check_drc import pad_copper_layers, point_to_pad_distance
+    from connectivity import COINCIDENCE_TOL
+    from geometry_utils import via_copper_layers
+    from kicad_parser import pour_zones
+    if any(z.net_id == net_id and not z.in_footprint for z in pour_zones(pcb.zones)):
+        return []
+    zone, pads, layers = pad_neck_zone_mm(), pcb.pads_by_net.get(net_id) or (), list(pcb.board_info.copper_layers or ())
+    thin = [s for s in tracks if s.width < want - 1e-3 and id(s) not in branch and _length(s) > 1e-9]
+    ends = {id(s): [(s.layer, _node(s.start_x, s.start_y)), (s.layer, _node(s.end_x, s.end_y))] for s in thin}
+    root = {n: n for two in ends.values() for n in two}
+
+    def find(n):
+        while root[n] != n:
+            root[n] = root[root[n]]
+            n = root[n]
+        return n
+
+    def join(ns):
+        for n in ns[1:]:
+            root[find(n)] = find(ns[0])
+    for two in ends.values():
+        join(two)
+    for v in pcb.vias:
+        if v.net_id == net_id:
+            join([n for L in via_copper_layers(v, layers) for n in ((L, _node(v.x, v.y)),) if n in root])
+    places = collections.defaultdict(list)
+    for s in thin:
+        places[find(ends[id(s)][0])].append((s, _length(s) - pad_neck_mm(s, pads, want, zone)))
+    out = []
+    for got in places.values():
+        mm = sum(m for _s, m in got)
+        if mm <= zone:
+            continue
+        far, _m = max(got, key=lambda sm: sm[1])
+        tips = {(s.layer, q) for s, _m in got for q in ((s.start_x, s.start_y), (s.end_x, s.end_y))}
+        on = {f'{p.component_ref}.{p.pad_number}' for p in pads for L, q in tips
+              if (getattr(p, 'polygons', None) or math.dist(q, (p.global_x, p.global_y)) <= math.hypot(p.size_x, p.size_y) / 2 + COINCIDENCE_TOL)
+              and L in pad_copper_layers(p, layers) and point_to_pad_distance(*q, p) <= COINCIDENCE_TOL}
+        out.append(dict(mm=round(mm, 1), narrowest_mm=round(min(s.width for s, m in got if m > 1e-6), 4),
+                        layers=[L for L in layers if any(s.layer == L for s, _m in got)], pads=sorted(on),
+                        at=[round((far.start_x + far.end_x) / 2, 2), round((far.start_y + far.end_y) / 2, 2)],
+                        more_squares=round(sum(m / s.width - m / want for s, m in got), 1)))
+    return sorted(out, key=lambda r: (-r['more_squares'], r['at']))
+
+
+def said_places(rows, most=5):
+    """one line on the narrow places `rows` [(net, the width asked for, narrow_places' row)], the worst first, or ''"""
+    rows = sorted(rows, key=lambda r: (-r[2]['more_squares'], r[0]))
+    return '; '.join(f"{net} {r['mm']:g} mm down to {r['narrowest_mm']:g} of {want:g} mm "
+                     + (f"at {', '.join(r['pads'][:3])}{', ..' if len(r['pads']) > 3 else ''}" if r['pads'] else f"round ({r['at'][0]:g}, {r['at'][1]:g})")
+                     + f" ({'/'.join(L.replace('.Cu', '') for L in r['layers'])})"
+                     for net, want, r in rows[:most]) + (f'; {len(rows) - most} more' if len(rows) > most else '')
+
+
 def thin_supplies(pcb, asked, input_file=None):
-    """{net: {'asked_mm', 'under_mm', 'length_mm', 'narrowest_mm'}}, the most millimetres first: the supplies of PCB
+    """{net: {'asked_mm', 'under_mm', 'length_mm', 'narrowest_mm', 'places'}}, the most millimetres first: the supplies of PCB
     (list_nets.net_roles) that lie in tracks alone, no pour of theirs on it, and narrower than ASKED(name) mm, for more
     than one neck's length in all (pad_neck_zone_mm). Not counted is what is narrow on purpose: a neck at a pad
-    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids)."""
+    (pad_neck_mm) and a branch to pads that carry no current (routing_common.power_branch_ids). 'places': narrow_places'
+    rows of the net"""
     from kicad_parser import pour_zones
     from list_nets import net_roles
     from routing_common import power_branch_ids
@@ -640,5 +702,5 @@ def thin_supplies(pcb, asked, input_file=None):
         under = sum(mm for _s, mm in thin)
         if under > zone:
             out[name] = dict(asked_mm=want, under_mm=round(under, 1), length_mm=round(sum(map(_length, segs)), 1),
-                             narrowest_mm=min(s.width for s, mm in thin if mm > 1e-6))
+                             narrowest_mm=min(s.width for s, mm in thin if mm > 1e-6), places=narrow_places(pcb, segs, i, want, branch))
     return dict(sorted(out.items(), key=lambda r: (-r[1]['under_mm'], r[0])))

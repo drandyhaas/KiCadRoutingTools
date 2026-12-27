@@ -172,7 +172,7 @@ each, which the plugin's Autorouter tab reads (and a script may):
                              route pass, the grid the board routes on
   AUTOROUTE_SUMMARY: {...}   the shipped board and its grade, last; its
                              supplies with no pour in tracks narrower than
-                             asked of them (`thin_supplies`), the nets out of
+                             asked of them, and where (`thin_supplies`), the nets out of
                              their group's length limits (`lengths_left`), how
                              far from its strobe or clock the farthest net of
                              each DDR group arrives (`memory_timing`), the fast
@@ -4297,6 +4297,10 @@ def main():
         print("AUTOROUTE: supplies with no pour in tracks narrower than asked of them: " + ', '.join(
             f"{n} {r['under_mm']:g} of {r['length_mm']:g} mm under {r['asked_mm']:g} mm"
             for n, r in summary['thin_supplies'].items()), flush=True)
+        places = [(n, r['asked_mm'], p) for n, r in summary['thin_supplies'].items() for p in r['places']]
+        if places:
+            from rail_widths import said_places
+            print("AUTOROUTE: ...for longer than a pad's neck, the worst first: " + said_places(places), flush=True)
     if a.get('lengths') or a.get('equal_pairs'):
         # (None: the step did not end, or its board graded worse and is not the one that ships)
         summary['lengths_left'], summary['memory_timing'] = ch.lengths, ch.timing
