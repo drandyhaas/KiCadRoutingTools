@@ -12,7 +12,7 @@ import difflib
 import functools
 import fnmatch
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple, Dict, Set, Union
 
@@ -2119,16 +2119,30 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
     _buckets: Dict[Tuple[int, int, str], List[Tuple[float, float, int]]] = {}
     _node_xy: List[Tuple[float, float, str]] = []
 
-    def key(x: float, y: float, layer: str) -> int:
+    def key(x: float, y: float, layer: str, own: bool = False) -> int:
+        """The node of a point: one within `tolerance`. OWN: an end of a piece
+        of a curve (`curved`, below) keeps a node of its own, joined to those
+        within `tolerance` at its distance from them: on one node its two
+        ends would lose the piece, and a point between two nodes would leave
+        them parted."""
         bx, by = int(math.floor(x / q)), int(math.floor(y / q))
+        near = []
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for (ex, ey, nid) in _buckets.get((bx + dx, by + dy, layer), ()):
-                    if math.hypot(ex - x, ey - y) <= tolerance:
-                        return nid
+                    off = math.hypot(ex - x, ey - y)
+                    if off <= tolerance:
+                        if not own:
+                            return nid
+                        near.append((off, nid))
+        near.sort()
+        if near and near[0][0] <= 1e-6:
+            return near[0][1]
         nid = len(_node_xy)
         _node_xy.append((x, y, layer))
         _buckets.setdefault((bx, by, layer), []).append((x, y, nid))
+        for off, other in near:
+            add_edge(nid, other, off)
         return nid
 
     adjacency: Dict[int, List[Tuple[int, float]]] = {}
@@ -2219,7 +2233,19 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
             [(s.start_x, s.start_y), (s.end_x, s.end_y)])
     crossings = _segment_crossings(segments)
 
-    for s in segments:
+    # The pieces of a CURVE: an arc is read as sixteen chords or more, and those
+    # of a small one are no longer than `tolerance`, as are the tracks another
+    # program draws a curve with -- one beside the other. A short piece that
+    # stands alone is no curve: the link from a track's end to its pad's centre,
+    # which the clean-up folds away, is one place with them, as ever.
+    short = [s for s in segments if 1e-9 <= segment_length(s) <= tolerance]
+    ends = Counter((x, y, s.layer) for s in short
+                   for x, y in {(s.start_x, s.start_y), (s.end_x, s.end_y)})
+    curved = {id(s) for s in short if ends[s.start_x, s.start_y, s.layer] > 1
+              or ends[s.end_x, s.end_y, s.layer] > 1}
+
+    # (they come last: their ends find those of the others)
+    for s in sorted(segments, key=lambda s: id(s) in curved):
         length = segment_length(s)
         if length < 1e-9:
             continue
@@ -2274,8 +2300,8 @@ def _net_track_graph(pcb_data: PCBData, net_id: int, pads,
         for t1, t2 in zip(cuts, cuts[1:]):
             if t2 - t1 < 1e-9:
                 continue
-            n1 = key(s.start_x + ux * t1, s.start_y + uy * t1, s.layer)
-            n2 = key(s.start_x + ux * t2, s.start_y + uy * t2, s.layer)
+            n1 = key(s.start_x + ux * t1, s.start_y + uy * t1, s.layer, id(s) in curved)
+            n2 = key(s.start_x + ux * t2, s.start_y + uy * t2, s.layer, id(s) in curved)
             add_edge(n1, n2, t2 - t1, ('track', s, t1, t2))
             for n in (n1, n2):
                 half_w[n] = max(half_w.get(n, 0.0), (s.width or 0.0) / 2)
