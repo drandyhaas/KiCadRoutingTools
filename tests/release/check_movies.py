@@ -2,7 +2,7 @@
 """RELEASE GATE: the movies show what the programs do today.
 
   python3 tests/release/check_movies.py --self-test       # the gate's own logic, a second
-  python3 tests/release/check_movies.py                   # the real run, about four minutes on one laptop
+  python3 tests/release/check_movies.py                   # the real run, about five minutes on one laptop
   python3 tests/release/check_movies.py --only bus 3d     # some of them; --workdir DIR keeps the films there
 
 WHY A GATE. A movie is a second telling of a run, and the programs change under it: a step the chain gains is not in the
@@ -19,7 +19,8 @@ THE FOUR MOVIES, one line each at the end:
   placement  py_placer/place_movie.py: kicad_files/esp_prog prepared as the skill prepares a board, two seeds placed,
              judged and the best routed in full
   3d         movie3d/make_movie.py: the same flow, off the same seeds and routes, drawn on the 3D board
-  bus        awx/whole_movie.py: a bus step on a generated board, two buses negotiated
+  bus        awx/whole_movie.py: two bus steps on generated boards, two buses negotiated, and three, of an array and two
+             chips on the same lines: one of them goes on from chip to chip
 
 WHAT IS HELD (read here from the boards' text by a reader of its own, never the films'):
 
@@ -447,6 +448,27 @@ def two_buses():
     return space['board']((9, 5))
 
 
+def shared_lines():
+    """a ball array with two smaller ones side by side, 9 nets on all three, a line each, and 4 more to either: three buses, one from chip to chip"""
+    names = [f'A{i}' for i in range(9)] + [f'D{k}{i}' for k in (1, 2) for i in range(4)] + ['GND', 'VCC']
+
+    def part(ref, x, y, n, its):
+        """a grid of n x n balls, its nets {(column, row): name}, two supplies in its core"""
+        its = {**{(c, r): names[-1 - (c + r) % 2] for c in (n // 2 - 1, n // 2) for r in (n // 2 - 1, n // 2)}, **its}
+        net = lambda q: f'(net {names.index(its[q]) + 1} "{its[q]}")' if q in its else ''                                 # noqa: E731
+        return (f'  (footprint "t:{ref}" (layer "F.Cu") (uuid "{ref}-0") (at {x} {y}) (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS") (uuid "{ref}-1"))'
+                + ''.join(f'\n  (pad "{chr(65 + r)}{c + 1}" smd circle (at {(c - (n - 1) / 2) * 0.8:.3f} {(r - (n - 1) / 2) * 0.8:.3f}) (size 0.4 0.4) (layers "F.Cu") {net((c, r))})'
+                          for r in range(n) for c in range(n)) + ')')
+    two_rows = lambda c0, r0, to: {(c0 + i % 5, r0 + to * (i // 5)): f'A{i}' for i in range(9)}                          # noqa: E731
+    side = lambda k, c0, r0, to: {(c0 + to * (i % 2), r0 + i // 2): f'D{k}{i}' for i in range(4)}                        # noqa: E731
+    return '\n'.join(['(kicad_pcb (version 20240108) (generator "t")', '  (general (thickness 1.6))',
+                      '  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))',
+                      '  (net 0 "")', *(f'  (net {i + 1} "{nm}")' for i, nm in enumerate(names)),
+                      part('U1', 25, 14, 10, {**two_rows(3, 9, -1), **side(1, 0, 8, 1), **side(2, 9, 8, -1)}),
+                      part('U2', 18, 32, 8, {**two_rows(2, 0, 1), **side(1, 0, 3, 1)}), part('U3', 32, 32, 8, {**two_rows(2, 0, 1), **side(2, 7, 3, -1)}),
+                      '  (gr_rect (start 0 0) (end 50 46) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "e-0"))', ')'])
+
+
 def routing(work, say):
     import autoroute
     import route_movie
@@ -728,17 +750,26 @@ def bus(work, say):
     lacks = lacking('ffmpeg', 'ffprobe', 'ortools', of='the whole bus film')
     if lacks:
         return [], lacks, ''
-    d = os.path.join(work, 'bus')
+    faults, did = [], []
+    for name, text, buses in (('bus', two_buses(), ('J1', 'J2')), ('lines', shared_lines(), ('U2', 'U2-U3', 'U3'))):
+        got, what = bus_film(os.path.join(work, name), text, buses, say)
+        faults += [f'{name}: {f}' for f in got]
+        did.append(what)
+    return faults, [], '; '.join(did)
+
+
+def bus_film(d, text, buses, say):
+    """(the faults, what was made) of the film of a bus step on the board `text`, run and filmed in the folder `d`: `buses`, by the names its log gives them"""
     os.makedirs(d, exist_ok=True)
     board, out, movie = (os.path.join(d, n) for n in ('in.kicad_pcb', 'out.kicad_pcb', 'bus.mp4'))
     with open(board, 'w', encoding='utf-8') as f:
-        f.write(two_buses())
+        f.write(text)
     run(['awx/route_bus.py', board, out, '--clearance', '0.1', '--track-width', '0.1', '--fanout-track-width', '0.1', '--via-size', '0.45', '--via-drill', '0.2',
          '--keep-work'], os.path.join(d, 'bus.log'))
     before = files(os.path.join(d, 'out.bus'))
     runs = sorted(glob.glob(os.path.join(d, 'out.bus', '*.bus', 'neg', '*', 'bus.bus', 'run')))
-    if len(runs) != 2:
-        raise SystemExit(f'BROKEN GATE: the bus step kept the runs of {len(runs)} negotiated bus(es), not of two')
+    if sorted(r.split(os.sep)[-3] for r in runs) != sorted(buses):
+        raise SystemExit(f'BROKEN GATE: the bus step kept the runs of {len(runs)} negotiated bus(es), not of {", ".join(buses)}')
     # (the film is refused where one of its re-runs does not write what the step wrote, byte for byte)
     run(['awx/whole_movie.py', runs[0], movie, '--fps', '4', '--workers', '4'], os.path.join(d, 'film.log'))
     faults = touched(os.path.join(d, 'out.bus'), before)
@@ -757,9 +788,16 @@ def bus(work, say):
         scenes = wm.build_scenes(film)
     faults += unshown(ev, [s.key for s in scenes])
     words = ' '.join([t for s in scenes for _at, t, *_x in [*s.says, *getattr(s, 'captions', ())] if isinstance(t, str)])
-    lay = {e['bus'].split(':', 1)[1]: e for e in ev if e['stage'] == 'lay' and e['kind'] == 'end'}[S.dest]
+    lays = {e['bus']: e for e in ev if e['stage'] == 'lay' and e['kind'] == 'end'}
+    lay = lays[':'.join(S.buses[S.name])]
     want((film.vias_ours, round(film.mm_ours)) == (lay['vias'], lay['copper_mm']), f"the bus followed was laid with {lay['vias']} vias and {lay['copper_mm']} mm, "
          f'the film counts {film.vias_ours} and {film.mm_ours:.0f}')
+    want(all(re.search(rf'(?<![\w-]){b}(?![\w-])', words) for b in buses), f'the film does not name each of its buses as the step\'s log does: {", ".join(buses)}')
+    odd = [b for b in buses if len(S.N.copper[b][1]) != lays[':'.join(S.buses[b])]['vias']]
+    want(not odd, f"the copper shown for {', '.join(odd)} on the merged board has not the vias it was laid with")
+    one = {(*q[:2], 'v') if len(q) == 4 else q[:6]: q for b in buses for its in S.N.copper[b] for q in its}
+    all_ = wm.copper(wm._parse(os.path.join(S.G.work[:-len('.bus')] + '.kicad_pcb')), set().union(*S.N.nets.values()))
+    want(len(one) == sum(map(len, all_)), f"the buses' copper on the merged board is {sum(map(len, all_))} pieces, the film shows {len(one)}")
     log = open(glob.glob(os.path.join(d, 'out.bus', '*.bus', 'group.log'))[0], encoding='utf-8').read()
     drawn = re.search(r'drawn: (\d+) tracks, (\d+) vias', log)
     field = f'{int(drawn.group(1)):,} tracks and {int(drawn.group(2)):,} vias'
@@ -778,7 +816,7 @@ def bus(work, say):
     secs, n = sum(s.span for s in scenes), frames_in(movie)
     want(n is None or abs(n - secs * 4) <= 2, f'a film of {secs:.0f} s at 4 frames a second has {n} frames')
     say(f'  {len(scenes)} scenes, {movie}')
-    return faults, [], f'{len(scenes)} scenes of a group of 2 buses, {n} frames'
+    return faults, f'{len(scenes)} scenes of a group of {len(buses)} buses, {n} frames'
 
 
 RUN = {'routing': routing, 'placement': placement, '3d': movie3d, 'bus': bus}
@@ -928,7 +966,7 @@ def self_test():
     only('the scene lat_search, which the film no longer has', unshown(ran, ['route']))
     only('a stage "polish" the film knows nothing of', unshown([*ran, dict(stage='polish', kind='end')], ['lat_search', 'route']))
     # the boards the runs are made on, three of them made by tests
-    for make, parts, pours in ((a_supply, 38, 2), (off_the_grid, 2, 0), (two_buses, 3, 0)):
+    for make, parts, pours in ((a_supply, 38, 2), (off_the_grid, 2, 0), (two_buses, 3, 0), (shared_lines, 3, 0)):
         b = Board(text=make())
         expect((len(b.parts), sum(b.pours.values())) == (parts, pours), f'the board {make.__name__} makes', (len(b.parts), dict(b.pours)))
     for name in ('watchy', 'esp_prog'):

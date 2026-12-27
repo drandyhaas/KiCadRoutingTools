@@ -2146,7 +2146,8 @@ A film of one whole-route run (a research tool of the experimental bus
 step), each stage explained on the board as the run took it. RUNDIR is
 `whole_route.py`'s OUTDIR, or a bus step's own run (`route_bus.py`'s
 `BUS.bus/run`, under the group's directory: `SRC-DEST.bus/solo/DEST/`, or
-`SRC-DEST.bus/neg/DEST/` for a bus of a negotiated group). The step must have
+`SRC-DEST.bus/neg/DEST/` for a bus of a negotiated group -- `neg/CHIP-DEST/`
+for one that goes on from chip to chip). The step must have
 been run with `--keep-work`: without it a step that routed every bus keeps its
 board and its logs only, and the film says so. The Bus tab's runs have no such
 option; run the same command from a terminal to film one. Of a group of
@@ -2217,6 +2218,17 @@ python3 awx/whole_movie.py RUNDIR OUT.mp4 --short                # a short of th
   leaves and breaks anew), the other buses laying their copper while the
   filmed bus's loop runs and, at the end, every bus's copper on the merged
   board together (the followed bus wider) with each one's numbers as laid.
+- **Buses that share lines** (a line from the source to one chip, and on from
+  there to the next, is a lane of two buses). Each bus has the name the step's
+  log gives it, `U2` or `U2-U3`, in every caption, table and label. Of a line
+  the followed bus shares, its own lane is drawn in its layers' colours, from
+  ball to ball; the other bus's lane is copper in the way, faint like any other
+  net's, and the scene of the ends says how many of its nets that is. What both
+  stand on, at the ball they meet at, is drawn with each. A bus's vias and
+  millimetres are its own lanes'.
+- **A lane planned again.** Where the lay left a lane open and the step planned
+  it again by itself, round the copper of the rest, the scene of the lay brings
+  it in last and says so.
 - Needs `ffmpeg` (libx264) for the mp4; `--stills` alone writes PNGs.
 
 **With sound** (`--sound`, made by `awx/whole_movie_sound.py`):

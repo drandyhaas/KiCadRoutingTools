@@ -56,6 +56,18 @@ def strange(nets, names):
         mark += '~'
 
 
+def apart(pcb, two, by):
+    """on the board `pcb` THE OTHER BUS'S LANES of the nets `two` buses lay (group_ends.whose, of the bus whose board it is) made nets of their own, that have no pad and no lane
+    (strange): what of the field is theirs alone, and whatever is put on the board after this by the net's number in `by` {the whole route's name of a net: its id}"""
+    from kicad_parser import Net
+    stands_for = {}
+    for i, (n, name) in enumerate(sorted(strange(two.nets & by.keys(), by).items()) if two.nets else (), max(pcb.nets) + 1):
+        pcb.nets[i], stands_for[by[n]], by[n] = Net(net_id=i, name=name), i, i
+    for o in (*pcb.segments, *pcb.vias) if two.theirs else ():
+        if o.uuid in two.theirs:
+            o.net_id = stands_for[o.net_id]
+
+
 def _write(jd, bus, doc):
     d = os.path.join(jd, 'lanes')
     os.makedirs(d, exist_ok=True)
@@ -435,7 +447,7 @@ def foreign(pcb, every=False):
     # model again, and a bus ending between the two made it another model)
     fin = awx_settings.get('JOINT_FINISHED')
     fin = None if fin is None else {b_ for b_ in fin.split(',') if b_}
-    from kicad_parser import Net, Segment, Via
+    from kicad_parser import Segment, Via
     from coherent_nets import namer
     import pairs as _pairs
     import rules as _rules
@@ -446,13 +458,7 @@ def foreign(pcb, every=False):
         if n.name:
             by.setdefault(sn(n.name), i)
     base = {b_: legs[0] for b_, legs in _pairs.pair_names(sorted(by), admit_all=True).items()}
-    # (the nets another bus lays too: its lanes of them, and their ends on the field, are here a net's of their own that has no pad and no lane)
-    two, stands_for = _shared(), {}
-    for i, (n, name) in enumerate(sorted(strange(two.nets & by.keys(), by).items()) if two.nets else (), max(pcb.nets) + 1):
-        pcb.nets[i], stands_for[by[n]], by[n] = Net(net_id=i, name=name), i, i
-    for o in (*pcb.segments, *pcb.vias) if two.theirs else ():
-        if o.uuid in two.theirs:
-            o.net_id = stands_for[o.net_id]
+    apart(pcb, _shared(), by)
     w_pair = _pairs.pitch(R.track) + R.track
     ordr = order()
     n_ = 0

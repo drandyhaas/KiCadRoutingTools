@@ -26,7 +26,13 @@ This pins:
    a negotiated group from its own last round; loop_rounds knows a plan that passed by its audit and one that, a little
    short there, passed by its lay; standing_lay follows a group laid again to the lay the step handed on;
 9. load_last tells what the step laid after its buses were merged -- a net its own router joined, a pad tied, a pair's
-   start, a pair's width -- on the board it hands on, turned into the bench's frame; and says so where a board is missing.
+   start, a pair's width -- on the board it hands on, turned into the bench's frame; and says so where a board is missing;
+10. OF BUSES THAT SHARE LINES, one from the source to a chip and one on from there to the next, each is known by its
+   step's name (group_buses, say_bus), also where two end at one part: its phases, its summary, its run in the lay handed
+   on; the copper of a net both lay is told apart, each lane's to its bus and what both stand on to both, on the merged
+   board and on the field; and a record from before the step named them reads as it did;
+11. standing_lays: the round's lay, or -- where a lane it left open was planned again by itself and that lay is what the
+   run handed on -- the two it is made of.
 """
 import json
 import os
@@ -284,6 +290,78 @@ with tempfile.TemporaryDirectory() as td:
                                                         (1, 'pair no bus routes'), (1, 'pair drawn as wide as its net class asks')],
           f'what was laid last, each by whose it is: {L.rows}')
     check(L.tracks == 7 and len(L.new_segs) == 6 and (-1.0, 0.0, -1.0, 9.0) in {q[:4] for q in L.segs}, 'the board handed on, in the bench\'s frame')
+
+# ---- 10. buses that share lines
+says = {'GROUP_BUSES': json.dumps([['U1', 'U2'], ['U1', 'U3'], ['U2', 'U3']]), 'JOINT_PEERS': 'U2,U3,U2-U3', 'JOINT_ORDER': 'U2,U2-U3,U3'}
+step = {'src': 'U2', 'dest': 'U3', 'settings': says}
+its = wm.group_buses(step)
+check(its == {'U2': ('U1', 'U2'), 'U3': ('U1', 'U3'), 'U2-U3': ('U2', 'U3')} and [wm.goes_on(its, b) for b in its] == [False, False, True],
+      f'each bus of a group by its step\'s name, one from chip to chip by both its parts: {its}')
+many = '+'.join(f'C{k}' for k in range(100, 140))
+old = {'src': 'U1', 'dest': 'U3', 'settings': {'JOINT_PEERS': f'U3,{many}'}}
+check(wm.group_buses(old) == {'U3': ('U1', 'U3'), many: ('U1', many)} and wm.group_buses({'src': 'U1', 'dest': 'U3', 'settings': {}}) == {'U3': ('U1', 'U3')},
+      'a record from before the step named them: each off its source, by its destination as its folder has it')
+check(wm.say_bus(its, 'U2-U3') == 'U 2 to U 3' and wm.written(f'{wm.say_bus(its, "U2-U3")}, then {wm.say_bus(its, "U3")}') == 'U2-U3, then U3',
+      '...said by both its parts, written as the step\'s log has it')
+with tempfile.TemporaryDirectory() as td:
+    lay, jd = os.path.join(td, 'o.bus', 'U1-U2_U3_U2-U3.bus'), os.path.join(td, 'jd')
+    for d in [os.path.join(lay, 'group'), jd] + [os.path.join(lay, 'neg', b, 'bus.bus') for b in its]:
+        os.makedirs(d)
+
+    def lines_pcb(name, tracks):
+        with open(os.path.join(lay, name), 'w', encoding='utf-8') as f:
+            f.write(HEAD + ' (net 0 "")\n (net 1 "/A")\n (net 2 "/D")\n' + ''.join(
+                f' (segment (start {x0} {y}) (end {x1} {y}) (width 0.1) (layer "F.Cu") (net {n}) (uuid "{u}"))\n' for u, x0, x1, y, n in tracks) + ')\n')
+    # (the line A: its end at the source and its way in at the chip in the middle the first lane's; the stub at the ball both lanes'; the way on the second's)
+    field = [('tooth', 0, 1, 0, 1), ('in', 8, 9, 0, 1), ('ball', 9, 9.4, 0, 1), ('on', 9.4, 10, 0, 1), ('d', 0, 1, 3, 2)]
+    lines_pcb('group/prepared.kicad_pcb', [])
+    lines_pcb('group/shared_field.kicad_pcb', field)
+    laid = {'U2': [('way', 1, 8, 0, 1)], 'U2-U3': [('hop', 10, 19, 0, 1)], 'U3': [('wd', 1, 19, 3, 2)]}
+    for b, more in laid.items():
+        lines_pcb(f'neg/{b}/bus.kicad_pcb', field + more)
+        json.dump({'routed': ['D'] if b == 'U3' else ['A']}, open(os.path.join(lay, 'neg', b, 'bus.bus', '-'.join(its[b]) + '.summary.json'), 'w'))
+    lines_pcb('../U1-U2_U3_U2-U3.kicad_pcb', field + [q for more in laid.values() for q in more])
+    json.dump({'out': lay[:-len('.bus')] + '.kicad_pcb', 'conflicts': 0}, open(lay[:-len('.bus')] + '.summary.json', 'w'))
+    json.dump({'buses': {b: {'plan': {'nets': ['D'] if b == 'U3' else ['A']}} for b in its},
+               'whose': {'A': {'tooth': ['U2'], 'in': ['U2'], 'ball': ['U2', 'U2-U3'], 'on': ['U2-U3']}}}, open(os.path.join(lay, 'group', 'group.json'), 'w'))
+    ev = [dict(stage='step', kind='plan', group=None, bus=None, t=1, buses=[dict(src=s, dest=d, nets=1) for s, d in [*its.values(), ('U9', 'U2')]]),
+          dict(stage='route', kind='start', group='U1', bus=None, t=2, negotiated=True), dict(stage='group', kind='end', group='U9', bus=None, t=9)] + [
+          dict(stage='bus', kind='start', group='U1', bus=':'.join(b), t=3 + k, nets=k, bus_nets=1) for k, b in enumerate(its.values())]
+    open(os.path.join(td, 'o.bus', 'events.jsonl'), 'w').write(''.join(json.dumps(e) + '\n' for e in ev))
+    step['settings'] = dict(says, GROUP_ENDS=os.path.join(lay, 'group'), JOINT_DIR=jd)
+    G = wm.load_group(td, step, None)
+    check(G.src == 'U1' and G.group_end is None and (sorted(G.on), G.more) == (['A'], 1) and [(b['src'], b['dest']) for b in G.plan] == list(its.values()),
+          'the group is its source\'s, not the followed bus\'s, and no other group\'s bus is in it; the nets two of its buses lay')
+    N = wm.load_negotiation(type('S', (), {'G': G, 'name': 'U2-U3'})(), step)
+    check(N.me == 'U2-U3' and {b: (N.ph[b]['start']['nets'], sorted(N.nets[b])) for b in N.buses} == {'U2': (0, ['A']), 'U3': (1, ['D']), 'U2-U3': (2, ['A'])},
+          'each bus\'s events and summary its own, of the two that end at one part too')
+    ends_of = lambda c: sorted((s[0], s[2]) for s in c[0])                                    # noqa: E731
+    check({b: ends_of(N.copper[b]) for b in N.buses} == {'U2': [(0, 1), (1, 8), (8, 9), (9, 9.4)], 'U3': [(0, 1), (1, 19)], 'U2-U3': [(9, 9.4), (9.4, 10), (10, 19)]},
+          f'the merged board: each lane of a line its own bus\'s, what both stand on both\'s: { {b: ends_of(N.copper[b]) for b in N.buses} }')
+    check([ends_of(wm.field_copper(G, N.nets[b], N.theirs[b])) for b in ('U2', 'U2-U3')] == [[(0, 1), (8, 9), (9, 9.4)], [(9, 9.4), (9.4, 10)]]
+          and len(wm.field_copper(G)[0]) == len(field), '...and the field')
+    # (the summary's rows of two buses that end at one part: each its own run)
+    run = lambda l_, b: os.path.join(td, 'o.bus', l_, 'neg', b, 'bus.bus', 'run')              # noqa: E731
+    for l_ in ('U1-U2_U3_U2-U3.bus', 'U1-U2_U3_U2-U3.again.bus'):
+        for b in its:
+            os.makedirs(run(l_, b), exist_ok=True)
+    json.dump({'buses': [{'src': s, 'dest': d, 'summary': os.path.join(os.path.dirname(run('U1-U2_U3_U2-U3.again.bus', b)), 's.json')} for b, (s, d) in its.items()]},
+              open(os.path.join(td, 'o.bus', 'summary.json'), 'w'))
+    check([wm.standing_lay(run('U1-U2_U3_U2-U3.bus', b)) for b in its] == [run('U1-U2_U3_U2-U3.again.bus', b) for b in its], 'laid again: each bus\'s own run of that lay')
+
+# ---- 11. the lay that stands
+with tempfile.TemporaryDirectory() as td:
+    r1 = os.path.join(td, 'r1')
+    os.makedirs(os.path.join(r1, 'mini'))
+    put = lambda name, t: open(os.path.join(td, name), 'w').write(t)                           # noqa: E731
+    put('r1/seq_pass.kicad_pcb', 'most lanes')
+    check(wm.standing_lays(r1) == [], 'a lay that was only tried: no round routed')
+    put('r1/mini/seqmini.kicad_pcb', 'every lane')
+    put('best.kicad_pcb', 'every lane')
+    check(wm.standing_lays(r1) == [(r1, '_pass'), (os.path.join(r1, 'mini'), 'mini')], 'a lane planned again on the copper of the rest: that lay, and the one it stands on')
+    put('r1/seq.kicad_pcb', 'laid again whole')
+    put('best.kicad_pcb', 'laid again whole')
+    check(wm.standing_lays(r1) == [(r1, '')], '...tried and not kept: the round\'s own')
 
 print(f'\n{"FAIL" if fails else "PASS"}: {len(fails)} failure(s)')
 sys.exit(1 if fails else 0)

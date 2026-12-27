@@ -220,7 +220,7 @@ and ask of each new tool, option, step, setting and changed default:
 
 ```bash
 python3 -X utf8 tests/release/check_movies.py --self-test   # its own logic, a second
-python3 -X utf8 tests/release/check_movies.py               # the four movies, about four minutes
+python3 -X utf8 tests/release/check_movies.py               # the four movies, about five minutes
 ```
 
 It makes each movie with today's programs, of runs on small boards of the repository,

@@ -3,7 +3,7 @@
 
 RUNDIR is whole_route.py's OUTDIR, or a bus step's run with --keep-work (route_bus.py's BUS.bus/run: the settings of its run are read from
 the step's run.json, and what the step gave its chain over them from the chain's own chain.json); the round that
-routed (rN/seq.kicad_pcb) is filmed. It draws a run on any number of layers, and COLOUR IS FOR LAYERS ONLY: each
+routed (rN/seq.kicad_pcb, or the lay the run handed on: standing_lays) is filmed. It draws a run on any number of layers, and COLOUR IS FOR LAYERS ONLY: each
 copper layer a colour of its own on the board, in the braid and in the 2-D geometry, the eight apart by lightness as
 well as hue and checked under colour-blind simulation (layer_col), a via a ring split in the two layers it joins; every
 other meaning in greys, outlines and shapes (another net's copper one faint grey, a ball's class by its mark). The
@@ -21,6 +21,9 @@ the cut leaves out (the check, the repair, the polish, the settled layout, the r
 
 Of a group of several buses the film follows ONE, whichever of its buses RUNDIR is the run of: the group's featured bus
 (featured_bus), said on the console. Of a group laid more than once it follows the lay the step handed on (standing_lay).
+Each bus is called as the step's log calls it (group_buses): U2, or U2-U3 where it goes on from chip to chip. Of a line two
+buses lay, each a lane of its own, the followed one's lane is drawn in colour and the other's faint, as the copper in the way
+it was to every stage (joint_lanes.apart).
 
 A bus step's run (route_bus under GROUP_ENDS: the group's directory, beside the bus's own run in SRC-DEST.bus/) opens
 with its GROUP'S ENDS (lattice_scenes), each part in a magnifier of its own: THE LATTICE -- a point on every ball and
@@ -141,6 +144,7 @@ KRT_TOOL = {'scope': [], 'kind': 'instrument'}   # #937: a research tool (awx), 
 import argparse
 import collections
 import contextlib
+import filecmp
 import functools
 import io
 import json
@@ -167,20 +171,37 @@ def bus_step(rundir):
     return dict(json.load(open(rj)), work=work)
 
 
+def group_buses(step):
+    """{name: (source, destination)} of the buses of the group the bus of `step` (bus_step's) was routed in, its source's own first, by the names the step has for them
+    (route_bus.bus_name): a bus off that source by its destination, one from chip to chip by both its parts. Where the record does not say them (negotiated_buses.GROUP_BUSES),
+    each is a bus off the step's own source"""
+    import negotiated_buses
+    import route_bus
+    st = step.get('settings') or {}
+    peers = (st.get('JOINT_PEERS') or step.get('dest') or '').split(',')
+    its = [tuple(b_) for b_ in json.loads(st.get(negotiated_buses.GROUP_BUSES) or '[]')] or [(step.get('src'), b_) for b_ in peers]
+    return {b_[1] if b_[1] in peers and b_[0] == its[0][0] else route_bus.bus_name(b_, its[0][0]): b_ for b_ in its}
+
+
+def goes_on(buses, name):
+    """whether the bus `name` of the group `buses` (group_buses) goes from chip to chip: on from a part where another of them ends, not off the group's source"""
+    return name in buses and buses[name][0] != next(iter(buses.values()))[0]
+
+
 def standing_lay(rundir):
     """RUNDIR, or the same bus's run in the lay of its group the step HANDED ON, where that is another one: a group is
     laid again with what its lay taught it (route_bus._lay_taught), or a rung down the fab ladder, and the step's
     summary names each bus's record as it stands"""
     up = lambda p, n: up(os.path.dirname(p), n - 1) if n else p                            # noqa: E731
     run_ = os.path.abspath(rundir)                              # (.. STEP.bus/LAY.bus/neg|solo/BUS/bus.bus/run)
-    lay = lambda r_: os.path.basename(up(r_, 4)).split('.')[0]                              # noqa: E731
+    lay, bus = lambda r_: os.path.basename(up(r_, 4)).split('.')[0], lambda r_: os.path.basename(up(r_, 2))      # noqa: E731
     try:
         rows = json.load(open(os.path.join(up(run_, 5), 'summary.json'))).get('buses') or ()
     except (OSError, ValueError, AttributeError):
         return rundir
     for r_ in rows:
         its = os.path.join(os.path.dirname(r_.get('summary') or ''), 'run')
-        if r_.get('dest') == os.path.basename(up(run_, 2)) and lay(its) == lay(run_) and its != run_ and os.path.isdir(its):
+        if bus(its) == bus(run_) and lay(its) == lay(run_) and its != run_ and os.path.isdir(its):
             return its
     return rundir
 
@@ -883,7 +904,9 @@ class _SearchTrace:
             return out
 
         def solve_group(caps, *a_, **k_):
-            begin(k_.get('start', 0), k_.get('laid'), {b: lanes_of(cap) for b, cap in caps.items()})
+            # (a line's second lane, from chip to chip, by its bus too: lattice_ends.lane_names)
+            name = FL.lane_names(caps)
+            begin(k_.get('start', 0), k_.get('laid'), {b: [name[b, l_] for l_ in lanes_of(cap)] for b, cap in caps.items()})
             out = group0(caps, *a_, **k_)
             tr.ev.append(['Z', [float(v) for v in out[1]]])
             return out
@@ -998,17 +1021,17 @@ def _trace_lattice_measure(tfile, lg, args):
 
 def _copper_of(path):
     """a board's copper as a comparison reads it: its tracks and its vias, each by its place, layer, size and net
-    name -- whatever the uuids"""
+    name -- whatever the uuids; and {uuid: the piece so}"""
     with contextlib.redirect_stdout(io.StringIO()):
         sys.path.insert(0, PYR)
         from kicad_parser import parse_kicad_pcb
         b = parse_kicad_pcb(path)
     nm = {i: n.name for i, n in b.nets.items()}
     r6 = lambda v: round(float(v), 5)                                   # noqa: E731
-    segs = collections.Counter(tuple(sorted([(r6(s.start_x), r6(s.start_y)), (r6(s.end_x), r6(s.end_y))]))
-                               + (s.layer, r6(s.width), nm.get(s.net_id)) for s in b.segments)
-    vias = collections.Counter((r6(v.x), r6(v.y), r6(v.size), r6(v.drill), nm.get(v.net_id)) for v in b.vias)
-    return segs, vias
+    segs = [(s.uuid, tuple(sorted([(r6(s.start_x), r6(s.start_y)), (r6(s.end_x), r6(s.end_y))]))
+             + (s.layer, r6(s.width), nm.get(s.net_id))) for s in b.segments]
+    vias = [(v.uuid, (r6(v.x), r6(v.y), r6(v.size), r6(v.drill), nm.get(v.net_id))) for v in b.vias]
+    return (*(collections.Counter(q for _u, q in its) for its in (segs, vias)), dict(segs + vias))
 
 
 def _trace_lattice(gdir, out):
@@ -1060,10 +1083,14 @@ def _trace_lattice(gdir, out):
     secs = time.time() - t_start
     # (what the re-run wrote, against what the run wrote)
     same = {}
-    gj_a, gj_b = os.path.join(gdir, 'group.json'), os.path.join(rout, 'group.json')
-    same['group.json'] = os.path.isfile(gj_b) and json.load(open(gj_a)) == json.load(open(gj_b))
     fa, fb = os.path.join(gdir, 'shared_field.kicad_pcb'), os.path.join(rout, 'shared_field.kicad_pcb')
-    ca, cb = _copper_of(fa), (_copper_of(fb) if os.path.isfile(fb) else (None, None))
+    ca, cb = _copper_of(fa), (_copper_of(fb) if os.path.isfile(fb) else (None, None, {}))
+
+    def record(d_, at):
+        """the group's record as the re-run may differ from the run in nothing: the pieces of copper it names by their uuids, new in every run, by their places `at`"""
+        g = json.load(open(os.path.join(d_, 'group.json')))
+        return dict(g, whose={n: sorted(((at.get(u), of) for u, of in its.items()), key=str) for n, its in (g.get('whose') or {}).items()})
+    same['group.json'] = os.path.isfile(os.path.join(rout, 'group.json')) and record(gdir, ca[2]) == record(rout, cb[2])
     same['field tracks'] = ca[0] == cb[0]
     same['field vias'] = ca[1] == cb[1]
     sa, sb = {}, {}
@@ -1133,6 +1160,18 @@ def passed_by_lay(rounds, passed):
                for ln in (rounds.get(passed) or {}).get('lines', ()))
 
 
+def standing_lays(round_dir):
+    """[(folder, tag)] of the lays the copper of the round `round_dir` that stands is made of, each its board seq{tag}.kicad_pcb and its logs so tagged: the round's own -- and, where a
+    lane that lay left open was planned again by itself on its board (whole_route's mini re-route) and that lay is the one the run handed on (best.kicad_pcb), that one after it"""
+    lay = lambda d, *tags: next(([(d, t_)] for t_ in tags if os.path.isfile(os.path.join(d, f'seq{t_}.kicad_pcb'))), [])      # noqa: E731
+    best = os.path.join(os.path.dirname(round_dir), 'best.kicad_pcb')
+    for m in ('mini', 'mini_b') if os.path.isfile(best) else ():
+        its = lay(os.path.join(round_dir, m), 'mini')
+        if its and filecmp.cmp(best, os.path.join(its[0][0], 'seqmini.kicad_pcb'), shallow=False):
+            return lay(round_dir, '', '_pass', '_held') + its
+    return lay(round_dir, '')
+
+
 class Story:
     """everything the film shows, read from the run and the traces"""
 
@@ -1141,7 +1180,8 @@ def load_story(a):
     S = Story()
     rdir = os.path.abspath(a.rundir)
     rs = sorted(int(m.group(1)) for d in os.listdir(rdir) for m in [re.match(r'r(\d+)$', d)] if m)
-    routed = [r for r in rs if os.path.isfile(os.path.join(rdir, f'r{r}', 'seq.kicad_pcb'))]
+    lays = {r: standing_lays(os.path.join(rdir, f'r{r}')) for r in rs}
+    routed = [r for r in rs if lays[r]]
     if not routed:
         raise SystemExit(f'whole_movie: no round of {rdir} routed (rN/seq.kicad_pcb) -- the film is of a run that routed')
     S.rn = routed[-1]
@@ -1150,6 +1190,7 @@ def load_story(a):
     S.rd, S.loop = rd, os.path.join(rd, 'loop')
     S.dest, S.base_path = os.environ.get('DEST'), os.environ.get('BASE')
     step, rec = bus_step(rdir), chain_record(rdir)
+    S.buses = group_buses(step) if step else {}
     if step:
         # (a bus step's run: its own destination, and the board it handed the round -- the bus's ends on it as an
         # earlier step laid them -- unless BASE names the board from before they were laid)
@@ -1164,6 +1205,9 @@ def load_story(a):
     S.tag = os.path.basename(step['work'] if step else os.path.dirname(rdir) if os.path.basename(rdir) == 'run' else rdir)
     if not S.base_path or not S.dest:
         raise SystemExit(f'whole_movie: {rdir} says neither its bench nor its destination -- BASE= and DEST= name them')
+    # (the bus by its step's name: two of a group may end at one part, the source's own and one that goes on to it from another)
+    S.name = ((rec or {}).get('settings') or {}).get('BUS_NAME') or S.dest
+    S.say = functools.partial(say_bus, S.buses)
     if not os.path.isabs(S.base_path):
         S.base_path = os.path.join(HERE, S.base_path)
     rounds, passed = loop_rounds(rd)
@@ -1294,13 +1338,17 @@ def load_story(a):
     S.gate = {k: v for k, v in re.findall(r'^\s+(smooth|pairs held|snapped): (.*)$', llog_, re.M)
               if v.startswith('audit')}          # (not its lint, nor the line of a plan laid as it stood)
     S.lint = re.findall(r'^\s+snapped: (LINT.*)$', llog_, re.M)
-    rl = _read(os.path.join(rd, 'route_seq.log'))
-    S.route_lines = [ln for ln in rl.splitlines() if re.match(r'^\S+\s+(pair|page)\s+IN BAND', ln)]
+    # (the lay that stands: its lanes in the order they were laid, `again` the ones planned again by themselves on the board of the others)
+    log = lambda what, lay: _read(os.path.join(lay[0], f'{what}{lay[1]}.log'))               # noqa: E731
+    rl = ''.join(log('route_seq', q) for q in lays[S.rn])
+    in_band = lambda text: [ln for ln in text.splitlines() if re.match(r'^\S+\s+(pair|page)\s+IN BAND', ln)]      # noqa: E731
+    S.route_lines = in_band(rl)
     S.route_order = [ln.split()[0] for ln in S.route_lines]
+    S.again = [ln.split()[0] for q in lays[S.rn][1:] for ln in in_band(log('route_seq', q))]
     S.route_summary = next((ln for ln in rl.splitlines() if ln.startswith('SUMMARY')), '')
     S.walled = [ln.strip() for ln in rl.splitlines() if 'WALLED IN' in ln]     # (the lay's wall guard, route_lanes)
-    S.connected = 'ALL NETS FULLY CONNECTED' in _read(os.path.join(rd, 'conn.log'))
-    S.drc_clean = 'NO DRC VIOLATIONS' in _read(os.path.join(rd, 'drc.log'))
+    S.connected = 'ALL NETS FULLY CONNECTED' in log('conn', lays[S.rn][-1])
+    S.drc_clean = 'NO DRC VIOLATIONS' in log('drc', lays[S.rn][-1])
     # ---- the lanes and their nets
     Gt = S.Gt
     S.M = list(Gt['M'])
@@ -1309,10 +1357,11 @@ def load_story(a):
     S.nets = sorted({leg for n in S.M for leg in S.legs[n]})
     S.lane_of = {leg: n for n in S.M for leg in S.legs[n]}
     S.src, S.dst = Gt['src'], Gt['dst']
+    S.called = S.name if goes_on(S.buses, S.name) else f'{S.src} to {bus_name(S.dest)}'
     # ---- the boards
     S.base = _parse(S.base_path)
     S.fo = _parse(os.path.join(rd, 'fo.kicad_pcb'))
-    S.seq = _parse(os.path.join(rd, 'seq.kicad_pcb'))
+    S.seq = _parse(os.path.join(lays[S.rn][-1][0], f'seq{lays[S.rn][-1][1]}.kicad_pcb'))
     S.human = None
     hp = a.human
     if hp and os.path.isfile(hp):
@@ -1323,6 +1372,13 @@ def load_story(a):
         if not same:
             print(f'whole_movie: {hp} does not place {S.src} and {S.dst} where the bench does -- no human comparison')
     S.G = load_group(rdir, step, rec)
+    if S.G is not None:
+        # (of a net another bus of the group lays too, what is that bus's lane's is no copper of this one's lanes: a stranger, as every stage of the run read it)
+        import group_ends
+        import joint_lanes
+        two = group_ends.whose(S.G.dir, S.name)
+        for b_ in (S.base, S.fo, S.seq):
+            joint_lanes.apart(b_, two, {n.name.split('/')[-1]: i for i, n in b_.nets.items() if n.name})
     # (clean as the run counted it: its lay's own grade, of its lanes' violations -- the checker's log also lists what
     # the lanes' nets touch on the board as it came)
     laid_ = [e for e in (S.G.ev if S.G else ()) if e['stage'] == 'lay' and e['kind'] == 'end' and e.get('drc') is not None
@@ -1356,6 +1412,7 @@ def load_group(rdir, step, rec):
     G.out = os.path.dirname(G.work)
     sys.path.insert(0, HERE)
     import flow_frame as ff
+    import group_ends
     t_ = (((rec or {}).get('settings') or {}).get('BUS_TURN') or '0,0,0').split(',')
     q_, cx_, cy_ = int(float(t_[0])), float(t_[1]), float(t_[2])
 
@@ -1372,9 +1429,16 @@ def load_group(rdir, step, rec):
                 G.ev.append(json.loads(ln))
             except ValueError:
                 pass
-    G.ev = [e for e in G.ev if e.get('group') in (None, step.get('src'))]
+    G.buses = group_buses(step)
+    G.src = next(iter(G.buses.values()))[0]
+    # (each bus's nets -- and those more than one of them lay, each a lane of its own: lines that go on from chip to chip --, and how many lanes there are past one a net)
+    its = json.load(open(os.path.join(gdir, 'group.json'))).get('buses') or {}
+    G.nets = {b: set(((its.get(group_ends.bus_key(b)) or {}).get('plan') or {}).get('nets') or ()) for b in G.buses}
+    lay = collections.Counter(n for ns in G.nets.values() for n in ns)
+    G.on, G.more = {n for n, k in lay.items() if k > 1}, sum(k - 1 for k in lay.values())
+    G.ev = [e for e in G.ev if e.get('group') in (None, G.src)]
     ev1 = lambda st_, kd_: next((e for e in G.ev if e['stage'] == st_ and e['kind'] == kd_), None)    # noqa: E731
-    G.plan = (ev1('step', 'plan') or {}).get('buses') or []
+    G.plan = [b for b in (ev1('step', 'plan') or {}).get('buses') or [] if (b['src'], b['dest']) in G.buses.values()]
     for b in G.plan:
         e = next((e for e in G.ev if e['stage'] == 'bus' and e['kind'] == 'start'
                   and e.get('bus') == f'{b["src"]}:{b["dest"]}' and e.get('bus_nets')), None)
@@ -1458,8 +1522,10 @@ def load_negotiation(S, step):
     report (JOINT_DIR/r1/joint.json: every coupling of two buses' lanes, the ones their own plans broke side by side, the
     ones the coupled plan still breaks), the couplings each bus held through its loop (BUS.cuts.json), the polish steps
     the buses took in step (spolish.*/BUS.done), each bus's summary and its loop's rounds, and the merged board: each
-    bus's copper on it, in the bench's frame (the group's turn, G.tb)"""
+    bus's copper on it, in the bench's frame (the group's turn, G.tb) -- of a net two of them lay, each its own lane's"""
     import ast
+    import group_ends
+    import negotiated_buses
     G = S.G
     st_ = (step or {}).get('settings') or {}
     jd = st_.get('JOINT_DIR')
@@ -1469,14 +1535,14 @@ def load_negotiation(S, step):
     if r0 is None:
         return None
     N = Story()
-    N.dir, N.t0, N.me, src = jd, r0['t'], S.dest, step.get('src')
+    N.dir, N.t0, N.me = jd, r0['t'], S.name
     N.order = [b for b in (st_.get('JOINT_ORDER') or '').split(',') if b]
     peers = [b for b in (st_.get('JOINT_PEERS') or '').split(',') if b]
     N.buses = [b for b in N.order if b in peers] + [b for b in peers if b not in N.order]
     rel = lambda e: (e['t'] - N.t0) if e else None                         # noqa: E731
     N.ph = {}
     for b in N.buses:
-        mine = [e for e in G.ev if e.get('bus') == f'{src}:{b}' and e['t'] >= N.t0 - 1]
+        mine = [e for e in G.ev if e.get('bus') == ':'.join(G.buses[b]) and e['t'] >= N.t0 - 1]
         first = lambda st, kd: next((e for e in mine if e['stage'] == st and e['kind'] == kd), None)   # noqa: E731
         solves = [e for e in mine if e['stage'] == 'solve' and e['kind'] == 'end']
         lp0 = first('loop', 'start')
@@ -1490,7 +1556,7 @@ def load_negotiation(S, step):
                        graded=first('bus', 'graded'), end=rel(first('bus', 'end')), end_ev=first('bus', 'end'))
     ev1 = lambda st, kd: next((e for e in G.ev if e['stage'] == st and e['kind'] == kd and e['t'] >= N.t0), None)  # noqa
     N.search, N.merge, N.grade = ev1('coupled', 'search'), ev1('merge', 'end'), ev1('grade', 'end')
-    N.t_end = max([rel(e) for e in G.ev if e['t'] >= N.t0 and (e.get('bus') or '').partition(':')[2] in N.buses] + [1.0])
+    N.t_end = max([rel(e) for e in G.ev if e['t'] >= N.t0 and e.get('bus') in {':'.join(G.buses[b]) for b in N.buses}] + [1.0])
     # the coupled solve's report, its couplings put in the bench's frame
     try:
         J = json.load(open(os.path.join(jd, 'r1', 'joint.json')))
@@ -1533,7 +1599,7 @@ def load_negotiation(S, step):
     N.group_grade, N.conflicts = lit(gs.get('grade') or {}) or {}, gs.get('conflicts')
     N.sum, N.rounds, nets = {}, {}, {}
     for b in N.buses:
-        sp = os.path.join(G.work, 'neg', b, 'bus.bus', f'{src}-{b}.summary.json')
+        sp = os.path.join(G.work, 'neg', b, 'bus.bus', negotiated_buses._summary_of(G.buses[b]))
         try:
             N.sum[b] = json.load(open(sp))
         except (OSError, ValueError):
@@ -1541,12 +1607,17 @@ def load_negotiation(S, step):
         nets[b] = set(N.sum[b].get('routed') or [])
         lg = _read(os.path.join(G.work, 'neg', b, 'bus.bus', 'run', 'r1', 'loop.log'))
         N.rounds[b] = max([int(m) for m in re.findall(r'^=== round (\d+): geometry', lg, re.M)] or [0])
+    # (whose a piece of a net two of the buses lay is: on the field as the group's ends say, group_ends.whose; laid after it, the bus's on whose own board alone it is)
+    whose = {b: group_ends.whose(G.dir, b) for b in N.buses}
+    on = {b: set(re.findall(r'\(uuid "([^"]+)"\)', _read(os.path.join(G.work, 'neg', b, 'bus.kicad_pcb'))))
+          for b in N.buses if any(w.nets for w in whose.values())}
+    N.theirs = {b: w.theirs.union(*(on[c] - on[b] for c in N.buses if c != b)) if w.nets else set() for b, w in whose.items()}
     N.copper = {}
     mp_ = gs.get('out')
     if mp_ and os.path.isfile(mp_):
         M = _parse(mp_)
         for b in N.buses:
-            segs, vias = copper(M, nets[b])
+            segs, vias = copper(M, nets[b], N.theirs[b])
             N.copper[b] = ([(*G.tb(q_[:2]), *G.tb(q_[2:4]), q_[4], q_[5], q_[6]) for q_ in segs],
                            [(*G.tb(v_[:2]), v_[2], v_[3]) for v_ in vias])
     N.nets = nets
@@ -1588,7 +1659,7 @@ def load_last(S):
     legs = {n_ for t_ in starts for n_ in t_}
     others = set()
     for b_ in sm.get('buses') or ():
-        if b_.get('src') != S.src:
+        if (b_.get('src'), b_.get('dest')) not in G.buses.values():
             try:
                 others |= set(json.load(open(b_['summary'])).get('routed') or ())
             except (OSError, ValueError, KeyError, TypeError):
@@ -1618,12 +1689,12 @@ def load_last(S):
     return L
 
 
-def copper(pcb, names):
+def copper(pcb, names, less=()):
     """(segments, vias) of the nets `names` (short names): segments (x0, y0, x1, y1, width, layer, net), vias
-    (x, y, size, net)"""
+    (x, y, size, net) -- without the pieces of the uuids `less`"""
     ids = {i: n.name.split('/')[-1] for i, n in pcb.nets.items() if n.name.split('/')[-1] in names}
-    segs = [(s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer, ids[s.net_id]) for s in pcb.segments if s.net_id in ids]
-    vias = [(v.x, v.y, v.size, ids[v.net_id]) for v in pcb.vias if v.net_id in ids]
+    segs = [(s.start_x, s.start_y, s.end_x, s.end_y, s.width, s.layer, ids[s.net_id]) for s in pcb.segments if s.net_id in ids and s.uuid not in less]
+    vias = [(v.x, v.y, v.size, ids[v.net_id]) for v in pcb.vias if v.net_id in ids and v.uuid not in less]
     return segs, vias
 
 
@@ -2827,6 +2898,11 @@ def spoken_bus(name):
             if re.search(r'[+_,\s]', name.strip()) else spoken(name))
 
 
+def say_bus(buses, name):
+    """the bus `name` of the group `buses` (group_buses) as the narration says it: one from chip to chip by both its parts"""
+    return _said(' to '.join(spoken_bus(r_) for r_ in buses[name]), name) if goes_on(buses, name) else spoken_bus(name)
+
+
 def bus_name(name):
     """a bus as a picture names it, by its destination: a part by its reference, a row of small parts by its first and
     its last (J1+C5+C6+C7: J1, C5-C7)"""
@@ -3647,7 +3723,7 @@ def neg_prepare(film):
     S, N = film.S, film.S.N
     pts = [(q[0], q[1]) for segs, _v in N.copper.values() for q in segs] + \
           [(q[2], q[3]) for segs, _v in N.copper.values() for q in segs]
-    for ref in [S.src] + N.buses:
+    for ref in [S.G.src] + [r_ for b in N.buses for r_ in S.buses[b] if r_ != S.G.src]:
         fp = S.fo.footprints.get(ref)
         if fp is not None:
             pts += [(p.global_x, p.global_y) for p in fp.pads]
@@ -3655,7 +3731,7 @@ def neg_prepare(film):
     N.view = fit_view(NEG_BOARD, (min(xs) - 1.5, min(ys) - 1.5, max(xs) + 1.5, max(ys) + 1.5))
     N.peer_segs = [q for b in N.buses if b != N.me for q in N.copper.get(b, ([], []))[0]]
     N.peer_vias = [q for b in N.buses if b != N.me for q in N.copper.get(b, ([], []))[1]]
-    N.field = {b: [q for q in (film.lat.field_segs if film.lat else []) if q[6] in N.nets.get(b, ())] for b in N.buses}
+    N.field = {b: field_copper(S.G, N.nets.get(b, ()), N.theirs[b])[0] if film.lat else [] for b in N.buses}
 
 
 def neg_view(C, film, draw, title, show=None, field=1.0):
@@ -3676,13 +3752,16 @@ def neg_view(C, film, draw, title, show=None, field=1.0):
             _mdraw(d, Z, s, segs, [v_[:2] for v_ in vias], a, via_d=film.rules['via'],
                    w_px=3.5 if b == N.me else None)
         for b in N.buses:
-            pads = [p for r_ in re.split(r'[+_,\s]+', b) if r_ in film.S.fo.footprints for p in film.S.fo.footprints[r_].pads]
+            on = goes_on(film.S.buses, b)                       # (one from chip to chip: named beside the two)
+            pads = [p for r_ in (film.S.buses[b] if on else re.split(r'[+_,\s]+', b)) if r_ in film.S.fo.footprints for p in film.S.fo.footprints[r_].pads]
             if pads:
                 xs, ys = [p.global_x for p in pads], [p.global_y for p in pads]
                 x, y = Z((min(xs) + max(xs)) / 2, min(ys))
                 y1 = Z(0, max(ys))[1]
                 up = y - 30 * SS > (NEG_BOARD[1] + 26) * SS     # (its name above it, or below where the panel ends)
                 at, f_, an = (x, y - 6 * SS if up else y1 + 6 * SS), font((18 if b == N.me else 15) * SS, True), 'mb' if up else 'mt'
+                if on and max(ys) - min(ys) > max(xs) - min(xs):
+                    at, an = (Z(max(xs), 0)[0] + 6 * SS, (y + y1) / 2), 'lm'
                 bb = d.textbbox(at, bus_name(b), font=f_, anchor=an)
                 d.rectangle([bb[0] - 4 * SS, bb[1] - 2 * SS, bb[2] + 4 * SS, bb[3] + 2 * SS], fill=PANEL)
                 d.text(at, bus_name(b), font=f_, fill=TEXT if b == N.me else DIM, anchor=an)
@@ -3769,7 +3848,7 @@ def neg_scene_start(film, sc):
 
     def fn(C, t, T_):
         now = ease(span(t, 0.08, 0.9)) * t_hi
-        neg_view(C, film, lambda d, Z, s: None, f'the group: {len(N.buses)} buses off {S.src}', field=1.0)
+        neg_view(C, film, lambda d, Z, s: None, f'the group: {len(N.buses)} buses off {S.G.src}', field=1.0)
         side_table(C, (NEG_SIDE[0], NEG_SIDE[1], NEG_SIDE[2], NEG_CLOCK[1] - 16), 'in their standing order',
                    [(bus_name(b), f'{(N.ph[b]["start"] or {}).get("nets", "?")} nets',
                      ('first plan alone in under a second' if (N.ph[b]['solve_ev'].get('secs') or 0) < 1 else
@@ -3781,7 +3860,7 @@ def neg_scene_start(film, sc):
     sv = '; '.join(f'{b} in {e["secs"]} s' + ('' if e.get('proved') else ', kept unproved') for b, e in solved)
     at_ = lambda ts: 0.08 + 0.82 * min(1.0, ts / t_hi)                    # noqa: E731
     sc.append(Scene('negotiate', 'negotiation', 18, fn, [
-        (0, f'THE NEGOTIATION. The {len(N.buses)} buses off {S.src} are routed together, each by a whole route of its '
+        (0, f'THE NEGOTIATION. The {len(N.buses)} buses off {S.G.src} are routed together, each by a whole route of its '
             f'own in a process of its own, all at once: ' + ', '.join(f'{b} ({(N.ph[b]["start"] or {}).get("nets", "?")} '
                                                                      f'nets)' for b in N.buses) + '.'),
         (0.3, f'They stand in an order, {order_}: a bus plans round the lanes the buses before it publish, and every bus '
@@ -3790,7 +3869,7 @@ def neg_scene_start(film, sc):
               f'together, in one coupled solve.')],
         says=[(0, f'The {len(N.buses)} buses off this array are routed together, each by a whole route of its own, all '
                   f'at once.'),
-              (0.3, f'They stand in an order: {", then ".join(spoken_bus(b) for b in N.order)}. A bus plans around the lanes '
+              (0.3, f'They stand in an order: {", then ".join(S.say(b) for b in N.order)}. A bus plans around the lanes '
                     f'of the buses before it, and every bus around the copper any of them has laid.'),
               (0.6, 'Each solves its first plan alone, publishes it, and waits for the others.')],
         cues=[(0.02, 'swell', 0.4)] + [(at_(N.ph[b]['solve'][1]), 'ping', 0.3 + 0.7 * j / max(1, len(solved) - 1))
@@ -3905,7 +3984,7 @@ def neg_scene_others(film, sc):
         (0.7, f'{N.me}, last in the order, plans round all of it: its loop solved again {pl(nres, "time")}, on a board '
               f'with their copper on it -- faint from here on -- and ended at {neg_mins(me["end"] or t_hi)}.')],
         says=[(0, 'Meanwhile, each of the other buses runs its own loop.'),
-              (0.3, 'They finish one after another: ' + ', '.join(f'{spoken_bus(b)} after {said_time(fin[b])}'
+              (0.3, 'They finish one after another: ' + ', '.join(f'{S.say(b)} after {said_time(fin[b])}'
                                                                   for b in others if fin[b] is not None)
                + '. Each publishes the copper it laid.'),
               (0.7, f'This bus, last in the order, plans around all of it: its loop solves again {pl(nres, "time")}, '
@@ -4183,9 +4262,15 @@ def lattice_prep(film):
     # lanes its ends make cross another, each with how many: the film's own solve's crossing pairs)
     bus_of = {l_: b for b, ls in seg['buses'].items() for l_ in ls}
     import group_ends
-    bkey = group_ends.bus_key(film.S.dest or '')
+    bkey = group_ends.bus_key(film.S.name)
     lat.lanes = set(bus_of)
     lat.mine = lambda leg: leg in bus_of and (len(seg['buses']) == 1 or bus_of[leg] == bkey)               # noqa: E731
+    # (a line's second lane is called by its bus too, lattice_ends.lane_names: its net, and how it is said beside the first)
+    net_of = lambda leg: leg[len(f'{bus_of[leg]}:'):] if leg.startswith(f'{bus_of.get(leg)}:') else leg    # noqa: E731
+    lanes_of = collections.Counter(map(net_of, bus_of))
+    lat.say = lambda leg: spoken(net_of(leg)) if lat.mine(leg) or lanes_of[net_of(leg)] < 2 else \
+        f'{film.S.say(bus_of[leg])}\'s {spoken(net_of(leg))}'                                               # noqa: E731
+    lat.src = next((a for a in lat.aids if lat.static[a]['ref'] == film.S.src), lat.aids[0])
     lat.crossing = collections.Counter(n_ for pr in (film.S.T.get('windows') or {}) for ln_ in str(pr).split('|')
                                        for n_ in film.S.legs.get(ln_, [ln_]))
     # ---- the search followed: the moments a party has just taken a way, part by part, each part its share of them
@@ -4259,7 +4344,7 @@ def lattice_prep(film):
             lat.turn = {'lane': k, 'put': put, 'before': before, 'after': after, 'again': play.to(again)}
     # ---- the worked example: a lane of the followed bus, in the search's last state, that leaves the source through a
     # via onto another layer -- one its ends make cross another lane, where any does
-    a_s = lat.aids[0]
+    a_s = lat.src
     st_s = lat.static[a_s]
     cand = []
     for k, rid in lat.final.items():
@@ -4267,7 +4352,7 @@ def lattice_prep(film):
             if not lat.mine(leg) or via is None or not pts or pts[-1][0] in (None, st_s['pad_layer']):
                 continue
             n_top, n_in = sum(1 for L_, _p in pts if L_ == st_s['pad_layer']), sum(1 for L_, _p in pts if L_ == pts[-1][0])
-            cand.append((-lat.crossing.get(leg, 0), not (n_top >= 3 and n_in >= 4), len(pts), leg, rid))
+            cand.append((-lat.crossing.get(net_of(leg), 0), not (n_top >= 3 and n_in >= 4), len(pts), leg, rid))
     lat.example = None
     if cand:
         cand.sort()
@@ -4282,34 +4367,34 @@ def lattice_prep(film):
                     return {'aid': a, 'segs': segs, 'via': via, 'pts': pts, 'layer': pts[-1][0],
                             'face': _lat_side(lat, st, pts[-1][1]), 'ref': st['ref']}
             return None
-        other = next((e_ for a in lat.aids[1:] for e_ in [end_on(a, rid, leg)] if e_), None)
+        other = next((e_ for a in lat.aids if a != a_s for e_ in [end_on(a, rid, leg)] if e_), None)
         # (...and the lanes its ends make it cross, as the search left them at each part: drawn thin beside it)
         lane_of = {n_: ln_ for ln_, legs_ in film.S.legs.items() for n_ in legs_}
-        me_ = lane_of.get(leg, leg)
+        me_ = lane_of.get(net_of(leg), leg)
         xl_ = sorted({o_ for pr in (film.S.T.get('windows') or {}) for o_ in str(pr).split('|')
                       if me_ in str(pr).split('|') and o_ != me_})
-        rid_of = {g_[0]: rid_ for rid_ in lat.final.values() for a in lat.aids for g_ in geo(play, seg, rid_, a)}
+        rid_of = {net_of(g_[0]): (rid_, g_[0]) for rid_ in lat.final.values() for a in lat.aids for g_ in geo(play, seg, rid_, a) if lat.mine(g_[0])}
         across = [e_ for o_ in xl_[:3] for n_ in film.S.legs.get(o_, [o_]) if n_ in rid_of
-                  for a in lat.aids for e_ in [end_on(a, rid_of[n_], n_)] if e_]
+                  for a in lat.aids for e_ in [end_on(a, *rid_of[n_])] if e_]
         ex = end_on(a_s, rid, leg)
         lat.example = dict(ex, leg=leg, layer0=ex['pts'][0][0], crosses=len(xl_), across=across, other=other)
-    # ---- the field as laid (shared_field.kicad_pcb over prepared.kicad_pcb), in the bench's frame
-    lat.field_segs, lat.field_vias = [], []
-    if G.field is not None and G.prep is not None:
-        alln = lambda pcb: {n.name.split('/')[-1] for n in pcb.nets.values() if n.name}      # noqa: E731
-        fs, fv = copper(G.field, alln(G.field))
-        ps, pv = copper(G.prep, alln(G.prep))
-        vkey = lambda v: (round(v[0] * 1000), round(v[1] * 1000), v[3])                      # noqa: E731
-        for s in minus(fs, ps, _skey):
-            a, b = tb(s[:2]), tb(s[2:4])
-            lat.field_segs.append((a[0], a[1], b[0], b[1], s[4], s[5], s[6]))
-        for v in minus(fv, pv, vkey):
-            lat.field_vias.append((*tb(v[:2]), v[2], v[3]))
+    lat.field_segs, lat.field_vias = field_copper(G)
     print(f'whole_movie: the ends\' search followed -- start {chosen}, {len(lat.samples)} states drawn of '
           f'{sum(map(len, marks.values())):,} ways taken; {n_place:,} placings, {n_off:,} put off; the whole '
           + (f'{costs[0]:.1f} -> {costs[-1]:.1f}' if costs else 'not read') + f'; its worth {(lat.worth_end or [])[:3]}; '
           f'example lane {(lat.example or {}).get("leg")}, placing {(lat.turn or {}).get("lane")}')
     return lat
+
+
+def field_copper(G, nets=None, less=()):
+    """(segments, vias) of the group's field as laid (shared_field.kicad_pcb over prepared.kicad_pcb), in the bench's frame, as copper() gives them: of the nets `nets`, or of
+    every net -- without the pieces `less`"""
+    if G.field is None or G.prep is None:
+        return [], []
+    of = lambda pcb: nets if nets is not None else {n.name.split('/')[-1] for n in pcb.nets.values() if n.name}      # noqa: E731
+    (fs, fv), (ps, pv) = copper(G.field, of(G.field), less), copper(G.prep, of(G.prep))
+    vkey = lambda v: (round(v[0] * 1000), round(v[1] * 1000), v[3])                          # noqa: E731
+    return ([(*G.tb(s[:2]), *G.tb(s[2:4]), *s[4:]) for s in minus(fs, ps, _skey)], [(*G.tb(v[:2]), *v[2:]) for v in minus(fv, pv, vkey)])
 
 
 def _lat_side(lat, st, p):
@@ -4382,7 +4467,7 @@ def lattice_scenes(film, sc):
     starts/, group.json) or that trace; what neither holds is not drawn"""
     G, lat = film.S.G, film.lat
     play, seg = lat.play, lat.seg
-    a_s = lat.aids[0]
+    a_s = lat.src
     st_s = lat.static[a_s]
     plw = lambda n, one, many=None: f'{n:,} {one if n == 1 else (many or one + "s")}'      # noqa: E731
     fmt = lambda v: f'{v:,.1f}'.rstrip('0').rstrip('.') if isinstance(v, float) else f'{v:,}'  # noqa: E731
@@ -4466,7 +4551,7 @@ def lattice_scenes(film, sc):
                                (f'{sites_n:,}', 'places a via fits')], ease(span(t, 0.03, 0.15)))
     ex_say = []
     if ex:
-        ex_say = [(0.5, f'Take {spoken(ex["leg"])}: from its ball on {ex["layer0"]}, one via onto {ex["layer"]}, out '
+        ex_say = [(0.5, f'Take {lat.say(ex["leg"])}: from its ball on {ex["layer0"]}, one via onto {ex["layer"]}, out '
                         f'the {ex["face"]} edge: its tooth.'
                         + (f' At {spoken(ex["other"]["ref"])}, its berth is on {ex["other"]["layer"]}.' if ex['other']
                            else '')
@@ -4581,7 +4666,7 @@ def lattice_scenes(film, sc):
     tn = lat.turn
     if tn:
         many = len(tn['put']) > 1
-        who = f'{len(tn["put"])} other lanes' if many else spoken(tn['put'][0])
+        who = f'{len(tn["put"])} other lanes' if many else lat.say(tn['put'][0])
 
         def turn(C, t, T_):
             ph = 0 if t < 0.3 else 1 if t < 0.62 else 2
@@ -4605,7 +4690,7 @@ def lattice_scenes(film, sc):
             big_numbers(C, BRAID, [(fmt(lat.n_place), 'placings in the turns'), (fmt(lat.n_off), 'times one was put off'),
                                    (fmt(lat.hardest[1]) if lat.hardest else '0', 'placings of the one placed most often')], 1.0)
         sc.append(Scene('lat_turn', 'search', 10, turn, [], says=[
-            (0, f'One placing. Here {who} {"stand" if many else "stands"} where {spoken(tn["lane"])} wants to go.'),
+            (0, f'One placing. Here {who} {"stand" if many else "stands"} where {lat.say(tn["lane"])} wants to go.'),
             (0.3, f'It takes its cheapest way, and {who} {"are" if many else "is"} put off.'),
             (0.62, f'{who[0].upper() + who[1:]} {"find" if many else "finds"} another way. Each time one has to be placed it '
                    'counts for more, so one with few ways comes to keep its place.')],
@@ -4631,7 +4716,8 @@ def lattice_scenes(film, sc):
     nb_ = sum(v['with'] for v in G.bus_lines.values())
     w0 = G.walled[0] if G.walled else None
     sc.append(Scene('lat_field', 'field', 9, field, [], says=[
-        (0, f'What it found is laid, the shared field: {dr_[0]:,} tracks and {dr_[1]:,} vias, both ends of {nb_:,} nets. The buses '
+        (0, f'What it found is laid, the shared field: {dr_[0]:,} tracks and {dr_[1]:,} vias, both ends of {nb_ - G.more:,} nets'
+            + (f'; {len(G.on):,} of them go on from chip to chip and have two more' if G.on else '') + '. The buses '
             'are routed on it.')] + ([
         (0.55, f'The first field laid walled in {plw(len(G.walled), "pad")}, {spoken(w0["ref"])} pad {spoken(w0["pad"])}'
                f'{" among them" if len(G.walled) > 1 else ""}: a place is kept for its via, and the field is laid again.')]
@@ -4669,7 +4755,8 @@ def cut_film(film, sc):
             s_.stage = stage
 
     # ------------------------------------------------------------------ the cold open, on the copper
-    nets_all = sum(b['routed'] for b in G.plan) if G else nn
+    nets_all = nn if not G else sum(b['routed'] for b in G.plan) - G.more if G.plan else len(set().union(*G.nets.values()))
+    on_ = f', {len(G.on):,} of them on from chip to chip' if G and G.on else ''
     if N:
         def opening(C, t, T_):
             a = ease(span(t, 0.0, 0.25))
@@ -4677,15 +4764,21 @@ def cut_film(film, sc):
             a2 = ease(span(t, 0.1, 0.35))
             x = (NEG_SIDE[0] + NEG_SIDE[2]) / 2
             C.text(x, 470, film.title, 64, mix(BG, TEXT, a2), bold=True, anchor='mm')
-            C.text(x, 545, f'{len(N.buses)} buses, {nets_all} nets, off one array', 28, mix(BG, DIM, a2), anchor='mm')
-            C.text(x, 590, f'one of them, {S.src} to {bus_name(S.dest)}, followed end to end', 24, mix(BG, DIM, a2), anchor='mm')
+            C.text(x, 545, f'{len(N.buses)} buses, {nets_all} nets, off one array{on_}', 28, mix(BG, DIM, a2), anchor='mm')
+            C.text(x, 590, f'one of them, {S.called}, followed end to end', 24, mix(BG, DIM, a2), anchor='mm')
         by['open'] = Scene('open', None, 7, opening, [], cues=[(0, 'swell', 0.6)])
-        say('open', [(0, f'{len(N.buses)} buses, {nets_all} nets, routed off one array, every lane planned whole '
+        say('open', [(0, f'{len(N.buses)} buses, {nets_all} nets, routed off one array{on_}, every lane planned whole '
                          f'before any copper is laid.')])
     # ------------------------------------------------------------------ one bus, end to end
+    # (of the nets another bus lays too, that bus's lane is copper in the way here, joint_lanes.apart: said where it is first seen)
+    mine = G.nets.get(S.name, set()) if G else set()
+    also = [b for b in (G.nets if G else ()) if b != S.name and G.nets[b] & mine]
+    two = len(set().union(*(G.nets[b] for b in also)) & mine)
     say('ends', [(0, f'Now one bus, {spoken_bus(S.src)} to {spoken_bus(S.dest)}, end to end: {nl} lanes, from their teeth to '
                      'their berths.'),
-                 (0.72, f'Their two orders fix every crossing: {n_cross:,} pairs of lanes must cross.')], secs=9)
+                 (0.3, (f'All {two:,}' if two == nn else f'{two:,}') + f' of its nets are lanes of {" or of ".join(map(S.say, also))} too. Those lanes stand in the way here '
+                       'like any other net\'s copper, and are drawn so, faint.' if two else ''),
+                 (0.72, f'Their two orders fix every crossing: {n_cross:,} pairs of lanes must cross.')], secs=14 if two else 9)
     bent = sum(1 for n, P in film.strings.items() if plen(P) > math.hypot(P[-1][0] - P[0][0], P[-1][1] - P[0][1]) + 0.01)
     say('strings', [(0, 'Each lane starts as a string from tooth to berth, pulled taut round the copper in its way.'),
                     (0.66, f'{"None bends" if not bent else "One bends" if bent == 1 else f"{bent:,} bend"}. A string has no width '
@@ -4748,6 +4841,8 @@ def cut_film(film, sc):
                    'passes it.')] if S.by_lay else []) + ea_, secs=9 if ea_ or S.by_lay else 5)
     say('route', [(0, 'The lay: the router lays the copper, each lane held to its band' + (', the pairs first.' if S.pairs
                                                                                          else '.')),
+                  (0.45, '' if not S.again else f'{spoken(S.again[0])} was left open at first: planned again by itself, round the copper of the rest, it is laid last.'
+                   if len(S.again) == 1 else f'{len(S.again)} lanes were left open at first: planned again by themselves, round the copper of the rest, they are laid last.'),
                   (0.85, ('All connected' if S.connected else 'Not all connected')
                          + (', no design rule errors: ' if S.drc_clean else ', with design rule errors: ')
                          + f'{film.vias_ours:,} vias and {film.mm_ours:,.0f} millimetres, as laid.')], secs=12,
@@ -4777,7 +4872,7 @@ def cut_film(film, sc):
     if N:
         fin_ = lambda b: N.ph[b]['end']                                                      # noqa: E731
         say('negotiate', [(0, f'The {len(N.buses)} buses were routed at once, each by its own whole route, in a '
-                              f'standing order: {", then ".join(spoken_bus(b) for b in N.order)}.'),
+                              f'standing order: {", then ".join(S.say(b) for b in N.order)}.'),
                           (0.6, 'Each solved a first plan alone, published it, and waited.')], secs=9)
         kept_ = len(N.broken) - len(N.new_broken)
         if N.couplings:
@@ -4798,7 +4893,7 @@ def cut_film(film, sc):
                                    f'{v_cp:,} changes of layer, where alone it had {v_own:,}')
                                 + '. Its loop started from it.')], secs=7, stage='negotiation')
         ends_ = sorted((b for b in N.buses if fin_(b) is not None), key=fin_)
-        done_ = [f'{"this bus" if b == N.me else spoken_bus(b)}{" finished" if j == 0 else ""} after {said_time(fin_(b))}'
+        done_ = [f'{"this bus" if b == N.me else S.say(b)}{" finished" if j == 0 else ""} after {said_time(fin_(b))}'
                  for j, b in enumerate(ends_)]
         say('others', [(0, 'Each bus then runs its own loop and lays its copper'
                         + (f': {", ".join(done_[:-1])} and {done_[-1]}.' if len(done_) > 1 else '.'))], secs=10)
@@ -4843,7 +4938,7 @@ def cut_film(film, sc):
             C.d.rectangle([0, 0, W * SS, H * SS], fill=BG)
         x = (x0 + x1) / 2
         C.text(x, y, 'the whole route', 52, mix(BG, TEXT, a), bold=True, anchor='mm')
-        C.text(x, y + 60, f'{S.src} to {bus_name(S.dest)}, as laid', 26, mix(BG, DIM, a), anchor='mm')
+        C.text(x, y + 60, f'{S.called}, as laid', 26, mix(BG, DIM, a), anchor='mm')
         big_numbers(C, (x0, y + 120, x1, y + 350), nums, a, px=52 if S.last else 64, card=False, bg=BG)
         if ge_.get('open') is not None:
             C.text(x, y + 450, (f'the {len(N.buses)} buses' if N else 'the bus') + f' as handed on: {plw(ge_["open"], "open net")}, '
@@ -6522,7 +6617,7 @@ def chrome(C, scene, t, T_total, t_abs, scenes):
     drawn = set(_DRAWN)
     if drawn:
         x = legend(C, x, HEAD[1] + 6, stack_order(list(C.f.LN)), drawn)
-    sub = f'{S.src} to {bus_name(S.dest)}, {len(C.f.M)} lanes'
+    sub = f'{S.called}, {len(C.f.M)} lanes'
     if x - x_t > C.tlen(sub, 18) + 20:
         C.text(x_t, HEAD[1] + 10, sub, 18, DIM)
     cap = None
