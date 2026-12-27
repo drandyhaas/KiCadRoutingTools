@@ -174,8 +174,24 @@ def main():
         check('worse than the reference (0.10 vs 0.145): relaxed',
               keys(r['relaxed']) == ['min_hole_clearance'] and not r['reference_too'],
               json.dumps(r)[:300])
-        # A reference with more violations than KiCad lists: each report has
-        # others of them, and the board's worst kind stands in the third.
+        # A reference with more violations than KiCad lists, none of the
+        # board's worst kind among the first: that kind is asked for by itself,
+        # at its distance, where the report is a whole one.
+        asked = []
+        stands = pairs(400, 0.2) + pairs(3, 0.15, ('PTH pad', 'Track'))
+
+        def whole(b, v):
+            asked.append((b, v))
+            rows = [i for i in stands if i['actual'] < v - 0.0005]
+            rows = (rows[-199:] if b != a3 else rows)[:199]
+            return {'count': len(rows), 'min_actual': min((i['actual'] for i in rows), default=None), 'items': rows}
+        r = fab_floor_integrity(b3, a3, hole_grader=whole)
+        check('a reference report cut at 199 rows: the kind it does not show is asked for at its distance, reference_too',
+              keys(r['reference_too']) == ['min_hole_clearance'] and not r['relaxed']
+              and [(b == a3, round(v, 3)) for b, v in asked] == [(False, 0.25), (True, 0.25), (True, 0.152)],
+              f"{asked}; {json.dumps(r)[:300]}")
+        # ... and where even that one is cut, more than once: the kind stands
+        # in the third report.
         asked = []
 
         def cut(b, _v):
@@ -188,6 +204,13 @@ def main():
         check('a reference report cut at 199 rows is read again until it shows the kind: reference_too',
               keys(r['reference_too']) == ['min_hole_clearance'] and not r['relaxed'] and len(asked) == 3,
               f"{len(asked)} reading(s); {json.dumps(r)[:300]}")
+        # ... and what the reference does not break stays relaxed.
+        asked, stands = [], pairs(400, 0.2)
+        r = fab_floor_integrity(b3, a3, hole_grader=lambda b, v: whole(b, v) if b == a3 else {
+            'count': 3, 'min_actual': 0.15, 'items': pairs(3, 0.15, ('PTH pad', 'Track'))})
+        check('...and a kind the reference has nowhere stays relaxed, asked for once',
+              keys(r['relaxed']) == ['min_hole_clearance'] and not r['reference_too'] and len(asked) == 2,
+              f"{asked}; {json.dumps(r)[:300]}")
         r = fab_floor_integrity(b3, a3, hole_grader=grader(
             {'count': 5, 'min_actual': 0.154}, {'count': 0, 'min_actual': None}))
         check('a reference that holds the floor: relaxed',
