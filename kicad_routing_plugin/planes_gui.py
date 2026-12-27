@@ -1737,16 +1737,9 @@ class PlanesTab(wx.Panel):
                         zones_skipped += 1
                         continue
                     try:
+                        from .gui_utils import bar_the_pour
                         zone = pcbnew.ZONE(board)
-                        zone.SetIsRuleArea(True)
-                        zone.SetDoNotAllowCopperPour(True)
-                        zone.SetDoNotAllowTracks(False)
-                        zone.SetDoNotAllowVias(False)
-                        try:
-                            zone.SetDoNotAllowPads(False)
-                            zone.SetDoNotAllowFootprints(False)
-                        except AttributeError:
-                            pass  # older pcbnew API names
+                        bar_the_pour(zone)
                         if kname:
                             zone.SetZoneName(kname)
                         lset = pcbnew.LSET()

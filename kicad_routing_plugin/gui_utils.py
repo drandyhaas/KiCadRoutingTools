@@ -801,6 +801,19 @@ def apply_teardrops_to_board(board):
     return (pads, vias)
 
 
+def bar_the_pour(zone):
+    """Make a pcbnew ZONE a rule area that keeps the pours out and lets tracks,
+    vias, pads and footprints in, as kicad_writer.generate_keepout_zone_sexpr
+    writes one. The pour's switch is SetDoNotAllowZoneFills in KiCad 10 and
+    SetDoNotAllowCopperPour in KiCad 9."""
+    zone.SetIsRuleArea(True)
+    (getattr(zone, 'SetDoNotAllowZoneFills', None) or zone.SetDoNotAllowCopperPour)(True)
+    zone.SetDoNotAllowTracks(False)
+    zone.SetDoNotAllowVias(False)
+    zone.SetDoNotAllowPads(False)
+    zone.SetDoNotAllowFootprints(False)
+
+
 def refill_all_zones(board):
     """Re-fill EVERY copper zone, then rebuild connectivity -- the ONLY safe
     way to register freshly added copper while filled zones exist (#362).
