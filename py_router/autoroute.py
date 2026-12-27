@@ -1477,6 +1477,10 @@ def analyze(board, finish=False, plane_cost=PLANE_LAYER_COST, board_rules=False,
     for pr in find_differential_pairs(pcb) or []:
         p, n = (pr[0], pr[1]) if isinstance(pr, (tuple, list)) else (pr.p, pr.n)
         pairs += [getattr(p, 'name', p), getattr(n, 'name', n)]
+    # (the pair step is given the pairs above, so it never sees these)
+    from net_queries import near_miss_diff_pairs, near_miss_text
+    for miss in near_miss_diff_pairs(pcb) if not finish else ():
+        print(f"AUTOROUTE: {near_miss_text(miss)}", flush=True)
 
     # What each net is, by the one rule every step asks (list_nets.net_roles).
     # No reference is a power net: it carries no current, and designers draw

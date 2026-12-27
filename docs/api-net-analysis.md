@@ -218,6 +218,12 @@ for base, pair in sorted(pairs.items())[:5]:
 The single-net helper is `extract_diff_pair_base(net_name)`, returning
 `(base_name, is_positive, style)` or `None`.
 
+`near_miss_diff_pairs(pcb_data)` gives the pairs of a board that these conventions miss
+though two pins of one part say that they are pairs: `[{'p', 'n', 'at': (part, pin of p,
+pin of n), 'rename': {old: new}}]`, the renames being the ones that would pair
+([how it decides](differential-pairs.md#pairs-by-their-pins-but-not-by-their-names)).
+`near_miss_text(miss)` puts one into words.
+
 A project can also declare its pairs by a net class. `board_class_pairs(pcb_path,
 net_names)` gives those: `[{'p', 'n', 'class', 'width', 'gap'}]` for each class
 all of whose nets are legs of pairs, the P or N standing anywhere in the name

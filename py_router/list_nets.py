@@ -1865,6 +1865,12 @@ def main():
                       "first,\n  recorded by the skill find-high-speed-nets)")
         else:
             print("  None detected")
+        from net_queries import near_miss_diff_pairs, near_miss_text
+        missed = near_miss_diff_pairs(pcb_data)
+        if missed:
+            print(f"\nPairs by their pins, but not by their names ({len(missed)} found):")
+            for miss in missed:
+                print(f"  {near_miss_text(miss)}")
         print()
 
     # Power net detection

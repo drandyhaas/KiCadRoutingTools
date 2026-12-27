@@ -30,6 +30,10 @@ SLOW = r'USB\d*|UART\d*|CAN(FD)?\d*|RS(232|422|485)|MODBUS|DMX\d*|DALI|I2S\d*|AU
 MANY = re.compile(r'^IO|^GPIO|^P[A-K]\d|^P[BLRT]\d+[A-D]\b|/')
 
 
+#: What a pin of a pair is called without its sign where no link above tells: a USB port's D+, what an Ethernet jack or one of several like channels sends and takes
+PAIR_PIN = r'(USB ?)?[DHTRU]?D\d*|DATA\d*|[TR]XD?[A-D]\d*'
+
+
 def words(name):
     """the words of NAME in capitals, a space between them; a dash inside one is no end of it (PCI-E, RS-485)"""
     name = re.sub(r'(?<=[a-z])(?=[A-Z])', '_', re.sub(r'\b(PCI|RS|FPD|USB|C|D|SFF)-(?=\w)', r'\1', name or ''))
@@ -45,6 +49,12 @@ def link_of(names, pins=(), connectors=()):
         if has(its, told) or has(made_for_it, at):
             return link
     return None if has(SLOW, told) else next((link for link, its in ANY.items() if has(its, told)), None)
+
+
+def is_pair_pin(pin, unsigned):
+    """whether a PIN whose name has a polarity sign is one of two that a part has for a pair, by what that name says UNSIGNED: a line that sends or takes data, or a clock. No sign
+    alone tells (an amplifier's inputs, a supply, the two ends of a charge pump's capacitor have one too), nor a pin that can be many things"""
+    return not MANY.search(pin) and bool(re.fullmatch(PAIR_PIN, words(unsigned)) or link_of((), [unsigned]))
 
 
 def link_of_nets(pcb, nets):

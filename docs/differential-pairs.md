@@ -46,6 +46,28 @@ convention. For example `/CLK+` pairs with `/CLK-` but never with an unrelated
 boards that mix conventions (e.g. an LVDS input pair `CLK+`/`CLK-` alongside a
 single-ended inverted output `CLK_N`) from producing corrupted pairs.
 
+### Pairs by Their Pins, but Not by Their Names
+
+A pair whose names follow none of these conventions is routed as two single lines. Where
+the pins say that it is one, you are told, with labels that would make it one:
+
+```
+WARNING: USBDP and USBDM go to the pins D+ and D- of J5, but their names make no pair of them, so each is routed as a single line; labelled USB_DP and USB_DN in the schematic they are one
+```
+
+`route_diff.py` says it of the nets it is asked for, `list_nets.py --diff-pairs` and
+`autoroute.py` of the whole board. The plugin's Differential tab has a line for it under its
+list, **Not paired by name**, with the labels in the tooltip. Change the labels in the
+schematic, update the board from it, and the pair is routed like any other.
+
+A pair is named only where two pins of one part are called the two of a pair (`D+` / `D-`,
+`TXP` / `TXN`, a clock) and the names of their nets differ in one polarity sign. Names alone
+are no reason (`CMP_DP_1` and `CMP_DM_1` are the outputs of two comparators), nor are pins
+that can be many things, an FPGA's for instance. A pair with less than 3 mm to go is not named:
+it is too short to be laid as one. The skill
+[`/identify-diff-pairs`](claude-skills.md#identify-diff-pairs) looks for the others in the
+parts' datasheets.
+
 ## Usage
 
 Use `route_diff.py` for differential pair routing. All nets specified are treated as differential pairs:

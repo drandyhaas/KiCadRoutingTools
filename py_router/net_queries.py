@@ -4112,13 +4112,18 @@ def diff_pairs_selected(pcb_data: PCBData, patterns: List[str]) -> Dict[str, Dif
     return find_differential_pairs(pcb_data, [literal_net_pattern(n) for n in names])
 
 
-# A polarity token in a net name's leaf, standing on its own between
-# separators: the USB D forms (DP/DM/DN, D+/D-, DPLUS/DMINUS) and the bare
-# P/N. Case-insensitive, so 'clk_p' / 'clk_n' is seen too.
-_POLARITY_TOKEN = re.compile(
-    r'(?<![A-Za-z0-9])(?:(?P<d>D(?:PLUS|MINUS|P|M|N|\+|-))|P|N)'
-    r'(?![A-Za-z0-9])', re.IGNORECASE)
-_POSITIVE_TOKENS = frozenset({'DP', 'DPLUS', 'D+', 'P'})
+#: The sign of a pair's positive line, and what its other line has in its place
+_OTHER_SIGN = {'P': ('N', 'M'), '+': ('-',), 'PLUS': ('MINUS',)}
+_SIGN = re.compile(r'PLUS|[P+]')
+
+
+def _other_lines(name: str) -> Dict[str, Tuple[int, int]]:
+    """{the name of a pair's other line, in capitals: (start, end) of the sign in
+    the leaf of `name` that would make it the positive one}, for every sign there"""
+    up = name.upper()
+    return {up[:m.start()] + other + up[m.end():]: m.span()
+            for m in _SIGN.finditer(up, up.rfind('/') + 1)
+            for other in _OTHER_SIGN[m.group()]}
 
 
 def _route_diff_pairs(p_name: str, n_name: str) -> bool:
@@ -4134,12 +4139,12 @@ def _kicad_pairs(p_name: str, n_name: str) -> bool:
 
 def _token_to_end(name: str, start: int, end: int, token: str) -> Optional[str]:
     """`name` with its polarity token at [start, end) moved to the end of the
-    leaf as `token`, behind the separator it had (else '_')."""
+    leaf as `token`, behind the separator it had (else '_')"""
     head, tail = name[:start], name[end:]
     if head[-1:] in ('_', '-', '.'):
         sep, head = head[-1], head[:-1]
     elif tail[:1] in ('_', '-', '.'):
-        sep, tail = tail[0], tail[1:]
+        sep, tail = tail[0], tail if head[-1:].isalnum() else tail[1:]
     else:
         sep = '_'
     rest = head + tail
@@ -4148,12 +4153,19 @@ def _token_to_end(name: str, start: int, end: int, token: str) -> Optional[str]:
     return rest + sep + token
 
 
-def _pair_rename(p, n, p_span, n_span, d_form, taken) -> Dict[str, str]:
-    """{old name: new name} that both route_diff and KiCad pair, else one
-    route_diff pairs, else {}. Tries each name's own token moved to the end,
-    then KiCad's spelling of it (DP/DN, D+/D-, P/N: the last character must
-    be P/N or +/-, case-sensitive)."""
-    own = (p[p_span[0]:p_span[1]], n[n_span[0]:n_span[1]])
+def _pair_rename(p: str, n: str, start: int, end: int, taken) -> Tuple[str, ...]:
+    """Names for `p` and `n`, which differ in the sign p[start:end], that
+    route_diff pairs and, if there are such, KiCad too; () where every one is
+    `taken`. Tries each name's own token moved to the end, then KiCad's
+    spelling of it (DP/DN, D+/D-, P/N: the last character must be P/N or +/-,
+    case-sensitive)."""
+    # USB's D goes with its sign (USB_DP_1 -> USB_1_DP), the D of a numbered
+    # line does not (DP1 -> D1_P)
+    head = p[:start - 1].upper()
+    d_form = (p[:start][-1:].upper() == 'D' and (p[start] == '+' or not p[end:end + 1].isalnum())
+              and (not head[-1:].isalnum() or head.endswith('USB')))
+    p_span, n_span = ((start - d_form, stop) for stop in (end, end + len(n) - len(p)))
+    own = (p[slice(*p_span)], n[slice(*n_span)])
     if d_form:
         kicad = ('D+', 'D-') if own[0] == 'D+' else ('DP', 'DN')
     else:
@@ -4166,63 +4178,62 @@ def _pair_rename(p, n, p_span, n_span, d_form, taken) -> Dict[str, str]:
             continue
         if _route_diff_pairs(new_p, new_n):
             found.append((not _kicad_pairs(new_p, new_n), new_p, new_n))
-    if not found:
-        return {}
-    _, new_p, new_n = min(found, key=lambda f: f[0])
-    return {old: new for old, new in ((p, new_p), (n, new_n)) if old != new}
+    return min(found, key=lambda f: f[0])[1:] if found else ()
 
 
-def near_miss_diff_pairs(net_names) -> List[Dict]:
-    """Net-name pairs that read as one differential pair but that route_diff
-    (`extract_diff_pair_base`) or KiCad (`design_rules.match_dp_suffix`:
-    its diff-pair router, DRC rules and board_score) does not pair.
+def near_miss_diff_pairs(pcb_data: PCBData) -> List[Dict]:
+    """The pairs of a board that route_diff does not make, because the names of
+    their nets follow none of its conventions (`extract_diff_pair_base`):
+    [{'p', 'n', 'at': (part, pin of p, pin of n), 'rename': {old: new}}], by
+    name; 'rename' {} where no free name was found (`_pair_rename`).
 
-    Two names are a pair when they differ only in one polarity token
-    (`_POLARITY_TOKEN`) of the same family, positive in one and negative in
-    the other, and no third name shares that spelling. route_diff pairs
-    neither '/mcu/USB_DP_MCU' / '/mcu/USB_DM_MCU' nor 'clk_p' / 'clk_n';
-    KiCad does not pair 'USB_DP' / 'USB_DM' (M is no polarity to it) nor
-    '/D+_L' / '/D-_L'. KiCad's auto-names ('Net-(...)', 'unconnected-(...)')
-    are skipped: their '-P' / '-N' is a pin name (#1456).
-
-    Returns [{'p', 'n', 'route_diff', 'kicad', 'rename'}], 'route_diff' and
-    'kicad' saying whether each rule pairs the two as they are, and 'rename'
-    {old: new} the smallest rename found that both pair, else one route_diff
-    pairs, else {} (`_pair_rename`).
+    Two things have to say so. The names: they differ in one polarity sign and
+    in nothing else ('/SSRXP1' / '/SSRXN1', 'USBDP' / 'USBDM'); KiCad's own
+    name for a net is read without its frame and the pad's number
+    ('Net-(J1-D+-PadA6)'). And the PINS, for names alone are wrong more often
+    than right (comparator outputs, pull-ups, FPGA pins): the nets go to two
+    pins of one part that are the two of a pair (`fast_nets.is_pair_pin`).
+    A pair too short to be laid as one (`diff_pair_is_short`) is not named.
     """
-    names = sorted({nm for nm in net_names
-                    if nm and not nm.startswith(('Net-(', 'unconnected-('))})
-    halves: Dict[Tuple[str, bool, str], Dict[bool, list]] = {}
-    for nm in names:
-        for m in _POLARITY_TOKEN.finditer(nm, nm.rfind('/') + 1):
-            key = (nm[:m.start()], bool(m.group('d')), nm[m.end():])
-            positive = m.group(0).upper() in _POSITIVE_TOKENS
-            halves.setdefault(key, {True: [], False: []})[positive].append(
-                (nm, (m.start(), m.end())))
-    taken = set(names)
-    out = []
-    for key in sorted(halves):
-        pos, neg = halves[key][True], halves[key][False]
-        if len(pos) != 1 or len(neg) != 1:
-            continue
-        (p, p_span), (n, n_span) = pos[0], neg[0]
-        route_diff, kicad = _route_diff_pairs(p, n), _kicad_pairs(p, n)
-        if route_diff and kicad:
-            continue
-        out.append({'p': p, 'n': n, 'route_diff': route_diff, 'kicad': kicad,
-                    'rename': _pair_rename(p, n, p_span, n_span, key[1], taken)})
-    return out
+    from diff_pair_multipoint import diff_pair_is_short
+    from fast_nets import is_pair_pin
+    names = {i: net.name for i, net in pcb_data.nets.items()}
+    taken, out = set(names.values()), {}
+    bare = lambda name: re.sub(r'^Net-\((.*?)(-Pad\w+)?\)$', r'\1', name)                     # noqa: E731
+    for ref in sorted(pcb_data.footprints):
+        pins = defaultdict(set)         # {what pins are called, in capitals: their nets}
+        for pad in pcb_data.footprints[ref].pads:
+            if pad.pinfunction and pad.net_id in names and len(pcb_data.pads_by_net.get(pad.net_id, ())) > 1:
+                # (KiCad 10 writes the pin's number behind it: D+_A6)
+                pins[re.sub(rf'_{re.escape(pad.pad_number)}$', '', pad.pinfunction).upper()].add(pad.net_id)
+        for pin in sorted(pins):
+            for other, (start, end) in _other_lines(pin).items():
+                if other not in pins or not is_pair_pin(pin, pin[:start] + pin[end:]):
+                    continue
+                for a, b in ((a, b) for a in sorted(pins[pin]) for b in sorted(pins[other])):
+                    # (a net may go to the pin of the other sign: a swapped pair)
+                    for i, j, at in ((a, b, (ref, pin, other)), (b, a, (ref, other, pin))):
+                        p, n = bare(names[i]), bare(names[j])
+                        span = _other_lines(p).get(n.upper())
+                        if (not span or (i, j) in out or _route_diff_pairs(names[i], names[j])
+                                or diff_pair_is_short(pcb_data, i, j, 0, 0)):
+                            continue
+                        new = _pair_rename(p, n, *span, taken)
+                        out[i, j] = {'p': names[i], 'n': names[j], 'at': at,
+                                     'rename': {old: to for old, to in zip((names[i], names[j]), new) if old != to}}
+    return sorted(out.values(), key=lambda miss: (miss['p'], miss['n']))
 
 
 def near_miss_text(miss: Dict) -> str:
-    """One near-miss pair as a sentence: which rule misses it, and the rename."""
-    if not miss['route_diff'] and not miss['kicad']:
-        missed = 'neither route_diff nor KiCad pairs them'
-    else:
-        missed = f"{'KiCad' if miss['route_diff'] else 'route_diff'} does not pair them"
-    fix = (', '.join(f"{old} -> {new}" for old, new in miss['rename'].items())
-           if miss['rename'] else 'no rename found')
-    return f"{miss['p']} / {miss['n']} read as a pair, but {missed}; rename {fix}"
+    """One near-miss pair in words: where it is, and the labels that would make it
+    one (a sheet's path is no part of a label)"""
+    ref, *pins = miss['at']
+    text = (f"{miss['p']} and {miss['n']} go to the pins {pins[0]} and {pins[1]} of {ref}, but their "
+            f"names make no pair of them, so each is routed as a single line")
+    if not miss['rename']:
+        return text
+    labels = [miss['rename'].get(miss[k], miss[k]).rsplit('/', 1)[-1] for k in 'pn']
+    return f"{text}; labelled {labels[0]} and {labels[1]} in the schematic they are one"
 
 
 def find_single_ended_nets(

@@ -14,6 +14,8 @@ python3 py_router/list_nets.py path/to/file.kicad_pcb --diff-pairs
 ```
 
 This catches pairs following P/N naming conventions. Record the result as the baseline.
+Below them it lists pairs that the pins tell but the names do not, with the labels that would
+make them pairs: these are confirmed, and belong in the report with their labels.
 
 `route_diff.py` finds pairs with the same name matcher
 (`net_queries.extract_diff_pair_base`: `_P`/`_N`, `P`/`N`, `_P0`/`_N0`, `+`/`-`,

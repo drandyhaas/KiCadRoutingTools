@@ -1078,6 +1078,10 @@ This will output:
 - Ground nets with pad counts
 - Power nets with pad counts
 
+If it lists **pairs by their pins, but not by their names**, tell the user which, with the
+labels it gives: until the schematic has them, `route_diff.py` leaves such a pair out and
+`route.py` lays two single lines (the autorouter does the same, and says so).
+
 If differential pairs are found:
 - List each P/N pair
 - Note that `route_diff.py` should be used for these

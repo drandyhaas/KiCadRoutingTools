@@ -1787,14 +1787,13 @@ def batch_route_diff_pairs(input_file: str, output_file: str, net_names: List[st
     config.coupled_pair_clearances = _coupled_map
 
     # Find differential pairs from all provided nets
-    diff_pairs: Dict[str, DiffPairNet] = find_differential_pairs(pcb_data, _pair_patterns(pcb_data, net_names))
+    asked = _pair_patterns(pcb_data, net_names)
+    diff_pairs: Dict[str, DiffPairNet] = find_differential_pairs(pcb_data, asked)
     diff_pair_net_ids = set()  # Net IDs that are part of differential pairs
 
-    # A selected net whose name reads as half of a pair the suffix rules do
-    # not pair is left out below; name the pair and the rename that pairs it.
-    for miss in near_miss_diff_pairs([n.name for n in pcb_data.nets.values()]):
-        if not miss['route_diff'] and any(
-                matches_diff_pair_patterns(miss[k], miss[k], net_names) for k in ('p', 'n')):
+    # A pair by its pins that the rules above do not make by its names
+    for miss in near_miss_diff_pairs(pcb_data):
+        if any(matches_diff_pair_patterns(miss[k], miss[k], asked) for k in 'pn'):
             print(f"WARNING: {near_miss_text(miss)}")
 
     # Detect AC-coupled XNets (#196): differential pairs split into two base-named

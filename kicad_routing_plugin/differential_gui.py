@@ -151,6 +151,11 @@ class DiffPairSelectionPanel(wx.Panel):
         self.pair_list.Bind(wx.EVT_KEY_DOWN, self._on_list_key)
         sizer.Add(self.pair_list, 1, wx.EXPAND | wx.ALL, 5)
 
+        # The pairs by their pins that the list does not have, for their names make none
+        self.near_miss_line = wx.StaticText(self, style=wx.ST_ELLIPSIZE_END)
+        self.near_miss_line.SetMinSize((1, -1))     # (the width is the list's)
+        sizer.Add(self.near_miss_line, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+
         # Select/Unselect buttons
         btn_sizer = wx.BoxSizer(wx.HORIZONTAL)
         select_btn = wx.Button(self, label="Select")
@@ -175,10 +180,15 @@ class DiffPairSelectionPanel(wx.Panel):
 
     def _load_diff_pairs(self):
         """Load all differential pairs from PCB data."""
-        from net_queries import find_differential_pairs
+        from net_queries import find_differential_pairs, near_miss_diff_pairs, near_miss_text
 
         # Find all differential pairs
         diff_pairs = find_differential_pairs(self.pcb_data, ['*'])
+        missed = near_miss_diff_pairs(self.pcb_data)
+        leaf = lambda name: name.rsplit("/", 1)[-1]                              # noqa: E731
+        self.near_miss_line.SetLabelText("Not paired by name: " + ", ".join(f"{leaf(m['p'])} / {leaf(m['n'])}" for m in missed))
+        self.near_miss_line.SetToolTip("\n".join(map(near_miss_text, missed)))
+        self.near_miss_line.Show(bool(missed))
 
         self.all_pairs = []
         for base_name, pair in diff_pairs.items():
